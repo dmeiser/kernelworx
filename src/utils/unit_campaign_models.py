@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import secrets
+import time
 import uuid
 from decimal import Decimal
 from string import ascii_uppercase, digits
@@ -688,15 +689,19 @@ def campaign_latest_link_action(
                 "#campaignId": "campaignId",
                 "#catalogId": "catalogId",
                 "#deletionPending": "deletionPending",
+                "#deletionPendingExpiresAt": "deletionPendingExpiresAt",
             },
             "ExpressionAttributeValues": {
                 ":unitId": wire_value(unit_id),
                 ":unitCampaignId": wire_value(unit_campaign_id),
                 ":expectedCatalogId": wire_value(expected_catalog_id),
+                ":nowEpoch": wire_value(int(time.time())),
+                ":legacyPending": wire_value(True),
             },
             "ConditionExpression": (
                 "attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId "
-                "AND attribute_not_exists(#deletionPending)"
+                "AND (attribute_not_exists(#deletionPending) OR #deletionPending = :legacyPending "
+                "OR #deletionPendingExpiresAt < :nowEpoch)"
             ),
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         },

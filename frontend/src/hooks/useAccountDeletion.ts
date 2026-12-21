@@ -2,6 +2,7 @@ import { useState, useCallback, useRef } from 'react';
 import { useApolloClient } from '@apollo/client/react';
 import { DELETE_SELLER_PROFILE, DELETE_MY_ACCOUNT, MY_UNITS } from '../lib/graphql';
 import { fetchAllMyProfiles } from '../lib/myProfiles';
+import { claimNextCursor } from '../lib/paginationCursor';
 import { UNIT_PAGE_SIZE, unitDisplayName } from '../lib/units';
 import type { GqlMyUnitsQuery, GqlUnit } from '../types/graphql-generated';
 
@@ -79,11 +80,12 @@ async function executeAccountDeletion(client: ReturnType<typeof useApolloClient>
 }
 
 /**
- * Find any Unit where the caller is the sole admin before deleting a profile.
+ * Best-effort client preflight for sole-admin Units before deleting profiles.
  *
- * The server refuses final-admin account deletion with CONFLICT; checking here
- * first stops the client cascade before it removes Scout profiles that would
- * have to be rebuilt once another admin is added.
+ * This only stops the common case early: MY_UNITS discovery is GSI-backed and
+ * can lag a just-committed grant, and admin status can change after the
+ * check. The authoritative refusal is server-side in DELETE_MY_ACCOUNT
+ * (strongly consistent final-admin assert before any account-cascade delete).
  */
 type UnitsPage = NonNullable<GqlMyUnitsQuery['myUnits']>;
 
@@ -99,27 +101,30 @@ async function fetchMyUnitsPage(client: ReturnType<typeof useApolloClient>, curs
   return data?.myUnits ?? null;
 }
 
-function nextUnitsCursor(page: UnitsPage, visited: Set<string>): string | undefined {
+function nextUnitsCursor(page: UnitsPage, current: string | null, visited: Set<string>): string | undefined {
   const info = page.pageInfo;
   if (!info) {
     throw new Error('connection myUnits returned no pageInfo');
   }
-  if (info.hasNextPage === false) {
+  if (!info.hasNextPage) {
     return undefined;
   }
-  const next = info.endCursor;
-  if (!next) {
-    throw new Error('connection myUnits reports a next page with no cursor');
+  const result = claimNextCursor(info.endCursor, current, visited);
+  if (!result.ok) {
+    throw new Error(
+      result.reason === 'no-cursor'
+        ? 'connection myUnits reports a next page with no cursor'
+        : 'connection myUnits cursor did not advance',
+    );
   }
-  if (visited.has(next)) {
-    throw new Error('connection myUnits cursor did not advance');
-  }
-  visited.add(next);
-  return next;
+  return result.cursor;
 }
 
 function isSoleAdminUnit(unit: GqlUnit): boolean {
-  return (unit.adminCount ?? 0) <= 1;
+  if (typeof unit.adminCount !== 'number' || !Number.isFinite(unit.adminCount)) {
+    throw new Error('connection myUnits returned a Unit without adminCount');
+  }
+  return unit.adminCount <= 1;
 }
 
 async function fetchSoleAdminUnits(client: ReturnType<typeof useApolloClient>): Promise<GqlUnit[]> {
@@ -132,7 +137,7 @@ async function fetchSoleAdminUnits(client: ReturnType<typeof useApolloClient>): 
       throw new Error('connection query returned no myUnits payload');
     }
     soleAdminUnits.push(...(page.items ?? []).filter(isSoleAdminUnit));
-    cursor = nextUnitsCursor(page, visited);
+    cursor = nextUnitsCursor(page, cursor ?? null, visited);
   } while (cursor);
   return soleAdminUnits;
 }
@@ -159,7 +164,6 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
   const [isLoadingProfiles, setIsLoadingProfiles] = useState(false);
   const [isDiscovered, setIsDiscovered] = useState(false);
   const inFlightRef = useRef(false);
-  const generationRef = useRef(0);
 
   const updateProfileStatus = useCallback((index: number, patch: Partial<ProfileDeletionItem>) => {
     setProfiles((prev) => {
@@ -243,30 +247,25 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
     }
   }, [client]);
 
-  const checkNoSoleAdminUnits = useCallback(async (gen: number): Promise<boolean> => {
+  const checkNoSoleAdminUnits = useCallback(async (): Promise<boolean> => {
     try {
       const soleAdminUnits = await fetchSoleAdminUnits(client);
-      if (gen !== generationRef.current) {
-        return false;
-      }
       if (soleAdminUnits.length === 0) {
         return true;
       }
       setError(soleAdminError(soleAdminUnits).message);
-    } catch {
-      if (gen !== generationRef.current) {
-        return false;
-      }
-      setError('Failed to check Unit admin status');
+    } catch (err) {
+      const cause = err instanceof Error ? err.message : 'unknown error';
+      setError(`Failed to check Unit admin status: ${cause}`);
     }
     setStep('error');
     return false;
   }, [client]);
 
   const deleteProfilesAfterPreflight = useCallback(
-    async (targetProfiles: ProfileDeletionItem[], gen: number) => {
+    async (targetProfiles: ProfileDeletionItem[]) => {
       setStep('deleting-profiles');
-      if (await checkNoSoleAdminUnits(gen)) {
+      if (await checkNoSoleAdminUnits()) {
         await runProfileDeletionLoop(targetProfiles, 0);
       }
     },
@@ -278,51 +277,48 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
       return;
     }
     inFlightRef.current = true;
-    const gen = generationRef.current;
     try {
       setError(null);
       let current = profiles;
 
       if (!isDiscovered) {
         const discovered = await discoverProfiles();
-        if (discovered === null || gen !== generationRef.current) {
+        if (discovered === null) {
           return;
         }
         current = discovered;
       }
 
-      await deleteProfilesAfterPreflight(current, gen);
+      await deleteProfilesAfterPreflight(current);
     } finally {
       inFlightRef.current = false;
     }
   }, [deleteProfilesAfterPreflight, discoverProfiles, isDiscovered, profiles]);
 
   const resumeWithProfiles = useCallback(
-    async (targetProfiles: ProfileDeletionItem[], gen: number) => {
+    async (targetProfiles: ProfileDeletionItem[]) => {
       if (targetProfiles.some((p) => p.status !== 'completed')) {
-        await deleteProfilesAfterPreflight(targetProfiles, gen);
+        await deleteProfilesAfterPreflight(targetProfiles);
         return;
       }
-      if (await checkNoSoleAdminUnits(gen)) {
+      setStep('deleting-profiles');
+      if (await checkNoSoleAdminUnits()) {
         await finalizeAccountDeletion();
       }
     },
     [checkNoSoleAdminUnits, deleteProfilesAfterPreflight, finalizeAccountDeletion],
   );
 
-  const resumeFromCurrent = useCallback(
-    async (gen: number) => {
-      if (isDiscovered) {
-        await resumeWithProfiles(profiles, gen);
-        return;
-      }
-      const discovered = await discoverProfiles();
-      if (discovered !== null && gen === generationRef.current) {
-        await deleteProfilesAfterPreflight(discovered, gen);
-      }
-    },
-    [deleteProfilesAfterPreflight, discoverProfiles, isDiscovered, profiles, resumeWithProfiles],
-  );
+  const resumeFromCurrent = useCallback(async () => {
+    if (isDiscovered) {
+      await resumeWithProfiles(profiles);
+      return;
+    }
+    const discovered = await discoverProfiles();
+    if (discovered !== null) {
+      await deleteProfilesAfterPreflight(discovered);
+    }
+  }, [deleteProfilesAfterPreflight, discoverProfiles, isDiscovered, profiles, resumeWithProfiles]);
 
   const resumeDeletion = useCallback(async () => {
     if (inFlightRef.current) {
@@ -331,7 +327,7 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
     inFlightRef.current = true;
     try {
       setError(null);
-      await resumeFromCurrent(generationRef.current);
+      await resumeFromCurrent();
     } finally {
       inFlightRef.current = false;
     }
@@ -341,7 +337,6 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
     if (inFlightRef.current) {
       return;
     }
-    generationRef.current += 1;
     setStep('idle');
     setProfiles([]);
     setError(null);

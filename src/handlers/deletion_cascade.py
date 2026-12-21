@@ -20,6 +20,7 @@ try:  # pragma: no cover
         assert_profile_deletable,
         claim_unjoined_campaign_rows,
         delete_unjoined_campaign_rows,
+        new_deletion_claim_token,
         reconcile_account_unit_grants,
         release_unjoined_campaign_rows,
     )
@@ -35,6 +36,7 @@ except ModuleNotFoundError:  # pragma: no cover
         assert_profile_deletable,
         claim_unjoined_campaign_rows,
         delete_unjoined_campaign_rows,
+        new_deletion_claim_token,
         reconcile_account_unit_grants,
         release_unjoined_campaign_rows,
     )
@@ -60,26 +62,76 @@ def get_user_profiles(db_account_id: str) -> list[Dict[str, Any]]:
     )
 
 
-def _release_all_claims(claimed: list[tuple[str, list[Dict[str, Any]]]]) -> None:
-    for profile_id, campaigns in claimed:
-        release_unjoined_campaign_rows(profile_id, campaigns)
+def _release_all_claims(claimed: list[tuple[str, list[Dict[str, Any]], str]]) -> None:
+    for profile_id, campaigns, token in claimed:
+        release_unjoined_campaign_rows(profile_id, campaigns, claim_token=token)
 
 
-def delete_user_orders(profiles: list[Dict[str, Any]], logger: Any, *, already_checked: bool = False) -> int:
-    # Standalone admin order deletion must refuse Unit-bound Profiles and claim
-    # unjoined Campaigns before removing any Order or fulfillment history.
+def _assert_no_new_campaigns(profile_id: str, campaigns: list[Dict[str, Any]]) -> None:
+    """Refuse when a Campaign appeared after the outer claimed snapshot was taken."""
+    claimed_ids = {str(campaign.get("campaignId")) for campaign in campaigns if campaign.get("campaignId")}
+    fresh_ids = {
+        str(campaign.get("campaignId")) for campaign in _campaigns_for_profile(profile_id) if campaign.get("campaignId")
+    }
+    new_ids = fresh_ids - claimed_ids
+    if new_ids:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"Cannot delete this account: Scout Campaign {sorted(new_ids)[0]} was created while deletion "
+            "was in progress. Retry deletion.",
+        )
+
+
+def _loaded_campaigns(
+    profiles: list[Dict[str, Any]], claimed_campaigns: dict[str, list[Dict[str, Any]]] | None
+) -> list[tuple[str, list[Dict[str, Any]]]]:
+    """Campaigns to act on: the caller's claimed snapshot when given, else a fresh load."""
+    if claimed_campaigns is None:
+        return [
+            (profile["profileId"], _campaigns_for_profile(profile["profileId"]))
+            for profile in profiles
+            if profile.get("profileId")
+        ]
     loaded = [
-        (profile["profileId"], _campaigns_for_profile(profile["profileId"]))
+        (profile["profileId"], list(claimed_campaigns.get(profile["profileId"], [])))
         for profile in profiles
         if profile.get("profileId")
     ]
-    claimed: list[tuple[str, list[Dict[str, Any]]]] = []
+    for profile_id, campaigns in loaded:
+        _assert_no_new_campaigns(profile_id, campaigns)
+    return loaded
+
+
+def _claim_loaded(
+    loaded: list[tuple[str, list[Dict[str, Any]]]],
+) -> list[tuple[str, list[Dict[str, Any]], str]]:
+    claimed: list[tuple[str, list[Dict[str, Any]], str]] = []
+    try:
+        for profile_id, campaigns in loaded:
+            assert_profile_deletable(profile_id, campaigns)
+            token = new_deletion_claim_token()
+            claim_unjoined_campaign_rows(profile_id, campaigns, claim_token=token)
+            claimed.append((profile_id, campaigns, token))
+    except Exception:
+        _release_all_claims(claimed)
+        raise
+    return claimed
+
+
+def delete_user_orders(
+    profiles: list[Dict[str, Any]],
+    logger: Any,
+    *,
+    already_checked: bool = False,
+    claimed_campaigns: dict[str, list[Dict[str, Any]]] | None = None,
+) -> int:
+    # Standalone admin order deletion must refuse Unit-bound Profiles and claim
+    # unjoined Campaigns before removing any Order or fulfillment history.
+    loaded = _loaded_campaigns(profiles, claimed_campaigns)
+    claimed: list[tuple[str, list[Dict[str, Any]], str]] = []
     try:
         if not already_checked:
-            for profile_id, campaigns in loaded:
-                assert_profile_deletable(profile_id, campaigns)
-                claim_unjoined_campaign_rows(profile_id, campaigns)
-                claimed.append((profile_id, campaigns))
+            claimed = _claim_loaded(loaded)
 
         deleted_count = 0
         for _profile_id, campaigns in loaded:
@@ -126,16 +178,19 @@ def _verify_no_campaigns_remain(profile_id: str, logger: Any) -> None:
         raise AppError(ErrorCode.INTERNAL_ERROR, "Failed to delete campaign")
 
 
-def delete_user_campaigns(profiles: list[Dict[str, Any]], logger: Any, *, already_checked: bool = False) -> int:
+def delete_user_campaigns(
+    profiles: list[Dict[str, Any]],
+    logger: Any,
+    *,
+    already_checked: bool = False,
+    claimed_campaigns: dict[str, list[Dict[str, Any]]] | None = None,
+) -> int:
     deleted_count = 0
-    loaded = [(profile["profileId"], _campaigns_for_profile(profile["profileId"])) for profile in profiles]
-    claimed: list[tuple[str, list[Dict[str, Any]]]] = []
+    loaded = _loaded_campaigns(profiles, claimed_campaigns)
+    claimed: list[tuple[str, list[Dict[str, Any]], str]] = []
     try:
         if not already_checked:
-            for profile_id, campaigns in loaded:
-                assert_profile_deletable(profile_id, campaigns)
-                claim_unjoined_campaign_rows(profile_id, campaigns)
-                claimed.append((profile_id, campaigns))
+            claimed = _claim_loaded(loaded)
 
         for profile_id, campaigns in loaded:
             deleted_count += delete_unjoined_campaign_rows(profile_id, campaigns)
@@ -150,17 +205,8 @@ def delete_user_campaigns(profiles: list[Dict[str, Any]], logger: Any, *, alread
 
 def _preflight_and_claim_profiles(
     loaded: list[tuple[str, list[Dict[str, Any]]]],
-) -> list[tuple[str, list[Dict[str, Any]]]]:
-    claimed: list[tuple[str, list[Dict[str, Any]]]] = []
-    try:
-        for profile_id, campaigns in loaded:
-            assert_profile_deletable(profile_id, campaigns)
-            claim_unjoined_campaign_rows(profile_id, campaigns)
-            claimed.append((profile_id, campaigns))
-    except Exception:
-        _release_all_claims(claimed)
-        raise
-    return claimed
+) -> list[tuple[str, list[Dict[str, Any]], str]]:
+    return _claim_loaded(loaded)
 
 
 def _delete_outbound_shares(profile_ids: list[str], logger: Any) -> int:
@@ -289,28 +335,32 @@ def delete_all_user_data(account_id: str, logger: Any = None) -> None:
     # destructive step so a concurrent Unit join or a Unit-bound Profile is
     # refused before Orders, S3 reports, or Unit grants are touched (ARCH-4).
     profiles = get_user_profiles(ensure_account_id(account_id))
-    assert_account_not_final_unit_admin(account_id)
-    claimed: list[tuple[str, list[Dict[str, Any]]]] = []
+    grant_snapshots = assert_account_not_final_unit_admin(account_id)
+    claimed: list[tuple[str, list[Dict[str, Any]], str]] = []
     try:
         for profile in profiles:
             if profile.get("profileId"):
                 profile_id = profile["profileId"]
                 campaigns = _campaigns_for_profile(profile_id)
                 assert_profile_deletable(profile_id, campaigns)
-                claim_unjoined_campaign_rows(profile_id, campaigns)
-                claimed.append((profile_id, campaigns))
+                token = new_deletion_claim_token()
+                claim_unjoined_campaign_rows(profile_id, campaigns, claim_token=token)
+                claimed.append((profile_id, campaigns, token))
 
-        delete_user_orders(profiles, log, already_checked=True)
-        delete_user_campaigns(profiles, log, already_checked=True)
+        # Revoke co-admin Unit grants right after the preflight/claim, before
+        # any irreversible step: a final-admin CONFLICT here aborts with the
+        # account's data intact, and a retry after a later transient failure
+        # resumes cleanly (reconcile is then a no-op).
+        reconcile_account_unit_grants(account_id, log, known_snapshots=grant_snapshots)
+        claimed_campaigns = {profile_id: campaigns for profile_id, campaigns, _token in claimed}
+        delete_user_orders(profiles, log, already_checked=True, claimed_campaigns=claimed_campaigns)
+        delete_user_campaigns(profiles, log, already_checked=True, claimed_campaigns=claimed_campaigns)
         delete_user_shares(profiles, log, already_checked=True)
         delete_invites_for_owned_profiles(profiles, log)
         delete_inbound_shares(account_id, log)
         delete_user_s3_reports(profiles, log)
         delete_user_profiles(account_id, profiles, log, already_checked=True)
         delete_all_user_qr_codes(account_id, log)
-        # Co-admin Unit grants are revoked only after the Unit-bound data is gone,
-        # with a post-revocation re-scan for grants committed mid-sweep.
-        reconcile_account_unit_grants(account_id, log)
     except Exception:
         _release_all_claims(claimed)
         raise

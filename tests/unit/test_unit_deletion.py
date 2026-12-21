@@ -798,9 +798,7 @@ def test_assert_account_not_final_unit_admin_checks_every_grant(unit_tables: Any
 
 
 @pytest.mark.parametrize("entity", ["orders", "shares"])
-def test_admin_delete_orders_and_shares_refuse_unit_bound_profile_before_writes(
-    unit_tables: Any, entity: str
-) -> None:
+def test_admin_delete_orders_and_shares_refuse_unit_bound_profile_before_writes(unit_tables: Any, entity: str) -> None:
     """Admin per-entity order/share deletion refuses a Unit-bound Profile without deleting rows."""
     from src.handlers.admin_user_deletion import admin_delete_user_orders, admin_delete_user_shares
 
@@ -936,8 +934,151 @@ def test_claim_skips_missing_row_and_rolls_back_partial_claims(unit_tables: Any)
         release_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": "CAMPAIGN#a"}])
 
 
-def test_admin_purge_sweep_failure_preserves_co_admin_grant(unit_tables: Any, monkeypatch: Any) -> None:
-    """A sweep failure during admin purge must leave the co-admin Unit grant untouched."""
+def test_claim_token_ownership_live_conflict_and_expired_reclaim(unit_tables: Any) -> None:
+    """Claims are token-owned leases: a live claim blocks duplicates, a wrong-token release is a no-op, an expired claim can be reclaimed."""
+    from src.utils.unit_deletion import claim_unjoined_campaign_rows, release_unjoined_campaign_rows
+
+    _seed_profile()
+    _seed_campaign()
+    campaigns = _table("kernelworx-campaigns-v2-ue1-dev")
+    key = {"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID}
+
+    assert claim_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}], claim_token="tok-1") == 1
+    stored = campaigns.get_item(Key=key)["Item"]
+    assert stored["deletionPending"] == "tok-1"
+    assert int(stored["deletionPendingExpiresAt"]) > 0
+
+    with pytest.raises(AppError) as exc_info:
+        claim_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}], claim_token="tok-2")
+    assert exc_info.value.error_code == ErrorCode.RESOURCE_BUSY
+
+    release_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}], claim_token="tok-2")
+    assert campaigns.get_item(Key=key)["Item"]["deletionPending"] == "tok-1"
+
+    release_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}], claim_token="tok-1")
+    stored = campaigns.get_item(Key=key)["Item"]
+    assert "deletionPending" not in stored
+    assert "deletionPendingExpiresAt" not in stored
+
+    # An abandoned (expired) claim no longer fences off a new cascade.
+    campaigns.update_item(
+        Key=key,
+        UpdateExpression="SET deletionPending = :t, deletionPendingExpiresAt = :e",
+        ExpressionAttributeValues={":t": "stale", ":e": 1},
+    )
+    assert claim_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}], claim_token="tok-3") == 1
+    assert campaigns.get_item(Key=key)["Item"]["deletionPending"] == "tok-3"
+
+    # An expired claim on an already-joined row still reports the join conflict.
+    campaigns.update_item(
+        Key=key,
+        UpdateExpression="SET deletionPending = :t, deletionPendingExpiresAt = :e, unitId = :u",
+        ExpressionAttributeValues={":t": "stale", ":e": 1, ":u": UNIT_ID},
+    )
+    with pytest.raises(AppError) as exc_info:
+        claim_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}], claim_token="tok-4")
+    assert exc_info.value.error_code == ErrorCode.CONFLICT
+
+
+def test_claim_without_expiry_is_treated_as_live(unit_tables: Any) -> None:
+    """A legacy boolean claim (no expiry attribute) still blocks a duplicate claim."""
+    from src.utils.unit_deletion import claim_unjoined_campaign_rows
+
+    _seed_profile()
+    _seed_campaign()
+    campaigns = _table("kernelworx-campaigns-v2-ue1-dev")
+    campaigns.update_item(
+        Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID},
+        UpdateExpression="SET deletionPending = :t",
+        ExpressionAttributeValues={":t": True},
+    )
+    with pytest.raises(AppError) as exc_info:
+        claim_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}], claim_token="tok-live")
+    assert exc_info.value.error_code == ErrorCode.RESOURCE_BUSY
+
+
+def test_release_swallows_transport_errors(unit_tables: Any) -> None:
+    """A BotoCoreError (transport) during best-effort release must not mask the cascade error."""
+    from botocore.exceptions import EndpointConnectionError
+
+    from src.utils.unit_deletion import release_unjoined_campaign_rows
+
+    with patch(
+        "src.utils.unit_deletion.tables.campaigns.update_item",
+        side_effect=EndpointConnectionError(endpoint_url="https://dynamodb.example.com"),
+    ):
+        release_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}], claim_token="tok-x")
+
+
+def test_revoke_grant_retries_once_on_benign_version_bump() -> None:
+    """A concurrent Unit update (version bump only) retries on the re-read snapshot instead of aborting."""
+    snapshot = AccountGrantSnapshot(
+        unit_id=UNIT_ID,
+        unit={"version": 1, "adminCount": 3},
+        grant={"accountId": OWNER_SUB},
+        grant_count=2,
+    )
+    cancel_error = ClientError(
+        {"Error": {"Code": "TransactionCanceledException", "Message": "cancelled"}, "CancellationReasons": [{}]},
+        "TransactWriteItems",
+    )
+    with (
+        patch("src.utils.unit_deletion.get_dynamodb_client") as mock_client,
+        patch("src.utils.unit_deletion.unit_auth.read_grant", return_value=snapshot.grant),
+        patch("src.utils.unit_deletion.unit_models.read_unit", return_value={"version": 2, "adminCount": 3}),
+        patch(
+            "src.utils.unit_deletion.unit_auth.list_unit_grants",
+            return_value=[snapshot.grant, {"accountId": OTHER_ADMIN_SUB}],
+        ),
+    ):
+        mock_client.return_value.transact_write_items.side_effect = [cancel_error, None]
+        _revoke_non_final_grant(snapshot)
+    assert mock_client.return_value.transact_write_items.call_count == 2
+
+    with (
+        patch("src.utils.unit_deletion.get_dynamodb_client") as mock_client,
+        patch("src.utils.unit_deletion.unit_auth.read_grant", return_value=snapshot.grant),
+        patch(
+            "src.utils.unit_deletion.unit_models.read_unit",
+            side_effect=[{"version": 2, "adminCount": 3}, {"version": 3, "adminCount": 3}],
+        ),
+        patch(
+            "src.utils.unit_deletion.unit_auth.list_unit_grants",
+            return_value=[snapshot.grant, {"accountId": OTHER_ADMIN_SUB}],
+        ),
+    ):
+        mock_client.return_value.transact_write_items.side_effect = cancel_error
+        with pytest.raises(AppError):
+            _revoke_non_final_grant(snapshot)
+
+
+def test_delete_user_orders_refuses_campaign_created_after_claim(unit_tables: Any) -> None:
+    """With a claimed snapshot, a Campaign created after the claim aborts before any Order is deleted."""
+    from src.handlers.deletion_cascade import delete_user_orders
+
+    _seed_profile()
+    _seed_campaign()
+    with pytest.raises(AppError) as exc_info:
+        delete_user_orders(
+            [{"profileId": PROFILE_ID}], MagicMock(), already_checked=True, claimed_campaigns={PROFILE_ID: []}
+        )
+    assert exc_info.value.error_code == ErrorCode.CONFLICT
+
+
+def test_profile_cascade_reverify_refuses_campaign_created_mid_cascade(unit_tables: Any) -> None:
+    """A Campaign row created after the snapshot (still present at re-verify) aborts profile deletion."""
+    from src.handlers.delete_profile_cascade import _assert_no_new_campaigns
+
+    _seed_profile()
+    _seed_campaign()
+    _assert_no_new_campaigns(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}])
+    with pytest.raises(AppError) as exc_info:
+        _assert_no_new_campaigns(PROFILE_ID, [{"campaignName": "no-id snapshot"}])
+    assert exc_info.value.error_code == ErrorCode.CONFLICT
+
+
+def test_admin_purge_sweep_failure_after_early_grant_revocation(unit_tables: Any, monkeypatch: Any) -> None:
+    """Grants are revoked before the sweep: a later sweep failure leaves the grant revoked (retry resumes)."""
     monkeypatch.setenv("USER_POOL_ID", "pool-559")
     _seed_account(OWNER_SUB)
     _seed_unit([OWNER_SUB, OTHER_ADMIN_SUB])
@@ -953,8 +1094,8 @@ def test_admin_purge_sweep_failure_preserves_co_admin_grant(unit_tables: Any, mo
 
     assert result["__isError"] is True
     units = _table("kernelworx-units-ue1-dev")
-    assert "Item" in units.get_item(Key=unit_models.grant_key(UNIT_ID, OWNER_SUB))
-    assert int(units.get_item(Key=unit_models.unit_metadata_key(UNIT_ID))["Item"]["adminCount"]) == 2
+    assert "Item" not in units.get_item(Key=unit_models.grant_key(UNIT_ID, OWNER_SUB))
+    assert int(units.get_item(Key=unit_models.unit_metadata_key(UNIT_ID))["Item"]["adminCount"]) == 1
 
 
 def test_standalone_delete_user_orders_claims_and_releases_campaign(

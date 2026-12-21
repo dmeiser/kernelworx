@@ -21,6 +21,7 @@ try:  # pragma: no cover
         assert_profile_deletable,
         claim_unjoined_campaign_rows,
         delete_unjoined_campaign_rows,
+        new_deletion_claim_token,
         release_unjoined_campaign_rows,
     )
 except ModuleNotFoundError:  # pragma: no cover
@@ -35,6 +36,7 @@ except ModuleNotFoundError:  # pragma: no cover
         assert_profile_deletable,
         claim_unjoined_campaign_rows,
         delete_unjoined_campaign_rows,
+        new_deletion_claim_token,
         release_unjoined_campaign_rows,
     )
 
@@ -143,6 +145,36 @@ def _delete_s3_reports(profile_id: str) -> int:
     return deleted_count
 
 
+def _assert_no_new_campaigns(profile_id: str, campaigns: List[Dict[str, Any]]) -> None:
+    """Refuse when a Campaign appeared after the cascade snapshot was taken.
+
+    Snapshot campaigns are already deleted at this point, so any row still
+    present for the Profile was created after the snapshot (and carries no
+    deletion claim): deleting the Profile would orphan it and any ACTIVE
+    membership guard pointing at it.
+    """
+    remaining = query_all_items(
+        tables.campaigns,
+        {
+            "KeyConditionExpression": "profileId = :pid",
+            "ExpressionAttributeValues": {":pid": profile_id},
+            "ConsistentRead": True,
+        },
+    )
+    snapshot_ids = {str(campaign.get("campaignId")) for campaign in campaigns if campaign.get("campaignId")}
+    new_ids = [
+        str(row["campaignId"])
+        for row in remaining
+        if row.get("campaignId") and str(row["campaignId"]) not in snapshot_ids
+    ]
+    if new_ids:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"Cannot delete this profile: Scout Campaign {new_ids[0]} was created "
+            "while deletion was in progress. Retry deletion.",
+        )
+
+
 def _delete_profile(owner_account_id: str, profile_id: str) -> None:
     try:
         tables.profiles.delete_item(Key={"ownerAccountId": owner_account_id, "profileId": profile_id})
@@ -181,6 +213,7 @@ def _run_profile_cascade_body(
 
     shares_deleted = _delete_shares(db_profile_id, shares)
     invites_deleted = _delete_invites(invites)
+    _assert_no_new_campaigns(db_profile_id, campaigns)
     _delete_profile(owner_account_id, db_profile_id)
 
     logger.info(
@@ -238,11 +271,12 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> bool:
     # Profile, then claim unjoined Campaigns against a concurrent Unit join
     # before any Order, S3 report, Campaign, or Profile row is removed.
     assert_profile_deletable(db_profile_id, campaigns)
-    claim_unjoined_campaign_rows(db_profile_id, campaigns)
+    claim_token = new_deletion_claim_token()
+    claim_unjoined_campaign_rows(db_profile_id, campaigns, claim_token=claim_token)
 
     try:
         _run_profile_cascade_body(owner_account_id, db_profile_id, campaigns, shares, invites)
     except Exception:
-        release_unjoined_campaign_rows(db_profile_id, campaigns)
+        release_unjoined_campaign_rows(db_profile_id, campaigns, claim_token=claim_token)
         raise
     return True

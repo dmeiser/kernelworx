@@ -264,7 +264,7 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
     });
 
     expect(result.current.step).toBe('error');
-    expect(result.current.error).toBe('Failed to check Unit admin status');
+    expect(result.current.error).toContain('Failed to check Unit admin status');
     expect(mockClient.mutate).not.toHaveBeenCalled();
   });
 
@@ -325,13 +325,13 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
     await act(async () => {
       await result.current.startDeletion();
     });
-    expect(result.current.error).toBe('Failed to check Unit admin status');
+    expect(result.current.error).toContain('Failed to check Unit admin status');
 
     mockClient.query.mockRejectedValueOnce('offline');
     await act(async () => {
       await result.current.startDeletion();
     });
-    expect(result.current.error).toBe('Failed to check Unit admin status');
+    expect(result.current.error).toContain('Failed to check Unit admin status');
     expect(mockClient.mutate).not.toHaveBeenCalled();
   });
 
@@ -382,7 +382,7 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
     });
 
     expect(result.current.step).toBe('error');
-    expect(result.current.error).toBe('Failed to check Unit admin status');
+    expect(result.current.error).toContain('Failed to check Unit admin status');
     expect(mockClient.mutate).not.toHaveBeenCalled();
   });
 
@@ -448,5 +448,58 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
     expect(result.current.step).toBe('error');
     expect(result.current.isProcessing).toBe(false);
     expect(mockClient.mutate).not.toHaveBeenCalled();
+  });
+
+  test('resume after all profiles complete enters a busy step during the preflight', async () => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([
+      { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
+    ] as never);
+    mockClient.query.mockResolvedValueOnce({
+      data: {
+        myUnits: {
+          items: [unit('UNIT#u1', 2)],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    });
+    mockClient.mutate
+      .mockResolvedValueOnce({ data: { deleteSellerProfile: true } })
+      .mockRejectedValueOnce(new Error('account delete failed'));
+
+    const { result } = setup();
+    await act(async () => {
+      await result.current.startDeletion();
+    });
+    expect(result.current.step).toBe('error');
+    expect(result.current.profiles[0].status).toBe('completed');
+
+    let resolveUnits!: (value: unknown) => void;
+    mockClient.query.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveUnits = resolve;
+        }),
+    );
+    mockClient.mutate.mockResolvedValue({ data: { deleteMyAccount: true } });
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.resumeDeletion();
+    });
+    await waitFor(() => expect(result.current.step).toBe('deleting-profiles'));
+    expect(result.current.isProcessing).toBe(true);
+
+    await act(async () => {
+      resolveUnits({
+        data: {
+          myUnits: {
+            items: [unit('UNIT#u1', 2)],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      });
+      await pending;
+    });
+    await waitFor(() => expect(result.current.step).toBe('completed'));
   });
 });

@@ -114,7 +114,6 @@ def _sweep_purge_residue(profiles_for_sweep: list[Dict[str, Any]], account_id: s
     delete_inbound_shares(account_id, logger)
     delete_user_s3_reports(profiles_for_sweep, logger)
     delete_all_user_qr_codes(account_id, logger)
-    reconcile_account_unit_grants(account_id, logger)
 
 
 def _account_exists_in_dynamodb(account_id: str, logger: Any, actor_sub: str = "") -> bool:
@@ -162,9 +161,11 @@ def admin_purge_user_account(event: Dict[str, Any], context: Any) -> bool:
     # the account stays intact.
     _assert_profiles_deleted(account_id, profile_ids, logger, actor_sub)
 
-    # Read-only final-admin preflight before the sweep; grant revocation runs
-    # at the end of the sweep so a transient S3/Dynamo failure leaves grants intact.
-    assert_account_not_final_unit_admin(account_id)
+    # Final-admin preflight, then revoke co-admin grants immediately: a
+    # CONFLICT aborts before any residue is swept, and a retry after a later
+    # transient sweep failure resumes cleanly (reconcile is then a no-op).
+    grant_snapshots = assert_account_not_final_unit_admin(account_id)
+    reconcile_account_unit_grants(account_id, logger, known_snapshots=grant_snapshots)
 
     profiles_for_sweep = [{"profileId": profile_id} for profile_id in profile_ids]
     run_deletion_steps(

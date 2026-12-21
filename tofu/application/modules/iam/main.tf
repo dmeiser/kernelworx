@@ -378,19 +378,26 @@ data "aws_iam_policy_document" "lambda_profile_sharing_dynamodb" {
 
   # delete-profile-cascade preflights Unit-domain dependencies (roster
   # membership/join guard, commitments, custody, and credit) before deleting a
-  # Profile (ARCH-4). It reads the base tables consistently (Query/Scan/GetItem),
-  # never writes them.
+  # Profile (ARCH-4). It reads base tables consistently, never writes them.
+  # Scan is only used on the unit_campaigns and show_and_sells base tables
+  # (consistent membership/credit reads in unit_deletion.py); the units table
+  # is never read by this Lambda and inventory is read via Query/GetItem.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:Scan"]
+    resources = [var.dynamodb_table_arns["unit_campaigns"], var.dynamodb_table_arns["show_and_sells"]]
+  }
+
   statement {
     effect = "Allow"
     actions = [
       "dynamodb:GetItem",
       "dynamodb:Query",
-      "dynamodb:Scan",
       "dynamodb:BatchGetItem",
     ]
     resources = concat(
-      [for k in ["units", "unit_campaigns", "inventory", "show_and_sells"] : var.dynamodb_table_arns[k]],
-      [for k in ["units", "unit_campaigns", "inventory", "show_and_sells"] : "${var.dynamodb_table_arns[k]}/index/*"],
+      [for k in ["unit_campaigns", "inventory", "show_and_sells"] : var.dynamodb_table_arns[k]],
+      [for k in ["unit_campaigns", "inventory", "show_and_sells"] : "${var.dynamodb_table_arns[k]}/index/*"],
     )
   }
 }

@@ -815,7 +815,8 @@ def test_join_cancels_when_scout_campaign_is_marked_for_deletion(
     assert ucm.read_membership(PACK_ID, PACK_PROFILE) is None
     assert ucm.read_membership_guard(PACK_CAMPAIGN) is None
     stored = campaigns_table.get_item(Key={"profileId": scout["profileId"], "campaignId": scout["campaignId"]})["Item"]
-    assert stored["deletionPending"] is True
+    assert isinstance(stored["deletionPending"], str) and stored["deletionPending"]
+    assert int(stored["deletionPendingExpiresAt"]) > 0
     assert "unitCampaignId" not in stored
 
 

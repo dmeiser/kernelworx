@@ -22,11 +22,13 @@ write-boundary condition that rejects any concurrent Unit join.
 
 from __future__ import annotations
 
+import time
+import uuid
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Sequence, Set, cast
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, cast
 
 from boto3.dynamodb.conditions import Attr, Key
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from . import (
     inventory_models,
@@ -45,6 +47,11 @@ from .pagination import query_all_items, scan_all_items
 _FINAL_ADMIN_MESSAGE = (
     "Cannot delete this account: it is the last admin of {unit}. Add another Unit admin before deleting the account."
 )
+
+# A deletionPending claim is a lease: it blocks a Unit join only until this
+# many seconds after it was taken, so a Lambda killed mid-cascade cannot
+# fence a Campaign out of joining forever.
+DELETION_CLAIM_TTL_SECONDS = 900
 
 
 @dataclass(frozen=True)
@@ -100,11 +107,18 @@ def list_account_grants(account_id: str) -> List[AccountGrantSnapshot]:
     return snapshots
 
 
-def assert_account_not_final_unit_admin(account_id: str) -> None:
-    """Read-only refusal used before any destructive step of an account cascade."""
-    for snapshot in list_account_grants(account_id):
+def assert_account_not_final_unit_admin(account_id: str) -> List[AccountGrantSnapshot]:
+    """Read-only refusal used before any destructive step of an account cascade.
+
+    Returns the discovered snapshots so the caller can hand them to
+    ``reconcile_account_unit_grants`` instead of paying for a second full
+    discovery scan.
+    """
+    snapshots = list_account_grants(account_id)
+    for snapshot in snapshots:
         if _is_final_admin(snapshot):
             raise AppError(ErrorCode.CONFLICT, _FINAL_ADMIN_MESSAGE.format(unit=_unit_label(snapshot.unit)))
+    return snapshots
 
 
 def _is_final_admin(snapshot: AccountGrantSnapshot) -> bool:
@@ -154,42 +168,67 @@ def _decrement_admin_action(snapshot: AccountGrantSnapshot) -> tuple[str, Dict[s
 
 
 def _revoke_non_final_grant(snapshot: AccountGrantSnapshot) -> None:
-    """Atomically remove one co-admin grant and decrement ``adminCount``."""
-    plan = WritePlan()
-    plan.add(*_revoke_grant_action(snapshot))
-    plan.add(*_decrement_admin_action(snapshot))
-    try:
-        get_dynamodb_client().transact_write_items(TransactItems=cast(Any, plan.transact_items()))
-    except Exception as exc:
-        # A concurrent revocation may have beaten us to the same floor. Re-read:
-        # if the grant is gone the work is done; if the Account is now the last
-        # admin the account deletion must stop rather than orphan the Unit.
-        if unit_auth.read_grant(snapshot.unit_id, bare_account_sub(snapshot.grant["accountId"])) is None:
+    """Atomically remove one co-admin grant and decrement ``adminCount``.
+
+    A benign concurrent Unit update bumps ``version`` and fails the pinned
+    transaction without changing admin status; retry once on the re-read
+    snapshot instead of aborting the whole cascade.
+    """
+    current = snapshot
+    retried = False
+    while True:
+        plan = WritePlan()
+        plan.add(*_revoke_grant_action(current))
+        plan.add(*_decrement_admin_action(current))
+        try:
+            get_dynamodb_client().transact_write_items(TransactItems=cast(Any, plan.transact_items()))
             return
-        current_unit = unit_models.read_unit(snapshot.unit_id)
-        if current_unit is not None:
-            current = AccountGrantSnapshot(
-                unit_id=snapshot.unit_id,
-                unit=current_unit,
-                grant=snapshot.grant,
-                grant_count=len(unit_auth.list_unit_grants(snapshot.unit_id)),
-            )
-            if _is_final_admin(current):
-                raise AppError(ErrorCode.CONFLICT, _FINAL_ADMIN_MESSAGE.format(unit=_unit_label(current.unit))) from exc
-        raise classify_transaction_error(exc, operation="reconcileAccountUnitGrants") from exc
+        except Exception as exc:
+            # A concurrent revocation may have beaten us to the same floor. Re-read:
+            # if the grant is gone the work is done; if the Account is now the last
+            # admin the account deletion must stop rather than orphan the Unit.
+            if unit_auth.read_grant(current.unit_id, bare_account_sub(current.grant["accountId"])) is None:
+                return
+            current_unit = unit_models.read_unit(current.unit_id)
+            if current_unit is not None:
+                refreshed = AccountGrantSnapshot(
+                    unit_id=current.unit_id,
+                    unit=current_unit,
+                    grant=current.grant,
+                    grant_count=len(unit_auth.list_unit_grants(current.unit_id)),
+                )
+                if _is_final_admin(refreshed):
+                    raise AppError(
+                        ErrorCode.CONFLICT, _FINAL_ADMIN_MESSAGE.format(unit=_unit_label(refreshed.unit))
+                    ) from exc
+                if not retried and int(refreshed.unit.get("version") or 1) != int(current.unit.get("version") or 1):
+                    current = refreshed
+                    retried = True
+                    continue
+            raise classify_transaction_error(exc, operation="reconcileAccountUnitGrants") from exc
 
 
-def reconcile_account_unit_grants(account_id: str, logger: Any = None) -> None:
+def reconcile_account_unit_grants(
+    account_id: str,
+    logger: Any = None,
+    known_snapshots: Optional[Sequence[AccountGrantSnapshot]] = None,
+) -> None:
     """Preflight the final-admin invariant, then revoke the Account's grants.
 
     The final-admin pass completes before any write so a refusal leaves every
     grant and Unit untouched. A second authoritative pass catches a grant
     committed while the first pass was revoking; if that grant made the
     Account a sole admin, deletion refuses rather than orphaning the new Unit.
+    ``known_snapshots`` (from a preceding ``assert_account_not_final_unit_admin``
+    in the same cascade) seeds only the first pass; later passes re-discover.
     """
     log = logger or get_logger(__name__)
-    for _ in range(2):
-        snapshots = list_account_grants(account_id)
+    for pass_index in range(2):
+        snapshots = (
+            list(known_snapshots)
+            if pass_index == 0 and known_snapshots is not None
+            else list_account_grants(account_id)
+        )
         if not snapshots:
             return
         for snapshot in snapshots:
@@ -341,15 +380,31 @@ def assert_profile_deletable(profile_id: str, campaigns: Sequence[Mapping[str, A
     _assert_no_credit_history(campaigns)
 
 
-def release_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[str, Any]]) -> None:
+def new_deletion_claim_token() -> str:
+    """Unique owner token for one cascade's ``deletionPending`` claims."""
+    return uuid.uuid4().hex
+
+
+def _claim_is_live(item: Mapping[str, Any], now_epoch: int) -> bool:
+    """True while a stored claim still fences off joins (unexpired token claim)."""
+    if not item.get("deletionPending"):
+        return False
+    expires_at = item.get("deletionPendingExpiresAt")
+    return expires_at is None or int(expires_at) > now_epoch
+
+
+def release_unjoined_campaign_rows(
+    profile_id: str, campaigns: Sequence[Mapping[str, Any]], claim_token: Optional[str] = None
+) -> None:
     """Best-effort rollback of ``deletionPending`` claims after an aborted cascade.
 
-    Only removes the marker from rows that still exist, still carry
-    ``deletionPending = true``, and have not been linked to a Unit Campaign.
-    Errors are logged rather than raised so the original cascade exception
-    always propagates to the caller.
+    Only removes the marker from rows that still exist, still carry this
+    cascade's claim token (the legacy boolean when no token is given), and
+    have not been linked to a Unit Campaign. Errors are logged rather than
+    raised so the original cascade exception always propagates to the caller.
     """
     log = get_logger(__name__)
+    claimed_value: Any = claim_token if claim_token is not None else True
     for campaign in campaigns:
         campaign_id = campaign.get("campaignId")
         if not campaign_id:
@@ -358,7 +413,7 @@ def release_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[
         try:
             tables.campaigns.update_item(
                 Key=key,
-                UpdateExpression="REMOVE #deletionPending",
+                UpdateExpression="REMOVE #deletionPending, #deletionPendingExpiresAt",
                 ConditionExpression=(
                     "attribute_exists(#campaignId) AND #deletionPending = :pending "
                     "AND attribute_not_exists(#unitId) AND attribute_not_exists(#unitCampaignId)"
@@ -366,13 +421,17 @@ def release_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[
                 ExpressionAttributeNames={
                     "#campaignId": "campaignId",
                     "#deletionPending": "deletionPending",
+                    "#deletionPendingExpiresAt": "deletionPendingExpiresAt",
                     "#unitId": "unitId",
                     "#unitCampaignId": "unitCampaignId",
                 },
-                ExpressionAttributeValues={":pending": True},
+                ExpressionAttributeValues={":pending": claimed_value},
             )
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+        except (ClientError, BotoCoreError) as exc:
+            if not (
+                isinstance(exc, ClientError)
+                and exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
+            ):
                 log.warning(
                     "Failed to release deletionPending claim on Scout Campaign",
                     profile_id=profile_id,
@@ -381,23 +440,32 @@ def release_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[
                 )
 
 
-def _campaign_exists_consistent(key: Dict[str, str]) -> bool:
-    """Return True when the Scout Campaign row still exists on a consistent read."""
-    response = tables.campaigns.get_item(Key=key, ProjectionExpression="campaignId", ConsistentRead=True)
-    return "Item" in response
+def _campaign_item_consistent(key: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    """Return the Scout Campaign row on a consistent read, or None when gone."""
+    response = tables.campaigns.get_item(Key=key, ConsistentRead=True)
+    item = response.get("Item")
+    return dict(item) if item else None
 
 
-def claim_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[str, Any]]) -> int:
+def claim_unjoined_campaign_rows(
+    profile_id: str, campaigns: Sequence[Mapping[str, Any]], claim_token: Optional[str] = None
+) -> int:
     """Conditionally mark unjoined Scout Campaigns as pending deletion before destructive work.
 
-    Sets ``deletionPending = true`` only while the row exists and ``unitId`` /
+    Sets ``deletionPending`` to this cascade's unique token (plus an expiry
+    lease) only while the row exists, carries no live claim, and ``unitId`` /
     ``unitCampaignId`` are absent. A join that already committed trips this
     condition (CONFLICT) before any Order, S3 report, or Unit grant is removed;
     a join that arrives afterward fails ``campaign_latest_link_action``'s
-    ``attribute_not_exists`` check on ``deletionPending`` and cancels. Already-
+    check on ``deletionPending`` and cancels until the lease expires. Already-
     deleted rows are skipped instead of resurrected as stubs. If a later row
-    fails, earlier claims are rolled back before raising.
+    fails, earlier claims are rolled back before raising. Callers pass the
+    same token to ``release_unjoined_campaign_rows`` so a concurrent duplicate
+    cascade cannot release another cascade's claim.
     """
+    token = claim_token or new_deletion_claim_token()
+    now_epoch = int(time.time())
+    expires_at = now_epoch + DELETION_CLAIM_TTL_SECONDS
     keys = [
         {"profileId": profile_id, "campaignId": str(campaign["campaignId"])}
         for campaign in campaigns
@@ -409,24 +477,36 @@ def claim_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[st
             try:
                 tables.campaigns.update_item(
                     Key=key,
-                    UpdateExpression="SET #deletionPending = :pending",
+                    UpdateExpression="SET #deletionPending = :pending, #deletionPendingExpiresAt = :expiresAt",
                     ConditionExpression=(
                         "attribute_exists(#campaignId) "
+                        "AND (attribute_not_exists(#deletionPending) OR #deletionPendingExpiresAt < :nowEpoch) "
                         "AND attribute_not_exists(#unitId) AND attribute_not_exists(#unitCampaignId)"
                     ),
                     ExpressionAttributeNames={
                         "#campaignId": "campaignId",
                         "#deletionPending": "deletionPending",
+                        "#deletionPendingExpiresAt": "deletionPendingExpiresAt",
                         "#unitId": "unitId",
                         "#unitCampaignId": "unitCampaignId",
                     },
-                    ExpressionAttributeValues={":pending": True},
+                    ExpressionAttributeValues={":pending": token, ":expiresAt": expires_at, ":nowEpoch": now_epoch},
                 )
                 claimed.append(key)
             except ClientError as exc:
                 if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
-                    if not _campaign_exists_consistent(key):
+                    existing = _campaign_item_consistent(key)
+                    if existing is None:
                         continue
+                    if (
+                        _claim_is_live(existing, int(time.time()))
+                        and not existing.get("unitId")
+                        and not existing.get("unitCampaignId")
+                    ):
+                        raise AppError(
+                            ErrorCode.RESOURCE_BUSY,
+                            "Scout Campaign deletion is already in progress. Please retry shortly.",
+                        ) from exc
                     raise AppError(
                         ErrorCode.CONFLICT,
                         f"Cannot delete this profile: Scout Campaign {key['campaignId']} joined a Unit Campaign "
@@ -439,7 +519,7 @@ def claim_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[st
                 raise
     except Exception:
         if claimed:
-            release_unjoined_campaign_rows(profile_id, claimed)
+            release_unjoined_campaign_rows(profile_id, claimed, claim_token=token)
         raise
     return len(claimed)
 
