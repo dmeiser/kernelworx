@@ -18,6 +18,7 @@ UNIT_PK_PREFIX = "UNIT"
 METADATA_SK = "METADATA"
 GRANT_SK_PREFIX = "GRANT"
 INVITE_PK_PREFIX = "INVITE"
+INVITE_SLOT_SK_PREFIX = "INVITE-SLOT"
 
 UNIT_ROLE_ADMIN = "UNIT_ADMIN"
 
@@ -31,6 +32,7 @@ DEFAULT_COUNCIL_NEED_BASIS = "PHYSICAL_STOCK"
 INVITE_CODE_LENGTH = 16
 INVITE_CODE_ALPHABET = "".join(c for c in ascii_uppercase + digits if c not in "IO01")
 INVITE_TTL_DAYS = 14
+MAX_ACTIVE_UNIT_INVITES = 20
 
 
 MAX_NAME_LENGTH = 100
@@ -56,6 +58,14 @@ def grant_key(unit_id: str, account_id: str) -> Dict[str, str]:
 
 def invite_pk(invite_code: str) -> str:
     return f"{INVITE_PK_PREFIX}#{invite_code}"
+
+
+def invite_slot_sk(slot_index: int) -> str:
+    return f"{INVITE_SLOT_SK_PREFIX}#{slot_index:02d}"
+
+
+def invite_slot_key(unit_id: str, slot_index: int) -> Dict[str, str]:
+    return {"pk": unit_pk(unit_id), "sk": invite_slot_sk(slot_index)}
 
 
 def _invalid(field: str, rule: str) -> AppError:
@@ -202,6 +212,12 @@ def build_grant_item(*, unit_id: Any, account_id: Any, created_by_account_id: An
     }
 
 
+def _validate_invite_slot_index(slot_index: int) -> int:
+    if isinstance(slot_index, bool) or not isinstance(slot_index, int) or not 0 <= slot_index < MAX_ACTIVE_UNIT_INVITES:
+        raise _invalid("slotIndex", f"must be between 0 and {MAX_ACTIVE_UNIT_INVITES - 1}")
+    return slot_index
+
+
 def build_invite_item(
     *,
     invite_code: str,
@@ -209,12 +225,13 @@ def build_invite_item(
     created_by_account_id: str,
     created_at: datetime,
     ttl_days: int = INVITE_TTL_DAYS,
+    slot_index: Optional[int] = None,
 ) -> Dict[str, Any]:
     if not is_valid_invite_code(invite_code):
         raise _invalid("inviteCode", f"must be {INVITE_CODE_LENGTH} characters from the invite alphabet")
     identity = normalize_required_text(unit_id, "unitId", MAX_ID_LENGTH)
     expires_at = created_at + timedelta(days=ttl_days)
-    return {
+    item: Dict[str, Any] = {
         "pk": invite_pk(invite_code),
         "sk": unit_pk(identity),
         "inviteCode": invite_code,
@@ -223,6 +240,25 @@ def build_invite_item(
         "createdAt": created_at.isoformat(),
         "expiresAt": expires_at.isoformat(),
         "expiresAtEpoch": int(expires_at.timestamp()),
+    }
+    if slot_index is not None:
+        item["slotIndex"] = _validate_invite_slot_index(slot_index)
+    return item
+
+
+def build_invite_slot_item(
+    *,
+    unit_id: str,
+    slot_index: int,
+    invite_code: str,
+    expires_at: str,
+    expires_at_epoch: int,
+) -> Dict[str, Any]:
+    return {
+        **invite_slot_key(unit_id, _validate_invite_slot_index(slot_index)),
+        "inviteCode": invite_code,
+        "expiresAt": expires_at,
+        "expiresAtEpoch": expires_at_epoch,
     }
 
 
@@ -283,6 +319,19 @@ def read_invite(invite_code: str) -> Optional[Dict[str, Any]]:
     if not isinstance(item, dict) or not invite_is_active(item):
         return None
     return cast(Dict[str, Any], item)
+
+
+def list_invite_slots(unit_id: str) -> List[Dict[str, Any]]:
+    return list(
+        query_all_items(
+            tables.units,
+            {
+                "KeyConditionExpression": Key("pk").eq(unit_pk(unit_id))
+                & Key("sk").begins_with(f"{INVITE_SLOT_SK_PREFIX}#"),
+                "ConsistentRead": True,
+            },
+        )
+    )
 
 
 def list_active_invites(unit_id: str, *, now: Optional[datetime] = None) -> List[Dict[str, Any]]:

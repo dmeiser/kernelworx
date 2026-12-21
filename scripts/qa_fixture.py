@@ -342,6 +342,8 @@ def _rule_units(item: dict[str, Any], tokens: dict[str, set[str]], subs: set[str
         return "keep", f"grant on lane Unit {unit} names {who}: not a fixture identity"
     if sk == "PAYMENT-CAPACITY":
         return "delete", f"payment-method ceiling counter of lane Unit {unit}"
+    if sk.startswith("INVITE-SLOT#"):
+        return "delete", f"invite slot lease of lane Unit {unit}"
     if sk.startswith("PAYMENT#"):
         created = flat.get("createdByAccountId", "")
         if _owner_ids(created) & subs:

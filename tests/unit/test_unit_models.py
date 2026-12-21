@@ -434,3 +434,16 @@ def test_invite_key_is_unique_per_code(units_table: Any) -> None:
             ExpressionAttributeNames={"#pk": "pk"},
         )
     assert excinfo.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
+
+
+@pytest.mark.parametrize("slot_index", [-1, 20, True, 1.5, "1"])
+def test_invite_slot_index_rejects_out_of_range_values(slot_index: Any) -> None:
+    with pytest.raises(AppError) as excinfo:
+        build_invite_item(
+            invite_code=CODE_ACTIVE,
+            unit_id=PACK_ID,
+            created_by_account_id=AVERY,
+            created_at=CREATED_AT,
+            slot_index=slot_index,
+        )
+    assert excinfo.value.error_code == ErrorCode.INVALID_INPUT

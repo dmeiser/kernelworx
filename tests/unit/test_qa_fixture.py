@@ -1917,6 +1917,12 @@ def test_the_lanes_payment_methods_capacity_counter_and_unit_markers_are_swept(m
             _item(pk=f"UNIT#{_LANE_UNIT}", sk="PAYMENT-CAPACITY", activeCustomCount="3"),
             _item(
                 pk=f"UNIT#{_LANE_UNIT}",
+                sk="INVITE-SLOT#00",
+                inviteCode="AAAAAAAAAAAAAAAA",
+                expiresAtEpoch="2000000000",
+            ),
+            _item(
+                pk=f"UNIT#{_LANE_UNIT}",
                 sk="PAYMENT#Someone else's",
                 paymentMethodId="pm-9",
                 createdByAccountId="ACCOUNT#someone-else",
@@ -1940,6 +1946,7 @@ def test_the_lanes_payment_methods_capacity_counter_and_unit_markers_are_swept(m
 
     assert ("kernelworx-units-ue1-dev", (("pk", f"UNIT#{_LANE_UNIT}"), ("sk", f"PAYMENT#Venmo {_LANE}"))) in deleted
     assert ("kernelworx-units-ue1-dev", (("pk", f"UNIT#{_LANE_UNIT}"), ("sk", "PAYMENT-CAPACITY"))) in deleted
+    assert ("kernelworx-units-ue1-dev", (("pk", f"UNIT#{_LANE_UNIT}"), ("sk", "INVITE-SLOT#00"))) in deleted
     assert (
         "kernelworx-units-ue1-dev",
         (
@@ -1950,6 +1957,7 @@ def test_the_lanes_payment_methods_capacity_counter_and_unit_markers_are_swept(m
     survivors = _survivors(d)
     assert f"kernelworx-units-ue1-dev/UNIT#{_LANE_UNIT}/PAYMENT#Someone else's" in survivors
     assert f"kernelworx-units-ue1-dev/UNIT#{_LANE_UNIT}/PAYMENT-CAPACITY" not in survivors
+    assert f"kernelworx-units-ue1-dev/UNIT#{_LANE_UNIT}/INVITE-SLOT#00" not in survivors
     assert "carries no createdByAccountId naming a fixture identity" in text
     assert "names a lane resource but no fixture identity wrote it" in text
     assert "kept   units" in text
