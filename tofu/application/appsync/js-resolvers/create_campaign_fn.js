@@ -141,7 +141,7 @@ export function request(ctx) {
         util.error('idempotencyKey must be 1-128 safe characters (letters, digits, _ or -)', 'INVALID_INPUT');
     }
     const rawCampaignId = idempotencyKey !== null
-        ? 'IDEM-' + stripIdPrefix(dbProfileId, 'PROFILE#').replace(/#/g, '-') + '-' + idempotencyKey
+        ? 'IDEM-' + stripIdPrefix(dbProfileId, 'PROFILE#').split('#').join('-') + '-' + idempotencyKey
         : util.autoId();
     const campaignId = normalizeIdOrPrefix(rawCampaignId, 'CAMPAIGN#');
     const now = util.time.nowISO8601();
