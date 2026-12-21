@@ -399,3 +399,61 @@ def test_participant_reads_normalize_profile_not_found(monkeypatch: pytest.Monke
         )
     assert signup_exc.value.error_code == ErrorCode.NOT_FOUND
     assert signup_exc.value.message == "Show & Sell not found"
+
+
+def test_opportunities_normalizes_eligible_scope_forbidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        unit_campaign_models,
+        "load_unit_campaign_or_not_found",
+        lambda _cid: {"unitCampaignId": "SUC#other", "unitId": "unit-other"},
+    )
+    def denied(_caller: str, _cid: str) -> list:
+        raise AppError(ErrorCode.FORBIDDEN, "You do not have READ access to profiles x")
+
+    monkeypatch.setattr(participant_data, "_eligible_scout_ids", denied)
+    with pytest.raises(AppError) as exc:
+        participant_data._unit_campaign_opportunities(_event({"unitCampaignId": "SUC#other"}), "caller-1")
+    assert exc.value.error_code == ErrorCode.NOT_FOUND
+    assert exc.value.message == "Unit Campaign not found"
+
+
+def test_my_scout_custody_reraises_unauthorized_for_empty_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        unit_campaign_models,
+        "load_unit_campaign_or_not_found",
+        lambda _cid: {"unitCampaignId": "SUC#other", "unitId": "unit-other"},
+    )
+    with pytest.raises(AppError) as exc:
+        participant_data._my_scout_custody(_event({"unitCampaignId": "SUC#other", "profileId": "profile-1"}), "")
+    assert exc.value.error_code == ErrorCode.UNAUTHORIZED
+
+
+def test_calendar_downstream_loads_and_empty_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        show_and_sell_models,
+        "load_show_and_sell_or_not_found",
+        lambda _eid: {
+            show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE: "SSE#other",
+            show_and_sell_models.UNIT_ID_ATTRIBUTE: "unit-other",
+            show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE: "SUC#other",
+        },
+    )
+    monkeypatch.setattr(unit_auth, "is_unit_admin", lambda _c, _u: True)
+    monkeypatch.setattr(show_and_sell_models, "read_signup", lambda _e, _s, _p: {"slotId": "SLOT#1"})
+    monkeypatch.setattr(
+        show_and_sell_models,
+        "load_slot_or_not_found",
+        lambda _e, _s: (_ for _ in ()).throw(AppError(ErrorCode.NOT_FOUND, "Slot not found for this Show & Sell")),
+    )
+    with pytest.raises(AppError) as exc:
+        participant_data._show_and_sell_signup_calendar_data(
+            _event({"showAndSellId": "SSE#other", "slotId": "SLOT#1", "profileId": "profile-1"}), "caller-1"
+        )
+    assert exc.value.error_code == ErrorCode.NOT_FOUND
+    assert exc.value.message == "Show & Sell not found"
+
+    with pytest.raises(AppError) as anon_exc:
+        participant_data._show_and_sell_signup_calendar_data(
+            _event({"showAndSellId": "SSE#other", "slotId": "SLOT#1", "profileId": "profile-1"}), ""
+        )
+    assert anon_exc.value.error_code == ErrorCode.UNAUTHORIZED
