@@ -197,6 +197,52 @@ describe('telling the two CONFLICTs apart', () => {
     expect(isStaleVersionError(shadowed)).toBe(false);
   });
 
+  it('authorizes subcodes per details slot instead of merging first-wins', () => {
+    const shadowed = {
+      errors: [
+        {
+          message: 'budget exceeded',
+          errorInfo: { errorCode: 'CONFLICT', details: { subcode: 'INTERNAL_DIAGNOSTIC' } },
+          extensions: { details: { subcode: 'OPERATION_TOO_LARGE' } },
+        },
+      ],
+    };
+    expect(isOversizedWriteError(shadowed)).toBe(true);
+    expect(isStaleVersionError(shadowed)).toBe(false);
+  });
+
+  it('finds an authorized pair on a later GraphQL error entry', () => {
+    const multi = {
+      graphQLErrors: [
+        { message: 'generic failure', extensions: { code: 'CONFLICT' } },
+        {
+          message: 'budget exceeded',
+          extensions: { code: 'CONFLICT', details: { subcode: 'OPERATION_TOO_LARGE' } },
+        },
+      ],
+    };
+    expect(isOversizedWriteError(multi)).toBe(true);
+    expect(isStaleVersionError(multi)).toBe(false);
+  });
+
+  it('reads the sentence fallback from a bare carrier message', () => {
+    const bare = {
+      message: 'This request is too large for one atomic write. Split it into smaller independent requests.',
+      extensions: { code: 'CONFLICT' },
+    };
+    expect(isOversizedWriteError(bare)).toBe(true);
+    expect(isStaleVersionError(bare)).toBe(false);
+  });
+
+  it('does not classify a coherent carrier pair as both duplicate and stale', () => {
+    const splitCarrierCodes = {
+      graphQLErrors: [{ message: 'conflict', extensions: { code: 'CONFLICT' } }],
+      extensions: { errorCode: 'INVALID_INPUT', details: { subcode: 'DUPLICATE_UNIT_METADATA' } },
+    };
+    expect(isDuplicateUnitError(splitCarrierCodes)).toBe(true);
+    expect(isStaleVersionError(splitCarrierCodes)).toBe(false);
+  });
+
   it('answers an error that carries a code and no sentence at all', () => {
     expect(isOversizedWriteError({ extensions: { code: 'CONFLICT' } })).toBe(false);
   });

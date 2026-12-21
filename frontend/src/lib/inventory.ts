@@ -1,7 +1,7 @@
 import type { ApolloClient } from '@apollo/client';
 import { GET_INVENTORY_POSITIONS, LIST_UNIT_SCOUT_CAMPAIGN_ORDERS } from './graphql';
 import { claimNextCursor } from './paginationCursor';
-import { graphQLErrorCode } from './units';
+import { graphQLErrorCode, nonStaleConflictCopy } from './units';
 import type {
   GqlDateRangeFilter,
   GqlGetInventoryPositionsQuery,
@@ -133,6 +133,8 @@ const INVENTORY_FAILURE_COPY: Record<string, string> = {
 };
 
 export function describeInventoryFailure(error: unknown, fallback: string): string {
+  const conflictCopy = nonStaleConflictCopy(error);
+  if (conflictCopy) return conflictCopy;
   const coded = INVENTORY_FAILURE_COPY[graphQLErrorCode(error) ?? ''];
   if (coded) return coded;
   return serverMessageOf(error) || fallback;

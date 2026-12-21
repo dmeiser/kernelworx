@@ -1,4 +1,10 @@
-import { graphQLErrorCode, isStaleVersionError, refreshQuery, type WriteIntent } from './units';
+import {
+  graphQLErrorCode,
+  isStaleVersionError,
+  nonStaleConflictCopy,
+  refreshQuery,
+  type WriteIntent,
+} from './units';
 import type {
   GqlAllocationWarning,
   GqlParticipantSignupFieldsFragment,
@@ -641,6 +647,8 @@ const SHOW_AND_SELL_FAILURE_COPY: Record<string, string> = {
 };
 
 export function describeShowAndSellFailure(error: unknown, fallback: string): string {
+  const conflictCopy = nonStaleConflictCopy(error);
+  if (conflictCopy) return conflictCopy;
   const coded = SHOW_AND_SELL_FAILURE_COPY[graphQLErrorCode(error) ?? ''];
   if (coded) return coded;
   return failureMessage(error) || fallback;

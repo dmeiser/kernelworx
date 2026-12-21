@@ -1,4 +1,4 @@
-import { getErrorCode, getErrorMessage, getErrorSubcode } from './api-utils';
+import { AUTHORIZED_SUBCODES, getErrorCode, getErrorMessage, getErrorSubcode } from './api-utils';
 import { claimNextCursor } from './paginationCursor';
 import type { GqlUnit } from '../types/graphql-generated';
 
@@ -23,25 +23,33 @@ export function graphQLErrorCode(error: unknown): string | undefined {
   return getErrorCode(error);
 }
 
+function errorSentence(error: unknown): string {
+  return getErrorMessage(error, '') || String((error as { message?: string } | undefined)?.message ?? '');
+}
+
 export function isDuplicateUnitError(error: unknown): boolean {
   // getErrorSubcode only returns pair-authorized (code, subcode) matches, so a
   // DUPLICATE_UNIT_METADATA here already implies an INVALID_INPUT candidate.
   if (getErrorSubcode(error) === 'DUPLICATE_UNIT_METADATA') {
     return true;
   }
-  return graphQLErrorCode(error) === 'INVALID_INPUT' && /already exists/i.test(getErrorMessage(error, ''));
+  return graphQLErrorCode(error) === 'INVALID_INPUT' && /already exists/i.test(errorSentence(error));
 }
 
 export function isStaleVersionError(error: unknown): boolean {
   return (
-    graphQLErrorCode(error) === 'CONFLICT' && !isOversizedWriteError(error) && !isPaymentMethodTakenError(error)
+    graphQLErrorCode(error) === 'CONFLICT' &&
+    getErrorSubcode(error) === undefined &&
+    !isOversizedWriteError(error) &&
+    !isPaymentMethodTakenError(error)
   );
 }
 
 export function isOversizedWriteError(error: unknown): boolean {
+  // The subcode stands alone: getErrorSubcode already pair-authorizes it per candidate.
   return (
-    graphQLErrorCode(error) === 'CONFLICT' &&
-    (getErrorSubcode(error) === 'OPERATION_TOO_LARGE' || TOO_LARGE_SENTENCE.test(getErrorMessage(error, '')))
+    getErrorSubcode(error) === 'OPERATION_TOO_LARGE' ||
+    (graphQLErrorCode(error) === 'CONFLICT' && TOO_LARGE_SENTENCE.test(errorSentence(error)))
   );
 }
 
@@ -49,14 +57,26 @@ const TOO_LARGE_SENTENCE = /too large for one atomic write/i;
 
 export function isPaymentMethodTakenError(error: unknown): boolean {
   return (
-    graphQLErrorCode(error) === 'CONFLICT' &&
-    (TAKEN_SUBCODES.includes(getErrorSubcode(error) ?? '') || TAKEN_SENTENCE.test(getErrorMessage(error, '')))
+    TAKEN_SUBCODES.includes(getErrorSubcode(error) ?? '') ||
+    (graphQLErrorCode(error) === 'CONFLICT' && TAKEN_SENTENCE.test(errorSentence(error)))
   );
 }
 
-const TAKEN_SUBCODES = ['DUPLICATE_PAYMENT_METHOD_NAME', 'PAYMENT_METHOD_LIMIT_REACHED'];
+const TAKEN_SUBCODES: ReadonlyArray<string> = (AUTHORIZED_SUBCODES['CONFLICT'] ?? []).filter(
+  (subcode) => subcode !== 'OPERATION_TOO_LARGE',
+);
 
 const TAKEN_SENTENCE = /already has (a payment method|\d+ active payment methods)/i;
+
+export function nonStaleConflictCopy(error: unknown): string | undefined {
+  if (isOversizedWriteError(error)) {
+    return 'That was refused because it is too large for a single write. Split it into smaller independent requests and try again.';
+  }
+  if (isPaymentMethodTakenError(error)) {
+    return 'That payment method name is already taken, or the payment-method limit has been reached.';
+  }
+  return undefined;
+}
 
 export const SHOW_SELL_BASE = '/show-sell';
 
