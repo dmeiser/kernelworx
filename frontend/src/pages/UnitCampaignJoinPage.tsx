@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useLazyQuery, useMutation, useQuery } from '@apollo/client/react';
 import { Alert, Box, Button, Card, CardContent, Chip, Stack, TextField, Typography } from '@mui/material';
 import HowToRegIcon from '@mui/icons-material/HowToReg';
@@ -6,9 +7,10 @@ import { GET_UNIT_CAMPAIGN_JOIN_INFO, JOIN_UNIT_CAMPAIGN, LIST_MY_PROFILES, LIST
 import { JoinProfilePicker } from '../components/JoinProfilePicker';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
 import { PageHeader } from '../components/PageHeader';
-import { createWriteIntent, joinableProfiles, refreshQuery } from '../lib/units';
+import { createWriteIntent, joinableProfiles, refreshQuery, scoutReportPath, scoutSignupsPath } from '../lib/units';
 import type {
   GqlGetUnitCampaignJoinInfoQuery,
+  GqlJoinUnitCampaignMutation,
   GqlListMyProfilesQuery,
   GqlListMySharesQuery,
 } from '../types/graphql-generated';
@@ -16,6 +18,8 @@ import type {
 interface JoinedNotice {
   campaignName: string;
   status: string;
+  unitCampaignId: string;
+  profileId: string;
 }
 
 type JoinPreview = NonNullable<GqlGetUnitCampaignJoinInfoQuery['unitCampaignJoinInfo']>;
@@ -152,7 +156,9 @@ const JoinProfileCard: React.FC<{
   const [profileId, setProfileId] = useState('');
   const [error, setError] = useState<string | null>(null);
   const intent = useRef(createWriteIntent());
-  const [joinCampaign, { loading }] = useMutation(JOIN_UNIT_CAMPAIGN);
+  const [joinCampaign, { loading }] = useMutation<GqlJoinUnitCampaignMutation>(JOIN_UNIT_CAMPAIGN, {
+    refetchQueries: ['ListScoutCampaignJoins'],
+  });
 
   if (!preview || joined) return null;
 
@@ -169,7 +175,7 @@ const JoinProfileCard: React.FC<{
         variables: { input: { joinCode, campaignId, idempotency: { idempotencyKey } } },
       });
       intent.current.reset();
-      onJoined({ campaignName: preview.campaignName, status: readMembershipStatus(result) });
+      onJoined({ campaignName: preview.campaignName, ...readMembership(result) });
       await refreshQuery(onProfileUsed);
     } catch (mutationError) {
       setError((mutationError as Error).message || 'You could not join this campaign.');
@@ -208,8 +214,32 @@ const JoinedNoticeAlert: React.FC<{ notice: JoinedNotice | null }> = ({ notice }
   if (!notice) return null;
   return (
     <Alert severity="success" data-testid="join-success">
-      {joinedMessage(notice)}
+      <Stack spacing={1.5}>
+        <Typography>{joinedMessage(notice)}</Typography>
+        <JoinedNoticeLinks notice={notice} />
+      </Stack>
     </Alert>
+  );
+};
+
+const JoinedNoticeLinks: React.FC<{ notice: JoinedNotice }> = ({ notice }) => {
+  const signupsTo = scoutSignupsPath({ unitCampaignId: notice.unitCampaignId, profileId: notice.profileId || undefined });
+  if (!signupsTo || notice.status !== 'ACTIVE') return null;
+  return (
+    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+      <Button component={Link} to={signupsTo} variant="contained" size="small" data-testid="join-success-signups">
+        View Show &amp; Sell signups
+      </Button>
+      <Button
+        component={Link}
+        to={scoutReportPath({ unitCampaignId: notice.unitCampaignId, profileId: notice.profileId || undefined })}
+        variant="outlined"
+        size="small"
+        data-testid="join-success-report"
+      >
+        My Scout report
+      </Button>
+    </Stack>
   );
 };
 
@@ -222,8 +252,16 @@ function campaignIdForProfile(profiles: ScoutProfile[], profileId: string): stri
   return profiles.find((profile) => profile.profileId === profileId)?.latestCampaign?.campaignId;
 }
 
-function readMembershipStatus(result: unknown): string {
-  const status = (result as { data?: { joinUnitCampaign?: { status?: string } } } | undefined)?.data?.joinUnitCampaign
-    ?.status;
-  return status ?? 'ACTIVE';
+function readMembership(result: { data?: GqlJoinUnitCampaignMutation | null }): {
+  status: string;
+  unitCampaignId: string;
+  profileId: string;
+} {
+  const membership = result.data?.joinUnitCampaign;
+  if (!membership) return { status: 'ACTIVE', unitCampaignId: '', profileId: '' };
+  return {
+    status: membership.status ?? 'ACTIVE',
+    unitCampaignId: membership.unitCampaignId,
+    profileId: membership.profileId,
+  };
 }

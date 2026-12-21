@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, CardContent, Chip, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import {
@@ -29,7 +29,14 @@ import {
 import { buildInvite, downloadInvite, inviteFileName } from '../lib/reportIcs';
 import { legacyConnectionFetcher } from '../lib/legacyConnection';
 import { loadReportDataset } from '../lib/reportLoader';
-import { createWriteIntent, joinableProfiles, refreshQuery, SHOW_SELL_BASE } from '../lib/units';
+import {
+  createWriteIntent,
+  isIdentityComplete,
+  isIdentitySettled,
+  joinableProfiles,
+  refreshQuery,
+  scoutReportPath,
+} from '../lib/units';
 import { ConnectionRestNotice } from '../components/ConnectionRestNotice';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
@@ -63,9 +70,13 @@ const OPPORTUNITY_VARIABLES = (unitCampaignId: string, includePast: boolean) => 
   page: { limit: SHOW_AND_SELL_PAGE_SIZE },
 });
 
-function chosenOf(picked: string | null, options: readonly Profile[]): string {
-  if (picked !== null) return picked;
-  return options[0]?.profileId ?? '';
+function matchedOption(options: readonly Profile[], requested: string | null): string | null {
+  if (!requested) return null;
+  return options.some((option) => option.profileId === requested) ? requested : null;
+}
+
+function chosenOf(options: readonly Profile[], requested: string | null): string {
+  return matchedOption(options, requested) ?? options[0]?.profileId ?? '';
 }
 
 function scoutCampaignOf(campaigns: readonly ScoutCampaignJoin[], unitCampaignId: string): string | null {
@@ -173,7 +184,9 @@ export const ShowSellOpportunitiesPage: React.FC = () => {
     () => joinableProfiles(profiles.data?.listMyProfiles.profiles ?? [], shares.data?.listMyShares ?? []),
     [profiles.data, shares.data],
   );
-  if (profiles.loading && !profiles.data) return <LoadingState />;
+  if (!isIdentitySettled(profiles, shares)) return <LoadingState />;
+  if (!isIdentityComplete(profiles, shares))
+    return <ErrorAlert message="Your Scout profiles could not be read, so signups cannot be shown yet." />;
   return <ScoutWorkspace options={options} unitCampaignId={unitCampaignId} profiles={profiles} shares={shares} />;
 };
 
@@ -184,8 +197,18 @@ const ScoutWorkspace: React.FC<{
   shares: { data?: GqlListMySharesQuery };
 }> = ({ options, unitCampaignId, profiles, shares }) => {
   const client = useApolloClient();
-  const [picked, setPicked] = useState<string | null>(null);
-  const profileId = chosenOf(picked, options);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const profileId = chosenOf(options, searchParams.get('profile'));
+  const onPick = (nextProfileId: string) => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set('profile', nextProfileId);
+        return next;
+      },
+      { replace: true },
+    );
+  };
 
   const joins = useQuery<GqlListScoutCampaignJoinsQuery>(LIST_SCOUT_CAMPAIGN_JOINS, {
     variables: { profileId },
@@ -286,10 +309,10 @@ const ScoutWorkspace: React.FC<{
         subtitle="The events this campaign is offering your Scouts, and the places they hold"
       />
       <Box sx={{ mb: 3, display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
-        <ProfilePicker options={options} value={profileId} onPick={setPicked} />
+        <ProfilePicker options={options} value={profileId} onPick={onPick} />
         <Button
           component={Link}
-          to={`${SHOW_SELL_BASE}/campaigns/${unitCampaignId}/scout-report/${encodeURIComponent(profileId)}`}
+          to={scoutReportPath({ unitCampaignId, profileId })}
           variant="outlined"
           disabled={profileId === ''}
           data-testid="scout-report-link"

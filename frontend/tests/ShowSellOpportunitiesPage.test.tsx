@@ -4,7 +4,7 @@ import { waitFor } from '@testing-library/react';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { GraphQLError, print } from 'graphql';
 import { ShowSellOpportunitiesPage } from '../src/pages/ShowSellOpportunitiesPage';
 import {
@@ -309,10 +309,10 @@ function scoutViewQuery(showAndSellId: string, profileId: string, event: unknown
   };
 }
 
-function renderPage(mocks: unknown[]) {
+function renderPage(mocks: unknown[], search = '') {
   render(
     <MockedProvider mocks={withScoutViews(mocks as Mock[]) as never}>
-      <MemoryRouter initialEntries={[`/show-sell/${UC_URL()}`]}>
+      <MemoryRouter initialEntries={[`/show-sell/${UC_URL()}${search}`]}>
         <Routes>
           <Route path="/show-sell/:unitCampaignId" element={<ShowSellOpportunitiesPage />} />
         </Routes>
@@ -1125,5 +1125,99 @@ describe('ShowSellOpportunitiesPage', () => {
       await screen.findByText('Could not load all campaigns for this Scout, so signup eligibility could not be checked.'),
     ).toBeInTheDocument();
     expect(screen.queryByTestId('not-on-roster')).not.toBeInTheDocument();
+  });
+
+  it('seeds the Scout picker from a valid ?profile= query param and lets the user override it', async () => {
+    const user = userEvent.setup();
+    renderPage(
+      [
+        profilesQuery([profileFixture()]),
+        sharesQuery([shareFixture({ profileId: SHARED, sellerName: 'Shared Scout', permissions: ['WRITE'] })]),
+        joinsQuery(SHARED, [campaignJoin()]),
+        joinsQuery(AVERY, [campaignJoin()]),
+        commitmentsQuery(SHARED, []),
+        commitmentsQuery(AVERY, []),
+        opportunitiesQuery([]),
+      ],
+      `?profile=${encodeURIComponent(SHARED)}`,
+    );
+
+    const picker = await screen.findByTestId('profile-picker');
+    expect(picker).toHaveTextContent('Shared Scout');
+    expect(screen.getByTestId('scout-report-link')).toHaveAttribute(
+      'href',
+      `/show-sell/campaigns/${UC_URL()}/scout-report/${encodeURIComponent(SHARED)}`,
+    );
+
+    await user.click(await findOption('profile-picker', 'Avery Scout', user));
+    expect(picker).toHaveTextContent('Avery Scout');
+    expect(screen.getByTestId('scout-report-link')).toHaveAttribute(
+      'href',
+      `/show-sell/campaigns/${UC_URL()}/scout-report/${encodeURIComponent(AVERY)}`,
+    );
+  });
+
+  it('follows a later ?profile= navigation after a manual picker change', async () => {
+    const user = userEvent.setup();
+    render(
+      <MockedProvider
+        mocks={
+          withScoutViews([
+            profilesQuery([profileFixture()]),
+            sharesQuery([shareFixture({ profileId: SHARED, sellerName: 'Shared Scout', permissions: ['WRITE'] })]),
+            joinsQuery(AVERY, [campaignJoin()]),
+            joinsQuery(SHARED, [campaignJoin()]),
+            commitmentsQuery(AVERY, []),
+            commitmentsQuery(SHARED, []),
+            opportunitiesQuery([]),
+          ] as Mock[]) as never
+        }
+      >
+        <MemoryRouter initialEntries={[`/show-sell/${UC_URL()}?profile=${encodeURIComponent(SHARED)}`]}>
+          <Routes>
+            <Route path="/show-sell/:unitCampaignId" element={<ShowSellOpportunitiesPage />} />
+          </Routes>
+          <Link to={`/show-sell/${UC_URL()}?profile=${encodeURIComponent(SHARED)}`} data-testid="nav-to-shared">
+            go to shared
+          </Link>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    const picker = await screen.findByTestId('profile-picker');
+    expect(picker).toHaveTextContent('Shared Scout');
+
+    await user.click(await findOption('profile-picker', 'Avery Scout', user));
+    expect(picker).toHaveTextContent('Avery Scout');
+
+    await user.click(screen.getByTestId('nav-to-shared'));
+    expect(picker).toHaveTextContent('Shared Scout');
+  });
+
+  it('shows a load failure instead of the roster workspace when identity reads error without data', async () => {
+    renderPage([
+      { request: { query: LIST_MY_PROFILES }, error: new Error('the profile service is down') },
+      sharesQuery([]),
+    ]);
+
+    expect(await screen.findByText('Your Scout profiles could not be read, so signups cannot be shown yet.')).toBeInTheDocument();
+    expect(screen.queryByTestId('profile-picker')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('not-on-roster')).not.toBeInTheDocument();
+  });
+
+  it('falls back to the first joinable profile when ?profile= does not match any option', async () => {
+    renderPage(
+      [
+        profilesQuery([profileFixture()]),
+        sharesQuery([shareFixture({ profileId: SHARED, sellerName: 'Shared Scout', permissions: ['WRITE'] })]),
+        joinsQuery(AVERY, [campaignJoin()]),
+        commitmentsQuery(AVERY, []),
+        opportunitiesQuery([]),
+      ],
+      `?profile=${encodeURIComponent('PROFILE#unknown')}`,
+    );
+
+    const picker = await screen.findByTestId('profile-picker');
+    expect(picker).toHaveTextContent('Avery Scout');
   });
 });
