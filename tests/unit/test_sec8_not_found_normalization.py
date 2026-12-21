@@ -457,3 +457,62 @@ def test_calendar_downstream_loads_and_empty_caller(monkeypatch: pytest.MonkeyPa
             _event({"showAndSellId": "SSE#other", "slotId": "SLOT#1", "profileId": "profile-1"}), ""
         )
     assert anon_exc.value.error_code == ErrorCode.UNAUTHORIZED
+
+
+def test_opportunities_reraises_other_codes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        unit_campaign_models,
+        "load_unit_campaign_or_not_found",
+        lambda _cid: {"unitCampaignId": "SUC#other", "unitId": "unit-other"},
+    )
+    monkeypatch.setattr(
+        participant_data,
+        "_eligible_scout_ids",
+        lambda _c, _cid: (_ for _ in ()).throw(AppError(ErrorCode.UNAUTHORIZED, "A signed-in account is required")),
+    )
+    with pytest.raises(AppError) as exc:
+        participant_data._unit_campaign_opportunities(_event({"unitCampaignId": "SUC#other"}), "caller-1")
+    assert exc.value.error_code == ErrorCode.UNAUTHORIZED
+
+
+def test_calendar_reraises_other_profile_codes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        show_and_sell_models,
+        "load_show_and_sell_or_not_found",
+        lambda _eid: {
+            show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE: "SSE#other",
+            show_and_sell_models.UNIT_ID_ATTRIBUTE: "unit-other",
+        },
+    )
+    monkeypatch.setattr(unit_auth, "is_unit_admin", lambda _c, _u: False)
+    monkeypatch.setattr(
+        participant_data,
+        "require_profile_access",
+        lambda _c, _p, _perm: (_ for _ in ()).throw(AppError(ErrorCode.INTERNAL_ERROR, "boom")),
+    )
+    with pytest.raises(AppError) as exc:
+        participant_data._show_and_sell_signup_calendar_data(
+            _event({"showAndSellId": "SSE#other", "slotId": "SLOT#1", "profileId": "profile-1"}), "caller-1"
+        )
+    assert exc.value.error_code == ErrorCode.INTERNAL_ERROR
+
+
+def test_create_show_and_sell_orphan_unit_normalized(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(show_and_sell_operations, "_require_input", lambda _e: {"unitCampaignId": "SUC#other"})
+    monkeypatch.setattr(show_and_sell_operations, "_idempotency_key", lambda _p: "key-1")
+    monkeypatch.setattr(show_and_sell_operations, "_fingerprint", lambda _p: "fp-1")
+    monkeypatch.setattr(show_and_sell_operations, "_resource_id", lambda _p, _n: "SUC#other")
+    monkeypatch.setattr(
+        unit_campaign_models,
+        "load_unit_campaign_or_not_found",
+        lambda _cid: {"unitCampaignId": "SUC#other", "unitId": "unit-gone"},
+    )
+    monkeypatch.setattr(
+        show_and_sell_operations.unit_models,
+        "load_unit_or_not_found",
+        lambda _uid: (_ for _ in ()).throw(AppError(ErrorCode.NOT_FOUND, "Unit not found")),
+    )
+    with pytest.raises(AppError) as exc:
+        show_and_sell_operations._create_show_and_sell({"arguments": {}}, "caller-1")
+    assert exc.value.error_code == ErrorCode.NOT_FOUND
+    assert exc.value.message == "Unit Campaign not found"
