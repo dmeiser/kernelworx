@@ -329,7 +329,7 @@ def test_the_participant_door_admits_the_scout_and_the_share_holder_only(
 
     before = _stage_state(inventory_table, tables.orders, tables.order_fulfillments)
     for caller in ("Blake", "Riley", "Emery"):
-        assert_is_error(_call(MY_SCOUT_CUSTODY_FIELD, _persona_identity(caller)), "FORBIDDEN")
+        assert_is_error(_call(MY_SCOUT_CUSTODY_FIELD, _persona_identity(caller)), "NOT_FOUND")
     assert _stage_state(inventory_table, tables.orders, tables.order_fulfillments) == before
 
 
@@ -365,7 +365,7 @@ def test_the_app_wide_admin_group_is_not_a_unit_grant(stage_two: Dict[str, Any],
 
 
 def test_the_app_wide_admin_group_is_not_a_profile_permission(stage_two: Dict[str, Any]) -> None:
-    assert_is_error(_call(MY_SCOUT_CUSTODY_FIELD, _persona_identity("Riley", groups=["ADMIN"])), "FORBIDDEN")
+    assert_is_error(_call(MY_SCOUT_CUSTODY_FIELD, _persona_identity("Riley", groups=["ADMIN"])), "NOT_FOUND")
 
 
 @pytest.mark.parametrize("field", STAGE_TWO_FIELDS, ids=list(STAGE_TWO_FIELDS))
@@ -385,7 +385,7 @@ def test_a_read_only_share_holder_reads_the_scout_they_hold_and_writes_nothing(
     )
     assert [(row["profileId"], row["withScoutQty"]) for row in rows] == [(str(PROFILES["Avery"]["profileId"]), 2)]
 
-    assert_is_error(_call(MY_SCOUT_CUSTODY_FIELD, _persona_identity("Riley")), "FORBIDDEN")
+    assert_is_error(_call(MY_SCOUT_CUSTODY_FIELD, _persona_identity("Riley")), "NOT_FOUND")
 
     before = _rows(inventory_table)
     for field in WRITING_FIELDS:

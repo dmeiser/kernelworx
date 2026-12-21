@@ -1380,12 +1380,12 @@ def test_inv_q_05_02_a_share_holder_cannot_read_another_scout(world: Dict[str, A
     _seed_custody(inventory_table, profile_id=_profile("Avery"), with_scout_qty=2)
     _seed_custody(inventory_table, profile_id=_profile("Blake"), with_scout_qty=7)
 
-    refused = assert_is_error(_my_custody("Riley", profile_id=_profile("Blake")), "FORBIDDEN")
-    assert "READ" in refused["message"]
+    refused = assert_is_error(_my_custody("Riley", profile_id=_profile("Blake")), "NOT_FOUND")
+    assert refused["message"] == "Unit Campaign not found"
     assert _ok(_my_custody("Riley", profile_id=_profile("Avery")))[0]["withScoutQty"] == 2
 
     assert _ok(_my_custody("Devon", profile_id=DEVON_PROFILE)) == []
-    assert_is_error(_my_custody("Devon", profile_id=_profile("Blake")), "FORBIDDEN")
+    assert_is_error(_my_custody("Devon", profile_id=_profile("Blake")), "NOT_FOUND")
 
 
 def test_inv_q_05_03_a_unit_admin_reads_only_their_own_campaigns_scouts(
@@ -1399,7 +1399,7 @@ def test_inv_q_05_03_a_unit_admin_reads_only_their_own_campaigns_scouts(
         item["withScoutQty"] for item in _ok(_my_custody("Avery", campaign=OTHER_CAMPAIGN, profile_id=EMERY_PROFILE))
     ] == [3]
 
-    assert_is_error(_my_custody("Riley", profile_id=DEVON_PROFILE), "FORBIDDEN")
+    assert_is_error(_my_custody("Riley", profile_id=DEVON_PROFILE), "NOT_FOUND")
     assert_is_error(
         _call(MY_SCOUT_CUSTODY_FIELD, None, arguments={"unitCampaignId": CAMPAIGN, "profileId": DEVON_PROFILE}),
         "UNAUTHORIZED",
@@ -1416,7 +1416,7 @@ def test_inv_q_05_04_a_revoked_share_stops_the_read_the_day_it_is_revoked(
     share = next(row for row in world["shares"] if row["profileId"] == _profile("Avery"))
     shares_table.delete_item(Key={"profileId": share["profileId"], "targetAccountId": share["targetAccountId"]})
 
-    assert_is_error(_my_custody("Riley", profile_id=_profile("Avery")), "FORBIDDEN")
+    assert_is_error(_my_custody("Riley", profile_id=_profile("Avery")), "NOT_FOUND")
 
 
 def test_inv_q_05_05_a_participant_read_reconciles_to_the_stored_rows(
