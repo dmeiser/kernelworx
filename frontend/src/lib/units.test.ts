@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { GraphQLError } from 'graphql';
-import { isOversizedWriteError, isStaleVersionError } from './units';
+import { isIdentityComplete, isIdentitySettled, isOversizedWriteError, isStaleVersionError } from './units';
 
 describe('telling the two CONFLICTs apart', () => {
   it('reads the oversized-write subcode where the server carries it', () => {
@@ -32,5 +32,20 @@ describe('telling the two CONFLICTs apart', () => {
 
   it('answers an error that carries a code and no sentence at all', () => {
     expect(isOversizedWriteError({ extensions: { code: 'CONFLICT' } })).toBe(false);
+  });
+});
+
+describe('identity settled/complete matrix', () => {
+  const settled = { loading: false, data: {} };
+  it('is unsettled while loading without data, settled with cached data', () => {
+    expect(isIdentitySettled({ loading: true }, settled)).toBe(false);
+    expect(isIdentitySettled({ loading: true, data: {} }, settled)).toBe(true);
+    expect(isIdentitySettled(settled, settled)).toBe(true);
+  });
+  it('is incomplete only on error without data', () => {
+    expect(isIdentityComplete({ loading: false, error: new Error('x') }, settled)).toBe(false);
+    expect(isIdentityComplete({ loading: false, error: new Error('x'), data: {} }, settled)).toBe(true);
+    expect(isIdentityComplete(settled, { loading: false, error: new Error('x'), data: {} })).toBe(true);
+    expect(isIdentityComplete(settled, settled)).toBe(true);
   });
 });

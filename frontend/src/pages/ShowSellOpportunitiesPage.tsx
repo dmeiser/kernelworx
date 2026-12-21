@@ -29,7 +29,14 @@ import {
 import { buildInvite, downloadInvite, inviteFileName } from '../lib/reportIcs';
 import { legacyConnectionFetcher } from '../lib/legacyConnection';
 import { loadReportDataset } from '../lib/reportLoader';
-import { createWriteIntent, isIdentitySettled, joinableProfiles, refreshQuery, scoutReportPath } from '../lib/units';
+import {
+  createWriteIntent,
+  isIdentityComplete,
+  isIdentitySettled,
+  joinableProfiles,
+  refreshQuery,
+  scoutReportPath,
+} from '../lib/units';
 import { ConnectionRestNotice } from '../components/ConnectionRestNotice';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
@@ -178,6 +185,8 @@ export const ShowSellOpportunitiesPage: React.FC = () => {
     [profiles.data, shares.data],
   );
   if (!isIdentitySettled(profiles, shares)) return <LoadingState />;
+  if (!isIdentityComplete(profiles, shares))
+    return <ErrorAlert message="Your Scout profiles could not be read, so signups cannot be shown yet." />;
   return <ScoutWorkspace options={options} unitCampaignId={unitCampaignId} profiles={profiles} shares={shares} />;
 };
 

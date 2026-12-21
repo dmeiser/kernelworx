@@ -1,6 +1,6 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { useQuery } from '@apollo/client/react';
+import { useApolloClient, useQuery } from '@apollo/client/react';
 import {
   AppBar,
   Box,
@@ -33,12 +33,15 @@ import GroupWorkIcon from '@mui/icons-material/GroupWork';
 import EventAvailableIcon from '@mui/icons-material/EventAvailable';
 import { useAuth } from '../contexts/AuthContext';
 import {
+  isIdentityComplete,
   isIdentitySettled,
   joinableProfiles,
   scoutReportPath,
   scoutSignupsPath,
   SHOW_SELL_BASE,
 } from '../lib/units';
+import { legacyConnectionFetcher } from '../lib/legacyConnection';
+import { loadReportDataset } from '../lib/reportLoader';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
 import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES, LIST_SCOUT_CAMPAIGN_JOINS } from '../lib/graphql';
@@ -393,19 +396,100 @@ function incomingCampaignsOf(data: GqlListScoutCampaignJoinsQuery | undefined): 
   return data?.listCampaignsByProfile?.campaigns ?? null;
 }
 
+type ApolloClient = ReturnType<typeof useApolloClient>;
+
+type JoinRestState = {
+  profileId: string;
+  campaigns: CampaignJoin[];
+  loading: boolean;
+  failed: boolean;
+};
+
+// Drains listCampaignsByProfile.nextToken pages (same pattern as
+// ShowSellOpportunitiesPage.useCompleteScoutCampaignJoins) so a join on
+// page 2+ still yields sidebar navigation.
+function drainObserverJoins(
+  client: ApolloClient,
+  profileId: string,
+  firstCampaigns: readonly CampaignJoin[],
+  nextToken: string,
+  signal: AbortSignal,
+): Promise<CampaignJoin[]> {
+  const fetchPage = legacyConnectionFetcher<CampaignJoin>({
+    client,
+    query: LIST_SCOUT_CAMPAIGN_JOINS,
+    rootField: 'listCampaignsByProfile',
+    rowsField: 'campaigns',
+    variables: { profileId },
+    signal,
+  });
+  return loadReportDataset(fetchPage, {
+    limit: 100,
+    signal,
+    identity: (row) => row.campaignId,
+    retry: { attempts: 1 },
+    resume: { cursor: nextToken, pages: 1, rows: [...firstCampaigns] },
+  }).then((dataset) => dataset.rows);
+}
+
+// Stale-on-error policy: while a joins refetch/drain is loading, the
+// first-page (or already-drained) campaigns stay visible, but a failed
+// joins read (entry.error) is excluded from navigation by activeJoinsOf,
+// so failures are never masked as active joins.
+function nextTokenOf(data: GqlListScoutCampaignJoinsQuery | undefined): string | null {
+  return data?.listCampaignsByProfile?.nextToken ?? null;
+}
+
+function restCampaigns(rest: JoinRestState, first: readonly CampaignJoin[] | null): readonly CampaignJoin[] | null {
+  return rest.campaigns.length > 0 ? rest.campaigns : first;
+}
+
+function observerCampaigns(
+  data: GqlListScoutCampaignJoinsQuery | undefined,
+  rest: JoinRestState,
+  profileId: string,
+): { campaigns: readonly CampaignJoin[] | null; loadingRest: boolean; failedRest: boolean } {
+  const firstCampaigns = incomingCampaignsOf(data);
+  if (!nextTokenOf(data)) return { campaigns: firstCampaigns, loadingRest: false, failedRest: false };
+  if (rest.profileId !== profileId) return { campaigns: firstCampaigns, loadingRest: true, failedRest: false };
+  return { campaigns: restCampaigns(rest, firstCampaigns), loadingRest: rest.loading, failedRest: rest.failed };
+}
+
 const ProfileJoinObserver: React.FC<{
   profileId: string;
   onResolved: (profileId: string, campaigns: readonly CampaignJoin[] | null, loading: boolean, error: boolean) => void;
 }> = ({ profileId, onResolved }) => {
+  const client = useApolloClient();
   const { data, loading, error } = useQuery<GqlListScoutCampaignJoinsQuery>(LIST_SCOUT_CAMPAIGN_JOINS, {
     variables: { profileId, limit: 100 },
   });
-  const lastGoodRef = React.useRef<readonly CampaignJoin[] | null>(null);
+  const firstCampaigns = React.useMemo(() => incomingCampaignsOf(data) ?? [], [data]);
+  const nextToken = data?.listCampaignsByProfile?.nextToken ?? null;
+  const [rest, setRest] = React.useState<JoinRestState>({ profileId, campaigns: [], loading: false, failed: false });
   React.useEffect(() => {
-    const incoming = incomingCampaignsOf(data);
-    if (incoming) lastGoodRef.current = incoming;
-    onResolved(profileId, lastGoodRef.current, loading, Boolean(error));
-  }, [profileId, data, loading, error, onResolved]);
+    if (!nextToken) return undefined;
+    const controller = new AbortController();
+    let active = true;
+    setRest({ profileId, campaigns: [], loading: true, failed: false });
+    void drainObserverJoins(client, profileId, firstCampaigns, nextToken, controller.signal)
+      .then((campaigns) => {
+        if (active) setRest({ profileId, campaigns, loading: false, failed: false });
+      })
+      .catch(() => {
+        if (active) setRest({ profileId, campaigns: [], loading: false, failed: true });
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [client, firstCampaigns, nextToken, profileId]);
+  const resolved = React.useMemo(
+    () => observerCampaigns(data, rest, profileId),
+    [data, rest, profileId],
+  );
+  React.useEffect(() => {
+    onResolved(profileId, resolved.campaigns, loading || resolved.loadingRest, Boolean(error) || resolved.failedRest);
+  }, [profileId, resolved, loading, error, onResolved]);
   return null;
 };
 
@@ -430,8 +514,10 @@ function allReportableProfileIds(
   return [...new Set([...ownProfiles.map((p) => p.profileId), ...shares.map((s) => s.profileId)])];
 }
 
+// Invariant: JoinedGroup.unitCampaignId is guaranteed non-empty because
+// activeJoinsOf filters falsy unitCampaignId values before grouping.
 function activeJoinsOf(entry: JoinEntry | undefined): readonly CampaignJoin[] {
-  if (!entry || !entry.campaigns) return [];
+  if (!entry || entry.error || !entry.campaigns) return [];
   return entry.campaigns.filter((campaign) => Boolean(campaign.unitCampaignId) && campaign.isActive);
 }
 
@@ -492,13 +578,19 @@ function toSignupsNavItems(groups: readonly JoinedGroup[]): ScoutSignupsNavItem[
   });
 }
 
+// Agrees with activeJoinsOf: a failed joins read falls back to the
+// unscoped report for this profile rather than a possibly stale scope.
+function needsUnscopedReport(joinable: boolean, entry: JoinEntry | undefined): boolean {
+  return !joinable || Boolean(entry?.error);
+}
+
 function singleProfileReportPath(
   profileId: string,
   joinable: boolean,
   entry: JoinEntry | undefined,
   unitCampaignId: string | null,
 ): string | null {
-  if (!joinable) return scoutReportPath({ profileId });
+  if (needsUnscopedReport(joinable, entry)) return scoutReportPath({ profileId });
   if (!entry || (entry.loading && !entry.campaigns)) return null;
   return scoutReportPath({ unitCampaignId, profileId });
 }
@@ -532,13 +624,11 @@ function isSameJoinEntry(
   return existing.campaigns === campaigns && existing.loading === loading && existing.error === error;
 }
 
-function isIdentityComplete(
-  profiles: { error?: unknown; data?: GqlListMyProfilesQuery },
-  shares: { error?: unknown; data?: GqlListMySharesQuery },
-): boolean {
-  return !(profiles.error && !profiles.data) && !(shares.error && !shares.data);
-}
-
+// Best-effort partial navigation is intentional: when one identity source
+// fails without cached data, rows from the other source still drive
+// navigation (e.g. owned signups survive a shares failure), except the
+// single-profile report fast path, which isIdentityComplete gates to the
+// generic picker route. Cached rows are kept on revalidation errors.
 function usableIdentityRows(
   profiles: { data?: GqlListMyProfilesQuery },
   shares: { data?: GqlListMySharesQuery },

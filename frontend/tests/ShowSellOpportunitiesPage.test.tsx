@@ -1194,6 +1194,17 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(picker).toHaveTextContent('Shared Scout');
   });
 
+  it('shows a load failure instead of the roster workspace when identity reads error without data', async () => {
+    renderPage([
+      { request: { query: LIST_MY_PROFILES }, error: new Error('the profile service is down') },
+      sharesQuery([]),
+    ]);
+
+    expect(await screen.findByText('Your Scout profiles could not be read, so signups cannot be shown yet.')).toBeInTheDocument();
+    expect(screen.queryByTestId('profile-picker')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('not-on-roster')).not.toBeInTheDocument();
+  });
+
   it('falls back to the first joinable profile when ?profile= does not match any option', async () => {
     renderPage(
       [

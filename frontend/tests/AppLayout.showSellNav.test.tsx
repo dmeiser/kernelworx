@@ -82,6 +82,13 @@ function joinsMock(profileId: string, campaigns: unknown[]) {
   };
 }
 
+function joinsPage2(profileId: string, campaigns: unknown[]) {
+  return {
+    request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId, limit: 100, nextToken: 'PAGE2' } },
+    result: { data: { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns, nextToken: null } } },
+  };
+}
+
 describe('AppLayout Show & Sell navigation', () => {
   it('offers Units and the join screen to an account with no preview group, and hides Scout links when no profile exists', async () => {
     renderLayout([profilesMock([]), sharesMock()]);
@@ -348,5 +355,87 @@ describe('AppLayout Show & Sell navigation', () => {
 
     expect(await screen.findByTestId('nav-scout-signups-UNITCAMP#alpha')).toHaveTextContent('Unit Campaign signups');
     expect(await screen.findByTestId('nav-scout-signups-UNITCAMP#same')).toHaveTextContent('Shared Pack Fall signups');
+  });
+
+  it('drains joins page 2 so an active join beyond page 1 yields signups nav', async () => {
+    renderLayout([
+      profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
+      sharesMock(),
+      {
+        request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon', limit: 100 } },
+        result: {
+          data: {
+            listCampaignsByProfile: {
+              __typename: 'CampaignConnection',
+              campaigns: [
+                {
+                  __typename: 'Campaign',
+                  campaignId: 'CAMPAIGN#old',
+                  campaignName: 'Old 2024',
+                  campaignYear: 2024,
+                  isActive: true,
+                  unitCampaignId: null,
+                },
+              ],
+              nextToken: 'PAGE2',
+            },
+          },
+        },
+      },
+      joinsPage2('PROFILE#devon', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#devon',
+          campaignName: 'Devon 2026',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#pack-3149-fall',
+        },
+      ]),
+    ]);
+
+    await userEvent.setup().click(await screen.findByTestId('nav-scout-signups'));
+    expect(navigate).toHaveBeenCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/opportunities?profile=PROFILE%23devon',
+    );
+  });
+
+  it('shows no signups nav and unscoped report when the joins read fails', async () => {
+    renderLayout([
+      profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
+      sharesMock(),
+      { request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon', limit: 100 } }, error: new Error('joins down') },
+    ]);
+
+    await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report/PROFILE%23devon');
+    expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
+  });
+
+  it('falls back to the unscoped report when joins page 2 fails to load', async () => {
+    renderLayout([
+      profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
+      sharesMock(),
+      {
+        request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon', limit: 100 } },
+        result: {
+          data: {
+            listCampaignsByProfile: {
+              __typename: 'CampaignConnection',
+              campaigns: [],
+              nextToken: 'PAGE2',
+            },
+          },
+        },
+      },
+      {
+        request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon', limit: 100, nextToken: 'PAGE2' } },
+        error: new Error('page 2 down'),
+      },
+    ]);
+
+    await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report/PROFILE%23devon');
+    expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
   });
 });
