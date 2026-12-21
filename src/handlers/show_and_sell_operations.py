@@ -1831,7 +1831,12 @@ def _cancel_show_and_sell_signup(event: Dict[str, Any], caller_id: str) -> Dict[
         return replayed
 
     _require_cancellable_signup(
-        event_row, signup_row, slot_id=slot_id, profile_id=profile_id, expected_version=expected_signup_version, is_admin=is_admin
+        event_row,
+        signup_row,
+        slot_id=slot_id,
+        profile_id=profile_id,
+        expected_version=expected_signup_version,
+        is_admin=is_admin,
     )
 
     now_iso = utc_now_iso()

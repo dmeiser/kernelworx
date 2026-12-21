@@ -1050,7 +1050,7 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if replayed is not None:
         return replayed
 
-    product_id = _require_fulfillable_product(order, line_item_id, quantity)
+    product_id = _require_line_product(order, line_item_id, quantity)
     moves_kernel_stock = source == order_fulfillment_models.SOURCE_KERNEL_STOCK
     unit_campaign_id = _require_fulfillment_scope(order) if moves_kernel_stock else ""
 
@@ -1145,7 +1145,7 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     return build_result()
 
 
-def _require_fulfillable_product(order: Mapping[str, Any], line_item_id: str, quantity: int) -> str:
+def _require_line_product(order: Mapping[str, Any], line_item_id: str, quantity: int) -> str:
     violation = order_fulfillment_models.line_quantity_violations(order, line_item_id, quantity)
     if violation is not None:
         raise AppError(ErrorCode.INVALID_INPUT, violation)

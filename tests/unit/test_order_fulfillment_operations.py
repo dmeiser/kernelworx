@@ -1303,5 +1303,5 @@ def test_replayed_fulfillment_execute_returns_committed_result(
         "execute",
         lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
     )
-    assert _ok(_fulfill(quantity=1, key="ful-replay")) == sentinel
-    assert _ok(_reverse(fulfillment_id=fulfillment_id, key="rev-replay")) == sentinel
+    assert _ok(_fulfill(quantity=1, version=1, key="ful-replay")) == sentinel
+    assert _ok(_reverse(fulfillment_id=fulfillment_id, version=1, key="rev-replay")) == sentinel
