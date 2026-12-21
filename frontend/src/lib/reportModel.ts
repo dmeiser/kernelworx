@@ -263,6 +263,7 @@ export function assembleReport(header: ReportHeader, table: ReportTable): Report
  * (BROWSER_REPORTING_ARCHITECTURE.md §7).
  */
 export const REPORT_MAX_ROWS = 5_000;
+// Width limit applies to the widest single table (max across tables); the cells limit bounds the total.
 export const REPORT_MAX_COLUMNS = 100;
 export const REPORT_MAX_CELLS = 50_000;
 export const REPORT_NARROWING_GUIDANCE = 'Narrow the available filters or reduce the selected scope, then try again.';
@@ -338,6 +339,21 @@ function surfaceHeaderRows(
   return 0;
 }
 
+function workbookOverheadRows(section: ReportTableSection): number {
+  return 1 + (section.caption === '' ? 0 : 2) + (section.table.totals.length > 0 ? 1 : 0);
+}
+
+function serializedOverheadRows(
+  section: ReportTableSection,
+  surface: ReportBudgetSurface,
+  tableCount: number,
+): number {
+  let overhead = 1 + section.table.totals.length;
+  if (surface === 'workbook') overhead += workbookOverheadRows(section);
+  if (surface === 'csv' && tableCount > 1 && section.caption !== '') overhead += 1;
+  return overhead;
+}
+
 function captionCellCount(section: ReportTableSection, surface: ReportBudgetSurface, tableCount: number): number {
   if (section.caption === '') return 0;
   if (surface === 'csv') return tableCount > 1 ? 2 : 0;
@@ -364,11 +380,28 @@ export function measureReportDataset(
   let cells = headerRows * 2;
   for (const section of tables) {
     rows += section.table.rows.length;
-    if (serialized) rows += section.table.totals.length;
+    if (serialized) rows += serializedOverheadRows(section, surface, tables.length);
     columns = Math.max(columns, section.table.columns.length);
     cells += tableCellCount(section.table, surface) + captionCellCount(section, surface, tables.length);
   }
   return evaluateBudget(tables.length, rows, columns, cells);
+}
+
+export interface ReportDimensions {
+  tableCount: number;
+  rows: number;
+  columns: number;
+  cells: number;
+}
+
+export function assertReportDimensionsWithinBudget(
+  dimensions: ReportDimensions,
+  surface: ReportBudgetSurface,
+): void {
+  const budget = evaluateBudget(dimensions.tableCount, dimensions.rows, dimensions.columns, dimensions.cells);
+  if (budget.exceeded) {
+    throw new ReportBudgetError(budget, reportBudgetMessage(budget, surface));
+  }
 }
 
 export function assertReportWithinBudget(
@@ -411,10 +444,7 @@ function budgetShapeSummary(budget: ReportBudgetResult): string {
 }
 
 export function reportBudgetMessage(budget: ReportBudgetResult, surface: ReportBudgetSurface): string {
-  const details =
-    budget.reasons.length > 0
-      ? budget.reasons.map((reason) => limitDetail(reason, budget)).join(' and ')
-      : 'exceeds the dataset limits';
+  const details = budget.reasons.map((reason) => limitDetail(reason, budget)).join(' and ');
   return (
     `This report is too large to ${BUDGET_SURFACE_VERBS[surface]} (${budgetShapeSummary(budget)}; ${details}). ` +
     REPORT_NARROWING_GUIDANCE

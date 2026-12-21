@@ -35,11 +35,7 @@
 import { formatCurrency, formatPhoneNumber } from './api-utils';
 import { LEGACY_CAMPAIGN_EXPORT_MANIFEST } from './legacyParityManifest';
 import { downloadBlob, sanitizeReportValue } from './reportExport';
-import {
-  assertReportWithinBudget,
-  type ReportBudgetSurface,
-  type ReportDataset,
-} from './reportModel';
+import { assertReportDimensionsWithinBudget, type ReportBudgetSurface } from './reportModel';
 import { keyedTotals, type LegacyAddress, type LegacyOrder } from './legacyReportLoader';
 import { legacyDollars } from './legacyUnitSummary';
 
@@ -177,40 +173,19 @@ function escapeCsvCell(value: string | number): string {
 
 function assertCampaignOrderWithinBudget(
   table: CampaignOrderTable,
-  campaignId: string,
   surface: Extract<ReportBudgetSurface, 'csv' | 'workbook'>,
 ): void {
-  const columns = table.screenHeader.map((label, index) => ({
-    key: `col${String(index)}`,
-    label,
-    kind: 'text' as const,
-  }));
-  const subject: ReportDataset = {
-    header: {
-      report: 'campaign-orders',
-      scope: { campaignId },
-      filters: [],
-      generatedAt: '1970-01-01T00:00:00.000Z',
-      sourceVersions: {},
-    },
-    tables: [
-      {
-        caption: '',
-        table: {
-          columns,
-          rows: table.rows.map((row) => Object.fromEntries(row.map((cell, index) => [`col${String(index)}`, cell]))),
-          totals: [],
-        },
-      },
-    ],
-  };
-  assertReportWithinBudget(subject, surface);
+  const columns = table.header.length;
+  assertReportDimensionsWithinBudget(
+    { tableCount: 1, rows: table.rows.length + 1, columns, cells: (table.rows.length + 1) * columns },
+    surface,
+  );
 }
 
 /** The CSV text of one campaign's orders, header row first. */
 export function campaignOrderCsvText(orders: readonly LegacyOrder[], campaignId: string): string {
   const table = campaignOrderTable(orders, campaignId);
-  assertCampaignOrderWithinBudget(table, campaignId, 'csv');
+  assertCampaignOrderWithinBudget(table, 'csv');
   return [table.header, ...table.rows].map((row) => row.map(escapeCsvCell).join(',')).join('\n');
 }
 
@@ -228,7 +203,7 @@ function columnWidths(rows: readonly (readonly (string | number)[])[]): { wch: n
 /** The workbook bytes for one campaign's orders, sheet `Orders`. */
 export async function campaignOrderWorkbookBytes(orders: readonly LegacyOrder[], campaignId: string): Promise<ArrayBuffer> {
   const table = campaignOrderTable(orders, campaignId);
-  assertCampaignOrderWithinBudget(table, campaignId, 'workbook');
+  assertCampaignOrderWithinBudget(table, 'workbook');
   // Imported only when a workbook is asked for, so the parser stays out of the
   // bundle of every page that never exports.
   const XLSX = await import('xlsx');

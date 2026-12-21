@@ -1,6 +1,6 @@
 import { Button, Chip, Stack, Typography } from '@mui/material';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import { REPORT_SCOPE_FIELDS } from '../lib/reportCsv';
+import { REPORT_SCOPE_FIELDS } from '../lib/reportModel';
 import type { ReportHeader } from '../lib/reportModel';
 
 function scopeParts(header: ReportHeader): string[] {

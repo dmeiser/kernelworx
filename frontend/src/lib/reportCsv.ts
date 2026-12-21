@@ -28,7 +28,6 @@ const MAX_FILE_NAME_TOTAL = 180;
 
 const FALLBACK_FILE_NAME = 'report';
 
-export { REPORT_HEADER_FIELDS, REPORT_SCOPE_FIELDS };
 
 export function csvCell(kind: ReportCellKind, value: ReportCellValue): string {
   return sanitizeText(formatCell(kind, value));

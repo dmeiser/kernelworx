@@ -1,7 +1,9 @@
-import { csvFileName, REPORT_HEADER_FIELDS, REPORT_SCOPE_FIELDS } from './reportCsv';
+import { csvFileName } from './reportCsv';
 import {
   assertReportWithinBudget,
   datasetTables,
+  REPORT_HEADER_FIELDS,
+  REPORT_SCOPE_FIELDS,
   ReportBudgetError,
   rowSheetCells,
   type ReportBudgetResult,

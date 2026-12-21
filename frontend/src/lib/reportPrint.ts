@@ -1,7 +1,7 @@
-import { REPORT_SCOPE_FIELDS } from './reportCsv';
 import {
   assertReportWithinBudget,
   formatCell,
+  REPORT_SCOPE_FIELDS,
   type ReportEnvelope,
   type ReportHeader,
   type ReportTable,

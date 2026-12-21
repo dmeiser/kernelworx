@@ -57,12 +57,11 @@ function sourcesOf<R>(
   report: R | undefined,
   title: string,
   envelopeOf: (report: R) => ReportEnvelope,
-  sectionsOf: (report: R) => readonly ReportScreenSection[],
+  sections: readonly ReportScreenSection[],
   calendarEventsOf?: (report: R) => readonly GqlCalendarInviteData[],
 ): ReportArtifactSource | undefined {
   if (report === undefined) return undefined;
   const envelope = envelopeOf(report);
-  const sections = sectionsOf(report);
   return {
     report: () => datasetOf(envelope, sections),
     printHtml: () => reportPrintHtml(title, envelope, printSections(sections)),
@@ -70,18 +69,15 @@ function sourcesOf<R>(
   };
 }
 
-function ReportSections<R>({
-  report,
+function ReportSections({
   header,
   title,
-  sectionsOf,
+  sections,
 }: {
-  report: R;
   header: ReportHeader;
   title: string;
-  sectionsOf: (report: R) => readonly ReportScreenSection[];
+  sections: readonly ReportScreenSection[];
 }) {
-  const sections = sectionsOf(report);
   const budget = measureReportDataset({
     header,
     tables: sections.map((section) => ({ caption: section.caption, table: section.table })),
@@ -103,14 +99,14 @@ function ReportReady<R>({
   versions,
   title,
   headerOf,
-  sectionsOf,
+  sections,
   onRefresh,
 }: {
   report?: R;
   versions?: Record<string, number>;
   title: string;
   headerOf: (report: R) => ReportHeader;
-  sectionsOf: (report: R) => readonly ReportScreenSection[];
+  sections: readonly ReportScreenSection[];
   onRefresh: () => void;
 }) {
   if (report === undefined) return null;
@@ -122,7 +118,7 @@ function ReportReady<R>({
         versions={versions ?? header.sourceVersions}
         onRefresh={onRefresh}
       />
-      <ReportSections report={report} header={header} title={title} sectionsOf={sectionsOf} />
+      <ReportSections header={header} title={title} sections={sections} />
     </Stack>
   );
 }
@@ -148,7 +144,8 @@ export function ReportScreenView<R>({
   sectionsOf,
   calendarEventsOf,
 }: ReportScreenViewProps<R>) {
-  const source = sourcesOf(report, title, envelopeOf, sectionsOf, calendarEventsOf);
+  const sections = report === undefined ? [] : sectionsOf(report);
+  const source = sourcesOf(report, title, envelopeOf, sections, calendarEventsOf);
   return (
     <>
       <PageHeader title={title} subtitle={subtitle} backButton={backButtonOf(backTo)} />
@@ -171,7 +168,7 @@ export function ReportScreenView<R>({
         versions={versions}
         title={title}
         headerOf={headerOf}
-        sectionsOf={sectionsOf}
+        sections={sections}
         onRefresh={onRetry}
       />
     </>

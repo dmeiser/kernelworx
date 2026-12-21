@@ -121,6 +121,7 @@ function assertArtifactBudget(
 }
 
 function writeCsv(header: ReportHeader, source: ReportArtifactSource): ReportArtifactReceipt {
+  // Fail-fast here; buildCsv re-asserts defensively for direct callers.
   const data = assertArtifactBudget(source.report(), 'csv');
   const fileName = csvFileName(header);
   downloadCsv(data, fileName);
@@ -169,10 +170,11 @@ export function artifactErrorMessage(error: unknown): string {
 
 export function isOversizeError(error: unknown): boolean {
   if (error instanceof ReportBudgetError) return true;
-  if (error instanceof ReportWorkbookError && error.stage === 'oversize') return true;
-  return error instanceof IcsBuildError && error.kind === 'oversize';
+  return error instanceof ReportWorkbookError && error.stage === 'oversize';
 }
 
 export function artifactErrorRetryable(error: unknown): boolean {
-  return !(error instanceof ReportArtifactUnavailableError) && !isOversizeError(error);
+  if (error instanceof ReportArtifactUnavailableError) return false;
+  if (error instanceof IcsBuildError && error.kind === 'oversize') return false;
+  return !isOversizeError(error);
 }
