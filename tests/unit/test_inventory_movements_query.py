@@ -249,3 +249,307 @@ def test_every_other_filter_still_selects_its_own_slice(inventory_table: Any) ->
     assert [row["movementId"] for row in inv.list_inventory_movements(CAMPAIGN, end_at=NOW)] == ["mov-1"]
     combined = inv.list_inventory_movements(CAMPAIGN, product_id=PRODUCT, movement_type=inv.STOCK_ADJUSTMENT)
     assert [(row["movementId"], row[inv.REASON_ATTRIBUTE]) for row in combined] == [("mov-2", "miscount")]
+
+
+def test_position_reads_bound_sort_key_range_and_exclude_movements(inventory_table: Any, monkeypatch: Any) -> None:
+    tables.inventory.put_item(
+        Item=inv.build_inventory_balance_item(
+            unit_campaign_id=CAMPAIGN, product_id=PRODUCT, kernel_physical_qty=10, now_iso=NOW
+        )
+    )
+    tables.inventory.put_item(
+        Item=inv.build_scout_custody_balance_item(
+            unit_campaign_id=CAMPAIGN,
+            product_id=PRODUCT,
+            profile_id=SCOUT,
+            campaign_id="CAMPAIGN#devon",
+            with_scout_qty=2,
+            now_iso=NOW,
+        )
+    )
+    tables.inventory.put_item(
+        Item=inv.build_event_inventory_allocation_item(
+            unit_campaign_id=CAMPAIGN,
+            product_id=PRODUCT,
+            show_and_sell_id=EVENT,
+            start_at=NOW,
+            end_at=LATER,
+            allocated_qty=3,
+            now_iso=NOW,
+        )
+    )
+    emoji_event = "\U0001f600-emoji-event"
+    tables.inventory.put_item(
+        Item=inv.build_event_inventory_allocation_item(
+            unit_campaign_id=CAMPAIGN,
+            product_id=PRODUCT,
+            show_and_sell_id=emoji_event,
+            start_at=NOW,
+            end_at=LATER,
+            allocated_qty=1,
+            now_iso=NOW,
+        )
+    )
+    for index in range(10):
+        tables.inventory.put_item(Item=_movement(PRODUCT, f"mov-bulk-{index}", f"2026-11-07T08:{index:02d}:00+00:00"))
+
+    captured: List[Dict[str, Any]] = []
+    real_query = tables.inventory.query
+
+    def _capture_query(**kwargs: Any) -> Dict[str, Any]:
+        captured.append(dict(kwargs))
+        return real_query(**kwargs)
+
+    monkeypatch.setattr(tables.inventory, "query", _capture_query)
+
+    rows = inv.read_inventory_product_rows(CAMPAIGN, PRODUCT)
+    assert {row[inv.ENTITY_TYPE_ATTRIBUTE] for row in rows} == {
+        inv.BALANCE_ENTITY_TYPE,
+        inv.CUSTODY_ENTITY_TYPE,
+        inv.ALLOCATION_ENTITY_TYPE,
+    }
+    assert any(row.get(inv.SHOW_AND_SELL_ID_ATTRIBUTE) == emoji_event for row in rows)
+    product_query = captured[-1]
+    assert product_query["KeyConditionExpression"] == "#pk = :pk and #sk BETWEEN :start and :end"
+    assert product_query["ExpressionAttributeValues"][":end"] < inv.product_movement_prefix(PRODUCT)
+    assert violating_key_attribute(product_query, _SCOPES) is None
+
+    campaign_rows = inv.read_campaign_inventory_rows(CAMPAIGN)
+    assert all(row[inv.ENTITY_TYPE_ATTRIBUTE] != inv.MOVEMENT_ENTITY_TYPE for row in campaign_rows)
+    campaign_query = captured[-1]
+    assert "#entityType IN (:balance, :allocation, :custody)" in campaign_query["FilterExpression"]
+    assert violating_key_attribute(campaign_query, _SCOPES) is None
+
+
+def test_custody_and_allocation_reads_use_exact_keys_and_prefixes(inventory_table: Any, monkeypatch: Any) -> None:
+    tables.inventory.put_item(
+        Item=inv.build_scout_custody_balance_item(
+            unit_campaign_id=CAMPAIGN,
+            product_id=PRODUCT,
+            profile_id=SCOUT,
+            campaign_id="CAMPAIGN#devon",
+            with_scout_qty=2,
+            now_iso=NOW,
+        )
+    )
+    tables.inventory.put_item(
+        Item=inv.build_event_inventory_allocation_item(
+            unit_campaign_id=CAMPAIGN,
+            product_id=PRODUCT,
+            show_and_sell_id=EVENT,
+            start_at=NOW,
+            end_at=LATER,
+            allocated_qty=3,
+            now_iso=NOW,
+        )
+    )
+
+    assert [r["profileId"] for r in inv.campaign_custody_rows(CAMPAIGN, profile_id=SCOUT, product_id=PRODUCT)] == [
+        SCOUT
+    ]
+    assert inv.campaign_custody_rows(CAMPAIGN, profile_id="PROFILE#missing", product_id=PRODUCT) == []
+    assert [r["profileId"] for r in inv.campaign_custody_rows(CAMPAIGN, product_id=PRODUCT)] == [SCOUT]
+    assert [r["profileId"] for r in inv.campaign_custody_rows(CAMPAIGN, profile_id=SCOUT)] == [SCOUT]
+    assert [r["profileId"] for r in inv.campaign_custody_rows(CAMPAIGN, profile_id=SCOUT, consistent=False)] == [SCOUT]
+
+    assert [
+        r["showAndSellId"]
+        for r in inv.campaign_allocation_rows(CAMPAIGN, product_id=PRODUCT, show_and_sell_id=EVENT, status="OPEN")
+    ] == [EVENT]
+    assert inv.campaign_allocation_rows(CAMPAIGN, product_id=PRODUCT, show_and_sell_id=EVENT, status="RELEASED") == []
+    assert inv.campaign_allocation_rows(CAMPAIGN, product_id=PRODUCT, show_and_sell_id="SSE#missing") == []
+    assert [r["showAndSellId"] for r in inv.campaign_allocation_rows(CAMPAIGN, product_id=PRODUCT)] == [EVENT]
+    assert [
+        r["showAndSellId"] for r in inv.campaign_allocation_rows(CAMPAIGN, show_and_sell_id=EVENT, status="OPEN")
+    ] == [EVENT]
+    assert inv.campaign_allocation_rows(CAMPAIGN, show_and_sell_id=EVENT, status="CANCELLED") == []
+
+    # Wrong entityType stored at exact custody key returns empty.
+    monkeypatch.setattr(inv, "read_scout_custody", lambda *_args: {"entityType": inv.BALANCE_ENTITY_TYPE})
+    assert inv.campaign_custody_rows(CAMPAIGN, profile_id=SCOUT, product_id=PRODUCT) == []
+    assert inv.product_inventory_sections([{"entityType": inv.MOVEMENT_ENTITY_TYPE}]) == {
+        "balance": [],
+        "allocations": [],
+        "custody": [],
+    }
+    monkeypatch.setattr(inv, "read_campaign_inventory_rows", lambda *_args: [{"entityType": inv.MOVEMENT_ENTITY_TYPE}])
+    assert inv.campaign_product_sections(CAMPAIGN) == {}
+
+
+def test_product_movement_page_uses_bounded_reverse_query_and_cursor(inventory_table: Any, monkeypatch: Any) -> None:
+    for minute in range(5):
+        tables.inventory.put_item(Item=_movement(PRODUCT, f"mov-p-{minute}", f"2026-11-07T08:0{minute}:00+00:00"))
+    tables.inventory.put_item(Item=_movement(NESTED, "mov-nested", "2026-11-07T08:09:00+00:00"))
+
+    captured: List[Dict[str, Any]] = []
+    real_query = tables.inventory.query
+
+    def _capture_query(**kwargs: Any) -> Dict[str, Any]:
+        captured.append(dict(kwargs))
+        return real_query(**kwargs)
+
+    monkeypatch.setattr(tables.inventory, "query", _capture_query)
+
+    page1, has_more1 = inv.list_inventory_movements_page(CAMPAIGN, product_id=PRODUCT, limit=2, consistent=True)
+    assert [r["movementId"] for r in page1] == ["mov-p-4", "mov-p-3"]
+    assert has_more1 is True
+    assert captured[-1]["ScanIndexForward"] is False
+    assert captured[-1]["Limit"] == 3
+    assert captured[-1]["ConsistentRead"] is True
+
+    cursor = (str(page1[-1]["occurredAt"]), str(page1[-1]["movementId"]))
+    page2, has_more2 = inv.list_inventory_movements_page(CAMPAIGN, product_id=PRODUCT, limit=2, cursor_boundary=cursor)
+    assert [r["movementId"] for r in page2] == ["mov-p-2", "mov-p-1"]
+    assert has_more2 is True
+    assert "ExclusiveStartKey" in captured[-1]
+
+    cursor2 = (str(page2[-1]["occurredAt"]), str(page2[-1]["movementId"]))
+    page3, has_more3 = inv.list_inventory_movements_page(CAMPAIGN, product_id=PRODUCT, limit=2, cursor_boundary=cursor2)
+    assert [r["movementId"] for r in page3] == ["mov-p-0"]
+    assert has_more3 is False
+
+    # Multi-page query loop where filter removes rows on the first page.
+    pages = iter(
+        [
+            {"Items": [], "LastEvaluatedKey": {"pk": inv.inventory_pk(CAMPAIGN), "sk": "k1"}},
+            {"Items": [{"movementId": "m-late", "occurredAt": LATER}]},
+        ]
+    )
+    monkeypatch.setattr(tables.inventory, "query", lambda **_kwargs: next(pages))
+    filtered_rows, filtered_more = inv.list_inventory_movements_page(
+        CAMPAIGN, product_id=PRODUCT, movement_type=inv.RECEIPT, limit=2
+    )
+    assert [r["movementId"] for r in filtered_rows] == ["m-late"]
+    assert filtered_more is False
+
+
+def test_campaign_movement_page_uses_indexes_and_bounded_heap(inventory_table: Any, monkeypatch: Any) -> None:
+    same_moment = "2026-11-07T10:00:00+00:00"
+    for idx in range(4):
+        tables.inventory.put_item(
+            Item=_movement(
+                PRODUCT,
+                f"mov-type-{idx}",
+                f"2026-11-07T08:0{idx}:00+00:00",
+                movement_type=inv.RECEIPT,
+            )
+        )
+    tables.inventory.put_item(
+        Item=_movement(PRODUCT, "mov-type-older", "2026-11-07T07:00:00+00:00", movement_type=inv.RECEIPT)
+    )
+    tables.inventory.put_item(
+        Item=_movement(
+            PRODUCT,
+            "mov-issue-1",
+            same_moment,
+            movement_type=inv.SCOUT_ISSUE,
+            profile_id=SCOUT,
+            show_and_sell_id=EVENT,
+            with_scout_delta=1,
+            kernel_physical_delta=0,
+        )
+    )
+    tables.inventory.put_item(
+        Item=_movement(
+            PRODUCT,
+            "mov-issue-2",
+            "2026-11-07T11:00:00+00:00",
+            movement_type=inv.SCOUT_ISSUE,
+            profile_id=SCOUT,
+            show_and_sell_id=EVENT,
+            with_scout_delta=1,
+            kernel_physical_delta=0,
+        )
+    )
+
+    captured: List[Dict[str, Any]] = []
+    real_query = tables.inventory.query
+
+    def _capture_query(**kwargs: Any) -> Dict[str, Any]:
+        captured.append(dict(kwargs))
+        return real_query(**kwargs)
+
+    monkeypatch.setattr(tables.inventory, "query", _capture_query)
+
+    # profileId GSI path
+    by_profile, more_p = inv.list_inventory_movements_page(CAMPAIGN, profile_id=SCOUT, limit=1)
+    assert [r["movementId"] for r in by_profile] == ["mov-issue-2"]
+    assert more_p is True
+    assert captured[-1]["IndexName"] == "profileId-unitCampaignId-index"
+
+    # showAndSellId GSI path
+    by_event, more_e = inv.list_inventory_movements_page(CAMPAIGN, show_and_sell_id=EVENT, limit=5)
+    assert [r["movementId"] for r in by_event] == ["mov-issue-2", "mov-issue-1"]
+    assert more_e is False
+    assert captured[-1]["IndexName"] == "showAndSellId-index"
+
+    # movementType GSI path: start + end, start only, end only, cursor + tie-boundary early break
+    both_bounds, _ = inv.list_inventory_movements_page(
+        CAMPAIGN,
+        movement_type=inv.RECEIPT,
+        start_at="2026-11-07T08:01:00+00:00",
+        end_at="2026-11-07T08:02:00+00:00",
+        limit=5,
+    )
+    assert [r["movementId"] for r in both_bounds] == ["mov-type-2", "mov-type-1"]
+    assert captured[-1]["IndexName"] == "movementType-occurredAt-index"
+
+    start_only, _ = inv.list_inventory_movements_page(
+        CAMPAIGN, movement_type=inv.RECEIPT, start_at="2026-11-07T08:02:00+00:00", limit=5
+    )
+    assert [r["movementId"] for r in start_only] == ["mov-type-3", "mov-type-2"]
+
+    # movementType GSI path: end_at only and tie-boundary early break
+    end_only, _ = inv.list_inventory_movements_page(
+        CAMPAIGN, movement_type=inv.RECEIPT, end_at="2026-11-07T08:01:00+00:00", limit=5
+    )
+    assert [r["movementId"] for r in end_only] == ["mov-type-1", "mov-type-0", "mov-type-older"]
+
+    # Seed one more at the same moment as mov-type-0 so the heap fills and then breaks on mov-type-older.
+    tables.inventory.put_item(
+        Item=_movement(PRODUCT, "mov-type-0b", "2026-11-07T08:00:00+00:00", movement_type=inv.RECEIPT)
+    )
+    tie_page, tie_more = inv.list_inventory_movements_page(CAMPAIGN, movement_type=inv.RECEIPT, limit=2)
+    assert [r["movementId"] for r in tie_page] == ["mov-type-3", "mov-type-2"]
+    assert tie_more is True
+
+    page_m, more_m = inv.list_inventory_movements_page(CAMPAIGN, movement_type=inv.RECEIPT, limit=2)
+    assert [r["movementId"] for r in page_m] == ["mov-type-3", "mov-type-2"]
+    assert more_m is True
+
+    cursor_m = (str(page_m[-1]["occurredAt"]), str(page_m[-1]["movementId"]))
+    page_m2, more_m2 = inv.list_inventory_movements_page(
+        CAMPAIGN, movement_type=inv.RECEIPT, limit=2, cursor_boundary=cursor_m
+    )
+    assert [r["movementId"] for r in page_m2] == ["mov-type-1", "mov-type-0b"]
+    assert more_m2 is True
+
+    # Cursor strictly older than end_at exercises effective_end narrowing.
+    page_m3, more_m3 = inv.list_inventory_movements_page(
+        CAMPAIGN,
+        movement_type=inv.RECEIPT,
+        end_at="2026-11-07T09:00:00+00:00",
+        cursor_boundary=cursor_m,
+        limit=1,
+    )
+    assert [r["movementId"] for r in page_m3] == ["mov-type-1"]
+    assert more_m3 is True
+
+    # Base table with consistent=True
+    consistent_rows, consistent_more = inv.list_inventory_movements_page(CAMPAIGN, limit=2, consistent=True)
+    assert [r["movementId"] for r in consistent_rows] == ["mov-issue-2", "mov-issue-1"]
+    assert consistent_more is True
+    assert captured[-1].get("ConsistentRead") is True
+    assert "IndexName" not in captured[-1]
+
+
+def test_movement_cursor_boundary_rejects_malformed_keyset() -> None:
+    from src.handlers import inventory_operations as ops
+    from src.utils.errors import AppError
+
+    assert ops._movement_cursor_boundary(None) is None
+    assert ops._movement_cursor_boundary([NOW, "mov-1"]) == (NOW, "mov-1")
+    with pytest.raises(AppError, match="not a valid cursor"):
+        ops._movement_cursor_boundary(["only-one"])
+    with pytest.raises(AppError, match="not a valid cursor"):
+        ops._movement_cursor_boundary([123, "mov-1"])

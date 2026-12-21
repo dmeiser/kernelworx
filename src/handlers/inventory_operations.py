@@ -31,6 +31,7 @@ if TYPE_CHECKING:  # pragma: no cover
         _require_input,
         _resource_id,
         decode_keyset_cursor,
+        encode_keyset_cursor,
         get_logger,
         inventory_models,
         marker_keys,
@@ -38,6 +39,7 @@ if TYPE_CHECKING:  # pragma: no cover
         paginate_keyset_page,
         paginate_page,
         parse_page_cursor,
+        parse_page_limit,
         route_unit_event,
         tables,
         unit_auth,
@@ -72,6 +74,7 @@ else:  # pragma: no cover
             _require_input,
             _resource_id,
             decode_keyset_cursor,
+            encode_keyset_cursor,
             get_logger,
             inventory_models,
             marker_keys,
@@ -79,6 +82,7 @@ else:  # pragma: no cover
             paginate_keyset_page,
             paginate_page,
             parse_page_cursor,
+            parse_page_limit,
             route_unit_event,
             tables,
             unit_auth,
@@ -112,6 +116,7 @@ else:  # pragma: no cover
             _require_input,
             _resource_id,
             decode_keyset_cursor,
+            encode_keyset_cursor,
             get_logger,
             inventory_models,
             marker_keys,
@@ -119,6 +124,7 @@ else:  # pragma: no cover
             paginate_keyset_page,
             paginate_page,
             parse_page_cursor,
+            parse_page_limit,
             route_unit_event,
             tables,
             unit_auth,
@@ -504,11 +510,24 @@ def _movement_filters(event: Dict[str, Any]) -> Dict[str, Any]:
     return values
 
 
+def _movement_cursor_boundary(raw: Optional[List[Any]]) -> Optional[tuple[str, str]]:
+    if raw is None:
+        return None
+    if len(raw) != 2 or not isinstance(raw[0], str) or not isinstance(raw[1], str):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    return (raw[0], raw[1])
+
+
 def _inventory_movements(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
     filters = _movement_filters(event)
-    rows = inventory_models.list_inventory_movements(
+    token = "#".join("" if filters[name] is None else str(filters[name]) for name in _MOVEMENT_FILTER_ORDER)
+    scope = f"{INVENTORY_MOVEMENTS_FIELD}#{unit_campaign_id}#{token}"
+    page = _page_argument(event)
+    limit = parse_page_limit(page)
+    cursor_boundary = _movement_cursor_boundary(decode_keyset_cursor(scope, parse_page_cursor(page)))
+    rows, has_more = inventory_models.list_inventory_movements_page(
         unit_campaign_id,
         product_id=filters["productId"],
         movement_type=filters["movementType"],
@@ -516,10 +535,14 @@ def _inventory_movements(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
         profile_id=filters["profileId"],
         start_at=filters["startAt"],
         end_at=filters["endAt"],
+        limit=limit,
+        cursor_boundary=cursor_boundary,
     )
-    items = [_movement_payload(row) for row in reversed(rows)]
-    token = "#".join("" if filters[name] is None else str(filters[name]) for name in _MOVEMENT_FILTER_ORDER)
-    return dict(paginate_page(items, f"{INVENTORY_MOVEMENTS_FIELD}#{unit_campaign_id}#{token}", _page_argument(event)))
+    items = [_movement_payload(row) for row in rows]
+    end_cursor = (
+        encode_keyset_cursor(scope, [items[-1]["occurredAt"], items[-1]["movementId"]]) if has_more and items else None
+    )
+    return {"items": items, "pageInfo": {"endCursor": end_cursor, "hasNextPage": has_more}}
 
 
 def _custody_payload(custody: Mapping[str, Any]) -> Dict[str, Any]:
