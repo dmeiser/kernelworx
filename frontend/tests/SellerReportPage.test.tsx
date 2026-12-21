@@ -227,7 +227,7 @@ describe('SellerReportPage', () => {
     expect(screen.getByTestId('report-scope')).toHaveTextContent(CAMPAIGN_ID);
     expect(screen.getByTestId('report-source-versions')).toHaveTextContent('credit:ALLOC-1:APPROVED v1');
     expect(screen.getByTestId('report-source-versions')).toHaveTextContent('orderLine:ORD-1:ORD-1-1 v0');
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('Assembled from 8 source records');
+    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('Assembled from 10 source records');
     expect(screen.getByTestId('report-csv')).toBeEnabled();
   });
 

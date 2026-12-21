@@ -346,7 +346,7 @@ const ScoutReportBody: React.FC<{
       onRetry={retryScopes}
       onCancel={screen.cancel}
       report={report}
-      versions={screen.state.versions}
+      versions={report?.header.sourceVersions}
       headerOf={(value) => value.header}
       envelopeOf={(value) => ({ header: value.header, table: value.scouts })}
       sectionsOf={screenSections}

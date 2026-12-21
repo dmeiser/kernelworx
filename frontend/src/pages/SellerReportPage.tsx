@@ -228,7 +228,7 @@ const SellerReportBody: React.FC<{ unitId: string; unitCampaignId: string; campa
       onRetry={screen.reload}
       onCancel={screen.cancel}
       report={report}
-      versions={screen.state.versions}
+      versions={report?.header.sourceVersions}
       headerOf={(value) => value.header}
       envelopeOf={(value) => ({ header: value.header, table: value.sellers })}
       sectionsOf={screenSections}

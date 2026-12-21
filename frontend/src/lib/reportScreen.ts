@@ -1,7 +1,6 @@
 import type { ApolloClient, DocumentNode } from '@apollo/client';
 import { loadReportDataset, reportPageFetcher, type ReportProgress, type ReportScopeRule } from './reportLoader';
 import {
-  ReportValidationError,
   assertVersionPictureUnchanged,
   mergeVersionPictures,
   validateReportDataset,
@@ -110,18 +109,12 @@ export async function verifyVersionPicture(
 ): Promise<void> {
   const unversioned = reads.filter((read) => read.versions === undefined);
   if (unversioned.length > 0) {
-    throw new ReportValidationError(
-      'version-mismatch',
-      'verification',
+    throw new Error(
       `Consistency verification requires versions on every read, missing on: ${unversioned.map((r) => r.label).join(', ')}.`,
     );
   }
   if (reads.length === 0) {
-    throw new ReportValidationError(
-      'version-mismatch',
-      'verification',
-      'Consistency verification was requested, but no read exposes versions to verify.',
-    );
+    throw new Error('Consistency verification was requested, but no read exposes versions to verify.');
   }
   const pictures: Record<string, number>[] = [];
   for (const read of reads) {
@@ -129,7 +122,9 @@ export async function verifyVersionPicture(
       scope: options.scope,
       signal: options.signal,
       limit: options.limit,
-      onProgress: options.onProgress,
+      onProgress: options.onProgress
+        ? (_label, progress) => options.onProgress?.(`Verifying ${read.label}`, progress)
+        : undefined,
     });
     pictures.push(done.versions);
   }

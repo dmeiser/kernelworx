@@ -426,6 +426,14 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
             `event:${showAndSellId} disappeared while this report was being read. Reload the report.`,
           );
         }
+        assertVersionMatch(`event:${showAndSellId}`, event.version, freshEvent.version);
+        if (freshEvent.status !== event.status) {
+          throw new ReportValidationError(
+            'version-mismatch',
+            `event:${showAndSellId}`,
+            `event:${showAndSellId} changed status from ${event.status} to ${freshEvent.status} while this report was being read. Reload the report.`,
+          );
+        }
         const roundingCredits = NO_PENDING_PICTURE.includes(freshEvent.status)
           ? []
           : await roundingDrafts(client, showAndSellId, freshEvent.version, signal);
@@ -485,7 +493,7 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
       onRetry={screen.reload}
       onCancel={screen.cancel}
       report={report}
-      versions={screen.state.versions}
+      versions={report?.header.sourceVersions}
       headerOf={(value) => value.header}
       envelopeOf={(value) => ({ header: value.header, table: value.sales })}
       sectionsOf={screenSections}
