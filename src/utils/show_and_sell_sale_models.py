@@ -39,6 +39,7 @@ from .show_and_sell_models import (
     WE_OWE_STATUS_OPEN,
     event_metadata_key,
     event_we_owe_rows,
+    query_partition_prefix_rows,
     show_and_sell_pk,
     we_owe_fulfillment_rows,
     wire_item,
@@ -421,17 +422,10 @@ def sale_obligations(show_and_sell_id: str, sale_id: str) -> List[Dict[str, Any]
 
 
 def sale_revision_rows(show_and_sell_id: str, sale_id: str) -> List[Dict[str, Any]]:
-    rows = query_all_items(
+    rows = query_partition_prefix_rows(
         tables.show_and_sells,
-        {
-            "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ExpressionAttributeValues": {
-                ":pk": show_and_sell_pk(show_and_sell_id),
-                ":prefix": f"{sale_sk(sale_id)}#",
-            },
-            "ConsistentRead": True,
-        },
+        show_and_sell_pk(show_and_sell_id),
+        f"{sale_sk(sale_id)}#",
     )
     return sorted(rows, key=lambda row: int(row.get(REVISION_ATTRIBUTE) or 0))
 
@@ -445,16 +439,12 @@ def read_sale_revision(show_and_sell_id: str, sale_id: str, revision: int) -> Op
 
 
 def event_sale_rows(show_and_sell_id: str) -> List[Dict[str, Any]]:
-    rows = query_all_items(
+    return query_partition_prefix_rows(
         tables.show_and_sells,
-        {
-            "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ExpressionAttributeValues": {":pk": show_and_sell_pk(show_and_sell_id), ":prefix": f"{SALE_SK_PREFIX}#"},
-            "ConsistentRead": True,
-        },
+        show_and_sell_pk(show_and_sell_id),
+        f"{SALE_SK_PREFIX}#",
+        entity_type=SALE_ENTITY_TYPE,
     )
-    return [dict(row) for row in rows if row.get("entityType") == SALE_ENTITY_TYPE]
 
 
 def _line_quantities(raw: Mapping[str, Any], index: int) -> Tuple[int, int]:

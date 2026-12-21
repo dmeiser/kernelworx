@@ -14,6 +14,7 @@ from .show_and_sell_models import (
     FINALIZATION_SK_PREFIX,
     SPLIT_METHOD_EQUAL,
     SPLIT_METHOD_TIME_WORKED,
+    query_partition_prefix_rows,
     show_and_sell_pk,
 )
 from .show_and_sell_sale_models import (
@@ -1103,26 +1104,13 @@ def reconcile_total_with_credits(total: Mapping[str, Any], credit_rows: Sequence
         )
 
 
-def _partition_rows(show_and_sell_id: str, sk_prefix: str) -> List[Dict[str, Any]]:
-    return list(
-        query_all_items(
-            tables.show_and_sells,
-            {
-                "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
-                "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-                "ExpressionAttributeValues": {":pk": show_and_sell_pk(show_and_sell_id), ":prefix": f"{sk_prefix}#"},
-                "ConsistentRead": True,
-            },
-        )
-    )
-
-
 def finalization_rows(show_and_sell_id: str) -> List[Dict[str, Any]]:
-    return [
-        dict(row)
-        for row in _partition_rows(show_and_sell_id, FINALIZATION_SK_PREFIX)
-        if row.get("entityType") == FINALIZATION_ENTITY_TYPE
-    ]
+    return query_partition_prefix_rows(
+        tables.show_and_sells,
+        show_and_sell_pk(show_and_sell_id),
+        f"{FINALIZATION_SK_PREFIX}#",
+        entity_type=FINALIZATION_ENTITY_TYPE,
+    )
 
 
 def read_finalization(show_and_sell_id: str, finalization_id: str) -> Optional[Dict[str, Any]]:
@@ -1132,59 +1120,39 @@ def read_finalization(show_and_sell_id: str, finalization_id: str) -> Optional[D
 
 
 def finalization_return_line_rows(show_and_sell_id: str, finalization_id: str) -> List[Dict[str, Any]]:
-    prefix = f"{finalization_sk(finalization_id)}{RETURN_SK_MARKER}"
-    rows = query_all_items(
+    return query_partition_prefix_rows(
         tables.show_and_sells,
-        {
-            "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ExpressionAttributeValues": {":pk": show_and_sell_pk(show_and_sell_id), ":prefix": prefix},
-            "ConsistentRead": True,
-        },
+        show_and_sell_pk(show_and_sell_id),
+        f"{finalization_sk(finalization_id)}{RETURN_SK_MARKER}",
+        entity_type=RETURN_LINE_ENTITY_TYPE,
     )
-    return [dict(row) for row in rows if row.get("entityType") == RETURN_LINE_ENTITY_TYPE]
 
 
 def finalization_sale_snapshot_rows(show_and_sell_id: str, finalization_id: str) -> List[Dict[str, Any]]:
-    prefix = f"{finalization_sk(finalization_id)}{SALE_SNAPSHOT_SK_MARKER}"
-    rows = query_all_items(
+    return query_partition_prefix_rows(
         tables.show_and_sells,
-        {
-            "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ExpressionAttributeValues": {":pk": show_and_sell_pk(show_and_sell_id), ":prefix": prefix},
-            "ConsistentRead": True,
-        },
+        show_and_sell_pk(show_and_sell_id),
+        f"{finalization_sk(finalization_id)}{SALE_SNAPSHOT_SK_MARKER}",
+        entity_type=SALE_SNAPSHOT_ENTITY_TYPE,
     )
-    return [dict(row) for row in rows if row.get("entityType") == SALE_SNAPSHOT_ENTITY_TYPE]
 
 
 def finalization_work_snapshot_rows(show_and_sell_id: str, finalization_id: str) -> List[Dict[str, Any]]:
-    prefix = f"{finalization_sk(finalization_id)}{WORK_SNAPSHOT_SK_MARKER}"
-    rows = query_all_items(
+    return query_partition_prefix_rows(
         tables.show_and_sells,
-        {
-            "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ExpressionAttributeValues": {":pk": show_and_sell_pk(show_and_sell_id), ":prefix": prefix},
-            "ConsistentRead": True,
-        },
+        show_and_sell_pk(show_and_sell_id),
+        f"{finalization_sk(finalization_id)}{WORK_SNAPSHOT_SK_MARKER}",
+        entity_type=WORK_SNAPSHOT_ENTITY_TYPE,
     )
-    return [dict(row) for row in rows if row.get("entityType") == WORK_SNAPSHOT_ENTITY_TYPE]
 
 
 def finalization_credit_rows(show_and_sell_id: str, finalization_id: str) -> List[Dict[str, Any]]:
-    prefix = f"{CREDIT_SK_PREFIX}#{normalize_finalization_id(finalization_id)}#"
-    rows = query_all_items(
+    return query_partition_prefix_rows(
         tables.show_and_sells,
-        {
-            "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ExpressionAttributeValues": {":pk": show_and_sell_pk(show_and_sell_id), ":prefix": prefix},
-            "ConsistentRead": True,
-        },
+        show_and_sell_pk(show_and_sell_id),
+        f"{CREDIT_SK_PREFIX}#{normalize_finalization_id(finalization_id)}#",
+        entity_type=CREDIT_ENTITY_TYPE,
     )
-    return [dict(row) for row in rows if row.get("entityType") == CREDIT_ENTITY_TYPE]
 
 
 def _whole(value: Any) -> int:
