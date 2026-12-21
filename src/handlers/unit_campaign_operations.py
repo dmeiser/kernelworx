@@ -275,7 +275,7 @@ def _create_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     for action, body in unit_campaign_models.create_campaign_actions(campaign, pointer):
         plan.add(action, body)
     build_result = _once(lambda: _created_campaign_payload(unit_campaign_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=CREATE_UNIT_CAMPAIGN_FIELD,
@@ -284,6 +284,8 @@ def _create_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         load_result=lambda stored: _created_campaign_payload(str(stored)),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     log.info(
         "Unit Campaign created",
         unit_campaign_id=unit_campaign_id,
@@ -378,7 +380,7 @@ def _update_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         _versioned_campaign_update(unit_campaign_id, changes, expected_version=expected_version, caller_id=caller_id),
     )
     build_result = _once(lambda: _created_campaign_payload(unit_campaign_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=UPDATE_UNIT_CAMPAIGN_FIELD,
@@ -387,6 +389,8 @@ def _update_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         load_result=lambda stored: _created_campaign_payload(str(stored)),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     refreshed = build_result()
     log.info(
         "Unit Campaign updated",
@@ -593,7 +597,7 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         now_iso,
     )
     build_result = _once(lambda: _joined_membership_payload(unit_campaign_id, campaign_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=JOIN_UNIT_CAMPAIGN_FIELD,
@@ -602,6 +606,8 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         load_result=lambda stored: _joined_membership_payload(str(stored), campaign_id),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     log.info(
         "Scout Campaign joined",
         unit_campaign_id=unit_campaign_id,
@@ -666,7 +672,7 @@ def _remove_membership(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         )
     )
     build_result = _once(lambda: _joined_membership_payload(unit_campaign_id, campaign_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=REMOVE_MEMBERSHIP_FIELD,
@@ -675,6 +681,8 @@ def _remove_membership(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         load_result=lambda stored: _joined_membership_payload(str(stored), campaign_id),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     log.info(
         "Unit Campaign membership removed",
         unit_campaign_id=unit_campaign_id,

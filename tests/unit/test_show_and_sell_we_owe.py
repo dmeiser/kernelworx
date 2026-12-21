@@ -1178,3 +1178,18 @@ def test_an_obligation_is_not_readable_through_another_campaigns_id(world: Dict[
     assert_is_error(_obligations("Riley", campaign=CREW_529_CAMPAIGN), "NOT_FOUND")
     assert_is_error(_obligation(we_owe_id, "Riley"), "NOT_FOUND")
     assert_is_error(_obligation(we_owe_id, "Devon"), "NOT_FOUND")
+
+
+def test_replayed_we_owe_execute_returns_committed_result(world: Dict[str, Any], monkeypatch: Any) -> None:
+    from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
+
+    _seed_table(world)
+    we_owe_id = _owe_id(world)
+    sentinel = {"obligation": {"weOweId": "owe-committed"}}
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
+    )
+    assert _ok(_reserve(we_owe_id, 1, key="owe-r-replay")) == sentinel
+    assert _ok(_fulfill(we_owe_id, 1, "EXTERNAL_COUNCIL", key="owe-f-replay")) == sentinel

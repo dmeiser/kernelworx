@@ -1726,3 +1726,20 @@ def test_concurrent_membership_removal_blocks_stock_issuance(
     assert _movement_rows(inventory_table) == []
     assert _balances(inventory_table)[0]["kernelPhysicalQty"] == 10
 
+
+def test_replayed_inventory_execute_returns_committed_result(
+    world: Dict[str, Any], inventory_table: Any, monkeypatch: Any
+) -> None:
+    from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
+
+    _seed_balance(inventory_table, physical=10)
+    _seed_custody(inventory_table, with_scout_qty=3)
+    sentinel = {"inventoryPosition": {"productId": "PROD#committed"}}
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
+    )
+    assert _ok(_receipt(quantity=1, key="inv-r-replay")) == sentinel
+    assert _ok(_issue(quantity=1, key="inv-i-replay")) == sentinel
+    assert _ok(_return(key="inv-t-replay")) == sentinel

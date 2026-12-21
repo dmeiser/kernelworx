@@ -1126,3 +1126,22 @@ def test_a_version_number_that_is_not_a_number_is_refused_as_input(world: Dict[s
         assert_is_error(_upsert(version=value), "INVALID_INPUT")
     assert _ok(_upsert(version="1", key="numeric-string"))["version"] == 1
     assert _stored(world["show_and_sells"])[ssm.VERSION_ATTRIBUTE] == 2
+
+
+def test_replayed_slot_execute_returns_committed_result(world: Dict[str, Any], monkeypatch: Any) -> None:
+    from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
+
+    slot = _ok(_upsert(start_at=_at(1), end_at=_at(3), key="slot-seed"))
+    sentinel = {"slotId": "slot-committed"}
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
+    )
+    assert _ok(_upsert(start_at=_at(5), end_at=_at(7), version=2, key="slot-u-replay")) == sentinel
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=True),
+    )
+    assert _delete(slot_id=slot["slotId"], version=2) is True

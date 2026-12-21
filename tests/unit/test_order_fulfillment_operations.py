@@ -1287,3 +1287,21 @@ def test_reversing_a_deleted_order_is_refused_and_writes_nothing(
     assert refused["errorCode"] == "NOT_FOUND"
     assert orders_table.get_item(Key=_order_key()).get("Item") is None
     assert len(_fulfillment_rows(order_fulfillments_table)) == before, "a reversal of a gone Order adds no row"
+
+
+def test_replayed_fulfillment_execute_returns_committed_result(
+    world: Dict[str, Any], inventory_table: Any, orders_table: Any, order_fulfillments_table: Any, monkeypatch: Any
+) -> None:
+    from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
+
+    _ok(_receipt(quantity=10))
+    payload = _ok(_fulfill(quantity=2))
+    fulfillment_id = payload["fulfillment"]["fulfillmentId"]
+    sentinel = {"fulfillment": {"fulfillmentId": "FUL#committed"}}
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
+    )
+    assert _ok(_fulfill(quantity=1, version=1, key="ful-replay")) == sentinel
+    assert _ok(_reverse(fulfillment_id=fulfillment_id, version=1, key="rev-replay")) == sentinel

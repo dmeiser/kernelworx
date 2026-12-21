@@ -269,7 +269,7 @@ def _create_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         ),
     )
     build_result = _once(lambda: _create_payload(unit_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=CREATE_UNIT_FIELD,
@@ -278,6 +278,8 @@ def _create_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         load_result=lambda stored: _create_payload(str(stored)),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     log.info("Unit created", unit_id=unit_id, caller_id=caller_id)
     return build_result()
 
@@ -359,7 +361,7 @@ def _update_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=unit_id)
     plan.add("Update", _versioned_unit_update(unit_id, changes, expected_version=expected_version))
     build_result = _once(lambda: unit_payload(_require_stored_unit(unit_id)))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=UPDATE_UNIT_FIELD,
@@ -368,6 +370,8 @@ def _update_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         load_result=lambda stored: unit_payload(_require_stored_unit(str(stored))),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     result = build_result()
     log.info("Unit updated", unit_id=unit_id, caller_id=caller_id, version=result["version"])
     return result
@@ -428,7 +432,7 @@ def _revoke_grant(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     )
     plan.add("Update", _grant_count_update(unit_id, expected_version=expected_version))
     build_result = _once(lambda: unit_payload(_require_stored_unit(unit_id)))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=REVOKE_GRANT_FIELD,
@@ -437,6 +441,8 @@ def _revoke_grant(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         load_result=lambda stored: unit_payload(_require_stored_unit(str(stored))),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     result = build_result()
     log.info(
         "Unit access grant revoked",
@@ -570,7 +576,7 @@ def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         plan.add("Put", _put_invite_slot_action(slot_item, now_epoch=now_epoch))
         plan.add("Put", _put_action(item))
         try:
-            runner.execute(
+            outcome = runner.execute(
                 keys,
                 plan,
                 operation=CREATE_INVITE_FIELD,
@@ -585,6 +591,8 @@ def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
             if _retryable_slot_contention(exc):
                 continue
             raise
+        if outcome.replayed:
+            return dict(outcome.result)
         log.info("Unit invite created", unit_id=unit_id, caller_id=caller_id, invite_expires_at=item["expiresAt"])
         return build_result()
     raise AppError(ErrorCode.RESOURCE_BUSY, "Temporarily unable to create an invite. Please retry.")
@@ -747,14 +755,8 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if replayed is not None:
         return replayed
 
-    invite = unit_models.read_invite(invite_code)
-    if invite is None:
-        _record_failed_redemption(caller_id)
-        raise AppError(ErrorCode.NOT_FOUND, "Invite not found")
+    invite = _load_redeemable_invite(invite_code, caller_id)
     unit_id = str(invite["unitId"])
-    if unit_models.read_unit(unit_id) is None:
-        _record_failed_redemption(caller_id)
-        raise AppError(ErrorCode.NOT_FOUND, "Invite not found")
 
     _enforce_redemption_window(caller_id)
 
@@ -775,7 +777,7 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         plan.add("Update", _grant_count_increment(unit_id))
     build_result = _once(lambda: _redeemed_payload(unit_id, caller_id))
     try:
-        runner.execute(
+        outcome = runner.execute(
             keys,
             plan,
             operation=REDEEM_INVITE_FIELD,
@@ -788,6 +790,8 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         if exc.error_code == ErrorCode.CONFLICT and _window_condition_rejected(exc):
             raise _window_refusal(window_start) from exc
         raise
+    if outcome.replayed:
+        return dict(outcome.result)
     log.info("Unit invite redeemed", unit_id=unit_id, caller_id=caller_id, already_admin=existing is not None)
     return build_result()
 
@@ -797,6 +801,14 @@ def _stage_invite_delete(plan: WritePlan, invite: Mapping[str, Any]) -> None:
     slot_delete = _delete_invite_slot_action(invite)
     if slot_delete is not None:
         plan.add("Delete", slot_delete)
+
+
+def _load_redeemable_invite(invite_code: str, caller_id: str) -> Dict[str, Any]:
+    invite = unit_models.read_invite(invite_code)
+    if invite is None or unit_models.read_unit(str(invite["unitId"])) is None:
+        _record_failed_redemption(caller_id)
+        raise AppError(ErrorCode.NOT_FOUND, "Invite not found")
+    return dict(invite)
 
 
 def _delete_invite_action(invite: Mapping[str, Any]) -> Dict[str, Any]:
@@ -866,7 +878,7 @@ def _revoke_invite(event: Dict[str, Any], caller_id: str) -> bool:
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=invite_code)
     _stage_invite_delete(plan, invite)
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=REVOKE_INVITE_FIELD,
@@ -875,6 +887,8 @@ def _revoke_invite(event: Dict[str, Any], caller_id: str) -> bool:
         load_result=lambda stored: True,
         result_payload=lambda: True,
     )
+    if outcome.replayed:
+        return bool(outcome.result)
     log.info("Unit invite revoked", unit_id=unit_id, caller_id=caller_id)
     return True
 
@@ -1037,7 +1051,7 @@ def _create_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, A
     _stage_capacity_change(plan, unit_id, delta=1, counted_active=active_count, caller_id=caller_id)
     plan.add("Put", _put_action(item))
     build_result = _once(lambda: _loaded_payment_method(unit_id, payment_method_id))
-    committed = runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=CREATE_PAYMENT_METHOD_FIELD,
@@ -1046,8 +1060,8 @@ def _create_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, A
         load_result=load_payment,
         result_payload=build_result,
     )
-    if not isinstance(committed, str):
-        return dict(committed)
+    if outcome.replayed:
+        return dict(outcome.result)
     result = build_result()
     log.info(
         "Unit payment method created",
@@ -1219,7 +1233,7 @@ def _update_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, A
             },
         )
     build_result = _once(lambda: _loaded_payment_method(unit_id, payment_method_id))
-    committed = runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=UPDATE_PAYMENT_METHOD_FIELD,
@@ -1228,9 +1242,9 @@ def _update_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, A
         load_result=load_payment,
         result_payload=build_result,
     )
-    if not isinstance(committed, str):
+    if outcome.replayed:
         _drain_payment_qr_ledger(unit_id, payment_method_id)
-        return dict(committed)
+        return dict(outcome.result)
     result = build_result()
     _drain_payment_qr_ledger(unit_id, payment_method_id)
     log.info(
@@ -1310,7 +1324,7 @@ def _deactivate_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[st
         },
     )
     build_result = _once(lambda: _loaded_payment_method(unit_id, payment_method_id))
-    committed = runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=DEACTIVATE_PAYMENT_METHOD_FIELD,
@@ -1319,9 +1333,9 @@ def _deactivate_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[st
         load_result=load_payment,
         result_payload=build_result,
     )
-    if not isinstance(committed, str):
+    if outcome.replayed:
         _drain_payment_qr_ledger(unit_id, payment_method_id)
-        return dict(committed)
+        return dict(outcome.result)
     result = build_result()
     _drain_payment_qr_ledger(unit_id, payment_method_id)
     log.info(
@@ -1389,7 +1403,7 @@ def _request_unit_payment_qr_upload(event: Dict[str, Any], caller_id: str) -> Di
 
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=s3_key)
-    committed = runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=REQUEST_PAYMENT_QR_FIELD,
@@ -1398,8 +1412,8 @@ def _request_unit_payment_qr_upload(event: Dict[str, Any], caller_id: str) -> Di
         load_result=lambda stored: sign(str(stored)),
         result_payload=lambda: sign(s3_key),
     )
-    if not isinstance(committed, str):
-        return dict(committed)
+    if outcome.replayed:
+        return dict(outcome.result)
     log.info(
         "Unit payment method QR upload requested",
         unit_id=unit_id,
@@ -1590,7 +1604,7 @@ def _confirm_unit_payment_qr_upload(event: Dict[str, Any], caller_id: str) -> Di
     )
     build_result = _once(lambda: _loaded_payment_method(unit_id, payment_method_id))
     try:
-        committed = runner.execute(
+        outcome = runner.execute(
             keys,
             plan,
             operation=CONFIRM_PAYMENT_QR_FIELD,
@@ -1602,10 +1616,10 @@ def _confirm_unit_payment_qr_upload(event: Dict[str, Any], caller_id: str) -> Di
     except AppError:
         qr_objects.delete_qr_object(_exports_bucket(), attachment_key)
         raise
-    if not isinstance(committed, str):
+    if outcome.replayed:
         qr_objects.delete_qr_object(_exports_bucket(), attachment_key)
         _drain_payment_qr_ledger(unit_id, payment_method_id)
-        return dict(committed)
+        return dict(outcome.result)
     _retire_qr_objects(row, unit_id, payment_method_id, retired)
     result = build_result()
     log.info(
@@ -1655,7 +1669,7 @@ def _delete_unit_payment_qr_code(event: Dict[str, Any], caller_id: str) -> Dict[
         ),
     )
     build_result = _once(lambda: _loaded_payment_method(unit_id, payment_method_id))
-    committed = runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=DELETE_PAYMENT_QR_FIELD,
@@ -1664,9 +1678,9 @@ def _delete_unit_payment_qr_code(event: Dict[str, Any], caller_id: str) -> Dict[
         load_result=load_payment,
         result_payload=build_result,
     )
-    if not isinstance(committed, str):
+    if outcome.replayed:
         _drain_payment_qr_ledger(unit_id, payment_method_id)
-        return dict(committed)
+        return dict(outcome.result)
     _retire_qr_objects(row, unit_id, payment_method_id, retired)
     result = build_result()
     log.info(

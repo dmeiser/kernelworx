@@ -1657,3 +1657,20 @@ def test_func_13_event_sale_pool_bound_enforced_on_create_and_correct(world: Dic
         )
     )
     assert finalized["finalization"]["wholePoolCents"] == sm.MAX_MONEY_CENTS
+
+
+def test_replayed_sale_execute_returns_committed_result(world: Dict[str, Any], monkeypatch: Any) -> None:
+    from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
+
+    _seed_event(world["show_and_sells"], ACTIVE_EVENT)
+    _seed_stock(world)
+    sale_id = _sold_sale(world)["sale"]["saleId"]
+    sentinel = {"sale": {"saleId": "sale-committed"}}
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
+    )
+    assert _ok(_create(version=2, key="sale-c-replay")) == sentinel
+    assert _ok(_correct(sale_id=sale_id, lines=[_line(immediate=1)], version=2, key="sale-u-replay")) == sentinel
+    assert _ok(_void(sale_id=sale_id, version=2, key="sale-v-replay")) == sentinel

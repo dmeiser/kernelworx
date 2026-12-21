@@ -1310,3 +1310,39 @@ def test_evt_q_03_02_a_removed_scout_sees_the_view_only_with_a_signup(world: Dic
     _seed_signup(world["show_and_sells"], event_id, persona="Emery")
     answer = _ok(_opportunity(caller="Emery", event_id=event_id, persona="Emery"))
     assert [signup["slotId"] for signup in answer["mySignups"]] == ["slot-1"]
+
+
+def test_concurrent_create_show_and_sell_returns_committed_event_id(world: Dict[str, Any], monkeypatch: Any) -> None:
+    from src.utils.mutations import IdempotentMutationRunner
+
+    real_load = IdempotentMutationRunner.load_marker
+    state: Dict[str, Any] = {"calls": 0, "winner": None}
+
+    def load_marker(self: Any, keys: Any) -> Any:
+        state["calls"] += 1
+        if state["calls"] == 2 and state["winner"] is None:
+            state["winner"] = _ok(_create(key="concurrent-create-key"))
+        return real_load(self, keys)
+
+    monkeypatch.setattr(IdempotentMutationRunner, "load_marker", load_marker)
+    loser = _ok(_create(key="concurrent-create-key"))
+    winner = state["winner"]
+    assert winner is not None
+    assert loser["showAndSellId"] == winner["showAndSellId"]
+    assert ssm.load_show_and_sell_or_not_found(loser["showAndSellId"])["showAndSellId"] == winner["showAndSellId"]
+    events = [row for row in _all_rows(world["show_and_sells"]) if row.get("sk") == "METADATA"]
+    assert len(events) == 1
+
+
+def test_replayed_event_execute_returns_committed_result(world: Dict[str, Any], monkeypatch: Any) -> None:
+    from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
+
+    event_id = _seed_event(world["show_and_sells"], "SSE#replay-event")
+    sentinel = {"showAndSellId": "SSE#committed"}
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
+    )
+    assert _ok(_update(event_id=event_id, locationName="Renamed", key="ev-u-replay")) == sentinel
+    assert _ok(_cancel(event_id=event_id, key="ev-c-replay")) == sentinel

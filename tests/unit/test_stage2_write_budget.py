@@ -263,7 +263,8 @@ def test_ninety_staged_stage_two_actions_commit_as_one_transaction(
         result_payload=lambda: {"plannedActions": plan.action_count},
     )
 
-    assert result == PRODUCT
+    assert result.replayed is False
+    assert result.result_id == PRODUCT
     assert calls.transacts == [90], f"expected one 90-action transaction, got {calls.transacts}"
     assert int(_balance(products[-1])[inv.KERNEL_PHYSICAL_QTY]) == 11
     assert int(_custody(products[-1])[inv.WITH_SCOUT_QTY]) == 3

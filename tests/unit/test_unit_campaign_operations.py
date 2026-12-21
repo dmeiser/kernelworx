@@ -1304,3 +1304,26 @@ def test_roster_enriches_and_batch_reads_guards_only_for_visible_page(
     assert {item["guardVersion"] for item in page["items"]} <= {1, 3}
     assert all(item["scoutName"] for item in page["items"])
     assert all(item["campaignName"] for item in page["items"])
+
+
+def test_replayed_campaign_execute_returns_committed_result(
+    seeded: Dict[str, Any], unit_campaigns_table: Any, monkeypatch: Any
+) -> None:
+    from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
+
+    unit_campaigns_table.put_item(
+        Item=unit_campaign_membership_item(
+            PACK_3149_FALL, "Blake", _CAMPAIGN_OF["Blake"], _PROFILE_OF["Blake"], joined_by="Blake"
+        )
+    )
+    sentinel = {"unitCampaignId": "UC#committed"}
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
+    )
+    assert _call(CREATE_UNIT_CAMPAIGN_FIELD, "Avery", input=_create_input(key="uc-c-replay")) == sentinel
+    assert _update(PACK_3149_FALL, "Avery", {"campaignName": "Renamed"}, 1, key="uc-u-replay") == sentinel
+    _set_campaign_catalog(unit_campaigns_table, CREW_529_SPRING, DEFAULT_CATALOG)
+    assert _join("Blake", SPRING_CODE, _CAMPAIGN_OF["Blake"], key="uc-j-replay") == sentinel
+    assert _remove("Avery", PACK_3149_FALL, _CAMPAIGN_OF["Devon"], 1, 1, key="uc-r-replay") == sentinel

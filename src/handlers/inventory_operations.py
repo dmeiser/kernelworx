@@ -402,7 +402,7 @@ def _apply_balance_change(
         )
     )
     build_result = _once(lambda: _written_position(unit_campaign_id, product_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=field,
@@ -411,6 +411,8 @@ def _apply_balance_change(
         load_result=lambda stored: _written_position(unit_campaign_id, str(stored)),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     log.info(
         "Inventory balance changed",
         unit_campaign_id=unit_campaign_id,
@@ -747,7 +749,7 @@ def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         movements=[(product_id, -quantity, quantity, version)],
     )
     build_result = _once(lambda: _custody_position_and_balance(unit_campaign_id, product_id, profile_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=ISSUE_STOCK_FIELD,
@@ -756,6 +758,8 @@ def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         load_result=lambda _stored: _custody_position_and_balance(unit_campaign_id, product_id, profile_id),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     log.info(
         "Stock issued to Scout",
         unit_campaign_id=unit_campaign_id,
@@ -868,7 +872,7 @@ def _return_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         movements=movements,
     )
     build_result = _once(lambda: _returned_positions(unit_campaign_id, profile_id, planned))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=RETURN_STOCK_FIELD,
@@ -877,6 +881,8 @@ def _return_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         load_result=lambda stored: _custody_identity_payload(unit_campaign_id, str(stored)),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     log.info(
         "Scout custody returned",
         unit_campaign_id=unit_campaign_id,
@@ -1044,14 +1050,7 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if replayed is not None:
         return replayed
 
-    violation = order_fulfillment_models.line_quantity_violations(order, line_item_id, quantity)
-    if violation is not None:
-        raise AppError(ErrorCode.INVALID_INPUT, violation)
-    line = order_fulfillment_models.find_order_line(order, line_item_id)
-    product_id = line.get(order_fulfillment_models.PRODUCT_ID_ATTRIBUTE)
-    if not product_id:
-        raise AppError(ErrorCode.INVALID_INPUT, "that line item carries no productId to fulfill")
-    product_id = str(product_id)
+    product_id = _require_line_product(order, line_item_id, quantity)
     moves_kernel_stock = source == order_fulfillment_models.SOURCE_KERNEL_STOCK
     unit_campaign_id = _require_fulfillment_scope(order) if moves_kernel_stock else ""
 
@@ -1122,7 +1121,7 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         )
 
     build_result = _once(lambda: load_answer(fulfillment_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=FULFILL_LINE_FIELD,
@@ -1131,6 +1130,8 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         load_result=load_answer,
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     log.info(
         "Individual Order line fulfilled",
         order_id=order_id,
@@ -1142,6 +1143,17 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         caller_id=caller_id,
     )
     return build_result()
+
+
+def _require_line_product(order: Mapping[str, Any], line_item_id: str, quantity: int) -> str:
+    violation = order_fulfillment_models.line_quantity_violations(order, line_item_id, quantity)
+    if violation is not None:
+        raise AppError(ErrorCode.INVALID_INPUT, violation)
+    line = order_fulfillment_models.find_order_line(order, line_item_id)
+    product_id = line.get(order_fulfillment_models.PRODUCT_ID_ATTRIBUTE)
+    if not product_id:
+        raise AppError(ErrorCode.INVALID_INPUT, "that line item carries no productId to fulfill")
+    return str(product_id)
 
 
 def _stage_reversal_stock_effect(
@@ -1304,7 +1316,7 @@ def _reverse_fulfillment(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
     )
 
     build_result = _once(lambda: load_answer(reversal_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=REVERSE_FULFILLMENT_FIELD,
@@ -1313,6 +1325,8 @@ def _reverse_fulfillment(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
         load_result=load_answer,
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     log.info(
         "Individual Order fulfillment reversed",
         order_id=order_id,

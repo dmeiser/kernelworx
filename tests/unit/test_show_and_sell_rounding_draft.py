@@ -298,3 +298,17 @@ def _seed_event_row(world: Dict[str, Any], event_id: str, *, status: str) -> Non
         event_id,
         status=status,
     )
+
+
+def test_replayed_rounding_draft_execute_returns_committed_result(world: Dict[str, Any], monkeypatch: Any) -> None:
+    from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
+
+    _ended_event(world, boxes=4)
+    version = _version_of(world["show_and_sells"])
+    sentinel = {"eventVersion": 99}
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
+    )
+    assert _ok(_draft("Avery", assignments=[], version=version, key="draft-replay")) == sentinel
