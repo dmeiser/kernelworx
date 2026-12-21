@@ -20,6 +20,7 @@ from src.handlers.participant_data import (
 from src.utils.order_fulfillment_models import (
     UNIT_CAMPAIGN_ORDER_SORT_KEY_INDEX,
     iter_unit_campaign_order_rows,
+    scout_campaign_has_unindexed_joined_orders,
 )
 from src.utils.order_keys import build_order_sort_key
 from src.utils.pagination import encode_keyset_cursor
@@ -878,14 +879,18 @@ def test_full_order_line_walk_uses_gsi_without_rereading_all_orders_per_page(
 
     live_orders_table = inventory_operations_module.order_fulfillment_models.tables.orders
     real_query = live_orders_table.query
-    calls: List[Dict[str, Any]] = []
+    gsi_calls: List[Dict[str, Any]] = []
+    count_calls: List[Dict[str, Any]] = []
     scanned_total = 0
 
     def spy_query(**kwargs: Any) -> Dict[str, Any]:
         nonlocal scanned_total
-        calls.append(kwargs)
         response = real_query(**kwargs)
-        scanned_total += int(response.get("ScannedCount", 0))
+        if kwargs.get("Select") == "COUNT":
+            count_calls.append(kwargs)
+        else:
+            gsi_calls.append(kwargs)
+            scanned_total += int(response.get("ScannedCount", 0))
         return response
 
     with patch.object(live_orders_table, "query", side_effect=spy_query):
@@ -894,9 +899,13 @@ def test_full_order_line_walk_uses_gsi_without_rereading_all_orders_per_page(
     expected_lines = _items(_admin(arguments={"page": {"limit": 100}}))
     assert _line_keys(walked) == _line_keys(expected_lines)
     assert len(walked) == len(expected_lines) == 23
-    assert calls, "expected GSI queries"
-    assert all(call.get("IndexName") == UNIT_CAMPAIGN_ORDER_SORT_KEY_INDEX for call in calls)
-    assert all(call.get("ScanIndexForward") is False for call in calls)
+    assert gsi_calls, "expected GSI queries"
+    assert all(call.get("IndexName") == UNIT_CAMPAIGN_ORDER_SORT_KEY_INDEX for call in gsi_calls)
+    assert all(call.get("ScanIndexForward") is False for call in gsi_calls)
+    expected_roster = inventory_operations_module._report_scout_campaign_ids(PACK_3149_FALL, None)
+    assert len(count_calls) == len(expected_roster), "one COUNT per Scout Campaign on page 1, none on page 2+"
+    assert {call["ExpressionAttributeValues"][":campaignId"] for call in count_calls} == set(expected_roster)
+    assert all(call.get("IndexName") is None for call in count_calls)
     total_orders_in_scope = 21  # 3 fixture orders + 18 extra orders
     page_count = 6  # ceil(23 / 4)
     naive_quadratic_scans = total_orders_in_scope * page_count
@@ -1042,3 +1051,53 @@ def test_stale_legacy_cursor_is_refused_even_when_boundary_order_date_moves_forw
         PACK_3149_FALL, [_moment(13), legacy_pair["orderId"], "", 0, "deadbeef"]
     )
     assert scope.startswith(UNIT_CAMPAIGN_ORDER_LINES_FIELD)
+
+
+def test_pre_index_joined_order_refuses_first_page_with_order_index_incomplete(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    """A joined Order lacking orderSortKey makes page 1 refuse with ORDER_INDEX_INCOMPLETE."""
+    from src.utils.errors import AppError
+
+    pre_index = _order(
+        "Devon",
+        "pre-index-joined",
+        unit_id=PACK_3149,
+        unit_campaign_id=PACK_3149_FALL,
+        lines=[_line(line_item_id="line-pre-1")],
+        day=11,
+    )
+    pre_index.pop("orderSortKey", None)
+    orders_table.put_item(Item=pre_index)
+
+    response = _admin(arguments={"page": {"limit": 5}})
+    refused = assert_is_error(response, "CONFLICT")
+    assert "reporting index" in refused["message"]
+    assert "items" not in response
+
+    # Verify the structured AppError subcode directly (matching OPERATION_TOO_LARGE / CURSOR_STALE tests).
+    with pytest.raises(AppError) as raised:
+        inventory_operations_module._reject_incomplete_order_index(PACK_3149_FALL, None)
+    assert raised.value.error_code == "CONFLICT"
+    assert raised.value.details["subcode"] == "ORDER_INDEX_INCOMPLETE"
+    assert raised.value.details["campaignId"] == DEVON_CAMPAIGN
+
+    # Named campaignId filter counts only that campaign.
+    filtered = _admin(arguments={"campaignId": DEVON_CAMPAIGN, "page": {"limit": 5}})
+    assert "reporting index" in assert_is_error(filtered, "CONFLICT")["message"]
+
+
+def test_scout_campaign_has_unindexed_joined_orders_follows_last_evaluated_key(world: Dict[str, Any]) -> None:
+    """COUNT detection continues across LastEvaluatedKey pages and returns False when all are zero."""
+    live_orders_table = inventory_operations_module.order_fulfillment_models.tables.orders
+    responses = [
+        {"Count": 0, "LastEvaluatedKey": {"campaignId": DEVON_CAMPAIGN, "orderId": "o-1"}},
+        {"Count": 0},
+    ]
+    with patch.object(live_orders_table, "query", side_effect=responses) as query_spy:
+        assert scout_campaign_has_unindexed_joined_orders(DEVON_CAMPAIGN) is False
+    assert query_spy.call_count == 2
+    assert query_spy.call_args_list[1].kwargs["ExclusiveStartKey"] == {
+        "campaignId": DEVON_CAMPAIGN,
+        "orderId": "o-1",
+    }

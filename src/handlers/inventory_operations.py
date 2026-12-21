@@ -1698,6 +1698,40 @@ def _selected_order_line_rows(
     return selected
 
 
+def _report_scout_campaign_ids(unit_campaign_id: str, campaign_id: Optional[str]) -> List[str]:
+    if campaign_id is not None:
+        return [campaign_id]
+    return sorted(
+        {
+            str(scoped)
+            for row in unit_campaign_models.list_memberships(unit_campaign_id)
+            if (scoped := row.get("campaignId")) is not None
+        }
+    )
+
+
+def _reject_incomplete_order_index(unit_campaign_id: str, campaign_id: Optional[str]) -> None:
+    for scoped_campaign_id in _report_scout_campaign_ids(unit_campaign_id, campaign_id):
+        if order_fulfillment_models.scout_campaign_has_unindexed_joined_orders(scoped_campaign_id):
+            raise AppError(
+                ErrorCode.CONFLICT,
+                "The reporting index for this Unit Campaign is missing one or more older joined Orders; "
+                "refresh or reindex before running this report",
+                details={"subcode": "ORDER_INDEX_INCOMPLETE", "campaignId": scoped_campaign_id},
+            )
+
+
+def _validate_order_line_walk_start(
+    unit_campaign_id: str,
+    campaign_id: Optional[str],
+    boundary: Optional[List[Any]],
+) -> None:
+    if boundary is None:
+        _reject_incomplete_order_index(unit_campaign_id, campaign_id)
+    else:
+        _reject_stale_order_boundary(unit_campaign_id, boundary)
+
+
 def _unit_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
@@ -1706,7 +1740,7 @@ def _unit_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[st
     page_argument = _page_argument(event)
     limit = parse_page_limit(page_argument)
     boundary = _order_line_boundary(scope, page_argument)
-    _reject_stale_order_boundary(unit_campaign_id, boundary)
+    _validate_order_line_walk_start(unit_campaign_id, filters["campaignId"], boundary)
     lower_key, upper_key = _order_line_sort_bounds(filters, boundary)
     if lower_key is not None and upper_key is not None and lower_key > upper_key:
         return {"items": [], "pageInfo": {"endCursor": None, "hasNextPage": False}}
