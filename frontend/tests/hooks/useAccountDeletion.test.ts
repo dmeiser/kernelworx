@@ -528,4 +528,115 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
     });
     await waitFor(() => expect(result.current.step).toBe('completed'));
   });
+
+  test('reports already-found sole-admin units when a later myUnits page fails', async () => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([
+      { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
+    ] as never);
+    mockClient.query
+      .mockResolvedValueOnce({
+        data: {
+          myUnits: {
+            items: [unit('UNIT#blocker-1', 1)],
+            pageInfo: { hasNextPage: true, endCursor: 'cursor-1' },
+          },
+        },
+      })
+      .mockRejectedValueOnce(new Error('network blip on page 2'));
+
+    const { result } = setup();
+    await act(async () => {
+      await result.current.startDeletion();
+    });
+
+    expect(result.current.step).toBe('error');
+    expect(result.current.accountDeleteFailed).toBe(false);
+    expect(result.current.error).toContain('Pack UNIT#blocker-1');
+    expect(mockClient.mutate).not.toHaveBeenCalled();
+  });
+
+  test('blocks the all-profiles-completed resume branch when a sole-admin unit is detected', async () => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([
+      { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
+    ] as never);
+    mockClient.query.mockResolvedValueOnce({
+      data: {
+        myUnits: {
+          items: [unit('UNIT#u1', 2)],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    });
+    mockClient.mutate
+      .mockResolvedValueOnce({ data: { deleteSellerProfile: true } })
+      .mockRejectedValueOnce(new Error('account delete failed'));
+
+    const { result } = setup();
+    await act(async () => {
+      await result.current.startDeletion();
+    });
+    expect(result.current.step).toBe('error');
+    expect(result.current.accountDeleteFailed).toBe(true);
+    expect(result.current.profiles[0].status).toBe('completed');
+
+    mockClient.mutate.mockClear();
+    mockClient.query.mockResolvedValueOnce({
+      data: {
+        myUnits: {
+          items: [unit('UNIT#u1', 1)],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    });
+
+    await act(async () => {
+      await result.current.resumeDeletion();
+    });
+
+    expect(result.current.step).toBe('error');
+    expect(result.current.accountDeleteFailed).toBe(false);
+    expect(result.current.error).toContain('last Unit admin');
+    expect(mockClient.mutate).not.toHaveBeenCalled();
+  });
+
+  test('suppresses concurrent startDeletion/resumeDeletion and reset while in flight', async () => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([
+      { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
+    ] as never);
+    let resolveUnits!: (value: unknown) => void;
+    mockClient.query.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveUnits = resolve;
+        }),
+    );
+
+    const { result } = setup();
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.startDeletion();
+    });
+    await waitFor(() => expect(result.current.step).toBe('deleting-profiles'));
+
+    await act(async () => {
+      await result.current.startDeletion();
+      await result.current.resumeDeletion();
+      result.current.reset();
+    });
+    expect(mockClient.query).toHaveBeenCalledTimes(1);
+    expect(result.current.profiles).toHaveLength(1);
+
+    await act(async () => {
+      resolveUnits({
+        data: {
+          myUnits: {
+            items: [unit('UNIT#u1', 1)],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      });
+      await pending;
+    });
+    expect(result.current.step).toBe('error');
+  });
 });

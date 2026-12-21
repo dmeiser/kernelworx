@@ -682,7 +682,10 @@ def campaign_latest_link_action(
         {
             "TableName": tables.campaigns.table_name,
             "Key": wire_key({"profileId": profile_id, "campaignId": campaign_id}),
-            "UpdateExpression": "SET #unitId = :unitId, #unitCampaignId = :unitCampaignId",
+            "UpdateExpression": (
+                "SET #unitId = :unitId, #unitCampaignId = :unitCampaignId "
+                "REMOVE #deletionPending, #deletionPendingExpiresAt"
+            ),
             "ExpressionAttributeNames": {
                 "#unitId": "unitId",
                 "#unitCampaignId": "unitCampaignId",

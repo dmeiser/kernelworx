@@ -190,6 +190,7 @@ def _run_profile_cascade_body(
     shares: List[Dict[str, Any]],
     invites: List[Dict[str, Any]],
 ) -> None:
+    _assert_no_new_campaigns(db_profile_id, campaigns)
     order_keys = _collect_order_keys(campaigns)
 
     fulfillments_deleted = 0

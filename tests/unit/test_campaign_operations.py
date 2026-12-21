@@ -86,7 +86,7 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 5}
+        assert result["deletedCount"] == 5 and result["claimToken"]
         remaining = orders_table.query(
             KeyConditionExpression="campaignId = :cid",
             ExpressionAttributeValues={":cid": campaign_id},
@@ -153,7 +153,7 @@ class TestDeleteCampaignOrders:
 
         second = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert second == {"deletedCount": 1}
+        assert second["deletedCount"] == 1 and second["claimToken"]
         assert orders_table.scan()["Items"] == [], "the retry left the Order behind"
         assert order_fulfillments_table.scan()["Items"] == [], "the retry left fulfillment history orphaned"
 
@@ -307,7 +307,7 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
         assert orders_table.scan()["Items"] == []
         assert order_fulfillments_table.scan()["Items"] == []
 
@@ -364,7 +364,7 @@ class TestDeleteCampaignOrders:
 
             second = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert second == {"deletedCount": 1}
+        assert second["deletedCount"] == 1 and second["claimToken"]
         assert orders_table.scan()["Items"] == []
         assert order_fulfillments_table.scan()["Items"] == []
 
@@ -391,7 +391,7 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 30}
+        assert result["deletedCount"] == 30 and result["claimToken"]
         remaining = orders_table.query(
             KeyConditionExpression="campaignId = :cid",
             ExpressionAttributeValues={":cid": campaign_id},
@@ -410,7 +410,7 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 0}
+        assert result["deletedCount"] == 0 and result["claimToken"]
 
     def test_delete_campaign_orders_unprefixed_id(
         self,
@@ -434,7 +434,7 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event("campaign-raw", self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
 
     def test_delete_campaign_orders_missing_campaign_id(
         self,
@@ -549,7 +549,7 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event(target_campaign, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
         assert (
             orders_table.get_item(Key={"campaignId": other_campaign, "orderId": "ORDER#other"}).get("Item") is not None
         )
@@ -631,7 +631,7 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 3}
+        assert result["deletedCount"] == 3 and result["claimToken"]
         for order_id in order_ids:
             gsi_response = orders_table.query(
                 IndexName="orderId-index",
@@ -1590,7 +1590,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
         assert (
             orders_table.get_item(Key={"campaignId": self._CAMPAIGN_ID, "orderId": "ORDER#preflight-1"}).get("Item")
             is None
@@ -1721,7 +1721,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
         ):
             result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
 
     def test_commitment_projection_refuses_delete(
         self,
@@ -1898,7 +1898,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
         assert (
             unit_campaigns_table.get_item(
                 Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)
@@ -1949,7 +1949,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
             result = delete_campaign_orders(self._event(campaign_a, self._OWNER_SUB), lambda_context)
 
-            assert result == {"deletedCount": 1}
+            assert result["deletedCount"] == 1 and result["claimToken"]
             surviving = unit_campaigns_table.get_item(
                 Key=unit_campaign_models.membership_key(unit_campaign_id, self._PROFILE_ID)
             ).get("Item")
@@ -2048,7 +2048,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
         )
 
         result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
 
         claimed = campaigns_table.get_item(Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID}).get(
             "Item"
@@ -2164,7 +2164,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
 
     def test_other_campaign_custody_does_not_block_delete(
         self,
@@ -2191,7 +2191,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
 
     def test_oversized_inert_membership_cleanup_refuses_with_operation_too_large(
         self,
@@ -2250,7 +2250,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
         )
 
         second = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
-        assert second == {"deletedCount": 1}
+        assert second["deletedCount"] == 1 and second["claimToken"]
         assert (
             unit_campaigns_table.get_item(
                 Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)
@@ -2321,7 +2321,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
         ):
             result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
 
     def test_unit_order_created_during_order_sweep_refuses_phase3_cleanup(
         self,

@@ -335,10 +335,7 @@ function AccountListItem({
 
 function ProgressList({ deletion }: { deletion: UseAccountDeletionReturn }) {
   const isDiscovered = deletion.isDiscovered;
-  const isAccountFailed =
-    deletion.step === 'error' &&
-    deletion.isDiscovered &&
-    deletion.profiles.every((p) => p.status === 'completed');
+  const isAccountFailed = deletion.step === 'error' && deletion.accountDeleteFailed;
 
   return (
     <List dense sx={{ my: 1 }}>

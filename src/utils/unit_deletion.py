@@ -208,6 +208,12 @@ def _revoke_non_final_grant(snapshot: AccountGrantSnapshot) -> None:
             raise classify_transaction_error(exc, operation="reconcileAccountUnitGrants") from exc
 
 
+def _assert_no_final_admin_in(snapshots: Sequence[AccountGrantSnapshot]) -> None:
+    for snapshot in snapshots:
+        if _is_final_admin(snapshot):
+            raise AppError(ErrorCode.CONFLICT, _FINAL_ADMIN_MESSAGE.format(unit=_unit_label(snapshot.unit)))
+
+
 def reconcile_account_unit_grants(
     account_id: str,
     logger: Any = None,
@@ -224,16 +230,13 @@ def reconcile_account_unit_grants(
     """
     log = logger or get_logger(__name__)
     for pass_index in range(2):
-        snapshots = (
-            list(known_snapshots)
-            if pass_index == 0 and known_snapshots is not None
-            else list_account_grants(account_id)
-        )
+        seeded = known_snapshots if pass_index == 0 else None
+        snapshots = list_account_grants(account_id) if seeded is None else list(seeded)
         if not snapshots:
-            return
-        for snapshot in snapshots:
-            if _is_final_admin(snapshot):
-                raise AppError(ErrorCode.CONFLICT, _FINAL_ADMIN_MESSAGE.format(unit=_unit_label(snapshot.unit)))
+            if seeded is None:
+                return
+            continue
+        _assert_no_final_admin_in(snapshots)
         for snapshot in snapshots:
             _revoke_non_final_grant(snapshot)
             log.info(
@@ -394,17 +397,33 @@ def _claim_is_live(item: Mapping[str, Any], now_epoch: int) -> bool:
 
 
 def release_unjoined_campaign_rows(
-    profile_id: str, campaigns: Sequence[Mapping[str, Any]], claim_token: Optional[str] = None
+    profile_id: str,
+    campaigns: Sequence[Mapping[str, Any]],
+    claim_token: Optional[str] = None,
+    *,
+    allow_linked: bool = False,
 ) -> None:
     """Best-effort rollback of ``deletionPending`` claims after an aborted cascade.
 
     Only removes the marker from rows that still exist, still carry this
     cascade's claim token (the legacy boolean when no token is given), and
-    have not been linked to a Unit Campaign. Errors are logged rather than
-    raised so the original cascade exception always propagates to the caller.
+    have not been linked to a Unit Campaign (unless ``allow_linked=True``
+    with a ``claim_token`` for campaigns whose inert REMOVED membership left
+    latest-link attributes on the row). Errors are logged rather than raised
+    so the original cascade exception always propagates to the caller.
     """
     log = get_logger(__name__)
     claimed_value: Any = claim_token if claim_token is not None else True
+    condition = "attribute_exists(#campaignId) AND #deletionPending = :pending"
+    names = {
+        "#campaignId": "campaignId",
+        "#deletionPending": "deletionPending",
+        "#deletionPendingExpiresAt": "deletionPendingExpiresAt",
+    }
+    if not (allow_linked and claim_token is not None):
+        condition += " AND attribute_not_exists(#unitId) AND attribute_not_exists(#unitCampaignId)"
+        names["#unitId"] = "unitId"
+        names["#unitCampaignId"] = "unitCampaignId"
     for campaign in campaigns:
         campaign_id = campaign.get("campaignId")
         if not campaign_id:
@@ -414,17 +433,8 @@ def release_unjoined_campaign_rows(
             tables.campaigns.update_item(
                 Key=key,
                 UpdateExpression="REMOVE #deletionPending, #deletionPendingExpiresAt",
-                ConditionExpression=(
-                    "attribute_exists(#campaignId) AND #deletionPending = :pending "
-                    "AND attribute_not_exists(#unitId) AND attribute_not_exists(#unitCampaignId)"
-                ),
-                ExpressionAttributeNames={
-                    "#campaignId": "campaignId",
-                    "#deletionPending": "deletionPending",
-                    "#deletionPendingExpiresAt": "deletionPendingExpiresAt",
-                    "#unitId": "unitId",
-                    "#unitCampaignId": "unitCampaignId",
-                },
+                ConditionExpression=condition,
+                ExpressionAttributeNames=names,
                 ExpressionAttributeValues={":pending": claimed_value},
             )
         except (ClientError, BotoCoreError) as exc:

@@ -2,9 +2,8 @@ import { useState, useCallback, useRef } from 'react';
 import { useApolloClient } from '@apollo/client/react';
 import { DELETE_SELLER_PROFILE, DELETE_MY_ACCOUNT, MY_UNITS } from '../lib/graphql';
 import { fetchAllMyProfiles } from '../lib/myProfiles';
-import { claimNextCursor } from '../lib/paginationCursor';
-import { UNIT_PAGE_SIZE, unitDisplayName } from '../lib/units';
-import type { GqlMyUnitsQuery, GqlUnit } from '../types/graphql-generated';
+import { UNIT_PAGE_SIZE, drainConnection, unitDisplayName } from '../lib/units';
+import type { GqlUnit } from '../types/graphql-generated';
 
 export type DeletionStep = 'idle' | 'discovering' | 'deleting-profiles' | 'deleting-account' | 'completed' | 'error';
 
@@ -23,6 +22,7 @@ export interface UseAccountDeletionReturn {
   step: DeletionStep;
   profiles: ProfileDeletionItem[];
   error: string | null;
+  accountDeleteFailed: boolean;
   isProcessing: boolean;
   isLoadingProfiles: boolean;
   isDiscovered: boolean;
@@ -87,39 +87,6 @@ async function executeAccountDeletion(client: ReturnType<typeof useApolloClient>
  * check. The authoritative refusal is server-side in DELETE_MY_ACCOUNT
  * (strongly consistent final-admin assert before any account-cascade delete).
  */
-type UnitsPage = NonNullable<GqlMyUnitsQuery['myUnits']>;
-
-async function fetchMyUnitsPage(client: ReturnType<typeof useApolloClient>, cursor?: string): Promise<UnitsPage | null> {
-  const { data, error } = await client.query<GqlMyUnitsQuery>({
-    query: MY_UNITS,
-    variables: { page: cursor ? { limit: UNIT_PAGE_SIZE, cursor } : { limit: UNIT_PAGE_SIZE } },
-    fetchPolicy: 'network-only',
-  });
-  if (error) {
-    throw error;
-  }
-  return data?.myUnits ?? null;
-}
-
-function nextUnitsCursor(page: UnitsPage, current: string | null, visited: Set<string>): string | undefined {
-  const info = page.pageInfo;
-  if (!info) {
-    throw new Error('connection myUnits returned no pageInfo');
-  }
-  if (!info.hasNextPage) {
-    return undefined;
-  }
-  const result = claimNextCursor(info.endCursor, current, visited);
-  if (!result.ok) {
-    throw new Error(
-      result.reason === 'no-cursor'
-        ? 'connection myUnits reports a next page with no cursor'
-        : 'connection myUnits cursor did not advance',
-    );
-  }
-  return result.cursor;
-}
-
 function isSoleAdminUnit(unit: GqlUnit): boolean {
   if (typeof unit.adminCount !== 'number' || !Number.isFinite(unit.adminCount)) {
     throw new Error('connection myUnits returned a Unit without adminCount');
@@ -129,16 +96,27 @@ function isSoleAdminUnit(unit: GqlUnit): boolean {
 
 async function fetchSoleAdminUnits(client: ReturnType<typeof useApolloClient>): Promise<GqlUnit[]> {
   const soleAdminUnits: GqlUnit[] = [];
-  const visited = new Set<string>();
-  let cursor: string | undefined;
-  do {
-    const page = await fetchMyUnitsPage(client, cursor);
-    if (!page) {
-      throw new Error('connection query returned no myUnits payload');
+  try {
+    await drainConnection<GqlUnit>(
+      client,
+      {
+        query: MY_UNITS,
+        field: 'myUnits',
+        limit: UNIT_PAGE_SIZE,
+        fetchPolicy: 'network-only',
+        strictPageInfo: true,
+        onPage: (pageItems) => {
+          soleAdminUnits.push(...(pageItems as GqlUnit[]).filter(isSoleAdminUnit));
+        },
+      },
+      undefined,
+    );
+  } catch (err) {
+    if (soleAdminUnits.length > 0) {
+      return soleAdminUnits;
     }
-    soleAdminUnits.push(...(page.items ?? []).filter(isSoleAdminUnit));
-    cursor = nextUnitsCursor(page, cursor ?? null, visited);
-  } while (cursor);
+    throw err;
+  }
   return soleAdminUnits;
 }
 
@@ -161,6 +139,7 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
   const [step, setStep] = useState<DeletionStep>('idle');
   const [profiles, setProfiles] = useState<ProfileDeletionItem[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [accountDeleteFailed, setAccountDeleteFailed] = useState(false);
   const [isLoadingProfiles, setIsLoadingProfiles] = useState(false);
   const [isDiscovered, setIsDiscovered] = useState(false);
   const inFlightRef = useRef(false);
@@ -194,6 +173,7 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
 
   const finalizeAccountDeletion = useCallback(async () => {
     setStep('deleting-account');
+    setAccountDeleteFailed(false);
     try {
       await executeAccountDeletion(client);
       setStep('completed');
@@ -201,6 +181,7 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
       await options?.onSuccess?.();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to delete account';
+      setAccountDeleteFailed(true);
       setError(msg);
       setStep('error');
     }
@@ -279,6 +260,7 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
     inFlightRef.current = true;
     try {
       setError(null);
+      setAccountDeleteFailed(false);
       let current = profiles;
 
       if (!isDiscovered) {
@@ -327,6 +309,7 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
     inFlightRef.current = true;
     try {
       setError(null);
+      setAccountDeleteFailed(false);
       await resumeFromCurrent();
     } finally {
       inFlightRef.current = false;
@@ -340,6 +323,7 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
     setStep('idle');
     setProfiles([]);
     setError(null);
+    setAccountDeleteFailed(false);
     setIsLoadingProfiles(false);
     setIsDiscovered(false);
   }, []);
@@ -350,6 +334,7 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
     step,
     profiles,
     error,
+    accountDeleteFailed,
     isProcessing,
     isLoadingProfiles,
     isDiscovered,

@@ -1117,3 +1117,166 @@ def test_standalone_delete_user_orders_claims_and_releases_campaign(
         Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID}
     )["Item"]
     assert "deletionPending" not in stored
+
+
+@pytest.mark.parametrize(
+    "handler_name",
+    [
+        "admin_delete_user_orders",
+        "admin_delete_user_campaigns",
+        "admin_delete_user_shares",
+        "admin_delete_user_profiles",
+    ],
+)
+def test_admin_per_entity_deletes_refuse_sole_unit_admin(unit_tables: Any, handler_name: str) -> None:
+    """Every admin per-entity delete refuses a sole Unit admin before touching rows."""
+    import src.handlers.admin_user_deletion as admin_user_deletion
+
+    _seed_account(OWNER_SUB)
+    _seed_unit([OWNER_SUB])
+    _seed_profile()
+    _seed_campaign()
+
+    handler = getattr(admin_user_deletion, handler_name)
+    result = handler(_admin_event(OWNER_SUB), None)
+    assert result["__isError"] is True
+    assert result["errorCode"] == ErrorCode.CONFLICT
+    assert "Item" in _table("kernelworx-profiles-v2-ue1-dev").get_item(
+        Key={"ownerAccountId": f"ACCOUNT#{OWNER_SUB}", "profileId": PROFILE_ID}
+    )
+    assert "Item" in _table("kernelworx-campaigns-v2-ue1-dev").get_item(
+        Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID}
+    )
+
+
+def test_reconcile_empty_known_snapshots_rediscovers_grants(unit_tables: Any) -> None:
+    """An empty known_snapshots list must not skip the authoritative re-discovery pass."""
+    from src.utils.unit_deletion import reconcile_account_unit_grants
+
+    _seed_account(OWNER_SUB)
+    _seed_unit([OWNER_SUB])
+    with pytest.raises(AppError) as exc_info:
+        reconcile_account_unit_grants(OWNER_SUB, MagicMock(), known_snapshots=[])
+    assert exc_info.value.error_code == ErrorCode.CONFLICT
+
+
+def test_campaign_latest_link_action_removes_expired_deletion_claim(unit_tables: Any) -> None:
+    """Joining after an expired deletion claim must remove the stale claim markers."""
+    from src.utils.dynamodb import get_dynamodb_client
+    from src.utils.unit_campaign_models import campaign_latest_link_action
+
+    _seed_profile()
+    _seed_campaign()
+    campaigns = _table("kernelworx-campaigns-v2-ue1-dev")
+    campaigns.update_item(
+        Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID},
+        UpdateExpression="SET catalogId = :c, deletionPending = :p, deletionPendingExpiresAt = :e",
+        ExpressionAttributeValues={":c": "CAT#1", ":p": "tok-stale", ":e": 1},
+    )
+    _op, payload = campaign_latest_link_action(
+        profile_id=PROFILE_ID,
+        campaign_id=CAMPAIGN_ID,
+        unit_id=UNIT_ID,
+        unit_campaign_id=UNIT_CAMPAIGN_ID,
+        expected_catalog_id="CAT#1",
+    )
+    get_dynamodb_client().transact_write_items(TransactItems=[{"Update": payload}])
+    stored = campaigns.get_item(Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID})["Item"]
+    assert stored["unitId"] == UNIT_ID
+    assert stored["unitCampaignId"] == UNIT_CAMPAIGN_ID
+    assert "deletionPending" not in stored
+    assert "deletionPendingExpiresAt" not in stored
+
+
+def test_release_unjoined_campaign_rows_allow_linked_with_token(unit_tables: Any) -> None:
+    """Token-owned release with allow_linked=True clears markers left on a REMOVED-membership row."""
+    from src.utils.unit_deletion import release_unjoined_campaign_rows
+
+    _seed_profile()
+    _seed_campaign()
+    campaigns = _table("kernelworx-campaigns-v2-ue1-dev")
+    campaigns.update_item(
+        Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID},
+        UpdateExpression="SET unitId = :u, unitCampaignId = :uc, deletionPending = :p, deletionPendingExpiresAt = :e",
+        ExpressionAttributeValues={":u": UNIT_ID, ":uc": UNIT_CAMPAIGN_ID, ":p": "tok-owned", ":e": 9999999999},
+    )
+    # Without allow_linked, the release leaves the marker intact.
+    release_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}], claim_token="tok-owned")
+    stored = campaigns.get_item(Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID})["Item"]
+    assert stored["deletionPending"] == "tok-owned"
+
+    # With allow_linked=True and matching token, the marker is removed.
+    release_unjoined_campaign_rows(
+        PROFILE_ID, [{"campaignId": CAMPAIGN_ID}], claim_token="tok-owned", allow_linked=True
+    )
+    stored = campaigns.get_item(Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID})["Item"]
+    assert "deletionPending" not in stored
+    assert "deletionPendingExpiresAt" not in stored
+    assert stored["unitId"] == UNIT_ID
+
+
+def test_admin_purge_refuses_omitted_remaining_profile(unit_tables: Any, monkeypatch: Any) -> None:
+    """Purge refuses when the account still has a profile even if profileIds omits it."""
+    monkeypatch.setenv("USER_POOL_ID", "pool-559")
+    _seed_account(OWNER_SUB)
+    _seed_profile()
+    with patch("src.handlers.admin_account_purge.get_cognito_client", return_value=_mock_cognito()):
+        result = admin_purge_user_account(_admin_event(OWNER_SUB, profile_ids=[]), None)
+    assert result["__isError"] is True
+    assert result["errorCode"] == ErrorCode.CONFLICT
+    assert "Item" in _table("kernelworx-accounts-ue1-dev").get_item(Key={"accountId": f"ACCOUNT#{OWNER_SUB}"})
+
+
+def test_admin_purge_maps_remaining_profiles_client_error(unit_tables: Any, monkeypatch: Any) -> None:
+    """A DynamoDB error during the authoritative remaining-profiles query surfaces cleanly."""
+    monkeypatch.setenv("USER_POOL_ID", "pool-559")
+    _seed_account(OWNER_SUB)
+    err = ClientError({"Error": {"Code": "InternalServerError", "Message": "boom"}}, "Query")
+    with (
+        patch("src.handlers.admin_account_purge.get_cognito_client", return_value=_mock_cognito()),
+        patch("src.handlers.deletion_cascade.get_user_profiles", side_effect=err),
+    ):
+        result = admin_purge_user_account(_admin_event(OWNER_SUB, profile_ids=[]), None)
+    assert result["__isError"] is True
+
+
+def test_already_checked_without_claimed_snapshot_is_rejected() -> None:
+    """already_checked=True requires claimed_campaigns so preflight cannot be silently bypassed."""
+    from src.handlers.deletion_cascade import delete_user_campaigns, delete_user_orders
+
+    with pytest.raises(AppError) as exc_orders:
+        delete_user_orders([{"profileId": PROFILE_ID}], MagicMock(), already_checked=True)
+    assert exc_orders.value.error_code == ErrorCode.INTERNAL_ERROR
+
+    with pytest.raises(AppError) as exc_campaigns:
+        delete_user_campaigns([{"profileId": PROFILE_ID}], MagicMock(), already_checked=True)
+    assert exc_campaigns.value.error_code == ErrorCode.INTERNAL_ERROR
+
+
+def test_delete_user_profiles_rechecks_campaigns_after_already_checked(unit_tables: Any) -> None:
+    """delete_user_profiles refuses when a Campaign appears before batch delete even if already_checked=True."""
+    from src.handlers.deletion_cascade import delete_user_profiles
+
+    _seed_profile()
+    _seed_campaign()
+    with pytest.raises(AppError) as exc_info:
+        delete_user_profiles(OWNER_SUB, [{"profileId": PROFILE_ID}], MagicMock(), already_checked=True)
+    assert exc_info.value.error_code == ErrorCode.CONFLICT
+    assert "Item" in _table("kernelworx-profiles-v2-ue1-dev").get_item(
+        Key={"ownerAccountId": f"ACCOUNT#{OWNER_SUB}", "profileId": PROFILE_ID}
+    )
+
+
+def test_delete_profile_cascade_refuses_new_campaign_before_deleting_orders(unit_tables: Any) -> None:
+    """Early _assert_no_new_campaigns runs before any Order is deleted."""
+    from src.handlers.delete_profile_cascade import _run_profile_cascade_body
+
+    _seed_profile()
+    _seed_campaign()
+    with (
+        patch("src.handlers.delete_profile_cascade.delete_order_and_fulfillments") as mock_del,
+        pytest.raises(AppError) as exc_info,
+    ):
+        _run_profile_cascade_body(f"ACCOUNT#{OWNER_SUB}", PROFILE_ID, [], [], [])
+    assert exc_info.value.error_code == ErrorCode.CONFLICT
+    mock_del.assert_not_called()

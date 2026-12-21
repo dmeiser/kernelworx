@@ -791,6 +791,11 @@ def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any
         deleted_count = delete_orders_for_campaign(db_campaign_id)
         _cleanup_inert_unit_records(db_campaign_id, str(profile_id), inert_memberships, guard, unit_campaign_ids)
     except Exception:
-        release_unjoined_campaign_rows(str(profile_id), [{"campaignId": db_campaign_id}], claim_token=claim_token)
+        release_unjoined_campaign_rows(
+            str(profile_id),
+            [{"campaignId": db_campaign_id}],
+            claim_token=claim_token,
+            allow_linked=True,
+        )
         raise
-    return {"deletedCount": deleted_count}
+    return {"deletedCount": deleted_count, "claimToken": claim_token}
