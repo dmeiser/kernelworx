@@ -72,7 +72,7 @@ FOREIGN_FIELD_BY_HANDLER = {
 
 EXPECTED_FIELD_COUNTS = {
     "unit_operations": 18,
-    "unit_campaign_operations": 9,
+    "unit_campaign_operations": 10,
     "inventory_operations": 14,
     "show_and_sell_operations": 32,
     "participant_data": 8,
@@ -123,7 +123,7 @@ def test_every_appsync_field_binds_to_its_owning_domain_datasource() -> None:
         **{field: "show_and_sell_operations" for field in _SHOW_AND_SELL_RESOLVERS},
         **{field: "participant_data" for field in _PARTICIPANT_DATA_RESOLVERS},
     }
-    assert len(owner_by_field) == 81
+    assert len(owner_by_field) == 82
     bound: Dict[str, str] = {}
     for filename in ("resolvers_queries.tf", "resolvers_mutations.tf"):
         doc = load_hcl(TF_APP / "modules" / "appsync" / filename)
@@ -132,7 +132,7 @@ def test_every_appsync_field_binds_to_its_owning_domain_datasource() -> None:
                 field = attrs.get("field")
                 if field in owner_by_field:
                     bound[field] = str(attrs.get("data_source"))
-    assert len(bound) == 81
+    assert len(bound) == 82
     mismatched = [
         (field, datasource)
         for field, datasource in bound.items()

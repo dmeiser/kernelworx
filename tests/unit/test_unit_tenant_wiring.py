@@ -67,6 +67,7 @@ QUERY_FIELDS = {
     "unitAdmins",
     "unitInvites",
     "unitCampaignJoinInfo",
+    "unitCampaignJoinContext",
     "unitCampaign",
     "unitCampaignCatalog",
     "unitCampaigns",
@@ -317,7 +318,7 @@ def test_all_eighty_unit_fields_are_resolved_on_their_domain_datasources() -> No
         **{field: "show_and_sell_operations" for field in _SHOW_AND_SELL_RESOLVERS},
         **{field: "participant_data" for field in _PARTICIPANT_DATA_RESOLVERS},
     }
-    assert len(expected_field_ds) == 81
+    assert len(expected_field_ds) == 82
     assert set(expected_field_ds) == QUERY_FIELDS | MUTATION_FIELDS
 
     bound: dict[str, str] = {}
@@ -341,7 +342,7 @@ def test_all_eighty_unit_fields_are_resolved_on_their_domain_datasources() -> No
         assert bound.get(f"Mutation:{field}") == f"${{aws_appsync_datasource.{expected_field_ds[field]}.name}}", (
             f"Mutation.{field} is bound to {bound.get(f'Mutation:{field}')}"
         )
-    assert len(bound) == 81, f"expected exactly 81 Unit-tenant resolvers, got {sorted(bound)}"
+    assert len(bound) == 82, f"expected exactly 82 Unit-tenant resolvers, got {sorted(bound)}"
 
 
 def test_iam_module_declares_unique_output_names() -> None:

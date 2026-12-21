@@ -1,5 +1,5 @@
 import { util } from '@aws-appsync/utils';
-import { normalizeIdOrPrefix } from './lib/ids.js';
+import { isSafeKey, normalizeIdOrPrefix, stripIdPrefix } from './lib/ids.js';
 
 function parseIsoToMs(dateStr) {
     if (typeof dateStr !== 'string') {
@@ -130,7 +130,20 @@ export function request(ctx) {
         util.error('unitType is required when unit fields are present', 'INVALID_INPUT');
     }
 
-    const campaignId = 'CAMPAIGN#' + util.autoId();
+    const idempotencyKey = typeof input.idempotencyKey === 'string' && input.idempotencyKey.trim() !== ''
+        ? input.idempotencyKey.trim()
+        : null;
+    // APPSYNC_JS has no hash function: a keyed create derives a stable campaignId
+    // from the profile and a validated 1-128-char safe key so a retry after a lost
+    // response or a concurrent double-submit targets the same item rather than
+    // minting a second campaign.
+    if (idempotencyKey !== null && !isSafeKey(idempotencyKey)) {
+        util.error('idempotencyKey must be 1-128 safe characters (letters, digits, _ or -)', 'INVALID_INPUT');
+    }
+    const rawCampaignId = idempotencyKey !== null
+        ? 'IDEM-' + stripIdPrefix(dbProfileId, 'PROFILE#').split('#').join('-') + '-' + idempotencyKey
+        : util.autoId();
+    const campaignId = normalizeIdOrPrefix(rawCampaignId, 'CAMPAIGN#');
     const now = util.time.nowISO8601();
 
     const campaignItem = {
@@ -162,6 +175,7 @@ export function request(ctx) {
     }
 
     ctx.stash.createdCampaign = campaignItem;
+    ctx.stash.keyedCreate = idempotencyKey !== null;
 
     return {
         operation: 'PutItem',
@@ -178,6 +192,16 @@ export function request(ctx) {
 
 export function response(ctx) {
     if (ctx.error) {
+        const isDuplicate = ctx.error.type === 'DynamoDB:ConditionalCheckFailedException'
+            || ctx.error.type === 'ConditionalCheckFailedException'
+            || (ctx.error.message && ctx.error.message.indexOf('ConditionalCheckFailed') !== -1);
+        if (ctx.stash.keyedCreate && isDuplicate) {
+            // The keyed campaign already committed under this deterministic id;
+            // load_replayed_campaign_fn reads the persisted item so the response
+            // reflects what was actually stored rather than the retry payload.
+            ctx.stash.campaignReplayed = true;
+            return null;
+        }
         util.error(ctx.error.message, ctx.error.type);
     }
     return ctx.stash.createdCampaign;

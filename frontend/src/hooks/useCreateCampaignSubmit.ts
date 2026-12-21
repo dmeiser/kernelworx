@@ -5,7 +5,7 @@ import { CREATE_CAMPAIGN, LIST_MY_PROFILES, LIST_CAMPAIGNS_BY_PROFILE } from '..
 import { dateToISO } from '../lib/date-utils';
 import { ensureProfileId, ensureCatalogId, toUrlId } from '../lib/ids';
 
-interface CreateCampaignInput {
+export interface CreateCampaignInput {
   profileId: string;
   sharedCampaignCode?: string;
   campaignName?: string;
@@ -18,6 +18,7 @@ interface CreateCampaignInput {
   startDate?: string;
   endDate?: string;
   shareWithCreator?: boolean;
+  idempotencyKey?: string;
 }
 
 interface SubmitHandlerParams {
@@ -38,6 +39,44 @@ interface SubmitHandlerParams {
   onSuccess: (message: string) => void;
   onError: (message: string) => void;
 }
+
+export interface ManualCampaignFieldsInput {
+  campaignName: string;
+  campaignYear: number;
+  catalogId: string;
+  unitType: string;
+  unitNumber: string;
+  city: string;
+  state: string;
+}
+
+/**
+ * The manual-mode campaign fields shared by CreateCampaignPage and the Unit
+ * Campaign join flow's create-and-join step: catalog/name/year plus unit details
+ * when all four unit fields are present.
+ */
+export const buildManualCampaignFields = ({
+  campaignName,
+  campaignYear,
+  catalogId,
+  unitType,
+  unitNumber,
+  city,
+  state,
+}: ManualCampaignFieldsInput): Omit<CreateCampaignInput, 'profileId'> => {
+  const input: Omit<CreateCampaignInput, 'profileId'> = {
+    campaignName,
+    campaignYear,
+    catalogId: ensureCatalogId(catalogId),
+  };
+  if (unitType && unitNumber && city && state) {
+    input.unitType = unitType;
+    input.unitNumber = parseInt(unitNumber, 10);
+    input.city = city;
+    input.state = state;
+  }
+  return input;
+};
 
 export const useCreateCampaignSubmit = () => {
   const navigate = useNavigate();
@@ -60,21 +99,10 @@ export const useCreateCampaignSubmit = () => {
     unitNumber: string,
     city: string,
     state: string,
-  ): CreateCampaignInput => {
-    const input = {
-      ...base,
-      campaignName,
-      campaignYear,
-      catalogId: ensureCatalogId(catalogId),
-    };
-    if (unitType && unitNumber && city && state) {
-      input.unitType = unitType;
-      input.unitNumber = parseInt(unitNumber, 10);
-      input.city = city;
-      input.state = state;
-    }
-    return input;
-  };
+  ): CreateCampaignInput => ({
+    ...base,
+    ...buildManualCampaignFields({ campaignName, campaignYear, catalogId, unitType, unitNumber, city, state }),
+  });
 
   const buildSharedInput = (
     base: CreateCampaignInput,

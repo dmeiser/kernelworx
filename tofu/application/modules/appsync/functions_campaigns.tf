@@ -288,6 +288,19 @@ resource "aws_appsync_function" "create_campaign" {
   code = file("${local.js_resolvers_dir}/create_campaign_fn.js")
 }
 
+resource "aws_appsync_function" "load_replayed_campaign" {
+  api_id      = aws_appsync_graphql_api.main.id
+  data_source = aws_appsync_datasource.campaigns.name
+  name        = "LoadReplayedCampaignFn${local.env_suffix}"
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/load_replayed_campaign_fn.js")
+}
+
 resource "aws_appsync_function" "create_campaign_share" {
   api_id      = aws_appsync_graphql_api.main.id
   data_source = aws_appsync_datasource.shares.name

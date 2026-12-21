@@ -528,6 +528,8 @@ export type GqlCreateCampaignInput = {
   city?: InputMaybe<Scalars['String']['input']>;
   /** The campaign's end date. */
   endDate?: InputMaybe<Scalars['AWSDateTime']['input']>;
+  /** Optional key that makes creation replay-safe: retries and concurrent submissions for the same profile and key resolve to the original campaign instead of creating a duplicate. */
+  idempotencyKey?: InputMaybe<Scalars['String']['input']>;
   /** The ID of the profile to create the campaign on (the caller must have WRITE access). */
   profileId: Scalars['ID']['input'];
   /** Used with sharedCampaignCode: also share the new campaign back to the shared campaign's creator. */
@@ -2440,6 +2442,8 @@ export type GqlQuery = {
   unitCampaignCatalog?: Maybe<GqlUnitCampaignCatalog>;
   /** Every credit row this Unit Campaign's finalizations approved, raw and paginated: finalization, event, Scout, base share, Kernel rounding, total, minutes, status, and the version chain each row belongs to. No seller summary and no per-Scout total is computed here — the browser composes those over exactly these rows, so a report and this screen cannot drift apart by deriving the same number twice (DATA-Q-02). A Scout's not-yet-approved share is never mixed in: pending comes from `showAndSellFinalizationPreview`, never from an approved history (SPLIT-06). Filters are optional and each is part of the cursor scope. Unit Admin for the campaign's Unit. */
   unitCampaignCreditAllocations: GqlScoutSalesAllocationConnection;
+  /** The exact catalog and authoritative Unit defaults a caller holding Owner or WRITE on profileId needs to create a Scout Campaign that joins this code. Not a bare-code preview. */
+  unitCampaignJoinContext: GqlUnitCampaignJoinContext;
   /** The member-safe preview of a campaign from its join code; any authenticated account. No inventory, roster, or grant data. */
   unitCampaignJoinInfo?: Maybe<GqlUnitCampaignJoinPreview>;
   /** The events one Unit Campaign is offering to the caller's own Scouts, soonest first, with the slots, the room left in them, and each Scout's signups. Profile Owner/WRITE or READ for a joined Scout; a Scout removed from the roster keeps visibility of what they already took part in and gains no new opportunity. No stock, sale, buyer, cash, or actor field is on this surface, and a Unit Admin uses `showAndSells` instead. */
@@ -2803,6 +2807,12 @@ export type GqlQuery_UnitCampaignCreditAllocationsArgs = {
   showAndSellId?: InputMaybe<Scalars['ID']['input']>;
   status?: InputMaybe<Scalars['String']['input']>;
   unitCampaignId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitCampaignJoinContextArgs = {
+  joinCode: Scalars['String']['input'];
+  profileId: Scalars['ID']['input'];
 };
 
 /** The root query object for the KernelWorx API. */
@@ -3930,6 +3940,21 @@ export type GqlUnitCampaignConnection = {
   items: Array<GqlUnitCampaignAdmin>;
   /** Cursor state for the next page. */
   pageInfo: GqlPageInfo;
+};
+
+/** The exact catalog and authoritative Unit defaults for creating a Scout Campaign to join a Unit Campaign. Returned only to a caller holding Owner or WRITE on the target Scout profile; never exposed on the bare-code preview. */
+export type GqlUnitCampaignJoinContext = {
+  __typename?: 'UnitCampaignJoinContext';
+  /** The exact catalog ID the Unit Campaign sells from, which the Scout Campaign must match. */
+  catalogId: Scalars['ID']['output'];
+  /** The Scout unit city from the Unit record. */
+  city: Scalars['String']['output'];
+  /** The Scout unit state from the Unit record. */
+  state: Scalars['String']['output'];
+  /** The Scout unit number from the Unit record. */
+  unitNumber: Scalars['Int']['output'];
+  /** The Scout unit type from the Unit record. */
+  unitType: Scalars['String']['output'];
 };
 
 /** The member-safe preview of a Unit Campaign, exposed to any authenticated account via the join code. Carries no join code, IDs, catalog ID, or settings. */
@@ -6234,6 +6259,23 @@ export type GqlGetUnitCampaignJoinInfoQuery = {
       }
     | null
     | undefined;
+};
+
+export type GqlGetUnitCampaignJoinContextQueryVariables = Exact<{
+  joinCode: Scalars['String']['input'];
+  profileId: Scalars['ID']['input'];
+}>;
+
+export type GqlGetUnitCampaignJoinContextQuery = {
+  __typename?: 'Query';
+  unitCampaignJoinContext: {
+    __typename?: 'UnitCampaignJoinContext';
+    catalogId: string;
+    unitType: string;
+    unitNumber: number;
+    city: string;
+    state: string;
+  };
 };
 
 export type GqlCreateUnitMutationVariables = Exact<{

@@ -180,6 +180,8 @@ resource "aws_appsync_resolver" "create_campaign" {
       aws_appsync_function.lookup_shared_campaign.function_id,
       aws_appsync_function.verify_shared_campaign_catalog.function_id,
       aws_appsync_function.create_campaign.function_id,
+      # On a keyed replay, load the persisted campaign rather than the retry body.
+      aws_appsync_function.load_replayed_campaign.function_id,
       aws_appsync_function.set_profile_latest_campaign.function_id,
       aws_appsync_function.create_campaign_share.function_id,
     ]

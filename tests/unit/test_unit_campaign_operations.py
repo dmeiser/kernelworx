@@ -7,6 +7,7 @@ import pytest
 
 from src.handlers.unit_campaign_operations import (
     CREATE_UNIT_CAMPAIGN_FIELD,
+    JOIN_CONTEXT_FIELD,
     JOIN_PREVIEW_FIELD,
     JOIN_UNIT_CAMPAIGN_FIELD,
     REMOVE_MEMBERSHIP_FIELD,
@@ -532,6 +533,62 @@ def test_preview_cannot_answer_with_a_missing_catalog(seeded: Dict[str, Any], ca
 
 def test_anonymous_join_preview_is_refused(seeded: Dict[str, Any]) -> None:
     assert_is_error(_call(JOIN_PREVIEW_FIELD, None, arguments={"joinCode": FALL_CODE}), ErrorCode.UNAUTHORIZED)
+
+
+def test_join_context_resolves_exact_catalog_and_unit_defaults_with_custom_name(
+    seeded: Dict[str, Any], units_table: Any
+) -> None:
+    units_table.update_item(
+        Key={"pk": f"UNIT#{PACK_3149}", "sk": "METADATA"},
+        UpdateExpression="SET #displayName = :name",
+        ExpressionAttributeNames={"#displayName": "displayName"},
+        ExpressionAttributeValues={":name": "Pack 3149 Fall Popcorn Season"},
+    )
+    result = _call(
+        JOIN_CONTEXT_FIELD,
+        "Blake",
+        arguments={"joinCode": FALL_CODE, "profileId": _PROFILE_OF["Blake"]},
+    )
+    assert result == {
+        "catalogId": DEFAULT_CATALOG,
+        "unitType": "Pack",
+        "unitNumber": 3149,
+        "city": "Aurora",
+        "state": "CO",
+    }
+
+
+def test_join_context_allows_write_share_and_refuses_read_only_share(seeded: Dict[str, Any]) -> None:
+    shared = _call(
+        JOIN_CONTEXT_FIELD,
+        "Taylor",
+        arguments={"joinCode": FALL_CODE, "profileId": _PROFILE_OF["Devon"]},
+    )
+    assert shared["catalogId"] == DEFAULT_CATALOG
+    assert_is_error(
+        _call(JOIN_CONTEXT_FIELD, "Riley", arguments={"joinCode": FALL_CODE, "profileId": _PROFILE_OF["Avery"]}),
+        ErrorCode.FORBIDDEN,
+    )
+    assert_is_error(
+        _call(JOIN_CONTEXT_FIELD, None, arguments={"joinCode": FALL_CODE, "profileId": _PROFILE_OF["Blake"]}),
+        ErrorCode.UNAUTHORIZED,
+    )
+
+
+def test_join_context_answers_unknown_when_the_unit_is_gone(seeded: Dict[str, Any], units_table: Any) -> None:
+    units_table.delete_item(Key={"pk": f"UNIT#{PACK_3149}", "sk": "METADATA"})
+    assert_is_error(
+        _call(JOIN_CONTEXT_FIELD, "Blake", arguments={"joinCode": FALL_CODE, "profileId": _PROFILE_OF["Blake"]}),
+        ErrorCode.NOT_FOUND,
+    )
+
+
+def test_join_context_answers_unknown_when_the_catalog_is_gone(seeded: Dict[str, Any], catalogs_table: Any) -> None:
+    catalogs_table.delete_item(Key={"catalogId": DEFAULT_CATALOG})
+    assert_is_error(
+        _call(JOIN_CONTEXT_FIELD, "Blake", arguments={"joinCode": FALL_CODE, "profileId": _PROFILE_OF["Blake"]}),
+        ErrorCode.NOT_FOUND,
+    )
 
 
 def _join(caller: str, join_code: str, campaign_id: str, key: str = "op-1") -> Any:

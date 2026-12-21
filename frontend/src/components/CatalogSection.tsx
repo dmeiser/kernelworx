@@ -5,14 +5,18 @@ import type { GqlCatalog } from '../types';
 
 /* eslint-disable complexity */
 
+export type CatalogOption = Pick<GqlCatalog, 'catalogId' | 'catalogName'>;
+
 interface CatalogSectionProps {
   catalogId: string;
   onCatalogChange: (value: string) => void;
   catalogsLoading: boolean;
-  filteredPublicCatalogs: GqlCatalog[];
-  myCatalogs: GqlCatalog[];
+  filteredPublicCatalogs: CatalogOption[];
+  myCatalogs: CatalogOption[];
   label?: string;
   required?: boolean;
+  testId?: string;
+  disabled?: boolean;
 }
 
 export const CatalogSection: React.FC<CatalogSectionProps> = ({
@@ -23,6 +27,8 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
   myCatalogs,
   label = 'Product Catalog',
   required = true,
+  testId,
+  disabled = false,
 }) => {
   const handleChange = (e: SelectChangeEvent<string>) => onCatalogChange(e.target.value);
   const noCatalogs = !catalogsLoading && filteredPublicCatalogs.length === 0 && myCatalogs.length === 0;
@@ -41,7 +47,7 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
       <Typography variant="h6" gutterBottom>
         {label}
       </Typography>
-      <FormControl fullWidth required={required} disabled={catalogsLoading}>
+      <FormControl fullWidth required={required} disabled={catalogsLoading || disabled} data-testid={testId}>
         <InputLabel id="catalog-section-label">Select Catalog</InputLabel>
         <Select
           labelId="catalog-section-label"
