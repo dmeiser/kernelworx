@@ -153,9 +153,13 @@ function detailsFrom(info: unknown): Record<string, unknown> | undefined {
   return record ? asRecord(record.details) : undefined;
 }
 
+function hasDetailValue(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== '';
+}
+
 function copyMissingDetails(target: Record<string, unknown>, source: Record<string, unknown>): void {
   for (const key of Object.keys(source)) {
-    if (target[key] === undefined && source[key] !== undefined && source[key] !== null) {
+    if (target[key] === undefined && hasDetailValue(source[key])) {
       target[key] = source[key];
     }
   }
@@ -181,12 +185,18 @@ function detailsSlots(firstError: StructuredGraphQLError): ReadonlyArray<unknown
   ];
 }
 
+function subcodeFromCandidate(candidate: StructuredGraphQLError): string | undefined {
+  const details = mergedDetails(detailsSlots(candidate));
+  const authorized = details ? authorizedDetails(details) : undefined;
+  const subcode = firstNonEmptyString([authorized?.subcode]);
+  return isAuthorizedPair(codeFromStructured(candidate), subcode) ? subcode : undefined;
+}
+
 function getErrorDetails(error: ApolloLikeError | unknown): Record<string, unknown> | undefined {
   for (const candidate of structuredCandidates(error)) {
-    const details = mergedDetails(detailsSlots(candidate));
-    const authorized = details ? authorizedDetails(details) : undefined;
-    if (authorized?.subcode !== undefined) {
-      return authorized;
+    const subcode = subcodeFromCandidate(candidate);
+    if (subcode !== undefined) {
+      return { subcode };
     }
   }
   return undefined;
@@ -209,8 +219,7 @@ function isAuthorizedPair(code: string | undefined, subcode: string | undefined)
 }
 
 export function getErrorSubcode(error: ApolloLikeError | unknown): string | undefined {
-  const subcode = firstNonEmptyString([getErrorDetails(error)?.subcode]);
-  return isAuthorizedPair(getErrorCode(error), subcode) ? subcode : undefined;
+  return firstNonEmptyString([getErrorDetails(error)?.subcode]);
 }
 
 export function isAuthError(error: ApolloLikeError | unknown): boolean {

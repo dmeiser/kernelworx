@@ -24,25 +24,17 @@ export function graphQLErrorCode(error: unknown): string | undefined {
 }
 
 export function isDuplicateUnitError(error: unknown): boolean {
-  if (graphQLErrorCode(error) !== 'INVALID_INPUT') {
-    return false;
-  }
+  // getErrorSubcode only returns pair-authorized (code, subcode) matches, so a
+  // DUPLICATE_UNIT_METADATA here already implies an INVALID_INPUT candidate.
   if (getErrorSubcode(error) === 'DUPLICATE_UNIT_METADATA') {
     return true;
   }
-  return /already exists/i.test(getErrorMessage(error, ''));
+  return graphQLErrorCode(error) === 'INVALID_INPUT' && /already exists/i.test(getErrorMessage(error, ''));
 }
-
-// Authorized non-stale CONFLICT subcodes, mirroring _AUTHORIZED_ERROR_DETAILS in
-// src/utils/handlers.py. Adding a backend-authorized CONFLICT subcode means adding it here too.
-const NON_STALE_CONFLICT_SUBCODES = ['OPERATION_TOO_LARGE', 'DUPLICATE_PAYMENT_METHOD_NAME', 'PAYMENT_METHOD_LIMIT_REACHED'];
 
 export function isStaleVersionError(error: unknown): boolean {
   return (
-    graphQLErrorCode(error) === 'CONFLICT' &&
-    !isOversizedWriteError(error) &&
-    !isPaymentMethodTakenError(error) &&
-    !NON_STALE_CONFLICT_SUBCODES.includes(getErrorSubcode(error) ?? '')
+    graphQLErrorCode(error) === 'CONFLICT' && !isOversizedWriteError(error) && !isPaymentMethodTakenError(error)
   );
 }
 

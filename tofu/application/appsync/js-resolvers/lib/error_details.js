@@ -1,4 +1,6 @@
 // Mirror of _AUTHORIZED_ERROR_DETAILS in src/utils/handlers.py — keep in sync.
+// Also mirrored as AUTHORIZED_SUBCODES in frontend/src/lib/api-utils.ts.
+// tests/unit/test_authorized_error_details_sync.py asserts all three agree.
 const AUTHORIZED_ERROR_DETAILS = {
     CONFLICT: {
         OPERATION_TOO_LARGE: ['subcode', 'plannedActions', 'maxActions', 'reduction'],

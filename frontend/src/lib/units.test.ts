@@ -169,6 +169,34 @@ describe('telling the two CONFLICTs apart', () => {
     expect(isStaleVersionError(nested)).toBe(false);
   });
 
+  it('pairs code and subcode per candidate instead of synthesizing across candidates', () => {
+    const splitCarrier = {
+      graphQLErrors: [{ message: 'conflict', extensions: { code: 'CONFLICT' } }],
+      extensions: { errorCode: 'INVALID_INPUT', details: { subcode: 'DUPLICATE_UNIT_METADATA' } },
+    };
+    expect(isDuplicateUnitError(splitCarrier)).toBe(true);
+
+    const synthesized = {
+      graphQLErrors: [{ message: 'conflict', extensions: { code: 'CONFLICT' } }],
+      extensions: { errorCode: 'INVALID_INPUT', details: { subcode: 'OPERATION_TOO_LARGE' } },
+    };
+    expect(isOversizedWriteError(synthesized)).toBe(false);
+  });
+
+  it('does not let an empty-string subcode shadow a later real one', () => {
+    const shadowed = {
+      errors: [
+        {
+          message: 'budget exceeded',
+          errorInfo: { errorCode: 'CONFLICT', details: { subcode: '' } },
+          extensions: { details: { subcode: 'OPERATION_TOO_LARGE' } },
+        },
+      ],
+    };
+    expect(isOversizedWriteError(shadowed)).toBe(true);
+    expect(isStaleVersionError(shadowed)).toBe(false);
+  });
+
   it('answers an error that carries a code and no sentence at all', () => {
     expect(isOversizedWriteError({ extensions: { code: 'CONFLICT' } })).toBe(false);
   });
