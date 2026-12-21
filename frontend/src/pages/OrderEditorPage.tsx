@@ -1,36 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+/**
+ * OrderEditorPage - Page for creating or editing an order
+ */
+
+import React, { useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@apollo/client/react';
-import {
-  Box,
-  Button,
-  TextField,
-  Stack,
-  Typography,
-  FormControl,
-  InputLabel,
-  Select,
-  MenuItem,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableRow,
-  IconButton,
-  Divider,
-  Alert,
-  Paper,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-} from '@mui/material';
-import {
-  Add as AddIcon,
-  Delete as DeleteIcon,
-  ArrowBack as ArrowBackIcon,
-  QrCode as QrCodeIcon,
-} from '@mui/icons-material';
+import { Box, Button, Stack, Typography, IconButton, Alert } from '@mui/material';
+import { ArrowBack as ArrowBackIcon } from '@mui/icons-material';
 import {
   CREATE_ORDER,
   UPDATE_ORDER,
@@ -39,19 +15,21 @@ import {
   GET_PROFILE,
   GET_PAYMENT_METHODS_FOR_PROFILE,
 } from '../lib/graphql';
-import { QrCodeImage } from '../components/QrCodeImage';
-import { StateAutocomplete } from '../components/StateAutocomplete';
 import { LoadingState } from '../components/LoadingState';
 import { NavBreadcrumbs } from '../components/NavBreadcrumbs';
+import { OrderEntryFields } from '../components/OrderEntryForm';
+import {
+  PHONE_ERROR_MESSAGE,
+  buildAddressInput,
+  getDefaultPaymentMethodName,
+  hasWriteInPermissions,
+  isValidPhoneNumber,
+  validateOrderForm,
+  type PaymentMethodOption,
+} from '../lib/orderEntry';
 import { ensureProfileId, ensureCampaignId, ensureOrderId, toUrlId } from '../lib/ids';
-import { formatCurrency, formatPhoneNumber } from '../lib/api-utils';
 import { useOrderForm, type OrderFormState, type LineItemInput } from '../hooks/useOrderForm';
 import type { GqlProduct, GqlCatalog, GqlAddress, GqlLineItem } from '../types';
-
-interface PaymentMethodOption {
-  name: string;
-  qrCodeUrl: string | null;
-}
 
 interface CampaignData {
   campaignId: string;
@@ -61,7 +39,7 @@ interface CampaignData {
 interface ProfileData {
   profileId: string;
   isOwner: boolean;
-  permissions?: string[];
+  permissions?: readonly string[] | null;
 }
 
 interface OrderData {
@@ -72,87 +50,6 @@ interface OrderData {
   paymentMethod?: string;
   notes?: string;
   lineItems: GqlLineItem[];
-}
-
-function calculateTotal(lineItems: LineItemInput[], products: GqlProduct[]): number {
-  return lineItems.reduce((sum, item) => {
-    const product = products.find((p) => p.productId === item.productId);
-    return sum + (product?.price || 0) * item.quantity;
-  }, 0);
-}
-
-interface ValidationResult {
-  isValid: boolean;
-  error?: string;
-  validLineItems: LineItemInput[];
-}
-
-function validateOrderForm(customerName: string, lineItems: LineItemInput[]): ValidationResult {
-  /* v8 ignore start -- Submit button is disabled when customer name is empty; defensive guard */
-  if (!customerName.trim()) {
-    return {
-      isValid: false,
-      error: 'Customer name is required',
-      validLineItems: [],
-    };
-  }
-  /* v8 ignore stop */
-
-  const validLineItems = lineItems.filter((item) => item.productId && item.quantity > 0);
-
-  if (validLineItems.length === 0) {
-    return {
-      isValid: false,
-      error: 'At least one product is required',
-      validLineItems: [],
-    };
-  }
-
-  return { isValid: true, validLineItems };
-}
-
-const PHONE_ERROR_MESSAGE = 'Phone number must be a valid 10-digit US number';
-
-function isValidPhoneNumber(phone: string): boolean {
-  if (!phone.trim()) {
-    return true;
-  }
-  const digits = phone.replace(/\D/g, '');
-  return digits.length === 10 || (digits.length === 11 && digits.startsWith('1'));
-}
-
-// eslint-disable-next-line react-refresh/only-export-components -- exported for unit tests
-export function getDefaultPaymentMethodName(paymentMethods: PaymentMethodOption[]): string {
-  const cashMethod = paymentMethods.find((m) => m.name === 'Cash');
-  if (cashMethod) return 'Cash';
-  return paymentMethods[0]?.name ?? '';
-}
-
-interface AddressInput {
-  street: string | null;
-  city: string | null;
-  state: string | null;
-  zipCode: string | null;
-}
-
-// eslint-disable-next-line react-refresh/only-export-components -- exported for unit tests
-export function trimOrNull(value: string): string | null {
-  const trimmed = value.trim();
-  return trimmed || null;
-}
-
-function buildAddressInput(formState: OrderFormState): AddressInput | null {
-  const { street, city, state, zipCode } = formState;
-  const hasAddress = street || city || state || zipCode;
-  if (!hasAddress) {
-    return null;
-  }
-  return {
-    street: trimOrNull(street),
-    city: trimOrNull(city),
-    state: trimOrNull(state),
-    zipCode: trimOrNull(zipCode),
-  };
 }
 
 function buildCreateOrderInput(
@@ -214,362 +111,7 @@ const OrderBreadcrumbs: React.FC<OrderBreadcrumbsProps> = ({ profileId, onNaviga
   />
 );
 
-interface CustomerInfoFormProps {
-  formState: OrderFormState;
-  loading: boolean;
-}
-
-const CustomerInfoForm: React.FC<CustomerInfoFormProps> = ({ formState, loading }) => {
-  const handlePhoneBlur = (e: React.FocusEvent<HTMLInputElement>) => {
-    const raw = e.target.value;
-    if (!raw.trim()) {
-      formState.setCustomerPhone('');
-      return;
-    }
-    formState.setCustomerPhone(formatPhoneNumber(raw));
-  };
-
-  return (
-    <Paper sx={{ p: 3, mb: 3 }}>
-      <Typography variant="h6" gutterBottom>
-        Customer Information
-      </Typography>
-      <Stack spacing={2}>
-        <TextField
-          fullWidth
-          label="Customer Name"
-          value={formState.customerName}
-          onChange={(e) => formState.setCustomerName(e.target.value)}
-          required
-          disabled={loading}
-        />
-        <TextField
-          fullWidth
-          label="Phone Number"
-          value={formState.customerPhone}
-          onChange={(e) => formState.setCustomerPhone(e.target.value)}
-          onBlur={handlePhoneBlur}
-          placeholder="(555) 123-4567"
-          disabled={loading}
-        />
-        <TextField
-          fullWidth
-          label="Street Address"
-          value={formState.street}
-          onChange={(e) => formState.setStreet(e.target.value)}
-          disabled={loading}
-        />
-        <Stack direction="row" spacing={2} flexWrap="wrap">
-          <TextField
-            fullWidth
-            label="City"
-            value={formState.city}
-            onChange={(e) => formState.setCity(e.target.value)}
-            disabled={loading}
-            sx={{ flex: '1 1 140px' }}
-          />
-          <StateAutocomplete
-            value={formState.state}
-            onChange={formState.setState}
-            disabled={loading}
-            sx={{ width: 100, flex: '0 0 auto' }}
-          />
-          <TextField
-            label="Zip Code"
-            value={formState.zipCode}
-            onChange={(e) => formState.setZipCode(e.target.value)}
-            sx={{ width: 120, flex: '0 0 auto' }}
-            disabled={loading}
-          />
-        </Stack>
-      </Stack>
-    </Paper>
-  );
-};
-
-interface LineItemRowProps {
-  item: LineItemInput;
-  index: number;
-  products: GqlProduct[];
-  loading: boolean;
-  canRemove: boolean;
-  onProductChange: (value: string) => void;
-  onQuantityChange: (value: string) => void;
-  onRemove: () => void;
-}
-
-const LineItemRow: React.FC<LineItemRowProps> = ({
-  item,
-  index,
-  products,
-  loading,
-  canRemove,
-  onProductChange,
-  onQuantityChange,
-  onRemove,
-}) => {
-  const product = products.find((p) => p.productId === item.productId);
-  const subtotal = product ? product.price * item.quantity : 0;
-
-  return (
-    <TableRow key={index}>
-      <TableCell>
-        <Select
-          fullWidth
-          value={item.productId}
-          onChange={(e) => onProductChange(e.target.value)}
-          disabled={loading}
-          size="small"
-        >
-          {products.map((p) => (
-            <MenuItem key={p.productId} value={p.productId}>
-              {p.productName}
-            </MenuItem>
-          ))}
-        </Select>
-      </TableCell>
-      <TableCell align="right">
-        <TextField
-          type="number"
-          value={item.quantity}
-          onChange={(e) => onQuantityChange(e.target.value)}
-          disabled={loading}
-          size="small"
-          sx={{ width: 80 }}
-          inputProps={{ min: 1, max: 99999, step: 1 }}
-        />
-      </TableCell>
-      <TableCell align="right">{product ? formatCurrency(product.price) : '—'}</TableCell>
-      <TableCell align="right">{formatCurrency(subtotal)}</TableCell>
-      <TableCell align="right">
-        <IconButton
-          size="small"
-          onClick={onRemove}
-          disabled={loading || !canRemove}
-          color="error"
-          aria-label="Remove product"
-        >
-          <DeleteIcon fontSize="small" />
-        </IconButton>
-      </TableCell>
-    </TableRow>
-  );
-};
-
-interface LineItemsTableProps {
-  lineItems: LineItemInput[];
-  products: GqlProduct[];
-  loading: boolean;
-  onAddItem: () => void;
-  onRemoveItem: (index: number) => void;
-  onItemChange: (index: number, field: 'productId' | 'quantity', value: string) => void;
-}
-
-const LineItemsTable: React.FC<LineItemsTableProps> = ({
-  lineItems,
-  products,
-  loading,
-  onAddItem,
-  onRemoveItem,
-  onItemChange,
-}) => {
-  const total = calculateTotal(lineItems, products);
-  const canRemoveItems = lineItems.length > 1;
-
-  return (
-    <Paper sx={{ p: 3, mb: 3 }}>
-      <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1} mb={2}>
-        <Typography variant="h6">Products</Typography>
-        <Button startIcon={<AddIcon />} onClick={onAddItem} disabled={loading}>
-          Add Product
-        </Button>
-      </Stack>
-
-      <Box sx={{ overflowX: 'auto' }}>
-        <Table>
-          <TableHead>
-            <TableRow>
-              <TableCell>Product</TableCell>
-              <TableCell align="right">Quantity</TableCell>
-              <TableCell align="right">Price</TableCell>
-              <TableCell align="right">Subtotal</TableCell>
-              <TableCell align="right">Actions</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {lineItems.map((item, index) => (
-              <LineItemRow
-                key={index}
-                item={item}
-                index={index}
-                products={products}
-                loading={loading}
-                canRemove={canRemoveItems}
-                onProductChange={(v) => onItemChange(index, 'productId', v)}
-                onQuantityChange={(v) => onItemChange(index, 'quantity', v)}
-                onRemove={() => onRemoveItem(index)}
-              />
-            ))}
-          </TableBody>
-        </Table>
-      </Box>
-
-      <Divider sx={{ my: 2 }} />
-
-      <Box display="flex" justifyContent="flex-end">
-        <Typography variant="h6">Total: {formatCurrency(total)}</Typography>
-      </Box>
-    </Paper>
-  );
-};
-
-interface QRPreviewModalProps {
-  open: boolean;
-  onClose: () => void;
-  qrCodeUrl: string | null;
-  methodName: string;
-}
-
-const QRPreviewModal: React.FC<QRPreviewModalProps> = ({ open, onClose, qrCodeUrl, methodName }) => (
-  <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
-    <DialogTitle>Payment QR Code - {methodName}</DialogTitle>
-    <DialogContent>
-      <QrCodeImage qrCodeUrl={qrCodeUrl} methodName={methodName} maxHeight={300} />
-    </DialogContent>
-    <DialogActions>
-      <Button onClick={onClose}>Close</Button>
-    </DialogActions>
-  </Dialog>
-);
-
-function renderPaymentMethodOptions(
-  paymentMethods: PaymentMethodOption[],
-  paymentMethodsLoading: boolean,
-): React.ReactNode[] {
-  if (paymentMethodsLoading) {
-    return [
-      <MenuItem key="loading" value="" disabled>
-        Loading...
-      </MenuItem>,
-    ];
-  }
-  if (paymentMethods.length === 0) {
-    return [
-      <MenuItem key="empty" value="" disabled>
-        No payment methods available
-      </MenuItem>,
-    ];
-  }
-  return paymentMethods.map((method) => (
-    <MenuItem key={method.name} value={method.name}>
-      {method.name}
-    </MenuItem>
-  ));
-}
-
-interface QRButtonWithModalProps {
-  selectedMethod: PaymentMethodOption | null;
-  canViewQR: boolean;
-}
-
-function useShowQRButton(selectedMethod: PaymentMethodOption | null, canViewQR: boolean): boolean {
-  const hasQRCode = selectedMethod?.qrCodeUrl != null;
-  return canViewQR && hasQRCode;
-}
-
-// eslint-disable-next-line react-refresh/only-export-components -- exported for unit tests
-export function getQRModalData(selectedMethod: PaymentMethodOption | null): {
-  qrCodeUrl: string | null;
-  methodName: string;
-} {
-  return {
-    qrCodeUrl: selectedMethod?.qrCodeUrl ?? null,
-    methodName: selectedMethod?.name ?? '',
-  };
-}
-
-const QRButtonWithModal: React.FC<QRButtonWithModalProps> = ({ selectedMethod, canViewQR }) => {
-  const [qrModalOpen, setQrModalOpen] = useState(false);
-  const showQRButton = useShowQRButton(selectedMethod, canViewQR);
-
-  if (!showQRButton) return null;
-
-  const { qrCodeUrl, methodName } = getQRModalData(selectedMethod);
-
-  return (
-    <>
-      <IconButton onClick={() => setQrModalOpen(true)} color="primary" aria-label="View QR code" sx={{ mt: 1 }}>
-        <QrCodeIcon />
-      </IconButton>
-      <QRPreviewModal
-        open={qrModalOpen}
-        onClose={() => setQrModalOpen(false)}
-        qrCodeUrl={qrCodeUrl}
-        methodName={methodName}
-      />
-    </>
-  );
-};
-
-interface PaymentNotesFormProps {
-  paymentMethod: string;
-  setPaymentMethod: (value: string) => void;
-  notes: string;
-  setNotes: (value: string) => void;
-  loading: boolean;
-  paymentMethods: PaymentMethodOption[];
-  paymentMethodsLoading: boolean;
-  canViewQR: boolean;
-}
-
-const PaymentNotesForm: React.FC<PaymentNotesFormProps> = ({
-  paymentMethod,
-  setPaymentMethod,
-  notes,
-  setNotes,
-  loading,
-  paymentMethods,
-  paymentMethodsLoading,
-  canViewQR,
-}) => {
-  const selectedMethod = paymentMethods.find((m) => m.name === paymentMethod) ?? null;
-  const isFormDisabled = loading;
-
-  return (
-    <Paper sx={{ p: 3, mb: 3 }}>
-      <Typography variant="h6" gutterBottom>
-        Payment & Notes
-      </Typography>
-      <Stack spacing={2}>
-        <Stack direction="row" spacing={1} alignItems="flex-start" flexWrap="wrap">
-          <FormControl fullWidth disabled={isFormDisabled}>
-            <InputLabel>Payment Method</InputLabel>
-            <Select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)} label="Payment Method">
-              {renderPaymentMethodOptions(paymentMethods, paymentMethodsLoading)}
-            </Select>
-          </FormControl>
-          <QRButtonWithModal selectedMethod={selectedMethod} canViewQR={canViewQR} />
-        </Stack>
-        <TextField
-          fullWidth
-          label="Notes"
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          multiline
-          rows={3}
-          disabled={loading}
-        />
-      </Stack>
-    </Paper>
-  );
-};
-
-interface OrderHeaderProps {
-  isEditing: boolean;
-  onCancel: () => void;
-}
-
-const OrderHeader: React.FC<OrderHeaderProps> = ({ isEditing, onCancel }) => (
+const OrderHeader: React.FC<{ isEditing: boolean; onCancel: () => void }> = ({ isEditing, onCancel }) => (
   <Stack direction="row" alignItems="center" spacing={2} flexWrap="wrap" mb={3}>
     <IconButton onClick={onCancel} edge="start" aria-label="Back to orders">
       <ArrowBackIcon />
@@ -577,22 +119,6 @@ const OrderHeader: React.FC<OrderHeaderProps> = ({ isEditing, onCancel }) => (
     <Typography variant="h4">{isEditing ? 'Edit Order' : 'Create Order'}</Typography>
   </Stack>
 );
-
-interface OrderErrorAlertProps {
-  error: string | null;
-  onClose: () => void;
-}
-
-const OrderErrorAlert: React.FC<OrderErrorAlertProps> = ({ error, onClose }) => {
-  if (!error) {
-    return null;
-  }
-  return (
-    <Alert severity="error" sx={{ mb: 3 }} onClose={onClose}>
-      {error}
-    </Alert>
-  );
-};
 
 interface OrderActionsProps {
   isEditing: boolean;
@@ -746,11 +272,6 @@ function checkIsOwnerOrWrite(profileData: { getProfile: ProfileData } | undefine
     return false;
   }
   return profile.isOwner || hasWriteInPermissions(profile.permissions);
-}
-
-// eslint-disable-next-line react-refresh/only-export-components -- exported for unit tests
-export function hasWriteInPermissions(permissions: string[] | undefined): boolean {
-  return permissions?.includes('WRITE') ?? false;
 }
 
 function useOrderData(urlParams: ParsedOrderParams): UseOrderDataResult {
@@ -1007,25 +528,9 @@ const OrderEditorContent: React.FC<OrderEditorContentProps> = ({
 
       <OrderHeader isEditing={urlParams.isEditing} onCancel={handleCancel} />
 
-      <OrderErrorAlert error={formState.error} onClose={() => formState.setError(null)} />
-
-      <CustomerInfoForm formState={formState} loading={formState.loading} />
-
-      <LineItemsTable
-        lineItems={formState.lineItems}
+      <OrderEntryFields
+        formState={formState}
         products={products}
-        loading={formState.loading}
-        onAddItem={formState.addLineItem}
-        onRemoveItem={formState.removeLineItem}
-        onItemChange={formState.updateLineItem}
-      />
-
-      <PaymentNotesForm
-        paymentMethod={formState.paymentMethod}
-        setPaymentMethod={formState.setPaymentMethod}
-        notes={formState.notes}
-        setNotes={formState.setNotes}
-        loading={formState.loading}
         paymentMethods={paymentMethods}
         paymentMethodsLoading={paymentMethodsLoading}
         canViewQR={isOwnerOrWrite}

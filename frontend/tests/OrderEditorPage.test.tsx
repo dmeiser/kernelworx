@@ -15,7 +15,16 @@ vi.mock('react-router-dom', async () => {
   };
 });
 
-import { OrderEditorPage, PermissionError, hasWriteInPermissions, getQRModalData, getDefaultPaymentMethodName, trimOrNull } from '../src/pages/OrderEditorPage';
+// Import component AFTER mocks
+import { OrderEditorPage, PermissionError } from '../src/pages/OrderEditorPage';
+import {
+  hasWriteInPermissions,
+  getQRModalData,
+  getDefaultPaymentMethodName,
+  trimOrNull,
+  buildAddressInput,
+  resolveOrderEntryTestIds,
+} from '../src/lib/orderEntry';
 import { LoadingState } from '../src/components/LoadingState';
 
 const TEST_PROFILE_ID_RAW = 'test-profile-123';
@@ -294,6 +303,10 @@ describe('hasWriteInPermissions', () => {
     expect(hasWriteInPermissions(undefined)).toBe(false);
   });
 
+  test('returns false for null permissions', () => {
+    expect(hasWriteInPermissions(null)).toBe(false);
+  });
+
   test('returns false when WRITE is not present', () => {
     expect(hasWriteInPermissions(['READ'])).toBe(false);
   });
@@ -346,5 +359,36 @@ describe('trimOrNull', () => {
 
   test('returns null for empty string', () => {
     expect(trimOrNull('   ')).toBe(null);
+  });
+});
+
+describe('buildAddressInput', () => {
+  test('returns null when every address field is blank or whitespace-only', () => {
+    const form = {
+      street: '  ',
+      city: '',
+      state: ' ',
+      zipCode: '',
+    } as Parameters<typeof buildAddressInput>[0];
+    expect(buildAddressInput(form)).toBeNull();
+  });
+
+  test('trims populated fields and nulls blank ones', () => {
+    const form = {
+      street: ' 12 Main St ',
+      city: ' Raleigh ',
+      state: ' NC ',
+      zipCode: ' ',
+    } as Parameters<typeof buildAddressInput>[0];
+    expect(buildAddressInput(form)).toEqual({ street: '12 Main St', city: 'Raleigh', state: 'NC', zipCode: null });
+  });
+});
+
+describe('resolveOrderEntryTestIds', () => {
+  test('falls back to safe factories when keys are explicitly undefined', () => {
+    const ids = resolveOrderEntryTestIds({ lineProduct: undefined, lineQuantity: undefined, removeLine: undefined });
+    expect(ids.lineProduct(0)).toBeUndefined();
+    expect(ids.lineQuantity(0)).toBeUndefined();
+    expect(ids.removeLine(0)).toBeUndefined();
   });
 });

@@ -106,6 +106,80 @@ describe('lib/apollo', () => {
       window.removeEventListener('graphql-error', handler as any);
     });
 
+    it('suppresses the graphql-error toast when the operation opts out via context', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+      const error = new CombinedGraphQLErrors({
+        errors: [{ message: 'Forbidden', path: ['paymentMethodsForProfile'], extensions: { errorCode: 'FORBIDDEN' } }],
+      });
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'GetPaymentMethodsForProfile', getContext: () => ({ suppressErrorToast: true }) },
+      } as any);
+
+      expect(handler).not.toHaveBeenCalled();
+      window.removeEventListener('graphql-error', handler as any);
+    });
+
+    it('still dispatches graphql-error for non-FORBIDDEN failures when the operation sets suppressErrorToast', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+      const error = new CombinedGraphQLErrors({
+        errors: [{ message: 'Service unavailable', path: ['paymentMethodsForProfile'], extensions: { code: 'INTERNAL_SERVER_ERROR' } }],
+      });
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'GetPaymentMethodsForProfile', getContext: () => ({ suppressErrorToast: true }) },
+      } as any);
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect((handler.mock.calls[0] as any)[0].detail).toMatchObject({ errorCode: 'INTERNAL_SERVER_ERROR' });
+      window.removeEventListener('graphql-error', handler as any);
+    });
+
+    it('suppresses the toast for the AppSync FORBIDDEN shape with top-level errorType and errorInfo (no extensions)', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+      const error = new CombinedGraphQLErrors({
+        errors: [{ message: 'Unauthorized access to profile', path: ['paymentMethodsForProfile'], errorType: 'FORBIDDEN', errorInfo: { errorCode: 'FORBIDDEN' } } as any],
+      });
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'GetPaymentMethodsForProfile', getContext: () => ({ suppressErrorToast: true }) },
+      } as any);
+
+      expect(handler).not.toHaveBeenCalled();
+      window.removeEventListener('graphql-error', handler as any);
+    });
+
+    it('suppresses the toast for errorType-only FORBIDDEN when opted out, and dispatches it when not opted out', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+      const error = new CombinedGraphQLErrors({
+        errors: [{ message: 'Unauthorized access to profile', path: ['paymentMethodsForProfile'], errorType: 'FORBIDDEN' } as any],
+      });
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'GetPaymentMethodsForProfile', getContext: () => ({ suppressErrorToast: true }) },
+      } as any);
+      expect(handler).not.toHaveBeenCalled();
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'GetPaymentMethodsForProfile', getContext: () => undefined },
+      } as any);
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect((handler.mock.calls[0] as any)[0].detail).toMatchObject({
+        errorCode: 'FORBIDDEN',
+        message: 'You do not have permission to perform this action.',
+      });
+      window.removeEventListener('graphql-error', handler as any);
+    });
+
     it('dispatches graphql-error event for AppSync JS resolver error with extensions.errorType FORBIDDEN', () => {
       const handler = vi.fn();
       window.addEventListener('graphql-error', handler as any);

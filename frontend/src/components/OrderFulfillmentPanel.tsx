@@ -7,6 +7,7 @@ import {
   Card,
   CardContent,
   MenuItem,
+  Paper,
   Stack,
   Table,
   TableBody,
@@ -23,6 +24,7 @@ import {
   LIST_UNIT_CAMPAIGN_ROSTER,
   RECORD_CUSTODY_SALE,
   REVERSE_INDIVIDUAL_ORDER_FULFILLMENT,
+  GET_PAYMENT_METHODS_FOR_PROFILE,
 } from '../lib/graphql';
 import {
   campaignLabel,
@@ -48,8 +50,21 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { ErrorAlert } from './ErrorAlert';
 import { FormDialog } from './FormDialog';
 import { LoadingState } from './LoadingState';
+import { OrderEntryFields } from './OrderEntryForm';
+import {
+  PHONE_ERROR_MESSAGE,
+  buildAddressInput,
+  getDefaultPaymentMethodName,
+  isValidPhoneNumber,
+  validateOrderForm,
+  type AddressInput,
+  type PaymentMethodOption,
+  type ValidationResult,
+} from '../lib/orderEntry';
+import { isForbiddenError } from '../lib/api-utils';
 import { QueryGate } from './QueryGate';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
+import { useOrderForm, type OrderFormState } from '../hooks/useOrderForm';
 import type {
   GqlGetOrderFulfillmentsQuery,
   GqlGetUnitCampaignCatalogQuery,
@@ -232,7 +247,7 @@ const PendingDialog: React.FC<{
 }> = ({ pending, orders, ordersLoading, campaign, products, names, writes, onClose }) => {
   if (pending === null) return null;
   if (pending.kind === 'sale')
-    return <SaleDialog campaign={campaign} products={products} names={names} writes={writes} onClose={onClose} />;
+    return <SaleDialog campaign={campaign} products={products} writes={writes} onClose={onClose} />;
   if (pending.kind === 'fulfill') {
     return (
       <FulfillDialog
@@ -456,19 +471,7 @@ function useFulfillmentWrites(refreshOrders: () => Promise<void>) {
 
   return {
     sale: (campaign: ScoutCampaign, orderDraft: SaleDraft) =>
-      send(
-        createSale,
-        {
-          profileId: campaign.profileId,
-          campaignId: campaign.campaignId,
-          customerName: orderDraft.customerName,
-          orderDate: orderDraft.orderDate,
-          paymentMethod: orderDraft.paymentMethod,
-          lineItems: orderDraft.lineItems,
-          fulfillmentMode: 'CONSUME_SCOUT_CUSTODY',
-        },
-        'The sale could not be recorded.',
-      ),
+      send(createSale, custodySaleInput(campaign, orderDraft), 'The sale could not be recorded.'),
     fulfill: (
       order: UnitOrderRow,
       line: OrderLine,
@@ -506,152 +509,185 @@ async function refreshQuietly(refresh: () => Promise<void>): Promise<void> {
 
 interface SaleDraft {
   customerName: string;
+  customerPhone: string | null;
+  customerAddress: AddressInput | null;
+  notes: string | null;
   orderDate: string;
   paymentMethod: string;
   lineItems: { productId: string; quantity: number }[];
 }
 
-interface SaleFormState {
-  customerName: string;
-  orderDate: string;
-  paymentMethod: string;
-  productId: string;
-  quantity: string;
-  lineItems: { productId: string; quantity: number }[];
-  fieldError: string | null;
+function custodySaleInput(campaign: ScoutCampaign, orderDraft: SaleDraft) {
+  return {
+    profileId: campaign.profileId,
+    campaignId: campaign.campaignId,
+    customerName: orderDraft.customerName,
+    ...(orderDraft.customerPhone ? { customerPhone: orderDraft.customerPhone } : {}),
+    ...(orderDraft.customerAddress ? { customerAddress: orderDraft.customerAddress } : {}),
+    ...(orderDraft.notes ? { notes: orderDraft.notes } : {}),
+    orderDate: orderDraft.orderDate,
+    paymentMethod: orderDraft.paymentMethod,
+    lineItems: orderDraft.lineItems,
+    fulfillmentMode: 'CONSUME_SCOUT_CUSTODY',
+  };
 }
 
+/**
+ * The door-to-door sale: an individual Order marked `CONSUME_SCOUT_CUSTODY`.
+ *
+ * It renders the same shared Order-entry form as the Scout's Order editor — full
+ * customer details, product lines, structured payment methods with QR preview, and
+ * notes — plus the sale's order date and custody mode note. A Unit Admin without a
+ * Profile share cannot read `paymentMethodsForProfile` (FORBIDDEN), so a failed read
+ * falls back to entering the method name directly while keeping the rest of the form.
+ *
+ * The screen adds no custody sufficiency rule of its own — the sale is valid whatever
+ * the Scout is holding, and the shortfall is what the fulfillment rows below cover.
+ */
 const SaleDialog: React.FC<{
   campaign: ScoutCampaign;
   products: readonly CatalogProduct[];
-  names: ProductNames;
   writes: ReturnType<typeof useFulfillmentWrites>;
   onClose: () => void;
-}> = ({ campaign, products, names, writes, onClose }) => {
-  const [state, setState] = useState<SaleFormState>({
-    customerName: '',
-    orderDate: localToday(),
-    paymentMethod: '',
-    productId: '',
-    quantity: '',
-    lineItems: [],
-    fieldError: null,
+}> = ({ campaign, products, writes, onClose }) => {
+  const formState = useOrderForm({ preserveRawQuantity: true });
+  const [orderDate, setOrderDate] = useState(localToday);
+  const {
+    data: paymentData,
+    loading: paymentMethodsLoading,
+    error: paymentMethodsError,
+    refetch: refetchPaymentMethods,
+  } = useQuery<{
+    paymentMethodsForProfile: PaymentMethodOption[];
+  }>(GET_PAYMENT_METHODS_FOR_PROFILE, {
+    variables: { profileId: campaign.profileId },
+    // A Unit Admin without a Profile share is expected to get FORBIDDEN and use the
+    // free-text fallback; the form already surfaces any write failure in the dialog.
+    context: { suppressErrorToast: true },
   });
+  const paymentMethods = useMemo(() => paymentData?.paymentMethodsForProfile ?? [], [paymentData]);
+  const paymentMethodsForbidden = isForbiddenError(paymentMethodsError);
+  const paymentMethodsReadError = paymentMethodsError && !paymentMethodsForbidden ? paymentMethodsError : null;
+  const { setPaymentMethod } = formState;
 
-  const addLine = () => {
-    const quantity = parseQuantity(state.quantity);
-    if (!state.productId || !quantity.value || quantity.error) {
-      setState({ ...state, fieldError: quantity.error ?? 'Choose a product to add.' });
-      return;
-    }
-    setState({
-      ...state,
-      productId: '',
-      quantity: '',
-      fieldError: null,
-      lineItems: [...state.lineItems, { productId: state.productId, quantity: quantity.value }],
-    });
-  };
+  useEffect(() => {
+    if (paymentMethods.length === 0) return;
+    setPaymentMethod((current) => current || getDefaultPaymentMethodName(paymentMethods));
+  }, [paymentMethods, setPaymentMethod]);
 
   const submit = async () => {
-    const error = saleError(state);
+    const validation = validateOrderForm(formState.customerName, formState.lineItems);
+    const error = saleHeaderError(formState) ?? saleDraftError(formState, orderDate, validation);
     if (error) {
-      setState({ ...state, fieldError: error });
       throw new Error(error);
     }
-    await writes.sale(campaign, {
-      customerName: state.customerName.trim(),
-      orderDate: dateToISO(state.orderDate.trim()),
-      paymentMethod: state.paymentMethod.trim(),
-      lineItems: state.lineItems,
-    });
+    formState.setLoading(true);
+    try {
+      await writes.sale(campaign, {
+        customerName: formState.customerName.trim(),
+        customerPhone: formState.customerPhone.trim() || null,
+        customerAddress: buildAddressInput(formState),
+        notes: formState.notes.trim() || null,
+        orderDate: dateToISO(orderDate.trim()),
+        paymentMethod: formState.paymentMethod.trim(),
+        lineItems: validation.validLineItems.map(({ productId, quantity }) => ({ productId, quantity })),
+      });
+    } finally {
+      formState.setLoading(false);
+    }
     onClose();
   };
 
   return (
-    <FormDialog
-      title="Record a door-to-door sale"
-      confirmLabel="Record sale"
-      onCancel={onClose}
-      onConfirm={submit}
-      error={state.fieldError}
-    >
-      <Stack spacing={2}>
-        <Typography variant="body2" color="text.secondary" data-testid="sale-mode-note">
-          {`${ORDER_NOTE} This sale is recorded as consuming ${scoutLabel(campaign)}'s held stock first.`}
+    <FormDialog title="Record a door-to-door sale" confirmLabel="Record sale" onCancel={onClose} onConfirm={submit}>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }} data-testid="sale-mode-note">
+        {`${ORDER_NOTE} This sale is recorded as consuming ${scoutLabel(campaign)}'s held stock first.`}
+      </Typography>
+      {paymentMethodsReadError ? (
+        <Alert
+          severity="warning"
+          sx={{ mb: 2 }}
+          data-testid="sale-payment-read-error"
+          action={
+            <Button
+              color="inherit"
+              size="small"
+              disabled={paymentMethodsLoading || formState.loading}
+              onClick={() => void refetchPaymentMethods().catch(() => undefined)}
+            >
+              Retry
+            </Button>
+          }
+        >
+          Could not load this Scout's payment methods. Retry to keep your entered details.
+        </Alert>
+      ) : null}
+      <Paper sx={{ p: 3, mb: 3 }}>
+        <Typography variant="h6" gutterBottom>
+          Order Details
         </Typography>
         <TextField
-          label="Customer name"
-          value={state.customerName}
-          onChange={(event) => setState({ ...state, customerName: event.target.value, fieldError: null })}
-          data-testid="sale-customer"
-        />
-        <TextField
+          fullWidth
           label="Order date"
-          value={state.orderDate}
-          onChange={(event) => setState({ ...state, orderDate: event.target.value, fieldError: null })}
+          value={orderDate}
+          onChange={(event) => setOrderDate(event.target.value)}
+          disabled={formState.loading}
           helperText="YYYY-MM-DD"
           data-testid="sale-date"
         />
-        <TextField
-          label="Payment method"
-          value={state.paymentMethod}
-          onChange={(event) => setState({ ...state, paymentMethod: event.target.value, fieldError: null })}
-          data-testid="sale-payment"
-        />
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems="flex-end">
-          <TextField
-            select
-            label="Product"
-            value={state.productId}
-            onChange={(event) => setState({ ...state, productId: event.target.value, fieldError: null })}
-            data-testid="sale-product"
-          >
-            {products.map((product) => (
-              <MenuItem key={product.productId} value={product.productId}>
-                {productLabel(names, product.productId)}
-              </MenuItem>
-            ))}
-          </TextField>
-          <TextField
-            label="Quantity"
-            value={state.quantity}
-            onChange={(event) => setState({ ...state, quantity: event.target.value, fieldError: null })}
-            inputMode="numeric"
-            data-testid="sale-quantity"
-          />
-          <Button variant="outlined" onClick={addLine} data-testid="sale-add-line">
-            Add line
-          </Button>
-        </Stack>
-        <Box data-testid="sale-lines">
-          {state.lineItems.map((line, index) => (
-            <Typography key={`${line.productId}#${index}`} variant="body2" data-testid={`sale-line-${line.productId}`}>
-              {`${productLabel(names, line.productId)}: ${line.quantity}`}
-            </Typography>
-          ))}
-        </Box>
-      </Stack>
+      </Paper>
+      <OrderEntryFields
+        formState={formState}
+        products={products}
+        paymentMethods={paymentMethods}
+        paymentMethodsLoading={paymentMethodsLoading}
+        paymentMethodsUnavailable={paymentMethodsForbidden}
+        // The paymentMethodsForProfile pipeline strips QR URLs for callers without
+        // owner/WRITE access before signing, so any QR URL returned here is authorized.
+        canViewQR
+        testIds={{
+          customerName: 'sale-customer',
+          customerPhone: 'sale-phone',
+          street: 'sale-street',
+          city: 'sale-city',
+          state: 'sale-state',
+          zipCode: 'sale-zip',
+          paymentMethod: 'sale-payment',
+          notes: 'sale-notes',
+          addLine: 'sale-add-line',
+          lineProduct: (index) => `sale-product-${index}`,
+          lineQuantity: (index) => `sale-quantity-${index}`,
+          removeLine: (index) => `sale-remove-line-${index}`,
+        }}
+      />
     </FormDialog>
   );
 };
 
-function saleHeaderError(state: SaleFormState): string | null {
-  if (!state.customerName.trim()) return 'Enter the customer name.';
-  if (!state.paymentMethod.trim()) return 'Enter how the customer paid.';
+/** Who the sale was to, and how it was paid for: the Order cannot be written without it. */
+function saleHeaderError(formState: OrderFormState): string | null {
+  if (!formState.customerName.trim()) return 'Enter the customer name.';
+  if (!isValidPhoneNumber(formState.customerPhone)) return PHONE_ERROR_MESSAGE;
+  if (!formState.paymentMethod.trim()) return 'Enter how the customer paid.';
   return null;
 }
 
-function saleDraftError(state: SaleFormState): string | null {
-  if (!state.orderDate.trim()) return 'Enter the order date.';
-  if (Number.isNaN(new Date(`${state.orderDate}T00:00:00Z`).getTime())) return 'Enter the order date as YYYY-MM-DD.';
-  if (state.lineItems.length === 0) return 'Add at least one product line.';
+/** The Order's own moment, and the lines it is made of. */
+function saleDraftError(formState: OrderFormState, orderDate: string, validation: ValidationResult): string | null {
+  if (!orderDate.trim()) return 'Enter the order date.';
+  if (Number.isNaN(new Date(`${orderDate}T00:00:00Z`).getTime())) return 'Enter the order date as YYYY-MM-DD.';
+  return saleLineError(formState.lineItems, validation);
+}
+
+function saleLineError(lineItems: OrderFormState['lineItems'], validation: ValidationResult): string | null {
+  if (lineItems.some((item) => item.productId && item.quantity <= 0))
+    return 'Enter a whole number quantity between 1 and 99,999.';
+  if (!validation.isValid) return 'Add at least one product line with a quantity above zero.';
+  if (validation.validLineItems.length !== lineItems.length)
+    return 'Choose a product and quantity for every line, or remove the empty line.';
   return null;
 }
 
-function saleError(state: SaleFormState): string | null {
-  return saleHeaderError(state) ?? saleDraftError(state);
-}
 
 const FulfillDialog: React.FC<{
   order: UnitOrderRow;

@@ -4,8 +4,15 @@ import type { GqlAddress } from '../types';
 export interface LineItemInput {
   productId: string;
   quantity: number;
+  /** Raw text entered for quantity when the caller validates instead of coercing. */
+  rawQuantity?: string;
   lineItemId?: string;
   fulfilledQuantity?: number;
+}
+
+export interface UseOrderFormOptions {
+  /** Keep raw quantity input so callers can reject fractional, blank, or zero entries. */
+  preserveRawQuantity?: boolean;
 }
 
 interface OrderLineItem {
@@ -25,17 +32,30 @@ interface OrderData {
   lineItems: OrderLineItem[];
 }
 
+function parseStrictQuantity(value: string): number {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return 0;
+  const parsed = Number(trimmed);
+  return parsed >= 1 && parsed <= 99999 ? parsed : 0;
+}
+
 function updateLineItemInArray(
   items: LineItemInput[],
   index: number,
   field: 'productId' | 'quantity',
   value: string,
+  preserveRawQuantity = false,
 ): LineItemInput[] {
   const newItems = [...items];
   const updatedItem = { ...newItems[index] };
   if (field === 'quantity') {
-    const parsed = parseInt(value, 10) || 1;
-    updatedItem[field] = Math.min(Math.max(1, parsed), 99999);
+    if (preserveRawQuantity) {
+      updatedItem.rawQuantity = value;
+      updatedItem.quantity = parseStrictQuantity(value);
+    } else {
+      const parsed = parseInt(value, 10) || 1;
+      updatedItem.quantity = Math.min(Math.max(1, parsed), 99999);
+    }
   } else {
     updatedItem[field] = value;
   }
@@ -112,7 +132,8 @@ export interface OrderFormState {
   loadFromOrder: (order: OrderData) => void;
 }
 
-export function useOrderForm(): OrderFormState {
+export function useOrderForm(options: UseOrderFormOptions = {}): OrderFormState {
+  const { preserveRawQuantity = false } = options;
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
 
@@ -137,9 +158,12 @@ export function useOrderForm(): OrderFormState {
     setLineItems((prev) => prev.filter((_, i) => i !== index));
   }, []);
 
-  const updateLineItem = useCallback((index: number, field: 'productId' | 'quantity', value: string) => {
-    setLineItems((prev) => updateLineItemInArray(prev, index, field, value));
-  }, []);
+  const updateLineItem = useCallback(
+    (index: number, field: 'productId' | 'quantity', value: string) => {
+      setLineItems((prev) => updateLineItemInArray(prev, index, field, value, preserveRawQuantity));
+    },
+    [preserveRawQuantity],
+  );
 
   const loadFromOrder = useCallback((order: OrderData) => {
     loadCustomerInfo(order, setCustomerName, setCustomerPhone);
