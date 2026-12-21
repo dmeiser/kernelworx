@@ -445,7 +445,9 @@ def _update_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
     expected_version = _expected_version(payload)
 
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
-    _require_unit_admin_or_not_found(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found")
+    _require_unit_admin_or_not_found(
+        caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found"
+    )
 
     runner = IdempotentMutationRunner()
     keys = _show_and_sell_marker(
@@ -629,7 +631,9 @@ def _cancel_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
     reason = show_and_sell_models.normalize_cancellation_reason(payload.get("reason"))
 
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
-    _require_unit_admin_or_not_found(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found")
+    _require_unit_admin_or_not_found(
+        caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found"
+    )
 
     runner = IdempotentMutationRunner()
     keys = _show_and_sell_marker(
@@ -965,7 +969,9 @@ def _assign_show_and_sell_inventory(event: Dict[str, Any], caller_id: str) -> Di
     targets = _assignment_targets(payload)
 
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
-    _require_unit_admin_or_not_found(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found")
+    _require_unit_admin_or_not_found(
+        caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found"
+    )
 
     runner = IdempotentMutationRunner()
     keys = _show_and_sell_marker(
@@ -1340,7 +1346,9 @@ def _upsert_show_and_sell_slot(event: Dict[str, Any], caller_id: str) -> Dict[st
     slot_id, expected_slot_version = _slot_target(payload)
 
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
-    _require_unit_admin_or_not_found(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found")
+    _require_unit_admin_or_not_found(
+        caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found"
+    )
 
     runner = IdempotentMutationRunner()
     keys = _show_and_sell_marker(caller_id=caller_id, operation=UPSERT_SLOT_FIELD, scope=event_id, idempotency_key=key)
@@ -1445,7 +1453,9 @@ def _delete_show_and_sell_slot(event: Dict[str, Any], caller_id: str) -> bool:
     expected_event_version = _expected_version(payload)
 
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
-    _require_unit_admin_or_not_found(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found")
+    _require_unit_admin_or_not_found(
+        caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found"
+    )
 
     runner = IdempotentMutationRunner()
     keys = _show_and_sell_marker(caller_id=caller_id, operation=DELETE_SLOT_FIELD, scope=event_id, idempotency_key=key)
@@ -2040,7 +2050,9 @@ def _confirm_show_and_sell_work(event: Dict[str, Any], caller_id: str) -> Dict[s
     rows = _work_rows(payload)
 
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
-    _require_unit_admin_or_not_found(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found")
+    _require_unit_admin_or_not_found(
+        caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found"
+    )
 
     runner = IdempotentMutationRunner()
     keys = _show_and_sell_marker(caller_id=caller_id, operation=CONFIRM_WORK_FIELD, scope=event_id, idempotency_key=key)
@@ -2398,7 +2410,9 @@ def _update_rounding_draft(event: Dict[str, Any], caller_id: str) -> Dict[str, A
     draft = show_and_sell_finalization_models.normalize_rounding_assignments([dict(entry) for entry in raw_assignments])
 
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
-    _require_unit_admin_or_not_found(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found")
+    _require_unit_admin_or_not_found(
+        caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found"
+    )
 
     runner = IdempotentMutationRunner()
     keys = _show_and_sell_marker(
@@ -3716,7 +3730,9 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     event_id = _resource_id(payload, SHOW_AND_SELL_ID_ARGUMENT)
     expected_version = _expected_version(payload)
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
-    _require_unit_admin_or_not_found(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found")
+    _require_unit_admin_or_not_found(
+        caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found"
+    )
 
     runner = IdempotentMutationRunner()
     keys = _show_and_sell_marker(
@@ -3918,7 +3934,9 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
     expected_version = _expected_version(payload)
     reason = show_and_sell_sale_models.normalize_sale_reason(payload.get("reason"))
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
-    _require_unit_admin_or_not_found(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found")
+    _require_unit_admin_or_not_found(
+        caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found"
+    )
 
     runner = IdempotentMutationRunner()
     keys = _show_and_sell_marker(
@@ -4997,7 +5015,9 @@ def _correct_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[s
     )
 
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
-    _require_unit_admin_or_not_found(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found")
+    _require_unit_admin_or_not_found(
+        caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found"
+    )
     runner = IdempotentMutationRunner()
     keys = _show_and_sell_marker(caller_id=caller_id, operation=CORRECT_SALE_FIELD, scope=event_id, idempotency_key=key)
     replayed = _replay(runner, keys, fingerprint, CORRECT_SALE_FIELD, _load_sale_answer)
@@ -5125,7 +5145,9 @@ def _void_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[str,
     reason = show_and_sell_sale_models.normalize_sale_reason(payload.get(show_and_sell_sale_models.REASON_ATTRIBUTE))
 
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
-    _require_unit_admin_or_not_found(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found")
+    _require_unit_admin_or_not_found(
+        caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found"
+    )
     runner = IdempotentMutationRunner()
     keys = _show_and_sell_marker(caller_id=caller_id, operation=VOID_SALE_FIELD, scope=event_id, idempotency_key=key)
     replayed = _replay(runner, keys, fingerprint, VOID_SALE_FIELD, _load_sale_answer)
