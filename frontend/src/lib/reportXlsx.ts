@@ -74,6 +74,10 @@ function sheetTotalValue(total: ReportTotal): string | number {
 }
 
 export function buildSheetRows(report: ReportEnvelope): SheetRow[] {
+  const budget = measureReportDataset(report);
+  if (budget.exceeded) {
+    throw new ReportWorkbookError('oversize', reportBudgetMessage(budget, 'workbook'));
+  }
   return sectionSheetRows(report.header, { caption: '', table: report.table });
 }
 

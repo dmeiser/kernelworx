@@ -238,63 +238,119 @@ export function assembleReport(header: ReportHeader, table: ReportTable): Report
  * Interactive browser report budgets.
  *
  * Each rendered MUI TableCell mounts a DOM cell node with styles, attributes, and text,
- * and SheetJS serializes the full workbook synchronously on the main thread. A 10,000-row ×
- * 15-column report mounts 150,000 cells (plus 10,000 rows), stalling the tab.
- * 5,000 rows / 50,000 cells keeps normal unit and campaign reports comfortably usable while
- * refusing unbounded datasets with narrower-filter guidance instead of silently truncating
- * rows (BROWSER_REPORTING_ARCHITECTURE.md §7).
+ * and CSV/print/SheetJS serialize the full report synchronously on the main thread. A
+ * 10,000-row × 15-column report mounts 150,000 body cells (plus header/total rows),
+ * stalling the tab. 5,000 rows / 100 columns / 50,000 cells (including header and total
+ * rows) keeps normal unit and campaign reports comfortably usable while refusing unbounded
+ * datasets with narrower-filter guidance instead of silently truncating rows
+ * (BROWSER_REPORTING_ARCHITECTURE.md §7).
  */
 export const REPORT_MAX_ROWS = 5_000;
+export const REPORT_MAX_COLUMNS = 100;
 export const REPORT_MAX_CELLS = 50_000;
+export const REPORT_NARROWING_GUIDANCE = 'Narrow the available filters or reduce the selected scope, then try again.';
+
+export type ReportBudgetLimit = 'rows' | 'columns' | 'cells' | 'empty-columns';
+export type ReportBudgetSurface = 'table' | 'workbook' | 'csv' | 'print';
 
 export interface ReportBudgetResult {
+  tableCount: number;
   rows: number;
   columns: number;
   cells: number;
   exceeded: boolean;
-  reason: 'rows' | 'cells' | null;
+  reasons: readonly ReportBudgetLimit[];
 }
 
-function evaluateBudget(rows: number, columns: number, cells: number): ReportBudgetResult {
-  if (cells > REPORT_MAX_CELLS) {
-    return { rows, columns, cells, exceeded: true, reason: 'cells' };
+export class ReportBudgetError extends Error {
+  readonly budget: ReportBudgetResult;
+  constructor(budget: ReportBudgetResult, message: string) {
+    super(message);
+    this.name = 'ReportBudgetError';
+    this.budget = budget;
   }
-  if (rows > REPORT_MAX_ROWS) {
-    return { rows, columns, cells, exceeded: true, reason: 'rows' };
-  }
-  return { rows, columns, cells, exceeded: false, reason: null };
+}
+
+function tableCellCount(table: ReportTable): number {
+  const headerRows = 1;
+  const footerRows = table.totals.length > 0 ? 1 : 0;
+  return (table.rows.length + headerRows + footerRows) * table.columns.length;
+}
+
+function evaluateBudget(
+  tableCount: number,
+  rows: number,
+  columns: number,
+  cells: number,
+  hasEmptyColumns: boolean,
+): ReportBudgetResult {
+  const reasons: ReportBudgetLimit[] = [];
+  if (hasEmptyColumns) reasons.push('empty-columns');
+  if (cells > REPORT_MAX_CELLS) reasons.push('cells');
+  if (rows > REPORT_MAX_ROWS) reasons.push('rows');
+  if (columns > REPORT_MAX_COLUMNS) reasons.push('columns');
+  return { tableCount, rows, columns, cells, exceeded: reasons.length > 0, reasons };
 }
 
 export function measureReportTable(table: ReportTable): ReportBudgetResult {
   const rows = table.rows.length;
   const columns = table.columns.length;
-  return evaluateBudget(rows, columns, rows * columns);
+  return evaluateBudget(1, rows, columns, tableCellCount(table), columns === 0);
 }
 
 export function measureReportDataset(subject: ReportEnvelope | ReportDataset): ReportBudgetResult {
+  const tables = datasetTables(subject);
   let rows = 0;
   let columns = 0;
   let cells = 0;
-  for (const section of datasetTables(subject)) {
-    const tableRows = section.table.rows.length;
+  let hasEmptyColumns = false;
+  for (const section of tables) {
     const tableColumns = section.table.columns.length;
-    rows += tableRows;
+    if (tableColumns === 0) hasEmptyColumns = true;
+    rows += section.table.rows.length;
     columns = Math.max(columns, tableColumns);
-    cells += tableRows * tableColumns;
+    cells += tableCellCount(section.table);
   }
-  return evaluateBudget(rows, columns, cells);
+  return evaluateBudget(tables.length, rows, columns, cells, hasEmptyColumns);
 }
 
-export function reportBudgetMessage(budget: ReportBudgetResult, surface: 'table' | 'workbook'): string {
-  const noun = surface === 'table' ? 'display' : 'export as a spreadsheet';
-  const rows = budget.rows.toLocaleString('en-US');
-  const columns = budget.columns.toLocaleString('en-US');
-  const detail =
-    budget.reason === 'cells'
-      ? `${budget.cells.toLocaleString('en-US')} cells exceeds the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`
-      : `${rows} rows exceeds the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`;
+const BUDGET_SURFACE_VERBS: Readonly<Record<ReportBudgetSurface, string>> = {
+  table: 'display',
+  workbook: 'export as a spreadsheet',
+  csv: 'export as CSV',
+  print: 'print',
+};
+
+function countWord(value: number, singular: string, plural = `${singular}s`): string {
+  return `${value.toLocaleString('en-US')} ${value === 1 ? singular : plural}`;
+}
+
+function exceedVerb(value: number): string {
+  return value === 1 ? 'exceeds' : 'exceed';
+}
+
+function limitDetail(reason: ReportBudgetLimit, budget: ReportBudgetResult): string {
+  if (reason === 'empty-columns') return 'contains a table with no columns';
+  if (reason === 'cells') {
+    return `${countWord(budget.cells, 'cell')} ${exceedVerb(budget.cells)} the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`;
+  }
+  if (reason === 'rows') {
+    return `${countWord(budget.rows, 'row')} ${exceedVerb(budget.rows)} the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`;
+  }
+  return `${countWord(budget.columns, 'column')} ${exceedVerb(budget.columns)} the ${REPORT_MAX_COLUMNS.toLocaleString('en-US')}-column limit`;
+}
+
+function budgetShapeSummary(budget: ReportBudgetResult): string {
+  if (budget.tableCount <= 1) {
+    return `${countWord(budget.rows, 'row')}, ${countWord(budget.columns, 'column')}`;
+  }
+  return `${countWord(budget.rows, 'row')} across ${countWord(budget.tableCount, 'table')}; up to ${countWord(budget.columns, 'column')} wide`;
+}
+
+export function reportBudgetMessage(budget: ReportBudgetResult, surface: ReportBudgetSurface): string {
+  const details = budget.reasons.map((reason) => limitDetail(reason, budget)).join(' and ');
   return (
-    `This report is too large to ${noun} (${rows} rows, ${columns} columns; ${detail}). ` +
-    'Narrow your filters (for example, select a shorter date range, a single Scout, or a single event) and try again.'
+    `This report is too large to ${BUDGET_SURFACE_VERBS[surface]} (${budgetShapeSummary(budget)}; ${details}). ` +
+    REPORT_NARROWING_GUIDANCE
   );
 }

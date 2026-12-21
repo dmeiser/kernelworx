@@ -1,10 +1,16 @@
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, expect, it, vi } from 'vitest';
+import { ReportScreenView } from './ReportScreenView';
 import { ReportTable } from './ReportTable';
 import {
+  assembleReport,
   REPORT_MAX_CELLS,
+  REPORT_MAX_COLUMNS,
   REPORT_MAX_ROWS,
+  REPORT_NARROWING_GUIDANCE,
   type ReportColumn,
+  type ReportHeader,
   type ReportRowData,
   type ReportTable as ReportTableModel,
 } from '../lib/reportModel';
@@ -20,6 +26,16 @@ function makeTable(rowCount: number, colCount: number): ReportTableModel {
   return { columns, rows, totals: [] };
 }
 
+function makeHeader(report = 'Large Report'): ReportHeader {
+  return {
+    report,
+    scope: { unitId: 'unit-1', unitCampaignId: 'uc-1' },
+    filters: [],
+    generatedAt: '2026-12-20T00:00:00.000Z',
+    sourceVersions: { 'src:1': 1 },
+  };
+}
+
 describe('ReportTable', () => {
   it('renders rows and cells when within the dataset budget', () => {
     const table = makeTable(3, 2);
@@ -31,28 +47,78 @@ describe('ReportTable', () => {
     expect(screen.queryByTestId('demo-oversize')).not.toBeInTheDocument();
   });
 
-  it('refuses a 10,000-row x 15-column report with the measured limit and narrower-filter guidance', () => {
+  it('refuses a 10,000-row x 15-column report with all exceeded limits and named-region semantics', () => {
     const table = makeTable(10_000, 15);
     const { container } = render(<ReportTable table={table} testId="oversize" caption="Large report" />);
 
-    const alert = screen.getByTestId('oversize-oversize');
-    expect(alert).toHaveTextContent('Large report:');
-    expect(alert).toHaveTextContent('10,000 rows, 15 columns');
-    expect(alert).toHaveTextContent('150,000 cells');
-    expect(alert).toHaveTextContent(`${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`);
-    expect(alert).toHaveTextContent(/Narrow your filters/i);
+    const notice = screen.getByTestId('oversize-oversize');
+    expect(notice).toHaveAttribute('role', 'region');
+    expect(notice).toHaveAttribute('aria-label', 'Large report');
+    expect(notice).toHaveTextContent('Large report:');
+    expect(notice).toHaveTextContent('10,000 rows, 15 columns');
+    expect(notice).toHaveTextContent(`150,015 cells exceed the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`);
+    expect(notice).toHaveTextContent(`10,000 rows exceed the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`);
+    expect(notice).toHaveTextContent(REPORT_NARROWING_GUIDANCE);
     expect(screen.queryByTestId('oversize-table')).not.toBeInTheDocument();
     expect(container.querySelectorAll('td')).toHaveLength(0);
   });
 
-  it('refuses a report exceeding the row limit even when cell count is within budget', () => {
+  it('refuses a report exceeding the row limit with proper singular/plural grammar', () => {
     const table = makeTable(REPORT_MAX_ROWS + 1, 1);
     const { container } = render(<ReportTable table={table} testId="rows" caption="Tall report" />);
 
-    const alert = screen.getByTestId('rows-oversize');
-    expect(alert).toHaveTextContent(`${(REPORT_MAX_ROWS + 1).toLocaleString('en-US')} rows`);
-    expect(alert).toHaveTextContent(`${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`);
-    expect(alert).toHaveTextContent(/Narrow your filters/i);
+    const notice = screen.getByTestId('rows-oversize');
+    expect(notice).toHaveTextContent('5,001 rows, 1 column');
+    expect(notice).toHaveTextContent(`${(REPORT_MAX_ROWS + 1).toLocaleString('en-US')} rows exceed the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`);
     expect(container.querySelectorAll('td')).toHaveLength(0);
+  });
+
+  it('refuses a 0-column table and a table exceeding the column limit', () => {
+    const emptyCols = render(<ReportTable table={makeTable(1, 0)} testId="empty" caption="Empty cols" />);
+    expect(screen.getByTestId('empty-oversize')).toHaveTextContent('contains a table with no columns');
+    emptyCols.unmount();
+
+    const wide = render(
+      <ReportTable table={makeTable(0, REPORT_MAX_COLUMNS + 1)} testId="wide" caption="Wide report" />,
+    );
+    expect(screen.getByTestId('wide-oversize')).toHaveTextContent(
+      `${(REPORT_MAX_COLUMNS + 1).toLocaleString('en-US')} columns exceed the ${REPORT_MAX_COLUMNS.toLocaleString('en-US')}-column limit`,
+    );
+    expect(wide.container.querySelectorAll('th')).toHaveLength(0);
+  });
+});
+
+describe('ReportScreenView aggregate dataset budget', () => {
+  it('refuses multiple sibling sections whose combined total exceeds the budget without mounting any table cells', () => {
+    const sectionA = makeTable(3_000, 10);
+    const sectionB = makeTable(3_000, 10);
+    const header = makeHeader('Combined Report');
+    const envelope = assembleReport(header, sectionA);
+
+    const { container } = render(
+      <MemoryRouter>
+        <ReportScreenView
+          title="Combined Report"
+          load={{ phase: 'ready' }}
+          onRetry={vi.fn()}
+          report={{ header, sections: [sectionA, sectionB] }}
+          headerOf={(r) => r.header}
+          envelopeOf={() => envelope}
+          sectionsOf={(r) => [
+            { testId: 'sec-a', caption: 'Section A', table: r.sections[0] },
+            { testId: 'sec-b', caption: 'Section B', table: r.sections[1] },
+          ]}
+        />
+      </MemoryRouter>,
+    );
+
+    const notice = screen.getByTestId('report-oversize');
+    expect(notice).toHaveAttribute('role', 'region');
+    expect(notice).toHaveTextContent('6,000 rows across 2 tables; up to 10 columns wide');
+    expect(notice).toHaveTextContent(`60,020 cells exceed the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`);
+    expect(notice).toHaveTextContent(`6,000 rows exceed the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`);
+    expect(container.querySelectorAll('td')).toHaveLength(0);
+    expect(screen.queryByTestId('sec-a-table')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sec-b-table')).not.toBeInTheDocument();
   });
 });

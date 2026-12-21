@@ -13,7 +13,7 @@ import {
   type ReportArtifactSource,
 } from '../lib/reportArtifacts';
 import type { ReportProgress } from '../lib/reportLoader';
-import type { ReportHeader } from '../lib/reportModel';
+import { REPORT_NARROWING_GUIDANCE, type ReportHeader } from '../lib/reportModel';
 import { useReportArtifacts, type ReportArtifactState } from '../hooks/useReportArtifacts';
 
 export interface ReportLoadState {
@@ -112,14 +112,19 @@ const GENERATION_STATUS: Readonly<
       {state.message}
     </Typography>
   ),
-  failed: (state) => (
-    <Alert severity="error" role="none" data-testid="report-error">
-      <Typography variant="body2">{state.message}</Typography>
-      <Typography variant="body2">
-        {state.retryable ? 'Try the same control again.' : 'Narrow the selection, then try again.'}
-      </Typography>
-    </Alert>
-  ),
+  failed: (state) => {
+    const showSuffix = state.retryable || !state.message.includes(REPORT_NARROWING_GUIDANCE);
+    return (
+      <Alert severity="error" role="none" data-testid="report-error">
+        <Typography variant="body2">{state.message}</Typography>
+        {showSuffix && (
+          <Typography variant="body2">
+            {state.retryable ? 'Try the same control again.' : 'Narrow the selection, then try again.'}
+          </Typography>
+        )}
+      </Alert>
+    );
+  },
 };
 
 const ReportStatusLine: React.FC<{ load: ReportLoadState; state: ReportArtifactState }> = ({ load, state }) =>

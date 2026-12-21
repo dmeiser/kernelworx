@@ -18,6 +18,7 @@ import {
   qtyTotal,
   REPORT_MAX_CELLS,
   REPORT_MAX_ROWS,
+  REPORT_NARROWING_GUIDANCE,
   type ReportColumn,
   type ReportEnvelope,
   type ReportHeader,
@@ -517,10 +518,11 @@ describe('a workbook with several tables (§7.4.2)', () => {
     await expect(buildWorkbookBytes(oversized)).rejects.toMatchObject({
       name: 'ReportWorkbookError',
       stage: 'oversize',
-      message: expect.stringMatching(
-        new RegExp(`150,000 cells exceeds the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit.*Narrow your filters`, 'i'),
+      message: expect.stringContaining(
+        `150,015 cells exceed the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`,
       ),
     });
+    expect(() => buildSheetRows(oversized)).toThrow(REPORT_NARROWING_GUIDANCE);
   });
 
   it('refuses a dataset whose combined tables exceed the row limit', async () => {
@@ -539,9 +541,10 @@ describe('a workbook with several tables (§7.4.2)', () => {
     await expect(buildWorkbookBytes(oversized)).rejects.toMatchObject({
       name: 'ReportWorkbookError',
       stage: 'oversize',
-      message: expect.stringMatching(
-        new RegExp(`${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit.*Narrow your filters`, 'i'),
-      ),
+      message: expect.stringContaining(`${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`),
+    });
+    await expect(buildWorkbookBytes(oversized)).rejects.toMatchObject({
+      message: expect.stringContaining('across 2 tables'),
     });
   });
 });

@@ -1,5 +1,12 @@
 import { buildCalendar, calendarFileName, downloadInvite, IcsBuildError } from './reportIcs';
-import type { ReportDataset, ReportEnvelope, ReportHeader } from './reportModel';
+import {
+  measureReportDataset,
+  ReportBudgetError,
+  reportBudgetMessage,
+  type ReportDataset,
+  type ReportEnvelope,
+  type ReportHeader,
+} from './reportModel';
 import { csvFileName, downloadCsv } from './reportCsv';
 import { buildWorkbookBytes, ReportWorkbookError, xlsxFileName } from './reportXlsx';
 import { downloadBlob } from './reportExport';
@@ -106,9 +113,21 @@ export async function writeReportArtifact(request: {
   return writeCalendar(source);
 }
 
+function assertArtifactBudget(
+  data: ReportEnvelope | ReportDataset,
+  surface: 'csv' | 'print',
+): ReportEnvelope | ReportDataset {
+  const budget = measureReportDataset(data);
+  if (budget.exceeded) {
+    throw new ReportBudgetError(budget, reportBudgetMessage(budget, surface));
+  }
+  return data;
+}
+
 function writeCsv(header: ReportHeader, source: ReportArtifactSource): ReportArtifactReceipt {
+  const data = assertArtifactBudget(source.report(), 'csv');
   const fileName = csvFileName(header);
-  downloadCsv(source.report(), fileName);
+  downloadCsv(data, fileName);
   return { fileName, label: fileName };
 }
 
@@ -128,6 +147,7 @@ async function printArtifact(
   source: ReportArtifactSource,
   signal: AbortSignal | undefined,
 ): Promise<ReportArtifactReceipt> {
+  assertArtifactBudget(source.report(), 'print');
   const html = printableHtml(source);
   throwIfAborted(signal);
   try {
@@ -151,8 +171,12 @@ export function artifactErrorMessage(error: unknown): string {
   return 'The report could not be generated.';
 }
 
+function isOversizeError(error: unknown): boolean {
+  if (error instanceof ReportBudgetError) return true;
+  if (error instanceof ReportWorkbookError && error.stage === 'oversize') return true;
+  return error instanceof IcsBuildError && error.kind === 'oversize';
+}
+
 export function artifactErrorRetryable(error: unknown): boolean {
-  if (error instanceof ReportArtifactUnavailableError) return false;
-  if (error instanceof ReportWorkbookError && error.stage === 'oversize') return false;
-  return !(error instanceof IcsBuildError && error.kind === 'oversize');
+  return !(error instanceof ReportArtifactUnavailableError) && !isOversizeError(error);
 }

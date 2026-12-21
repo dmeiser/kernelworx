@@ -2,11 +2,18 @@ import React from 'react';
 import { Stack } from '@mui/material';
 import type { ReportArtifactKind, ReportArtifactSource } from '../lib/reportArtifacts';
 import { reportPrintHtml, type ReportPrintSection } from '../lib/reportPrint';
-import type { ReportDataset, ReportEnvelope, ReportHeader, ReportTable } from '../lib/reportModel';
+import {
+  measureReportDataset,
+  reportBudgetMessage,
+  type ReportDataset,
+  type ReportEnvelope,
+  type ReportHeader,
+  type ReportTable,
+} from '../lib/reportModel';
 import type { GqlCalendarInviteData } from '../types/graphql-generated';
 import { ReportControls, type ReportLoadState } from './ReportControls';
 import { ReportMeta } from './ReportMeta';
-import { ReportTable as ReportTableView } from './ReportTable';
+import { OversizeNotice, ReportTable as ReportTableView } from './ReportTable';
 import { PageHeader } from './PageHeader';
 
 export interface ReportScreenSection {
@@ -64,14 +71,24 @@ function sourcesOf<R>(
 
 function ReportSections<R>({
   report,
+  header,
   sectionsOf,
 }: {
   report: R;
+  header: ReportHeader;
   sectionsOf: (report: R) => readonly ReportScreenSection[];
 }) {
+  const sections = sectionsOf(report);
+  const budget = measureReportDataset({
+    header,
+    tables: sections.map((section) => ({ caption: section.caption, table: section.table })),
+  });
+  if (budget.exceeded) {
+    return <OversizeNotice caption={header.report} testId="report" message={reportBudgetMessage(budget, 'table')} />;
+  }
   return (
     <>
-      {sectionsOf(report).map((section) => (
+      {sections.map((section) => (
         <ReportTableView key={section.testId} table={section.table} testId={section.testId} caption={section.caption} />
       ))}
     </>
@@ -92,14 +109,15 @@ function ReportReady<R>({
   onRefresh: () => void;
 }) {
   if (report === undefined) return null;
+  const header = headerOf(report);
   return (
     <Stack spacing={2} sx={{ mt: 3 }}>
       <ReportMeta
-        header={headerOf(report)}
-        versions={versions ?? headerOf(report).sourceVersions}
+        header={header}
+        versions={versions ?? header.sourceVersions}
         onRefresh={onRefresh}
       />
-      <ReportSections report={report} sectionsOf={sectionsOf} />
+      <ReportSections report={report} header={header} sectionsOf={sectionsOf} />
     </Stack>
   );
 }
