@@ -252,14 +252,26 @@ def normalize_money_cents(value: Any, field: str) -> int:
 
 
 def unit_price_cents(price: Any) -> int:
+    # Capped here, mirroring the JS unitPriceCents, so safety never depends
+    # on every caller remembering normalize_money_cents downstream. The
+    # finite/sign checks stay outside the try so broadening its except
+    # can never misreport a negative price as "must be a number".
     if isinstance(price, bool) or not isinstance(price, (int, float, Decimal, str)):
         raise _invalid("price", "must be a number")
     try:
-        amount = (Decimal(str(price)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        decimal_price = Decimal(str(price))
     except InvalidOperation, ValueError, ArithmeticError:
         raise _invalid("price", "must be a number") from None
-    if amount < 0:
+    if not decimal_price.is_finite():
+        raise _invalid("price", "must be a number")
+    if decimal_price < 0:
         raise _invalid("price", "must not be negative")
+    try:
+        amount = (decimal_price * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    except InvalidOperation, ValueError, ArithmeticError:
+        raise _invalid("price", "must be a number") from None
+    if amount > MAX_MONEY_CENTS:
+        raise _invalid("price", f"must not exceed {MAX_MONEY_CENTS} cents")
     return int(amount)
 
 

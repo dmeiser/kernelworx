@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { enrichLineItems } from './line_items.js';
+import { readFileSync } from 'node:fs';
+import { enrichLineItems, MAX_MONEY_CENTS, MAX_ORDER_QUANTITY, unitPriceCents } from './line_items.js';
 
 const CATALOG = {
     products: [
@@ -75,6 +76,20 @@ describe('enrichLineItems', () => {
         assert.throws(
             () => enrichLineItems([{ productId: 'PROD#1', quantity: 0 }], CATALOG),
             /INVALID_INPUT: Quantity must be at least 1 \(got 0\)/
+        );
+    });
+
+    it('rejects fractional quantities and quantities above MAX_ORDER_QUANTITY even for $0 items', () => {
+        assert.throws(
+            () => enrichLineItems([{ productId: 'PROD#1', quantity: 1.5 }], CATALOG),
+            /INVALID_INPUT: Quantity must be an integer between 1 and 1000000 \(got 1\.5\)/
+        );
+        assert.throws(
+            () => enrichLineItems(
+                [{ productId: 'PROD#FREE', quantity: MAX_ORDER_QUANTITY + 1 }],
+                { products: [{ productId: 'PROD#FREE', productName: 'Free', price: 0 }] }
+            ),
+            /INVALID_INPUT: Quantity must be an integer between 1 and 1000000 \(got 1000001\)/
         );
     });
 
@@ -279,6 +294,80 @@ describe('enrichLineItems', () => {
         assert.deepStrictEqual(
             enrichedLineItems.map(function (line) { return [line.lineItemId, line.fulfilledQuantity, line.quantity]; }),
             [['LINE#A', 2, 2], ['LINE#B', 1, 1]]
+        );
+    });
+});
+
+describe('shared Python/JS price-to-cents vectors', () => {
+    const vectors = JSON.parse(
+        readFileSync(new URL('../../../../../tests/unit/fixtures/price_to_cents_vectors.json', import.meta.url), 'utf8')
+    );
+
+    it('enrichLineItems matches every shared ROUND_HALF_UP vector (including 1.005 -> 101)', () => {
+        for (const vector of vectors) {
+            const { enrichedLineItems, totalAmountCents } = enrichLineItems(
+                [{ productId: 'PROD#V', quantity: 1 }],
+                { products: [{ productId: 'PROD#V', productName: 'Vector', price: vector.price }] }
+            );
+            assert.strictEqual(
+                totalAmountCents,
+                vector.expectedCents,
+                'enrichLineItems price=' + vector.price + ' (' + vector.note + ')'
+            );
+            assert.strictEqual(
+                enrichedLineItems[0].pricePerUnit,
+                vector.expectedCents / 100,
+                'pricePerUnit price=' + vector.price + ' (' + vector.note + ')'
+            );
+        }
+    });
+
+    it('unitPriceCents matches every shared ROUND_HALF_UP vector', () => {
+        for (const vector of vectors) {
+            assert.strictEqual(
+                unitPriceCents(vector.price),
+                vector.expectedCents,
+                'unitPriceCents price=' + vector.price + ' (' + vector.note + ')'
+            );
+        }
+    });
+
+    it('unitPriceCents rejects non-numeric, non-finite, negative, and over-bound prices', () => {
+        for (const bad of [null, undefined, '1.00', NaN, Infinity, -Infinity, -0.004, -0.01, 1000000.005, 1000000.01, 1e21, 1e308]) {
+            assert.throws(
+                () => unitPriceCents(bad),
+                /INVALID_INPUT/
+            );
+        }
+    });
+
+    it('unitPriceCents accepts boundary prices rounding to MAX_MONEY_CENTS', () => {
+        assert.strictEqual(unitPriceCents(999999.995), MAX_MONEY_CENTS);
+        assert.strictEqual(unitPriceCents(1000000.004), MAX_MONEY_CENTS);
+    });
+
+    it('enrichLineItems rejects line subtotals and order totals exceeding MAX_MONEY_CENTS', () => {
+        assert.throws(
+            () => enrichLineItems(
+                [{ productId: 'PROD#BIG', quantity: 200001 }],
+                { products: [{ productId: 'PROD#BIG', productName: 'Big', price: 5 }] }
+            ),
+            /INVALID_INPUT: Line subtotal exceeds maximum allowed amount/
+        );
+        assert.throws(
+            () => enrichLineItems(
+                [
+                    { productId: 'PROD#A', quantity: 100000 },
+                    { productId: 'PROD#B', quantity: 100001 },
+                ],
+                {
+                    products: [
+                        { productId: 'PROD#A', productName: 'A', price: 5 },
+                        { productId: 'PROD#B', productName: 'B', price: 5 },
+                    ],
+                }
+            ),
+            /INVALID_INPUT: Order total exceeds maximum allowed amount/
         );
     });
 });

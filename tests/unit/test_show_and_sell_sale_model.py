@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 import pytest
@@ -202,6 +204,20 @@ def test_unit_price_cents_rounds_half_up_through_decimal_str() -> None:
     assert sm.unit_price_cents(Decimal("5.00")) == 500
     assert sm.unit_price_cents(5.005) == 501
     assert sm.unit_price_cents(Decimal("0.1")) == 10
+
+
+def test_unit_price_cents_matches_shared_cross_runtime_vectors() -> None:
+    """Shared Python/JS price-to-cents vectors agree on ROUND_HALF_UP (DRY-1)."""
+    vectors_path = Path(__file__).resolve().parent / "fixtures" / "price_to_cents_vectors.json"
+    vectors = json.loads(vectors_path.read_text(encoding="utf-8"))
+    for vector in vectors:
+        assert sm.unit_price_cents(vector["price"]) == vector["expectedCents"], vector["note"]
+    with pytest.raises(AppError) as raised:
+        sm.unit_price_cents(-0.004)
+    assert raised.value.error_code == ErrorCode.INVALID_INPUT
+    with pytest.raises(AppError) as raised:
+        sm.normalize_money_cents(sm.unit_price_cents(1000000.005), sm.UNIT_PRICE_CENTS_SNAPSHOT_ATTRIBUTE)
+    assert raised.value.error_code == ErrorCode.INVALID_INPUT
 
 
 def test_sale_line_input_rejects_zero_total_and_non_object_lines() -> None:
@@ -810,6 +826,14 @@ def test_status_close_reason_money_and_price_normalizers_refuse_the_wrong_thing(
         lambda: sm.unit_price_cents({"amount": 5}),
         lambda: sm.unit_price_cents("five dollars"),
         lambda: sm.unit_price_cents("-1.00"),
+        lambda: sm.unit_price_cents(-0.004),
+        lambda: sm.unit_price_cents(float("nan")),
+        lambda: sm.unit_price_cents(float("inf")),
+        lambda: sm.unit_price_cents(float("-inf")),
+        lambda: sm.unit_price_cents(Decimal("NaN")),
+        lambda: sm.unit_price_cents(Decimal("Infinity")),
+        lambda: sm.unit_price_cents(1e308),
+        lambda: sm.unit_price_cents("1e100"),
     ):
         with pytest.raises(AppError):
             call()

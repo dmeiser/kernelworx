@@ -79,6 +79,95 @@ function resolveLineIdentity(lineItem, existingLineItems, consumed, productCount
     return { lineItemId: util.autoId(), fulfilledQuantity: 0 };
 }
 
+// Must stay aligned with src/utils/show_and_sell_sale_models.py (MAX_MONEY_CENTS = 100_000_000)
+// and src/utils/inventory_models.py (MAX_QUANTITY = 1_000_000). Named MAX_ORDER_QUANTITY
+// here: lib/public_order.js exports a different MAX_QUANTITY = 999 for anonymous orders.
+// POW10.length and MAX_MONEY_CENTS_DIGITS both match the 9 decimal digits of MAX_MONEY_CENTS.
+export const MAX_MONEY_CENTS = 100000000;
+export const MAX_ORDER_QUANTITY = 1000000;
+const DIGITS = '0123456789';
+const POW10 = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000];
+const MAX_MONEY_CENTS_DIGITS = 9;
+
+// Defensive only: callers feed canonical '' + price digits (digits/dot/exponent),
+// so a non-digit or >9-significant-digit input cannot occur there; NaN is
+// rejected downstream by the Number.isFinite/cap checks in unitPriceCents.
+function parseBoundedDigits(text) {
+    let value = 0;
+    let significant = 0;
+    // split('') per fleet precedent (lib/order_origin.js): string for-of
+    // iteration is unverified in the APPSYNC_JS runtime.
+    for (const ch of text.split('')) {
+        const digit = DIGITS.indexOf(ch);
+        if (digit < 0) {
+            return NaN;
+        }
+        if (digit > 0 || significant > 0) {
+            significant = significant + 1;
+            if (significant > MAX_MONEY_CENTS_DIGITS) {
+                return NaN;
+            }
+        }
+        value = value * 10 + digit;
+    }
+    return value;
+}
+
+function parseSignedExponent(text) {
+    const negative = text.charAt(0) === '-';
+    let value = 0;
+    for (const ch of text.substring(1).split('')) {
+        value = value * 10 + DIGITS.indexOf(ch);
+    }
+    return negative ? -value : value;
+}
+
+function rejectInvalidPrice() {
+    util.error('Product price must be a non-negative finite number within ' + MAX_MONEY_CENTS + ' cents', 'INVALID_INPUT');
+    return 0;
+}
+
+export function unitPriceCents(price) {
+    if (typeof price !== 'number' || !Number.isFinite(price) || price < 0) {
+        return rejectInvalidPrice();
+    }
+    if (price === 0) {
+        return 0;
+    }
+    const raw = '' + price;
+    const expIndex = raw.indexOf('e');
+    const mantissa = expIndex >= 0 ? raw.substring(0, expIndex) : raw;
+    const exponent = expIndex >= 0 ? parseSignedExponent(raw.substring(expIndex + 1)) : 0;
+    const dotIndex = mantissa.indexOf('.');
+    const intPart = dotIndex >= 0 ? mantissa.substring(0, dotIndex) : mantissa;
+    const fracPart = dotIndex >= 0 ? mantissa.substring(dotIndex + 1) : '';
+    const digits = intPart + fracPart;
+    const shift = exponent + 2 - fracPart.length;
+    if (shift >= 0) {
+        if (shift >= POW10.length) {
+            return rejectInvalidPrice();
+        }
+        const whole = parseBoundedDigits(digits);
+        const cents = whole * POW10[shift];
+        if (!Number.isFinite(cents) || cents > MAX_MONEY_CENTS) {
+            return rejectInvalidPrice();
+        }
+        return cents;
+    }
+    const drop = -shift;
+    if (drop > digits.length) {
+        return 0;
+    }
+    const cut = digits.length - drop;
+    const whole = parseBoundedDigits(digits.substring(0, cut));
+    const roundUp = '56789'.indexOf(digits.charAt(cut)) >= 0;
+    const cents = roundUp ? whole + 1 : whole;
+    if (!Number.isFinite(cents) || cents > MAX_MONEY_CENTS) {
+        return rejectInvalidPrice();
+    }
+    return cents;
+}
+
 export function enrichLineItems(lineItems, catalog, existingLineItems) {
     const productsMap = {};
     for (const product of (catalog && catalog.products) || []) {
@@ -123,20 +212,37 @@ export function enrichLineItems(lineItems, catalog, existingLineItems) {
 
         if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity < 1) {
             util.error('Quantity must be at least 1 (got ' + quantity + ')', 'INVALID_INPUT');
+            return { enrichedLineItems: [], totalAmountCents: 0 };
+        }
+        // GraphQL Int! already guarantees integrality on the wire; this is
+        // defense-in-depth for direct callers of this exported helper.
+        if (Math.floor(quantity) !== quantity || quantity > MAX_ORDER_QUANTITY) {
+            util.error('Quantity must be an integer between 1 and ' + MAX_ORDER_QUANTITY + ' (got ' + quantity + ')', 'INVALID_INPUT');
+            return { enrichedLineItems: [], totalAmountCents: 0 };
         }
 
         if (!Object.hasOwn(productsMap, productId)) {
             util.error('Product ' + productId + ' not found in catalog', 'INVALID_INPUT');
+            return { enrichedLineItems: [], totalAmountCents: 0 };
         }
 
         const product = productsMap[productId];
         if (!product || typeof product.price !== 'number' || !Number.isFinite(product.price) || product.price < 0) {
             util.error('Product ' + productId + ' has no valid price', 'INVALID_INPUT');
+            return { enrichedLineItems: [], totalAmountCents: 0 };
         }
-        const pricePerUnitCents = Math.round(product.price * 100);
+        const pricePerUnitCents = unitPriceCents(product.price);
         const pricePerUnit = pricePerUnitCents / 100;
         const subtotalCents = pricePerUnitCents * quantity;
+        if (!Number.isFinite(subtotalCents) || subtotalCents > MAX_MONEY_CENTS) {
+            util.error('Line subtotal exceeds maximum allowed amount of ' + MAX_MONEY_CENTS + ' cents', 'INVALID_INPUT');
+            return { enrichedLineItems: [], totalAmountCents: 0 };
+        }
         totalAmountCents += subtotalCents;
+        if (!Number.isFinite(totalAmountCents) || totalAmountCents > MAX_MONEY_CENTS) {
+            util.error('Order total exceeds maximum allowed amount of ' + MAX_MONEY_CENTS + ' cents', 'INVALID_INPUT');
+            return { enrichedLineItems: [], totalAmountCents: 0 };
+        }
         const subtotal = subtotalCents / 100;
 
         const identity = resolveLineIdentity(lineItem, existingLineItems, consumed, productCounts);
