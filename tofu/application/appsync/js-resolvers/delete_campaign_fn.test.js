@@ -3,11 +3,11 @@ import assert from 'node:assert';
 import { request, response } from './delete_campaign_fn.js';
 
 describe('delete_campaign_fn request', () => {
-  it('returns DeleteItem when campaign exists', () => {
+  it('conditions DeleteItem on deletionPending being true', () => {
     const ctx = {
       stash: {
         campaign: {
-          profileId: 'PROFILE#scout',
+          profileId: 'PROFILE#p1',
           campaignId: 'CAMPAIGN#c1',
         },
       },
@@ -16,11 +16,18 @@ describe('delete_campaign_fn request', () => {
     const result = request(ctx);
 
     assert.strictEqual(result.operation, 'DeleteItem');
-    assert.strictEqual(result.key.profileId, 'PROFILE#scout');
-    assert.strictEqual(result.key.campaignId, 'CAMPAIGN#c1');
+    assert.deepStrictEqual(result.condition, {
+      expression: '#deletionPending = :deletionPending',
+      expressionNames: {
+        '#deletionPending': 'deletionPending',
+      },
+      expressionValues: {
+        ':deletionPending': true,
+      },
+    });
   });
 
-  it('returns a no-op GetItem when campaign does not exist', () => {
+  it('returns a no-op GetItem when campaign is missing', () => {
     const ctx = {
       stash: {
         campaign: null,
@@ -36,12 +43,22 @@ describe('delete_campaign_fn request', () => {
 
 describe('delete_campaign_fn response', () => {
   it('returns true on success', () => {
-    const ctx = {
-      stash: {},
-      error: null,
-    };
+    assert.strictEqual(response({ error: null }), true);
+  });
 
-    const result = response(ctx);
-    assert.strictEqual(result, true);
+  it('maps ConditionalCheckFailedException to CONFLICT', () => {
+    assert.throws(
+      () =>
+        response({
+          error: {
+            type: 'DynamoDB:ConditionalCheckFailedException',
+            message: 'The conditional request failed',
+          },
+        }),
+      (err) => {
+        assert.strictEqual(err.message, 'CONFLICT: Campaign deletion claim is missing; retry deleteCampaign');
+        return true;
+      }
+    );
   });
 });

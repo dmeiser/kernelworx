@@ -1,24 +1,28 @@
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, NoReturn, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Any, Dict, List, NoReturn, Optional, Set, Tuple, cast
 
 import botocore.exceptions
 from boto3.dynamodb.types import TypeSerializer
 
 try:  # pragma: no cover
+    from utils import inventory_models, show_and_sell_finalization_models, show_and_sell_models, unit_campaign_models
     from utils.appsync_types import get_caller_id
     from utils.auth import require_profile_access
     from utils.dynamodb import batch_get_chunked, get_dynamodb_client, get_required_env, tables
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_campaign_id
     from utils.logging import get_logger
+    from utils.mutations import MAX_TRANSACTION_ACTIONS, classify_transaction_error, wire_key, wire_value
     from utils.pagination import query_all_items
 except ModuleNotFoundError:  # pragma: no cover
+    from ..utils import inventory_models, show_and_sell_finalization_models, show_and_sell_models, unit_campaign_models
     from ..utils.appsync_types import get_caller_id
     from ..utils.auth import require_profile_access
     from ..utils.dynamodb import batch_get_chunked, get_dynamodb_client, get_required_env, tables
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_campaign_id
     from ..utils.logging import get_logger
+    from ..utils.mutations import MAX_TRANSACTION_ACTIONS, classify_transaction_error, wire_key, wire_value
     from ..utils.pagination import query_all_items
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -48,6 +52,15 @@ def _get_campaign_by_id(campaign_id: str) -> Optional[Dict[str, Any]]:
     )
     items = response.get("Items", [])
     return items[0] if items else None
+
+
+def _get_campaign_consistent(profile_id: str, campaign_id: str) -> Optional[Dict[str, Any]]:
+    response = tables.campaigns.get_item(
+        Key={"profileId": profile_id, "campaignId": campaign_id},
+        ConsistentRead=True,
+    )
+    item = response.get("Item")
+    return item if isinstance(item, dict) else None
 
 
 def _query_order_keys_for_campaign(campaign_id: str) -> List[Dict[str, Any]]:
@@ -434,6 +447,299 @@ def delete_orders_for_campaign(campaign_id: str, *, logger: Any = None) -> int:
     return deleted_count
 
 
+def _refuse_campaign_delete(reason: str) -> NoReturn:
+    """Refuse the Campaign delete before any Order or membership row is removed."""
+    raise AppError(ErrorCode.CONFLICT, f"Cannot delete this Campaign: {reason}")
+
+
+def _total_candidate_scope_ids(candidates: List[Dict[str, Any]], campaign_id: str) -> Set[str]:
+    """Unit Campaigns named by SHOW_AND_SELL_TOTAL candidates for this Scout Campaign."""
+    scope_ids: Set[str] = set()
+    for candidate in candidates:
+        if str(candidate.get("sk") or "") != show_and_sell_finalization_models.SHOW_AND_SELL_TOTAL_SK:
+            continue
+        if str(candidate.get("campaignId")) == campaign_id and candidate.get("unitCampaignId"):
+            scope_ids.add(str(candidate["unitCampaignId"]))
+    return scope_ids
+
+
+def _verified_memberships_for_campaign(
+    campaign: Dict[str, Any], campaign_id: str, profile_id: str
+) -> Tuple[List[Dict[str, Any]], Set[str]]:
+    """Return the base-table membership rows for this Scout Campaign plus its Unit Campaign scope.
+
+    Discovery uses ``campaignId-index`` plus the legacy ``Campaign.unitCampaignId``
+    link, and every membership candidate is re-read strongly so an index lag can
+    never turn an ACTIVE membership into an inert one. The index also carries
+    ``SHOW_AND_SELL_TOTAL`` rows (they have ``campaignId``/``unitCampaignId``);
+    those are not memberships, but their Unit Campaigns join the scope returned
+    here so custody/total/event checks still run when the membership row is gone.
+    """
+    candidates = unit_campaign_models.list_memberships_for_campaign(campaign_id)
+    legacy_unit_campaign_id = campaign.get("unitCampaignId")
+    if legacy_unit_campaign_id and all(
+        str(row.get("unitCampaignId")) != str(legacy_unit_campaign_id) for row in candidates
+    ):
+        legacy_row = unit_campaign_models.read_membership(str(legacy_unit_campaign_id), profile_id)
+        if legacy_row is not None:
+            candidates.append(legacy_row)
+
+    verified: List[Dict[str, Any]] = []
+    scope_ids = _total_candidate_scope_ids(candidates, campaign_id)
+    seen: Set[Tuple[str, str]] = set()
+    for candidate in candidates:
+        if not _is_membership_candidate(candidate):
+            continue
+        verified_row = _verified_membership(candidate, campaign_id, profile_id, seen)
+        if verified_row is not None:
+            verified.append(verified_row)
+            scope_ids.add(str(verified_row["unitCampaignId"]))
+    return verified, scope_ids
+
+
+def _is_membership_candidate(candidate: Dict[str, Any]) -> bool:
+    candidate_sk = str(candidate.get("sk") or "")
+    if candidate_sk == show_and_sell_finalization_models.SHOW_AND_SELL_TOTAL_SK:
+        return False
+    return candidate.get("sk") is None or candidate_sk.startswith(unit_campaign_models.MEMBERSHIP_SK_PREFIX)
+
+
+def _verified_membership(
+    candidate: Dict[str, Any], campaign_id: str, profile_id: str, seen: Set[Tuple[str, str]]
+) -> Optional[Dict[str, Any]]:
+    unit_campaign_id = str(candidate["unitCampaignId"])
+    member_profile_id = str(candidate.get("profileId") or profile_id)
+    identity = (unit_campaign_id, member_profile_id)
+    if identity in seen:
+        return None
+    seen.add(identity)
+    current = unit_campaign_models.read_membership(unit_campaign_id, member_profile_id)
+    if current is None or str(current.get("campaignId")) != campaign_id:
+        return None
+    return dict(current)
+
+
+def _assert_no_commitments_or_credit(campaign_id: str, profile_id: str, unit_campaign_ids: Set[str]) -> None:
+    """Refuse while any ACTIVE commitment projection or finalized credit names this Campaign."""
+    for commitment in show_and_sell_models.commitment_rows(profile_id):
+        is_active = commitment.get(show_and_sell_models.STATUS_ATTRIBUTE) == show_and_sell_models.SIGNUP_ACTIVE
+        if is_active and str(commitment.get(show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE)) in unit_campaign_ids:
+            _refuse_campaign_delete("a Show & Sell signup or commitment record still references it.")
+    if show_and_sell_finalization_models.campaign_credit_rows(campaign_id):
+        _refuse_campaign_delete("finalized Show & Sell credit still references it.")
+
+
+def _assert_no_event_work(campaign_id: str, profile_id: str, unit_campaign_id: str) -> None:
+    """Refuse while any ACTIVE event signup or finalized work snapshot names this Scout Campaign."""
+    for event in show_and_sell_models.list_campaign_events(unit_campaign_id):
+        event_id = str(event[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+        for signup in show_and_sell_models.event_signup_rows(event_id):
+            is_active = signup.get(show_and_sell_models.STATUS_ATTRIBUTE) == show_and_sell_models.SIGNUP_ACTIVE
+            same_scout = signup.get(show_and_sell_models.PROFILE_ID_ATTRIBUTE) == profile_id
+            same_campaign = signup.get(show_and_sell_models.CAMPAIGN_ID_ATTRIBUTE, campaign_id) == campaign_id
+            if is_active and same_scout and same_campaign:
+                _refuse_campaign_delete(f"Show & Sell signup on event {event_id} still references it.")
+        for finalization in show_and_sell_finalization_models.finalization_rows(event_id):
+            work_rows = show_and_sell_finalization_models.finalization_work_snapshot_rows(
+                event_id, str(finalization[show_and_sell_finalization_models.FINALIZATION_ID_ATTRIBUTE])
+            )
+            if any(
+                row.get(show_and_sell_finalization_models.CAMPAIGN_ID_ATTRIBUTE) == campaign_id for row in work_rows
+            ):
+                _refuse_campaign_delete(f"finalized Show & Sell work on event {event_id} still references it.")
+
+
+def _assert_no_custody_or_totals(campaign_id: str, profile_id: str, unit_campaign_ids: Set[str]) -> None:
+    """Refuse while With-Scout stock or a scoped credit total remains on any joined Unit Campaign."""
+    for unit_campaign_id in sorted(unit_campaign_ids):
+        for custody in inventory_models.campaign_custody_rows(unit_campaign_id, profile_id=profile_id):
+            same_campaign = str(custody.get(inventory_models.CAMPAIGN_ID_ATTRIBUTE)) == campaign_id
+            if same_campaign and int(custody.get(inventory_models.WITH_SCOUT_QTY) or 0) > 0:
+                _refuse_campaign_delete(f"Scout still holds stock on Unit Campaign {unit_campaign_id}.")
+        if show_and_sell_finalization_models.load_campaign_total(unit_campaign_id, campaign_id) is not None:
+            _refuse_campaign_delete(f"a Show & Sell credit total still exists on Unit Campaign {unit_campaign_id}.")
+        _assert_no_event_work(campaign_id, profile_id, unit_campaign_id)
+
+
+def _assert_no_unit_orders_or_fulfillments(campaign_id: str) -> None:
+    """Refuse while any Order or OrderFulfillment on this Campaign belongs to a Unit Campaign."""
+    orders = query_all_items(
+        tables.orders,
+        {
+            "KeyConditionExpression": "campaignId = :cid",
+            "ExpressionAttributeValues": {":cid": campaign_id},
+            "ProjectionExpression": "orderId, unitCampaignId",
+            "ConsistentRead": True,
+        },
+    )
+    for order in orders:
+        if order.get("unitCampaignId"):
+            _refuse_campaign_delete("a Unit-linked Order still references it.")
+        order_id = str(order["orderId"])
+        fulfillments = query_all_items(
+            tables.order_fulfillments,
+            {
+                "KeyConditionExpression": "pk = :pk",
+                "ExpressionAttributeValues": {":pk": order_id},
+                "ProjectionExpression": "unitCampaignId",
+                "ConsistentRead": True,
+            },
+        )
+        if any(row.get("unitCampaignId") for row in fulfillments):
+            _refuse_campaign_delete("a Unit-linked OrderFulfillment still references it.")
+
+
+def _inert_membership_condition(campaign_id: str, membership: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "TableName": tables.unit_campaigns.table_name,
+        "Key": wire_key({"pk": membership["pk"], "sk": membership["sk"]}),
+        "ConditionExpression": "#status = :removed AND #version = :version AND #campaignId = :campaign_id",
+        "ExpressionAttributeNames": {
+            "#status": "status",
+            "#version": "version",
+            "#campaignId": "campaignId",
+        },
+        "ExpressionAttributeValues": {
+            ":removed": wire_value(unit_campaign_models.MEMBERSHIP_STATUS_REMOVED),
+            ":version": wire_value(int(membership["version"])),
+            ":campaign_id": wire_value(campaign_id),
+        },
+    }
+
+
+def _guard_condition(campaign_id: str, guard: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if guard is not None:
+        return {
+            "TableName": tables.unit_campaigns.table_name,
+            "Key": wire_key(unit_campaign_models.guard_key(campaign_id)),
+            "ConditionExpression": "attribute_not_exists(#active) AND #version = :guard_version",
+            "ExpressionAttributeNames": {"#active": "activeUnitCampaignId", "#version": "membershipVersion"},
+            "ExpressionAttributeValues": {
+                ":guard_version": wire_value(int(guard.get("membershipVersion", 1))),
+            },
+        }
+    return {
+        "TableName": tables.unit_campaigns.table_name,
+        "Key": wire_key(unit_campaign_models.guard_key(campaign_id)),
+        "ConditionExpression": "attribute_not_exists(#pk)",
+        "ExpressionAttributeNames": {"#pk": "pk"},
+    }
+
+
+def _campaign_claim_actions(
+    campaign_id: str,
+    profile_id: str,
+    inert_memberships: List[Dict[str, Any]],
+    guard: Optional[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Build Phase 1 TransactWriteItems: claim deletionPending while preserving membership/guard rows."""
+    actions: List[Dict[str, Any]] = [
+        {
+            "Update": {
+                "TableName": tables.campaigns.table_name,
+                "Key": wire_key({"profileId": profile_id, "campaignId": campaign_id}),
+                "UpdateExpression": "SET #deletionPending = :pending",
+                "ConditionExpression": "attribute_exists(#campaignId)",
+                "ExpressionAttributeNames": {
+                    "#campaignId": "campaignId",
+                    "#deletionPending": "deletionPending",
+                },
+                "ExpressionAttributeValues": {":pending": wire_value(True)},
+            }
+        }
+    ]
+    for membership in inert_memberships:
+        actions.append({"ConditionCheck": _inert_membership_condition(campaign_id, membership)})
+    actions.append({"ConditionCheck": _guard_condition(campaign_id, guard)})
+    return actions
+
+
+def _inert_delete_actions(
+    campaign_id: str,
+    inert_memberships: List[Dict[str, Any]],
+    guard: Optional[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Build Phase 3 TransactWriteItems: delete inert memberships and released guard after Orders are gone."""
+    actions: List[Dict[str, Any]] = [
+        {"Delete": _inert_membership_condition(campaign_id, membership)} for membership in inert_memberships
+    ]
+    if guard is not None:
+        actions.append({"Delete": _guard_condition(campaign_id, guard)})
+    return actions
+
+
+def _execute_unit_transaction(actions: List[Dict[str, Any]], *, oversized_message: str) -> None:
+    if len(actions) > MAX_TRANSACTION_ACTIONS:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            oversized_message,
+            details={"subcode": ErrorCode.OPERATION_TOO_LARGE},
+        )
+    try:
+        get_dynamodb_client().transact_write_items(TransactItems=actions)
+    except botocore.exceptions.ClientError as exc:
+        raise classify_transaction_error(exc, operation="deleteCampaign") from exc
+
+
+def preflight_campaign_unit_dependencies(
+    campaign: Dict[str, Any], campaign_id: str, profile_id: str
+) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], Set[str]]:
+    """Enforce impact doc §7.2 and claim ``deletionPending`` before any Order is deleted.
+
+    Phase 1 preserves inert membership and guard rows (``ConditionCheck`` only) so
+    that if Order deletion fails or times out, a retry still discovers the full
+    Unit Campaign scope. Returns ``(inert_memberships, guard, unit_campaign_ids)``
+    for Phase 3 cleanup after ``delete_orders_for_campaign`` completes.
+    """
+    guard = unit_campaign_models.read_membership_guard(campaign_id)
+    active_unit_campaign_id = unit_campaign_models.guard_active_unit_campaign_id(guard)
+    if active_unit_campaign_id is not None:
+        _refuse_campaign_delete(f"Scout Campaign is joined to Unit Campaign {active_unit_campaign_id}.")
+
+    memberships, discovered_scope_ids = _verified_memberships_for_campaign(campaign, campaign_id, profile_id)
+    inert_memberships: List[Dict[str, Any]] = []
+    unit_campaign_ids: Set[str] = set(discovered_scope_ids)
+    for membership in memberships:
+        unit_campaign_id = str(membership["unitCampaignId"])
+        unit_campaign_ids.add(unit_campaign_id)
+        if membership.get("status") != unit_campaign_models.MEMBERSHIP_STATUS_REMOVED:
+            _refuse_campaign_delete(f"Scout Campaign is still active on Unit Campaign {unit_campaign_id}.")
+        inert_memberships.append(membership)
+    legacy_unit_campaign_id = campaign.get("unitCampaignId")
+    if legacy_unit_campaign_id:
+        unit_campaign_ids.add(str(legacy_unit_campaign_id))
+
+    _assert_no_commitments_or_credit(campaign_id, profile_id, unit_campaign_ids)
+    _assert_no_custody_or_totals(campaign_id, profile_id, unit_campaign_ids)
+    _assert_no_unit_orders_or_fulfillments(campaign_id)
+
+    claim_actions = _campaign_claim_actions(campaign_id, profile_id, inert_memberships, guard)
+    _execute_unit_transaction(
+        claim_actions,
+        oversized_message="This Campaign has too many inert Unit Campaign memberships to claim in one atomic write.",
+    )
+    return inert_memberships, guard, unit_campaign_ids
+
+
+def _cleanup_inert_unit_records(
+    campaign_id: str,
+    profile_id: str,
+    inert_memberships: List[Dict[str, Any]],
+    guard: Optional[Dict[str, Any]],
+    unit_campaign_ids: Set[str],
+) -> None:
+    """Phase 3: re-verify dependents after Order deletion, then delete inert membership + guard rows."""
+    _assert_no_commitments_or_credit(campaign_id, profile_id, unit_campaign_ids)
+    _assert_no_custody_or_totals(campaign_id, profile_id, unit_campaign_ids)
+    _assert_no_unit_orders_or_fulfillments(campaign_id)
+    cleanup_actions = _inert_delete_actions(campaign_id, inert_memberships, guard)
+    if cleanup_actions:
+        _execute_unit_transaction(
+            cleanup_actions,
+            oversized_message="This Campaign has too many inert Unit Campaign memberships to delete in one atomic write.",
+        )
+
+
 @with_error_handling(error_message="Failed to delete campaign orders")
 def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     campaign_id_arg = event.get("arguments", {}).get("campaignId", "")
@@ -457,5 +763,13 @@ def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any
 
     require_profile_access(caller_account_id, profile_id, "WRITE")
 
+    consistent_campaign = _get_campaign_consistent(str(profile_id), db_campaign_id)
+    if not consistent_campaign:
+        raise AppError(ErrorCode.NOT_FOUND, f"Campaign {campaign_id_arg} not found")
+
+    inert_memberships, guard, unit_campaign_ids = preflight_campaign_unit_dependencies(
+        consistent_campaign, db_campaign_id, str(profile_id)
+    )
     deleted_count = delete_orders_for_campaign(db_campaign_id)
+    _cleanup_inert_unit_records(db_campaign_id, str(profile_id), inert_memberships, guard, unit_campaign_ids)
     return {"deletedCount": deleted_count}

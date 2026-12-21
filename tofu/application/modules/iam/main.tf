@@ -204,7 +204,16 @@ resource "aws_iam_role_policy" "lambda_admin_cloudfront" {
 }
 
 locals {
-  campaign_table_keys = ["campaigns", "orders", "profiles", "shares", "order_fulfillments"]
+  campaign_table_keys = [
+    "campaigns",
+    "orders",
+    "profiles",
+    "shares",
+    "order_fulfillments",
+    "unit_campaigns",
+    "inventory",
+    "show_and_sells",
+  ]
   campaign_table_arns = [for k in local.campaign_table_keys : var.dynamodb_table_arns[k]]
   campaign_index_arns = [for arn in local.campaign_table_arns : "${arn}/index/*"]
 }
@@ -245,6 +254,30 @@ data "aws_iam_policy_document" "lambda_campaign_dynamodb" {
       var.dynamodb_table_arns["orders"],
       var.dynamodb_table_arns["order_fulfillments"],
     ]
+  }
+
+  # §7.2 (FUNC-2): claim deletionPending on the Campaign row and remove any
+  # inert (REMOVED) membership + released guard in one conditional transaction
+  # before any Order or the Campaign itself is deleted. DynamoDB evaluates the
+  # underlying item-level action (DeleteItem/ConditionCheckItem/UpdateItem) for
+  # every TransactItems entry.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [var.dynamodb_table_arns["unit_campaigns"]]
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:UpdateItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [var.dynamodb_table_arns["campaigns"]]
   }
 }
 

@@ -13,12 +13,23 @@ export function request(ctx) {
     
     return {
         operation: 'DeleteItem',
-        key: util.dynamodb.toMapValues({ profileId: campaign.profileId, campaignId: campaign.campaignId })
+        key: util.dynamodb.toMapValues({ profileId: campaign.profileId, campaignId: campaign.campaignId }),
+        condition: {
+            expression: '#deletionPending = :deletionPending',
+            expressionNames: {
+                '#deletionPending': 'deletionPending'
+            },
+            expressionValues: util.dynamodb.toMapValues({ ':deletionPending': true })
+        }
     };
 }
 
 export function response(ctx) {
     if (ctx.error) {
+        if (ctx.error.type === 'DynamoDB:ConditionalCheckFailedException') {
+            util.error('Campaign deletion claim is missing; retry deleteCampaign', 'CONFLICT');
+            return null;
+        }
         util.error(ctx.error.message, ctx.error.type);
     }
     return true;

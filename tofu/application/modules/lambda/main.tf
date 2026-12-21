@@ -111,6 +111,12 @@ locals {
       handler     = "handlers.list_catalogs_in_use.handler"
       timeout     = 30
       memory_size = 256
+      extra_env = {
+        UNITS_TABLE_NAME          = var.table_names.units
+        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
+        INVENTORY_TABLE_NAME      = var.table_names.inventory
+        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
+      }
     }
     "unit-reporting" = {
       handler     = "handlers.campaign_reporting.get_unit_report"
@@ -176,18 +182,34 @@ locals {
       handler     = "handlers.campaign_operations.delete_campaign_orders"
       timeout     = 60
       memory_size = 512
+      extra_env = {
+        UNITS_TABLE_NAME          = var.table_names.units
+        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
+        INVENTORY_TABLE_NAME      = var.table_names.inventory
+        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
+      }
     }
     "delete-profile-cascade" = {
       handler     = "handlers.delete_profile_cascade.lambda_handler"
       timeout     = 60
       memory_size = 512
+      extra_env = {
+        UNITS_TABLE_NAME          = var.table_names.units
+        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
+        INVENTORY_TABLE_NAME      = var.table_names.inventory
+        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
+      }
     }
     "delete-account" = {
       handler     = "handlers.account_operations.delete_my_account"
       timeout     = 30
       memory_size = 256
       extra_env = {
-        USER_POOL_ID = var.user_pool_id
+        USER_POOL_ID              = var.user_pool_id
+        UNITS_TABLE_NAME          = var.table_names.units
+        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
+        INVENTORY_TABLE_NAME      = var.table_names.inventory
+        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
       }
     }
     "transfer-ownership" = {
@@ -220,7 +242,11 @@ locals {
       timeout     = 30
       memory_size = 256
       extra_env = {
-        USER_POOL_ID = var.user_pool_id
+        USER_POOL_ID              = var.user_pool_id
+        UNITS_TABLE_NAME          = var.table_names.units
+        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
+        INVENTORY_TABLE_NAME      = var.table_names.inventory
+        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
       }
     }
     "public-orders" = {

@@ -261,6 +261,27 @@ def test_delete_order_pipeline_sweeps_fulfillment_children_first() -> None:
     assert len(pipeline) <= 10, f"deleteOrder carries {len(pipeline)} functions"
 
 
+def test_delete_campaign_preflights_unit_dependencies_before_delete() -> None:
+    """FUNC-2 / §7.2: deleteCampaign checks Unit Campaign dependencies before deleting.
+
+    The `delete-campaign-orders` step owns the §7.2 preflight (refusing ACTIVE
+    memberships/guards, commitments/signups/work, custody, and credit with
+    CONFLICT, and transactionally removing an inert membership + guard). It
+    must run after profile-write authorization and before the Campaign delete
+    so a refusal leaves Orders, the Campaign, and Unit records untouched.
+    """
+    resolvers = _resolver_pipelines("resolvers_mutations.tf")
+    pipeline = resolvers["delete_campaign"]
+    share = "${aws_appsync_function.check_share_permissions.function_id}"
+    preflight = "${aws_appsync_function.delete_campaign_orders_lambda.function_id}"
+    write = "${aws_appsync_function.delete_campaign.function_id}"
+    verify = "${aws_appsync_function.verify_campaign_delete_propagation.function_id}"
+
+    assert pipeline.count(preflight) == 1
+    assert pipeline.index(share) < pipeline.index(preflight) < pipeline.index(write) < pipeline.index(verify)
+    assert len(pipeline) <= 10, f"deleteCampaign carries {len(pipeline)} functions"
+
+
 def test_delete_catalog_checks_unit_campaign_usage_before_soft_delete() -> None:
     resolvers = _resolver_pipelines("resolvers_mutations.tf")
     pipeline = resolvers["delete_catalog"]
