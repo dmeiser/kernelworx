@@ -125,7 +125,22 @@ const processNetworkError = (networkError: ErrorLike, operationName: string | un
   );
 };
 
+const operationAbortSignal = (operation: Operation): AbortSignal | undefined => {
+  if (typeof operation.getContext !== 'function') return undefined;
+  const fetchOptions = operation.getContext()?.fetchOptions as { signal?: AbortSignal } | undefined;
+  return fetchOptions ? fetchOptions.signal : undefined;
+};
+
+const isAbortError = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
+
+const isAbortedOperation = (operation: Operation, error: unknown): boolean => {
+  const signal = operationAbortSignal(operation);
+  return (signal !== undefined && signal.aborted) || isAbortError(error);
+};
+
 export const handleApolloError = ({ operation, error }: ErrorLink.ErrorHandlerOptions) => {
+  if (isAbortedOperation(operation, error)) return;
   if (CombinedGraphQLErrors.is(error)) {
     error.errors.forEach((err) => processGraphQLError(err, operation));
   } else {

@@ -2,10 +2,13 @@
 import { describe, expect, it } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { useMemo } from 'react';
-import { useQuery } from '@apollo/client/react';
+import { ApolloClient, ApolloLink, InMemoryCache, Observable } from '@apollo/client';
+import { ErrorLink } from '@apollo/client/link/error';
+import { ApolloProvider, useQuery } from '@apollo/client/react';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { GraphQLError } from 'graphql';
 import { useCompleteConnection } from '../src/hooks/useCompleteConnection';
+import { handleApolloError } from '../src/lib/apollo';
 import { LIST_UNIT_CAMPAIGN_ROSTER } from '../src/lib/graphql';
 import { membershipFixture } from './helpers/unitFixtures';
 import type { GqlListUnitCampaignRosterQuery } from '../src/types/graphql-generated';
@@ -166,5 +169,215 @@ describe('useCompleteConnection', () => {
     act(() => screen.getByTestId('rest-refresh').click());
 
     await waitFor(() => expect(screen.getByTestId('rest-second-name').textContent).toBe('Refreshed'));
+  });
+
+  it('aborts an in-flight pagination walk and issues no further pages when filters change', async () => {
+    const requestedCursors: string[] = [];
+    const signalsByCursor = new Map<string, AbortSignal | undefined>();
+    const resolvers = new Map<string, (data: unknown) => void>();
+
+    const link = new ApolloLink((operation) => {
+      const cursor = (operation.variables as { page?: { cursor?: string } }).page?.cursor ?? 'first';
+      const signal = (operation.getContext().fetchOptions as { signal?: AbortSignal } | undefined)?.signal;
+      requestedCursors.push(cursor);
+      signalsByCursor.set(cursor, signal);
+      return new Observable((observer) => {
+        resolvers.set(cursor, (data) => {
+          observer.next({ data: data as Record<string, unknown> });
+          observer.complete();
+        });
+      });
+    });
+
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+
+    function FilterProbe({ status }: { status: string }) {
+      const firstPage = useMemo(
+        () =>
+          connection([membershipFixture({ profileId: `PROFILE#${status}-1`, scoutName: `${status}-1` })], `${status}-cursor-1`, true),
+        [status],
+      );
+      const read = useMemo(
+        () => ({ query: LIST_UNIT_CAMPAIGN_ROSTER, field: 'unitCampaignRoster', limit: 2, variables: { unitCampaignId: CAMPAIGN_ID, status } }),
+        [status],
+      );
+      const rest = useCompleteConnection(firstPage, read);
+      return (
+        <div>
+          <span data-testid="filter-count">{rest.items.length}</span>
+          <span data-testid="filter-failed">{String(rest.failedRest)}</span>
+          <span data-testid="filter-loading">{String(rest.loadingRest)}</span>
+        </div>
+      );
+    }
+
+    const { rerender } = render(
+      <ApolloProvider client={client}>
+        <FilterProbe status="ACTIVE" />
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => expect(requestedCursors).toEqual(['ACTIVE-cursor-1']));
+    const firstSignal = signalsByCursor.get('ACTIVE-cursor-1');
+    expect(firstSignal).toBeInstanceOf(AbortSignal);
+    expect(firstSignal?.aborted).toBe(false);
+
+    rerender(
+      <ApolloProvider client={client}>
+        <FilterProbe status="INACTIVE" />
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => expect(requestedCursors).toEqual(['ACTIVE-cursor-1', 'INACTIVE-cursor-1']));
+    expect(firstSignal?.aborted).toBe(true);
+
+    // Resolve the superseded page with another cursor; no ACTIVE-cursor-2 should ever be requested.
+    act(() => {
+      resolvers.get('ACTIVE-cursor-1')?.({
+        unitCampaignRoster: connection(
+          [membershipFixture({ profileId: 'PROFILE#ACTIVE-2', scoutName: 'ACTIVE-2' })],
+          'ACTIVE-cursor-2',
+          true,
+        ),
+      });
+    });
+
+    await waitFor(() => expect(resolvers.has('INACTIVE-cursor-1')).toBe(true));
+    expect(requestedCursors).toEqual(['ACTIVE-cursor-1', 'INACTIVE-cursor-1']);
+    expect(screen.getByTestId('filter-failed').textContent).toBe('false');
+
+    // Completing the new filter's walk updates state cleanly.
+    act(() => {
+      resolvers.get('INACTIVE-cursor-1')?.({
+        unitCampaignRoster: connection(
+          [membershipFixture({ profileId: 'PROFILE#INACTIVE-2', scoutName: 'INACTIVE-2' })],
+          null,
+          false,
+        ),
+      });
+    });
+
+    await waitFor(() => expect(screen.getByTestId('filter-count').textContent).toBe('2'));
+    expect(screen.getByTestId('filter-loading').textContent).toBe('false');
+    expect(screen.getByTestId('filter-failed').textContent).toBe('false');
+  });
+
+  it('aborts an in-flight pagination walk and issues no further pages on unmount', async () => {
+    const requestedCursors: string[] = [];
+    const signalsByCursor = new Map<string, AbortSignal | undefined>();
+    const resolvers = new Map<string, (data: unknown) => void>();
+
+    const link = new ApolloLink((operation) => {
+      const cursor = (operation.variables as { page?: { cursor?: string } }).page?.cursor ?? 'first';
+      const signal = (operation.getContext().fetchOptions as { signal?: AbortSignal } | undefined)?.signal;
+      requestedCursors.push(cursor);
+      signalsByCursor.set(cursor, signal);
+      return new Observable((observer) => {
+        resolvers.set(cursor, (data) => {
+          observer.next({ data: data as Record<string, unknown> });
+          observer.complete();
+        });
+      });
+    });
+
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+
+    function UnmountProbe() {
+      const firstPage = useMemo(
+        () => connection([membershipFixture({ profileId: 'PROFILE#one', scoutName: 'One' })], 'cursor-1', true),
+        [],
+      );
+      const read = useMemo(
+        () => ({ query: LIST_UNIT_CAMPAIGN_ROSTER, field: 'unitCampaignRoster', limit: 2, variables: { unitCampaignId: CAMPAIGN_ID } }),
+        [],
+      );
+      useCompleteConnection(firstPage, read);
+      return <div data-testid="unmount-probe" />;
+    }
+
+    const { unmount } = render(
+      <ApolloProvider client={client}>
+        <UnmountProbe />
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => expect(requestedCursors).toEqual(['cursor-1']));
+    const signal = signalsByCursor.get('cursor-1');
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+
+    unmount();
+    expect(signal?.aborted).toBe(true);
+
+    // Resolving the aborted request must not trigger cursor-2.
+    act(() => {
+      resolvers.get('cursor-1')?.({
+        unitCampaignRoster: connection(
+          [membershipFixture({ profileId: 'PROFILE#two', scoutName: 'Two' })],
+          'cursor-2',
+          true,
+        ),
+      });
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(requestedCursors).toEqual(['cursor-1']);
+  });
+
+  it('does not dispatch graphql-error through ErrorLink when an in-flight walk is aborted', async () => {
+    const errorEvents: Event[] = [];
+    const onGraphQLError = (event: Event) => errorEvents.push(event);
+    window.addEventListener('graphql-error', onGraphQLError);
+
+    try {
+      const link = new ApolloLink((operation) => {
+        const signal = (operation.getContext().fetchOptions as { signal?: AbortSignal } | undefined)?.signal;
+        return new Observable((observer) => {
+          const onAbort = () => {
+            observer.error(new DOMException('The operation was aborted.', 'AbortError'));
+          };
+          if (signal?.aborted) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener('abort', onAbort);
+          return () => signal?.removeEventListener('abort', onAbort);
+        });
+      });
+
+      const client = new ApolloClient({
+        link: ApolloLink.from([new ErrorLink(handleApolloError), link]),
+        cache: new InMemoryCache(),
+      });
+
+      function AbortErrorProbe() {
+        const firstPage = useMemo(
+          () => connection([membershipFixture({ profileId: 'PROFILE#one', scoutName: 'One' })], 'cursor-1', true),
+          [],
+        );
+        const read = useMemo(
+          () => ({ query: LIST_UNIT_CAMPAIGN_ROSTER, field: 'unitCampaignRoster', limit: 2, variables: { unitCampaignId: CAMPAIGN_ID } }),
+          [],
+        );
+        useCompleteConnection(firstPage, read);
+        return <div data-testid="abort-error-probe" />;
+      }
+
+      const { unmount } = render(
+        <ApolloProvider client={client}>
+          <AbortErrorProbe />
+        </ApolloProvider>,
+      );
+
+      await Promise.resolve();
+      unmount();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(errorEvents).toEqual([]);
+    } finally {
+      window.removeEventListener('graphql-error', onGraphQLError);
+    }
   });
 });

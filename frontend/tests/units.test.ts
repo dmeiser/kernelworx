@@ -251,4 +251,62 @@ describe('naming', () => {
     ).rejects.toThrow('cursor did not advance');
     expect(cycleCalls).toBe(2);
   });
+
+  it('passes an abort signal to client.query and omits context when no signal is given', async () => {
+    const contexts: unknown[] = [];
+    const client = {
+      query: async (options: { context?: unknown }) => {
+        contexts.push(options.context);
+        return { data: { myUnits: { items: ['a'], pageInfo: { endCursor: null, hasNextPage: false } } } };
+      },
+    };
+    const controller = new AbortController();
+
+    await drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1', controller.signal);
+    await drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1');
+
+    expect(contexts).toEqual([{ fetchOptions: { signal: controller.signal } }, undefined]);
+  });
+
+  it('rejects immediately without issuing a query when signal is already aborted', async () => {
+    let calls = 0;
+    const client = {
+      query: async () => {
+        calls += 1;
+        return { data: { myUnits: { items: ['a'], pageInfo: { endCursor: null, hasNextPage: false } } } };
+      },
+    };
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1', controller.signal),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(calls).toBe(0);
+  });
+
+  it('stops issuing further page requests when signal aborts during an in-flight read', async () => {
+    const cursors: string[] = [];
+    const controller = new AbortController();
+    const client = {
+      query: async (options: { variables: { page: { cursor: string } } }) => {
+        const cursor = options.variables.page.cursor;
+        cursors.push(cursor);
+        if (cursor === 'cursor-1') controller.abort();
+        return {
+          data: {
+            myUnits: {
+              items: [cursor],
+              pageInfo: { endCursor: 'cursor-2', hasNextPage: true },
+            },
+          },
+        };
+      },
+    };
+
+    await expect(
+      drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1', controller.signal),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(cursors).toEqual(['cursor-1']);
+  });
 });

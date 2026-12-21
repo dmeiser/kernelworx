@@ -276,6 +276,45 @@ describe('lib/apollo', () => {
       window.removeEventListener('graphql-error', handler as any);
     });
 
+    it('ignores AbortError without dispatching graphql-error', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      try {
+        handleApolloError({
+          error: new DOMException('The operation was aborted.', 'AbortError'),
+          operation: { operationName: 'FetchStuff' },
+        } as any);
+
+        expect(handler).not.toHaveBeenCalled();
+        expect(console.error).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener('graphql-error', handler as any);
+      }
+    });
+
+    it('ignores errors for operations whose fetchOptions.signal is already aborted', () => {
+      const handler = vi.fn();
+      const controller = new AbortController();
+      controller.abort(new Error('filter changed'));
+      window.addEventListener('graphql-error', handler as any);
+
+      try {
+        handleApolloError({
+          error: new Error('filter changed'),
+          operation: {
+            operationName: 'FetchStuff',
+            getContext: () => ({ fetchOptions: { signal: controller.signal } }),
+          },
+        } as any);
+
+        expect(handler).not.toHaveBeenCalled();
+        expect(console.error).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener('graphql-error', handler as any);
+      }
+    });
+
     it('suppresses console.error in production mode for both GraphQL and network errors', () => {
       const devOrig = import.meta.env.DEV;
       try {
