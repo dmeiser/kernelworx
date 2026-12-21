@@ -4264,18 +4264,22 @@ def _pending_event_rows(unit_campaign_id: str, profile_ids: Iterable[str]) -> Li
     ]
 
 
+def _pending_candidate_profiles(
+    unit_campaign_id: str, campaign_id: str, profiles: Optional[set[str]]
+) -> set[str]:
+    if profiles is not None:
+        return profiles
+    return {
+        str(row["profileId"])
+        for row in unit_campaign_models.list_memberships_for_campaign(campaign_id)
+        if str(row.get("unitCampaignId") or "") == unit_campaign_id and row.get("profileId") is not None
+    }
+
+
 def _pending_rows_for_scope(
     unit_campaign_id: str, campaign_id: str, profiles: Optional[set[str]], computed_at: str
 ) -> List[Dict[str, Any]]:
-    candidate_profiles = (
-        profiles
-        if profiles is not None
-        else {
-            str(row["profileId"])
-            for row in unit_campaign_models.list_memberships_for_campaign(campaign_id)
-            if str(row.get("unitCampaignId") or "") == unit_campaign_id and row.get("profileId") is not None
-        }
-    )
+    candidate_profiles = _pending_candidate_profiles(unit_campaign_id, campaign_id, profiles)
     rows: List[Dict[str, Any]] = []
     for event_row in _pending_event_rows(unit_campaign_id, candidate_profiles):
         preview = _finalization_preview_for_row(event_row, with_returns=False)
