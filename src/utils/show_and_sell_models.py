@@ -622,17 +622,10 @@ def load_slot_or_not_found(show_and_sell_id: str, slot_id: str) -> Dict[str, Any
     return slot
 
 
-def list_campaign_events(unit_campaign_id: str) -> List[Dict[str, Any]]:
-    found = query_all_items(
-        tables.show_and_sells,
-        {
-            "IndexName": "unitCampaignId-startAt-index",
-            "KeyConditionExpression": "#unitCampaignId = :unitCampaignId",
-            "ExpressionAttributeNames": {"#unitCampaignId": UNIT_CAMPAIGN_ID_ATTRIBUTE},
-            "ExpressionAttributeValues": {":unitCampaignId": unit_campaign_id},
-        },
-    )
-    ids = sorted({str(row[SHOW_AND_SELL_ID_ATTRIBUTE]) for row in found if row.get(SHOW_AND_SELL_ID_ATTRIBUTE)})
+def load_events_by_ids(show_and_sell_ids: Iterable[str]) -> List[Dict[str, Any]]:
+    ids = sorted({str(event_id) for event_id in show_and_sell_ids if event_id})
+    if not ids:
+        return []
     rows: List[Dict[str, Any]] = []
     batch_get_chunked(
         tables.show_and_sells.table_name,
@@ -648,6 +641,21 @@ def list_campaign_events(unit_campaign_id: str) -> List[Dict[str, Any]]:
         )
     )
     return events
+
+
+def list_campaign_events(unit_campaign_id: str) -> List[Dict[str, Any]]:
+    found = query_all_items(
+        tables.show_and_sells,
+        {
+            "IndexName": "unitCampaignId-startAt-index",
+            "KeyConditionExpression": "#unitCampaignId = :unitCampaignId",
+            "ExpressionAttributeNames": {"#unitCampaignId": UNIT_CAMPAIGN_ID_ATTRIBUTE},
+            "ExpressionAttributeValues": {":unitCampaignId": unit_campaign_id},
+        },
+    )
+    return load_events_by_ids(
+        str(row[SHOW_AND_SELL_ID_ATTRIBUTE]) for row in found if row.get(SHOW_AND_SELL_ID_ATTRIBUTE)
+    )
 
 
 def event_allocation_key(unit_campaign_id: str, product_id: str, show_and_sell_id: str) -> Dict[str, str]:

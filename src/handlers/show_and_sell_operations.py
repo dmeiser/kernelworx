@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, cast
 
 if TYPE_CHECKING:  # pragma: no cover
     from .inventory_operations import (
@@ -4245,20 +4245,47 @@ def _credit_row_in_scope(row: Dict[str, Any], unit_campaign_id: Optional[str], p
     return profiles is None or profile in profiles
 
 
-def _pending_event_rows(unit_campaign_id: str) -> List[Dict[str, Any]]:
+def _candidate_pending_event_ids(unit_campaign_id: str, profile_ids: Iterable[str]) -> set[str]:
+    event_ids: set[str] = set()
+    for profile_id in sorted(set(profile_ids)):
+        for row in show_and_sell_models.commitment_rows(profile_id):
+            if str(row.get(show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") != unit_campaign_id:
+                continue
+            if str(row.get(show_and_sell_models.STATUS_ATTRIBUTE) or "") != show_and_sell_models.SIGNUP_ACTIVE:
+                continue
+            event_id = str(row.get(show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE) or "")
+            if event_id:
+                event_ids.add(event_id)
+    return event_ids
+
+
+def _pending_event_rows(unit_campaign_id: str, profile_ids: Iterable[str]) -> List[Dict[str, Any]]:
+    event_ids = _candidate_pending_event_ids(unit_campaign_id, profile_ids)
     return [
         row
-        for row in show_and_sell_models.list_campaign_events(unit_campaign_id)
-        if str(show_and_sell_models.derive_event_status(row))
+        for row in show_and_sell_models.load_events_by_ids(event_ids)
+        if str(row.get(show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") == unit_campaign_id
+        and str(show_and_sell_models.derive_event_status(row))
         not in (show_and_sell_models.STATUS_FINALIZED, show_and_sell_models.STATUS_CANCELLED)
     ]
+
+
+def _pending_candidate_profiles(unit_campaign_id: str, campaign_id: str, profiles: Optional[set[str]]) -> set[str]:
+    if profiles is not None:
+        return profiles
+    return {
+        str(row["profileId"])
+        for row in unit_campaign_models.list_memberships_for_campaign(campaign_id)
+        if str(row.get("unitCampaignId") or "") == unit_campaign_id and row.get("profileId") is not None
+    }
 
 
 def _pending_rows_for_scope(
     unit_campaign_id: str, campaign_id: str, profiles: Optional[set[str]], computed_at: str
 ) -> List[Dict[str, Any]]:
+    candidate_profiles = _pending_candidate_profiles(unit_campaign_id, campaign_id, profiles)
     rows: List[Dict[str, Any]] = []
-    for event_row in _pending_event_rows(unit_campaign_id):
+    for event_row in _pending_event_rows(unit_campaign_id, candidate_profiles):
         preview = _finalization_preview_for_row(event_row, with_returns=False)
         for share in preview["baseAllocations"]:
             if str(share["campaignId"]) != campaign_id:

@@ -153,9 +153,52 @@ def _scout_rows(caller: Any = "Devon", campaign_id: str = DEVON_CAMPAIGN, **argu
     return list(answer["items"])
 
 
+def _seed_commitment(
+    world: Dict[str, Any],
+    event_id: str,
+    profile_id: str,
+    *,
+    status: str = ssm.SIGNUP_ACTIVE,
+    slot_id: Optional[str] = None,
+) -> None:
+    event = _stored_event(world["show_and_sells"], event_id)
+    assert event is not None
+    item = ssm.build_scout_commitment_item(
+        profile_id=profile_id,
+        unit_campaign_id=str(event[ssm.UNIT_CAMPAIGN_ID_ATTRIBUTE]),
+        show_and_sell_id=event_id,
+        slot_id=slot_id or f"slot-{event_id.split('#', 1)[-1]}",
+        start_at=str(event[ssm.START_AT_ATTRIBUTE]),
+        end_at=str(event[ssm.END_AT_ATTRIBUTE]),
+        now_iso=str(event[ssm.START_AT_ATTRIBUTE]),
+        version=1,
+        status=status,
+    )
+    world["unit_campaigns"].put_item(Item=item)
+
+
+def _seed_membership(world: Dict[str, Any], profile_id: str, *, joined_by: str = "Avery") -> None:
+    world["unit_campaigns"].put_item(
+        Item=unit_campaign_membership_item(
+            unit_campaign_id=CAMPAIGN,
+            unit_id=PACK_3149,
+            campaign_id=SCOUT_CAMPAIGN,
+            profile_id=profile_id,
+            joined_by=joined_by,
+        )
+    )
+
+
+def _seed_two_shares_with_participation(world: Dict[str, Any]) -> None:
+    _two_shares(world)
+    for profile_id in (A_SCOUT, B_SCOUT):
+        _seed_membership(world, profile_id)
+        _seed_commitment(world, ENDED_EVENT, profile_id)
+
+
 def test_a_revoked_share_stops_answering_pending_credit_too(world: Dict[str, Any]) -> None:
     _ended(world, boxes=12, split="TIME_WORKED")
-    _two_shares(world)
+    _seed_two_shares_with_participation(world)
     _sell(world, boxes=12, key="revoke-pending")
     world["profiles"].put_item(
         Item={
@@ -210,7 +253,7 @@ def test_a_reopened_shortage_is_a_blocker_for_the_admin_and_no_sentence_for_the_
     world: Dict[str, Any],
 ) -> None:
     _ended(world, boxes=12, split="TIME_WORKED")
-    _two_shares(world)
+    _seed_two_shares_with_participation(world)
     _sell(world, boxes=12, key="shortage-sale")
     version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
     _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=version, key="approve-shortage"))
@@ -610,7 +653,7 @@ def test_anonymous_and_cross_tenant_callers_get_no_participant_credit(world: Dic
 
 def test_pending_becomes_approved_then_suspended_then_approved_again(world: Dict[str, Any]) -> None:
     _ended(world, boxes=12, split="TIME_WORKED")
-    _two_shares(world)
+    _seed_two_shares_with_participation(world)
     _sell(world, boxes=12, key="pending-life")
     pending = _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
     assert [(row["profileId"], row["pendingAmountCents"]) for row in pending] == [(A_SCOUT, 4000), (B_SCOUT, 2000)]
@@ -704,7 +747,7 @@ def test_the_state_filter_narrows_a_scout_s_own_credit(world: Dict[str, Any]) ->
 
 def test_a_pending_row_is_the_preview_s_share_and_nothing_else(world: Dict[str, Any]) -> None:
     _ended(world, boxes=12, split="TIME_WORKED")
-    _two_shares(world)
+    _seed_two_shares_with_participation(world)
     _sell(world, boxes=12, key="pending-shape")
     preview = _ok(_query("showAndSellFinalizationPreview", "Avery", showAndSellId=ENDED_EVENT))
     rows = _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
@@ -720,11 +763,14 @@ def _seed_signup_pair(world: Dict[str, Any]) -> None:
 
     _seed_signup(world["show_and_sells"], SECOND_EVENT, minutes=60, profile_id=A_SCOUT)
     _seed_signup(world["show_and_sells"], SECOND_EVENT, minutes=30, profile_id=B_SCOUT)
+    for profile_id in (A_SCOUT, B_SCOUT):
+        _seed_membership(world, profile_id)
+        _seed_commitment(world, SECOND_EVENT, profile_id)
 
 
 def test_the_pending_read_pages_and_its_cursor_is_scoped_to_the_scout_campaign(world: Dict[str, Any]) -> None:
     _ended(world, boxes=12, split="TIME_WORKED")
-    _two_shares(world)
+    _seed_two_shares_with_participation(world)
     _sell(world, boxes=12, key="page-a")
     _ended(world, boxes=4, event_id=SECOND_EVENT, product=OTHER_PRODUCT)
     _seed_signup_pair(world)
@@ -764,7 +810,7 @@ def test_the_pending_read_pages_and_its_cursor_is_scoped_to_the_scout_campaign(w
 
 def test_a_pending_page_that_cannot_be_honoured_fails_the_walk(world: Dict[str, Any]) -> None:
     _ended(world, boxes=12, split="TIME_WORKED")
-    _two_shares(world)
+    _seed_two_shares_with_participation(world)
     _sell(world, boxes=12, key="page-fail")
     _ended(world, boxes=4, event_id=SECOND_EVENT, product=OTHER_PRODUCT)
     _seed_signup_pair(world)
@@ -833,8 +879,9 @@ def test_pending_rows_are_refused_cross_tenant_and_for_an_api_key_caller(world: 
 
 def test_a_scout_naming_only_its_campaign_reads_pending_credit_beside_its_join_guard(world: Dict[str, Any]) -> None:
     _ended(world, boxes=12, split="TIME_WORKED")
-    _two_shares(world)
+    _seed_two_shares_with_participation(world)
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=DEVON_PROFILE)
+    _seed_commitment(world, ENDED_EVENT, DEVON_PROFILE)
     world["unit_campaigns"].put_item(
         Item=unit_campaign_membership_item(
             unit_campaign_id=CAMPAIGN,
@@ -924,10 +971,11 @@ def test_a_named_scope_the_caller_has_no_relation_to_is_refused_not_emptied(worl
 
 def test_a_scout_reading_pending_sees_only_its_own_share_of_a_shared_preview(world: Dict[str, Any]) -> None:
     _ended(world, boxes=12, split="TIME_WORKED")
-    _two_shares(world)
+    _seed_two_shares_with_participation(world)
     from tests.unit.test_show_and_sell_sales import _seed_signup
 
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=DEVON_PROFILE)
+    _seed_commitment(world, ENDED_EVENT, DEVON_PROFILE)
     world["unit_campaigns"].put_item(
         Item=unit_campaign_membership_item(
             unit_campaign_id=CAMPAIGN,
@@ -1001,3 +1049,87 @@ def test_a_scout_naming_its_own_unit_campaign_scope_keeps_only_its_own_rows(worl
         _query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, "Devon", campaignId=SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
     )
     assert pending["items"] == [], pending
+
+
+def test_single_scout_pending_report_only_previews_participated_events(
+    world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _seed_two_shares_with_participation(world)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=DEVON_PROFILE)
+    _seed_membership(world, DEVON_PROFILE, joined_by="Devon")
+    _seed_commitment(world, ENDED_EVENT, DEVON_PROFILE)
+    other_campaign_scout = "PROFILE#other-campaign-scout"
+    world["show_and_sells"].put_item(
+        Item=ssm.build_show_and_sell_signup_item(
+            event=dict(_stored_event(world["show_and_sells"], ENDED_EVENT) or {}),
+            slot_id="slot-other-campaign",
+            profile_id=other_campaign_scout,
+            campaign_id=DEVON_CAMPAIGN,
+            signed_up_by_account_id=account_id("Avery"),
+            now_iso="2026-11-01T10:00:00+00:00",
+            status=ssm.SIGNUP_ACTIVE,
+            actual_minutes=60,
+            confirmed_by_account_id=account_id("Avery"),
+            confirmed_at="2026-11-01T10:00:00+00:00",
+        )
+    )
+    _sell(world, boxes=12, key="perf4-event-one")
+
+    # An unrelated pending event Devon did NOT actively participate in (only a CANCELLED commitment).
+    _ended(world, boxes=4, event_id=SECOND_EVENT, product=OTHER_PRODUCT)
+    _seed_signup(world["show_and_sells"], SECOND_EVENT, minutes=60, profile_id=A_SCOUT)
+    _seed_commitment(world, SECOND_EVENT, DEVON_PROFILE, status=ssm.SIGNUP_CANCELLED)
+    # A commitment belonging to a different Unit Campaign should also be skipped.
+    world["unit_campaigns"].put_item(
+        Item=ssm.build_scout_commitment_item(
+            profile_id=DEVON_PROFILE,
+            unit_campaign_id=PACK_3149_OLD,
+            show_and_sell_id="SSE#other-unit-campaign",
+            slot_id="slot-budget",
+            start_at="2026-11-01T10:00:00+00:00",
+            end_at="2026-11-01T11:00:00+00:00",
+            now_iso="2026-11-01T10:00:00+00:00",
+            version=1,
+            status=ssm.SIGNUP_ACTIVE,
+        )
+    )
+    # A commitment row without a showAndSellId should be ignored.
+    world["unit_campaigns"].put_item(
+        Item={
+            "pk": ssm.commitment_pk(DEVON_PROFILE),
+            "sk": f"{ssm.COMMITMENT_SK_PREFIX}#2026-11-02T10:00:00+00:00#{CAMPAIGN}#slot-no-event",
+            ssm.UNIT_CAMPAIGN_ID_ATTRIBUTE: CAMPAIGN,
+            ssm.STATUS_ATTRIBUTE: ssm.SIGNUP_ACTIVE,
+        }
+    )
+
+    previewed: List[str] = []
+    real_preview = uo._finalization_preview_for_row
+
+    def spy_preview(event_row: Dict[str, Any], *, with_returns: bool = True) -> Dict[str, Any]:
+        previewed.append(str(event_row[ssm.SHOW_AND_SELL_ID_ATTRIBUTE]))
+        return real_preview(event_row, with_returns=with_returns)
+
+    monkeypatch.setattr(uo, "_finalization_preview_for_row", spy_preview)
+
+    rows = _pending_rows("Devon", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    assert previewed == [ENDED_EVENT]
+    expected_preview = real_preview(_stored_event(world["show_and_sells"], ENDED_EVENT) or {}, with_returns=False)
+    expected_share = next(
+        share for share in expected_preview["baseAllocations"] if str(share["profileId"]) == DEVON_PROFILE
+    )
+    assert [(row["showAndSellId"], row["profileId"], row["pendingAmountCents"]) for row in rows] == [
+        (ENDED_EVENT, DEVON_PROFILE, int(expected_share["amountCents"]))
+    ]
+
+    # Admin door: an unrelated pending event with no Scout from SCOUT_CAMPAIGN is not previewed.
+    third_event = "SSE#credit-third-unrelated"
+    _ended(world, boxes=4, event_id=third_event, product=OTHER_PRODUCT)
+    previewed.clear()
+    admin_rows = _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    assert previewed == [ENDED_EVENT]
+    assert sorted(row["profileId"] for row in admin_rows) == sorted([A_SCOUT, B_SCOUT, DEVON_PROFILE])
+
+    # Empty event ID list returns [] without querying DynamoDB.
+    assert ssm.load_events_by_ids([]) == []

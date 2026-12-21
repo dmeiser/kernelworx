@@ -320,14 +320,27 @@ def arrange_confirmed_work(
         )
     )
     for scout in minutes:
+        profile_id = str(PROFILES[scout]["profileId"])
         table.put_item(
             Item=ssm.build_show_and_sell_signup_item(
                 event=event_row,
                 slot_id=slot_id,
-                profile_id=str(PROFILES[scout]["profileId"]),
+                profile_id=profile_id,
                 campaign_id=str(PROFILES[scout]["campaignId"]),
                 signed_up_by_account_id=account_id(ADMIN),
                 now_iso=lane.moment(-170),
+            )
+        )
+        tables.unit_campaigns.put_item(
+            Item=ssm.build_scout_commitment_item(
+                profile_id=profile_id,
+                unit_campaign_id=str(event_row[ssm.UNIT_CAMPAIGN_ID_ATTRIBUTE]),
+                show_and_sell_id=event_id,
+                slot_id=slot_id,
+                start_at=lane.moment(start_step),
+                end_at=lane.moment(end_step),
+                now_iso=lane.moment(-170),
+                version=1,
             )
         )
     mutation = {
@@ -1087,6 +1100,13 @@ def clean_finalization_lane(
         ):
             unit_campaigns_table.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
             removed["scopedTotals"] += 1
+        for row in _paged(
+            unit_campaigns_table,
+            FilterExpression="begins_with(sk, :prefix) AND unitCampaignId = :campaignId",
+            ExpressionAttributeValues={":prefix": f"{ssm.COMMITMENT_SK_PREFIX}#", ":campaignId": campaign_id},
+        ):
+            unit_campaigns_table.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
+            removed["unitCampaigns"] += 1
         unit_campaigns_table.delete_item(Key={"pk": f"JOIN_CODE#{_join_code(campaign_id, lane)}", "sk": "POINTER"})
         removed["unitCampaigns"] += 1
         for row in _paged(
