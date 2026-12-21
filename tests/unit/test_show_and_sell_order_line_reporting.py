@@ -993,3 +993,52 @@ def test_scout_order_lines_date_profile_filters_and_stale_boundary(world: Dict[s
         "Devon", campaign_id=DEVON_CAMPAIGN, arguments={"page": {"limit": 1, "cursor": cursor}, **filters}
     )
     assert_is_error(stale, "INVALID_INPUT")
+
+
+def test_stale_legacy_cursor_is_refused_even_when_boundary_order_date_moves_forward(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    """Editing a legacy boundary Order and moving its orderDate newer must still raise CURSOR_STALE."""
+    legacy_pair = _order(
+        "Devon",
+        "legacy-moved-forward",
+        unit_id=PACK_3149,
+        unit_campaign_id=PACK_3149_FALL,
+        lines=[_legacy_line(product_id=PRODUCT_TWO), _legacy_line(product_id=PRODUCT_TWO)],
+        day=13,
+    )
+    orders_table.put_item(Item=legacy_pair)
+    filters = {"productId": PRODUCT_TWO}
+    first = _ok(_admin(arguments={"page": {"limit": 1}, **filters}))
+    second = _ok(_admin(arguments={"page": _page(first["pageInfo"]["endCursor"], 1), **filters}))
+    cursor = second["pageInfo"]["endCursor"]
+
+    edited = dict(legacy_pair)
+    edited["orderDate"] = _moment(25)
+    edited["orderSortKey"] = build_order_sort_key(edited["orderDate"], edited["orderId"])
+    edited["lineItems"] = [
+        {**dict(line), "lineItemId": f"line-moved-{index}"} for index, line in enumerate(legacy_pair["lineItems"])
+    ]
+    orders_table.put_item(Item=edited)
+
+    stale = _admin(arguments={"page": {"limit": 1, "cursor": cursor}, **filters})
+    refused = assert_is_error(stale, "INVALID_INPUT")
+    assert "start the report again" in refused["message"]
+    assert legacy_pair["orderId"] in refused["message"]
+
+    # Non-parseable orderId and missing order return cleanly without crashing.
+    scope = inventory_operations_module._order_line_cursor_scope(
+        UNIT_CAMPAIGN_ORDER_LINES_FIELD,
+        (PACK_3149_FALL,),
+        inventory_operations_module._order_line_filters(
+            unit_operation_event(UNIT_CAMPAIGN_ORDER_LINES_FIELD, "Avery", arguments={"unitCampaignId": PACK_3149_FALL})
+        ),
+    )
+    inventory_operations_module._reject_stale_order_boundary(
+        PACK_3149_FALL, [_moment(13), "not-an-order-id", "", 0, "deadbeef"]
+    )
+    orders_table.delete_item(Key={"campaignId": DEVON_CAMPAIGN, "orderId": legacy_pair["orderId"]})
+    inventory_operations_module._reject_stale_order_boundary(
+        PACK_3149_FALL, [_moment(13), legacy_pair["orderId"], "", 0, "deadbeef"]
+    )
+    assert scope.startswith(UNIT_CAMPAIGN_ORDER_LINES_FIELD)

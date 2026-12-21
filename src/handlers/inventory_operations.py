@@ -1663,10 +1663,17 @@ def _order_line_sort_bounds(
     return lower, upper
 
 
-def _reject_stale_order_boundary(order_id: str, stamp: str, boundary: Optional[List[Any]]) -> None:
+def _reject_stale_order_boundary(unit_campaign_id: str, boundary: Optional[List[Any]]) -> None:
     if boundary is None or not boundary[_LINE_POSITION_STAMP]:
         return
-    if order_id == str(boundary[_LINE_POSITION_ORDER]) and stamp != str(boundary[_LINE_POSITION_STAMP]):
+    order_id = str(boundary[_LINE_POSITION_ORDER])
+    key = order_fulfillment_models.order_row_key(order_id)
+    if key is None:
+        return
+    order = tables.orders.get_item(Key=key, ConsistentRead=True).get("Item")
+    if not order or str(order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") != unit_campaign_id:
+        return
+    if _order_line_stamp(order) != str(boundary[_LINE_POSITION_STAMP]):
         raise AppError(
             ErrorCode.INVALID_INPUT,
             f"page.cursor named a line that {order_id} no longer holds; start the report again",
@@ -1680,14 +1687,11 @@ def _selected_order_line_rows(
     boundary: Optional[List[Any]],
 ) -> List[Dict[str, Any]]:
     stamp = _order_line_stamp(order)
-    order_id = str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or "")
     selected = [
         _order_line_row(order, line, _admin_order_line_payload, index, stamp)
         for index, line in enumerate(order_fulfillment_models.order_line_items(order))
         if _order_line_selected(order, line, filters)
     ]
-    if selected:
-        _reject_stale_order_boundary(order_id, stamp, boundary)
     if boundary is not None:
         selected = [row for row in selected if list(row["sortKey"]) < boundary]
     selected.sort(key=lambda row: row["sortKey"], reverse=True)
@@ -1702,6 +1706,7 @@ def _unit_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[st
     page_argument = _page_argument(event)
     limit = parse_page_limit(page_argument)
     boundary = _order_line_boundary(scope, page_argument)
+    _reject_stale_order_boundary(unit_campaign_id, boundary)
     lower_key, upper_key = _order_line_sort_bounds(filters, boundary)
     if lower_key is not None and upper_key is not None and lower_key > upper_key:
         return {"items": [], "pageInfo": {"endCursor": None, "hasNextPage": False}}
