@@ -26,11 +26,27 @@ function continuationOf<T>(firstPage: ConnectionLike<T> | undefined): { cursor: 
 export function useCompleteConnection<T>(
   firstPage: ConnectionLike<T> | undefined,
   read: ConnectionQuery,
-): { items: T[]; loadingRest: boolean; failedRest: boolean; retry: () => void } {
+): {
+  items: T[];
+  loadingRest: boolean;
+  failedRest: boolean;
+  retry: () => void;
+  refresh: (refetchFirstPage: () => Promise<unknown>) => Promise<void>;
+} {
   const client = useApolloClient();
   const [rest, setRest] = useState<RestState<T>>(noRest);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((previous) => previous + 1), []);
+  const refresh = useCallback(
+    async (refetchFirstPage: () => Promise<unknown>) => {
+      try {
+        await refetchFirstPage();
+      } finally {
+        retry();
+      }
+    },
+    [retry],
+  );
 
   const readRef = useRef(read);
   useEffect(() => {
@@ -63,5 +79,5 @@ export function useCompleteConnection<T>(
   }, [client, firstPage, cursor, more, attempt]);
 
   const firstItems = firstPage ? [...(firstPage.items ?? [])] : [];
-  return { items: [...firstItems, ...rest.items], loadingRest: rest.loading, failedRest: rest.failed, retry };
+  return { items: [...firstItems, ...rest.items], loadingRest: rest.loading, failedRest: rest.failed, retry, refresh };
 }

@@ -8,12 +8,12 @@
  * object URL.
  */
 
-// Characters that spreadsheet applications interpret as formula triggers.
-const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
+// Characters that spreadsheet applications interpret as formula triggers (including NFKC equivalents and leading whitespace).
+const FORMULA_TRIGGER_RE = /^(?:[\t\r\n]|\s*[=+\-@\u2212])/;
 
 export function sanitizeReportValue(value: string | number): string | number {
   // Force text treatment for cells that would otherwise be interpreted as formulas.
-  if (typeof value === 'string' && FORMULA_TRIGGER_RE.test(value)) {
+  if (typeof value === 'string' && FORMULA_TRIGGER_RE.test(value.normalize('NFKC'))) {
     return `'${value}`;
   }
   return value;

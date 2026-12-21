@@ -1897,8 +1897,8 @@ input ReverseIndividualOrderFulfillmentInput {
 
 """What one fulfillment produced. `inventoryPosition` is absent exactly when the source moved no Kernel stock."""
 type FulfillIndividualOrderLinePayload {
-  """The Order after the fulfillment, with the line's fulfilledQuantity and fulfillmentVersion moved."""
-  order: Order!
+  """The Order after the fulfillment as the allowlisted `UnitOrder` projection (§10.3), with the line's fulfilledQuantity and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields."""
+  order: UnitOrder!
   """The append-only FULFILL record this request wrote."""
   fulfillment: OrderFulfillment!
   """The product's stock position, present only for a KERNEL_STOCK fulfillment."""
@@ -1907,8 +1907,8 @@ type FulfillIndividualOrderLinePayload {
 
 """What one reversal produced. `inventoryPosition` is absent exactly when the reversed source moved no Kernel stock."""
 type ReverseIndividualOrderFulfillmentPayload {
-  """The Order after the reversal, with the line's fulfilledQuantity back down and fulfillmentVersion moved."""
-  order: Order!
+  """The Order after the reversal as the allowlisted `UnitOrder` projection (§10.3), with the line's fulfilledQuantity back down and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields."""
+  order: UnitOrder!
   """The append-only REVERSAL record this request wrote, linked to the fulfillment it undoes."""
   reversal: OrderFulfillment!
   """The product's stock position, present only when the reversed source was KERNEL_STOCK."""

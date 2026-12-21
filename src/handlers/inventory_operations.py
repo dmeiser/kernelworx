@@ -677,7 +677,7 @@ def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if replayed is not None:
         return replayed
 
-    _issued_roster_identity(unit_campaign_id, campaign_id, profile_id)
+    membership = _issued_roster_identity(unit_campaign_id, campaign_id, profile_id)
     sections = _position_sections(unit_campaign_id, product_id)
     balance = sections["balance"][0] if sections["balance"] else None
     custody = _custody_row_for_profile(sections["custody"], profile_id)
@@ -687,6 +687,13 @@ def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=product_id)
+    plan.add(
+        *unit_campaign_models.active_membership_check_action(
+            unit_campaign_id=unit_campaign_id,
+            profile_id=profile_id,
+            expected_version=_number(membership["version"]),
+        )
+    )
     version = _stage_balance_change(
         plan,
         unit_campaign_id,
@@ -918,42 +925,6 @@ def _order_for_fulfillment(order_id: str, caller_id: str) -> Dict[str, Any]:
     return order
 
 
-def _line_item_payload(line: Mapping[str, Any]) -> Dict[str, Any]:
-    return {
-        "productId": line.get("productId"),
-        "productName": line.get("productName"),
-        "quantity": _number(line.get("quantity", 0)),
-        "pricePerUnit": float(line.get("pricePerUnit", 0)),
-        "subtotal": float(line.get("subtotal", 0)),
-        "lineItemId": line.get("lineItemId"),
-        "fulfilledQuantity": _number(line.get("fulfilledQuantity", 0)),
-    }
-
-
-def _order_payload(order: Mapping[str, Any]) -> Dict[str, Any]:
-    return {
-        "orderId": order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE),
-        "profileId": order.get(order_fulfillment_models.PROFILE_ID_ATTRIBUTE),
-        "campaignId": order.get(order_fulfillment_models.CAMPAIGN_ID_ATTRIBUTE),
-        "customerName": order.get("customerName"),
-        "customerPhone": order.get("customerPhone"),
-        "customerAddress": order.get("customerAddress"),
-        "orderDate": order.get("orderDate"),
-        "paymentMethod": order.get("paymentMethod"),
-        "lineItems": [_line_item_payload(line) for line in order_fulfillment_models.order_line_items(order)],
-        "totalAmount": float(order.get("totalAmount", 0)),
-        "notes": order.get("notes"),
-        "status": order.get("status"),
-        "confirmedBy": order.get("confirmedBy"),
-        "confirmedAt": order.get("confirmedAt"),
-        "createdAt": order.get("createdAt"),
-        "updatedAt": order.get("updatedAt"),
-        "unitId": order.get(order_fulfillment_models.UNIT_ID_ATTRIBUTE),
-        "unitCampaignId": order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE),
-        "fulfillmentVersion": _number(order.get(order_fulfillment_models.FULFILLMENT_VERSION_ATTRIBUTE, 0)),
-    }
-
-
 def _fulfillment_answer(order: Mapping[str, Any], record_field: str) -> Callable[[str], Dict[str, Any]]:
     stored_order_id = str(order[order_fulfillment_models.ORDER_ID_ATTRIBUTE])
     key = {"campaignId": str(order[order_fulfillment_models.CAMPAIGN_ID_ATTRIBUTE]), "orderId": stored_order_id}
@@ -963,7 +934,7 @@ def _fulfillment_answer(order: Mapping[str, Any], record_field: str) -> Callable
         row = _loaded_or_internal(row, "the fulfillment record this request wrote could not be loaded")
         order_row = _loaded_or_internal(_reload_order(key), "the fulfilled Order could not be loaded")
         payload: Dict[str, Any] = {
-            "order": _order_payload(order_row),
+            "order": _unit_order_payload(order_row),
             record_field: order_fulfillment_models.fulfillment_payload(row),
         }
         if str(row[order_fulfillment_models.SOURCE_ATTRIBUTE]) == order_fulfillment_models.SOURCE_KERNEL_STOCK:

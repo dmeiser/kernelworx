@@ -1,5 +1,6 @@
 import { extractErrorCode, type GraphQLErrorExtensions } from './errorCodes';
 import { getErrorCode } from './api-utils';
+import { claimNextCursor } from './paginationCursor';
 import type { GqlUnit } from '../types/graphql-generated';
 
 export const UNIT_PAGE_SIZE = 50;
@@ -179,32 +180,40 @@ async function readConnectionPage<T>(
   return data ? data[read.field] : undefined;
 }
 
-function nextCursorOf(page: Partial<ConnectionPage<unknown>>, read: ConnectionRead, readCursor: string): string | null {
+function nextCursorOf(
+  page: Partial<ConnectionPage<unknown>>,
+  read: ConnectionRead,
+  readCursor: string,
+  seenCursors: Set<string>,
+): string | null {
   const info = page.pageInfo;
   if (!info || !info.hasNextPage) return null;
-  return advanceCursorOf(info.endCursor ?? null, read, readCursor);
-}
-
-function advanceCursorOf(end: string | null, read: ConnectionRead, readCursor: string): string | null {
-  if (end === null) {
-    throw new Error(`connection ${read.field} reports a next page with no cursor`);
+  const result = claimNextCursor(info.endCursor, readCursor, seenCursors);
+  if (!result.ok) {
+    throw new Error(
+      result.reason === 'no-cursor'
+        ? `connection ${read.field} reports a next page with no cursor`
+        : `connection ${read.field} cursor did not advance`,
+    );
   }
-  if (end === readCursor) {
-    throw new Error(`connection ${read.field} cursor did not advance`);
-  }
-  return end;
+  return result.cursor;
 }
 
 export async function drainConnection<T>(client: ApolloClient, read: ConnectionRead, cursor: string): Promise<T[]> {
   const items: T[] = [];
-  let next: string | null = cursor;
+  const seenCursors = new Set<string>();
+  const initial = claimNextCursor(cursor, null, seenCursors);
+  if (!initial.ok) {
+    throw new Error(`connection ${read.field} reports a next page with no cursor`);
+  }
+  let next: string | null = initial.cursor;
   while (next) {
     const page = await readConnectionPage<T>(client, read, next);
     if (!page) {
       throw new Error(`connection query returned no ${read.field} payload`);
     }
     items.push(...(page.items ?? []));
-    next = nextCursorOf(page, read, next);
+    next = nextCursorOf(page, read, next, seenCursors);
   }
   return items;
 }

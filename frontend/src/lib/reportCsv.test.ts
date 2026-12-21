@@ -55,6 +55,36 @@ describe('CSV injection neutralization (§7.3.1)', () => {
     }
   });
 
+  it.each([
+    ['LF (U+000A)', '\n=1+1'],
+    ['fullwidth equals (U+FF1D)', '\uFF1D1+1'],
+    ['fullwidth plus (U+FF0B)', '\uFF0B1+1'],
+    ['fullwidth hyphen-minus (U+FF0D)', '\uFF0D2+3'],
+    ['fullwidth commercial at (U+FF20)', '\uFF20SUM(A1)'],
+    ['small equals (U+FE66)', '\uFE661+1'],
+    ['small plus (U+FE62)', '\uFE621+1'],
+    ['small hyphen-minus (U+FE63)', '\uFE632+3'],
+    ['small commercial at (U+FE6B)', '\uFE6BSUM(A1)'],
+    ['superscript plus (U+207A)', '\u207A1+1'],
+    ['superscript minus (U+207B)', '\u207B2+3'],
+    ['superscript equals (U+207C)', '\u207C1+1'],
+    ['subscript plus (U+208A)', '\u208A1+1'],
+    ['subscript minus (U+208B)', '\u208B2+3'],
+    ['subscript equals (U+208C)', '\u208C1+1'],
+    ['minus sign (U+2212)', '\u22122+3'],
+    ['leading space (U+0020) + equals', ' =1+1'],
+    ['leading NBSP (U+00A0) + equals', '\u00A0=1+1'],
+    ['leading ideographic space (U+3000) + equals', '\u3000=1+1'],
+    ['leading space + fullwidth equals (U+FF1D)', ' \uFF1D1+1'],
+    ['leading ideographic space (U+3000) + fullwidth plus (U+FF0B)', '\u3000\uFF0B1+1'],
+  ])('neutralizes %s in exported seller names', (_name, sellerName) => {
+    expect(csvCell('text', sellerName)).toBe(`'${sellerName}`);
+    const rows = parseCsvText(
+      buildCsv(report([{ seller: sellerName, note: 'ok', salesCents: 100, kernels: 1, closed: false }])),
+    );
+    expect(splitBlocks(rows)[1][1][0]).toBe(`'${sellerName}`);
+  });
+
   it('keeps an ordinary value untouched', () => {
     expect(csvCell('text', 'Ada Lovelace')).toBe('Ada Lovelace');
     expect(csvCell('bool', true)).toBe('Yes');

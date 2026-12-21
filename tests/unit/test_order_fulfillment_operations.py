@@ -1162,6 +1162,72 @@ def test_the_order_partition_is_read_wholly_and_consistently(
     assert all("IndexName" not in call for call in calls), "the base table carries the campaignId hash key"
 
 
+def _assert_unit_order_projection(order: Dict[str, Any], *, version: int, fulfilled: int) -> None:
+    assert set(order) == {
+        "orderId",
+        "profileId",
+        "campaignId",
+        "unitId",
+        "unitCampaignId",
+        "customerName",
+        "orderDate",
+        "fulfillmentVersion",
+        "lineItems",
+    }
+    assert order["orderId"] == ORDER_ID
+    assert order["fulfillmentVersion"] == version
+    assert len(order["lineItems"]) == 1
+    line = order["lineItems"][0]
+    assert set(line) == {"lineItemId", "productId", "productName", "quantity", "fulfilledQuantity"}
+    assert line["lineItemId"] == LINE
+    assert line["productId"] == PRODUCT
+    assert line["quantity"] == 4
+    assert line["fulfilledQuantity"] == fulfilled
+
+
+def test_fulfill_and_reverse_answer_only_the_unit_order_projection_for_fresh_and_replayed_writes(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    orders_table.update_item(
+        Key={"campaignId": ORDER["campaignId"], "orderId": ORDER_ID},
+        UpdateExpression=(
+            "SET customerPhone = :phone, customerAddress = :address, notes = :notes, "
+            "#status = :status, confirmedBy = :by, confirmedAt = :at"
+        ),
+        ExpressionAttributeNames={"#status": "status"},
+        ExpressionAttributeValues={
+            ":phone": "555-0100",
+            ":address": "123 Private Way",
+            ":notes": "Leave at side door",
+            ":status": "CONFIRMED",
+            ":by": "ACCOUNT#admin",
+            ":at": "2026-11-07T09:00:00+00:00",
+        },
+    )
+    _ok(_receipt(quantity=10))
+
+    fresh_fulfill = _ok(_fulfill(quantity=2, key="sec1-fulfill"))
+    _assert_unit_order_projection(fresh_fulfill["order"], version=1, fulfilled=2)
+
+    replayed_fulfill = _ok(_fulfill(quantity=2, key="sec1-fulfill"))
+    assert replayed_fulfill == fresh_fulfill
+    _assert_unit_order_projection(replayed_fulfill["order"], version=1, fulfilled=2)
+
+    fulfillment_id = str(fresh_fulfill["fulfillment"]["fulfillmentId"])
+    fresh_reverse = _ok(_reverse(fulfillment_id=fulfillment_id, version=1, key="sec1-reverse"))
+    _assert_unit_order_projection(fresh_reverse["order"], version=2, fulfilled=0)
+
+    replayed_reverse = _ok(_reverse(fulfillment_id=fulfillment_id, version=1, key="sec1-reverse"))
+    assert replayed_reverse == fresh_reverse
+    _assert_unit_order_projection(replayed_reverse["order"], version=2, fulfilled=0)
+
+    # Private fields stay on the stored Order; only the projection omits them.
+    stored = _stored_order(orders_table)
+    assert stored["customerPhone"] == "555-0100"
+    assert stored["customerAddress"] == "123 Private Way"
+    assert stored["notes"] == "Leave at side door"
+
+
 def _order_key() -> Dict[str, str]:
     return {"campaignId": str(ORDER["campaignId"]), "orderId": ORDER_ID}
 

@@ -703,6 +703,32 @@ def test_a_join_replay_answers_the_join_not_the_removal_that_followed(
     assert ucm.guard_active_unit_campaign_id(ucm.read_membership_guard(_CAMPAIGN_OF["Blake"])) is None
 
 
+def test_a_revoked_collaborator_cannot_replay_a_completed_join(
+    seeded: Dict[str, Any], shares_table: Any, unit_campaigns_table: Any
+) -> None:
+    """Current Profile WRITE authorization runs before the replay short-circuit.
+
+    Taylor joins Devon's Campaign through a WRITE share. Once that share is
+    revoked, retrying the same completed join key must answer FORBIDDEN rather
+    than replay the stored ACTIVE membership payload.
+    """
+    _remove("Avery", PACK_3149_FALL, _CAMPAIGN_OF["Devon"], 1, 1)
+    _set_campaign_catalog(unit_campaigns_table, CREW_529_SPRING, DEFAULT_CATALOG)
+    joined = _join("Taylor", SPRING_CODE, _CAMPAIGN_OF["Devon"], key="join-devon-taylor")
+    assert joined["status"] == "ACTIVE"
+    assert joined["joinedByAccountId"] == TAYLOR
+
+    shares_table.delete_item(Key={"profileId": _PROFILE_OF["Devon"], "targetAccountId": f"ACCOUNT#{TAYLOR}"})
+
+    refused = assert_is_error(
+        _join("Taylor", SPRING_CODE, _CAMPAIGN_OF["Devon"], key="join-devon-taylor"), ErrorCode.FORBIDDEN
+    )
+    assert "WRITE" in refused["message"]
+    # The refused retry neither re-joins the Scout nor returns the stored membership.
+    assert _read_membership(CREW_529_SPRING, "Devon")["version"] == 1
+    assert _scout_campaign("Devon")["unitCampaignId"] == CREW_529_SPRING
+
+
 def test_a_roster_entry_for_another_scout_campaign_conflicts(seeded: Dict[str, Any], unit_campaigns_table: Any) -> None:
     unit_campaigns_table.put_item(
         Item=unit_campaign_membership_item(
@@ -1138,3 +1164,57 @@ def test_roster_pages_and_the_cursor_belongs_to_its_status_filter(
         ),
         ErrorCode.INVALID_INPUT,
     )
+
+
+def test_concurrent_unit_campaign_closure_blocks_join(
+    seeded: Dict[str, Any], unit_campaigns_table: Any, campaigns_table: Any, monkeypatch: Any
+) -> None:
+    from src.utils import mutations
+    from src.utils.dynamodb import get_dynamodb_client
+
+    real_client = get_dynamodb_client()
+    captured_items: List[Dict[str, Any]] = []
+    closed = False
+
+    class RacingWriter:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def update_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.update_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            nonlocal closed
+            captured_items.extend(kwargs["TransactItems"])
+            if not closed:
+                closed = True
+                unit_campaigns_table.update_item(
+                    Key=ucm.unit_campaign_metadata_key(PACK_3149_FALL),
+                    UpdateExpression="SET #isActive = :inactive, #version = #version + :one",
+                    ExpressionAttributeNames={"#isActive": "isActive", "#version": "version"},
+                    ExpressionAttributeValues={":inactive": False, ":one": 1},
+                )
+            return real_client.transact_write_items(**kwargs)
+
+    monkeypatch.setattr(mutations, "_get_client", lambda: RacingWriter())
+    assert_is_error(_join("Blake", FALL_CODE, _CAMPAIGN_OF["Blake"], key="join-race"), ErrorCode.CONFLICT)
+    assert closed is True
+    checks = [item["ConditionCheck"] for item in captured_items if "ConditionCheck" in item]
+    metadata_key = ucm.unit_campaign_metadata_key(PACK_3149_FALL)
+    assert any(
+        check["TableName"] == unit_campaigns_table.name
+        and check["Key"]["pk"]["S"] == metadata_key["pk"]
+        and check["Key"]["sk"]["S"] == metadata_key["sk"]
+        and check["ConditionExpression"] == "#version = :version AND #isActive = :active"
+        and check["ExpressionAttributeValues"][":active"]["BOOL"] is True
+        and check["ExpressionAttributeValues"][":version"]["N"] == "1"
+        for check in checks
+    ), f"expected active Unit Campaign ConditionCheck, got {checks!r}"
+    assert ucm.read_membership(PACK_3149_FALL, _PROFILE_OF["Blake"]) is None
+    assert ucm.read_membership_guard(_CAMPAIGN_OF["Blake"]) is None
+    campaign_row = campaigns_table.get_item(
+        Key={"profileId": _PROFILE_OF["Blake"], "campaignId": _CAMPAIGN_OF["Blake"]}
+    ).get("Item")
+    assert campaign_row is not None
+    assert "unitCampaignId" not in campaign_row
+

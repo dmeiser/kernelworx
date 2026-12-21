@@ -216,6 +216,28 @@ describe('loadReportDataset refuses a truncated walk', () => {
     expect(failure.retryPoint().cursor).toBe('');
   });
 
+  it('stops when a page claims more rows with an empty continuation cursor', async () => {
+    const { fetch } = shaped<Row>([{ items: [row(1, 1)], pageInfo: { endCursor: '', hasNextPage: true } }]);
+
+    const failure = await failureOf(() => loadReportDataset(fetch));
+
+    expect(failure.failure).toBe('no-cursor');
+    expect(failure.pages).toBe(0);
+  });
+
+  it('stops when a multi-step cursor cycle points back at an earlier page', async () => {
+    const { fetch } = shaped<Row>([
+      { items: [row(1, 1)], pageInfo: { endCursor: 'cursor-1', hasNextPage: true } },
+      { items: [row(2, 1)], pageInfo: { endCursor: 'cursor-2', hasNextPage: true } },
+      { items: [row(3, 1)], pageInfo: { endCursor: 'cursor-1', hasNextPage: true } },
+    ]);
+
+    const failure = await failureOf(() => loadReportDataset(fetch));
+
+    expect(failure.failure).toBe('stalled-cursor');
+    expect(failure.cursor).toBe('cursor-2');
+  });
+
   it('stops when the cursor does not move, so one page cannot repeat forever', async () => {
     const { fetch } = shaped<Row>([
       { items: [row(1, 1)], pageInfo: { endCursor: 'same', hasNextPage: true } },

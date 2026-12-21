@@ -27,6 +27,32 @@ describe('sanitizeReportValue', () => {
     expect(sanitizeReportValue('\t= injection')).toBe("'\t= injection");
     expect(sanitizeReportValue('\r= injection')).toBe("'\r= injection");
   });
+
+  it.each([
+    ['LF (U+000A)', '\n=SUM(A1)'],
+    ['fullwidth equals (U+FF1D)', '\uFF1DSUM(A1)'],
+    ['fullwidth plus (U+FF0B)', '\uFF0B1+1'],
+    ['fullwidth hyphen-minus (U+FF0D)', '\uFF0DSUM(A1)'],
+    ['fullwidth commercial at (U+FF20)', '\uFF20SUM(A1)'],
+    ['small equals (U+FE66)', '\uFE66SUM(A1)'],
+    ['small plus (U+FE62)', '\uFE621+1'],
+    ['small hyphen-minus (U+FE63)', '\uFE63SUM(A1)'],
+    ['small commercial at (U+FE6B)', '\uFE6BSUM(A1)'],
+    ['superscript plus (U+207A)', '\u207A1+1'],
+    ['superscript minus (U+207B)', '\u207BSUM(A1)'],
+    ['superscript equals (U+207C)', '\u207CSUM(A1)'],
+    ['subscript plus (U+208A)', '\u208A1+1'],
+    ['subscript minus (U+208B)', '\u208BSUM(A1)'],
+    ['subscript equals (U+208C)', '\u208CSUM(A1)'],
+    ['minus sign (U+2212)', '\u2212SUM(A1)'],
+    ['leading space (U+0020) + equals', ' =SUM(A1)'],
+    ['leading NBSP (U+00A0) + equals', '\u00A0=SUM(A1)'],
+    ['leading ideographic space (U+3000) + equals', '\u3000=SUM(A1)'],
+    ['leading space + fullwidth equals (U+FF1D)', ' \uFF1DSUM(A1)'],
+    ['leading ideographic space (U+3000) + fullwidth plus (U+FF0B)', '\u3000\uFF0B1+1'],
+  ])('neutralizes %s formula trigger prefix', (_name, input) => {
+    expect(sanitizeReportValue(input)).toBe(`'${input}`);
+  });
 });
 
 describe('downloadBlob', () => {

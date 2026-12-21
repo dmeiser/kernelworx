@@ -505,6 +505,12 @@ def _stage_join_plan(
 ) -> Any:
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=unit_campaign_id)
+    plan.add(
+        *unit_campaign_models.active_unit_campaign_check_action(
+            unit_campaign_id=unit_campaign_id,
+            expected_version=_number(unit_campaign["version"]),
+        )
+    )
     if membership is None:
         plan.add(*unit_campaign_models.put_membership_action(member))
     else:
@@ -545,6 +551,8 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     keys = _campaign_marker(
         caller_id=caller_id, operation=JOIN_UNIT_CAMPAIGN_FIELD, scope=join_code, idempotency_key=key
     )
+    scout = _join_scout_profile(caller_id, campaign_id)
+    profile_id = str(scout["profileId"])
     replayed = _replay(
         runner,
         keys,
@@ -555,8 +563,6 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if replayed is not None:
         return replayed
 
-    scout = _join_scout_profile(caller_id, campaign_id)
-    profile_id = str(scout["profileId"])
     unit_campaign = _join_target_campaign(join_code)
     unit_campaign_id = str(unit_campaign["unitCampaignId"])
     guard = _join_guard(campaign_id, unit_campaign_id)

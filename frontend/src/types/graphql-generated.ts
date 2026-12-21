@@ -961,8 +961,8 @@ export type GqlFulfillIndividualOrderLinePayload = {
   fulfillment: GqlOrderFulfillment;
   /** The product's stock position, present only for a KERNEL_STOCK fulfillment. */
   inventoryPosition?: Maybe<GqlInventoryPosition>;
-  /** The Order after the fulfillment, with the line's fulfilledQuantity and fulfillmentVersion moved. */
-  order: GqlOrder;
+  /** The Order after the fulfillment as the allowlisted `UnitOrder` projection (§10.3), with the line's fulfilledQuantity and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields. */
+  order: GqlUnitOrder;
 };
 
 /** Input for fulfillWeOwe (§4.4.3). */
@@ -3034,8 +3034,8 @@ export type GqlReverseIndividualOrderFulfillmentPayload = {
   __typename?: 'ReverseIndividualOrderFulfillmentPayload';
   /** The product's stock position, present only when the reversed source was KERNEL_STOCK. */
   inventoryPosition?: Maybe<GqlInventoryPosition>;
-  /** The Order after the reversal, with the line's fulfilledQuantity back down and fulfillmentVersion moved. */
-  order: GqlOrder;
+  /** The Order after the reversal as the allowlisted `UnitOrder` projection (§10.3), with the line's fulfilledQuantity back down and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields. */
+  order: GqlUnitOrder;
   /** The append-only REVERSAL record this request wrote, linked to the fulfillment it undoes. */
   reversal: GqlOrderFulfillment;
 };
@@ -7313,6 +7313,19 @@ export type GqlOrderWriteStateFragment = {
   }>;
 };
 
+export type GqlUnitOrderWriteStateFragment = {
+  __typename?: 'UnitOrder';
+  orderId: string;
+  fulfillmentVersion?: number | null | undefined;
+  lineItems: Array<{
+    __typename?: 'UnitOrderLine';
+    lineItemId?: string | null | undefined;
+    productId: string;
+    quantity: number;
+    fulfilledQuantity: number;
+  }>;
+};
+
 export type GqlRecordCustodySaleMutationVariables = Exact<{
   input: GqlCreateOrderInput;
 }>;
@@ -7342,15 +7355,15 @@ export type GqlFulfillIndividualOrderLineMutation = {
   fulfillIndividualOrderLine: {
     __typename?: 'FulfillIndividualOrderLinePayload';
     order: {
-      __typename?: 'Order';
+      __typename?: 'UnitOrder';
       orderId: string;
       fulfillmentVersion?: number | null | undefined;
       lineItems: Array<{
-        __typename?: 'LineItem';
+        __typename?: 'UnitOrderLine';
         lineItemId?: string | null | undefined;
         productId: string;
         quantity: number;
-        fulfilledQuantity?: number | null | undefined;
+        fulfilledQuantity: number;
       }>;
     };
     fulfillment: {
@@ -7403,15 +7416,15 @@ export type GqlReverseIndividualOrderFulfillmentMutation = {
   reverseIndividualOrderFulfillment: {
     __typename?: 'ReverseIndividualOrderFulfillmentPayload';
     order: {
-      __typename?: 'Order';
+      __typename?: 'UnitOrder';
       orderId: string;
       fulfillmentVersion?: number | null | undefined;
       lineItems: Array<{
-        __typename?: 'LineItem';
+        __typename?: 'UnitOrderLine';
         lineItemId?: string | null | undefined;
         productId: string;
         quantity: number;
-        fulfilledQuantity?: number | null | undefined;
+        fulfilledQuantity: number;
       }>;
     };
     reversal: {

@@ -1895,6 +1895,19 @@ export const ORDER_WRITE_STATE_FRAGMENT = gql`
   }
 `;
 
+export const UNIT_ORDER_WRITE_STATE_FRAGMENT = gql`
+  fragment UnitOrderWriteState on UnitOrder {
+    orderId
+    fulfillmentVersion
+    lineItems {
+      lineItemId
+      productId
+      quantity
+      fulfilledQuantity
+    }
+  }
+`;
+
 export const RECORD_CUSTODY_SALE = gql`
   ${ORDER_WRITE_STATE_FRAGMENT}
   mutation RecordCustodySale($input: CreateOrderInput!) {
@@ -1905,13 +1918,13 @@ export const RECORD_CUSTODY_SALE = gql`
 `;
 
 export const FULFILL_INDIVIDUAL_ORDER_LINE = gql`
-  ${ORDER_WRITE_STATE_FRAGMENT}
+  ${UNIT_ORDER_WRITE_STATE_FRAGMENT}
   ${INVENTORY_POSITION_FRAGMENT}
   ${ORDER_FULFILLMENT_FRAGMENT}
   mutation FulfillIndividualOrderLine($input: FulfillIndividualOrderLineInput!) {
     fulfillIndividualOrderLine(input: $input) {
       order {
-        ...OrderWriteState
+        ...UnitOrderWriteState
       }
       fulfillment {
         ...OrderFulfillmentFields
@@ -1924,13 +1937,13 @@ export const FULFILL_INDIVIDUAL_ORDER_LINE = gql`
 `;
 
 export const REVERSE_INDIVIDUAL_ORDER_FULFILLMENT = gql`
-  ${ORDER_WRITE_STATE_FRAGMENT}
+  ${UNIT_ORDER_WRITE_STATE_FRAGMENT}
   ${INVENTORY_POSITION_FRAGMENT}
   ${ORDER_FULFILLMENT_FRAGMENT}
   mutation ReverseIndividualOrderFulfillment($input: ReverseIndividualOrderFulfillmentInput!) {
     reverseIndividualOrderFulfillment(input: $input) {
       order {
-        ...OrderWriteState
+        ...UnitOrderWriteState
       }
       reversal {
         ...OrderFulfillmentFields

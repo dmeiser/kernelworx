@@ -378,6 +378,13 @@ The server captures the Campaign's current joined `unitId`/`unitCampaignId` at O
 - Any remainder stays unfulfilled and contributes to Council demand.
 - Kernel stock is not decremented. With Scout cannot become negative. Insufficient custody is never a sale-blocking error.
 
+`createOrder` continues to answer the legacy `Order` type. `fulfillIndividualOrderLine` and `reverseIndividualOrderFulfillment` both answer `order: UnitOrder!` — the allowlisted §10.3 projection — on both fresh writes and idempotent replays, because the originating-Unit Admin who fulfills an Order is not necessarily entitled to the customer's contact, payment, total, status, or notes that the legacy `Order` type carries.
+
+| Payload | `order` type | Other fields |
+| --- | --- | --- |
+| `FulfillIndividualOrderLinePayload` | `UnitOrder!` | `fulfillment: OrderFulfillment!`, optional `inventoryPosition: InventoryPosition` |
+| `ReverseIndividualOrderFulfillmentPayload` | `UnitOrder!` | `reversal: OrderFulfillment!`, optional `inventoryPosition: InventoryPosition` |
+
 ### 10.3 `unitScoutCampaignOrders` — the Unit Admin's individual-Order read
 
 `listOrdersByCampaign` and `getOrder` keep their existing authorization: Profile Owner/WRITE and Profile READ shares. A Unit Admin who has to fulfill somebody else's Order (§10.1 `CONSUME_SCOUT_CUSTODY` demand; spec §2.4.3, §2.4.4) is neither, so through those reads the fulfillment screen is empty. This operation is the Unit Admin's read over the same rows. It does not replace, widen, or relax the existing Order reads, which remain the Scout's own path.

@@ -149,9 +149,9 @@ export const WeOwePanel: React.FC<{
 
   const openCount = useMemo(() => all.items.filter((obligation) => obligation.status === 'OPEN').length, [all.items]);
   const closedCount = all.items.length - openCount;
+  const refreshConnection = () => all.refresh(() => query.refetch());
   const retryQuery = () => {
-    void query.refetch().catch(() => undefined);
-    all.retry();
+    void refreshQuery(refreshConnection);
   };
 
   return (
@@ -177,9 +177,7 @@ export const WeOwePanel: React.FC<{
             eventStatus={event.status}
             timezone={timezone}
             onChanged={onChanged}
-            onRefetch={async () => {
-              await query.refetch();
-            }}
+            onRefetch={refreshConnection}
           />
         ))}
       </Stack>
@@ -293,6 +291,11 @@ const ObligationCard: React.FC<{
   const fulfillmentNote = fulfillmentNoteOf(fulfillQty, fulfillmentOutcome);
   const error = planErrorOf(reservationOutcome.error, fulfillmentNote, serverError);
 
+  const refreshBoard = async () => {
+    await refreshQuery(onChanged);
+    await refreshQuery(onRefetch);
+  };
+
   const saveReservation = async () => {
     /* v8 ignore start -- both saves are disabled by this same sentence; the write-side check is what
        keeps a body the card never approved from being sent if the click ever reaches here */
@@ -308,11 +311,10 @@ const ObligationCard: React.FC<{
     try {
       await reservation({ variables: { input: reservationBodyOf(obligation, planned, intent.current) } });
       intent.current = createWriteIntent();
-      await refreshQuery(onChanged);
-      await refreshQuery(onRefetch);
+      await refreshBoard();
     } catch (mutationError) {
       setServerError(describeShowAndSellFailure(mutationError, 'Could not save the reservation.'));
-      if (isStaleVersionError(mutationError)) await refreshQuery(onChanged);
+      if (isStaleVersionError(mutationError)) await refreshBoard();
     } finally {
       setSaving(null);
     }
@@ -333,11 +335,10 @@ const ObligationCard: React.FC<{
         variables: { input: fulfillmentBodyOf(obligation, fulfillmentOutcome.quantity, fulfillSource, intent.current) },
       });
       intent.current = createWriteIntent();
-      await refreshQuery(onChanged);
-      await refreshQuery(onRefetch);
+      await refreshBoard();
     } catch (mutationError) {
       setServerError(describeShowAndSellFailure(mutationError, 'Could not record the fulfillment.'));
-      if (isStaleVersionError(mutationError)) await refreshQuery(onChanged);
+      if (isStaleVersionError(mutationError)) await refreshBoard();
     } finally {
       setSaving(null);
     }
