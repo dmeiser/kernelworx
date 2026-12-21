@@ -90,7 +90,11 @@ describe('delete_order_fn version pin: no fulfillment slips into the gap', () =>
             { message: 'Transaction cancelled, please refer cancellation reasons [TransactionConflict].', type: 'DynamoDB:TransactionCanceledException' },
             { message: 'Transaction cancelled, please refer cancellation reasons [ThrottlingError].', type: 'DynamoDB:TransactionCanceledException' },
             { message: 'Transaction conflict.', type: 'DynamoDB:TransactionConflictException' },
-            { message: 'Transaction in progress.', type: 'DynamoDB:TransactionInProgressException' }
+            { message: 'Transaction in progress.', type: 'DynamoDB:TransactionInProgressException' },
+            { message: 'Provisioned throughput exceeded.', type: 'DynamoDB:ProvisionedThroughputExceededException' },
+            { message: 'Rate exceeded.', type: 'DynamoDB:ThrottlingException' },
+            { message: 'Too many requests.', type: 'DynamoDB:TooManyRequestsException' },
+            { message: 'Request limit exceeded.', type: 'DynamoDB:RequestLimitExceeded' }
         ]) {
             assert.throws(
                 () => response({ stash: {}, error: err }),
@@ -101,8 +105,8 @@ describe('delete_order_fn version pin: no fulfillment slips into the gap', () =>
 
     it('passes any other datasource error through unchanged', () => {
         assert.throws(
-            () => response({ stash: {}, error: { message: 'Throttling', type: 'DynamoDB:ProvisionedThroughputExceededException' } }),
-            /DynamoDB:ProvisionedThroughputExceededException: Throttling/
+            () => response({ stash: {}, error: { message: 'Boom', type: 'DynamoDB:InternalServerError' } }),
+            /DynamoDB:InternalServerError: Boom/
         );
     });
 });
@@ -181,12 +185,14 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
         assert.throws(
             () => request(ctx),
             (err) => {
-                assert.match(err.message, /CONFLICT: This order has more than 99 fulfillment records/);
+                assert.match(err.message, /CONFLICT: This order's fulfillment history could not be verified within one query page; nothing was deleted/);
                 assert.deepStrictEqual(err.errorInfo, {
+                    errorCode: 'CONFLICT',
                     details: {
                         subcode: 'OPERATION_TOO_LARGE',
                         maxChildren: 99,
                         maxActions: 100,
+                        historyIncomplete: true,
                         reduction: 'Orders with more than 99 fulfillment records cannot be hard-deleted atomically.'
                     }
                 });
@@ -204,6 +210,7 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
             (err) => {
                 assert.match(err.message, /CONFLICT: This order has more than 99 fulfillment records/);
                 assert.deepStrictEqual(err.errorInfo, {
+                    errorCode: 'CONFLICT',
                     details: {
                         subcode: 'OPERATION_TOO_LARGE',
                         maxChildren: 99,

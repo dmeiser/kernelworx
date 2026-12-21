@@ -37,9 +37,11 @@ export function response(ctx) {
 
     const keys = [];
     for (const item of items) {
-        if (item && typeof item.pk === 'string' && typeof item.sk === 'string') {
-            keys.push({ pk: item.pk, sk: item.sk });
+        if (!item || typeof item.pk !== 'string' || typeof item.sk !== 'string') {
+            util.error('The fulfillment history for this order could not be verified; nothing was deleted', 'INTERNAL_ERROR');
+            return null;
         }
+        keys.push({ pk: item.pk, sk: item.sk });
     }
     ctx.stash.fulfillmentKeys = keys;
     ctx.stash.fulfillmentSweepIncomplete = continuation !== null;

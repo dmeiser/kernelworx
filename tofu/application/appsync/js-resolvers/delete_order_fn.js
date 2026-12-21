@@ -20,12 +20,31 @@ export function request(ctx) {
         util.error('The fulfillment history for this order could not be verified; nothing was deleted', 'INTERNAL_ERROR');
         return null;
     }
-    if (ctx.stash.fulfillmentSweepIncomplete === true || children.length > MAX_CHILDREN_PER_DELETE) {
+    if (ctx.stash.fulfillmentSweepIncomplete === true) {
+        util.error(
+            'This order\'s fulfillment history could not be verified within one query page; nothing was deleted',
+            'CONFLICT',
+            null,
+            {
+                errorCode: 'CONFLICT',
+                details: {
+                    subcode: 'OPERATION_TOO_LARGE',
+                    maxChildren: MAX_CHILDREN_PER_DELETE,
+                    maxActions: MAX_CHILDREN_PER_DELETE + 1,
+                    historyIncomplete: true,
+                    reduction: 'Orders with more than ' + MAX_CHILDREN_PER_DELETE + ' fulfillment records cannot be hard-deleted atomically.'
+                }
+            }
+        );
+        return null;
+    }
+    if (children.length > MAX_CHILDREN_PER_DELETE) {
         util.error(
             'This order has more than ' + MAX_CHILDREN_PER_DELETE + ' fulfillment records and cannot be deleted in one atomic write; nothing was deleted',
             'CONFLICT',
             null,
             {
+                errorCode: 'CONFLICT',
                 details: {
                     subcode: 'OPERATION_TOO_LARGE',
                     maxChildren: MAX_CHILDREN_PER_DELETE,
@@ -112,6 +131,14 @@ function isRetryableTransactionError(error) {
         || type === 'TransactionConflictException'
         || type === 'DynamoDB:TransactionInProgressException'
         || type === 'TransactionInProgressException'
+        || type === 'DynamoDB:ThrottlingException'
+        || type === 'ThrottlingException'
+        || type === 'DynamoDB:ProvisionedThroughputExceededException'
+        || type === 'ProvisionedThroughputExceededException'
+        || type === 'DynamoDB:TooManyRequestsException'
+        || type === 'TooManyRequestsException'
+        || type === 'DynamoDB:RequestLimitExceeded'
+        || type === 'RequestLimitExceeded'
         || message.indexOf('TransactionConflict') !== -1
         || message.indexOf('ThrottlingError') !== -1
         || message.indexOf('ProvisionedThroughputExceeded') !== -1

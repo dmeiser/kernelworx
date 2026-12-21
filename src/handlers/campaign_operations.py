@@ -177,16 +177,20 @@ def _query_order_fulfillment_keys_bounded(order_id: str) -> List[Dict[str, str]]
             "KeyConditionExpression": "pk = :pk",
             "ExpressionAttributeValues": {":pk": str(order_id)},
             "ConsistentRead": True,
+            "Limit": MAX_ORDER_DELETE_FULFILLMENTS + 1,
         },
         max_items=MAX_ORDER_DELETE_FULFILLMENTS + 1,
     )
-    if len(items) > MAX_ORDER_DELETE_FULFILLMENTS:
-        raise _order_delete_too_large_error(order_id)
-    return [
+    keys = [
         {"pk": str(item["pk"]), "sk": str(item["sk"])}
         for item in items
         if isinstance(item, dict) and item.get("pk") is not None and item.get("sk") is not None
     ]
+    if len(keys) != len(items):
+        raise AppError(ErrorCode.INTERNAL_ERROR, "Fulfillment history could not be verified; nothing was deleted")
+    if len(keys) > MAX_ORDER_DELETE_FULFILLMENTS:
+        raise _order_delete_too_large_error(order_id)
+    return keys
 
 
 def _cancellation_codes(error: botocore.exceptions.ClientError) -> List[str]:
@@ -203,7 +207,11 @@ def _handle_order_delete_tx_error(
     log: Any,
 ) -> NoReturn:
     code = error.response.get("Error", {}).get("Code", "")
-    if code in _TOP_LEVEL_TX_CONTENTION_CODES:
+    if (
+        code in _TOP_LEVEL_TX_CONTENTION_CODES
+        or code in _RETRYABLE_TX_CANCEL_CODES
+        or code in {"ProvisionedThroughputExceededException", "ThrottlingException", "TooManyRequestsException"}
+    ):
         raise AppError(ErrorCode.RESOURCE_BUSY, "Temporarily unable to delete data. Please retry.") from error
     if code in ("TransactionCanceledException", "ConditionalCheckFailedException"):
         codes = _cancellation_codes(error)

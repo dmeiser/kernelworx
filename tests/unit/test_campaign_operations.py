@@ -1024,7 +1024,17 @@ class TestDeleteOrderAndFulfillments:
 
         assert excinfo.value.error_code == ErrorCode.RESOURCE_BUSY
 
-    @pytest.mark.parametrize("error_code", ["TransactionInProgressException", "TransactionConflictException"])
+    @pytest.mark.parametrize(
+        "error_code",
+        [
+            "TransactionInProgressException",
+            "TransactionConflictException",
+            "ProvisionedThroughputExceededException",
+            "ThrottlingException",
+            "TooManyRequestsException",
+            "RequestLimitExceeded",
+        ],
+    )
     def test_top_level_transaction_contention_raises_resource_busy(self, error_code: str) -> None:
         from botocore.exceptions import ClientError
 
@@ -1103,7 +1113,7 @@ class TestDeleteOrderAndFulfillments:
         mock_tables = self._tables(None)
         mock_tables.order_fulfillments.query.side_effect = [
             {
-                "Items": [{"pk": "ORDER#1", "sk": "FULFILLMENT#1"}, {"pk": "ORDER#1"}],
+                "Items": [{"pk": "ORDER#1", "sk": "FULFILLMENT#1"}],
                 "LastEvaluatedKey": {"pk": "ORDER#1", "sk": "1"},
             },
             {"Items": [{"pk": "ORDER#1", "sk": "FULFILLMENT#2"}]},
@@ -1115,6 +1125,20 @@ class TestDeleteOrderAndFulfillments:
             {"pk": "ORDER#1", "sk": "FULFILLMENT#1"},
             {"pk": "ORDER#1", "sk": "FULFILLMENT#2"},
         ]
+
+    def test_bounded_query_fails_closed_on_unaddressable_row(self) -> None:
+        mock_tables = self._tables(None)
+        mock_tables.order_fulfillments.query.return_value = {
+            "Items": [{"pk": "ORDER#1", "sk": "FULFILLMENT#1"}, {"pk": "ORDER#1"}],
+        }
+        with (
+            patch("src.handlers.campaign_operations.tables", mock_tables),
+            pytest.raises(AppError) as excinfo,
+        ):
+            _query_order_fulfillment_keys_bounded("ORDER#1")
+
+        assert excinfo.value.error_code == ErrorCode.INTERNAL_ERROR
+        assert "nothing was deleted" in excinfo.value.message
 
     def test_the_version_the_delete_pins_is_the_version_the_row_carries(self) -> None:
         assert _order_fulfillment_version({"fulfillmentVersion": Decimal("7")}) == 7
