@@ -45,4 +45,20 @@ describe('delete_campaign_fn response', () => {
   it('returns true on success', () => {
     assert.strictEqual(response({ error: null }), true);
   });
+
+  it('maps ConditionalCheckFailedException to CONFLICT', () => {
+    assert.throws(
+      () =>
+        response({
+          error: {
+            type: 'DynamoDB:ConditionalCheckFailedException',
+            message: 'The conditional request failed',
+          },
+        }),
+      (err) => {
+        assert.strictEqual(err.message, 'CONFLICT: Campaign deletion claim is missing; retry deleteCampaign');
+        return true;
+      }
+    );
+  });
 });

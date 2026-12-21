@@ -12,7 +12,7 @@ try:  # pragma: no cover
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_campaign_id
     from utils.logging import get_logger
-    from utils.mutations import classify_transaction_error, wire_key, wire_value
+    from utils.mutations import MAX_TRANSACTION_ACTIONS, classify_transaction_error, wire_key, wire_value
     from utils.pagination import query_all_items
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils import inventory_models, show_and_sell_finalization_models, show_and_sell_models, unit_campaign_models
@@ -22,7 +22,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_campaign_id
     from ..utils.logging import get_logger
-    from ..utils.mutations import classify_transaction_error, wire_key, wire_value
+    from ..utils.mutations import MAX_TRANSACTION_ACTIONS, classify_transaction_error, wire_key, wire_value
     from ..utils.pagination import query_all_items
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -485,22 +485,24 @@ def _verified_memberships_for_campaign(
 
 
 def _assert_no_commitments_or_credit(campaign_id: str, profile_id: str, unit_campaign_ids: Set[str]) -> None:
-    """Refuse while any commitment projection or finalized credit names this Campaign."""
+    """Refuse while any ACTIVE commitment projection or finalized credit names this Campaign."""
     for commitment in show_and_sell_models.commitment_rows(profile_id):
-        if str(commitment.get(show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE)) in unit_campaign_ids:
+        is_active = commitment.get(show_and_sell_models.STATUS_ATTRIBUTE) == show_and_sell_models.SIGNUP_ACTIVE
+        if is_active and str(commitment.get(show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE)) in unit_campaign_ids:
             _refuse_campaign_delete("a Show & Sell signup or commitment record still references it.")
     if show_and_sell_finalization_models.campaign_credit_rows(campaign_id):
         _refuse_campaign_delete("finalized Show & Sell credit still references it.")
 
 
 def _assert_no_event_work(campaign_id: str, profile_id: str, unit_campaign_id: str) -> None:
-    """Refuse while any event signup or finalized work snapshot names this Scout Campaign."""
+    """Refuse while any ACTIVE event signup or finalized work snapshot names this Scout Campaign."""
     for event in show_and_sell_models.list_campaign_events(unit_campaign_id):
         event_id = str(event[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
         for signup in show_and_sell_models.event_signup_rows(event_id):
+            is_active = signup.get(show_and_sell_models.STATUS_ATTRIBUTE) == show_and_sell_models.SIGNUP_ACTIVE
             same_scout = signup.get(show_and_sell_models.PROFILE_ID_ATTRIBUTE) == profile_id
             same_campaign = signup.get(show_and_sell_models.CAMPAIGN_ID_ATTRIBUTE, campaign_id) == campaign_id
-            if same_scout and same_campaign:
+            if is_active and same_scout and same_campaign:
                 _refuse_campaign_delete(f"Show & Sell signup on event {event_id} still references it.")
         for finalization in show_and_sell_finalization_models.finalization_rows(event_id):
             work_rows = show_and_sell_finalization_models.finalization_work_snapshot_rows(
@@ -516,7 +518,8 @@ def _assert_no_custody_or_totals(campaign_id: str, profile_id: str, unit_campaig
     """Refuse while With-Scout stock or a scoped credit total remains on any joined Unit Campaign."""
     for unit_campaign_id in sorted(unit_campaign_ids):
         for custody in inventory_models.campaign_custody_rows(unit_campaign_id, profile_id=profile_id):
-            if int(custody.get(inventory_models.WITH_SCOUT_QTY) or 0) > 0:
+            same_campaign = str(custody.get(inventory_models.CAMPAIGN_ID_ATTRIBUTE)) == campaign_id
+            if same_campaign and int(custody.get(inventory_models.WITH_SCOUT_QTY) or 0) > 0:
                 _refuse_campaign_delete(f"Scout still holds stock on Unit Campaign {unit_campaign_id}.")
         if show_and_sell_finalization_models.load_campaign_total(unit_campaign_id, campaign_id) is not None:
             _refuse_campaign_delete(f"a Show & Sell credit total still exists on Unit Campaign {unit_campaign_id}.")
@@ -645,12 +648,23 @@ def preflight_campaign_unit_dependencies(campaign: Dict[str, Any], campaign_id: 
         if membership.get("status") != unit_campaign_models.MEMBERSHIP_STATUS_REMOVED:
             _refuse_campaign_delete(f"Scout Campaign is still active on Unit Campaign {unit_campaign_id}.")
         inert_memberships.append(membership)
+    # On retry after a prior claim deleted the inert membership rows, the
+    # legacy unitCampaignId link keeps that Unit Campaign in scope for checks.
+    legacy_unit_campaign_id = campaign.get("unitCampaignId")
+    if legacy_unit_campaign_id:
+        unit_campaign_ids.add(str(legacy_unit_campaign_id))
 
     _assert_no_commitments_or_credit(campaign_id, profile_id, unit_campaign_ids)
     _assert_no_custody_or_totals(campaign_id, profile_id, unit_campaign_ids)
     _assert_no_unit_orders_or_fulfillments(campaign_id)
 
     actions = _campaign_claim_and_cleanup_actions(campaign_id, profile_id, inert_memberships, guard)
+    if len(actions) > MAX_TRANSACTION_ACTIONS:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "This Campaign has too many inert Unit Campaign memberships to delete in one atomic write.",
+            details={"subcode": ErrorCode.OPERATION_TOO_LARGE},
+        )
     try:
         get_dynamodb_client().transact_write_items(TransactItems=actions)
     except botocore.exceptions.ClientError as exc:
