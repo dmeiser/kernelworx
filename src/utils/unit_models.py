@@ -32,6 +32,7 @@ DEFAULT_COUNCIL_NEED_BASIS = "PHYSICAL_STOCK"
 INVITE_CODE_LENGTH = 16
 INVITE_CODE_ALPHABET = "".join(c for c in ascii_uppercase + digits if c not in "IO01")
 INVITE_TTL_DAYS = 14
+MAX_ACTIVE_UNIT_INVITES = 20
 
 
 MAX_NAME_LENGTH = 100
@@ -211,6 +212,12 @@ def build_grant_item(*, unit_id: Any, account_id: Any, created_by_account_id: An
     }
 
 
+def _validate_invite_slot_index(slot_index: int) -> int:
+    if isinstance(slot_index, bool) or not 0 <= slot_index < MAX_ACTIVE_UNIT_INVITES:
+        raise _invalid("slotIndex", f"must be between 0 and {MAX_ACTIVE_UNIT_INVITES - 1}")
+    return slot_index
+
+
 def build_invite_item(
     *,
     invite_code: str,
@@ -235,7 +242,7 @@ def build_invite_item(
         "expiresAtEpoch": int(expires_at.timestamp()),
     }
     if slot_index is not None:
-        item["slotIndex"] = slot_index
+        item["slotIndex"] = _validate_invite_slot_index(slot_index)
     return item
 
 
@@ -248,7 +255,7 @@ def build_invite_slot_item(
     expires_at_epoch: int,
 ) -> Dict[str, Any]:
     return {
-        **invite_slot_key(unit_id, slot_index),
+        **invite_slot_key(unit_id, _validate_invite_slot_index(slot_index)),
         "inviteCode": invite_code,
         "expiresAt": expires_at,
         "expiresAtEpoch": expires_at_epoch,

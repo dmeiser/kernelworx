@@ -1072,7 +1072,7 @@ def test_slot_contention_retries_and_acquires_next_free_slot(
     assert len(_invite_pks(units_table)) == 1
 
 
-def test_slot_contention_exhausted_returns_invite_limit_error(
+def test_slot_contention_exhausted_returns_resource_busy(
     units_table: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
@@ -1093,9 +1093,55 @@ def test_slot_contention_exhausted_returns_invite_limit_error(
         raise unit_operations.AppError(ErrorCode.CONFLICT, "conflict") from cause
 
     monkeypatch.setattr(unit_operations.IdempotentMutationRunner, "execute", always_contend)
-    error = assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="exhaust-slot"), ErrorCode.CONFLICT)
-    assert str(MAX_ACTIVE_UNIT_INVITES) in error["message"]
+    error = assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="exhaust-slot"), ErrorCode.RESOURCE_BUSY)
+    assert "Temporarily unable" in error["message"]
     assert _invite_pks(units_table) == []
+
+
+def test_slot_contention_retries_on_resource_busy_but_not_idempotency_key_race(
+    units_table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    real_execute = unit_operations.IdempotentMutationRunner.execute
+    busy_seen = False
+
+    def busy_once(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal busy_seen
+        if not busy_seen:
+            busy_seen = True
+            raise unit_operations.AppError(ErrorCode.RESOURCE_BUSY, "slot transaction conflict")
+        return real_execute(self, *args, **kwargs)
+
+    monkeypatch.setattr(unit_operations.IdempotentMutationRunner, "execute", busy_once)
+    created = _invite_call(CREATE_INVITE_FIELD, AVERY, key="retry-busy")
+    assert created["inviteCode"]
+    assert busy_seen is True
+
+    calls = 0
+
+    def idem_race(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        raise unit_operations.AppError(
+            ErrorCode.RESOURCE_BUSY, "key race", details={"subcode": "IDEMPOTENCY_KEY_RACE"}
+        )
+
+    monkeypatch.setattr(unit_operations.IdempotentMutationRunner, "execute", idem_race)
+    error = assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="idem-race"), ErrorCode.RESOURCE_BUSY)
+    assert error["message"] == "key race"
+    assert calls == 1
+
+
+def test_legacy_slotless_active_invites_count_toward_capacity(units_table: Any) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    for index in range(MAX_ACTIVE_UNIT_INVITES):
+        code = "".join(_ALPHABET[(index + pos) % len(_ALPHABET)] for pos in range(unit_models.INVITE_CODE_LENGTH))
+        _seed_invite(units_table, code, PACK_ID)
+
+    error = assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="over-legacy-cap"), ErrorCode.CONFLICT)
+    assert str(MAX_ACTIVE_UNIT_INVITES) in error["message"]
+    assert len(_invite_pks(units_table)) == MAX_ACTIVE_UNIT_INVITES
+    assert _slot_rows(units_table, PACK_ID) == []
 
 
 def test_non_slot_conflict_during_invite_creation_is_not_swallowed(

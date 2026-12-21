@@ -207,7 +207,7 @@ DELETE_PAYMENT_QR_FIELD = "deleteUnitPaymentMethodQrCode"
 PAYMENT_QR_DOWNLOAD_FIELD = "unitPaymentMethodQrDownloadUrl"
 
 
-MAX_ACTIVE_UNIT_INVITES = 20
+MAX_ACTIVE_UNIT_INVITES = unit_models.MAX_ACTIVE_UNIT_INVITES
 
 
 INVITE_FAILURES_PER_HOUR = 10
@@ -485,11 +485,16 @@ def _invite_limit_error() -> "AppErrorType":
 
 def _find_free_invite_slot(unit_id: str, now_epoch: int) -> Optional[int]:
     occupied = {str(slot["sk"]): slot for slot in unit_models.list_invite_slots(unit_id)}
-    for slot_index in range(MAX_ACTIVE_UNIT_INVITES):
-        existing = occupied.get(unit_models.invite_slot_sk(slot_index))
-        if existing is None or int(existing["expiresAtEpoch"]) <= now_epoch:
-            return slot_index
-    return None
+    legacy_active = sum(1 for invite in unit_models.list_active_invites(unit_id) if invite.get("slotIndex") is None)
+    free_slots = [
+        slot_index
+        for slot_index in range(MAX_ACTIVE_UNIT_INVITES)
+        if (existing := occupied.get(unit_models.invite_slot_sk(slot_index))) is None
+        or int(existing["expiresAtEpoch"]) <= now_epoch
+    ]
+    if len(free_slots) <= legacy_active:
+        return None
+    return free_slots[0]
 
 
 def _put_invite_slot_action(slot_item: Mapping[str, Any], *, now_epoch: int) -> Dict[str, Any]:
@@ -502,6 +507,12 @@ def _put_invite_slot_action(slot_item: Mapping[str, Any], *, now_epoch: int) -> 
 
 def _slot_condition_rejected(exc: "AppErrorType") -> bool:
     return _condition_check_rejected(exc, _INVITE_SLOT_ACTION_INDEX)
+
+
+def _retryable_slot_contention(exc: "AppErrorType") -> bool:
+    if exc.error_code == ErrorCode.CONFLICT:
+        return _slot_condition_rejected(exc)
+    return exc.error_code == ErrorCode.RESOURCE_BUSY and exc.details.get("subcode") != "IDEMPOTENCY_KEY_RACE"
 
 
 def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -559,12 +570,12 @@ def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         except AppError as exc:
             if exc.error_code == ErrorCode.CONFLICT and _condition_check_rejected(exc, _ADMIN_GRANT_CHECK_ACTION_INDEX):
                 raise AppError(ErrorCode.NOT_FOUND, "Unit not found") from exc
-            if exc.error_code == ErrorCode.CONFLICT and _slot_condition_rejected(exc):
+            if _retryable_slot_contention(exc):
                 continue
             raise
         log.info("Unit invite created", unit_id=unit_id, caller_id=caller_id, invite_expires_at=item["expiresAt"])
         return build_result()
-    raise _invite_limit_error()
+    raise AppError(ErrorCode.RESOURCE_BUSY, "Temporarily unable to create an invite. Please retry.")
 
 
 def _loaded_invite(invite_code: str) -> Dict[str, Any]:
