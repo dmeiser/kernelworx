@@ -1,10 +1,33 @@
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import type { DocumentNode, FieldNode, FragmentDefinitionNode, OperationDefinitionNode, SelectionNode } from 'graphql';
+import { createElement, useEffect, type ReactElement } from 'react';
+import { ApolloClient, ApolloLink, InMemoryCache, Observable, gql, type FetchResult } from '@apollo/client';
+import { ApolloProvider, useApolloClient } from '@apollo/client/react';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  parse,
+  type DocumentNode,
+  type FieldNode,
+  type FragmentDefinitionNode,
+  type OperationDefinitionNode,
+  type SelectionNode,
+} from 'graphql';
 import * as frontendDocuments from '../src/lib/graphql';
 import * as publicDocuments from '../src/lib/publicOrderGraphQL';
+import { EventPrintSheetsDialog } from '../src/components/showSell/EventPrintSheets';
+import { SignupWorkBoard } from '../src/components/showSell/SignupWorkBoard';
+import { InventoryReportPage } from '../src/pages/InventoryReportPage';
+import { ScoutReportPage } from '../src/pages/ScoutReportPage';
+import { SellerReportPage } from '../src/pages/SellerReportPage';
+import { ShowSellReportPage } from '../src/pages/ShowSellReportPage';
+import { WeOweReportPage } from '../src/pages/WeOweReportPage';
+import type { GqlShowAndSellAdminFieldsFragment } from '../src/types/graphql-generated';
+import { campaignFixture, catalogViewFixture, membershipFixture, scoutProfileFixture, unitFixture } from './helpers/unitFixtures';
+import { chooseOptionByName } from './helpers/unitUi';
 
 const FRONTEND = process.cwd();
 const REPO = join(FRONTEND, '..');
@@ -156,31 +179,563 @@ function namesOfSpread(name: string, fragments: ReadonlyMap<string, FragmentDefi
 
 const OPERATIONS = operationsOf({ ...frontendDocuments, ...publicDocuments });
 
-function importedGraphqlConstants(source: string): string[] {
-  const names: string[] = [];
-  for (const statement of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"][^'"]*lib\/graphql['"]/g)) {
-    for (const clause of statement[1].split(',')) {
-      const name = clause.trim().split(/\s+as\s+/)[0].trim();
-      if (/^[A-Z][A-Z0-9_]*$/.test(name)) names.push(name);
-    }
-  }
-  return names;
-}
-
 interface IssuedRead {
   file: string;
   operation: FrontendOperation;
 }
 
-function issuedReads(files: readonly string[]): IssuedRead[] {
-  const reads: IssuedRead[] = [];
-  for (const file of files) {
-    for (const constant of importedGraphqlConstants(readFileSync(file, 'utf8'))) {
-      const operation = OPERATIONS.get(constant);
-      if (operation !== undefined) reads.push({ file: relative(FRONTEND, file), operation });
-    }
+const REPORT_UNIT_ID = 'UNIT-stage7';
+const REPORT_CAMPAIGN_ID = 'UNITCAMP-stage7';
+const REPORT_EVENT_ID = 'SS-stage7';
+const REPORT_FINALIZATION_ID = 'FIN-stage7-v1';
+const REPORT_SLOT_ID = 'SLOT-stage7';
+const REPORT_PROFILE_ID = 'PROFILE#devon';
+const REPORT_SCOUT_CAMPAIGN_ID = 'CAMPAIGN#devon';
+const REPORT_PAYMENT_METHOD_ID = 'PM-stage7';
+
+function emptyConnection<T>(typename: string, items: readonly T[] = []) {
+  return {
+    __typename: typename,
+    items,
+    pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+  };
+}
+
+function eventFixture(): GqlShowAndSellAdminFieldsFragment {
+  return {
+    __typename: 'ShowAndSellAdmin',
+    showAndSellId: REPORT_EVENT_ID,
+    unitId: REPORT_UNIT_ID,
+    unitCampaignId: REPORT_CAMPAIGN_ID,
+    locationName: 'Firehouse',
+    address: '100 Main St',
+    startAt: '2026-03-07T18:00:00Z',
+    endAt: '2026-03-07T21:00:00Z',
+    status: 'ENDED',
+    splitMethod: 'TIME_WORKED',
+    weOweEnabled: true,
+    productIds: ['PROD#cheese'],
+    allocations: [],
+    slots: [
+      {
+        __typename: 'ShowAndSellSlot',
+        showAndSellId: REPORT_EVENT_ID,
+        slotId: REPORT_SLOT_ID,
+        label: 'Morning Shift',
+        startAt: '2026-03-07T18:00:00Z',
+        endAt: '2026-03-07T19:00:00Z',
+        capacity: 2,
+        activeSignupCount: 1,
+        version: 1,
+      },
+    ],
+    version: 1,
+    createdAt: '2026-03-01T15:00:00Z',
+    updatedAt: '2026-03-07T18:00:00Z',
+    createdByAccountId: 'account#admin',
+    updatedByAccountId: 'account#admin',
+    cancelledByAccountId: null,
+    cancelledAt: null,
+    cancellationReason: null,
+  };
+}
+
+const REPORT_RESPONSE_BUILDERS: Record<string, () => FetchResult['data']> = {
+  GetUnit: () => ({ unit: unitFixture({ unitId: REPORT_UNIT_ID }) }),
+  GetUnitCampaign: () => ({ unitCampaign: campaignFixture({ unitId: REPORT_UNIT_ID, unitCampaignId: REPORT_CAMPAIGN_ID }) }),
+  GetUnitCampaignCatalog: () => ({ unitCampaignCatalog: catalogViewFixture() }),
+  ListUnitCampaignRoster: () => ({
+    unitCampaignRoster: emptyConnection('UnitCampaignMembershipConnection', [
+      membershipFixture({
+        unitId: REPORT_UNIT_ID,
+        unitCampaignId: REPORT_CAMPAIGN_ID,
+        profileId: REPORT_PROFILE_ID,
+        campaignId: REPORT_SCOUT_CAMPAIGN_ID,
+      }),
+    ]),
+  }),
+  GetInventoryPositions: () => ({ inventoryPositions: emptyConnection('InventoryPositionConnection') }),
+  GetScoutCustodyBalances: () => ({ scoutCustodyBalances: emptyConnection('ScoutCustodyBalanceConnection') }),
+  ListEventInventoryAllocations: () => ({ eventInventoryAllocations: emptyConnection('EventInventoryAllocationConnection') }),
+  ListUnitCampaignOrderLines: () => ({ unitCampaignOrderLines: emptyConnection('AdminOrderLineFactConnection') }),
+  ListUnitCampaignCreditAllocations: () => ({ unitCampaignCreditAllocations: emptyConnection('ScoutSalesAllocationConnection') }),
+  ListWeOweObligations: () => ({
+    weOweObligations: emptyConnection('WeOweObligationConnection', [weOweFixture()]),
+  }),
+  GetWeOweObligation: () => ({
+    weOweObligation: {
+      __typename: 'WeOweObligationDetail',
+      obligation: weOweFixture(),
+      fulfillments: [],
+    },
+  }),
+  GetShowAndSell: () => ({ showAndSell: eventFixture() }),
+  ListShowAndSellFinalizations: () => ({
+    showAndSellFinalizations: emptyConnection('ShowAndSellFinalizationSummaryConnection', [
+      {
+        __typename: 'ShowAndSellFinalizationSummary',
+        finalizationId: REPORT_FINALIZATION_ID,
+        versionNumber: 1,
+        status: 'ACTIVE',
+        approvedAt: '2026-03-08T12:00:00Z',
+        previousFinalizationId: null,
+      },
+    ]),
+  }),
+  GetShowAndSellFinalization: () => ({
+    showAndSellFinalization: {
+      __typename: 'ShowAndSellFinalization',
+      finalizationId: REPORT_FINALIZATION_ID,
+      showAndSellId: REPORT_EVENT_ID,
+      unitCampaignId: REPORT_CAMPAIGN_ID,
+      versionNumber: 1,
+      status: 'ACTIVE',
+      wholePoolCents: 0,
+      splitMethod: 'TIME_WORKED',
+      previousFinalizationId: null,
+      approvedByAccountId: 'account#admin',
+      approvedAt: '2026-03-08T12:00:00Z',
+      suspendedByAccountId: null,
+      suspendedAt: null,
+      suspensionReason: null,
+      sourceEventVersion: 1,
+      cash: {
+        __typename: 'ShowAndSellCashReconciliation',
+        calculatedExpectedCents: 0,
+        manualAdjustmentCents: 0,
+        manualAdjustmentReason: null,
+        adjustedExpectedCents: 0,
+        actualCashCents: 0,
+        discrepancyCents: 0,
+        discrepancyExplanation: null,
+      },
+    },
+  }),
+  GetShowAndSellFinalizationPreview: () => ({
+    showAndSellFinalizationPreview: {
+      __typename: 'FinalizationPreview',
+      wholePoolCents: 0,
+      unassignedCents: 0,
+      eventVersion: 1,
+      baseAllocations: [],
+      returnLines: [],
+      cashPreview: {
+        __typename: 'FinalizationCashPreview',
+        calculatedExpectedCents: 0,
+      },
+      issues: [],
+    },
+  }),
+  ListFinalizationSaleSnapshots: () => ({
+    showAndSellFinalizationSaleSnapshots: emptyConnection('FinalizationSaleSnapshotConnection'),
+  }),
+  ListFinalizationWorkSnapshots: () => ({
+    showAndSellFinalizationWorkSnapshots: emptyConnection('FinalizationWorkSnapshotConnection'),
+  }),
+  ListFinalizationReturnLines: () => ({
+    showAndSellFinalizationReturnLines: emptyConnection('ReturnReconciliationLineConnection'),
+  }),
+  ListFinalizationCredits: () => ({
+    showAndSellFinalizationCredits: emptyConnection('ScoutSalesAllocationConnection'),
+  }),
+  ListShowAndSellSales: () => ({ showAndSellSales: emptyConnection('ShowAndSellSaleConnection') }),
+  ListShowAndSellSignups: () => ({
+    showAndSellSignups: emptyConnection('ShowAndSellSignupConnection', [
+      {
+        __typename: 'ShowAndSellSignup',
+        showAndSellId: REPORT_EVENT_ID,
+        slotId: REPORT_SLOT_ID,
+        profileId: REPORT_PROFILE_ID,
+        unitCampaignId: REPORT_CAMPAIGN_ID,
+        campaignId: REPORT_SCOUT_CAMPAIGN_ID,
+        status: 'ACTIVE',
+        actualMinutes: null,
+        signedUpByAccountId: 'account#devon',
+        confirmedByAccountId: null,
+        confirmedAt: null,
+        version: 1,
+        createdAt: '2026-03-02T15:00:00Z',
+        updatedAt: '2026-03-02T15:00:00Z',
+      },
+    ]),
+  }),
+  ListUnitPaymentMethods: () => ({
+    unitPaymentMethods: [
+      {
+        __typename: 'UnitPaymentMethod',
+        paymentMethodId: REPORT_PAYMENT_METHOD_ID,
+        unitId: REPORT_UNIT_ID,
+        displayName: 'Venmo',
+        isActive: true,
+        qrCodeS3Key: 'qr/unit-stage7/venmo.png',
+        createdAt: '2026-01-04T15:00:00Z',
+        version: 1,
+      },
+    ],
+  }),
+  UnitPaymentMethodQrDownloadUrl: () => ({
+    unitPaymentMethodQrDownloadUrl: {
+      __typename: 'UnitPaymentMethodQrDownload',
+      downloadUrl: 'https://example.invalid/qr.png',
+      expiresAt: '2026-12-31T00:00:00Z',
+    },
+  }),
+  GetSignupCalendarData: () => ({
+    showAndSellSignupCalendarData: {
+      __typename: 'CalendarInviteData',
+      unitId: REPORT_UNIT_ID,
+      unitDisplayName: 'Pack 3149',
+      unitCampaignId: REPORT_CAMPAIGN_ID,
+      unitCampaignName: 'Fall Popcorn',
+      showAndSellId: REPORT_EVENT_ID,
+      slotId: REPORT_SLOT_ID,
+      profileId: REPORT_PROFILE_ID,
+      slotLabel: 'Morning Shift',
+      locationName: 'Firehouse',
+      address: '100 Main St',
+      timezone: 'America/Chicago',
+      slotStartAt: '2026-03-07T18:00:00Z',
+      slotEndAt: '2026-03-07T19:00:00Z',
+    },
+  }),
+  ListMyProfiles: () => ({
+    listMyProfiles: {
+      __typename: 'SellerProfileConnection',
+      profiles: [
+        scoutProfileFixture({
+          profileId: REPORT_PROFILE_ID,
+          latestCampaign: {
+            __typename: 'Campaign',
+            campaignId: REPORT_SCOUT_CAMPAIGN_ID,
+            campaignName: 'Devon 2026',
+            campaignYear: 2026,
+            isActive: true,
+          },
+        }),
+      ],
+      nextToken: null,
+    },
+  }),
+  ListMyShares: () => ({ listMyShares: [] }),
+  ListCampaignsByProfile: () => ({
+    listCampaignsByProfile: {
+      __typename: 'CampaignConnection',
+      campaigns: [
+        {
+          __typename: 'Campaign',
+          campaignId: REPORT_SCOUT_CAMPAIGN_ID,
+          profileId: REPORT_PROFILE_ID,
+          campaignName: 'Devon 2026',
+          campaignYear: 2026,
+          startDate: '2026-01-01',
+          endDate: '2026-12-31',
+          catalogId: 'CATALOG#popcorn-2026',
+          unitType: 'Pack',
+          unitNumber: 3149,
+          city: 'Springfield',
+          state: 'IL',
+          shareWithUnit: true,
+          isActive: true,
+          unitCampaignId: REPORT_CAMPAIGN_ID,
+          createdAt: '2026-01-02T15:00:00Z',
+          updatedAt: '2026-01-02T15:00:00Z',
+        },
+      ],
+      nextToken: null,
+    },
+  }),
+  MyScoutCustodyScopes: () => ({
+    myScoutCustodyScopes: [
+      {
+        __typename: 'ScoutCustodyScope',
+        unitCampaignId: REPORT_CAMPAIGN_ID,
+        profileId: REPORT_PROFILE_ID,
+        campaignId: REPORT_SCOUT_CAMPAIGN_ID,
+      },
+    ],
+  }),
+  MyScoutCustody: () => ({ myScoutCustody: [] }),
+  ListScoutCampaignOrderLines: () => ({ scoutCampaignOrderLines: emptyConnection('ParticipantOrderLineFactConnection') }),
+  ListScoutCampaignCreditAllocations: () => ({
+    scoutCampaignCreditAllocations: emptyConnection('ParticipantSalesCreditConnection'),
+  }),
+  ListScoutCampaignPendingAllocations: () => ({
+    scoutCampaignPendingAllocations: emptyConnection('ParticipantPendingAllocationConnection'),
+  }),
+};
+
+function weOweFixture() {
+  return {
+    __typename: 'WeOweObligation',
+    weOweId: 'WEOWE-stage7',
+    unitCampaignId: REPORT_CAMPAIGN_ID,
+    showAndSellId: REPORT_EVENT_ID,
+    saleId: 'SALE-stage7',
+    lineItemId: 'LINE-stage7',
+    buyerName: 'Rosa Buyer',
+    productId: 'PROD#cheese',
+    productNameSnapshot: 'Cheese',
+    originalQty: 2,
+    fulfilledQty: 1,
+    cancelledQty: 0,
+    reservedQty: 0,
+    remainingQty: 1,
+    uncoveredQty: 0,
+    valueCentsSnapshot: 2000,
+    status: 'OPEN',
+    closeReason: null,
+    version: 1,
+    createdAt: '2026-01-05T15:00:00Z',
+    closedAt: null,
+  };
+}
+
+function reportResponseData(operation: ApolloLink.Operation): FetchResult['data'] {
+  const name = operation.operationName || 'AnonymousOperation';
+  const build = REPORT_RESPONSE_BUILDERS[name];
+  if (build === undefined) {
+    throw new Error(`Unmocked Apollo operation in stage7NoServerReporting.test.ts: ${name}`);
   }
-  return reads;
+  return build();
+}
+
+interface CaptureOptions {
+  waitForNames: readonly string[];
+  responder?: (operation: ApolloLink.Operation) => FetchResult['data'];
+  readyCheck?: () => Promise<void>;
+  interact?: () => Promise<void>;
+}
+
+async function waitForOperations(captured: readonly IssuedRead[], source: string, names: readonly string[]): Promise<void> {
+  await waitFor(() => {
+    const seen = new Set(captured.map((entry) => entry.operation.name));
+    for (const wanted of names) {
+      expect(seen, `${source} dispatched ${wanted}`).toContain(wanted);
+    }
+  });
+}
+
+async function captureApolloOperations(
+  source: string,
+  element: ReactElement,
+  options: CaptureOptions,
+): Promise<IssuedRead[]> {
+  const captured: IssuedRead[] = [];
+  const respond = options.responder ?? reportResponseData;
+  const link = new ApolloLink((operation) => {
+    const label = operation.operationName || 'AnonymousOperation';
+    for (const parsed of operationsIn(label, operation.query)) {
+      captured.push({ file: source, operation: parsed });
+    }
+    return new Observable((observer) => {
+      observer.next({ data: respond(operation) });
+      observer.complete();
+    });
+  });
+  const client = new ApolloClient({
+    link,
+    cache: new InMemoryCache(),
+    defaultOptions: {
+      watchQuery: { fetchPolicy: 'no-cache' },
+      query: { fetchPolicy: 'no-cache' },
+    },
+  });
+
+  const view = render(createElement(ApolloProvider, { client, children: element }));
+  try {
+    if (options.interact) await options.interact();
+    if (options.readyCheck) await options.readyCheck();
+    await waitForOperations(captured, source, options.waitForNames);
+  } finally {
+    view.unmount();
+    await client.clearStore();
+  }
+  return captured;
+}
+
+interface ReportScreenMount {
+  source: string;
+  element: ReactElement;
+  waitForOperations: readonly string[];
+  readyCheck?: () => Promise<void>;
+  interact?: () => Promise<void>;
+}
+
+function routed(initialEntry: string, path: string, element: ReactElement): ReactElement {
+  return createElement(
+    MemoryRouter,
+    { initialEntries: [initialEntry] },
+    createElement(Routes, null, createElement(Route, { path, element })),
+  );
+}
+
+function reportScreenMounts(): ReportScreenMount[] {
+  return [
+    {
+      source: 'src/pages/InventoryReportPage.tsx',
+      element: routed(
+        `/units/${REPORT_UNIT_ID}/campaigns/${REPORT_CAMPAIGN_ID}/reports/inventory`,
+        '/units/:unitId/campaigns/:unitCampaignId/reports/inventory',
+        createElement(InventoryReportPage),
+      ),
+      waitForOperations: [
+        'GetUnitCampaign',
+        'GetUnit',
+        'GetUnitCampaignCatalog',
+        'ListUnitCampaignRoster',
+        'GetInventoryPositions',
+        'GetScoutCustodyBalances',
+        'ListEventInventoryAllocations',
+        'ListUnitCampaignOrderLines',
+        'ListWeOweObligations',
+      ],
+      readyCheck: async () => {
+        await screen.findByTestId('inventory-table');
+      },
+    },
+    {
+      source: 'src/pages/WeOweReportPage.tsx',
+      element: routed(
+        `/units/${REPORT_UNIT_ID}/campaigns/${REPORT_CAMPAIGN_ID}/reports/we-owe`,
+        '/units/:unitId/campaigns/:unitCampaignId/reports/we-owe',
+        createElement(WeOweReportPage),
+      ),
+      waitForOperations: ['GetUnitCampaign', 'GetUnitCampaignCatalog', 'ListWeOweObligations', 'GetWeOweObligation'],
+      readyCheck: async () => {
+        await screen.findByTestId('weowe-table');
+      },
+    },
+    {
+      source: 'src/pages/SellerReportPage.tsx',
+      element: routed(
+        `/units/${REPORT_UNIT_ID}/campaigns/${REPORT_CAMPAIGN_ID}/reports/sellers`,
+        '/units/:unitId/campaigns/:unitCampaignId/reports/sellers',
+        createElement(SellerReportPage),
+      ),
+      waitForOperations: [
+        'GetUnitCampaign',
+        'ListUnitCampaignRoster',
+        'ListUnitCampaignOrderLines',
+        'ListUnitCampaignCreditAllocations',
+        'ListScoutCampaignPendingAllocations',
+      ],
+      readyCheck: async () => {
+        await screen.findByTestId('sellers-table');
+      },
+    },
+    {
+      source: 'src/pages/ShowSellReportPage.tsx',
+      element: routed(
+        `/units/${REPORT_UNIT_ID}/campaigns/${REPORT_CAMPAIGN_ID}/show-sell/${REPORT_EVENT_ID}/report`,
+        '/units/:unitId/campaigns/:unitCampaignId/show-sell/:showAndSellId/report',
+        createElement(ShowSellReportPage),
+      ),
+      waitForOperations: [
+        'GetUnitCampaign',
+        'GetShowAndSell',
+        'ListShowAndSellFinalizations',
+        'ListShowAndSellSales',
+        'ListShowAndSellSignups',
+        'ListEventInventoryAllocations',
+        'GetShowAndSellFinalizationPreview',
+        'GetShowAndSellFinalization',
+        'ListFinalizationSaleSnapshots',
+        'ListFinalizationWorkSnapshots',
+        'ListFinalizationReturnLines',
+        'ListFinalizationCredits',
+      ],
+      interact: async () => {
+        await screen.findByTestId('summary-table');
+        const user = userEvent.setup();
+        await chooseOptionByName('Which report to show', /Version 1/i, user);
+      },
+      readyCheck: async () => {
+        await waitFor(() => {
+          expect(screen.getByTestId('report-mode-note').textContent).toMatch(/frozen|historical|version 1/i);
+        });
+        await screen.findByTestId('summary-table');
+      },
+    },
+    {
+      source: 'src/pages/ScoutReportPage.tsx',
+      element: routed(
+        `/scout/report/${encodeURIComponent(REPORT_PROFILE_ID)}`,
+        '/scout/report/:profileId',
+        createElement(ScoutReportPage),
+      ),
+      waitForOperations: [
+        'ListMyProfiles',
+        'ListMyShares',
+        'ListCampaignsByProfile',
+        'MyScoutCustodyScopes',
+        'MyScoutCustody',
+        'ListScoutCampaignOrderLines',
+        'ListScoutCampaignCreditAllocations',
+        'ListScoutCampaignPendingAllocations',
+      ],
+      readyCheck: async () => {
+        await screen.findByTestId('scouts-table');
+      },
+    },
+    {
+      source: 'src/components/showSell/EventPrintSheets.tsx',
+      element: createElement(EventPrintSheetsDialog, {
+        open: true,
+        event: eventFixture(),
+        unit: unitFixture({ unitId: REPORT_UNIT_ID }),
+        timezone: 'America/Chicago',
+        onClose: () => undefined,
+      }),
+      waitForOperations: [
+        'GetUnitCampaign',
+        'GetUnitCampaignCatalog',
+        'ListUnitPaymentMethods',
+        'UnitPaymentMethodQrDownloadUrl',
+      ],
+      readyCheck: async () => {
+        await screen.findByTestId(`print-qr-status-${REPORT_PAYMENT_METHOD_ID}`);
+      },
+    },
+    {
+      source: 'src/components/showSell/SignupWorkBoard.tsx',
+      element: createElement(SignupWorkBoard, {
+        event: eventFixture(),
+        timezone: 'America/Chicago',
+        onChanged: async () => undefined,
+      }),
+      waitForOperations: ['ListShowAndSellSignups', 'ListUnitCampaignRoster', 'GetSignupCalendarData'],
+      interact: async () => {
+        const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:stage7-ics');
+        const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+        const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+        try {
+          const inviteButton = await screen.findByTestId(`invite-${REPORT_SLOT_ID}#${REPORT_PROFILE_ID}`);
+          await userEvent.setup().click(inviteButton);
+          await waitFor(() => {
+            expect(anchorClick).toHaveBeenCalled();
+          });
+        } finally {
+          createObjectUrl.mockRestore();
+          revokeObjectUrl.mockRestore();
+          anchorClick.mockRestore();
+        }
+      },
+    },
+  ];
+}
+
+async function captureReportScreenOperations(): Promise<IssuedRead[]> {
+  const captured: IssuedRead[] = [];
+  for (const mount of reportScreenMounts()) {
+    captured.push(
+      ...(await captureApolloOperations(mount.source, mount.element, {
+        waitForNames: mount.waitForOperations,
+        readyCheck: mount.readyCheck,
+        interact: mount.interact,
+      })),
+    );
+  }
+  return captured;
 }
 
 function readListOffenders(reads: readonly IssuedRead[]): string[] {
@@ -198,18 +753,25 @@ function mutationOffenders(reads: readonly IssuedRead[]): string[] {
 }
 
 function servedFieldOffenders(reads: readonly IssuedRead[]): string[] {
-  return reads.flatMap((read) =>
-    read.operation.selectedFields
+  return reads.flatMap((read) => {
+    if (ALLOWED_QR_OPERATIONS.has(read.operation.name)) return [];
+    return read.operation.selectedFields
       .filter((field) => SERVED_ARTIFACT_FIELD.test(field))
-      .map((field) => `${read.file} selects ${field} from ${read.operation.name}`),
-  );
+      .map((field) => `${read.file} selects ${field} from ${read.operation.name}`);
+  });
 }
 
 describe('the reporting screens read facts, not artifacts (§7.5.5)', () => {
   const files = reportingFiles();
-  const reads = issuedReads(files);
+  let capturedPromise: Promise<IssuedRead[]> | null = null;
 
-  it('the reporting surface was found, so the checks below are not vacuous', () => {
+  function ensureCaptured(): Promise<IssuedRead[]> {
+    capturedPromise ??= captureReportScreenOperations();
+    return capturedPromise;
+  }
+
+  it('the reporting surface was found, so the checks below are not vacuous', async () => {
+    const captured = await ensureCaptured();
     expect(files.map((file) => relative(FRONTEND, file))).toEqual(
       expect.arrayContaining([
         'src/pages/InventoryReportPage.tsx',
@@ -219,22 +781,74 @@ describe('the reporting screens read facts, not artifacts (§7.5.5)', () => {
         'src/pages/SellerReportPage.tsx',
       ]),
     );
-    expect(reads.length, 'the capture found the reporting reads themselves').toBeGreaterThan(20);
+    expect(captured.length, 'the Apollo link capture found the reporting operations themselves').toBeGreaterThan(15);
   });
 
-  it('every read a reporting screen can issue is on the raw-data read list', () => {
-    expect(readListOffenders(reads), 'a reporting screen reads outside the raw-data list').toEqual([]);
-    expect([...new Set(reads.map((read) => read.operation.name))]).toEqual(
-      expect.arrayContaining(['GetInventoryPositions', 'ListUnitCampaignOrderLines', 'ListWeOweObligations', 'GetSignupCalendarData']),
+  it('every read a reporting screen actually issues through Apollo is on the raw-data read list', async () => {
+    const captured = await ensureCaptured();
+    expect(readListOffenders(captured), 'a reporting screen reads outside the raw-data list').toEqual([]);
+    expect([...new Set(captured.map((read) => read.operation.name))]).toEqual(
+      expect.arrayContaining([
+        'GetInventoryPositions',
+        'ListUnitCampaignOrderLines',
+        'ListWeOweObligations',
+        'GetWeOweObligation',
+        'GetShowAndSellFinalizationPreview',
+        'GetShowAndSellFinalization',
+        'ListFinalizationSaleSnapshots',
+        'ListFinalizationWorkSnapshots',
+        'ListFinalizationReturnLines',
+        'ListFinalizationCredits',
+        'UnitPaymentMethodQrDownloadUrl',
+        'GetSignupCalendarData',
+      ]),
     );
   });
 
-  it('no reporting screen calls a report-shaped mutation', () => {
-    expect(mutationOffenders(reads), 'a report screen reached a report-shaped endpoint').toEqual([]);
+  it('no reporting screen calls a report-shaped mutation', async () => {
+    const captured = await ensureCaptured();
+    expect(mutationOffenders(captured), 'a report screen reached a report-shaped endpoint').toEqual([]);
   });
 
-  it('no reporting read asks for a field that could carry a served document', () => {
-    expect(servedFieldOffenders(reads), 'a reporting read selected an artifact field').toEqual([]);
+  it('no reporting read asks for a field that could carry a served document', async () => {
+    const captured = await ensureCaptured();
+    expect(servedFieldOffenders(captured), 'a reporting read selected an artifact field').toEqual([]);
+  });
+
+  it('catches forbidden operations issued through a delegated helper and separate inline document', async () => {
+    const inlineExportQuery = gql`
+      query DelegatedReportRead {
+        exportReportPdf {
+          downloadUrl
+        }
+      }
+    `;
+    const inlineExportMutation = gql`
+      mutation DelegatedReportExport {
+        renderWorkbook
+      }
+    `;
+    async function delegatedHelper(client: ApolloClient): Promise<void> {
+      await client.query({ query: inlineExportQuery, fetchPolicy: 'no-cache' });
+      await client.mutate({ mutation: inlineExportMutation });
+    }
+    function DelegatedPage() {
+      const client = useApolloClient();
+      useEffect(() => {
+        void delegatedHelper(client);
+      }, [client]);
+      return null;
+    }
+
+    const captured = await captureApolloOperations('src/pages/DelegatedProbePage.tsx', createElement(DelegatedPage), {
+      waitForNames: ['DelegatedReportRead', 'DelegatedReportExport'],
+      responder: () => ({ exportReportPdf: { downloadUrl: 'https://example.invalid/report.pdf' }, renderWorkbook: true }),
+    });
+    expect(readListOffenders(captured)).toEqual(['src/pages/DelegatedProbePage.tsx reads exportReportPdf']);
+    expect(servedFieldOffenders(captured)).toEqual([
+      'src/pages/DelegatedProbePage.tsx selects downloadUrl from DelegatedReportRead',
+    ]);
+    expect(mutationOffenders(captured)).toEqual(['src/pages/DelegatedProbePage.tsx calls DelegatedReportExport']);
   });
 
   it('the calendar read asks for ICS inputs as facts, and no file, URL, or notification', () => {
@@ -285,6 +899,26 @@ describe('nothing outside the browser produces the artifact (§7.5.5)', () => {
 
   it('the schema still carries no report endpoint outside the two legacy paths', () => {
     expect(schemaReportOffenders(), 'the SDL exposes a new server report path').toEqual([]);
+  });
+
+  it('catches argument-free and extended root fields in the schema AST', () => {
+    const syntheticSchema = `
+      type Query {
+        downloadReportCsv: String
+        listUnits: [String!]!
+      }
+      extend type Query {
+        renderXlsx: String
+      }
+      type Mutation {
+        exportPdf: Boolean
+      }
+    `;
+    expect(schemaReportOffenders(syntheticSchema)).toEqual([
+      'Query.downloadReportCsv',
+      'Query.renderXlsx',
+      'Mutation.exportPdf',
+    ]);
   });
 });
 
@@ -352,21 +986,30 @@ function iacArtifactOffenders(): string[] {
   return offenders;
 }
 
-function schemaReportOffenders(): string[] {
-  const schema = readFileSync(join(REPO, 'tofu', 'application', 'schema', 'schema.graphql'), 'utf8');
-  const offenders: string[] = [];
-  for (const root of ['Query', 'Mutation']) {
-    for (const name of rootFieldNames(schema, root)) {
-      if (!SCHEMA_ALLOWED_NAMES.has(name) && SERVER_REPORT_OPERATION.test(name)) offenders.push(`${root}.${name}`);
-    }
-  }
-  return offenders;
+function schemaReportOffenders(
+  schema: string = readFileSync(join(REPO, 'tofu', 'application', 'schema', 'schema.graphql'), 'utf8'),
+): string[] {
+  return ['Query', 'Mutation'].flatMap((root) =>
+    rootFieldNames(schema, root)
+      .filter((name) => !SCHEMA_ALLOWED_NAMES.has(name) && SERVER_REPORT_OPERATION.test(name))
+      .map((name) => `${root}.${name}`),
+  );
 }
 
 const SCHEMA_ALLOWED_NAMES = new Set(['getUnitReport', 'unitPaymentMethodQrDownloadUrl']);
 
+function isRootTypeDefinition(
+  definition: DocumentNode['definitions'][number],
+  root: string,
+): definition is Extract<DocumentNode['definitions'][number], { kind: 'ObjectTypeDefinition' | 'ObjectTypeExtension' }> {
+  return (
+    (definition.kind === 'ObjectTypeDefinition' || definition.kind === 'ObjectTypeExtension') &&
+    definition.name.value === root
+  );
+}
+
 function rootFieldNames(schema: string, root: string): string[] {
-  const block = new RegExp(`^type ${root} \\{([\\s\\S]*?)^}`, 'm').exec(schema);
-  if (block === null) return [];
-  return [...block[1].matchAll(/^ {2}([a-zA-Z][A-Za-z0-9_]*)\s*\(/gm)].map((match) => match[1]);
+  return parse(schema)
+    .definitions.filter((definition) => isRootTypeDefinition(definition, root))
+    .flatMap((definition) => (definition.fields ?? []).map((field) => field.name.value));
 }
