@@ -425,8 +425,11 @@ async function readCustody(
   unitCampaignId: string | null,
   signal: AbortSignal,
 ): Promise<ScoutCustodyFact[]> {
+  if (unitCampaignId !== null) {
+    return custodyOf(client, { profileId, unitCampaignId }, signal);
+  }
   const custodyScopes = await custodyScopeRows(client, profileId, signal);
-  const pairs = custodyPairs(profileId, custodyScopes, scopes, orderLines, creditRows, unitCampaignId);
+  const pairs = custodyPairs(profileId, custodyScopes, scopes, orderLines, creditRows);
   return mapBounded(pairs, (pair) => custodyOf(client, pair, signal), { signal });
 }
 
@@ -468,7 +471,6 @@ function custodyPairs(
   scopes: readonly ScoutScope[],
   orderLines: readonly ScoutOrderLineFact[],
   creditRows: readonly ScoutCreditFact[],
-  unitCampaignId: string | null,
 ): { profileId: string; unitCampaignId: string }[] {
   const pairs = new Map<string, { profileId: string; unitCampaignId: string }>();
   const sources: ReadonlyArray<ReadonlyArray<{ unitCampaignId?: string | null }>> = [
@@ -478,24 +480,15 @@ function custodyPairs(
     creditRows,
   ];
   for (const rows of sources) {
-    for (const unit of unitCampaignsOf(rows, unitCampaignId)) {
+    for (const unit of unitCampaignsOf(rows)) {
       pairs.set(unit, { profileId, unitCampaignId: unit });
     }
   }
   return [...pairs.values()];
 }
 
-function unitCampaignsOf(
-  rows: ReadonlyArray<{ unitCampaignId?: string | null }>,
-  unitCampaignId: string | null,
-): string[] {
-  return [
-    ...new Set(
-      rows
-        .map((row) => row.unitCampaignId ?? '')
-        .filter((unit) => unit !== '' && (unitCampaignId === null || unit === unitCampaignId)),
-    ),
-  ];
+function unitCampaignsOf(rows: ReadonlyArray<{ unitCampaignId?: string | null }>): string[] {
+  return [...new Set(rows.map((row) => row.unitCampaignId ?? '').filter((unit) => unit !== ''))];
 }
 
 function custodyFact(balance: GqlScoutCustodyBalance): ScoutCustodyFact {
