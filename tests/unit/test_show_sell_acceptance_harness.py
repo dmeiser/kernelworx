@@ -421,6 +421,238 @@ def test_a_password_in_any_artifact_fails_the_run(tmp_path: Path) -> None:
         artifacts.redact_and_scan(tmp_path, passwords=[SENTINEL_PASSWORD], codes=["ABCDEFGHIJKL1234"])
 
 
+def test_trace_zip_sanitizes_bearer_headers_and_removes_screencast_frames(tmp_path: Path) -> None:
+    import json
+
+    from tests.e2e.utils import show_sell_evidence as artifacts
+
+    trace_path = tmp_path / "trace-owner.zip"
+    bearer_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.signature123"
+    raw_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTIifQ.rawsig456"
+    proxy_token = "proxy-secret-token-789"
+    inline_token = "inline-bearer-token-000"
+    join_code = "ABCDEFGHIJKL1234"
+
+    network_lines = "\n".join(
+        [
+            json.dumps(
+                {
+                    "type": "resource-snapshot",
+                    "headers": [
+                        {"name": "authorization", "value": f"Bearer {bearer_jwt}"},
+                        {"value": raw_jwt, "name": "Authorization"},
+                        {"name": "content-type", "value": "application/json"},
+                    ],
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "resource-snapshot",
+                    "headerMap": {"proxy-authorization": f"Bearer {proxy_token}"},
+                    "note": f"joinCode={join_code}",
+                }
+            ),
+        ]
+    )
+    trace_lines = "\n".join(
+        [
+            json.dumps({"type": "context-options", "title": "show-sell-owner"}),
+            json.dumps({"type": "screencast-frame", "pageId": "page@1", "sha1": "page@1-100.jpeg"}),
+            json.dumps({"type": "screencast-frame", "pageId": "page@1", "sha1": "custom-frame.png"}),
+            json.dumps({"type": "screencast-frame", "pageId": "page@1", "file": "screencast/custom-100.jpeg"}),
+            json.dumps({"type": "screenshot", "callId": "call@1", "file": "screenshots/call@1-after.png"}),
+        ]
+    )
+    raw_http = (
+        f"POST /graphql HTTP/1.1\r\n"
+        f"Authorization: Bearer {inline_token}\r\n"
+        f"Proxy-Authorization: {proxy_token}\r\n"
+        f"Host: dev.kernelworx.app\r\n"
+    )
+    raw_jwt_http = f"POST /graphql HTTP/1.1\r\nAuthorization: {raw_jwt}\r\nHost: dev.kernelworx.app\r\n"
+    escaped_raw_jwt = json.dumps({"raw": f"POST /graphql HTTP/1.1\r\nAuthorization: {raw_jwt}\r\nHost: dev.kernelworx.app\r\n"})
+
+    with zipfile.ZipFile(trace_path, "w") as writer:
+        writer.writestr("0-trace.network", network_lines + "\n")
+        writer.writestr("0-trace.trace", trace_lines + "\n")
+        writer.writestr("resources/page@1-100.jpeg", b"\xff\xd8\xff\xe0fake-jpeg")
+        writer.writestr("resources/custom-frame.png", b"\x89PNG\r\n\x1a\nfake-png")
+        writer.writestr("resources/page@1-orphan.webp", b"RIFFfake-webp")
+        writer.writestr("screencast/custom-100.jpeg", b"\xff\xd8\xff\xe0v9-jpeg")
+        writer.writestr("screencast/orphan-200.jpeg", b"\xff\xd8\xff\xe0v9-orphan-jpeg")
+        writer.writestr("screenshots/call@1-after.png", b"\x89PNG\r\n\x1a\nv9-shot")
+        writer.writestr("resources/request.txt", raw_http)
+        writer.writestr("resources/raw-jwt.txt", raw_jwt_http)
+        writer.writestr("resources/escaped-jwt.json", escaped_raw_jwt)
+
+    redactions = artifacts.redact_and_scan(tmp_path, passwords=[SENTINEL_PASSWORD], codes=[join_code])
+    assert redactions > 0
+
+    with zipfile.ZipFile(trace_path) as reader:
+        names = set(reader.namelist())
+        assert "resources/page@1-100.jpeg" not in names
+        assert "resources/custom-frame.png" not in names
+        assert "resources/page@1-orphan.webp" not in names
+        assert "screencast/custom-100.jpeg" not in names
+        assert "screencast/orphan-200.jpeg" not in names
+        assert "screenshots/call@1-after.png" not in names
+        assert "0-trace.trace" in names
+        assert "0-trace.network" in names
+
+        net_text = reader.read("0-trace.network").decode("utf-8")
+        trace_text = reader.read("0-trace.trace").decode("utf-8")
+        http_text = reader.read("resources/request.txt").decode("utf-8")
+        raw_jwt_text = reader.read("resources/raw-jwt.txt").decode("utf-8")
+        escaped_text = reader.read("resources/escaped-jwt.json").decode("utf-8")
+
+    # Byte-length invariant preserved for NDJSON/text members.
+    assert len(net_text) == len(network_lines + "\n")
+    assert len(http_text) == len(raw_http)
+    assert len(raw_jwt_text) == len(raw_jwt_http)
+    assert len(escaped_text) == len(escaped_raw_jwt)
+
+    for secret in (bearer_jwt, raw_jwt, proxy_token, inline_token, join_code):
+        assert secret not in net_text
+        assert secret not in trace_text
+        assert secret not in http_text
+        assert secret not in raw_jwt_text
+        assert secret not in escaped_text
+    assert "application/json" in net_text
+    assert "context-options" in trace_text
+    assert "screencast-frame" not in trace_text
+    assert '"screenshot"' not in trace_text
+    assert "Bearer REDACTED" in net_text
+    assert "Bearer REDACTED" in http_text
+    assert "Proxy-Authorization: REDACTED" in http_text
+    assert "Authorization: REDACTED" in raw_jwt_text
+    assert "Authorization: REDACTED" in escaped_text
+
+    # Idempotent: a second pass finds nothing new to redact.
+    assert artifacts.redact_and_scan(tmp_path, passwords=[SENTINEL_PASSWORD], codes=[join_code]) == 0
+
+
+def test_code_in_binary_artifact_fails_the_run(tmp_path: Path) -> None:
+    from tests.e2e.utils import show_sell_evidence as artifacts
+
+    join_code = "ABCDEFGHIJKL1234"
+    (tmp_path / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n" + join_code.encode("utf-8"))
+    with pytest.raises(AssertionError, match="a code appears in shot.png"):
+        artifacts.redact_and_scan(tmp_path, passwords=[SENTINEL_PASSWORD], codes=[join_code])
+
+    (tmp_path / "shot.png").unlink()
+    trace_path = tmp_path / "trace.zip"
+    with zipfile.ZipFile(trace_path, "w") as writer:
+        writer.writestr("resources/other.png", b"\x89PNG\r\n\x1a\n" + join_code.encode("utf-8"))
+    with pytest.raises(AssertionError, match="a code appears in trace.zip:resources/other.png"):
+        artifacts.redact_and_scan(tmp_path, passwords=[SENTINEL_PASSWORD], codes=[join_code])
+
+
+def test_scan_zip_rejects_unmasked_headers_and_screencast_frames(tmp_path: Path) -> None:
+    import json
+
+    from tests.e2e.utils import show_sell_evidence as artifacts
+
+    bearer_zip = tmp_path / "bearer.zip"
+    with zipfile.ZipFile(bearer_zip, "w") as writer:
+        writer.writestr("0-trace.network", json.dumps({"headers": [{"name": "authorization", "value": "Bearer abc"}]}))
+    with pytest.raises(AssertionError, match="unmasked authorization header"):
+        artifacts.scan_zip(bearer_zip, [])
+
+    crlf_raw_zip = tmp_path / "crlf-raw.zip"
+    with zipfile.ZipFile(crlf_raw_zip, "w") as writer:
+        writer.writestr(
+            "resources/req.txt",
+            "POST /graphql HTTP/1.1\r\nAuthorization: eyJhbGciOiJIUzI1NiJ9.payload.sig\r\nHost: dev.kernelworx.app\r\n",
+        )
+    with pytest.raises(AssertionError, match="unmasked authorization header"):
+        artifacts.scan_zip(crlf_raw_zip, [])
+
+    escaped_raw_zip = tmp_path / "escaped-raw.zip"
+    with zipfile.ZipFile(escaped_raw_zip, "w") as writer:
+        writer.writestr(
+            "0-trace.network",
+            json.dumps({"raw": "POST /graphql HTTP/1.1\r\nAuthorization: eyJhbGciOiJIUzI1NiJ9.payload.sig\r\n"}),
+        )
+    with pytest.raises(AssertionError, match="unmasked authorization header"):
+        artifacts.scan_zip(escaped_raw_zip, [])
+
+    frame_zip = tmp_path / "frame.zip"
+    with zipfile.ZipFile(frame_zip, "w") as writer:
+        writer.writestr("resources/page@1-100.jpeg", b"\xff\xd8\xff\xe0fake-jpeg")
+    with pytest.raises(AssertionError, match="screencast frame"):
+        artifacts.scan_zip(frame_zip, [])
+
+    v9_screencast_zip = tmp_path / "v9-screencast.zip"
+    with zipfile.ZipFile(v9_screencast_zip, "w") as writer:
+        writer.writestr("screencast/custom-100.jpeg", b"\xff\xd8\xff\xe0v9-jpeg")
+    with pytest.raises(AssertionError, match="screencast frame"):
+        artifacts.scan_zip(v9_screencast_zip, [])
+
+    v9_screenshot_zip = tmp_path / "v9-screenshot.zip"
+    with zipfile.ZipFile(v9_screenshot_zip, "w") as writer:
+        writer.writestr("screenshots/call@1-after.png", b"\x89PNG\r\n\x1a\nv9-shot")
+    with pytest.raises(AssertionError, match="screencast frame"):
+        artifacts.scan_zip(v9_screenshot_zip, [])
+
+    event_zip = tmp_path / "event.zip"
+    with zipfile.ZipFile(event_zip, "w") as writer:
+        writer.writestr("0-trace.trace", json.dumps({"type": "screencast-frame", "sha1": "page@1-100.jpeg"}) + "\n")
+    with pytest.raises(AssertionError, match="screencast-frame event"):
+        artifacts.scan_zip(event_zip, [])
+
+    v9_event_zip = tmp_path / "v9-event.zip"
+    with zipfile.ZipFile(v9_event_zip, "w") as writer:
+        writer.writestr("0-trace.trace", json.dumps({"type": "screenshot", "file": "screenshots/call@1.png"}) + "\n")
+    with pytest.raises(AssertionError, match="screencast-frame event"):
+        artifacts.scan_zip(v9_event_zip, [])
+
+
+def test_stage6_journey_sanitizes_evidence_in_finally() -> None:
+    tree = _tree(E2E_DIR / "show_sell_stage6_journey.py")
+    run_journey = _function(tree, "run_journey")
+    finally_calls = [
+        node
+        for stmt in ast.walk(run_journey)
+        if isinstance(stmt, ast.Try)
+        for handler_body in stmt.finalbody
+        for node in ast.walk(handler_body)
+        if isinstance(node, ast.Call) and _call_names(node)[:1] == ["evidence_artifacts.redact_and_scan"]
+    ]
+    assert finally_calls, "run_journey must call evidence_artifacts.redact_and_scan in its finally block"
+    kw_names = {kw.arg for kw in finally_calls[0].keywords}
+    assert {"passwords", "codes"} <= kw_names, f"missing expected kwargs: {kw_names}"
+
+
+def test_password_inside_authorization_header_still_fails(tmp_path: Path) -> None:
+    from tests.e2e.utils import show_sell_evidence as artifacts
+
+    trace_path = tmp_path / "trace.zip"
+    with zipfile.ZipFile(trace_path, "w") as writer:
+        writer.writestr("0-trace.network", f"Authorization: Bearer {SENTINEL_PASSWORD}")
+    with pytest.raises(AssertionError, match="a password appears in trace.zip:0-trace.network"):
+        artifacts.redact_and_scan(tmp_path, passwords=[SENTINEL_PASSWORD], codes=[])
+
+
+def test_tracing_disables_unmasked_screencast_screenshots() -> None:
+    for path in (
+        E2E_DIR / "test_smoke_show_sell.py",
+        E2E_DIR / "test_smoke_show_sell_stage2.py",
+        E2E_DIR / "show_sell_stage6_journey.py",
+    ):
+        tree = _tree(path)
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and _call_names(node) == ["context.tracing.start"]
+        ]
+        assert calls, f"no context.tracing.start call in {path.name}"
+        for call in calls:
+            screenshots = next((kw.value for kw in call.keywords if kw.arg == "screenshots"), None)
+            assert isinstance(screenshots, ast.Constant) and screenshots.value is False, (
+                f"{path.name}:{call.lineno} must pass screenshots=False to context.tracing.start"
+            )
+
+
 def test_account_id_normalization_matches_the_grant_rows() -> None:
     from tests.e2e.utils import show_sell_evidence as artifacts
 

@@ -121,7 +121,7 @@ def _persona_session(
     try:
         login(page, identity["email"], identity["password"])
         token = api.sign_in(identity["email"], identity["password"], api.client_id(), api.region())
-        context.tracing.start(title=f"show-sell-{label}", screenshots=True, snapshots=True, sources=False)
+        context.tracing.start(title=f"show-sell-{label}", screenshots=False, snapshots=True, sources=False)
         tracing = True
         yield page, token
     except Exception as exc:

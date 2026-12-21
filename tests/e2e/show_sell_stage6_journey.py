@@ -24,6 +24,7 @@ from tests.e2e.pages.dashboard_page import DashboardPage
 from tests.e2e.pages.show_sell_event_page import ShowSellEventPage
 from tests.e2e.pages.show_sell_page import ShowSellPage, profile_key
 from tests.e2e.show_sell_stage6_run_manifest import capture_deployed_app_config
+from tests.e2e.utils import show_sell_evidence as evidence_artifacts
 from tests.e2e.utils import show_sell_graphql as api
 from tests.e2e.utils import show_sell_stage2_support as stage2
 from tests.e2e.utils import show_sell_stage3_support as stage3
@@ -123,7 +124,7 @@ class Sessions:
             context.on("download", lambda download: self.downloads.append(download.suggested_filename))
             page = context.new_page()
             login(page, identity["email"], identity["password"])
-            context.tracing.start(title=f"stage6-{persona}", screenshots=True, snapshots=True, sources=False)
+            context.tracing.start(title=f"stage6-{persona}", screenshots=False, snapshots=True, sources=False)
             page.on("response", self._observe)
             self._contexts[persona] = context
             self._pages[persona] = page
@@ -3513,30 +3514,40 @@ def run_journey(
             try:
                 journey.sessions.close()
             finally:
-                open_contexts = len(browser.contexts)
-                browser.close()
-                journey.record(
-                    "browser.cleanup",
-                    contextsClosed=contexts_closed,
-                    openContexts=open_contexts,
-                    downloads=list(journey.sessions.downloads),
-                )
-                if record is not None:
-                    record["steps"] = journey.steps
-                    (Path(evidence) / "journey.json").write_text(
-                        json.dumps(record, indent=2, sort_keys=True, default=str), encoding="utf-8"
+                passwords = [
+                    str(identity.get("password") or "")
+                    for identity in journey.sessions._identities.values()
+                    if identity.get("password")
+                ]
+                code_keys = (str(journey.plan["unitCampaign"]["joinCodeRef"]), "invite.casey")
+                codes = [journey._ids[key] for key in code_keys if journey._ids.get(key)]
+                try:
+                    open_contexts = len(browser.contexts)
+                    browser.close()
+                    journey.record(
+                        "browser.cleanup",
+                        contextsClosed=contexts_closed,
+                        openContexts=open_contexts,
+                        downloads=list(journey.sessions.downloads),
                     )
-                else:
-                    journey_file = Path(evidence) / "journey.json"
-                    if journey_file.is_file():
-                        try:
-                            persisted = json.loads(journey_file.read_text(encoding="utf-8"))
-                            persisted["steps"] = journey.steps
-                            journey_file.write_text(
-                                json.dumps(persisted, indent=2, sort_keys=True, default=str), encoding="utf-8"
-                            )
-                        except (OSError, json.JSONDecodeError) as exc:
-                            print(f"[stage6] the failure record could not be rewritten: {exc}", file=sys.stderr)
+                    if record is not None:
+                        record["steps"] = journey.steps
+                        (Path(evidence) / "journey.json").write_text(
+                            json.dumps(record, indent=2, sort_keys=True, default=str), encoding="utf-8"
+                        )
+                    else:
+                        journey_file = Path(evidence) / "journey.json"
+                        if journey_file.is_file():
+                            try:
+                                persisted = json.loads(journey_file.read_text(encoding="utf-8"))
+                                persisted["steps"] = journey.steps
+                                journey_file.write_text(
+                                    json.dumps(persisted, indent=2, sort_keys=True, default=str), encoding="utf-8"
+                                )
+                            except (OSError, json.JSONDecodeError) as exc:
+                                print(f"[stage6] the failure record could not be rewritten: {exc}", file=sys.stderr)
+                finally:
+                    evidence_artifacts.redact_and_scan(Path(evidence), passwords=passwords, codes=codes)
     return record
 
 
