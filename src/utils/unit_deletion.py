@@ -440,6 +440,19 @@ def release_unjoined_campaign_rows(
                 )
 
 
+def _claim_conflict_error(key: Dict[str, str], existing: Mapping[str, Any]) -> AppError:
+    """Map a failed claim on an existing row to the right refusal."""
+    if _claim_is_live(existing, int(time.time())) and not existing.get("unitId") and not existing.get("unitCampaignId"):
+        return AppError(
+            ErrorCode.RESOURCE_BUSY, "Scout Campaign deletion is already in progress. Please retry shortly."
+        )
+    return AppError(
+        ErrorCode.CONFLICT,
+        f"Cannot delete this profile: Scout Campaign {key['campaignId']} joined a Unit Campaign "
+        "while deletion was in progress. Remove the membership first.",
+    )
+
+
 def _campaign_item_consistent(key: Dict[str, str]) -> Optional[Dict[str, Any]]:
     """Return the Scout Campaign row on a consistent read, or None when gone."""
     response = tables.campaigns.get_item(Key=key, ConsistentRead=True)
@@ -474,54 +487,47 @@ def claim_unjoined_campaign_rows(
     claimed: List[Dict[str, str]] = []
     try:
         for key in keys:
-            try:
-                tables.campaigns.update_item(
-                    Key=key,
-                    UpdateExpression="SET #deletionPending = :pending, #deletionPendingExpiresAt = :expiresAt",
-                    ConditionExpression=(
-                        "attribute_exists(#campaignId) "
-                        "AND (attribute_not_exists(#deletionPending) OR #deletionPendingExpiresAt < :nowEpoch) "
-                        "AND attribute_not_exists(#unitId) AND attribute_not_exists(#unitCampaignId)"
-                    ),
-                    ExpressionAttributeNames={
-                        "#campaignId": "campaignId",
-                        "#deletionPending": "deletionPending",
-                        "#deletionPendingExpiresAt": "deletionPendingExpiresAt",
-                        "#unitId": "unitId",
-                        "#unitCampaignId": "unitCampaignId",
-                    },
-                    ExpressionAttributeValues={":pending": token, ":expiresAt": expires_at, ":nowEpoch": now_epoch},
-                )
+            if _claim_one_campaign(key, token, now_epoch, expires_at):
                 claimed.append(key)
-            except ClientError as exc:
-                if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
-                    existing = _campaign_item_consistent(key)
-                    if existing is None:
-                        continue
-                    if (
-                        _claim_is_live(existing, int(time.time()))
-                        and not existing.get("unitId")
-                        and not existing.get("unitCampaignId")
-                    ):
-                        raise AppError(
-                            ErrorCode.RESOURCE_BUSY,
-                            "Scout Campaign deletion is already in progress. Please retry shortly.",
-                        ) from exc
-                    raise AppError(
-                        ErrorCode.CONFLICT,
-                        f"Cannot delete this profile: Scout Campaign {key['campaignId']} joined a Unit Campaign "
-                        "while deletion was in progress. Remove the membership first.",
-                    ) from exc
-                if is_transient_client_error(exc):
-                    raise AppError(
-                        ErrorCode.RESOURCE_BUSY, "Temporarily unable to claim campaigns for deletion. Please retry."
-                    ) from exc
-                raise
     except Exception:
         if claimed:
             release_unjoined_campaign_rows(profile_id, claimed, claim_token=token)
         raise
     return len(claimed)
+
+
+def _claim_one_campaign(key: Dict[str, str], token: str, now_epoch: int, expires_at: int) -> bool:
+    """Claim one Campaign row; False when the row is already gone."""
+    try:
+        tables.campaigns.update_item(
+            Key=key,
+            UpdateExpression="SET #deletionPending = :pending, #deletionPendingExpiresAt = :expiresAt",
+            ConditionExpression=(
+                "attribute_exists(#campaignId) "
+                "AND (attribute_not_exists(#deletionPending) OR #deletionPendingExpiresAt < :nowEpoch) "
+                "AND attribute_not_exists(#unitId) AND attribute_not_exists(#unitCampaignId)"
+            ),
+            ExpressionAttributeNames={
+                "#campaignId": "campaignId",
+                "#deletionPending": "deletionPending",
+                "#deletionPendingExpiresAt": "deletionPendingExpiresAt",
+                "#unitId": "unitId",
+                "#unitCampaignId": "unitCampaignId",
+            },
+            ExpressionAttributeValues={":pending": token, ":expiresAt": expires_at, ":nowEpoch": now_epoch},
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            existing = _campaign_item_consistent(key)
+            if existing is None:
+                return False
+            raise _claim_conflict_error(key, existing) from exc
+        if is_transient_client_error(exc):
+            raise AppError(
+                ErrorCode.RESOURCE_BUSY, "Temporarily unable to claim campaigns for deletion. Please retry."
+            ) from exc
+        raise
+    return True
 
 
 def delete_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[str, Any]]) -> int:

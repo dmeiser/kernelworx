@@ -386,6 +386,32 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
     expect(mockClient.mutate).not.toHaveBeenCalled();
   });
 
+  test.each([
+    ['missing adminCount', { unitId: 'UNIT#u1', unitType: 'Pack', unitNumber: '559' }],
+    ['non-finite adminCount', { unitId: 'UNIT#u1', unitType: 'Pack', unitNumber: '559', adminCount: Number.NaN }],
+  ])('fails closed on a Unit with %s', async (_label, brokenUnit) => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([
+      { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
+    ] as never);
+    mockClient.query.mockResolvedValueOnce({
+      data: {
+        myUnits: {
+          items: [brokenUnit],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    });
+
+    const { result } = setup();
+    await act(async () => {
+      await result.current.startDeletion();
+    });
+
+    expect(result.current.step).toBe('error');
+    expect(result.current.error).toContain('without adminCount');
+    expect(mockClient.mutate).not.toHaveBeenCalled();
+  });
+
   test('deduplicates and caps sole-admin Unit names in the refusal message', async () => {
     vi.mocked(fetchAllMyProfiles).mockResolvedValue([
       { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
