@@ -4264,9 +4264,7 @@ def _pending_event_rows(unit_campaign_id: str, profile_ids: Iterable[str]) -> Li
     ]
 
 
-def _pending_candidate_profiles(
-    unit_campaign_id: str, campaign_id: str, profiles: Optional[set[str]]
-) -> set[str]:
+def _pending_candidate_profiles(unit_campaign_id: str, campaign_id: str, profiles: Optional[set[str]]) -> set[str]:
     if profiles is not None:
         return profiles
     return {
