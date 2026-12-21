@@ -839,3 +839,87 @@ def test_projections_default_a_missing_counter_to_zero_rather_than_raising() -> 
     )
     assert ssm.signup_summary_payload(thin, thin)["actualMinutes"] == 0
     assert ssm.signup_summary_payload(thin, thin)["signupVersion"] == 1
+
+
+def test_query_partition_prefix_rows_uses_consistent_read_and_optional_entity_type_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: List[tuple[Any, Dict[str, Any]]] = []
+    source_rows: List[Dict[str, Any]] = [
+        {"pk": "P#1", "sk": "X#1", "entityType": "Want"},
+        {"pk": "P#1", "sk": "X#2", "entityType": "Other"},
+        {"pk": "P#1", "sk": "X#3"},
+    ]
+
+    def fake_query_all_items(table: Any, query_kwargs: Dict[str, Any]) -> List[Dict[str, Any]]:
+        calls.append((table, query_kwargs))
+        return source_rows
+
+    monkeypatch.setattr(ssm, "query_all_items", fake_query_all_items)
+    fake_table = object()
+
+    unfiltered = ssm.query_partition_prefix_rows(fake_table, "P#1", "X#")
+    assert unfiltered == source_rows
+
+    filtered = ssm.query_partition_prefix_rows(fake_table, "P#1", "X#", entity_type="Want")
+    assert filtered == [{"pk": "P#1", "sk": "X#1", "entityType": "Want"}]
+    assert filtered[0] is not source_rows[0]
+
+    assert len(calls) == 2
+    for table, query_kwargs in calls:
+        assert table is fake_table
+        assert query_kwargs == {
+            "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
+            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
+            "ExpressionAttributeValues": {":pk": "P#1", ":prefix": "X#"},
+            "ConsistentRead": True,
+        }
+
+
+def test_event_sale_and_finalization_prefix_queries_preserve_filtering_and_ordering(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.utils import show_and_sell_finalization_models as ssfm
+    from src.utils import show_and_sell_sale_models as sssm
+
+    seen: List[tuple[str, str, str | None]] = []
+
+    def fake_helper(
+        table: Any,
+        pk: str,
+        sk_prefix: str,
+        *,
+        entity_type: str | None = None,
+    ) -> List[Dict[str, Any]]:
+        seen.append((pk, sk_prefix, entity_type))
+        if entity_type == sssm.SALE_ENTITY_TYPE:
+            return [{"sk": "SALE#1", "entityType": sssm.SALE_ENTITY_TYPE}]
+        if sk_prefix.startswith(f"{sssm.sale_sk('sale-1')}#"):
+            return [{"revision": 3}, {"revision": 1}, {"revision": 2}]
+        if sk_prefix == f"{ssm.WE_OWE_SK_PREFIX}#":
+            return [
+                {"sk": f"{ssm.WE_OWE_SK_PREFIX}#w1"},
+                {"sk": f"{ssm.WE_OWE_SK_PREFIX}#w1{ssm.WE_OWE_FULFILLMENT_SK_MARKER}f1"},
+            ]
+        if sk_prefix == f"{ssm.COMMITMENT_SK_PREFIX}#":
+            return [
+                {ssm.SHOW_AND_SELL_ID_ATTRIBUTE: EVENT_ID, "id": "keep"},
+                {ssm.SHOW_AND_SELL_ID_ATTRIBUTE: OTHER_EVENT_ID, "id": "drop"},
+            ]
+        if entity_type == ssfm.FINALIZATION_ENTITY_TYPE:
+            return [{"sk": f"{ssm.FINALIZATION_SK_PREFIX}#f1", "entityType": ssfm.FINALIZATION_ENTITY_TYPE}]
+        return []
+
+    monkeypatch.setattr(ssm, "query_partition_prefix_rows", fake_helper)
+    monkeypatch.setattr(sssm, "query_partition_prefix_rows", fake_helper)
+    monkeypatch.setattr(ssfm, "query_partition_prefix_rows", fake_helper)
+
+    assert [row["sk"] for row in ssm.event_we_owe_rows(EVENT_ID)] == [f"{ssm.WE_OWE_SK_PREFIX}#w1"]
+    assert [row["id"] for row in ssm.commitment_rows(PROFILE, EVENT_ID)] == ["keep"]
+    assert [row["revision"] for row in sssm.sale_revision_rows(EVENT_ID, "sale-1")] == [1, 2, 3]
+    assert sssm.event_sale_rows(EVENT_ID) == [{"sk": "SALE#1", "entityType": sssm.SALE_ENTITY_TYPE}]
+    assert ssfm.finalization_rows(EVENT_ID) == [
+        {"sk": f"{ssm.FINALIZATION_SK_PREFIX}#f1", "entityType": ssfm.FINALIZATION_ENTITY_TYPE}
+    ]
+    assert (ssm.show_and_sell_pk(EVENT_ID), f"{ssm.FINALIZATION_SK_PREFIX}#", ssfm.FINALIZATION_ENTITY_TYPE) in seen
+    assert (ssm.show_and_sell_pk(EVENT_ID), f"{ssm.SALE_SK_PREFIX}#", sssm.SALE_ENTITY_TYPE) in seen

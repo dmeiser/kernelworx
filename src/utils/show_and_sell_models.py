@@ -688,17 +688,32 @@ def event_allocations(event: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return [row for row in rows if row.get("entityType") == ALLOCATION_ENTITY_TYPE]
 
 
+def query_partition_prefix_rows(
+    table: Any,
+    pk: str,
+    sk_prefix: str,
+    *,
+    entity_type: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    rows = query_all_items(
+        table,
+        {
+            "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
+            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
+            "ExpressionAttributeValues": {":pk": pk, ":prefix": sk_prefix},
+            "ConsistentRead": True,
+        },
+    )
+    if entity_type is None:
+        return rows
+    return [dict(row) for row in rows if row.get("entityType") == entity_type]
+
+
 def _partition_rows(show_and_sell_id: str, sk_prefix: str) -> List[Dict[str, Any]]:
-    return list(
-        query_all_items(
-            tables.show_and_sells,
-            {
-                "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
-                "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-                "ExpressionAttributeValues": {":pk": show_and_sell_pk(show_and_sell_id), ":prefix": f"{sk_prefix}#"},
-                "ConsistentRead": True,
-            },
-        )
+    return query_partition_prefix_rows(
+        tables.show_and_sells,
+        show_and_sell_pk(show_and_sell_id),
+        f"{sk_prefix}#",
     )
 
 
@@ -719,36 +734,18 @@ def event_we_owe_rows(show_and_sell_id: str) -> List[Dict[str, Any]]:
 
 
 def we_owe_fulfillment_rows(show_and_sell_id: str, we_owe_id: str) -> List[Dict[str, Any]]:
-    return list(
-        query_all_items(
-            tables.show_and_sells,
-            {
-                "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
-                "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-                "ExpressionAttributeValues": {
-                    ":pk": show_and_sell_pk(show_and_sell_id),
-                    ":prefix": f"{WE_OWE_SK_PREFIX}#{we_owe_id}{WE_OWE_FULFILLMENT_SK_MARKER}",
-                },
-                "ConsistentRead": True,
-            },
-        )
+    return query_partition_prefix_rows(
+        tables.show_and_sells,
+        show_and_sell_pk(show_and_sell_id),
+        f"{WE_OWE_SK_PREFIX}#{we_owe_id}{WE_OWE_FULFILLMENT_SK_MARKER}",
     )
 
 
 def commitment_rows(profile_id: str, show_and_sell_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    rows = list(
-        query_all_items(
-            tables.unit_campaigns,
-            {
-                "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
-                "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-                "ExpressionAttributeValues": {
-                    ":pk": commitment_pk(profile_id),
-                    ":prefix": f"{COMMITMENT_SK_PREFIX}#",
-                },
-                "ConsistentRead": True,
-            },
-        )
+    rows = query_partition_prefix_rows(
+        tables.unit_campaigns,
+        commitment_pk(profile_id),
+        f"{COMMITMENT_SK_PREFIX}#",
     )
     if show_and_sell_id is not None:
         rows = [row for row in rows if str(row.get(SHOW_AND_SELL_ID_ATTRIBUTE) or "") == show_and_sell_id]
