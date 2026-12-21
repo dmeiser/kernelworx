@@ -979,6 +979,52 @@ def test_sweep_does_not_blame_catalogs_when_unit_campaign_delete_is_denied(mod: 
     assert len(d.tables["kernelworx-unit-campaigns-ue1-dev"]) == 1
 
 
+def test_sweep_prints_each_catalog_blocked_line_once_across_multiple_rows(mod: ModuleType) -> None:
+    second_row = _item(
+        pk=f"UNIT_CAMPAIGN#{_OTHER_UC}",
+        sk="METADATA",
+        catalogId="CATALOG#lane",
+        createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+    )
+    d = CatalogClaimDynamo(
+        {"kernelworx-unit-campaigns-ue1-dev": [_campaign_metadata_row(), second_row]},
+        {"catalogId": {"S": "CATALOG#lane"}, "unitCampaignCount": {"N": "2"}},
+    )
+    d.get_item_error = _access_denied_client_error("GetItem", "dynamodb:GetItem", "kernelworx-catalogs-ue1-dev")
+    tokens, problems = mod.parse_lane_tokens([f"unit-campaign={_LANE_UC}", f"unit-campaign={_OTHER_UC}"])
+    assert not problems
+    out = io.StringIO()
+
+    code = mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out)
+    text = out.getvalue()
+
+    assert code == 1
+    assert text.count("BLOCKED kernelworx-catalogs-ue1-dev: dynamodb:GetItem is not granted to this identity") == 1
+    assert text.count("kept as residue (kernelworx-catalogs-ue1-dev denied dynamodb:GetItem;") == 2
+    assert len(d.tables["kernelworx-unit-campaigns-ue1-dev"]) == 2
+
+
+def test_down_reports_catalog_access_denied_by_action_and_keeps_row_as_residue(mod: ModuleType) -> None:
+    users = _fixture_users(mod)
+    users[0]["sub"] = _ADMIN_SUB
+    c = StubCognito(users=users)
+    d = CatalogClaimDynamo(
+        {"kernelworx-unit-campaigns-ue1-dev": [_campaign_metadata_row()]},
+        {"catalogId": {"S": "CATALOG#lane"}, "unitCampaignCount": {"N": "1"}},
+    )
+    d.get_item_error = _access_denied_client_error("GetItem", "dynamodb:GetItem", "kernelworx-catalogs-ue1-dev")
+    out = io.StringIO()
+
+    code = mod.apply_down(c, d, assume_yes=True, out=out, secrets_file="does-not-exist.json")
+    text = out.getvalue()
+
+    assert code == 1
+    assert "BLOCKED kernelworx-catalogs-ue1-dev: dynamodb:GetItem is not granted to this identity" in text
+    assert "kept as residue (kernelworx-catalogs-ue1-dev denied dynamodb:GetItem; catalog claim not released)" in text
+    assert "_CatalogClaimDenied" not in text
+    assert len(d.tables["kernelworx-unit-campaigns-ue1-dev"]) == 1
+
+
 def test_catalog_metadata_pks_paginates_consistently(mod: ModuleType) -> None:
     calls: List[Dict[str, Any]] = []
 

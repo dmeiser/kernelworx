@@ -665,6 +665,7 @@ def apply_down(
             return 1
 
     row_failures = 0
+    blocked_catalog: list[str] = []
     catalog_rows: dict[str, list[str]] = {}
     for label, key, key_doc, _reason in rows:
         table = TABLES[label][0]
@@ -674,6 +675,18 @@ def apply_down(
             else:
                 d.delete_item(TableName=table, Key={k: {"S": v} for k, v in key_doc.items()})
             print(f"  deleted row  {label:<14} {key}", file=out)
+        except _CatalogClaimDenied as exc:
+            row_failures += 1
+            action = _denied_action(exc.cause)
+            blocked_line = _blocked_line(CATALOGS_TABLE, exc.cause)
+            if blocked_line not in blocked_catalog:
+                blocked_catalog.append(blocked_line)
+                print(f"  {blocked_line}", file=out)
+            print(
+                f"  FAILED row   {label:<14} {key}  "
+                f"kept as residue ({CATALOGS_TABLE} denied {action}; catalog claim not released)",
+                file=out,
+            )
         except Exception as exc:  # noqa: BLE001 - report and keep sweeping; never abort mid-table
             row_failures += 1
             print(f"  FAILED row   {label:<14} {key}  {type(exc).__name__}", file=out)
@@ -883,7 +896,7 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
             if blocked_line not in blocked_catalog:
                 blocked_catalog.append(blocked_line)
                 denied_catalog.append(f"{CATALOGS_TABLE}: {action}")
-            print(f"  {blocked_line}", file=out)
+                print(f"  {blocked_line}", file=out)
             print(
                 f"  FAILED row   {label:<18} {key}  "
                 f"kept as residue ({CATALOGS_TABLE} denied {action}; catalog claim not released)",
