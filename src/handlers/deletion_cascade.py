@@ -118,9 +118,7 @@ def _claim_loaded(
     return claimed
 
 
-def _require_claimed_snapshot(
-    already_checked: bool, claimed_campaigns: dict[str, list[Dict[str, Any]]] | None
-) -> None:
+def _require_claimed_snapshot(already_checked: bool, claimed_campaigns: dict[str, list[Dict[str, Any]]] | None) -> None:
     if already_checked and claimed_campaigns is None:
         raise AppError(
             ErrorCode.INTERNAL_ERROR,

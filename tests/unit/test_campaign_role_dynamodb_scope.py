@@ -237,7 +237,7 @@ class TestDeleteCampaignOrdersScope:
             {"arguments": {"campaignId": CAMPAIGN_ID}, "identity": {"sub": OWNER_SUB}}, lambda_context
         )
 
-        assert result == {"deletedCount": 3}
+        assert result["deletedCount"] == 3 and result["claimToken"]
         assert ("TransactWriteItems", ORDERS_TABLE) in dynamodb_calls.calls
         assert ("TransactWriteItems", ORDER_FULFILLMENTS_TABLE) in dynamodb_calls.calls
         assert ("DeleteItem", ORDERS_TABLE) in dynamodb_calls.calls
@@ -292,7 +292,7 @@ class TestDeleteCampaignOrdersScope:
             {"arguments": {"campaignId": CAMPAIGN_ID}, "identity": {"sub": OWNER_SUB}}, lambda_context
         )
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
         assert ("TransactWriteItems", UNIT_CAMPAIGNS_TABLE) in dynamodb_calls.calls
         assert_within_campaign_role_scope(dynamodb_calls.calls)
         assert (
@@ -318,7 +318,7 @@ class TestDeleteCampaignOrdersScope:
             {"arguments": {"campaignId": CAMPAIGN_ID}, "identity": {"sub": FRIEND_SUB}}, lambda_context
         )
 
-        assert result == {"deletedCount": 3}
+        assert result["deletedCount"] == 3 and result["claimToken"]
         assert ("GetItem", SHARES_TABLE) in dynamodb_calls.calls
         assert_within_campaign_role_scope(dynamodb_calls.calls)
         assert order_fulfillments_table.scan()["Items"] == []
