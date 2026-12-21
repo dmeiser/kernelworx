@@ -758,7 +758,7 @@ def read_inventory_product_rows(unit_campaign_id: str, product_id: str) -> List[
                 "ExpressionAttributeValues": {
                     ":pk": inventory_pk(unit_campaign_id),
                     ":start": f"{prefix}{BALANCE_SK_SUFFIX}",
-                    ":end": f"{prefix}{ALLOCATION_SK_MARKER}#\uffff",
+                    ":end": f"{prefix}{ALLOCATION_SK_MARKER}$",
                     ":balance": BALANCE_ENTITY_TYPE,
                     ":allocation": ALLOCATION_ENTITY_TYPE,
                     ":custody": CUSTODY_ENTITY_TYPE,
@@ -808,14 +808,43 @@ def _read_event_allocation(unit_campaign_id: str, product_id: str, show_and_sell
     return cast(Optional[Dict[str, Any]], dict(item) if isinstance(item, dict) else None)
 
 
+def _custody_by_profile_index(unit_campaign_id: str, profile_id: str) -> List[Dict[str, Any]]:
+    return list(
+        query_all_items(
+            tables.inventory,
+            {
+                "IndexName": "profileId-unitCampaignId-index",
+                "KeyConditionExpression": "#profileId = :profileId and #unitCampaignId = :unitCampaignId",
+                "FilterExpression": "#entityType = :custodyType",
+                "ExpressionAttributeNames": {
+                    "#profileId": PROFILE_ID_ATTRIBUTE,
+                    "#unitCampaignId": UNIT_CAMPAIGN_ID_ATTRIBUTE,
+                    "#entityType": ENTITY_TYPE_ATTRIBUTE,
+                },
+                "ExpressionAttributeValues": {
+                    ":profileId": normalize_inventory_id(profile_id, PROFILE_ID_ATTRIBUTE),
+                    ":unitCampaignId": normalize_inventory_id(unit_campaign_id, UNIT_CAMPAIGN_ID_ATTRIBUTE),
+                    ":custodyType": CUSTODY_ENTITY_TYPE,
+                },
+            },
+        )
+    )
+
+
 def campaign_custody_rows(
-    unit_campaign_id: str, *, profile_id: Optional[str] = None, product_id: Optional[str] = None
+    unit_campaign_id: str,
+    *,
+    profile_id: Optional[str] = None,
+    product_id: Optional[str] = None,
+    consistent: bool = True,
 ) -> List[Dict[str, Any]]:
     if product_id is not None and profile_id is not None:
         item = read_scout_custody(unit_campaign_id, product_id, profile_id)
         if item is None or item.get(ENTITY_TYPE_ATTRIBUTE) != CUSTODY_ENTITY_TYPE:
             return []
         return [item]
+    if not consistent and profile_id is not None and product_id is None:
+        return _custody_by_profile_index(unit_campaign_id, profile_id)
     names: Dict[str, str] = {"#pk": "pk", "#entityType": ENTITY_TYPE_ATTRIBUTE}
     values: Dict[str, Any] = {":pk": inventory_pk(unit_campaign_id), ":custodyType": CUSTODY_ENTITY_TYPE}
     filters: List[str] = ["#entityType = :custodyType"]

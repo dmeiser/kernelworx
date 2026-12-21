@@ -278,6 +278,18 @@ def test_position_reads_bound_sort_key_range_and_exclude_movements(inventory_tab
             now_iso=NOW,
         )
     )
+    emoji_event = "\U0001f600-emoji-event"
+    tables.inventory.put_item(
+        Item=inv.build_event_inventory_allocation_item(
+            unit_campaign_id=CAMPAIGN,
+            product_id=PRODUCT,
+            show_and_sell_id=emoji_event,
+            start_at=NOW,
+            end_at=LATER,
+            allocated_qty=1,
+            now_iso=NOW,
+        )
+    )
     for index in range(10):
         tables.inventory.put_item(Item=_movement(PRODUCT, f"mov-bulk-{index}", f"2026-11-07T08:{index:02d}:00+00:00"))
 
@@ -296,6 +308,7 @@ def test_position_reads_bound_sort_key_range_and_exclude_movements(inventory_tab
         inv.CUSTODY_ENTITY_TYPE,
         inv.ALLOCATION_ENTITY_TYPE,
     }
+    assert any(row.get(inv.SHOW_AND_SELL_ID_ATTRIBUTE) == emoji_event for row in rows)
     product_query = captured[-1]
     assert product_query["KeyConditionExpression"] == "#pk = :pk and #sk BETWEEN :start and :end"
     assert product_query["ExpressionAttributeValues"][":end"] < inv.product_movement_prefix(PRODUCT)
@@ -337,6 +350,7 @@ def test_custody_and_allocation_reads_use_exact_keys_and_prefixes(inventory_tabl
     assert inv.campaign_custody_rows(CAMPAIGN, profile_id="PROFILE#missing", product_id=PRODUCT) == []
     assert [r["profileId"] for r in inv.campaign_custody_rows(CAMPAIGN, product_id=PRODUCT)] == [SCOUT]
     assert [r["profileId"] for r in inv.campaign_custody_rows(CAMPAIGN, profile_id=SCOUT)] == [SCOUT]
+    assert [r["profileId"] for r in inv.campaign_custody_rows(CAMPAIGN, profile_id=SCOUT, consistent=False)] == [SCOUT]
 
     assert [
         r["showAndSellId"]

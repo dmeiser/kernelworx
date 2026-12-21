@@ -169,7 +169,9 @@ def _my_scout_custody(event: Dict[str, Any], caller_id: str) -> List[Dict[str, A
         unit_auth.require_unit_admin(caller_id, str(campaign["unitId"]))
     except AppError:
         require_profile_access(caller_id, profile_id, "READ")
-    rows = inventory_models.campaign_custody_rows(str(campaign["unitCampaignId"]), profile_id=profile_id)
+    rows = inventory_models.campaign_custody_rows(
+        str(campaign["unitCampaignId"]), profile_id=profile_id, consistent=False
+    )
     return [_custody_payload(row) for row in rows]
 
 
