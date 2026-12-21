@@ -177,7 +177,7 @@ function getErrorDetails(error: ApolloLikeError | unknown): Record<string, unkno
   return undefined;
 }
 
-export const AUTHORIZED_SUBCODES: Record<string, ReadonlyArray<string>> = {
+const AUTHORIZED_SUBCODES: Record<string, ReadonlyArray<string>> = {
   CONFLICT: ['OPERATION_TOO_LARGE', 'DUPLICATE_PAYMENT_METHOD_NAME', 'PAYMENT_METHOD_LIMIT_REACHED'],
   INVALID_INPUT: ['DUPLICATE_UNIT_METADATA'],
 };

@@ -1,4 +1,4 @@
-import { AUTHORIZED_SUBCODES, getErrorCode, getErrorMessage, getErrorSubcode } from './api-utils';
+import { getErrorCode, getErrorMessage, getErrorSubcode } from './api-utils';
 import { claimNextCursor } from './paginationCursor';
 import type { GqlUnit } from '../types/graphql-generated';
 
@@ -62,9 +62,10 @@ export function isPaymentMethodTakenError(error: unknown): boolean {
   );
 }
 
-const TAKEN_SUBCODES: ReadonlyArray<string> = (AUTHORIZED_SUBCODES['CONFLICT'] ?? []).filter(
-  (subcode) => subcode !== 'OPERATION_TOO_LARGE',
-);
+const TAKEN_SUBCODES: ReadonlyArray<string> = [
+  'DUPLICATE_PAYMENT_METHOD_NAME',
+  'PAYMENT_METHOD_LIMIT_REACHED',
+];
 
 const TAKEN_SENTENCE = /already has (a payment method|\d+ active payment methods)/i;
 
