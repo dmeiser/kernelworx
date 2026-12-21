@@ -47,8 +47,11 @@ import {
   type LegacyOrderRow,
 } from '../lib/legacyReportLoader';
 import { assertLegacyCampaignsReadable } from '../lib/legacyCampaignRecheck';
+import { OversizeNotice } from '../components/ReportTable';
+import { ReportBudgetError, reportBudgetMessage } from '../lib/reportModel';
 import {
   CAMPAIGN_ORDER_LEADING,
+  campaignOrderScreenBudget,
   campaignOrderScreenQuantity,
   campaignOrderScreenTotal,
   campaignOrderTable,
@@ -172,6 +175,17 @@ const OrderTableContent: React.FC<{
     );
   }
 
+  const budget = campaignOrderScreenBudget(table);
+  if (budget.exceeded) {
+    return (
+      <OversizeNotice
+        caption="Campaign orders"
+        testId="campaign-orders"
+        message={reportBudgetMessage(budget, 'table')}
+      />
+    );
+  }
+
   return (
     <TableContainer sx={{ overflowX: 'auto' }}>
       <Table size="small">
@@ -236,10 +250,29 @@ const DownloadButtons: React.FC<{ orders: LegacyOrder[]; campaignId: string }> =
     try {
       await downloadCampaignOrderWorkbook(orders, campaignId);
     } catch (err) {
+      if (err instanceof ReportBudgetError) {
+        showSnackbar(err.message);
+        return;
+      }
       if (import.meta.env.DEV) {
         console.error('Failed to download XLSX:', err);
       }
       showSnackbar('Failed to download Excel file. Please try again.');
+    }
+  };
+
+  const handleDownloadCsv = () => {
+    try {
+      downloadCampaignOrderCsv(orders, campaignId);
+    } catch (err) {
+      if (err instanceof ReportBudgetError) {
+        showSnackbar(err.message);
+        return;
+      }
+      if (import.meta.env.DEV) {
+        console.error('Failed to download CSV:', err);
+      }
+      showSnackbar('Failed to download CSV file. Please try again.');
     }
   };
 
@@ -248,7 +281,7 @@ const DownloadButtons: React.FC<{ orders: LegacyOrder[]; campaignId: string }> =
       <Button
         size="small"
         startIcon={<DownloadIcon />}
-        onClick={() => downloadCampaignOrderCsv(orders, campaignId)}
+        onClick={handleDownloadCsv}
         variant="outlined"
       >
         CSV

@@ -394,11 +394,15 @@ export interface ReportDimensions {
   cells: number;
 }
 
+export function measureReportDimensions(dimensions: ReportDimensions): ReportBudgetResult {
+  return evaluateBudget(dimensions.tableCount, dimensions.rows, dimensions.columns, dimensions.cells);
+}
+
 export function assertReportDimensionsWithinBudget(
   dimensions: ReportDimensions,
   surface: ReportBudgetSurface,
 ): void {
-  const budget = evaluateBudget(dimensions.tableCount, dimensions.rows, dimensions.columns, dimensions.cells);
+  const budget = measureReportDimensions(dimensions);
   if (budget.exceeded) {
     throw new ReportBudgetError(budget, reportBudgetMessage(budget, surface));
   }

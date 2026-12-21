@@ -175,6 +175,39 @@ describe('WEB-MIG-02: ReportsPage reads every order page and writes the same fil
     expect(screen.queryByRole('button', { name: 'XLSX' })).not.toBeInTheDocument();
   });
 
+  it('refuses an oversize campaign on screen and on both downloads, with guidance and no cells mounted', async () => {
+    const names = captureDownloads();
+    const oversizedClient = {
+      query: async (request: { query: Parameters<typeof operationOf>[0] }) => {
+        const name = operationOf(request.query);
+        if (name === 'GetCampaignAccess') return campaignAccessAnswer();
+        const first = reportsOrdersByPage[0][0];
+        const orders = Array.from({ length: 10_000 }, (_, index) => ({
+          ...first,
+          orderId: `ORDER#big-${String(index)}`,
+        }));
+        return { data: { listOrdersByCampaign: { orders, nextToken: null } } };
+      },
+    };
+    renderPage(oversizedClient);
+
+    const notice = await screen.findByTestId('campaign-orders-oversize');
+    expect(notice).toHaveTextContent(/cells exceed the 50,000-cell limit/);
+    expect(notice).toHaveTextContent(/Narrow the available filters or reduce the selected scope/);
+    expect(screen.queryAllByRole('columnheader')).toHaveLength(0);
+    expect(screen.queryByText('Nina Park')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'CSV' }));
+    expect(await screen.findByText(/too large to export as CSV/)).toBeInTheDocument();
+    expect(screen.queryByText(/Failed to download/)).not.toBeInTheDocument();
+    expect(names).toHaveLength(0);
+
+    await userEvent.click(screen.getByRole('button', { name: 'XLSX' }));
+    expect(await screen.findByText(/too large to export as a spreadsheet/)).toBeInTheDocument();
+    expect(screen.queryByText(/Failed to download Excel/)).not.toBeInTheDocument();
+    expect(names).toHaveLength(0);
+  });
+
   it('downloads both files, named as the shipped writers named them', async () => {
     const names = captureDownloads();
     const asked: Asked[] = [];

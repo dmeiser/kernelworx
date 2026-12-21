@@ -35,7 +35,12 @@
 import { formatCurrency, formatPhoneNumber } from './api-utils';
 import { LEGACY_CAMPAIGN_EXPORT_MANIFEST } from './legacyParityManifest';
 import { downloadBlob, sanitizeReportValue } from './reportExport';
-import { assertReportDimensionsWithinBudget, type ReportBudgetSurface } from './reportModel';
+import {
+  assertReportDimensionsWithinBudget,
+  measureReportDimensions,
+  type ReportBudgetResult,
+  type ReportBudgetSurface,
+} from './reportModel';
 import { keyedTotals, type LegacyAddress, type LegacyOrder } from './legacyReportLoader';
 import { legacyDollars } from './legacyUnitSummary';
 
@@ -169,6 +174,16 @@ function rowViewOf(order: LegacyOrder, productNames: readonly string[]): Campaig
 /** Every cell is quoted, and an embedded quote is doubled — as the file always was. */
 function escapeCsvCell(value: string | number): string {
   return `"${String(value).replace(/"/g, '""')}"`;
+}
+
+export function campaignOrderScreenBudget(table: CampaignOrderTable): ReportBudgetResult {
+  const columns = table.screenHeader.length;
+  return measureReportDimensions({
+    tableCount: 1,
+    rows: table.views.length,
+    columns,
+    cells: (table.views.length + 1) * columns,
+  });
 }
 
 function assertCampaignOrderWithinBudget(
