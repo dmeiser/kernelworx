@@ -73,9 +73,10 @@ describe('ReportTable', () => {
     expect(container.querySelectorAll('td')).toHaveLength(0);
   });
 
-  it('refuses a 0-column table and a table exceeding the column limit', () => {
+  it('handles a 0-column table safely and refuses a table exceeding the column limit', () => {
     const emptyCols = render(<ReportTable table={makeTable(1, 0)} testId="empty" caption="Empty cols" />);
-    expect(screen.getByTestId('empty-oversize')).toHaveTextContent('contains a table with no columns');
+    expect(screen.getByTestId('empty-table')).toBeInTheDocument();
+    expect(emptyCols.container.querySelectorAll('td')).toHaveLength(0);
     emptyCols.unmount();
 
     const wide = render(

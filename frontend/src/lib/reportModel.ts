@@ -250,7 +250,7 @@ export const REPORT_MAX_COLUMNS = 100;
 export const REPORT_MAX_CELLS = 50_000;
 export const REPORT_NARROWING_GUIDANCE = 'Narrow the available filters or reduce the selected scope, then try again.';
 
-export type ReportBudgetLimit = 'rows' | 'columns' | 'cells' | 'empty-columns';
+export type ReportBudgetLimit = 'rows' | 'columns' | 'cells';
 export type ReportBudgetSurface = 'table' | 'workbook' | 'csv' | 'print';
 
 export interface ReportBudgetResult {
@@ -282,10 +282,8 @@ function evaluateBudget(
   rows: number,
   columns: number,
   cells: number,
-  hasEmptyColumns: boolean,
 ): ReportBudgetResult {
   const reasons: ReportBudgetLimit[] = [];
-  if (hasEmptyColumns) reasons.push('empty-columns');
   if (cells > REPORT_MAX_CELLS) reasons.push('cells');
   if (rows > REPORT_MAX_ROWS) reasons.push('rows');
   if (columns > REPORT_MAX_COLUMNS) reasons.push('columns');
@@ -295,7 +293,7 @@ function evaluateBudget(
 export function measureReportTable(table: ReportTable): ReportBudgetResult {
   const rows = table.rows.length;
   const columns = table.columns.length;
-  return evaluateBudget(1, rows, columns, tableCellCount(table), columns === 0);
+  return evaluateBudget(1, rows, columns, tableCellCount(table));
 }
 
 export function measureReportDataset(subject: ReportEnvelope | ReportDataset): ReportBudgetResult {
@@ -303,15 +301,13 @@ export function measureReportDataset(subject: ReportEnvelope | ReportDataset): R
   let rows = 0;
   let columns = 0;
   let cells = 0;
-  let hasEmptyColumns = false;
   for (const section of tables) {
     const tableColumns = section.table.columns.length;
-    if (tableColumns === 0) hasEmptyColumns = true;
     rows += section.table.rows.length;
     columns = Math.max(columns, tableColumns);
     cells += tableCellCount(section.table);
   }
-  return evaluateBudget(tables.length, rows, columns, cells, hasEmptyColumns);
+  return evaluateBudget(tables.length, rows, columns, cells);
 }
 
 const BUDGET_SURFACE_VERBS: Readonly<Record<ReportBudgetSurface, string>> = {
@@ -330,7 +326,6 @@ function exceedVerb(value: number): string {
 }
 
 function limitDetail(reason: ReportBudgetLimit, budget: ReportBudgetResult): string {
-  if (reason === 'empty-columns') return 'contains a table with no columns';
   if (reason === 'cells') {
     return `${countWord(budget.cells, 'cell')} ${exceedVerb(budget.cells)} the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`;
   }
