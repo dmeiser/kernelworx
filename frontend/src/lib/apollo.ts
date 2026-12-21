@@ -127,7 +127,7 @@ const processNetworkError = (networkError: ErrorLike, operationName: string | un
 
 const operationAbortSignal = (operation: Operation): AbortSignal | undefined => {
   if (typeof operation.getContext !== 'function') return undefined;
-  const fetchOptions = operation.getContext().fetchOptions as { signal?: AbortSignal } | undefined;
+  const fetchOptions = operation.getContext()?.fetchOptions as { signal?: AbortSignal } | undefined;
   return fetchOptions ? fetchOptions.signal : undefined;
 };
 
