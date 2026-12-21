@@ -554,13 +554,50 @@ def _assert_no_unit_orders_or_fulfillments(campaign_id: str) -> None:
             _refuse_campaign_delete("a Unit-linked OrderFulfillment still references it.")
 
 
-def _campaign_claim_and_cleanup_actions(
+def _inert_membership_condition(campaign_id: str, membership: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "TableName": tables.unit_campaigns.table_name,
+        "Key": wire_key({"pk": membership["pk"], "sk": membership["sk"]}),
+        "ConditionExpression": "#status = :removed AND #version = :version AND #campaignId = :campaign_id",
+        "ExpressionAttributeNames": {
+            "#status": "status",
+            "#version": "version",
+            "#campaignId": "campaignId",
+        },
+        "ExpressionAttributeValues": {
+            ":removed": wire_value(unit_campaign_models.MEMBERSHIP_STATUS_REMOVED),
+            ":version": wire_value(int(membership["version"])),
+            ":campaign_id": wire_value(campaign_id),
+        },
+    }
+
+
+def _guard_condition(campaign_id: str, guard: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if guard is not None:
+        return {
+            "TableName": tables.unit_campaigns.table_name,
+            "Key": wire_key(unit_campaign_models.guard_key(campaign_id)),
+            "ConditionExpression": "attribute_not_exists(#active) AND #version = :guard_version",
+            "ExpressionAttributeNames": {"#active": "activeUnitCampaignId", "#version": "membershipVersion"},
+            "ExpressionAttributeValues": {
+                ":guard_version": wire_value(int(guard.get("membershipVersion", 1))),
+            },
+        }
+    return {
+        "TableName": tables.unit_campaigns.table_name,
+        "Key": wire_key(unit_campaign_models.guard_key(campaign_id)),
+        "ConditionExpression": "attribute_not_exists(#pk)",
+        "ExpressionAttributeNames": {"#pk": "pk"},
+    }
+
+
+def _campaign_claim_actions(
     campaign_id: str,
     profile_id: str,
     inert_memberships: List[Dict[str, Any]],
     guard: Optional[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """Build the conditional TransactWriteItems claiming deletionPending and cleaning inert rows."""
+    """Build Phase 1 TransactWriteItems: claim deletionPending while preserving membership/guard rows."""
     actions: List[Dict[str, Any]] = [
         {
             "Update": {
@@ -577,62 +614,47 @@ def _campaign_claim_and_cleanup_actions(
         }
     ]
     for membership in inert_memberships:
-        actions.append(
-            {
-                "Delete": {
-                    "TableName": tables.unit_campaigns.table_name,
-                    "Key": wire_key({"pk": membership["pk"], "sk": membership["sk"]}),
-                    "ConditionExpression": "#status = :removed AND #version = :version AND #campaignId = :campaign_id",
-                    "ExpressionAttributeNames": {
-                        "#status": "status",
-                        "#version": "version",
-                        "#campaignId": "campaignId",
-                    },
-                    "ExpressionAttributeValues": {
-                        ":removed": wire_value(unit_campaign_models.MEMBERSHIP_STATUS_REMOVED),
-                        ":version": wire_value(int(membership["version"])),
-                        ":campaign_id": wire_value(campaign_id),
-                    },
-                }
-            }
-        )
-    if guard is not None:
-        actions.append(
-            {
-                "Delete": {
-                    "TableName": tables.unit_campaigns.table_name,
-                    "Key": wire_key(unit_campaign_models.guard_key(campaign_id)),
-                    "ConditionExpression": "attribute_not_exists(#active) AND #version = :guard_version",
-                    "ExpressionAttributeNames": {"#active": "activeUnitCampaignId", "#version": "membershipVersion"},
-                    "ExpressionAttributeValues": {
-                        ":guard_version": wire_value(int(guard.get("membershipVersion", 1))),
-                    },
-                }
-            }
-        )
-    else:
-        actions.append(
-            {
-                "ConditionCheck": {
-                    "TableName": tables.unit_campaigns.table_name,
-                    "Key": wire_key(unit_campaign_models.guard_key(campaign_id)),
-                    "ConditionExpression": "attribute_not_exists(#pk)",
-                    "ExpressionAttributeNames": {"#pk": "pk"},
-                }
-            }
-        )
+        actions.append({"ConditionCheck": _inert_membership_condition(campaign_id, membership)})
+    actions.append({"ConditionCheck": _guard_condition(campaign_id, guard)})
     return actions
 
 
-def preflight_campaign_unit_dependencies(campaign: Dict[str, Any], campaign_id: str, profile_id: str) -> None:
-    """Enforce impact doc §7.2 before any Order or Campaign row is deleted.
+def _inert_delete_actions(
+    campaign_id: str,
+    inert_memberships: List[Dict[str, Any]],
+    guard: Optional[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Build Phase 3 TransactWriteItems: delete inert memberships and released guard after Orders are gone."""
+    actions: List[Dict[str, Any]] = [
+        {"Delete": _inert_membership_condition(campaign_id, membership)} for membership in inert_memberships
+    ]
+    if guard is not None:
+        actions.append({"Delete": _guard_condition(campaign_id, guard)})
+    return actions
 
-    An ACTIVE membership, active join guard, commitment/signup/work, non-zero
-    custody, credit history, or Unit-linked Order/fulfillment refuses the delete
-    with ``CONFLICT`` and removes nothing. When deletable, a single conditional
-    transaction claims ``deletionPending = true`` on the Campaign (blocking any
-    concurrent ``joinUnitCampaign``) and removes any inert (``REMOVED``)
-    membership and released guard (or asserts no guard exists).
+
+def _execute_unit_transaction(actions: List[Dict[str, Any]], *, oversized_message: str) -> None:
+    if len(actions) > MAX_TRANSACTION_ACTIONS:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            oversized_message,
+            details={"subcode": ErrorCode.OPERATION_TOO_LARGE},
+        )
+    try:
+        get_dynamodb_client().transact_write_items(TransactItems=actions)
+    except botocore.exceptions.ClientError as exc:
+        raise classify_transaction_error(exc, operation="deleteCampaign") from exc
+
+
+def preflight_campaign_unit_dependencies(
+    campaign: Dict[str, Any], campaign_id: str, profile_id: str
+) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], Set[str]]:
+    """Enforce impact doc §7.2 and claim ``deletionPending`` before any Order is deleted.
+
+    Phase 1 preserves inert membership and guard rows (``ConditionCheck`` only) so
+    that if Order deletion fails or times out, a retry still discovers the full
+    Unit Campaign scope. Returns ``(inert_memberships, guard, unit_campaign_ids)``
+    for Phase 3 cleanup after ``delete_orders_for_campaign`` completes.
     """
     guard = unit_campaign_models.read_membership_guard(campaign_id)
     active_unit_campaign_id = unit_campaign_models.guard_active_unit_campaign_id(guard)
@@ -648,8 +670,6 @@ def preflight_campaign_unit_dependencies(campaign: Dict[str, Any], campaign_id: 
         if membership.get("status") != unit_campaign_models.MEMBERSHIP_STATUS_REMOVED:
             _refuse_campaign_delete(f"Scout Campaign is still active on Unit Campaign {unit_campaign_id}.")
         inert_memberships.append(membership)
-    # On retry after a prior claim deleted the inert membership rows, the
-    # legacy unitCampaignId link keeps that Unit Campaign in scope for checks.
     legacy_unit_campaign_id = campaign.get("unitCampaignId")
     if legacy_unit_campaign_id:
         unit_campaign_ids.add(str(legacy_unit_campaign_id))
@@ -658,17 +678,30 @@ def preflight_campaign_unit_dependencies(campaign: Dict[str, Any], campaign_id: 
     _assert_no_custody_or_totals(campaign_id, profile_id, unit_campaign_ids)
     _assert_no_unit_orders_or_fulfillments(campaign_id)
 
-    actions = _campaign_claim_and_cleanup_actions(campaign_id, profile_id, inert_memberships, guard)
-    if len(actions) > MAX_TRANSACTION_ACTIONS:
-        raise AppError(
-            ErrorCode.CONFLICT,
-            "This Campaign has too many inert Unit Campaign memberships to delete in one atomic write.",
-            details={"subcode": ErrorCode.OPERATION_TOO_LARGE},
+    claim_actions = _campaign_claim_actions(campaign_id, profile_id, inert_memberships, guard)
+    _execute_unit_transaction(
+        claim_actions,
+        oversized_message="This Campaign has too many inert Unit Campaign memberships to claim in one atomic write.",
+    )
+    return inert_memberships, guard, unit_campaign_ids
+
+
+def _cleanup_inert_unit_records(
+    campaign_id: str,
+    profile_id: str,
+    inert_memberships: List[Dict[str, Any]],
+    guard: Optional[Dict[str, Any]],
+    unit_campaign_ids: Set[str],
+) -> None:
+    """Phase 3: re-verify dependents after Order deletion, then delete inert membership + guard rows."""
+    _assert_no_commitments_or_credit(campaign_id, profile_id, unit_campaign_ids)
+    _assert_no_custody_or_totals(campaign_id, profile_id, unit_campaign_ids)
+    cleanup_actions = _inert_delete_actions(campaign_id, inert_memberships, guard)
+    if cleanup_actions:
+        _execute_unit_transaction(
+            cleanup_actions,
+            oversized_message="This Campaign has too many inert Unit Campaign memberships to delete in one atomic write.",
         )
-    try:
-        get_dynamodb_client().transact_write_items(TransactItems=actions)
-    except botocore.exceptions.ClientError as exc:
-        raise classify_transaction_error(exc, operation="deleteCampaign") from exc
 
 
 @with_error_handling(error_message="Failed to delete campaign orders")
@@ -698,6 +731,10 @@ def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any
     if not consistent_campaign:
         raise AppError(ErrorCode.NOT_FOUND, f"Campaign {campaign_id_arg} not found")
 
-    preflight_campaign_unit_dependencies(consistent_campaign, db_campaign_id, str(profile_id))
+    inert_memberships, guard, unit_campaign_ids = preflight_campaign_unit_dependencies(
+        consistent_campaign, db_campaign_id, str(profile_id)
+    )
+    _assert_no_unit_orders_or_fulfillments(db_campaign_id)
     deleted_count = delete_orders_for_campaign(db_campaign_id)
+    _cleanup_inert_unit_records(db_campaign_id, str(profile_id), inert_memberships, guard, unit_campaign_ids)
     return {"deletedCount": deleted_count}

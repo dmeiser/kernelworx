@@ -2182,7 +2182,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
     ) -> None:
         self._seed_campaign(profiles_table, campaigns_table, orders_table)
         fake_actions = [{"Delete": {}} for _ in range(100)]
-        with patch("src.handlers.campaign_operations._campaign_claim_and_cleanup_actions", return_value=fake_actions):
+        with patch("src.handlers.campaign_operations._campaign_claim_actions", return_value=fake_actions):
             result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
         assert result["__isError"] is True
@@ -2191,6 +2191,49 @@ class TestDeleteCampaignOrdersUnitPreflight:
             orders_table.get_item(Key={"campaignId": self._CAMPAIGN_ID, "orderId": "ORDER#preflight-1"}).get("Item")
             is not None
         )
+
+    def test_failed_order_delete_preserves_inert_membership_and_guard_for_retry(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+
+        with patch(
+            "src.handlers.campaign_operations.delete_orders_for_campaign",
+            side_effect=AppError(ErrorCode.RESOURCE_BUSY, "transient failure"),
+        ):
+            first = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert first["__isError"] is True
+        assert first["errorCode"] == ErrorCode.RESOURCE_BUSY
+        # Claim is recorded, yet inert membership + guard remain durable for the retry.
+        claimed = campaigns_table.get_item(Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID}).get(
+            "Item"
+        )
+        assert claimed is not None and claimed["deletionPending"] is True
+        assert (
+            unit_campaigns_table.get_item(
+                Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)
+            ).get("Item")
+            is not None
+        )
+        assert unit_campaigns_table.get_item(Key=unit_campaign_models.guard_key(self._CAMPAIGN_ID)).get("Item") is not None
+
+        second = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+        assert second == {"deletedCount": 1}
+        assert (
+            unit_campaigns_table.get_item(
+                Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)
+            ).get("Item")
+            is None
+        )
+        assert unit_campaigns_table.get_item(Key=unit_campaign_models.guard_key(self._CAMPAIGN_ID)).get("Item") is None
 
     def test_event_signup_without_credit_refuses_delete(
         self,
