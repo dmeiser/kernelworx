@@ -1144,6 +1144,41 @@ def test_legacy_invites_without_slot_count_toward_capacity(units_table: Any) -> 
     assert _slot_rows(units_table, PACK_ID) == []
 
 
+def test_create_replays_committed_invite_instead_of_limit_error_after_busy(
+    units_table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    for index in range(MAX_ACTIVE_UNIT_INVITES - 1):
+        _invite_call(CREATE_INVITE_FIELD, AVERY, key=f"replay-seed-{index}")
+
+    real_execute = unit_operations.IdempotentMutationRunner.execute
+    committed_then_busy = False
+
+    def commit_then_busy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal committed_then_busy
+        if not committed_then_busy:
+            committed_then_busy = True
+            real_execute(self, *args, **kwargs)
+            raise unit_operations.AppError(ErrorCode.RESOURCE_BUSY, "marker completion throttled")
+        return real_execute(self, *args, **kwargs)
+
+    monkeypatch.setattr(unit_operations.IdempotentMutationRunner, "execute", commit_then_busy)
+    created = _invite_call(CREATE_INVITE_FIELD, AVERY, key="replay-last-slot")
+    assert created["inviteCode"]
+    assert committed_then_busy is True
+    assert len(_invite_pks(units_table)) == MAX_ACTIVE_UNIT_INVITES
+    assert len(_slot_rows(units_table, PACK_ID)) == MAX_ACTIVE_UNIT_INVITES
+
+
+def test_slot_at_exact_expiry_second_is_not_reclaimed(units_table: Any) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _invite_call(CREATE_INVITE_FIELD, AVERY, key="boundary-slot")
+    slot_0 = units_table.get_item(Key=unit_models.invite_slot_key(PACK_ID, 0))["Item"]
+    expiry_epoch = int(slot_0["expiresAtEpoch"])
+    assert unit_operations._find_free_invite_slot(PACK_ID, expiry_epoch) == 1
+    assert unit_operations._find_free_invite_slot(PACK_ID, expiry_epoch + 1) == 0
+
+
 def test_non_slot_conflict_during_invite_creation_is_not_swallowed(
     units_table: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

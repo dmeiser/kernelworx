@@ -213,7 +213,11 @@ def build_grant_item(*, unit_id: Any, account_id: Any, created_by_account_id: An
 
 
 def _validate_invite_slot_index(slot_index: int) -> int:
-    if isinstance(slot_index, bool) or not 0 <= slot_index < MAX_ACTIVE_UNIT_INVITES:
+    if (
+        isinstance(slot_index, bool)
+        or not isinstance(slot_index, int)
+        or not 0 <= slot_index < MAX_ACTIVE_UNIT_INVITES
+    ):
         raise _invalid("slotIndex", f"must be between 0 and {MAX_ACTIVE_UNIT_INVITES - 1}")
     return slot_index
 

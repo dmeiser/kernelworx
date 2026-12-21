@@ -485,12 +485,19 @@ def _invite_limit_error() -> "AppErrorType":
 
 def _find_free_invite_slot(unit_id: str, now_epoch: int) -> Optional[int]:
     occupied = {str(slot["sk"]): slot for slot in unit_models.list_invite_slots(unit_id)}
-    legacy_active = sum(1 for invite in unit_models.list_active_invites(unit_id) if invite.get("slotIndex") is None)
+    # Legacy (pre-slot) invites are discovered via the eventually consistent GSI,
+    # which lags both creation and deletion; re-read each candidate strongly
+    # consistently so revoked/redeemed rows lingering in the GSI do not block.
+    legacy_active = sum(
+        1
+        for invite in unit_models.list_active_invites(unit_id)
+        if invite.get("slotIndex") is None and unit_models.read_invite(str(invite["inviteCode"])) is not None
+    )
     free_slots = [
         slot_index
         for slot_index in range(MAX_ACTIVE_UNIT_INVITES)
         if (existing := occupied.get(unit_models.invite_slot_sk(slot_index))) is None
-        or int(existing["expiresAtEpoch"]) <= now_epoch
+        or int(existing["expiresAtEpoch"]) < now_epoch
     ]
     if len(free_slots) <= legacy_active:
         return None
@@ -499,7 +506,7 @@ def _find_free_invite_slot(unit_id: str, now_epoch: int) -> Optional[int]:
 
 def _put_invite_slot_action(slot_item: Mapping[str, Any], *, now_epoch: int) -> Dict[str, Any]:
     action = _put_action(slot_item)
-    action["ConditionExpression"] = "attribute_not_exists(#pk) OR #expiresAtEpoch <= :nowEpoch"
+    action["ConditionExpression"] = "attribute_not_exists(#pk) OR #expiresAtEpoch < :nowEpoch"
     action["ExpressionAttributeNames"] = {"#pk": "pk", "#expiresAtEpoch": "expiresAtEpoch"}
     action["ExpressionAttributeValues"] = {":nowEpoch": {"N": str(now_epoch)}}
     return action
@@ -536,6 +543,11 @@ def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         now_epoch = int(now.timestamp())
         slot_index = _find_free_invite_slot(unit_id, now_epoch)
         if slot_index is None:
+            replayed = _replay(
+                runner, keys, fingerprint, CREATE_INVITE_FIELD, lambda stored: _loaded_invite(str(stored))
+            )
+            if replayed is not None:
+                return replayed
             raise _invite_limit_error()
 
         item = unit_models.build_invite_item(

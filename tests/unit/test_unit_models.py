@@ -436,7 +436,7 @@ def test_invite_key_is_unique_per_code(units_table: Any) -> None:
     assert excinfo.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
 
 
-@pytest.mark.parametrize("slot_index", [-1, 20, True])
+@pytest.mark.parametrize("slot_index", [-1, 20, True, 1.5, "1"])
 def test_invite_slot_index_rejects_out_of_range_values(slot_index: Any) -> None:
     with pytest.raises(AppError) as excinfo:
         build_invite_item(
