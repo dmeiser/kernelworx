@@ -143,7 +143,11 @@ def test_profiles_without_profile_id_skip_preflight() -> None:
         mock_guard.assert_not_called()
 
     with (
-        patch.object(deletion_cascade, "get_user_profiles", return_value=[{"sellerName": "no-id"}]),
+        patch.object(
+            deletion_cascade,
+            "get_user_profiles",
+            side_effect=[[{"sellerName": "no-id"}], []],
+        ),
         patch.object(deletion_cascade, "assert_account_not_final_unit_admin"),
         patch.object(deletion_cascade, "assert_profile_deletable") as mock_guard,
         patch.object(deletion_cascade, "reconcile_account_unit_grants"),

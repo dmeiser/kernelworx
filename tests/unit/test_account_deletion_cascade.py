@@ -131,7 +131,7 @@ def _assert_everything_deleted() -> None:
 
 
 class TestDeleteAllUserDataProfileSweep:
-    def test_delete_all_user_data_queries_profiles_once(
+    def test_delete_all_user_data_rechecks_profiles_before_account_delete(
         self,
         dynamodb_table: Any,
         order_fulfillments_table: Any,
@@ -147,8 +147,8 @@ class TestDeleteAllUserDataProfileSweep:
 
         delete_all_user_data(OWNER_SUB)
 
-        assert recorder.count("Query", PROFILES_TABLE) == 1, (
-            "expected exactly one profiles-table sweep for the whole cascade, "
+        assert recorder.count("Query", PROFILES_TABLE) == 2, (
+            "expected the initial sweep and the final consistent recheck, "
             f"got {recorder.count('Query', PROFILES_TABLE)}"
         )
         _assert_everything_deleted()
