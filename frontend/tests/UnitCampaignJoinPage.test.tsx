@@ -451,6 +451,31 @@ describe('UnitCampaignJoinPage', () => {
     expect(await screen.findByText('Could not load all campaigns for this Scout.')).toBeInTheDocument();
   });
 
+  it('surfaces a non-retryable error when a campaigns page omits nextToken', async () => {
+    renderPage([
+      profilesQuery([devon]),
+      joinInfoQuery,
+      {
+        request: { query: LIST_JOIN_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#devon', limit: 100 } },
+        result: {
+          data: {
+            listCampaignsByProfile: {
+              __typename: 'CampaignConnection',
+              campaigns: [devonCampaign],
+            },
+          },
+        },
+      },
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByText('Could not load all campaigns for this Scout.')).toBeInTheDocument();
+    expect(screen.queryByTestId('retry-load-campaigns')).not.toBeInTheDocument();
+  });
+
   it('surfaces the generic error when a campaigns page cursor is an empty string', async () => {
     renderPage([profilesQuery([devon]), joinInfoQuery, campaignsQuery('PROFILE#devon', [devonCampaign], '')]);
     const user = userEvent.setup();
@@ -736,6 +761,66 @@ describe('UnitCampaignJoinPage', () => {
     expect(await screen.findByText('Could not load all campaigns for this Scout.')).toBeInTheDocument();
     expect(screen.queryByTestId('retry-load-campaigns')).not.toBeInTheDocument();
     expect(screen.getByTestId('submit-join')).toBeDisabled();
+  });
+
+  it('blocks submit and offers retry when join context fails for a profile with existing campaigns', async () => {
+    renderPage([
+      profilesQuery([devon]),
+      joinInfoQuery,
+      {
+        request: { query: GET_UNIT_CAMPAIGN_JOIN_CONTEXT, variables: { joinCode: JOIN_CODE, profileId: 'PROFILE#devon' } },
+        error: new GraphQLError('Context unavailable', { extensions: { code: 'UNAVAILABLE' } }),
+      },
+      joinContextQuery({ catalogId: 'CATALOG#popcorn-2026' }, 'PROFILE#devon'),
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByTestId('retry-join-context')).toBeInTheDocument();
+    expect(screen.getByTestId('submit-join')).toBeDisabled();
+
+    await user.click(screen.getByTestId('retry-join-context'));
+    await waitFor(() => expect(screen.getByTestId('submit-join')).toBeEnabled());
+    expect(screen.queryByTestId('retry-join-context')).not.toBeInTheDocument();
+  });
+
+  it('preserves previously loaded page 1 campaigns when a retry fails on page 1', async () => {
+    renderPage([
+      profilesQuery([devon]),
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign], 'page-2'),
+      {
+        request: {
+          query: LIST_JOIN_CAMPAIGNS_BY_PROFILE,
+          variables: { profileId: 'PROFILE#devon', limit: 100, nextToken: 'page-2' },
+        },
+        error: new Error('Page 2 failed'),
+      },
+      {
+        request: {
+          query: LIST_JOIN_CAMPAIGNS_BY_PROFILE,
+          variables: { profileId: 'PROFILE#devon', limit: 100 },
+        },
+        error: new Error('Page 1 failed on retry'),
+      },
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByTestId('retry-load-campaigns')).toBeInTheDocument();
+    await waitForCampaignPickerReady();
+
+    await user.click(screen.getByTestId('retry-load-campaigns'));
+    expect(await screen.findByTestId('retry-load-campaigns')).toBeInTheDocument();
+    await waitForCampaignPickerReady();
+    const select = screen.getByTestId('join-campaign');
+    await user.click(select.querySelector('.MuiSelect-select') as HTMLElement);
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon')).toBeInTheDocument();
   });
 
   it('surfaces a non-retryable error on repeated pagination cursor and deduplicates overlapping campaigns', async () => {

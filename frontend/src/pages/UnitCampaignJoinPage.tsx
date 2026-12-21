@@ -415,8 +415,9 @@ function isCampaignSelectionBlocked(input: {
   contextLoading: boolean;
   contextFailed: boolean;
 }): boolean {
-  if (input.profileCampaigns.loading || input.contextLoading || input.contextFailed) return true;
-  if (!input.requiredCatalogId) return true;
+  if (input.profileCampaigns.loading || input.contextLoading || input.contextFailed || !input.requiredCatalogId) {
+    return true;
+  }
   return isJoinSubmitDisabled(
     input.activeCampaignId,
     input.profileCampaigns.error,
@@ -640,7 +641,7 @@ function useProfileCampaigns(profileId: string): ProfileCampaignsState {
           setState((prev) => ({
             profileId,
             attempt,
-            campaigns: prev.profileId === profileId ? mergeCampaigns(prev.campaigns, collected) : sortCampaignsNewestFirst(collected),
+            campaigns: mergeCampaigns(prev.campaigns, collected),
             loading: false,
             error: campaignLoadErrorMessage(loadError),
             retryable: isRetryableCampaignLoadError(loadError),
