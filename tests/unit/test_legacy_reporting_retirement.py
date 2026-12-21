@@ -124,6 +124,10 @@ class TestFormerRoleWriteAndPresignDenied:
                         str(a).startswith("s3:") for a in actions
                     ), f"former reporting role policy {label} still grants S3 actions: {actions}"
 
+    def test_retired_report_policy_has_no_recovery_import(self) -> None:
+        recovery = (REPO_ROOT / "scripts" / "ephemeral-recover-common.sh").read_text(encoding="utf-8")
+        assert "module.iam.aws_iam_role_policy.lambda_account_reporting_s3" not in recovery
+
     def test_campaign_role_has_no_s3_policy(self) -> None:
         doc = load_hcl(IAM_MODULE)
         policies_by_role = _role_policy_names(doc)
