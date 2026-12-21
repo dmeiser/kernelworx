@@ -29,9 +29,7 @@ def _safe_error_details(code: str, details: Optional[Dict[str, Any]]) -> Optiona
     return {key: value for key, value in details.items() if key in allowed}
 
 
-def _structured_error(
-    error_code: str, message: str, details: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]:
+def _structured_error(error_code: str, message: str, details: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     code = getattr(error_code, "value", error_code)
     payload: Dict[str, Any] = {"__isError": True, "errorCode": code, "message": message}
     safe_details = _safe_error_details(code, details)
