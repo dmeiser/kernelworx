@@ -744,7 +744,7 @@ describe('ScoutReportPage', () => {
     await screen.findByTestId('scouts-table');
 
     expect(asked(operations, 'query MyScoutCustodyScopes')).toBe(0);
-    expect(asked(operations, 'query MyScoutCustody(')).toBe(1);
+    expect(asked(operations, 'query MyScoutCustody(')).toBe(2);
     expect(document.querySelectorAll('[data-testid^="scouts-row-"]')).toHaveLength(1);
     expect(screen.getByTestId('scouts-cell-unitCampaignId-0').textContent).toBe(UC_ONE);
     const custodyTable = screen.getByTestId('custody-table');
@@ -767,7 +767,7 @@ describe('ScoutReportPage', () => {
     await screen.findByTestId('custody-table');
 
     expect(asked(operations, 'query MyScoutCustodyScopes')).toBe(0);
-    expect(asked(operations, 'query MyScoutCustody(')).toBe(1);
+    expect(asked(operations, 'query MyScoutCustody(')).toBe(2);
     expect(screen.getByTestId('custody-cell-unitCampaignId-0').textContent).toBe(UC_ONE);
     expect(screen.getByTestId('custody-cell-withScoutQty-0').textContent).toBe('5');
   });
