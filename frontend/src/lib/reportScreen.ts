@@ -1,6 +1,13 @@
 import type { ApolloClient, DocumentNode } from '@apollo/client';
-import { loadReportDataset, reportPageFetcher, type ReportProgress, type ReportScopeRule } from './reportLoader';
 import {
+  loadReportDataset,
+  mapBounded,
+  reportPageFetcher,
+  type ReportProgress,
+  type ReportScopeRule,
+} from './reportLoader';
+import {
+  assertVersionPictureUnchanged,
   mergeVersionPictures,
   validateReportDataset,
   type ReportScope,
@@ -63,6 +70,7 @@ export interface ReportWalkOptions {
   onProgress?: (label: string, progress: ReportProgress) => void;
   startedWith?: Record<string, number>;
   limit?: number;
+  verifyConsistency?: boolean;
 }
 
 export interface ReportWalkResult {
@@ -99,6 +107,42 @@ async function walkOne<T extends RowScope>(
   return { label: read.label, rows: validated.rows, pages: validated.pages, versions: validated.versions };
 }
 
+export async function verifyVersionPicture(
+  client: ApolloClient,
+  reads: readonly ReportRead[],
+  expectedVersions: Readonly<Record<string, number>>,
+  options: Pick<ReportWalkOptions, 'scope' | 'signal' | 'limit' | 'onProgress'>,
+): Promise<void> {
+  // Missing versions are a wiring/programming invariant, not drift: fail as a plain load error rather than
+  // offering a reload that can never fix absent version sources.
+  const unversioned = reads.filter((read) => read.versions === undefined);
+  if (unversioned.length > 0) {
+    throw new Error(
+      `Consistency verification requires versions on every read, missing on: ${unversioned.map((r) => r.label).join(', ')}.`,
+    );
+  }
+  if (reads.length === 0) {
+    throw new Error('Consistency verification was requested, but no read exposes versions to verify.');
+  }
+  const pictures = await mapBounded(
+    reads,
+    async (read) => {
+      const done = await walkOne(client, read as unknown as ReportReadSpec<RowScope>, {
+        scope: options.scope,
+        signal: options.signal,
+        limit: options.limit,
+        onProgress: options.onProgress
+          ? (_label, progress) => options.onProgress?.(`Verifying ${read.label}`, progress)
+          : undefined,
+      });
+      return [done.versions];
+    },
+    { signal: options.signal },
+  );
+  const actualVersions = mergeVersionPictures(pictures);
+  assertVersionPictureUnchanged(expectedVersions, actualVersions);
+}
+
 export async function walkReportReads(
   client: ApolloClient,
   reads: readonly ReportRead[],
@@ -111,5 +155,14 @@ export async function walkReportReads(
     loaded.push({ label: done.label, rows: done.rows, pages: done.pages });
     pictures.push(done.versions);
   }
-  return { reads: loaded, versions: mergeVersionPictures(pictures) };
+  const versions = mergeVersionPictures(pictures);
+  if (options.verifyConsistency === true) {
+    await verifyVersionPicture(client, reads, versions, {
+      scope: options.scope,
+      signal: options.signal,
+      limit: options.limit,
+      onProgress: options.onProgress,
+    });
+  }
+  return { reads: loaded, versions };
 }

@@ -150,13 +150,19 @@ const liveSales = [saleRow('SALE-1', 10000, 'ACTIVE', 1), saleRow('SALE-2', 5000
 const liveSignups = [signupRow(DEVON, 90, 'account#admin'), signupRow(IVO, 30, 'account#admin'), signupRow('PROFILE#idle', 60, null)];
 
 function liveReadMocks(event = eventRow) {
-  return [
-    read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
-    read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
+  const walkReads = () => [
     read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSales', [liveSales[0]], 'sales-2')),
     read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: { ...PAGE, cursor: 'sales-2' } }, connection('showAndSellSales', [liveSales[1], saleRow('SALE-3', 2000, 'VOIDED', 3)])),
     read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', liveSignups)),
     read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [allocationRow])),
+  ];
+  return [
+    read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
+    read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
+    read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
+    read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
+    ...walkReads(),
+    ...walkReads(),
     read(
       GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
       { showAndSellId: EVENT_ID },
@@ -544,7 +550,7 @@ describe('ShowSellReportPage', () => {
     expect(screen.queryByTestId('sales-table')).toBeNull();
   }, 60000);
 
-  it('reports no rounding cents when the preview answers without any', async () => {
+  it('refuses the report when the preview answers without any for a live event, instead of inventing zero rounding', async () => {
     const mocks = liveReadMocks().map((mock) =>
       mock.request.query === GET_SHOW_AND_SELL_FINALIZATION_PREVIEW
         ? read(GET_SHOW_AND_SELL_FINALIZATION_PREVIEW, { showAndSellId: EVENT_ID }, { showAndSellFinalizationPreview: null })
@@ -552,8 +558,14 @@ describe('ShowSellReportPage', () => {
     );
     renderReport(mocks);
 
-    expect(await screen.findByTestId('shares-table')).toBeInTheDocument();
-    expect(screen.getByTestId('shares-total-roundingCreditCents')).toHaveTextContent('$0.00');
+    const status = await waitFor(() => {
+      const el = screen.getByTestId('report-status');
+      expect(el.textContent ?? '').toMatch(/disappeared while this report was being read/i);
+      return el;
+    });
+    expect(status.textContent).toMatch(/reload/i);
+    expect(screen.queryByTestId('shares-table')).toBeNull();
+    expect(screen.getByTestId('report-csv')).toBeDisabled();
   }, 60000);
 
   it('refuses an event that belongs to another campaign, and says which one holds it', async () => {
@@ -561,5 +573,22 @@ describe('ShowSellReportPage', () => {
 
     expect(await screen.findByText(/is held by UNITCAMP-someone-else/)).toBeInTheDocument();
     expect(screen.queryByTestId('sales-table')).toBeNull();
+  }, 60000);
+
+  it('keeps the selected historical finalization active when the report is refreshed', async () => {
+    renderReport([...liveReadMocks(), ...historicalReadMocks(), ...historicalReadMocks()]);
+
+    expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
+    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Which report to show' })).toHaveTextContent('Version 1');
+
+    await user.click(screen.getByTestId('report-refresh'));
+
+    expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Which report to show' })).toHaveTextContent('Version 1');
+    expect(screen.getByTestId('report-mode-note')).toHaveTextContent(/frozen at version 1/i);
   }, 60000);
 });

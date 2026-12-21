@@ -12,7 +12,22 @@ import {
   MY_SCOUT_CUSTODY_SCOPES,
 } from '../lib/graphql';
 import { abortContext, mapBounded } from '../lib/reportLoader';
-import { orderLineIdentity, reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
+import {
+  orderLineIdentity,
+  reportRead,
+  verifyVersionPicture,
+  type ReportRead,
+  type ReportWalkResult,
+} from '../lib/reportScreen';
+import {
+  assertVersionPictureUnchanged,
+  collectVersions,
+  custodyBalanceSource,
+  mergeVersionPictures,
+  orderLineSource,
+  participantCreditSource,
+  participantPendingSource,
+} from '../lib/reportValidation';
 import { discoverScopes, SCOUT_IDENTITY_PAGE_SIZE, type ScoutScope } from '../lib/scoutScopes';
 import {
   assembleScoutReport,
@@ -269,6 +284,10 @@ const ScoutReportBody: React.FC<{
   const scopeKey = own.map((scope) => `${scope.campaignId}:${scope.access}:${scope.unitCampaignId ?? ''}`).join(',');
   const walkKey = walkKeyOf(unitCampaignId, profileId, scopeKey);
 
+  const scope = useMemo(
+    () => (unitCampaignId === null ? { profileId } : { profileId, unitCampaignId }),
+    [profileId, unitCampaignId],
+  );
   const assemble = useCallback(
     async (walk: ReportWalkResult, generatedAt: string, signal: AbortSignal): Promise<ScoutReportResult> => {
       const grouped = groupRows(walk.reads);
@@ -276,6 +295,17 @@ const ScoutReportBody: React.FC<{
       const creditRows = grouped.credits.map(creditFact);
       const pendingAllocations = grouped.pending.map(pendingFact);
       const custody = await readCustody(client, profileId, own, orderLines, creditRows, unitCampaignId, signal);
+      const custodyVersions = await verifyCustodySnapshot(
+        client,
+        profileId,
+        own,
+        orderLines,
+        creditRows,
+        unitCampaignId,
+        custody,
+        signal,
+      );
+      await verifyVersionPicture(client, reads, walk.versions, { scope, signal });
       return assembleScoutReport(
         scoutInput(
           profileId,
@@ -289,16 +319,16 @@ const ScoutReportBody: React.FC<{
         {
           filters: filterLabels(unitCampaignId, profileId),
           generatedAt,
-          sourceVersions: walk.versions,
+          sourceVersions: mergeVersionPictures([walk.versions, custodyVersions]),
         },
       );
     },
-    [client, own, profileId, unitCampaignId],
+    [client, own, profileId, reads, scope, unitCampaignId],
   );
 
   const screen = useReportScreen<ScoutReportResult>({
     client,
-    scope: unitCampaignId === null ? { profileId } : { profileId, unitCampaignId },
+    scope,
     reads,
     walkKey,
     assemble,
@@ -316,7 +346,7 @@ const ScoutReportBody: React.FC<{
       onRetry={retryScopes}
       onCancel={screen.cancel}
       report={report}
-      versions={screen.state.versions}
+      versions={report?.header.sourceVersions}
       headerOf={(value) => value.header}
       envelopeOf={(value) => ({ header: value.header, table: value.scouts })}
       sectionsOf={screenSections}
@@ -335,6 +365,7 @@ function readsFor(scopes: readonly ScoutScope[], unitCampaignId: string | null):
         field: 'scoutCampaignOrderLines',
         variables: { ...variables, productId: undefined, fulfilled: undefined },
         createIdentity: () => orderLineIdentity('line:'),
+        versions: orderLineSource,
       }),
       reportRead<GqlParticipantSalesCredit>({
         label: `Credit — ${scope.campaignId}`,
@@ -342,6 +373,7 @@ function readsFor(scopes: readonly ScoutScope[], unitCampaignId: string | null):
         field: 'scoutCampaignCreditAllocations',
         variables: { ...variables, creditState: undefined },
         identity: (row) => `credit:${row.showAndSellId}:${row.profileId}:${row.unitCampaignId}`,
+        versions: participantCreditSource,
       }),
       reportRead<GqlParticipantPendingAllocation>({
         label: `Pending — ${scope.campaignId}`,
@@ -349,6 +381,7 @@ function readsFor(scopes: readonly ScoutScope[], unitCampaignId: string | null):
         field: 'scoutCampaignPendingAllocations',
         variables,
         identity: (row) => `pending:${row.showAndSellId}:${row.profileId}:${row.unitCampaignId}`,
+        versions: participantPendingSource,
       }),
     );
   }
@@ -414,6 +447,23 @@ function pendingFact(row: unknown): ScoutPendingFact {
     eventVersion: pending.eventVersion,
     computedAt: pending.computedAt,
   };
+}
+
+async function verifyCustodySnapshot(
+  client: ReturnType<typeof useApolloClient>,
+  profileId: string,
+  scopes: readonly ScoutScope[],
+  orderLines: readonly ScoutOrderLineFact[],
+  creditRows: readonly ScoutCreditFact[],
+  unitCampaignId: string | null,
+  custody: readonly ScoutCustodyFact[],
+  signal: AbortSignal,
+): Promise<Record<string, number>> {
+  const rechecked = await readCustody(client, profileId, scopes, orderLines, creditRows, unitCampaignId, signal);
+  const expected = collectVersions(custody, custodyBalanceSource);
+  const actual = collectVersions(rechecked, custodyBalanceSource);
+  assertVersionPictureUnchanged(expected, actual);
+  return expected;
 }
 
 async function readCustody(

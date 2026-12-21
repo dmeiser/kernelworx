@@ -3,8 +3,8 @@ import { useApolloClient, useQuery } from '@apollo/client/react';
 import { MenuItem, TextField } from '@mui/material';
 import { GET_UNIT_CAMPAIGN_CATALOG, GET_WE_OWE_OBLIGATION, LIST_WE_OWE_OBLIGATIONS } from '../lib/graphql';
 import { abortContext, mapBounded } from '../lib/reportLoader';
-import { obligationSource } from '../lib/reportValidation';
-import { reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
+import { assertVersionMatch, obligationSource } from '../lib/reportValidation';
+import { reportRead, verifyVersionPicture, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
 import {
   assembleWeOweReport,
   type WeOweFulfillmentFact,
@@ -64,9 +64,19 @@ function fulfillmentFact(row: GqlWeOweFulfillment): WeOweFulfillmentFact {
   return { fulfillmentId: row.fulfillmentId, weOweId: row.weOweId, quantity: row.quantity, source: row.source };
 }
 
+function extractFulfillments(
+  weOweId: string,
+  expectedVersion: number,
+  detail: GqlGetWeOweObligationQuery['weOweObligation'] | undefined,
+): WeOweFulfillmentFact[] {
+  assertVersionMatch(`obligation:${weOweId}`, expectedVersion, detail?.obligation.version);
+  return (detail?.fulfillments ?? []).map(fulfillmentFact);
+}
+
 async function readFulfillmentHistory(
   client: ReturnType<typeof useApolloClient>,
   weOweId: string,
+  expectedVersion: number,
   signal: AbortSignal,
 ): Promise<WeOweFulfillmentFact[]> {
   const { data, error } = await client.query<GqlGetWeOweObligationQuery>({
@@ -76,17 +86,20 @@ async function readFulfillmentHistory(
     context: abortContext(signal),
   });
   if (error) throw error;
-  return (data?.weOweObligation?.fulfillments ?? []).map(fulfillmentFact);
+  return extractFulfillments(weOweId, expectedVersion, data?.weOweObligation);
 }
 
 async function readFulfillments(
   client: ReturnType<typeof useApolloClient>,
   obligations: readonly WeOweObligationFact[],
+  versions: Readonly<Record<string, number>>,
   signal: AbortSignal,
 ): Promise<WeOweFulfillmentFact[]> {
-  return mapBounded(obligations, async (obligation) => readFulfillmentHistory(client, obligation.weOweId, signal), {
-    signal,
-  });
+  return mapBounded(
+    obligations,
+    async (obligation) => readFulfillmentHistory(client, obligation.weOweId, versions[`obligation:${obligation.weOweId}`], signal),
+    { signal },
+  );
 }
 
 export const WeOweReportPage: React.FC = () => {
@@ -117,13 +130,14 @@ const WeOweReportBody: React.FC<{ unitId: string; unitCampaignId: string; campai
   const assemble = useCallback(
     async (walk: ReportWalkResult, generatedAt: string, signal: AbortSignal): Promise<WeOweReportResult> => {
       const obligations = (walk.reads[0].rows as readonly GqlWeOweObligation[]).map(obligationFact);
-      const fulfillments = await readFulfillments(client, obligations, signal);
+      const fulfillments = await readFulfillments(client, obligations, walk.versions, signal);
+      await verifyVersionPicture(client, reads, walk.versions, { scope: { unitCampaignId }, signal });
       return assembleWeOweReport(
         { unitCampaignId, obligations, fulfillments, filter: assemblerFilter(filter) },
         { filters: filterLabels(filter), generatedAt, sourceVersions: walk.versions },
       );
     },
-    [client, filter, unitCampaignId],
+    [client, filter, reads, unitCampaignId],
   );
 
   const screen = useReportScreen<WeOweReportResult>({

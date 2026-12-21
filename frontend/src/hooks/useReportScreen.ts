@@ -30,6 +30,7 @@ export interface UseReportScreenInput<R> {
   reads: readonly ReportRead[];
   walkKey: string;
   enabled?: boolean;
+  verifyConsistency?: boolean;
   assemble: (walk: ReportWalkResult, generatedAt: string, signal: AbortSignal) => R | Promise<R>;
 }
 
@@ -54,14 +55,15 @@ export function useReportScreen<R>(input: UseReportScreenInput<R>) {
   }, [input]);
 
   const run = useCallback(async () => {
+    if (!mounted.current) return;
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
     setWalking(true);
     setState({ phase: 'loading' });
     const onProgress = (label: string, progress: ReportProgress) => progressState(setState, mounted, label, progress);
-    const { client, reads, scope, assemble } = current.current;
-    const next = await attempt(client, reads, scope, assemble, abort.signal, onProgress);
+    const { client, reads, scope, assemble, verifyConsistency } = current.current;
+    const next = await attempt(client, reads, scope, assemble, abort.signal, onProgress, verifyConsistency);
     if (mounted.current && controller.current === abort) {
       setWalking(false);
       setState(next);
@@ -77,7 +79,7 @@ export function useReportScreen<R>(input: UseReportScreenInput<R>) {
       return;
     }
     void run();
-  }, [input.enabled, input.walkKey, run]);
+  }, [input.enabled, input.walkKey, input.verifyConsistency, run]);
 
   const reload = useCallback(() => void run(), [run]);
 
@@ -93,9 +95,10 @@ async function attempt<R>(
   assemble: UseReportScreenInput<R>['assemble'],
   signal: AbortSignal,
   onProgress: (label: string, progress: ReportProgress) => void,
+  verifyConsistency?: boolean,
 ): Promise<ReportScreenState<R>> {
   try {
-    const walk = await walkReportReads(client, reads, { scope, signal, onProgress });
+    const walk = await walkReportReads(client, reads, { scope, signal, onProgress, verifyConsistency });
     const report = await assemble(walk, new Date().toISOString(), signal);
     return { phase: 'ready', report, versions: walk.versions };
   } catch (error) {

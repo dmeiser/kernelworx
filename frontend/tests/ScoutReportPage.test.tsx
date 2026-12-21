@@ -220,17 +220,21 @@ function scopeReads(
   rows: { lines?: GqlParticipantOrderLineFact[]; credits?: GqlParticipantSalesCredit[]; pending?: GqlParticipantPendingAllocation[] },
 ) {
   const scope = { campaignId, unitCampaignId };
-  return [
+  const pass = () => [
     read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { ...scope, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', rows.lines ?? [])),
     read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { ...scope, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', rows.credits ?? [])),
     read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { ...scope, page: PAGE }, connection('scoutCampaignPendingAllocations', rows.pending ?? [])),
   ];
+  return [...pass(), ...pass()];
 }
 
 function custodyRead(profileId: string, unitCampaignId: string, balances: readonly GqlScoutCustodyBalance[]) {
-  return read(MY_SCOUT_CUSTODY, { profileId, unitCampaignId }, {
-    myScoutCustody: balances.map((balance) => ({ __typename: 'ScoutCustodyBalance', ...balance })),
-  });
+  return {
+    ...read(MY_SCOUT_CUSTODY, { profileId, unitCampaignId }, {
+      myScoutCustody: balances.map((balance) => ({ __typename: 'ScoutCustodyBalance', ...balance })),
+    }),
+    maxUsageCount: Number.POSITIVE_INFINITY,
+  };
 }
 
 function custodyScopesRead(profileId: string, scopes: readonly GqlScoutCustodyScope[], maxUsageCount?: number) {
@@ -536,15 +540,15 @@ describe('ScoutReportPage', () => {
         myShares([]),
         profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop', unitCampaignId: UC_ONE }]),
         ...scopeReads(CAMPAIGN, null, { lines: [], credits: [], pending: [] }),
-        custodyScopesRead(PROFILE, [{ unitCampaignId: UC_ONE, profileId: PROFILE, campaignId: CAMPAIGN }]),
+        custodyScopesRead(PROFILE, [{ unitCampaignId: UC_ONE, profileId: PROFILE, campaignId: CAMPAIGN }], Number.POSITIVE_INFINITY),
         custodyRead(PROFILE, UC_ONE, [custody({ withScoutQty: 6 })]),
       ],
       operations,
     );
 
     await screen.findByTestId('custody-table');
-    expect(asked(operations, 'query MyScoutCustodyScopes')).toBe(1);
-    expect(asked(operations, 'query MyScoutCustody(')).toBe(1);
+    expect(asked(operations, 'query MyScoutCustodyScopes')).toBe(2);
+    expect(asked(operations, 'query MyScoutCustody(')).toBe(2);
     expect(document.querySelectorAll('[data-testid^="custody-row-"]')).toHaveLength(1);
     expect(screen.getByTestId('custody-cell-unitCampaignId-0').textContent).toBe(UC_ONE);
     expect(screen.getByTestId('custody-cell-withScoutQty-0').textContent).toBe('6');
@@ -561,10 +565,14 @@ describe('ScoutReportPage', () => {
         myShares([]),
         profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop', unitCampaignId: UC_TWO }]),
         ...scopeReads(CAMPAIGN, null, { lines: [], credits: [], pending: [] }),
-        custodyScopesRead(PROFILE, [
-          { unitCampaignId: UC_ONE, profileId: PROFILE, campaignId: CAMPAIGN },
-          { unitCampaignId: UC_TWO, profileId: PROFILE, campaignId: CAMPAIGN },
-        ]),
+        custodyScopesRead(
+          PROFILE,
+          [
+            { unitCampaignId: UC_ONE, profileId: PROFILE, campaignId: CAMPAIGN },
+            { unitCampaignId: UC_TWO, profileId: PROFILE, campaignId: CAMPAIGN },
+          ],
+          Number.POSITIVE_INFINITY,
+        ),
         custodyRead(PROFILE, UC_ONE, [custody({ unitCampaignId: UC_ONE, withScoutQty: 4 })]),
         custodyRead(PROFILE, UC_TWO, [custody({ unitCampaignId: UC_TWO, withScoutQty: 2 })]),
       ],
@@ -572,7 +580,7 @@ describe('ScoutReportPage', () => {
     );
 
     await screen.findByTestId('custody-table');
-    expect(asked(operations, 'query MyScoutCustody(')).toBe(2);
+    expect(asked(operations, 'query MyScoutCustody(')).toBe(4);
     expect(within(screen.getByTestId('custody-table')).getByText(UC_ONE)).toBeInTheDocument();
     expect(within(screen.getByTestId('custody-table')).getByText(UC_TWO)).toBeInTheDocument();
     expect(screen.getByTestId('custody-cell-withScoutQty-0').textContent).toBe('4');
@@ -736,7 +744,7 @@ describe('ScoutReportPage', () => {
     await screen.findByTestId('scouts-table');
 
     expect(asked(operations, 'query MyScoutCustodyScopes')).toBe(0);
-    expect(asked(operations, 'query MyScoutCustody(')).toBe(1);
+    expect(asked(operations, 'query MyScoutCustody(')).toBe(2);
     expect(document.querySelectorAll('[data-testid^="scouts-row-"]')).toHaveLength(1);
     expect(screen.getByTestId('scouts-cell-unitCampaignId-0').textContent).toBe(UC_ONE);
     const custodyTable = screen.getByTestId('custody-table');
@@ -759,7 +767,7 @@ describe('ScoutReportPage', () => {
     await screen.findByTestId('custody-table');
 
     expect(asked(operations, 'query MyScoutCustodyScopes')).toBe(0);
-    expect(asked(operations, 'query MyScoutCustody(')).toBe(1);
+    expect(asked(operations, 'query MyScoutCustody(')).toBe(2);
     expect(screen.getByTestId('custody-cell-unitCampaignId-0').textContent).toBe(UC_ONE);
     expect(screen.getByTestId('custody-cell-withScoutQty-0').textContent).toBe('5');
   });
@@ -941,7 +949,7 @@ describe('ScoutReportPage', () => {
       myShares([{ profileId: SHARED, name: 'Bo Scout', permissions: ['WRITE'] }]),
       profileCampaigns(SHARED, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
       ...scopeReads(CAMPAIGN, null, { lines: [line({ profileId: SHARED })], credits: [], pending: [] }),
-      { request: { query: MY_SCOUT_CUSTODY, variables: { profileId: SHARED, unitCampaignId: UC_ONE } }, result: { data: {} } },
+      { request: { query: MY_SCOUT_CUSTODY, variables: { profileId: SHARED, unitCampaignId: UC_ONE } }, result: { data: {} }, maxUsageCount: Number.POSITIVE_INFINITY },
     ]);
     await screen.findByTestId('scouts-table');
     expect(screen.getByTestId('custody-table')).toBeInTheDocument();
@@ -1125,7 +1133,7 @@ describe('ScoutReportPage', () => {
     await userEvent.click(retry);
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
-    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(4);
+    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(5);
     expect(asked(operations, 'query ListMyShares')).toBe(2);
     for (const kind of ['csv', 'xlsx', 'print']) expect(screen.getByTestId(`report-${kind}`)).toBeEnabled();
   }, 60000);
@@ -1173,15 +1181,17 @@ describe('ScoutReportPage', () => {
     await userEvent.click(screen.getByTestId('report-refresh'));
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
-    await waitFor(() => expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(2));
+    await waitFor(() => expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(4));
     expect(asked(operations, 'query ListMyShares')).toBe(2);
   }, 60000);
 
   it('walks a refused report again when the rows it answers with are tried a second time', async () => {
     const operations: RecordedOperation[] = [];
     renderAt(`/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`, [
-      ...oneScout({ lines: [line({ unitCampaignId: UC_TWO })], credits: [], pending: [] }, UC_ONE),
-      custodyRead(PROFILE, UC_ONE, []),
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      myShares([]),
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { campaignId: CAMPAIGN, unitCampaignId: UC_ONE, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', [line({ unitCampaignId: UC_TWO })])),
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       myShares([]),
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1194,7 +1204,7 @@ describe('ScoutReportPage', () => {
     await userEvent.click(retry);
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
-    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(2);
+    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(3);
   }, 60000);
 
   it('offers every Scout when both identity reads answer the picker', async () => {
