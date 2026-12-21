@@ -2349,7 +2349,10 @@ export type GqlQuery = {
   getProfile?: Maybe<GqlSellerProfile>;
   /** Fetch a single shared campaign by its bearer code. Returns null when the code is unknown or the shared campaign is inactive. */
   getSharedCampaign?: Maybe<GqlSharedCampaign>;
-  /** Generate a unit-level sales report for a unit and season, covering only the sellers (profiles) the caller can read. catalogId is required so the report reflects a single catalog. */
+  /**
+   * Generate a unit-level sales report for a unit and season, covering only the sellers (profiles) the caller can read. catalogId is required so the report reflects a single catalog.
+   * @deprecated Deprecated: browser reporting assembles the Unit Summary from authorized listMyProfiles/listMyShares, listCampaignsByProfile, and listOrdersByCampaign reads in the browser. The resolver remains available until parity is verified and the legacy path is retired.
+   */
   getUnitReport?: Maybe<GqlUnitReport>;
   /** One Unit Campaign's inventory movement history, newest first. Unit Admin for the parent Unit. */
   inventoryMovements: GqlInventoryMovementConnection;
@@ -5355,54 +5358,6 @@ export type GqlDeleteProfileInviteMutationVariables = Exact<{
 }>;
 
 export type GqlDeleteProfileInviteMutation = { __typename?: 'Mutation'; deleteProfileInvite: boolean };
-
-export type GqlGetUnitReportQueryVariables = Exact<{
-  unitType: Scalars['String']['input'];
-  unitNumber: Scalars['Int']['input'];
-  city?: InputMaybe<Scalars['String']['input']>;
-  state?: InputMaybe<Scalars['String']['input']>;
-  campaignName: Scalars['String']['input'];
-  campaignYear: Scalars['Int']['input'];
-  catalogId: Scalars['ID']['input'];
-}>;
-
-export type GqlGetUnitReportQuery = {
-  __typename?: 'Query';
-  getUnitReport?:
-    | {
-        __typename?: 'UnitReport';
-        unitType: string;
-        unitNumber: number;
-        campaignName: string;
-        campaignYear: number;
-        totalSales: number;
-        totalOrders: number;
-        sellers: Array<{
-          __typename?: 'UnitSellerSummary';
-          profileId: string;
-          sellerName: string;
-          totalSales: number;
-          orderCount: number;
-          orders: Array<{
-            __typename?: 'UnitOrderDetail';
-            orderId: string;
-            customerName: string;
-            orderDate: string;
-            totalAmount: number;
-            lineItems: Array<{
-              __typename?: 'LineItem';
-              productId: string;
-              productName: string;
-              quantity: number;
-              pricePerUnit: number;
-              subtotal: number;
-            }>;
-          }>;
-        }>;
-      }
-    | null
-    | undefined;
-};
 
 export type GqlSharedCampaignFieldsFragment = {
   __typename?: 'SharedCampaign';
@@ -9478,6 +9433,24 @@ export type GqlReopenShowAndSellMutation = {
       status: string;
     }>;
   };
+};
+
+export type GqlGetCampaignAccessQueryVariables = Exact<{
+  campaignId: Scalars['ID']['input'];
+}>;
+
+export type GqlGetCampaignAccessQuery = {
+  __typename?: 'Query';
+  getCampaign?: { __typename?: 'Campaign'; campaignId: string } | null | undefined;
+};
+
+export type GqlGetProfileAccessQueryVariables = Exact<{
+  profileId: Scalars['ID']['input'];
+}>;
+
+export type GqlGetProfileAccessQuery = {
+  __typename?: 'Query';
+  getProfile?: { __typename?: 'SellerProfile'; profileId: string } | null | undefined;
 };
 
 export type GqlPublicGetOrderOfferQueryVariables = Exact<{

@@ -1,4 +1,12 @@
+/**
+ * GraphQL queries and mutations for the app
+ */
+
 import { gql } from '@apollo/client';
+
+// ============================================================================
+// Fragments
+// ============================================================================
 
 export const SELLER_PROFILE_FRAGMENT = gql`
   fragment SellerProfileFields on SellerProfile {
@@ -101,6 +109,10 @@ export const CATALOG_FRAGMENT = gql`
     updatedAt
   }
 `;
+
+// ============================================================================
+// Queries
+// ============================================================================
 
 export const GET_MY_ACCOUNT = gql`
   query GetMyAccount {
@@ -313,6 +325,10 @@ export const LIST_SHARES_BY_PROFILE = gql`
   }
 `;
 
+// ============================================================================
+// Mutations
+// ============================================================================
+
 export const CREATE_SELLER_PROFILE = gql`
   ${SELLER_PROFILE_FRAGMENT}
   mutation CreateSellerProfile($sellerName: String!) {
@@ -456,53 +472,9 @@ export const DELETE_PROFILE_INVITE = gql`
   }
 `;
 
-export const GET_UNIT_REPORT = gql`
-  query GetUnitReport(
-    $unitType: String!
-    $unitNumber: Int!
-    $city: String
-    $state: String
-    $campaignName: String!
-    $campaignYear: Int!
-    $catalogId: ID!
-  ) {
-    getUnitReport(
-      unitType: $unitType
-      unitNumber: $unitNumber
-      city: $city
-      state: $state
-      campaignName: $campaignName
-      campaignYear: $campaignYear
-      catalogId: $catalogId
-    ) {
-      unitType
-      unitNumber
-      campaignName
-      campaignYear
-      totalSales
-      totalOrders
-      sellers {
-        profileId
-        sellerName
-        totalSales
-        orderCount
-        orders {
-          orderId
-          customerName
-          orderDate
-          totalAmount
-          lineItems {
-            productId
-            productName
-            quantity
-            pricePerUnit
-            subtotal
-          }
-        }
-      }
-    }
-  }
-`;
+// ============================================================================
+// Campaign shared campaign Fragment
+// ============================================================================
 
 export const SHARED_CAMPAIGN_FRAGMENT = gql`
   fragment SharedCampaignFields on SharedCampaign {
@@ -529,6 +501,8 @@ export const SHARED_CAMPAIGN_FRAGMENT = gql`
   }
 `;
 
+// Lightweight list fragment that keeps the nested catalog nullable so a stale
+// or deleted catalog does not prevent the shared-campaign list from rendering.
 export const SHARED_CAMPAIGN_LIST_FRAGMENT = gql`
   fragment SharedCampaignListFields on SharedCampaign {
     sharedCampaignCode
@@ -549,6 +523,10 @@ export const SHARED_CAMPAIGN_LIST_FRAGMENT = gql`
     createdAt
   }
 `;
+
+// ============================================================================
+// Campaign shared campaign Queries
+// ============================================================================
 
 export const GET_SHARED_CAMPAIGN = gql`
   ${SHARED_CAMPAIGN_FRAGMENT}
@@ -591,6 +569,14 @@ export const FIND_SHARED_CAMPAIGNS = gql`
   }
 `;
 
+// ============================================================================
+// Unit Campaign Catalogs Query (replacement for listUnitCatalogs)
+// ============================================================================
+
+// ============================================================================
+// Campaign shared campaign Mutations
+// ============================================================================
+
 export const CREATE_SHARED_CAMPAIGN = gql`
   ${SHARED_CAMPAIGN_FRAGMENT}
   mutation CreateSharedCampaign($input: CreateSharedCampaignInput!) {
@@ -614,6 +600,10 @@ export const DELETE_SHARED_CAMPAIGN = gql`
     deleteSharedCampaign(sharedCampaignCode: $sharedCampaignCode)
   }
 `;
+
+// ============================================================================
+// Payment Methods
+// ============================================================================
 
 export const PAYMENT_METHOD_FRAGMENT = gql`
   fragment PaymentMethodFields on PaymentMethod {
@@ -688,6 +678,10 @@ export const DELETE_PAYMENT_METHOD_QR_CODE = gql`
     deletePaymentMethodQRCode(paymentMethodName: $paymentMethodName)
   }
 `;
+
+// ============================================================================
+// Admin Operations (requires ADMIN Cognito group)
+// ============================================================================
 
 export const ADMIN_USER_FRAGMENT = gql`
   fragment AdminUserFields on AdminUser {
@@ -889,6 +883,16 @@ export const UPDATE_CAMPAIGN_PUBLIC_ORDER_SETTINGS = gql`
   }
 `;
 
+// ============================================================================
+// Units and Unit Campaigns (Show & Sell Stage 1)
+//
+// One section for the whole Stage 1 surface, so the SDL contract (§ Unit,
+// UnitCampaign, UnitCampaignMembership, PageInput, VersionedInput,
+// IdempotencyInput) is readable in one place. Reads select only the fields a
+// screen renders — a projection written out field by field is what keeps a
+// later SDL addition from silently widening what the browser holds.
+// ============================================================================
+
 export const UNIT_FRAGMENT = gql`
   fragment UnitFields on Unit {
     unitId
@@ -1075,6 +1079,8 @@ export const LIST_UNIT_CAMPAIGN_ROSTER = gql`
   }
 `;
 
+// The participant-safe projection: this is all a bare join code buys, and the
+// 1.7.5 guard suite fails a build that widens it.
 export const GET_UNIT_CAMPAIGN_JOIN_INFO = gql`
   query GetUnitCampaignJoinInfo($joinCode: String!) {
     unitCampaignJoinInfo(joinCode: $joinCode) {
@@ -1144,6 +1150,14 @@ export const REVOKE_UNIT_INVITE = gql`
   }
 `;
 
+/**
+ * One Unit's payment methods (§4.1.1, §4.1.2).
+ *
+ * `version` is requested because every mutable row here is written conditionally: the
+ * screen sends back the version it read, and a row that moved underneath it is refused
+ * rather than overwritten. `createdAt` is asked for because the built-ins answer null,
+ * which is how the screen tells a computed method from one the Unit created.
+ */
 export const UNIT_PAYMENT_METHOD_FRAGMENT = gql`
   fragment UnitPaymentMethodFields on UnitPaymentMethod {
     paymentMethodId
@@ -1165,6 +1179,11 @@ export const LIST_UNIT_PAYMENT_METHODS = gql`
   }
 `;
 
+/**
+ * The pre-signed GET for one method's QR image (§4.1.2). Read on demand rather than
+ * listed with the methods: the URL is short-lived, so a list that carried it would
+ * hold an expired link for as long as the screen stayed open.
+ */
 export const GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD = gql`
   query UnitPaymentMethodQrDownloadUrl($unitId: ID!, $paymentMethodId: ID!) {
     unitPaymentMethodQrDownloadUrl(unitId: $unitId, paymentMethodId: $paymentMethodId) {
@@ -1265,6 +1284,17 @@ export const REMOVE_UNIT_CAMPAIGN_MEMBERSHIP = gql`
   }
 `;
 
+// ============================================================================
+// Show & Sell — Stage 2: inventory, Scout custody, individual Order fulfillment
+// (§2.6). Same posture as Stage 1: a read selects only the fields a screen
+// renders, so an SDL addition cannot silently widen what the browser holds.
+//
+// The derived quantities (sellable, assigned, unassigned, overage, With Scout,
+// total unit-owned) are computed server-side and never typed in here: a screen
+// that added them up itself would be able to disagree with the balance it is
+// auditing (§7).
+// ============================================================================
+
 export const INVENTORY_POSITION_FRAGMENT = gql`
   fragment InventoryPositionFields on InventoryPosition {
     unitCampaignId
@@ -1320,6 +1350,13 @@ export const SCOUT_CUSTODY_BALANCE_FRAGMENT = gql`
   }
 `;
 
+/**
+ * The administrative fulfillment audit: actor account and inventory movement id
+ * included. This projection is only ever fetched by the Unit-Admin
+ * `orderFulfillments` query, never by the participant one (§10.2) — the split is
+ * in the documents as well as the server, so a screen cannot ask for the audit
+ * fields by accident.
+ */
 export const ORDER_FULFILLMENT_FRAGMENT = gql`
   fragment OrderFulfillmentFields on OrderFulfillment {
     fulfillmentId
@@ -1340,6 +1377,15 @@ export const ORDER_FULFILLMENT_FRAGMENT = gql`
   }
 `;
 
+/** The participant projection: no actor account, no movement id, no audit (§10.2). */
+/**
+ * One individual Order as the fulfillment screens read it: the Wave 3 additions
+ * (origin scope, `fulfillmentVersion`, the stable line identity and its fulfilled
+ * quantity) and nothing else. This is the Unit-scoped projection, not the legacy
+ * `Order` type: an admin fulfilling stock has no use for the customer's phone,
+ * address, payment method, or notes, and a read that carries none cannot disclose
+ * them from this screen.
+ */
 export const UNIT_ORDER_FRAGMENT = gql`
   fragment UnitOrderFields on UnitOrder {
     orderId
@@ -1375,6 +1421,12 @@ export const GET_INVENTORY_POSITIONS = gql`
   }
 `;
 
+/**
+ * The movement audit with every filter the server offers. Filters are separate
+ * variables rather than one input object because the screen turns them on and
+ * off independently, and a filter the screen did not send must be absent from
+ * the request rather than null-with-a-meaning.
+ */
 export const GET_INVENTORY_MOVEMENTS = gql`
   ${INVENTORY_MOVEMENT_FRAGMENT}
   query GetInventoryMovements(
@@ -1406,6 +1458,11 @@ export const GET_INVENTORY_MOVEMENTS = gql`
   }
 `;
 
+/**
+ * `totalWithScoutQty` is the aggregate the server computed across the whole
+ * filtered set, not the sum of the page: the panel shows both, and a locally
+ * summed aggregate would be a number that changes with page size.
+ */
 export const GET_SCOUT_CUSTODY_BALANCES = gql`
   ${SCOUT_CUSTODY_BALANCE_FRAGMENT}
   query GetScoutCustodyBalances($unitCampaignId: ID!, $profileId: ID, $productId: ID, $page: PageInput) {
@@ -1437,6 +1494,16 @@ export const GET_ORDER_FULFILLMENTS = gql`
   }
 `;
 
+/**
+ * The individual Orders one Scout Campaign holds for this Unit Campaign, in the
+ * fulfillment projection.
+ *
+ * This is the Unit-Admin Order read (§2.6.3), not the legacy `listOrdersByCampaign`:
+ * those pipelines authorize Profile ownership and READ shares only, so the admin who
+ * owes the stock these Orders sold — and who therefore has to fulfill them — reads an
+ * empty list through them. Here the read's authorization is the Order's immutable
+ * Unit origin, which is the same scope the fulfillment writes demand.
+ */
 export const LIST_UNIT_SCOUT_CAMPAIGN_ORDERS = gql`
   ${UNIT_ORDER_FRAGMENT}
   query ListUnitScoutCampaignOrders($unitCampaignId: ID!, $campaignId: ID!, $page: PageInput) {
@@ -1452,6 +1519,15 @@ export const LIST_UNIT_SCOUT_CAMPAIGN_ORDERS = gql`
   }
 `;
 
+/**
+ * Every Order line one Unit Campaign holds, raw and paginated (§2.5.1, DATA-Q-01).
+ *
+ * The report reads this to the end and adds the totals itself: the server answers
+ * facts, never a per-seller or per-campaign summary, so a screen and its CSV cannot
+ * disagree by deriving the same figure twice. `unitCampaignId` is also the sale
+ * origin the rows are filtered to, which is why a Unit taking a shared Scout
+ * Campaign's Order elsewhere does not appear here.
+ */
 export const ADMIN_ORDER_LINE_FACT_FRAGMENT = gql`
   fragment AdminOrderLineFactFields on AdminOrderLineFact {
     orderId
@@ -1481,6 +1557,18 @@ export const ADMIN_ORDER_LINE_FACT_FRAGMENT = gql`
   }
 `;
 
+/**
+ * Every Show & Sell credit row one Unit Campaign holds — approved, suspended, and
+ * superseded together (§5.4.2, SPLIT-08).
+ *
+ * The seller report needs the three states apart: an approved share counts in the
+ * Scout's total, a suspended one (its event reopened) and a superseded one (a
+ * re-finalization replaced it) are reported and audited but never counted. The
+ * read answers all three at once so a report cannot state a total while hiding the
+ * rows that moved out of it. This projection is the report's own: it names the
+ * event, the version, and the originating scope, which the mutation-facing
+ * projection does not carry.
+ */
 export const SELLER_CREDIT_ROW_FRAGMENT = gql`
   fragment SellerCreditRowFields on ScoutSalesAllocation {
     allocationId
@@ -1527,6 +1615,14 @@ export const LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS = gql`
   }
 `;
 
+/**
+ * The pending Scout shares for one Scout Campaign of a Unit Campaign (SPLIT-06).
+ *
+ * A pending share is computed from the current picture and stored nowhere, so it is
+ * always this read's own moment — which is why it is its own column on every report
+ * and never part of an approved total. The read is addressed by Scout Campaign, so
+ * a report over a whole Unit Campaign reads one per campaign the roster names.
+ */
 export const PARTICIPANT_PENDING_ALLOCATION_FRAGMENT = gql`
   fragment ParticipantPendingAllocationFields on ParticipantPendingAllocation {
     showAndSellId
@@ -1554,6 +1650,17 @@ export const LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS = gql`
   }
 `;
 
+/**
+ * The participant-safe reporting reads (checklist §7.4.5, §7.2.6, RPT-03).
+ *
+ * These projections are what a Scout — or a partner Scout holding READ — can see about
+ * sales and credit: no buyer name, phone, email, or address, no payment detail, no
+ * actor account, and no finalization identity. The admin reads beside them
+ * (`unitCampaignOrderLines`, `unitCampaignCreditAllocations`) carry the buyer and audit
+ * fields an admin needs, and the two must never be conflated: `assembleScoutReport`
+ * refuses a table that carries an administrative field, so a projection mistake shows up
+ * as a refused report rather than a leaked page.
+ */
 export const PARTICIPANT_ORDER_LINE_FACT_FRAGMENT = gql`
   fragment ParticipantOrderLineFactFields on ParticipantOrderLineFact {
     orderId
@@ -1639,6 +1746,15 @@ export const LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS = gql`
   }
 `;
 
+/**
+ * What one Scout is holding for one Unit Campaign, as that Scout reads it.
+ *
+ * `myScoutCustody` is addressed by profile and Unit Campaign — there is no
+ * campaign-wide custody connection a participant may read — so a Scout report reads it
+ * once per (profile, Unit Campaign) pair its own rows name. A pair nobody sold under has
+ * no custody to report, which is why the pairs come from the walked rows rather than
+ * from a scope list.
+ */
 export const MY_SCOUT_CUSTODY = gql`
   query MyScoutCustody($profileId: ID!, $unitCampaignId: ID!) {
     myScoutCustody(profileId: $profileId, unitCampaignId: $unitCampaignId) {
@@ -1735,6 +1851,7 @@ export const ISSUE_STOCK_TO_SCOUT = gql`
   }
 `;
 
+/** One atomic batch: the server refuses the whole request when one product would over-return. */
 export const RETURN_STOCK_FROM_SCOUT = gql`
   ${INVENTORY_POSITION_FRAGMENT}
   ${SCOUT_CUSTODY_BALANCE_FRAGMENT}
@@ -1750,6 +1867,21 @@ export const RETURN_STOCK_FROM_SCOUT = gql`
   }
 `;
 
+/**
+ * A door-to-door sale: the existing `createOrder` mutation with
+ * `fulfillmentMode: CONSUME_SCOUT_CUSTODY` and its required idempotency key
+ * (§10.1). Insufficient custody is never an error, so this write succeeds and
+ * reports what was consumed through the Order's own fulfillment records.
+ */
+/**
+ * What a fulfillment write echoes back about the Order it changed (§2.4.3, §2.4.4): the
+ * version the next write conditions on, and the line the write named. The screens do not
+ * render this — a write is followed by the Order read, because the number the next write
+ * carries has to be the one the write produced — so the selection is the smallest one that
+ * shows the write landed on the line it named. It is a separate fragment from
+ * `UnitOrderFields` because the §2.4 payloads answer with the existing `Order` type, and
+ * this admin surface never reads the contact fields that type can carry.
+ */
 export const ORDER_WRITE_STATE_FRAGMENT = gql`
   fragment OrderWriteState on Order {
     orderId
@@ -1823,6 +1955,19 @@ export const REVERSE_INDIVIDUAL_ORDER_FULFILLMENT = gql`
   }
 `;
 
+// ============================================================================
+// Show & Sell — Stage 3: events, allocations, slots, signups, work, and the
+// participant surfaces (§3.5). The admin documents and the participant
+// documents are separate on purpose: `ShowAndSellAdmin` carries allocations,
+// stock quantities, audit actors, and the finalization pointers, and no
+// participant screen may fetch it; the participant documents select only the
+// `# participant-safe` types (SEC-04), which carry none of it.
+// ============================================================================
+
+/**
+ * One event's reservation of one product, as the admin event board reads it.
+ * `remainingQty` is the server's stored answer, never a browser subtraction.
+ */
 export const SHOW_AND_SELL_ALLOCATION_FRAGMENT = gql`
   fragment ShowAndSellAllocationFields on ShowAndSellAllocation {
     unitCampaignId
@@ -1841,6 +1986,7 @@ export const SHOW_AND_SELL_ALLOCATION_FRAGMENT = gql`
   }
 `;
 
+/** One working slot: its interval, its capacity, and the counter signups maintain. */
 export const SHOW_AND_SELL_SLOT_FRAGMENT = gql`
   fragment ShowAndSellSlotFields on ShowAndSellSlot {
     showAndSellId
@@ -1856,6 +2002,11 @@ export const SHOW_AND_SELL_SLOT_FRAGMENT = gql`
   }
 `;
 
+/**
+ * The administrative signup row: who placed it, who confirmed the work, and
+ * when. This projection is admin-only — the participant screens fetch
+ * `ParticipantSignup` (§3.5.3) and never this type.
+ */
 export const SHOW_AND_SELL_SIGNUP_FRAGMENT = gql`
   fragment ShowAndSellSignupFields on ShowAndSellSignup {
     showAndSellId
@@ -1874,6 +2025,11 @@ export const SHOW_AND_SELL_SIGNUP_FRAGMENT = gql`
   }
 `;
 
+/**
+ * A Show & Sell as its Unit Admin manages it. The times are selected for
+ * display — they are immutable, and the screen shows them, it never edits
+ * them; there is no update input that could carry them (SSE-07).
+ */
 export const SHOW_AND_SELL_ADMIN_FRAGMENT = gql`
   ${SHOW_AND_SELL_ALLOCATION_FRAGMENT}
   ${SHOW_AND_SELL_SLOT_FRAGMENT}
@@ -1906,6 +2062,7 @@ export const SHOW_AND_SELL_ADMIN_FRAGMENT = gql`
   }
 `;
 
+/** The pending work picture a confirmation batch returns: computed, never approved. */
 export const SHOW_AND_SELL_WORK_PREVIEW_FRAGMENT = gql`
   fragment ShowAndSellWorkPreviewFields on ShowAndSellWorkPreview {
     eventVersion
@@ -1916,6 +2073,19 @@ export const SHOW_AND_SELL_WORK_PREVIEW_FRAGMENT = gql`
   }
 `;
 
+// --- participant-safe surfaces (SEC-04) -------------------------------------
+// These documents select only the participant types. The 1.7.5 guard suite fails
+// a build that puts an administrative field on them; these documents are the
+// browser-side half of the same line. `signupScoutForShowAndSellSlot` and
+// `cancelShowAndSellSignup` answer `ParticipantSignup` even when a Unit Admin
+// placed or released the place, because the write's own result is the caller's
+// next concurrency token — the admin's audit read is `showAndSellSignups`.
+
+/**
+ * One signup as the Scout who holds it sees it: the slot, the interval, whether
+ * it is still active, the confirmed minutes, and the version that cancellation
+ * conditions on. No actor field is on this type.
+ */
 export const PARTICIPANT_SIGNUP_FRAGMENT = gql`
   fragment ParticipantSignupFields on ParticipantSignup {
     showAndSellId
@@ -1966,6 +2136,12 @@ export const CREATE_SHOW_AND_SELL = gql`
   }
 `;
 
+/**
+ * The edit surface is exactly what `UpdateShowAndSellInput` allows: location,
+ * address, split override, We Owe. The document carries no `startAt`/`endAt`
+ * because rescheduling is not a feature; the cancel-and-recreate workflow is
+ * what changes an event's time, and it is a different write on a new row.
+ */
 export const UPDATE_SHOW_AND_SELL = gql`
   ${SHOW_AND_SELL_ADMIN_FRAGMENT}
   mutation UpdateShowAndSell($input: UpdateShowAndSellInput!) {
@@ -1994,6 +2170,7 @@ export const CANCEL_SHOW_AND_SELL = gql`
   }
 `;
 
+/** One product's stock target for one event: a target, not a delta. */
 export const ASSIGN_SHOW_AND_SELL_INVENTORY = gql`
   ${SHOW_AND_SELL_ALLOCATION_FRAGMENT}
   ${INVENTORY_POSITION_FRAGMENT}
@@ -2017,6 +2194,7 @@ export const ASSIGN_SHOW_AND_SELL_INVENTORY = gql`
   }
 `;
 
+/** Raw allocation facts for a campaign; totals are the browser's, over every page. */
 export const LIST_EVENT_INVENTORY_ALLOCATIONS = gql`
   ${SHOW_AND_SELL_ALLOCATION_FRAGMENT}
   query ListEventInventoryAllocations(
@@ -2107,6 +2285,12 @@ export const CONFIRM_SHOW_AND_SELL_WORK = gql`
   }
 `;
 
+/**
+ * One event as a Scout is offered it: where and when, the slots with the room
+ * left in each, and this Scout's own signups. `openCapacity` and `timezone` come
+ * from the server so the browser never subtracts a capacity it hopes for and
+ * never has to guess the zone an interval is displayed in (SEC-04, SEC-05).
+ */
 export const SHOW_AND_SELL_OPPORTUNITY_FRAGMENT = gql`
   ${PARTICIPANT_SIGNUP_FRAGMENT}
   fragment ShowAndSellOpportunityFields on ShowAndSellOpportunity {
@@ -2134,6 +2318,17 @@ export const SHOW_AND_SELL_OPPORTUNITY_FRAGMENT = gql`
   }
 `;
 
+/**
+ * The Scout Campaigns one profile holds, with the Unit Campaign each is joined to.
+ *
+ * A signup names the pair the roster keys on — the Scout Campaign and the profile —
+ * and the server refuses a pair that is not the roster row's own. This is the read
+ * that lets a Scout page name the right half without any administrative surface:
+ * `Campaign.unitCampaignId` is set atomically by `joinUnitCampaign`, so the join the
+ * Unit Admin approved is what the write is addressed to. Removal does not clear it,
+ * which is why the server, not this read, decides whether the place may still be
+ * taken.
+ */
 export const LIST_SCOUT_CAMPAIGN_JOINS = gql`
   query ListScoutCampaignJoins($profileId: ID!, $limit: Int, $nextToken: String) {
     listCampaignsByProfile(profileId: $profileId, limit: $limit, nextToken: $nextToken) {
@@ -2195,6 +2390,11 @@ export const LIST_MY_SCOUT_COMMITMENTS = gql`
   }
 `;
 
+/**
+ * The authorized inputs an ICS needs — data only. No mutation or query here
+ * generates a file: the browser assembles, serializes, and downloads it
+ * itself, and the server holds no artifact to download (CAL-01, CAL-02).
+ */
 export const GET_SIGNUP_CALENDAR_DATA = gql`
   query GetSignupCalendarData($showAndSellId: ID!, $slotId: ID!, $profileId: ID!) {
     showAndSellSignupCalendarData(showAndSellId: $showAndSellId, slotId: $slotId, profileId: $profileId) {
@@ -2215,6 +2415,15 @@ export const GET_SIGNUP_CALENDAR_DATA = gql`
   }
 `;
 
+// ============================================================================
+// Show & Sell — Stage 4.5: sale entry/correction and We Owe administration
+// (checklist §4.5.1). The admin documents and the participant documents are
+// separate on purpose: a sale carries buyer contact detail, and the We Owe list
+// carries buyer names and no actor — both are Unit-Admin-only reads, never a
+// participant projection.
+// ============================================================================
+
+/** One sale line as the admin sale screen reads it. */
 export const SHOW_AND_SELL_SALE_LINE_FRAGMENT = gql`
   fragment ShowAndSellSaleLineFields on ShowAndSellSaleLine {
     lineItemId
@@ -2227,6 +2436,7 @@ export const SHOW_AND_SELL_SALE_LINE_FRAGMENT = gql`
   }
 `;
 
+/** One pooled sale as the admin sale screen reads it. */
 export const SHOW_AND_SELL_SALE_FRAGMENT = gql`
   ${SHOW_AND_SELL_SALE_LINE_FRAGMENT}
   fragment ShowAndSellSaleFields on ShowAndSellSale {
@@ -2258,6 +2468,7 @@ export const SHOW_AND_SELL_SALE_FRAGMENT = gql`
   }
 `;
 
+/** One obligation as the admin We Owe screen reads it. */
 export const WE_OWE_OBLIGATION_FRAGMENT = gql`
   fragment WeOweObligationFields on WeOweObligation {
     weOweId
@@ -2283,6 +2494,7 @@ export const WE_OWE_OBLIGATION_FRAGMENT = gql`
   }
 `;
 
+/** One event's sales, raw and paginated (§4.5.2). */
 export const LIST_SHOW_AND_SELL_SALES = gql`
   ${SHOW_AND_SELL_SALE_FRAGMENT}
   query ListShowAndSellSales($showAndSellId: ID!, $status: String, $page: PageInput) {
@@ -2298,6 +2510,7 @@ export const LIST_SHOW_AND_SELL_SALES = gql`
   }
 `;
 
+/** One campaign's obligations, raw and paginated (§4.4.4). */
 export const LIST_WE_OWE_OBLIGATIONS = gql`
   ${WE_OWE_OBLIGATION_FRAGMENT}
   query ListWeOweObligations(
@@ -2325,6 +2538,15 @@ export const LIST_WE_OWE_OBLIGATIONS = gql`
   }
 `;
 
+/**
+ * One We Owe obligation with its whole fulfillment history (§4.4.4).
+ *
+ * The We Owe report needs the split by stock source — what Unit stock covered and
+ * what the Council supplied externally (OWE-07) — and the obligation connection
+ * does not carry it. So the screen walks the obligations first, then reads each
+ * obligation's detail for its history: more round trips, and no bulk surface that
+ * could answer another Unit's obligations.
+ */
 export const WE_OWE_FULFILLMENT_FRAGMENT = gql`
   fragment WeOweFulfillmentFields on WeOweFulfillment {
     fulfillmentId
@@ -2499,6 +2721,10 @@ export const FULFILL_WE_OWE = gql`
   }
 `;
 
+// ============================================================================
+// Show & Sell — finalization preview, approval, reopen and history (§5.4.1)
+// ============================================================================
+
 export const FINALIZATION_BASE_ALLOCATION_FRAGMENT = gql`
   fragment FinalizationBaseAllocationFields on FinalizationBaseAllocation {
     profileId
@@ -2555,6 +2781,14 @@ export const SHOW_AND_SELL_FINALIZATION_SUMMARY_FRAGMENT = gql`
   }
 `;
 
+/**
+ * The cash a version recorded, in the order the reconciliation was built.
+ *
+ * A named fragment rather than an inline field list: the three money fields are
+ * non-null in the schema — a version that recorded a difference always carries the
+ * difference — and a selection the type system cannot see makes every print site
+ * defend against a null that the writer never leaves behind.
+ */
 export const SHOW_AND_SELL_CASH_RECONCILIATION_FRAGMENT = gql`
   fragment ShowAndSellCashReconciliationFields on ShowAndSellCashReconciliation {
     calculatedExpectedCents
@@ -2637,6 +2871,17 @@ export const GET_SHOW_AND_SELL_FINALIZATION = gql`
   }
 `;
 
+/**
+ * The four frozen collections of one finalization version (§5.16, §7.2.4).
+ *
+ * A historical report is assembled from these rows and nothing else, because they
+ * are what make a version's numbers unchangeable: the sale as the approval saw it,
+ * the minutes as the approval counted them, the returns as it reconciled them, and
+ * the credit as it granted it. Each is its own paginated read — the detail record
+ * deliberately does not carry them, so no read can hide a size limit — and a
+ * reporting screen walks every one of them to its last page before it prints a
+ * figure.
+ */
 export const FINALIZATION_SALE_SNAPSHOT_FRAGMENT = gql`
   ${SHOW_AND_SELL_SALE_LINE_FRAGMENT}
   fragment FinalizationSaleSnapshotFields on FinalizationSaleSnapshot {
