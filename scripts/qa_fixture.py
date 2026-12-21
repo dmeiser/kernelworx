@@ -675,6 +675,7 @@ def apply_down(
             return 1
 
     row_failures = 0
+    blocked_catalog: list[str] = []
     catalog_rows: dict[str, list[str]] = {}
     for label, key, key_doc, _reason in rows:
         table = TABLES[label][0]
@@ -684,6 +685,18 @@ def apply_down(
             else:
                 d.delete_item(TableName=table, Key={k: {"S": v} for k, v in key_doc.items()})
             print(f"  deleted row  {label:<14} {key}", file=out)
+        except _CatalogClaimDenied as exc:
+            row_failures += 1
+            action = _denied_action(exc.cause)
+            blocked_line = _blocked_line(CATALOGS_TABLE, exc.cause)
+            if blocked_line not in blocked_catalog:
+                blocked_catalog.append(blocked_line)
+                print(f"  {blocked_line}", file=out)
+            print(
+                f"  FAILED row   {label:<14} {key}  "
+                f"kept as residue ({CATALOGS_TABLE} denied {action}; catalog claim not released)",
+                file=out,
+            )
         except Exception as exc:  # noqa: BLE001 - report and keep sweeping; never abort mid-table
             row_failures += 1
             print(f"  FAILED row   {label:<14} {key}  {type(exc).__name__}", file=out)
@@ -756,6 +769,12 @@ def _catalog_metadata_pks(d: Any, catalog_id: str) -> list[str]:
         scan_kw["ExclusiveStartKey"] = scan_resp["LastEvaluatedKey"]
 
 
+class _CatalogClaimDenied(RuntimeError):
+    def __init__(self, cause: BaseException) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+
+
 def _delete_unit_campaign_metadata(d: Any, key_doc: dict[str, str], catalog_rows: dict[str, list[str]]) -> None:
     table = SWEEP_TABLES["unit-campaigns"][0]
     key = {k: {"S": v} for k, v in key_doc.items()}
@@ -764,37 +783,47 @@ def _delete_unit_campaign_metadata(d: Any, key_doc: dict[str, str], catalog_rows
     if not catalog_id:
         d.delete_item(TableName=table, Key=key)
         return
-    catalog = (
-        d.get_item(TableName=CATALOGS_TABLE, Key={"catalogId": {"S": catalog_id}}, ConsistentRead=True).get("Item")
-        or {}
-    )
+    try:
+        catalog = (
+            d.get_item(TableName=CATALOGS_TABLE, Key={"catalogId": {"S": catalog_id}}, ConsistentRead=True).get("Item")
+            or {}
+        )
+    except Exception as exc:
+        if _denied_action(exc) != type(exc).__name__:
+            raise _CatalogClaimDenied(exc) from exc
+        raise
     raw_count = (catalog.get("unitCampaignCount") or {}).get("N")
     count = int(raw_count) if raw_count is not None else 0
     if catalog_id not in catalog_rows:
         catalog_rows[catalog_id] = _catalog_metadata_pks(d, catalog_id)
     remaining = sum(1 for pk in catalog_rows[catalog_id] if pk != key["pk"]["S"])
     if count > remaining:
-        d.transact_write_items(
-            TransactItems=[
-                {
-                    "Delete": {
-                        "TableName": table,
-                        "Key": key,
-                        "ConditionExpression": "attribute_exists(pk) AND catalogId = :catalogId",
-                        "ExpressionAttributeValues": {":catalogId": {"S": catalog_id}},
-                    }
-                },
-                {
-                    "Update": {
-                        "TableName": CATALOGS_TABLE,
-                        "Key": {"catalogId": {"S": catalog_id}},
-                        "UpdateExpression": "SET unitCampaignCount = unitCampaignCount - :one",
-                        "ConditionExpression": "unitCampaignCount > :zero",
-                        "ExpressionAttributeValues": {":one": {"N": "1"}, ":zero": {"N": "0"}},
-                    }
-                },
-            ]
-        )
+        try:
+            d.transact_write_items(
+                TransactItems=[
+                    {
+                        "Delete": {
+                            "TableName": table,
+                            "Key": key,
+                            "ConditionExpression": "attribute_exists(pk) AND catalogId = :catalogId",
+                            "ExpressionAttributeValues": {":catalogId": {"S": catalog_id}},
+                        }
+                    },
+                    {
+                        "Update": {
+                            "TableName": CATALOGS_TABLE,
+                            "Key": {"catalogId": {"S": catalog_id}},
+                            "UpdateExpression": "SET unitCampaignCount = unitCampaignCount - :one",
+                            "ConditionExpression": "unitCampaignCount > :zero",
+                            "ExpressionAttributeValues": {":one": {"N": "1"}, ":zero": {"N": "0"}},
+                        }
+                    },
+                ]
+            )
+        except Exception as exc:
+            if _denied_action(exc) != type(exc).__name__ and CATALOGS_TABLE in str(exc):
+                raise _CatalogClaimDenied(exc) from exc
+            raise
     else:
         d.delete_item(TableName=table, Key=key)
     catalog_rows[catalog_id].remove(key["pk"]["S"])
@@ -859,6 +888,8 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
         print("  row    (no row names these lane tokens in a shape a rule deletes)", file=out)
 
     failures = 0
+    blocked_catalog: list[str] = []
+    denied_catalog: list[str] = []
     catalog_rows: dict[str, list[str]] = {}
     for label, key, key_doc, _reason in plan:
         table = SWEEP_TABLES[label][0]
@@ -868,6 +899,19 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
             else:
                 d.delete_item(TableName=table, Key={k: {"S": v} for k, v in key_doc.items()})
             print(f"  deleted row  {label:<18} {key}", file=out)
+        except _CatalogClaimDenied as exc:
+            failures += 1
+            action = _denied_action(exc.cause)
+            blocked_line = _blocked_line(CATALOGS_TABLE, exc.cause)
+            if blocked_line not in blocked_catalog:
+                blocked_catalog.append(blocked_line)
+                denied_catalog.append(f"{CATALOGS_TABLE}: {action}")
+                print(f"  {blocked_line}", file=out)
+            print(
+                f"  FAILED row   {label:<18} {key}  "
+                f"kept as residue ({CATALOGS_TABLE} denied {action}; catalog claim not released)",
+                file=out,
+            )
         except Exception as exc:  # noqa: BLE001 - report each row, keep sweeping the rest
             failures += 1
             print(f"  FAILED row   {label:<18} {key}  {type(exc).__name__}", file=out)
@@ -909,6 +953,12 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
         print(
             f"  {len(blocked)} table(s) could not be read by this identity ({'; '.join(denied)}): their "
             "lane rows are neither removed nor proven absent, and the permission named there is what to ask for",
+            file=out,
+        )
+    if blocked_catalog:
+        print(
+            f"  catalog claim release was denied ({'; '.join(denied_catalog)}): the Unit Campaign metadata row(s) "
+            "above were kept as residue, and the permission named there is what to ask for",
             file=out,
         )
     if failures or blocked or unknown or history:

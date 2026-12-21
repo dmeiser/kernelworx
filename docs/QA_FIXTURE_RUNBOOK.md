@@ -118,6 +118,23 @@ The reach is bounded by the IAM identity, not just by `TABLES`: measured on
 first — an owner action outside this card's no-IAM-change boundary — before a
 `TABLES` entry would do anything but fail.
 
+The same IAM boundary blocks releasing a catalog's `unitCampaignCount` claim
+during `sweep`. Measured on 2026-12-21 with `kernelworx-qa-ue1-dev`'s own
+credentials, `dynamodb:GetItem`, `dynamodb:Query`, `dynamodb:UpdateItem`,
+`dynamodb:DeleteItem` and `dynamodb:DescribeTable` are all denied on
+`kernelworx-catalogs-ue1-dev`. Because `_delete_unit_campaign_metadata` fails
+closed when it cannot read the catalog or decrement `unitCampaignCount` in the
+same transaction as the metadata delete, every Show & Sell lane that created a
+Unit Campaign with a `catalogId` leaves its `UNIT_CAMPAIGN#…/METADATA` row and
+catalog count behind until the owner grants `dynamodb:GetItem`,
+`dynamodb:UpdateItem` and `dynamodb:TransactWriteItems` on
+`kernelworx-catalogs-ue1-dev` to `kernelworx-qa-ue1-dev` (an owner action
+outside this repository; the QA identity is not defined in `tofu/`). When that
+denial happens, `sweep` reports
+`BLOCKED kernelworx-catalogs-ue1-dev: <action> is not granted to this identity …`
+and attributes the kept metadata row as residue instead of printing a masked
+`FAILED row … ClientError`.
+
 ### `sweep`: one acceptance lane's rows, identities kept
 
 `down` removes the pool and everything attributable to it. `sweep` removes one

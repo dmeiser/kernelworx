@@ -9,6 +9,7 @@ from types import ModuleType
 from typing import Any, Dict, List
 
 import pytest
+from botocore.exceptions import ClientError
 
 SCRIPT_REL = Path("scripts") / "qa_fixture.py"
 
@@ -917,17 +918,23 @@ class CatalogClaimDynamo(StubDynamo):
         self.catalog = catalog
         self.transactions: List[List[Dict[str, Any]]] = []
         self.fail_claim = False
+        self.get_item_error: Exception | None = None
+        self.transact_error: Exception | None = None
 
     def get_item(self, *, TableName: str, Key: Dict[str, Any], ConsistentRead: bool) -> Dict[str, Any]:
         assert ConsistentRead is True
         if TableName == "kernelworx-catalogs-ue1-dev":
             assert Key == {"catalogId": {"S": "CATALOG#lane"}}
+            if self.get_item_error is not None:
+                raise self.get_item_error
             if self.fail_claim:
                 raise DeleteRejected("AccessDeniedException")
             return {"Item": self.catalog}
         return super().get_item(TableName=TableName, Key=Key)
 
     def transact_write_items(self, *, TransactItems: List[Dict[str, Any]]) -> None:
+        if self.transact_error is not None:
+            raise self.transact_error
         if self.fail_claim:
             raise DeleteRejected("AccessDeniedException")
         self.transactions.append(TransactItems)
@@ -990,6 +997,120 @@ def test_sweep_fails_closed_when_the_catalog_claim_cannot_be_released(mod: Modul
 
     assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 1
     assert "FAILED row   unit-campaigns" in out.getvalue()
+    assert len(d.tables["kernelworx-unit-campaigns-ue1-dev"]) == 1
+
+
+def _access_denied_client_error(operation: str, action: str, table: str) -> ClientError:
+    return ClientError(
+        {
+            "Error": {
+                "Code": "AccessDeniedException",
+                "Message": (
+                    "User: arn:aws:iam::750620721302:user/kernelworx-qa-ue1-dev is not authorized to perform: "
+                    f"{action} on resource: arn:aws:dynamodb:us-east-1:750620721302:table/{table} "
+                    f"because no identity-based policy allows the {action} action"
+                ),
+            }
+        },
+        operation,
+    )
+
+
+@pytest.mark.parametrize(
+    ("error_attr", "operation", "action"),
+    [
+        ("get_item_error", "GetItem", "dynamodb:GetItem"),
+        ("transact_error", "TransactWriteItems", "dynamodb:UpdateItem"),
+    ],
+)
+def test_sweep_reports_catalog_access_denied_by_action_and_keeps_row_as_residue(
+    mod: ModuleType, error_attr: str, operation: str, action: str
+) -> None:
+    d = CatalogClaimDynamo(
+        {"kernelworx-unit-campaigns-ue1-dev": [_campaign_metadata_row()]},
+        {"catalogId": {"S": "CATALOG#lane"}, "unitCampaignCount": {"N": "1"}},
+    )
+    setattr(d, error_attr, _access_denied_client_error(operation, action, "kernelworx-catalogs-ue1-dev"))
+    tokens, problems = mod.parse_lane_tokens([f"unit-campaign={_LANE_UC}"])
+    assert not problems
+    out = io.StringIO()
+
+    code = mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out)
+    text = out.getvalue()
+
+    assert code == 1
+    assert f"BLOCKED kernelworx-catalogs-ue1-dev: {action} is not granted to this identity" in text
+    assert f"kept as residue (kernelworx-catalogs-ue1-dev denied {action}; catalog claim not released)" in text
+    assert f"catalog claim release was denied (kernelworx-catalogs-ue1-dev: {action})" in text
+    assert f"LEFT   unit-campaigns     UNIT_CAMPAIGN#{_LANE_UC}/METADATA" in text
+    assert f"UNIT_CAMPAIGN#{_LANE_UC}/METADATA  ClientError" not in text
+    assert len(d.tables["kernelworx-unit-campaigns-ue1-dev"]) == 1
+
+
+def test_sweep_does_not_blame_catalogs_when_unit_campaign_delete_is_denied(mod: ModuleType) -> None:
+    d = CatalogClaimDynamo(
+        {"kernelworx-unit-campaigns-ue1-dev": [_campaign_metadata_row()]},
+        {"catalogId": {"S": "CATALOG#lane"}, "unitCampaignCount": {"N": "1"}},
+    )
+    d.transact_error = _access_denied_client_error(
+        "TransactWriteItems", "dynamodb:DeleteItem", "kernelworx-unit-campaigns-ue1-dev"
+    )
+    tokens, problems = mod.parse_lane_tokens([f"unit-campaign={_LANE_UC}"])
+    assert not problems
+    out = io.StringIO()
+
+    code = mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out)
+    text = out.getvalue()
+
+    assert code == 1
+    assert "BLOCKED kernelworx-catalogs-ue1-dev" not in text
+    assert f"FAILED row   unit-campaigns     UNIT_CAMPAIGN#{_LANE_UC}/METADATA  ClientError" in text
+    assert len(d.tables["kernelworx-unit-campaigns-ue1-dev"]) == 1
+
+
+def test_sweep_prints_each_catalog_blocked_line_once_across_multiple_rows(mod: ModuleType) -> None:
+    second_row = _item(
+        pk=f"UNIT_CAMPAIGN#{_OTHER_UC}",
+        sk="METADATA",
+        catalogId="CATALOG#lane",
+        createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+    )
+    d = CatalogClaimDynamo(
+        {"kernelworx-unit-campaigns-ue1-dev": [_campaign_metadata_row(), second_row]},
+        {"catalogId": {"S": "CATALOG#lane"}, "unitCampaignCount": {"N": "2"}},
+    )
+    d.get_item_error = _access_denied_client_error("GetItem", "dynamodb:GetItem", "kernelworx-catalogs-ue1-dev")
+    tokens, problems = mod.parse_lane_tokens([f"unit-campaign={_LANE_UC}", f"unit-campaign={_OTHER_UC}"])
+    assert not problems
+    out = io.StringIO()
+
+    code = mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out)
+    text = out.getvalue()
+
+    assert code == 1
+    assert text.count("BLOCKED kernelworx-catalogs-ue1-dev: dynamodb:GetItem is not granted to this identity") == 1
+    assert text.count("kept as residue (kernelworx-catalogs-ue1-dev denied dynamodb:GetItem;") == 2
+    assert len(d.tables["kernelworx-unit-campaigns-ue1-dev"]) == 2
+
+
+def test_down_reports_catalog_access_denied_by_action_and_keeps_row_as_residue(mod: ModuleType) -> None:
+    users = _fixture_users(mod)
+    users[0]["sub"] = _ADMIN_SUB
+    c = StubCognito(users=users)
+    d = CatalogClaimDynamo(
+        {"kernelworx-unit-campaigns-ue1-dev": [_campaign_metadata_row()]},
+        {"catalogId": {"S": "CATALOG#lane"}, "unitCampaignCount": {"N": "1"}},
+    )
+    d.get_item_error = _access_denied_client_error("GetItem", "dynamodb:GetItem", "kernelworx-catalogs-ue1-dev")
+    out = io.StringIO()
+
+    code = mod.apply_down(c, d, assume_yes=True, out=out, secrets_file="does-not-exist.json")
+    text = out.getvalue()
+
+    assert code == 1
+    assert "BLOCKED kernelworx-catalogs-ue1-dev: dynamodb:GetItem is not granted to this identity" in text
+    assert "kept as residue (kernelworx-catalogs-ue1-dev denied dynamodb:GetItem; catalog claim not released)" in text
+    assert "_CatalogClaimDenied" not in text
     assert len(d.tables["kernelworx-unit-campaigns-ue1-dev"]) == 1
 
 
