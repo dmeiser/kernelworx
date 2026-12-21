@@ -639,4 +639,26 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
     });
     expect(result.current.step).toBe('error');
   });
+
+  test('sets accountDeleteFailed when DELETE_MY_ACCOUNT resolves with a GraphQL error', async () => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([] as never);
+    mockClient.query.mockResolvedValueOnce({
+      data: {
+        myUnits: {
+          items: [],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    });
+    mockClient.mutate.mockResolvedValueOnce({ error: new Error('account delete denied') });
+
+    const { result } = setup();
+    await act(async () => {
+      await result.current.startDeletion();
+    });
+
+    expect(result.current.step).toBe('error');
+    expect(result.current.accountDeleteFailed).toBe(true);
+    expect(result.current.error).toContain('account delete denied');
+  });
 });
