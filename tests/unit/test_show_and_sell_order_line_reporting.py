@@ -1101,3 +1101,50 @@ def test_scout_campaign_has_unindexed_joined_orders_follows_last_evaluated_key(w
         "campaignId": DEVON_CAMPAIGN,
         "orderId": "o-1",
     }
+
+
+def test_stale_legacy_two_part_order_id_is_checked_via_order_id_index(world: Dict[str, Any], orders_table: Any) -> None:
+    """A genuine legacy ORDER#<uuid> Order is fetched via orderId-index for CURSOR_STALE checks."""
+    from botocore.exceptions import ClientError
+
+    legacy_id = "ORDER#legacy-two-part-uuid"
+    legacy_order = _order(
+        "Devon",
+        "ignored",
+        unit_id=PACK_3149,
+        unit_campaign_id=PACK_3149_FALL,
+        lines=[_legacy_line(product_id=PRODUCT_TWO), _legacy_line(product_id=PRODUCT_TWO)],
+        day=13,
+    )
+    legacy_order["orderId"] = legacy_id
+    legacy_order["orderSortKey"] = build_order_sort_key(legacy_order["orderDate"], legacy_id)
+    orders_table.put_item(Item=legacy_order)
+
+    filters = {"productId": PRODUCT_TWO}
+    first = _ok(_admin(arguments={"page": {"limit": 1}, **filters}))
+    second = _ok(_admin(arguments={"page": _page(first["pageInfo"]["endCursor"], 1), **filters}))
+    cursor = second["pageInfo"]["endCursor"]
+
+    edited = dict(legacy_order)
+    edited["lineItems"] = [
+        {**dict(line), "lineItemId": f"line-two-part-{index}"} for index, line in enumerate(legacy_order["lineItems"])
+    ]
+    orders_table.put_item(Item=edited)
+
+    stale = _admin(arguments={"page": {"limit": 1, "cursor": cursor}, **filters})
+    refused = assert_is_error(stale, "INVALID_INPUT")
+    assert legacy_id in refused["message"]
+
+    # Transient throttling on the COUNT query is retried via _call_with_retry.
+    throttle = ClientError(
+        {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "throttled"}},
+        "Query",
+    )
+    live_orders_table = inventory_operations_module.order_fulfillment_models.tables.orders
+    with (
+        patch.object(live_orders_table, "query", side_effect=[throttle, {"Count": 0}]) as query_spy,
+        patch("src.utils.pagination.time.sleep") as sleep_spy,
+    ):
+        assert scout_campaign_has_unindexed_joined_orders(DEVON_CAMPAIGN) is False
+    assert query_spy.call_count == 2
+    assert sleep_spy.call_count == 1

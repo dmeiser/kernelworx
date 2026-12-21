@@ -1667,10 +1667,7 @@ def _reject_stale_order_boundary(unit_campaign_id: str, boundary: Optional[List[
     if boundary is None or not boundary[_LINE_POSITION_STAMP]:
         return
     order_id = str(boundary[_LINE_POSITION_ORDER])
-    key = order_fulfillment_models.order_row_key(order_id)
-    if key is None:
-        return
-    order = tables.orders.get_item(Key=key, ConsistentRead=True).get("Item")
+    order = order_fulfillment_models.lookup_order_by_id(order_id)
     if not order or str(order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") != unit_campaign_id:
         return
     if _order_line_stamp(order) != str(boundary[_LINE_POSITION_STAMP]):

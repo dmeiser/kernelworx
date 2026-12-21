@@ -15,7 +15,7 @@ from .inventory_models import (
 )
 from .mutations import wire_key, wire_value
 from .order_keys import ORDER_ID_PREFIX, ORDER_SORT_KEY_ATTRIBUTE, build_order_sort_key, parse_order_id
-from .pagination import query_all_items, query_all_items_iter
+from .pagination import _call_with_retry, query_all_items, query_all_items_iter
 from .unit_models import MAX_ID_LENGTH, normalize_required_text
 
 PK_PREFIX: str = ORDER_ID_PREFIX
@@ -319,7 +319,35 @@ def find_fulfillment(order_id: Any, fulfillment_id: Any) -> Optional[Dict[str, A
     return None
 
 
+ORDER_ID_INDEX = "orderId-index"
 UNIT_CAMPAIGN_ORDER_SORT_KEY_INDEX = "unitCampaignId-orderSortKey-index"
+
+
+def _query_orders_with_retry(kwargs: Dict[str, Any], label: str) -> Dict[str, Any]:
+    def _run(**query_kwargs: Any) -> Dict[str, Any]:
+        return dict(tables.orders.query(**query_kwargs))
+
+    return _call_with_retry(_run, kwargs, label)
+
+
+def lookup_order_by_id(order_id: str) -> Optional[Dict[str, Any]]:
+    """Fetch an Order by ID via primary key, falling back to ``orderId-index`` for legacy IDs."""
+    key = order_row_key(order_id)
+    if key is not None:
+        item = tables.orders.get_item(Key=key, ConsistentRead=True).get("Item")
+        return item if isinstance(item, dict) else None
+    response = _query_orders_with_retry(
+        {
+            "IndexName": ORDER_ID_INDEX,
+            "KeyConditionExpression": "#orderId = :orderId",
+            "ExpressionAttributeNames": {"#orderId": ORDER_ID_ATTRIBUTE},
+            "ExpressionAttributeValues": {":orderId": order_id},
+            "Limit": 1,
+        },
+        "orderId-index query",
+    )
+    items = response.get("Items") or []
+    return items[0] if items else None
 
 
 def scout_campaign_order_rows(campaign_id: str) -> List[Dict[str, Any]]:
@@ -351,7 +379,7 @@ def scout_campaign_has_unindexed_joined_orders(campaign_id: str) -> bool:
         "ConsistentRead": True,
     }
     while True:
-        response = tables.orders.query(**query_kwargs)
+        response = _query_orders_with_retry(query_kwargs, "orders count query")
         if int(response.get("Count") or 0) > 0:
             return True
         last_evaluated_key = response.get("LastEvaluatedKey")

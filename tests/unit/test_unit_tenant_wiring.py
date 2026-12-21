@@ -272,7 +272,8 @@ def test_inventory_operations_can_query_only_the_orders_reporting_index() -> Non
     assert len(index_statements) == 1
     assert set(index_statements[0]["actions"]) == {"dynamodb:Query"}
     assert [str(r).strip('"') for r in index_statements[0]["resources"]] == [
-        '${var.dynamodb_table_arns["orders"]}/index/unitCampaignId-orderSortKey-index'
+        '${var.dynamodb_table_arns["orders"]}/index/unitCampaignId-orderSortKey-index',
+        '${var.dynamodb_table_arns["orders"]}/index/orderId-index',
     ]
 
 
