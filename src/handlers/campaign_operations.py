@@ -731,6 +731,7 @@ def _cleanup_inert_unit_records(
     """Phase 3: re-verify dependents after Order deletion, then delete inert membership + guard rows."""
     _assert_no_commitments_or_credit(campaign_id, profile_id, unit_campaign_ids)
     _assert_no_custody_or_totals(campaign_id, profile_id, unit_campaign_ids)
+    _assert_no_unit_orders_or_fulfillments(campaign_id)
     cleanup_actions = _inert_delete_actions(campaign_id, inert_memberships, guard)
     if cleanup_actions:
         _execute_unit_transaction(

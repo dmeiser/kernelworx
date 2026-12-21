@@ -2323,6 +2323,48 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         assert result == {"deletedCount": 1}
 
+    def test_unit_order_created_during_order_sweep_refuses_phase3_cleanup(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+
+        def insert_late_unit_order(campaign_id: str, **_kwargs: Any) -> int:
+            orders_table.put_item(
+                Item={
+                    "campaignId": campaign_id,
+                    "orderId": "ORDER#late-unit",
+                    "customerName": "Late Buyer",
+                    "totalAmount": 10,
+                    "unitCampaignId": self._UNIT_CAMPAIGN_ID,
+                }
+            )
+            return 1
+
+        with patch(
+            "src.handlers.campaign_operations.delete_orders_for_campaign",
+            side_effect=insert_late_unit_order,
+        ):
+            result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert (
+            unit_campaigns_table.get_item(
+                Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)
+            ).get("Item")
+            is not None
+        )
+        assert (
+            unit_campaigns_table.get_item(Key=unit_campaign_models.guard_key(self._CAMPAIGN_ID)).get("Item") is not None
+        )
+
     def test_event_signup_without_credit_refuses_delete(
         self,
         profiles_table: Any,
