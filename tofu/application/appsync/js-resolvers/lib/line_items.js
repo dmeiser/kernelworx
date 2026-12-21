@@ -80,14 +80,18 @@ function resolveLineIdentity(lineItem, existingLineItems, consumed, productCount
 }
 
 // Must stay aligned with src/utils/show_and_sell_sale_models.py (MAX_MONEY_CENTS = 100_000_000)
-// and src/utils/inventory_models.py (MAX_QUANTITY = 1_000_000).
+// and src/utils/inventory_models.py (MAX_QUANTITY = 1_000_000). Named MAX_ORDER_QUANTITY
+// here: lib/public_order.js exports a different MAX_QUANTITY = 999 for anonymous orders.
 // POW10.length and MAX_MONEY_CENTS_DIGITS both match the 9 decimal digits of MAX_MONEY_CENTS.
 export const MAX_MONEY_CENTS = 100000000;
-export const MAX_QUANTITY = 1000000;
+export const MAX_ORDER_QUANTITY = 1000000;
 const DIGITS = '0123456789';
 const POW10 = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000];
 const MAX_MONEY_CENTS_DIGITS = 9;
 
+// Defensive only: callers feed canonical '' + price digits (digits/dot/exponent),
+// so a non-digit or >9-significant-digit input cannot occur there; NaN is
+// rejected downstream by the Number.isFinite/cap checks in unitPriceCents.
 function parseBoundedDigits(text) {
     let value = 0;
     let significant = 0;
@@ -208,18 +212,22 @@ export function enrichLineItems(lineItems, catalog, existingLineItems) {
             util.error('Quantity must be at least 1 (got ' + quantity + ')', 'INVALID_INPUT');
             return { enrichedLineItems: [], totalAmountCents: 0 };
         }
-        if (Math.floor(quantity) !== quantity || quantity > MAX_QUANTITY) {
-            util.error('Quantity must be an integer between 1 and ' + MAX_QUANTITY + ' (got ' + quantity + ')', 'INVALID_INPUT');
+        // GraphQL Int! already guarantees integrality on the wire; this is
+        // defense-in-depth for direct callers of this exported helper.
+        if (Math.floor(quantity) !== quantity || quantity > MAX_ORDER_QUANTITY) {
+            util.error('Quantity must be an integer between 1 and ' + MAX_ORDER_QUANTITY + ' (got ' + quantity + ')', 'INVALID_INPUT');
             return { enrichedLineItems: [], totalAmountCents: 0 };
         }
 
         if (!Object.hasOwn(productsMap, productId)) {
             util.error('Product ' + productId + ' not found in catalog', 'INVALID_INPUT');
+            return { enrichedLineItems: [], totalAmountCents: 0 };
         }
 
         const product = productsMap[productId];
         if (!product || typeof product.price !== 'number' || !Number.isFinite(product.price) || product.price < 0) {
             util.error('Product ' + productId + ' has no valid price', 'INVALID_INPUT');
+            return { enrichedLineItems: [], totalAmountCents: 0 };
         }
         const pricePerUnitCents = unitPriceCents(product.price);
         const pricePerUnit = pricePerUnitCents / 100;

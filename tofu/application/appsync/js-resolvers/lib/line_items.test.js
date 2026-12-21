@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
-import { enrichLineItems, MAX_MONEY_CENTS, MAX_QUANTITY, unitPriceCents } from './line_items.js';
+import { enrichLineItems, MAX_MONEY_CENTS, MAX_ORDER_QUANTITY, unitPriceCents } from './line_items.js';
 
 const CATALOG = {
     products: [
@@ -79,14 +79,14 @@ describe('enrichLineItems', () => {
         );
     });
 
-    it('rejects fractional quantities and quantities above MAX_QUANTITY even for $0 items', () => {
+    it('rejects fractional quantities and quantities above MAX_ORDER_QUANTITY even for $0 items', () => {
         assert.throws(
             () => enrichLineItems([{ productId: 'PROD#1', quantity: 1.5 }], CATALOG),
             /INVALID_INPUT: Quantity must be an integer between 1 and 1000000 \(got 1\.5\)/
         );
         assert.throws(
             () => enrichLineItems(
-                [{ productId: 'PROD#FREE', quantity: MAX_QUANTITY + 1 }],
+                [{ productId: 'PROD#FREE', quantity: MAX_ORDER_QUANTITY + 1 }],
                 { products: [{ productId: 'PROD#FREE', productName: 'Free', price: 0 }] }
             ),
             /INVALID_INPUT: Quantity must be an integer between 1 and 1000000 \(got 1000001\)/

@@ -826,6 +826,12 @@ def test_status_close_reason_money_and_price_normalizers_refuse_the_wrong_thing(
         lambda: sm.unit_price_cents({"amount": 5}),
         lambda: sm.unit_price_cents("five dollars"),
         lambda: sm.unit_price_cents("-1.00"),
+        lambda: sm.unit_price_cents(-0.004),
+        lambda: sm.unit_price_cents(float("nan")),
+        lambda: sm.unit_price_cents(float("inf")),
+        lambda: sm.unit_price_cents(float("-inf")),
+        lambda: sm.unit_price_cents(Decimal("NaN")),
+        lambda: sm.unit_price_cents(Decimal("Infinity")),
     ):
         with pytest.raises(AppError):
             call()
