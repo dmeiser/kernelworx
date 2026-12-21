@@ -452,14 +452,28 @@ def _refuse_campaign_delete(reason: str) -> NoReturn:
     raise AppError(ErrorCode.CONFLICT, f"Cannot delete this Campaign: {reason}")
 
 
+def _total_candidate_scope_ids(candidates: List[Dict[str, Any]], campaign_id: str) -> Set[str]:
+    """Unit Campaigns named by SHOW_AND_SELL_TOTAL candidates for this Scout Campaign."""
+    scope_ids: Set[str] = set()
+    for candidate in candidates:
+        if str(candidate.get("sk") or "") != show_and_sell_finalization_models.SHOW_AND_SELL_TOTAL_SK:
+            continue
+        if str(candidate.get("campaignId")) == campaign_id and candidate.get("unitCampaignId"):
+            scope_ids.add(str(candidate["unitCampaignId"]))
+    return scope_ids
+
+
 def _verified_memberships_for_campaign(
     campaign: Dict[str, Any], campaign_id: str, profile_id: str
-) -> List[Dict[str, Any]]:
-    """Return the base-table membership rows for this Scout Campaign.
+) -> Tuple[List[Dict[str, Any]], Set[str]]:
+    """Return the base-table membership rows for this Scout Campaign plus its Unit Campaign scope.
 
     Discovery uses ``campaignId-index`` plus the legacy ``Campaign.unitCampaignId``
-    link, and every candidate is re-read strongly so an index lag can never turn
-    an ACTIVE membership into an inert one.
+    link, and every membership candidate is re-read strongly so an index lag can
+    never turn an ACTIVE membership into an inert one. The index also carries
+    ``SHOW_AND_SELL_TOTAL`` rows (they have ``campaignId``/``unitCampaignId``);
+    those are not memberships, but their Unit Campaigns join the scope returned
+    here so custody/total/event checks still run when the membership row is gone.
     """
     candidates = unit_campaign_models.list_memberships_for_campaign(campaign_id)
     legacy_unit_campaign_id = campaign.get("unitCampaignId")
@@ -471,17 +485,38 @@ def _verified_memberships_for_campaign(
             candidates.append(legacy_row)
 
     verified: List[Dict[str, Any]] = []
+    scope_ids = _total_candidate_scope_ids(candidates, campaign_id)
     seen: Set[Tuple[str, str]] = set()
     for candidate in candidates:
-        unit_campaign_id = str(candidate["unitCampaignId"])
-        member_profile_id = str(candidate.get("profileId") or profile_id)
-        if (unit_campaign_id, member_profile_id) in seen:
+        if not _is_membership_candidate(candidate):
             continue
-        seen.add((unit_campaign_id, member_profile_id))
-        current = unit_campaign_models.read_membership(unit_campaign_id, member_profile_id)
-        if current is not None and str(current.get("campaignId")) == campaign_id:
-            verified.append(current)
-    return verified
+        verified_row = _verified_membership(candidate, campaign_id, profile_id, seen)
+        if verified_row is not None:
+            verified.append(verified_row)
+            scope_ids.add(str(verified_row["unitCampaignId"]))
+    return verified, scope_ids
+
+
+def _is_membership_candidate(candidate: Dict[str, Any]) -> bool:
+    candidate_sk = str(candidate.get("sk") or "")
+    if candidate_sk == show_and_sell_finalization_models.SHOW_AND_SELL_TOTAL_SK:
+        return False
+    return candidate.get("sk") is None or candidate_sk.startswith(unit_campaign_models.MEMBERSHIP_SK_PREFIX)
+
+
+def _verified_membership(
+    candidate: Dict[str, Any], campaign_id: str, profile_id: str, seen: Set[Tuple[str, str]]
+) -> Optional[Dict[str, Any]]:
+    unit_campaign_id = str(candidate["unitCampaignId"])
+    member_profile_id = str(candidate.get("profileId") or profile_id)
+    identity = (unit_campaign_id, member_profile_id)
+    if identity in seen:
+        return None
+    seen.add(identity)
+    current = unit_campaign_models.read_membership(unit_campaign_id, member_profile_id)
+    if current is None or str(current.get("campaignId")) != campaign_id:
+        return None
+    return dict(current)
 
 
 def _assert_no_commitments_or_credit(campaign_id: str, profile_id: str, unit_campaign_ids: Set[str]) -> None:
@@ -661,9 +696,9 @@ def preflight_campaign_unit_dependencies(
     if active_unit_campaign_id is not None:
         _refuse_campaign_delete(f"Scout Campaign is joined to Unit Campaign {active_unit_campaign_id}.")
 
-    memberships = _verified_memberships_for_campaign(campaign, campaign_id, profile_id)
+    memberships, discovered_scope_ids = _verified_memberships_for_campaign(campaign, campaign_id, profile_id)
     inert_memberships: List[Dict[str, Any]] = []
-    unit_campaign_ids: Set[str] = set()
+    unit_campaign_ids: Set[str] = set(discovered_scope_ids)
     for membership in memberships:
         unit_campaign_id = str(membership["unitCampaignId"])
         unit_campaign_ids.add(unit_campaign_id)
@@ -734,7 +769,6 @@ def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any
     inert_memberships, guard, unit_campaign_ids = preflight_campaign_unit_dependencies(
         consistent_campaign, db_campaign_id, str(profile_id)
     )
-    _assert_no_unit_orders_or_fulfillments(db_campaign_id)
     deleted_count = delete_orders_for_campaign(db_campaign_id)
     _cleanup_inert_unit_records(db_campaign_id, str(profile_id), inert_memberships, guard, unit_campaign_ids)
     return {"deletedCount": deleted_count}

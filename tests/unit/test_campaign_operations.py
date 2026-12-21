@@ -25,9 +25,7 @@ from tests.unit.fixtures import batch_delete_table, unprocessed_batches
 
 
 @pytest.fixture(autouse=True)
-def unit_domain_tables(
-    unit_campaigns_table: Any, inventory_table: Any, show_and_sells_table: Any
-) -> None:
+def unit_domain_tables(unit_campaigns_table: Any, inventory_table: Any, show_and_sells_table: Any) -> None:
     """Provision the Unit-domain tables for the §7.2 deleteCampaign preflight."""
 
 
@@ -1412,7 +1410,12 @@ class TestDeleteCampaignOrdersUnitPreflight:
         profile_id: str = _PROFILE_ID,
         status: str = unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE,
     ) -> None:
-        if unit_campaigns_table.get_item(Key=unit_campaign_models.unit_campaign_metadata_key(self._UNIT_CAMPAIGN_ID)).get("Item") is None:
+        if (
+            unit_campaigns_table.get_item(
+                Key=unit_campaign_models.unit_campaign_metadata_key(self._UNIT_CAMPAIGN_ID)
+            ).get("Item")
+            is None
+        ):
             unit_campaigns_table.put_item(
                 Item=unit_campaign_models.build_unit_campaign_item(
                     unit_campaign_id=self._UNIT_CAMPAIGN_ID,
@@ -1435,7 +1438,9 @@ class TestDeleteCampaignOrdersUnitPreflight:
             status=unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE,
         )
         if status == unit_campaign_models.MEMBERSHIP_STATUS_REMOVED:
-            membership.update({"status": status, "version": 2, "removedAt": self._NOW, "removedByAccountId": "ACCOUNT#admin-1"})
+            membership.update(
+                {"status": status, "version": 2, "removedAt": self._NOW, "removedByAccountId": "ACCOUNT#admin-1"}
+            )
         unit_campaigns_table.put_item(Item=membership)
         unit_campaigns_table.put_item(
             Item=unit_campaign_models.build_membership_guard_item(
@@ -1453,7 +1458,9 @@ class TestDeleteCampaignOrdersUnitPreflight:
     ) -> None:
         assert orders_table.get_item(Key={"campaignId": campaign_id, "orderId": "ORDER#preflight-1"}).get("Item")
         assert campaigns_table.get_item(Key={"profileId": self._PROFILE_ID, "campaignId": campaign_id}).get("Item")
-        assert unit_campaigns_table.get_item(Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)).get("Item")
+        assert unit_campaigns_table.get_item(
+            Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)
+        ).get("Item")
 
     def test_active_membership_refuses_delete_with_conflict(
         self,
@@ -1584,7 +1591,10 @@ class TestDeleteCampaignOrdersUnitPreflight:
         result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
         assert result == {"deletedCount": 1}
-        assert orders_table.get_item(Key={"campaignId": self._CAMPAIGN_ID, "orderId": "ORDER#preflight-1"}).get("Item") is None
+        assert (
+            orders_table.get_item(Key={"campaignId": self._CAMPAIGN_ID, "orderId": "ORDER#preflight-1"}).get("Item")
+            is None
+        )
         assert (
             unit_campaigns_table.get_item(
                 Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)
@@ -1594,11 +1604,18 @@ class TestDeleteCampaignOrdersUnitPreflight:
         assert unit_campaigns_table.get_item(Key=unit_campaign_models.guard_key(self._CAMPAIGN_ID)).get("Item") is None
         # Non-target membership/guard and the Unit Campaign metadata survive untouched.
         assert (
-            unit_campaigns_table.get_item(Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, other_profile)).get("Item")
+            unit_campaigns_table.get_item(
+                Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, other_profile)
+            ).get("Item")
             is not None
         )
         assert unit_campaigns_table.get_item(Key=unit_campaign_models.guard_key(other_campaign)).get("Item") is not None
-        assert unit_campaigns_table.get_item(Key=unit_campaign_models.unit_campaign_metadata_key(self._UNIT_CAMPAIGN_ID)).get("Item") is not None
+        assert (
+            unit_campaigns_table.get_item(
+                Key=unit_campaign_models.unit_campaign_metadata_key(self._UNIT_CAMPAIGN_ID)
+            ).get("Item")
+            is not None
+        )
 
     def test_concurrent_rejoin_during_inert_cleanup_aborts_before_order_delete(
         self,
@@ -1922,7 +1939,12 @@ class TestDeleteCampaignOrdersUnitPreflight:
             )
             # Make campaign_a's order row exist for this campaign_id
             orders_table.put_item(
-                Item={"campaignId": campaign_a, "orderId": "ORDER#preflight-1", "customerName": "Buyer", "totalAmount": 10}
+                Item={
+                    "campaignId": campaign_a,
+                    "orderId": "ORDER#preflight-1",
+                    "customerName": "Buyer",
+                    "totalAmount": 10,
+                }
             )
 
             result = delete_campaign_orders(self._event(campaign_a, self._OWNER_SUB), lambda_context)
@@ -2028,9 +2050,9 @@ class TestDeleteCampaignOrdersUnitPreflight:
         result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
         assert result == {"deletedCount": 1}
 
-        claimed = campaigns_table.get_item(
-            Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID}
-        ).get("Item")
+        claimed = campaigns_table.get_item(Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID}).get(
+            "Item"
+        )
         assert claimed is not None and claimed["deletionPending"] is True
 
         # A concurrent joinUnitCampaign running after preflight fails campaign_latest_link_action.
@@ -2223,7 +2245,9 @@ class TestDeleteCampaignOrdersUnitPreflight:
             ).get("Item")
             is not None
         )
-        assert unit_campaigns_table.get_item(Key=unit_campaign_models.guard_key(self._CAMPAIGN_ID)).get("Item") is not None
+        assert (
+            unit_campaigns_table.get_item(Key=unit_campaign_models.guard_key(self._CAMPAIGN_ID)).get("Item") is not None
+        )
 
         second = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
         assert second == {"deletedCount": 1}
@@ -2234,6 +2258,70 @@ class TestDeleteCampaignOrdersUnitPreflight:
             is None
         )
         assert unit_campaigns_table.get_item(Key=unit_campaign_models.guard_key(self._CAMPAIGN_ID)).get("Item") is None
+
+    def test_total_row_without_membership_row_keeps_unit_campaign_in_scope(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        """A SHOW_AND_SELL_TOTAL candidate keeps its Unit Campaign in scope even with no membership row."""
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        unit_campaigns_table.put_item(
+            Item=show_and_sell_finalization_models.build_total_row(
+                campaign_id=self._CAMPAIGN_ID,
+                profile_id=self._PROFILE_ID,
+                unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                approved_amount_cents=900,
+                version=1,
+                updated_at=self._NOW,
+            )
+        )
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert orders_table.get_item(Key={"campaignId": self._CAMPAIGN_ID, "orderId": "ORDER#preflight-1"}).get("Item")
+
+    def test_non_membership_candidates_do_not_block_delete(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        patched_candidates = [
+            {
+                "sk": show_and_sell_finalization_models.SHOW_AND_SELL_TOTAL_SK,
+                "campaignId": "CAMPAIGN#different-campaign",
+                "unitCampaignId": "unit-campaign-other",
+                "profileId": self._PROFILE_ID,
+            },
+            {
+                "sk": show_and_sell_finalization_models.SHOW_AND_SELL_TOTAL_SK,
+                "campaignId": self._CAMPAIGN_ID,
+                "profileId": self._PROFILE_ID,
+            },
+            {
+                "sk": "COMMITMENT#2026-10-10T09:00:00Z#unit-campaign-other#slot-1",
+                "unitCampaignId": "unit-campaign-other",
+                "profileId": self._PROFILE_ID,
+            },
+        ]
+        with patch(
+            "src.handlers.campaign_operations.unit_campaign_models.list_memberships_for_campaign",
+            return_value=patched_candidates,
+        ):
+            result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result == {"deletedCount": 1}
 
     def test_event_signup_without_credit_refuses_delete(
         self,
@@ -2315,4 +2403,3 @@ class TestDeleteCampaignOrdersUnitPreflight:
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.CONFLICT
         self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
-
