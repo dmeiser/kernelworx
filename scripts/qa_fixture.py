@@ -186,7 +186,7 @@ def write_secrets(values: dict[str, str], path: str) -> None:
     fd, tmp_path = tempfile.mkstemp(prefix=".qa-fixture-secrets-", dir=parent or ".")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            os.fchmod(fh.fileno(), 0o600)
+            os.chmod(fh.fileno(), 0o600)
             json.dump(values, fh, indent=2)
             fh.flush()
             os.fsync(fh.fileno())

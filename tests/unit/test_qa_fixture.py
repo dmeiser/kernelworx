@@ -243,7 +243,7 @@ def test_write_secrets_atomically_replaces_wider_mode_file(
     real_replace = os.replace
 
     def spy_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
-        src_s, dst_s = os.fspath(src), os.fspath(dst)
+        src_s, dst_s = str(src), str(dst)
         assert src_s != dst_s
         assert Path(src_s).parent == Path(dst_s).parent
         assert (os.stat(src_s).st_mode & 0o777) == 0o600
@@ -271,8 +271,8 @@ def test_write_secrets_bare_filename_uses_current_dir(
     real_replace = os.replace
 
     def spy_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
-        src_p = Path(os.fspath(src)).resolve()
-        dst_p = Path(os.fspath(dst)).resolve()
+        src_p = Path(src).resolve()
+        dst_p = Path(dst).resolve()
         assert src_p.parent == tmp_path.resolve()
         assert dst_p == (tmp_path / "secrets.json").resolve()
         assert (os.stat(src_p).st_mode & 0o777) == 0o600
