@@ -21,8 +21,8 @@ describe('get_order_fulfillments_for_delete_fn request', () => {
         });
     });
 
-    it('carries one transaction window, leaving room for the pin and the Order row', () => {
-        assert.strictEqual(request(ctxFor(ORDER)).limit, 98);
+    it('reads one past the 99-child window so an exact 99-row order does not report a continuation', () => {
+        assert.strictEqual(request(ctxFor(ORDER)).limit, 100);
     });
 
     it('issues no datastore call at all when the Order is already gone', () => {
@@ -87,9 +87,14 @@ describe('get_order_fulfillments_for_delete_fn response', () => {
         assert.strictEqual(ctx.stash.fulfillmentSweepIncomplete, false);
     });
 
-    it('skips a row it cannot address rather than emitting a half-key delete', () => {
-        const ctx = resultFor([{ pk: 'ORDER#p', sk: 'FULFILLMENT#a' }, { pk: 'ORDER#p' }, null, { sk: 'x' }]);
-        assert.deepStrictEqual(response(ctx), [{ pk: 'ORDER#p', sk: 'FULFILLMENT#a' }]);
+    it('fails closed when a returned row cannot be addressed', () => {
+        for (const bad of [{ pk: 'ORDER#p' }, null, { sk: 'x' }]) {
+            const ctx = resultFor([{ pk: 'ORDER#p', sk: 'FULFILLMENT#a' }, bad]);
+            assert.throws(
+                () => response(ctx),
+                /INTERNAL_ERROR: The fulfillment history for this order could not be verified; nothing was deleted/
+            );
+        }
     });
 
     it('propagates a datasource error instead of answering an empty sweep', () => {

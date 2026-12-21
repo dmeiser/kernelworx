@@ -1,7 +1,7 @@
 import { util, runtime } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
-const CHILD_WINDOW = 98;
+const MAX_CHILDREN_PER_DELETE = 99;
 
 export function request(ctx) {
     const order = ctx.stash.order;
@@ -16,7 +16,10 @@ export function request(ctx) {
         operation: 'Query',
         index: null,
         consistentRead: true,
-        limit: CHILD_WINDOW,
+        // Probe one past the 99-child cap so an exact 99-row partition that fits in one
+        // Query page finishes with a null continuation. A 1 MB page cut short also yields a
+        // continuation token and refuses fail-safe, even at 99 rows or fewer.
+        limit: MAX_CHILDREN_PER_DELETE + 1,
         query: {
             expression: 'pk = :pk',
             expressionValues: util.dynamodb.toMapValues({ ':pk': pk })
@@ -34,9 +37,11 @@ export function response(ctx) {
 
     const keys = [];
     for (const item of items) {
-        if (item && typeof item.pk === 'string' && typeof item.sk === 'string') {
-            keys.push({ pk: item.pk, sk: item.sk });
+        if (!item || typeof item.pk !== 'string' || typeof item.sk !== 'string') {
+            util.error('The fulfillment history for this order could not be verified; nothing was deleted', 'INTERNAL_ERROR');
+            return null;
         }
+        keys.push({ pk: item.pk, sk: item.sk });
     }
     ctx.stash.fulfillmentKeys = keys;
     ctx.stash.fulfillmentSweepIncomplete = continuation !== null;

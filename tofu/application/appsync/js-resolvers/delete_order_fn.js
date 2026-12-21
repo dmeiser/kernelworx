@@ -3,6 +3,8 @@ import { fulfillmentVersionGuard, currentFulfillmentVersion } from './lib/fulfil
 
 const ordersTableName = '${orders_table_name}';
 const orderFulfillmentsTableName = '${order_fulfillments_table_name}';
+// DynamoDB TransactWriteItems caps at 100 actions; 1 slot is reserved for the Order DeleteItem.
+const MAX_CHILDREN_PER_DELETE = 99;
 
 export function request(ctx) {
     const order = ctx.stash.order;
@@ -10,19 +12,58 @@ export function request(ctx) {
         return runtime.earlyReturn(true);
     }
 
-    const revenue = typeof order.totalAmount === 'number' ? -order.totalAmount : 0;
-    const sweepBatchOnly = ctx.stash.fulfillmentSweepIncomplete === true;
-    if (!sweepBatchOnly) {
-        ctx.stash.totalsDelta = {
-            profileId: order.profileId,
-            campaignId: order.campaignId,
-            count: -1,
-            revenue: revenue
-        };
+    const children = ctx.stash.fulfillmentKeys;
+    if (
+        !Array.isArray(children)
+        || (ctx.stash.fulfillmentSweepIncomplete !== false && ctx.stash.fulfillmentSweepIncomplete !== true)
+    ) {
+        util.error('The fulfillment history for this order could not be verified; nothing was deleted', 'INTERNAL_ERROR');
+        return null;
     }
-    ctx.stash.sweepBatchOnly = sweepBatchOnly;
+    if (ctx.stash.fulfillmentSweepIncomplete === true) {
+        util.error(
+            'This order\'s fulfillment history could not be verified within one query page; nothing was deleted',
+            'CONFLICT',
+            null,
+            {
+                errorCode: 'CONFLICT',
+                details: {
+                    subcode: 'OPERATION_TOO_LARGE',
+                    maxChildren: MAX_CHILDREN_PER_DELETE,
+                    maxActions: MAX_CHILDREN_PER_DELETE + 1,
+                    historyIncomplete: true,
+                    reduction: 'Orders with more than ' + MAX_CHILDREN_PER_DELETE + ' fulfillment records cannot be hard-deleted atomically.'
+                }
+            }
+        );
+        return null;
+    }
+    if (children.length > MAX_CHILDREN_PER_DELETE) {
+        util.error(
+            'This order has more than ' + MAX_CHILDREN_PER_DELETE + ' fulfillment records and cannot be deleted in one atomic write; nothing was deleted',
+            'CONFLICT',
+            null,
+            {
+                errorCode: 'CONFLICT',
+                details: {
+                    subcode: 'OPERATION_TOO_LARGE',
+                    maxChildren: MAX_CHILDREN_PER_DELETE,
+                    maxActions: MAX_CHILDREN_PER_DELETE + 1,
+                    reduction: 'Orders with more than ' + MAX_CHILDREN_PER_DELETE + ' fulfillment records cannot be hard-deleted atomically.'
+                }
+            }
+        );
+        return null;
+    }
 
-    const children = Array.isArray(ctx.stash.fulfillmentKeys) ? ctx.stash.fulfillmentKeys : [];
+    const revenue = typeof order.totalAmount === 'number' ? -order.totalAmount : 0;
+    ctx.stash.totalsDelta = {
+        profileId: order.profileId,
+        campaignId: order.campaignId,
+        count: -1,
+        revenue: revenue
+    };
+
     const orderKey = util.dynamodb.toMapValues({ campaignId: order.campaignId, orderId: order.orderId });
     const guard = versionCondition(currentFulfillmentVersion(order));
 
@@ -33,23 +74,6 @@ export function request(ctx) {
             operation: 'DeleteItem',
             key: util.dynamodb.toMapValues({ pk: child.pk, sk: child.sk })
         });
-    }
-
-    if (sweepBatchOnly) {
-        ctx.stash.sweptRecords = childDeletes.length;
-        const transactItems = [{
-            table: ordersTableName,
-            operation: 'ConditionCheck',
-            key: orderKey,
-            condition: guard
-        }];
-        for (const item of childDeletes) {
-            transactItems.push(item);
-        }
-        return {
-            operation: 'TransactWriteItems',
-            transactItems: transactItems
-        };
     }
 
     if (childDeletes.length === 0) {
@@ -74,6 +98,10 @@ export function request(ctx) {
 
 export function response(ctx) {
     if (ctx.error) {
+        if (isRetryableTransactionError(ctx.error)) {
+            util.error('Temporarily unable to delete order. Please retry', 'RESOURCE_BUSY');
+            return null;
+        }
         if (isConditionFailure(ctx.error)) {
             util.error(
                 'This order changed while the delete was in flight; no order was deleted, re-read it and try again',
@@ -82,15 +110,6 @@ export function response(ctx) {
             return null;
         }
         util.error(ctx.error.message, ctx.error.type);
-        return null;
-    }
-    if (ctx.stash && ctx.stash.sweepBatchOnly) {
-        // Avoids unproven APPSYNC_JS refusal seen in deploy run 44263282600 (ADR-0007).
-        util.error(
-            'This order has more fulfillment history than one delete can remove; ' +
-                (ctx.stash.sweptRecords || 0) + ' record(s) were just removed and the order is still present. Delete the order again to remove the rest',
-            'RESOURCE_BUSY'
-        );
         return null;
     }
     return true;
@@ -103,6 +122,27 @@ function versionCondition(observedVersion) {
         expressionNames: guard.expressionNames,
         expressionValues: util.dynamodb.toMapValues(guard.expressionValues)
     };
+}
+
+function isRetryableTransactionError(error) {
+    const type = error && error.type !== undefined ? error.type : '';
+    const message = error && typeof error.message === 'string' ? error.message : '';
+    return type === 'DynamoDB:TransactionConflictException'
+        || type === 'TransactionConflictException'
+        || type === 'DynamoDB:TransactionInProgressException'
+        || type === 'TransactionInProgressException'
+        || type === 'DynamoDB:ThrottlingException'
+        || type === 'ThrottlingException'
+        || type === 'DynamoDB:ProvisionedThroughputExceededException'
+        || type === 'ProvisionedThroughputExceededException'
+        || type === 'DynamoDB:TooManyRequestsException'
+        || type === 'TooManyRequestsException'
+        || type === 'DynamoDB:RequestLimitExceeded'
+        || type === 'RequestLimitExceeded'
+        || message.indexOf('TransactionConflict') !== -1
+        || message.indexOf('ThrottlingError') !== -1
+        || message.indexOf('ProvisionedThroughputExceeded') !== -1
+        || message.indexOf('RequestLimitExceeded') !== -1;
 }
 
 function isConditionFailure(error) {

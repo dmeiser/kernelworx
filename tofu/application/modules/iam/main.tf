@@ -93,6 +93,15 @@ data "aws_iam_policy_document" "lambda_dynamodb" {
     ]
     resources = concat(local.dynamodb_table_arns, local.dynamodb_index_arns)
   }
+
+  statement {
+    effect  = "Allow"
+    actions = ["dynamodb:TransactWriteItems"]
+    resources = [
+      var.dynamodb_table_arns["orders"],
+      var.dynamodb_table_arns["order_fulfillments"],
+    ]
+  }
 }
 
 # KICS flags scoped s3:GetObject as data exfiltration; required for report downloads (ADR-0003).
@@ -227,15 +236,15 @@ data "aws_iam_policy_document" "lambda_campaign_dynamodb" {
   }
 
   statement {
-    effect    = "Allow"
-    actions   = ["dynamodb:BatchWriteItem"]
-    resources = [var.dynamodb_table_arns["order_fulfillments"]]
-  }
-
-  statement {
-    effect    = "Allow"
-    actions   = ["dynamodb:DeleteItem"]
-    resources = [var.dynamodb_table_arns["orders"]]
+    effect = "Allow"
+    actions = [
+      "dynamodb:DeleteItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [
+      var.dynamodb_table_arns["orders"],
+      var.dynamodb_table_arns["order_fulfillments"],
+    ]
   }
 }
 
@@ -251,7 +260,7 @@ locals {
   profile_sharing_index_arns = [for arn in local.profile_sharing_table_arns : "${arn}/index/*"]
 
   profile_sharing_batch_write_table_arns = [
-    for k in ["shares", "invites", "campaigns", "order_fulfillments"] : var.dynamodb_table_arns[k]
+    for k in ["shares", "invites", "campaigns"] : var.dynamodb_table_arns[k]
   ]
 }
 
@@ -301,9 +310,15 @@ data "aws_iam_policy_document" "lambda_profile_sharing_dynamodb" {
   }
 
   statement {
-    effect    = "Allow"
-    actions   = ["dynamodb:DeleteItem"]
-    resources = [var.dynamodb_table_arns["orders"]]
+    effect = "Allow"
+    actions = [
+      "dynamodb:DeleteItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [
+      var.dynamodb_table_arns["orders"],
+      var.dynamodb_table_arns["order_fulfillments"],
+    ]
   }
 
   statement {

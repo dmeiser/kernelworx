@@ -16,7 +16,7 @@ SHARES_TABLE = "kernelworx-shares-ue1-dev"
 
 DOMAIN_TABLES = {PROFILE_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, SHARES_TABLE, ORDER_FULFILLMENTS_TABLE}
 
-ALLOWED_ACTIONS = {"GetItem", "Query", "BatchGetItem", "BatchWriteItem", "DeleteItem"}
+ALLOWED_ACTIONS = {"GetItem", "Query", "BatchGetItem", "DeleteItem", "TransactWriteItems"}
 
 OWNER_SUB = "owner-sub-001"
 FRIEND_SUB = "friend-sub-002"
@@ -41,6 +41,11 @@ class DynamoDbCallRecorder:
                         tables.append(params["TableName"])
                     if isinstance(params.get("RequestItems"), dict):
                         tables.extend(params["RequestItems"].keys())
+                    for item in params.get("TransactItems", []) or []:
+                        if isinstance(item, dict):
+                            for op in ("Put", "Delete", "Update", "ConditionCheck"):
+                                if isinstance(item.get(op), dict) and isinstance(item[op].get("TableName"), str):
+                                    tables.append(item[op]["TableName"])
                 for table in tables:
                     calls.append((operation_name, table))
             return original(self, operation_name, params)
@@ -59,9 +64,9 @@ def assert_within_campaign_role_scope(calls: List[Tuple[str, str]]) -> None:
     tables = {table for _, table in calls}
     assert operations <= ALLOWED_ACTIONS, f"unexpected DynamoDB actions: {operations - ALLOWED_ACTIONS}"
     assert tables <= DOMAIN_TABLES, f"handler touched tables outside the campaign role scope: {tables - DOMAIN_TABLES}"
-    batch_write_tables = {table for op, table in calls if op == "BatchWriteItem"}
-    assert batch_write_tables <= {ORDER_FULFILLMENTS_TABLE}, (
-        f"BatchWriteItem outside the order-fulfillments table (Orders go by pinned DeleteItem now): {batch_write_tables}"
+    transact_tables = {table for op, table in calls if op == "TransactWriteItems"}
+    assert transact_tables <= {ORDERS_TABLE, ORDER_FULFILLMENTS_TABLE}, (
+        f"TransactWriteItems outside orders/order-fulfillments tables: {transact_tables}"
     )
     delete_item_tables = {table for op, table in calls if op == "DeleteItem"}
     assert delete_item_tables <= {ORDERS_TABLE}, (
@@ -144,6 +149,8 @@ class TestDeleteCampaignOrdersScope:
         )
 
         assert result == {"deletedCount": 3}
+        assert ("TransactWriteItems", ORDERS_TABLE) in dynamodb_calls.calls
+        assert ("TransactWriteItems", ORDER_FULFILLMENTS_TABLE) in dynamodb_calls.calls
         assert ("DeleteItem", ORDERS_TABLE) in dynamodb_calls.calls
         assert_within_campaign_role_scope(dynamodb_calls.calls)
 
@@ -153,11 +160,11 @@ class TestDeleteCampaignOrdersScope:
             (i for i, (op, table) in enumerate(calls) if table == ORDER_FULFILLMENTS_TABLE and op == "Query"),
             -1,
         )
-        order_delete = next(
-            (i for i, (op, table) in enumerate(calls) if table == ORDERS_TABLE and op == "DeleteItem"), -1
+        tx_delete = next(
+            (i for i, (op, table) in enumerate(calls) if table == ORDERS_TABLE and op == "TransactWriteItems"), -1
         )
         assert sweep >= 0, "the campaign delete never read the fulfillment history it was about to orphan"
-        assert sweep < order_delete, "the campaign deleted its Orders before their fulfillment history"
+        assert sweep < tx_delete, "the campaign deleted its Order before reading its fulfillment history"
 
     def test_shared_writer_delete(
         self,

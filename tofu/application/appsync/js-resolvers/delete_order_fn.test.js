@@ -13,7 +13,7 @@ function ctxFor(stash) {
 
 describe('delete_order_fn request', () => {
     it('deletes an existing order with composite key, pinned to the version it read', () => {
-        const ctx = ctxFor({ order: ORDER, fulfillmentKeys: [] });
+        const ctx = ctxFor({ order: ORDER, fulfillmentKeys: [], fulfillmentSweepIncomplete: false });
 
         const result = request(ctx);
 
@@ -28,7 +28,7 @@ describe('delete_order_fn request', () => {
     });
 
     it('stashes a count-only delta when the order has no totalAmount', () => {
-        const ctx = ctxFor({ order: { campaignId: 'CAMP#1', orderId: 'ORDER#1', profileId: 'PROFILE#p1' }, fulfillmentKeys: [] });
+        const ctx = ctxFor({ order: { campaignId: 'CAMP#1', orderId: 'ORDER#1', profileId: 'PROFILE#p1' }, fulfillmentKeys: [], fulfillmentSweepIncomplete: false });
 
         request(ctx);
 
@@ -50,7 +50,7 @@ describe('delete_order_fn request', () => {
 
 describe('delete_order_fn version pin: no fulfillment slips into the gap', () => {
     function pinned(order) {
-        return request(ctxFor({ order: order, fulfillmentKeys: [] })).condition;
+        return request(ctxFor({ order: order, fulfillmentKeys: [], fulfillmentSweepIncomplete: false })).condition;
     }
 
     it('pins the fulfillmentVersion the pipeline read, and requires the row', () => {
@@ -73,15 +73,40 @@ describe('delete_order_fn version pin: no fulfillment slips into the gap', () =>
 
     it('answers a failed pin as a retryable CONFLICT, with nothing deleted', () => {
         assert.throws(
-            () => response({ stash: { sweepBatchOnly: false }, error: { message: 'The conditional check failed.', type: 'DynamoDB:ConditionalCheckFailedException' } }),
+            () => response({ stash: {}, error: { message: 'The conditional check failed.', type: 'DynamoDB:ConditionalCheckFailedException' } }),
             /CONFLICT: This order changed while the delete was in flight; no order was deleted, re-read it and try again/
         );
     });
 
+    it('answers a TransactionCanceledException carrying ConditionalCheckFailed as CONFLICT', () => {
+        assert.throws(
+            () => response({ stash: {}, error: { message: 'Transaction cancelled, please refer cancellation reasons [None, ConditionalCheckFailed].', type: 'DynamoDB:TransactionCanceledException' } }),
+            /CONFLICT: This order changed while the delete was in flight; no order was deleted, re-read it and try again/
+        );
+    });
+
+    it('maps retryable transaction contention and throttling to RESOURCE_BUSY', () => {
+        for (const err of [
+            { message: 'Transaction cancelled, please refer cancellation reasons [TransactionConflict].', type: 'DynamoDB:TransactionCanceledException' },
+            { message: 'Transaction cancelled, please refer cancellation reasons [ThrottlingError].', type: 'DynamoDB:TransactionCanceledException' },
+            { message: 'Transaction conflict.', type: 'DynamoDB:TransactionConflictException' },
+            { message: 'Transaction in progress.', type: 'DynamoDB:TransactionInProgressException' },
+            { message: 'Provisioned throughput exceeded.', type: 'DynamoDB:ProvisionedThroughputExceededException' },
+            { message: 'Rate exceeded.', type: 'DynamoDB:ThrottlingException' },
+            { message: 'Too many requests.', type: 'DynamoDB:TooManyRequestsException' },
+            { message: 'Request limit exceeded.', type: 'DynamoDB:RequestLimitExceeded' }
+        ]) {
+            assert.throws(
+                () => response({ stash: {}, error: err }),
+                /RESOURCE_BUSY: Temporarily unable to delete order\. Please retry/
+            );
+        }
+    });
+
     it('passes any other datasource error through unchanged', () => {
         assert.throws(
-            () => response({ stash: {}, error: { message: 'Throttling', type: 'DynamoDB:ProvisionedThroughputExceededException' } }),
-            /DynamoDB:ProvisionedThroughputExceededException: Throttling/
+            () => response({ stash: {}, error: { message: 'Boom', type: 'DynamoDB:InternalServerError' } }),
+            /DynamoDB:InternalServerError: Boom/
         );
     });
 });
@@ -101,7 +126,8 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
             fulfillmentKeys: [
                 { pk: 'ORDER#c1#o1', sk: 'FULFILLMENT#2026-11-01T10:00:00+00:00#f1' },
                 { pk: 'ORDER#c1#o1', sk: 'REVERSAL#f1' }
-            ]
+            ],
+            fulfillmentSweepIncomplete: false
         });
 
         const result = request(ctx);
@@ -124,49 +150,81 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
     });
 
     it('keeps the single DeleteItem for an Order with no history', () => {
-        const result = request(ctxFor({ order: ORDER, fulfillmentKeys: [] }));
+        const result = request(ctxFor({ order: ORDER, fulfillmentKeys: [], fulfillmentSweepIncomplete: false }));
 
         assert.strictEqual(result.operation, 'DeleteItem');
         assert.deepStrictEqual(result.key, { campaignId: 'CAMPAIGN#c1', orderId: 'ORDER#c1#o1' });
     });
 
-    it('takes the exact window in one transaction: 98 children plus the Order is 99 actions', () => {
-        const result = request(ctxFor({ order: ORDER, fulfillmentKeys: childKeys(98), fulfillmentSweepIncomplete: false }));
+    it('takes the exact window in one transaction: 99 children plus the Order is 100 actions', () => {
+        const result = request(ctxFor({ order: ORDER, fulfillmentKeys: childKeys(99), fulfillmentSweepIncomplete: false }));
 
         assert.strictEqual(result.operation, 'TransactWriteItems');
-        assert.strictEqual(result.transactItems.length, 99, 'TransactWriteItems caps at 100 item operations');
+        assert.strictEqual(result.transactItems.length, 100, 'TransactWriteItems caps at 100 item operations');
         assert.strictEqual(result.transactItems.filter(function (i) { return i.table === ORDERS_TABLE; }).length, 1);
-        assert.strictEqual(result.transactItems[98].operation, 'DeleteItem');
+        assert.strictEqual(result.transactItems[99].operation, 'DeleteItem');
     });
 
-    it('sweeps a window and keeps the Order when the history continues past the window', () => {
-        const ctx = ctxFor({ order: ORDER, fulfillmentKeys: childKeys(98), fulfillmentSweepIncomplete: true });
-
-        const result = request(ctx);
-
-        assert.strictEqual(result.operation, 'TransactWriteItems');
-        assert.strictEqual(result.transactItems.length, 99, 'the window plus the version pin, and no Order delete');
-        assert.strictEqual(result.transactItems[0].table, ORDERS_TABLE);
-        assert.strictEqual(result.transactItems[0].operation, 'ConditionCheck');
-        assert.strictEqual(result.transactItems[0].condition.expressionValues[':expectedFulfillmentVersion'], 2);
-        assert.strictEqual(
-            result.transactItems.filter(function (i) { return i.table === ORDERS_TABLE; }).length,
-            1,
-            'a batch pass must not remove the Order it has not finished sweeping'
-        );
-        assert.strictEqual(ctx.stash.totalsDelta, undefined, 'the Order is still present, so the campaign counters do not move');
-        assert.strictEqual(ctx.stash.sweepBatchOnly, true);
-        assert.strictEqual(ctx.stash.sweptRecords, 98);
+    it('fails closed without writing when fulfillment read stash state is missing', () => {
+        for (const stash of [
+            { order: ORDER, fulfillmentKeys: null, fulfillmentSweepIncomplete: false },
+            { order: ORDER, fulfillmentKeys: [] }
+        ]) {
+            const ctx = ctxFor(stash);
+            assert.throws(
+                () => request(ctx),
+                /INTERNAL_ERROR: The fulfillment history for this order could not be verified; nothing was deleted/
+            );
+            assert.strictEqual(ctx.stash.totalsDelta, undefined);
+        }
     });
 
-    it('reports a swept-but-unfinished delete as a retryable RESOURCE_BUSY, not as success', () => {
+    it('refuses before any write with CONFLICT / OPERATION_TOO_LARGE when history continues past the window', () => {
+        const ctx = ctxFor({ order: ORDER, fulfillmentKeys: childKeys(99), fulfillmentSweepIncomplete: true });
+
         assert.throws(
-            () => response({ stash: { sweepBatchOnly: true, sweptRecords: 98 } }),
-            /RESOURCE_BUSY: This order has more fulfillment history than one delete can remove; 98 record\(s\) were just removed and the order is still present\. Delete the order again to remove the rest/
+            () => request(ctx),
+            (err) => {
+                assert.match(err.message, /CONFLICT: This order's fulfillment history could not be verified within one query page; nothing was deleted/);
+                assert.deepStrictEqual(err.errorInfo, {
+                    errorCode: 'CONFLICT',
+                    details: {
+                        subcode: 'OPERATION_TOO_LARGE',
+                        maxChildren: 99,
+                        maxActions: 100,
+                        historyIncomplete: true,
+                        reduction: 'Orders with more than 99 fulfillment records cannot be hard-deleted atomically.'
+                    }
+                });
+                return true;
+            }
         );
+        assert.strictEqual(ctx.stash.totalsDelta, undefined, 'no write happens, so the campaign counters do not move');
+    });
+
+    it('refuses before any write if more than 99 children are supplied even without the incomplete flag', () => {
+        const ctx = ctxFor({ order: ORDER, fulfillmentKeys: childKeys(100), fulfillmentSweepIncomplete: false });
+
+        assert.throws(
+            () => request(ctx),
+            (err) => {
+                assert.match(err.message, /CONFLICT: This order has more than 99 fulfillment records/);
+                assert.deepStrictEqual(err.errorInfo, {
+                    errorCode: 'CONFLICT',
+                    details: {
+                        subcode: 'OPERATION_TOO_LARGE',
+                        maxChildren: 99,
+                        maxActions: 100,
+                        reduction: 'Orders with more than 99 fulfillment records cannot be hard-deleted atomically.'
+                    }
+                });
+                return true;
+            }
+        );
+        assert.strictEqual(ctx.stash.totalsDelta, undefined);
     });
 
     it('answers true once the Order is gone', () => {
-        assert.strictEqual(response({ stash: { sweepBatchOnly: false } }), true);
+        assert.strictEqual(response({ stash: {} }), true);
     });
 });
