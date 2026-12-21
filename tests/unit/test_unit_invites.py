@@ -1203,6 +1203,7 @@ def test_non_slot_conflict_during_invite_creation_is_not_swallowed(
     error = assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="non-slot-conflict"), ErrorCode.CONFLICT)
     assert error["message"] == "marker conflict"
 
+
 def test_replayed_invite_execute_returns_committed_result(units_table: Any, monkeypatch: Any) -> None:
     from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
 

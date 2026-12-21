@@ -1657,6 +1657,8 @@ def test_func_13_event_sale_pool_bound_enforced_on_create_and_correct(world: Dic
         )
     )
     assert finalized["finalization"]["wholePoolCents"] == sm.MAX_MONEY_CENTS
+
+
 def test_replayed_sale_execute_returns_committed_result(world: Dict[str, Any], monkeypatch: Any) -> None:
     from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
 

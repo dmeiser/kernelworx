@@ -1304,6 +1304,8 @@ def test_roster_enriches_and_batch_reads_guards_only_for_visible_page(
     assert {item["guardVersion"] for item in page["items"]} <= {1, 3}
     assert all(item["scoutName"] for item in page["items"])
     assert all(item["campaignName"] for item in page["items"])
+
+
 def test_replayed_campaign_execute_returns_committed_result(
     seeded: Dict[str, Any], unit_campaigns_table: Any, monkeypatch: Any
 ) -> None:

@@ -1726,6 +1726,7 @@ def test_concurrent_membership_removal_blocks_stock_issuance(
     assert _movement_rows(inventory_table) == []
     assert _balances(inventory_table)[0]["kernelPhysicalQty"] == 10
 
+
 def test_replayed_inventory_execute_returns_committed_result(
     world: Dict[str, Any], inventory_table: Any, monkeypatch: Any
 ) -> None:

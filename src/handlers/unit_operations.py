@@ -802,6 +802,7 @@ def _stage_invite_delete(plan: WritePlan, invite: Mapping[str, Any]) -> None:
     if slot_delete is not None:
         plan.add("Delete", slot_delete)
 
+
 def _load_redeemable_invite(invite_code: str, caller_id: str) -> Dict[str, Any]:
     invite = unit_models.read_invite(invite_code)
     if invite is None or unit_models.read_unit(str(invite["unitId"])) is None:
