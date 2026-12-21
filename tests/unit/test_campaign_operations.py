@@ -2053,7 +2053,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
         claimed = campaigns_table.get_item(Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID}).get(
             "Item"
         )
-        assert claimed is not None and claimed["deletionPending"] is True
+        assert claimed is not None and isinstance(claimed["deletionPending"], str) and claimed["deletionPending"]
 
         # A concurrent joinUnitCampaign running after preflight fails campaign_latest_link_action.
         _, link_action = unit_campaign_models.campaign_latest_link_action(
@@ -2234,11 +2234,11 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         assert first["__isError"] is True
         assert first["errorCode"] == ErrorCode.RESOURCE_BUSY
-        # Claim is recorded, yet inert membership + guard remain durable for the retry.
+        # The failed attempt releases its claim so the retry can re-claim; inert membership + guard remain durable.
         claimed = campaigns_table.get_item(Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID}).get(
             "Item"
         )
-        assert claimed is not None and claimed["deletionPending"] is True
+        assert claimed is not None and "deletionPending" not in claimed
         assert (
             unit_campaigns_table.get_item(
                 Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)

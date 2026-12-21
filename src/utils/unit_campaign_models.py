@@ -696,12 +696,10 @@ def campaign_latest_link_action(
                 ":unitCampaignId": wire_value(unit_campaign_id),
                 ":expectedCatalogId": wire_value(expected_catalog_id),
                 ":nowEpoch": wire_value(int(time.time())),
-                ":legacyPending": wire_value(True),
             },
             "ConditionExpression": (
                 "attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId "
-                "AND (attribute_not_exists(#deletionPending) OR #deletionPending = :legacyPending "
-                "OR #deletionPendingExpiresAt < :nowEpoch)"
+                "AND (attribute_not_exists(#deletionPending) OR #deletionPendingExpiresAt < :nowEpoch)"
             ),
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         },
