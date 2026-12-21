@@ -29,7 +29,7 @@ import {
 import { buildInvite, downloadInvite, inviteFileName } from '../lib/reportIcs';
 import { legacyConnectionFetcher } from '../lib/legacyConnection';
 import { loadReportDataset } from '../lib/reportLoader';
-import { createWriteIntent, joinableProfiles, refreshQuery, scoutReportPath } from '../lib/units';
+import { createWriteIntent, isIdentitySettled, joinableProfiles, refreshQuery, scoutReportPath } from '../lib/units';
 import { ConnectionRestNotice } from '../components/ConnectionRestNotice';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
@@ -169,13 +169,6 @@ function otherActivePlaces(commitments: readonly Commitment[], slotId: string): 
   return activeCommitments(commitments).filter((commitment) => commitment.slotId !== slotId);
 }
 
-function awaitingIdentity(
-  profiles: { loading: boolean; data?: unknown },
-  shares: { loading: boolean; data?: unknown },
-): boolean {
-  return (profiles.loading && !profiles.data) || (shares.loading && !shares.data);
-}
-
 export const ShowSellOpportunitiesPage: React.FC = () => {
   const { unitCampaignId = '' } = useParams();
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, {});
@@ -184,7 +177,7 @@ export const ShowSellOpportunitiesPage: React.FC = () => {
     () => joinableProfiles(profiles.data?.listMyProfiles.profiles ?? [], shares.data?.listMyShares ?? []),
     [profiles.data, shares.data],
   );
-  if (awaitingIdentity(profiles, shares)) return <LoadingState />;
+  if (!isIdentitySettled(profiles, shares)) return <LoadingState />;
   return <ScoutWorkspace options={options} unitCampaignId={unitCampaignId} profiles={profiles} shares={shares} />;
 };
 

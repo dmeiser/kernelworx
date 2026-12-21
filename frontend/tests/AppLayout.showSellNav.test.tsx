@@ -308,5 +308,7 @@ describe('AppLayout Show & Sell navigation', () => {
     expect(navigate).toHaveBeenCalledWith(
       '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/opportunities?profile=PROFILE%23devon',
     );
+    await user.click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
   });
 });

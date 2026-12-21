@@ -95,6 +95,13 @@ export function scoutReportPath({ unitCampaignId, profileId }: ScoutNavTarget = 
   return `${SHOW_SELL_BASE}/campaigns/${encodeURIComponent(unitCampaignId)}/scout-report${encodedProfile}`;
 }
 
+export function isIdentitySettled(
+  profiles: { loading: boolean; data?: unknown },
+  shares: { loading: boolean; data?: unknown },
+): boolean {
+  return !(profiles.loading && !profiles.data) && !(shares.loading && !shares.data);
+}
+
 export function bareAccountId(accountId: string): string {
   return accountId.replace(/^ACCOUNT#/, '');
 }

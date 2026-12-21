@@ -32,7 +32,13 @@ import PaymentIcon from '@mui/icons-material/Payment';
 import GroupWorkIcon from '@mui/icons-material/GroupWork';
 import EventAvailableIcon from '@mui/icons-material/EventAvailable';
 import { useAuth } from '../contexts/AuthContext';
-import { joinableProfiles, scoutReportPath, scoutSignupsPath, SHOW_SELL_BASE } from '../lib/units';
+import {
+  isIdentitySettled,
+  joinableProfiles,
+  scoutReportPath,
+  scoutSignupsPath,
+  SHOW_SELL_BASE,
+} from '../lib/units';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
 import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES, LIST_SCOUT_CAMPAIGN_JOINS } from '../lib/graphql';
@@ -383,6 +389,10 @@ interface ScoutNavigation {
   scoutReportPath: string | null;
 }
 
+function incomingCampaignsOf(data: GqlListScoutCampaignJoinsQuery | undefined): readonly CampaignJoin[] | null {
+  return data?.listCampaignsByProfile?.campaigns ?? null;
+}
+
 const ProfileJoinObserver: React.FC<{
   profileId: string;
   onResolved: (profileId: string, campaigns: readonly CampaignJoin[] | null, loading: boolean, error: boolean) => void;
@@ -390,32 +400,43 @@ const ProfileJoinObserver: React.FC<{
   const { data, loading, error } = useQuery<GqlListScoutCampaignJoinsQuery>(LIST_SCOUT_CAMPAIGN_JOINS, {
     variables: { profileId, limit: 100 },
   });
+  const lastProfileRef = React.useRef<string>(profileId);
   const lastGoodRef = React.useRef<readonly CampaignJoin[] | null>(null);
   React.useEffect(() => {
-    const incoming = data?.listCampaignsByProfile?.campaigns;
+    if (lastProfileRef.current !== profileId) {
+      lastProfileRef.current = profileId;
+      lastGoodRef.current = null;
+    }
+    const incoming = incomingCampaignsOf(data);
     if (incoming) lastGoodRef.current = incoming;
-    onResolved(profileId, incoming ?? lastGoodRef.current, loading, Boolean(error));
+    onResolved(profileId, lastGoodRef.current, loading, Boolean(error));
   }, [profileId, data, loading, error, onResolved]);
   return null;
 };
 
-function ownProfilesOf(data: GqlListMyProfilesQuery | undefined) {
-  return data?.listMyProfiles?.profiles ?? [];
+type OwnProfileRow = GqlListMyProfilesQuery['listMyProfiles']['profiles'][number];
+type SharedProfileRow = GqlListMySharesQuery['listMyShares'][number];
+
+const EMPTY_OWN_PROFILES: readonly OwnProfileRow[] = [];
+const EMPTY_SHARED_PROFILES: readonly SharedProfileRow[] = [];
+
+function ownProfilesOf(data: GqlListMyProfilesQuery | undefined): readonly OwnProfileRow[] {
+  return data?.listMyProfiles?.profiles ?? EMPTY_OWN_PROFILES;
 }
 
-function sharedProfilesOf(data: GqlListMySharesQuery | undefined) {
-  return data?.listMyShares ?? [];
+function sharedProfilesOf(data: GqlListMySharesQuery | undefined): readonly SharedProfileRow[] {
+  return data?.listMyShares ?? EMPTY_SHARED_PROFILES;
 }
 
 function allReportableProfileIds(
-  ownProfiles: ReturnType<typeof ownProfilesOf>,
-  shares: ReturnType<typeof sharedProfilesOf>,
+  ownProfiles: readonly OwnProfileRow[],
+  shares: readonly SharedProfileRow[],
 ): string[] {
   return [...new Set([...ownProfiles.map((p) => p.profileId), ...shares.map((s) => s.profileId)])];
 }
 
 function activeJoinsOf(entry: JoinEntry | undefined): readonly CampaignJoin[] {
-  if (!entry || entry.error || !entry.campaigns) return [];
+  if (!entry || !entry.campaigns) return [];
   return entry.campaigns.filter((campaign) => Boolean(campaign.unitCampaignId) && campaign.isActive);
 }
 
@@ -457,19 +478,23 @@ function groupProfileArg(group: JoinedGroup): string | undefined {
   return group.profileIds.size === 1 ? [...group.profileIds][0] : undefined;
 }
 
-function toSignupsNavItems(groups: readonly JoinedGroup[]): ScoutSignupsNavItem[] {
-  if (groups.length === 0) return [];
-  if (groups.length === 1) {
-    const group = groups[0];
-    const path = scoutSignupsPath({ unitCampaignId: group.unitCampaignId, profileId: groupProfileArg(group) })!;
-    return [{ key: group.unitCampaignId, label: 'Show & Sell signups', path, testId: 'nav-scout-signups' }];
-  }
-  return groups.map((group) => ({
+function toSignupsNavItem(group: JoinedGroup, single: boolean): ScoutSignupsNavItem | null {
+  const path = scoutSignupsPath({ unitCampaignId: group.unitCampaignId, profileId: groupProfileArg(group) });
+  if (!path) return null;
+  return {
     key: group.unitCampaignId,
-    label: `${group.campaignName} signups`,
-    path: scoutSignupsPath({ unitCampaignId: group.unitCampaignId, profileId: groupProfileArg(group) })!,
-    testId: `nav-scout-signups-${group.unitCampaignId}`,
-  }));
+    label: single ? 'Show & Sell signups' : `${group.campaignName} signups`,
+    path,
+    testId: single ? 'nav-scout-signups' : `nav-scout-signups-${group.unitCampaignId}`,
+  };
+}
+
+function toSignupsNavItems(groups: readonly JoinedGroup[]): ScoutSignupsNavItem[] {
+  const single = groups.length === 1;
+  return groups.flatMap((group) => {
+    const item = toSignupsNavItem(group, single);
+    return item ? [item] : [];
+  });
 }
 
 function singleProfileReportPath(
@@ -488,15 +513,17 @@ function resolveScoutReportPath(
   joinableProfileIds: readonly string[],
   joinsByProfile: Record<string, JoinEntry>,
   groups: readonly JoinedGroup[],
+  identityComplete: boolean,
 ): string | null {
   if (reportProfileIds.length === 0) return null;
-  if (reportProfileIds.length > 1) return scoutReportPath();
+  if (reportProfileIds.length > 1 || !identityComplete) return scoutReportPath();
   const singleProfileId = reportProfileIds[0];
+  const unitCampaignId = groups.length > 0 ? groups[0].unitCampaignId : null;
   return singleProfileReportPath(
     singleProfileId,
     joinableProfileIds.includes(singleProfileId),
     joinsByProfile[singleProfileId],
-    groups[0]?.unitCampaignId ?? null,
+    unitCampaignId,
   );
 }
 
@@ -510,27 +537,28 @@ function isSameJoinEntry(
   return existing.campaigns === campaigns && existing.loading === loading && existing.error === error;
 }
 
-function usableIdentityRows(
+function isIdentityComplete(
   profiles: { error?: unknown; data?: GqlListMyProfilesQuery },
   shares: { error?: unknown; data?: GqlListMySharesQuery },
-) {
-  return {
-    own: profiles.error ? [] : ownProfilesOf(profiles.data),
-    shared: shares.error ? [] : sharedProfilesOf(shares.data),
-  };
+): boolean {
+  return !(profiles.error && !profiles.data) && !(shares.error && !shares.data);
 }
 
-function isIdentitySettled(
-  profiles: { loading: boolean; data?: unknown },
-  shares: { loading: boolean; data?: unknown },
-): boolean {
-  return !(profiles.loading && !profiles.data) && !(shares.loading && !shares.data);
+function usableIdentityRows(
+  profiles: { data?: GqlListMyProfilesQuery },
+  shares: { data?: GqlListMySharesQuery },
+) {
+  return {
+    own: ownProfilesOf(profiles.data),
+    shared: sharedProfilesOf(shares.data),
+  };
 }
 
 function useScoutNavigation(): ScoutNavigation {
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, { variables: { limit: 100 } });
   const shares = useQuery<GqlListMySharesQuery>(LIST_MY_SHARES);
   const identitySettled = isIdentitySettled(profiles, shares);
+  const identityComplete = isIdentityComplete(profiles, shares);
   const { own, shared } = usableIdentityRows(profiles, shares);
   const profileIds = React.useMemo(
     () => (identitySettled ? joinableProfiles(own, shared).map((p) => p.profileId) : []),
@@ -555,7 +583,9 @@ function useScoutNavigation(): ScoutNavigation {
     profileIds,
     onJoinResolved,
     scoutSignupsItems: identitySettled ? toSignupsNavItems(groups) : [],
-    scoutReportPath: identitySettled ? resolveScoutReportPath(reportProfileIds, profileIds, joinsByProfile, groups) : null,
+    scoutReportPath: identitySettled
+      ? resolveScoutReportPath(reportProfileIds, profileIds, joinsByProfile, groups, identityComplete)
+      : null,
   };
 }
 
