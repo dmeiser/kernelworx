@@ -4,9 +4,11 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from unittest.mock import patch
 
 import pytest
 
+from src.handlers import inventory_operations as inventory_operations_module
 from src.handlers.inventory_operations import (
     SCOUT_CAMPAIGN_ORDER_LINES_FIELD,
     UNIT_CAMPAIGN_ORDER_LINES_FIELD,
@@ -15,6 +17,12 @@ from src.handlers.participant_data import (
     SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
     SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
 )
+from src.utils.order_fulfillment_models import (
+    UNIT_CAMPAIGN_ORDER_SORT_KEY_INDEX,
+    iter_unit_campaign_order_rows,
+)
+from src.utils.order_keys import build_order_sort_key
+from src.utils.pagination import encode_keyset_cursor
 from tests.unit.show_sell_fixtures import (
     CREW_529,
     CREW_529_SPRING,
@@ -145,6 +153,7 @@ def _order(
         lines=lines if lines is not None else [_line()],
     )
     item["orderDate"] = _moment(day)
+    item["orderSortKey"] = build_order_sort_key(item["orderDate"], item["orderId"])
     item["customerPhone"] = "303-555-0142"
     item["customerAddress"] = {"street": "12 Fixture Way", "city": "Aurora", "state": "CO", "zipCode": "80013"}
     return item
@@ -191,6 +200,7 @@ UNPARSEABLE_ORDER = _order(
     "Devon", "garbage", unit_id=PACK_3149, unit_campaign_id=PACK_3149_FALL, lines=[_line(line_item_id="line-g1")], day=9
 )
 UNPARSEABLE_ORDER["orderDate"] = "not-a-date"
+UNPARSEABLE_ORDER["orderSortKey"] = build_order_sort_key(UNPARSEABLE_ORDER["orderDate"], UNPARSEABLE_ORDER["orderId"])
 UNPARSEABLE_ORDER["customerName"] = ""
 INDEPENDENT_CAMPAIGN_ORDER = _order("Taylor", "solo", lines=[_line(line_item_id="line-h1")], day=7)
 
@@ -407,7 +417,10 @@ def test_report_rows_come_from_the_rows_own_origin_not_the_scope_named(world: Di
 
 def test_removed_membership_still_contributes_its_sales(world: Dict[str, Any]) -> None:
     items = _items(_admin(unit_campaign_id=PACK_3149_OLD))
-    assert _line_keys(items) == [(SPRING_MEMBERSHIP_ORDER["orderId"], PRODUCT_ONE, "line-e1")]
+    assert _line_keys(items) == [
+        (SPRING_MEMBERSHIP_ORDER["orderId"], PRODUCT_ONE, "line-e1"),
+        (SPRING_ORIGIN_ORDER["orderId"], PRODUCT_ONE, None),
+    ]
 
 
 def test_readers_without_unit_admin_are_refused(world: Dict[str, Any]) -> None:
@@ -812,3 +825,171 @@ def test_a_scope_with_no_matching_sale_answers_an_empty_page_not_an_error(world:
     )
     assert page["items"] == []
     assert page["pageInfo"] == {"endCursor": None, "hasNextPage": False}
+
+
+def test_an_incomplete_or_malformed_line_cursor_is_refused_before_reading_orders(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    """A cursor with a truncated or wrong-typed position fails INVALID_INPUT, not IndexError."""
+    filters = inventory_operations_module._order_line_filters(
+        unit_operation_event(UNIT_CAMPAIGN_ORDER_LINES_FIELD, "Avery", arguments={"unitCampaignId": PACK_3149_FALL})
+    )
+    scope = inventory_operations_module._order_line_cursor_scope(
+        UNIT_CAMPAIGN_ORDER_LINES_FIELD, (PACK_3149_FALL,), filters
+    )
+    valid = ["2026-11-14T12:00:00+00:00", FALL_ORDER_LATER["orderId"], "line-b1", 0, ""]
+    malformed = [
+        valid[:1],
+        valid[:4],
+        [*valid[:3], "zero", valid[4]],
+        [*valid[:3], True, valid[4]],
+        [*valid[:3], -1, valid[4]],
+        [*valid, "extra"],
+    ]
+    live_orders_table = inventory_operations_module.order_fulfillment_models.tables.orders
+    with patch.object(live_orders_table, "query", wraps=live_orders_table.query) as query_spy:
+        for position in malformed:
+            cursor = encode_keyset_cursor(scope, position)
+            refused = assert_is_error(_admin(arguments={"page": {"limit": 2, "cursor": cursor}}), "INVALID_INPUT")
+            assert "items" not in refused
+        query_spy.assert_not_called()
+
+
+def test_full_order_line_walk_uses_gsi_without_rereading_all_orders_per_page(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    """Walking all report pages scans O(N + P) Orders via the GSI instead of P * N base-table drains."""
+    extra_orders = [
+        _order(
+            "Devon",
+            f"walk-{index:02d}",
+            unit_id=PACK_3149,
+            unit_campaign_id=PACK_3149_FALL,
+            lines=[_line(line_item_id=f"line-w{index:02d}")],
+            day=1 + (index % 20),
+            # distinct hour keeps every orderDate unique within the fixture month
+        )
+        for index in range(18)
+    ]
+    for index, order in enumerate(extra_orders):
+        order["orderDate"] = _moment(1 + (index % 20), hour=index % 24)
+        order["orderSortKey"] = build_order_sort_key(order["orderDate"], order["orderId"])
+        orders_table.put_item(Item=order)
+
+    live_orders_table = inventory_operations_module.order_fulfillment_models.tables.orders
+    real_query = live_orders_table.query
+    calls: List[Dict[str, Any]] = []
+    scanned_total = 0
+
+    def spy_query(**kwargs: Any) -> Dict[str, Any]:
+        nonlocal scanned_total
+        calls.append(kwargs)
+        response = real_query(**kwargs)
+        scanned_total += int(response.get("ScannedCount", 0))
+        return response
+
+    with patch.object(live_orders_table, "query", side_effect=spy_query):
+        walked = _walk_pages(lambda cursor: _admin(arguments={"page": _page(cursor, 4)}))
+
+    expected_lines = _items(_admin(arguments={"page": {"limit": 100}}))
+    assert _line_keys(walked) == _line_keys(expected_lines)
+    assert len(walked) == len(expected_lines) == 23
+    assert calls, "expected GSI queries"
+    assert all(call.get("IndexName") == UNIT_CAMPAIGN_ORDER_SORT_KEY_INDEX for call in calls)
+    assert all(call.get("ScanIndexForward") is False for call in calls)
+    total_orders_in_scope = 21  # 3 fixture orders + 18 extra orders
+    page_count = 6  # ceil(23 / 4)
+    naive_quadratic_scans = total_orders_in_scope * page_count
+    assert scanned_total < naive_quadratic_scans
+    assert scanned_total <= total_orders_in_scope + (page_count * 2)
+
+
+def test_unit_campaign_order_line_date_window_and_bounds(world: Dict[str, Any], orders_table: Any) -> None:
+    """dateRange applies orderSortKey bounds; a cursor past the window returns empty without querying."""
+    window = {"startAt": _moment(10, 0), "endAt": _moment(15, 0)}
+    rows = _items(_admin(arguments={"dateRange": window}))
+    assert _line_keys(rows) == [
+        (FALL_ORDER_LATER["orderId"], PRODUCT_TWO, "line-b2"),
+        (FALL_ORDER_LATER["orderId"], PRODUCT_ONE, "line-b1"),
+        (FALL_ORDER["orderId"], PRODUCT_TWO, "line-a2"),
+        (FALL_ORDER["orderId"], PRODUCT_ONE, "line-a1"),
+    ]
+
+    filters = inventory_operations_module._order_line_filters(
+        unit_operation_event(
+            UNIT_CAMPAIGN_ORDER_LINES_FIELD,
+            "Avery",
+            arguments={"unitCampaignId": PACK_3149_FALL, "dateRange": window},
+        )
+    )
+    scope = inventory_operations_module._order_line_cursor_scope(
+        UNIT_CAMPAIGN_ORDER_LINES_FIELD, (PACK_3149_FALL,), filters
+    )
+    older_cursor = encode_keyset_cursor(scope, [_moment(5, 0), "ORDER#old#1", "line-old", 0, ""])
+    live_orders_table = inventory_operations_module.order_fulfillment_models.tables.orders
+    with patch.object(live_orders_table, "query", wraps=live_orders_table.query) as query_spy:
+        empty = _ok(_admin(arguments={"dateRange": window, "page": {"limit": 5, "cursor": older_cursor}}))
+        assert empty == {"items": [], "pageInfo": {"endCursor": None, "hasNextPage": False}}
+        query_spy.assert_not_called()
+
+
+def test_iter_unit_campaign_order_rows_lower_bound_only(world: Dict[str, Any]) -> None:
+    """iter_unit_campaign_order_rows supports lower_sort_key alone without page_size."""
+    rows = list(
+        iter_unit_campaign_order_rows(
+            PACK_3149_FALL,
+            lower_sort_key=build_order_sort_key(_moment(12, 0), ""),
+        )
+    )
+    assert [row["orderId"] for row in rows] == [FALL_ORDER_LATER["orderId"]]
+
+
+def test_scout_order_lines_date_profile_filters_and_stale_boundary(world: Dict[str, Any], orders_table: Any) -> None:
+    """Keep date/profile filtering and stale legacy-line refusal covered on the Scout Campaign path."""
+    in_window = _items(
+        _participant(
+            "Devon",
+            campaign_id=DEVON_CAMPAIGN,
+            arguments={"dateRange": {"startAt": _moment(10, 0), "endAt": _moment(15, 0)}},
+        )
+    )
+    assert all(row["orderId"] in {FALL_ORDER["orderId"], FALL_ORDER_LATER["orderId"]} for row in in_window)
+    assert (
+        _items(
+            _participant(
+                "Devon",
+                campaign_id=DEVON_CAMPAIGN,
+                arguments={"profileId": EMERY_PROFILE},
+            )
+        )
+        == []
+    )
+
+    legacy_pair = _order(
+        "Devon",
+        "scout-legacy-edit",
+        unit_id=PACK_3149,
+        unit_campaign_id=PACK_3149_FALL,
+        lines=[_legacy_line(product_id=PRODUCT_TWO), _legacy_line(product_id=PRODUCT_TWO)],
+        day=13,
+    )
+    orders_table.put_item(Item=legacy_pair)
+    filters = {"productId": PRODUCT_TWO}
+    first = _ok(_participant("Devon", campaign_id=DEVON_CAMPAIGN, arguments={"page": {"limit": 1}, **filters}))
+    second = _ok(
+        _participant(
+            "Devon",
+            campaign_id=DEVON_CAMPAIGN,
+            arguments={"page": _page(first["pageInfo"]["endCursor"], 1), **filters},
+        )
+    )
+    cursor = second["pageInfo"]["endCursor"]
+    edited = dict(legacy_pair)
+    edited["lineItems"] = [
+        {**dict(line), "lineItemId": f"line-edit-{index}"} for index, line in enumerate(legacy_pair["lineItems"])
+    ]
+    orders_table.put_item(Item=edited)
+    stale = _participant(
+        "Devon", campaign_id=DEVON_CAMPAIGN, arguments={"page": {"limit": 1, "cursor": cursor}, **filters}
+    )
+    assert_is_error(stale, "INVALID_INPUT")
