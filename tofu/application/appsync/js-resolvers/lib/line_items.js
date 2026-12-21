@@ -95,7 +95,9 @@ const MAX_MONEY_CENTS_DIGITS = 9;
 function parseBoundedDigits(text) {
     let value = 0;
     let significant = 0;
-    for (const ch of text) {
+    // split('') per fleet precedent (lib/order_origin.js): string for-of
+    // iteration is unverified in the APPSYNC_JS runtime.
+    for (const ch of text.split('')) {
         const digit = DIGITS.indexOf(ch);
         if (digit < 0) {
             return NaN;
@@ -114,7 +116,7 @@ function parseBoundedDigits(text) {
 function parseSignedExponent(text) {
     const negative = text.charAt(0) === '-';
     let value = 0;
-    for (const ch of text.substring(1)) {
+    for (const ch of text.substring(1).split('')) {
         value = value * 10 + DIGITS.indexOf(ch);
     }
     return negative ? -value : value;
