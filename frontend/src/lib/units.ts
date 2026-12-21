@@ -1,4 +1,4 @@
-import { getErrorCode, getErrorSubcode } from './api-utils';
+import { getErrorCode, getErrorMessage, getErrorSubcode } from './api-utils';
 import { claimNextCursor } from './paginationCursor';
 import type { GqlUnit } from '../types/graphql-generated';
 
@@ -23,25 +23,33 @@ export function graphQLErrorCode(error: unknown): string | undefined {
   return getErrorCode(error);
 }
 
-function errorMessage(error: unknown): string {
-  return String((error as { message?: string } | undefined)?.message ?? '');
+export function isDuplicateUnitError(error: unknown): boolean {
+  if (graphQLErrorCode(error) !== 'INVALID_INPUT') {
+    return false;
+  }
+  if (getErrorSubcode(error) === 'DUPLICATE_UNIT_METADATA') {
+    return true;
+  }
+  return /already exists/i.test(getErrorMessage(error, ''));
 }
 
-export function isDuplicateUnitError(error: unknown): boolean {
-  if (getErrorSubcode(error) === 'DUPLICATE_UNIT_METADATA') return true;
-  return graphQLErrorCode(error) === 'INVALID_INPUT' && /already exists/i.test(errorMessage(error));
-}
+// Authorized non-stale CONFLICT subcodes, mirroring _AUTHORIZED_ERROR_DETAILS in
+// src/utils/handlers.py. Adding a backend-authorized CONFLICT subcode means adding it here too.
+const NON_STALE_CONFLICT_SUBCODES = ['OPERATION_TOO_LARGE', 'DUPLICATE_PAYMENT_METHOD_NAME', 'PAYMENT_METHOD_LIMIT_REACHED'];
 
 export function isStaleVersionError(error: unknown): boolean {
   return (
-    graphQLErrorCode(error) === 'CONFLICT' && !isOversizedWriteError(error) && !isPaymentMethodTakenError(error)
+    graphQLErrorCode(error) === 'CONFLICT' &&
+    !isOversizedWriteError(error) &&
+    !isPaymentMethodTakenError(error) &&
+    !NON_STALE_CONFLICT_SUBCODES.includes(getErrorSubcode(error) ?? '')
   );
 }
 
 export function isOversizedWriteError(error: unknown): boolean {
   return (
     graphQLErrorCode(error) === 'CONFLICT' &&
-    (getErrorSubcode(error) === 'OPERATION_TOO_LARGE' || TOO_LARGE_SENTENCE.test(errorMessage(error)))
+    (getErrorSubcode(error) === 'OPERATION_TOO_LARGE' || TOO_LARGE_SENTENCE.test(getErrorMessage(error, '')))
   );
 }
 
@@ -50,7 +58,7 @@ const TOO_LARGE_SENTENCE = /too large for one atomic write/i;
 export function isPaymentMethodTakenError(error: unknown): boolean {
   return (
     graphQLErrorCode(error) === 'CONFLICT' &&
-    (TAKEN_SUBCODES.includes(getErrorSubcode(error) ?? '') || TAKEN_SENTENCE.test(errorMessage(error)))
+    (TAKEN_SUBCODES.includes(getErrorSubcode(error) ?? '') || TAKEN_SENTENCE.test(getErrorMessage(error, '')))
   );
 }
 

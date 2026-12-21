@@ -79,15 +79,26 @@ function isStructuredErrorCandidate(error: StructuredGraphQLError): boolean {
   return error.errorInfo !== undefined || error.extensions !== undefined || error.errorType !== undefined;
 }
 
-function firstStructuredError(error: unknown): StructuredGraphQLError | undefined {
+function pushFirstGraphQLError(error: ApolloLikeError, candidates: StructuredGraphQLError[]): void {
+  const first = graphqlErrorsOf(error)[0] as StructuredGraphQLError | undefined;
+  if (first) {
+    candidates.push(first);
+  }
+}
+
+function structuredCandidates(error: unknown): StructuredGraphQLError[] {
   if (error === null || typeof error !== 'object') {
-    return undefined;
+    return [];
   }
+  const candidates: StructuredGraphQLError[] = [];
   if (isApolloLikeError(error)) {
-    return graphqlErrorsOf(error)[0] as StructuredGraphQLError | undefined;
+    pushFirstGraphQLError(error, candidates);
   }
-  const candidate = error as StructuredGraphQLError;
-  return isStructuredErrorCandidate(candidate) ? candidate : undefined;
+  const carrier = error as StructuredGraphQLError;
+  if (isStructuredErrorCandidate(carrier)) {
+    candidates.push(carrier);
+  }
+  return candidates;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -105,43 +116,36 @@ function firstNonEmptyString(values: ReadonlyArray<unknown>): string | undefined
   return undefined;
 }
 
-function structuredErrorCode(firstError: StructuredGraphQLError): string | undefined {
+function codeFromInfo(info: unknown): string | undefined {
+  const record = asRecord(info);
+  return record ? firstNonEmptyString([record.errorCode]) : undefined;
+}
+
+function codeFromStructured(firstError: StructuredGraphQLError): string | undefined {
   const extensions = asRecord(firstError.extensions);
-  return firstNonEmptyString([
-    asRecord(firstError.errorInfo)?.errorCode,
-    asRecord(extensions?.errorInfo)?.errorCode,
-    firstError.errorType,
-  ]);
+  const fromInfo = codeFromInfo(firstError.errorInfo) ?? codeFromInfo(extensions?.errorInfo);
+  if (fromInfo !== undefined) {
+    return fromInfo;
+  }
+  return (
+    extractErrorCode(extensions as GraphQLErrorExtensions | undefined) ??
+    firstNonEmptyString([firstError.errorType])
+  );
 }
 
 export function getErrorCode(error: ApolloLikeError | unknown): string | undefined {
-  const firstError = firstStructuredError(error);
-  if (!firstError) {
-    return undefined;
-  }
-  return structuredErrorCode(firstError) ?? extractErrorCode(firstError.extensions as GraphQLErrorExtensions | undefined);
-}
-
-const AUTHORIZED_DETAIL_KEYS = ['subcode', 'plannedActions', 'maxActions', 'reduction'] as const;
-
-function authorizedDetails(details: Record<string, unknown>): Record<string, unknown> | undefined {
-  const safe: Record<string, unknown> = {};
-  for (const key of AUTHORIZED_DETAIL_KEYS) {
-    if (details[key] !== undefined) {
-      safe[key] = details[key];
-    }
-  }
-  return Object.keys(safe).length > 0 ? safe : undefined;
-}
-
-function firstRecord(values: ReadonlyArray<unknown>): Record<string, unknown> | undefined {
-  for (const value of values) {
-    const record = asRecord(value);
-    if (record) {
-      return record;
+  for (const candidate of structuredCandidates(error)) {
+    const code = codeFromStructured(candidate);
+    if (code !== undefined) {
+      return code;
     }
   }
   return undefined;
+}
+
+function authorizedDetails(details: Record<string, unknown>): Record<string, unknown> | undefined {
+  const subcode = firstNonEmptyString([details.subcode]);
+  return subcode === undefined ? undefined : { subcode };
 }
 
 function detailsFrom(info: unknown): Record<string, unknown> | undefined {
@@ -149,27 +153,64 @@ function detailsFrom(info: unknown): Record<string, unknown> | undefined {
   return record ? asRecord(record.details) : undefined;
 }
 
-function rawErrorDetails(firstError: StructuredGraphQLError): Record<string, unknown> | undefined {
+function copyMissingDetails(target: Record<string, unknown>, source: Record<string, unknown>): void {
+  for (const key of Object.keys(source)) {
+    if (target[key] === undefined && source[key] !== undefined && source[key] !== null) {
+      target[key] = source[key];
+    }
+  }
+}
+
+function mergedDetails(slots: ReadonlyArray<unknown>): Record<string, unknown> | undefined {
+  const merged: Record<string, unknown> = {};
+  for (const slot of slots) {
+    const record = asRecord(slot);
+    if (record) {
+      copyMissingDetails(merged, record);
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+function detailsSlots(firstError: StructuredGraphQLError): ReadonlyArray<unknown> {
   const extensions = asRecord(firstError.extensions);
-  return firstRecord([
+  return [
     detailsFrom(firstError.errorInfo),
     detailsFrom(asRecord(extensions?.errorInfo)),
     extensions?.details,
-  ]);
+  ];
 }
 
 function getErrorDetails(error: ApolloLikeError | unknown): Record<string, unknown> | undefined {
-  const firstError = firstStructuredError(error);
-  if (!firstError) {
-    return undefined;
+  for (const candidate of structuredCandidates(error)) {
+    const details = mergedDetails(detailsSlots(candidate));
+    const authorized = details ? authorizedDetails(details) : undefined;
+    if (authorized?.subcode !== undefined) {
+      return authorized;
+    }
   }
-  const details = rawErrorDetails(firstError);
-  return details ? authorizedDetails(details) : undefined;
+  return undefined;
+}
+
+const AUTHORIZED_SUBCODES: Record<string, ReadonlyArray<string>> = {
+  CONFLICT: ['OPERATION_TOO_LARGE', 'DUPLICATE_PAYMENT_METHOD_NAME', 'PAYMENT_METHOD_LIMIT_REACHED'],
+  INVALID_INPUT: ['DUPLICATE_UNIT_METADATA'],
+};
+
+function allowedSubcodesFor(code: string): ReadonlyArray<string> | undefined {
+  return Object.hasOwn(AUTHORIZED_SUBCODES, code) ? AUTHORIZED_SUBCODES[code] : undefined;
+}
+
+function isAuthorizedPair(code: string | undefined, subcode: string | undefined): boolean {
+  if (code === undefined || subcode === undefined) {
+    return false;
+  }
+  return allowedSubcodesFor(code)?.includes(subcode) ?? false;
 }
 
 export function getErrorSubcode(error: ApolloLikeError | unknown): string | undefined {
-  const subcode = getErrorDetails(error)?.subcode;
-  return typeof subcode === 'string' ? subcode : undefined;
+  const subcode = firstNonEmptyString([getErrorDetails(error)?.subcode]);
+  return isAuthorizedPair(getErrorCode(error), subcode) ? subcode : undefined;
 }
 
 export function isAuthError(error: ApolloLikeError | unknown): boolean {

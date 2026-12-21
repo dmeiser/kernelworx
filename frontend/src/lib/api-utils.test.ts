@@ -440,6 +440,20 @@ describe('isNotFoundError', () => {
     expect(getErrorCode(error)).toBe('PUBLIC_METHOD_UNAVAILABLE');
   });
 
+  it('should prefer extensions.errorCode over the bare top-level errorType', () => {
+    const error = createV4AppSyncError({
+      message: 'conflict',
+      errorType: 'CONFLICT',
+      extensions: { errorCode: 'PUBLIC_METHOD_UNAVAILABLE' },
+    });
+    expect(getErrorCode(error)).toBe('PUBLIC_METHOD_UNAVAILABLE');
+  });
+
+  it('should fall back to carrier extensions when the GraphQL error list is empty', () => {
+    const error = { graphQLErrors: [], extensions: { code: 'CONFLICT' } };
+    expect(getErrorCode(error)).toBe('CONFLICT');
+  });
+
   it('should read the server message from a CombinedGraphQLErrors', () => {
     const error = new CombinedGraphQLErrors({
       data: null,

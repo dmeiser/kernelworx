@@ -104,6 +104,71 @@ describe('telling the two CONFLICTs apart', () => {
     expect(isStaleVersionError(stale)).toBe(true);
   });
 
+  it('reads the code from carrier extensions when the GraphQL error list is empty or bare', () => {
+    expect(isStaleVersionError({ graphQLErrors: [], extensions: { code: 'CONFLICT' } })).toBe(true);
+    expect(
+      isStaleVersionError({
+        graphQLErrors: [{ message: 'version condition failed' }],
+        extensions: { code: 'CONFLICT' },
+      }),
+    ).toBe(true);
+  });
+
+  it('finds a subcode in a later details slot when an earlier slot has none', () => {
+    const split = {
+      errors: [
+        {
+          message: 'budget exceeded',
+          errorInfo: { errorCode: 'CONFLICT', details: { plannedActions: 95 } },
+          extensions: { details: { subcode: 'OPERATION_TOO_LARGE' } },
+        },
+      ],
+    };
+    expect(isOversizedWriteError(split)).toBe(true);
+    expect(isStaleVersionError(split)).toBe(false);
+  });
+
+  it('ignores subcodes that are not authorized for the carried code', () => {
+    const mismatched = {
+      errors: [
+        {
+          message: 'cannot create',
+          errorInfo: {
+            errorCode: 'CONFLICT',
+            details: { subcode: 'DUPLICATE_UNIT_METADATA' },
+          },
+        },
+      ],
+    };
+    expect(isDuplicateUnitError(mismatched)).toBe(false);
+
+    const unknownSubcode = {
+      errors: [
+        {
+          message: 'budget exceeded',
+          errorInfo: {
+            errorCode: 'CONFLICT',
+            details: { subcode: 'INTERNAL_DIAGNOSTIC' },
+          },
+        },
+      ],
+    };
+    expect(isOversizedWriteError(unknownSubcode)).toBe(false);
+  });
+
+  it('reads the sentence fallback from the nested GraphQL message', () => {
+    const nested = {
+      graphQLErrors: [
+        {
+          message: 'This request is too large for one atomic write. Split it into smaller independent requests.',
+          extensions: { code: 'CONFLICT' },
+        },
+      ],
+    };
+    expect(isOversizedWriteError(nested)).toBe(true);
+    expect(isStaleVersionError(nested)).toBe(false);
+  });
+
   it('answers an error that carries a code and no sentence at all', () => {
     expect(isOversizedWriteError({ extensions: { code: 'CONFLICT' } })).toBe(false);
   });

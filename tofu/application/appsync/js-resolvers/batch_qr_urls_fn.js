@@ -1,5 +1,6 @@
 import { util, runtime } from '@aws-appsync/utils';
 import { stripIdPrefix } from './lib/ids.js';
+import { buildErrorInfo } from './lib/error_details.js';
 
 function extractS3Key(qrCodeUrl) {
     if (!qrCodeUrl.startsWith('http')) {
@@ -51,7 +52,7 @@ export function request(ctx) {
 
 export function response(ctx) {
     if (ctx.result && ctx.result.__isError) {
-        util.error(ctx.result.message, ctx.result.errorCode, null, { errorCode: ctx.result.errorCode });
+        util.error(ctx.result.message, ctx.result.errorCode, null, buildErrorInfo(ctx.result));
     }
     if (ctx.error) {
         util.error(ctx.error.message, ctx.error.type);

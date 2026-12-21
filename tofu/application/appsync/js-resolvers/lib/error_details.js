@@ -1,3 +1,4 @@
+// Mirror of _AUTHORIZED_ERROR_DETAILS in src/utils/handlers.py — keep in sync.
 const AUTHORIZED_ERROR_DETAILS = {
     CONFLICT: {
         OPERATION_TOO_LARGE: ['subcode', 'plannedActions', 'maxActions', 'reduction'],
