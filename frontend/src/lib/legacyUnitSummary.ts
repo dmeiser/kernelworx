@@ -57,13 +57,14 @@ function sellersOf(input: LegacyAssemblyInput): LegacySellerSummary[] {
   return sellers.filter(hasSales).sort(bySalesThenProfile);
 }
 
-function sellerOf(scout: LegacyScout, mine: LegacyOrder[]): LegacySellerSummary {
+function sellerOf(scout: LegacyScout, mine: readonly LegacyOrder[]): LegacySellerSummary {
+  const orders = [...mine];
   return {
     profileId: scout.profileId,
     sellerName: scout.sellerName,
-    totalSalesCents: mine.reduce((sum, order) => sum + order.totalCents, 0),
-    orderCount: mine.length,
-    orders: mine,
+    totalSalesCents: orders.reduce((sum, order) => sum + order.totalCents, 0),
+    orderCount: orders.length,
+    orders,
   };
 }
 

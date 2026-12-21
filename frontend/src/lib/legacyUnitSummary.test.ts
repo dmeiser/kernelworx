@@ -398,4 +398,38 @@ describe('the summary figures the page prints', () => {
     expect(summary.totalOrders).toBe(3);
     expect(summary.totalSalesCents).toBe(600);
   });
+
+  it('gives duplicate scout entries distinct order arrays so mutating one cannot affect the other', () => {
+    const scout: LegacyScout = {
+      profileId: 'PROFILE#dup',
+      ownerAccountId: 'ACCOUNT#caller',
+      sellerName: 'Dup Scout',
+      unitType: null,
+      unitNumber: null,
+      isOwner: true,
+      permissions: ['READ', 'WRITE'],
+      canRead: true,
+    };
+    const order = normalizeLegacyOrder({
+      orderId: 'ORDER#dup-1',
+      profileId: 'PROFILE#dup',
+      campaignId: 'CAMPAIGN#dup',
+      customerName: 'Customer',
+      orderDate: '2025-09-04T10:00:00Z',
+      paymentMethod: 'CASH',
+      totalAmount: 10.0,
+      lineItems: [{ productId: 'P', productName: 'Kettle Corn', quantity: 1, pricePerUnit: 10.0, subtotal: 10.0 }],
+    });
+    const summary = assembleLegacyUnitSummary({
+      scope: legacyScope,
+      scouts: [scout, { ...scout, sellerName: 'Dup Scout Copy' }],
+      campaigns: [{ campaignId: 'CAMPAIGN#dup', profileId: 'PROFILE#dup' }],
+      orders: [order],
+    });
+
+    expect(summary.sellers).toHaveLength(2);
+    expect(summary.sellers[0].orders).not.toBe(summary.sellers[1].orders);
+    summary.sellers[0].orders.pop();
+    expect(summary.sellers[1].orders).toHaveLength(1);
+  });
 });
