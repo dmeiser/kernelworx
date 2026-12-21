@@ -79,14 +79,21 @@ function resolveLineIdentity(lineItem, existingLineItems, consumed, productCount
     return { lineItemId: util.autoId(), fulfilledQuantity: 0 };
 }
 
+export const MAX_MONEY_CENTS = 100000000;
 const DIGITS = '0123456789';
+const POW10 = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000];
+const MAX_MONEY_CENTS_DIGITS = 9;
 
-function parseDecimalInteger(text) {
+function parseBoundedDigits(text) {
     let value = 0;
+    let significant = 0;
     for (const ch of text) {
         const digit = DIGITS.indexOf(ch);
-        if (digit < 0) {
-            return NaN;
+        if (digit > 0 || significant > 0) {
+            significant = significant + 1;
+            if (significant > MAX_MONEY_CENTS_DIGITS) {
+                return NaN;
+            }
         }
         value = value * 10 + digit;
     }
@@ -94,53 +101,58 @@ function parseDecimalInteger(text) {
 }
 
 function parseSignedExponent(text) {
-    if (text === '') {
-        return 0;
+    const negative = text.charAt(0) === '-';
+    let value = 0;
+    for (const ch of text.substring(1)) {
+        value = value * 10 + DIGITS.indexOf(ch);
     }
-    const first = text.charAt(0);
-    const negative = first === '-';
-    const digits = (first === '-' || first === '+') ? text.substring(1) : text;
-    if (digits === '') {
-        return NaN;
-    }
-    const magnitude = parseDecimalInteger(digits);
-    return negative ? -magnitude : magnitude;
+    return negative ? -value : value;
+}
+
+function rejectInvalidPrice() {
+    util.error('Product price must be a non-negative finite number within ' + MAX_MONEY_CENTS + ' cents', 'INVALID_INPUT');
+    return 0;
 }
 
 export function unitPriceCents(price) {
     if (typeof price !== 'number' || !Number.isFinite(price) || price < 0) {
-        util.error('Product price must be a non-negative finite number', 'INVALID_INPUT');
+        return rejectInvalidPrice();
     }
     if (price === 0) {
         return 0;
     }
     const raw = '' + price;
-    const eIndex = raw.indexOf('e');
-    const expIndex = eIndex >= 0 ? eIndex : raw.indexOf('E');
+    const expIndex = raw.indexOf('e');
     const mantissa = expIndex >= 0 ? raw.substring(0, expIndex) : raw;
     const exponent = expIndex >= 0 ? parseSignedExponent(raw.substring(expIndex + 1)) : 0;
     const dotIndex = mantissa.indexOf('.');
     const intPart = dotIndex >= 0 ? mantissa.substring(0, dotIndex) : mantissa;
     const fracPart = dotIndex >= 0 ? mantissa.substring(dotIndex + 1) : '';
     const digits = intPart + fracPart;
-    if (!Number.isFinite(exponent) || digits === '') {
-        util.error('Product price must be a non-negative finite number', 'INVALID_INPUT');
-    }
     const shift = exponent + 2 - fracPart.length;
     if (shift >= 0) {
-        return Math.round(price * 100);
+        if (shift >= POW10.length) {
+            return rejectInvalidPrice();
+        }
+        const whole = parseBoundedDigits(digits);
+        const cents = whole * POW10[shift];
+        if (!Number.isFinite(cents) || cents > MAX_MONEY_CENTS) {
+            return rejectInvalidPrice();
+        }
+        return cents;
     }
     const drop = -shift;
     if (drop > digits.length) {
         return 0;
     }
-    if (drop === digits.length) {
-        return '56789'.indexOf(digits.charAt(0)) >= 0 ? 1 : 0;
-    }
     const cut = digits.length - drop;
-    const whole = parseDecimalInteger(digits.substring(0, cut));
+    const whole = parseBoundedDigits(digits.substring(0, cut));
     const roundUp = '56789'.indexOf(digits.charAt(cut)) >= 0;
-    return roundUp ? whole + 1 : whole;
+    const cents = roundUp ? whole + 1 : whole;
+    if (!Number.isFinite(cents) || cents > MAX_MONEY_CENTS) {
+        return rejectInvalidPrice();
+    }
+    return cents;
 }
 
 export function enrichLineItems(lineItems, catalog, existingLineItems) {
@@ -200,7 +212,15 @@ export function enrichLineItems(lineItems, catalog, existingLineItems) {
         const pricePerUnitCents = unitPriceCents(product.price);
         const pricePerUnit = pricePerUnitCents / 100;
         const subtotalCents = pricePerUnitCents * quantity;
+        if (!Number.isFinite(subtotalCents) || subtotalCents > MAX_MONEY_CENTS) {
+            util.error('Line subtotal exceeds maximum allowed amount of ' + MAX_MONEY_CENTS + ' cents', 'INVALID_INPUT');
+            return { enrichedLineItems: [], totalAmountCents: 0 };
+        }
         totalAmountCents += subtotalCents;
+        if (!Number.isFinite(totalAmountCents) || totalAmountCents > MAX_MONEY_CENTS) {
+            util.error('Order total exceeds maximum allowed amount of ' + MAX_MONEY_CENTS + ' cents', 'INVALID_INPUT');
+            return { enrichedLineItems: [], totalAmountCents: 0 };
+        }
         const subtotal = subtotalCents / 100;
 
         const identity = resolveLineIdentity(lineItem, existingLineItems, consumed, productCounts);

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
-import { enrichLineItems, unitPriceCents } from './line_items.js';
+import { enrichLineItems, MAX_MONEY_CENTS, unitPriceCents } from './line_items.js';
 
 const CATALOG = {
     products: [
@@ -318,12 +318,42 @@ describe('shared Python/JS price-to-cents vectors', () => {
         }
     });
 
-    it('unitPriceCents rejects non-numeric, non-finite, and negative prices', () => {
-        for (const bad of [null, undefined, '1.00', NaN, Infinity, -Infinity, -0.01]) {
+    it('unitPriceCents rejects non-numeric, non-finite, negative, and over-bound prices', () => {
+        for (const bad of [null, undefined, '1.00', NaN, Infinity, -Infinity, -0.01, 1000000.005, 1000000.01, 1e21, 1e308]) {
             assert.throws(
                 () => unitPriceCents(bad),
                 /INVALID_INPUT/
             );
         }
+    });
+
+    it('unitPriceCents accepts boundary prices rounding to MAX_MONEY_CENTS', () => {
+        assert.strictEqual(unitPriceCents(999999.995), MAX_MONEY_CENTS);
+        assert.strictEqual(unitPriceCents(1000000.004), MAX_MONEY_CENTS);
+    });
+
+    it('enrichLineItems rejects line subtotals and order totals exceeding MAX_MONEY_CENTS', () => {
+        assert.throws(
+            () => enrichLineItems(
+                [{ productId: 'PROD#BIG', quantity: 200001 }],
+                { products: [{ productId: 'PROD#BIG', productName: 'Big', price: 5 }] }
+            ),
+            /INVALID_INPUT: Line subtotal exceeds maximum allowed amount/
+        );
+        assert.throws(
+            () => enrichLineItems(
+                [
+                    { productId: 'PROD#A', quantity: 100000 },
+                    { productId: 'PROD#B', quantity: 100001 },
+                ],
+                {
+                    products: [
+                        { productId: 'PROD#A', productName: 'A', price: 5 },
+                        { productId: 'PROD#B', productName: 'B', price: 5 },
+                    ],
+                }
+            ),
+            /INVALID_INPUT: Order total exceeds maximum allowed amount/
+        );
     });
 });
