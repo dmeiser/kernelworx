@@ -64,17 +64,17 @@ export function useCompleteConnection<T>(
       setRest({ items: [], loading: false, failed: true });
       return;
     }
-    let active = true;
+    const controller = new AbortController();
     setRest({ items: [], loading: true, failed: false });
-    void drainConnection<T>(client, readRef.current, cursor)
+    void drainConnection<T>(client, readRef.current, cursor, controller.signal)
       .then((items) => {
-        if (active) setRest({ items, loading: false, failed: false });
+        if (!controller.signal.aborted) setRest({ items, loading: false, failed: false });
       })
       .catch(() => {
-        if (active) setRest({ items: [], loading: false, failed: true });
+        if (!controller.signal.aborted) setRest({ items: [], loading: false, failed: true });
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [client, firstPage, cursor, more, attempt]);
 

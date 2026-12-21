@@ -166,15 +166,28 @@ export interface ConnectionRead {
   fetchPolicy?: ConnectionFetchPolicy;
 }
 
+function checkAborted(signal: AbortSignal | undefined): void {
+  signal?.throwIfAborted();
+}
+
+function queryAbortContext(
+  signal: AbortSignal | undefined,
+): { context: { fetchOptions: { signal: AbortSignal } } } | Record<string, never> {
+  return signal ? { context: { fetchOptions: { signal } } } : {};
+}
+
 async function readConnectionPage<T>(
   client: ApolloClient,
   read: ConnectionRead,
   cursor: string,
+  signal?: AbortSignal,
 ): Promise<Partial<ConnectionPage<T>> | undefined> {
+  checkAborted(signal);
   const { data, error } = await client.query<Record<string, Partial<ConnectionPage<T>> | undefined>>({
     query: read.query,
     variables: { ...(read.variables ?? {}), page: { limit: read.limit, cursor } },
     fetchPolicy: read.fetchPolicy ?? 'network-only',
+    ...queryAbortContext(signal),
   });
   if (error) throw error;
   return data ? data[read.field] : undefined;
@@ -199,7 +212,13 @@ function nextCursorOf(
   return result.cursor;
 }
 
-export async function drainConnection<T>(client: ApolloClient, read: ConnectionRead, cursor: string): Promise<T[]> {
+export async function drainConnection<T>(
+  client: ApolloClient,
+  read: ConnectionRead,
+  cursor: string,
+  signal?: AbortSignal,
+): Promise<T[]> {
+  checkAborted(signal);
   const items: T[] = [];
   const seenCursors = new Set<string>();
   const initial = claimNextCursor(cursor, null, seenCursors);
@@ -208,7 +227,9 @@ export async function drainConnection<T>(client: ApolloClient, read: ConnectionR
   }
   let next: string | null = initial.cursor;
   while (next) {
-    const page = await readConnectionPage<T>(client, read, next);
+    checkAborted(signal);
+    const page = await readConnectionPage<T>(client, read, next, signal);
+    checkAborted(signal);
     if (!page) {
       throw new Error(`connection query returned no ${read.field} payload`);
     }
