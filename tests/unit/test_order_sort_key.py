@@ -141,7 +141,10 @@ class TestOrdersTableGsiContract:
         assert orders_stmt["resources"] == ['${var.dynamodb_table_arns["orders"]}']
         (index_stmt,) = [s for s in statements if any("orders" in r and "/index/" in r for r in s["resources"])]
         assert index_stmt["actions"] == ["dynamodb:Query"]
-        assert index_stmt["resources"] == [f'${{var.dynamodb_table_arns["orders"]}}/index/{INDEX_NAME}']
+        assert index_stmt["resources"] == [
+            f'${{var.dynamodb_table_arns["orders"]}}/index/{INDEX_NAME}',
+            '${var.dynamodb_table_arns["orders"]}/index/orderId-index',
+        ]
 
     def test_sparse_gsi_seeks_across_pages_without_base_table_reads(self) -> None:
         with mock_aws():
