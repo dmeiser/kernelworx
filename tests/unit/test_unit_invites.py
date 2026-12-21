@@ -1132,7 +1132,7 @@ def test_slot_contention_retries_on_resource_busy_but_not_idempotency_key_race(
     assert calls == 1
 
 
-def test_legacy_slotless_active_invites_count_toward_capacity(units_table: Any) -> None:
+def test_legacy_invites_without_slot_count_toward_capacity(units_table: Any) -> None:
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     for index in range(MAX_ACTIVE_UNIT_INVITES):
         code = "".join(_ALPHABET[(index + pos) % len(_ALPHABET)] for pos in range(unit_models.INVITE_CODE_LENGTH))
