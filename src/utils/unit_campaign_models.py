@@ -702,7 +702,9 @@ def campaign_latest_link_action(
             },
             "ConditionExpression": (
                 "attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId "
-                "AND (attribute_not_exists(#deletionPending) OR #deletionPendingExpiresAt < :nowEpoch)"
+                "AND (attribute_not_exists(#deletionPending) "
+                "OR attribute_not_exists(#deletionPendingExpiresAt) "
+                "OR #deletionPendingExpiresAt < :nowEpoch)"
             ),
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         },

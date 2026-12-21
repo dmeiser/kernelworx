@@ -980,21 +980,46 @@ def test_claim_token_ownership_live_conflict_and_expired_reclaim(unit_tables: An
     assert exc_info.value.error_code == ErrorCode.CONFLICT
 
 
-def test_claim_without_expiry_is_treated_as_live(unit_tables: Any) -> None:
-    """A legacy boolean claim (no expiry attribute) still blocks a duplicate claim."""
-    from src.utils.unit_deletion import claim_unjoined_campaign_rows
+def test_claim_without_expiry_is_reclaimable(unit_tables: Any) -> None:
+    """A legacy boolean claim without deletionPendingExpiresAt is reclaimable by claim and join."""
+    from src.utils.dynamodb import get_dynamodb_client
+    from src.utils.unit_campaign_models import campaign_latest_link_action
+    from src.utils.unit_deletion import _claim_is_live, claim_unjoined_campaign_rows
 
     _seed_profile()
     _seed_campaign()
     campaigns = _table("kernelworx-campaigns-v2-ue1-dev")
     campaigns.update_item(
         Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID},
-        UpdateExpression="SET deletionPending = :t",
+        UpdateExpression="SET catalogId = :c, deletionPending = :t",
+        ExpressionAttributeValues={":c": "CAT#1", ":t": True},
+    )
+    assert _claim_is_live({"deletionPending": True}, 1000) is False
+
+    # Reclaiming with claim_unjoined_campaign_rows replaces the legacy boolean with a leased token.
+    assert claim_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}], claim_token="tok-reclaim") == 1
+    reclaimed = campaigns.get_item(Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID})["Item"]
+    assert reclaimed["deletionPending"] == "tok-reclaim"
+    assert int(reclaimed["deletionPendingExpiresAt"]) > 0
+
+    # Joining also succeeds against a legacy boolean claim without deletionPendingExpiresAt.
+    campaigns.update_item(
+        Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID},
+        UpdateExpression="SET deletionPending = :t REMOVE deletionPendingExpiresAt",
         ExpressionAttributeValues={":t": True},
     )
-    with pytest.raises(AppError) as exc_info:
-        claim_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}], claim_token="tok-live")
-    assert exc_info.value.error_code == ErrorCode.RESOURCE_BUSY
+    _op, payload = campaign_latest_link_action(
+        profile_id=PROFILE_ID,
+        campaign_id=CAMPAIGN_ID,
+        unit_id=UNIT_ID,
+        unit_campaign_id=UNIT_CAMPAIGN_ID,
+        expected_catalog_id="CAT#1",
+    )
+    get_dynamodb_client().transact_write_items(TransactItems=[{"Update": payload}])
+    joined = campaigns.get_item(Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID})["Item"]
+    assert joined["unitId"] == UNIT_ID
+    assert "deletionPending" not in joined
+    assert "deletionPendingExpiresAt" not in joined
 
 
 def test_release_swallows_transport_errors(unit_tables: Any) -> None:
@@ -1280,3 +1305,36 @@ def test_delete_profile_cascade_refuses_new_campaign_before_deleting_orders(unit
         _run_profile_cascade_body(f"ACCOUNT#{OWNER_SUB}", PROFILE_ID, [], [], [])
     assert exc_info.value.error_code == ErrorCode.CONFLICT
     mock_del.assert_not_called()
+
+
+def test_delete_all_user_data_refuses_profile_created_before_account_delete(unit_tables: Any) -> None:
+    """A profile appearing mid-cascade must prevent tables.accounts.delete_item."""
+    from src.handlers.deletion_cascade import delete_all_user_data
+
+    _seed_account(OWNER_SUB)
+    with (
+        patch("src.handlers.deletion_cascade.get_user_profiles", side_effect=[[], [{"profileId": PROFILE_ID}]]),
+        pytest.raises(AppError) as exc_info,
+    ):
+        delete_all_user_data(OWNER_SUB, MagicMock())
+    assert exc_info.value.error_code == ErrorCode.CONFLICT
+    assert "Item" in _table("kernelworx-accounts-ue1-dev").get_item(Key={"accountId": f"ACCOUNT#{OWNER_SUB}"})
+
+
+def test_delete_all_user_data_refuses_sole_admin_grant_created_before_account_delete(unit_tables: Any) -> None:
+    """A sole-admin Unit grant committed mid-cascade must prevent tables.accounts.delete_item."""
+    from src.handlers.deletion_cascade import delete_all_user_data
+
+    _seed_account(OWNER_SUB)
+
+    def _seed_sole_admin_mid_cascade(*_args: Any, **_kwargs: Any) -> int:
+        _seed_unit([OWNER_SUB])
+        return 0
+
+    with (
+        patch("src.handlers.deletion_cascade.delete_all_user_qr_codes", side_effect=_seed_sole_admin_mid_cascade),
+        pytest.raises(AppError) as exc_info,
+    ):
+        delete_all_user_data(OWNER_SUB, MagicMock())
+    assert exc_info.value.error_code == ErrorCode.CONFLICT
+    assert "Item" in _table("kernelworx-accounts-ue1-dev").get_item(Key={"accountId": f"ACCOUNT#{OWNER_SUB}"})

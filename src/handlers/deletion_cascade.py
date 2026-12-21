@@ -343,7 +343,7 @@ def delete_all_user_data(account_id: str, logger: Any = None) -> None:
     # Preflight final-admin status and claim unjoined Campaigns once before any
     # destructive step so a concurrent Unit join or a Unit-bound Profile is
     # refused before Orders, S3 reports, or Unit grants are touched (ARCH-4).
-    profiles = get_user_profiles(ensure_account_id(account_id))
+    profiles = get_user_profiles(ensure_account_id(account_id), consistent_read=True)
     assert_account_not_final_unit_admin(account_id)
     loaded = _loaded_campaigns(profiles, None)
     claimed = _claim_loaded(loaded)
@@ -366,6 +366,12 @@ def delete_all_user_data(account_id: str, logger: Any = None) -> None:
         raise
 
     account_id_key = ensure_account_id(account_id)
+    if get_user_profiles(account_id_key, consistent_read=True):
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "The account's profiles must be deleted before the account can be deleted. Retry deletion.",
+        )
+    reconcile_account_unit_grants(account_id, log)
     try:
         tables.accounts.delete_item(Key={"accountId": account_id_key})
         log.info("Deleted account from DynamoDB", account_id=account_id_key)

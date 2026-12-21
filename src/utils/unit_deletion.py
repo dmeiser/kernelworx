@@ -393,7 +393,7 @@ def _claim_is_live(item: Mapping[str, Any], now_epoch: int) -> bool:
     if not item.get("deletionPending"):
         return False
     expires_at = item.get("deletionPendingExpiresAt")
-    return expires_at is None or int(expires_at) > now_epoch
+    return expires_at is not None and int(expires_at) > now_epoch
 
 
 def release_unjoined_campaign_rows(
@@ -514,7 +514,9 @@ def _claim_one_campaign(key: Dict[str, str], token: str, now_epoch: int, expires
             UpdateExpression="SET #deletionPending = :pending, #deletionPendingExpiresAt = :expiresAt",
             ConditionExpression=(
                 "attribute_exists(#campaignId) "
-                "AND (attribute_not_exists(#deletionPending) OR #deletionPendingExpiresAt < :nowEpoch) "
+                "AND (attribute_not_exists(#deletionPending) "
+                "OR attribute_not_exists(#deletionPendingExpiresAt) "
+                "OR #deletionPendingExpiresAt < :nowEpoch) "
                 "AND attribute_not_exists(#unitId) AND attribute_not_exists(#unitCampaignId)"
             ),
             ExpressionAttributeNames={

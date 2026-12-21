@@ -649,7 +649,9 @@ def _campaign_claim_actions(
                 "UpdateExpression": "SET #deletionPending = :pending, #deletionPendingExpiresAt = :expiresAt",
                 "ConditionExpression": (
                     "attribute_exists(#campaignId) "
-                    "AND (attribute_not_exists(#deletionPending) OR #deletionPendingExpiresAt < :nowEpoch)"
+                    "AND (attribute_not_exists(#deletionPending) "
+                    "OR attribute_not_exists(#deletionPendingExpiresAt) "
+                    "OR #deletionPendingExpiresAt < :nowEpoch)"
                 ),
                 "ExpressionAttributeNames": {
                     "#campaignId": "campaignId",
