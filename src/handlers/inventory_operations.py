@@ -1674,6 +1674,26 @@ def _reject_stale_order_boundary(order_id: str, stamp: str, boundary: Optional[L
         )
 
 
+def _selected_order_line_rows(
+    order: Mapping[str, Any],
+    filters: Mapping[str, Any],
+    boundary: Optional[List[Any]],
+) -> List[Dict[str, Any]]:
+    stamp = _order_line_stamp(order)
+    order_id = str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or "")
+    selected = [
+        _order_line_row(order, line, _admin_order_line_payload, index, stamp)
+        for index, line in enumerate(order_fulfillment_models.order_line_items(order))
+        if _order_line_selected(order, line, filters)
+    ]
+    if selected:
+        _reject_stale_order_boundary(order_id, stamp, boundary)
+    if boundary is not None:
+        selected = [row for row in selected if list(row["sortKey"]) < boundary]
+    selected.sort(key=lambda row: row["sortKey"], reverse=True)
+    return selected
+
+
 def _unit_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
@@ -1697,19 +1717,7 @@ def _unit_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[st
         page_size=page_size,
     )
     for order in orders:
-        stamp = _order_line_stamp(order)
-        order_id = str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or "")
-        selected = [
-            _order_line_row(order, line, _admin_order_line_payload, index, stamp)
-            for index, line in enumerate(order_fulfillment_models.order_line_items(order))
-            if _order_line_selected(order, line, filters)
-        ]
-        if selected:
-            _reject_stale_order_boundary(order_id, stamp, boundary)
-        if boundary is not None:
-            selected = [row for row in selected if list(row["sortKey"]) < boundary]
-        selected.sort(key=lambda row: row["sortKey"], reverse=True)
-        collected.extend(selected)
+        collected.extend(_selected_order_line_rows(order, filters, boundary))
         if len(collected) >= limit + 1:
             break
 
