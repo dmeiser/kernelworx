@@ -29,6 +29,11 @@ export interface ReportConnection<T> {
 
 type ReadablePage<T> = { items: readonly T[]; info: NonNullable<ReportConnection<T>['pageInfo']> };
 
+interface StagedPage<T> {
+  rows: T[];
+  keys: Set<string>;
+}
+
 export type ReportPageFetcher<T> = (cursor: string | null, limit: number) => Promise<ReportConnection<T> | undefined>;
 
 export interface ReportProgress {
@@ -163,23 +168,21 @@ class Walk<T> {
     return next === null;
   }
 
-  private keepRows(staged: T[]): void {
-    const identity = this.options.identity;
-    if (identity) {
-      staged.forEach((row, index) => this.seen.add(identity(row, this.rows.length + index)));
-    }
-    this.rows.push(...staged);
+  private keepRows(staged: StagedPage<T>): void {
+    for (const key of staged.keys) this.seen.add(key);
+    this.rows.push(...staged.rows);
   }
 
-  private stageRows(items: readonly T[]): T[] {
-    const staged: T[] = [];
+  private stageRows(items: readonly T[]): StagedPage<T> {
+    const rows: T[] = [];
+    const keys = new Set<string>();
     const offset = this.rows.length;
     items.forEach((row, index) => {
       this.checkScope(row);
-      this.checkDuplicate(row, staged, offset + index);
-      staged.push(row);
+      this.checkDuplicate(row, keys, offset + index);
+      rows.push(row);
     });
-    return staged;
+    return { rows, keys };
   }
 
   private checkScope(row: T): void {
@@ -190,13 +193,12 @@ class Walk<T> {
       this.fail('out-of-scope', `A row answered for ${actual ?? 'no scope'}, not ${scope.expected}.`);
   }
 
-  private checkDuplicate(row: T, staged: readonly T[], position: number): void {
+  private checkDuplicate(row: T, stagedKeys: Set<string>, position: number): void {
     const identity = this.options.identity;
     if (!identity) return;
     const key = identity(row, position);
-    const alreadyKept = this.seen.has(key);
-    const alreadyStaged = staged.some((candidate, index) => identity(candidate, this.rows.length + index) === key);
-    if (alreadyKept || alreadyStaged) this.fail('duplicate-row', 'A row appeared twice in this report.');
+    if (this.seen.has(key) || stagedKeys.has(key)) this.fail('duplicate-row', 'A row appeared twice in this report.');
+    stagedKeys.add(key);
   }
 
   private readablePage(page: ReportConnection<T>): ReadablePage<T> {
