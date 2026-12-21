@@ -700,7 +700,7 @@ describe("Show & Sell Stage 1 - browser-only reporting (WEB-MIG-04)", () => {
   test("zero-legacy-allowlist: retired report names and URLs are rejected if re-added (§8.3.3, WEB-MIG-04)", () => {
     expect(LEGACY_REPORT_NAMES.size).toBe(0);
 
-    const readdedSdl = [
+    const reAddedSdl = [
       "type Query {",
       "  getUnitReport: UnitReport",
       "}",
@@ -722,7 +722,7 @@ describe("Show & Sell Stage 1 - browser-only reporting (WEB-MIG-04)", () => {
       "  reportId: ID!",
       "}",
     ].join("\n");
-    const offenders = reportOffenders(readdedSdl);
+    const offenders = reportOffenders(reAddedSdl);
     expect(offenders).toContain("Query.getUnitReport");
     expect(offenders).toContain("Mutation.requestCampaignReport");
     expect(offenders).toContain("UnitReport");
@@ -732,21 +732,21 @@ describe("Show & Sell Stage 1 - browser-only reporting (WEB-MIG-04)", () => {
     expect(offenders).toContain("Unit.reportUrl");
     expect(offenders).toContain("SharedCampaign.reportId");
 
-    const readdedTf = [
+    const reAddedTf = [
       'resource "aws_appsync_resolver" "get_unit_report" {',
       '  field = "getUnitReport"',
       "}",
     ].join("\n");
-    expect(reportResolverWiring(readdedTf)).toEqual(["getUnitReport"]);
+    expect(reportResolverWiring(reAddedTf)).toEqual(["getUnitReport"]);
 
-    const readdedClient = [
+    const reAddedClient = [
       "export const GET_UNIT_REPORT = gql`",
       "  query GetUnitReport {",
       "    getUnitReport { totalSales }",
       "  }",
       "`;",
     ].join("\n");
-    expect(reportFrontendOperations(readdedClient)).toEqual(["GetUnitReport"]);
+    expect(reportFrontendOperations(reAddedClient)).toEqual(["GetUnitReport"]);
   });
 
   test("QR image GETs are recognized as non-reporting (not flagged)", () => {
