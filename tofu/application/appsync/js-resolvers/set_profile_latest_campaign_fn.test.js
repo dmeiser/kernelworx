@@ -41,6 +41,21 @@ describe('set_profile_latest_campaign_fn request', () => {
         assert.deepStrictEqual(result.update.expressionValues, { ':campaignId': 'CAMPAIGN#from-prev' });
     });
 
+    it('skips stamping latestCampaignId when an idempotent replay finds the campaign deactivated', () => {
+        const created = { campaignId: 'CAMPAIGN#old', isActive: false };
+        const ctx = {
+            stash: {
+                profile: { ownerAccountId: 'ACCOUNT#owner-1', profileId: 'PROFILE#p1' },
+                createdCampaign: created,
+            },
+            prev: { result: created },
+        };
+        const result = request(ctx);
+        assert.strictEqual(result.operation, 'GetItem');
+        assert.strictEqual(ctx.stash.skipLatestStamp, true);
+        assert.strictEqual(response(ctx), created);
+    });
+
     it('errors when the profile is missing from the stash', () => {
         const ctx = { stash: {}, prev: { result: { campaignId: 'CAMPAIGN#x' } } };
         assert.throws(() => request(ctx), /InternalError: Profile not found in stash/);

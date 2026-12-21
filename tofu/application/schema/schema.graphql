@@ -763,6 +763,8 @@ input CreateCampaignInput {
   sharedCampaignCode: String
   """Used with sharedCampaignCode: also share the new campaign back to the shared campaign's creator."""
   shareWithCreator: Boolean
+  """Optional key that makes creation replay-safe: retries and concurrent submissions for the same profile and key resolve to the original campaign instead of creating a duplicate."""
+  idempotencyKey: String
 }
 
 """Input for updateCampaign. Only the provided fields are changed. An explicit null is rejected with INVALID_INPUT for campaignName, campaignYear, isActive, and catalogId, which the Campaign type declares non-null."""
@@ -1335,6 +1337,20 @@ type UnitCampaignJoinPreview {
   catalogName: String!
   """Whether the campaign is currently active."""
   isActive: Boolean!
+}
+
+"""The exact catalog and authoritative Unit defaults for creating a Scout Campaign to join a Unit Campaign. Returned only to a caller holding Owner or WRITE on the target Scout profile; never exposed on the bare-code preview."""
+type UnitCampaignJoinContext {
+  """The exact catalog ID the Unit Campaign sells from, which the Scout Campaign must match."""
+  catalogId: ID!
+  """The Scout unit type from the Unit record."""
+  unitType: String!
+  """The Scout unit number from the Unit record."""
+  unitNumber: Int!
+  """The Scout unit city from the Unit record."""
+  city: String!
+  """The Scout unit state from the Unit record."""
+  state: String!
 }
 
 """The Unit Campaign's catalog and product inputs for browser sales sheets (including events with no sales)."""
@@ -3126,6 +3142,13 @@ type Query {
     """The campaign join code."""
     joinCode: String!
   ): UnitCampaignJoinPreview
+  """The exact catalog and authoritative Unit defaults a caller holding Owner or WRITE on profileId needs to create a Scout Campaign that joins this code. Not a bare-code preview."""
+  unitCampaignJoinContext(
+    """The campaign join code."""
+    joinCode: String!
+    """The Scout profile the caller intends to join with."""
+    profileId: ID!
+  ): UnitCampaignJoinContext!
   """The campaign's join code and settings. Unit Admin for the parent Unit."""
   unitCampaign(
     """The Unit Campaign ID."""

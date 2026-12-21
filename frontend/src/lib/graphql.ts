@@ -1093,6 +1093,19 @@ export const GET_UNIT_CAMPAIGN_JOIN_INFO = gql`
   }
 `;
 
+/** The authorized join context for a caller holding Owner or WRITE on the Scout profile. */
+export const GET_UNIT_CAMPAIGN_JOIN_CONTEXT = gql`
+  query GetUnitCampaignJoinContext($joinCode: String!, $profileId: ID!) {
+    unitCampaignJoinContext(joinCode: $joinCode, profileId: $profileId) {
+      catalogId
+      unitType
+      unitNumber
+      city
+      state
+    }
+  }
+`;
+
 export const CREATE_UNIT = gql`
   ${UNIT_FRAGMENT}
   ${UNIT_ACCESS_GRANT_FRAGMENT}

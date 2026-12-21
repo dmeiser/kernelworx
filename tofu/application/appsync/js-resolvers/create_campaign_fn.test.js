@@ -411,6 +411,39 @@ describe('create_campaign_fn request', () => {
     });
 });
 
+describe('create_campaign_fn keyed idempotency', () => {
+    const keyedCtx = () => ({
+        args: { input: { profileId: 'PROFILE#p1', campaignName: 'Popcorn', campaignYear: 2026, catalogId: 'CATALOG#c1', idempotencyKey: 'join-attempt-1' } },
+        stash: { profile: { profileId: 'PROFILE#p1', ownerAccountId: 'ACCOUNT#a1' } },
+    });
+
+    it('derives a stable campaignId from the profile and key, and replays a conditional-check failure', () => {
+        const first = request(keyedCtx());
+        const second = request(keyedCtx());
+        assert.strictEqual(first.operation, 'PutItem');
+        assert.strictEqual(first.key.campaignId, 'CAMPAIGN#IDEM#p1#join-attempt-1');
+        assert.strictEqual(second.key.campaignId, first.key.campaignId);
+
+        const ctx = keyedCtx();
+        const item = request(ctx).attributeValues;
+        ctx.stash.createdCampaign = item;
+        const replayCtx = {
+            ...ctx,
+            stash: { createdCampaign: item, keyedCreate: true },
+            error: { message: 'Conditional check failed', type: 'DynamoDB:ConditionalCheckFailedException' },
+        };
+        const replayed = response(replayCtx);
+        assert.strictEqual(replayed, null);
+        assert.strictEqual(replayCtx.stash.campaignReplayed, true);
+    });
+
+    it('rejects an idempotencyKey outside the 1-128-char safe alphabet', () => {
+        const ctx = keyedCtx();
+        ctx.args.input.idempotencyKey = 'bad key with spaces!';
+        assert.throws(() => request(ctx), /INVALID_INPUT: idempotencyKey must be 1-128 safe characters/);
+    });
+});
+
 describe('create_campaign_fn response', () => {
     it('returns stashed created campaign item', () => {
         const campaignItem = {

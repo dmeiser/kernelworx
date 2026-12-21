@@ -16,3 +16,18 @@ export function stripIdPrefix(value, prefix) {
     }
     return value.substring(prefix.length);
 }
+
+const SAFE_KEY_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
+
+// APPSYNC_JS has no regular expressions: validate bounded caller keys by character.
+export function isSafeKey(value, maxLength = 128) {
+    if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) {
+        return false;
+    }
+    for (const character of value) {
+        if (SAFE_KEY_ALPHABET.indexOf(character) === -1) {
+            return false;
+        }
+    }
+    return true;
+}
