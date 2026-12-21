@@ -311,4 +311,42 @@ describe('AppLayout Show & Sell navigation', () => {
     await user.click(await screen.findByTestId('nav-scout-report'));
     expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
   });
+
+  it('prefers the higher campaignYear label when multiple profiles join the same unit campaign', async () => {
+    renderLayout([
+      profilesMock([profile('PROFILE#devon', 'Devon Scout'), profile('PROFILE#emery', 'Emery Scout')]),
+      sharesMock(),
+      joinsMock('PROFILE#devon', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#devon',
+          campaignName: 'Shared Pack Fall',
+          campaignYear: 2025,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#same',
+        },
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#other',
+          campaignName: '',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#alpha',
+        },
+      ]),
+      joinsMock('PROFILE#emery', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#emery',
+          campaignName: '',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#same',
+        },
+      ]),
+    ]);
+
+    expect(await screen.findByTestId('nav-scout-signups-UNITCAMP#alpha')).toHaveTextContent('Unit Campaign signups');
+    expect(await screen.findByTestId('nav-scout-signups-UNITCAMP#same')).toHaveTextContent('Shared Pack Fall signups');
+  });
 });

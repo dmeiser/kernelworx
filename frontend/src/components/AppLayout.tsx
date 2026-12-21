@@ -400,13 +400,8 @@ const ProfileJoinObserver: React.FC<{
   const { data, loading, error } = useQuery<GqlListScoutCampaignJoinsQuery>(LIST_SCOUT_CAMPAIGN_JOINS, {
     variables: { profileId, limit: 100 },
   });
-  const lastProfileRef = React.useRef<string>(profileId);
   const lastGoodRef = React.useRef<readonly CampaignJoin[] | null>(null);
   React.useEffect(() => {
-    if (lastProfileRef.current !== profileId) {
-      lastProfileRef.current = profileId;
-      lastGoodRef.current = null;
-    }
     const incoming = incomingCampaignsOf(data);
     if (incoming) lastGoodRef.current = incoming;
     onResolved(profileId, lastGoodRef.current, loading, Boolean(error));
