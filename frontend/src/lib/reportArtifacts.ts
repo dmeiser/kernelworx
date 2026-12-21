@@ -117,7 +117,7 @@ function assertArtifactBudget(
   data: ReportEnvelope | ReportDataset,
   surface: 'csv' | 'print',
 ): ReportEnvelope | ReportDataset {
-  const budget = measureReportDataset(data);
+  const budget = measureReportDataset(data, surface);
   if (budget.exceeded) {
     throw new ReportBudgetError(budget, reportBudgetMessage(budget, surface));
   }

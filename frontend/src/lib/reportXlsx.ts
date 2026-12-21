@@ -74,7 +74,7 @@ function sheetTotalValue(total: ReportTotal): string | number {
 }
 
 function assertWithinWorkbookBudget(subject: ReportEnvelope | ReportDataset): void {
-  const budget = measureReportDataset(subject);
+  const budget = measureReportDataset(subject, 'workbook');
   if (budget.exceeded) {
     throw new ReportWorkbookError('oversize', reportBudgetMessage(budget, 'workbook'));
   }

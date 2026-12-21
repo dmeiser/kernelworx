@@ -72,7 +72,7 @@ export function reportPrintHtml(
   envelope: ReportEnvelope,
   sections: readonly ReportPrintSection[],
 ): string {
-  const budget = measureReportDataset({ header: envelope.header, tables: sections });
+  const budget = measureReportDataset({ header: envelope.header, tables: sections }, 'print');
   if (budget.exceeded) {
     throw new ReportBudgetError(budget, reportBudgetMessage(budget, 'print'));
   }

@@ -271,10 +271,14 @@ export class ReportBudgetError extends Error {
   }
 }
 
-function tableCellCount(table: ReportTable): number {
-  const headerRows = 1;
+function tableCellCount(table: ReportTable, surface: ReportBudgetSurface): number {
+  const columns = table.columns.length;
+  if (surface === 'csv' || surface === 'workbook') {
+    // Serialized forms emit one 3-cell row per total, not a full-width footer row.
+    return table.rows.length * columns + columns + table.totals.length * 3;
+  }
   const footerRows = table.totals.length > 0 ? 1 : 0;
-  return (table.rows.length + headerRows + footerRows) * table.columns.length;
+  return (table.rows.length + 1 + footerRows) * columns;
 }
 
 function evaluateBudget(
@@ -293,7 +297,7 @@ function evaluateBudget(
 export function measureReportTable(table: ReportTable): ReportBudgetResult {
   const rows = table.rows.length;
   const columns = table.columns.length;
-  return evaluateBudget(1, rows, columns, tableCellCount(table));
+  return evaluateBudget(1, rows, columns, tableCellCount(table, 'table'));
 }
 
 function headerRowCount(header: ReportHeader): number {
@@ -301,17 +305,37 @@ function headerRowCount(header: ReportHeader): number {
   return 4 + scopeRows + Object.keys(header.sourceVersions).length;
 }
 
-export function measureReportDataset(subject: ReportEnvelope | ReportDataset): ReportBudgetResult {
+function isSerializedSurface(surface: ReportBudgetSurface): boolean {
+  return surface === 'csv' || surface === 'workbook';
+}
+
+function surfaceHeaderRows(
+  header: ReportHeader,
+  tableCount: number,
+  surface: ReportBudgetSurface,
+): number {
+  // Only serialized header blocks count: CSV emits them once, XLSX repeats them per
+  // sheet. Screen/print render no per-source-version rows (print shows one count line).
+  if (surface === 'csv') return headerRowCount(header);
+  if (surface === 'workbook') return headerRowCount(header) * tableCount;
+  return 0;
+}
+
+export function measureReportDataset(
+  subject: ReportEnvelope | ReportDataset,
+  surface: ReportBudgetSurface = 'table',
+): ReportBudgetResult {
   const tables = datasetTables(subject);
-  const headerRows = headerRowCount(subject.header) * tables.length;
+  const headerRows = surfaceHeaderRows(subject.header, tables.length, surface);
+  const serialized = isSerializedSurface(surface);
   let rows = headerRows;
   let columns = 0;
   let cells = headerRows * 2;
   for (const section of tables) {
-    const tableColumns = section.table.columns.length;
     rows += section.table.rows.length;
-    columns = Math.max(columns, tableColumns);
-    cells += tableCellCount(section.table);
+    if (serialized) rows += section.table.totals.length;
+    columns = Math.max(columns, section.table.columns.length);
+    cells += tableCellCount(section.table, surface);
   }
   return evaluateBudget(tables.length, rows, columns, cells);
 }

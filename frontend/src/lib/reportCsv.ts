@@ -2,6 +2,9 @@ import { downloadBlob, sanitizeReportValue } from './reportExport';
 import {
   datasetTables,
   formatCell,
+  measureReportDataset,
+  ReportBudgetError,
+  reportBudgetMessage,
   rowTextCells,
   type ReportCellKind,
   type ReportCellValue,
@@ -88,6 +91,10 @@ function tableBlock(
 }
 
 export function buildCsv(subject: ReportEnvelope | ReportDataset): string {
+  const budget = measureReportDataset(subject, 'csv');
+  if (budget.exceeded) {
+    throw new ReportBudgetError(budget, reportBudgetMessage(budget, 'csv'));
+  }
   const tables = datasetTables(subject);
   const nameTables = tables.length > 1;
   const blocks: string[][] = [headerLines(subject.header)];

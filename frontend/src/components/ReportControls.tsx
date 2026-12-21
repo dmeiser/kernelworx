@@ -113,7 +113,7 @@ const GENERATION_STATUS: Readonly<
     </Typography>
   ),
   failed: (state) => {
-    const showSuffix = state.retryable || !state.oversize;
+    const showSuffix = !state.oversize;
     return (
       <Alert severity="error" role="none" data-testid="report-error">
         <Typography variant="body2">{state.message}</Typography>

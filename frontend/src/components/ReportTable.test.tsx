@@ -5,6 +5,7 @@ import { ReportScreenView } from './ReportScreenView';
 import { ReportTable } from './ReportTable';
 import {
   assembleReport,
+  measureReportDataset,
   REPORT_MAX_CELLS,
   REPORT_MAX_COLUMNS,
   REPORT_MAX_ROWS,
@@ -89,6 +90,41 @@ describe('ReportTable', () => {
   });
 });
 
+describe('surface-aware dataset measurement', () => {
+  it('passes an exact REPORT_MAX_ROWS boundary on table and print surfaces', () => {
+    const subject = assembleReport(makeHeader(), makeTable(REPORT_MAX_ROWS, 1));
+    expect(measureReportDataset(subject, 'table').exceeded).toBe(false);
+    expect(measureReportDataset(subject, 'print').exceeded).toBe(false);
+  });
+
+  it('does not multiply source-version headers except for workbook sheets', () => {
+    const versions = Object.fromEntries(Array.from({ length: 850 }, (_, index) => [`src:${String(index)}`, 1]));
+    const header = { ...makeHeader(), sourceVersions: versions };
+    const section = { caption: 'Section', table: makeTable(150, 2) };
+    const subject = { header, tables: Array.from({ length: 6 }, () => section) };
+
+    expect(measureReportDataset(subject, 'table').exceeded).toBe(false);
+    expect(measureReportDataset(subject, 'print').exceeded).toBe(false);
+    expect(measureReportDataset(subject, 'csv').exceeded).toBe(false);
+    expect(measureReportDataset(subject, 'workbook').exceeded).toBe(true);
+  });
+
+  it('counts each serialized total row for csv and workbook, but only one footer row on screen', () => {
+    const table = makeTable(10, 2);
+    const totals = Array.from({ length: 6_000 }, (_, index) => ({
+      key: `total${String(index)}`,
+      label: `Total ${String(index)}`,
+      kind: 'qty' as const,
+      value: 1,
+    }));
+    const subject = assembleReport(makeHeader(), { ...table, totals });
+
+    expect(measureReportDataset(subject, 'table').exceeded).toBe(false);
+    expect(measureReportDataset(subject, 'csv').reasons).toContain('rows');
+    expect(measureReportDataset(subject, 'workbook').reasons).toContain('rows');
+  });
+});
+
 describe('ReportScreenView aggregate dataset budget', () => {
   it('refuses multiple sibling sections whose combined total exceeds the budget without mounting any table cells', () => {
     const sectionA = makeTable(3_000, 10);
@@ -116,9 +152,9 @@ describe('ReportScreenView aggregate dataset budget', () => {
     const notice = screen.getByTestId('report-oversize');
     expect(notice).toHaveAttribute('role', 'alert');
     expect(notice).toHaveTextContent('Combined Report:');
-    expect(notice).toHaveTextContent('6,014 rows across 2 tables; up to 10 columns wide');
-    expect(notice).toHaveTextContent(`60,048 cells exceed the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`);
-    expect(notice).toHaveTextContent(`6,014 rows exceed the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`);
+    expect(notice).toHaveTextContent('6,000 rows across 2 tables; up to 10 columns wide');
+    expect(notice).toHaveTextContent(`60,020 cells exceed the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`);
+    expect(notice).toHaveTextContent(`6,000 rows exceed the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`);
     expect(container.querySelectorAll('td')).toHaveLength(0);
     expect(screen.queryByTestId('sec-a-table')).not.toBeInTheDocument();
     expect(screen.queryByTestId('sec-b-table')).not.toBeInTheDocument();
