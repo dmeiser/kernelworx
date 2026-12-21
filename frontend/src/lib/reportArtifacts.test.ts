@@ -13,6 +13,7 @@ import { csvFileName } from './reportCsv';
 import { ReportWorkbookError, xlsxFileName } from './reportXlsx';
 import { calendarFileName, IcsBuildError } from './reportIcs';
 import { PrintDocumentError } from './printDocuments';
+import { reportPrintHtml } from './reportPrint';
 import {
   assembleReport,
   REPORT_MAX_ROWS,
@@ -319,6 +320,22 @@ describe('one error sentence per failure (§7.4.3)', () => {
       ReportBudgetError,
     );
     expect(downloads).toHaveLength(0);
+    expect(document.querySelectorAll('iframe')).toHaveLength(0);
+  });
+
+  it('refuses print HTML built from a different oversize dataset than report()', async () => {
+    const oversized = assembleReport(header(), {
+      columns: COLUMNS,
+      rows: Array.from({ length: REPORT_MAX_ROWS + 1 }, () => ({ seller: 'Ada' })),
+      totals: [],
+    });
+    const from = source({
+      printHtml: () => reportPrintHtml('Unit seller', oversized, [{ caption: '', table: oversized.table }]),
+    });
+
+    await expect(writeReportArtifact({ kind: 'print', header: header(), source: from })).rejects.toBeInstanceOf(
+      ReportBudgetError,
+    );
     expect(document.querySelectorAll('iframe')).toHaveLength(0);
   });
 });

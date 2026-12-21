@@ -47,13 +47,13 @@ describe('ReportTable', () => {
     expect(screen.queryByTestId('demo-oversize')).not.toBeInTheDocument();
   });
 
-  it('refuses a 10,000-row x 15-column report with all exceeded limits and named-region semantics', () => {
+  it('refuses a 10,000-row x 15-column report with all exceeded limits and alert semantics', () => {
     const table = makeTable(10_000, 15);
     const { container } = render(<ReportTable table={table} testId="oversize" caption="Large report" />);
 
     const notice = screen.getByTestId('oversize-oversize');
-    expect(notice).toHaveAttribute('role', 'region');
-    expect(notice).toHaveAttribute('aria-label', 'Large report');
+    expect(notice).toHaveAttribute('role', 'alert');
+    expect(notice).not.toHaveAttribute('aria-label');
     expect(notice).toHaveTextContent('Large report:');
     expect(notice).toHaveTextContent('10,000 rows, 15 columns');
     expect(notice).toHaveTextContent(`150,015 cells exceed the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`);
@@ -114,10 +114,11 @@ describe('ReportScreenView aggregate dataset budget', () => {
     );
 
     const notice = screen.getByTestId('report-oversize');
-    expect(notice).toHaveAttribute('role', 'region');
-    expect(notice).toHaveTextContent('6,000 rows across 2 tables; up to 10 columns wide');
-    expect(notice).toHaveTextContent(`60,020 cells exceed the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`);
-    expect(notice).toHaveTextContent(`6,000 rows exceed the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`);
+    expect(notice).toHaveAttribute('role', 'alert');
+    expect(notice).toHaveTextContent('Combined Report:');
+    expect(notice).toHaveTextContent('6,014 rows across 2 tables; up to 10 columns wide');
+    expect(notice).toHaveTextContent(`60,048 cells exceed the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`);
+    expect(notice).toHaveTextContent(`6,014 rows exceed the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`);
     expect(container.querySelectorAll('td')).toHaveLength(0);
     expect(screen.queryByTestId('sec-a-table')).not.toBeInTheDocument();
     expect(screen.queryByTestId('sec-b-table')).not.toBeInTheDocument();

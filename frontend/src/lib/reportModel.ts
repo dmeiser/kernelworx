@@ -296,11 +296,17 @@ export function measureReportTable(table: ReportTable): ReportBudgetResult {
   return evaluateBudget(1, rows, columns, tableCellCount(table));
 }
 
+function headerRowCount(header: ReportHeader): number {
+  const scopeRows = Object.values(header.scope).filter((value) => value !== undefined).length;
+  return 4 + scopeRows + Object.keys(header.sourceVersions).length;
+}
+
 export function measureReportDataset(subject: ReportEnvelope | ReportDataset): ReportBudgetResult {
   const tables = datasetTables(subject);
-  let rows = 0;
+  const headerRows = headerRowCount(subject.header) * tables.length;
+  let rows = headerRows;
   let columns = 0;
-  let cells = 0;
+  let cells = headerRows * 2;
   for (const section of tables) {
     const tableColumns = section.table.columns.length;
     rows += section.table.rows.length;
@@ -321,18 +327,14 @@ function countWord(value: number, singular: string, plural = `${singular}s`): st
   return `${value.toLocaleString('en-US')} ${value === 1 ? singular : plural}`;
 }
 
-function exceedVerb(value: number): string {
-  return value === 1 ? 'exceeds' : 'exceed';
-}
-
 function limitDetail(reason: ReportBudgetLimit, budget: ReportBudgetResult): string {
   if (reason === 'cells') {
-    return `${countWord(budget.cells, 'cell')} ${exceedVerb(budget.cells)} the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`;
+    return `${countWord(budget.cells, 'cell')} exceed the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`;
   }
   if (reason === 'rows') {
-    return `${countWord(budget.rows, 'row')} ${exceedVerb(budget.rows)} the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`;
+    return `${countWord(budget.rows, 'row')} exceed the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`;
   }
-  return `${countWord(budget.columns, 'column')} ${exceedVerb(budget.columns)} the ${REPORT_MAX_COLUMNS.toLocaleString('en-US')}-column limit`;
+  return `${countWord(budget.columns, 'column')} exceed the ${REPORT_MAX_COLUMNS.toLocaleString('en-US')}-column limit`;
 }
 
 function budgetShapeSummary(budget: ReportBudgetResult): string {
@@ -343,7 +345,10 @@ function budgetShapeSummary(budget: ReportBudgetResult): string {
 }
 
 export function reportBudgetMessage(budget: ReportBudgetResult, surface: ReportBudgetSurface): string {
-  const details = budget.reasons.map((reason) => limitDetail(reason, budget)).join(' and ');
+  const details =
+    budget.reasons.length > 0
+      ? budget.reasons.map((reason) => limitDetail(reason, budget)).join(' and ')
+      : 'exceeds the dataset limits';
   return (
     `This report is too large to ${BUDGET_SURFACE_VERBS[surface]} (${budgetShapeSummary(budget)}; ${details}). ` +
     REPORT_NARROWING_GUIDANCE

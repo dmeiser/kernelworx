@@ -73,11 +73,15 @@ function sheetTotalValue(total: ReportTotal): string | number {
   return sheetCellValue(total.kind, total.value);
 }
 
-export function buildSheetRows(report: ReportEnvelope): SheetRow[] {
-  const budget = measureReportDataset(report);
+function assertWithinWorkbookBudget(subject: ReportEnvelope | ReportDataset): void {
+  const budget = measureReportDataset(subject);
   if (budget.exceeded) {
     throw new ReportWorkbookError('oversize', reportBudgetMessage(budget, 'workbook'));
   }
+}
+
+export function buildSheetRows(report: ReportEnvelope): SheetRow[] {
+  assertWithinWorkbookBudget(report);
   return sectionSheetRows(report.header, { caption: '', table: report.table });
 }
 
@@ -185,10 +189,7 @@ export function sheetNamesFor(header: ReportHeader, tables: readonly ReportTable
 }
 
 export async function buildWorkbookBytes(subject: ReportEnvelope | ReportDataset): Promise<ArrayBuffer> {
-  const budget = measureReportDataset(subject);
-  if (budget.exceeded) {
-    throw new ReportWorkbookError('oversize', reportBudgetMessage(budget, 'workbook'));
-  }
+  assertWithinWorkbookBudget(subject);
   const XLSX = await loadWorkbookLibrary();
   const tables = datasetTables(subject);
   const names = sheetNamesFor(subject.header, tables);

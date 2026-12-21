@@ -72,10 +72,12 @@ function sourcesOf<R>(
 function ReportSections<R>({
   report,
   header,
+  title,
   sectionsOf,
 }: {
   report: R;
   header: ReportHeader;
+  title: string;
   sectionsOf: (report: R) => readonly ReportScreenSection[];
 }) {
   const sections = sectionsOf(report);
@@ -84,7 +86,7 @@ function ReportSections<R>({
     tables: sections.map((section) => ({ caption: section.caption, table: section.table })),
   });
   if (budget.exceeded) {
-    return <OversizeNotice caption={header.report} testId="report" message={reportBudgetMessage(budget, 'table')} />;
+    return <OversizeNotice caption={title} testId="report" message={reportBudgetMessage(budget, 'table')} />;
   }
   return (
     <>
@@ -98,12 +100,14 @@ function ReportSections<R>({
 function ReportReady<R>({
   report,
   versions,
+  title,
   headerOf,
   sectionsOf,
   onRefresh,
 }: {
   report?: R;
   versions?: Record<string, number>;
+  title: string;
   headerOf: (report: R) => ReportHeader;
   sectionsOf: (report: R) => readonly ReportScreenSection[];
   onRefresh: () => void;
@@ -117,7 +121,7 @@ function ReportReady<R>({
         versions={versions ?? header.sourceVersions}
         onRefresh={onRefresh}
       />
-      <ReportSections report={report} header={header} sectionsOf={sectionsOf} />
+      <ReportSections report={report} header={header} title={title} sectionsOf={sectionsOf} />
     </Stack>
   );
 }
@@ -164,6 +168,7 @@ export function ReportScreenView<R>({
       <ReportReady
         report={report}
         versions={versions}
+        title={title}
         headerOf={headerOf}
         sectionsOf={sectionsOf}
         onRefresh={onRetry}

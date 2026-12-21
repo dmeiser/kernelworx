@@ -519,7 +519,7 @@ describe('a workbook with several tables (§7.4.2)', () => {
       name: 'ReportWorkbookError',
       stage: 'oversize',
       message: expect.stringContaining(
-        `150,015 cells exceed the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`,
+        `150,029 cells exceed the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`,
       ),
     });
     expect(() => buildSheetRows(oversized)).toThrow(REPORT_NARROWING_GUIDANCE);
@@ -545,6 +545,21 @@ describe('a workbook with several tables (§7.4.2)', () => {
     });
     await expect(buildWorkbookBytes(oversized)).rejects.toMatchObject({
       message: expect.stringContaining('across 2 tables'),
+    });
+  });
+
+  it('counts serialized header source-version rows toward the workbook budget', async () => {
+    const versions = Object.fromEntries(Array.from({ length: 6_000 }, (_, index) => [`src:${String(index)}`, 1]));
+    const oversized = assembleReport(header({ sourceVersions: versions }), {
+      columns: COLUMNS.slice(0, 1),
+      rows: [{ seller: 'Ada' }],
+      totals: [],
+    });
+
+    await expect(buildWorkbookBytes(oversized)).rejects.toMatchObject({
+      name: 'ReportWorkbookError',
+      stage: 'oversize',
+      message: expect.stringContaining(`${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`),
     });
   });
 });

@@ -1,5 +1,13 @@
 import { REPORT_SCOPE_FIELDS } from './reportCsv';
-import { formatCell, type ReportEnvelope, type ReportHeader, type ReportTable } from './reportModel';
+import {
+  formatCell,
+  measureReportDataset,
+  ReportBudgetError,
+  reportBudgetMessage,
+  type ReportEnvelope,
+  type ReportHeader,
+  type ReportTable,
+} from './reportModel';
 
 export interface ReportPrintSection {
   caption: string;
@@ -64,6 +72,10 @@ export function reportPrintHtml(
   envelope: ReportEnvelope,
   sections: readonly ReportPrintSection[],
 ): string {
+  const budget = measureReportDataset({ header: envelope.header, tables: sections });
+  if (budget.exceeded) {
+    throw new ReportBudgetError(budget, reportBudgetMessage(budget, 'print'));
+  }
   return [
     '<!doctype html><html lang="en"><head><meta charset="utf-8">',
     `<title>${escapeHtml(title)}</title>`,

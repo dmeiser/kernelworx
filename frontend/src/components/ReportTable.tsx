@@ -39,13 +39,7 @@ export const OversizeNotice: React.FC<{
   testId: string;
   message: string;
 }> = ({ caption, testId, message }) => (
-  <Alert
-    severity="warning"
-    tabIndex={0}
-    role={caption === '' ? undefined : 'region'}
-    aria-label={caption === '' ? undefined : caption}
-    data-testid={`${testId}-oversize`}
-  >
+  <Alert severity="warning" data-testid={`${testId}-oversize`}>
     {caption !== '' && <strong>{caption}: </strong>}
     {message}
   </Alert>
@@ -94,7 +88,7 @@ export const ReportTable: React.FC<{ table: ReportTableModel; testId: string; ca
         </TableHead>
         <TableBody>
           {table.rows.map((row, index) => (
-            <TableRow key={String(row[table.columns[0]?.key ?? ''] ?? index)} data-testid={`${testId}-row-${String(index)}`}>
+            <TableRow key={index} data-testid={`${testId}-row-${String(index)}`}>
               {table.columns.map((column) => (
                 <TableCell key={column.key} data-testid={`${testId}-cell-${column.key}-${String(index)}`}>
                   {formatCell(column.kind, row[column.key] ?? null)}

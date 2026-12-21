@@ -13,7 +13,7 @@ import {
   type ReportArtifactSource,
 } from '../lib/reportArtifacts';
 import type { ReportProgress } from '../lib/reportLoader';
-import { REPORT_NARROWING_GUIDANCE, type ReportHeader } from '../lib/reportModel';
+import type { ReportHeader } from '../lib/reportModel';
 import { useReportArtifacts, type ReportArtifactState } from '../hooks/useReportArtifacts';
 
 export interface ReportLoadState {
@@ -113,7 +113,7 @@ const GENERATION_STATUS: Readonly<
     </Typography>
   ),
   failed: (state) => {
-    const showSuffix = state.retryable || !state.message.includes(REPORT_NARROWING_GUIDANCE);
+    const showSuffix = state.retryable || !state.oversize;
     return (
       <Alert severity="error" role="none" data-testid="report-error">
         <Typography variant="body2">{state.message}</Typography>

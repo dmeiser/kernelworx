@@ -171,7 +171,7 @@ export function artifactErrorMessage(error: unknown): string {
   return 'The report could not be generated.';
 }
 
-function isOversizeError(error: unknown): boolean {
+export function isOversizeError(error: unknown): boolean {
   if (error instanceof ReportBudgetError) return true;
   if (error instanceof ReportWorkbookError && error.stage === 'oversize') return true;
   return error instanceof IcsBuildError && error.kind === 'oversize';
