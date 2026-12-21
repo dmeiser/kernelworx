@@ -11,6 +11,7 @@ import {
   GET_UNIT_CAMPAIGN_JOIN_CONTEXT,
   GET_UNIT_CAMPAIGN_JOIN_INFO,
   JOIN_UNIT_CAMPAIGN,
+  LIST_JOIN_CAMPAIGNS_BY_PROFILE,
   LIST_MY_PROFILES,
   LIST_MY_SHARES,
 } from '../src/lib/graphql';
@@ -49,9 +50,56 @@ function profilesQuery(profiles: unknown[]) {
   };
 }
 
-function joinContextQuery(overrides: Record<string, unknown> = {}) {
+function scoutCampaignFixture(overrides: Record<string, unknown> = {}) {
   return {
-    request: { query: GET_UNIT_CAMPAIGN_JOIN_CONTEXT, variables: { joinCode: JOIN_CODE, profileId: 'PROFILE#no-campaign' } },
+    __typename: 'Campaign',
+    campaignId: 'CAMPAIGN#devon',
+    campaignName: 'Devon 2026',
+    campaignYear: 2026,
+    createdAt: '2026-01-02T15:00:00Z',
+    catalogId: 'CATALOG#popcorn-2026',
+    catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
+    isActive: true,
+    unitCampaignId: null,
+    ...overrides,
+  };
+}
+
+function campaignsQuery(profileId: string, campaigns: unknown[], nextToken: string | null = null, cursor?: string) {
+  return {
+    request: {
+      query: LIST_JOIN_CAMPAIGNS_BY_PROFILE,
+      variables: cursor ? { profileId, limit: 100, nextToken: cursor } : { profileId, limit: 100 },
+    },
+    result: {
+      data: {
+        listCampaignsByProfile: {
+          __typename: 'CampaignConnection',
+          campaigns,
+          nextToken,
+        },
+      },
+    },
+  };
+}
+
+const devonCampaign = scoutCampaignFixture();
+const emeryCampaign = scoutCampaignFixture({
+  campaignId: 'CAMPAIGN#emery',
+  campaignName: 'Emery 2026',
+});
+const sharedWriteCampaign = scoutCampaignFixture({
+  campaignId: 'CAMPAIGN#shared-write',
+  campaignName: 'Shared 2026',
+});
+
+function joinContextQuery(
+  overrides: Record<string, unknown> = {},
+  profileId = 'PROFILE#no-campaign',
+  joinCode = JOIN_CODE,
+) {
+  return {
+    request: { query: GET_UNIT_CAMPAIGN_JOIN_CONTEXT, variables: { joinCode, profileId } },
     result: {
       data: {
         unitCampaignJoinContext: {
@@ -76,6 +124,13 @@ const joinInfoQuery = {
 async function enterCode(user: ReturnType<typeof userEvent.setup>) {
   await typeInto('join-code-input', JOIN_CODE, user);
   await user.click(await screen.findByTestId('lookup-join-code'));
+}
+
+async function waitForCampaignPickerReady() {
+  await waitFor(async () => {
+    const select = await screen.findByTestId('join-campaign');
+    expect(select.querySelector('.MuiSelect-select')).not.toHaveAttribute('aria-disabled', 'true');
+  });
 }
 
 function sharesQuery(shares: unknown[]) {
@@ -105,8 +160,24 @@ function sharedProfileFixture(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function matchesJoinContextVars(variables: { profileId?: string; joinCode?: string } | undefined, profileId: string): boolean {
+  return variables?.joinCode === JOIN_CODE && variables?.profileId === profileId;
+}
+
+function isContextMockFor(mock: unknown, profileId: string): boolean {
+  const req = (mock as { request?: { query?: unknown; variables?: { profileId?: string; joinCode?: string } } }).request;
+  return req?.query === GET_UNIT_CAMPAIGN_JOIN_CONTEXT && matchesJoinContextVars(req.variables, profileId);
+}
+
+function hasContextMockFor(mocks: unknown[], profileId: string): boolean {
+  return mocks.some((mock) => isContextMockFor(mock, profileId));
+}
+
 function renderPage(mocks: unknown[]) {
-  const withShares = [...mocks, sharesQuery([])] as never[];
+  const defaultContextMocks = ['PROFILE#devon', 'PROFILE#emery', 'PROFILE#shared-write']
+    .filter((profileId) => !hasContextMockFor(mocks, profileId))
+    .map((profileId) => joinContextQuery({}, profileId));
+  const withShares = [...mocks, ...defaultContextMocks, sharesQuery([])] as never[];
   render(
     <MemoryRouter>
       <MockedProvider mocks={withShares}>
@@ -134,6 +205,7 @@ describe('UnitCampaignJoinPage', () => {
     const mocks = [
       profilesQuery([devon, emery]),
       joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
       {
         request: {
           query: JOIN_UNIT_CAMPAIGN,
@@ -150,6 +222,7 @@ describe('UnitCampaignJoinPage', () => {
 
     await enterCode(user);
     await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
     await user.click(await screen.findByTestId('submit-join'));
 
     expect(await screen.findByTestId('join-success')).toHaveTextContent(
@@ -170,6 +243,7 @@ describe('UnitCampaignJoinPage', () => {
     const mocks = [
       profilesQuery([devon]),
       joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
       {
         request: {
           query: JOIN_UNIT_CAMPAIGN,
@@ -186,6 +260,7 @@ describe('UnitCampaignJoinPage', () => {
 
     await enterCode(user);
     await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
     await user.click(await screen.findByTestId('submit-join'));
 
     expect(await screen.findByTestId('join-success')).toHaveTextContent(
@@ -195,11 +270,662 @@ describe('UnitCampaignJoinPage', () => {
     expect(screen.queryByTestId('join-success-report')).not.toBeInTheDocument();
   });
 
+  it('lets a Scout choose an older campaign instead of always submitting the latest campaign', async () => {
+    const olderCampaign = scoutCampaignFixture({
+      campaignId: 'CAMPAIGN#devon-2025',
+      campaignName: 'Devon 2025',
+      campaignYear: 2025,
+      catalogId: 'CATALOG#popcorn-2026',
+      catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
+    });
+    const mocks = [
+      profilesQuery([devon]),
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign, olderCampaign]),
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: {
+              joinCode: JOIN_CODE,
+              campaignId: 'CAMPAIGN#devon-2025',
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ campaignId: 'CAMPAIGN#devon-2025', status: 'ACTIVE' }) } },
+      },
+      profilesQuery([devon]),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    await chooseOption('join-campaign', 'Devon 2025 (2025) · Popcorn 2026', user);
+    await user.click(await screen.findByTestId('submit-join'));
+
+    expect(await screen.findByTestId('join-success')).toHaveTextContent(
+      'Joined Fall Popcorn. Your Unit admin can now add you to events.',
+    );
+  });
+
+  it('paginates through profile campaigns so an older active campaign beyond page 1 can be selected', async () => {
+    const olderCampaign = scoutCampaignFixture({
+      campaignId: 'CAMPAIGN#devon-2024',
+      campaignName: 'Devon 2024',
+      campaignYear: 2024,
+      catalogId: 'CATALOG#popcorn-2026',
+      catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
+      isActive: true,
+    });
+    const inactiveCampaign = scoutCampaignFixture({
+      campaignId: 'CAMPAIGN#devon-2023',
+      campaignName: 'Devon 2023',
+      campaignYear: 2023,
+      catalogId: 'CATALOG#popcorn-2026',
+      catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
+      isActive: false,
+    });
+    const mocks = [
+      profilesQuery([devon]),
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign], 'page-2'),
+      campaignsQuery('PROFILE#devon', [olderCampaign, inactiveCampaign], null, 'page-2'),
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: {
+              joinCode: JOIN_CODE,
+              campaignId: 'CAMPAIGN#devon-2024',
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ campaignId: 'CAMPAIGN#devon-2024', status: 'ACTIVE' }) } },
+      },
+      profilesQuery([devon]),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    const select = screen.getByTestId('join-campaign');
+    await user.click(select.querySelector('.MuiSelect-select') as HTMLElement);
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon-2023')).toHaveClass('Mui-disabled');
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon-2023')).toHaveTextContent(
+      'Devon 2023 (2023) · Popcorn 2026 · inactive',
+    );
+    await user.click(screen.getByTestId('join-campaign-option-CAMPAIGN#devon-2024'));
+    await user.click(await screen.findByTestId('submit-join'));
+
+    expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+  });
+
+  it('keeps submit disabled while campaigns load and on first-page failure, then allows retry', async () => {
+    const mocks = [
+      profilesQuery([devon]),
+      joinInfoQuery,
+      {
+        request: {
+          query: LIST_JOIN_CAMPAIGNS_BY_PROFILE,
+          variables: { profileId: 'PROFILE#devon', limit: 100 },
+        },
+        error: new Error('Campaign list unavailable'),
+      },
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByText('Could not load all campaigns for this Scout.')).toBeInTheDocument();
+    expect(screen.getByTestId('submit-join')).toBeDisabled();
+
+    await user.click(screen.getByTestId('retry-load-campaigns'));
+    await waitForCampaignPickerReady();
+    expect(screen.getByTestId('submit-join')).toBeEnabled();
+  });
+
+  it('skips an empty first page and still offers campaigns from the next page', async () => {
+    const mocks = [
+      profilesQuery([devon]),
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [], 'page-2'),
+      campaignsQuery('PROFILE#devon', [devonCampaign], null, 'page-2'),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    expect(screen.getByTestId('submit-join')).toBeEnabled();
+  });
+
+  it('stops at the campaign page cap with a non-retryable error', async () => {
+    const pageMocks = Array.from({ length: 20 }, (_, index) =>
+      campaignsQuery(
+        'PROFILE#devon',
+        [scoutCampaignFixture({ campaignId: `CAMPAIGN#page-${index}`, campaignName: `Page ${index}` })],
+        `cursor-${index}`,
+        index === 0 ? undefined : `cursor-${index - 1}`,
+      ),
+    );
+    renderPage([profilesQuery([devon]), joinInfoQuery, ...pageMocks]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(
+      await screen.findByText('This Scout has more campaigns than can be listed here; not all campaigns could be loaded.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('retry-load-campaigns')).not.toBeInTheDocument();
+  });
+
+  it('surfaces the generic error when a campaigns page is malformed', async () => {
+    const malformed = {
+      request: {
+        query: LIST_JOIN_CAMPAIGNS_BY_PROFILE,
+        variables: { profileId: 'PROFILE#devon', limit: 100 },
+      },
+      result: {
+        data: {
+          listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: null, nextToken: null },
+        },
+      },
+    };
+    renderPage([profilesQuery([devon]), joinInfoQuery, malformed]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByText('Could not load all campaigns for this Scout.')).toBeInTheDocument();
+  });
+
+  it('surfaces a non-retryable error when a campaigns page omits nextToken', async () => {
+    renderPage([
+      profilesQuery([devon]),
+      joinInfoQuery,
+      {
+        request: { query: LIST_JOIN_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#devon', limit: 100 } },
+        result: {
+          data: {
+            listCampaignsByProfile: {
+              __typename: 'CampaignConnection',
+              campaigns: [devonCampaign],
+            },
+          },
+        },
+      },
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByText('Could not load all campaigns for this Scout.')).toBeInTheDocument();
+    expect(screen.queryByTestId('retry-load-campaigns')).not.toBeInTheDocument();
+  });
+
+  it('surfaces the generic error when a campaigns page cursor is an empty string', async () => {
+    renderPage([profilesQuery([devon]), joinInfoQuery, campaignsQuery('PROFILE#devon', [devonCampaign], '')]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByText('Could not load all campaigns for this Scout.')).toBeInTheDocument();
+  });
+
+  it('surfaces the generic error when a campaign item has an unparseable createdAt', async () => {
+    const malformedItem = scoutCampaignFixture({ createdAt: 'not-a-date' });
+    renderPage([profilesQuery([devon]), joinInfoQuery, campaignsQuery('PROFILE#devon', [malformedItem])]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByText('Could not load all campaigns for this Scout.')).toBeInTheDocument();
+  });
+
+  it('surfaces the generic error when a campaigns page cursor is not a string', async () => {
+    renderPage([
+      profilesQuery([devon]),
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign], 7 as unknown as string),
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByText('Could not load all campaigns for this Scout.')).toBeInTheDocument();
+  });
+
+  it('labels a campaign whose catalog has no name without a catalog suffix', async () => {
+    const noCatalogName = scoutCampaignFixture({ catalog: null });
+    renderPage([profilesQuery([devon]), joinInfoQuery, campaignsQuery('PROFILE#devon', [noCatalogName])]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    const select = screen.getByTestId('join-campaign');
+    await user.click(select.querySelector('.MuiSelect-select') as HTMLElement);
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon')).toHaveTextContent('Devon 2026 (2026)');
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon')).not.toHaveTextContent('Popcorn');
+  });
+
+  it('a join the server refuses without a reason still says the Scout could not join', async () => {
+    const mocks = [
+      profilesQuery([devon]),
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#devon', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        error: new Error(''),
+      },
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    await user.click(await screen.findByTestId('submit-join'));
+
+    expect(await screen.findByText('You could not join this campaign.')).toBeInTheDocument();
+  });
+
+  it('retains loaded page 1 campaigns when page 2 fails but blocks submit until a campaign is chosen', async () => {
+    const otherCampaign = scoutCampaignFixture({
+      campaignId: 'CAMPAIGN#devon-2025',
+      campaignName: 'Devon 2025',
+      campaignYear: 2025,
+      createdAt: '2025-01-02T15:00:00Z',
+    });
+    const mocks = [
+      profilesQuery([devon]),
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign, otherCampaign], 'page-2'),
+      {
+        request: {
+          query: LIST_JOIN_CAMPAIGNS_BY_PROFILE,
+          variables: { profileId: 'PROFILE#devon', limit: 100, nextToken: 'page-2' },
+        },
+        error: new Error('Page 2 failed'),
+      },
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByText('Could not load all campaigns for this Scout.')).toBeInTheDocument();
+    await waitForCampaignPickerReady();
+    expect(screen.getByTestId('submit-join')).toBeDisabled();
+    expect(screen.getByTestId('retry-load-campaigns')).toBeInTheDocument();
+    const select = screen.getByTestId('join-campaign');
+    await user.click(select.querySelector('.MuiSelect-select') as HTMLElement);
+    await user.keyboard('{Escape}');
+    expect(screen.getByTestId('submit-join')).toBeDisabled();
+    await chooseOption('join-campaign', 'Devon 2025 (2025) · Popcorn 2026', user);
+    expect(screen.getByTestId('submit-join')).toBeEnabled();
+  });
+
+  it('auto-selects a matching-catalog campaign when the latest campaign has the wrong catalog', async () => {
+    const wrongCatalogLatest = scoutCampaignFixture({
+      catalogId: 'CATALOG#other-2026',
+      catalog: { __typename: 'Catalog', catalogName: 'Other Catalog' },
+    });
+    const matchingOlder = scoutCampaignFixture({
+      campaignId: 'CAMPAIGN#devon-2025',
+      campaignName: 'Devon 2025',
+      campaignYear: 2025,
+      createdAt: '2025-01-02T15:00:00Z',
+      catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
+    });
+    const mocks = [
+      profilesQuery([devon]),
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [wrongCatalogLatest, matchingOlder]),
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: {
+              joinCode: JOIN_CODE,
+              campaignId: 'CAMPAIGN#devon-2025',
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ campaignId: 'CAMPAIGN#devon-2025', status: 'ACTIVE' }) } },
+      },
+      profilesQuery([devon]),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    expect(screen.getByTestId('submit-join')).toBeEnabled();
+    const select = screen.getByTestId('join-campaign');
+    await user.click(select.querySelector('.MuiSelect-select') as HTMLElement);
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon')).toHaveClass('Mui-disabled');
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon-2025')).not.toHaveClass('Mui-disabled');
+    await user.keyboard('{Escape}');
+    await user.click(await screen.findByTestId('submit-join'));
+    expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+  });
+
+  it('matches campaigns by authoritative catalogId even when two catalogs share the same display name or catalog is null', async () => {
+    const sameNameWrongId = scoutCampaignFixture({
+      catalogId: 'CATALOG#wrong-id',
+      catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
+    });
+    const matchingOlderNullCatalog = scoutCampaignFixture({
+      campaignId: 'CAMPAIGN#devon-2025',
+      campaignName: 'Devon 2025',
+      campaignYear: 2025,
+      createdAt: '2025-01-02T15:00:00Z',
+      catalogId: 'CATALOG#popcorn-2026',
+      catalog: null,
+    });
+    renderPage([
+      profilesQuery([devon]),
+      joinInfoQuery,
+      joinContextQuery({ catalogId: 'CATALOG#popcorn-2026' }, 'PROFILE#devon'),
+      campaignsQuery('PROFILE#devon', [sameNameWrongId, matchingOlderNullCatalog]),
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: {
+              joinCode: JOIN_CODE,
+              campaignId: 'CAMPAIGN#devon-2025',
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ campaignId: 'CAMPAIGN#devon-2025', status: 'ACTIVE' }) } },
+      },
+      profilesQuery([devon]),
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    const select = screen.getByTestId('join-campaign');
+    await user.click(select.querySelector('.MuiSelect-select') as HTMLElement);
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon')).toHaveClass('Mui-disabled');
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon-2025')).not.toHaveClass('Mui-disabled');
+    await user.keyboard('{Escape}');
+    expect(screen.getByTestId('submit-join')).toBeEnabled();
+    await user.click(screen.getByTestId('submit-join'));
+    expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+  });
+
+  it('clears a manually chosen campaign when looking up a new join code with a different catalogId', async () => {
+    const SECOND_CODE = 'CODE2345DIFF6789';
+    const olderOtherCatalog = scoutCampaignFixture({
+      campaignId: 'CAMPAIGN#devon-2025',
+      campaignName: 'Devon 2025',
+      campaignYear: 2025,
+      createdAt: '2025-01-02T15:00:00Z',
+      catalogId: 'CATALOG#other-2026',
+      catalog: { __typename: 'Catalog', catalogName: 'Other 2026' },
+    });
+    renderPage([
+      profilesQuery([devon]),
+      joinInfoQuery,
+      joinContextQuery({ catalogId: 'CATALOG#popcorn-2026' }, 'PROFILE#devon', JOIN_CODE),
+      campaignsQuery('PROFILE#devon', [devonCampaign, olderOtherCatalog]),
+      {
+        request: { query: GET_UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: SECOND_CODE } },
+        result: {
+          data: {
+            unitCampaignJoinInfo: joinPreviewFixture({
+              campaignName: 'Different Catalog Event',
+              catalogName: 'Different Catalog',
+            }),
+          },
+        },
+      },
+      joinContextQuery({ catalogId: 'CATALOG#third-2026' }, 'PROFILE#devon', SECOND_CODE),
+      campaignsQuery('PROFILE#devon', [devonCampaign, olderOtherCatalog]),
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    await chooseOption('join-campaign', 'Devon 2026 (2026) · Popcorn 2026', user);
+    expect(screen.getByTestId('submit-join')).toBeEnabled();
+
+    await user.clear(screen.getByTestId('join-code-input'));
+    await typeInto('join-code-input', SECOND_CODE, user);
+    await user.click(await screen.findByTestId('lookup-join-code'));
+
+    expect(await screen.findByText('Different Catalog Event')).toBeInTheDocument();
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    expect(screen.getByTestId('submit-join')).toBeDisabled();
+    const select = screen.getByTestId('join-campaign');
+    await user.click(select.querySelector('.MuiSelect-select') as HTMLElement);
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon')).toHaveClass('Mui-disabled');
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon-2025')).toHaveClass('Mui-disabled');
+    await user.keyboard('{Escape}');
+  });
+
+  it('surfaces GraphQL errors returned alongside data and does not offer retry for FORBIDDEN', async () => {
+    renderPage([
+      profilesQuery([devon]),
+      joinInfoQuery,
+      {
+        request: { query: LIST_JOIN_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#devon', limit: 100 } },
+        result: {
+          data: {
+            listCampaignsByProfile: {
+              __typename: 'CampaignConnection',
+              campaigns: [devonCampaign],
+              nextToken: null,
+            },
+          },
+          errors: [new GraphQLError('Forbidden', { extensions: { code: 'FORBIDDEN' } })],
+        },
+      },
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByText('Could not load all campaigns for this Scout.')).toBeInTheDocument();
+    expect(screen.queryByTestId('retry-load-campaigns')).not.toBeInTheDocument();
+    expect(screen.getByTestId('submit-join')).toBeDisabled();
+  });
+
+  it('blocks submit and offers retry when join context fails for a profile with existing campaigns', async () => {
+    renderPage([
+      profilesQuery([devon]),
+      joinInfoQuery,
+      {
+        request: { query: GET_UNIT_CAMPAIGN_JOIN_CONTEXT, variables: { joinCode: JOIN_CODE, profileId: 'PROFILE#devon' } },
+        error: new GraphQLError('Context unavailable', { extensions: { code: 'UNAVAILABLE' } }),
+      },
+      joinContextQuery({ catalogId: 'CATALOG#popcorn-2026' }, 'PROFILE#devon'),
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByTestId('retry-join-context')).toBeInTheDocument();
+    expect(screen.getByTestId('submit-join')).toBeDisabled();
+
+    await user.click(screen.getByTestId('retry-join-context'));
+    await waitFor(() => expect(screen.getByTestId('submit-join')).toBeEnabled());
+    expect(screen.queryByTestId('retry-join-context')).not.toBeInTheDocument();
+  });
+
+  it('preserves previously loaded page 1 campaigns when a retry fails on page 1', async () => {
+    renderPage([
+      profilesQuery([devon]),
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign], 'page-2'),
+      {
+        request: {
+          query: LIST_JOIN_CAMPAIGNS_BY_PROFILE,
+          variables: { profileId: 'PROFILE#devon', limit: 100, nextToken: 'page-2' },
+        },
+        error: new Error('Page 2 failed'),
+      },
+      {
+        request: {
+          query: LIST_JOIN_CAMPAIGNS_BY_PROFILE,
+          variables: { profileId: 'PROFILE#devon', limit: 100 },
+        },
+        error: new Error('Page 1 failed on retry'),
+      },
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByTestId('retry-load-campaigns')).toBeInTheDocument();
+    await waitForCampaignPickerReady();
+
+    await user.click(screen.getByTestId('retry-load-campaigns'));
+    expect(await screen.findByTestId('retry-load-campaigns')).toBeInTheDocument();
+    await waitForCampaignPickerReady();
+    const select = screen.getByTestId('join-campaign');
+    await user.click(select.querySelector('.MuiSelect-select') as HTMLElement);
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon')).toBeInTheDocument();
+  });
+
+  it('surfaces a non-retryable error on repeated pagination cursor and deduplicates overlapping campaigns', async () => {
+    const duplicate = scoutCampaignFixture({ unitCampaignId: 'UNITCAMP#other' });
+    const mocks = [
+      profilesQuery([devon]),
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign], 'stuck'),
+      campaignsQuery('PROFILE#devon', [duplicate], 'stuck', 'stuck'),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(
+      await screen.findByText('Campaign pagination repeated a page; not all campaigns could be loaded for this Scout.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('retry-load-campaigns')).not.toBeInTheDocument();
+    await waitForCampaignPickerReady();
+    const select = screen.getByTestId('join-campaign');
+    await user.click(select.querySelector('.MuiSelect-select') as HTMLElement);
+    expect(screen.getAllByTestId('join-campaign-option-CAMPAIGN#devon')).toHaveLength(1);
+  });
+
+  it('does not auto-select the already-joined latest campaign (matching older campaign is selected instead)', async () => {
+    const alreadyJoinedLatest = scoutCampaignFixture({
+      unitCampaignId: 'UNITCAMP#existing',
+      catalog: { __typename: 'Catalog', catalogName: 'Catalog A' },
+    });
+    const olderB = scoutCampaignFixture({
+      campaignId: 'CAMPAIGN#devon-b',
+      campaignName: 'Devon 2026',
+      campaignYear: 2026,
+      catalogId: 'CATALOG#popcorn-2026',
+      catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
+    });
+    const mocks = [
+      profilesQuery([devon]),
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [alreadyJoinedLatest, olderB]),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+
+    expect(screen.getByTestId('submit-join')).toBeEnabled();
+    const select = screen.getByTestId('join-campaign');
+    await user.click(select.querySelector('.MuiSelect-select') as HTMLElement);
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon')).toHaveTextContent(
+      'Devon 2026 (2026) · Catalog A · already joined',
+    );
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon-b')).toHaveTextContent(
+      'Devon 2026 (2026) · Popcorn 2026',
+    );
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon-b')).not.toHaveTextContent('999e8400');
+    await user.click(screen.getByTestId('join-campaign-option-CAMPAIGN#devon-b'));
+    expect(screen.getByTestId('submit-join')).toBeEnabled();
+  });
+
+  it('clears the previous join error when the Scout chooses a different campaign', async () => {
+    const otherCampaign = scoutCampaignFixture({
+      campaignId: 'CAMPAIGN#devon-2025',
+      campaignName: 'Devon 2025',
+      campaignYear: 2025,
+      catalogId: 'CATALOG#popcorn-2026',
+      catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
+    });
+    const mocks = [
+      profilesQuery([devon]),
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign, otherCampaign]),
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#devon', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        error: new GraphQLError('Catalog mismatch.', { extensions: { code: 'INVALID_INPUT' } }),
+      },
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    await user.click(await screen.findByTestId('submit-join'));
+    expect(await screen.findByText('Catalog mismatch.')).toBeInTheDocument();
+
+    await chooseOption('join-campaign', 'Devon 2025 (2025) · Popcorn 2026', user);
+    expect(screen.queryByText('Catalog mismatch.')).not.toBeInTheDocument();
+  });
+
   it('enrols one Scout campaign and makes no claim about any other Scout', async () => {
     const joined = membershipFixture({ status: 'ACTIVE' });
     const mocks = [
       profilesQuery([devon, emery]),
       joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
       {
         request: {
           query: JOIN_UNIT_CAMPAIGN,
@@ -219,6 +945,7 @@ describe('UnitCampaignJoinPage', () => {
     await user.click(picker.querySelector('.MuiSelect-select') as HTMLElement);
     expect(await screen.findByTestId('join-profile-option-PROFILE#emery')).toBeEnabled();
     await user.click(await screen.findByRole('option', { name: 'Devon Scout · Devon 2026' }));
+    await waitForCampaignPickerReady();
     await user.click(await screen.findByTestId('submit-join'));
 
     expect(await screen.findByTestId('join-success')).toBeInTheDocument();
@@ -277,6 +1004,7 @@ describe('UnitCampaignJoinPage', () => {
     const mocks = [
       profilesQuery([devon]),
       joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
       {
         request: {
           query: JOIN_UNIT_CAMPAIGN,
@@ -292,6 +1020,7 @@ describe('UnitCampaignJoinPage', () => {
 
     await enterCode(user);
     await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
     await user.click(await screen.findByTestId('submit-join'));
 
     expect(await screen.findByText('That campaign is closed to new joins.')).toBeInTheDocument();
@@ -302,6 +1031,7 @@ describe('UnitCampaignJoinPage', () => {
     const mocks = [
       profilesQuery([devon]),
       joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
       {
         request: {
           query: JOIN_UNIT_CAMPAIGN,
@@ -318,6 +1048,7 @@ describe('UnitCampaignJoinPage', () => {
 
     await enterCode(user);
     await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
     await user.click(await screen.findByTestId('submit-join'));
 
     expect(await screen.findByTestId('join-success')).toHaveTextContent('Your membership in Fall Popcorn is REMOVED.');
@@ -341,6 +1072,7 @@ describe('UnitCampaignJoinPage', () => {
     const mocks = [
       profilesQuery([devon]),
       joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
       {
         request: {
           query: JOIN_UNIT_CAMPAIGN,
@@ -357,6 +1089,7 @@ describe('UnitCampaignJoinPage', () => {
 
     await enterCode(user);
     await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
     await user.click(await screen.findByTestId('submit-join'));
 
     expect(await screen.findByTestId('join-success')).toHaveTextContent('Joined Fall Popcorn.');
@@ -385,6 +1118,7 @@ describe('UnitCampaignJoinPage', () => {
       profilesQuery([devon]),
       sharesQuery([shared, readOnly]),
       joinInfoQuery,
+      campaignsQuery('PROFILE#shared-write', [sharedWriteCampaign]),
       {
         request: {
           query: JOIN_UNIT_CAMPAIGN,
@@ -408,6 +1142,7 @@ describe('UnitCampaignJoinPage', () => {
     expect(screen.queryByTestId('join-profile-option-PROFILE#shared-read')).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId('join-profile-option-PROFILE#shared-write'));
+    await waitForCampaignPickerReady();
     await user.click(await screen.findByTestId('submit-join'));
 
     expect(await screen.findByTestId('join-success')).toBeInTheDocument();
@@ -418,6 +1153,7 @@ describe('UnitCampaignJoinPage', () => {
       profilesQuery([devon, emery]),
       sharesQuery([]),
       joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
       {
         request: {
           query: JOIN_UNIT_CAMPAIGN,
@@ -429,6 +1165,7 @@ describe('UnitCampaignJoinPage', () => {
       },
       profilesQuery([devon, emery]),
       sharesQuery([]),
+      campaignsQuery('PROFILE#emery', [emeryCampaign]),
       {
         request: {
           query: JOIN_UNIT_CAMPAIGN,
@@ -446,11 +1183,13 @@ describe('UnitCampaignJoinPage', () => {
 
     await enterCode(user);
     await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
     await user.click(await screen.findByTestId('submit-join'));
     expect(await screen.findByTestId('join-success')).toBeInTheDocument();
 
     await user.click(await screen.findByTestId('lookup-join-code'));
     await chooseOption('join-profile', 'Emery Scout · Emery 2026', user);
+    await waitForCampaignPickerReady();
     await user.click(await screen.findByTestId('submit-join'));
 
     expect(await screen.findByTestId('join-success')).toHaveTextContent(
@@ -462,6 +1201,7 @@ describe('UnitCampaignJoinPage', () => {
     const mocks = [
       profilesQuery([devon]),
       joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
       {
         request: {
           query: JOIN_UNIT_CAMPAIGN,
@@ -487,6 +1227,7 @@ describe('UnitCampaignJoinPage', () => {
 
     await enterCode(user);
     await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
     await user.click(await screen.findByTestId('submit-join'));
     expect(await screen.findByText('Network error')).toBeInTheDocument();
 
@@ -498,6 +1239,7 @@ describe('UnitCampaignJoinPage', () => {
     const mocks = [
       profilesQuery([devon, emery]),
       joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
       {
         request: {
           query: JOIN_UNIT_CAMPAIGN,
@@ -507,6 +1249,7 @@ describe('UnitCampaignJoinPage', () => {
         },
         error: new Error('Network error'),
       },
+      campaignsQuery('PROFILE#emery', [emeryCampaign]),
       {
         request: {
           query: JOIN_UNIT_CAMPAIGN,
@@ -523,10 +1266,12 @@ describe('UnitCampaignJoinPage', () => {
 
     await enterCode(user);
     await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
     await user.click(await screen.findByTestId('submit-join'));
     expect(await screen.findByText('Network error')).toBeInTheDocument();
 
     await chooseOption('join-profile', 'Emery Scout · Emery 2026', user);
+    await waitForCampaignPickerReady();
     await user.click(await screen.findByTestId('submit-join'));
     expect(await screen.findByTestId('join-success')).toBeInTheDocument();
   });
@@ -637,6 +1382,7 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
     renderPage([
       profilesQuery([devon]),
       joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
       {
         request: {
           query: JOIN_UNIT_CAMPAIGN,
@@ -652,6 +1398,7 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
 
     await enterCode(user);
     await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
     await user.click(screen.getByTestId('submit-join'));
 
     expect(await screen.findByText(/catalog must match the Unit Campaign's catalog/)).toBeInTheDocument();
@@ -680,6 +1427,14 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
         error: new GraphQLError('Join temporarily unavailable.', { extensions: { code: 'UNAVAILABLE' } }),
       },
       profilesQuery([profileWithCreated]),
+      campaignsQuery('PROFILE#no-campaign', [
+        scoutCampaignFixture({
+          campaignId: 'CAMPAIGN#created-no-campaign',
+          campaignName: 'Fall Popcorn',
+          campaignYear: 2026,
+          createdAt: '2026-06-01T15:00:00Z',
+        }),
+      ]),
       {
         request: { query: JOIN_UNIT_CAMPAIGN, variables: joinVariables },
         result: { data: { joinUnitCampaign: membershipFixture({ campaignId: 'CAMPAIGN#created-no-campaign', profileId: 'PROFILE#no-campaign' }) } },
@@ -697,6 +1452,7 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
     expect(await screen.findByText('No Campaign Scout · Fall Popcorn')).toBeInTheDocument();
     expect(screen.queryByTestId('join-create-campaign')).not.toBeInTheDocument();
     expect(screen.getByTestId('submit-join')).toHaveTextContent('Join campaign');
+    await waitForCampaignPickerReady();
 
     await user.click(screen.getByTestId('submit-join'));
     expect(await screen.findByTestId('join-success')).toBeInTheDocument();
@@ -757,6 +1513,16 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
         error: new GraphQLError('Join temporarily unavailable.', { extensions: { code: 'UNAVAILABLE' } }),
       },
       profilesQuery([profileWithCreated, devon]),
+      joinContextQuery({}, 'PROFILE#no-campaign'),
+      campaignsQuery('PROFILE#no-campaign', [
+        scoutCampaignFixture({
+          campaignId: 'CAMPAIGN#created-no-campaign',
+          campaignName: 'Fall Popcorn',
+          campaignYear: 2026,
+          createdAt: '2026-06-01T15:00:00Z',
+        }),
+      ]),
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
       {
         request: { query: JOIN_UNIT_CAMPAIGN, variables: secondJoinVariables },
         result: { data: { joinUnitCampaign: membershipFixture({ status: 'ACTIVE' }) } },
@@ -774,6 +1540,7 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
     await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
     expect(screen.queryByText('Join temporarily unavailable.')).not.toBeInTheDocument();
     expect(screen.getByTestId('submit-join')).toHaveTextContent('Join campaign');
+    await waitForCampaignPickerReady();
 
     await user.click(screen.getByTestId('submit-join'));
     expect(await screen.findByTestId('join-success')).toBeInTheDocument();
@@ -804,11 +1571,21 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
         error: new GraphQLError('Join temporarily unavailable.', { extensions: { code: 'UNAVAILABLE' } }),
       },
       profilesQuery([noCampaign, devon]),
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
       {
         request: { query: JOIN_UNIT_CAMPAIGN, variables: secondJoinVariables },
         error: new GraphQLError('Second join also unavailable.', { extensions: { code: 'UNAVAILABLE' } }),
       },
       profilesQuery([profileWithCreated, devon]),
+      joinContextQuery({}, 'PROFILE#no-campaign'),
+      campaignsQuery('PROFILE#no-campaign', [
+        scoutCampaignFixture({
+          campaignId: 'CAMPAIGN#created-no-campaign',
+          campaignName: 'Fall Popcorn',
+          campaignYear: 2026,
+          createdAt: '2026-06-01T15:00:00Z',
+        }),
+      ]),
       {
         request: { query: JOIN_UNIT_CAMPAIGN, variables: retryAVariables },
         result: { data: { joinUnitCampaign: membershipFixture({ campaignId: 'CAMPAIGN#created-no-campaign' }) } },
@@ -825,10 +1602,12 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
     expect(await screen.findByText('Join temporarily unavailable.')).toBeInTheDocument();
 
     await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
     await user.click(screen.getByTestId('submit-join'));
     expect(await screen.findByText('Second join also unavailable.')).toBeInTheDocument();
 
     await chooseOption('join-profile', 'No Campaign Scout · Fall Popcorn', user);
+    await waitForCampaignPickerReady();
     await user.click(screen.getByTestId('submit-join'));
     expect(await screen.findByTestId('join-success')).toBeInTheDocument();
   });

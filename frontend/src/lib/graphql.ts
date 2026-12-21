@@ -2357,6 +2357,26 @@ export const LIST_SCOUT_CAMPAIGN_JOINS = gql`
   }
 `;
 
+export const LIST_JOIN_CAMPAIGNS_BY_PROFILE = gql`
+  query ListJoinCampaignsByProfile($profileId: ID!, $limit: Int, $nextToken: String) {
+    listCampaignsByProfile(profileId: $profileId, limit: $limit, nextToken: $nextToken) {
+      campaigns {
+        campaignId
+        campaignName
+        campaignYear
+        createdAt
+        catalogId
+        catalog {
+          catalogName
+        }
+        isActive
+        unitCampaignId
+      }
+      nextToken
+    }
+  }
+`;
+
 export const LIST_UNIT_CAMPAIGN_OPPORTUNITIES = gql`
   ${SHOW_AND_SELL_OPPORTUNITY_FRAGMENT}
   query ListUnitCampaignOpportunities($unitCampaignId: ID!, $includePast: Boolean, $page: PageInput) {

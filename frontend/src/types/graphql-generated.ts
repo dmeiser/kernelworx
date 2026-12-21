@@ -8235,6 +8235,31 @@ export type GqlListScoutCampaignJoinsQuery = {
   };
 };
 
+export type GqlListJoinCampaignsByProfileQueryVariables = Exact<{
+  profileId: Scalars['ID']['input'];
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  nextToken?: InputMaybe<Scalars['String']['input']>;
+}>;
+
+export type GqlListJoinCampaignsByProfileQuery = {
+  __typename?: 'Query';
+  listCampaignsByProfile: {
+    __typename?: 'CampaignConnection';
+    nextToken?: string | null | undefined;
+    campaigns: Array<{
+      __typename?: 'Campaign';
+      campaignId: string;
+      campaignName: string;
+      campaignYear: number;
+      createdAt: string;
+      catalogId: string;
+      isActive: boolean;
+      unitCampaignId?: string | null | undefined;
+      catalog?: { __typename?: 'Catalog'; catalogName: string } | null | undefined;
+    }>;
+  };
+};
+
 export type GqlListUnitCampaignOpportunitiesQueryVariables = Exact<{
   unitCampaignId: Scalars['ID']['input'];
   includePast?: InputMaybe<Scalars['Boolean']['input']>;
