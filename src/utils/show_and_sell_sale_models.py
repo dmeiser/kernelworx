@@ -255,11 +255,12 @@ def unit_price_cents(price: Any) -> int:
     if isinstance(price, bool) or not isinstance(price, (int, float, Decimal, str)):
         raise _invalid("price", "must be a number")
     try:
-        amount = (Decimal(str(price)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        decimal_price = Decimal(str(price))
+        if decimal_price < 0:
+            raise _invalid("price", "must not be negative")
+        amount = (decimal_price * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
     except InvalidOperation, ValueError, ArithmeticError:
         raise _invalid("price", "must be a number") from None
-    if amount < 0:
-        raise _invalid("price", "must not be negative")
     return int(amount)
 
 

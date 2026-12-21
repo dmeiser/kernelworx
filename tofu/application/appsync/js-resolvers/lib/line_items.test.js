@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
-import { enrichLineItems, MAX_MONEY_CENTS, unitPriceCents } from './line_items.js';
+import { enrichLineItems, MAX_MONEY_CENTS, MAX_QUANTITY, unitPriceCents } from './line_items.js';
 
 const CATALOG = {
     products: [
@@ -76,6 +76,20 @@ describe('enrichLineItems', () => {
         assert.throws(
             () => enrichLineItems([{ productId: 'PROD#1', quantity: 0 }], CATALOG),
             /INVALID_INPUT: Quantity must be at least 1 \(got 0\)/
+        );
+    });
+
+    it('rejects fractional quantities and quantities above MAX_QUANTITY even for $0 items', () => {
+        assert.throws(
+            () => enrichLineItems([{ productId: 'PROD#1', quantity: 1.5 }], CATALOG),
+            /INVALID_INPUT: Quantity must be an integer between 1 and 1000000 \(got 1\.5\)/
+        );
+        assert.throws(
+            () => enrichLineItems(
+                [{ productId: 'PROD#FREE', quantity: MAX_QUANTITY + 1 }],
+                { products: [{ productId: 'PROD#FREE', productName: 'Free', price: 0 }] }
+            ),
+            /INVALID_INPUT: Quantity must be an integer between 1 and 1000000 \(got 1000001\)/
         );
     });
 
@@ -319,7 +333,7 @@ describe('shared Python/JS price-to-cents vectors', () => {
     });
 
     it('unitPriceCents rejects non-numeric, non-finite, negative, and over-bound prices', () => {
-        for (const bad of [null, undefined, '1.00', NaN, Infinity, -Infinity, -0.01, 1000000.005, 1000000.01, 1e21, 1e308]) {
+        for (const bad of [null, undefined, '1.00', NaN, Infinity, -Infinity, -0.004, -0.01, 1000000.005, 1000000.01, 1e21, 1e308]) {
             assert.throws(
                 () => unitPriceCents(bad),
                 /INVALID_INPUT/

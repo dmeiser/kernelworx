@@ -212,6 +212,12 @@ def test_unit_price_cents_matches_shared_cross_runtime_vectors() -> None:
     vectors = json.loads(vectors_path.read_text(encoding="utf-8"))
     for vector in vectors:
         assert sm.unit_price_cents(vector["price"]) == vector["expectedCents"], vector["note"]
+    with pytest.raises(AppError) as raised:
+        sm.unit_price_cents(-0.004)
+    assert raised.value.error_code == ErrorCode.INVALID_INPUT
+    with pytest.raises(AppError) as raised:
+        sm.normalize_money_cents(sm.unit_price_cents(1000000.005), sm.UNIT_PRICE_CENTS_SNAPSHOT_ATTRIBUTE)
+    assert raised.value.error_code == ErrorCode.INVALID_INPUT
 
 
 def test_sale_line_input_rejects_zero_total_and_non_object_lines() -> None:

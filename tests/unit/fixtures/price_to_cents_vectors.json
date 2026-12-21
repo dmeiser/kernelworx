@@ -125,6 +125,16 @@
     "note": "larger price rounding up"
   },
   {
+    "price": 999999.995,
+    "expectedCents": 100000000,
+    "note": "half-cent rounds up to exact MAX_MONEY_CENTS boundary"
+  },
+  {
+    "price": 1000000.004,
+    "expectedCents": 100000000,
+    "note": "sub-cent rounds down to exact MAX_MONEY_CENTS boundary"
+  },
+  {
     "price": 1000000,
     "expectedCents": 100000000,
     "note": "MAX_MONEY_CENTS boundary"

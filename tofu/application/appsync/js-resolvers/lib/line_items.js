@@ -79,7 +79,11 @@ function resolveLineIdentity(lineItem, existingLineItems, consumed, productCount
     return { lineItemId: util.autoId(), fulfilledQuantity: 0 };
 }
 
+// Must stay aligned with src/utils/show_and_sell_sale_models.py (MAX_MONEY_CENTS = 100_000_000)
+// and src/utils/inventory_models.py (MAX_QUANTITY = 1_000_000).
+// POW10.length and MAX_MONEY_CENTS_DIGITS both match the 9 decimal digits of MAX_MONEY_CENTS.
 export const MAX_MONEY_CENTS = 100000000;
+export const MAX_QUANTITY = 1000000;
 const DIGITS = '0123456789';
 const POW10 = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000];
 const MAX_MONEY_CENTS_DIGITS = 9;
@@ -89,6 +93,9 @@ function parseBoundedDigits(text) {
     let significant = 0;
     for (const ch of text) {
         const digit = DIGITS.indexOf(ch);
+        if (digit < 0) {
+            return NaN;
+        }
         if (digit > 0 || significant > 0) {
             significant = significant + 1;
             if (significant > MAX_MONEY_CENTS_DIGITS) {
@@ -199,6 +206,11 @@ export function enrichLineItems(lineItems, catalog, existingLineItems) {
 
         if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity < 1) {
             util.error('Quantity must be at least 1 (got ' + quantity + ')', 'INVALID_INPUT');
+            return { enrichedLineItems: [], totalAmountCents: 0 };
+        }
+        if (Math.floor(quantity) !== quantity || quantity > MAX_QUANTITY) {
+            util.error('Quantity must be an integer between 1 and ' + MAX_QUANTITY + ' (got ' + quantity + ')', 'INVALID_INPUT');
+            return { enrichedLineItems: [], totalAmountCents: 0 };
         }
 
         if (!Object.hasOwn(productsMap, productId)) {
