@@ -1,7 +1,12 @@
-import { csvFileName, REPORT_HEADER_FIELDS, REPORT_SCOPE_FIELDS } from './reportCsv';
+import { csvFileName } from './reportCsv';
 import {
+  assertReportWithinBudget,
   datasetTables,
+  REPORT_HEADER_FIELDS,
+  REPORT_SCOPE_FIELDS,
+  ReportBudgetError,
   rowSheetCells,
+  type ReportBudgetResult,
   sheetCellValue,
   type ReportColumn,
   type ReportEnvelope,
@@ -22,11 +27,13 @@ const FALLBACK_SHEET_NAME = 'Report';
 const MAX_COLUMN_WIDTH = 50;
 
 export class ReportWorkbookError extends Error {
-  readonly stage: 'import' | 'write';
-  constructor(stage: 'import' | 'write', message: string) {
+  readonly stage: 'import' | 'write' | 'oversize';
+  readonly budget?: ReportBudgetResult;
+  constructor(stage: 'import' | 'write' | 'oversize', message: string, budget?: ReportBudgetResult) {
     super(message);
     this.name = 'ReportWorkbookError';
     this.stage = stage;
+    this.budget = budget;
   }
 }
 
@@ -71,7 +78,19 @@ function sheetTotalValue(total: ReportTotal): string | number {
   return sheetCellValue(total.kind, total.value);
 }
 
+function assertWithinWorkbookBudget(subject: ReportEnvelope | ReportDataset): void {
+  try {
+    assertReportWithinBudget(subject, 'workbook');
+  } catch (error) {
+    if (error instanceof ReportBudgetError) {
+      throw new ReportWorkbookError('oversize', error.message, error.budget);
+    }
+    throw error;
+  }
+}
+
 export function buildSheetRows(report: ReportEnvelope): SheetRow[] {
+  assertWithinWorkbookBudget(report);
   return sectionSheetRows(report.header, { caption: '', table: report.table });
 }
 
@@ -179,6 +198,7 @@ export function sheetNamesFor(header: ReportHeader, tables: readonly ReportTable
 }
 
 export async function buildWorkbookBytes(subject: ReportEnvelope | ReportDataset): Promise<ArrayBuffer> {
+  assertWithinWorkbookBudget(subject);
   const XLSX = await loadWorkbookLibrary();
   const tables = datasetTables(subject);
   const names = sheetNamesFor(subject.header, tables);

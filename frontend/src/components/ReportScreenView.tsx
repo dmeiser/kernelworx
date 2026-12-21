@@ -2,11 +2,18 @@ import React from 'react';
 import { Stack } from '@mui/material';
 import type { ReportArtifactKind, ReportArtifactSource } from '../lib/reportArtifacts';
 import { reportPrintHtml, type ReportPrintSection } from '../lib/reportPrint';
-import type { ReportDataset, ReportEnvelope, ReportHeader, ReportTable } from '../lib/reportModel';
+import {
+  measureReportDataset,
+  reportBudgetMessage,
+  type ReportDataset,
+  type ReportEnvelope,
+  type ReportHeader,
+  type ReportTable,
+} from '../lib/reportModel';
 import type { GqlCalendarInviteData } from '../types/graphql-generated';
 import { ReportControls, type ReportLoadState } from './ReportControls';
 import { ReportMeta } from './ReportMeta';
-import { ReportTable as ReportTableView } from './ReportTable';
+import { OversizeNotice, ReportTable as ReportTableView } from './ReportTable';
 import { PageHeader } from './PageHeader';
 
 export interface ReportScreenSection {
@@ -50,28 +57,37 @@ function sourcesOf<R>(
   report: R | undefined,
   title: string,
   envelopeOf: (report: R) => ReportEnvelope,
-  sectionsOf: (report: R) => readonly ReportScreenSection[],
+  sections: readonly ReportScreenSection[],
   calendarEventsOf?: (report: R) => readonly GqlCalendarInviteData[],
 ): ReportArtifactSource | undefined {
   if (report === undefined) return undefined;
   const envelope = envelopeOf(report);
   return {
-    report: () => datasetOf(envelope, sectionsOf(report)),
-    printHtml: () => reportPrintHtml(title, envelope, printSections(sectionsOf(report))),
+    report: () => datasetOf(envelope, sections),
+    printHtml: () => reportPrintHtml(title, envelope, printSections(sections)),
     ...(calendarEventsOf === undefined ? {} : { calendarEvents: () => calendarEventsOf(report) }),
   };
 }
 
-function ReportSections<R>({
-  report,
-  sectionsOf,
+function ReportSections({
+  header,
+  title,
+  sections,
 }: {
-  report: R;
-  sectionsOf: (report: R) => readonly ReportScreenSection[];
+  header: ReportHeader;
+  title: string;
+  sections: readonly ReportScreenSection[];
 }) {
+  const budget = measureReportDataset({
+    header,
+    tables: sections.map((section) => ({ caption: section.caption, table: section.table })),
+  });
+  if (budget.exceeded) {
+    return <OversizeNotice caption={title} testId="report" message={reportBudgetMessage(budget, 'table')} />;
+  }
   return (
     <>
-      {sectionsOf(report).map((section) => (
+      {sections.map((section) => (
         <ReportTableView key={section.testId} table={section.table} testId={section.testId} caption={section.caption} />
       ))}
     </>
@@ -81,25 +97,28 @@ function ReportSections<R>({
 function ReportReady<R>({
   report,
   versions,
+  title,
   headerOf,
-  sectionsOf,
+  sections,
   onRefresh,
 }: {
   report?: R;
   versions?: Record<string, number>;
+  title: string;
   headerOf: (report: R) => ReportHeader;
-  sectionsOf: (report: R) => readonly ReportScreenSection[];
+  sections: readonly ReportScreenSection[];
   onRefresh: () => void;
 }) {
   if (report === undefined) return null;
+  const header = headerOf(report);
   return (
     <Stack spacing={2} sx={{ mt: 3 }}>
       <ReportMeta
-        header={headerOf(report)}
-        versions={versions ?? headerOf(report).sourceVersions}
+        header={header}
+        versions={versions ?? header.sourceVersions}
         onRefresh={onRefresh}
       />
-      <ReportSections report={report} sectionsOf={sectionsOf} />
+      <ReportSections header={header} title={title} sections={sections} />
     </Stack>
   );
 }
@@ -125,7 +144,8 @@ export function ReportScreenView<R>({
   sectionsOf,
   calendarEventsOf,
 }: ReportScreenViewProps<R>) {
-  const source = sourcesOf(report, title, envelopeOf, sectionsOf, calendarEventsOf);
+  const sections = report === undefined ? [] : sectionsOf(report);
+  const source = sourcesOf(report, title, envelopeOf, sections, calendarEventsOf);
   return (
     <>
       <PageHeader title={title} subtitle={subtitle} backButton={backButtonOf(backTo)} />
@@ -146,8 +166,9 @@ export function ReportScreenView<R>({
       <ReportReady
         report={report}
         versions={versions}
+        title={title}
         headerOf={headerOf}
-        sectionsOf={sectionsOf}
+        sections={sections}
         onRefresh={onRetry}
       />
     </>

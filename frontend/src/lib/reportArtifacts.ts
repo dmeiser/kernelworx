@@ -1,7 +1,13 @@
 import { buildCalendar, calendarFileName, downloadInvite, IcsBuildError } from './reportIcs';
-import type { ReportDataset, ReportEnvelope, ReportHeader } from './reportModel';
+import {
+  assertReportWithinBudget,
+  ReportBudgetError,
+  type ReportDataset,
+  type ReportEnvelope,
+  type ReportHeader,
+} from './reportModel';
 import { csvFileName, downloadCsv } from './reportCsv';
-import { buildWorkbookBytes, xlsxFileName } from './reportXlsx';
+import { buildWorkbookBytes, ReportWorkbookError, xlsxFileName } from './reportXlsx';
 import { downloadBlob } from './reportExport';
 import { printDocument } from './printDocuments';
 import type { GqlCalendarInviteData } from '../types/graphql-generated';
@@ -106,9 +112,19 @@ export async function writeReportArtifact(request: {
   return writeCalendar(source);
 }
 
+function assertArtifactBudget(
+  data: ReportEnvelope | ReportDataset,
+  surface: 'csv' | 'print',
+): ReportEnvelope | ReportDataset {
+  assertReportWithinBudget(data, surface);
+  return data;
+}
+
 function writeCsv(header: ReportHeader, source: ReportArtifactSource): ReportArtifactReceipt {
+  // Fail-fast here; buildCsv re-asserts defensively for direct callers.
+  const data = assertArtifactBudget(source.report(), 'csv');
   const fileName = csvFileName(header);
-  downloadCsv(source.report(), fileName);
+  downloadCsv(data, fileName);
   return { fileName, label: fileName };
 }
 
@@ -128,6 +144,7 @@ async function printArtifact(
   source: ReportArtifactSource,
   signal: AbortSignal | undefined,
 ): Promise<ReportArtifactReceipt> {
+  assertArtifactBudget(source.report(), 'print');
   const html = printableHtml(source);
   throwIfAborted(signal);
   try {
@@ -151,7 +168,13 @@ export function artifactErrorMessage(error: unknown): string {
   return 'The report could not be generated.';
 }
 
+export function isOversizeError(error: unknown): boolean {
+  if (error instanceof ReportBudgetError) return true;
+  return error instanceof ReportWorkbookError && error.stage === 'oversize';
+}
+
 export function artifactErrorRetryable(error: unknown): boolean {
   if (error instanceof ReportArtifactUnavailableError) return false;
-  return !(error instanceof IcsBuildError && error.kind === 'oversize');
+  if (error instanceof IcsBuildError && error.kind === 'oversize') return false;
+  return !isOversizeError(error);
 }

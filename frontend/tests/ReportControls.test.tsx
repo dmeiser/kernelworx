@@ -271,6 +271,23 @@ describe('progress, cancel, retry, errors (§7.4.3)', () => {
     await waitFor(() => expect(screen.getByTestId('report-error')).toHaveTextContent('no selected signup'));
     expect(screen.getByTestId('report-error')).toHaveTextContent('Try the same control again.');
   });
+
+  it('shows the narrowing guidance once, with no suffix, on an oversize failure', async () => {
+    const user = userEvent.setup();
+    const oversized = assembleReport(HEADER, {
+      columns: COLUMNS,
+      rows: Array.from({ length: 5_001 }, () => ({ seller: 'Ada' })),
+      totals: [],
+    });
+    renderControls(READY, { source: { report: () => oversized } });
+
+    await user.click(await screen.findByTestId('report-csv'));
+
+    const error = await screen.findByTestId('report-error');
+    expect(error).toHaveTextContent('Narrow the available filters or reduce the selected scope, then try again.');
+    expect(error).not.toHaveTextContent('Narrow the selection, then try again.');
+    expect(error).not.toHaveTextContent('Try the same control again.');
+  });
 });
 
 describe('local names, blob URLs, and native print (§7.4.3)', () => {

@@ -1,5 +1,11 @@
-import { REPORT_SCOPE_FIELDS } from './reportCsv';
-import { formatCell, type ReportEnvelope, type ReportHeader, type ReportTable } from './reportModel';
+import {
+  assertReportWithinBudget,
+  formatCell,
+  REPORT_SCOPE_FIELDS,
+  type ReportEnvelope,
+  type ReportHeader,
+  type ReportTable,
+} from './reportModel';
 
 export interface ReportPrintSection {
   caption: string;
@@ -64,6 +70,7 @@ export function reportPrintHtml(
   envelope: ReportEnvelope,
   sections: readonly ReportPrintSection[],
 ): string {
+  assertReportWithinBudget({ header: envelope.header, tables: sections }, 'print');
   return [
     '<!doctype html><html lang="en"><head><meta charset="utf-8">',
     `<title>${escapeHtml(title)}</title>`,

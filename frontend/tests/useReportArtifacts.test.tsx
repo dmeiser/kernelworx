@@ -2,7 +2,13 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useReportArtifacts } from '../src/hooks/useReportArtifacts';
-import { assembleReport, type ReportColumn, type ReportEnvelope, type ReportHeader } from '../src/lib/reportModel';
+import {
+  assembleReport,
+  REPORT_MAX_ROWS,
+  type ReportColumn,
+  type ReportEnvelope,
+  type ReportHeader,
+} from '../src/lib/reportModel';
 import { csvFileName } from '../src/lib/reportCsv';
 import { xlsxFileName } from '../src/lib/reportXlsx';
 
@@ -187,5 +193,25 @@ describe('the generation state (§7.4.3)', () => {
     expect(result.current.state.phase).toBe('failed');
     expect(result.current.state.message).toContain('no selected signup');
     expect(result.current.state.retryable).toBe(true);
+    expect(result.current.state.oversize).toBe(false);
+  });
+
+  it('flags an oversize CSV failure structurally so controls do not repeat the guidance', async () => {
+    const oversized = assembleReport(HEADER, {
+      columns: COLUMNS,
+      rows: Array.from({ length: REPORT_MAX_ROWS + 1 }, () => ({ seller: 'Ada' })),
+      totals: [],
+    });
+    const { result } = renderHook(() => useReportArtifacts({ header: HEADER, source: { report: () => oversized } }));
+
+    await act(async () => {
+      await result.current.generate('csv');
+    });
+
+    expect(result.current.state.phase).toBe('failed');
+    expect(result.current.state.oversize).toBe(true);
+    expect(result.current.state.retryable).toBe(false);
+    expect(result.current.state.message).toContain('Narrow the available filters');
+    expect(downloads).toHaveLength(0);
   });
 });

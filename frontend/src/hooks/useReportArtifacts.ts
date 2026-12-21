@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   artifactErrorMessage,
   artifactErrorRetryable,
+  isOversizeError,
   writeReportArtifact,
   type ReportArtifactKind,
   type ReportArtifactSource,
@@ -14,13 +15,21 @@ export interface ReportArtifactState {
   message: string;
   fileName: string | null;
   retryable: boolean;
+  oversize: boolean;
 }
 
-const IDLE: ReportArtifactState = { phase: 'idle', kind: null, message: '', fileName: null, retryable: true };
+const IDLE: ReportArtifactState = {
+  phase: 'idle',
+  kind: null,
+  message: '',
+  fileName: null,
+  retryable: true,
+  oversize: false,
+};
 
 function writtenState(kind: ReportArtifactKind, label: string, fileName: string | null): ReportArtifactState {
   const message = fileName === null ? 'Sent to the browser print dialog.' : `${label} ready.`;
-  return { phase: 'written', kind, message, fileName, retryable: true };
+  return { phase: 'written', kind, message, fileName, retryable: true, oversize: false };
 }
 
 function failureState(kind: ReportArtifactKind, error: unknown): ReportArtifactState {
@@ -30,6 +39,7 @@ function failureState(kind: ReportArtifactKind, error: unknown): ReportArtifactS
     message: artifactErrorMessage(error),
     fileName: null,
     retryable: artifactErrorRetryable(error),
+    oversize: isOversizeError(error),
   };
 }
 
@@ -92,7 +102,7 @@ export function useReportArtifacts(input: UseReportArtifactsInput) {
       if (controller.current !== null) return;
       const abort = new AbortController();
       controller.current = abort;
-      publishIfOwner(abort, () => ({ phase: 'writing', kind, message: '', fileName: null, retryable: true }));
+      publishIfOwner(abort, () => ({ phase: 'writing', kind, message: '', fileName: null, retryable: true, oversize: false }));
       await writeAndPublish(kind, header, source, abort, publishIfOwner);
       if (controller.current === abort) controller.current = null;
     },

@@ -10,10 +10,18 @@ import {
 } from './reportArtifacts';
 import { ReportArtifactUnavailableError } from './reportArtifacts';
 import { csvFileName } from './reportCsv';
-import { xlsxFileName } from './reportXlsx';
+import { ReportWorkbookError, xlsxFileName } from './reportXlsx';
 import { calendarFileName, IcsBuildError } from './reportIcs';
 import { PrintDocumentError } from './printDocuments';
-import { assembleReport, type ReportColumn, type ReportEnvelope, type ReportHeader } from './reportModel';
+import { reportPrintHtml } from './reportPrint';
+import {
+  assembleReport,
+  REPORT_MAX_ROWS,
+  ReportBudgetError,
+  type ReportColumn,
+  type ReportEnvelope,
+  type ReportHeader,
+} from './reportModel';
 import type { GqlCalendarInviteData } from '../types/graphql-generated';
 
 const COLUMNS: readonly ReportColumn[] = [{ key: 'seller', label: 'Seller', kind: 'id' }];
@@ -272,6 +280,16 @@ describe('one error sentence per failure (§7.4.3)', () => {
 
     expect(artifactErrorMessage(oversize)).toBe('These invites would make an over-large file. Fewer slots at a time.');
     expect(artifactErrorRetryable(oversize)).toBe(false);
+    expect(artifactErrorRetryable(new ReportWorkbookError('oversize', 'Too large. Narrow your filters.'))).toBe(false);
+    expect(artifactErrorRetryable(new ReportWorkbookError('write', 'Write failed.'))).toBe(true);
+    expect(
+      artifactErrorRetryable(
+        new ReportBudgetError(
+          { tableCount: 1, rows: REPORT_MAX_ROWS + 1, columns: 1, cells: REPORT_MAX_ROWS + 2, exceeded: true, reasons: ['rows'] },
+          'Too large.',
+        ),
+      ),
+    ).toBe(false);
     expect(artifactErrorMessage(new Error('The workbook could not be written.'))).toBe(
       'The workbook could not be written.',
     );
@@ -285,5 +303,39 @@ describe('one error sentence per failure (§7.4.3)', () => {
     );
     expect(artifactErrorMessage(new ReportArtifactCancelledError())).toBe('The download was cancelled.');
     expect(artifactErrorMessage('a writer that threw a string')).toBe('The report could not be generated.');
+  });
+
+  it('refuses oversized CSV and print artifacts before generating output', async () => {
+    const oversized = assembleReport(header(), {
+      columns: COLUMNS,
+      rows: Array.from({ length: REPORT_MAX_ROWS + 1 }, () => ({ seller: 'Ada' })),
+      totals: [],
+    });
+    const from = source({ report: () => oversized });
+
+    await expect(writeReportArtifact({ kind: 'csv', header: header(), source: from })).rejects.toBeInstanceOf(
+      ReportBudgetError,
+    );
+    await expect(writeReportArtifact({ kind: 'print', header: header(), source: from })).rejects.toBeInstanceOf(
+      ReportBudgetError,
+    );
+    expect(downloads).toHaveLength(0);
+    expect(document.querySelectorAll('iframe')).toHaveLength(0);
+  });
+
+  it('refuses print HTML built from a different oversize dataset than report()', async () => {
+    const oversized = assembleReport(header(), {
+      columns: COLUMNS,
+      rows: Array.from({ length: REPORT_MAX_ROWS + 1 }, () => ({ seller: 'Ada' })),
+      totals: [],
+    });
+    const from = source({
+      printHtml: () => reportPrintHtml('Unit seller', oversized, [{ caption: '', table: oversized.table }]),
+    });
+
+    await expect(writeReportArtifact({ kind: 'print', header: header(), source: from })).rejects.toBeInstanceOf(
+      ReportBudgetError,
+    );
+    expect(document.querySelectorAll('iframe')).toHaveLength(0);
   });
 });

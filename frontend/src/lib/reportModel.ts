@@ -29,6 +29,23 @@ export interface ReportHeader {
   finalizationId?: string;
 }
 
+// Single source of truth for serialized header rows, shared by the CSV/XLSX
+// serializers (reportCsv.ts / reportXlsx.ts) and the budget measurement below.
+export const REPORT_HEADER_FIELDS: readonly (readonly [string, (header: ReportHeader) => string])[] = [
+  ['Report', (header) => header.report],
+  ['Finalization', (header) => header.finalizationId ?? ''],
+  ['Generated at', (header) => header.generatedAt],
+  ['Filters', (header) => header.filters.join('; ')],
+];
+
+export const REPORT_SCOPE_FIELDS: readonly (readonly [string, keyof ReportHeader['scope']])[] = [
+  ['Unit', 'unitId'],
+  ['Unit Campaign', 'unitCampaignId'],
+  ['Campaign', 'campaignId'],
+  ['Profile', 'profileId'],
+  ['Show & Sell', 'showAndSellId'],
+];
+
 export interface ReportTable {
   columns: readonly ReportColumn[];
   rows: readonly ReportRowData[];
@@ -232,4 +249,208 @@ export function qtyTotal(rows: readonly ReportRowData[], key: string, label: str
 
 export function assembleReport(header: ReportHeader, table: ReportTable): ReportEnvelope {
   return { header, table };
+}
+
+/**
+ * Interactive browser report budgets.
+ *
+ * Each rendered MUI TableCell mounts a DOM cell node with styles, attributes, and text,
+ * and CSV/print/SheetJS serialize the full report synchronously on the main thread. A
+ * 10,000-row × 15-column report mounts 150,000 body cells (plus header/total rows),
+ * stalling the tab. 5,000 rows / 100 columns / 50,000 cells (including header and total
+ * rows) keeps normal unit and campaign reports comfortably usable while refusing unbounded
+ * datasets with narrower-filter guidance instead of silently truncating rows
+ * (BROWSER_REPORTING_ARCHITECTURE.md §7).
+ */
+export const REPORT_MAX_ROWS = 5_000;
+// Width limit applies to the widest single table (max across tables); the cells limit bounds the total.
+export const REPORT_MAX_COLUMNS = 100;
+export const REPORT_MAX_CELLS = 50_000;
+export const REPORT_NARROWING_GUIDANCE = 'Narrow the available filters or reduce the selected scope, then try again.';
+
+export type ReportBudgetLimit = 'rows' | 'columns' | 'cells';
+export type ReportBudgetSurface = 'table' | 'workbook' | 'csv' | 'print';
+
+export interface ReportBudgetResult {
+  tableCount: number;
+  rows: number;
+  columns: number;
+  cells: number;
+  exceeded: boolean;
+  reasons: readonly ReportBudgetLimit[];
+}
+
+export class ReportBudgetError extends Error {
+  readonly budget: ReportBudgetResult;
+  constructor(budget: ReportBudgetResult, message: string) {
+    super(message);
+    this.name = 'ReportBudgetError';
+    this.budget = budget;
+  }
+}
+
+function tableCellCount(table: ReportTable, surface: ReportBudgetSurface): number {
+  const columns = table.columns.length;
+  if (surface === 'csv' || surface === 'workbook') {
+    // Serialized forms emit one 3-cell row per total, not a full-width footer row.
+    return table.rows.length * columns + columns + table.totals.length * 3;
+  }
+  const footerRows = table.totals.length > 0 ? 1 : 0;
+  return (table.rows.length + 1 + footerRows) * columns;
+}
+
+function evaluateBudget(
+  tableCount: number,
+  rows: number,
+  columns: number,
+  cells: number,
+): ReportBudgetResult {
+  const reasons: ReportBudgetLimit[] = [];
+  if (rows > REPORT_MAX_ROWS) reasons.push('rows');
+  if (columns > REPORT_MAX_COLUMNS) reasons.push('columns');
+  if (cells > REPORT_MAX_CELLS) reasons.push('cells');
+  return { tableCount, rows, columns, cells, exceeded: reasons.length > 0, reasons };
+}
+
+export function measureReportTable(table: ReportTable): ReportBudgetResult {
+  const rows = table.rows.length;
+  const columns = table.columns.length;
+  return evaluateBudget(1, rows, columns, tableCellCount(table, 'table'));
+}
+
+function headerRowCount(header: ReportHeader): number {
+  const scopeRows = REPORT_SCOPE_FIELDS.filter(([, key]) => header.scope[key] !== undefined).length;
+  return REPORT_HEADER_FIELDS.length + scopeRows + Object.keys(header.sourceVersions).length;
+}
+
+function isSerializedSurface(surface: ReportBudgetSurface): boolean {
+  return surface === 'csv' || surface === 'workbook';
+}
+
+function surfaceHeaderRows(
+  header: ReportHeader,
+  tableCount: number,
+  surface: ReportBudgetSurface,
+): number {
+  // Only serialized header blocks count: CSV emits them once, XLSX repeats them per
+  // sheet. Screen/print render no per-source-version rows (print shows one count line).
+  if (surface === 'csv') return headerRowCount(header);
+  if (surface === 'workbook') return headerRowCount(header) * tableCount;
+  return 0;
+}
+
+function workbookOverheadRows(section: ReportTableSection): number {
+  return 1 + (section.caption === '' ? 0 : 2) + (section.table.totals.length > 0 ? 1 : 0);
+}
+
+function serializedOverheadRows(
+  section: ReportTableSection,
+  surface: ReportBudgetSurface,
+  tableCount: number,
+): number {
+  let overhead = 1 + section.table.totals.length;
+  if (surface === 'workbook') overhead += workbookOverheadRows(section);
+  if (surface === 'csv' && tableCount > 1 && section.caption !== '') overhead += 1;
+  return overhead;
+}
+
+function captionCellCount(section: ReportTableSection, surface: ReportBudgetSurface, tableCount: number): number {
+  if (section.caption === '') return 0;
+  if (surface === 'csv') return tableCount > 1 ? 2 : 0;
+  if (surface === 'workbook') return 1;
+  return 0;
+}
+
+/**
+ * Per-surface row semantics (deliberate): `rows` counts rows the surface actually
+ * emits — data rows everywhere, plus serialized header/total rows for csv/workbook.
+ * Screen/print render no header or total rows beyond the table footer already in
+ * `tableCellCount`, so the same dataset can legitimately report different row
+ * counts per surface; the refusal message names the surface via its verb.
+ */
+export function measureReportDataset(
+  subject: ReportEnvelope | ReportDataset,
+  surface: ReportBudgetSurface = 'table',
+): ReportBudgetResult {
+  const tables = datasetTables(subject);
+  const headerRows = surfaceHeaderRows(subject.header, tables.length, surface);
+  const serialized = isSerializedSurface(surface);
+  let rows = headerRows;
+  let columns = 0;
+  let cells = headerRows * 2;
+  for (const section of tables) {
+    rows += section.table.rows.length;
+    if (serialized) rows += serializedOverheadRows(section, surface, tables.length);
+    columns = Math.max(columns, section.table.columns.length);
+    cells += tableCellCount(section.table, surface) + captionCellCount(section, surface, tables.length);
+  }
+  return evaluateBudget(tables.length, rows, columns, cells);
+}
+
+export interface ReportDimensions {
+  tableCount: number;
+  rows: number;
+  columns: number;
+  cells: number;
+}
+
+export function measureReportDimensions(dimensions: ReportDimensions): ReportBudgetResult {
+  return evaluateBudget(dimensions.tableCount, dimensions.rows, dimensions.columns, dimensions.cells);
+}
+
+export function assertReportDimensionsWithinBudget(
+  dimensions: ReportDimensions,
+  surface: ReportBudgetSurface,
+): void {
+  const budget = measureReportDimensions(dimensions);
+  if (budget.exceeded) {
+    throw new ReportBudgetError(budget, reportBudgetMessage(budget, surface));
+  }
+}
+
+export function assertReportWithinBudget(
+  subject: ReportEnvelope | ReportDataset,
+  surface: ReportBudgetSurface,
+): ReportBudgetResult {
+  const budget = measureReportDataset(subject, surface);
+  if (budget.exceeded) {
+    throw new ReportBudgetError(budget, reportBudgetMessage(budget, surface));
+  }
+  return budget;
+}
+
+const BUDGET_SURFACE_VERBS: Readonly<Record<ReportBudgetSurface, string>> = {
+  table: 'display',
+  workbook: 'export as a spreadsheet',
+  csv: 'export as CSV',
+  print: 'print',
+};
+
+function countWord(value: number, singular: string, plural = `${singular}s`): string {
+  return `${value.toLocaleString('en-US')} ${value === 1 ? singular : plural}`;
+}
+
+function limitDetail(reason: ReportBudgetLimit, budget: ReportBudgetResult): string {
+  if (reason === 'cells') {
+    return `${countWord(budget.cells, 'cell')} exceed the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit`;
+  }
+  if (reason === 'rows') {
+    return `${countWord(budget.rows, 'row')} exceed the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`;
+  }
+  return `${countWord(budget.columns, 'column')} exceed the ${REPORT_MAX_COLUMNS.toLocaleString('en-US')}-column limit`;
+}
+
+function budgetShapeSummary(budget: ReportBudgetResult): string {
+  if (budget.tableCount <= 1) {
+    return `${countWord(budget.rows, 'row')}, ${countWord(budget.columns, 'column')}`;
+  }
+  return `${countWord(budget.rows, 'row')} across ${countWord(budget.tableCount, 'table')}; up to ${countWord(budget.columns, 'column')} wide`;
+}
+
+export function reportBudgetMessage(budget: ReportBudgetResult, surface: ReportBudgetSurface): string {
+  const details = budget.reasons.map((reason) => limitDetail(reason, budget)).join(' and ');
+  return (
+    `This report is too large to ${BUDGET_SURFACE_VERBS[surface]} (${budgetShapeSummary(budget)}; ${details}). ` +
+    REPORT_NARROWING_GUIDANCE
+  );
 }
