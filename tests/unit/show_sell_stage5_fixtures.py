@@ -1100,6 +1100,13 @@ def clean_finalization_lane(
         ):
             unit_campaigns_table.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
             removed["scopedTotals"] += 1
+        for row in _paged(
+            unit_campaigns_table,
+            FilterExpression="begins_with(sk, :prefix) AND unitCampaignId = :campaignId",
+            ExpressionAttributeValues={":prefix": f"{ssm.COMMITMENT_SK_PREFIX}#", ":campaignId": campaign_id},
+        ):
+            unit_campaigns_table.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
+            removed["unitCampaigns"] += 1
         unit_campaigns_table.delete_item(Key={"pk": f"JOIN_CODE#{_join_code(campaign_id, lane)}", "sk": "POINTER"})
         removed["unitCampaigns"] += 1
         for row in _paged(
