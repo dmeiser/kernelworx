@@ -396,6 +396,18 @@ def read_membership_guard(campaign_id: str) -> Optional[Dict[str, Any]]:
     return dict(item) if isinstance(item, dict) else None
 
 
+def read_membership_guards(campaign_ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    """Strongly consistent batch read of active-join locks, keyed by ``campaignId``."""
+    keys = [guard_key(campaign_id) for campaign_id in dict.fromkeys(campaign_ids)]
+    guards: Dict[str, Dict[str, Any]] = {}
+
+    def _remember_guard(item: Dict[str, Any]) -> None:
+        guards[str(item["campaignId"])] = item
+
+    batch_get_chunked(tables.unit_campaigns.table_name, keys, _remember_guard, consistent_read=True)
+    return guards
+
+
 def guard_active_unit_campaign_id(guard: Optional[Dict[str, Any]]) -> Optional[str]:
     if guard is None:
         return None

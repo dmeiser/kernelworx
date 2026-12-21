@@ -722,12 +722,22 @@ def _list_roster(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     status = None if raw_status is None else unit_campaign_models.normalize_membership_status(raw_status)
     unit_campaign_id = str(campaign["unitCampaignId"])
     members = unit_campaign_models.list_memberships(unit_campaign_id, status=status)
-    displays = unit_campaign_models.roster_display(members)
+    page = paginate_page(
+        members, f"{UNIT_CAMPAIGN_ROSTER_FIELD}#{unit_campaign_id}#{status or 'ALL'}", _page_argument(event)
+    )
+    visible_members = page["items"]
+    displays = unit_campaign_models.roster_display(visible_members)
+    active_campaign_ids = [
+        str(membership["campaignId"])
+        for membership in visible_members
+        if str(membership["status"]) == unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE
+    ]
+    guards = unit_campaign_models.read_membership_guards(active_campaign_ids)
     items = []
-    for membership in members:
+    for membership in visible_members:
         guard_version = None
         if str(membership["status"]) == unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE:
-            guard = unit_campaign_models.read_membership_guard(str(membership["campaignId"]))
+            guard = guards.get(str(membership["campaignId"]))
             if guard is not None:
                 guard_version = _number(guard["membershipVersion"])
         items.append(
@@ -737,11 +747,7 @@ def _list_roster(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
                 guard_version=guard_version,
             )
         )
-    return dict(
-        paginate_page(
-            items, f"{UNIT_CAMPAIGN_ROSTER_FIELD}#{unit_campaign_id}#{status or 'ALL'}", _page_argument(event)
-        )
-    )
+    return {"items": items, "pageInfo": page["pageInfo"]}
 
 
 def _inventory_marker(*, caller_id: str, operation: str, scope: str, idempotency_key: str) -> Any:

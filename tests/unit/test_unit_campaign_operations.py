@@ -1218,3 +1218,89 @@ def test_concurrent_unit_campaign_closure_blocks_join(
     assert campaign_row is not None
     assert "unitCampaignId" not in campaign_row
 
+
+def test_roster_enriches_and_batch_reads_guards_only_for_visible_page(
+    seeded: Dict[str, Any], unit_campaigns_table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PERF-2: paginate before display enrichment and guard batch reads."""
+    import botocore.client
+
+    for persona in ("Blake", "Emery", "Taylor", "Riley"):
+        unit_campaigns_table.put_item(
+            Item=unit_campaign_membership_item(
+                PACK_3149_FALL, PACK_3149, _CAMPAIGN_OF[persona], _PROFILE_OF[persona], joined_by=persona
+            )
+        )
+        unit_campaigns_table.put_item(
+            Item=ucm.build_membership_guard_item(
+                campaign_id=_CAMPAIGN_OF[persona],
+                profile_id=_PROFILE_OF[persona],
+                active_unit_campaign_id=PACK_3149_FALL,
+                unit_id=PACK_3149,
+                membership_version=3,
+                now_iso="2026-10-01T00:00:00Z",
+            )
+        )
+
+    calls: List[tuple[str, Dict[str, Any]]] = []
+    original = botocore.client.BaseClient._make_api_call
+
+    def recording_call(self: Any, operation_name: str, params: Any) -> Any:
+        if self.meta.service_model.service_name == "dynamodb" and isinstance(params, dict):
+            calls.append((operation_name, params))
+        return original(self, operation_name, params)
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", recording_call)
+
+    page = _call(
+        UNIT_CAMPAIGN_ROSTER_FIELD, "Avery", arguments={"unitCampaignId": PACK_3149_FALL, "page": {"limit": 2}}
+    )
+    assert len(page["items"]) == 2
+    assert page["pageInfo"]["hasNextPage"] is True
+    visible_profile_ids = [item["profileId"] for item in page["items"]]
+    visible_campaign_ids = [item["campaignId"] for item in page["items"]]
+
+    profile_index_queries = [
+        params
+        for op, params in calls
+        if op == "Query" and params.get("IndexName") == "profileId-index"
+    ]
+    assert len(profile_index_queries) == 2
+
+    campaign_batch_gets = [
+        params["RequestItems"][ucm.tables.campaigns.table_name]
+        for op, params in calls
+        if op == "BatchGetItem" and ucm.tables.campaigns.table_name in params.get("RequestItems", {})
+    ]
+    assert len(campaign_batch_gets) == 1
+    assert len(campaign_batch_gets[0]["Keys"]) == 2
+
+    guard_batch_gets = [
+        params["RequestItems"][ucm.tables.unit_campaigns.table_name]
+        for op, params in calls
+        if op == "BatchGetItem" and ucm.tables.unit_campaigns.table_name in params.get("RequestItems", {})
+    ]
+    assert len(guard_batch_gets) == 1
+    assert guard_batch_gets[0]["ConsistentRead"] is True
+    assert len(guard_batch_gets[0]["Keys"]) == 2
+
+    guard_get_items = [
+        params
+        for op, params in calls
+        if op == "GetItem"
+        and params.get("TableName") == ucm.tables.unit_campaigns.table_name
+        and params.get("Key", {}).get("sk") == ucm.MEMBERSHIP_GUARD_SK
+    ]
+    assert guard_get_items == []
+
+    expected_batch_campaign_ids = {
+        key["campaignId"] for key in campaign_batch_gets[0]["Keys"]
+    }
+    assert expected_batch_campaign_ids == set(visible_campaign_ids)
+    expected_batch_profile_ids = {
+        key["profileId"] for key in campaign_batch_gets[0]["Keys"]
+    }
+    assert expected_batch_profile_ids == set(visible_profile_ids)
+    assert {item["guardVersion"] for item in page["items"]} <= {1, 3}
+    assert all(item["scoutName"] for item in page["items"])
+    assert all(item["campaignName"] for item in page["items"])
