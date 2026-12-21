@@ -1126,7 +1126,7 @@ class TestDeleteOrderAndFulfillments:
             {"pk": "ORDER#1", "sk": "FULFILLMENT#2"},
         ]
 
-    def test_bounded_query_fails_closed_on_unaddressable_row(self) -> None:
+    def test_bounded_query_fails_closed_on_malformed_row(self) -> None:
         mock_tables = self._tables(None)
         mock_tables.order_fulfillments.query.return_value = {
             "Items": [{"pk": "ORDER#1", "sk": "FULFILLMENT#1"}, {"pk": "ORDER#1"}],
