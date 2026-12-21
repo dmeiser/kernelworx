@@ -57,6 +57,7 @@ function scoutCampaignFixture(overrides: Record<string, unknown> = {}) {
     campaignName: 'Devon 2026',
     campaignYear: 2026,
     createdAt: '2026-01-02T15:00:00Z',
+    catalogId: 'CATALOG#popcorn-2026',
     catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
     isActive: true,
     unitCampaignId: null,
@@ -92,9 +93,13 @@ const sharedWriteCampaign = scoutCampaignFixture({
   campaignName: 'Shared 2026',
 });
 
-function joinContextQuery(overrides: Record<string, unknown> = {}) {
+function joinContextQuery(
+  overrides: Record<string, unknown> = {},
+  profileId = 'PROFILE#no-campaign',
+  joinCode = JOIN_CODE,
+) {
   return {
-    request: { query: GET_UNIT_CAMPAIGN_JOIN_CONTEXT, variables: { joinCode: JOIN_CODE, profileId: 'PROFILE#no-campaign' } },
+    request: { query: GET_UNIT_CAMPAIGN_JOIN_CONTEXT, variables: { joinCode, profileId } },
     result: {
       data: {
         unitCampaignJoinContext: {
@@ -155,8 +160,24 @@ function sharedProfileFixture(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function matchesJoinContextVars(variables: { profileId?: string; joinCode?: string } | undefined, profileId: string): boolean {
+  return variables?.joinCode === JOIN_CODE && variables?.profileId === profileId;
+}
+
+function isContextMockFor(mock: unknown, profileId: string): boolean {
+  const req = (mock as { request?: { query?: unknown; variables?: { profileId?: string; joinCode?: string } } }).request;
+  return req?.query === GET_UNIT_CAMPAIGN_JOIN_CONTEXT && matchesJoinContextVars(req.variables, profileId);
+}
+
+function hasContextMockFor(mocks: unknown[], profileId: string): boolean {
+  return mocks.some((mock) => isContextMockFor(mock, profileId));
+}
+
 function renderPage(mocks: unknown[]) {
-  const withShares = [...mocks, sharesQuery([])] as never[];
+  const defaultContextMocks = ['PROFILE#devon', 'PROFILE#emery', 'PROFILE#shared-write']
+    .filter((profileId) => !hasContextMockFor(mocks, profileId))
+    .map((profileId) => joinContextQuery({}, profileId));
+  const withShares = [...mocks, ...defaultContextMocks, sharesQuery([])] as never[];
   render(
     <MemoryRouter>
       <MockedProvider mocks={withShares}>
@@ -254,7 +275,7 @@ describe('UnitCampaignJoinPage', () => {
       campaignId: 'CAMPAIGN#devon-2025',
       campaignName: 'Devon 2025',
       campaignYear: 2025,
-      catalogId: 'CATALOG#550e8400-e29b-41d4-a716-446655440000',
+      catalogId: 'CATALOG#popcorn-2026',
       catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
     });
     const mocks = [
@@ -295,7 +316,7 @@ describe('UnitCampaignJoinPage', () => {
       campaignId: 'CAMPAIGN#devon-2024',
       campaignName: 'Devon 2024',
       campaignYear: 2024,
-      catalogId: 'CATALOG#550e8400-e29b-41d4-a716-446655440000',
+      catalogId: 'CATALOG#popcorn-2026',
       catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
       isActive: true,
     });
@@ -303,7 +324,7 @@ describe('UnitCampaignJoinPage', () => {
       campaignId: 'CAMPAIGN#devon-2023',
       campaignName: 'Devon 2023',
       campaignYear: 2023,
-      catalogId: 'CATALOG#550e8400-e29b-41d4-a716-446655440000',
+      catalogId: 'CATALOG#popcorn-2026',
       catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
       isActive: false,
     });
@@ -544,6 +565,7 @@ describe('UnitCampaignJoinPage', () => {
 
   it('auto-selects a matching-catalog campaign when the latest campaign has the wrong catalog', async () => {
     const wrongCatalogLatest = scoutCampaignFixture({
+      catalogId: 'CATALOG#other-2026',
       catalog: { __typename: 'Catalog', catalogName: 'Other Catalog' },
     });
     const matchingOlder = scoutCampaignFixture({
@@ -588,6 +610,134 @@ describe('UnitCampaignJoinPage', () => {
     expect(await screen.findByTestId('join-success')).toBeInTheDocument();
   });
 
+  it('matches campaigns by authoritative catalogId even when two catalogs share the same display name or catalog is null', async () => {
+    const sameNameWrongId = scoutCampaignFixture({
+      catalogId: 'CATALOG#wrong-id',
+      catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
+    });
+    const matchingOlderNullCatalog = scoutCampaignFixture({
+      campaignId: 'CAMPAIGN#devon-2025',
+      campaignName: 'Devon 2025',
+      campaignYear: 2025,
+      createdAt: '2025-01-02T15:00:00Z',
+      catalogId: 'CATALOG#popcorn-2026',
+      catalog: null,
+    });
+    renderPage([
+      profilesQuery([devon]),
+      joinInfoQuery,
+      joinContextQuery({ catalogId: 'CATALOG#popcorn-2026' }, 'PROFILE#devon'),
+      campaignsQuery('PROFILE#devon', [sameNameWrongId, matchingOlderNullCatalog]),
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: {
+              joinCode: JOIN_CODE,
+              campaignId: 'CAMPAIGN#devon-2025',
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ campaignId: 'CAMPAIGN#devon-2025', status: 'ACTIVE' }) } },
+      },
+      profilesQuery([devon]),
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    const select = screen.getByTestId('join-campaign');
+    await user.click(select.querySelector('.MuiSelect-select') as HTMLElement);
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon')).toHaveClass('Mui-disabled');
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon-2025')).not.toHaveClass('Mui-disabled');
+    await user.keyboard('{Escape}');
+    expect(screen.getByTestId('submit-join')).toBeEnabled();
+    await user.click(screen.getByTestId('submit-join'));
+    expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+  });
+
+  it('clears a manually chosen campaign when looking up a new join code with a different catalogId', async () => {
+    const SECOND_CODE = 'CODE2345DIFF6789';
+    const olderOtherCatalog = scoutCampaignFixture({
+      campaignId: 'CAMPAIGN#devon-2025',
+      campaignName: 'Devon 2025',
+      campaignYear: 2025,
+      createdAt: '2025-01-02T15:00:00Z',
+      catalogId: 'CATALOG#other-2026',
+      catalog: { __typename: 'Catalog', catalogName: 'Other 2026' },
+    });
+    renderPage([
+      profilesQuery([devon]),
+      joinInfoQuery,
+      joinContextQuery({ catalogId: 'CATALOG#popcorn-2026' }, 'PROFILE#devon', JOIN_CODE),
+      campaignsQuery('PROFILE#devon', [devonCampaign, olderOtherCatalog]),
+      {
+        request: { query: GET_UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: SECOND_CODE } },
+        result: {
+          data: {
+            unitCampaignJoinInfo: joinPreviewFixture({
+              campaignName: 'Different Catalog Event',
+              catalogName: 'Different Catalog',
+            }),
+          },
+        },
+      },
+      joinContextQuery({ catalogId: 'CATALOG#third-2026' }, 'PROFILE#devon', SECOND_CODE),
+      campaignsQuery('PROFILE#devon', [devonCampaign, olderOtherCatalog]),
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    await chooseOption('join-campaign', 'Devon 2026 (2026) · Popcorn 2026', user);
+    expect(screen.getByTestId('submit-join')).toBeEnabled();
+
+    await user.clear(screen.getByTestId('join-code-input'));
+    await typeInto('join-code-input', SECOND_CODE, user);
+    await user.click(await screen.findByTestId('lookup-join-code'));
+
+    expect(await screen.findByText('Different Catalog Event')).toBeInTheDocument();
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    expect(screen.getByTestId('submit-join')).toBeDisabled();
+    const select = screen.getByTestId('join-campaign');
+    await user.click(select.querySelector('.MuiSelect-select') as HTMLElement);
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon')).toHaveClass('Mui-disabled');
+    expect(screen.getByTestId('join-campaign-option-CAMPAIGN#devon-2025')).toHaveClass('Mui-disabled');
+    await user.keyboard('{Escape}');
+  });
+
+  it('surfaces GraphQL errors returned alongside data and does not offer retry for FORBIDDEN', async () => {
+    renderPage([
+      profilesQuery([devon]),
+      joinInfoQuery,
+      {
+        request: { query: LIST_JOIN_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#devon', limit: 100 } },
+        result: {
+          data: {
+            listCampaignsByProfile: {
+              __typename: 'CampaignConnection',
+              campaigns: [devonCampaign],
+              nextToken: null,
+            },
+          },
+          errors: [new GraphQLError('Forbidden', { extensions: { code: 'FORBIDDEN' } })],
+        },
+      },
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+
+    expect(await screen.findByText('Could not load all campaigns for this Scout.')).toBeInTheDocument();
+    expect(screen.queryByTestId('retry-load-campaigns')).not.toBeInTheDocument();
+    expect(screen.getByTestId('submit-join')).toBeDisabled();
+  });
+
   it('surfaces a non-retryable error on repeated pagination cursor and deduplicates overlapping campaigns', async () => {
     const duplicate = scoutCampaignFixture({ unitCampaignId: 'UNITCAMP#other' });
     const mocks = [
@@ -621,7 +771,7 @@ describe('UnitCampaignJoinPage', () => {
       campaignId: 'CAMPAIGN#devon-b',
       campaignName: 'Devon 2026',
       campaignYear: 2026,
-      catalogId: 'CATALOG#999e8400-e29b-41d4-a716-446655440001',
+      catalogId: 'CATALOG#popcorn-2026',
       catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
     });
     const mocks = [
@@ -655,7 +805,7 @@ describe('UnitCampaignJoinPage', () => {
       campaignId: 'CAMPAIGN#devon-2025',
       campaignName: 'Devon 2025',
       campaignYear: 2025,
-      catalogId: 'CATALOG#550e8400-e29b-41d4-a716-446655440000',
+      catalogId: 'CATALOG#popcorn-2026',
       catalog: { __typename: 'Catalog', catalogName: 'Popcorn 2026' },
     });
     const mocks = [
@@ -1278,6 +1428,7 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
         error: new GraphQLError('Join temporarily unavailable.', { extensions: { code: 'UNAVAILABLE' } }),
       },
       profilesQuery([profileWithCreated, devon]),
+      joinContextQuery({}, 'PROFILE#no-campaign'),
       campaignsQuery('PROFILE#no-campaign', [
         scoutCampaignFixture({
           campaignId: 'CAMPAIGN#created-no-campaign',
@@ -1341,6 +1492,7 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
         error: new GraphQLError('Second join also unavailable.', { extensions: { code: 'UNAVAILABLE' } }),
       },
       profilesQuery([profileWithCreated, devon]),
+      joinContextQuery({}, 'PROFILE#no-campaign'),
       campaignsQuery('PROFILE#no-campaign', [
         scoutCampaignFixture({
           campaignId: 'CAMPAIGN#created-no-campaign',

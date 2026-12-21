@@ -35,7 +35,7 @@ import { useCreateCampaignValidation } from '../hooks/useCreateCampaignValidatio
 import { buildManualCampaignFields, type CreateCampaignInput } from '../hooks/useCreateCampaignSubmit';
 import { dateToISO } from '../lib/date-utils';
 import { ensureProfileId } from '../lib/ids';
-import { abortContext } from '../lib/reportLoader';
+import { abortContext, isRetryableReportError } from '../lib/reportLoader';
 import {
   createWriteIntent,
   joinableProfiles,
@@ -66,7 +66,6 @@ type ScoutCampaign = GqlListJoinCampaignsByProfileQuery['listCampaignsByProfile'
 
 const CAMPAIGNS_PAGE_LIMIT = 100;
 const MAX_CAMPAIGN_PAGES = 20;
-const MAX_EMPTY_CAMPAIGN_PAGES = 20;
 const LOAD_CAMPAIGNS_ERROR_MESSAGE = 'Could not load all campaigns for this Scout.';
 const STALLED_CURSOR_ERROR_MESSAGE =
   'Campaign pagination repeated a page; not all campaigns could be loaded for this Scout.';
@@ -267,7 +266,7 @@ const JoinProfileCard: React.FC<{
   onProfileUsed: () => Promise<unknown>;
 }> = ({ preview, joined, profiles, joinCode, onJoined, onProfileUsed }) => {
   const [profileId, setProfileId] = useState('');
-  const [selectedCampaignId, setSelectedCampaignId] = useState('');
+  const [manualSelection, setManualSelection] = useState({ scope: '', campaignId: '' });
   const [draft, setDraft] = useState<NewCampaignDraft>(() => draftFromPreview(preview));
   const [unitExpanded, setUnitExpanded] = useState(false);
   useEffect(() => {
@@ -277,21 +276,17 @@ const JoinProfileCard: React.FC<{
       campaignYear: preview.campaignYear,
     }));
   }, [preview.campaignName, preview.campaignYear]);
+  const selectionScope = `${joinCode}:${profileId}`;
+  const selectedCampaignId = manualSelection.scope === selectionScope ? manualSelection.campaignId : '';
   const listedCampaignId = profileCampaignId(profiles, profileId);
   const hasListedCampaign = listedCampaignId !== null;
   const profileCampaigns = useProfileCampaigns(activeProfileForCampaigns(hasListedCampaign, joined, profileId));
-  const selection = resolveCampaignSelection(
-    listedCampaignId,
-    selectedCampaignId,
-    profileCampaigns,
-    preview.catalogName,
-  );
-  const needsContext = Boolean(profileId) && !hasListedCampaign;
   // Apply a profile's context once per selection so a background refetch never
   // overwrites edits, while switching profiles and returning re-applies defaults.
   const appliedContextScope = useRef('');
   const onContextResolved = useCallback(
     (context: JoinContext) => {
+      if (hasListedCampaign) return;
       const scope = `${joinCode}:${profileId}`;
       if (appliedContextScope.current === scope) return;
       appliedContextScope.current = scope;
@@ -305,14 +300,23 @@ const JoinProfileCard: React.FC<{
         state: context.state,
       }));
     },
-    [joinCode, profileId],
+    [hasListedCampaign, joinCode, profileId],
   );
   const { context: joinContext, loading: contextLoading, error: contextError, retry: retryContext } = useJoinContextDraft(
     joinCode,
     profileId,
-    needsContext,
+    Boolean(profileId),
     onContextResolved,
   );
+  const requiredCatalogId = contextReadyCatalogId(joinContext, contextError);
+  const selection = resolveCampaignSelection({
+    listedCampaignId,
+    selectedCampaignId,
+    profileCampaigns,
+    requiredCatalogId,
+    contextLoading,
+    contextFailed: Boolean(contextError),
+  });
 
   const { validateUnitFields, validateCampaignYear } = useCreateCampaignValidation(
     profileId,
@@ -349,7 +353,7 @@ const JoinProfileCard: React.FC<{
       profileId={profileId}
       onProfileChange={(nextProfileId) => {
         setProfileId(nextProfileId);
-        setSelectedCampaignId('');
+        setManualSelection({ scope: '', campaignId: '' });
         appliedContextScope.current = '';
         // Never leak one Scout's catalog or Unit details into another's draft.
         setDraft((current) => ({
@@ -364,10 +368,11 @@ const JoinProfileCard: React.FC<{
       }}
       hasListedCampaign={hasListedCampaign}
       profileCampaigns={profileCampaigns}
+      requiredCatalogId={requiredCatalogId}
       activeCampaignId={selection.activeCampaignId}
       campaignSelectionBlocked={selection.blocked}
       onCampaignChange={(nextCampaignId) => {
-        setSelectedCampaignId(nextCampaignId);
+        setManualSelection({ scope: selectionScope, campaignId: nextCampaignId });
         clearError();
       }}
       draft={draft}
@@ -390,6 +395,10 @@ const JoinProfileCard: React.FC<{
   );
 };
 
+function contextReadyCatalogId(joinContext: JoinContext | null, contextError: unknown): string {
+  return joinContext && !contextError ? joinContext.catalogId : '';
+}
+
 function activeProfileForCampaigns(
   hasListedCampaign: boolean,
   joined: JoinedNotice | null,
@@ -398,20 +407,47 @@ function activeProfileForCampaigns(
   return hasListedCampaign && !joined ? profileId : '';
 }
 
-function resolveCampaignSelection(
-  listedCampaignId: string | null,
-  selectedCampaignId: string,
-  profileCampaigns: ProfileCampaignsState,
-  catalogName: string,
-): { activeCampaignId: string; listedCampaignId: string | null; blocked: boolean } {
-  if (listedCampaignId === null) {
+function isCampaignSelectionBlocked(input: {
+  activeCampaignId: string;
+  selectedCampaignId: string;
+  profileCampaigns: ProfileCampaignsState;
+  requiredCatalogId: string;
+  contextLoading: boolean;
+  contextFailed: boolean;
+}): boolean {
+  if (input.profileCampaigns.loading || input.contextLoading || input.contextFailed) return true;
+  if (!input.requiredCatalogId) return true;
+  return isJoinSubmitDisabled(
+    input.activeCampaignId,
+    input.profileCampaigns.error,
+    input.selectedCampaignId,
+    input.profileCampaigns.campaigns,
+    input.requiredCatalogId,
+  );
+}
+
+function resolveCampaignSelection(input: {
+  listedCampaignId: string | null;
+  selectedCampaignId: string;
+  profileCampaigns: ProfileCampaignsState;
+  requiredCatalogId: string;
+  contextLoading: boolean;
+  contextFailed: boolean;
+}): { activeCampaignId: string; listedCampaignId: string | null; blocked: boolean } {
+  if (input.listedCampaignId === null) {
     return { activeCampaignId: '', listedCampaignId: null, blocked: false };
   }
-  const activeCampaignId = resolveCampaignId(selectedCampaignId, listedCampaignId, profileCampaigns.campaigns, catalogName);
-  const blocked =
-    profileCampaigns.loading ||
-    isJoinSubmitDisabled(activeCampaignId, profileCampaigns.error, selectedCampaignId, profileCampaigns.campaigns);
-  return { activeCampaignId, listedCampaignId: activeCampaignId || null, blocked };
+  const activeCampaignId = resolveCampaignId(
+    input.selectedCampaignId,
+    input.listedCampaignId,
+    input.profileCampaigns.campaigns,
+    input.requiredCatalogId,
+  );
+  return {
+    activeCampaignId,
+    listedCampaignId: activeCampaignId || null,
+    blocked: isCampaignSelectionBlocked({ ...input, activeCampaignId }),
+  };
 }
 
 function profileCampaignId(profiles: ScoutProfile[], profileId: string): string | null {
@@ -423,10 +459,11 @@ function isJoinSubmitDisabled(
   campaignsError: string | null,
   selectedCampaignId: string,
   campaigns: ScoutCampaign[],
+  requiredCatalogId: string,
 ): boolean {
   if (!activeCampaignId) return true;
   if (!campaignsError) return false;
-  return !findSelectableCampaign(selectedCampaignId, campaigns);
+  return !findSelectableCampaign(selectedCampaignId, campaigns, requiredCatalogId);
 }
 
 interface ProfileCampaignsData {
@@ -451,17 +488,21 @@ function isInvalidNextToken(nextToken: unknown): boolean {
 }
 
 function validatedNextToken(connection: GqlListJoinCampaignsByProfileQuery['listCampaignsByProfile']): string | null {
-  if (!('nextToken' in connection)) throw new Error(LOAD_CAMPAIGNS_ERROR_MESSAGE);
+  if (!('nextToken' in connection)) throw new NonRetryableCampaignLoadError(LOAD_CAMPAIGNS_ERROR_MESSAGE);
   const nextToken = connection.nextToken ?? null;
-  if (isInvalidNextToken(nextToken)) throw new Error(LOAD_CAMPAIGNS_ERROR_MESSAGE);
+  if (isInvalidNextToken(nextToken)) throw new NonRetryableCampaignLoadError(LOAD_CAMPAIGNS_ERROR_MESSAGE);
   return nextToken;
+}
+
+function isNonEmptyString(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0;
 }
 
 function isValidCampaignItem(campaign: ScoutCampaign): boolean {
   return (
-    typeof campaign.campaignId === 'string' &&
-    Boolean(campaign.campaignId) &&
-    typeof campaign.createdAt === 'string' &&
+    isNonEmptyString(campaign.campaignId) &&
+    isNonEmptyString(campaign.catalogId) &&
+    isNonEmptyString(campaign.createdAt) &&
     Number.isFinite(Date.parse(campaign.createdAt))
   );
 }
@@ -469,8 +510,12 @@ function isValidCampaignItem(campaign: ScoutCampaign): boolean {
 function validatedCampaignPage(
   connection: GqlListJoinCampaignsByProfileQuery['listCampaignsByProfile'] | undefined,
 ): { campaigns: ScoutCampaign[]; nextToken: string | null } {
-  if (!connection || !Array.isArray(connection.campaigns)) throw new Error(LOAD_CAMPAIGNS_ERROR_MESSAGE);
-  if (!connection.campaigns.every(isValidCampaignItem)) throw new Error(LOAD_CAMPAIGNS_ERROR_MESSAGE);
+  if (!connection || !Array.isArray(connection.campaigns)) {
+    throw new NonRetryableCampaignLoadError(LOAD_CAMPAIGNS_ERROR_MESSAGE);
+  }
+  if (!connection.campaigns.every(isValidCampaignItem)) {
+    throw new NonRetryableCampaignLoadError(LOAD_CAMPAIGNS_ERROR_MESSAGE);
+  }
   return { campaigns: connection.campaigns, nextToken: validatedNextToken(connection) };
 }
 
@@ -480,12 +525,13 @@ async function fetchProfileCampaignPage(
   nextToken: string | null,
   signal: AbortSignal,
 ): Promise<{ campaigns: ScoutCampaign[]; nextToken: string | null }> {
-  const { data } = await client.query<GqlListJoinCampaignsByProfileQuery>({
+  const { data, error } = await client.query<GqlListJoinCampaignsByProfileQuery>({
     query: LIST_JOIN_CAMPAIGNS_BY_PROFILE,
     variables: campaignPageVariables(profileId, nextToken),
     fetchPolicy: 'no-cache',
     context: abortContext(signal),
   });
+  if (error) throw error;
   return validatedCampaignPage(data?.listCampaignsByProfile);
 }
 
@@ -515,23 +561,6 @@ function sortCampaignsNewestFirst(campaigns: ScoutCampaign[]): ScoutCampaign[] {
   );
 }
 
-function advanceCampaignPagination(
-  page: { campaigns: ScoutCampaign[]; nextToken: string | null },
-  seenCursors: Set<string>,
-  totalPages: number,
-  emptyStreak: number,
-): { nextToken: string | null; totalPages: number; emptyStreak: number } {
-  const hasRows = page.campaigns.length > 0;
-  const nextTotalPages = totalPages + 1;
-  const nextEmptyStreak = hasRows ? 0 : emptyStreak + 1;
-  if (nextEmptyStreak > MAX_EMPTY_CAMPAIGN_PAGES) throw new NonRetryableCampaignLoadError(PAGE_CAP_ERROR_MESSAGE);
-  return {
-    nextToken: nextCampaignCursor(page.nextToken, seenCursors, nextTotalPages),
-    totalPages: nextTotalPages,
-    emptyStreak: nextEmptyStreak,
-  };
-}
-
 async function fetchAllProfileCampaigns(
   client: ReturnType<typeof useApolloClient>,
   profileId: string,
@@ -542,15 +571,12 @@ async function fetchAllProfileCampaigns(
   const seenCursors = new Set<string>();
   let nextToken: string | null = null;
   let totalPages = 0;
-  let emptyStreak = 0;
 
   while (!signal.aborted) {
     const page = await fetchProfileCampaignPage(client, profileId, nextToken, signal);
     appendUniqueCampaigns(collected, seenIds, page.campaigns);
-    const advanced = advanceCampaignPagination(page, seenCursors, totalPages, emptyStreak);
-    totalPages = advanced.totalPages;
-    emptyStreak = advanced.emptyStreak;
-    nextToken = advanced.nextToken;
+    totalPages += 1;
+    nextToken = nextCampaignCursor(page.nextToken, seenCursors, totalPages);
     if (!nextToken) return;
   }
 }
@@ -558,6 +584,17 @@ async function fetchAllProfileCampaigns(
 function campaignLoadErrorMessage(loadError: unknown): string {
   if (loadError instanceof NonRetryableCampaignLoadError) return loadError.message;
   return LOAD_CAMPAIGNS_ERROR_MESSAGE;
+}
+
+function isRetryableCampaignLoadError(loadError: unknown): boolean {
+  return !(loadError instanceof NonRetryableCampaignLoadError) && isRetryableReportError(loadError);
+}
+
+function mergeCampaigns(previous: ScoutCampaign[], collected: ScoutCampaign[]): ScoutCampaign[] {
+  const merged = new Map<string, ScoutCampaign>();
+  for (const campaign of previous) merged.set(campaign.campaignId, campaign);
+  for (const campaign of collected) merged.set(campaign.campaignId, campaign);
+  return sortCampaignsNewestFirst([...merged.values()]);
 }
 
 function useProfileCampaigns(profileId: string): ProfileCampaignsState {
@@ -576,25 +613,38 @@ function useProfileCampaigns(profileId: string): ProfileCampaignsState {
     if (!profileId) return;
     const controller = new AbortController();
     const collected: ScoutCampaign[] = [];
-    setState({ profileId, attempt, campaigns: [], loading: true, error: null, retryable: false });
+    setState((prev) => ({
+      profileId,
+      attempt,
+      campaigns: prev.profileId === profileId ? prev.campaigns : [],
+      loading: true,
+      error: null,
+      retryable: false,
+    }));
 
     fetchAllProfileCampaigns(client, profileId, collected, controller.signal)
       .then(() => {
-        if (!controller.signal.aborted) {
-          const campaigns = sortCampaignsNewestFirst(collected);
-          setState({ profileId, attempt, campaigns, loading: false, error: null, retryable: false });
-        }
-      })
-      .catch((loadError: unknown) => {
         if (!controller.signal.aborted) {
           setState({
             profileId,
             attempt,
             campaigns: sortCampaignsNewestFirst(collected),
             loading: false,
-            error: campaignLoadErrorMessage(loadError),
-            retryable: !(loadError instanceof NonRetryableCampaignLoadError),
+            error: null,
+            retryable: false,
           });
+        }
+      })
+      .catch((loadError: unknown) => {
+        if (!controller.signal.aborted) {
+          setState((prev) => ({
+            profileId,
+            attempt,
+            campaigns: prev.profileId === profileId ? mergeCampaigns(prev.campaigns, collected) : sortCampaignsNewestFirst(collected),
+            loading: false,
+            error: campaignLoadErrorMessage(loadError),
+            retryable: isRetryableCampaignLoadError(loadError),
+          }));
         }
       });
 
@@ -605,8 +655,11 @@ function useProfileCampaigns(profileId: string): ProfileCampaignsState {
 
   const retry = () => setAttempt((count) => count + 1);
   if (!profileId) return { campaigns: [], loading: false, error: null, retryable: false, retry };
-  if (state.profileId !== profileId || state.attempt !== attempt) {
+  if (state.profileId !== profileId) {
     return { campaigns: [], loading: true, error: null, retryable: false, retry };
+  }
+  if (state.attempt !== attempt) {
+    return { campaigns: state.campaigns, loading: true, error: null, retryable: false, retry };
   }
   return {
     campaigns: state.campaigns,
@@ -617,23 +670,29 @@ function useProfileCampaigns(profileId: string): ProfileCampaignsState {
   };
 }
 
-function findSelectableCampaign(campaignId: string, campaigns: ScoutCampaign[]): ScoutCampaign | undefined {
+function catalogMatches(campaign: ScoutCampaign, requiredCatalogId: string): boolean {
+  return Boolean(requiredCatalogId) && campaign.catalogId === requiredCatalogId;
+}
+
+function findSelectableCampaign(
+  campaignId: string,
+  campaigns: ScoutCampaign[],
+  requiredCatalogId: string,
+): ScoutCampaign | undefined {
   if (!campaignId) return undefined;
-  return campaigns.find((campaign) => campaign.campaignId === campaignId && campaign.isActive);
+  return campaigns.find(
+    (campaign) => campaign.campaignId === campaignId && campaign.isActive && catalogMatches(campaign, requiredCatalogId),
+  );
 }
 
-function catalogMatches(campaign: ScoutCampaign, catalogName: string): boolean {
-  return Boolean(catalogName) && campaign.catalog?.catalogName === catalogName;
+function isAutoSelectable(campaign: ScoutCampaign, requiredCatalogId: string): boolean {
+  return campaign.isActive && !campaign.unitCampaignId && catalogMatches(campaign, requiredCatalogId);
 }
 
-function isAutoSelectable(campaign: ScoutCampaign, catalogName: string): boolean {
-  return campaign.isActive && !campaign.unitCampaignId && catalogMatches(campaign, catalogName);
-}
-
-function defaultCampaignId(latestCampaignId: string, campaigns: ScoutCampaign[], previewCatalogName: string): string {
-  const latest = findSelectableCampaign(latestCampaignId, campaigns);
-  if (latest && isAutoSelectable(latest, previewCatalogName)) return latest.campaignId;
-  const matching = campaigns.find((campaign) => isAutoSelectable(campaign, previewCatalogName));
+function defaultCampaignId(latestCampaignId: string, campaigns: ScoutCampaign[], requiredCatalogId: string): string {
+  const latest = findSelectableCampaign(latestCampaignId, campaigns, requiredCatalogId);
+  if (latest && isAutoSelectable(latest, requiredCatalogId)) return latest.campaignId;
+  const matching = campaigns.find((campaign) => isAutoSelectable(campaign, requiredCatalogId));
   return matching?.campaignId ?? '';
 }
 
@@ -641,12 +700,12 @@ function resolveCampaignId(
   selectedCampaignId: string,
   latestCampaignId: string,
   campaigns: ScoutCampaign[],
-  previewCatalogName: string,
+  requiredCatalogId: string,
 ): string {
-  const selected = findSelectableCampaign(selectedCampaignId, campaigns);
+  const selected = findSelectableCampaign(selectedCampaignId, campaigns, requiredCatalogId);
   if (selected) return selected.campaignId;
   if (selectedCampaignId) return '';
-  return defaultCampaignId(latestCampaignId, campaigns, previewCatalogName);
+  return defaultCampaignId(latestCampaignId, campaigns, requiredCatalogId);
 }
 
 function catalogNameSuffix(campaign: ScoutCampaign): string {
@@ -671,8 +730,8 @@ function selectedCampaignValue(value: string, campaigns: ScoutCampaign[]): strin
   return campaigns.some((campaign) => campaign.campaignId === value) ? value : '';
 }
 
-function isCampaignOptionDisabled(campaign: ScoutCampaign, catalogName: string): boolean {
-  return !campaign.isActive || !catalogMatches(campaign, catalogName);
+function isCampaignOptionDisabled(campaign: ScoutCampaign, requiredCatalogId: string): boolean {
+  return !campaign.isActive || !catalogMatches(campaign, requiredCatalogId);
 }
 
 const CampaignLoadError: React.FC<{ error: string | null; retryable: boolean; onRetry: () => void }> = ({
@@ -697,13 +756,13 @@ const JoinCampaignPicker: React.FC<{
   campaigns: ScoutCampaign[];
   value: string;
   onChange: (campaignId: string) => void;
-  catalogName: string;
+  requiredCatalogId: string;
   loading: boolean;
   error: string | null;
   retryable: boolean;
   onRetry: () => void;
   disabled?: boolean;
-}> = ({ campaigns, value, onChange, catalogName, loading, error, retryable, onRetry, disabled }) => (
+}> = ({ campaigns, value, onChange, requiredCatalogId, loading, error, retryable, onRetry, disabled }) => (
   <>
     <TextField
       select
@@ -721,7 +780,7 @@ const JoinCampaignPicker: React.FC<{
         <MenuItem
           key={campaign.campaignId}
           value={campaign.campaignId}
-          disabled={isCampaignOptionDisabled(campaign, catalogName)}
+          disabled={isCampaignOptionDisabled(campaign, requiredCatalogId)}
           data-testid={`join-campaign-option-${campaign.campaignId}`}
         >
           {campaignOptionLabel(campaign)}
@@ -751,6 +810,21 @@ function canSubmitJoin(
   return Boolean(profileId) && !busy && !campaignSelectionBlocked && isDraftReady(needsCampaign, contextReady, draft);
 }
 
+const JoinContextRetry: React.FC<{ show: boolean; onRetry: () => void }> = ({ show, onRetry }) => {
+  if (!show) return null;
+  return (
+    <Button size="small" onClick={onRetry} data-testid="retry-join-context">
+      Retry loading campaign requirements
+    </Button>
+  );
+};
+
+function resolveJoinBodyError(mutationError: string | null, contextError: unknown): string | null {
+  if (mutationError) return mutationError;
+  if (!contextError) return null;
+  return readMutationError(contextError, 'Could not load the campaign details for this profile.');
+}
+
 const JoinProfileBody: React.FC<{
   preview: JoinPreview;
   profiles: ScoutProfile[];
@@ -758,6 +832,7 @@ const JoinProfileBody: React.FC<{
   onProfileChange: (profileId: string) => void;
   hasListedCampaign: boolean;
   profileCampaigns: ProfileCampaignsState;
+  requiredCatalogId: string;
   activeCampaignId: string;
   campaignSelectionBlocked: boolean;
   onCampaignChange: (campaignId: string) => void;
@@ -781,6 +856,7 @@ const JoinProfileBody: React.FC<{
   onProfileChange,
   hasListedCampaign,
   profileCampaigns,
+  requiredCatalogId,
   activeCampaignId,
   campaignSelectionBlocked,
   onCampaignChange,
@@ -809,7 +885,7 @@ const JoinProfileBody: React.FC<{
     campaignSelectionBlocked,
     draft,
   });
-  const error = mutationError ?? (contextError ? readMutationError(contextError, 'Could not load the campaign details for this profile.') : null);
+  const error = resolveJoinBodyError(mutationError, contextError);
 
   return (
     <Card variant="outlined">
@@ -824,7 +900,7 @@ const JoinProfileBody: React.FC<{
               campaigns={profileCampaigns.campaigns}
               value={activeCampaignId}
               onChange={onCampaignChange}
-              catalogName={preview.catalogName}
+              requiredCatalogId={requiredCatalogId}
               loading={profileCampaigns.loading}
               error={profileCampaigns.error}
               retryable={profileCampaigns.retryable}
@@ -832,6 +908,7 @@ const JoinProfileBody: React.FC<{
               disabled={busy}
             />
           )}
+          <JoinContextRetry show={hasListedCampaign && Boolean(contextError)} onRetry={onRetryContext} />
           <JoinCreateFieldsGate
             show={needsCampaign}
             profile={selectedProfile}

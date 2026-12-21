@@ -8252,6 +8252,7 @@ export type GqlListJoinCampaignsByProfileQuery = {
       campaignName: string;
       campaignYear: number;
       createdAt: string;
+      catalogId: string;
       isActive: boolean;
       unitCampaignId?: string | null | undefined;
       catalog?: { __typename?: 'Catalog'; catalogName: string } | null | undefined;

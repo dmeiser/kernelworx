@@ -2365,6 +2365,7 @@ export const LIST_JOIN_CAMPAIGNS_BY_PROFILE = gql`
         campaignName
         campaignYear
         createdAt
+        catalogId
         catalog {
           catalogName
         }
