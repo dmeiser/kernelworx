@@ -902,7 +902,7 @@ def test_inv_q_03_03_only_an_admin_of_the_originating_unit_reads_the_audit(
     assert_is_error(_audit(caller="Devon"), "NOT_FOUND")
     assert_is_error(_audit(caller="Riley"), "NOT_FOUND")
     assert_is_error(_audit(caller=None), "UNAUTHORIZED")
-    assert_is_error(_audit(order_id=FREE_ORDER_ID), "FORBIDDEN")
+    assert_is_error(_audit(order_id=FREE_ORDER_ID), "NOT_FOUND")
     assert_is_error(_audit(order_id="ORDER#bare-uuid"), "INVALID_INPUT")
 
 

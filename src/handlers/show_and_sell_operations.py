@@ -5237,10 +5237,13 @@ _WE_OWE_FILTER_ORDER: tuple[str, ...] = ("status", "showAndSellId", "productId",
 
 def _we_owe_row_for_admin(we_owe_id: str, caller_id: str) -> Dict[str, Any]:
     row: Dict[str, Any] = show_and_sell_sale_models.load_we_owe_by_id_or_not_found(we_owe_id)
-    campaign = unit_campaign_models.load_unit_campaign_or_not_found(
-        str(row[show_and_sell_sale_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
-    )
-    unit_auth.require_unit_admin(caller_id, str(campaign["unitId"]))
+    try:
+        campaign = unit_campaign_models.load_unit_campaign_or_not_found(
+            str(row[show_and_sell_sale_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
+        )
+    except AppError:
+        raise AppError(ErrorCode.NOT_FOUND, "We Owe obligation not found") from None
+    _require_unit_admin_or_not_found(caller_id, str(campaign["unitId"]), "We Owe obligation not found")
     return row
 
 

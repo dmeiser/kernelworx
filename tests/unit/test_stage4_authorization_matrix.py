@@ -427,6 +427,9 @@ def test_the_qr_chain_runs_end_to_end_for_a_unit_admin(desk: Dict[str, Any], s3_
 _NORMALIZED_NOT_FOUND_MESSAGES = {
     SHOW_AND_SELL_SALES_FIELD: "Show & Sell not found",
     WE_OWE_OBLIGATIONS_FIELD: "Unit Campaign not found",
+    WE_OWE_OBLIGATION_FIELD: "We Owe obligation not found",
+    SET_WE_OWE_RESERVATION_FIELD: "We Owe obligation not found",
+    FULFILL_WE_OWE_FIELD: "We Owe obligation not found",
 }
 
 
