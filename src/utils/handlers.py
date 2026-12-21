@@ -7,9 +7,35 @@ from .logging import get_logger
 HandlerFunc = Callable[[Dict[str, Any], Any], Any]
 
 
-def _structured_error(error_code: str, message: str) -> Dict[str, Any]:
+_AUTHORIZED_ERROR_DETAILS: Dict[tuple[str, str], frozenset[str]] = {
+    (ErrorCode.CONFLICT, ErrorCode.OPERATION_TOO_LARGE): frozenset(
+        {"subcode", "plannedActions", "maxActions", "reduction"}
+    ),
+    (ErrorCode.INVALID_INPUT, "DUPLICATE_UNIT_METADATA"): frozenset({"subcode"}),
+    (ErrorCode.CONFLICT, "DUPLICATE_PAYMENT_METHOD_NAME"): frozenset({"subcode"}),
+    (ErrorCode.CONFLICT, "PAYMENT_METHOD_LIMIT_REACHED"): frozenset({"subcode"}),
+}
+
+
+def _safe_error_details(code: str, details: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not details:
+        return None
+    subcode = details.get("subcode")
+    if not isinstance(subcode, str):
+        return None
+    allowed = _AUTHORIZED_ERROR_DETAILS.get((code, subcode))
+    if not allowed:
+        return None
+    return {key: value for key, value in details.items() if key in allowed}
+
+
+def _structured_error(error_code: str, message: str, details: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     code = getattr(error_code, "value", error_code)
-    return {"__isError": True, "errorCode": code, "message": message}
+    payload: Dict[str, Any] = {"__isError": True, "errorCode": code, "message": message}
+    safe_details = _safe_error_details(code, details)
+    if safe_details is not None:
+        payload["details"] = safe_details
+    return payload
 
 
 @overload
@@ -32,7 +58,7 @@ def lambda_handler(
             try:
                 return target(event, context)
             except AppError as e:
-                return _structured_error(e.error_code, e.message)
+                return _structured_error(e.error_code, e.message, e.details)
             except Exception as e:
                 logger = get_logger(target.__module__)
                 logger.error(f"Unexpected error in {target.__name__}", error=str(e))

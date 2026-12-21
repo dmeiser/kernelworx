@@ -132,6 +132,16 @@ describe('describeInventoryFailure', () => {
     expect(describeInventoryFailure(asError('NOT_FOUND'), 'unused')).toContain('not one you can reach');
   });
 
+  it('names an oversized write instead of stale-version copy', () => {
+    const oversized = {
+      message: 'too large',
+      extensions: { code: 'CONFLICT', details: { subcode: 'OPERATION_TOO_LARGE' } },
+    };
+    const copy = describeInventoryFailure(oversized, 'unused');
+    expect(copy).toContain('too large for a single write');
+    expect(copy).not.toContain('already moved');
+  });
+
   it('falls back to the server sentence, then to the screen’s own words', () => {
     expect(describeInventoryFailure({ message: 'Custody would go below zero.' }, 'unused')).toBe(
       'Custody would go below zero.',

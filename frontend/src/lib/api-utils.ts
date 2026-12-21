@@ -1,4 +1,5 @@
 import type { GraphQLFormattedError } from 'graphql';
+import { extractErrorCode, type GraphQLErrorExtensions } from './errorCodes';
 
 export interface ApolloLikeError extends Error {
   graphQLErrors?: ReadonlyArray<GraphQLFormattedError>;
@@ -69,42 +70,131 @@ export function isApolloLikeError(error: unknown): error is ApolloLikeError {
   return Array.isArray(candidate.errors) || Array.isArray(candidate.graphQLErrors);
 }
 
-// eslint-disable-next-line complexity
-export function getErrorCode(error: ApolloLikeError | unknown): string | undefined {
-  if (!isApolloLikeError(error)) {
-    return undefined;
-  }
+interface StructuredGraphQLError extends GraphQLFormattedError {
+  errorType?: unknown;
+  errorInfo?: { errorCode?: unknown; details?: unknown } | null;
+}
 
-  const firstError = graphqlErrorsOf(error)[0] as
-    | (GraphQLFormattedError & {
-        errorType?: unknown;
-        errorInfo?: { errorCode?: unknown } | null;
-      })
-    | undefined;
-  if (!firstError) {
-    return undefined;
-  }
+function isStructuredErrorCandidate(error: StructuredGraphQLError): boolean {
+  return error.errorInfo !== undefined || error.extensions !== undefined || error.errorType !== undefined;
+}
 
-  const structured = firstError.errorInfo?.errorCode;
-  if (typeof structured === 'string') {
-    return structured;
+function pushGraphQLErrors(error: ApolloLikeError, candidates: StructuredGraphQLError[]): void {
+  for (const gqlError of graphqlErrorsOf(error)) {
+    candidates.push(gqlError as StructuredGraphQLError);
   }
+}
 
-  if (typeof firstError.errorType === 'string') {
-    return firstError.errorType;
+function structuredCandidates(error: unknown): StructuredGraphQLError[] {
+  if (error === null || typeof error !== 'object') {
+    return [];
   }
+  const candidates: StructuredGraphQLError[] = [];
+  if (isApolloLikeError(error)) {
+    pushGraphQLErrors(error, candidates);
+  }
+  const carrier = error as StructuredGraphQLError;
+  if (isStructuredErrorCandidate(carrier)) {
+    candidates.push(carrier);
+  }
+  return candidates;
+}
 
-  const extensions = firstError.extensions as Record<string, unknown> | undefined;
-  if (extensions) {
-    for (const key of ['errorCode', 'code', 'errorType'] as const) {
-      const value = extensions[key];
-      if (typeof value === 'string') {
-        return value;
-      }
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function firstNonEmptyString(values: ReadonlyArray<unknown>): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string' && value !== '') {
+      return value;
     }
   }
-
   return undefined;
+}
+
+function codeFromInfo(info: unknown): string | undefined {
+  const record = asRecord(info);
+  return record ? firstNonEmptyString([record.errorCode]) : undefined;
+}
+
+function codeFromStructured(firstError: StructuredGraphQLError): string | undefined {
+  const extensions = asRecord(firstError.extensions);
+  const fromInfo = codeFromInfo(firstError.errorInfo) ?? codeFromInfo(extensions?.errorInfo);
+  if (fromInfo !== undefined) {
+    return fromInfo;
+  }
+  return (
+    extractErrorCode(extensions as GraphQLErrorExtensions | undefined) ??
+    firstNonEmptyString([firstError.errorType])
+  );
+}
+
+export function getErrorCode(error: ApolloLikeError | unknown): string | undefined {
+  for (const candidate of structuredCandidates(error)) {
+    const code = codeFromStructured(candidate);
+    if (code !== undefined) {
+      return code;
+    }
+  }
+  return undefined;
+}
+
+function detailsFrom(info: unknown): Record<string, unknown> | undefined {
+  const record = asRecord(info);
+  return record ? asRecord(record.details) : undefined;
+}
+
+function detailsSlots(firstError: StructuredGraphQLError): ReadonlyArray<unknown> {
+  const extensions = asRecord(firstError.extensions);
+  return [
+    detailsFrom(firstError.errorInfo),
+    detailsFrom(asRecord(extensions?.errorInfo)),
+    extensions?.details,
+  ];
+}
+
+function subcodeFromCandidate(candidate: StructuredGraphQLError): string | undefined {
+  const code = codeFromStructured(candidate);
+  for (const slot of detailsSlots(candidate)) {
+    const subcode = firstNonEmptyString([asRecord(slot)?.subcode]);
+    if (isAuthorizedPair(code, subcode)) {
+      return subcode;
+    }
+  }
+  return undefined;
+}
+
+function getErrorDetails(error: ApolloLikeError | unknown): Record<string, unknown> | undefined {
+  for (const candidate of structuredCandidates(error)) {
+    const subcode = subcodeFromCandidate(candidate);
+    if (subcode !== undefined) {
+      return { subcode };
+    }
+  }
+  return undefined;
+}
+
+const AUTHORIZED_SUBCODES: Record<string, ReadonlyArray<string>> = {
+  CONFLICT: ['OPERATION_TOO_LARGE', 'DUPLICATE_PAYMENT_METHOD_NAME', 'PAYMENT_METHOD_LIMIT_REACHED'],
+  INVALID_INPUT: ['DUPLICATE_UNIT_METADATA'],
+};
+
+function allowedSubcodesFor(code: string): ReadonlyArray<string> | undefined {
+  return Object.hasOwn(AUTHORIZED_SUBCODES, code) ? AUTHORIZED_SUBCODES[code] : undefined;
+}
+
+function isAuthorizedPair(code: string | undefined, subcode: string | undefined): boolean {
+  if (code === undefined || subcode === undefined) {
+    return false;
+  }
+  return allowedSubcodesFor(code)?.includes(subcode) ?? false;
+}
+
+export function getErrorSubcode(error: ApolloLikeError | unknown): string | undefined {
+  return firstNonEmptyString([getErrorDetails(error)?.subcode]);
 }
 
 export function isAuthError(error: ApolloLikeError | unknown): boolean {

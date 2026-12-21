@@ -572,6 +572,16 @@ describe('failure copy', () => {
     expect(describeShowAndSellFailure(undefined, 'fallback')).toBe('fallback');
   });
 
+  it('names an oversized write instead of stale-version copy', () => {
+    const oversized = {
+      message: 'too large',
+      extensions: { code: 'CONFLICT', details: { subcode: 'OPERATION_TOO_LARGE' } },
+    };
+    const copy = describeShowAndSellFailure(oversized, 'fallback');
+    expect(copy).toContain('too large for a single write');
+    expect(copy).not.toContain('already moved');
+  });
+
   it('recognizes the cross-event commitment collision as distinct from a version conflict', () => {
     const overlap = new GraphQLError('This slot overlaps a place this Scout already holds', {
       extensions: { errorCode: 'CONFLICT' },

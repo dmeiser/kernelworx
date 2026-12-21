@@ -76,6 +76,36 @@ describe('delete_campaign_orders_lambda_fn response', () => {
     assert.strictEqual(ctx.stash.deletedOrdersCount, undefined);
   });
 
+  it('forwards only authorized OPERATION_TOO_LARGE details on the delete path', () => {
+    const ctx = {
+      stash: {},
+      result: {
+        __isError: true,
+        errorCode: 'CONFLICT',
+        message: 'order history too large to delete',
+        details: {
+          subcode: 'OPERATION_TOO_LARGE',
+          maxActions: 90,
+          reduction: 'Split the operation',
+          internalHint: 'secret-table',
+        },
+      },
+      error: null,
+    };
+
+    assert.throws(
+      () => response(ctx),
+      (err) => {
+        assert.strictEqual(err.message, 'CONFLICT: order history too large to delete');
+        assert.deepStrictEqual(err.errorInfo, {
+          errorCode: 'CONFLICT',
+          details: { subcode: 'OPERATION_TOO_LARGE', maxActions: 90, reduction: 'Split the operation' },
+        });
+        return true;
+      },
+    );
+  });
+
   it('returns the Lambda result and stashes the deleted count', () => {
     const ctx = {
       stash: {},

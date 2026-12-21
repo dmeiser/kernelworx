@@ -219,6 +219,30 @@ describe('batch_qr_urls_fn response', () => {
         );
     });
 
+    it('forwards only authorized OPERATION_TOO_LARGE details', () => {
+        const ctx = {
+            prev: { result: [] },
+            result: {
+                __isError: true,
+                errorCode: 'CONFLICT',
+                message: 'too large',
+                details: { subcode: 'OPERATION_TOO_LARGE', maxActions: 90, internalHint: 'secret-table' },
+            },
+            error: null,
+        };
+
+        assert.throws(
+            () => response(ctx),
+            (err) => {
+                assert.deepStrictEqual(err.errorInfo, {
+                    errorCode: 'CONFLICT',
+                    details: { subcode: 'OPERATION_TOO_LARGE', maxActions: 90 },
+                });
+                return true;
+            },
+        );
+    });
+
     it('re-signs stored full URLs via their extracted key', () => {
         const stored = 'https://bucket.s3.amazonaws.com/payment-qr-codes/account-123/venmo.png?X-Amz-Signature=abc';
         const ctx = {

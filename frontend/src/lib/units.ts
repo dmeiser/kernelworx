@@ -1,5 +1,4 @@
-import { extractErrorCode, type GraphQLErrorExtensions } from './errorCodes';
-import { getErrorCode } from './api-utils';
+import { getErrorCode, getErrorMessage, getErrorSubcode } from './api-utils';
 import { claimNextCursor } from './paginationCursor';
 import type { GqlUnit } from '../types/graphql-generated';
 
@@ -20,60 +19,64 @@ export function newIdempotencyKey(): string {
   return `idem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-function firstExtensions(error: unknown): GraphQLErrorExtensions | undefined {
-  const carrier = (error ?? {}) as {
-    graphQLErrors?: { extensions?: GraphQLErrorExtensions }[];
-    extensions?: GraphQLErrorExtensions;
-  };
-  const first = carrier.graphQLErrors?.[0];
-  return first?.extensions ?? carrier.extensions;
-}
-
 export function graphQLErrorCode(error: unknown): string | undefined {
-  return getErrorCode(error) ?? extractErrorCode(firstExtensions(error));
+  return getErrorCode(error);
 }
 
-function errorMessage(error: unknown): string {
-  return String((error as { message?: string } | undefined)?.message ?? '');
+function errorSentence(error: unknown): string {
+  return getErrorMessage(error, '') || String((error as { message?: string } | undefined)?.message ?? '');
 }
 
 export function isDuplicateUnitError(error: unknown): boolean {
-  const details = firstExtensions(error)?.['details'] as { subcode?: string } | undefined;
-  if (details?.subcode === 'DUPLICATE_UNIT_METADATA') return true;
-  return graphQLErrorCode(error) === 'INVALID_INPUT' && /already exists/i.test(errorMessage(error));
+  // getErrorSubcode only returns pair-authorized (code, subcode) matches, so a
+  // DUPLICATE_UNIT_METADATA here already implies an INVALID_INPUT candidate.
+  if (getErrorSubcode(error) === 'DUPLICATE_UNIT_METADATA') {
+    return true;
+  }
+  return graphQLErrorCode(error) === 'INVALID_INPUT' && /already exists/i.test(errorSentence(error));
 }
 
 export function isStaleVersionError(error: unknown): boolean {
-  return graphQLErrorCode(error) === 'CONFLICT';
+  return (
+    graphQLErrorCode(error) === 'CONFLICT' &&
+    getErrorSubcode(error) === undefined &&
+    !isOversizedWriteError(error) &&
+    !isPaymentMethodTakenError(error)
+  );
 }
 
 export function isOversizedWriteError(error: unknown): boolean {
+  // The subcode stands alone: getErrorSubcode already pair-authorizes it per candidate.
   return (
-    graphQLErrorCode(error) === 'CONFLICT' &&
-    (namesOversizedWrite(error) || TOO_LARGE_SENTENCE.test(errorMessage(error)))
+    getErrorSubcode(error) === 'OPERATION_TOO_LARGE' ||
+    (graphQLErrorCode(error) === 'CONFLICT' && TOO_LARGE_SENTENCE.test(errorSentence(error)))
   );
 }
 
 const TOO_LARGE_SENTENCE = /too large for one atomic write/i;
 
-function namesOversizedWrite(error: unknown): boolean {
-  const details = firstExtensions(error)?.['details'] as { subcode?: string } | undefined;
-  return details?.subcode === 'OPERATION_TOO_LARGE';
-}
-
 export function isPaymentMethodTakenError(error: unknown): boolean {
   return (
-    graphQLErrorCode(error) === 'CONFLICT' && (namesTakenMethod(error) || TAKEN_SENTENCE.test(errorMessage(error)))
+    TAKEN_SUBCODES.includes(getErrorSubcode(error) ?? '') ||
+    (graphQLErrorCode(error) === 'CONFLICT' && TAKEN_SENTENCE.test(errorSentence(error)))
   );
 }
 
-const TAKEN_SUBCODES = ['DUPLICATE_PAYMENT_METHOD_NAME', 'PAYMENT_METHOD_LIMIT_REACHED'];
+const TAKEN_SUBCODES: ReadonlyArray<string> = [
+  'DUPLICATE_PAYMENT_METHOD_NAME',
+  'PAYMENT_METHOD_LIMIT_REACHED',
+];
 
 const TAKEN_SENTENCE = /already has (a payment method|\d+ active payment methods)/i;
 
-function namesTakenMethod(error: unknown): boolean {
-  const details = firstExtensions(error)?.['details'] as { subcode?: string } | undefined;
-  return TAKEN_SUBCODES.includes(details?.subcode ?? '');
+export function nonStaleConflictCopy(error: unknown): string | undefined {
+  if (isOversizedWriteError(error)) {
+    return 'That was refused because it is too large for a single write. Split it into smaller independent requests and try again.';
+  }
+  if (isPaymentMethodTakenError(error)) {
+    return 'That payment method name is already taken, or the payment-method limit has been reached.';
+  }
+  return undefined;
 }
 
 export const SHOW_SELL_BASE = '/show-sell';
