@@ -27,7 +27,7 @@ export function request(ctx) {
     if (!campaign.campaignId) {
         util.error('Created campaign not found for latestCampaignId write', 'InternalError');
     }
-    if (campaign.isActive === false) {
+    if (campaign.isActive === false || (ctx.stash && ctx.stash.campaignReplayed)) {
         ctx.stash.skipLatestStamp = true;
         return {
             operation: 'GetItem',
@@ -54,6 +54,9 @@ export function request(ctx) {
 }
 
 export function response(ctx) {
+    if (ctx.stash && ctx.stash.skipLatestStamp) {
+        return ctx.prev.result;
+    }
     if (ctx.error) {
         util.error(ctx.error.message, ctx.error.type);
     }

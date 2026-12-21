@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './create_campaign_fn.js';
+import { buildOrderKey, parseOrderKey } from './lib/order_keys.js';
 
 describe('create_campaign_fn request', () => {
     const baseInput = {
@@ -417,11 +418,16 @@ describe('create_campaign_fn keyed idempotency', () => {
         stash: { profile: { profileId: 'PROFILE#p1', ownerAccountId: 'ACCOUNT#a1' } },
     });
 
-    it('derives a stable campaignId from the profile and key, and replays a conditional-check failure', () => {
+    it('derives a stable single-segment campaignId from the profile and key, and replays a conditional-check failure', () => {
         const first = request(keyedCtx());
         const second = request(keyedCtx());
         assert.strictEqual(first.operation, 'PutItem');
-        assert.strictEqual(first.key.campaignId, 'CAMPAIGN#IDEM#p1#join-attempt-1');
+        assert.strictEqual(first.key.campaignId, 'CAMPAIGN#IDEM-p1-join-attempt-1');
+        assert.strictEqual(first.key.campaignId.split('#').length, 2);
+        assert.deepStrictEqual(parseOrderKey(buildOrderKey(first.key.campaignId, 's1')), {
+            campaignId: first.key.campaignId,
+            suffix: 's1',
+        });
         assert.strictEqual(second.key.campaignId, first.key.campaignId);
 
         const ctx = keyedCtx();

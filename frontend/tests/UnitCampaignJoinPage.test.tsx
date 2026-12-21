@@ -934,4 +934,84 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
     // The second context replaces the first rather than keeping stale unit values.
     expect(screen.getByLabelText('Unit Number')).toHaveValue(77);
   });
+
+  it('re-applies defaults and keeps profile A create idempotency key across an A -> B -> A round-trip', async () => {
+    const secondScout = scoutProfileFixture({
+      profileId: 'PROFILE#second-no-campaign',
+      sellerName: 'Second Scout',
+      latestCampaign: null,
+    });
+    const secondCreateVariables = {
+      input: {
+        profileId: 'PROFILE#second-no-campaign',
+        campaignName: 'Fall Popcorn',
+        campaignYear: 2026,
+        catalogId: 'CATALOG#popcorn-2026',
+        unitType: 'Troop',
+        unitNumber: 77,
+        city: 'Denver',
+        state: 'CO',
+        idempotencyKey: 'test-idem-2',
+      },
+    };
+    renderPage([
+      profilesQuery([noCampaign, secondScout]),
+      joinInfoQuery,
+      joinContextQuery(),
+      { request: { query: CREATE_CAMPAIGN, variables: createVariables }, error: new Error('Lost create response for A') },
+      profilesQuery([noCampaign, secondScout]),
+      {
+        request: { query: GET_UNIT_CAMPAIGN_JOIN_CONTEXT, variables: { joinCode: JOIN_CODE, profileId: 'PROFILE#second-no-campaign' } },
+        result: {
+          data: {
+            unitCampaignJoinContext: {
+              __typename: 'UnitCampaignJoinContext',
+              catalogId: 'CATALOG#popcorn-2026',
+              unitType: 'Troop',
+              unitNumber: 77,
+              city: 'Denver',
+              state: 'CO',
+            },
+          },
+        },
+      },
+      { request: { query: CREATE_CAMPAIGN, variables: secondCreateVariables }, error: new Error('Lost create response for B') },
+      profilesQuery([noCampaign, secondScout]),
+      joinContextQuery(),
+      {
+        // Returning to A must re-apply A's defaults and reuse test-idem-1.
+        request: { query: CREATE_CAMPAIGN, variables: createVariables },
+        result: { data: { createCampaign: createdCampaign } },
+      },
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: { input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#created-no-campaign', idempotency: { idempotencyKey: 'test-idem-3' } } },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ campaignId: 'CAMPAIGN#created-no-campaign', profileId: 'PROFILE#no-campaign' }) } },
+      },
+      profilesQuery([noCampaign, secondScout]),
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'No Campaign Scout · no campaign yet', user);
+    await waitFor(() => expect(screen.getByTestId('submit-join')).toBeEnabled());
+    await user.click(screen.getByTestId('submit-join'));
+    expect(await screen.findByText('Lost create response for A')).toBeInTheDocument();
+
+    await chooseOption('join-profile', 'Second Scout · no campaign yet', user);
+    await waitFor(() => expect(screen.getByLabelText('Unit Number')).toHaveValue(77));
+    await waitFor(() => expect(screen.getByTestId('submit-join')).toBeEnabled());
+    await user.click(screen.getByTestId('submit-join'));
+    expect(await screen.findByText('Lost create response for B')).toBeInTheDocument();
+
+    await chooseOption('join-profile', 'No Campaign Scout · no campaign yet', user);
+    await waitFor(() => expect(screen.getByLabelText('Unit Number')).toHaveValue(3149));
+    expect(screen.getByTestId('join-create-catalog')).toHaveTextContent('Popcorn 2026');
+    await waitFor(() => expect(screen.getByTestId('submit-join')).toBeEnabled());
+    await user.click(screen.getByTestId('submit-join'));
+
+    expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+  });
 });

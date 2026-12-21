@@ -150,6 +150,21 @@ describe('create_campaign_share_fn request', () => {
         assert.strictEqual(result.operation, 'GetItem');
         assert.strictEqual(ctx.stash.skipShare, true);
     });
+
+    it('skips share on an active idempotent replay so revoked shares are not re-granted', () => {
+        const ctx = {
+            ...baseCtx,
+            stash: {
+                ...baseCtx.stash,
+                campaignReplayed: true,
+            },
+        };
+
+        const result = request(ctx);
+        assert.strictEqual(result.operation, 'GetItem');
+        assert.strictEqual(result.key.profileId, 'NOOP');
+        assert.strictEqual(ctx.stash.skipShare, true);
+    });
 });
 
 describe('create_campaign_share_fn response', () => {

@@ -264,13 +264,14 @@ const JoinProfileCard: React.FC<{
   }, [preview.campaignName, preview.campaignYear]);
   const listedCampaignId = profileCampaignId(profiles, profileId);
   const needsContext = Boolean(profileId) && listedCampaignId === null;
-  // Apply a profile's context once so a background refetch never overwrites edits.
-  const appliedContexts = useRef(new Set<string>());
+  // Apply a profile's context once per selection so a background refetch never
+  // overwrites edits, while switching profiles and returning re-applies defaults.
+  const appliedContextScope = useRef('');
   const onContextResolved = useCallback(
     (context: JoinContext) => {
       const scope = `${joinCode}:${profileId}`;
-      if (appliedContexts.current.has(scope)) return;
-      appliedContexts.current.add(scope);
+      if (appliedContextScope.current === scope) return;
+      appliedContextScope.current = scope;
       setUnitExpanded(Boolean(context.unitType));
       setDraft((current) => ({
         ...current,
@@ -325,6 +326,7 @@ const JoinProfileCard: React.FC<{
       profileId={profileId}
       onProfileChange={(nextProfileId) => {
         setProfileId(nextProfileId);
+        appliedContextScope.current = '';
         // Never leak one Scout's catalog or Unit details into another's draft.
         setDraft((current) => ({
           ...current,
@@ -580,9 +582,10 @@ function useCreateAndJoin({
   // profile, so a retry joins that campaign even if the profile refetch has not
   // landed yet rather than creating a duplicate.
   const [createdByProfile, setCreatedByProfile] = useState<Record<string, string>>({});
-  // One key per write body, so an identical retry replays the original write
-  // while an edited draft after a lost response mints a fresh key.
-  const createIntent = useRef(createWriteIntent());
+  // One WriteIntent per profile, so a retry after a lost response replays the
+  // original write even if the user switched to another profile in between,
+  // while an edited draft for that profile mints a fresh key.
+  const createIntents = useRef(new Map<string, ReturnType<typeof createWriteIntent>>());
   const joinKeysByBody = useRef(new Map<string, string>());
   const [joinCampaign, { loading: joining }] = useMutation<GqlJoinUnitCampaignMutation>(JOIN_UNIT_CAMPAIGN, {
     refetchQueries: ['ListScoutCampaignJoins'],
@@ -592,10 +595,12 @@ function useCreateAndJoin({
   const existingCampaignId = listedCampaignId ?? createdByProfile[profileId] ?? null;
 
   const createAndRemember = async (): Promise<string> => {
+    const intent = createIntents.current.get(profileId) ?? createWriteIntent();
+    createIntents.current.set(profileId, intent);
     const body = buildCreateInput(profileId, draft, '');
-    const input = { ...body, idempotencyKey: createIntent.current.keyFor(body) };
+    const input = { ...body, idempotencyKey: intent.keyFor(body) };
     const campaignId = await createNewCampaign(createCampaign, input);
-    createIntent.current.reset();
+    intent.reset();
     setCreatedByProfile((previous) => ({ ...previous, [profileId]: campaignId }));
     return campaignId;
   };

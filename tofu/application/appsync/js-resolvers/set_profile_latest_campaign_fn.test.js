@@ -56,6 +56,22 @@ describe('set_profile_latest_campaign_fn request', () => {
         assert.strictEqual(response(ctx), created);
     });
 
+    it('skips stamping latestCampaignId on an active idempotent replay and ignores NOOP read errors', () => {
+        const replayed = { campaignId: 'CAMPAIGN#old-active', isActive: true };
+        const ctx = {
+            stash: {
+                profile: { ownerAccountId: 'ACCOUNT#owner-1', profileId: 'PROFILE#p1' },
+                createdCampaign: replayed,
+                campaignReplayed: true,
+            },
+            prev: { result: replayed },
+        };
+        const result = request(ctx);
+        assert.strictEqual(result.operation, 'GetItem');
+        assert.strictEqual(ctx.stash.skipLatestStamp, true);
+        assert.strictEqual(response({ ...ctx, error: { message: 'noop read failed', type: 'InternalError' } }), replayed);
+    });
+
     it('errors when the profile is missing from the stash', () => {
         const ctx = { stash: {}, prev: { result: { campaignId: 'CAMPAIGN#x' } } };
         assert.throws(() => request(ctx), /InternalError: Profile not found in stash/);

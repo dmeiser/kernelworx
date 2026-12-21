@@ -7,7 +7,7 @@ export function request(ctx) {
     const shareWithCreator = input.shareWithCreator === true;
     const sharedCampaign = ctx.stash && ctx.stash.sharedCampaign;
 
-    if (!hasSharedCampaignCode || !shareWithCreator || !sharedCampaign) {
+    if (!hasSharedCampaignCode || !shareWithCreator || !sharedCampaign || (ctx.stash && ctx.stash.campaignReplayed)) {
         ctx.stash.skipShare = true;
         return {
             operation: 'GetItem',
