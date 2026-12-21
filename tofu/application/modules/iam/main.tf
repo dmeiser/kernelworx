@@ -498,28 +498,6 @@ resource "aws_iam_role_policy" "lambda_account_reporting_dynamodb" {
   policy = data.aws_iam_policy_document.lambda_account_reporting_dynamodb.json
 }
 
-data "aws_iam_policy_document" "lambda_account_reporting_s3" {
-  # KICS flags scoped s3:GetObject as data exfiltration (ADR-0003).
-  # kics-scan disable-line
-  statement {
-    effect = "Allow"
-    # kics-scan ignore-line
-    actions = [
-      "s3:PutObject",
-      "s3:GetObject",
-    ]
-    resources = ["${var.exports_bucket_arn}/reports/*"]
-  }
-}
-
-resource "aws_iam_role_policy" "lambda_account_reporting_s3" {
-  name   = "s3-reports"
-  role   = aws_iam_role.lambda_account_reporting_execution.id
-  policy = data.aws_iam_policy_document.lambda_account_reporting_s3.json
-}
-
-# KICS flags scoped s3:GetObject as data exfiltration (ADR-0003).
-
 locals {
   public_orders_table_keys = ["profiles", "campaigns", "catalogs", "accounts", "orders"]
   public_orders_table_arns = [for k in local.public_orders_table_keys : var.dynamodb_table_arns[k]]
@@ -1085,12 +1063,12 @@ output "lambda_admin_execution_role_name" {
 }
 
 output "lambda_account_reporting_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the account/reporting domain (request-report, list-catalogs-in-use, list-unit-catalogs, list-unit-campaign-catalogs). Chunk 4 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the account/reporting domain (list-catalogs-in-use, list-unit-catalogs, list-unit-campaign-catalogs). Chunk 4 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_account_reporting_execution.arn
 }
 
 output "lambda_campaign_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the campaign domain (delete-campaign-orders, unit-reporting). First entry of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the campaign domain (delete-campaign-orders). First entry of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_campaign_execution.arn
 }
 
