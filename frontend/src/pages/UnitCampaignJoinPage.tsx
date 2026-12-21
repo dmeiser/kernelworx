@@ -223,21 +223,16 @@ const JoinedNoticeAlert: React.FC<{ notice: JoinedNotice | null }> = ({ notice }
 };
 
 const JoinedNoticeLinks: React.FC<{ notice: JoinedNotice }> = ({ notice }) => {
-  if (!notice.unitCampaignId || notice.status !== 'ACTIVE') return null;
+  const signupsTo = scoutSignupsPath({ unitCampaignId: notice.unitCampaignId, profileId: notice.profileId || undefined });
+  if (!signupsTo || notice.status !== 'ACTIVE') return null;
   return (
     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-      <Button
-        component={Link}
-        to={scoutSignupsPath(notice.unitCampaignId, notice.profileId || undefined)}
-        variant="contained"
-        size="small"
-        data-testid="join-success-signups"
-      >
+      <Button component={Link} to={signupsTo} variant="contained" size="small" data-testid="join-success-signups">
         View Show &amp; Sell signups
       </Button>
       <Button
         component={Link}
-        to={scoutReportPath(notice.profileId || undefined, notice.unitCampaignId)}
+        to={scoutReportPath({ unitCampaignId: notice.unitCampaignId, profileId: notice.profileId || undefined })}
         variant="outlined"
         size="small"
         data-testid="join-success-report"

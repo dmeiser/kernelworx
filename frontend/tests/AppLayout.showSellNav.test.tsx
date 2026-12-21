@@ -77,7 +77,7 @@ function sharesMock(shares: unknown[] = []) {
 
 function joinsMock(profileId: string, campaigns: unknown[]) {
   return {
-    request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId } },
+    request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId, limit: 100 } },
     result: { data: { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns, nextToken: null } } },
   };
 }
@@ -260,5 +260,53 @@ describe('AppLayout Show & Sell navigation', () => {
 
     await user.click(await screen.findByTestId('nav-scout-report'));
     expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
+  });
+
+  it('shows the Scout report link for a READ-only shared Scout profile without signups nav', async () => {
+    renderLayout([
+      profilesMock([]),
+      sharesMock([
+        {
+          __typename: 'SharedProfile',
+          profileId: 'PROFILE#read-only',
+          ownerAccountId: 'ACCOUNT#other',
+          sellerName: 'Read-only Scout',
+          unitType: 'Pack',
+          unitNumber: 3149,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          isOwner: false,
+          permissions: ['READ'],
+          latestCampaign: null,
+        },
+      ]),
+    ]);
+
+    await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report/PROFILE%23read-only');
+    expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
+  });
+
+  it('keeps owned-profile navigation working when LIST_MY_SHARES fails', async () => {
+    renderLayout([
+      profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
+      { request: { query: LIST_MY_SHARES, variables: {} }, error: new Error('shares unavailable') },
+      joinsMock('PROFILE#devon', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#devon',
+          campaignName: 'Devon 2026',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#pack-3149-fall',
+        },
+      ]),
+    ]);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('nav-scout-signups'));
+    expect(navigate).toHaveBeenCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/opportunities?profile=PROFILE%23devon',
+    );
   });
 });
