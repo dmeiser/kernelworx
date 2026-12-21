@@ -29,6 +29,7 @@ if TYPE_CHECKING:  # pragma: no cover
         _replay,
         _require_catalog_product,
         _require_input,
+        _require_unit_admin_or_not_found,
         _resource_id,
         decode_keyset_cursor,
         encode_keyset_cursor,
@@ -42,7 +43,6 @@ if TYPE_CHECKING:  # pragma: no cover
         parse_page_limit,
         route_unit_event,
         tables,
-        unit_auth,
         unit_campaign_models,
         unit_models,
         utc_now_iso,
@@ -72,6 +72,7 @@ else:  # pragma: no cover
             _replay,
             _require_catalog_product,
             _require_input,
+            _require_unit_admin_or_not_found,
             _resource_id,
             decode_keyset_cursor,
             encode_keyset_cursor,
@@ -85,7 +86,6 @@ else:  # pragma: no cover
             parse_page_limit,
             route_unit_event,
             tables,
-            unit_auth,
             unit_campaign_models,
             unit_models,
             utc_now_iso,
@@ -114,6 +114,7 @@ else:  # pragma: no cover
             _replay,
             _require_catalog_product,
             _require_input,
+            _require_unit_admin_or_not_found,
             _resource_id,
             decode_keyset_cursor,
             encode_keyset_cursor,
@@ -127,7 +128,6 @@ else:  # pragma: no cover
             parse_page_limit,
             route_unit_event,
             tables,
-            unit_auth,
             unit_campaign_models,
             unit_models,
             utc_now_iso,
@@ -197,7 +197,7 @@ _MOVEMENT_FILTER_ORDER: tuple[str, ...] = (
 def _campaign_for_inventory_write(payload: Mapping[str, Any], caller_id: str) -> Dict[str, Any]:
     unit_campaign_id = _resource_id(payload, "unitCampaignId")
     campaign: Dict[str, Any] = dict(unit_campaign_models.load_unit_campaign_or_not_found(unit_campaign_id))
-    unit_auth.require_unit_admin(caller_id, str(campaign["unitId"]))
+    _require_unit_admin_or_not_found(caller_id, str(campaign["unitId"]), "Unit Campaign not found")
     return campaign
 
 
@@ -940,17 +940,19 @@ def _order_key_or_refuse(order_id: str) -> Dict[str, str]:
     return {"campaignId": str(key["campaignId"]), "orderId": str(key["orderId"])}
 
 
-def _order_for_fulfillment(order_id: str, caller_id: str) -> Dict[str, Any]:
+def _order_for_fulfillment(order_id: str, caller_id: str, *, hide_missing_unit: bool = False) -> Dict[str, Any]:
     order = _reload_order(_order_key_or_refuse(order_id))
     if order is None:
         raise AppError(ErrorCode.NOT_FOUND, "Order not found")
     unit_id = order.get(order_fulfillment_models.UNIT_ID_ATTRIBUTE)
     if not unit_id:
+        if hide_missing_unit:
+            raise AppError(ErrorCode.NOT_FOUND, "Order not found")
         raise AppError(
             ErrorCode.FORBIDDEN,
             "this Order has no originating Unit, so no Unit Admin may fulfill or reverse its lines",
         )
-    unit_auth.require_unit_admin(caller_id, str(unit_id))
+    _require_unit_admin_or_not_found(caller_id, str(unit_id), "Order not found")
     return order
 
 
@@ -1342,7 +1344,7 @@ def _reverse_fulfillment(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
 
 def _order_fulfillments(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     order_id = _query_argument(event, "orderId")
-    order = _order_for_fulfillment(order_id, caller_id)
+    order = _order_for_fulfillment(order_id, caller_id, hide_missing_unit=True)
     stored_order_id = str(order[order_fulfillment_models.ORDER_ID_ATTRIBUTE])
     rows = order_fulfillment_models.fulfillment_rows(stored_order_id)
     rows.sort(

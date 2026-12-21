@@ -1265,10 +1265,10 @@ def test_a_scout_builds_their_own_invite(world: Dict[str, Any]) -> None:
 
 def test_a_read_only_share_or_a_foreign_kernel_is_refused(world: Dict[str, Any]) -> None:
     _seed_signup(world["show_and_sells"], persona="Avery")
-    _refusal(_calendar("Riley", persona="Avery"), "FORBIDDEN")
+    _refusal(_calendar("Riley", persona="Avery"), "NOT_FOUND")
     _seed_signup(world["show_and_sells"], OTHER_EVENT, persona="Devon")
     _seed_slot(world["show_and_sells"], OTHER_EVENT, slot_id="slot-1")
-    _refusal(_calendar("Riley", event_id=OTHER_EVENT, persona="Devon"), "FORBIDDEN")
+    _refusal(_calendar("Riley", event_id=OTHER_EVENT, persona="Devon"), "NOT_FOUND")
     assert _stored_signup(world["show_and_sells"], OTHER_EVENT) is not None
 
 

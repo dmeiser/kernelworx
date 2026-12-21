@@ -424,6 +424,18 @@ def test_the_qr_chain_runs_end_to_end_for_a_unit_admin(desk: Dict[str, Any], s3_
     assert attachment not in remaining, "the delete left the published object in the bucket"
 
 
+_NORMALIZED_NOT_FOUND_MESSAGES = {
+    SHOW_AND_SELL_SALES_FIELD: "Show & Sell not found",
+    CREATE_SALE_FIELD: "Show & Sell not found",
+    CORRECT_SALE_FIELD: "Show & Sell not found",
+    VOID_SALE_FIELD: "Show & Sell not found",
+    WE_OWE_OBLIGATIONS_FIELD: "Unit Campaign not found",
+    WE_OWE_OBLIGATION_FIELD: "We Owe obligation not found",
+    SET_WE_OWE_RESERVATION_FIELD: "We Owe obligation not found",
+    FULFILL_WE_OWE_FIELD: "We Owe obligation not found",
+}
+
+
 @pytest.mark.parametrize(
     "caller,label",
     [(MORGAN, "scout-parent"), (RILEY, "outsider-admin"), (REVOKED, "revoked-admin")],
@@ -436,7 +448,8 @@ def test_a_caller_without_a_grant_is_denied_every_stage4_field(
     world, ids, before = desk["world"], desk["ids"], desk["state"]
 
     denied = assert_is_error(_call(field, _identity(caller), ids, key=f"deny-{label}-{field}"), "NOT_FOUND")
-    assert denied["message"] == "Unit not found", denied["message"]
+    expected_message = _NORMALIZED_NOT_FOUND_MESSAGES.get(field, "Unit not found")
+    assert denied["message"] == expected_message, denied["message"]
     for private in (ids["saleId"], ids["weOweId"], ACTIVE_EVENT):
         assert private not in denied["message"], f"{field} named a private id it refused to answer for"
     assert _state(world) == before, f"{label} was denied but the {field} write still landed"
@@ -450,7 +463,8 @@ def test_a_global_application_admin_without_a_grant_is_denied_every_stage4_field
     identity = {"sub": GLOBAL_ADMIN_SUB, "claims": {"sub": GLOBAL_ADMIN_SUB, "cognito:groups": ["ADMIN"]}}
 
     denied = assert_is_error(_call(field, identity, ids, key=f"deny-admin-{field}"), "NOT_FOUND")
-    assert denied["message"] == "Unit not found", denied["message"]
+    expected_message = _NORMALIZED_NOT_FOUND_MESSAGES.get(field, "Unit not found")
+    assert denied["message"] == expected_message, denied["message"]
     assert _state(world) == before
 
 

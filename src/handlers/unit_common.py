@@ -369,10 +369,19 @@ def _positive_int(payload: Mapping[str, Any], field: str, *, minimum: int = 1) -
     return number
 
 
+def _require_unit_admin_or_not_found(caller_id: str, unit_id: str, message: str) -> Dict[str, Any]:
+    try:
+        return cast(Dict[str, Any], unit_auth.require_unit_admin(caller_id, unit_id))
+    except AppError as refused:
+        if refused.error_code == ErrorCode.NOT_FOUND:
+            raise AppError(ErrorCode.NOT_FOUND, message) from None
+        raise
+
+
 def _campaign_admin_guard(event: Dict[str, Any], caller_id: str, name: str) -> Dict[str, Any]:
     unit_campaign_id = _query_argument(event, name)
     campaign: Dict[str, Any] = dict(unit_campaign_models.load_unit_campaign_or_not_found(unit_campaign_id))
-    unit_auth.require_unit_admin(caller_id, str(campaign["unitId"]))
+    _require_unit_admin_or_not_found(caller_id, str(campaign["unitId"]), "Unit Campaign not found")
     return campaign
 
 
@@ -481,6 +490,7 @@ __all__ = [
     "_require_catalog_product",
     "_require_catalog_products",
     "_require_input",
+    "_require_unit_admin_or_not_found",
     "_resource_id",
     "_unit_from_input",
     "_update_fingerprint",

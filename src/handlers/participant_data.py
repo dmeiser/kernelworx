@@ -167,8 +167,15 @@ def _my_scout_custody(event: Dict[str, Any], caller_id: str) -> List[Dict[str, A
     )
     try:
         unit_auth.require_unit_admin(caller_id, str(campaign["unitId"]))
-    except AppError:
-        require_profile_access(caller_id, profile_id, "READ")
+    except AppError as admin_refused:
+        if admin_refused.error_code != ErrorCode.NOT_FOUND:
+            raise
+        try:
+            require_profile_access(caller_id, profile_id, "READ")
+        except AppError as refused:
+            if refused.error_code in (ErrorCode.FORBIDDEN, ErrorCode.NOT_FOUND):
+                raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found") from None
+            raise
     rows = inventory_models.campaign_custody_rows(
         str(campaign["unitCampaignId"]), profile_id=profile_id, consistent=False
     )
@@ -198,9 +205,14 @@ def _unit_campaign_opportunities(event: Dict[str, Any], caller_id: str) -> Dict[
     unit_campaign_id = str(campaign["unitCampaignId"])
     include_past = bool((event.get("arguments") or {}).get("includePast"))
 
-    eligible = _eligible_scout_ids(caller_id, unit_campaign_id)
+    try:
+        eligible = _eligible_scout_ids(caller_id, unit_campaign_id)
+    except AppError as refused:
+        if refused.error_code in (ErrorCode.FORBIDDEN, ErrorCode.NOT_FOUND):
+            raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found") from None
+        raise
     if not eligible:
-        raise AppError(ErrorCode.NOT_FOUND, "Show & Sell not found")
+        raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found")
 
     active_ids, former_ids = _roster_membership_split(eligible)
     unit = unit_models.load_unit_or_not_found(str(campaign["unitId"]))
@@ -323,21 +335,31 @@ def _my_scout_commitments(event: Dict[str, Any], caller_id: str) -> Dict[str, An
 def _show_and_sell_signup_calendar_data(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
     event_id = _query_argument(event, SHOW_AND_SELL_ID_ARGUMENT)
-    event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
     slot_id = show_and_sell_models.normalize_slot_id(_query_argument(event, "slotId"))
     profile_id = show_and_sell_models.normalize_event_id(
         _query_argument(event, "profileId"), show_and_sell_models.PROFILE_ID_ATTRIBUTE
     )
+    if not caller_id:
+        raise AppError(ErrorCode.UNAUTHORIZED, "A signed-in account is required")
+    event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
     if not unit_auth.is_unit_admin(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE])):
-        require_profile_access(caller_id, profile_id, "WRITE")
+        try:
+            require_profile_access(caller_id, profile_id, "WRITE")
+        except AppError as refused:
+            if refused.error_code in (ErrorCode.FORBIDDEN, ErrorCode.NOT_FOUND):
+                raise AppError(ErrorCode.NOT_FOUND, "Show & Sell not found") from None
+            raise
     signup = show_and_sell_models.read_signup(event_id, slot_id, profile_id)
     if signup is None:
-        raise AppError(ErrorCode.NOT_FOUND, "Show & Sell signup not found")
-    slot_row = show_and_sell_models.load_slot_or_not_found(event_id, slot_id)
-    unit_row = unit_models.load_unit_or_not_found(str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]))
-    campaign_row = unit_campaign_models.load_unit_campaign_or_not_found(
-        str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
-    )
+        raise AppError(ErrorCode.NOT_FOUND, "Show & Sell not found")
+    try:
+        slot_row = show_and_sell_models.load_slot_or_not_found(event_id, slot_id)
+        unit_row = unit_models.load_unit_or_not_found(str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]))
+        campaign_row = unit_campaign_models.load_unit_campaign_or_not_found(
+            str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
+        )
+    except AppError:
+        raise AppError(ErrorCode.NOT_FOUND, "Show & Sell not found") from None
 
     log.info(
         "Show & Sell calendar data read",

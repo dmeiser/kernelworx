@@ -23,6 +23,7 @@ if TYPE_CHECKING:  # pragma: no cover
         _query_argument,
         _replay,
         _require_input,
+        _require_unit_admin_or_not_found,
         _resource_id,
         batch_check_profile_access,
         ensure_catalog_id,
@@ -62,6 +63,7 @@ else:  # pragma: no cover
             _query_argument,
             _replay,
             _require_input,
+            _require_unit_admin_or_not_found,
             _resource_id,
             batch_check_profile_access,
             ensure_catalog_id,
@@ -100,6 +102,7 @@ else:  # pragma: no cover
             _query_argument,
             _replay,
             _require_input,
+            _require_unit_admin_or_not_found,
             _resource_id,
             batch_check_profile_access,
             ensure_catalog_id,
@@ -360,7 +363,7 @@ def _update_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         caller_id=caller_id, operation=UPDATE_UNIT_CAMPAIGN_FIELD, scope=unit_campaign_id, idempotency_key=key
     )
     campaign = unit_campaign_models.load_unit_campaign_or_not_found(unit_campaign_id)
-    unit_auth.require_unit_admin(caller_id, str(campaign["unitId"]))
+    _require_unit_admin_or_not_found(caller_id, str(campaign["unitId"]), "Unit Campaign not found")
     replayed = _replay(
         runner,
         keys,
@@ -633,7 +636,7 @@ def _remove_membership(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         caller_id=caller_id, operation=REMOVE_MEMBERSHIP_FIELD, scope=unit_campaign_id, idempotency_key=key
     )
     campaign = unit_campaign_models.load_unit_campaign_or_not_found(unit_campaign_id)
-    unit_auth.require_unit_admin(caller_id, str(campaign["unitId"]))
+    _require_unit_admin_or_not_found(caller_id, str(campaign["unitId"]), "Unit Campaign not found")
     replayed = _replay(
         runner,
         keys,

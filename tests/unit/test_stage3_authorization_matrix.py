@@ -363,7 +363,7 @@ SWEEP_DENIALS = [
     ("Blake", "DENIAL"),
 ]
 
-_FORBIDDEN_FIELDS = {SIGNUP_SCOUT_FIELD, CANCEL_SIGNUP_FIELD, SIGNUP_CALENDAR_FIELD, MY_COMMITMENTS_FIELD}
+_FORBIDDEN_FIELDS = {SIGNUP_SCOUT_FIELD, CANCEL_SIGNUP_FIELD, MY_COMMITMENTS_FIELD}
 
 SWEEP_FIELDS = sorted(
     {
@@ -461,8 +461,9 @@ def test_a_read_only_share_cannot_mutate_anything_on_the_profile_it_holds(
     world["shares"].put_item(Item=share_item("Devon", "Riley", "READ"))
     before = _snapshot(world)
     calls = _field_calls("Riley", world)
-    for field in (SIGNUP_SCOUT_FIELD, CANCEL_SIGNUP_FIELD, SIGNUP_CALENDAR_FIELD):
+    for field in (SIGNUP_SCOUT_FIELD, CANCEL_SIGNUP_FIELD):
         _refusal(calls[field](), "FORBIDDEN")
+    _refusal(calls[SIGNUP_CALENDAR_FIELD](), "NOT_FOUND")
     assert _snapshot(world) == before
 
 
