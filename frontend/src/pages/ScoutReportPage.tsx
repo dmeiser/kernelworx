@@ -102,12 +102,7 @@ const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: strin
       </Stack>
     );
   return (
-    <ScopeDecision
-      scopes={discovery.scopes}
-      profileId={profileId}
-      unitCampaignId={unitCampaignId}
-      retryScopes={retryScopes}
-    />
+    <ScopeDecision scopes={discovery.scopes} profileId={profileId} unitCampaignId={unitCampaignId} />
   );
 };
 
@@ -192,8 +187,7 @@ const ScopeDecision: React.FC<{
   scopes: readonly ScoutScope[];
   profileId: string | null;
   unitCampaignId: string | null;
-  retryScopes: () => void;
-}> = ({ scopes, profileId, unitCampaignId, retryScopes }) => {
+}> = ({ scopes, profileId, unitCampaignId }) => {
   if (scopes.length === 0) {
     return (
       <ErrorAlert message="This account holds no Scout profile and no shared Scout profile, so there is no Scout report to assemble." />
@@ -205,7 +199,7 @@ const ScopeDecision: React.FC<{
   const subject = chosenSubject(scopes, profileId);
   if (subject === null) return <ScoutPicker scopes={scopes} subjects={subjects} unitCampaignId={unitCampaignId} />;
   return (
-    <ScoutReportBody unitCampaignId={unitCampaignId} profileId={subject} scopes={scopes} retryScopes={retryScopes} />
+    <ScoutReportBody unitCampaignId={unitCampaignId} profileId={subject} scopes={scopes} />
   );
 };
 
@@ -276,8 +270,7 @@ const ScoutReportBody: React.FC<{
   unitCampaignId: string | null;
   profileId: string;
   scopes: readonly ScoutScope[];
-  retryScopes: () => void;
-}> = ({ unitCampaignId, profileId, scopes, retryScopes }) => {
+}> = ({ unitCampaignId, profileId, scopes }) => {
   const client = useApolloClient();
   const own = useMemo(() => scopes.filter((scope) => scope.profileId === profileId), [scopes, profileId]);
   const reads = useMemo(() => readsFor(own, unitCampaignId), [own, unitCampaignId]);
@@ -295,7 +288,6 @@ const ScoutReportBody: React.FC<{
       const creditRows = grouped.credits.map(creditFact);
       const pendingAllocations = grouped.pending.map(pendingFact);
       const custody = await readCustody(client, profileId, own, orderLines, creditRows, unitCampaignId, signal);
-      await verifyVersionPicture(client, reads, walk.versions, { scope, signal });
       const custodyVersions = await verifyCustodySnapshot(
         client,
         profileId,
@@ -306,6 +298,7 @@ const ScoutReportBody: React.FC<{
         custody,
         signal,
       );
+      await verifyVersionPicture(client, reads, walk.versions, { scope, signal });
       return assembleScoutReport(
         scoutInput(
           profileId,
@@ -343,7 +336,7 @@ const ScoutReportBody: React.FC<{
       offered={['csv', 'xlsx', 'print']}
       note={report === undefined ? undefined : <ScoutNotes report={report} />}
       load={screen.state}
-      onRetry={retryScopes}
+      onRetry={screen.reload}
       onCancel={screen.cancel}
       report={report}
       versions={report?.header.sourceVersions}

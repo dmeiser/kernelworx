@@ -249,14 +249,10 @@ async function verifyLiveEventUnchanged(
     'showAndSell',
     signal,
   );
+  // Only the version is compared: SCHEDULED/ACTIVE/ENDED are clock-derived in the backend, so a status flip at an
+  // event boundary bumps no version and is not a data change. Stored transitions (FINALIZED/CANCELLED/REOPENED)
+  // increment the version and are caught by assertVersionMatch.
   assertVersionMatch(`event:${event.showAndSellId}`, event.version, rechecked?.version);
-  if (rechecked !== null && rechecked.status !== event.status) {
-    throw new ReportValidationError(
-      'version-mismatch',
-      `event:${event.showAndSellId}`,
-      `event:${event.showAndSellId} changed status from ${event.status} to ${rechecked.status} while this report was being read. Reload the report.`,
-    );
-  }
 }
 
 async function roundingDrafts(
@@ -275,9 +271,14 @@ async function roundingDrafts(
     'showAndSellFinalizationPreview',
     signal,
   );
-  if (preview !== null) {
-    assertVersionMatch(`event:${showAndSellId}`, expectedEventVersion, preview.eventVersion);
+  if (preview === null) {
+    throw new ReportValidationError(
+      'version-mismatch',
+      `event:${showAndSellId}`,
+      `event:${showAndSellId} disappeared while this report was being read. Reload the report.`,
+    );
   }
+  assertVersionMatch(`event:${showAndSellId}`, expectedEventVersion, preview.eventVersion);
   return (preview?.baseAllocations ?? []).map((row) => ({
     profileId: row.profileId,
     roundingCreditCents: row.roundingCreditCents,
@@ -307,7 +308,7 @@ const EventGate: React.FC<{ unitId: string; unitCampaignId: string; showAndSellI
   showAndSellId,
   campaignName,
 }) => {
-  const { data, loading, error } = useQuery<GqlGetShowAndSellQuery>(GET_SHOW_AND_SELL, {
+  const { data, loading, error, refetch } = useQuery<GqlGetShowAndSellQuery>(GET_SHOW_AND_SELL, {
     variables: { showAndSellId },
     fetchPolicy: 'no-cache',
   });
@@ -320,6 +321,7 @@ const EventGate: React.FC<{ unitId: string; unitCampaignId: string; showAndSellI
       unitCampaignId={unitCampaignId}
       showAndSellId={showAndSellId}
       campaignName={campaignName}
+      refetchEvent={() => refetch()}
     />
   );
 };
@@ -332,6 +334,7 @@ interface EventGateBodyProps {
   unitCampaignId: string;
   showAndSellId: string;
   campaignName: string;
+  refetchEvent: () => Promise<unknown>;
 }
 
 const EventGateBody: React.FC<EventGateBodyProps> = ({
@@ -342,11 +345,20 @@ const EventGateBody: React.FC<EventGateBodyProps> = ({
   unitCampaignId,
   showAndSellId,
   campaignName,
+  refetchEvent,
 }) => {
   if (loading) return <EventLoading />;
   const refusal = eventRefusal(error, event, unitCampaignId, showAndSellId);
   if (event === null || refusal !== null) return <ErrorAlert message={refusal ?? 'This event is not readable.'} />;
-  return <ShowSellReportBody key={event.showAndSellId} unitId={unitId} campaignName={campaignName} event={event} />;
+  return (
+    <ShowSellReportBody
+      key={`${event.showAndSellId}:${String(event.version)}`}
+      unitId={unitId}
+      campaignName={campaignName}
+      event={event}
+      refetchEvent={refetchEvent}
+    />
+  );
 };
 
 const EventLoading: React.FC = () => (
@@ -370,11 +382,12 @@ function eventRefusal(
   return null;
 }
 
-const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event: GqlShowAndSellAdmin }> = ({
-  unitId,
-  campaignName,
-  event,
-}) => {
+const ShowSellReportBody: React.FC<{
+  unitId: string;
+  campaignName: string;
+  event: GqlShowAndSellAdmin;
+  refetchEvent: () => Promise<unknown>;
+}> = ({ unitId, campaignName, event, refetchEvent }) => {
   const client = useApolloClient();
   const [selection, setSelection] = useState(CURRENT);
   const finalizationId = finalizationOf(selection);
@@ -427,13 +440,6 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
           );
         }
         assertVersionMatch(`event:${showAndSellId}`, event.version, freshEvent.version);
-        if (freshEvent.status !== event.status) {
-          throw new ReportValidationError(
-            'version-mismatch',
-            `event:${showAndSellId}`,
-            `event:${showAndSellId} changed status from ${event.status} to ${freshEvent.status} while this report was being read. Reload the report.`,
-          );
-        }
         const roundingCredits = NO_PENDING_PICTURE.includes(freshEvent.status)
           ? []
           : await roundingDrafts(client, showAndSellId, freshEvent.version, signal);
@@ -465,6 +471,16 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
     walkKey: `${showAndSellId}:${selection}`,
     assemble,
   });
+  // A version refusal is usually the gate event snapshot going stale: refetch it first so the retry compares
+  // against the current version (the body remounts on a version change, which reloads against the fresh event),
+  // then reload for row-level mismatches where the event version did not move.
+  const reloadReport = screen.reload;
+  const retryReport = useCallback(() => {
+    void (async () => {
+      await refetchEvent().catch(() => undefined);
+      reloadReport();
+    })();
+  }, [refetchEvent, reloadReport]);
 
   const report = screen.state.report;
   return (
@@ -490,7 +506,7 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
         report === undefined ? undefined : <ReportNote event={event} finalizationId={finalizationId} report={report} />
       }
       load={screen.state}
-      onRetry={screen.reload}
+      onRetry={retryReport}
       onCancel={screen.cancel}
       report={report}
       versions={report?.header.sourceVersions}

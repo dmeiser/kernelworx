@@ -248,6 +248,7 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', [])),
       // Pending read after finalization: empty.
       read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
+      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
       // Pass 2 verification: new credit row appeared!
       read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', roster)),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', [])),
@@ -582,5 +583,114 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
     expect(status.textContent).toMatch(/reload/i);
     expectArtifactsDisabled();
     expect(screen.queryByTestId('sales-table')).toBeNull();
+  });
+
+  it('refuses ShowSellReportPage when the finalization preview disappears for a live event', async () => {
+    const eventRow = {
+      __typename: 'ShowAndSellAdmin',
+      showAndSellId: EVENT_ID,
+      unitId: UNIT_ID,
+      unitCampaignId: CAMPAIGN_ID,
+      locationName: 'Firehouse',
+      address: null,
+      startAt: '2026-03-07T18:00:00Z',
+      endAt: '2026-03-07T21:00:00Z',
+      status: 'ENDED',
+      splitMethod: 'TIME_WORKED',
+      weOweEnabled: true,
+      productIds: ['PROD#corn'],
+      allocations: [],
+      slots: [],
+      version: 4,
+      createdAt: '2026-03-01T15:00:00Z',
+      updatedAt: '2026-03-07T18:00:00Z',
+      createdByAccountId: 'acct-1',
+      updatedByAccountId: 'acct-1',
+      cancelledByAccountId: null,
+      cancelledAt: null,
+      cancellationReason: null,
+    };
+    const mocks = [
+      read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow }),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow }),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [])),
+      read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSales', [])),
+      read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [])),
+      read(GET_SHOW_AND_SELL_FINALIZATION_PREVIEW, { showAndSellId: EVENT_ID }, { showAndSellFinalizationPreview: null }),
+    ];
+
+    render(
+      <MockedProvider mocks={mocks as never}>
+        <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}/show-sell/${EVENT_ID}/report`]}>
+          <Routes>
+            <Route path="/units/:unitId/campaigns/:unitCampaignId/show-sell/:showAndSellId/report" element={<ShowSellReportPage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    const status = await waitFor(() => {
+      const el = screen.getByTestId('report-status');
+      expect(el.textContent ?? '').toMatch(/disappeared while this report was being read/i);
+      return el;
+    });
+    expect(status.textContent).toMatch(/reload/i);
+    expectArtifactsDisabled();
+    expect(screen.queryByTestId('sales-table')).toBeNull();
+  });
+
+  it('does not refuse ShowSellReportPage when only the clock-derived status flips at the same version', async () => {
+    const eventRow = (status: string) => ({
+      __typename: 'ShowAndSellAdmin',
+      showAndSellId: EVENT_ID,
+      unitId: UNIT_ID,
+      unitCampaignId: CAMPAIGN_ID,
+      locationName: 'Firehouse',
+      address: null,
+      startAt: '2026-03-07T18:00:00Z',
+      endAt: '2026-03-07T21:00:00Z',
+      status,
+      splitMethod: 'TIME_WORKED',
+      weOweEnabled: true,
+      productIds: ['PROD#corn'],
+      allocations: [],
+      slots: [],
+      version: 4,
+      createdAt: '2026-03-01T15:00:00Z',
+      updatedAt: '2026-03-07T18:00:00Z',
+      createdByAccountId: 'acct-1',
+      updatedByAccountId: 'acct-1',
+      cancelledByAccountId: null,
+      cancelledAt: null,
+      cancellationReason: null,
+    });
+    const mocks = [
+      read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow('ENDED') }),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow('ENDED') }),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [])),
+      read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSales', [])),
+      read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [])),
+      read(GET_SHOW_AND_SELL_FINALIZATION_PREVIEW, { showAndSellId: EVENT_ID }, { showAndSellFinalizationPreview: { __typename: 'FinalizationPreview', wholePoolCents: 0, unassignedCents: 0, eventVersion: 4, baseAllocations: [], returnLines: [], cashPreview: { __typename: 'FinalizationCashPreview', calculatedExpectedCents: 0 }, issues: [] } }),
+      read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSales', [])),
+      read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [])),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow('ACTIVE') }),
+    ];
+
+    render(
+      <MockedProvider mocks={mocks as never}>
+        <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}/show-sell/${EVENT_ID}/report`]}>
+          <Routes>
+            <Route path="/units/:unitId/campaigns/:unitCampaignId/show-sell/:showAndSellId/report" element={<ShowSellReportPage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
   });
 });

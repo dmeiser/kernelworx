@@ -191,9 +191,9 @@ const SellerReportBody: React.FC<{ unitId: string; unitCampaignId: string; campa
       const [rosterRows, lineRows, creditRows] = walk.reads.map((read) => read.rows);
       const roster = rosterFacts(rosterRows);
       const pending = await pendingFacts(client, unitCampaignId, roster, signal);
-      await verifyVersionPicture(client, reads, walk.versions, { scope: { unitCampaignId }, signal });
       const recheckedPending = await pendingFacts(client, unitCampaignId, roster, signal);
       assertVersionPictureUnchanged(pending.versions, recheckedPending.versions);
+      await verifyVersionPicture(client, reads, walk.versions, { scope: { unitCampaignId }, signal });
       return assembleSellerReport(
         {
           unitCampaignId,
