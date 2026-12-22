@@ -318,22 +318,50 @@ function correctionOutcome(
   return correctionLine(original, draft, catalog, obligations);
 }
 
+function correctionRefusal(
+  drafts: readonly CorrectionLineDraft[],
+  omitted: readonly ExistingLine[],
+  obligations: readonly GqlWeOweObligationFieldsFragment[],
+): string | null {
+  if (drafts.length === 0) return 'A correction needs at least one line.';
+  for (const line of omitted) {
+    const fulfilled = fulfilledQtyOf(line.lineItemId, obligations);
+    if (fulfilled > 0) {
+      return `${line.productNameSnapshot}: ${fulfilled} Kernels are already fulfilled; a correction cannot cancel a We Owe the buyer holds (SALE-M-03-02).`;
+    }
+  }
+  return null;
+}
+
+function correctionLines(
+  existing: readonly ExistingLine[],
+  drafts: readonly CorrectionLineDraft[],
+  catalog: readonly CatalogEntry[],
+  obligations: readonly GqlWeOweObligationFieldsFragment[],
+): { lines: CorrectionPlan['lines'][number][]; kept: Set<string> } | { error: string } {
+  const lines: CorrectionPlan['lines'][number][] = [];
+  const kept = new Set<string>();
+  for (const draft of drafts) {
+    const outcome = correctionOutcome(existing, draft, catalog, obligations);
+    if ('error' in outcome) return { error: outcome.error };
+    if (outcome.line.lineItemId != null) kept.add(outcome.line.lineItemId);
+    lines.push(outcome.line);
+  }
+  return { lines, kept };
+}
+
 export function correctionPlan(
   existing: readonly ExistingLine[],
   drafts: readonly CorrectionLineDraft[],
   catalog: readonly CatalogEntry[],
   obligations: readonly GqlWeOweObligationFieldsFragment[] = [],
 ): CorrectionPlan {
-  const lines: CorrectionPlan['lines'] = [];
-  const kept = new Set<string>();
-  for (const draft of drafts) {
-    const outcome = correctionOutcome(existing, draft, catalog, obligations);
-    if ('error' in outcome) return { lines: [], omitted: [], error: outcome.error };
-    if (outcome.line.lineItemId != null) kept.add(outcome.line.lineItemId);
-    lines.push(outcome.line);
-  }
-  const omitted = existing.filter((line) => !kept.has(line.lineItemId));
-  return { lines, omitted, error: null };
+  const built = correctionLines(existing, drafts, catalog, obligations);
+  if ('error' in built) return { lines: [], omitted: [], error: built.error };
+  const omitted = existing.filter((line) => !built.kept.has(line.lineItemId));
+  const refusal = correctionRefusal(drafts, omitted, obligations);
+  if (refusal !== null) return { lines: [], omitted: [], error: refusal };
+  return { lines: built.lines, omitted, error: null };
 }
 
 export function reservationTargetOf(raw: string, obligation: GqlWeOweObligationFieldsFragment): number | null {
