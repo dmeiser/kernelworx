@@ -846,3 +846,9 @@ function hasWriteShare(shareData: GqlListMySharesQuery | undefined, profileId: s
     (share) => share.profileId === profileId && (share.permissions ?? []).includes('WRITE'),
   );
 }
+
+/* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
+export {
+  readInvite,
+};
+/* eslint-enable react-refresh/only-export-components */

@@ -632,3 +632,10 @@ const ScoutNotes: React.FC<{ report: ScoutReportResult }> = ({ report }) => {
     </Typography>
   );
 };
+
+/* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
+export {
+  custodyScopeRows,
+  custodyOf,
+};
+/* eslint-enable react-refresh/only-export-components */

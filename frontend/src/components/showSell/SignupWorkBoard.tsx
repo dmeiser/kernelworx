@@ -381,3 +381,9 @@ const WorkPreviewAbsent: React.FC = () => (
     </CardContent>
   </Card>
 );
+
+/* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
+export {
+  readCalendarData,
+};
+/* eslint-enable react-refresh/only-export-components */
