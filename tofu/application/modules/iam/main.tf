@@ -857,6 +857,23 @@ data "aws_iam_policy_document" "lambda_show_and_sell_dynamodb" {
     ]
   }
 
+  # Custom Unit payment methods guard each sale with a ConditionCheck on the
+  # payment-method row in tables.units (payment_method_condition_action in
+  # src/utils/sale_payment_models.py), staged inside the sale/correction
+  # TransactWriteItems. DynamoDB authorizes every member action of a
+  # transaction against the target table, so without these grants a sale or
+  # correction using a CUSTOM:<paymentMethodId> method fails with
+  # AccessDeniedException (WORK-658). Scoped to the units base table only:
+  # transactions never target indexes.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [var.dynamodb_table_arns["units"]]
+  }
+
   statement {
     effect  = "Allow"
     actions = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
