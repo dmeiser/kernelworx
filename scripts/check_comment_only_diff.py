@@ -167,7 +167,7 @@ def assess(diff_text: str, *, labels: list[str], body: str) -> Verdict:
         "a blank line, or docs prose.\n\n"
         f"{RULE}\n\n"
         f"Changed files (no code line survives stripping comments):\n{listed}\n\n"
-        "To pass: " + "; or ".join(missing) + ".",
+        "To pass: " + "; and ".join(missing) + ".",
     )
 
 
