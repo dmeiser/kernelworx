@@ -266,7 +266,6 @@ import_ephemeral_resources() {
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_payment_s3" "${lambda_payment_exec_role}:s3-qr-codes"
   import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_account_reporting_basic" "${lambda_account_reporting_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_account_reporting_dynamodb" "${lambda_account_reporting_exec_role}:dynamodb-access"
-  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_account_reporting_s3" "${lambda_account_reporting_exec_role}:s3-reports"
   import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_public_orders_basic" "${lambda_public_orders_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_public_orders_dynamodb" "${lambda_public_orders_exec_role}:dynamodb-access"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_public_orders_s3" "${lambda_public_orders_exec_role}:s3-qr-codes"

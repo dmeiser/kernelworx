@@ -844,7 +844,7 @@ class TestAsyncGetSharedCampaignCatalogIds:
     @pytest.mark.asyncio
     async def test_concurrency_is_capped_and_every_profile_is_processed(self) -> None:
         from src.handlers import list_catalogs_in_use as module
-        from src.handlers.campaign_reporting import _ORDER_QUERY_CONCURRENCY, _PROFILE_BATCH_LIMIT
+        from src.handlers.list_catalogs_in_use import _ORDER_QUERY_CONCURRENCY, _PROFILE_BATCH_LIMIT
 
         profile_count = _PROFILE_BATCH_LIMIT + 25
         cap = _ORDER_QUERY_CONCURRENCY

@@ -5,7 +5,9 @@ from typing import TYPE_CHECKING, Any, Dict, List, Set, Tuple, cast
 import aioboto3
 
 from .admin_operations import _raise_gather_failures
-from .campaign_reporting import _ORDER_QUERY_CONCURRENCY, _PROFILE_BATCH_LIMIT
+
+_PROFILE_BATCH_LIMIT = 100
+_ORDER_QUERY_CONCURRENCY = 10
 
 try:  # pragma: no cover
     from utils.appsync_types import get_caller_id

@@ -118,11 +118,6 @@ locals {
         SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
       }
     }
-    "unit-reporting" = {
-      handler     = "handlers.campaign_reporting.get_unit_report"
-      timeout     = 60
-      memory_size = 512
-    }
     "unit-operations" = {
       handler     = "handlers.unit_operations.handle_unit_operation"
       timeout     = 30
