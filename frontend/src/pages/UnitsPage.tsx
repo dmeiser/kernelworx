@@ -20,8 +20,8 @@ import { createUnitInput, emptyUnitForm, unitFormErrors, type UnitFormValues } f
 import {
   SHOW_SELL_BASE,
   UNIT_PAGE_SIZE,
+  createWriteIntent,
   isDuplicateUnitError,
-  newIdempotencyKey,
   refreshQuery,
   unitDisplayName,
 } from '../lib/units';
@@ -123,6 +123,7 @@ const RedeemInviteCard: React.FC<{ onRedeemed: () => Promise<unknown> }> = ({ on
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [redeemInvite, { loading }] = useMutation(REDEEM_UNIT_INVITE);
+  const intent = React.useRef(createWriteIntent());
 
   const redeem = async () => {
     const inviteCode = code.trim();
@@ -134,8 +135,9 @@ const RedeemInviteCard: React.FC<{ onRedeemed: () => Promise<unknown> }> = ({ on
     setMessage(null);
     try {
       await redeemInvite({
-        variables: { input: { inviteCode, idempotency: { idempotencyKey: newIdempotencyKey() } } },
+        variables: { input: { inviteCode, idempotency: { idempotencyKey: intent.current.keyFor({ inviteCode }) } } },
       });
+      intent.current.reset();
       setCode('');
       setMessage('Invite redeemed. The Unit now appears in your list.');
       await refreshQuery(onRedeemed);
@@ -185,19 +187,24 @@ const CreateUnitDialog: React.FC<{ onClose: () => void; onCreated: () => Promise
   const [formErrors, setFormErrors] = useState<Partial<Record<keyof UnitFormValues, string>>>({});
   const [pendingConfirm, setPendingConfirm] = useState<PendingDuplicate | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [intentKey] = useState(newIdempotencyKey);
   const [createUnit, { loading }] = useMutation(CREATE_UNIT);
 
-  const submit = async (formValues: UnitFormValues, idempotencyKey: string, duplicateConfirmed: boolean) => {
+  const intent = React.useRef(createWriteIntent());
+
+  const submit = async (formValues: UnitFormValues, duplicateConfirmed: boolean) => {
     setError(null);
     try {
-      await createUnit({ variables: { input: createUnitInput(formValues, idempotencyKey, duplicateConfirmed) } });
+      const body = createUnitInput(formValues, '', duplicateConfirmed);
+      await createUnit({
+        variables: { input: { ...body, idempotency: { idempotencyKey: intent.current.keyFor(body) } } },
+      });
+      intent.current.reset();
       setPendingConfirm(null);
       await refreshQuery(onCreated);
       onClose();
     } catch (mutationError) {
       if (isDuplicateUnitError(mutationError)) {
-        setPendingConfirm({ values: formValues, idempotencyKey: newIdempotencyKey() });
+        setPendingConfirm({ values: formValues });
         return;
       }
       setError((mutationError as Error).message || 'Could not create the Unit.');
@@ -210,7 +217,7 @@ const CreateUnitDialog: React.FC<{ onClose: () => void; onCreated: () => Promise
     if (Object.keys(errors).length > 0) {
       throw new Error('Fill in the Unit type, number, city, and state.');
     }
-    await submit(values, intentKey, false);
+    await submit(values, false);
   };
 
   return (
@@ -234,7 +241,7 @@ const CreateUnitDialog: React.FC<{ onClose: () => void; onCreated: () => Promise
         isLoading={loading}
         onClose={() => setPendingConfirm(null)}
         onConfirm={async () => {
-          if (pendingConfirm) await submit(pendingConfirm.values, pendingConfirm.idempotencyKey, true);
+          if (pendingConfirm) await submit(pendingConfirm.values, true);
         }}
       >
         <Typography>
@@ -248,5 +255,4 @@ const CreateUnitDialog: React.FC<{ onClose: () => void; onCreated: () => Promise
 
 interface PendingDuplicate {
   values: UnitFormValues;
-  idempotencyKey: string;
 }

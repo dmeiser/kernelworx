@@ -99,6 +99,7 @@ export const SlotBoard: React.FC<{
     const body = slotInput(event, editing, parsed);
     try {
       await upsertSlot({ variables: { input: withIdempotency(body, intent.current) } });
+      intent.current.reset();
     } catch (mutationError) {
       setError(await reportWriteFailure(mutationError, 'Could not save this slot.', onChanged));
       return;
@@ -115,6 +116,7 @@ export const SlotBoard: React.FC<{
     };
     try {
       await deleteSlot({ variables: { input: withIdempotency(body, intent.current) } });
+      intent.current.reset();
     } catch (mutationError) {
       setError(await reportWriteFailure(mutationError, 'Could not delete this slot.', onChanged));
       return;

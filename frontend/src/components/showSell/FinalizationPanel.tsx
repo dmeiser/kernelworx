@@ -283,7 +283,10 @@ const ApprovalForm: React.FC<{
       'Could not save the rounding draft.',
       (result) => adoptSavedPicture(savedPictureOf(result), expectedVersion),
     );
-    if (outcome === 'ok') onWritten();
+    if (outcome === 'ok') {
+      onWritten();
+      intent.current.reset();
+    }
     if (outcome === 'stale') clearAnswers({ setReturnDrafts, setRoundingDrafts, setCash });
     await reloadAfter(onChanged, refetchPreview);
   };
@@ -321,7 +324,7 @@ const ApprovalForm: React.FC<{
               cash: answer.cash,
               roundingAssignments: answer.roundingAssignments,
               version: { expectedVersion },
-              idempotency: { idempotencyKey: intent.current.keyFor(answer) },
+              idempotency: { idempotencyKey: intent.current.keyFor({ ...answer, showAndSellId: event.showAndSellId }) },
             },
           },
         }),
@@ -330,7 +333,10 @@ const ApprovalForm: React.FC<{
       'Could not finalize this event.',
       (result) => setApproved(approvedVersionOf(result)),
     );
-    if (outcome === 'ok') onWritten();
+    if (outcome === 'ok') {
+      onWritten();
+      intent.current.reset();
+    }
     if (outcome === 'stale') clearAnswers({ setReturnDrafts, setRoundingDrafts, setCash });
     await reloadAfter(onChanged, refetchPreview);
   };
@@ -910,7 +916,10 @@ const ReopenFinalization: React.FC<{
       'Could not reopen this event.',
       (result) => setDone(reopenedVersionOf(result)),
     );
-    if (outcome === 'ok') onWritten();
+    if (outcome === 'ok') {
+      onWritten();
+      intent.current.reset();
+    }
     setReason('');
     setConfirming(false);
     await refreshQuery(onChanged);

@@ -31,7 +31,7 @@ import { ConnectionRestNotice } from './ConnectionRestNotice';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { formatDate } from '../lib/api-utils';
 import { stripPrefix } from '../lib/ids';
-import { UNIT_PAGE_SIZE, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
+import { UNIT_PAGE_SIZE, createWriteIntent, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
 import type {
   GqlListUnitAdminsQuery,
   GqlListUnitInvitesQuery,
@@ -202,13 +202,20 @@ function useAccessMutations(args: AccessMutationArgs) {
   const [createInvite, { loading: creatingInvite }] = useMutation(CREATE_UNIT_INVITE);
   const [revokeInvite] = useMutation(REVOKE_UNIT_INVITE);
   const [revokeGrant] = useMutation(REVOKE_UNIT_ACCESS_GRANT);
+  const intent = React.useRef(createWriteIntent());
 
   const handleCreateInvite = useCallback(async () => {
     setInviteError(null);
     try {
       const result = await createInvite({
-        variables: { input: { unitId, idempotency: { idempotencyKey: newIdempotencyKey() } } },
+        variables: {
+          input: {
+            unitId,
+            idempotency: { idempotencyKey: intent.current.keyFor({ unitId }) },
+          },
+        },
       });
+      intent.current.reset();
       setCreatedCode(readInviteCode(result));
     } catch (mutationError) {
       setInviteError((mutationError as Error).message || 'Could not create an invite.');
@@ -222,9 +229,14 @@ function useAccessMutations(args: AccessMutationArgs) {
     try {
       await revokeInvite({
         variables: {
-          input: { unitId, inviteCode: revokeInviteCode, idempotency: { idempotencyKey: newIdempotencyKey() } },
+          input: {
+            unitId,
+            inviteCode: revokeInviteCode,
+            idempotency: { idempotencyKey: intent.current.keyFor({ unitId, inviteCode: revokeInviteCode }) },
+          },
         },
       });
+      intent.current.reset();
     } catch (mutationError) {
       setActionError((mutationError as Error).message || 'That invite could not be revoked.');
     }

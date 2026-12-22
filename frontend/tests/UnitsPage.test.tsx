@@ -257,6 +257,28 @@ describe('UnitsPage', () => {
     expect(await screen.findByTestId('unit-name-UNIT#pack-3149')).toBeInTheDocument();
   });
 
+  it('ARCH-4: a redeem retried after a dropped refusal replays the same idempotency key', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      listMock(emptyUnitsResult),
+      {
+        request: { query: REDEEM_UNIT_INVITE, variables: redeemInput('ABCD1234EFGH5678') },
+        error: new GraphQLError('Invite not found', { extensions: { errorCode: 'NOT_FOUND' } }),
+      },
+      {
+        request: { query: REDEEM_UNIT_INVITE, variables: redeemInput('ABCD1234EFGH5678') },
+        result: REDEEMED,
+      },
+      listMock(unitsResult),
+    ]);
+    await typeInto('invite-code', 'ABCD1234EFGH5678', user);
+    await user.click(await screen.findByTestId('redeem-invite'));
+    expect(await screen.findByText('Invite not found')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('redeem-invite'));
+    expect(await screen.findByTestId('redeem-success')).toHaveTextContent('Invite redeemed');
+  });
+
   it('asks for a code before calling the server', async () => {
     const user = userEvent.setup();
     renderPage([listMock(emptyUnitsResult)]);

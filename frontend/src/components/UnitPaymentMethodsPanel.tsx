@@ -30,7 +30,14 @@ import { linkIsLive } from '../lib/printQr';
 import { downloadBlob } from '../lib/reportExport';
 import { assertHttpsUrl, S3_FETCH_OPTIONS, uploadToS3 } from '../lib/s3Upload';
 import { isBuiltInMethod } from '../lib/saleDesk';
-import { isPaymentMethodTakenError, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
+import {
+  createWriteIntent,
+  isPaymentMethodTakenError,
+  isStaleVersionError,
+  newIdempotencyKey,
+  refreshQuery,
+} from '../lib/units';
+import type { WriteIntent } from '../lib/units';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ErrorNote } from './ErrorAlert';
 import { FormDialog } from './FormDialog';
@@ -97,8 +104,7 @@ interface UnitPaymentMethodsPanelProps {
   unit: GqlUnit;
 }
 
-type NameDialog =
-  { kind: 'create'; idempotencyKey: string } | { kind: 'rename'; method: GqlUnitPaymentMethod; idempotencyKey: string };
+type NameDialog = { kind: 'create' } | { kind: 'rename'; method: GqlUnitPaymentMethod };
 
 interface PendingWrite {
   kind: 'deactivate' | 'remove-qr';
@@ -141,7 +147,7 @@ export const UnitPaymentMethodsPanel: React.FC<UnitPaymentMethodsPanelProps> = (
 
   const askToRename = useCallback((method: GqlUnitPaymentMethod) => {
     setFormError(null);
-    setNameDialog({ kind: 'rename', method, idempotencyKey: newIdempotencyKey() });
+    setNameDialog({ kind: 'rename', method });
   }, []);
 
   const askToRetire = useCallback((method: GqlUnitPaymentMethod) => {
@@ -207,7 +213,7 @@ export const UnitPaymentMethodsPanel: React.FC<UnitPaymentMethodsPanelProps> = (
           onToggleInactive={setIncludeInactive}
           onCreate={() => {
             setFormError(null);
-            setNameDialog({ kind: 'create', idempotencyKey: newIdempotencyKey() });
+            setNameDialog({ kind: 'create' });
           }}
         />
 
@@ -280,6 +286,7 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
   );
   const [confirmQr] = useMutation(CONFIRM_UNIT_PAYMENT_METHOD_QR_UPLOAD);
   const [deleteQr] = useMutation(DELETE_UNIT_PAYMENT_METHOD_QR_CODE);
+  const intent = React.useRef(createWriteIntent());
 
   const failed = useCallback(
     async (error: unknown, fallback: string): Promise<string> => {
@@ -296,15 +303,17 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
     async (dialog: NameDialog, targetUnitId: string, displayName: string): Promise<string | null> => {
       try {
         if (dialog.kind === 'create')
-          await createMethod({ variables: { input: createInput(dialog, targetUnitId, displayName) } });
-        else await renameMethod({ variables: { input: renameInput(dialog, targetUnitId, displayName) } });
+          await createMethod({ variables: { input: createInput(targetUnitId, displayName, intent.current) } });
+        else
+          await renameMethod({ variables: { input: renameInput(dialog, targetUnitId, displayName, intent.current) } });
+        intent.current.reset();
       } catch (error) {
         return failed(error, 'That payment method could not be saved.');
       }
       await refreshQuery(refetch);
       return null;
     },
-    [createMethod, renameMethod, refetch, failed],
+    [createMethod, renameMethod, refetch, failed, intent],
   );
 
   const runPending = useCallback(
@@ -344,22 +353,24 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
 const STALE_MESSAGE =
   'This payment method changed while you were working. The list has been reloaded — check it and try again.';
 
-function createInput(dialog: NameDialog, unitId: string, displayName: string): Record<string, unknown> {
-  return { unitId, displayName: displayName.trim(), idempotency: { idempotencyKey: dialog.idempotencyKey } };
+function createInput(unitId: string, displayName: string, intent: WriteIntent): Record<string, unknown> {
+  const body = { unitId, displayName: displayName.trim() };
+  return { ...body, idempotency: { idempotencyKey: intent.keyFor(body) } };
 }
 
 function renameInput(
   dialog: Extract<NameDialog, { kind: 'rename' }>,
   unitId: string,
   displayName: string,
+  intent: WriteIntent,
 ): Record<string, unknown> {
-  return {
+  const body = {
     unitId,
     paymentMethodId: dialog.method.paymentMethodId,
     displayName: displayName.trim(),
     version: { expectedVersion: dialog.method.version },
-    idempotency: { idempotencyKey: dialog.idempotencyKey },
   };
+  return { ...body, idempotency: { idempotencyKey: intent.keyFor(body) } };
 }
 
 function versionedInput(unitId: string, write: PendingWrite): Record<string, unknown> {

@@ -48,6 +48,7 @@ export const UnitSettingsPanel: React.FC<UnitSettingsPanelProps> = ({ unit, onSa
       await updateUnit({
         variables: { input: { ...body, idempotency: { idempotencyKey: writeIntent.current.keyFor(body) } } },
       });
+      writeIntent.current.reset();
       setPendingSave(null);
       setSavedMessage('Settings saved.');
       await refreshQuery(onSaved);
