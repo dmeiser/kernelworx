@@ -179,6 +179,29 @@ const defaultOrders = {
   ])],
 };
 
+/**
+ * Fixture records that push the assembled report past the WORK-621 budgets.
+ * Row fixture: enough orders that Order Details' rows (allOrders + 2) exceed
+ * REPORT_MAX_ROWS, so the section renders an OversizeNotice instead of a matrix.
+ * Column fixture: one order spanning 120 distinct products, so both Seller
+ * Report and Order Details columns (products + 3) exceed REPORT_MAX_COLUMNS and
+ * both sections guard.
+ */
+const rowBudgetOrders = {
+  'CAMPAIGN#a-fall': Array.from({ length: 5_001 }, (_, index) =>
+    order(`ORDER#bulk-${String(index)}`, 'PROFILE#profile-a', 'CAMPAIGN#a-fall', `Buyer ${String(index)}`, 10, [
+      line('prod-1', 'Kettle Corn', 1, 10),
+    ]),
+  ),
+};
+const columnBudgetOrders = {
+  'CAMPAIGN#a-fall': [
+    order('ORDER#wide', 'PROFILE#profile-a', 'CAMPAIGN#a-fall', 'Wide Buyer', 1_200,
+      Array.from({ length: 120 }, (_, index) => line(`prod-${String(index)}`, `Product ${String(index)}`, 1, 10)),
+    ),
+  ],
+};
+
 function renderPage(client: ApolloClient) {
   return render(
     <ApolloProvider client={client}>
@@ -473,5 +496,42 @@ describe('CampaignReportsPage browser reports and workbook sanitization', () => 
     }, asked));
     expect(await screen.findByText(/Error loading report:/i)).toHaveTextContent('Backend failed to generate report');
     expect(asked).not.toContain('GetUnitReport');
+  });
+
+  test('guards Order Details against the row budget and surfaces the budget message on export', async () => {
+    const user = userEvent.setup();
+    renderPage(browserClient({
+      profiles: [PROFILES[0]],
+      campaigns: { 'PROFILE#profile-a': [scopedCampaign('PROFILE#profile-a', 'CAMPAIGN#a-fall')] },
+      ordersByCampaign: rowBudgetOrders,
+    }));
+
+    await generate(user);
+    await user.click(screen.getByRole('button', { name: /Order Details/i }));
+    // The guard renders an OversizeNotice instead of the matrix; no table testId.
+    expect(await screen.findByTestId('order-details-oversize')).toBeInTheDocument();
+    expect(screen.queryByTestId('order-details-table')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Export to Excel/i }));
+    // writeLegacyWorkbook refuses with ReportBudgetError; handler shows the export budget message.
+    await waitFor(() => expect(screen.getByText(/too large to export/i)).toBeInTheDocument());
+  });
+
+  test('guards both Seller Report and Order Details against the column budget', async () => {
+    const user = userEvent.setup();
+    renderPage(browserClient({
+      profiles: [PROFILES[0]],
+      campaigns: { 'PROFILE#profile-a': [scopedCampaign('PROFILE#profile-a', 'CAMPAIGN#a-fall')] },
+      ordersByCampaign: columnBudgetOrders,
+    }));
+
+    await generate(user);
+    await user.click(screen.getByRole('button', { name: /Seller Report/i }));
+    expect(await screen.findByTestId('seller-report-oversize')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Order Details/i }));
+    expect(await screen.findByTestId('order-details-oversize')).toBeInTheDocument();
+    // Neither matrix is rendered, so no table cells exist.
+    expect(screen.queryByTestId(/seller-report-cell/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(/order-details-cell/)).not.toBeInTheDocument();
   });
 });

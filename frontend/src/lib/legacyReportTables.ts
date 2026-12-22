@@ -33,6 +33,7 @@
  * cents the load holds exactly once, at the row boundary.
  */
 
+import { assertReportDimensionsWithinBudget } from './reportModel';
 import { sanitizeReportValue } from './reportExport';
 import { keyedTotals } from './legacyReportLoader';
 import {
@@ -355,6 +356,11 @@ export function legacyOrderTableItemCount(summary: LegacyUnitSummary): number {
  */
 export async function writeLegacyWorkbook(facts: LegacyReportTable): Promise<Uint8Array<ArrayBuffer>> {
   const table = legacyRenderedTable(facts, 'workbook');
+  // The sheet XLSX.write emits carries the header row, every data row, and the totals row
+  // at full width, so the budget counts the rows and cells the workbook file holds.
+  const columns = table.header.length;
+  const rows = table.rows.length + 2;
+  assertReportDimensionsWithinBudget({ tableCount: 1, rows, columns, cells: rows * columns }, 'workbook');
   const XLSX = await import('xlsx');
   const workbook = XLSX.utils.book_new();
   const sheet = XLSX.utils.aoa_to_sheet([table.header, ...table.rows, table.totalsRow]);
