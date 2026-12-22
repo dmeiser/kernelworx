@@ -24,7 +24,7 @@ UNITS_ARN = '${var.dynamodb_table_arns["units"]}'
 READ_ACTIONS = {"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"}
 
 
-def _policy_statements() -> list[dict]:
+def _policy_statements():
     doc = load_hcl(IAM_MODULE)
     for entry in doc.get("data", []):
         bodies = entry.get("aws_iam_policy_document")
@@ -33,7 +33,7 @@ def _policy_statements() -> list[dict]:
     raise AssertionError(f"data.aws_iam_policy_document.{POLICY_NAME} is not declared")
 
 
-def _table_keys(statement: dict) -> set[str]:
+def _table_keys(statement):
     return set(re.findall(r'dynamodb_table_arns\["([a-z_]+)"\]', str(statement["resources"]).replace("\\", "")))
 
 
@@ -41,12 +41,10 @@ def test_units_transaction_grant_exists_with_exact_actions_and_scope():
     txn_statements = [
         statement
         for statement in _policy_statements()
-        if "units" in _table_keys(statement)
-        and set(statement["actions"]) & set(UNITS_TXN_ACTIONS)
+        if "units" in _table_keys(statement) and set(statement["actions"]) & set(UNITS_TXN_ACTIONS)
     ]
     assert len(txn_statements) == 1, (
-        "expected exactly one statement granting transaction actions on the units table, "
-        f"got {len(txn_statements)}"
+        f"expected exactly one statement granting transaction actions on the units table, got {len(txn_statements)}"
     )
     (statement,) = txn_statements
     assert list(statement["actions"]) == UNITS_TXN_ACTIONS
