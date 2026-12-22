@@ -37,6 +37,12 @@ MAX_ACTIVE_UNIT_INVITES = 20
 
 MAX_NAME_LENGTH = 100
 MAX_ID_LENGTH = 100
+# AppSync JS resolvers mint orderId/campaignId from a profile UUID plus a 1-128-char
+# safe idempotency key, so they run longer than the other IDs (up to 213/179 chars);
+# the order-fulfillment validators pass these bounds so campaigns created via
+# "Create & join campaign" do not fail ID-length validation.
+MAX_ORDER_ID_LENGTH = 220
+MAX_CAMPAIGN_ID_LENGTH = 180
 MAX_TIMEZONE_LENGTH = 64
 
 

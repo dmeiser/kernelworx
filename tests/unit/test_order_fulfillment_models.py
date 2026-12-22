@@ -320,3 +320,19 @@ def test_the_line_list_is_a_list_of_maps_under_one_attribute() -> None:
     assert attributes["pricePerUnit"] == {"N": "3.50"}
     assert attributes["quantity"] == {"N": "5"}
     assert attributes["fulfilledQuantity"] == {"N": "1"}
+
+
+def test_js_minted_long_campaign_and_order_ids_pass_the_fulfillment_validator() -> None:
+    # AppSync JS create_campaign_fn/create_order_fn mint campaignId/orderId from a
+    # profile UUID plus a 1-128-char safe idempotency key (179/213 chars); the Python
+    # fulfillment validator must accept them so fulfill/reverse do not reject every
+    # campaign created via "Create & join campaign".
+    profile_uuid = "u" * 36  # stand-in for crypto.randomUUID() output
+    safe_key = "k" * 128
+    bare = f"IDEM-{profile_uuid}-{safe_key}"  # 170 chars, carries no "#" segment
+    campaign_id = f"CAMPAIGN#{bare}"  # 179 chars
+    order_id = f"ORDER#{bare}#{profile_uuid}"  # 213 chars
+    item = _fulfillment(order_id=order_id, campaign_id=campaign_id)
+    assert item["pk"] == order_id
+    assert item["orderId"] == order_id
+    assert item["campaignId"] == campaign_id

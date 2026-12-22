@@ -11,7 +11,7 @@ from .dynamodb import tables
 from .errors import AppError, ErrorCode
 from .mutations import wire_key, wire_value
 from .pagination import _call_with_retry, query_all_items, query_all_items_iter
-from .unit_models import MAX_ID_LENGTH, normalize_required_text
+from .unit_models import MAX_ID_LENGTH, MAX_ORDER_ID_LENGTH, normalize_required_text
 
 INVENTORY_PK_PREFIX = "UNIT_CAMPAIGN"
 PRODUCT_SK_PREFIX = "PRODUCT"
@@ -227,8 +227,8 @@ def new_inventory_movement_id() -> str:
     return str(uuid.uuid4())
 
 
-def normalize_inventory_id(value: Any, field: str) -> str:
-    text = normalize_required_text(value, field, MAX_ID_LENGTH)
+def normalize_inventory_id(value: Any, field: str, max_length: int = MAX_ID_LENGTH) -> str:
+    text = normalize_required_text(value, field, max_length)
     if "#" in text:
         if text.startswith("#") or text.endswith("#") or "##" in text:
             raise _invalid(field, "must not contain an empty # segment")
@@ -489,7 +489,13 @@ def _movement_links(
             MOVEMENT_TYPE_ATTRIBUTE,
             f"{kind} movements must name {', '.join(missing)}; §5.8 makes them traceable",
         )
-    return {name: normalize_inventory_id(value, name) for name, value in raw.items() if value is not None}
+    return {
+        name: normalize_inventory_id(
+            value, name, MAX_ORDER_ID_LENGTH if name == ORDER_ID_ATTRIBUTE else MAX_ID_LENGTH
+        )
+        for name, value in raw.items()
+        if value is not None
+    }
 
 
 def build_inventory_movement_item(

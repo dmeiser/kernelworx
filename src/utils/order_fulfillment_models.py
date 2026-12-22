@@ -16,7 +16,7 @@ from .inventory_models import (
 from .mutations import wire_key, wire_value
 from .order_keys import ORDER_ID_PREFIX, ORDER_SORT_KEY_ATTRIBUTE, build_order_sort_key, parse_order_id
 from .pagination import _call_with_retry, query_all_items, query_all_items_iter
-from .unit_models import MAX_ID_LENGTH, normalize_required_text
+from .unit_models import MAX_CAMPAIGN_ID_LENGTH, MAX_ID_LENGTH, MAX_ORDER_ID_LENGTH, normalize_required_text
 
 PK_PREFIX: str = ORDER_ID_PREFIX
 
@@ -105,7 +105,7 @@ def _reversal_link_rule(record_type: str, reversal_of_fulfillment_id: Optional[s
 
 
 def fulfillment_partition_key(order_id: str) -> str:
-    identifier = normalize_inventory_id(order_id, ORDER_ID_ATTRIBUTE)
+    identifier = normalize_inventory_id(order_id, ORDER_ID_ATTRIBUTE, MAX_ORDER_ID_LENGTH)
     if identifier.startswith(f"{PK_PREFIX}#"):
         return identifier
     return f"{PK_PREFIX}#{identifier}"
@@ -160,8 +160,8 @@ def build_fulfillment_item(
         "sk": sort_key,
         ENTITY_TYPE_ATTRIBUTE: FULFILLMENT_ENTITY_TYPE,
         FULFILLMENT_ID_ATTRIBUTE: identifier,
-        ORDER_ID_ATTRIBUTE: normalize_inventory_id(order_id, ORDER_ID_ATTRIBUTE),
-        CAMPAIGN_ID_ATTRIBUTE: normalize_inventory_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE),
+        ORDER_ID_ATTRIBUTE: normalize_inventory_id(order_id, ORDER_ID_ATTRIBUTE, MAX_ORDER_ID_LENGTH),
+        CAMPAIGN_ID_ATTRIBUTE: normalize_inventory_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH),
         PROFILE_ID_ATTRIBUTE: normalize_inventory_id(profile_id, PROFILE_ID_ATTRIBUTE),
         LINE_ITEM_ID_ATTRIBUTE: normalize_inventory_id(line_item_id, LINE_ITEM_ID_ATTRIBUTE),
         PRODUCT_ID_ATTRIBUTE: normalize_inventory_id(product_id, PRODUCT_ID_ATTRIBUTE),
