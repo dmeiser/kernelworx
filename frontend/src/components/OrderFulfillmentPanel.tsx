@@ -614,6 +614,7 @@ const SaleDialog: React.FC<{
               size="small"
               disabled={paymentMethodsLoading || formState.loading}
               onClick={() => void refetchPaymentMethods().catch(() => undefined)}
+              type="button"
             >
               Retry
             </Button>
@@ -835,7 +836,7 @@ const ParticipantBlock: React.FC<{
 
   if (!asked) {
     return (
-      <Button variant="text" onClick={() => setAsked(true)} data-testid="participant-view-toggle">
+      <Button variant="text" onClick={() => setAsked(true)} type="button" data-testid="participant-view-toggle">
         What the Scout sees
       </Button>
     );
@@ -952,6 +953,7 @@ const HistoryRow: React.FC<{
           variant="outlined"
           color="warning"
           onClick={() => onAskReverse(record.fulfillmentId)}
+          type="button"
           data-testid={`reverse-${record.fulfillmentId}`}
         >
           Reverse

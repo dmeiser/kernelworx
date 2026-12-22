@@ -1,5 +1,5 @@
 import React, { useState, type ReactNode } from 'react';
-import { Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material';
+import { Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material';
 import { ErrorNote } from './ErrorAlert';
 
 interface FormDialogProps {
@@ -41,28 +41,35 @@ export const FormDialog: React.FC<FormDialogProps> = (props) => {
   const problem = props.error ?? refusal;
   const dismiss = dismissHandler(setRefusal, props.onDismissError);
 
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    void run();
+  };
+
   return (
     <Dialog open onClose={pending ? undefined : onCancel} maxWidth="sm" fullWidth>
       <DialogTitle>{title}</DialogTitle>
-      <DialogContent>
-        {children}
-        <ErrorNote message={problem} onDismiss={dismiss} sx={{ mt: 2 }} />
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={onCancel} disabled={pending}>
-          Cancel
-        </Button>
-        <Button
-          variant="contained"
-          color={confirmColor}
-          onClick={() => void run()}
-          disabled={pending}
-          startIcon={pending ? <CircularProgress size={16} /> : undefined}
-          data-testid="form-dialog-confirm"
-        >
-          {pending ? 'Working…' : confirmLabel}
-        </Button>
-      </DialogActions>
+      <Box component="form" onSubmit={handleSubmit} noValidate sx={{ pt: 1 }}>
+        <DialogContent>
+          {children}
+          <ErrorNote message={problem} onDismiss={dismiss} sx={{ mt: 2 }} />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={onCancel} disabled={pending} type="button">
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color={confirmColor}
+            type="submit"
+            disabled={pending}
+            startIcon={pending ? <CircularProgress size={16} /> : undefined}
+            data-testid="form-dialog-confirm"
+          >
+            {pending ? 'Working…' : confirmLabel}
+          </Button>
+        </DialogActions>
+      </Box>
     </Dialog>
   );
 };

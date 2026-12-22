@@ -76,7 +76,7 @@ const QRButtonWithModal: React.FC<{ selectedMethod: PaymentMethodOption | null; 
   if (!canViewQR || qrCodeUrl === null) return null;
   return (
     <>
-      <IconButton onClick={() => setQrModalOpen(true)} color="primary" aria-label="View QR code" sx={{ mt: 1 }}>
+      <IconButton onClick={() => setQrModalOpen(true)} color="primary" aria-label="View QR code" type="button" sx={{ mt: 1 }}>
         <QrCodeIcon />
       </IconButton>
       <QRPreviewModal
@@ -259,6 +259,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           disabled={loading || !canRemove}
           color="error"
           aria-label="Remove product"
+          type="button"
           data-testid={testIds.removeLine(index)}
         >
           <DeleteIcon fontSize="small" />
@@ -294,7 +295,7 @@ const LineItemsTable: React.FC<LineItemsTableProps> = ({
     <Paper sx={{ p: 3, mb: 3 }}>
       <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1} mb={2}>
         <Typography variant="h6">Products</Typography>
-        <Button startIcon={<AddIcon />} onClick={onAddItem} disabled={loading} data-testid={testIds.addLine}>
+        <Button startIcon={<AddIcon />} onClick={onAddItem} disabled={loading} type="button" data-testid={testIds.addLine}>
           Add Product
         </Button>
       </Stack>

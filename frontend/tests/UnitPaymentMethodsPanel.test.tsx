@@ -888,6 +888,30 @@ describe('UnitPaymentMethodsPanel', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('Enter in the name field saves the name through the pending guard, exactly as the dialog button does', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      listRead([]),
+      {
+        request: {
+          query: CREATE_UNIT_PAYMENT_METHOD,
+          variables: {
+            input: { unitId: UNIT_ID, displayName: 'Wise', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        result: { data: { createUnitPaymentMethod: customMethod() } },
+      },
+      listRead([customMethod()], false, 2),
+    ]);
+
+    await user.click(await screen.findByTestId('create-payment-method'));
+    await clearAndType('method-name-field', 'Wise', user);
+    await user.keyboard('{Enter}');
+
+    const row = await screen.findByTestId(`method-row-${WISE}`);
+    expect(within(row).getByText('Wise')).toBeInTheDocument();
+  });
+
   it('a refusal in the shape the deployed resolver sends is still read as a version race', async () => {
     const user = userEvent.setup();
     renderPanel([
