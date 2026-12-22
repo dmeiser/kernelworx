@@ -319,6 +319,105 @@ describe('get_membership_guard_for_order_fn: the Unit Admin grant rides the sale
     });
 });
 
+describe('get_membership_guard_for_order_fn: the Unit payment row rides the sale batch (WORK-662)', () => {
+    const ACCOUNT = '11111111-1111-4111-8111-111111111111';
+    const UNIT_CAMPAIGNS_TABLE = '${unit_campaigns_table_name}';
+    const INVENTORY_TABLE = '${inventory_table_name}';
+    const FULFILLMENTS_TABLE = '${order_fulfillments_table_name}';
+    const UNITS_TABLE = '${units_table_name}';
+
+    function ctx(options) {
+        const opts = options || {};
+        const input = {
+            profileId: 'PROFILE#p1',
+            campaignId: 'CAMPAIGN#c1',
+            fulfillmentMode: 'CONSUME_SCOUT_CUSTODY',
+            idempotencyKey: 'sale-1',
+            lineItems: [{ productId: 'PROD#1', quantity: 4 }]
+        };
+        if (Object.hasOwn(opts, 'paymentMethod')) {
+            input.paymentMethod = opts.paymentMethod;
+        }
+        return {
+            args: { input },
+            identity: { claims: { sub: ACCOUNT } },
+            stash: {
+                campaignId: 'CAMPAIGN#c1',
+                profileId: 'PROFILE#p1',
+                campaign: { profileId: 'PROFILE#p1', unitId: 'pack-3149', unitCampaignId: 'uc-pack-3149-fall-2026' },
+                profileWriteAuthorized: opts.noProfileWrite === true ? false : true
+            }
+        };
+    }
+
+    it('adds the Unit payment row key for a custom paymentMethod when the Profile half failed', () => {
+        const requestCtx = ctx({ noProfileWrite: true, paymentMethod: 'Unit Card Reader' });
+        const result = request(requestCtx);
+
+        assert.deepStrictEqual(result.tables[UNITS_TABLE].keys, [
+            { pk: 'UNIT#pack-3149', sk: 'GRANT#' + ACCOUNT },
+            { pk: 'UNIT#pack-3149', sk: 'PAYMENT#unit card reader' }
+        ]);
+        assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, true);
+    });
+
+    it('adds no payment row key for cash or check, which need no validation', () => {
+        for (const paymentMethod of ['Cash', 'check', undefined]) {
+            const requestCtx = ctx({ noProfileWrite: true, paymentMethod });
+            const result = request(requestCtx);
+            assert.deepStrictEqual(result.tables[UNITS_TABLE].keys, [
+                { pk: 'UNIT#pack-3149', sk: 'GRANT#' + ACCOUNT }
+            ]);
+            assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, undefined);
+        }
+    });
+
+    it('adds no payment row key when the Profile half already authorized the sale', () => {
+        const result = request(ctx({ paymentMethod: 'Unit Card Reader' }));
+        assert.ok(!Object.hasOwn(result.tables, UNITS_TABLE));
+    });
+
+    it('splits the units rows into grant and payment row without confusing them', () => {
+        const requestCtx = ctx({ noProfileWrite: true, paymentMethod: 'Unit Card Reader' });
+        request(requestCtx);
+        const grant = { pk: 'UNIT#pack-3149', sk: 'GRANT#' + ACCOUNT, role: 'UNIT_ADMIN' };
+        const paymentRow = { pk: 'UNIT#pack-3149', sk: 'PAYMENT#unit card reader', isActive: true };
+        const answered = response({
+            stash: requestCtx.stash,
+            result: {
+                data: {
+                    [UNIT_CAMPAIGNS_TABLE]: [{ pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026', unitId: 'pack-3149' }],
+                    [INVENTORY_TABLE]: [{ productId: 'PROD#1', withScoutQty: 9, version: 2 }],
+                    [FULFILLMENTS_TABLE]: [],
+                    [UNITS_TABLE]: [paymentRow, grant]
+                }
+            }
+        });
+
+        assert.strictEqual(answered, 'uc-pack-3149-fall-2026');
+        assert.deepStrictEqual(requestCtx.stash.unitAdminGrant, grant);
+        assert.deepStrictEqual(requestCtx.stash.unitPaymentMethodRow, paymentRow);
+    });
+
+    it('stashes a missing payment row as null so validation fails closed', () => {
+        const requestCtx = ctx({ noProfileWrite: true, paymentMethod: 'Ghost Method' });
+        request(requestCtx);
+        response({
+            stash: requestCtx.stash,
+            result: {
+                data: {
+                    [UNIT_CAMPAIGNS_TABLE]: [{ pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026', unitId: 'pack-3149' }],
+                    [INVENTORY_TABLE]: [{ productId: 'PROD#1', withScoutQty: 9, version: 2 }],
+                    [FULFILLMENTS_TABLE]: [],
+                    [UNITS_TABLE]: [{ pk: 'UNIT#pack-3149', sk: 'GRANT#' + ACCOUNT, role: 'UNIT_ADMIN' }]
+                }
+            }
+        });
+
+        assert.strictEqual(requestCtx.stash.unitPaymentMethodRow, null);
+    });
+});
+
 describe('get_membership_guard_for_order_fn response: the sale is authorized at the read step', () => {
     const ACCOUNT = '11111111-1111-4111-8111-111111111111';
     const UNIT_CAMPAIGNS_TABLE = '${unit_campaigns_table_name}';

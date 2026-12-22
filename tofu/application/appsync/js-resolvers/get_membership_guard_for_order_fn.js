@@ -63,7 +63,18 @@ export function request(ctx) {
     if (stash.profileWriteAuthorized !== true) {
         const linkedUnitId = stash.campaign && stash.campaign.unitId != null ? stash.campaign.unitId + '' : null;
         if (linkedUnitId !== null) {
-            tables[unitsTableName] = { keys: [util.dynamodb.toMapValues(unitAdminGrantKey(linkedUnitId, actorId))], consistentRead: true };
+            const unitKeys = [util.dynamodb.toMapValues(unitAdminGrantKey(linkedUnitId, actorId))];
+            // WORK-662: a Unit Admin without profile WRITE must never read the Scout parent's
+            // personal account payment methods, so the Unit's own payment row substitutes for them.
+            const paymentMethod = unitPaymentMethodToLookUp(input);
+            if (paymentMethod !== null) {
+                unitKeys.push(util.dynamodb.toMapValues({
+                    pk: 'UNIT#' + linkedUnitId,
+                    sk: 'PAYMENT#' + paymentMethod.toLowerCase()
+                }));
+                ctx.stash.unitPaymentMethodLookup = true;
+            }
+            tables[unitsTableName] = { keys: unitKeys, consistentRead: true };
         }
     }
 
@@ -80,6 +91,18 @@ export function request(ctx) {
 function guardMarkerKeyFor(actorId, campaignId, idempotencyKey) {
     const keys = markerKeysFor(actorId, campaignId, idempotencyKey);
     return util.dynamodb.toMapValues({ pk: keys.pk, sk: keys.sk });
+}
+
+function unitPaymentMethodToLookUp(input) {
+    const paymentMethod = input && input.paymentMethod != null ? input.paymentMethod + '' : '';
+    if (paymentMethod === '') {
+        return null;
+    }
+    const methodLower = paymentMethod.toLowerCase();
+    if (methodLower === 'cash' || methodLower === 'check') {
+        return null;
+    }
+    return paymentMethod;
 }
 
 // Retry/fail on unprocessedKeys (DynamoDB did not read those keys).
@@ -125,8 +148,13 @@ export function response(ctx) {
         ctx.stash.custodyRows = rowsFor(ctx.result, inventoryTableName);
         const markers = rowsFor(ctx.result, orderFulfillmentsTableName);
         ctx.stash.idempotencyMarker = markers.length > 0 ? markers[0] : null;
-        const grants = rowsFor(ctx.result, unitsTableName);
+        const unitRows = rowsFor(ctx.result, unitsTableName);
+        const grants = unitRows.filter(function (row) { return row && typeof row.sk === 'string' && row.sk.indexOf('GRANT#') === 0; });
         ctx.stash.unitAdminGrant = grants.length > 0 ? grants[0] : null;
+        if (ctx.stash.unitPaymentMethodLookup === true) {
+            const payments = unitRows.filter(function (row) { return row && typeof row.sk === 'string' && row.sk.indexOf('PAYMENT#') === 0; });
+            ctx.stash.unitPaymentMethodRow = payments.length > 0 ? payments[0] : null;
+        }
 
         authorizeCustodySale(ctx.stash, orderOrigin(guard), ctx.stash.custodySaleRead.actorAccountId);
     }

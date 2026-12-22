@@ -144,6 +144,55 @@ describe('validate_payment_method_fn request', () => {
       /INVALID_INPUT: Owner account ID not found in pipeline context/
     );
   });
+
+  it('custody sale without profile WRITE never reads the Scout parent account, even when stash names it (#WORK-662)', () => {
+    const ctx = {
+      args: { input: { paymentMethod: 'Unit Card Reader' } },
+      stash: {
+        profileOwner: 'parent-account-999',
+        custodySaleRead: { unitCampaignId: 'uc-1', profileId: 'PROFILE#p1', idempotencyKey: 'sale-1' },
+        profileWriteAuthorized: false
+      }
+    };
+    const req = request(ctx);
+    assert.strictEqual(ctx.stash.unitPaymentMethodToValidate, 'Unit Card Reader');
+    assert.strictEqual(ctx.stash.paymentMethodToValidate, undefined);
+    assert.deepStrictEqual(req, {
+      operation: 'GetItem',
+      key: { accountId: 'NOOP' }
+    });
+  });
+
+  it('custody sale with profile WRITE still reads the owner account (#WORK-662)', () => {
+    const ctx = {
+      args: { input: { paymentMethod: 'Venmo' } },
+      stash: {
+        profileOwner: 'user-123',
+        custodySaleRead: { unitCampaignId: 'uc-1', profileId: 'PROFILE#p1', idempotencyKey: 'sale-1' },
+        profileWriteAuthorized: true
+      }
+    };
+    const req = request(ctx);
+    assert.strictEqual(ctx.stash.unitPaymentMethodToValidate, undefined);
+    assert.deepStrictEqual(req, {
+      operation: 'GetItem',
+      key: { accountId: 'ACCOUNT#user-123' },
+      consistentRead: true
+    });
+  });
+
+  it('non-custody order without stash profile WRITE falls through to the owner-account read (#WORK-662)', () => {
+    const ctx = {
+      args: { input: { paymentMethod: 'Venmo' } },
+      stash: { profileOwner: 'user-123' }
+    };
+    const req = request(ctx);
+    assert.deepStrictEqual(req, {
+      operation: 'GetItem',
+      key: { accountId: 'ACCOUNT#user-123' },
+      consistentRead: true
+    });
+  });
 });
 
 describe('validate_payment_method_fn response', () => {
@@ -234,6 +283,61 @@ describe('validate_payment_method_fn response', () => {
     assert.throws(
       () => response(ctx),
       /INVALID_INPUT: Payment method 'Venmo' does not exist for this account/
+    );
+  });
+
+  it('custody sale accepts an active Unit payment method without consulting the parent account (#WORK-662)', () => {
+    const ctx = {
+      stash: {
+        unitPaymentMethodToValidate: 'Unit Card Reader',
+        unitPaymentMethodRow: { pk: 'UNIT#pack-1', sk: 'PAYMENT#unit card reader', isActive: true }
+      },
+      result: null,
+      prev: { result: { orderId: 'ord-662' } }
+    };
+    const res = response(ctx);
+    assert.deepStrictEqual(res, { orderId: 'ord-662' });
+  });
+
+  it('custody sale rejects a name the Unit has no payment row for, with no parent-account wording (#WORK-662)', () => {
+    const ctx = {
+      stash: {
+        unitPaymentMethodToValidate: 'Parents Private Method',
+        unitPaymentMethodRow: null
+      },
+      result: null,
+      prev: { result: { orderId: 'ord-662' } }
+    };
+    assert.throws(
+      () => response(ctx),
+      /INVALID_INPUT: Payment method 'Parents Private Method' is not an available payment method for this Unit/
+    );
+  });
+
+  it('custody sale fails closed when the guard stashed no payment row at all (#WORK-662)', () => {
+    const ctx = {
+      stash: { unitPaymentMethodToValidate: 'Venmo' },
+      result: null,
+      prev: { result: { orderId: 'ord-662' } }
+    };
+    assert.throws(
+      () => response(ctx),
+      /INVALID_INPUT: Payment method 'Venmo' is not an available payment method for this Unit/
+    );
+  });
+
+  it('custody sale rejects a deactivated Unit payment method (#WORK-662)', () => {
+    const ctx = {
+      stash: {
+        unitPaymentMethodToValidate: 'Old Method',
+        unitPaymentMethodRow: { pk: 'UNIT#pack-1', sk: 'PAYMENT#old method', isActive: false }
+      },
+      result: null,
+      prev: { result: { orderId: 'ord-662' } }
+    };
+    assert.throws(
+      () => response(ctx),
+      /INVALID_INPUT: Payment method 'Old Method' is not an available payment method for this Unit/
     );
   });
 });

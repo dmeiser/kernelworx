@@ -34,6 +34,16 @@ export function request(ctx) {
     };
   }
 
+  // WORK-662: a custody sale authorized by Unit Admin grant (not profile WRITE) validates
+  // against the Unit's payment methods, never the Scout parent's personal account.
+  if (ctx.stash.custodySaleRead != null && ctx.stash.profileWriteAuthorized !== true) {
+    ctx.stash.unitPaymentMethodToValidate = paymentMethod;
+    return {
+      operation: 'GetItem',
+      key: util.dynamodb.toMapValues({ accountId: 'NOOP' })
+    };
+  }
+
   const rawOwner = ctx.stash.profileOwner ||
     (ctx.stash.profile && ctx.stash.profile.ownerAccountId) ||
     ctx.stash.ownerAccountId;
@@ -59,6 +69,14 @@ export function response(ctx) {
 
   if (ctx.error) {
     util.error(ctx.error.message, ctx.error.type);
+  }
+
+  if (ctx.stash && ctx.stash.unitPaymentMethodToValidate != null) {
+    const row = ctx.stash.unitPaymentMethodRow;
+    if (!row || row.isActive === false) {
+      util.error("Payment method '" + ctx.stash.unitPaymentMethodToValidate + "' is not an available payment method for this Unit", 'INVALID_INPUT');
+    }
+    return ctx.prev ? ctx.prev.result : null;
   }
 
   if (!ctx.result) {
