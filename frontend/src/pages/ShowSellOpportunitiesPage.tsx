@@ -363,11 +363,12 @@ async function readInvite(
   slotId: string,
   profileId: string,
 ): Promise<NonNullable<GqlGetSignupCalendarDataQuery['showAndSellSignupCalendarData']>> {
-  const { data } = await client.query<GqlGetSignupCalendarDataQuery>({
+  const { data, error } = await client.query<GqlGetSignupCalendarDataQuery>({
     query: GET_SIGNUP_CALENDAR_DATA,
     variables: { showAndSellId, slotId, profileId },
     fetchPolicy: 'network-only',
   });
+  if (error) throw error;
   const invite = data?.showAndSellSignupCalendarData;
   if (!invite) throw new Error('The server answered no calendar data for this place.');
   return invite;

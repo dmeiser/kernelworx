@@ -231,6 +231,7 @@ async function readRecord<T>(
     query,
     variables: variables as OperationVariables,
     fetchPolicy: 'no-cache',
+    errorPolicy: 'none',
     context: abortContext(signal),
   });
   if (signal.aborted) throw new Error('The report was cancelled.');

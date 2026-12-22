@@ -47,6 +47,7 @@ async function isCampaignReadable(client: ApolloClient, campaignId: string, sign
     fetchPolicy: 'no-cache',
     context: abortContext(signal),
   });
+  if (result.error) throw result.error;
   return Boolean(result.data?.getCampaign?.campaignId);
 }
 
@@ -92,5 +93,6 @@ async function isProfileReadable(client: ApolloClient, profileId: string, signal
     fetchPolicy: 'no-cache',
     context: abortContext(signal),
   });
+  if (result.error) throw result.error;
   return Boolean(result.data?.getProfile?.profileId);
 }
