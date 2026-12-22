@@ -1,6 +1,6 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { GraphQLError } from 'graphql';
@@ -858,7 +858,7 @@ describe('UnitPaymentMethodsPanel', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('Enter in the name field saves the name exactly as the dialog button does', async () => {
+  it('a second confirm click or Enter during a pending name save fires no duplicate write', async () => {
     const user = userEvent.setup();
     renderPanel([
       listRead([]),
@@ -870,16 +870,22 @@ describe('UnitPaymentMethodsPanel', () => {
           },
         },
         result: { data: { createUnitPaymentMethod: customMethod() } },
+        delay: Infinity,
       },
-      listRead([customMethod()], false, 2),
     ]);
 
     await user.click(await screen.findByTestId('create-payment-method'));
-    await clearAndType('method-name-field', 'Wise', user);
+    await typeInto('method-name-field', 'Wise', user);
+    await user.click(screen.getByRole('button', { name: 'Add method' }));
+
+    const working = await screen.findByRole('button', { name: /Working/i });
+    expect(working).toBeDisabled();
+
+    fireEvent.click(working);
     await user.keyboard('{Enter}');
 
-    const row = await screen.findByTestId(`method-row-${WISE}`);
-    expect(within(row).getByText('Wise')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Working/i })).toBeDisabled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('a refusal in the shape the deployed resolver sends is still read as a version race', async () => {
