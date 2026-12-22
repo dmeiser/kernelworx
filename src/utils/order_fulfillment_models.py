@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from decimal import Decimal
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from .dynamodb import tables
 from .errors import AppError, ErrorCode
@@ -15,7 +15,7 @@ from .inventory_models import (
 )
 from .mutations import wire_key, wire_value
 from .order_keys import ORDER_ID_PREFIX, ORDER_SORT_KEY_ATTRIBUTE, build_order_sort_key, parse_order_id
-from .pagination import query_all_items
+from .pagination import _call_with_retry, query_all_items, query_all_items_iter
 from .unit_models import MAX_ID_LENGTH, normalize_required_text
 
 PK_PREFIX: str = ORDER_ID_PREFIX
@@ -319,6 +319,37 @@ def find_fulfillment(order_id: Any, fulfillment_id: Any) -> Optional[Dict[str, A
     return None
 
 
+ORDER_ID_INDEX = "orderId-index"
+UNIT_CAMPAIGN_ORDER_SORT_KEY_INDEX = "unitCampaignId-orderSortKey-index"
+
+
+def _query_orders_with_retry(kwargs: Dict[str, Any], label: str) -> Dict[str, Any]:
+    def _run(**query_kwargs: Any) -> Dict[str, Any]:
+        return dict(tables.orders.query(**query_kwargs))
+
+    return _call_with_retry(_run, kwargs, label)
+
+
+def lookup_order_by_id(order_id: str) -> Optional[Dict[str, Any]]:
+    """Fetch an Order by ID via primary key, falling back to ``orderId-index`` for legacy IDs."""
+    key = order_row_key(order_id)
+    if key is not None:
+        item = tables.orders.get_item(Key=key, ConsistentRead=True).get("Item")
+        return item if isinstance(item, dict) else None
+    response = _query_orders_with_retry(
+        {
+            "IndexName": ORDER_ID_INDEX,
+            "KeyConditionExpression": "#orderId = :orderId",
+            "ExpressionAttributeNames": {"#orderId": ORDER_ID_ATTRIBUTE},
+            "ExpressionAttributeValues": {":orderId": order_id},
+            "Limit": 1,
+        },
+        "orderId-index query",
+    )
+    items = response.get("Items") or []
+    return items[0] if items else None
+
+
 def scout_campaign_order_rows(campaign_id: str) -> List[Dict[str, Any]]:
     return list(
         query_all_items(
@@ -331,6 +362,90 @@ def scout_campaign_order_rows(campaign_id: str) -> List[Dict[str, Any]]:
             },
         )
     )
+
+
+def scout_campaign_has_unindexed_joined_orders(
+    campaign_id: str,
+    unit_campaign_id: str,
+) -> bool:
+    """Return True if a Scout Campaign holds any joined Order for ``unit_campaign_id`` lacking ``orderSortKey``."""
+    query_kwargs: Dict[str, Any] = {
+        "KeyConditionExpression": "#campaignId = :campaignId",
+        "FilterExpression": "#unitCampaignId = :unitCampaignId AND attribute_not_exists(#orderSortKey)",
+        "ExpressionAttributeNames": {
+            "#campaignId": CAMPAIGN_ID_ATTRIBUTE,
+            "#unitCampaignId": UNIT_CAMPAIGN_ID_ATTRIBUTE,
+            "#orderSortKey": ORDER_SORT_KEY_ATTRIBUTE,
+        },
+        "ExpressionAttributeValues": {
+            ":campaignId": campaign_id,
+            ":unitCampaignId": unit_campaign_id,
+        },
+        "Select": "COUNT",
+        "ConsistentRead": True,
+    }
+    while True:
+        response = _query_orders_with_retry(query_kwargs, "orders count query")
+        if int(response.get("Count") or 0) > 0:
+            return True
+        last_evaluated_key = response.get("LastEvaluatedKey")
+        if last_evaluated_key is None:
+            return False
+        query_kwargs["ExclusiveStartKey"] = last_evaluated_key
+
+
+def iter_unit_campaign_order_rows(
+    unit_campaign_id: str,
+    *,
+    lower_sort_key: Optional[str] = None,
+    upper_sort_key: Optional[str] = None,
+    campaign_id: Optional[str] = None,
+    profile_id: Optional[str] = None,
+    page_size: Optional[int] = None,
+) -> Iterable[Dict[str, Any]]:
+    """Yield a Unit Campaign's Orders from newest to oldest via its orderSortKey GSI.
+
+    Uses ``query_all_items_iter`` so callers that stop once a report page is full
+    do not request or evaluate subsequent DynamoDB pages.
+    """
+    names: Dict[str, str] = {"#unitCampaignId": UNIT_CAMPAIGN_ID_ATTRIBUTE}
+    values: Dict[str, Any] = {":unitCampaignId": unit_campaign_id}
+    key_conditions = ["#unitCampaignId = :unitCampaignId"]
+    if lower_sort_key is not None and upper_sort_key is not None:
+        names["#orderSortKey"] = ORDER_SORT_KEY_ATTRIBUTE
+        values[":lowerSortKey"] = lower_sort_key
+        values[":upperSortKey"] = upper_sort_key
+        key_conditions.append("#orderSortKey BETWEEN :lowerSortKey AND :upperSortKey")
+    elif lower_sort_key is not None:
+        names["#orderSortKey"] = ORDER_SORT_KEY_ATTRIBUTE
+        values[":lowerSortKey"] = lower_sort_key
+        key_conditions.append("#orderSortKey >= :lowerSortKey")
+    elif upper_sort_key is not None:
+        names["#orderSortKey"] = ORDER_SORT_KEY_ATTRIBUTE
+        values[":upperSortKey"] = upper_sort_key
+        key_conditions.append("#orderSortKey <= :upperSortKey")
+
+    query_kwargs: Dict[str, Any] = {
+        "IndexName": UNIT_CAMPAIGN_ORDER_SORT_KEY_INDEX,
+        "KeyConditionExpression": " AND ".join(key_conditions),
+        "ScanIndexForward": False,
+    }
+    filters: List[str] = []
+    if campaign_id is not None:
+        names["#campaignId"] = CAMPAIGN_ID_ATTRIBUTE
+        values[":campaignId"] = campaign_id
+        filters.append("#campaignId = :campaignId")
+    if profile_id is not None:
+        names["#profileId"] = PROFILE_ID_ATTRIBUTE
+        values[":profileId"] = profile_id
+        filters.append("#profileId = :profileId")
+    if filters:
+        query_kwargs["FilterExpression"] = " AND ".join(filters)
+    if page_size is not None:
+        query_kwargs["Limit"] = page_size
+    query_kwargs["ExpressionAttributeNames"] = names
+    query_kwargs["ExpressionAttributeValues"] = values
+    yield from query_all_items_iter(tables.orders, query_kwargs)
 
 
 def wire_line_item_value(value: Any) -> Dict[str, Any]:
