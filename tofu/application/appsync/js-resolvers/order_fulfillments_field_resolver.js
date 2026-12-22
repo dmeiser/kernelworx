@@ -1,6 +1,7 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
+const FIELD_NAME = 'Order.fulfillments';
 const MAX_PAGE_LIMIT = 100;
 const DEFAULT_PAGE_LIMIT = 50;
 const CURSOR_MAX_LENGTH = 512;
@@ -10,6 +11,8 @@ const HIDDEN_ADMIN_FIELDS = ['actorAccountId', 'inventoryMovementId', 'pk', 'sk'
 export function request(ctx) {
     const pk = normalizeIdOrPrefix(ctx.source.orderId, 'ORDER#');
     const page = ctx.args && ctx.args.page ? ctx.args.page : null;
+    // Validates page.limit before the data source read; the Query is intentionally
+    // unbounded and pagination windows in response(), so the returned limit is unused here.
     pageLimit(page);
 
     const queryRequest = {
@@ -37,9 +40,17 @@ export function response(ctx) {
     const offset = pageOffset(pk, page);
 
     const result = ctx.result || {};
+    // AppSync does not auto-paginate the DynamoDB source; a returned nextToken means the
+    // partition exceeded one 1MB Query and this in-memory sort would silently drop later
+    // rows, so fail loudly instead (mirrors query_my_shares_fn.js).
+    if (result.nextToken) {
+        util.error('order fulfillment history is too large to resolve in a single query', 'DynamoDB:PageLimitExceeded');
+    }
     const items = Array.isArray(result.items) ? result.items : [];
     const rows = chronological(items).map(toParticipantRow);
 
+    // Offset cursor matches paginate_page in inventory_operations.py but is not stable
+    // under concurrent writes: rows appended before the offset shift the window across pages.
     const window = rows.slice(offset, offset + limit);
     const hasNextPage = offset + window.length < rows.length;
     const endCursor = hasNextPage ? encodeCursor(pk, offset + window.length) : null;
@@ -54,11 +65,11 @@ export function response(ctx) {
 }
 
 function pageLimit(page) {
-    if (page == null) {
+    if (page === null || page === undefined) {
         return DEFAULT_PAGE_LIMIT;
     }
     const raw = page.limit;
-    if (raw == null) {
+    if (raw === null || raw === undefined) {
         return DEFAULT_PAGE_LIMIT;
     }
     if (typeof raw !== 'number' || !isFinite(raw) || raw !== Math.floor(raw)) {
@@ -71,17 +82,19 @@ function pageLimit(page) {
 }
 
 function pageOffset(pk, page) {
-    if (page == null) {
+    if (page === null || page === undefined) {
         return 0;
     }
     const raw = page.cursor;
-    if (raw == null) {
+    if (raw === null || raw === undefined) {
         return 0;
     }
     if (typeof raw !== 'string' || raw === '' || raw.length > CURSOR_MAX_LENGTH) {
         util.error('page.cursor is not a valid cursor', 'INVALID_INPUT');
     }
-    const scope = cursorScope(pk);
+    // A trailing '#' separator disambiguates the scope from order IDs that share a prefix,
+    // so a foreign cursor can't pass startsWith and parse a mangled offset.
+    const scope = cursorScope(pk) + '#';
     if (!raw.startsWith(scope)) {
         util.error('page.cursor was issued for a different request', 'INVALID_INPUT');
     }
@@ -101,11 +114,11 @@ function pageOffset(pk, page) {
 }
 
 function cursorScope(pk) {
-    return 'Order.fulfillments#' + pk;
+    return FIELD_NAME + '#' + pk;
 }
 
 function encodeCursor(pk, offset) {
-    return cursorScope(pk) + offset + '';
+    return cursorScope(pk) + '#' + offset;
 }
 
 // Composite string key avoids .sort() comparator rejected by APPSYNC_JS (ADR-0007).
@@ -113,7 +126,9 @@ function chronological(items) {
     const keyed = [];
     const byKey = {};
     for (const item of items) {
-        const key = (item.createdAt == null ? '' : item.createdAt + '') + '|' + (item.fulfillmentId == null ? '' : item.fulfillmentId + '');
+        const createdAt = item.createdAt === null || item.createdAt === undefined ? '' : item.createdAt + '';
+        const fulfillmentId = item.fulfillmentId === null || item.fulfillmentId === undefined ? '' : item.fulfillmentId + '';
+        const key = createdAt + '|' + fulfillmentId;
         keyed.push(key);
         if (byKey[key] === undefined) {
             byKey[key] = [];

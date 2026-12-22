@@ -140,6 +140,13 @@ describe('order_fulfillments_field_resolver response', () => {
             /DynamoDB:ValidationException: boom/,
         );
     });
+
+    it('raises instead of silently truncating when the partition exceeds one DynamoDB page (nextToken)', () => {
+        assert.throws(
+            () => response({ source: { orderId: 'ORDER#c#u' }, result: { items: [adminRow], nextToken: 'more-pages' } }),
+            /DynamoDB:PageLimitExceeded: order fulfillment history is too large to resolve in a single query/,
+        );
+    });
 });
 
 describe('order_fulfillments_field_resolver response: consistent global (createdAt, fulfillmentId) order', () => {
@@ -268,6 +275,36 @@ describe('order_fulfillments_field_resolver response: consistent global (created
         assert.deepStrictEqual(second.items.map(function (row) { return row.fulfillmentId; }), ['ful-3']);
         assert.strictEqual(second.pageInfo.hasNextPage, false);
         assert.strictEqual(second.pageInfo.endCursor, null);
+    });
+
+    it('rejects a cursor for an order ID that merely extends the current one (prefix collision)', () => {
+        assert.throws(
+            () => response({
+                source: { orderId: 'ORDER#ABC' },
+                args: { page: { cursor: 'Order.fulfillments#ORDER#ABC1#5' } },
+                result: { items: [] },
+            }),
+            /INVALID_INPUT: page\.cursor was issued for a different request/,
+        );
+    });
+
+    it('round-trips a same-order cursor past an order ID that shares its prefix', () => {
+        const rows = [];
+        for (let i = 0; i < 20; i++) {
+            const minute = i < 10 ? '0' + i : '' + i;
+            rows.push(record('fulfillment-' + i, '2026-11-01T10:' + minute + ':00+00:00', 'FULFILL'));
+        }
+
+        const page = response({
+            source: { orderId: 'ORDER#ABC' },
+            args: { page: { limit: 5, cursor: 'Order.fulfillments#ORDER#ABC#15' } },
+            result: { items: rows },
+        });
+
+        assert.deepStrictEqual(page.items.map(function (row) { return row.fulfillmentId; }), [
+            'fulfillment-15', 'fulfillment-16', 'fulfillment-17', 'fulfillment-18', 'fulfillment-19',
+        ]);
+        assert.strictEqual(page.pageInfo.hasNextPage, false);
     });
 
     it('ignores a raw lastEvaluatedKey, which is not the contract, rather than inventing a cursor', () => {
