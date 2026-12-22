@@ -490,9 +490,7 @@ def _movement_links(
             f"{kind} movements must name {', '.join(missing)}; §5.8 makes them traceable",
         )
     return {
-        name: normalize_inventory_id(
-            value, name, MAX_ORDER_ID_LENGTH if name == ORDER_ID_ATTRIBUTE else MAX_ID_LENGTH
-        )
+        name: normalize_inventory_id(value, name, MAX_ORDER_ID_LENGTH if name == ORDER_ID_ATTRIBUTE else MAX_ID_LENGTH)
         for name, value in raw.items()
         if value is not None
     }
