@@ -215,8 +215,8 @@ fixture rows. Nothing in CI runs it, and no workflow holds its passwords.
 
 ### The identities are standing fixtures, and they are not provisioned here
 
-The journey signs in as four fixture accounts that already exist on the dev pool
-(`us-east-1_sDiuCOarb`):
+The fixture script provisions **five** fixture accounts on the dev pool
+(`us-east-1_sDiuCOarb`); this journey signs in as four of them:
 
 | Persona | Username | `show-sell-preview` | Role in the journey |
 | --- | --- | --- | --- |
@@ -226,12 +226,14 @@ The journey signs in as four fixture accounts that already exist on the dev pool
 | `outside` | `qa-show-sell-outside@dev.kernelworx.app` | **no** | reaches both routes with no group, and carries the no-grant refusal probe |
 
 `scripts/qa_fixture.py` is the **only** thing that creates, refreshes, or deletes
-those identities and their group membership — it lands with WORK-201. The four
+those identities and their group membership — it lands with WORK-201. The five
 accounts exist on the dev pool; this harness only reads what the environment
 gives it. It never calls a Cognito admin API and holds no AWS
 credentials — that is structural, not a style choice: a second script provisioning
 the same accounts is how the dev pool accumulated eighteen app clients named
-`KernelWorx-Web`, only one of which allows `USER_PASSWORD_AUTH`.
+`KernelWorx-Web`, only one of which allows `USER_PASSWORD_AUTH`. The fifth identity,
+`qa-show-sell-api@dev.kernelworx.app`, is the Stage 6 security lane's API identity
+(a share target for authorization probes) and is not a participant in this journey.
 
 No persona needs the group. Since the wave-7 reveal (WORK-183),
 `frontend/src/ShowSellRoutes.tsx` gates nothing: every signed-in account opens
@@ -256,6 +258,7 @@ precondition of step 2. WORK-183 removed the gate and the precondition with it;
 | `TEST_QA_SHOW_SELL_ADMIN2_EMAIL`, `TEST_QA_SHOW_SELL_ADMIN2_PASSWORD` | the `admin2` persona |
 | `TEST_QA_SHOW_SELL_SCOUT_EMAIL`, `TEST_QA_SHOW_SELL_SCOUT_PASSWORD` | the `scout` persona |
 | `TEST_QA_SHOW_SELL_OUTSIDE_EMAIL`, `TEST_QA_SHOW_SELL_OUTSIDE_PASSWORD` | the `outside` persona |
+| `TEST_QA_SHOW_SELL_API_EMAIL`, `TEST_QA_SHOW_SELL_API_PASSWORD` | the `api` identity — consumed by the Stage 6 security lane, not by this journey |
 | `TEST_USER_POOL_CLIENT_ID` | the app client to sign in as (`USER_PASSWORD_AUTH` must be enabled on it). Required — the run never looks the client up by name |
 | `TEST_QA_SHOW_SELL_BASE_URL` | the deployed app the journey drives. `target_origin` publishes it into `E2E_BASE_URL`, which is the variable the page objects actually navigate; `E2E_BASE_URL` on its own works too, and this key wins when both are set |
 | `TEST_USER_POOL_ID` | recorded in the evidence only; nothing signs in with it |
@@ -269,7 +272,7 @@ password, and none is ever taken from a command line.
 ### Run it
 
 The QA runtime is the single source of these variables: the platform writes the
-eight identity pairs, the base URL, and the app client id into every QA run. For
+ten identity pairs, the base URL, and the app client id into every QA run. For
 that path the command is the whole recipe — nothing to find, nothing to source:
 
 ```bash
@@ -312,8 +315,8 @@ uv run pytest tests/e2e/test_smoke_show_sell.py -v
 ```
 
 Either way the run needs three things and stops naming the key when one is
-missing: the eight `TEST_QA_SHOW_SELL_*` identity values, a base URL, and
-`TEST_USER_POOL_CLIENT_ID`. The fixture file carries the first two — its nine keys
+missing: the ten `TEST_QA_SHOW_SELL_*` identity values, a base URL, and
+`TEST_USER_POOL_CLIENT_ID`. The fixture file carries the first two — its eleven keys
 include `TEST_QA_SHOW_SELL_BASE_URL` — and the client id is the one id
 `uv run python scripts/qa_fixture.py up` prints in its sign-in proof. Nothing in
 that list is a repository secret, and nothing needs AWS credentials to run the
@@ -417,7 +420,7 @@ SS_DATA_ID=stage2-1118013 uv run pytest tests/e2e/test_smoke_show_sell_stage2.py
 | `SS_DATA_ID` | the lane's `DATA_ID`. The Unit number, campaign name, seller name and every idempotency key are derived from it. Unset, the run generates one — which is what a run meant as fresh evidence needs, because the keys mean a pinned re-run *replays* the writes (the idempotency layer answers the original payload) instead of performing them |
 | `SS_SHARED_CATALOG` | the admin-managed catalog both Campaigns are created on, by name. Unset, the run takes the first `ADMIN_MANAGED` catalog that carries products |
 | `SS_ACCEPTANCE_EVIDENCE_DIR` | where `evidence.json`, `evidence.md`, the traces and the masked screenshots go (default `test-results/show-sell-stage2-<SS_DATA_ID>`) |
-| `SS_SWEEP_PRIOR` | comma-separated `DATA_ID`s of earlier runs of this lane whose leftovers should be taken back before the record is written. Selection is by that lane's own naming templates — the Unit number derived from the id, the campaign name, the seller name — so a row the lane did not create cannot be caught by it, and the current run's id is excluded by the caller and again inside the sweep. That derivation is the lane's own rule, so a sibling lane whose Unit number does not follow it (the canary's Unit is the lane's number plus one) is not a valid value. The tokens handed to the sweeper come from reads of that run: its Unit from `myUnits`, its Unit Campaigns from `unitCampaigns`, those Campaigns' Scout Campaign ids from `unitCampaignRoster` (the active-join guard rule needs that exact id — a `profile` token names only one of the four shared fixture identities, and that identity has a guard per Campaign), and its seller profile from `listMyProfiles`. Each named id is reported as found / removed / left, and every one of them is handed to `scripts/qa_fixture.py sweep` even when those reads answer nothing, because that run's idempotency markers are keyed on its `DATA_ID` alone and are reachable after its Unit row is gone; a `DATA_ID` that turns out to have left nothing says so and counts as swept, one whose rows are still there fails the run, a sweep that left a row it could not attribute fails the run, and a sweep that could not read a table is recorded as blocked, naming the permission that table is missing, rather than as cleaned. An earlier run gets no residue census — its Unit Campaign rows are already gone, so no Stage 2 read can count what it left in an unreadable table — and its record says that plainly instead of claiming the residue is gone |
+| `SS_SWEEP_PRIOR` | comma-separated `DATA_ID`s of earlier runs of this lane whose leftovers should be taken back before the record is written. Selection is by that lane's own naming templates — the Unit number derived from the id, the campaign name, the seller name — so a row the lane did not create cannot be caught by it, and the current run's id is excluded by the caller and again inside the sweep. That derivation is the lane's own rule, so a sibling lane whose Unit number does not follow it (the canary's Unit is the lane's number plus one) is not a valid value. The tokens handed to the sweeper come from reads of that run: its Unit from `myUnits`, its Unit Campaigns from `unitCampaigns`, those Campaigns' Scout Campaign ids from `unitCampaignRoster` (the active-join guard rule needs that exact id — a `profile` token names only one of the five shared fixture identities, and that identity has a guard per Campaign), and its seller profile from `listMyProfiles`. Each named id is reported as found / removed / left, and every one of them is handed to `scripts/qa_fixture.py sweep` even when those reads answer nothing, because that run's idempotency markers are keyed on its `DATA_ID` alone and are reachable after its Unit row is gone; a `DATA_ID` that turns out to have left nothing says so and counts as swept, one whose rows are still there fails the run, a sweep that left a row it could not attribute fails the run, and a sweep that could not read a table is recorded as blocked, naming the permission that table is missing, rather than as cleaned. An earlier run gets no residue census — its Unit Campaign rows are already gone, so no Stage 2 read can count what it left in an unreadable table — and its record says that plainly instead of claiming the residue is gone |
 | `SS_STRICT_CLEANUP` | `1` reverses the two residues checklist §2.8.7 accepts as amended (WORK-162, Amendment B) and makes them fail the run: the lane's own retained append-only movement rows (`HISTORY`, which the product has no path to delete), and a `BLOCKED <table>: <action> is not granted to this identity …` whose rows the record counted through a product read instead of a scan. `LEFT`, `FAILED` and `UNKNOWN` fail the run either way. Off by default on shared `dev`, where no supported path deletes an inventory balance or an audit movement and `kernelworx-qa-ue1-dev` is denied `dynamodb:Scan` on the Stage 2 tables; the acceptance is a switch rather than a default, so a reviewer can see it taken back |
 
 **One catalog has to serve both Campaigns, and only an app admin can create it.** Unit Campaign
