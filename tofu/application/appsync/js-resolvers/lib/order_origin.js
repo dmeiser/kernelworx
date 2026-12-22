@@ -67,3 +67,19 @@ export function cancelledTransactIndexes(error) {
     }
     return indexes;
 }
+
+// Retryable transaction/throttling classification, checked before business-rule refusals (ADR-0009 pattern).
+export function isRetryableTransactError(error) {
+    const type = error && error.type !== undefined ? error.type : '';
+    const message = error && typeof error.message === 'string' ? error.message : '';
+    return type.indexOf('TransactionConflict') !== -1
+        || type.indexOf('TransactionInProgress') !== -1
+        || type.indexOf('Throttling') !== -1
+        || type.indexOf('ProvisionedThroughput') !== -1
+        || type.indexOf('TooManyRequests') !== -1
+        || type.indexOf('RequestLimitExceeded') !== -1
+        || message.indexOf('TransactionConflict') !== -1
+        || message.indexOf('Throttling') !== -1
+        || message.indexOf('ProvisionedThroughput') !== -1
+        || message.indexOf('RequestLimitExceeded') !== -1;
+}

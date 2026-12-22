@@ -146,6 +146,29 @@ describe('create_public_order response', () => {
         assert.throws(() => response({ error: { message: 'boom', type: 'DynamoDB:InternalServerError' } }), /DynamoDB:InternalServerError: boom/);
     });
 
+    it('maps a retryable campaign-row contention to RESOURCE_BUSY without firing the cap alarm (FUNC-6)', () => {
+        const original = console.error;
+        let logged = false;
+        console.error = () => {
+            logged = true;
+        };
+        try {
+            assert.throws(
+                () =>
+                    response({
+                        error: {
+                            type: 'DynamoDB:TransactionCanceledException',
+                            message: 'Transaction cancelled, reasons [TransactionConflict, None]',
+                        },
+                    }),
+                /RESOURCE_BUSY: Temporarily unable to place order/
+            );
+            assert.ok(!logged, 'the retryable path must not fire the public-order cap alarm');
+        } finally {
+            console.error = original;
+        }
+    });
+
     it('composes the receipt from the stashed written row (TransactWriteItems result carries only keys)', () => {
         const ctx = {
             result: { keys: [{ profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1' }, { campaignId: 'CAMPAIGN#c1', orderId: 'ORDER#c1#auto-generated-id' }], cancellationReasons: null },
