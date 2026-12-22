@@ -42,19 +42,30 @@ export function parseWholeNumber(raw: string, label: string, maximum: number): I
   return { value, error: null };
 }
 
-export function parseSignedNumber(raw: string, label: string, maximum: number): IntegerParse {
-  const text = raw.trim();
-  if (!/^-?\d+$/.test(text)) {
-    return { value: null, error: `${label} must be a whole number of cents, with an optional minus sign.` };
+function dollarParts(raw: string): { negative: boolean; dollars: string; fraction: string | undefined } | null {
+  const match = /^(-)?\$?(\d*)(?:\.(\d{1,2}))?$/.exec(raw);
+  if (match === null) return null;
+  if (match[2] === '' && match[3] === undefined) return null;
+  return { negative: match[1] === '-', dollars: match[2], fraction: match[3] };
+}
+
+function dollarsToCents(parts: { negative: boolean; dollars: string; fraction: string | undefined }): number {
+  const magnitude = Number(parts.dollars || '0') * 100 + Number((parts.fraction ?? '').padEnd(2, '0'));
+  return parts.negative ? -magnitude : magnitude;
+}
+
+export function parseDollarAmount(raw: string, label: string, maximumCents: number): IntegerParse {
+  const parts = dollarParts(raw.trim());
+  if (parts === null) {
+    return { value: null, error: `${label} must be a dollar amount, like 125.50.` };
   }
-  const value = Number(text);
-  if (!Number.isSafeInteger(value) || Math.abs(value) > maximum) {
+  if (!Number.isSafeInteger(dollarsToCents(parts)) || Math.abs(dollarsToCents(parts)) > maximumCents) {
     return {
       value: null,
-      error: `${label} must be between -${maximum.toLocaleString('en-US')} and ${maximum.toLocaleString('en-US')}.`,
+      error: `${label} must be between ${centsLabel(-maximumCents)} and ${centsLabel(maximumCents)}.`,
     };
   }
-  return { value, error: null };
+  return { value: dollarsToCents(parts), error: null };
 }
 
 export interface ReturnDraft {
@@ -203,10 +214,10 @@ export function cashPlan(expectedCents: number, draft: CashDraft): CashAnswer {
 }
 
 function cashNumbers(draft: CashDraft): { actual: number | null; adjustment: number; error: string | null } {
-  const actual = parseWholeNumber(draft.actual, 'Cash counted', MAX_CASH_CENTS);
+  const actual = parseDollarAmount(draft.actual, 'Cash counted', MAX_CASH_CENTS);
   if (actual.value === null) return { actual: null, adjustment: 0, error: actual.error };
   const adjustmentRaw = draft.adjustment.trim() === '' ? '0' : draft.adjustment.trim();
-  const adjustment = parseSignedNumber(adjustmentRaw, 'Manual cash adjustment', MAX_CASH_CENTS);
+  const adjustment = parseDollarAmount(adjustmentRaw, 'Cash adjustment', MAX_CASH_CENTS);
   if (adjustment.value === null) return { actual: actual.value, adjustment: 0, error: adjustment.error };
   return { actual: actual.value, adjustment: adjustment.value, error: null };
 }

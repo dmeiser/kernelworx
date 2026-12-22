@@ -472,7 +472,7 @@ describe('the answer that approval carries', () => {
     };
     renderPanel(mocksFor(frozen(preview), [], [finalizeMock(expected)]));
     await screen.findByTestId('return-card');
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
 
     await typeInto(`return-actual-${CARAMEL}`, '3', user);
     await user.click(screen.getByTestId('finalize-event'));
@@ -506,13 +506,13 @@ describe('the answer that approval carries', () => {
     renderPanel(mocksFor(frozen(preview), []));
     await screen.findByTestId('cash-actual');
 
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
     await typeInto(`return-actual-${CARAMEL}`, '4.5', user);
     await user.click(screen.getByTestId('finalize-event'));
 
     expect(await screen.findByText(/whole number/)).toBeTruthy();
     expect(sent.finalize).toHaveLength(0);
-    expect((screen.getByTestId('cash-actual') as HTMLInputElement).value).toBe('10000');
+    expect((screen.getByTestId('cash-actual') as HTMLInputElement).value).toBe('100.00');
   });
 
   it('requires an explanation for cash that does not match, and records the difference beside it', async () => {
@@ -527,7 +527,7 @@ describe('the answer that approval carries', () => {
     await screen.findByTestId('cash-actual');
 
     expect(screen.getByTestId('cash-expected').textContent).toContain('Expected cash from sales: $100.00');
-    await typeInto('cash-actual', '9850', user);
+    await typeInto('cash-actual', '98.50', user);
     expect(screen.getByTestId('cash-discrepancy').textContent).toContain('-$1.50');
     await user.click(screen.getByTestId('finalize-event'));
     expect(await screen.findByText(/differs from the expected \$100\.00/)).toBeTruthy();
@@ -548,12 +548,39 @@ describe('the answer that approval carries', () => {
     renderPanel(mocksFor(frozen(CLEAN), []));
     await screen.findByTestId('cash-adjustment');
 
-    await typeInto('cash-actual', '10000', user);
-    await typeInto('cash-adjustment', '-500', user);
+    await typeInto('cash-actual', '100.00', user);
+    await typeInto('cash-adjustment', '-5.00', user);
     await user.click(screen.getByTestId('finalize-event'));
 
     expect(await screen.findByText(/needs a reason/)).toBeTruthy();
     expect(sent.finalize).toHaveLength(0);
+  });
+
+  it('shows a visible label on each cash field and records dollars typed as dollars', async () => {
+    const user = userEvent.setup();
+    const expected = {
+      returns: [],
+      cash: { actualCashCents: 12550, discrepancyExplanation: 'Counted one cash sale twice' },
+      roundingAssignments: [{ profileId: BRIDGE, cents: 1 }],
+      key: 'test-idem-1',
+    };
+    renderPanel(mocksFor(frozen(CLEAN), [], [finalizeMock(expected)]));
+    await screen.findByTestId('cash-actual');
+
+    expect(screen.getByLabelText('Cash counted ($)')).toBeTruthy();
+    expect(screen.getByLabelText('Cash adjustment ($)')).toBeTruthy();
+    expect(screen.getByLabelText('Reason for adjustment')).toBeTruthy();
+    expect(screen.getByLabelText('Explanation for difference')).toBeTruthy();
+
+    await typeInto('cash-actual', '125.50', user);
+    await typeInto('cash-explanation', 'Counted one cash sale twice', user);
+    await user.click(screen.getByTestId('finalize-event'));
+    await waitFor(() => expect(sent.finalize).toHaveLength(1));
+    expect(sent.finalize[0]).toEqual({
+      input: expect.objectContaining({
+        cash: { actualCashCents: 12550, discrepancyExplanation: 'Counted one cash sale twice' },
+      }),
+    });
   });
 });
 
@@ -572,7 +599,7 @@ describe('a picture that moved under the screen', () => {
     renderPanel(mocksFor(frozen(CLEAN), [], [finalizeFailure(expected, conflict)]));
     await screen.findByTestId('cash-actual');
 
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
     await user.click(screen.getByTestId('finalize-event'));
 
     const staleNote = await screen.findByTestId('finalization-stale-note');
@@ -595,7 +622,7 @@ describe('the version the screen writes against', () => {
     renderPanel(mocksFor(frozen(atNine), [], [finalizeAt(9, expected)]) as unknown as never[], eventOf({ version: 7 }));
     await screen.findByTestId('finalization-preview');
 
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
     await user.click(screen.getByTestId('finalize-event'));
 
     await waitFor(() => expect(sent.finalize).toHaveLength(1));
@@ -802,7 +829,7 @@ describe('a reopened event counts every product of the new version', () => {
     await screen.findByTestId('return-card');
 
     expect(screen.getByTestId(`return-actual-${joined}`)).toBeTruthy();
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
     await typeInto(`return-actual-${CARAMEL}`, '2', user);
     await typeInto(`return-actual-${joined}`, '0', user);
     await user.click(screen.getByTestId('finalize-event'));
@@ -836,7 +863,7 @@ describe('the screen stays mounted through the write', () => {
     await screen.findByTestId('history-empty');
     await user.click(screen.getByTestId('finalization-approval-section'));
 
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
     await user.click(screen.getByTestId('finalize-event'));
 
     await waitFor(() => expect(sent.finalize).toHaveLength(1));
@@ -1293,7 +1320,7 @@ describe('a phone at the sales desk', () => {
       await waitFor(() => expect(sent.rounding).toHaveLength(1));
       await waitFor(() => expect(screen.getByTestId('finalize-event')).toBeEnabled());
 
-      await typeInto('cash-actual', '10000', user);
+      await typeInto('cash-actual', '100.00', user);
       await focusByTab(screen.getByTestId('finalize-event'), user);
       await user.keyboard('{Enter}');
       await waitFor(() => expect(sent.finalize).toHaveLength(1));
