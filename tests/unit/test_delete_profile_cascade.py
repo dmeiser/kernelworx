@@ -24,6 +24,17 @@ def reset_tables() -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_unit_dependencies() -> Any:
+    """Keep legacy cascade tests off the optional inventory and Show & Sell tables."""
+    with (
+        patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+        patch("src.utils.unit_deletion._assert_no_active_commitments"),
+        patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def exports_bucket(dynamodb_table: Any) -> None:
     s3 = boto3.client("s3", region_name="us-east-1")
     s3.create_bucket(Bucket=os.environ["EXPORTS_BUCKET"])

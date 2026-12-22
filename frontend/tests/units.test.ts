@@ -212,6 +212,18 @@ describe('naming', () => {
       drainConnection(noItems as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),
     ).resolves.toEqual([]);
 
+    const noPageInfo = { query: async () => ({ data: { myUnits: { items: ['a'] } } }) };
+    await expect(
+      drainConnection(noPageInfo as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),
+    ).resolves.toEqual(['a']);
+    await expect(
+      drainConnection(
+        noPageInfo as never,
+        { query: {} as never, field: 'myUnits', limit: 50, strictPageInfo: true },
+        'cursor-1',
+      ),
+    ).rejects.toThrow('returned no pageInfo');
+
     const failed = { query: async () => ({ error: new Error('offline') }) };
     await expect(
       drainConnection(failed as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),

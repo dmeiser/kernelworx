@@ -3,13 +3,14 @@ import assert from 'node:assert';
 import { request, response } from './delete_campaign_fn.js';
 
 describe('delete_campaign_fn request', () => {
-  it('conditions DeleteItem on deletionPending being true', () => {
+  it('conditions DeleteItem on deletionPending matching the claim token', () => {
     const ctx = {
       stash: {
         campaign: {
           profileId: 'PROFILE#p1',
           campaignId: 'CAMPAIGN#c1',
         },
+        claimToken: 'tok-abc123',
       },
     };
 
@@ -22,9 +23,28 @@ describe('delete_campaign_fn request', () => {
         '#deletionPending': 'deletionPending',
       },
       expressionValues: {
-        ':deletionPending': true,
+        ':deletionPending': 'tok-abc123',
       },
     });
+  });
+
+  it('throws CONFLICT when claimToken is missing from stash', () => {
+    const ctx = {
+      stash: {
+        campaign: {
+          profileId: 'PROFILE#p1',
+          campaignId: 'CAMPAIGN#c1',
+        },
+      },
+    };
+
+    assert.throws(
+      () => request(ctx),
+      (err) => {
+        assert.strictEqual(err.message, 'CONFLICT: Campaign deletion claim is missing; retry deleteCampaign');
+        return true;
+      }
+    );
   });
 
   it('returns a no-op GetItem when campaign is missing', () => {

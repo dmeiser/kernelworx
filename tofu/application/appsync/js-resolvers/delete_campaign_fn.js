@@ -11,6 +11,12 @@ export function request(ctx) {
         };
     }
     
+    const claimToken = ctx.stash.claimToken;
+    if (!claimToken) {
+        util.error('Campaign deletion claim is missing; retry deleteCampaign', 'CONFLICT');
+        return null;
+    }
+
     return {
         operation: 'DeleteItem',
         key: util.dynamodb.toMapValues({ profileId: campaign.profileId, campaignId: campaign.campaignId }),
@@ -19,7 +25,7 @@ export function request(ctx) {
             expressionNames: {
                 '#deletionPending': 'deletionPending'
             },
-            expressionValues: util.dynamodb.toMapValues({ ':deletionPending': true })
+            expressionValues: util.dynamodb.toMapValues({ ':deletionPending': claimToken })
         }
     };
 }

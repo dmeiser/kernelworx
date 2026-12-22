@@ -291,6 +291,34 @@ class TestMaxItems:
         assert result == [{"pk": "1"}, {"pk": "2"}]
 
 
+class TestScanAllItems:
+    """Strongly consistent base-table scan pagination."""
+
+    def test_scan_all_items_follows_last_evaluated_key(self) -> None:
+        from src.utils.pagination import scan_all_items
+
+        table = MagicMock()
+        table.scan.side_effect = [
+            {"Items": [{"unitId": "u1"}], "LastEvaluatedKey": {"pk": "UNIT#u1", "sk": "METADATA"}},
+            {"Items": [{"unitId": "u2"}]},
+        ]
+
+        result = scan_all_items(table, {"ConsistentRead": True})
+
+        assert result == [{"unitId": "u1"}, {"unitId": "u2"}]
+        assert table.scan.call_count == 2
+        assert table.scan.call_args_list[1].kwargs["ExclusiveStartKey"] == {"pk": "UNIT#u1", "sk": "METADATA"}
+
+    def test_scan_all_items_stops_at_max_items(self) -> None:
+        from src.utils.pagination import scan_all_items
+
+        table = MagicMock()
+        table.scan.return_value = {"Items": [{"pk": "1"}, {"pk": "2"}], "LastEvaluatedKey": {"pk": "2"}}
+
+        assert scan_all_items(table, {}, max_items=1) == [{"pk": "1"}]
+        assert table.scan.call_count == 1
+
+
 class TestKeysetPagination:
     @staticmethod
     def _rows(*ids: str) -> List[dict[str, Any]]:

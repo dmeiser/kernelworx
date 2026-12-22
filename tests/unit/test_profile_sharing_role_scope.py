@@ -14,17 +14,35 @@ INVITES_TABLE = "kernelworx-invites-ue1-dev"
 CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
 ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
 ORDER_FULFILLMENTS_TABLE = "kernelworx-order-fulfillments-ue1-dev"
+UNITS_TABLE = "kernelworx-units-ue1-dev"
+UNIT_CAMPAIGNS_TABLE = "kernelworx-unit-campaigns-ue1-dev"
+INVENTORY_TABLE = "kernelworx-inventory-ue1-dev"
+SHOW_AND_SELLS_TABLE = "kernelworx-show-and-sells-ue1-dev"
 EXPORTS_BUCKET = "kernelworx-exports-ue1-dev"
 
-DOMAIN_TABLES = {PROFILES_TABLE, SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, ORDER_FULFILLMENTS_TABLE}
+DOMAIN_TABLES = {
+    PROFILES_TABLE,
+    SHARES_TABLE,
+    INVITES_TABLE,
+    CAMPAIGNS_TABLE,
+    ORDERS_TABLE,
+    ORDER_FULFILLMENTS_TABLE,
+    UNITS_TABLE,
+    UNIT_CAMPAIGNS_TABLE,
+    INVENTORY_TABLE,
+    SHOW_AND_SELLS_TABLE,
+}
 
 BATCH_WRITE_TABLES = {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE}
 
-DELETE_ITEM_TABLES = {PROFILES_TABLE, SHARES_TABLE, ORDERS_TABLE}
+DELETE_ITEM_TABLES = {PROFILES_TABLE, SHARES_TABLE, ORDERS_TABLE, CAMPAIGNS_TABLE}
+
+UPDATE_ITEM_TABLES = {SHARES_TABLE, CAMPAIGNS_TABLE}
 
 ALLOWED_DYNAMODB_ACTIONS = {
     "GetItem",
     "Query",
+    "Scan",
     "BatchGetItem",
     "BatchWriteItem",
     "PutItem",
@@ -114,6 +132,10 @@ def assert_within_profile_sharing_role_scope(recorder: ApiCallRecorder) -> None:
     delete_item_tables = {table for op, table in recorder.dynamodb_calls if op == "DeleteItem"}
     assert delete_item_tables <= DELETE_ITEM_TABLES, (
         f"DeleteItem outside the item-level tables of the #352 role: {delete_item_tables}"
+    )
+    update_item_tables = {table for op, table in recorder.dynamodb_calls if op == "UpdateItem"}
+    assert update_item_tables <= UPDATE_ITEM_TABLES, (
+        f"UpdateItem outside the item-level tables of the #352 role: {update_item_tables}"
     )
     transact_tables = {table for op, table in recorder.dynamodb_calls if op == "TransactWriteItems"}
     assert transact_tables <= {PROFILES_TABLE, ORDERS_TABLE, ORDER_FULFILLMENTS_TABLE}, (
@@ -221,6 +243,8 @@ class TestDeleteProfileCascadeScope:
         campaigns_table: Any,
         orders_table: Any,
         order_fulfillments_table: Any,
+        inventory_table: Any,
+        show_and_sells_table: Any,
         exports_bucket: None,
         lambda_context: Any,
         api_calls: ApiCallRecorder,
@@ -246,8 +270,9 @@ class TestDeleteProfileCascadeScope:
 
         assert result is True
         batch_write_tables = {table for op, table in api_calls.dynamodb_calls if op == "BatchWriteItem"}
-        assert batch_write_tables == {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE}
+        assert batch_write_tables == {SHARES_TABLE, INVITES_TABLE}
         assert ("DeleteItem", ORDERS_TABLE) in api_calls.dynamodb_calls
+        assert ("DeleteItem", CAMPAIGNS_TABLE) in api_calls.dynamodb_calls
         assert ("ListObjectVersions", f"reports/{PROFILE_ID}/") in api_calls.s3_calls
         assert_within_profile_sharing_role_scope(api_calls)
         remaining = s3.list_objects_v2(Bucket=EXPORTS_BUCKET, Prefix=f"reports/{PROFILE_ID}/")
@@ -260,6 +285,8 @@ class TestDeleteProfileCascadeScope:
         campaigns_table: Any,
         orders_table: Any,
         order_fulfillments_table: Any,
+        inventory_table: Any,
+        show_and_sells_table: Any,
         exports_bucket: None,
         lambda_context: Any,
         api_calls: ApiCallRecorder,

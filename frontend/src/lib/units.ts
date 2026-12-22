@@ -198,6 +198,8 @@ export interface ConnectionRead {
   limit: number;
   variables?: Record<string, unknown>;
   fetchPolicy?: ConnectionFetchPolicy;
+  strictPageInfo?: boolean;
+  onPage?: (items: unknown[]) => void;
 }
 
 function checkAborted(signal: AbortSignal | undefined): void {
@@ -210,16 +212,20 @@ function queryAbortContext(
   return signal ? { context: { fetchOptions: { signal } } } : {};
 }
 
+function pageInput(limit: number, cursor: string | null): { limit: number; cursor?: string } {
+  return cursor ? { limit, cursor } : { limit };
+}
+
 async function readConnectionPage<T>(
   client: ApolloClient,
   read: ConnectionRead,
-  cursor: string,
+  cursor: string | null,
   signal?: AbortSignal,
 ): Promise<Partial<ConnectionPage<T>> | undefined> {
   checkAborted(signal);
   const { data, error } = await client.query<Record<string, Partial<ConnectionPage<T>> | undefined>>({
     query: read.query,
-    variables: { ...(read.variables ?? {}), page: { limit: read.limit, cursor } },
+    variables: { ...(read.variables ?? {}), page: pageInput(read.limit, cursor) },
     fetchPolicy: read.fetchPolicy ?? 'network-only',
     ...queryAbortContext(signal),
   });
@@ -230,12 +236,24 @@ async function readConnectionPage<T>(
 function nextCursorOf(
   page: Partial<ConnectionPage<unknown>>,
   read: ConnectionRead,
-  readCursor: string,
+  readCursor: string | null,
   seenCursors: Set<string>,
 ): string | null {
   const info = page.pageInfo;
-  if (!info || !info.hasNextPage) return null;
-  const result = claimNextCursor(info.endCursor, readCursor, seenCursors);
+  if (!info) {
+    if (read.strictPageInfo) throw new Error(`connection ${read.field} returned no pageInfo`);
+    return null;
+  }
+  return info.hasNextPage ? advanceCursor(info.endCursor, read, readCursor, seenCursors) : null;
+}
+
+function advanceCursor(
+  endCursor: string | null | undefined,
+  read: ConnectionRead,
+  readCursor: string | null,
+  seenCursors: Set<string>,
+): string {
+  const result = claimNextCursor(endCursor, readCursor, seenCursors);
   if (!result.ok) {
     throw new Error(
       result.reason === 'no-cursor'
@@ -246,29 +264,52 @@ function nextCursorOf(
   return result.cursor;
 }
 
+function initialCursorOf(
+  cursor: string | null | undefined,
+  read: ConnectionRead,
+  seenCursors: Set<string>,
+): string | null {
+  if (cursor === null || cursor === undefined) return null;
+  const initial = claimNextCursor(cursor, null, seenCursors);
+  if (!initial.ok) {
+    throw new Error(`connection ${read.field} reports a next page with no cursor`);
+  }
+  return initial.cursor;
+}
+
+async function readCheckedPage<T>(
+  client: ApolloClient,
+  read: ConnectionRead,
+  cursor: string | null,
+  signal?: AbortSignal,
+): Promise<Partial<ConnectionPage<T>>> {
+  checkAborted(signal);
+  const page = await readConnectionPage<T>(client, read, cursor, signal);
+  checkAborted(signal);
+  if (!page) {
+    throw new Error(`connection query returned no ${read.field} payload`);
+  }
+  return page;
+}
+
 export async function drainConnection<T>(
   client: ApolloClient,
   read: ConnectionRead,
-  cursor: string,
+  cursor: string | null | undefined,
   signal?: AbortSignal,
 ): Promise<T[]> {
   checkAborted(signal);
   const items: T[] = [];
   const seenCursors = new Set<string>();
-  const initial = claimNextCursor(cursor, null, seenCursors);
-  if (!initial.ok) {
-    throw new Error(`connection ${read.field} reports a next page with no cursor`);
-  }
-  let next: string | null = initial.cursor;
-  while (next) {
-    checkAborted(signal);
-    const page = await readConnectionPage<T>(client, read, next, signal);
-    checkAborted(signal);
-    if (!page) {
-      throw new Error(`connection query returned no ${read.field} payload`);
-    }
-    items.push(...(page.items ?? []));
-    next = nextCursorOf(page, read, next, seenCursors);
+  let current = initialCursorOf(cursor, read, seenCursors);
+  let more = true;
+  while (more) {
+    const page = await readCheckedPage<T>(client, read, current, signal);
+    const pageItems = page.items ?? [];
+    items.push(...pageItems);
+    read.onPage?.(pageItems);
+    current = nextCursorOf(page, read, current, seenCursors);
+    more = current !== null;
   }
   return items;
 }

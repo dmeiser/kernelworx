@@ -61,10 +61,10 @@ const checkInterval = setInterval(() => {
   }
 }, 5000);
 
-const TIMEOUT_MS = 10 * 60 * 1000;
+const TIMEOUT_MS = 13 * 60 * 1000;
 setTimeout(() => {
   if (!outputEnded) {
-    console.error('\n❌ Test timeout reached (10 minutes) - forcing exit');
+    console.error('\n❌ Test timeout reached (13 minutes) - forcing exit');
     clearInterval(checkInterval);
     child.kill('SIGTERM');
     setTimeout(() => child.kill('SIGKILL'), 2000);

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import secrets
+import time
 import uuid
 from decimal import Decimal
 from string import ascii_uppercase, digits
@@ -681,22 +682,29 @@ def campaign_latest_link_action(
         {
             "TableName": tables.campaigns.table_name,
             "Key": wire_key({"profileId": profile_id, "campaignId": campaign_id}),
-            "UpdateExpression": "SET #unitId = :unitId, #unitCampaignId = :unitCampaignId",
+            "UpdateExpression": (
+                "SET #unitId = :unitId, #unitCampaignId = :unitCampaignId "
+                "REMOVE #deletionPending, #deletionPendingExpiresAt"
+            ),
             "ExpressionAttributeNames": {
                 "#unitId": "unitId",
                 "#unitCampaignId": "unitCampaignId",
                 "#campaignId": "campaignId",
                 "#catalogId": "catalogId",
                 "#deletionPending": "deletionPending",
+                "#deletionPendingExpiresAt": "deletionPendingExpiresAt",
             },
             "ExpressionAttributeValues": {
                 ":unitId": wire_value(unit_id),
                 ":unitCampaignId": wire_value(unit_campaign_id),
                 ":expectedCatalogId": wire_value(expected_catalog_id),
+                ":nowEpoch": wire_value(int(time.time())),
             },
             "ConditionExpression": (
                 "attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId "
-                "AND attribute_not_exists(#deletionPending)"
+                "AND (attribute_not_exists(#deletionPending) "
+                "OR attribute_not_exists(#deletionPendingExpiresAt) "
+                "OR #deletionPendingExpiresAt < :nowEpoch)"
             ),
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         },
