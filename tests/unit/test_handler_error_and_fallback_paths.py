@@ -330,18 +330,3 @@ def test_shared_tables_expose_canonical_schema_and_bind_the_handler() -> None:
         == "Scout"
     )
     assert "Item" not in shares.get_item(Key={"profileId": "PROFILE#abc", "targetAccountId": "ACCOUNT#new456"})
-
-
-def test_campaign_reporting_propagates_batch_access_error(monkeypatch):
-    from src.handlers import campaign_reporting
-    from src.utils.errors import AppError, ErrorCode
-
-    def mock_batch_check_profile_access(*args, **kwargs):
-        raise AppError(ErrorCode.INTERNAL_ERROR, "DynamoDB is unavailable")
-
-    monkeypatch.setattr(campaign_reporting, "batch_check_profile_access", mock_batch_check_profile_access)
-
-    with pytest.raises(AppError) as exc_info:
-        campaign_reporting._get_accessible_profiles(["PROFILE#1"], "ACCOUNT#caller")
-
-    assert exc_info.value.error_code == ErrorCode.INTERNAL_ERROR

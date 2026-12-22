@@ -233,7 +233,6 @@ module "lambda" {
   lambda_admin_role_arn = module.iam.lambda_admin_execution_role_arn
   lambda_domain_role_arns = {
     "delete-campaign-orders" = module.iam.lambda_campaign_execution_role_arn
-    "unit-reporting"         = module.iam.lambda_campaign_execution_role_arn
     "transfer-ownership"     = module.iam.lambda_profile_sharing_execution_role_arn
     "delete-profile-cascade" = module.iam.lambda_profile_sharing_execution_role_arn
     "request-qr-upload"              = module.iam.lambda_payment_execution_role_arn

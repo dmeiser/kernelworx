@@ -379,12 +379,11 @@ const REPORT_BAD_ENDPOINTS = new Set([
   "ReportDownload",
 ]);
 
-const LEGACY_REPORT_NAMES = new Set(["getUnitReport", "UnitReport", "CampaignReport"]);
-
-const LEGACY_REPORT_URL = { owner: "CampaignReport", field: "reportUrl" } as const;
+// Zero-legacy-allowlist policy (§8.3.3): getUnitReport, UnitReport, and
+// CampaignReport are retired and must never be re-introduced.
+const LEGACY_REPORT_NAMES = new Set<string>([]);
 
 const ALLOWED_ARTIFACT_URL_FIELDS = new Set([
-  "CampaignReport.reportUrl",
   "UnitPaymentMethodQrDownload.downloadUrl",
   "Query.unitPaymentMethodQrDownloadUrl",
 ]);
@@ -435,9 +434,6 @@ function reportOffenders(source: string): string[] {
       offenders.push(def.name);
     }
     for (const field of parseFields(def.body)) {
-      if (def.name === "CampaignReport" && (field.name === "reportUrl" || field.name === "reportId")) {
-        continue;
-      }
       if (isReportArtifact(field.name)) {
         offenders.push(`${def.name}.${field.name}`);
       }
@@ -447,9 +443,7 @@ function reportOffenders(source: string): string[] {
     }
   }
   for (const entry of urlFields(source)) {
-    if (!(entry.owner === LEGACY_REPORT_URL.owner && entry.field.name === LEGACY_REPORT_URL.field)) {
-      offenders.push(`${entry.owner}.${entry.field.name}`);
-    }
+    offenders.push(`${entry.owner}.${entry.field.name}`);
   }
   return offenders;
 }
@@ -459,7 +453,7 @@ export function wiredResolverFields(tfSource: string): string[] {
 }
 
 export function reportResolverWiring(tfSource: string): string[] {
-  return wiredResolverFields(tfSource).filter((name) => isReportArtifact(name) && name !== "getUnitReport");
+  return wiredResolverFields(tfSource).filter((name) => isReportArtifact(name));
 }
 
 export function handlerWritesS3Object(pySource: string): boolean {
@@ -477,9 +471,7 @@ export function graphQLOperations(tsSource: string): string[] {
 }
 
 export function reportFrontendOperations(tsSource: string): string[] {
-  return graphQLOperations(tsSource).filter(
-    (name) => isReportArtifact(name) && name.toLowerCase() !== "getunitreport",
-  );
+  return graphQLOperations(tsSource).filter((name) => isReportArtifact(name));
 }
 
 const QR_OBJECT_STORE_PATHS = new Set(["src/utils/qr_objects.py"]);
@@ -700,13 +692,28 @@ describe("Show & Sell Stage 1 - browser-only reporting (WEB-MIG-04)", () => {
     expect(reportOffenders(SCHEMA).filter((name) => /url$/i.test(name.split(".").pop() ?? ""))).toEqual([]);
   });
 
-  test("the only pre-signed (AWSURL) output is the legacy campaign reportUrl", () => {
+  test("no pre-signed (AWSURL) report output remains after CampaignReport retirement (§8.3.1)", () => {
     const urls = urlFields(SCHEMA).map((e) => `${e.owner}.${e.field.name}`);
-    expect(urls).toEqual(["CampaignReport.reportUrl"]);
+    expect(urls).toEqual([]);
   });
 
-  test("reportUrl/reportId are scoped to the CampaignReport owner type (failing fixture)", () => {
-    const bad = [
+  test("zero-legacy-allowlist: retired report names and URLs are rejected if re-added (§8.3.3, WEB-MIG-04)", () => {
+    expect(LEGACY_REPORT_NAMES.size).toBe(0);
+
+    const reAddedSdl = [
+      "type Query {",
+      "  getUnitReport: UnitReport",
+      "}",
+      "type Mutation {",
+      "  requestCampaignReport: CampaignReport",
+      "}",
+      "type UnitReport {",
+      "  totalSales: Float",
+      "}",
+      "type CampaignReport {",
+      "  reportId: ID!",
+      "  reportUrl: AWSURL",
+      "}",
       "type Unit {",
       "  unitId: ID!",
       "  reportUrl: String",
@@ -715,9 +722,31 @@ describe("Show & Sell Stage 1 - browser-only reporting (WEB-MIG-04)", () => {
       "  reportId: ID!",
       "}",
     ].join("\n");
-    const offenders = reportOffenders(bad);
+    const offenders = reportOffenders(reAddedSdl);
+    expect(offenders).toContain("Query.getUnitReport");
+    expect(offenders).toContain("Mutation.requestCampaignReport");
+    expect(offenders).toContain("UnitReport");
+    expect(offenders).toContain("CampaignReport");
+    expect(offenders).toContain("CampaignReport.reportUrl");
+    expect(offenders).toContain("CampaignReport.reportId");
     expect(offenders).toContain("Unit.reportUrl");
     expect(offenders).toContain("SharedCampaign.reportId");
+
+    const reAddedTf = [
+      'resource "aws_appsync_resolver" "get_unit_report" {',
+      '  field = "getUnitReport"',
+      "}",
+    ].join("\n");
+    expect(reportResolverWiring(reAddedTf)).toEqual(["getUnitReport"]);
+
+    const reAddedClient = [
+      "export const GET_UNIT_REPORT = gql`",
+      "  query GetUnitReport {",
+      "    getUnitReport { totalSales }",
+      "  }",
+      "`;",
+    ].join("\n");
+    expect(reportFrontendOperations(reAddedClient)).toEqual(["GetUnitReport"]);
   });
 
   test("QR image GETs are recognized as non-reporting (not flagged)", () => {

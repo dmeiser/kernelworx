@@ -15,7 +15,6 @@ UNIT_RESOLVER = "lambda_unit_resolver.js"
 
 EXPECTED_UNIT_FIELDS = {
     "aws_appsync_datasource.list_catalogs_in_use.name": {"listCatalogsInUse"},
-    "aws_appsync_datasource.unit_reporting.name": {"getUnitReport"},
     "aws_appsync_datasource.delete_account.name": {"deleteMyAccount"},
     "aws_appsync_datasource.transfer_ownership.name": {"transferProfileOwnership"},
     "aws_appsync_datasource.request_qr_upload.name": {"requestPaymentMethodQRCodeUpload"},

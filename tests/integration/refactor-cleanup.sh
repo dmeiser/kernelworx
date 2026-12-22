@@ -10,7 +10,6 @@ FILES=(
   "profileOperations.integration.test.ts"
   "profileQueries.integration.test.ts"
   "profileSharing.integration.test.ts"
-  "requestCampaignReport.integration.test.ts"
   "campaignOperations.integration.test.ts"
   "campaignQueries.integration.test.ts"
   "shareQueries.integration.test.ts"

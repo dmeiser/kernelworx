@@ -340,25 +340,6 @@ export type GqlCampaignConnection = {
   nextToken?: Maybe<Scalars['String']['output']>;
 };
 
-/** A generated report for a campaign (Excel or CSV), stored in S3 with a time-limited pre-signed download URL. */
-export type GqlCampaignReport = {
-  __typename?: 'CampaignReport';
-  /** The ID of the campaign the report covers. */
-  campaignId: Scalars['ID']['output'];
-  /** When the report was requested and generated. */
-  createdAt: Scalars['AWSDateTime']['output'];
-  /** When the pre-signed download URL expires. */
-  expiresAt?: Maybe<Scalars['AWSDateTime']['output']>;
-  /** The ID of the profile that owns the campaign. */
-  profileId: Scalars['ID']['output'];
-  /** The report's unique ID (with the REPORT# prefix). */
-  reportId: Scalars['ID']['output'];
-  /** A pre-signed S3 URL to download the report (valid for a few hours). */
-  reportUrl?: Maybe<Scalars['AWSURL']['output']>;
-  /** The report's generation status (COMPLETED once it has been generated and uploaded). */
-  status: Scalars['String']['output'];
-};
-
 /** The state of a campaign's public order surface. */
 export type GqlCampaignState =
   /** Public orders are disabled or the campaign is inactive. */
@@ -2351,11 +2332,6 @@ export type GqlQuery = {
   getProfile?: Maybe<GqlSellerProfile>;
   /** Fetch a single shared campaign by its bearer code. Returns null when the code is unknown or the shared campaign is inactive. */
   getSharedCampaign?: Maybe<GqlSharedCampaign>;
-  /**
-   * Generate a unit-level sales report for a unit and season, covering only the sellers (profiles) the caller can read. catalogId is required so the report reflects a single catalog.
-   * @deprecated Deprecated: browser reporting assembles the Unit Summary from authorized listMyProfiles/listMyShares, listCampaignsByProfile, and listOrdersByCampaign reads in the browser. The resolver remains available until parity is verified and the legacy path is retired.
-   */
-  getUnitReport?: Maybe<GqlUnitReport>;
   /** One Unit Campaign's inventory movement history, newest first. Unit Admin for the parent Unit. */
   inventoryMovements: GqlInventoryMovementConnection;
   /** What a Unit Campaign holds per product, with the derived quantities computed server-side. Unit Admin for the parent Unit. */
@@ -2551,17 +2527,6 @@ export type GqlQuery_GetProfileArgs = {
 /** The root query object for the KernelWorx API. */
 export type GqlQuery_GetSharedCampaignArgs = {
   sharedCampaignCode: Scalars['String']['input'];
-};
-
-/** The root query object for the KernelWorx API. */
-export type GqlQuery_GetUnitReportArgs = {
-  campaignName: Scalars['String']['input'];
-  campaignYear: Scalars['Int']['input'];
-  catalogId: Scalars['ID']['input'];
-  city?: InputMaybe<Scalars['String']['input']>;
-  state?: InputMaybe<Scalars['String']['input']>;
-  unitNumber: Scalars['Int']['input'];
-  unitType: Scalars['String']['input'];
 };
 
 /** The root query object for the KernelWorx API. */
@@ -4095,23 +4060,6 @@ export type GqlUnitOrderConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** An individual order within a unit report. */
-export type GqlUnitOrderDetail = {
-  __typename?: 'UnitOrderDetail';
-  /** The buyer's email address, present only on orders that carry one (public order-page orders); null on authenticated and pre-feature orders. Unit reports carry it so the enable-time disclosure about buyer contact details appearing in reports and exports is true of the report itself. */
-  customerEmail?: Maybe<Scalars['String']['output']>;
-  /** The order's customer name. */
-  customerName: Scalars['String']['output'];
-  /** The order's product lines. */
-  lineItems: Array<GqlLineItem>;
-  /** When the order was placed. */
-  orderDate: Scalars['AWSDateTime']['output'];
-  /** The order's unique ID. */
-  orderId: Scalars['ID']['output'];
-  /** The order's total amount. */
-  totalAmount: Scalars['Float']['output'];
-};
-
 /** One line of a Unit-scope Order: what was ordered, the stable id a fulfillment names, and how much of it is already fulfilled. */
 export type GqlUnitOrderLine = {
   __typename?: 'UnitOrderLine';
@@ -4161,44 +4109,10 @@ export type GqlUnitPaymentMethodQrDownload = {
   expiresAt: Scalars['AWSDateTime']['output'];
 };
 
-/** A unit-level sales report aggregating sellers (profiles) and their orders for a unit and season. */
-export type GqlUnitReport = {
-  __typename?: 'UnitReport';
-  /** The campaign name the report covers (for example "Fall" or "Spring"). */
-  campaignName: Scalars['String']['output'];
-  /** The campaign year the report covers. */
-  campaignYear: Scalars['Int']['output'];
-  /** One summary per seller (profile) in the unit, limited to profiles the caller can read. */
-  sellers: Array<GqlUnitSellerSummary>;
-  /** Total orders across all sellers in the report. */
-  totalOrders: Scalars['Int']['output'];
-  /** Total sales across all sellers in the report. */
-  totalSales: Scalars['Float']['output'];
-  /** The scout unit number the report covers. */
-  unitNumber: Scalars['Int']['output'];
-  /** The scout unit type the report covers. */
-  unitType: Scalars['String']['output'];
-};
-
 /** The stored role on a Unit access grant. Only one role exists; 'Unit Kernel' is a display synonym, not a stored value. */
 export type GqlUnitRole =
   /** Full Unit administrator. */
   'UNIT_ADMIN';
-
-/** A per-seller (profile) summary within a unit report. */
-export type GqlUnitSellerSummary = {
-  __typename?: 'UnitSellerSummary';
-  /** The number of orders the seller has in the report. */
-  orderCount: Scalars['Int']['output'];
-  /** The seller's individual orders in the report. */
-  orders: Array<GqlUnitOrderDetail>;
-  /** The seller's profile ID. */
-  profileId: Scalars['ID']['output'];
-  /** The seller's display name. */
-  sellerName: Scalars['String']['output'];
-  /** The seller's total sales in the report. */
-  totalSales: Scalars['Float']['output'];
-};
 
 /** Input for updateCampaign. Only the provided fields are changed. An explicit null is rejected with INVALID_INPUT for campaignName, campaignYear, isActive, and catalogId, which the Campaign type declares non-null. */
 export type GqlUpdateCampaignInput = {
@@ -8231,6 +8145,31 @@ export type GqlListScoutCampaignJoinsQuery = {
       campaignYear: number;
       isActive: boolean;
       unitCampaignId?: string | null | undefined;
+    }>;
+  };
+};
+
+export type GqlListJoinCampaignsByProfileQueryVariables = Exact<{
+  profileId: Scalars['ID']['input'];
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  nextToken?: InputMaybe<Scalars['String']['input']>;
+}>;
+
+export type GqlListJoinCampaignsByProfileQuery = {
+  __typename?: 'Query';
+  listCampaignsByProfile: {
+    __typename?: 'CampaignConnection';
+    nextToken?: string | null | undefined;
+    campaigns: Array<{
+      __typename?: 'Campaign';
+      campaignId: string;
+      campaignName: string;
+      campaignYear: number;
+      createdAt: string;
+      catalogId: string;
+      isActive: boolean;
+      unitCampaignId?: string | null | undefined;
+      catalog?: { __typename?: 'Catalog'; catalogName: string } | null | undefined;
     }>;
   };
 };

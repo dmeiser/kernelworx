@@ -996,7 +996,7 @@ function schemaReportOffenders(
   );
 }
 
-const SCHEMA_ALLOWED_NAMES = new Set(['getUnitReport', 'unitPaymentMethodQrDownloadUrl']);
+const SCHEMA_ALLOWED_NAMES = new Set(['unitPaymentMethodQrDownloadUrl']);
 
 function isRootTypeDefinition(
   definition: DocumentNode['definitions'][number],

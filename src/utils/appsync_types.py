@@ -1,10 +1,9 @@
 import math
 from collections.abc import Mapping
 from decimal import Decimal
-from typing import Any, Dict, Optional, cast
+from typing import Any, Dict, Optional
 
 from .errors import AppError, ErrorCode
-from .validation import validate_unit_number
 
 
 def get_caller_id(event: Dict[str, Any]) -> Optional[str]:
@@ -32,10 +31,6 @@ def require_int(arguments: Mapping[str, Any], name: str) -> int:
         return int(value)
     except ValueError, TypeError:
         raise AppError(ErrorCode.INVALID_INPUT, f"Argument '{name}' must be an integer") from None
-
-
-def require_unit_number(arguments: Mapping[str, Any], name: str) -> int:
-    return cast(int, validate_unit_number(arguments.get(name), required=True))
 
 
 def as_float(value: Any) -> Optional[float]:

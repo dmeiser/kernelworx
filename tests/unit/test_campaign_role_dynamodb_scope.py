@@ -6,7 +6,6 @@ import botocore.client
 import pytest
 
 from src.handlers.campaign_operations import delete_campaign_orders
-from src.handlers.campaign_reporting import get_unit_report
 from src.utils import unit_campaign_models
 from src.utils.ids import build_unit_campaign_key as _build_unit_campaign_key
 from tests.unit.test_edge_security import TF_APP, block, load_hcl
@@ -322,56 +321,3 @@ class TestDeleteCampaignOrdersScope:
         assert ("GetItem", SHARES_TABLE) in dynamodb_calls.calls
         assert_within_campaign_role_scope(dynamodb_calls.calls)
         assert order_fulfillments_table.scan()["Items"] == []
-
-
-class TestGetUnitReportScope:
-    @staticmethod
-    def _event(caller_sub: str) -> Dict[str, Any]:
-        return {
-            "arguments": {
-                "unitType": "Pack",
-                "unitNumber": 158,
-                "city": "Springfield",
-                "state": "IL",
-                "campaignName": "Fall",
-                "campaignYear": 2024,
-                "catalogId": "CATALOG#catalog-123",
-            },
-            "identity": {"sub": caller_sub},
-        }
-
-    def test_owner_report(
-        self,
-        profiles_table: Any,
-        campaigns_table: Any,
-        orders_table: Any,
-        lambda_context: Any,
-        dynamodb_calls: DynamoDbCallRecorder,
-    ) -> None:
-        seed_campaign_with_orders(profiles_table, campaigns_table, orders_table)
-        dynamodb_calls.attach()
-
-        result = get_unit_report(self._event(OWNER_SUB), lambda_context)
-
-        assert result["totalOrders"] == 3
-        assert len(result["sellers"]) == 1
-        assert all(op != "BatchWriteItem" for op, _ in dynamodb_calls.calls)
-        assert_within_campaign_role_scope(dynamodb_calls.calls)
-
-    def test_shared_reader_report(
-        self,
-        profiles_table: Any,
-        campaigns_table: Any,
-        orders_table: Any,
-        shares_table: Any,
-        lambda_context: Any,
-        dynamodb_calls: DynamoDbCallRecorder,
-    ) -> None:
-        seed_campaign_with_orders(profiles_table, campaigns_table, orders_table)
-        grant_share(shares_table, FRIEND_SUB, ["READ"])
-        dynamodb_calls.attach()
-
-        result = get_unit_report(self._event(FRIEND_SUB), lambda_context)
-
-        assert result["totalOrders"] == 3
-        assert_within_campaign_role_scope(dynamodb_calls.calls)
