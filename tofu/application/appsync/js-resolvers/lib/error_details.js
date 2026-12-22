@@ -6,6 +6,7 @@ const AUTHORIZED_ERROR_DETAILS = {
         OPERATION_TOO_LARGE: ['subcode', 'plannedActions', 'maxActions', 'reduction'],
         DUPLICATE_PAYMENT_METHOD_NAME: ['subcode'],
         PAYMENT_METHOD_LIMIT_REACHED: ['subcode'],
+        ORDER_INDEX_INCOMPLETE: ['subcode'],
     },
     INVALID_INPUT: {
         DUPLICATE_UNIT_METADATA: ['subcode'],

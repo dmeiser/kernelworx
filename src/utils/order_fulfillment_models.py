@@ -364,17 +364,23 @@ def scout_campaign_order_rows(campaign_id: str) -> List[Dict[str, Any]]:
     )
 
 
-def scout_campaign_has_unindexed_joined_orders(campaign_id: str) -> bool:
-    """Return True if a Scout Campaign holds any joined Order lacking ``orderSortKey``."""
+def scout_campaign_has_unindexed_joined_orders(
+    campaign_id: str,
+    unit_campaign_id: str,
+) -> bool:
+    """Return True if a Scout Campaign holds any joined Order for ``unit_campaign_id`` lacking ``orderSortKey``."""
     query_kwargs: Dict[str, Any] = {
         "KeyConditionExpression": "#campaignId = :campaignId",
-        "FilterExpression": "attribute_exists(#unitCampaignId) AND attribute_not_exists(#orderSortKey)",
+        "FilterExpression": "#unitCampaignId = :unitCampaignId AND attribute_not_exists(#orderSortKey)",
         "ExpressionAttributeNames": {
             "#campaignId": CAMPAIGN_ID_ATTRIBUTE,
             "#unitCampaignId": UNIT_CAMPAIGN_ID_ATTRIBUTE,
             "#orderSortKey": ORDER_SORT_KEY_ATTRIBUTE,
         },
-        "ExpressionAttributeValues": {":campaignId": campaign_id},
+        "ExpressionAttributeValues": {
+            ":campaignId": campaign_id,
+            ":unitCampaignId": unit_campaign_id,
+        },
         "Select": "COUNT",
         "ConsistentRead": True,
     }

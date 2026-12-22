@@ -1074,6 +1074,7 @@ def test_pre_index_joined_order_refuses_first_page_with_order_index_incomplete(
     refused = assert_is_error(response, "CONFLICT")
     assert "reporting index" in refused["message"]
     assert "items" not in response
+    assert refused["details"] == {"subcode": "ORDER_INDEX_INCOMPLETE"}
 
     # Verify the structured AppError subcode directly (matching OPERATION_TOO_LARGE / CURSOR_STALE tests).
     with pytest.raises(AppError) as raised:
@@ -1095,8 +1096,15 @@ def test_scout_campaign_has_unindexed_joined_orders_follows_last_evaluated_key(w
         {"Count": 0},
     ]
     with patch.object(live_orders_table, "query", side_effect=responses) as query_spy:
-        assert scout_campaign_has_unindexed_joined_orders(DEVON_CAMPAIGN) is False
+        assert scout_campaign_has_unindexed_joined_orders(DEVON_CAMPAIGN, PACK_3149_FALL) is False
     assert query_spy.call_count == 2
+    assert query_spy.call_args_list[0].kwargs["FilterExpression"] == (
+        "#unitCampaignId = :unitCampaignId AND attribute_not_exists(#orderSortKey)"
+    )
+    assert query_spy.call_args_list[0].kwargs["ExpressionAttributeValues"] == {
+        ":campaignId": DEVON_CAMPAIGN,
+        ":unitCampaignId": PACK_3149_FALL,
+    }
     assert query_spy.call_args_list[1].kwargs["ExclusiveStartKey"] == {
         "campaignId": DEVON_CAMPAIGN,
         "orderId": "o-1",
@@ -1145,6 +1153,36 @@ def test_stale_legacy_two_part_order_id_is_checked_via_order_id_index(world: Dic
         patch.object(live_orders_table, "query", side_effect=[throttle, {"Count": 0}]) as query_spy,
         patch("src.utils.pagination.time.sleep") as sleep_spy,
     ):
-        assert scout_campaign_has_unindexed_joined_orders(DEVON_CAMPAIGN) is False
+        assert scout_campaign_has_unindexed_joined_orders(DEVON_CAMPAIGN, PACK_3149_FALL) is False
     assert query_spy.call_count == 2
     assert sleep_spy.call_count == 1
+
+
+def test_independent_order_without_unit_campaign_id_does_not_trigger_order_index_incomplete(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    independent = _order("Devon", "free-2", lines=[_line(line_item_id="line-free-2")], day=8)
+    independent.pop("orderSortKey", None)
+    orders_table.put_item(Item=independent)
+
+    page = _ok(_admin())
+    assert all(row["orderId"] != independent["orderId"] for row in page["items"])
+
+
+def test_other_unit_campaign_unindexed_order_does_not_refuse_or_leak(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    """A joined Order for another Unit Campaign in the same Scout Campaign does not refuse this report."""
+    foreign = _order(
+        "Devon",
+        "crew-2",
+        unit_id=CREW_529,
+        unit_campaign_id=CREW_529_SPRING,
+        lines=[_line(line_item_id="line-crew-2")],
+        day=12,
+    )
+    foreign.pop("orderSortKey", None)
+    orders_table.put_item(Item=foreign)
+
+    page = _ok(_admin())
+    assert all(row["orderId"] != foreign["orderId"] for row in page["items"])

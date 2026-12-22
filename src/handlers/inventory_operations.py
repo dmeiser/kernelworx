@@ -1709,7 +1709,7 @@ def _report_scout_campaign_ids(unit_campaign_id: str, campaign_id: Optional[str]
 
 def _reject_incomplete_order_index(unit_campaign_id: str, campaign_id: Optional[str]) -> None:
     for scoped_campaign_id in _report_scout_campaign_ids(unit_campaign_id, campaign_id):
-        if order_fulfillment_models.scout_campaign_has_unindexed_joined_orders(scoped_campaign_id):
+        if order_fulfillment_models.scout_campaign_has_unindexed_joined_orders(scoped_campaign_id, unit_campaign_id):
             raise AppError(
                 ErrorCode.CONFLICT,
                 "The reporting index for this Unit Campaign is missing one or more older joined Orders; "
