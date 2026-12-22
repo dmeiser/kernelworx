@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import {
   MAX_QR_IMAGE_BYTES,
   apolloQrDownloadReader,
@@ -479,5 +480,52 @@ describe('the Admin read behind the writer', () => {
     expect(dropped.reason).toBe('unreachable');
     expect(refused.reason).toBe('denied');
     expect(fetchImage).not.toHaveBeenCalled();
+  });
+
+  it('reads an Apollo v4 refusal on .errors as a refusal, and a transport failure as a lost signal', async () => {
+    const fetchImage = vi.fn();
+    const v4ResolvedRefusal = {
+      errors: [{ message: 'FORBIDDEN', locations: [], path: ['unitPaymentMethodQrDownloadUrl'] }],
+    };
+    expect(await apolloQrDownloadReader(client(null, v4ResolvedRefusal) as never)(UNIT_ID, 'WISE')).toBeNull();
+    const resolvedRefusal = await loadPaymentQrImage(
+      apolloQrDownloadReader(client(null, v4ResolvedRefusal) as never),
+      UNIT_ID,
+      wise,
+      { now: NOW, fetchImage },
+    );
+    expect(resolvedRefusal.reason).toBe('denied');
+
+    const v4ThrownRefusal = new CombinedGraphQLErrors({
+      data: null,
+      errors: [{ message: 'FORBIDDEN', locations: [], path: ['unitPaymentMethodQrDownloadUrl'] }],
+    });
+    expect(await apolloQrDownloadReader(client(null, v4ThrownRefusal) as never)(UNIT_ID, 'WISE')).toBeNull();
+    const thrownRefusal = await loadPaymentQrImage(
+      apolloQrDownloadReader(client(null, v4ThrownRefusal) as never),
+      UNIT_ID,
+      wise,
+      { now: NOW, fetchImage },
+    );
+    expect(thrownRefusal.reason).toBe('denied');
+
+    const emptyErrors = { errors: [] };
+    const networkOnly = { networkError: new Error('socket hang up') };
+    const unreachableEmpty = await loadPaymentQrImage(
+      apolloQrDownloadReader(client(null, emptyErrors) as never),
+      UNIT_ID,
+      wise,
+      { now: NOW, fetchImage },
+    );
+    const unreachableNetwork = await loadPaymentQrImage(
+      apolloQrDownloadReader(client(null, networkOnly) as never),
+      UNIT_ID,
+      wise,
+      { now: NOW, fetchImage },
+    );
+    expect(unreachableEmpty.reason).toBe('unreachable');
+    expect(unreachableNetwork.reason).toBe('unreachable');
+    expect(fetchImage).not.toHaveBeenCalled();
+    expect(describeQrLoad('unreachable')).not.toContain('Admin');
   });
 });
