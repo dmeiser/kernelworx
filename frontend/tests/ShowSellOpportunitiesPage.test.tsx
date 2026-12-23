@@ -298,7 +298,12 @@ function ownedScoutIds(data: Record<string, unknown>): string[] {
 
 function sharedScoutIds(data: Record<string, unknown>): string[] {
   const shares = (data.listMyShares ?? []) as { profileId: string; permissions?: string[] }[];
-  return shares.filter((share) => (share.permissions ?? []).includes('WRITE')).map((share) => share.profileId);
+  return shares
+    .filter((share) => {
+      const permissions = share.permissions ?? [];
+      return permissions.includes('READ') || permissions.includes('WRITE');
+    })
+    .map((share) => share.profileId);
 }
 
 function scoutViewQuery(showAndSellId: string, profileId: string, event: unknown): Mock {
@@ -682,7 +687,7 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(screen.queryByTestId(`opportunity-${SSE}`)).not.toBeInTheDocument();
   });
 
-  it('§3.5.3: the picker names every Scout this account may write as, and a WRITE share can take a place', async () => {
+  it('§3.5.3: the picker names owned, WRITE, and READ Scouts, and a WRITE share can take a place', async () => {
     const user = userEvent.setup();
     renderPage([
       profilesQuery([profileFixture()]),
@@ -705,9 +710,9 @@ describe('ShowSellOpportunitiesPage', () => {
 
     const picker = await screen.findByTestId('profile-picker');
     expect(picker.textContent).toContain('Avery Scout');
-    expect(picker.textContent).not.toContain('Read Only Scout');
 
     const option = await findOption('profile-picker', 'Shared Scout', user);
+    expect(screen.getByRole('option', { name: 'Read Only Scout' })).toBeInTheDocument();
     await user.click(option);
     await user.click(await enabledTake('SLOT#first'));
     expect(
@@ -861,20 +866,26 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(screen.getByTestId('not-on-roster')).toBeInTheDocument();
   });
 
-  it('§3.5.3: a place held by a READ-only shared Scout is stated, never made actionable', async () => {
+  it('SEC-16: a READ-only shared Scout can view opportunities and commitments with write and calendar buttons disabled', async () => {
     const user = userEvent.setup();
     const READ_ONLY = 'PROFILE#read-only';
     const offered = opportunityFixture({
-      slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 2, openCapacity: 1 })],
+      slots: [
+        opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 2, openCapacity: 1 }),
+        opportunitySlot('SLOT#open', { label: 'Open Shift', capacity: 2, openCapacity: 2 }),
+      ],
       mySignups: [participantSignup('SLOT#first', { signupVersion: 3 })],
     });
     renderPage([
       profilesQuery([profileFixture()]),
       sharesQuery([shareFixture({ profileId: READ_ONLY, sellerName: 'Read-only Scout', permissions: ['READ'] })]),
       joinsQuery(AVERY, [campaignJoin()]),
+      joinsQuery(READ_ONLY, [campaignJoin({ campaignId: 'CAMP#read-only-fall', campaignName: 'Read-only 2026' })]),
       commitmentsQuery(AVERY, []),
+      commitmentsQuery(READ_ONLY, [commitmentFixture(SSE, 'SLOT#first', { signupVersion: 3 })]),
       opportunitiesQuery([offered]),
       scoutViewQuery(SSE, AVERY, { ...offered, mySignups: [] }),
+      scoutViewQuery(SSE, READ_ONLY, offered),
     ]);
 
     const first = await screen.findByTestId('slot-offer-SLOT#first');
@@ -884,8 +895,39 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(screen.queryByTestId('give-SLOT#first')).toBeNull();
     expect(screen.queryByTestId('invite-new-SLOT#first')).toBeNull();
 
-    await findOption('profile-picker', 'Avery Scout', user);
-    expect(screen.queryByRole('option', { name: 'Read-only Scout' })).toBeNull();
+    await user.click(await findOption('profile-picker', 'Read-only Scout', user));
+    await scoutViewReady(SSE);
+
+    expect(await screen.findByTestId(`commitment-${SSE}-SLOT#first`)).toBeInTheDocument();
+    expect(screen.getByTestId('commitment-invite-SLOT#first')).toBeDisabled();
+    expect(screen.getByTestId('invite-SLOT#first')).toBeDisabled();
+    expect(screen.getByTestId('give-SLOT#first')).toBeDisabled();
+    expect(screen.getByTestId('take-SLOT#open')).toBeDisabled();
+    expect(screen.getByTestId('scout-report-link')).not.toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('SEC-16: an account with only a READ-only share views opportunities and commitments without write access', async () => {
+    const READ_ONLY = 'PROFILE#read-only';
+    const offered = opportunityFixture({
+      slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 2, openCapacity: 1 })],
+      mySignups: [participantSignup('SLOT#first', { signupVersion: 3 })],
+    });
+    renderPage([
+      profilesQuery([]),
+      sharesQuery([shareFixture({ profileId: READ_ONLY, sellerName: 'Read-only Scout', permissions: ['READ'] })]),
+      joinsQuery(READ_ONLY, [campaignJoin({ campaignId: 'CAMP#read-only-fall', campaignName: 'Read-only 2026' })]),
+      commitmentsQuery(READ_ONLY, [commitmentFixture(SSE, 'SLOT#first', { signupVersion: 3 })]),
+      opportunitiesQuery([offered]),
+      scoutViewQuery(SSE, READ_ONLY, offered),
+    ]);
+
+    expect(await screen.findByTestId('profile-picker')).toHaveTextContent('Read-only Scout');
+    await screen.findByTestId(`opportunity-${SSE}`);
+    await scoutViewReady(SSE);
+    expect(await screen.findByTestId(`commitment-${SSE}-SLOT#first`)).toBeInTheDocument();
+    expect(screen.getByTestId('commitment-invite-SLOT#first')).toBeDisabled();
+    expect(screen.getByTestId('invite-SLOT#first')).toBeDisabled();
+    expect(screen.getByTestId('give-SLOT#first')).toBeDisabled();
   });
 
   it('SS-SM-06 step 5: the overlapping Take is really submitted, and the server’s refusal is what closes it', async () => {

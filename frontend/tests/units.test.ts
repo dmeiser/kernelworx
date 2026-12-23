@@ -9,6 +9,7 @@ import {
   isStaleVersionError,
   joinableProfiles,
   newIdempotencyKey,
+  readableProfiles,
   refreshQuery,
   unitCampaignStatusLabel,
   unitDisplayName,
@@ -157,6 +158,22 @@ describe('naming', () => {
   it('treats a share with no permission list as not joinable', () => {
     const owned = [{ profileId: 'PROFILE#own', displayName: 'Owned' }];
     expect(joinableProfiles(owned, [{ profileId: 'PROFILE#share', permissions: null }])).toEqual(owned);
+  });
+
+  it('lists readable profiles: owned plus READ and WRITE shares once, excluding empty permissions', () => {
+    const owned = [{ profileId: 'PROFILE#devon' }];
+    const write = { profileId: 'PROFILE#writer', permissions: ['WRITE'] };
+    const read = { profileId: 'PROFILE#reader', permissions: ['READ'] };
+    const none = { profileId: 'PROFILE#none', permissions: [] as string[] };
+    const missing = { profileId: 'PROFILE#missing', permissions: null };
+    const duplicate = { profileId: 'PROFILE#devon', permissions: ['READ'] };
+
+    expect(readableProfiles(owned, [write, read, none, missing, duplicate]).map((profile) => profile.profileId)).toEqual([
+      'PROFILE#devon',
+      'PROFILE#writer',
+      'PROFILE#reader',
+    ]);
+    expect(readableProfiles(undefined, undefined)).toEqual([]);
   });
 
   it('walks a connection by cursor until the server stops handing one out', async () => {
