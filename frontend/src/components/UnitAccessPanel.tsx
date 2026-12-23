@@ -85,8 +85,8 @@ export const UnitAccessPanel: React.FC<UnitAccessPanelProps> = ({ unit, callerAc
     unitVersion: unit.version,
     revokeInviteCode,
     pendingGrant,
-    invites,
-    admins,
+    refetchInvites: invites.refetch,
+    refetchAdmins: admins.refetch,
     onUnitChanged,
     setActionError,
     setCreatedCode,
@@ -159,8 +159,8 @@ interface AccessMutationArgs {
   unitVersion: number;
   revokeInviteCode: string | null;
   pendingGrant: PendingGrantRevocation | null;
-  invites: { refetch: () => Promise<unknown> };
-  admins: { refetch: () => Promise<unknown> };
+  refetchInvites: () => Promise<unknown>;
+  refetchAdmins: () => Promise<unknown>;
   onUnitChanged: () => Promise<unknown> | void;
   setActionError: (message: string | null) => void;
   setCreatedCode: (code: string | null) => void;
@@ -170,61 +170,81 @@ interface AccessMutationArgs {
 }
 
 function useAccessMutations(args: AccessMutationArgs) {
+  const {
+    unitId,
+    unitVersion,
+    revokeInviteCode,
+    pendingGrant,
+    refetchInvites,
+    refetchAdmins,
+    onUnitChanged,
+    setActionError,
+    setCreatedCode,
+    setInviteError,
+    setRevokeInviteCode,
+    setPendingGrant,
+  } = args;
   const [createInvite, { loading: creatingInvite }] = useMutation(CREATE_UNIT_INVITE);
   const [revokeInvite] = useMutation(REVOKE_UNIT_INVITE);
   const [revokeGrant] = useMutation(REVOKE_UNIT_ACCESS_GRANT);
 
   const handleCreateInvite = useCallback(async () => {
-    args.setInviteError(null);
+    setInviteError(null);
     try {
       const result = await createInvite({
-        variables: { input: { unitId: args.unitId, idempotency: { idempotencyKey: newIdempotencyKey() } } },
+        variables: { input: { unitId, idempotency: { idempotencyKey: newIdempotencyKey() } } },
       });
-      args.setCreatedCode(readInviteCode(result));
+      setCreatedCode(readInviteCode(result));
     } catch (mutationError) {
-      args.setInviteError((mutationError as Error).message || 'Could not create an invite.');
+      setInviteError((mutationError as Error).message || 'Could not create an invite.');
     }
-    await refreshQuery(args.invites.refetch);
-  }, [args, createInvite]);
+    await refreshQuery(refetchInvites);
+  }, [createInvite, refetchInvites, setCreatedCode, setInviteError, unitId]);
 
   const handleRevokeInvite = useCallback(async () => {
-    const inviteCode = args.revokeInviteCode;
-    args.setRevokeInviteCode(null);
-    if (!inviteCode) return;
+    setRevokeInviteCode(null);
+    if (!revokeInviteCode) return;
     try {
       await revokeInvite({
-        variables: { input: { unitId: args.unitId, inviteCode, idempotency: { idempotencyKey: newIdempotencyKey() } } },
+        variables: {
+          input: { unitId, inviteCode: revokeInviteCode, idempotency: { idempotencyKey: newIdempotencyKey() } },
+        },
       });
     } catch (mutationError) {
-      args.setActionError((mutationError as Error).message || 'That invite could not be revoked.');
+      setActionError((mutationError as Error).message || 'That invite could not be revoked.');
     }
-    await refreshQuery(args.invites.refetch);
-  }, [args, revokeInvite]);
+    await refreshQuery(refetchInvites);
+  }, [refetchInvites, revokeInvite, revokeInviteCode, setActionError, setRevokeInviteCode, unitId]);
 
   const handleRevokeGrant = useCallback(async () => {
-    const pending = args.pendingGrant;
-    args.setPendingGrant(null);
-    if (!pending) return;
+    setPendingGrant(null);
+    if (!pendingGrant) return;
     try {
       await revokeGrant({
         variables: {
           input: {
-            unitId: args.unitId,
-            accountId: pending.grant.accountId,
-            version: { expectedVersion: args.unitVersion },
-            idempotency: { idempotencyKey: pending.idempotencyKey },
+            unitId,
+            accountId: pendingGrant.grant.accountId,
+            version: { expectedVersion: unitVersion },
+            idempotency: { idempotencyKey: pendingGrant.idempotencyKey },
           },
         },
       });
     } catch (mutationError) {
-      args.setActionError(describeGrantFailure(mutationError));
+      setActionError(describeGrantFailure(mutationError));
     }
-    await Promise.all([
-      refreshQuery(args.admins.refetch),
-      refreshQuery(args.invites.refetch),
-      refreshQuery(args.onUnitChanged),
-    ]);
-  }, [args, revokeGrant]);
+    await Promise.all([refreshQuery(refetchAdmins), refreshQuery(refetchInvites), refreshQuery(onUnitChanged)]);
+  }, [
+    onUnitChanged,
+    pendingGrant,
+    refetchAdmins,
+    refetchInvites,
+    revokeGrant,
+    setActionError,
+    setPendingGrant,
+    unitId,
+    unitVersion,
+  ]);
 
   return { handleCreateInvite, handleRevokeInvite, handleRevokeGrant, creatingInvite };
 }
