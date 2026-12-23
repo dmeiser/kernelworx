@@ -125,7 +125,7 @@ function eventLines(data: GqlCalendarInviteData, stamp: string): string[] {
     );
   return [
     'BEGIN:VEVENT',
-    `UID:${inviteUid(data)}`,
+    `UID:${escapeIcsText(inviteUid(data))}`,
     `DTSTAMP:${stamp}`,
     `DTSTART:${start}`,
     `DTEND:${end}`,
