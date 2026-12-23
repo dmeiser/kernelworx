@@ -1,13 +1,13 @@
 # QA login fixture on the dev stack
 
 QA cannot test a feature it cannot log in to. This runbook is the answer to
-"no credentials": one script, four identities, and the state of the dev Cognito
+"no credentials": one script, five identities, and the state of the dev Cognito
 pool as it can actually be observed. Nothing here needs a mailbox, a GitHub
 secret, or an interactive confirmation flow.
 
 Script: `scripts/qa_fixture.py` · Tests: `tests/unit/test_qa_fixture.py`
 
-## The four identities
+## The five identities
 
 Pool `us-east-1_sDiuCOarb` (`kernelworx-users-ue1-dev`, `us-east-1`), group
 `show-sell-preview` (retired, see below), domain `dev.kernelworx.app`:
@@ -18,6 +18,7 @@ Pool `us-east-1_sDiuCOarb` (`kernelworx-users-ue1-dev`, `us-east-1`), group
 | `qa-show-sell-admin2@dev.kernelworx.app` | accepts the invite, redeems it, acts as the second admin | not a member |
 | `qa-show-sell-scout@dev.kernelworx.app` | joins a campaign by code, appears on the roster | not a member |
 | `qa-show-sell-outside@dev.kernelworx.app` | an account that never joins and holds no Unit grant | not a member |
+| `qa-show-sell-api@dev.kernelworx.app` | a share target for the Stage 6 security lane's API authorization probes | not a member |
 
 No identity is a member. The group used to be what put a persona in front of the
 Unit UI: `frontend/src/ShowSellRoutes.tsx` gated the **whole** `/show-sell/*`
@@ -38,7 +39,7 @@ from the repository's environment, so `uv sync` runs first:
 ```bash
 uv sync                                             # the script's boto3 comes from here
 uv run python scripts/qa_fixture.py status          # read-only: users, group, leaks
-uv run python scripts/qa_fixture.py up              # create or refresh the four
+uv run python scripts/qa_fixture.py up              # create or refresh the five
 uv run python scripts/qa_fixture.py down            # plan, confirm, delete rows + users
 uv run python scripts/qa_fixture.py down --yes      # same, non-interactive
 ```
@@ -165,7 +166,7 @@ reads, not guesses: its Unit number is derived from its `DATA_ID`, its Unit
 Campaign ids come from `unitCampaigns(unitId)`, and its Scout Campaign ids come
 from `unitCampaignRoster(unitCampaignId)` while the join still exists. A run that
 names only a `profile` gets no guard back, and the sweep says so: that profile is
-one of the four shared fixture identities, and it has a guard per Campaign.
+one of the five shared fixture identities, and it has a guard per Campaign.
 
 **One reviewed rule per key shape** then decides each row the tokens name,
 written against the builders that mint it (`unit_models.py`,
@@ -286,10 +287,14 @@ TEST_QA_SHOW_SELL_ADMIN_EMAIL / _PASSWORD
 TEST_QA_SHOW_SELL_ADMIN2_EMAIL / _PASSWORD
 TEST_QA_SHOW_SELL_SCOUT_EMAIL / _PASSWORD
 TEST_QA_SHOW_SELL_OUTSIDE_EMAIL / _PASSWORD
+TEST_QA_SHOW_SELL_API_EMAIL / _PASSWORD
 ```
 
-`source` them into the environment of the run rather than copying them into a
-file in the tree.
+Load them into the environment of the run by parsing the file as JSON — the
+file is `json.dump` output, not a shell script, so `source`-ing it hands each
+`"KEY": "value"` line to bash as a command and fails. The working loader (JSON
+parser plus `shlex.quote`) is in `tests/e2e/README.md`; use it rather than
+copying the values into a file in the tree.
 
 ## Which Cognito field joins to which application row
 
@@ -320,7 +325,7 @@ admin_get_user(test-owner@dev.kernelworx.app)          Username=54f8a468-d041-70
 
 Three consequences:
 
-- **`Username` is not a join key.** For the four fixture accounts, and for the
+- **`Username` is not a join key.** For the five fixture accounts, and for the
   users `scripts/create-test-users.sh` admin-creates with `--username "$email"`,
   the stored `Username` is the UUID, not the address: the `--username` value is
   accepted as a handle and aliased, not kept. Join on `sub` (or `email`);
@@ -446,7 +451,7 @@ users total=26  leaked strays=0
 
 That transcript is the state as created on 2026-11-16, and the scout's row reads
 `preview=no want=False` because the script's table said so at that moment. The scout
-holds the group in the pool now — re-read later the same day, and the add was not
+held the group in the pool then — re-read later the same day, and the add was not
 made by this script:
 
 ```text
@@ -457,10 +462,10 @@ app clients named KernelWorx-Web: 18 of 18 (a name lookup is only safe when this
 users total=26  leaked strays=0
 ```
 
-That out-of-band add is exactly the drift the old table would have undone: an `up`
+That out-of-band add was exactly the drift the old table would have undone: an `up`
 run against it would have removed the scout from the group and broken the journey's
-step-2 precondition. The table above is the contract now, so `up` asserts the scout
-as a member and the drift cannot come back on a run.
+step-2 precondition. The table above was the contract then, so `up` asserted the
+scout as a member and the drift could not come back on a run.
 
 That contract ended with the wave-7 reveal (WORK-183). `frontend/src/ShowSellRoutes.tsx`
 no longer gates `/show-sell/*`, so no journey step depends on the group and the script's identity table
