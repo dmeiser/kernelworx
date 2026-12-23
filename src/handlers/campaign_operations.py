@@ -9,6 +9,12 @@ try:  # pragma: no cover
     from utils.appsync_types import get_caller_id
     from utils.auth import require_profile_access
     from utils.dynamodb import batch_get_chunked, get_dynamodb_client, get_required_env, tables
+    from utils.dynamodb_errors import (
+        RETRYABLE_TX_CANCEL_CODES,
+        TOP_LEVEL_TX_CONTENTION_CODES,
+        TRANSIENT_ERROR_CODES,
+        cancellation_codes,
+    )
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_campaign_id
     from utils.logging import get_logger
@@ -20,6 +26,12 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.auth import require_profile_access
     from ..utils.dynamodb import batch_get_chunked, get_dynamodb_client, get_required_env, tables
+    from ..utils.dynamodb_errors import (
+        RETRYABLE_TX_CANCEL_CODES,
+        TOP_LEVEL_TX_CONTENTION_CODES,
+        TRANSIENT_ERROR_CODES,
+        cancellation_codes,
+    )
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_campaign_id
     from ..utils.logging import get_logger
@@ -162,10 +174,6 @@ ORDER_FULFILLMENT_VERSION_ATTRIBUTE = "fulfillmentVersion"
 # DynamoDB TransactWriteItems caps at 100 actions; 1 slot is reserved for the Order Delete.
 MAX_ORDER_DELETE_TRANSACTION_ACTIONS = 100
 MAX_ORDER_DELETE_FULFILLMENTS = MAX_ORDER_DELETE_TRANSACTION_ACTIONS - 1
-_RETRYABLE_TX_CANCEL_CODES = frozenset(
-    {"ThrottlingError", "ProvisionedThroughputExceeded", "TransactionConflict", "RequestLimitExceeded"}
-)
-_TOP_LEVEL_TX_CONTENTION_CODES = frozenset({"TransactionInProgressException", "TransactionConflictException"})
 _type_serializer = TypeSerializer()
 
 
@@ -212,11 +220,6 @@ def _query_order_fulfillment_keys_bounded(order_id: str) -> List[Dict[str, str]]
     return keys
 
 
-def _cancellation_codes(error: botocore.exceptions.ClientError) -> List[str]:
-    reasons = error.response.get("CancellationReasons") or []
-    return [str(reason.get("Code", "")) for reason in reasons if isinstance(reason, dict)]
-
-
 def _handle_order_delete_tx_error(
     error: botocore.exceptions.ClientError,
     campaign_id: str,
@@ -226,15 +229,11 @@ def _handle_order_delete_tx_error(
     log: Any,
 ) -> NoReturn:
     code = error.response.get("Error", {}).get("Code", "")
-    if (
-        code in _TOP_LEVEL_TX_CONTENTION_CODES
-        or code in _RETRYABLE_TX_CANCEL_CODES
-        or code in {"ProvisionedThroughputExceededException", "ThrottlingException", "TooManyRequestsException"}
-    ):
+    if code in TOP_LEVEL_TX_CONTENTION_CODES or code in RETRYABLE_TX_CANCEL_CODES or code in TRANSIENT_ERROR_CODES:
         raise AppError(ErrorCode.RESOURCE_BUSY, "Temporarily unable to delete data. Please retry.") from error
     if code in ("TransactionCanceledException", "ConditionalCheckFailedException"):
-        codes = _cancellation_codes(error)
-        if any(reason in _RETRYABLE_TX_CANCEL_CODES for reason in codes):
+        codes = cancellation_codes(error, missing_code="")
+        if any(reason in RETRYABLE_TX_CANCEL_CODES for reason in codes):
             raise AppError(ErrorCode.RESOURCE_BUSY, "Temporarily unable to delete data. Please retry.") from error
         if code == "TransactionCanceledException" and "ConditionalCheckFailed" not in codes:
             log.warning(
