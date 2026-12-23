@@ -589,14 +589,14 @@ class IdempotentMutationRunner:
                 result_id=result_id,
                 result_payload=_render_result_payload(result_payload, operation=operation, keys=keys),
             )
-        except AppError as exc:
+        except (AppError, ClientError, BotoCoreError) as exc:
             if load_result is None:
                 raise
             logger.warning(
                 "Idempotency result payload backfill failed after commit; replay falls back to result loader",
                 operation=operation,
                 table_name=keys.table_name,
-                error_code=exc.error_code,
+                error_code=exc.error_code if isinstance(exc, AppError) else type(exc).__name__,
             )
 
     def stage_marker(

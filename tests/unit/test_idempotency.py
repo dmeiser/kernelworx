@@ -1022,6 +1022,74 @@ class TestExecute:
                 )
             assert exc.value.error_code == ErrorCode.RESOURCE_BUSY
 
+    @pytest.mark.parametrize("boto_error", [False, True])
+    def test_backfill_payload_render_aws_fault_is_non_fatal_with_loader(self, boto_error: bool) -> None:
+        fault = (
+            EndpointConnectionError(endpoint_url="https://dynamodb.us-east-1.amazonaws.com")
+            if boto_error
+            else _client_error("ThrottlingException")
+        )
+
+        def broken_builder() -> dict[str, Any]:
+            raise fault
+
+        with mock_aws():
+            client = _client()
+            runner = IdempotentMutationRunner(client)
+            keys = _keys()
+            fingerprint = normalized_fingerprint(_payload())
+            outcome = runner.execute(
+                keys,
+                _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")]),
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-1",
+                load_result=lambda r: f"loaded:{r}",
+                result_payload=broken_builder,
+            )
+            assert outcome == MutationOutcome(replayed=False, result_id="UNIT#u-1")
+            stored = _get(client, keys)
+            assert stored["status"] == {"S": MARKER_STATUS_COMPLETED}
+            assert stored["resultId"] == {"S": "UNIT#u-1"}
+            assert "resultPayload" not in stored
+
+            replayed = runner.execute(
+                keys,
+                _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")]),
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-1",
+                load_result=lambda r: f"loaded:{r}",
+            )
+            assert replayed == MutationOutcome(replayed=True, result="loaded:UNIT#u-1")
+            assert client.scan(TableName=UNITS_TABLE)["Count"] == 2
+
+    @pytest.mark.parametrize("boto_error", [False, True])
+    def test_backfill_payload_render_aws_fault_without_loader_raises(self, boto_error: bool) -> None:
+        fault = (
+            EndpointConnectionError(endpoint_url="https://dynamodb.us-east-1.amazonaws.com")
+            if boto_error
+            else _client_error("ThrottlingException")
+        )
+
+        def broken_builder() -> dict[str, Any]:
+            raise fault
+
+        with mock_aws():
+            client = _client()
+            runner = IdempotentMutationRunner(client)
+            keys = _keys()
+            fingerprint = normalized_fingerprint(_payload())
+            with pytest.raises(type(fault)):
+                runner.execute(
+                    keys,
+                    _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")]),
+                    operation="createUnit",
+                    fingerprint=fingerprint,
+                    result_id="UNIT#u-1",
+                    result_payload=broken_builder,
+                )
+
     def test_back_fill_refuses_to_overwrite_a_different_marker(self) -> None:
         with mock_aws():
             client = _client()
