@@ -658,6 +658,8 @@ describe('InventoryPanel', () => {
     renderPanel([catalogQuery, movementsQuery([]), positionsQuery([caramel(), butter()])]);
 
     await openAction('adjust-on-order', user);
+    expect(screen.getByText(/change must be a non-zero number/i)).toBeInTheDocument();
+    expect(screen.queryByText(/write a movement/i)).toBeNull();
     await fillStock(BUTTER, '0', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
 

@@ -758,7 +758,7 @@ describe('OrderFulfillmentPanel', () => {
     await waitFor(() => expect(screen.getByTestId(`line-fulfilled-${LINE}`)).toHaveTextContent('3'));
     expect(screen.getByTestId(`line-owed-${LINE}`)).toHaveTextContent('0');
     expect(screen.getByTestId(`no-fulfill-${LINE}`)).toHaveTextContent('Nothing owed');
-    expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('fulfillment record v4');
+    expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('4 fulfillment updates');
   });
 
   it('external-no-balance: a direct Council supply fills the line and says no Kernel stock moved', async () => {
@@ -908,7 +908,7 @@ describe('OrderFulfillmentPanel', () => {
     ]);
 
     await openOrders(user);
-    expect(await screen.findByTestId(`order-version-${ORDER}`)).toHaveTextContent('fulfillment record v3');
+    expect(await screen.findByTestId(`order-version-${ORDER}`)).toHaveTextContent('3 fulfillment updates');
     await openFulfill(user);
     await clearAndType('fulfill-quantity', '2', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
@@ -916,7 +916,7 @@ describe('OrderFulfillmentPanel', () => {
     expect(await screen.findByText(/stock or a version has already moved/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    expect(await screen.findByTestId(`order-version-${ORDER}`)).toHaveTextContent('fulfillment record v4');
+    expect(await screen.findByTestId(`order-version-${ORDER}`)).toHaveTextContent('4 fulfillment updates');
     expect(screen.getByTestId(`line-owed-${LINE}`)).toHaveTextContent('1');
     await openFulfill(user);
     expect(screen.getByTestId('fulfill-owed-note')).toHaveTextContent('1 of 3 still owed on this line.');
@@ -1055,7 +1055,7 @@ describe('OrderFulfillmentPanel', () => {
     );
 
     await waitFor(() =>
-      expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('fulfillment record v4'),
+      expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('4 fulfillment updates'),
     );
 
     await user.click(await screen.findByTestId('reverse-FUL#kernel-1'));
@@ -1146,7 +1146,7 @@ describe('OrderFulfillmentPanel', () => {
     expect(screen.queryByTestId('reverse-FUL#kernel-1')).toBeNull();
 
     await waitFor(
-      () => expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('fulfillment record v4'),
+      () => expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('4 fulfillment updates'),
       {
         timeout: 4000,
       },
@@ -1291,7 +1291,7 @@ describe('OrderFulfillmentPanel', () => {
     await screen.findByTestId('audit-note');
 
     expect(await screen.findByTestId('reversal-state-FUL#custody-1')).toHaveTextContent(
-      'This Order carries no fulfillment version',
+      'Fulfillment tracking is not available for this order',
     );
     expect(screen.queryByTestId('reverse-FUL#custody-1')).not.toBeInTheDocument();
   });
@@ -1319,13 +1319,16 @@ describe('OrderFulfillmentPanel', () => {
     await openOrders(user);
     expect(await screen.findByTestId('line-row-ORDER#door-1#PROD#butter')).toBeInTheDocument();
     expect(screen.getByTestId('no-fulfill-ORDER#door-1#PROD#butter')).toHaveTextContent(
-      'Written before stable line ids, so nothing can name it',
+      'Older order line; cannot be fulfilled individually',
     );
     expect(screen.getByTestId(`no-fulfill-${LINE}`)).toHaveTextContent('Nothing owed');
-    expect(screen.getByTestId('order-version-ORDER#legacy-9')).toHaveTextContent('no fulfillment version yet');
+    expect(screen.getByTestId('order-version-ORDER#legacy-9')).toHaveTextContent('No fulfillment updates yet');
     expect(screen.getByTestId('no-fulfill-LINE#legacy-1')).toHaveTextContent(
-      'This Order carries no fulfillment version',
+      'Fulfillment tracking is not available for this order',
     );
+    expect(screen.getByTestId('no-fulfill-ORDER#door-1#PROD#butter').textContent).not.toMatch(/stable line id/i);
+    expect(screen.getByTestId('order-version-ORDER#legacy-9').textContent).not.toMatch(/version/i);
+    expect(screen.getByTestId('no-fulfill-LINE#legacy-1').textContent).not.toMatch(/version/i);
   });
 
   it('an Order list that failed to read is not shown as an empty one', async () => {

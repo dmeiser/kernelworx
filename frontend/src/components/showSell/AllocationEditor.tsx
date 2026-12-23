@@ -179,7 +179,7 @@ export const AllocationEditor: React.FC<{
       <Stack direction="row" spacing={2} sx={{ pt: 2 }} alignItems="center">
         <AllocationSaveButton editable={editable} loading={loading} dirty={dirty} onSave={() => void save()} />
         <Typography variant="body2" color="text.secondary" data-testid="allocation-event-version">
-          Saved against event version {event.version}. Physical stock does not move: this reserves stock for the event.
+          Physical stock does not move: this reserves stock for the event.
         </Typography>
       </Stack>
     </Box>
@@ -297,8 +297,8 @@ const OverageWarnings: React.FC<{ warnings: GqlAllocationWarning[] }> = ({ warni
         </Typography>
         <Typography color="text.secondary" gutterBottom>
           This campaign’s open allocations promise more than it holds for {warnings.length}{' '}
-          {warnings.length === 1 ? 'product' : 'products'}. Nothing was clamped, and the write stands: a campaign may
-          hold events at different times against the same stock.
+          {warnings.length === 1 ? 'product' : 'products'}. Your changes were saved as entered: a campaign may hold
+          events at different times against the same stock.
         </Typography>
         <Stack spacing={1}>
           {warnings.map((warning) => (

@@ -335,7 +335,7 @@ function actionWordings(action: StockAction): ActionWordings {
     quantityLabel: 'Change (use a minus to reduce)',
     helper:
       'Council on order is shown beside stock and is never subtracted from what is needed. It cannot go below zero, ' +
-      'and the change itself cannot be zero: a zero would write a movement that moves nothing.',
+      'and the change must be a non-zero number.',
     signed: true,
     zeroAllowed: false,
     reasonRequired: false,

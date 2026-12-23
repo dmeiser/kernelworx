@@ -189,8 +189,9 @@ describe('AllocationEditor', () => {
     expect(screen.getByTestId(`allocation-name-${RETIRED}`)).toHaveTextContent(RETIRED);
 
     expect(screen.getByTestId('allocation-event-version')).toHaveTextContent(
-      'Saved against event version 7. Physical stock does not move: this reserves stock for the event.',
+      'Physical stock does not move: this reserves stock for the event.',
     );
+    expect(screen.getByTestId('allocation-event-version').textContent).not.toMatch(/version/i);
   });
 
   it('ALLOC-01: a target of zero for a product the event holds is sent as a zero row', async () => {
@@ -260,6 +261,8 @@ describe('AllocationEditor', () => {
     await waitFor(() => expect(screen.getByTestId('overage-warnings')).toBeInTheDocument());
     expect(screen.getByText('Saved, with a warning')).toBeInTheDocument();
     expect(screen.getByTestId('overage-warnings').textContent).toMatch(/promise more than it holds for 2 products/);
+    expect(screen.getByTestId('overage-warnings').textContent).toContain('Your changes were saved as entered');
+    expect(screen.getByTestId('overage-warnings').textContent).not.toMatch(/clamped|write/i);
     expect(screen.getByTestId(`overage-sentence-${CARAMEL}`)).toHaveTextContent(
       'Only 4 Caramel Corn are in stock right now; 6 are assigned across this campaign’s events, an overage of 2.',
     );

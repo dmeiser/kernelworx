@@ -574,9 +574,9 @@ describe('a picture that moved under the screen', () => {
     await typeInto('cash-actual', '10000', user);
     await user.click(screen.getByTestId('finalize-event'));
 
-    expect((await screen.findByTestId('finalization-stale-note')).textContent).toContain(
-      'This event changed after this screen read it (event version 7)',
-    );
+    const staleNote = await screen.findByTestId('finalization-stale-note');
+    expect(staleNote.textContent).toContain('This event was updated by someone else while this screen was open.');
+    expect(staleNote.textContent).not.toMatch(/version|written/i);
     expect(screen.queryByTestId('approved-notice')).toBeNull();
   });
 });
@@ -626,9 +626,9 @@ describe('the version the screen writes against', () => {
   it('refuses approval while the picture is older than the event it describes', async () => {
     renderPanel(mocksFor(frozen(CLEAN), []), eventOf({ version: 9 }));
 
-    expect((await screen.findByTestId('finalization-picture-stale-note')).textContent).toContain(
-      'computed against event version 7, and the event is now at version 9',
-    );
+    const pictureStale = await screen.findByTestId('finalization-picture-stale-note');
+    expect(pictureStale.textContent).toContain('These figures are out of date because the event has changed');
+    expect(pictureStale.textContent).not.toMatch(/version/i);
     expect(screen.getByTestId('finalize-event')).toBeDisabled();
   });
 
@@ -687,9 +687,9 @@ describe('the version the screen writes against', () => {
     const typed = (screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value;
     await user.click(screen.getByTestId('save-rounding-draft'));
 
-    expect((await screen.findByTestId('finalization-oversized-note')).textContent).toContain(
-      'too large for one atomic transaction',
-    );
+    const oversizedNote = await screen.findByTestId('finalization-oversized-note');
+    expect(oversizedNote.textContent).toContain('too many items to finalize all at once, so nothing was saved');
+    expect(oversizedNote.textContent).not.toMatch(/atomic transaction|write|written/i);
     expect(screen.queryByTestId('finalization-stale-note')).toBeNull();
     expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe(typed);
   });
@@ -710,7 +710,8 @@ describe('the version the screen writes against', () => {
 
     expect(typed).toContain('1');
     const note = await screen.findByTestId('finalization-picture-moved');
-    expect(note.textContent).toContain('version 9');
+    expect(note.textContent).toContain('This event changed while this screen was open');
+    expect(note.textContent).not.toMatch(/version/i);
     await waitFor(() => expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe('0'));
     expect(sent.finalize).toHaveLength(0);
     expect(screen.getByTestId('finalization-unassigned').textContent).toContain('2 leftover cents');
@@ -751,8 +752,9 @@ describe('the version the screen writes against', () => {
     await user.click(screen.getByTestId('save-rounding-draft'));
 
     const note = await screen.findByTestId('finalization-picture-moved');
-    expect(note.textContent).toContain('version 9');
-    expect(note.textContent).toContain('rounding draft saved here may already be committed');
+    expect(note.textContent).toContain('This event changed while this screen was open');
+    expect(note.textContent).toContain('rounding draft you saved may already be recorded');
+    expect(note.textContent).not.toMatch(/version/i);
     await waitFor(() => expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe('0'));
     expect(sent.rounding).toHaveLength(1);
     expect(sent.finalize).toHaveLength(0);
@@ -924,7 +926,9 @@ describe('the screen stays mounted through the write', () => {
     await user.click(screen.getByTestId('reopen-request'));
     await user.click(screen.getByTestId('reopen-confirm-yes'));
 
-    expect((await screen.findByTestId('finalization-stale-note')).textContent).toContain('Nothing was written');
+    const staleNote = await screen.findByTestId('finalization-stale-note');
+    expect(staleNote.textContent).toContain('Nothing was saved');
+    expect(staleNote.textContent).not.toMatch(/version|written/i);
     await waitFor(() => expect(sent.reopen).toHaveLength(0));
     expect(screen.getByTestId('history-state-1').textContent).toBe('Approved');
     expect(screen.queryByTestId('reopen-done')).toBeNull();

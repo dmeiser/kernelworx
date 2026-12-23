@@ -426,14 +426,14 @@ const LineRow: React.FC<{
 };
 
 function noFulfillLabel(line: OrderLine, version: number | null): string {
-  if (!line.lineItemId) return 'Written before stable line ids, so nothing can name it';
-  if (version === null) return 'This Order carries no fulfillment version';
+  if (!line.lineItemId) return 'Older order line; cannot be fulfilled individually';
+  if (version === null) return 'Fulfillment tracking is not available for this order';
   return 'Nothing owed';
 }
 
 function orderVersionLabel(order: UnitOrderRow): string {
   const version = fulfillmentVersionOf(order);
-  return version === null ? 'no fulfillment version yet' : `fulfillment record v${version}`;
+  return version === null ? 'No fulfillment updates yet' : `${version} fulfillment ${version === 1 ? 'update' : 'updates'}`;
 }
 
 function formatOrderDate(orderDate: string): string {
@@ -871,7 +871,7 @@ const READING_ORDER_LABEL = 'Reading the Order again before the next reversal';
 
 function reversalLabel(record: Pick<GqlOrderFulfillmentFieldsFragment, 'recordType'>, version: number | null): string {
   if (record.recordType === 'REVERSAL') return 'Reversal record';
-  if (version === null) return 'This Order carries no fulfillment version';
+  if (version === null) return 'Fulfillment tracking is not available for this order';
   return 'Already reversed';
 }
 
