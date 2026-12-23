@@ -1145,7 +1145,7 @@ def _occurred_at_key_condition(
     effective_end = end_at
     if cursor_boundary is not None and (effective_end is None or cursor_boundary[0] < effective_end):
         effective_end = cursor_boundary[0]
-    condition = "#movementType = :movementType"
+    condition = "#unitCampaignId = :unitCampaignId"
     if start_at is not None and effective_end is not None:
         names["#occurredAt"] = OCCURRED_AT_ATTRIBUTE
         values[":startAt"] = start_at
@@ -1217,16 +1217,16 @@ def _type_movements_query(
     end_at: Optional[str],
     cursor_boundary: Optional[tuple[str, str]],
 ) -> tuple[Dict[str, Any], bool]:
-    names["#movementType"] = MOVEMENT_TYPE_ATTRIBUTE
     names["#unitCampaignId"] = UNIT_CAMPAIGN_ID_ATTRIBUTE
-    values[":movementType"] = movement_type
     values[":unitCampaignId"] = unit_campaign_id
-    filters.append("#unitCampaignId = :unitCampaignId")
+    names["#movementType"] = MOVEMENT_TYPE_ATTRIBUTE
+    values[":movementType"] = movement_type
+    filters.append("#movementType = :movementType")
     key_condition = _occurred_at_key_condition(names, values, start_at, end_at, cursor_boundary)
     _append_movement_filter(names, values, filters, show_and_sell_id=show_and_sell_id, profile_id=profile_id)
     return (
         {
-            "IndexName": "movementType-occurredAt-index",
+            "IndexName": "unitCampaignId-occurredAt-index",
             "KeyConditionExpression": key_condition,
             "ScanIndexForward": False,
         },

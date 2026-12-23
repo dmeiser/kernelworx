@@ -689,7 +689,7 @@ Indexes:
 
 - `showAndSellId-index`: event-allocation discovery for display. Authoritative finalization uses `ShowAndSell.productIds` plus consistent product-prefix queries.
 - `profileId-unitCampaignId-index`: per-Scout custody discovery.
-- `movementType-occurredAt-index`: optional audit filtering, not required for balance correctness.
+- `unitCampaignId-occurredAt-index`: movement audit scoped to one Unit Campaign, filtered by `movementType` over an `occurredAt` range; optional audit filtering, not required for balance correctness.
 
 ### 6.4 `show_and_sells`
 

@@ -381,7 +381,7 @@ class TestInventoryTableSchema:
         assert gsi_names == {
             "showAndSellId-index",
             "profileId-unitCampaignId-index",
-            "movementType-occurredAt-index",
+            "unitCampaignId-occurredAt-index",
         }
 
     def test_index_key_shapes(self):
@@ -393,8 +393,8 @@ class TestInventoryTableSchema:
             {"AttributeName": "profileId", "KeyType": "HASH"},
             {"AttributeName": "unitCampaignId", "KeyType": "RANGE"},
         ]
-        assert indexes["movementType-occurredAt-index"] == [
-            {"AttributeName": "movementType", "KeyType": "HASH"},
+        assert indexes["unitCampaignId-occurredAt-index"] == [
+            {"AttributeName": "unitCampaignId", "KeyType": "HASH"},
             {"AttributeName": "occurredAt", "KeyType": "RANGE"},
         ]
 

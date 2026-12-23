@@ -492,7 +492,7 @@ def test_campaign_movement_page_uses_indexes_and_bounded_heap(inventory_table: A
         limit=5,
     )
     assert [r["movementId"] for r in both_bounds] == ["mov-type-2", "mov-type-1"]
-    assert captured[-1]["IndexName"] == "movementType-occurredAt-index"
+    assert captured[-1]["IndexName"] == "unitCampaignId-occurredAt-index"
 
     start_only, _ = inv.list_inventory_movements_page(
         CAMPAIGN, movement_type=inv.RECEIPT, start_at="2026-11-07T08:02:00+00:00", limit=5
@@ -541,6 +541,32 @@ def test_campaign_movement_page_uses_indexes_and_bounded_heap(inventory_table: A
     assert consistent_more is True
     assert captured[-1].get("ConsistentRead") is True
     assert "IndexName" not in captured[-1]
+
+
+def test_movement_type_query_partitions_by_unit_campaign(inventory_table: Any, monkeypatch: Any) -> None:
+    tables.inventory.put_item(Item=_movement(PRODUCT, "mov-own", LATER, movement_type=inv.RECEIPT))
+    tables.inventory.put_item(
+        Item=_movement(PRODUCT, "mov-other-tenant", LATER, movement_type=inv.RECEIPT, unit_campaign_id=OTHER_CAMPAIGN)
+    )
+
+    captured: List[Dict[str, Any]] = []
+    real_query = tables.inventory.query
+
+    def _capture_query(**kwargs: Any) -> Dict[str, Any]:
+        captured.append(dict(kwargs))
+        return real_query(**kwargs)
+
+    monkeypatch.setattr(tables.inventory, "query", _capture_query)
+
+    rows, _ = inv.list_inventory_movements_page(CAMPAIGN, movement_type=inv.RECEIPT, limit=10)
+
+    assert [r["movementId"] for r in rows] == ["mov-own"]
+    query = captured[-1]
+    assert query["IndexName"] == "unitCampaignId-occurredAt-index"
+    assert query["KeyConditionExpression"].startswith("#unitCampaignId = :unitCampaignId")
+    assert query["ExpressionAttributeValues"][":unitCampaignId"] == CAMPAIGN
+    assert "#unitCampaignId" not in query["FilterExpression"]
+    assert "#movementType = :movementType" in query["FilterExpression"]
 
 
 def test_movement_cursor_boundary_rejects_malformed_keyset() -> None:

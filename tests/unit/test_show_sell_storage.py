@@ -40,9 +40,9 @@ TABLE_SPECS: dict[str, dict] = {
         "indexes": {
             "showAndSellId-index": {"showAndSellId": "HASH"},
             "profileId-unitCampaignId-index": {"profileId": "HASH", "unitCampaignId": "RANGE"},
-            "movementType-occurredAt-index": {"movementType": "HASH", "occurredAt": "RANGE"},
+            "unitCampaignId-occurredAt-index": {"unitCampaignId": "HASH", "occurredAt": "RANGE"},
         },
-        "attributes": {"pk", "sk", "showAndSellId", "profileId", "unitCampaignId", "movementType", "occurredAt"},
+        "attributes": {"pk", "sk", "showAndSellId", "profileId", "unitCampaignId", "occurredAt"},
     },
     "order_fulfillments": {
         "aws_suffix": "order-fulfillments",

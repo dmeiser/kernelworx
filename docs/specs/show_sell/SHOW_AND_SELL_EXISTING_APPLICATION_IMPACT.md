@@ -126,7 +126,7 @@ Each new handler must use existing structured logging, error decorator behavior,
 | --- | --- |
 | `units` | Unit metadata/grants/payment methods/invites/bootstrap markers; `accountId-unitId-index`, `unitId-createdAt-index`, `metadataKey-createdAt-index`; UnitInvite TTL on `expiresAtEpoch` |
 | `unit_campaigns` | Metadata/membership/join pointers/commitments/guards/Scout totals; `unitId-createdAt-index`, `campaignId-index`, `profileId-unitCampaignId-index`, `catalogId-index` |
-| `inventory` | Balances/allocations/custody/movements; `showAndSellId-index`, `profileId-unitCampaignId-index`, optional `movementType-occurredAt-index` |
+| `inventory` | Balances/allocations/custody/movements; `showAndSellId-index`, `profileId-unitCampaignId-index`, optional `unitCampaignId-occurredAt-index` |
 | `show_and_sells` | Events/slots/signups/sales/revisions/finalizations/credits/We Owe/fulfillments; `unitCampaignId-startAt-index`, `saleId-index`, `weOweId-index`, `campaignId-status-index`, `unitCampaignId-status-index` |
 | `order_fulfillments` | Fulfillment/reversal records with deterministic `REVERSAL#<originalId>`; optional `campaignId-createdAt-index` |
 
