@@ -356,8 +356,8 @@ def test_list_campaign_events_page_sets_limit_and_hydrates_sub_batches() -> None
 
     assert [row["showAndSellId"] for row in rows] == ["e0"]
     assert has_more is True
-    assert query_calls[0]["Limit"] == 8
-    assert batch_sizes == [2]
+    assert query_calls[0]["Limit"] == 100
+    assert batch_sizes == [6]
 
 
 def test_scoped_credit_rows_page_preserves_gsi_order_without_omitting_rows() -> None:
@@ -486,7 +486,7 @@ def test_scoped_credit_rows_page_sets_limit_hydrates_sub_batches_and_supports_un
     assert query_calls[0]["KeyConditionExpression"] == "#scope = :scope AND #status = :status"
     assert query_calls[0]["ExpressionAttributeValues"][":status"] == "APPROVED"
     assert query_calls[0]["FilterExpression"] == "#entityType = :creditType"
-    assert query_calls[0]["Limit"] == 8
+    assert query_calls[0]["Limit"] == 100
     assert query_calls[0]["ExclusiveStartKey"] == {
         "campaignId": "camp-1",
         "status": "APPROVED",
@@ -497,7 +497,7 @@ def test_scoped_credit_rows_page_sets_limit_hydrates_sub_batches_and_supports_un
     assert query_calls[1]["ExpressionAttributeValues"][":status"] == "SUSPENDED"
     assert query_calls[1]["FilterExpression"] == "#entityType = :creditType"
     assert "ExclusiveStartKey" not in query_calls[1]
-    assert batch_sizes[0] == 1  # sub-batch of 2 items had 1 malformed entry skipped before BatchGet
+    assert batch_sizes[0] == 2  # floored batch window deduped p1 and skipped 1 malformed entry
 
     # Direct checks for missing/disallowed cursor_status, wanted mismatch, and allowed mismatch.
     with pytest.raises(AppError) as raised:
@@ -646,7 +646,7 @@ def test_scoped_credit_rows_page_sets_limit_hydrates_sub_batches_and_supports_un
         rows, has_more = show_and_sell_finalization_models.unit_campaign_credit_rows_page("uc-1", None, limit=1)
     assert [row["profileId"] for row in rows] == ["p0"]
     assert has_more is True
-    assert batch_sizes == [2]
+    assert batch_sizes == [6]
 
 
 def test_unfiltered_credit_handlers_use_native_paged_gsi_helpers() -> None:
@@ -712,6 +712,10 @@ def test_unfiltered_credit_handlers_use_native_paged_gsi_helpers() -> None:
     assert unit_result["pageInfo"]["hasNextPage"] is True
     assert unit_result["pageInfo"]["endCursor"]
     assert unit_paged.call_args.args == ("uc-1", None)
+    assert unit_paged.call_args.kwargs["allowed_statuses"] == sorted(
+        show_and_sell_finalization_models.ALLOCATION_STATUSES
+    )
+    assert unit_paged.call_args.kwargs["authoritative_status"] is True
 
 
 def test_credit_scope_and_candidate_helpers_filter_non_visible_and_incomplete_rows() -> None:
@@ -1033,3 +1037,149 @@ def test_inventory_operations_keyset_cursors_survive_mid_walk_inserts() -> None:
         assert [i["orderId"] for i in legacy2["items"]] == ["ord-2"]
         assert legacy2["pageInfo"]["hasNextPage"] is True
         assert legacy_unindexed_check.call_count == 1
+
+
+def test_scout_custody_balances_sorts_product_ids_with_hash_separator() -> None:
+    from src.handlers import inventory_operations
+
+    # DynamoDB sk order places PRODUCT#A#B#CUSTODY#p1 before PRODUCT#A#CUSTODY#p1
+    # because 'B' < 'C'; sorting by _custody_key keeps "A" before "A#B" with no drop.
+    custody_rows = [
+        {"productId": "A#B", "profileId": "p1", "withScoutQty": 2},
+        {"productId": "A", "profileId": "p1", "withScoutQty": 3},
+    ]
+    with (
+        patch.object(inventory_operations, "campaign_admin_guard", return_value={"unitCampaignId": "uc-1"}),
+        patch.object(inventory_operations.inventory_models, "campaign_custody_rows", return_value=custody_rows),
+        patch.object(inventory_operations, "custody_payload", side_effect=lambda r: dict(r)),
+    ):
+        page1 = inventory_operations._scout_custody_balances(
+            {"arguments": {"unitCampaignId": "uc-1", "page": {"limit": 1}}}, "a"
+        )
+        page2 = inventory_operations._scout_custody_balances(
+            {
+                "arguments": {
+                    "unitCampaignId": "uc-1",
+                    "page": {"limit": 1, "cursor": page1["pageInfo"]["endCursor"]},
+                }
+            },
+            "a",
+        )
+    assert [row["productId"] for row in page1["items"]] == ["A"]
+    assert page1["pageInfo"]["hasNextPage"] is True
+    assert [row["productId"] for row in page2["items"]] == ["A#B"]
+    assert page2["pageInfo"]["hasNextPage"] is False
+    assert page1["totalWithScoutQty"] == 5
+
+
+def test_unit_campaign_credit_allocations_preserves_authoritative_status_during_gsi_lag() -> None:
+    from src.handlers import show_and_sell_finalization_reads
+    from src.utils.pagination import decode_string_cursor
+
+    query_calls: list[dict[str, object]] = []
+    fake_table = MagicMock(table_name="show-and-sells")
+
+    # Credit p1 was just approved on the base table while its GSI entry still carries SUSPENDED.
+    gsi_items = [
+        {"showAndSellId": "e1", "finalizationId": "f1", "profileId": "p1", "status": "SUSPENDED"},
+        {"showAndSellId": "e1", "finalizationId": "f1", "profileId": "p2", "status": "SUSPENDED"},
+    ]
+
+    def fake_query(**kwargs: object) -> dict[str, object]:
+        query_calls.append(dict(kwargs))
+        values = kwargs.get("ExpressionAttributeValues")
+        status_key = values.get(":status") if isinstance(values, dict) else None
+        items = [item for item in gsi_items if item["status"] == status_key]
+        start_key = kwargs.get("ExclusiveStartKey")
+        if isinstance(start_key, dict):
+            target_profile = str(start_key["sk"]).rsplit("#", 1)[-1]
+            idx = next((i for i, item in enumerate(items) if item["profileId"] == target_profile), -1)
+            items = items[idx + 1 :]
+        return {"Items": items}
+
+    base_rows = {
+        "CREDIT#f1#p1": "APPROVED",
+        "CREDIT#f1#p2": "SUSPENDED",
+    }
+
+    def fake_batch_get(_table_name: str, keys: list[dict[str, str]], on_item: object, **_kw: object) -> None:
+        assert callable(on_item)
+        for key in keys:
+            on_item(
+                {
+                    "pk": key["pk"],
+                    "sk": key["sk"],
+                    "entityType": show_and_sell_finalization_models.CREDIT_ENTITY_TYPE,
+                    "status": base_rows[key["sk"]],
+                    "showAndSellId": "e1",
+                    "finalizationId": "f1",
+                    "unitCampaignId": "uc-1",
+                    "campaignId": "camp-1",
+                    "profileId": key["sk"].rsplit("#", 1)[-1],
+                    "allocationId": f"alloc-{key['sk']}",
+                    "actualMinutes": 60,
+                    "baseAmountCents": 1000,
+                    "roundingCreditCents": 0,
+                    "amountCents": 1000,
+                    "createdAt": "2026-01-01T00:00:00Z",
+                    "updatedAt": "2026-01-01T00:00:00Z",
+                }
+            )
+
+    fake_table.query.side_effect = fake_query
+    with (
+        patch.object(show_and_sell_finalization_reads, "_credit_admin_guard", return_value={"unitCampaignId": "uc-1"}),
+        patch.object(show_and_sell_finalization_reads, "_credit_version_number", return_value=1),
+        patch.object(show_and_sell_finalization_models, "tables", MagicMock(show_and_sells=fake_table)),
+        patch.object(show_and_sell_finalization_models, "batch_get_chunked", side_effect=fake_batch_get),
+    ):
+        # Filtered by status=APPROVED still finds p1 despite lagging SUSPENDED GSI entry.
+        filtered = show_and_sell_finalization_reads.unit_campaign_credit_allocations(
+            {"arguments": {"unitCampaignId": "uc-1", "status": "APPROVED", "page": {"limit": 1}}}, "acct-1"
+        )
+        assert [row["profileId"] for row in filtered["items"]] == ["p1"]
+        assert filtered["items"][0]["status"] == "APPROVED"
+        assert filtered["pageInfo"]["hasNextPage"] is False
+
+        # Unfiltered page 1 returns p1 with base status APPROVED and emits GSI cursor status SUSPENDED.
+        page1 = show_and_sell_finalization_reads.unit_campaign_credit_allocations(
+            {"arguments": {"unitCampaignId": "uc-1", "page": {"limit": 1}}}, "acct-1"
+        )
+        assert [row["profileId"] for row in page1["items"]] == ["p1"]
+        assert page1["items"][0]["status"] == "APPROVED"
+        assert page1["pageInfo"]["hasNextPage"] is True
+        cursor = page1["pageInfo"]["endCursor"]
+        assert cursor
+        decoded_scope = show_and_sell_finalization_reads.cursor_scope(
+            "unitCampaignCreditAllocations#uc-1#[null,null,null,null]"
+        )
+        assert decode_string_cursor(decoded_scope, cursor, expected_count=3) == [
+            "SHOW_AND_SELL#e1",
+            "CREDIT#f1#p1",
+            "SUSPENDED",
+        ]
+
+        # Page 2 resumes in SUSPENDED using the GSI cursor status instead of rewinding to APPROVED.
+        query_calls.clear()
+        page2 = show_and_sell_finalization_reads.unit_campaign_credit_allocations(
+            {"arguments": {"unitCampaignId": "uc-1", "page": {"limit": 1, "cursor": cursor}}}, "acct-1"
+        )
+        assert [row["profileId"] for row in page2["items"]] == ["p2"]
+        assert page2["pageInfo"]["hasNextPage"] is False
+        assert query_calls[0]["ExclusiveStartKey"]["status"] == "SUSPENDED"
+
+        # Direct call with matched_cursors=None still matches rows cleanly.
+        matched_without_cursors: list[dict[str, object]] = []
+        assert (
+            show_and_sell_finalization_models._collect_credit_chunk(
+                gsi_items[:1],
+                None,
+                None,
+                matched_without_cursors,
+                1,
+                None,
+                authoritative_status=True,
+            )
+            is False
+        )
+        assert [row["profileId"] for row in matched_without_cursors] == ["p1"]

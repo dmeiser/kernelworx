@@ -208,6 +208,9 @@ def _scout_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) ->
 
 
 def _scout_campaign_pending_allocations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    # Uses keyset pagination over computed preview rows: pending allocations are
+    # derived dynamically from memberships and finalization_preview_for_row with
+    # no backing DynamoDB items or index without schema changes.
     campaign_id, unit_campaign_id, profiles = scout_campaign_read_scope(event, caller_id)
     computed_at = utc_now_iso()
     scopes = (

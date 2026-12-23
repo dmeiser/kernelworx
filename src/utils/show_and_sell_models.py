@@ -717,7 +717,7 @@ def _collect_event_chunk(
 ) -> bool:
     offset = 0
     while offset < len(items):
-        batch_size = max(1, limit + 1 - len(matched))
+        batch_size = min(100, max(limit + 1 - len(matched), 25))
         entries = _ordered_event_entries(items[offset : offset + batch_size], seen)
         offset += batch_size
         if not entries:
@@ -770,7 +770,7 @@ def list_campaign_events_page(
     method = getattr(tables.show_and_sells, "query")
     while True:
         remaining = limit + 1 - len(matched)
-        kwargs["Limit"] = max(remaining * 4, remaining)
+        kwargs["Limit"] = max(remaining * 4, 100)
         response = _call_with_retry(method, kwargs, "query")
         if _collect_event_chunk(response.get("Items", []), matched, matched_cursors, seen, limit, select):
             if cursor_out is not None and limit > 0:

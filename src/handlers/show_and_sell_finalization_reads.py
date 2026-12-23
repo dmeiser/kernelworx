@@ -221,10 +221,7 @@ def _credit_admin_guard(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]
 
 
 def _credit_filter_matches(row: Mapping[str, Any], filters: Mapping[str, Any]) -> bool:
-    return all(
-        filters[name] is None or str(row.get(name) or "") == str(filters[name])
-        for name in ("campaignId", "profileId", "showAndSellId")
-    )
+    return all(filters[name] is None or str(row.get(name) or "") == str(filters[name]) for name in _CREDIT_FILTER_ORDER)
 
 
 def unit_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -236,25 +233,35 @@ def unit_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) -> D
     page_arg = _uc.page_argument(event)
     limit = parse_page_limit(page_arg)
     boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=3)
+    next_cursor: List[str] = []
+    # Walk all status partitions and filter on the ConsistentRead base row status
+    # so GSI propagation lag never hides or drops a credit after a status change;
+    # cursor_out carries the GSI entry's (pk, sk, status) so resume never rewinds.
     paged_rows, has_more = show_and_sell_finalization_models.unit_campaign_credit_rows_page(
         unit_campaign_id,
-        None if filters["status"] is None else str(filters["status"]),
+        None,
         limit=limit,
         cursor_pk=boundary[0] if boundary else None,
         cursor_sk=boundary[1] if boundary else None,
         cursor_status=boundary[2] if boundary else None,
+        allowed_statuses=sorted(show_and_sell_finalization_models.ALLOCATION_STATUSES),
         row_filter=lambda row: _credit_filter_matches(row, filters),
+        authoritative_status=True,
+        cursor_out=next_cursor,
     )
     page = dict(
         keyset_page_response(
             paged_rows,
             has_more=has_more,
             scope=scope,
-            boundary_of=lambda row: [
-                str(row["pk"]),
-                str(row["sk"]),
-                str(row[show_and_sell_finalization_models.STATUS_ATTRIBUTE]),
-            ],
+            boundary_of=lambda row: (
+                next_cursor
+                or [
+                    str(row["pk"]),
+                    str(row["sk"]),
+                    str(row[show_and_sell_finalization_models.STATUS_ATTRIBUTE]),
+                ]
+            ),
         )
     )
     versions: Dict[Tuple[str, str], int] = {}

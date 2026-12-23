@@ -1476,8 +1476,9 @@ def _credit_status_allowed(
     gsi_status: Optional[str],
     wanted: Optional[str],
     allowed: Optional[frozenset[str]],
+    authoritative_status: bool = False,
 ) -> bool:
-    if gsi_status is not None and row_status != gsi_status:
+    if not authoritative_status and gsi_status is not None and row_status != gsi_status:
         return False
     if wanted is not None and row_status != wanted:
         return False
@@ -1490,12 +1491,19 @@ def _credit_row_matches(
     wanted: Optional[str],
     allowed: Optional[frozenset[str]],
     row_filter: Optional[Callable[[Dict[str, Any]], bool]],
+    authoritative_status: bool = False,
 ) -> bool:
     if row is None or row.get("entityType") != CREDIT_ENTITY_TYPE:
         return False
-    if not _credit_status_allowed(str(row.get(STATUS_ATTRIBUTE) or ""), gsi_status, wanted, allowed):
+    if not _credit_status_allowed(
+        str(row.get(STATUS_ATTRIBUTE) or ""), gsi_status, wanted, allowed, authoritative_status
+    ):
         return False
     return row_filter is None or row_filter(row)
+
+
+def _credit_cursor_boundary(identity: Tuple[str, str], gsi_status: Optional[str], row: Mapping[str, Any]) -> List[str]:
+    return [identity[0], identity[1], gsi_status or str(row.get(STATUS_ATTRIBUTE) or "")]
 
 
 def _collect_credit_chunk(
@@ -1505,10 +1513,13 @@ def _collect_credit_chunk(
     matched: List[Dict[str, Any]],
     limit: int,
     row_filter: Optional[Callable[[Dict[str, Any]], bool]],
+    *,
+    matched_cursors: Optional[List[List[str]]] = None,
+    authoritative_status: bool = False,
 ) -> bool:
     offset = 0
     while offset < len(items):
-        batch_size = max(1, limit + 1 - len(matched))
+        batch_size = min(100, max(limit + 1 - len(matched), 25))
         ordered = _ordered_credit_entries(items[offset : offset + batch_size])
         offset += batch_size
         fetched: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -1522,8 +1533,10 @@ def _collect_credit_chunk(
         # Preserve GSI physical order so ExclusiveStartKey resumes without omitting rows.
         for identity, _key, gsi_status in ordered:
             row = fetched.get(identity)
-            if _credit_row_matches(row, gsi_status, wanted, allowed, row_filter):
+            if _credit_row_matches(row, gsi_status, wanted, allowed, row_filter, authoritative_status):
                 matched.append(row)  # type: ignore[arg-type]
+                if matched_cursors is not None:
+                    matched_cursors.append(_credit_cursor_boundary(identity, gsi_status, row))  # type: ignore[arg-type]
                 if len(matched) > limit:
                     return True
     return False
@@ -1537,12 +1550,24 @@ def _drain_credit_partition(
     matched: List[Dict[str, Any]],
     limit: int,
     row_filter: Optional[Callable[[Dict[str, Any]], bool]],
+    *,
+    matched_cursors: Optional[List[List[str]]] = None,
+    authoritative_status: bool = False,
 ) -> bool:
     while True:
         remaining = limit + 1 - len(matched)
-        kwargs["Limit"] = max(remaining * 4, remaining)
+        kwargs["Limit"] = max(remaining * 4, 100)
         response = _call_with_retry(method, kwargs, "query")
-        if _collect_credit_chunk(response.get("Items", []), wanted, allowed, matched, limit, row_filter):
+        if _collect_credit_chunk(
+            response.get("Items", []),
+            wanted,
+            allowed,
+            matched,
+            limit,
+            row_filter,
+            matched_cursors=matched_cursors,
+            authoritative_status=authoritative_status,
+        ):
             return True
         last_evaluated_key = response.get("LastEvaluatedKey")
         if last_evaluated_key is None:
@@ -1568,6 +1593,11 @@ def _credit_status_walk_plan(
     return [state for state in ordered_states if state >= resume_status]
 
 
+def _store_credit_cursor(cursor_out: Optional[List[str]], matched_cursors: Sequence[List[str]], limit: int) -> None:
+    if cursor_out is not None and limit > 0:
+        cursor_out[:] = matched_cursors[limit - 1]
+
+
 def _scoped_credit_rows_page(
     index: str,
     scope_attribute: str,
@@ -1580,12 +1610,15 @@ def _scoped_credit_rows_page(
     cursor_status: Optional[str] = None,
     allowed_statuses: Optional[Sequence[str]] = None,
     row_filter: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    authoritative_status: bool = False,
+    cursor_out: Optional[List[str]] = None,
 ) -> tuple[List[Dict[str, Any]], bool]:
     wanted = None if status is None else normalize_allocation_status(status)
     allowed = None if allowed_statuses is None else frozenset(normalize_allocation_status(s) for s in allowed_statuses)
     start_key = _credit_page_start_key(scope_attribute, scope_id, wanted, cursor_pk, cursor_sk, cursor_status)
     walk_states = _credit_status_walk_plan(wanted, allowed, start_key)
     matched: List[Dict[str, Any]] = []
+    matched_cursors: List[List[str]] = []
     method = getattr(tables.show_and_sells, "query")
     # DynamoDB forbids indexing sort key attributes in FilterExpression; query each
     # allowed status via KeyConditionExpression and track resume state per partition.
@@ -1593,7 +1626,18 @@ def _scoped_credit_rows_page(
         kwargs = _credit_query_kwargs(index, scope_attribute, scope_id, state)
         if start_key is not None and (state is None or state == start_key["status"]):
             kwargs["ExclusiveStartKey"] = start_key
-        if _drain_credit_partition(method, kwargs, wanted, allowed, matched, limit, row_filter):
+        if _drain_credit_partition(
+            method,
+            kwargs,
+            wanted,
+            allowed,
+            matched,
+            limit,
+            row_filter,
+            matched_cursors=matched_cursors,
+            authoritative_status=authoritative_status,
+        ):
+            _store_credit_cursor(cursor_out, matched_cursors, limit)
             return matched[:limit], True
     return matched, False
 
@@ -1608,6 +1652,8 @@ def unit_campaign_credit_rows_page(
     cursor_status: Optional[str] = None,
     allowed_statuses: Optional[Sequence[str]] = None,
     row_filter: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    authoritative_status: bool = False,
+    cursor_out: Optional[List[str]] = None,
 ) -> tuple[List[Dict[str, Any]], bool]:
     return _scoped_credit_rows_page(
         CREDIT_UNIT_CAMPAIGN_INDEX,
@@ -1620,6 +1666,8 @@ def unit_campaign_credit_rows_page(
         cursor_status=cursor_status,
         allowed_statuses=allowed_statuses,
         row_filter=row_filter,
+        authoritative_status=authoritative_status,
+        cursor_out=cursor_out,
     )
 
 

@@ -376,6 +376,9 @@ def _inventory_positions(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
         sections = inventory_models.campaign_product_sections(unit_campaign_id, page_pids) if page_pids else {}
         pid_page["items"] = [position_payload(unit_campaign_id, pid, sections[pid]) for pid in page_pids]
         return dict(pid_page)
+    # Uses keyset pagination over campaign_product_sections: product balance,
+    # allocation, and custody items share PK=UNIT_CAMPAIGN#<id> with SK=PRODUCT#<id>...
+    # and no product-summary item or GSI exists without schema changes.
     sections = inventory_models.campaign_product_sections(unit_campaign_id, None)
     positions = [position_payload(unit_campaign_id, pid, bucket) for pid, bucket in sorted(sections.items())]
     return dict(
@@ -794,6 +797,9 @@ def _custody_key(item: Mapping[str, Any]) -> List[str]:
 
 
 def _scout_custody_balances(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    # Uses keyset pagination over campaign_custody_rows: the response contract
+    # requires totalWithScoutQty summed over all matching rows, and DynamoDB sk
+    # order diverges from [productId, profileId] when IDs contain '#' or '!'.
     campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
     raw_profile = optional_argument(event, "profileId")
@@ -806,6 +812,7 @@ def _scout_custody_balances(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     product_id = None if raw_product is None else inventory_models.normalize_inventory_id(raw_product, "productId")
     rows = inventory_models.campaign_custody_rows(unit_campaign_id, profile_id=profile_id, product_id=product_id)
     items = [custody_payload(row) for row in rows]
+    items.sort(key=_custody_key)
     scope = cursor_scope(f"{SCOUT_CUSTODY_FIELD}#{unit_campaign_id}#{profile_id or 'ALL'}#{product_id or 'ALL'}")
     page = dict(
         paginate_keyset_page(
@@ -1255,6 +1262,9 @@ def _reverse_fulfillment(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
 
 
 def _order_fulfillments(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    # Uses keyset pagination over fulfillment_rows: fulfillmentId is a random
+    # UUID and the contract requires (createdAt, fulfillmentId) ascending with
+    # no createdAt GSI on the order partition without schema changes.
     order_id = query_argument(event, "orderId")
     order = _order_for_fulfillment(order_id, caller_id, hide_missing_unit=True)
     stored_order_id = str(order[order_fulfillment_models.ORDER_ID_ATTRIBUTE])
@@ -1370,6 +1380,9 @@ def _unit_scout_orders_legacy(
     scope: str,
     page_arg: Optional[Mapping[str, Any]],
 ) -> Dict[str, Any]:
+    # Legacy fallback entered only when page 1 detects joined orders missing
+    # orderSortKey (pinned by the #LEGACY cursor scope); indexed campaigns use
+    # iter_unit_campaign_order_rows over unitCampaignId-orderSortKey-index.
     rows = [
         row
         for row in order_fulfillment_models.scout_campaign_order_rows(scout_campaign_id)
