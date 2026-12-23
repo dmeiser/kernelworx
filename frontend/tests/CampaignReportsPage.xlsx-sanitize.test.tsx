@@ -128,7 +128,7 @@ function browserClient(options: FixtureOptions = {}, asked: string[] = []): Apol
   const answers: Record<string, (v: Record<string, unknown>) => Record<string, unknown>> = {
     ListMySharedCampaigns: () => ({ listMySharedCampaigns: options.sharedCampaigns ?? [TEST_CAMPAIGN] }),
     ListMyProfiles: () => ({ listMyProfiles: { profiles: options.profiles ?? PROFILES, nextToken: null } }),
-    ListMyShares: () => ({ listMyShares: [] }),
+    ListMySharesSummary: () => ({ listMyShares: [] }),
     ListCampaignsByProfile: (v) => ({
       listCampaignsByProfile: { campaigns: options.campaigns?.[String(v.profileId)] ?? [], nextToken: null },
     }),
