@@ -363,6 +363,11 @@ output "function_names" {
   value       = { for k, v in aws_lambda_function.functions : k => v.function_name }
 }
 
+output "function_log_group_names" {
+  description = "Map of app Lambda function logical names to their CloudWatch log group names (AppSync-invokable only; excludes Cognito trigger functions)"
+  value       = { for k, v in aws_cloudwatch_log_group.functions : k => v.name }
+}
+
 output "trigger_function_arns" {
   description = "Map of Cognito trigger Lambda function names to their ARNs (no user_pool_id dependency)"
   value       = { for k, v in aws_lambda_function.trigger_functions : k => v.arn }

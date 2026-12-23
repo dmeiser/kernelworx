@@ -190,6 +190,38 @@ resource "aws_cloudwatch_metric_alarm" "public_cap_rejected" {
   alarm_actions = [aws_sns_topic.ops_alerts[0].arn]
 }
 
+resource "aws_cloudwatch_log_metric_filter" "invite_redemption_throttle" {
+  count = var.create ? 1 : 0
+
+  name           = "${local.name}-invite-redemption-throttle"
+  log_group_name = var.unit_operations_log_group_name
+  pattern        = "\"INVITE_REDEMPTION_THROTTLE\""
+
+  metric_transformation {
+    name      = "InviteRedemptionThrottle"
+    namespace = "KernelWorx/UnitInvites"
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "invite_redemption_throttle" {
+  count = var.create ? 1 : 0
+
+  alarm_name          = "${local.name}-invite-redemption-throttle"
+  alarm_description   = "redeemUnitInvite brute-force lockouts reached ${var.invite_redemption_throttle_threshold} in ${var.invite_redemption_throttle_period_seconds}s"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  threshold           = var.invite_redemption_throttle_threshold
+  treat_missing_data  = "notBreaching"
+
+  namespace   = "KernelWorx/UnitInvites"
+  metric_name = "InviteRedemptionThrottle"
+  period      = var.invite_redemption_throttle_period_seconds
+  statistic   = "Sum"
+
+  alarm_actions = [aws_sns_topic.ops_alerts[0].arn]
+}
+
 resource "aws_cloudwatch_metric_alarm" "ses_bounce_rate" {
   count = var.create && var.ses_reputation_enabled ? 1 : 0
 
