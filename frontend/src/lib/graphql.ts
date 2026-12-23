@@ -225,6 +225,7 @@ export const GET_CAMPAIGN = gql`
   query GetCampaign($campaignId: ID!) {
     getCampaign(campaignId: $campaignId) {
       ...CampaignFields
+      activeUnitCampaignId
       catalog {
         catalogId
         catalogName

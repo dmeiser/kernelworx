@@ -202,6 +202,8 @@ type Campaign {
   unitId: ID
   """The Unit Campaign this campaign is joined to, or null for an independent campaign. Set atomically by joinUnitCampaign; removal does not clear it (history retention)."""
   unitCampaignId: ID
+  """The Unit Campaign this Scout Campaign is actively joined to, read from its authoritative MembershipGuard (null when independent or after removal from the roster)."""
+  activeUnitCampaignId: ID
 }
 
 """A catalog of products that campaigns sell from.
