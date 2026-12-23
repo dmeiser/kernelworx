@@ -702,6 +702,62 @@ describe('update_campaign_fn request', () => {
     assert.ok(capturedError);
     assert.match(capturedError.message, /unitNumber must be a positive integer/i);
   });
+
+  it('rejects invalid unitType outside VALID_UNIT_TYPES', () => {
+    for (const unitType of ['Den', 'troop', ' Troop ', '']) {
+      const ctx = {
+        stash: {
+          campaign: {
+            profileId: 'PROFILE#scout',
+            campaignId: 'CAMPAIGN#c1',
+            campaignName: 'Fall',
+            campaignYear: 2024,
+          },
+        },
+        args: {
+          input: {
+            unitType,
+            unitNumber: 158,
+            city: 'Springfield',
+            state: 'IL',
+          },
+        },
+      };
+
+      assert.throws(
+        () => request(ctx),
+        /INVALID_INPUT: unitType must be one of: Crew, Pack, Post, Ship, Troop/
+      );
+    }
+  });
+
+  it('rejects non-number and non-finite unitNumber values', () => {
+    for (const unitNumber of ['42', NaN, Infinity]) {
+      const ctx = {
+        stash: {
+          campaign: {
+            profileId: 'PROFILE#scout',
+            campaignId: 'CAMPAIGN#c1',
+            campaignName: 'Fall',
+            campaignYear: 2024,
+          },
+        },
+        args: {
+          input: {
+            unitType: 'Pack',
+            unitNumber,
+            city: 'Springfield',
+            state: 'IL',
+          },
+        },
+      };
+
+      assert.throws(
+        () => request(ctx),
+        /INVALID_INPUT: unitNumber must be a positive integer/
+      );
+    }
+  });
 });
 
 describe('update_campaign_fn catalog write atomicity (ARCH-3)', () => {

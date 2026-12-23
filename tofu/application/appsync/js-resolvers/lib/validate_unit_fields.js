@@ -27,3 +27,51 @@ export function validateUnitFields(input) {
 
     return validated;
 }
+
+function isNonEmptyUnitField(value) {
+    return value !== undefined && value !== null && value !== '' && (typeof value !== 'string' || value.trim() !== '');
+}
+
+export function validateCampaignUnitFields(input) {
+    const source = input || {};
+    const unitType = source.unitType;
+    const unitNumber = source.unitNumber;
+    const city = source.city;
+    const state = source.state;
+
+    if (unitType !== undefined && unitType !== null) {
+        validateUnitFields({ unitType });
+        if (!isNonEmptyUnitField(unitNumber)) {
+            util.error('unitNumber is required when unitType is provided', 'INVALID_INPUT');
+        }
+        validateUnitFields({ unitNumber });
+        if (!isNonEmptyUnitField(city)) {
+            util.error('city is required when unitType is provided', 'INVALID_INPUT');
+        }
+        if (!isNonEmptyUnitField(state)) {
+            util.error('state is required when unitType is provided', 'INVALID_INPUT');
+        }
+    } else if (
+        isNonEmptyUnitField(unitNumber) ||
+        isNonEmptyUnitField(city) ||
+        isNonEmptyUnitField(state)
+    ) {
+        util.error('unitType is required when unit fields are present', 'INVALID_INPUT');
+    }
+}
+
+export function buildUnitCampaignKey(unitType, unitNumber, city, state, campaignName, campaignYear) {
+    return (
+        unitType +
+        '#' +
+        ('' + unitNumber) +
+        '#' +
+        (city || '') +
+        '#' +
+        (state || '') +
+        '#' +
+        campaignName +
+        '#' +
+        ('' + campaignYear)
+    );
+}

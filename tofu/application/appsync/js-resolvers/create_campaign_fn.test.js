@@ -79,7 +79,7 @@ describe('create_campaign_fn request', () => {
         assert.strictEqual(result.attributeValues.unitCampaignKey, 'Pack#42#Springfield#IL#Popcorn Sale#2025');
     });
 
-    it('coerces string unitNumber and positive float to integer', () => {
+    it('rejects string unitNumber', () => {
         const ctx = {
             args: {
                 input: {
@@ -93,9 +93,32 @@ describe('create_campaign_fn request', () => {
             stash: {},
         };
 
-        const result = request(ctx);
-        assert.strictEqual(result.attributeValues.unitNumber, 100);
-        assert.strictEqual(result.attributeValues.unitCampaignKey, 'Troop#100#Chicago#IL#Popcorn Sale#2025');
+        assert.throws(
+            () => request(ctx),
+            /INVALID_INPUT: unitNumber must be a positive integer/
+        );
+    });
+
+    it('rejects invalid unitType outside VALID_UNIT_TYPES', () => {
+        for (const unitType of ['Den', 'troop', ' Troop ', '']) {
+            const ctx = {
+                args: {
+                    input: {
+                        ...baseInput,
+                        unitType,
+                        unitNumber: 42,
+                        city: 'Springfield',
+                        state: 'IL',
+                    },
+                },
+                stash: {},
+            };
+
+            assert.throws(
+                () => request(ctx),
+                /INVALID_INPUT: unitType must be one of: Crew, Pack, Post, Ship, Troop/
+            );
+        }
     });
 
     it('rejects unitNumber when unitType is provided but unitNumber is missing', () => {
@@ -133,7 +156,7 @@ describe('create_campaign_fn request', () => {
 
         assert.throws(
             () => request(ctx),
-            /INVALID_INPUT: unitNumber must be a valid integer/
+            /INVALID_INPUT: unitNumber must be a positive integer/
         );
     });
 
