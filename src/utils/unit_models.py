@@ -74,16 +74,16 @@ def invite_slot_key(unit_id: str, slot_index: int) -> Dict[str, str]:
     return {"pk": unit_pk(unit_id), "sk": invite_slot_sk(slot_index)}
 
 
-def _invalid(field: str, rule: str) -> AppError:
+def invalid_input(field: str, rule: str) -> AppError:
     return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
 
 
 def normalize_required_text(value: Any, field: str, max_length: int = MAX_NAME_LENGTH) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise _invalid(field, "is required")
+        raise invalid_input(field, "is required")
     text = value.strip()
     if len(text) > max_length:
-        raise _invalid(field, f"must be at most {max_length} characters")
+        raise invalid_input(field, f"must be at most {max_length} characters")
     return text
 
 
@@ -91,12 +91,19 @@ def normalize_optional_text(value: Any, field: str, max_length: int = MAX_NAME_L
     if value is None:
         return None
     if not isinstance(value, str):
-        raise _invalid(field, "must be a string")
+        raise invalid_input(field, "must be a string")
     text = value.strip()
     if not text:
         return None
     if len(text) > max_length:
-        raise _invalid(field, f"must be at most {max_length} characters")
+        raise invalid_input(field, f"must be at most {max_length} characters")
+    return text
+
+
+def normalize_key_id(value: Any, field: str, max_length: int = MAX_ID_LENGTH) -> str:
+    text = normalize_required_text(value, field, max_length)
+    if "#" in text and (text.startswith("#") or text.endswith("#") or "##" in text):
+        raise invalid_input(field, "must not contain an empty # segment")
     return text
 
 
@@ -109,21 +116,21 @@ def normalize_timezone(value: Any) -> str:
     try:
         ZoneInfo(text)
     except ValueError, ZoneInfoNotFoundError:
-        raise _invalid("timezone", "must be an IANA timezone name such as America/Denver") from None
+        raise invalid_input("timezone", "must be an IANA timezone name such as America/Denver") from None
     return text
 
 
 def _require_positive_counter(value: Any, field: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-        raise _invalid(field, "must be at least 1")
+        raise invalid_input(field, "must be at least 1")
     return value
 
 
-def normalize_enum(value: Any, field: str, allowed: frozenset[str], default: str) -> str:
-    if value is None:
+def normalize_enum(value: Any, field: str, allowed: frozenset[str], default: Optional[str] = None) -> str:
+    if value is None and default is not None:
         return default
     if not isinstance(value, str) or value not in allowed:
-        raise _invalid(field, f"must be one of {', '.join(sorted(allowed))}")
+        raise invalid_input(field, f"must be one of {', '.join(sorted(allowed))}")
     return value
 
 
@@ -220,7 +227,7 @@ def build_grant_item(*, unit_id: Any, account_id: Any, created_by_account_id: An
 
 def _validate_invite_slot_index(slot_index: int) -> int:
     if isinstance(slot_index, bool) or not isinstance(slot_index, int) or not 0 <= slot_index < MAX_ACTIVE_UNIT_INVITES:
-        raise _invalid("slotIndex", f"must be between 0 and {MAX_ACTIVE_UNIT_INVITES - 1}")
+        raise invalid_input("slotIndex", f"must be between 0 and {MAX_ACTIVE_UNIT_INVITES - 1}")
     return slot_index
 
 
@@ -234,7 +241,7 @@ def build_invite_item(
     slot_index: Optional[int] = None,
 ) -> Dict[str, Any]:
     if not is_valid_invite_code(invite_code):
-        raise _invalid("inviteCode", f"must be {INVITE_CODE_LENGTH} characters from the invite alphabet")
+        raise invalid_input("inviteCode", f"must be {INVITE_CODE_LENGTH} characters from the invite alphabet")
     identity = normalize_required_text(unit_id, "unitId", MAX_ID_LENGTH)
     expires_at = created_at + timedelta(days=ttl_days)
     item: Dict[str, Any] = {

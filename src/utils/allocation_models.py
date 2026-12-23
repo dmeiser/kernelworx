@@ -25,6 +25,7 @@ from .show_and_sell_models import (
     intervals_overlap,
     merge_product_ids,
 )
+from .unit_models import invalid_input
 
 SEQUENTIAL_OVER_ASSIGNMENT = "SEQUENTIAL_OVER_ASSIGNMENT"
 
@@ -43,10 +44,6 @@ RE_FINALIZATION_ACTIONS_PER_CREDIT = 1
 MOVEMENT_TYPE_BY_SIGN: dict[bool, str] = {True: EVENT_ASSIGN, False: EVENT_MANUAL_REDUCE}
 
 
-def _invalid(field: str, rule: str) -> AppError:
-    return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
-
-
 @dataclass(frozen=True)
 class AllocationTarget:
     product_id: str
@@ -55,16 +52,16 @@ class AllocationTarget:
 
 def normalize_allocation_targets(value: Any) -> List[AllocationTarget]:
     if not isinstance(value, (list, tuple)) or not value:
-        raise _invalid("items", "must contain at least one product target")
+        raise invalid_input("items", "must contain at least one product target")
     targets: List[AllocationTarget] = []
     for entry in value:
         if not isinstance(entry, Mapping):
-            raise _invalid("items", "each item needs a productId and a quantity")
+            raise invalid_input("items", "each item needs a productId and a quantity")
         product_id = normalize_inventory_id(entry.get("productId"), "productId")
         quantity = normalize_quantity(entry.get("quantity"), "quantity", minimum=0)
         targets.append(AllocationTarget(product_id=product_id, quantity=quantity))
     if len({target.product_id for target in targets}) != len(targets):
-        raise _invalid("items", "must not repeat a product")
+        raise invalid_input("items", "must not repeat a product")
     return targets
 
 
@@ -105,7 +102,7 @@ def _target_against_floor(target: AllocationTarget, existing: Mapping[str, Any])
     if target.quantity == 0:
         return floor
     if target.quantity < floor:
-        raise _invalid(
+        raise invalid_input(
             "quantity",
             (
                 f"cannot take {target.product_id} below the {floor} units this event has already "
@@ -192,7 +189,7 @@ def draft_allocation_targets(event: Mapping[str, Any], targets: Iterable[Allocat
     draft: dict[str, int] = {}
     if stored is not None:
         if not isinstance(stored, Mapping):
-            raise _invalid(ALLOCATION_DRAFT_ATTRIBUTE, "must be a map of product id to quantity")
+            raise invalid_input(ALLOCATION_DRAFT_ATTRIBUTE, "must be a map of product id to quantity")
         draft = {str(name): int(value) for name, value in stored.items()}
     for target in targets:
         draft[target.product_id] = target.quantity

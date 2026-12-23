@@ -206,6 +206,21 @@ def test_unit_price_cents_rounds_half_up_through_decimal_str() -> None:
     assert sm.unit_price_cents(Decimal("0.1")) == 10
 
 
+def test_dollars_to_cents_handles_empty_rounding_and_uncapped_amounts() -> None:
+    assert sm.dollars_to_cents(None) == 0
+    assert sm.dollars_to_cents("") == 0
+    assert sm.dollars_to_cents(0) == 0
+    assert sm.dollars_to_cents(5.005) == 501
+    assert sm.dollars_to_cents(Decimal("19.99")) == 1999
+    assert sm.dollars_to_cents("1000000.01") == 100_000_001
+    with pytest.raises(AppError) as raised:
+        sm.unit_price_cents(None)
+    assert raised.value.error_code == ErrorCode.INVALID_INPUT
+    with pytest.raises(AppError) as raised:
+        sm.unit_price_cents("1000000.01")
+    assert raised.value.error_code == ErrorCode.INVALID_INPUT
+
+
 def test_unit_price_cents_matches_shared_cross_runtime_vectors() -> None:
     """Shared Python/JS price-to-cents vectors agree on ROUND_HALF_UP (DRY-1)."""
     vectors_path = Path(__file__).resolve().parent / "fixtures" / "price_to_cents_vectors.json"

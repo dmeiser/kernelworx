@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime, timezone
-from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -41,6 +40,7 @@ if TYPE_CHECKING:  # pragma: no cover
         parse_page_cursor,
         parse_page_limit,
         route_unit_event,
+        show_and_sell_sale_models,
         table_marker,
         tables,
         unit_campaign_models,
@@ -84,6 +84,7 @@ else:  # pragma: no cover
             parse_page_cursor,
             parse_page_limit,
             route_unit_event,
+            show_and_sell_sale_models,
             table_marker,
             tables,
             unit_campaign_models,
@@ -126,6 +127,7 @@ else:  # pragma: no cover
             parse_page_cursor,
             parse_page_limit,
             route_unit_event,
+            show_and_sell_sale_models,
             table_marker,
             tables,
             unit_campaign_models,
@@ -1473,10 +1475,6 @@ _LINE_POSITION_STAMP = 4
 _LINE_POSITION_WIDTH = 5
 
 
-def _money_cents(value: Any) -> int:
-    return int((Decimal(str(value or 0)) * 100).to_integral_value(rounding=ROUND_HALF_UP))
-
-
 def _order_line_filters(event: Dict[str, Any]) -> Dict[str, Any]:
     values: Dict[str, Any] = {}
     for name in ("campaignId", "profileId", "productId"):
@@ -1627,9 +1625,9 @@ def _order_line_scope(order: Mapping[str, Any], line: Mapping[str, Any]) -> Dict
         "lineItemId": line.get(order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE),
         "quantity": _order_quantity(line, order_fulfillment_models.QUANTITY_ATTRIBUTE),
         "fulfilledQuantity": _order_quantity(line, order_fulfillment_models.FULFILLED_QUANTITY_ATTRIBUTE),
-        "pricePerUnitCents": _money_cents(line.get(LINE_PRICE_ATTRIBUTE)),
-        "subtotalCents": _money_cents(line.get(LINE_SUBTOTAL_ATTRIBUTE)),
-        "orderTotalCents": _money_cents(order.get(ORDER_TOTAL_ATTRIBUTE)),
+        "pricePerUnitCents": show_and_sell_sale_models.dollars_to_cents(line.get(LINE_PRICE_ATTRIBUTE)),
+        "subtotalCents": show_and_sell_sale_models.dollars_to_cents(line.get(LINE_SUBTOTAL_ATTRIBUTE)),
+        "orderTotalCents": show_and_sell_sale_models.dollars_to_cents(order.get(ORDER_TOTAL_ATTRIBUTE)),
         "orderDate": _text(order, ORDER_DATE_ATTRIBUTE, ORDER_CREATED_AT_ATTRIBUTE),
         "fulfillmentVersion": _number(order.get(order_fulfillment_models.FULFILLMENT_VERSION_ATTRIBUTE) or 0),
     }
@@ -1642,7 +1640,7 @@ def _admin_order_line_payload(order: Mapping[str, Any], line: Mapping[str, Any])
         "customerPhone": order.get(ORDER_CUSTOMER_PHONE_ATTRIBUTE),
         "customerAddress": order.get(ORDER_CUSTOMER_ADDRESS_ATTRIBUTE),
         "paymentMethod": _text(order, ORDER_PAYMENT_METHOD_ATTRIBUTE),
-        "orderTotalCents": _money_cents(order.get(ORDER_TOTAL_ATTRIBUTE)),
+        "orderTotalCents": show_and_sell_sale_models.dollars_to_cents(order.get(ORDER_TOTAL_ATTRIBUTE)),
     }
 
 

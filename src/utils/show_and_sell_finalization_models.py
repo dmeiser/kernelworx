@@ -35,7 +35,14 @@ from .show_and_sell_sale_models import (
     sale_line_payload,
 )
 from .unit_campaign_models import SCOUT_CAMPAIGN_PK_PREFIX, UNIT_CAMPAIGN_PK_PREFIX
-from .unit_models import MAX_CAMPAIGN_ID_LENGTH, MAX_ID_LENGTH, normalize_optional_text, normalize_required_text
+from .unit_models import (
+    MAX_CAMPAIGN_ID_LENGTH,
+    MAX_ID_LENGTH,
+    invalid_input,
+    normalize_enum,
+    normalize_optional_text,
+    normalize_required_text,
+)
 
 FINALIZATION_ENTITY_TYPE = "ShowAndSellFinalization"
 RETURN_LINE_ENTITY_TYPE = "ShowAndSellFinalizationReturnLine"
@@ -260,10 +267,6 @@ DETAIL_TOTAL_MISMATCH = "DETAIL_TOTAL_MISMATCH"
 FINALIZATION_STATE_INVALID = "FINALIZATION_STATE_INVALID"
 
 
-def _invalid(field: str, rule: str) -> AppError:
-    return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
-
-
 def _refuse(code: str, message: str, **details: Any) -> NoReturn:
     raise AppError(ErrorCode.CONFLICT, message, details={"subcode": code, **details})
 
@@ -279,26 +282,20 @@ def new_allocation_id() -> str:
 def normalize_finalization_id(value: Any, field: str = FINALIZATION_ID_ATTRIBUTE) -> str:
     text = normalize_required_text(value, field, MAX_ID_LENGTH)
     if "#" in text:
-        raise _invalid(field, "must not contain #")
+        raise invalid_input(field, "must not contain #")
     return text
 
 
 def normalize_finalization_status(value: Any, field: str = STATUS_ATTRIBUTE) -> str:
-    if not isinstance(value, str) or value not in FINALIZATION_STATUSES:
-        raise _invalid(field, f"must be one of {', '.join(sorted(FINALIZATION_STATUSES))}")
-    return value
+    return normalize_enum(value, field, FINALIZATION_STATUSES)
 
 
 def normalize_allocation_status(value: Any, field: str = STATUS_ATTRIBUTE) -> str:
-    if not isinstance(value, str) or value not in ALLOCATION_STATUSES:
-        raise _invalid(field, f"must be one of {', '.join(sorted(ALLOCATION_STATUSES))}")
-    return value
+    return normalize_enum(value, field, ALLOCATION_STATUSES)
 
 
 def normalize_split_method(value: Any, field: str = SPLIT_METHOD_ATTRIBUTE) -> str:
-    if not isinstance(value, str) or value not in {SPLIT_METHOD_EQUAL, SPLIT_METHOD_TIME_WORKED}:
-        raise _invalid(field, f"must be one of {SPLIT_METHOD_EQUAL}, {SPLIT_METHOD_TIME_WORKED}")
-    return value
+    return normalize_enum(value, field, frozenset({SPLIT_METHOD_EQUAL, SPLIT_METHOD_TIME_WORKED}))
 
 
 def normalize_version_number(value: Any, field: str = VERSION_NUMBER_ATTRIBUTE) -> int:
@@ -313,9 +310,9 @@ def normalize_version_number(value: Any, field: str = VERSION_NUMBER_ATTRIBUTE) 
 
 def normalize_signed_cents(value: Any, field: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
-        raise _invalid(field, "must be an integer number of cents")
+        raise invalid_input(field, "must be an integer number of cents")
     if value > MAX_MONEY_CENTS or value < -MAX_MONEY_CENTS:
-        raise _invalid(field, f"must be between {-MAX_MONEY_CENTS} and {MAX_MONEY_CENTS} cents")
+        raise invalid_input(field, f"must be between {-MAX_MONEY_CENTS} and {MAX_MONEY_CENTS} cents")
     return value
 
 
@@ -424,7 +421,7 @@ def cash_reconciliation(
 
 def validate_cash_reconciliation(cash: Mapping[str, Any]) -> Dict[str, Any]:
     if set(cash) != set(CASH_MAP_KEYS):
-        raise _invalid(CASH_ATTRIBUTE, f"must carry exactly {', '.join(sorted(CASH_MAP_KEYS))}")
+        raise invalid_input(CASH_ATTRIBUTE, f"must carry exactly {', '.join(sorted(CASH_MAP_KEYS))}")
     recomputed = cash_reconciliation(
         calculated_expected_cents=cash[CALCULATED_EXPECTED_CENTS_ATTRIBUTE],
         manual_adjustment_cents=cash[MANUAL_ADJUSTMENT_CENTS_ATTRIBUTE],
@@ -477,7 +474,7 @@ def _validate_stock_adjustment_link(
             productId=product_id,
         )
     if movement_id is not None and line_reason is None:
-        raise _invalid(REASON_ATTRIBUTE, "is required with a stock-only adjustment")
+        raise invalid_input(REASON_ATTRIBUTE, "is required with a stock-only adjustment")
 
 
 def build_return_line_row(

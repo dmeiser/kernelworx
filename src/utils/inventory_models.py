@@ -8,10 +8,16 @@ from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, cast
 
 from .dynamodb import tables
-from .errors import AppError, ErrorCode
 from .mutations import put_new_item_action, wire_key, wire_value
 from .pagination import _call_with_retry, query_all_items, query_all_items_iter
-from .unit_models import MAX_CAMPAIGN_ID_LENGTH, MAX_ID_LENGTH, MAX_ORDER_ID_LENGTH, normalize_required_text
+from .unit_models import (
+    MAX_CAMPAIGN_ID_LENGTH,
+    MAX_ID_LENGTH,
+    MAX_ORDER_ID_LENGTH,
+    invalid_input,
+    normalize_key_id,
+    normalize_required_text,
+)
 
 INVENTORY_PK_PREFIX = "UNIT_CAMPAIGN"
 PRODUCT_SK_PREFIX = "PRODUCT"
@@ -219,73 +225,65 @@ MAX_POSITION_PRODUCT_IDS = 15
 _MOMENT_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
 
 
-def _invalid(field: str, rule: str) -> AppError:
-    return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
-
-
 def new_inventory_movement_id() -> str:
     return str(uuid.uuid4())
 
 
 def normalize_inventory_id(value: Any, field: str, max_length: int = MAX_ID_LENGTH) -> str:
-    text = normalize_required_text(value, field, max_length)
-    if "#" in text:
-        if text.startswith("#") or text.endswith("#") or "##" in text:
-            raise _invalid(field, "must not contain an empty # segment")
-    return text
+    return normalize_key_id(value, field, max_length)
 
 
 def _integer(value: Any, field: str) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
-        raise _invalid(field, "must be an integer")
+        raise invalid_input(field, "must be an integer")
     try:
         return int(value)
     except ArithmeticError, ValueError:
-        raise _invalid(field, "must be an integer") from None
+        raise invalid_input(field, "must be an integer") from None
 
 
 def normalize_quantity(value: Any, field: str, *, minimum: int = 0, maximum: int = MAX_QUANTITY) -> int:
     number = _integer(value, field)
     if number < minimum:
-        raise _invalid(field, f"must be at least {minimum}")
+        raise invalid_input(field, f"must be at least {minimum}")
     if number > maximum:
-        raise _invalid(field, f"must be at most {maximum}")
+        raise invalid_input(field, f"must be at most {maximum}")
     return number
 
 
 def normalize_signed_delta(value: Any, field: str, *, nonzero: bool) -> int:
     number = _integer(value, field)
     if abs(number) > MAX_QUANTITY:
-        raise _invalid(field, f"must be between -{MAX_QUANTITY} and {MAX_QUANTITY}")
+        raise invalid_input(field, f"must be between -{MAX_QUANTITY} and {MAX_QUANTITY}")
     if nonzero and number == 0:
-        raise _invalid(field, "must not be zero")
+        raise invalid_input(field, "must not be zero")
     return number
 
 
 def normalize_reason(value: Any, field: str, *, required: bool) -> Optional[str]:
     if value is None:
         if required:
-            raise _invalid(field, "is required")
+            raise invalid_input(field, "is required")
         return None
     if not isinstance(value, str):
-        raise _invalid(field, "must be a string")
+        raise invalid_input(field, "must be a string")
     text = value.strip()
     if not text:
         if required:
-            raise _invalid(field, "is required")
+            raise invalid_input(field, "is required")
         return None
     if len(text) > MAX_REASON_LENGTH:
-        raise _invalid(field, f"must be at most {MAX_REASON_LENGTH} characters")
+        raise invalid_input(field, f"must be at most {MAX_REASON_LENGTH} characters")
     return text
 
 
 def normalize_moment(value: Any, field: str) -> str:
     if not isinstance(value, str) or not _MOMENT_PATTERN.fullmatch(value.strip()):
-        raise _invalid(field, "must be an ISO 8601 date-time with a time zone")
+        raise invalid_input(field, "must be an ISO 8601 date-time with a time zone")
     try:
         parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError:
-        raise _invalid(field, "must be an ISO 8601 date-time with a time zone") from None
+        raise invalid_input(field, "must be an ISO 8601 date-time with a time zone") from None
     return parsed.astimezone(timezone.utc).isoformat()
 
 
@@ -293,16 +291,16 @@ def normalize_date_range(value: Any) -> tuple[Optional[str], Optional[str]]:
     if value is None:
         return (None, None)
     if not isinstance(value, Mapping):
-        raise _invalid("dateRange", "must be an object")
+        raise invalid_input("dateRange", "must be an object")
     start_at = None if value.get("startAt") is None else normalize_moment(value["startAt"], "dateRange.startAt")
     end_at = None if value.get("endAt") is None else normalize_moment(value["endAt"], "dateRange.endAt")
     if start_at is not None and end_at is not None:
         start = datetime.fromisoformat(start_at)
         end = datetime.fromisoformat(end_at)
         if end <= start:
-            raise _invalid("dateRange.endAt", "must be after dateRange.startAt")
+            raise invalid_input("dateRange.endAt", "must be after dateRange.startAt")
         if end - start > timedelta(days=MAX_DATE_RANGE_DAYS):
-            raise _invalid("dateRange", f"must span at most {MAX_DATE_RANGE_DAYS} days")
+            raise invalid_input("dateRange", f"must span at most {MAX_DATE_RANGE_DAYS} days")
     return (start_at, end_at)
 
 
@@ -310,39 +308,39 @@ def normalize_product_ids(value: Any) -> List[str]:
     if value is None:
         return []
     if not isinstance(value, (list, tuple)):
-        raise _invalid("productIds", "must be a list of product ids")
+        raise invalid_input("productIds", "must be a list of product ids")
     ids = [normalize_inventory_id(item, "productIds") for item in value]
     if len(ids) > MAX_POSITION_PRODUCT_IDS:
-        raise _invalid("productIds", f"must contain at most {MAX_POSITION_PRODUCT_IDS} products")
+        raise invalid_input("productIds", f"must contain at most {MAX_POSITION_PRODUCT_IDS} products")
     if len(set(ids)) != len(ids):
-        raise _invalid("productIds", "must not repeat a product")
+        raise invalid_input("productIds", "must not repeat a product")
     return ids
 
 
 def normalize_return_items(value: Any) -> list[tuple[str, int]]:
     if not isinstance(value, (list, tuple)) or not value:
-        raise _invalid("items", "must contain at least one product to return")
+        raise invalid_input("items", "must contain at least one product to return")
     items: list[tuple[str, int]] = []
     for entry in value:
         if not isinstance(entry, Mapping):
-            raise _invalid("items", "each item needs a productId and a quantity")
+            raise invalid_input("items", "each item needs a productId and a quantity")
         product_id = normalize_inventory_id(entry.get("productId"), "productId")
         quantity = normalize_quantity(entry.get("quantity"), "quantity", minimum=1)
         items.append((product_id, quantity))
     if len({product_id for product_id, _quantity in items}) != len(items):
-        raise _invalid("items", "must not repeat a product")
+        raise invalid_input("items", "must not repeat a product")
     return items
 
 
 def normalize_movement_type(value: Any, field: str = "movementType") -> str:
     if not isinstance(value, str) or value not in INVENTORY_MOVEMENT_TYPES:
-        raise _invalid(field, "must be a known inventory movement type")
+        raise invalid_input(field, "must be a known inventory movement type")
     return value
 
 
 def normalize_allocation_status(value: Any, field: str = "status") -> str:
     if not isinstance(value, str) or value not in ALLOCATION_STATUSES:
-        raise _invalid(field, "must be OPEN, RELEASED, or CANCELLED")
+        raise invalid_input(field, "must be OPEN, RELEASED, or CANCELLED")
     return value
 
 
@@ -350,7 +348,7 @@ def require_allocation_transition(current: Any, target: Any) -> None:
     from_status = normalize_allocation_status(current, "allocation status")
     to_status = normalize_allocation_status(target, "allocation status")
     if to_status not in ALLOCATION_TRANSITIONS[from_status]:
-        raise _invalid("status", f"cannot move an allocation from {from_status} to {to_status}")
+        raise invalid_input("status", f"cannot move an allocation from {from_status} to {to_status}")
 
 
 def inventory_pk(unit_campaign_id: str) -> str:
@@ -430,7 +428,7 @@ def build_inventory_balance_item(
     }
     violations = balance_invariant_violations(item)
     if violations:
-        raise _invalid(KERNEL_PHYSICAL_QTY, f"would break the inventory invariants: {'; '.join(violations)}")
+        raise invalid_input(KERNEL_PHYSICAL_QTY, f"would break the inventory invariants: {'; '.join(violations)}")
     return item
 
 
@@ -453,13 +451,13 @@ def _movement_deltas(
     deltas = {name: _integer(value, name) for name, value in raw.items()}
     outside = sorted(name for name, value in deltas.items() if value and name not in MOVEMENT_ALLOWED_DELTAS[kind])
     if outside:
-        raise _invalid(
+        raise invalid_input(
             MOVEMENT_TYPE_ATTRIBUTE,
             f"{kind} movements carry no {', '.join(outside)}; another movement type records that change",
         )
     for name, value in deltas.items():
         if abs(value) > MAX_QUANTITY:
-            raise _invalid(name, f"must be between -{MAX_QUANTITY} and {MAX_QUANTITY}")
+            raise invalid_input(name, f"must be between -{MAX_QUANTITY} and {MAX_QUANTITY}")
     return deltas
 
 
@@ -485,7 +483,7 @@ def _movement_links(
     }
     missing = sorted(name for name in MOVEMENT_REQUIRED_LINKS[kind] if raw[name] is None)
     if missing:
-        raise _invalid(
+        raise invalid_input(
             MOVEMENT_TYPE_ATTRIBUTE,
             f"{kind} movements must name {', '.join(missing)}; these links trace the movement to its source",
         )
@@ -602,7 +600,7 @@ def build_event_inventory_allocation_item(
     }
     violations = allocation_invariant_violations(item)
     if violations:
-        raise _invalid(ALLOCATED_QTY, f"would break the allocation invariants: {'; '.join(violations)}")
+        raise invalid_input(ALLOCATED_QTY, f"would break the allocation invariants: {'; '.join(violations)}")
     return item
 
 
