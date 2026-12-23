@@ -118,18 +118,20 @@ export function grantNamesUnit(grant, unitId, accountId) {
     return grant.pk === 'UNIT#' + unitId && grant.sk === 'GRANT#' + accountId;
 }
 
+const DENIED = 'Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit';
+
 export function authorizeCustodySale(stash, origin, actorAccountId) {
     if (stash && stash.profileWriteAuthorized === true) {
         return;
     }
-    const denied = 'Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit';
-    if (origin === null || origin.unitId === null || actorAccountId === null) {
-        util.error(denied, 'FORBIDDEN');
-        return;
+    if (origin === null || origin.unitId === null || actorAccountId === null || !grantNamesUnit(stash ? stash.unitAdminGrant : null, origin.unitId, actorAccountId)) {
+        util.error(DENIED, 'FORBIDDEN');
     }
-    if (!grantNamesUnit(stash ? stash.unitAdminGrant : null, origin.unitId, actorAccountId)) {
-        util.error(denied, 'FORBIDDEN');
-    }
+}
+
+export function denyCustodySaleOr(s, m, t) {
+    const f = s && s.profileWriteAuthorized === false;
+    util.error(f ? DENIED : m, f ? 'FORBIDDEN' : t);
 }
 
 export function replayDecision(marker, fingerprint) {

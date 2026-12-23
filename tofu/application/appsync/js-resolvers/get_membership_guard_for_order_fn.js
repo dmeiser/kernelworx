@@ -8,7 +8,8 @@ import {
     markerKeysFor,
     custodyReadKeys,
     unitAdminGrantKey,
-    authorizeCustodySale
+    authorizeCustodySale,
+    denyCustodySaleOr
 } from './lib/custody_sale.js';
 
 // Reads base table directly; campaignId-index GSI is eventually consistent (ADR-0006).
@@ -20,11 +21,28 @@ const unitsTableName = '${units_table_name}';
 // DynamoDB BatchGetItem caps at 100 keys across all requested tables.
 const MAX_BATCH_GET_KEYS = 100;
 
+function operationTooLarge(totalKeys) {
+    util.error(
+        'This custody sale needs ' + totalKeys + ' item reads; the limit is ' + MAX_BATCH_GET_KEYS,
+        'CONFLICT',
+        null,
+        {
+            errorCode: 'CONFLICT',
+            details: {
+                subcode: 'OPERATION_TOO_LARGE',
+                plannedActions: totalKeys,
+                maxActions: MAX_BATCH_GET_KEYS,
+                reduction: 'Split the sale into smaller orders with fewer distinct products.'
+            }
+        }
+    );
+}
+
 export function request(ctx) {
     const stash = ctx.stash || {};
     const campaignId = normalizeId(stash.campaignId, 'CAMPAIGN#');
     if (!campaignId) {
-        util.error('campaignId is required to read the join guard', 'INVALID_INPUT');
+        denyCustodySaleOr(stash, 'campaignId is required to read the join guard', 'INVALID_INPUT');
     }
 
     const input = (ctx.args && ctx.args.input) || {};
@@ -55,11 +73,9 @@ export function request(ctx) {
     }
     tables[orderFulfillmentsTableName] = { keys: [guardMarkerKeyFor(actorId, campaignId, idempotencyKey)], consistentRead: true };
 
-    if (stash.profileWriteAuthorized !== true) {
-        const linkedUnitId = stash.campaign && stash.campaign.unitId != null ? stash.campaign.unitId + '' : null;
-        if (linkedUnitId !== null) {
-            tables[unitsTableName] = { keys: [util.dynamodb.toMapValues(unitAdminGrantKey(linkedUnitId, actorId))], consistentRead: true };
-        }
+    const linkedUnitId = stash.campaign && stash.campaign.unitId != null ? stash.campaign.unitId + '' : null;
+    if (stash.profileWriteAuthorized !== true && linkedUnitId !== null) {
+        tables[unitsTableName] = { keys: [util.dynamodb.toMapValues(unitAdminGrantKey(linkedUnitId, actorId))], consistentRead: true };
     }
 
     let totalKeys = 0;
@@ -67,20 +83,25 @@ export function request(ctx) {
         totalKeys = totalKeys + tables[tableName].keys.length;
     }
     if (totalKeys > MAX_BATCH_GET_KEYS) {
-        util.error(
-            'This custody sale needs ' + totalKeys + ' item reads; the limit is ' + MAX_BATCH_GET_KEYS,
-            'CONFLICT',
-            null,
-            {
-                errorCode: 'CONFLICT',
-                details: {
-                    subcode: 'OPERATION_TOO_LARGE',
-                    plannedActions: totalKeys,
-                    maxActions: MAX_BATCH_GET_KEYS,
-                    reduction: 'Split the sale into smaller orders with fewer distinct products.'
-                }
-            }
-        );
+        if (stash.profileWriteAuthorized !== false) {
+            operationTooLarge(totalKeys);
+        }
+        if (linkedUnitId === null) {
+            denyCustodySaleOr(stash, 'This custody sale needs ' + totalKeys + ' item reads; the limit is ' + MAX_BATCH_GET_KEYS, 'CONFLICT');
+        }
+        // Verify Unit Admin status before surfacing OPERATION_TOO_LARGE so
+        // unauthorized callers cannot distinguish joined campaigns by batch size.
+        const authTables = {};
+        authTables[unitCampaignsTableName] = tables[unitCampaignsTableName];
+        authTables[unitsTableName] = tables[unitsTableName];
+        ctx.stash.custodySaleRead = {
+            unitCampaignId: linkedUnitCampaignId,
+            profileId: profileId,
+            idempotencyKey: idempotencyKey,
+            actorAccountId: actorId,
+            deferredTooLarge: totalKeys
+        };
+        return { operation: 'BatchGetItem', tables: authTables };
     }
 
     ctx.stash.custodySaleRead = {
@@ -145,6 +166,9 @@ export function response(ctx) {
         ctx.stash.unitAdminGrant = grants.length > 0 ? grants[0] : null;
 
         authorizeCustodySale(ctx.stash, orderOrigin(guard), ctx.stash.custodySaleRead.actorAccountId);
+        if (ctx.stash.custodySaleRead.deferredTooLarge) {
+            operationTooLarge(ctx.stash.custodySaleRead.deferredTooLarge);
+        }
     }
     return ctx.stash.activeUnitCampaignId;
 }

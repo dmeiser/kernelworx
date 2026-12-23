@@ -89,7 +89,7 @@ describe('get_campaign_strong_for_order_fn response', () => {
                 stash,
                 result: { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1', catalogId: 'CATALOG#c' }
             }),
-            /UNAUTHORIZED: Campaign does not belong to the specified profile/
+            /FORBIDDEN: Campaign does not belong to the specified profile/
         );
         assert.strictEqual(stash.campaignId, undefined);
     });
@@ -101,7 +101,7 @@ describe('get_campaign_strong_for_order_fn response', () => {
                 stash,
                 result: { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1', catalogId: 'CATALOG#c' }
             }),
-            /UNAUTHORIZED: Campaign does not belong to the specified profile/
+            /FORBIDDEN: Campaign does not belong to the specified profile/
         );
     });
 
@@ -123,7 +123,83 @@ describe('get_campaign_strong_for_order_fn response', () => {
                 stash: {},
                 result: { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1' }
             }),
-            /UNAUTHORIZED: Campaign does not belong to the specified profile/
+            /FORBIDDEN: Campaign does not belong to the specified profile/
         );
+    });
+});
+
+describe('get_campaign_strong_for_order_fn: normalized denial when profileWriteAuthorized is false (SEC-10)', () => {
+    const NORMALIZED_DENIAL =
+        'FORBIDDEN: Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit';
+
+    function capturedError(fn) {
+        try {
+            fn();
+        } catch (err) {
+            return err.message;
+        }
+        return null;
+    }
+
+    it('returns the exact same FORBIDDEN error across request/response refusal states', () => {
+        const cases = [
+            ['request missing locator', () => request({ stash: { profileWriteAuthorized: false } })],
+            [
+                'missing base-table item',
+                () => response({ args: { input: { profileId: 'PROFILE#p1' } }, stash: { profileWriteAuthorized: false }, result: null }),
+            ],
+            [
+                'missing campaign.profileId',
+                () =>
+                    response({
+                        args: { input: { profileId: 'PROFILE#p1' } },
+                        stash: { profileWriteAuthorized: false },
+                        result: { campaignId: 'CAMPAIGN#c1', catalogId: 'CATALOG#c' },
+                    }),
+            ],
+            [
+                'mismatched campaign.profileId',
+                () =>
+                    response({
+                        args: { input: { profileId: 'PROFILE#unrelated' } },
+                        stash: { profileWriteAuthorized: false },
+                        result: { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1', catalogId: 'CATALOG#c' },
+                    }),
+            ],
+            [
+                'deletionPending campaign',
+                () =>
+                    response({
+                        args: { input: { profileId: 'PROFILE#p1' } },
+                        stash: { profileWriteAuthorized: false },
+                        result: { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1', catalogId: 'CATALOG#c', deletionPending: true },
+                    }),
+            ],
+            [
+                'missing catalogId',
+                () =>
+                    response({
+                        args: { input: { profileId: 'PROFILE#p1' } },
+                        stash: { profileWriteAuthorized: false },
+                        result: { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1' },
+                    }),
+            ],
+        ];
+
+        for (const [label, fn] of cases) {
+            assert.strictEqual(capturedError(fn), NORMALIZED_DENIAL, label);
+        }
+    });
+
+    it('still allows a matching active campaign with a catalog through for Unit Admin authorization', () => {
+        const stash = { profileWriteAuthorized: false, profileId: 'PROFILE#p1' };
+        const campaign = response({
+            args: { input: { profileId: 'PROFILE#p1' } },
+            stash,
+            result: { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1', catalogId: 'CATALOG#c', unitId: 'u-1' },
+        });
+        assert.strictEqual(campaign.campaignId, 'CAMPAIGN#c1');
+        assert.strictEqual(stash.catalogId, 'CATALOG#c');
+        assert.strictEqual(stash.campaignId, 'CAMPAIGN#c1');
     });
 });

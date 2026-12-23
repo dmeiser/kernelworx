@@ -126,3 +126,104 @@ describe('get_campaign_for_order_fn response', () => {
         );
     });
 });
+
+describe('get_campaign_for_order_fn response: normalized denial when profileWriteAuthorized is false (SEC-10)', () => {
+    const NORMALIZED_DENIAL =
+        'FORBIDDEN: Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit';
+
+    function capturedError(ctx) {
+        try {
+            response(ctx);
+        } catch (err) {
+            return err.message;
+        }
+        return null;
+    }
+
+    it('returns the exact same FORBIDDEN error for missing, profile-mismatched, incomplete, and catalog-less campaigns', () => {
+        const baseArgs = { input: { profileId: 'PROFILE#p-target', campaignId: 'CAMPAIGN#c-probe' } };
+        const cases = [
+            ['empty items', { args: baseArgs, stash: { profileWriteAuthorized: false }, result: { items: [] } }],
+            ['missing result items', { args: baseArgs, stash: { profileWriteAuthorized: false }, result: {} }],
+            [
+                'missing campaignId',
+                {
+                    args: baseArgs,
+                    stash: { profileWriteAuthorized: false },
+                    result: { items: [{ profileId: 'PROFILE#p-target', catalogId: 'CATALOG#cat-1' }] },
+                },
+            ],
+            [
+                'missing profileId',
+                {
+                    args: baseArgs,
+                    stash: { profileWriteAuthorized: false },
+                    result: { items: [{ campaignId: 'CAMPAIGN#c-probe', catalogId: 'CATALOG#cat-1' }] },
+                },
+            ],
+            [
+                'different profileId',
+                {
+                    args: baseArgs,
+                    stash: { profileWriteAuthorized: false },
+                    result: {
+                        items: [{ campaignId: 'CAMPAIGN#c-probe', profileId: 'PROFILE#p-other', catalogId: 'CATALOG#cat-1' }],
+                    },
+                },
+            ],
+            [
+                'missing catalogId',
+                {
+                    args: baseArgs,
+                    stash: { profileWriteAuthorized: false },
+                    result: { items: [{ campaignId: 'CAMPAIGN#c-probe', profileId: 'PROFILE#p-target' }] },
+                },
+            ],
+        ];
+
+        for (const [label, ctx] of cases) {
+            assert.strictEqual(capturedError(ctx), NORMALIZED_DENIAL, label);
+        }
+    });
+
+    it('allows a matching campaign with a catalog to continue to the Unit Admin check', () => {
+        const ctx = {
+            args: { input: { profileId: 'p-target', campaignId: 'c1' } },
+            stash: { profileWriteAuthorized: false },
+            result: {
+                items: [{ campaignId: 'CAMPAIGN#c1', profileId: 'PROFILE#p-target', catalogId: 'cat-1', unitId: 'u-1' }],
+            },
+        };
+
+        const result = response(ctx);
+
+        assert.strictEqual(result.campaignId, 'CAMPAIGN#c1');
+        assert.strictEqual(ctx.stash.catalogId, 'CATALOG#cat-1');
+    });
+
+    it('keeps specific NOT_FOUND and INVALID_INPUT errors when profileWriteAuthorized is true', () => {
+        assert.throws(
+            () => response({ stash: { profileWriteAuthorized: true }, result: { items: [] } }),
+            /NOT_FOUND: Campaign not found/
+        );
+        assert.throws(
+            () =>
+                response({
+                    stash: { profileWriteAuthorized: true },
+                    result: { items: [{ campaignId: 'CAMPAIGN#c1', profileId: 'PROFILE#p1' }] },
+                }),
+            /INVALID_INPUT: Campaign has no catalog assigned/
+        );
+    });
+
+    it('still propagates ctx.error instead of masking datasource failures as FORBIDDEN', () => {
+        assert.throws(
+            () =>
+                response({
+                    stash: { profileWriteAuthorized: false },
+                    error: { message: 'Query failed', type: 'INTERNAL_ERROR' },
+                }),
+            /INTERNAL_ERROR: Query failed/
+        );
+    });
+});

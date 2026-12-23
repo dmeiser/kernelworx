@@ -36,4 +36,14 @@ describe('stashCampaignForOrder', () => {
         assert.strictEqual(ctx.stash.campaign, undefined);
         assert.strictEqual(ctx.stash.catalogId, undefined);
     });
+
+    it('normalizes missing catalogId to the custody-sale FORBIDDEN denial when profileWriteAuthorized is false (SEC-10)', () => {
+        const ctx = { stash: { profileWriteAuthorized: false } };
+        assert.throws(
+            () => stashCampaignForOrder(ctx, { campaignId: 'CAMPAIGN#c1' }),
+            /FORBIDDEN: Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit/
+        );
+        assert.strictEqual(ctx.stash.campaign, undefined);
+        assert.strictEqual(ctx.stash.catalogId, undefined);
+    });
 });

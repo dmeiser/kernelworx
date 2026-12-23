@@ -17,6 +17,10 @@ describe('get_membership_guard_for_order_fn request', () => {
 
     it('refuses to read a guard for a campaign it cannot name', () => {
         assert.throws(() => request({ stash: {} }), /INVALID_INPUT: campaignId is required to read the join guard/);
+        assert.throws(
+            () => request({ stash: { profileWriteAuthorized: false } }),
+            /FORBIDDEN: Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit/
+        );
     });
 });
 
@@ -198,8 +202,64 @@ describe('get_membership_guard_for_order_fn request: BatchGetItem key cap', () =
         assert.strictEqual(totalBatchKeys(result), 100);
     });
 
-    it('rejects 101 total keys with the Unit Admin grant key (98 distinct products) before BatchGetItem', () => {
-        assertOperationTooLarge(saleCtx(products(98), false), 101);
+    it('defers OPERATION_TOO_LARGE behind an auth-only BatchGetItem when profileWriteAuthorized is false (SEC-10)', () => {
+        const ctx = saleCtx(products(98), false);
+        const result = request(ctx);
+        assert.strictEqual(result.operation, 'BatchGetItem');
+        assert.deepStrictEqual(Object.keys(result.tables), [UNIT_CAMPAIGNS_TABLE, UNITS_TABLE]);
+        assert.strictEqual(totalBatchKeys(result), 2);
+        assert.strictEqual(ctx.stash.custodySaleRead.deferredTooLarge, 101);
+
+        // Unauthorized caller receives the exact normalized FORBIDDEN denial.
+        const unauthCtx = {
+            stash: structuredClone(ctx.stash),
+            result: {
+                data: {
+                    [UNIT_CAMPAIGNS_TABLE]: [{ pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026', unitId: 'pack-3149' }]
+                }
+            }
+        };
+        assert.throws(
+            () => response(unauthCtx),
+            /FORBIDDEN: Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit/
+        );
+
+        // Authorized Unit Admin still receives OPERATION_TOO_LARGE with exact counts.
+        const adminCtx = {
+            stash: structuredClone(ctx.stash),
+            result: {
+                data: {
+                    [UNIT_CAMPAIGNS_TABLE]: [{ pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026', unitId: 'pack-3149' }],
+                    [UNITS_TABLE]: [{ pk: 'UNIT#pack-3149', sk: 'GRANT#11111111-1111-4111-8111-111111111111', role: 'UNIT_ADMIN' }]
+                }
+            }
+        };
+        assert.throws(
+            () => response(adminCtx),
+            (err) => {
+                assert.match(err.message, /^CONFLICT: /);
+                assert.deepStrictEqual(err.errorInfo, {
+                    errorCode: 'CONFLICT',
+                    details: {
+                        subcode: 'OPERATION_TOO_LARGE',
+                        plannedActions: 101,
+                        maxActions: 100,
+                        reduction: 'Split the sale into smaller orders with fewer distinct products.'
+                    }
+                });
+                return true;
+            }
+        );
+    });
+
+    it('denies an oversized batch immediately without reading when profileWriteAuthorized is false and campaign has no unitId (SEC-10)', () => {
+        const ctx = saleCtx(products(99), false);
+        delete ctx.stash.campaign.unitId;
+        assert.throws(
+            () => request(ctx),
+            /FORBIDDEN: Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit/
+        );
+        assert.strictEqual(ctx.stash.custodySaleRead, undefined);
     });
 
     it('allows 100 total keys without the Unit Admin grant key (98 distinct products plus 2 fixed keys)', () => {
