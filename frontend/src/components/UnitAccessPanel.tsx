@@ -430,7 +430,7 @@ const InviteRow: React.FC<{ invite: GqlUnitInvite; onRequestRevoke: (code: strin
   <TableRow data-testid={`invite-row-${invite.inviteCode}`}>
     <TableCell>{invite.inviteCode}</TableCell>
     <TableCell>{invite.createdByAccountId}</TableCell>
-    <TableCell>{formatDate(invite.expiresAt) || invite.expiresAt}</TableCell>
+    <TableCell>{formatDate(invite.expiresAt, 'local') || invite.expiresAt}</TableCell>
     <TableCell align="right">
       <Button
         size="small"

@@ -274,7 +274,10 @@ export function mapPublicSubmissionErrorMessage(error: unknown): string {
 }
 
 // eslint-disable-next-line complexity
-export function formatDate(dateString: string | null | undefined, format: 'short' | 'long' | 'iso' = 'short'): string {
+export function formatDate(
+  dateString: string | null | undefined,
+  format: 'short' | 'long' | 'iso' | 'local' = 'short',
+): string {
   if (!dateString) {
     return '';
   }
@@ -288,6 +291,8 @@ export function formatDate(dateString: string | null | undefined, format: 'short
     switch (format) {
       case 'iso':
         return date.toISOString().split('T')[0];
+      case 'local':
+        return date.toLocaleDateString();
       case 'long':
         return date.toLocaleDateString('en-US', {
           weekday: 'long',

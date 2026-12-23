@@ -563,6 +563,11 @@ describe('formatDate', () => {
     expect(result).toBe('2025-01-15');
   });
 
+  it('should format date using the browser default locale in local format', () => {
+    const iso = '2025-01-15T12:00:00Z';
+    expect(formatDate(iso, 'local')).toBe(new Date(iso).toLocaleDateString());
+  });
+
   it('should return empty string for null', () => {
     expect(formatDate(null)).toBe('');
   });

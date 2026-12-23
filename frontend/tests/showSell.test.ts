@@ -652,9 +652,9 @@ describe('readSignupCalendarData', () => {
       readSignupCalendarData(
         emptyClient as never,
         { showAndSellId: 'SHOW#1', slotId: 'SLOT#1', profileId: 'PROFILE#1' },
-        'The server answered no calendar data for this place.',
+        'The server answered no calendar data for this shift.',
       ),
-    ).rejects.toThrow('The server answered no calendar data for this place.');
+    ).rejects.toThrow('The server answered no calendar data for this shift.');
     await expect(
       readSignupCalendarData(emptyClient as never, {
         showAndSellId: 'SHOW#1',

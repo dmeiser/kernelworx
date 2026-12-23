@@ -203,7 +203,7 @@ const RosterRow: React.FC<{
     <TableCell data-testid={`roster-status-${membership.profileId}`}>
       <MembershipStatusChip status={membership.status} />
     </TableCell>
-    <TableCell>{formatDate(membership.joinedAt) || membership.joinedAt}</TableCell>
+    <TableCell>{formatDate(membership.joinedAt, 'local') || membership.joinedAt}</TableCell>
     <TableCell data-testid={`roster-removed-${membership.profileId}`}>
       <RemovedNote membership={membership} />
     </TableCell>
@@ -223,7 +223,9 @@ const MembershipStatusChip: React.FC<{ status: GqlMembershipStatus }> = ({ statu
 
 const RemovedNote: React.FC<{ membership: GqlUnitCampaignMembership }> = ({ membership }) => {
   if (!membership.removedAt) return <>—</>;
-  return <>{`${formatDate(membership.removedAt) || membership.removedAt} · ${membership.removedByAccountId ?? 'unknown'}`}</>;
+  return (
+    <>{`${formatDate(membership.removedAt, 'local') || membership.removedAt} · ${membership.removedByAccountId ?? 'unknown'}`}</>
+  );
 };
 
 const RosterAction: React.FC<{
