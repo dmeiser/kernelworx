@@ -634,6 +634,7 @@ def test_unit_campaign_pending_allocations_computes_each_event_once_and_authoriz
     assert [
         (r[fm.SHOW_AND_SELL_ID_ATTRIBUTE], r[fm.CAMPAIGN_ID_ATTRIBUTE], r[fm.PROFILE_ID_ATTRIBUTE]) for r in paged
     ] == sort_keys
+    assert sorted(preview_calls[2:]) == sorted([open_a, open_b]), preview_calls
 
     approve(open_a, lane=lane, returns=[(lane.product_a, 0)], actual_cash_cents=6000, rounding=[], label="open-a-v1")
     after_approve = _rows(_ok(_call("unitCampaignPendingAllocations", ADMIN, unitCampaignId=lane.lane_campaign)))

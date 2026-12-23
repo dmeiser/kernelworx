@@ -340,6 +340,38 @@ describe('SellerReportPage', () => {
     expect(screen.queryByTestId('sellers-table')).toBeNull();
     expect(screen.getByTestId('report-csv')).toBeDisabled();
   }, 60000);
+
+  it('refuses a connection that answered the same pending share twice, instead of folding it', async () => {
+    const walkReads = () => [
+      read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', rosterRows)),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', orderLineRows)),
+      read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', creditRows)),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignPendingAllocations', [pendingRow(CAMPAIGN_DEVON, DEVON, 250)], 'pending-2')),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: { ...PAGE, cursor: 'pending-2' } }, connection('unitCampaignPendingAllocations', [pendingRow(CAMPAIGN_DEVON, DEVON, 250)])),
+    ];
+    renderSellers([gateMock(), ...walkReads()]);
+
+    const waiting = await screen.findByTestId('report-waiting');
+    await waitFor(() => expect(within(waiting).getByText(/A row appeared twice/i)).toBeInTheDocument());
+    expect(screen.queryByTestId('sellers-table')).toBeNull();
+    expect(screen.getByTestId('report-csv')).toBeDisabled();
+  }, 60000);
+
+  it('does not treat same-event pending shares on different Scout Campaigns as the same row', async () => {
+    const shared = pendingRow(CAMPAIGN_DEVON, DEVON, 200);
+    const otherCampaign = { ...shared, campaignId: CAMPAIGN_IVO, pendingAmountCents: 300 };
+    const walkReads = () => [
+      read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', rosterRows)),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', orderLineRows)),
+      read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', creditRows)),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignPendingAllocations', [shared], 'pending-2')),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: { ...PAGE, cursor: 'pending-2' } }, connection('unitCampaignPendingAllocations', [otherCampaign])),
+    ];
+    renderSellers([gateMock(), ...walkReads(), ...walkReads()]);
+
+    await screen.findByTestId('sellers-table');
+    expect(screen.getByTestId('report-deduplication')).toHaveTextContent('0 repeated pending share(s)');
+  }, 60000);
   it('counts a line written before stable line ids without folding it', async () => {
     const legacy = { ...orderLineRows[0], lineItemId: null };
     renderSellers([gateMock(), ...sellerReadMocks({ orderLines: [legacy], secondPage: [], cursor: null })]);

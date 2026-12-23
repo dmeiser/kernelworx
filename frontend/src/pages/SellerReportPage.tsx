@@ -76,6 +76,7 @@ function sellerReads(unitCampaignId: string): ReportRead[] {
       query: LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS,
       field: 'unitCampaignPendingAllocations',
       variables: { unitCampaignId },
+      identity: (row) => `pending:${row.showAndSellId}:${row.profileId}:${row.campaignId}`,
       versions: participantPendingSource,
     }),
   ];

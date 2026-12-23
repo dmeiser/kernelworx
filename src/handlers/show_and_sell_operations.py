@@ -4435,9 +4435,14 @@ def _unit_campaign_pending_rows(unit_campaign_id: str, computed_at: str) -> List
 def _unit_campaign_pending_allocations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     campaign = _credit_admin_guard(event, caller_id)
     unit_campaign_id = str(campaign["unitCampaignId"])
-    rows = _unit_campaign_pending_rows(unit_campaign_id, utc_now_iso())
+    scope_base = f"{UNIT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD}#{unit_campaign_id}"
     return dict(
-        paginate_page(rows, f"{UNIT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD}#{unit_campaign_id}", _page_argument(event))
+        show_and_sell_finalization_models.paginate_unit_campaign_pending(
+            scope_base,
+            unit_campaign_id,
+            _page_argument(event),
+            lambda: _unit_campaign_pending_rows(unit_campaign_id, utc_now_iso()),
+        )
     )
 
 

@@ -1,14 +1,25 @@
 from __future__ import annotations
 
+import base64
 import copy
+import json
+import re
+import time
 import uuid
-from typing import Any, Dict, List, Mapping, NoReturn, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
 from . import inventory_models
 from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
 from .mutations import wire_key, wire_value
-from .pagination import query_all_items
+from .pagination import (
+    decode_page_cursor,
+    encode_page_cursor,
+    paginate_page,
+    parse_page_cursor,
+    parse_page_limit,
+    query_all_items,
+)
 from .show_and_sell_models import (
     CREDIT_SK_PREFIX,
     FINALIZATION_SK_PREFIX,
@@ -1367,3 +1378,160 @@ def pending_allocation_payload(
         "eventVersion": event_version,
         "computedAt": computed_at,
     }
+
+
+UNIT_PENDING_SNAPSHOT_PK_PREFIX = "UNIT_PENDING_SNAPSHOT"
+UNIT_PENDING_SNAPSHOT_ENTITY_TYPE = "UnitCampaignPendingSnapshot"
+UNIT_PENDING_SNAPSHOT_TTL_SECONDS = 900
+UNIT_PENDING_SNAPSHOT_CHUNK_SIZE = 50
+_SNAPSHOT_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
+
+
+def _epoch_now() -> int:
+    return int(time.time())
+
+
+def _unit_pending_snapshot_sk(chunk_index: int) -> str:
+    return f"CHUNK#{chunk_index:08d}"
+
+
+def _write_unit_pending_snapshot(
+    unit_campaign_id: str, snapshot_id: str, rows: Sequence[Mapping[str, Any]], now_epoch: int
+) -> None:
+    pk = f"{UNIT_PENDING_SNAPSHOT_PK_PREFIX}#{snapshot_id}"
+    expires_at_epoch = now_epoch + UNIT_PENDING_SNAPSHOT_TTL_SECONDS
+    for chunk_index, start in enumerate(range(0, len(rows), UNIT_PENDING_SNAPSHOT_CHUNK_SIZE)):
+        chunk = [dict(row) for row in rows[start : start + UNIT_PENDING_SNAPSHOT_CHUNK_SIZE]]
+        tables.show_and_sells.put_item(
+            Item={
+                "pk": pk,
+                "sk": _unit_pending_snapshot_sk(chunk_index),
+                "entityType": UNIT_PENDING_SNAPSHOT_ENTITY_TYPE,
+                UNIT_CAMPAIGN_ID_ATTRIBUTE: unit_campaign_id,
+                "totalRows": len(rows),
+                "rows": chunk,
+                "expiresAtEpoch": expires_at_epoch,
+            }
+        )
+
+
+def _stale_snapshot_cursor() -> NoReturn:
+    raise AppError(
+        ErrorCode.INVALID_INPUT,
+        "page.cursor snapshot is no longer available; start the report again",
+        details={"subcode": "CURSOR_STALE"},
+    )
+
+
+def _snapshot_cursor_scope(cursor: str) -> str:
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(cursor.encode("utf-8")).decode("utf-8"))
+    except ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor") from None
+    if not isinstance(payload, dict) or not isinstance(payload.get("s"), str):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    return str(payload["s"])
+
+
+def _unit_pending_cursor_position(scope_base: str, cursor: str) -> Tuple[str, str, int]:
+    cursor_scope = _snapshot_cursor_scope(cursor)
+    prefix = f"{scope_base}#"
+    if not cursor_scope.startswith(prefix):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor was issued for a different request")
+    snapshot_id = cursor_scope[len(prefix) :]
+    if _SNAPSHOT_ID_PATTERN.fullmatch(snapshot_id) is None:
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor was issued for a different request")
+    return cursor_scope, snapshot_id, decode_page_cursor(cursor_scope, cursor)
+
+
+def _query_unit_pending_chunks(snapshot_id: str, first_chunk: int, last_chunk: int) -> List[Dict[str, Any]]:
+    return query_all_items(
+        tables.show_and_sells,
+        {
+            "KeyConditionExpression": "#pk = :pk AND #sk BETWEEN :start_sk AND :end_sk",
+            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
+            "ExpressionAttributeValues": {
+                ":pk": f"{UNIT_PENDING_SNAPSHOT_PK_PREFIX}#{snapshot_id}",
+                ":start_sk": _unit_pending_snapshot_sk(first_chunk),
+                ":end_sk": _unit_pending_snapshot_sk(last_chunk),
+            },
+            "ConsistentRead": True,
+        },
+    )
+
+
+def _require_snapshot_chunk(item: Mapping[str, Any], unit_campaign_id: str, now_epoch: int) -> None:
+    if str(item[UNIT_CAMPAIGN_ID_ATTRIBUTE]) != unit_campaign_id:
+        _stale_snapshot_cursor()
+    if int(item["expiresAtEpoch"]) < now_epoch:
+        _stale_snapshot_cursor()
+
+
+def _unit_pending_row_from_snapshot(row: Mapping[str, Any]) -> Dict[str, Any]:
+    return {
+        SHOW_AND_SELL_ID_ATTRIBUTE: str(row[SHOW_AND_SELL_ID_ATTRIBUTE]),
+        UNIT_CAMPAIGN_ID_ATTRIBUTE: str(row[UNIT_CAMPAIGN_ID_ATTRIBUTE]),
+        CAMPAIGN_ID_ATTRIBUTE: str(row[CAMPAIGN_ID_ATTRIBUTE]),
+        PROFILE_ID_ATTRIBUTE: str(row[PROFILE_ID_ATTRIBUTE]),
+        "pendingAmountCents": int(row["pendingAmountCents"]),
+        "eventVersion": int(row["eventVersion"]),
+        "computedAt": str(row["computedAt"]),
+    }
+
+
+def _read_unit_pending_snapshot_page(
+    scope_base: str, unit_campaign_id: str, page: Optional[Mapping[str, Any]], now_epoch: int
+) -> Optional[Dict[str, Any]]:
+    raw_cursor = parse_page_cursor(page)
+    if raw_cursor is None:
+        return None
+    limit = parse_page_limit(page)
+    cursor_scope, snapshot_id, offset = _unit_pending_cursor_position(scope_base, raw_cursor)
+    first_chunk = offset // UNIT_PENDING_SNAPSHOT_CHUNK_SIZE
+    last_chunk = (offset + limit - 1) // UNIT_PENDING_SNAPSHOT_CHUNK_SIZE
+    found = _query_unit_pending_chunks(snapshot_id, first_chunk, last_chunk)
+    for item in found:
+        _require_snapshot_chunk(item, unit_campaign_id, now_epoch)
+    by_sk = {str(item["sk"]): item for item in found}
+    first_item = by_sk.get(_unit_pending_snapshot_sk(first_chunk))
+    if first_item is None:
+        _stale_snapshot_cursor()
+    total_rows = int(first_item["totalRows"])
+    combined: List[Dict[str, Any]] = []
+    for index in range(first_chunk, last_chunk + 1):
+        chunk_item = by_sk.get(_unit_pending_snapshot_sk(index))
+        if chunk_item is None:
+            break
+        combined.extend(chunk_item["rows"])
+    start = offset - first_chunk * UNIT_PENDING_SNAPSHOT_CHUNK_SIZE
+    window = combined[start : start + limit]
+    if len(window) != max(0, min(limit, total_rows - offset)):
+        _stale_snapshot_cursor()
+    items = [_unit_pending_row_from_snapshot(row) for row in window]
+    has_more = offset + len(items) < total_rows
+    return {
+        "items": items,
+        "pageInfo": {
+            "endCursor": encode_page_cursor(cursor_scope, offset + len(items)) if has_more else None,
+            "hasNextPage": has_more,
+        },
+    }
+
+
+def paginate_unit_campaign_pending(
+    scope_base: str,
+    unit_campaign_id: str,
+    page: Optional[Mapping[str, Any]],
+    compute_rows: Callable[[], List[Dict[str, Any]]],
+) -> Dict[str, Any]:
+    now_epoch = _epoch_now()
+    snapshot_page = _read_unit_pending_snapshot_page(scope_base, unit_campaign_id, page, now_epoch)
+    if snapshot_page is not None:
+        return snapshot_page
+    rows = compute_rows()
+    snapshot_id = uuid.uuid4().hex
+    cursor_scope = f"{scope_base}#{snapshot_id}"
+    result = dict(paginate_page(rows, cursor_scope, page))
+    if result["pageInfo"]["hasNextPage"]:
+        _write_unit_pending_snapshot(unit_campaign_id, snapshot_id, rows, now_epoch)
+    return result
