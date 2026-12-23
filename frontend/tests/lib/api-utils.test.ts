@@ -225,6 +225,16 @@ describe('lib/api-utils', () => {
       expect(formatDate(date, 'iso')).toBe('2024-03-15');
     });
 
+    it('formats dates with the browser default locale in local form', () => {
+      const spy = vi.spyOn(Date.prototype, 'toLocaleDateString').mockReturnValue('15/03/2024');
+      try {
+        expect(formatDate(date, 'local')).toBe('15/03/2024');
+        expect(spy).toHaveBeenCalledWith();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it('formats dates in long form', () => {
       expect(formatDate(date, 'long')).toBe('Friday, March 15, 2024');
     });

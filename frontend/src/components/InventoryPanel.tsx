@@ -37,7 +37,7 @@ import { ErrorAlert } from './ErrorAlert';
 import { FormDialog } from './FormDialog';
 import { LoadingState } from './LoadingState';
 import { QueryGate } from './QueryGate';
-import { createWriteIntent } from '../lib/units';
+import { createWriteIntent, refreshQuery } from '../lib/units';
 import type { GqlGetUnitCampaignCatalogQuery } from '../types/graphql-generated';
 import { InventoryMovementHistory } from './InventoryMovementHistory';
 
@@ -159,7 +159,7 @@ function useStockWrites(unitCampaignId: string, refresh: () => unknown, refreshT
     }
     intent.current.reset();
     refreshTrail();
-    await refreshWith(refresh);
+    await refreshQuery(refresh);
   };
 
   return {
@@ -178,14 +178,6 @@ function useStockWrites(unitCampaignId: string, refresh: () => unknown, refreshT
         'The Council on-order change could not be recorded.',
       ),
   };
-}
-
-async function refreshWith(refresh: () => unknown): Promise<void> {
-  try {
-    await refresh();
-  } catch {
-    // intentionally ignored
-  }
 }
 
 const StockOnlyNote: React.FC = () => (

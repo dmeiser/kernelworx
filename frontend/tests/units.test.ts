@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLError } from 'graphql';
 import {
   UNIT_PAGE_SIZE,
-  bareAccountId,
   createWriteIntent,
   drainConnection,
   isDuplicateUnitError,
@@ -86,11 +85,6 @@ describe('naming', () => {
   it('shows the stored display name when there is one, and the generated name when there is not', () => {
     expect(unitDisplayName(unitFixture())).toBe('Pack 3149 (Springfield, IL)');
     expect(unitDisplayName(unitFixture({ displayName: 'Troop 12 Hall' }))).toBe('Troop 12 Hall');
-  });
-
-  it('compares accounts without the table prefix', () => {
-    expect(bareAccountId('ACCOUNT#avery')).toBe('avery');
-    expect(bareAccountId('avery')).toBe('avery');
   });
 
   it('reads a refusal that carries no GraphQL error at all', () => {

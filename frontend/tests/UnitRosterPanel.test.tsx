@@ -216,6 +216,28 @@ describe('UnitRosterPanel', () => {
     expect(screen.getByTestId('roster-row-PROFILE#thin')).toHaveTextContent('not a date');
   });
 
+  it('renders valid joined and removed dates using the browser default locale date format', async () => {
+    const joinedAt = '2026-01-06T12:00:00Z';
+    const removedAt = '2026-02-11T15:00:00Z';
+    const member = membershipFixture({
+      profileId: 'PROFILE#dated',
+      campaignId: 'CAMPAIGN#dated',
+      status: 'REMOVED',
+      joinedAt,
+      removedAt,
+      removedByAccountId: 'ACCOUNT#avery',
+      guardVersion: null,
+    });
+    renderPanel([rosterQuery([member])]);
+
+    const row = await screen.findByTestId('roster-row-PROFILE#dated');
+    expect(row).toHaveTextContent(new Date(joinedAt).toLocaleDateString());
+    expect(row).not.toHaveTextContent('Jan 6, 2026');
+    const removed = screen.getByTestId('roster-removed-PROFILE#dated');
+    expect(removed).toHaveTextContent(`${new Date(removedAt).toLocaleDateString()} · ACCOUNT#avery`);
+    expect(removed).not.toHaveTextContent('Feb 11, 2026');
+  });
+
   it('says the server reason when a removal fails with none', async () => {
     const mocks = [
       rosterQuery([devon, blake]),

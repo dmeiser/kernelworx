@@ -27,6 +27,7 @@ import {
   minutesUntil,
   showAndSellStatusLabel,
   splitMethodLabel,
+  statusChipColor,
 } from '../lib/showSell';
 import { SHOW_SELL_BASE, unitDisplayName } from '../lib/units';
 import { ConnectionRestNotice } from '../components/ConnectionRestNotice';
@@ -223,12 +224,6 @@ const EventStanding: React.FC<{ event: Event }> = ({ event }) => {
     </Stack>
   );
 };
-
-function statusChipColor(status: GqlShowAndSellStatus): 'default' | 'success' | 'info' {
-  if (status === 'CANCELLED') return 'default';
-  if (status === 'ACTIVE') return 'success';
-  return 'info';
-}
 
 const EventTable: React.FC<{
   events: Event[];

@@ -293,6 +293,18 @@ describe('UnitAccessPanel', () => {
     expect(await screen.findByText('not a date')).toBeInTheDocument();
   });
 
+  it('renders a valid invite expiry using the browser default locale date format', async () => {
+    const expiresAt = '2026-01-18T12:00:00Z';
+    renderPanel([
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([inviteFixture({ inviteCode: 'LOCAL-DATE-1', expiresAt })]),
+    ]);
+
+    const row = await screen.findByTestId('invite-row-LOCAL-DATE-1');
+    expect(row).toHaveTextContent(new Date(expiresAt).toLocaleDateString());
+    expect(row).not.toHaveTextContent('Jan 18, 2026');
+  });
+
   it('names each admin by whatever the grant carries', async () => {
     const grants = [
       grantFixture({ accountId: 'ACCOUNT#nameless', name: null, email: 'nameless@example.com' }),

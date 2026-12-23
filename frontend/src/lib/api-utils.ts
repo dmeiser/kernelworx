@@ -274,7 +274,10 @@ export function mapPublicSubmissionErrorMessage(error: unknown): string {
 }
 
 // eslint-disable-next-line complexity
-export function formatDate(dateString: string | null | undefined, format: 'short' | 'long' | 'iso' = 'short'): string {
+export function formatDate(
+  dateString: string | null | undefined,
+  format: 'short' | 'long' | 'iso' | 'local' = 'short',
+): string {
   if (!dateString) {
     return '';
   }
@@ -288,6 +291,8 @@ export function formatDate(dateString: string | null | undefined, format: 'short
     switch (format) {
       case 'iso':
         return date.toISOString().split('T')[0];
+      case 'local':
+        return date.toLocaleDateString();
       case 'long':
         return date.toLocaleDateString('en-US', {
           weekday: 'long',
@@ -306,6 +311,12 @@ export function formatDate(dateString: string | null | undefined, format: 'short
   } catch {
     return '';
   }
+}
+
+export function formatMoment(occurredAt: string): string {
+  const parsed = new Date(occurredAt);
+  if (Number.isNaN(parsed.getTime())) return occurredAt;
+  return `${parsed.toLocaleDateString()} ${parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
 }
 
 const currencyFormatters = new Map<string, Intl.NumberFormat>();

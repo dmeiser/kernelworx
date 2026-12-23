@@ -22,6 +22,7 @@ import { LoadingState } from './LoadingState';
 import { QueryGate } from './QueryGate';
 import { ConnectionRestNotice } from './ConnectionRestNotice';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
+import { formatDate } from '../lib/api-utils';
 import { campaignLabel, scoutLabel } from '../lib/inventory';
 import { UNIT_PAGE_SIZE, newIdempotencyKey, refreshQuery } from '../lib/units';
 import type {
@@ -39,11 +40,6 @@ function toStatusFilter(status: StatusFilter): GqlMembershipStatus | undefined {
 
 function rosterCount(rows: GqlUnitCampaignMembership[]): string {
   return `${rows.length} roster ${rows.length === 1 ? 'entry' : 'entries'}`;
-}
-
-function formatDate(value: string): string {
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString();
 }
 
 interface PendingRemoval {
@@ -207,7 +203,7 @@ const RosterRow: React.FC<{
     <TableCell data-testid={`roster-status-${membership.profileId}`}>
       <MembershipStatusChip status={membership.status} />
     </TableCell>
-    <TableCell>{formatDate(membership.joinedAt)}</TableCell>
+    <TableCell>{formatDate(membership.joinedAt, 'local') || membership.joinedAt}</TableCell>
     <TableCell data-testid={`roster-removed-${membership.profileId}`}>
       <RemovedNote membership={membership} />
     </TableCell>
@@ -227,7 +223,9 @@ const MembershipStatusChip: React.FC<{ status: GqlMembershipStatus }> = ({ statu
 
 const RemovedNote: React.FC<{ membership: GqlUnitCampaignMembership }> = ({ membership }) => {
   if (!membership.removedAt) return <>—</>;
-  return <>{`${formatDate(membership.removedAt)} · ${membership.removedByAccountId ?? 'unknown'}`}</>;
+  return (
+    <>{`${formatDate(membership.removedAt, 'local') || membership.removedAt} · ${membership.removedByAccountId ?? 'unknown'}`}</>
+  );
 };
 
 const RosterAction: React.FC<{
