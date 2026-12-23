@@ -33,7 +33,7 @@ DOMAIN_TABLES = {
     SHOW_AND_SELLS_TABLE,
 }
 
-BATCH_WRITE_TABLES = {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE}
+BATCH_WRITE_TABLES = {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE}
 
 DELETE_ITEM_TABLES = {PROFILES_TABLE, SHARES_TABLE, ORDERS_TABLE, CAMPAIGNS_TABLE}
 
@@ -270,8 +270,7 @@ class TestDeleteProfileCascadeScope:
 
         assert result is True
         batch_write_tables = {table for op, table in api_calls.dynamodb_calls if op == "BatchWriteItem"}
-        assert batch_write_tables == {SHARES_TABLE, INVITES_TABLE}
-        assert ("DeleteItem", ORDERS_TABLE) in api_calls.dynamodb_calls
+        assert batch_write_tables == {SHARES_TABLE, INVITES_TABLE, ORDERS_TABLE}
         assert ("DeleteItem", CAMPAIGNS_TABLE) in api_calls.dynamodb_calls
         assert ("ListObjectVersions", f"reports/{PROFILE_ID}/") in api_calls.s3_calls
         assert_within_profile_sharing_role_scope(api_calls)
@@ -294,6 +293,11 @@ class TestDeleteProfileCascadeScope:
         seed_profile(profiles_table)
         seed_share(shares_table, FRIEND_SUB, ["READ"])
         seed_campaign_with_order(campaigns_table, orders_table)
+        orders_table.update_item(
+            Key={"campaignId": CAMPAIGN_ID, "orderId": "ORDER#1"},
+            UpdateExpression="SET fulfillmentVersion = :v",
+            ExpressionAttributeValues={":v": 1},
+        )
         seed_fulfillment_for_order(order_fulfillments_table)
         api_calls.attach()
 

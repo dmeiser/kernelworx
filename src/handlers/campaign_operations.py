@@ -75,7 +75,8 @@ def _query_order_keys_for_campaign(campaign_id: str) -> List[Dict[str, Any]]:
         {
             "KeyConditionExpression": "campaignId = :cid",
             "ExpressionAttributeValues": {":cid": campaign_id},
-            "ProjectionExpression": "campaignId, orderId",
+            "ProjectionExpression": "campaignId, orderId, fulfillmentVersion, unitCampaignId, unitId",
+            "ConsistentRead": True,
         },
     )
     return orders
@@ -312,6 +313,17 @@ def _order_fulfillment_version(order: Dict[str, Any]) -> int:
     return 0 if raw is None else int(raw)
 
 
+def _is_unfulfilled_non_unit_order(order: Dict[str, Any]) -> bool:
+    """True when no Unit link or fulfillment version exists on the Order row.
+
+    Production writes to ``order_fulfillments`` either originate from a custody
+    sale (which atomically sets ``unitId`` and ``unitCampaignId``) or run via
+    ``fulfillIndividualOrderLine`` / ``reverseIndividualOrderFulfillment``
+    (which require ``unitId`` and atomically increment ``fulfillmentVersion``).
+    """
+    return not order.get("unitCampaignId") and not order.get("unitId") and _order_fulfillment_version(order) == 0
+
+
 def _read_order_for_delete(campaign_id: str, order_id: str) -> Optional[Dict[str, Any]]:
     response = tables.orders.get_item(
         Key={"campaignId": campaign_id, "orderId": order_id},
@@ -343,21 +355,75 @@ def _delete_order_pinned(campaign_id: str, order_id: str, observed_version: int,
         _raise_delete_error(_table_name(tables.orders, "ORDERS_TABLE_NAME"), error, log)
 
 
-def delete_order_and_fulfillments(campaign_id: str, order_id: str, *, logger: Any = None) -> Tuple[bool, int]:
+def delete_order_and_fulfillments(
+    campaign_id: str,
+    order_id: str,
+    *,
+    order: Optional[Dict[str, Any]] = None,
+    logger: Any = None,
+) -> Tuple[bool, int]:
     log = logger if logger is not None else _default_logger
-    order = _read_order_for_delete(campaign_id, order_id)
-    if order is None:
+    resolved_order = order if order is not None else _read_order_for_delete(campaign_id, order_id)
+    if resolved_order is None:
         return False, 0
 
     fulfillment_keys = _query_order_fulfillment_keys_bounded(order_id)
-    observed_version = _order_fulfillment_version(order)
-    if not fulfillment_keys:
-        _delete_order_pinned(campaign_id, order_id, observed_version, log)
-        return True, 0
+    observed_version = _order_fulfillment_version(resolved_order)
+    try:
+        if not fulfillment_keys:
+            _delete_order_pinned(campaign_id, order_id, observed_version, log)
+            return True, 0
 
-    _delete_order_with_fulfillments_tx(campaign_id, order_id, observed_version, fulfillment_keys, log)
+        _delete_order_with_fulfillments_tx(campaign_id, order_id, observed_version, fulfillment_keys, log)
+    except AppError as exc:
+        if (
+            order is not None
+            and exc.error_code == ErrorCode.CONFLICT
+            and _read_order_for_delete(campaign_id, order_id) is None
+        ):
+            return False, 0
+        raise
     log.info("Deleted order and fulfillment history atomically", order_id=order_id, count=len(fulfillment_keys))
     return True, len(fulfillment_keys)
+
+
+def delete_order_rows(orders: List[Dict[str, Any]], *, logger: Any = None) -> Tuple[int, int]:
+    """Delete pinned/Unit orders first, then batch-delete unfulfilled non-Unit orders.
+
+    Callers should pass strongly consistent order rows projecting ``campaignId``,
+    ``orderId``, ``fulfillmentVersion``, ``unitCampaignId``, and ``unitId`` so
+    pinned deletes skip redundant ``GetItem`` reads and unfulfilled non-Unit
+    orders delete in 25-item ``BatchWriteItem`` chunks.
+    """
+    if not orders:
+        return 0, 0
+
+    log = logger if logger is not None else _default_logger
+    batch_keys: List[Dict[str, Any]] = []
+    pinned_orders: List[Dict[str, Any]] = []
+    for order in orders:
+        if _is_unfulfilled_non_unit_order(order):
+            batch_keys.append({"campaignId": str(order["campaignId"]), "orderId": str(order["orderId"])})
+        else:
+            pinned_orders.append(order)
+
+    deleted_count = 0
+    fulfillments_deleted = 0
+    for order in pinned_orders:
+        order_deleted, fulfillment_records = delete_order_and_fulfillments(
+            str(order["campaignId"]),
+            str(order["orderId"]),
+            order=order,
+            logger=log,
+        )
+        fulfillments_deleted += fulfillment_records
+        if order_deleted:
+            deleted_count += 1
+
+    if batch_keys:
+        deleted_count += batch_delete_keys(tables.orders, batch_keys, ["campaignId", "orderId"], logger=log)
+
+    return deleted_count, fulfillments_deleted
 
 
 def fulfillment_keys_for_orders(order_ids: List[str]) -> List[Dict[str, str]]:
@@ -442,12 +508,7 @@ def delete_orders_for_campaign(campaign_id: str, *, logger: Any = None) -> int:
         return 0
 
     log = logger if logger is not None else _default_logger
-    deleted_count = 0
-    for order in orders:
-        order_deleted, _ = delete_order_and_fulfillments(str(order["campaignId"]), str(order["orderId"]), logger=log)
-        if order_deleted:
-            deleted_count += 1
-
+    deleted_count, _ = delete_order_rows(orders, logger=log)
     _verify_order_keys_deleted(orders)
     log.info("Deleted orders for campaign", campaign_id=campaign_id, count=deleted_count)
     return deleted_count
@@ -574,13 +635,15 @@ def _assert_no_unit_orders_or_fulfillments(campaign_id: str) -> None:
         {
             "KeyConditionExpression": "campaignId = :cid",
             "ExpressionAttributeValues": {":cid": campaign_id},
-            "ProjectionExpression": "orderId, unitCampaignId",
+            "ProjectionExpression": "orderId, unitCampaignId, unitId, fulfillmentVersion",
             "ConsistentRead": True,
         },
     )
     for order in orders:
         if order.get("unitCampaignId"):
             _refuse_campaign_delete("a Unit-linked Order still references it.")
+        if _is_unfulfilled_non_unit_order(order):
+            continue
         order_id = str(order["orderId"])
         fulfillments = query_all_items(
             tables.order_fulfillments,
@@ -742,14 +805,19 @@ def preflight_campaign_unit_dependencies(
 
 def _cleanup_inert_unit_records(
     campaign_id: str,
-    profile_id: str,
     inert_memberships: List[Dict[str, Any]],
     guard: Optional[Dict[str, Any]],
-    unit_campaign_ids: Set[str],
 ) -> None:
-    """Phase 3: re-verify dependents after Order deletion, then delete inert membership + guard rows."""
-    _assert_no_commitments_or_credit(campaign_id, profile_id, unit_campaign_ids)
-    _assert_no_custody_or_totals(campaign_id, profile_id, unit_campaign_ids)
+    """Phase 3: re-check Unit orders after sweep, then delete inert membership + guard rows.
+
+    Commitment, credit, custody, total, and event-work scans are skipped after
+    Phase 1 claims ``deletionPending`` (which blocks ``joinUnitCampaign``)
+    because those writes require an ACTIVE membership.
+    ``_assert_no_unit_orders_or_fulfillments`` remains until ``createOrder`` /
+    ``publicCreateOrder`` enforce ``deletionPending`` (WORK-663); after
+    ``delete_orders_for_campaign`` completes this is a single empty query in the
+    normal case.
+    """
     _assert_no_unit_orders_or_fulfillments(campaign_id)
     cleanup_actions = _inert_delete_actions(campaign_id, inert_memberships, guard)
     if cleanup_actions:
@@ -786,12 +854,12 @@ def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any
     if not consistent_campaign:
         raise AppError(ErrorCode.NOT_FOUND, f"Campaign {campaign_id_arg} not found")
 
-    inert_memberships, guard, unit_campaign_ids, claim_token = preflight_campaign_unit_dependencies(
+    inert_memberships, guard, _unit_campaign_ids, claim_token = preflight_campaign_unit_dependencies(
         consistent_campaign, db_campaign_id, str(profile_id)
     )
     try:
         deleted_count = delete_orders_for_campaign(db_campaign_id)
-        _cleanup_inert_unit_records(db_campaign_id, str(profile_id), inert_memberships, guard, unit_campaign_ids)
+        _cleanup_inert_unit_records(db_campaign_id, inert_memberships, guard)
     except Exception:
         release_unjoined_campaign_rows(
             str(profile_id),

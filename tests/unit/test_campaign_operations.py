@@ -111,6 +111,7 @@ class TestDeleteCampaignOrders:
                 "orderId": "ORDER#1",
                 "customerName": "Customer 1",
                 "totalAmount": Decimal("4.0"),
+                "fulfillmentVersion": 1,
             }
         )
 
@@ -136,7 +137,7 @@ class TestDeleteCampaignOrders:
                 orders_table.update_item(
                     Key=order_key,
                     UpdateExpression="SET fulfillmentVersion = :v",
-                    ExpressionAttributeValues={":v": 1},
+                    ExpressionAttributeValues={":v": 2},
                 )
             return keys
 
@@ -289,6 +290,7 @@ class TestDeleteCampaignOrders:
                 "orderId": "ORDER#1",
                 "customerName": "Customer 1",
                 "totalAmount": Decimal("4.0"),
+                "fulfillmentVersion": 1,
             }
         )
         for i in range(99):
@@ -329,6 +331,7 @@ class TestDeleteCampaignOrders:
                 "orderId": "ORDER#1",
                 "customerName": "Customer 1",
                 "totalAmount": Decimal("4.0"),
+                "fulfillmentVersion": 1,
             }
         )
         order_fulfillments_table.put_item(
@@ -595,9 +598,9 @@ class TestDeleteCampaignOrders:
             }
         )
 
-        with patch("src.handlers.campaign_operations.tables.orders.meta.client.delete_item") as mock_delete:
+        with patch("src.handlers.campaign_operations.tables.orders.meta.client.batch_write_item") as mock_delete:
             error_response = {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "Throttled"}}
-            mock_delete.side_effect = ClientError(error_response, "DeleteItem")
+            mock_delete.side_effect = ClientError(error_response, "BatchWriteItem")
 
             result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
@@ -1266,8 +1269,8 @@ class TestBatchDeleteKeys:
 class TestDeleteOrdersForCampaign:
     def test_each_order_is_swept_then_deleted_pinned_and_the_set_is_verified(self) -> None:
         orders = [
-            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1"},
-            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#2"},
+            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": 1},
+            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#2", "fulfillmentVersion": 2},
         ]
         mock_logger = MagicMock()
         with (
@@ -1285,15 +1288,15 @@ class TestDeleteOrdersForCampaign:
             ("CAMPAIGN#c1", "ORDER#1"),
             ("CAMPAIGN#c1", "ORDER#2"),
         ]
-        for call in mock_delete.call_args_list:
-            assert call.kwargs == {"logger": mock_logger}
+        for order, call in zip(orders, mock_delete.call_args_list, strict=True):
+            assert call.kwargs == {"order": order, "logger": mock_logger}
         mock_verify.assert_called_once_with(orders)
         mock_logger.info.assert_called_once()
 
     def test_an_order_another_path_already_removed_is_not_counted_as_deleted(self) -> None:
         orders = [
-            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1"},
-            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#2"},
+            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": 1},
+            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#2", "fulfillmentVersion": 1},
         ]
         with (
             patch("src.handlers.campaign_operations._query_order_keys_for_campaign", return_value=orders),
@@ -1306,8 +1309,8 @@ class TestDeleteOrdersForCampaign:
 
     def test_a_pinned_delete_that_fails_stops_the_campaign_delete(self) -> None:
         orders = [
-            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1"},
-            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#2"},
+            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": 1},
+            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#2", "fulfillmentVersion": 1},
         ]
         with (
             patch("src.handlers.campaign_operations._query_order_keys_for_campaign", return_value=orders),
@@ -1335,6 +1338,124 @@ class TestDeleteOrdersForCampaign:
             assert delete_orders_for_campaign("CAMPAIGN#empty") == 0
 
         mock_delete.assert_not_called()
+
+    def test_delete_order_rows_empty_returns_zero(self) -> None:
+        from src.handlers.campaign_operations import delete_order_rows
+
+        assert delete_order_rows([]) == (0, 0)
+
+    def test_500_unfulfilled_non_unit_orders_batch_delete_without_get_item_or_fulfillment_queries(
+        self,
+        orders_table: Any,
+        campaigns_table: Any,
+        profiles_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        campaign_id = "CAMPAIGN#bulk-500"
+        profile_id = "PROFILE#bulk-500"
+        profiles_table.put_item(
+            Item={"ownerAccountId": "ACCOUNT#owner-bulk", "profileId": profile_id, "sellerName": "Scout"}
+        )
+        campaigns_table.put_item(
+            Item={"profileId": profile_id, "campaignId": campaign_id, "campaignName": "Fall", "campaignYear": 2026}
+        )
+        with orders_table.batch_writer() as writer:
+            for i in range(500):
+                writer.put_item(
+                    Item={
+                        "campaignId": campaign_id,
+                        "orderId": f"ORDER#{i:04d}",
+                        "customerName": f"Customer {i}",
+                        "totalAmount": Decimal("10.0"),
+                    }
+                )
+
+        import botocore.client
+
+        original_make_api_call = botocore.client.BaseClient._make_api_call
+        ops: List[tuple[str, str]] = []
+
+        def record_api_call(client_self: Any, operation_name: str, params: Any) -> Any:
+            if client_self.meta.service_model.service_name == "dynamodb" and isinstance(params, dict):
+                if isinstance(params.get("TableName"), str):
+                    ops.append((operation_name, params["TableName"]))
+                if isinstance(params.get("RequestItems"), dict):
+                    for tbl in params["RequestItems"]:
+                        ops.append((operation_name, tbl))
+            return original_make_api_call(client_self, operation_name, params)
+
+        with (
+            patch.object(botocore.client.BaseClient, "_make_api_call", record_api_call),
+            patch("src.handlers.campaign_operations._assert_no_commitments_or_credit") as mock_commitments,
+            patch("src.handlers.campaign_operations._assert_no_custody_or_totals") as mock_custody,
+        ):
+            result = delete_campaign_orders(
+                {"arguments": {"campaignId": campaign_id}, "identity": {"sub": "owner-bulk"}},
+                lambda_context,
+            )
+
+        assert result["deletedCount"] == 500 and result["claimToken"]
+        assert ops.count(("BatchWriteItem", orders_table.name)) == 20
+        assert ("GetItem", orders_table.name) not in ops
+        assert ("DeleteItem", orders_table.name) not in ops
+        assert ("Query", order_fulfillments_table.name) not in ops
+        assert mock_commitments.call_count == 1
+        assert mock_custody.call_count == 1
+        assert orders_table.scan()["Items"] == []
+
+    def test_mixed_orders_batch_delete_unfulfilled_and_reuse_queried_rows_for_pinned(
+        self,
+        orders_table: Any,
+        campaigns_table: Any,
+        profiles_table: Any,
+        order_fulfillments_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        campaign_id = "CAMPAIGN#mixed"
+        profile_id = "PROFILE#mixed"
+        profiles_table.put_item(
+            Item={"ownerAccountId": "ACCOUNT#owner-mixed", "profileId": profile_id, "sellerName": "Scout"}
+        )
+        campaigns_table.put_item(
+            Item={"profileId": profile_id, "campaignId": campaign_id, "campaignName": "Fall", "campaignYear": 2026}
+        )
+        orders_table.put_item(
+            Item={"campaignId": campaign_id, "orderId": "ORDER#plain", "customerName": "Plain", "totalAmount": 5}
+        )
+        orders_table.put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#fulfilled",
+                "customerName": "Fulfilled",
+                "totalAmount": 10,
+                "fulfillmentVersion": 1,
+            }
+        )
+        order_fulfillments_table.put_item(
+            Item={
+                "pk": "ORDER#fulfilled",
+                "sk": "FULFILLMENT#2026-10-02T00:00:00+00:00#ful-1",
+                "entityType": "OrderFulfillment",
+                "orderId": "ORDER#fulfilled",
+                "campaignId": campaign_id,
+                "fulfillmentId": "ful-1",
+                "quantity": 1,
+                "createdAt": "2026-10-02T00:00:00+00:00",
+            }
+        )
+
+        with patch.object(orders_table, "get_item", wraps=orders_table.get_item) as mock_get_order:
+            result = delete_campaign_orders(
+                {"arguments": {"campaignId": campaign_id}, "identity": {"sub": "owner-mixed"}},
+                lambda_context,
+            )
+
+        assert result["deletedCount"] == 2 and result["claimToken"]
+        mock_get_order.assert_not_called()
+        assert orders_table.scan()["Items"] == []
+        assert order_fulfillments_table.scan()["Items"] == []
 
 
 class TestFulfillmentKeysForOrders:
@@ -2008,6 +2129,11 @@ class TestDeleteCampaignOrdersUnitPreflight:
         """Finding 3: Unit-fulfilled Order (OrderFulfillment with unitCampaignId) blocks delete."""
         self._seed_campaign(profiles_table, campaigns_table, orders_table)
         self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+        orders_table.update_item(
+            Key={"campaignId": self._CAMPAIGN_ID, "orderId": "ORDER#preflight-1"},
+            UpdateExpression="SET fulfillmentVersion = :v",
+            ExpressionAttributeValues={":v": 1},
+        )
         order_fulfillments_table.put_item(
             Item={
                 "pk": "ORDER#preflight-1",
