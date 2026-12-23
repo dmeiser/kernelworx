@@ -32,11 +32,12 @@ import { CampaignSummaryTiles } from '../components/CampaignSummaryTiles';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { LIST_ORDERS_BY_CAMPAIGN, DELETE_ORDER, GET_PROFILE, UPDATE_ORDER } from '../lib/graphql';
+import { DELETE_ORDER, GET_PROFILE, UPDATE_ORDER } from '../lib/graphql';
+import { useCampaignOrders } from '../hooks/useCampaignOrders';
 import { ensureProfileId, ensureCampaignId, ensureOrderId, toUrlId } from '../lib/ids';
 import { formatCurrency, formatPhoneNumber } from '../lib/api-utils';
 import { formatDisplayDate } from '../lib/date-utils';
-import { getOrderStatusPresentation } from '../lib/orderStatus';
+import { getOrderFulfillmentStatus, getOrderStatusPresentation } from '../lib/orderStatus';
 import type { GqlSellerProfile, GqlOrder, GqlLineItem } from '../types';
 
 type ProfilePermissions = Pick<GqlSellerProfile, 'profileId' | 'isOwner' | 'permissions'>;
@@ -67,10 +68,10 @@ const checkWritePermission = (profile: ProfilePermissions | undefined): boolean 
 interface SummarySectionProps {
   summaryExpanded: boolean;
   onToggle: () => void;
-  campaignId: string;
+  orders: GqlOrder[];
 }
 
-const SummarySection: React.FC<SummarySectionProps> = ({ summaryExpanded, onToggle, campaignId }) => (
+const SummarySection: React.FC<SummarySectionProps> = ({ summaryExpanded, onToggle, orders }) => (
   <Box mb={3}>
     <Button
       onClick={onToggle}
@@ -82,7 +83,7 @@ const SummarySection: React.FC<SummarySectionProps> = ({ summaryExpanded, onTogg
     </Button>
     <Collapse in={summaryExpanded}>
       <Box mb={2}>
-        <CampaignSummaryTiles campaignId={campaignId} />
+        <CampaignSummaryTiles orders={orders} />
       </Box>
     </Collapse>
   </Box>
@@ -151,6 +152,26 @@ const StatusCell: React.FC<{ order: GqlOrder }> = ({ order }) => (
   </TableCell>
 );
 
+const FulfillmentCell: React.FC<{ lineItems: GqlLineItem[] }> = ({ lineItems }) => {
+  const fulfillment = getOrderFulfillmentStatus(lineItems);
+  return (
+    <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
+      {fulfillment ? (
+        <Chip
+          label={fulfillment.label}
+          size="small"
+          color={fulfillment.color}
+          data-testid="order-fulfillment-chip"
+        />
+      ) : (
+        <Typography variant="body2" color="text.secondary">
+          —
+        </Typography>
+      )}
+    </TableCell>
+  );
+};
+
 const OrderRow: React.FC<OrderRowProps> = ({ order, hasWritePermission, onEdit, onDelete, onConfirmPayment }) => (
   <TableRow key={order.orderId} hover>
     <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>
@@ -177,6 +198,7 @@ const OrderRow: React.FC<OrderRowProps> = ({ order, hasWritePermission, onEdit, 
       />
     </TableCell>
     <StatusCell order={order} />
+    <FulfillmentCell lineItems={order.lineItems} />
     <TableCell align="right">
       <Typography variant="body2" fontWeight="medium">
         {formatCurrency(order.totalAmount)}
@@ -241,6 +263,7 @@ const OrdersTable: React.FC<OrdersTableProps> = ({
           <TableCell>Items</TableCell>
           <TableCell>Payment</TableCell>
           <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Status</TableCell>
+          <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Fulfillment</TableCell>
           <TableCell align="right">Total</TableCell>
           {hasWritePermission && <TableCell align="right">Actions</TableCell>}
         </TableRow>
@@ -280,29 +303,26 @@ const useOrdersData = ({ profileId, campaignId }: UseOrdersDataParams) => {
   });
 
   const {
-    data: ordersData,
+    orders,
     loading: ordersLoading,
     error: ordersError,
     refetch: refetchOrders,
-  } = useQuery<{ listOrdersByCampaign: { orders: GqlOrder[] } }>(LIST_ORDERS_BY_CAMPAIGN, {
-    variables: { campaignId: dbCampaignId },
-    skip: !dbCampaignId,
-  });
+  } = useCampaignOrders(dbCampaignId);
 
   const [deleteOrder] = useMutation(DELETE_ORDER, {
     onCompleted: () => {
-      void refetchOrders();
+      refetchOrders();
     },
   });
 
   const [updateOrder] = useMutation(UPDATE_ORDER, {
     onCompleted: () => {
-      void refetchOrders();
+      refetchOrders();
     },
   });
 
   return {
-    orders: ordersData?.listOrdersByCampaign.orders ?? [],
+    orders,
     profile: profileData?.getProfile,
     loading: ordersLoading,
     error: ordersError,
@@ -316,7 +336,6 @@ interface OrdersContentProps {
   hasWritePermission: boolean;
   summaryExpanded: boolean;
   onToggleSummary: () => void;
-  campaignId: string;
   onCreateOrder: () => void;
   onEditOrder: (orderId: string) => void;
   onDeleteOrder: (orderId: string) => void;
@@ -328,14 +347,13 @@ const OrdersContent: React.FC<OrdersContentProps> = ({
   hasWritePermission,
   summaryExpanded,
   onToggleSummary,
-  campaignId,
   onCreateOrder,
   onEditOrder,
   onDeleteOrder,
   onConfirmPayment,
 }) => (
   <Box>
-    <SummarySection summaryExpanded={summaryExpanded} onToggle={onToggleSummary} campaignId={campaignId} />
+    <SummarySection summaryExpanded={summaryExpanded} onToggle={onToggleSummary} orders={orders} />
     <OrdersHeader hasWritePermission={hasWritePermission} onCreateOrder={onCreateOrder} />
     {orders.length > 0 ? (
       <OrdersTable
@@ -422,7 +440,6 @@ export const OrdersPage: React.FC = () => {
         hasWritePermission={hasWritePermission}
         summaryExpanded={summaryExpanded}
         onToggleSummary={handleToggleSummary}
-        campaignId={campaignId}
         onCreateOrder={handleCreateOrder}
         onEditOrder={handleEditOrder}
         onDeleteOrder={(orderId) => {

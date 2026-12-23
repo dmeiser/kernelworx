@@ -7,6 +7,7 @@ import { MockedProvider } from '@apollo/client/testing/react';
 import { GraphQLError } from 'graphql';
 import { OrdersPage } from '../src/pages/OrdersPage';
 import { GET_PROFILE, LIST_ORDERS_BY_CAMPAIGN, UPDATE_ORDER } from '../src/lib/graphql';
+import { REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
 import type { MockedResponse } from '@apollo/client/testing';
 
 const DB_CAMPAIGN_ID = 'CAMPAIGN#c-1';
@@ -76,7 +77,10 @@ function makeHarness(
       },
     },
     {
-      request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId: DB_CAMPAIGN_ID } },
+      request: {
+        query: LIST_ORDERS_BY_CAMPAIGN,
+        variables: { campaignId: DB_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE },
+      },
       maxUsageCount: 10,
       result: () => {
         state.listCalls += 1;
@@ -178,5 +182,100 @@ describe('OrdersPage payment confirmation', () => {
     await waitFor(() => expect(reader.state.profileCalls).toBeGreaterThan(0));
     expect(reader.ui.queryByTestId('confirm-payment-button')).toBeNull();
     reader.ui.unmount();
+  });
+
+  it('re-drains all pages after confirming payment on a multi-page campaign', async () => {
+    const state = { page1Calls: 0, page2Calls: 0, confirmed: false };
+    const mocks: MockedResponse[] = [
+      {
+        request: {
+          query: UPDATE_ORDER,
+          variables: { input: { orderId: 'ORDER#c-1#pub', status: 'CONFIRMED' } },
+        },
+        result: () => {
+          state.confirmed = true;
+          return { data: { updateOrder: order({ status: 'CONFIRMED' }) } };
+        },
+      },
+      {
+        request: { query: GET_PROFILE, variables: { profileId: DB_PROFILE_ID } },
+        maxUsageCount: 5,
+        result: {
+          data: {
+            getProfile: {
+              __typename: 'SellerProfile',
+              profileId: DB_PROFILE_ID,
+              ownerAccountId: 'ACCOUNT#a-1',
+              sellerName: 'Troop 42',
+              createdAt: '2026-01-01T00:00:00Z',
+              updatedAt: '2026-01-01T00:00:00Z',
+              isOwner: true,
+              permissions: [],
+            },
+          },
+        },
+      },
+      {
+        request: {
+          query: LIST_ORDERS_BY_CAMPAIGN,
+          variables: { campaignId: DB_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE },
+        },
+        maxUsageCount: 5,
+        result: () => {
+          state.page1Calls += 1;
+          return {
+            data: {
+              listOrdersByCampaign: {
+                __typename: 'OrderConnection',
+                orders: [order({ status: state.confirmed ? 'CONFIRMED' : 'NEW' })],
+                nextToken: 'tok-page-2',
+              },
+            },
+          };
+        },
+      },
+      {
+        request: {
+          query: LIST_ORDERS_BY_CAMPAIGN,
+          variables: { campaignId: DB_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE, nextToken: 'tok-page-2' },
+        },
+        maxUsageCount: 5,
+        result: () => {
+          state.page2Calls += 1;
+          return {
+            data: {
+              listOrdersByCampaign: {
+                __typename: 'OrderConnection',
+                orders: [order({ orderId: 'ORDER#c-1#p2', customerName: 'Page Two Buyer', status: null })],
+                nextToken: null,
+              },
+            },
+          };
+        },
+      },
+    ];
+
+    const ui = render(
+      <MemoryRouter initialEntries={['/scouts/p-1/campaigns/c-1/orders']}>
+        <MockedProvider mocks={mocks}>
+          <Routes>
+            <Route path="/scouts/:profileId/campaigns/:campaignId/orders" element={<OrdersPage />} />
+          </Routes>
+        </MockedProvider>
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('Page Two Buyer');
+    expect(state.page1Calls).toBe(1);
+    expect(state.page2Calls).toBe(1);
+
+    await userEvent.click(await screen.findByTestId('confirm-payment-button'));
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm payment' }));
+
+    await waitFor(() => expect(screen.getByTestId('order-status-chip')).toHaveTextContent('Payment confirmed'));
+    await waitFor(() => expect(state.page2Calls).toBeGreaterThanOrEqual(2));
+    expect(state.page1Calls).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('Page Two Buyer')).toBeInTheDocument();
+    ui.unmount();
   });
 });

@@ -6,6 +6,7 @@ import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { LIST_ORDERS_BY_CAMPAIGN, GET_PAYMENT_METHODS_FOR_PROFILE } from '../src/lib/graphql';
+import { REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
 import { CampaignSummaryPage } from '../src/pages/CampaignSummaryPage';
 
 const TEST_PROFILE_ID_RAW = 'test-profile-123';
@@ -134,7 +135,7 @@ function createMocks(orders = mockOrdersData, paymentMethods = mockPaymentMethod
     {
       request: {
         query: LIST_ORDERS_BY_CAMPAIGN,
-        variables: { campaignId: TEST_CAMPAIGN_ID },
+        variables: { campaignId: TEST_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE },
       },
       result: { data: orders },
     },
@@ -340,7 +341,7 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
       const errorMock = {
         request: {
           query: LIST_ORDERS_BY_CAMPAIGN,
-          variables: { campaignId: TEST_CAMPAIGN_ID },
+          variables: { campaignId: TEST_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE },
         },
         error: new Error('Network error loading orders'),
       };
@@ -384,6 +385,100 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
 
       expect(screen.getByText('No orders yet')).toBeInTheDocument();
       expect(screen.getByText('No product sales yet')).toBeInTheDocument();
+    });
+  });
+
+  describe('Multi-page draining', () => {
+    test('aggregates totals, payment methods, and top products across all pages', async () => {
+      const page1 = {
+        listOrdersByCampaign: {
+          __typename: 'OrderConnection',
+          orders: mockOrdersData.listOrdersByCampaign.orders.slice(0, 2),
+          nextToken: 'tok-page-2',
+        },
+      };
+      const page2 = {
+        listOrdersByCampaign: {
+          __typename: 'OrderConnection',
+          orders: mockOrdersData.listOrdersByCampaign.orders.slice(2),
+          nextToken: null,
+        },
+      };
+      const mocks: MockedResponse[] = [
+        {
+          request: {
+            query: LIST_ORDERS_BY_CAMPAIGN,
+            variables: { campaignId: TEST_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE },
+          },
+          result: { data: page1 },
+        },
+        {
+          request: {
+            query: LIST_ORDERS_BY_CAMPAIGN,
+            variables: { campaignId: TEST_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE, nextToken: 'tok-page-2' },
+          },
+          result: { data: page2 },
+        },
+        {
+          request: {
+            query: GET_PAYMENT_METHODS_FOR_PROFILE,
+            variables: { profileId: TEST_PROFILE_ID },
+          },
+          result: { data: mockPaymentMethods },
+        },
+      ];
+
+      renderWithRouter(mocks);
+
+      await waitFor(() => {
+        expect(screen.getByText('$110.00')).toBeInTheDocument();
+      });
+      expect(screen.getByText('Total Orders').previousSibling).toHaveTextContent('4');
+      expect(screen.getByText('Unique Customers').previousSibling).toHaveTextContent('4');
+      expect(screen.getByText('Zelle')).toBeInTheDocument();
+      expect(screen.getByText('Product B')).toBeInTheDocument();
+      expect(screen.getByText('8 sold')).toBeInTheDocument();
+    });
+
+    test('surfaces an error instead of truncated totals when a continuation page fails', async () => {
+      const mocks: MockedResponse[] = [
+        {
+          request: {
+            query: LIST_ORDERS_BY_CAMPAIGN,
+            variables: { campaignId: TEST_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE },
+          },
+          result: {
+            data: {
+              listOrdersByCampaign: {
+                __typename: 'OrderConnection',
+                orders: mockOrdersData.listOrdersByCampaign.orders.slice(0, 2),
+                nextToken: 'tok-page-2',
+              },
+            },
+          },
+        },
+        {
+          request: {
+            query: LIST_ORDERS_BY_CAMPAIGN,
+            variables: { campaignId: TEST_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE, nextToken: 'tok-page-2' },
+          },
+          error: new Error('Page two boom'),
+        },
+        {
+          request: {
+            query: GET_PAYMENT_METHODS_FOR_PROFILE,
+            variables: { profileId: TEST_PROFILE_ID },
+          },
+          result: { data: mockPaymentMethods },
+        },
+      ];
+
+      renderWithRouter(mocks);
+
+      await waitFor(() => {
+        expect(screen.getByText(/Failed to load summary:.*Page two boom/i)).toBeInTheDocument();
+      });
+      expect(screen.queryByText('$70.00')).not.toBeInTheDocument();
     });
   });
 });
