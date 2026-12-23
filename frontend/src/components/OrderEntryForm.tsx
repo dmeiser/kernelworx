@@ -11,10 +11,6 @@ import {
   Alert,
   Box,
   Button,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   Divider,
   FormControl,
   IconButton,
@@ -32,7 +28,7 @@ import {
   Typography,
 } from '@mui/material';
 import { Add as AddIcon, Delete as DeleteIcon, QrCode as QrCodeIcon } from '@mui/icons-material';
-import { QrCodeImage } from './QrCodeImage';
+import { QrPreviewModal } from './QrPreviewModal';
 import { StateAutocomplete } from './StateAutocomplete';
 import { formatCurrency, formatPhoneNumber } from '../lib/api-utils';
 import {
@@ -48,25 +44,6 @@ import type { OrderFormState, LineItemInput } from '../hooks/useOrderForm';
 
 export type { OrderEntryTestIds, PaymentMethodOption } from '../lib/orderEntry';
 
-interface QRPreviewModalProps {
-  open: boolean;
-  onClose: () => void;
-  qrCodeUrl: string | null;
-  methodName: string;
-}
-
-const QRPreviewModal: React.FC<QRPreviewModalProps> = ({ open, onClose, qrCodeUrl, methodName }) => (
-  <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
-    <DialogTitle>Payment QR Code - {methodName}</DialogTitle>
-    <DialogContent>
-      <QrCodeImage qrCodeUrl={qrCodeUrl} methodName={methodName} maxHeight={300} />
-    </DialogContent>
-    <DialogActions>
-      <Button onClick={onClose}>Close</Button>
-    </DialogActions>
-  </Dialog>
-);
-
 const QRButtonWithModal: React.FC<{ selectedMethod: PaymentMethodOption | null; canViewQR: boolean }> = ({
   selectedMethod,
   canViewQR,
@@ -79,7 +56,7 @@ const QRButtonWithModal: React.FC<{ selectedMethod: PaymentMethodOption | null; 
       <IconButton onClick={() => setQrModalOpen(true)} color="primary" aria-label="View QR code" type="button" sx={{ mt: 1 }}>
         <QrCodeIcon />
       </IconButton>
-      <QRPreviewModal
+      <QrPreviewModal
         open={qrModalOpen}
         onClose={() => setQrModalOpen(false)}
         qrCodeUrl={qrCodeUrl}
