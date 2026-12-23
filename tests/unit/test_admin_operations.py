@@ -2952,43 +2952,41 @@ class TestAdminDeleteUserOrders:
             ]
 
             orders_side_effect = [
-                {"Items": [{"orderId": "order-1", "campaignId": "campaign-1"}]},
+                {"Items": [{"orderId": "order-1", "campaignId": "campaign-1", "fulfillmentVersion": 2}]},
                 {
                     "Items": [
-                        {"orderId": "order-2", "campaignId": "campaign-2"},
-                        {"orderId": "order-3", "campaignId": "campaign-2"},
+                        {"orderId": "order-2", "campaignId": "campaign-2", "fulfillmentVersion": 0},
+                        {"orderId": "order-3", "campaignId": "campaign-2", "fulfillmentVersion": 1},
                     ]
                 },
             ]
             mock_campaign_tables.orders.query.side_effect = orders_side_effect
             mock_tables.orders.query.side_effect = orders_side_effect
-
-            mock_campaign_tables.orders.get_item.side_effect = _answer_order_reads(
-                {
-                    ("campaign-1", "order-1"): 2,
-                    ("campaign-2", "order-2"): 0,
-                    ("campaign-2", "order-3"): 1,
-                }
-            )
+            accept_batch_deletes(mock_campaign_tables.orders)
 
             mock_campaign_tables.campaigns.get_item.return_value = {}
 
             result = admin_delete_user_orders(event, lambda_context)
 
             assert result == 3
+            mock_campaign_tables.orders.get_item.assert_not_called()
             deletes = mock_campaign_tables.orders.delete_item.call_args_list
             assert [call.kwargs["Key"] for call in deletes] == [
                 {"campaignId": "campaign-1", "orderId": "order-1"},
-                {"campaignId": "campaign-2", "orderId": "order-2"},
                 {"campaignId": "campaign-2", "orderId": "order-3"},
             ]
             assert [call.kwargs["ExpressionAttributeValues"] for call in deletes] == [
                 {":expectedFulfillmentVersion": 2},
-                {":expectedFulfillmentVersion": 0},
                 {":expectedFulfillmentVersion": 1},
             ]
             assert all("ConditionExpression" in call.kwargs for call in deletes)
-            assert mock_campaign_tables.order_fulfillments.query.call_count == 3
+            batch_calls = mock_campaign_tables.orders.meta.client.batch_write_item.call_args_list
+            assert len(batch_calls) == 1
+            batch_requests = next(iter(batch_calls[0].kwargs["RequestItems"].values()))
+            assert [req["DeleteRequest"]["Key"] for req in batch_requests] == [
+                {"campaignId": "campaign-2", "orderId": "order-2"}
+            ]
+            assert mock_campaign_tables.order_fulfillments.query.call_count == 2
 
     def test_success_with_campaign_having_no_orders(
         self,
@@ -3032,19 +3030,18 @@ class TestAdminDeleteUserOrders:
             }
 
             orders_side_effect = [
-                {"Items": [{"orderId": "order-1", "campaignId": "campaign-1"}]},
+                {"Items": [{"orderId": "order-1", "campaignId": "campaign-1", "fulfillmentVersion": 4}]},
                 {"Items": []},
             ]
             mock_campaign_tables.orders.query.side_effect = orders_side_effect
             mock_tables.orders.query.side_effect = orders_side_effect
-
-            mock_campaign_tables.orders.get_item.side_effect = _answer_order_reads({("campaign-1", "order-1"): 4})
 
             mock_campaign_tables.campaigns.get_item.return_value = {}
 
             result = admin_delete_user_orders(event, lambda_context)
 
             assert result == 1
+            mock_campaign_tables.orders.get_item.assert_not_called()
             delete = mock_campaign_tables.orders.delete_item.call_args
             assert delete.kwargs["Key"] == {"campaignId": "campaign-1", "orderId": "order-1"}
             assert delete.kwargs["ExpressionAttributeValues"] == {":expectedFulfillmentVersion": 4}
