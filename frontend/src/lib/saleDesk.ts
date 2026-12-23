@@ -142,8 +142,8 @@ function lineQuantities(immediateRaw: string, weOweRaw: string): QuantityResult 
 }
 
 function quantityErrorMessage(badField: 'immediate' | 'weOwe' | 'empty', productName: string): string {
-  if (badField === 'immediate') return `Enter a whole number of Kernels handed over at the table for ${productName}.`;
-  if (badField === 'weOwe') return `Enter a whole number of Kernels owed later for ${productName}.`;
+  if (badField === 'immediate') return `Enter a whole number of units handed over at the table for ${productName}.`;
+  if (badField === 'weOwe') return `Enter a whole number of units owed later for ${productName}.`;
   return `${productName} needs at least one item, handed over or owed later.`;
 }
 
@@ -272,7 +272,7 @@ function keptLine(
   const fulfilled = fulfilledQtyOf(draft.lineItemId, obligations);
   if (quantities.weOweQty < fulfilled) {
     return {
-      error: `${original.productNameSnapshot}: ${fulfilled} Kernels are already fulfilled; a correction cannot take back stock the buyer has (SALE-M-03-02).`,
+      error: `${original.productNameSnapshot}: ${fulfilled} ${fulfilled === 1 ? 'unit is' : 'units are'} already fulfilled; a correction cannot take back stock the buyer has (SALE-M-03-02).`,
     };
   }
   if (quantities.weOweQty > original.weOweQty) {
@@ -327,7 +327,7 @@ function correctionRefusal(
   for (const line of omitted) {
     const fulfilled = fulfilledQtyOf(line.lineItemId, obligations);
     if (fulfilled > 0) {
-      return `${line.productNameSnapshot}: ${fulfilled} Kernels are already fulfilled; a correction cannot cancel a We Owe the buyer holds (SALE-M-03-02).`;
+      return `${line.productNameSnapshot}: ${fulfilled} ${fulfilled === 1 ? 'unit is' : 'units are'} already fulfilled; a correction cannot cancel a We Owe the buyer holds (SALE-M-03-02).`;
     }
   }
   return null;
@@ -369,7 +369,7 @@ type ParsedReservationTarget = { target: number } | { error: string };
 function parseReservationTarget(raw: string, obligation: GqlWeOweObligationFieldsFragment): ParsedReservationTarget {
   const text = raw.trim();
   if (text === '') return { target: obligation.reservedQty };
-  if (!WHOLE_NUMBER.test(text)) return { error: 'Enter a whole number of Kernels.' };
+  if (!WHOLE_NUMBER.test(text)) return { error: 'Enter a whole number of units.' };
   const target = Number(text);
   if (target > obligation.remainingQty) {
     return { error: `This obligation owes ${obligation.remainingQty} more; a reservation may not exceed that.` };
@@ -412,7 +412,7 @@ function sourceCapacityOf(source: GqlWeOweFulfillmentSource, obligation: GqlWeOw
 
 function overSourceError(source: GqlWeOweFulfillmentSource, obligation: GqlWeOweObligationFieldsFragment): string {
   if (source === 'KERNEL_STOCK') {
-    return `Only ${obligation.reservedQty} Kernels are reserved for this obligation; release the reservation first or record the rest as EXTERNAL_COUNCIL.`;
+    return `Only ${obligation.reservedQty} ${obligation.reservedQty === 1 ? 'unit is' : 'units are'} reserved for this obligation; release the reservation first or record the rest as EXTERNAL_COUNCIL.`;
   }
   return `Only ${obligation.uncoveredQty} is uncovered; release the reservation on the covered portion before a Council supplies it.`;
 }
@@ -426,7 +426,7 @@ export function fulfillmentPlan(
   if (!WHOLE_NUMBER.test(text)) {
     return {
       quantity: null,
-      error: 'Enter a whole number of Kernels to fulfill.',
+      error: 'Enter a whole number of units to fulfill.',
       maxBySource: 0,
       source,
       blocked: false,
@@ -437,7 +437,7 @@ export function fulfillmentPlan(
   if (quantity < 1) {
     return {
       quantity: null,
-      error: 'Enter at least one Kernel to fulfill.',
+      error: 'Enter at least one unit to fulfill.',
       maxBySource,
       source,
       blocked: maxBySource < 1,

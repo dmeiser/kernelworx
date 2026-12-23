@@ -287,7 +287,7 @@ def test_a_reservation_above_unassigned_stock_is_refused_at_the_bound_it_names(l
     before = _picture(lane, CHOCOLATE)
 
     refused = assert_is_error(_reserve(we_owe_id, 2), "CONFLICT")
-    assert "Only 1 unassigned kernels are available" in refused["message"], "the bound is stock, not the ask"
+    assert "Only 1 unassigned units are available" in refused["message"], "the bound is stock, not the ask"
     assert _obligation(lane, we_owe_id)["reservedQty"] == 0
     assert _picture(lane, CHOCOLATE) == before
     assert "WE_OWE_RESERVE" not in _ledger(lane, CHOCOLATE)

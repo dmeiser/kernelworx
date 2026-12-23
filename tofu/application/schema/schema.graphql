@@ -1567,7 +1567,7 @@ type InventoryPosition {
   unitCampaignId: ID!
   """The catalog product this balance is for."""
   productId: ID!
-  """Central physical Kernel stock, including assigned and We Owe-reserved Kernels."""
+  """Central physical Kernel stock, including assigned and We Owe-reserved units."""
   kernelPhysicalQty: Int!
   """Portion of physical stock reserved for We Owe obligations."""
   soldInPossessionQty: Int!
@@ -1581,13 +1581,13 @@ type InventoryPosition {
   updatedAt: AWSDateTime
   """Sellable now: kernelPhysicalQty - soldInPossessionQty."""
   sellableKernelQty: Int!
-  """Kernels still owed by open event allocations."""
+  """Units still owed by open event allocations."""
   assignedOpenQty: Int!
-  """Sellable Kernels not claimed by any open allocation: max(0, sellable - assignedOpen)."""
+  """Sellable units not claimed by any open allocation: max(0, sellable - assignedOpen)."""
   unassignedKernelQty: Int!
   """Open allocations exceeding sellable stock: max(0, assignedOpen - sellable). A shortage, never a negative unassigned value."""
   assignmentOverageQty: Int!
-  """Kernels physically in Scout custody for this product."""
+  """Units physically in Scout custody for this product."""
   withScoutQty: Int!
   """Everything the campaign owns for this product and has not delivered: kernelPhysicalQty + withScoutQty."""
   totalUnitOwnedUndeliveredQty: Int!
@@ -1669,7 +1669,7 @@ input RecordInventoryReceiptInput {
   unitCampaignId: ID!
   """The catalog product received; must be a product of this campaign's catalog."""
   productId: ID!
-  """Positive number of Kernels received."""
+  """Positive number of units received."""
   quantity: Int!
   """Business moment the stock arrived; defaults to now."""
   occurredAt: AWSDateTime
@@ -1723,7 +1723,7 @@ type ScoutCustodyBalance {
   profileId: ID!
   """The Scout Campaign used for this Scout's individual sales."""
   campaignId: ID!
-  """Unsold unit-owned Kernels with this Scout; never negative."""
+  """Unsold units belonging to the Unit with this Scout; never negative."""
   withScoutQty: Int!
   """Custody version, incremented by every issue, sale, and return on this row."""
   version: Int!
@@ -1753,11 +1753,11 @@ type ScoutCustodyBalanceConnection {
   totalWithScoutQty: Int!
 }
 
-"""One product and how many Kernels of it it names."""
+"""One product and how many units of it it names."""
 input ProductQuantityInput {
   """The product."""
   productId: ID!
-  """Positive number of Kernels."""
+  """Positive number of units."""
   quantity: Int!
 }
 
@@ -1771,7 +1771,7 @@ input IssueStockToScoutInput {
   profileId: ID!
   """The product being issued."""
   productId: ID!
-  """Positive number of Kernels to issue; cannot exceed the unassigned stock."""
+  """Positive number of units to issue; cannot exceed the unassigned stock."""
   quantity: Int!
   """Business moment of the issue; defaults to now."""
   occurredAt: AWSDateTime
@@ -1823,7 +1823,7 @@ input FulfillIndividualOrderLineInput {
   orderId: ID!
   """The stable line identity (§5.19). A pre-Wave-3 line carries no identity, so nothing can name it."""
   lineItemId: ID!
-  """Kernels fulfilled on this line; cannot exceed the line's still-unfulfilled quantity."""
+  """Units fulfilled on this line; cannot exceed the line's still-unfulfilled quantity."""
   quantity: Int!
   """KERNEL_STOCK consumes unassigned Kernel stock; EXTERNAL_COUNCIL consumes no Kernel stock at all. SCOUT_CUSTODY is consumed by the sale itself, so it is not a choice here."""
   source: OrderFulfillmentSource!
@@ -1903,9 +1903,9 @@ type UnitOrderLine {
   productId: ID!
   """The product's name as the Order recorded it."""
   productName: String!
-  """Kernels ordered on this line."""
+  """Units ordered on this line."""
   quantity: Int!
-  """Kernels already fulfilled on this line. A row written before Wave 3 carries none, and is answered as 0."""
+  """Units already fulfilled on this line. A row written before Wave 3 carries none, and is answered as 0."""
   fulfilledQuantity: Int!
 }
 
@@ -2357,7 +2357,7 @@ type ReopenShowAndSellResult {
   scoutAllocations: [ScoutSalesAllocation!]!
 }
 
-"""A save that was allowed and said: the campaign holds less than its open allocations promise. Reported, never clamped, and never a refusal — a campaign may hold a morning and an afternoon event against the same four Kernels (spec ALLOC-03)."""
+"""A save that was allowed and said: the campaign holds less than its open allocations promise. Reported, never clamped, and never a refusal — a campaign may hold a morning and an afternoon event against the same four units (spec ALLOC-03)."""
 type AllocationWarning {
   """What the warning is: `SEQUENTIAL_OVER_ASSIGNMENT`."""
   code: String!
@@ -4092,7 +4092,7 @@ type Mutation {
     """The cancellation."""
     input: CancelShowAndSellInput!
   ): CancelShowAndSellPayload!
-  """Set how many Kernels a live event holds, per product, as one atomic save: the allocation rows, one movement each, the balance versions, the event's cumulative productIds, and the event version — while the event is reopened, only the admin's draft inputs, because a reopened event's stock answer belongs to re-finalization. A product left out keeps what it holds; a target of zero releases that product's remainder; what the event already sold is never taken back. Assigning more than the campaign holds at a shared instant is refused and writes nothing, and assigning more than it holds across events that never overlap saves with a warning naming the product, the stock, the assigned total, and the overage. Physical stock never moves. Unit Admin for the event's Unit."""
+  """Set how many units a live event holds, per product, as one atomic save: the allocation rows, one movement each, the balance versions, the event's cumulative productIds, and the event version — while the event is reopened, only the admin's draft inputs, because a reopened event's stock answer belongs to re-finalization. A product left out keeps what it holds; a target of zero releases that product's remainder; what the event already sold is never taken back. Assigning more than the campaign holds at a shared instant is refused and writes nothing, and assigning more than it holds across events that never overlap saves with a warning naming the product, the stock, the assigned total, and the overage. Physical stock never moves. Unit Admin for the event's Unit."""
   assignShowAndSellInventory(
     """The assignment batch."""
     input: AssignShowAndSellInventoryInput!

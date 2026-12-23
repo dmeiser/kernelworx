@@ -206,9 +206,10 @@ function correctionBodyOf(fields: CorrectionFields): Record<string, unknown> {
 }
 
 function draftSummaryOf(draftKernels: number, lineCount: number, omittedCount: number): string {
+  const units = draftKernels === 1 ? 'unit' : 'units';
   const lines = lineCount === 1 ? 'line' : 'lines';
-  if (omittedCount === 0) return `Draft: ${draftKernels} Kernels across ${lineCount} ${lines}`;
-  return `Draft: ${draftKernels} Kernels across ${lineCount} ${lines} · ${omittedCount} line${omittedCount === 1 ? '' : 's'} omitted`;
+  if (omittedCount === 0) return `Draft: ${draftKernels} ${units} across ${lineCount} ${lines}`;
+  return `Draft: ${draftKernels} ${units} across ${lineCount} ${lines} · ${omittedCount} line${omittedCount === 1 ? '' : 's'} omitted`;
 }
 
 interface CorrectionFormState {
@@ -553,7 +554,7 @@ const CorrectionSaleSummary: React.FC<{ sale: Sale; timezone: string }> = ({ sal
 const OmittedLinesNotice: React.FC<{ omitted: readonly ExistingLine[] }> = ({ omitted }) => (
   <Alert severity="warning" sx={{ mb: 2 }} data-testid="correction-omission-warning">
     Leaving out{' '}
-    {omitted.map((line) => `${line.productNameSnapshot} (${line.immediateQty + line.weOweQty} Kernels)`).join(', ')}{' '}
+    {omitted.map((line) => `${line.productNameSnapshot} (${line.immediateQty + line.weOweQty} ${line.immediateQty + line.weOweQty === 1 ? 'unit' : 'units'})`).join(', ')}{' '}
     voids {omitted.length === 1 ? 'that line' : 'those lines'} — their We Owe obligations close as cancelled and any
     reservation is released.
   </Alert>

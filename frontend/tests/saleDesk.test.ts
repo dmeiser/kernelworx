@@ -290,7 +290,7 @@ describe('We Owe rules', () => {
   it('bounds fulfillment by the source and the remaining quantity', () => {
     const reserved = obligation({ reservedQty: 2, remainingQty: 3, uncoveredQty: 1 });
     expect(fulfillmentPlan('2', 'KERNEL_STOCK', reserved)).toMatchObject({ quantity: 2, maxBySource: 2, blocked: false });
-    expect(fulfillmentPlan('3', 'KERNEL_STOCK', reserved).error).toContain('Only 2 Kernels are reserved');
+    expect(fulfillmentPlan('3', 'KERNEL_STOCK', reserved).error).toContain('Only 2 units are reserved');
     expect(fulfillmentPlan('1', 'EXTERNAL_COUNCIL', reserved).quantity).toBe(1);
     expect(fulfillmentPlan('2', 'EXTERNAL_COUNCIL', reserved).error).toContain('Only 1 is uncovered');
     expect(fulfillmentPlan('0', 'KERNEL_STOCK', reserved).error).toContain('at least one');
@@ -370,10 +370,10 @@ describe('one typed line, on its own', () => {
       error: 'Choose a product for every line.',
     });
     expect(validateSaleLine({ productId: 'PROD#caramel', immediateQty: '2.5', weOweQty: '' }, CATALOG)).toEqual({
-      error: 'Enter a whole number of Kernels handed over at the table for Caramel.',
+      error: 'Enter a whole number of units handed over at the table for Caramel.',
     });
     expect(validateSaleLine({ productId: 'PROD#caramel', immediateQty: '2', weOweQty: 'x' }, CATALOG)).toEqual({
-      error: 'Enter a whole number of Kernels owed later for Caramel.',
+      error: 'Enter a whole number of units owed later for Caramel.',
     });
     expect(validateSaleLine({ productId: 'PROD#caramel', immediateQty: '0', weOweQty: '0' }, CATALOG)).toEqual({
       error: 'Caramel needs at least one item, handed over or owed later.',

@@ -218,7 +218,7 @@ def _require_balance_floor(existing: Optional[Mapping[str, Any]], delta: int) ->
     if physical + delta < reserved:
         raise AppError(
             ErrorCode.INVALID_INPUT,
-            f"quantityDelta would take physical stock below the {reserved} Kernels already reserved for We Owe",
+            f"quantityDelta would take physical stock below the {reserved} units already reserved for We Owe",
         )
 
 
@@ -585,7 +585,7 @@ def _require_unassigned_stock(
     if quantity > unassigned:
         raise AppError(
             ErrorCode.INVALID_INPUT,
-            f"quantity exceeds the {unassigned} unassigned Kernels this campaign holds for that product",
+            f"quantity exceeds the {unassigned} unassigned units this campaign holds for that product",
         )
 
 
@@ -786,7 +786,7 @@ def _returned_custody(
         if quantity > held:
             raise AppError(
                 ErrorCode.INVALID_INPUT,
-                f"quantity exceeds the {held} Kernels that Scout holds of that product",
+                f"quantity exceeds the {held} units that Scout holds of that product",
             )
         rows.append({"productId": product_id, "quantity": quantity, "custody": custody})
     return rows

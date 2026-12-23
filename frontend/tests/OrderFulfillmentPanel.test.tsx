@@ -827,7 +827,7 @@ describe('OrderFulfillmentPanel', () => {
     await openFulfill(user);
     await clearAndType('fulfill-quantity', '3', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
-    expect(await screen.findByText('Only 2 Kernels are left to fulfill on this line.')).toBeInTheDocument();
+    expect(await screen.findByText('Only 2 units are left to fulfill on this line.')).toBeInTheDocument();
 
     await clearAndType('fulfill-quantity', 'x', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
@@ -837,7 +837,7 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(screen.getByTestId('fulfill-ORDER#door-2-LINE#butter-1'));
     await clearAndType('fulfill-quantity', '2', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
-    expect(await screen.findByText('Only 1 Kernel is left to fulfill on this line.')).toBeInTheDocument();
+    expect(await screen.findByText('Only 1 unit is left to fulfill on this line.')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     await openFulfill(user);
@@ -1039,7 +1039,7 @@ describe('OrderFulfillmentPanel', () => {
 
     const custodyConfirm = screen.getByRole('dialog', { name: 'Reverse this fulfillment' });
     expect(within(custodyConfirm).getByTestId('reversal-copy')).toHaveTextContent(
-      `Reversing returns 1 Kernel to ${fulfillmentSourceLabel('SCOUT_CUSTODY')}`,
+      `Reversing returns 1 unit to ${fulfillmentSourceLabel('SCOUT_CUSTODY')}`,
     );
     await user.click(within(custodyConfirm).getByRole('button', { name: 'Reverse' }));
 
@@ -1057,7 +1057,7 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(await screen.findByTestId('reverse-FUL#kernel-1'));
     const kernelConfirm = screen.getByRole('dialog', { name: 'Reverse this fulfillment' });
     expect(within(kernelConfirm).getByTestId('reversal-copy')).toHaveTextContent(
-      'Reversing returns 2 Kernels to Kernel stock',
+      'Reversing returns 2 units to Kernel stock',
     );
     await user.click(within(kernelConfirm).getByRole('button', { name: 'Reverse' }));
 

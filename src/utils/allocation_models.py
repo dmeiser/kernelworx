@@ -108,7 +108,7 @@ def _target_against_floor(target: AllocationTarget, existing: Mapping[str, Any])
         raise _invalid(
             "quantity",
             (
-                f"cannot take {target.product_id} below the {floor} Kernels this event has already "
+                f"cannot take {target.product_id} below the {floor} units this event has already "
                 f"sold and released (soldQty + releasedQty)"
             ),
         )
@@ -271,7 +271,7 @@ def _worsened_instant(
 
 def conflict_message(conflict: ConcurrentConflict) -> str:
     return (
-        f"{conflict.product_id} cannot be assigned this way: {conflict.assigned_qty} Kernels are "
+        f"{conflict.product_id} cannot be assigned this way: {conflict.assigned_qty} units are "
         f"committed to overlapping events at {conflict.at}, against {conflict.current_stock_qty} "
         f"sellable, an overage of {conflict.overage_qty}"
     )
@@ -334,7 +334,7 @@ def sequential_warning(
         "assignedQty": assigned,
         "overageQty": overage,
         "message": (
-            f"{product_id}: {assigned} Kernels are assigned to Show & Sells of this campaign, but only "
+            f"{product_id}: {assigned} units are assigned to Show & Sells of this campaign, but only "
             f"{sellable_qty} are sellable right now — {overage} more are assigned than the campaign holds."
         ),
     }

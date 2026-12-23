@@ -464,7 +464,7 @@ function keepsTheSameHold(quantity: number, current?: GqlShowAndSellAllocationFi
 }
 
 function notAQuantity(productId: string): string {
-  return `Enter a whole number of Kernels for every product, or leave a product's box empty. ${productName(
+  return `Enter a whole number of units for every product, or leave a product's box empty. ${productName(
     productId,
   )} is not a quantity.`;
 }

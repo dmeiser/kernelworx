@@ -100,7 +100,7 @@ const SaleLineRow: React.FC<{
         onChange={(change) => onRow(index, { immediateQty: change.target.value })}
         disabled={disabled}
         inputProps={{
-          'aria-label': `Kernels taken at the table on line ${index + 1}`,
+          'aria-label': `Units taken at the table on line ${index + 1}`,
           'data-testid': `${idPrefix}-immediate-${index}`,
         }}
         sx={{ width: 110 }}
@@ -114,7 +114,7 @@ const SaleLineRow: React.FC<{
         onChange={(change) => onRow(index, { weOweQty: change.target.value })}
         disabled={disabled || !weOweAllowed}
         inputProps={{
-          'aria-label': `Kernels owed later on line ${index + 1}`,
+          'aria-label': `Units owed later on line ${index + 1}`,
           'data-testid': `${idPrefix}-weowe-${index}`,
         }}
         sx={{ width: 110 }}
