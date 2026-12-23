@@ -1140,6 +1140,39 @@ class TestErrorClassification:
             runner.load_marker(_keys())
         assert exc.value.error_code == ErrorCode.RESOURCE_BUSY
 
+    def test_prechecked_execute_skips_upfront_marker_read_but_replays_on_race(self) -> None:
+        with mock_aws():
+            client = _client()
+            spy = MagicMock(wraps=client)
+            runner = IdempotentMutationRunner(spy)
+            keys = _keys()
+            fingerprint = normalized_fingerprint(_payload())
+            plan = _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")])
+            first = runner.execute(
+                keys,
+                plan,
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-1",
+                prechecked=True,
+            )
+            assert first == MutationOutcome(replayed=False, result_id="UNIT#u-1")
+            assert spy.get_item.call_count == 0
+
+            spy.get_item.reset_mock()
+            retry_plan = _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")])
+            replayed = runner.execute(
+                keys,
+                retry_plan,
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-1",
+                load_result=lambda stored: f"replayed:{stored}",
+                prechecked=True,
+            )
+            assert replayed == MutationOutcome(replayed=True, result="replayed:UNIT#u-1")
+            assert spy.get_item.call_count == 1
+
 
 def test_the_shared_wire_encoder_is_the_only_wire_translation() -> None:
     assert wire_value("unit-1") == {"S": "unit-1"}

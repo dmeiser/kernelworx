@@ -357,6 +357,7 @@ def _create_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         result_id=event_id,
         load_result=_load_event_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -484,6 +485,7 @@ def _update_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         result_id=event_id,
         load_result=_load_event_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -673,6 +675,7 @@ def _cancel_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         result_id=event_id,
         load_result=_cancellation_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1041,6 +1044,7 @@ def _assign_show_and_sell_inventory(event: Dict[str, Any], caller_id: str) -> Di
         result_id=event_id,
         load_result=_load_assignment_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1416,6 +1420,7 @@ def _upsert_show_and_sell_slot(event: Dict[str, Any], caller_id: str) -> Dict[st
         result_id=slot_id,
         load_result=lambda stored: _load_slot_answer(event_id, stored),
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1504,6 +1509,7 @@ def _delete_show_and_sell_slot(event: Dict[str, Any], caller_id: str) -> bool:
         result_id=slot_id,
         load_result=lambda stored: True,
         result_payload=lambda: True,
+        prechecked=True,
     )
     if outcome.replayed:
         return bool(outcome.result)
@@ -1801,6 +1807,7 @@ def _signup_scout_for_show_and_sell_slot(event: Dict[str, Any], caller_id: str) 
         result_id=slot_id,
         load_result=lambda stored: _load_signup_answer(event_id, slot_id, profile_id),
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1922,6 +1929,7 @@ def _cancel_show_and_sell_signup(event: Dict[str, Any], caller_id: str) -> Dict[
         result_id=slot_id,
         load_result=lambda stored: _load_signup_answer(event_id, slot_id, profile_id),
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -2142,6 +2150,7 @@ def _confirm_show_and_sell_work(event: Dict[str, Any], caller_id: str) -> Dict[s
         result_id=event_id,
         load_result=lambda stored: _work_answer(event_id, rows, answer_event_row),
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -2272,10 +2281,10 @@ def _preview_state_guard(event_row: Dict[str, Any]) -> str:
     return state
 
 
-def _preview_eligible_work(event_id: str) -> Tuple[Dict[str, int], Dict[str, str]]:
+def _eligible_work_from_signups(signup_rows: Sequence[Mapping[str, Any]]) -> Tuple[Dict[str, int], Dict[str, str]]:
     minutes_by_profile: Dict[str, int] = {}
     campaign_by_profile: Dict[str, str] = {}
-    for row in show_and_sell_models.event_signup_rows(event_id):
+    for row in signup_rows:
         if str(row.get(show_and_sell_models.STATUS_ATTRIBUTE)) != show_and_sell_models.SIGNUP_ACTIVE:
             continue
         minutes = int(row.get(show_and_sell_models.ACTUAL_MINUTES_ATTRIBUTE) or 0)
@@ -2285,6 +2294,10 @@ def _preview_eligible_work(event_id: str) -> Tuple[Dict[str, int], Dict[str, str
         minutes_by_profile[profile] = minutes_by_profile.get(profile, 0) + minutes
         campaign_by_profile.setdefault(profile, str(row[show_and_sell_models.CAMPAIGN_ID_ATTRIBUTE]))
     return minutes_by_profile, campaign_by_profile
+
+
+def _preview_eligible_work(event_id: str) -> Tuple[Dict[str, int], Dict[str, str]]:
+    return _eligible_work_from_signups(show_and_sell_models.event_signup_rows(event_id))
 
 
 def _preview_base_allocations(
@@ -2489,6 +2502,7 @@ def _update_rounding_draft(event: Dict[str, Any], caller_id: str) -> Dict[str, A
         result_id=event_id,
         load_result=_rounding_draft_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -2706,12 +2720,12 @@ def _return_plans(
     caller_id: str,
     idempotency_key: str,
     now_iso: str,
+    sections: Mapping[str, Mapping[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Tuple[Optional[Dict[str, Any]], int]]]:
     fm = show_and_sell_finalization_models
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     product_ids = show_and_sell_models.normalize_product_ids(event_row.get(show_and_sell_models.PRODUCT_IDS_ATTRIBUTE))
-    sections = inventory_models.campaign_product_sections(campaign_id, product_ids)
     plans: List[Dict[str, Any]] = []
     balances: Dict[str, Tuple[Optional[Dict[str, Any]], int]] = {}
     for product_id in product_ids:
@@ -2864,9 +2878,9 @@ def _later_reduction_plans(
     caller_id: str,
     idempotency_key: str,
     now_iso: str,
+    sections: Mapping[str, Mapping[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
-    sections = inventory_models.campaign_product_sections(campaign_id, list(balances))
     later, event_rows, earlier = _competing_allocations(event_row, balances, sections)
     returned_delta = dict(sellable_deltas)
     remaining = {
@@ -3134,10 +3148,10 @@ def _re_finalization_plans(
     caller_id: str,
     idempotency_key: str,
     now_iso: str,
+    sections: Mapping[str, Mapping[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Tuple[Optional[Dict[str, Any]], int]]]:
     fm = show_and_sell_finalization_models
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
-    campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     product_ids = show_and_sell_models.normalize_product_ids(event_row.get(show_and_sell_models.PRODUCT_IDS_ATTRIBUTE))
     baseline = {
         str(line[fm.PRODUCT_ID_ATTRIBUTE]): line
@@ -3146,7 +3160,6 @@ def _re_finalization_plans(
     sold_by_product = _sold_qty_by_product(active_sales)
     draft_targets = event_row.get(show_and_sell_models.ALLOCATION_DRAFT_ATTRIBUTE) or {}
     releases = dict(reservation_releases)
-    sections = inventory_models.campaign_product_sections(campaign_id, product_ids)
     balances: Dict[str, Tuple[Optional[Dict[str, Any]], int]] = {}
     for product_id in product_ids:
         balance = _section_balance(sections[product_id])
@@ -3183,9 +3196,12 @@ def _approval_plans(
     caller_id: str,
     idempotency_key: str,
     now_iso: str,
+    sections: Mapping[str, Mapping[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Tuple[Optional[Dict[str, Any]], int]], Dict[str, int], int, Optional[str]]:
     if not prior_version:
-        plans, balances = _return_plans(event_row, returns, finalization_id, caller_id, idempotency_key, now_iso)
+        plans, balances = _return_plans(
+            event_row, returns, finalization_id, caller_id, idempotency_key, now_iso, sections
+        )
         stock_deltas = {
             str(entry["productId"]): int(entry["movement"][inventory_models.KERNEL_PHYSICAL_DELTA])
             if entry["movement"] is not None
@@ -3203,6 +3219,7 @@ def _approval_plans(
         caller_id,
         idempotency_key,
         now_iso,
+        sections,
     )
     return (
         plans,
@@ -3261,6 +3278,54 @@ def _obligations_to_pin(
     return [row for row in obligations if str(row[show_and_sell_sale_models.WE_OWE_ID_ATTRIBUTE]) not in rewritten]
 
 
+def _copy_sections(
+    sections: Mapping[str, Mapping[str, List[Dict[str, Any]]]],
+) -> Dict[str, Dict[str, List[Dict[str, Any]]]]:
+    return {
+        product_id: {
+            "balance": [dict(row) for row in bucket["balance"]],
+            "allocations": [dict(row) for row in bucket["allocations"]],
+            "custody": list(bucket["custody"]),
+        }
+        for product_id, bucket in sections.items()
+    }
+
+
+def _update_section_allocation(
+    post_sections: Dict[str, Dict[str, List[Dict[str, Any]]]],
+    product_id: str,
+    allocation: Mapping[str, Any],
+    **updates: Any,
+) -> None:
+    target_key = (str(allocation["pk"]), str(allocation["sk"]))
+    row = next(
+        entry
+        for entry in post_sections[product_id]["allocations"]
+        if (str(entry["pk"]), str(entry["sk"])) == target_key
+    )
+    row.update(updates)
+
+
+def _update_section_balance(
+    post_sections: Dict[str, Dict[str, List[Dict[str, Any]]]],
+    product_id: str,
+    *,
+    version: int,
+    kernel_physical_delta: int = 0,
+    sold_possession_delta: int = 0,
+    now_iso: str,
+) -> None:
+    row = post_sections[product_id]["balance"][0]
+    row[inventory_models.VERSION_ATTRIBUTE] = version
+    row[show_and_sell_models.UPDATED_AT_ATTRIBUTE] = show_and_sell_models.normalize_moment(
+        now_iso, show_and_sell_models.UPDATED_AT_ATTRIBUTE
+    )
+    row[inventory_models.KERNEL_PHYSICAL_QTY] = int(row[inventory_models.KERNEL_PHYSICAL_QTY]) + kernel_physical_delta
+    row[inventory_models.SOLD_IN_POSSESSION_QTY] = (
+        int(row[inventory_models.SOLD_IN_POSSESSION_QTY]) + sold_possession_delta
+    )
+
+
 def _re_finalization_balance_writes(
     plan: Any,
     campaign_id: str,
@@ -3269,6 +3334,7 @@ def _re_finalization_balance_writes(
     releases: Mapping[str, int],
     reduced_products: AbstractSet[str],
     now_iso: str,
+    post_sections: Dict[str, Dict[str, List[Dict[str, Any]]]],
 ) -> Dict[str, int]:
     produced: Dict[str, int] = {}
     for product_id, (balance, _) in balances.items():
@@ -3290,16 +3356,14 @@ def _re_finalization_balance_writes(
                 )
             if delta <= 0:
                 continue
-            plan.add(
-                *inventory_models.put_inventory_balance_action(
-                    inventory_models.build_inventory_balance_item(
-                        unit_campaign_id=campaign_id,
-                        product_id=product_id,
-                        kernel_physical_qty=delta,
-                        now_iso=now_iso,
-                    )
-                )
+            item = inventory_models.build_inventory_balance_item(
+                unit_campaign_id=campaign_id,
+                product_id=product_id,
+                kernel_physical_qty=delta,
+                now_iso=now_iso,
             )
+            plan.add(*inventory_models.put_inventory_balance_action(item))
+            post_sections[product_id]["balance"] = [item]
             produced[product_id] = 1
             continue
         if delta or released or product_id in reduced_products:
@@ -3313,6 +3377,14 @@ def _re_finalization_balance_writes(
                     sold_possession_delta=-released,
                     now_iso=now_iso,
                 )
+            )
+            _update_section_balance(
+                post_sections,
+                product_id,
+                version=int(balance["version"]) + 1,
+                kernel_physical_delta=delta,
+                sold_possession_delta=-released,
+                now_iso=now_iso,
             )
             produced[product_id] = int(balance["version"]) + 1
         else:
@@ -3334,11 +3406,14 @@ def _stage_re_finalization_products(
     releases: Mapping[str, int],
     reduced_products: AbstractSet[str],
     now_iso: str,
+    post_sections: Dict[str, Dict[str, List[Dict[str, Any]]]],
 ) -> Dict[str, int]:
     for entry in product_plans:
         allocation = entry["allocation"]
+        product_id = str(entry["productId"])
         if allocation is None:
             plan.add(*_put_new_row(tables.inventory.table_name, entry["allocationRow"]))
+            post_sections[product_id]["allocations"].append(dict(entry["allocationRow"]))
         else:
             plan.add(
                 *show_and_sell_models.re_finalize_allocation_action(
@@ -3349,11 +3424,24 @@ def _stage_re_finalization_products(
                     updated_at=now_iso,
                 )
             )
+            _update_section_allocation(
+                post_sections,
+                product_id,
+                allocation,
+                **{
+                    inventory_models.ALLOCATED_QTY: int(entry["allocatedQty"]),
+                    inventory_models.SOLD_QTY: int(entry["soldQty"]),
+                    inventory_models.RELEASED_QTY: int(entry["releasedQty"]),
+                    inventory_models.REMAINING_QTY: 0,
+                    inventory_models.VERSION_ATTRIBUTE: int(allocation.get(inventory_models.VERSION_ATTRIBUTE, 1)) + 1,
+                    show_and_sell_models.UPDATED_AT_ATTRIBUTE: now_iso,
+                },
+            )
         plan.add(*_put_new_row(tables.show_and_sells.table_name, entry["line"]))
         if entry["movement"] is not None:
             plan.add(*inventory_models.put_inventory_movement_action(entry["movement"]))
     return _re_finalization_balance_writes(
-        plan, campaign_id, product_plans, balances, releases, reduced_products, now_iso
+        plan, campaign_id, product_plans, balances, releases, reduced_products, now_iso, post_sections
     )
 
 
@@ -3385,14 +3473,21 @@ def _finalization_answer(
             raise AppError(ErrorCode.INTERNAL_ERROR, "the approved finalization is missing after its commit")
         credits = fm.finalization_credit_rows(event_id, finalization_id)
         warnings = [dict(entry) for entry in row.get(fm.WARNINGS_ATTRIBUTE) or []]
+        product_ids = show_and_sell_models.normalize_product_ids(
+            event_row.get(show_and_sell_models.PRODUCT_IDS_ATTRIBUTE)
+        )
+        campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
+        sections = inventory_models.campaign_product_sections(campaign_id, product_ids)
     else:
         event_row = dict(committed["eventRow"])
         row = dict(committed["finalization"])
         credits = list(committed["credits"])
         warnings = [dict(entry) for entry in committed["warnings"]]
-    product_ids = show_and_sell_models.normalize_product_ids(event_row.get(show_and_sell_models.PRODUCT_IDS_ATTRIBUTE))
-    campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
-    sections = inventory_models.campaign_product_sections(campaign_id, product_ids)
+        product_ids = show_and_sell_models.normalize_product_ids(
+            event_row.get(show_and_sell_models.PRODUCT_IDS_ATTRIBUTE)
+        )
+        campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
+        sections = committed["sections"]
     return {
         "event": _event_detail(event_row),
         "finalization": fm.finalization_detail_payload(row),
@@ -3452,6 +3547,7 @@ def _finalization_sources(
     Dict[str, int],
     Dict[str, int],
     Dict[str, str],
+    List[Dict[str, Any]],
 ]:
     active_sales = [
         row
@@ -3466,8 +3562,9 @@ def _finalization_sources(
         for row in active_sales
     )
     returns, cash, rounding = _finalization_input(payload, calculated_cash)
-    minutes_by_profile, campaign_by_profile = _preview_eligible_work(event_id)
-    return active_sales, returns, cash, rounding, minutes_by_profile, campaign_by_profile
+    signup_rows = list(show_and_sell_models.event_signup_rows(event_id))
+    minutes_by_profile, campaign_by_profile = _eligible_work_from_signups(signup_rows)
+    return active_sales, returns, cash, rounding, minutes_by_profile, campaign_by_profile, signup_rows
 
 
 def _approved_shares(
@@ -3518,6 +3615,7 @@ def _finalization_rows(
     minutes_by_profile: Mapping[str, int],
     rounding: Mapping[str, int],
     active_sales: Sequence[Mapping[str, Any]],
+    signup_rows: Sequence[Mapping[str, Any]],
     warnings: Sequence[Mapping[str, Any]],
     version_number: int = 1,
     previous_finalization_id: Optional[str] = None,
@@ -3554,7 +3652,7 @@ def _finalization_rows(
             actual_minutes=row[show_and_sell_models.ACTUAL_MINUTES_ATTRIBUTE],
             source_signup_version=row["version"],
         )
-        for row in show_and_sell_models.event_signup_rows(event_id)
+        for row in signup_rows
         if str(row.get(show_and_sell_models.STATUS_ATTRIBUTE)) == show_and_sell_models.SIGNUP_ACTIVE
         and int(row.get(show_and_sell_models.ACTUAL_MINUTES_ATTRIBUTE) or 0) > 0
     ]
@@ -3606,15 +3704,29 @@ def _stage_returns(
     return_plans: Sequence[Mapping[str, Any]],
     balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
     now_iso: str,
+    post_sections: Dict[str, Dict[str, List[Dict[str, Any]]]],
 ) -> None:
     for plan_line in return_plans:
         allocation = plan_line["allocation"]
+        product_id = str(plan_line["productId"])
         plan.add(
             *show_and_sell_models.release_allocation_action(
                 allocation=allocation,
                 released_total=int(plan_line["releasedQty"]),
                 updated_at=now_iso,
             )
+        )
+        _update_section_allocation(
+            post_sections,
+            product_id,
+            allocation,
+            **{
+                inventory_models.VERSION_ATTRIBUTE: int(allocation.get(inventory_models.VERSION_ATTRIBUTE, 1)) + 1,
+                inventory_models.RELEASED_QTY: int(plan_line["releasedQty"]),
+                inventory_models.REMAINING_QTY: 0,
+                inventory_models.STATUS_ATTRIBUTE: show_and_sell_models.ALLOCATION_RELEASED,
+                show_and_sell_models.UPDATED_AT_ATTRIBUTE: now_iso,
+            },
         )
         plan.add(*_put_new_row(tables.show_and_sells.table_name, plan_line["line"]))
         plan.add(*inventory_models.put_inventory_movement_action(plan_line["movement"]))
@@ -3634,6 +3746,13 @@ def _stage_returns(
                     now_iso=now_iso,
                 )
             )
+            _update_section_balance(
+                post_sections,
+                product_id,
+                version=version,
+                kernel_physical_delta=physical_delta[product_id],
+                now_iso=now_iso,
+            )
 
 
 def _stage_reductions(
@@ -3642,16 +3761,29 @@ def _stage_reductions(
     later_events: Mapping[str, Mapping[str, Any]],
     caller_id: str,
     now_iso: str,
+    post_sections: Dict[str, Dict[str, List[Dict[str, Any]]]],
 ) -> None:
     for reduction in reductions:
         allocation = reduction["allocation"]
+        remaining_qty = int(allocation[inventory_models.REMAINING_QTY]) - int(reduction["reduction"])
         plan.add(
             *show_and_sell_models.assignment_allocation_action(
                 allocation=allocation,
                 allocated_qty=int(reduction["assignedQty"]),
-                remaining_qty=int(allocation[inventory_models.REMAINING_QTY]) - int(reduction["reduction"]),
+                remaining_qty=remaining_qty,
                 updated_at=now_iso,
             )
+        )
+        _update_section_allocation(
+            post_sections,
+            str(reduction["productId"]),
+            allocation,
+            **{
+                inventory_models.ALLOCATED_QTY: int(reduction["assignedQty"]),
+                inventory_models.REMAINING_QTY: remaining_qty,
+                inventory_models.VERSION_ATTRIBUTE: int(allocation.get(inventory_models.VERSION_ATTRIBUTE, 1)) + 1,
+                show_and_sell_models.UPDATED_AT_ATTRIBUTE: now_iso,
+            },
         )
         plan.add(*inventory_models.put_inventory_movement_action(reduction["movement"]))
     affected = {str(reduction["eventRow"][show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE]) for reduction in reductions}
@@ -3739,6 +3871,7 @@ def _stage_finalization_products(
     caller_id: str,
     now_iso: str,
     idempotency_key: str,
+    post_sections: Dict[str, Dict[str, List[Dict[str, Any]]]],
 ) -> None:
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     if re_finalizing:
@@ -3751,12 +3884,13 @@ def _stage_finalization_products(
             reservation_releases,
             reduced_products,
             now_iso,
+            post_sections,
         )
         _stage_obligation_writes(plan, obligation_updates, new_obligations, now_iso)
         _stage_sale_release_writes(plan, obligation_updates, produced_balances, caller_id, now_iso, idempotency_key)
     else:
-        _stage_returns(plan, campaign_id, return_plans, balances, now_iso)
-    _stage_reductions(plan, reductions, later_events, caller_id, now_iso)
+        _stage_returns(plan, campaign_id, return_plans, balances, now_iso, post_sections)
+    _stage_reductions(plan, reductions, later_events, caller_id, now_iso, post_sections)
     _stage_credits_and_totals(plan, credits, totals, now_iso)
     plan.add(*_finalization_event_action(event_id, expected_version, finalization_id, caller_id, now_iso))
 
@@ -3795,7 +3929,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
 
     now_iso = utc_now_iso()
     finalization_id = result_id.partition(":")[2]
-    active_sales, returns, cash, rounding, minutes, campaigns = _finalization_sources(event_id, payload)
+    active_sales, returns, cash, rounding, minutes, campaigns, signup_rows = _finalization_sources(event_id, payload)
     whole_pool, shares = _approved_shares(event_row, active_sales, minutes, rounding)
     obligations = [
         row
@@ -3805,6 +3939,10 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     obligation_updates, new_obligations, reservation_releases = (
         _re_finalization_obligations(event_id, active_sales, now_iso) if re_finalizing else ([], [], {})
     )
+    campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
+    product_ids = show_and_sell_models.normalize_product_ids(event_row.get(show_and_sell_models.PRODUCT_IDS_ATTRIBUTE))
+    sections = inventory_models.campaign_product_sections(campaign_id, product_ids)
+    post_sections = _copy_sections(sections)
     return_plans, balances, stock_deltas, version_number, previous_finalization_id = _approval_plans(
         event_row,
         prior_version,
@@ -3815,6 +3953,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         caller_id,
         key,
         now_iso,
+        sections,
     )
     reductions, later_events = _later_reduction_plans(
         event_row,
@@ -3824,6 +3963,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         caller_id,
         key,
         now_iso,
+        sections,
     )
     warnings = _finalization_warnings(reductions)
     finalization, credits, sale_snapshots, work_snapshots = _finalization_rows(
@@ -3839,6 +3979,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         minutes_by_profile=minutes,
         rounding=rounding,
         active_sales=active_sales,
+        signup_rows=signup_rows,
         warnings=warnings,
         version_number=version_number,
         previous_finalization_id=previous_finalization_id,
@@ -3870,6 +4011,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         caller_id=caller_id,
         now_iso=now_iso,
         idempotency_key=key,
+        post_sections=post_sections,
     )
     planned_actions = plan.action_count
     committed = {
@@ -3877,6 +4019,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         "finalization": finalization,
         "credits": credits,
         "warnings": warnings,
+        "sections": post_sections,
     }
     build_result = _once(lambda: _finalization_answer(event_id, finalization_id, committed=committed))
 
@@ -3888,6 +4031,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         result_id=result_id,
         load_result=_load_finalization_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return _enrich_replayed_answer(dict(outcome.result))
@@ -4058,6 +4202,7 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         result_id=result_id,
         load_result=_load_reopen_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return _enrich_replayed_answer(dict(outcome.result))
@@ -5027,6 +5172,7 @@ def _create_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[st
         result_id=f"{event_id}:{sale_id}",
         load_result=_load_sale_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -5166,6 +5312,7 @@ def _correct_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[s
         result_id=f"{event_id}:{sale_id}",
         load_result=_load_sale_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -5277,6 +5424,7 @@ def _void_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[str,
         result_id=f"{event_id}:{sale_id}",
         load_result=_load_sale_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -5510,6 +5658,7 @@ def _set_we_owe_reservation(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         result_id=f"{event_id}:{we_owe_id}",
         load_result=_reservation_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -5645,6 +5794,7 @@ def _fulfill_we_owe(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=result_id,
         load_result=_fulfill_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)

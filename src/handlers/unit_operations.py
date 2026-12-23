@@ -277,6 +277,7 @@ def _create_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=unit_id,
         load_result=lambda stored: _create_payload(str(stored)),
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -369,6 +370,7 @@ def _update_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=unit_id,
         load_result=lambda stored: unit_payload(_require_stored_unit(str(stored))),
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -440,6 +442,7 @@ def _revoke_grant(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=unit_id,
         load_result=lambda stored: unit_payload(_require_stored_unit(str(stored))),
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -584,6 +587,7 @@ def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
                 result_id=invite_code,
                 load_result=lambda stored: _loaded_invite(str(stored)),
                 result_payload=build_result,
+                prechecked=True,
             )
         except AppError as exc:
             if exc.error_code == ErrorCode.CONFLICT and _condition_check_rejected(exc, _ADMIN_GRANT_CHECK_ACTION_INDEX):
@@ -785,6 +789,7 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
             result_id=unit_id,
             load_result=lambda stored: _redeemed_payload(str(stored), caller_id),
             result_payload=build_result,
+            prechecked=True,
         )
     except AppError as exc:
         if exc.error_code == ErrorCode.CONFLICT and _window_condition_rejected(exc):
@@ -886,6 +891,7 @@ def _revoke_invite(event: Dict[str, Any], caller_id: str) -> bool:
         result_id=invite_code,
         load_result=lambda stored: True,
         result_payload=lambda: True,
+        prechecked=True,
     )
     if outcome.replayed:
         return bool(outcome.result)
@@ -1059,6 +1065,7 @@ def _create_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, A
         result_id=payment_method_id,
         load_result=load_payment,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1241,6 +1248,7 @@ def _update_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, A
         result_id=payment_method_id,
         load_result=load_payment,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         _drain_payment_qr_ledger(unit_id, payment_method_id)
@@ -1332,6 +1340,7 @@ def _deactivate_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[st
         result_id=payment_method_id,
         load_result=load_payment,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         _drain_payment_qr_ledger(unit_id, payment_method_id)
@@ -1411,6 +1420,7 @@ def _request_unit_payment_qr_upload(event: Dict[str, Any], caller_id: str) -> Di
         result_id=s3_key,
         load_result=lambda stored: sign(str(stored)),
         result_payload=lambda: sign(s3_key),
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1612,6 +1622,7 @@ def _confirm_unit_payment_qr_upload(event: Dict[str, Any], caller_id: str) -> Di
             result_id=payment_method_id,
             load_result=load_payment,
             result_payload=build_result,
+            prechecked=True,
         )
     except AppError:
         qr_objects.delete_qr_object(_exports_bucket(), attachment_key)
@@ -1677,6 +1688,7 @@ def _delete_unit_payment_qr_code(event: Dict[str, Any], caller_id: str) -> Dict[
         result_id=payment_method_id,
         load_result=load_payment,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         _drain_payment_qr_ledger(unit_id, payment_method_id)

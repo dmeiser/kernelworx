@@ -2704,3 +2704,54 @@ def test_confirmed_work_moved_while_the_approval_was_planned_cancels_it_too(
         fm.FINALIZATION_STATUS_SUSPENDED
     ]
     assert int(_stored_signup_minutes(world, A_SCOUT)) == 200, "the confirmation that won the race is the answer"
+
+
+def test_refinalize_loads_sections_and_signups_once_and_returns_post_commit_positions(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    from src.handlers.inventory_operations import _position_payload
+    from src.utils.mutations import IdempotentMutationRunner
+
+    _approved(world)
+    _ok(_reopen(world, reason="recount return stock"))
+
+    real_sections = inv.campaign_product_sections
+    real_signups = ssm.event_signup_rows
+    real_replay = IdempotentMutationRunner.replay_or_reject
+    section_calls = 0
+    signup_calls = 0
+    replay_calls = 0
+
+    def spy_sections(*args: Any, **kwargs: Any) -> Any:
+        nonlocal section_calls
+        section_calls += 1
+        return real_sections(*args, **kwargs)
+
+    def spy_signups(*args: Any, **kwargs: Any) -> Any:
+        nonlocal signup_calls
+        signup_calls += 1
+        return real_signups(*args, **kwargs)
+
+    def spy_replay(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal replay_calls
+        replay_calls += 1
+        return real_replay(self, *args, **kwargs)
+
+    monkeypatch.setattr(inv, "campaign_product_sections", spy_sections)
+    monkeypatch.setattr(ssm, "event_signup_rows", spy_signups)
+    monkeypatch.setattr(IdempotentMutationRunner, "replay_or_reject", spy_replay)
+
+    answer = _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=1, reason="found box")],
+            cash=_cash(6000),
+            key="refinalize-perf",
+        )
+    )
+    assert section_calls == 1
+    assert signup_calls == 1
+    assert replay_calls == 1
+
+    fresh = real_sections(CAMPAIGN, [PRODUCT])
+    assert answer["inventoryPositions"] == [_position_payload(CAMPAIGN, PRODUCT, fresh[PRODUCT])]

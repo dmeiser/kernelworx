@@ -536,10 +536,12 @@ class IdempotentMutationRunner:
         load_result: Optional[Callable[[str], Any]] = None,
         result_payload: Optional[Callable[[], Any]] = None,
         backfill_marker: bool = True,
+        prechecked: bool = False,
     ) -> MutationOutcome:
-        handled, replayed = self.replay_or_reject(keys, fingerprint, operation=operation, load_result=load_result)
-        if handled:
-            return MutationOutcome(replayed=True, result=replayed)
+        if not prechecked:
+            handled, replayed = self.replay_or_reject(keys, fingerprint, operation=operation, load_result=load_result)
+            if handled:
+                return MutationOutcome(replayed=True, result=replayed)
         items = _validated_execute_items(plan, keys)
         try:
             self._get_client().transact_write_items(TransactItems=cast(Any, items))

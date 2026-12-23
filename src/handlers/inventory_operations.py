@@ -410,6 +410,7 @@ def _apply_balance_change(
         result_id=product_id,
         load_result=lambda stored: _written_position(unit_campaign_id, str(stored)),
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -757,6 +758,7 @@ def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=product_id,
         load_result=lambda _stored: _custody_position_and_balance(unit_campaign_id, product_id, profile_id),
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -880,6 +882,7 @@ def _return_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=profile_id,
         load_result=lambda stored: _custody_identity_payload(unit_campaign_id, str(stored)),
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1131,6 +1134,7 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=fulfillment_id,
         load_result=load_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1326,6 +1330,7 @@ def _reverse_fulfillment(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
         result_id=reversal_id,
         load_result=load_answer,
         result_payload=build_result,
+        prechecked=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
