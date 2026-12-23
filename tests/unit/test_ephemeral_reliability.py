@@ -1332,6 +1332,18 @@ class TestWorkflowDispatchSurface:
             "PR number must be bound via env, not interpolated into the shell"
         )
 
+    def test_ephemeral_workflow_triggers_match_adr_claims(self, repo_root: Path) -> None:
+        workflow = self._load_workflow(repo_root)
+        triggers = workflow.get("on") or {}
+        adr = (repo_root / "docs" / "adr" / "0011-ephemeral-environments-and-iac-recovery.md").read_text()
+
+        if "pull_request" not in triggers:
+            assert "schedule" in triggers
+            assert "deploys same-repo PRs" not in adr
+            assert "WORK-76" in adr
+            assert re.search(r"per-PR (?:ephemeral )?(?:provisioning|deployment)s?[^\n.]*disabled", adr, re.IGNORECASE)
+            assert re.search(r"nightly `sweep`[^\n.]*active", adr, re.IGNORECASE)
+
     def test_sweep_job_has_ephemeral_environment(self, repo_root: Path) -> None:
         workflow = self._load_workflow(repo_root)
         sweep_job = workflow["jobs"]["sweep"]
