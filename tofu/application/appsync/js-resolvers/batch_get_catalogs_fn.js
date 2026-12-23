@@ -311,32 +311,43 @@ function parseSelectionSetGraphQL(source) {
     return { paths: paths, spreadParents: spreadParents };
 }
 
+function stripSelectionPrefix(entries, rootField, dropRoot) {
+    const prefix = rootField + '/';
+    const stripped = {};
+    for (const key of Object.keys(entries)) {
+        if (key === rootField) {
+            if (!dropRoot) {
+                stripped[''] = true;
+            }
+        } else if (key.indexOf(prefix) === 0) {
+            stripped[key.slice(prefix.length)] = true;
+        } else {
+            stripped[key] = true;
+        }
+    }
+    return stripped;
+}
+
 function normalizeSelectionRoot(parsed, rootField) {
     if (typeof rootField !== 'string' || !rootField || parsed.spreadParents['']) {
         return parsed;
     }
-    const keys = Object.keys(parsed.paths);
-    let sawRoot = false;
-    for (const key of keys) {
-        if (key.indexOf('/') === -1) {
-            if (key !== rootField) return parsed;
-            sawRoot = true;
-        }
-    }
-    if (!sawRoot) return parsed;
     const prefix = rootField + '/';
-    const paths = {};
-    for (const key of keys) {
-        if (key.indexOf(prefix) === 0) {
-            paths[key.slice(prefix.length)] = true;
+    let hasRoot = !!parsed.paths[rootField];
+    if (!hasRoot) {
+        for (const key of Object.keys(parsed.paths)) {
+            if (key.indexOf(prefix) === 0) {
+                hasRoot = true;
+            }
         }
     }
-    const spreadParents = {};
-    for (const key of Object.keys(parsed.spreadParents)) {
-        if (key === rootField) spreadParents[''] = true;
-        else if (key.indexOf(prefix) === 0) spreadParents[key.slice(prefix.length)] = true;
+    if (!hasRoot) {
+        return parsed;
     }
-    return { paths: paths, spreadParents: spreadParents };
+    return {
+        paths: stripSelectionPrefix(parsed.paths, rootField, true),
+        spreadParents: stripSelectionPrefix(parsed.spreadParents, rootField, false),
+    };
 }
 
 function selectsCatalog(ctx) {
@@ -349,7 +360,11 @@ function selectsCatalog(ctx) {
     if (!parsed) {
         return true;
     }
-    const normalized = normalizeSelectionRoot(parsed, info.fieldName);
+    const rootField = info.fieldName;
+    const normalized = normalizeSelectionRoot(parsed, rootField);
+    if ((typeof rootField !== 'string' || !rootField) && !normalized.paths['campaigns'] && !normalized.spreadParents['']) {
+        return true;
+    }
     if (normalized.paths['campaigns/catalog']) {
         return true;
     }

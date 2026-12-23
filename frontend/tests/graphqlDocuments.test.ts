@@ -255,6 +255,14 @@ describe('browser GraphQL documents against the served SDL', () => {
     expect(eventFields.has('openAllocationCount')).toBe(true);
     expect(eventFields.has('slotCount')).toBe(true);
     expect(eventFields.has('status')).toBe(true);
+
+    const listCampaigns = documentNamed('LIST_CAMPAIGNS_BY_PROFILE');
+    expect(
+      collectFragmentNames(listCampaigns),
+      'LIST_CAMPAIGNS_BY_PROFILE must inline campaign fields so AppSync selectionSetGraphQL has no fragment spread',
+    ).toEqual([]);
+    expect(selectedFields(listCampaigns).has('catalog')).toBe(false);
+    expect(selectedFields(listCampaigns).has('unitCampaignId')).toBe(true);
   });
 
   it('rejects a document that spreads a fragment it did not include', () => {

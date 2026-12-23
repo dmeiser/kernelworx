@@ -1,8 +1,23 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { request, response } from './batch_get_catalogs_fn.js';
 
 const TABLE = '${table_name}';
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const GRAPHQL_TS_PATH = resolve(__dirname, '../../../../frontend/src/lib/graphql.ts');
+
+function extractListCampaignsSelection(exportName) {
+    const source = readFileSync(GRAPHQL_TS_PATH, 'utf8');
+    const pattern = new RegExp(
+        `export const ${exportName} = gql\`[\\s\\S]*?listCampaignsByProfile\\([^)]*\\)\\s*(\\{[\\s\\S]*?nextToken\\s*\\})`,
+    );
+    const match = source.match(pattern);
+    assert.ok(match, `could not extract ${exportName} selection set from graphql.ts`);
+    return match[1];
+}
 
 describe('batch_get_catalogs_fn request', () => {
     it('issues a single BatchGetItem with de-duplicated keys for one page', () => {
@@ -193,6 +208,91 @@ describe('batch_get_catalogs_fn request', () => {
 
         assert.strictEqual(result.operation, 'BatchGetItem');
         assert.deepStrictEqual(result.tables[TABLE].keys, [{ catalogId: 'CAT-A' }]);
+    });
+
+    it('preserves sibling top-level fields like __typename when normalizing a wrapped root', () => {
+        const withCatalog = request({
+            info: {
+                fieldName: 'listCampaignsByProfile',
+                selectionSetGraphQL:
+                    '{ __typename listCampaignsByProfile { campaigns { catalog { catalogName } } } }',
+            },
+            prev: {
+                result: {
+                    campaigns: [{ campaignId: 'C1', catalogId: 'CAT-A' }],
+                    nextToken: null,
+                },
+            },
+        });
+        assert.strictEqual(withCatalog.operation, 'BatchGetItem');
+        assert.deepStrictEqual(withCatalog.tables[TABLE].keys, [{ catalogId: 'CAT-A' }]);
+
+        const connection = {
+            campaigns: [{ campaignId: 'C1', catalogId: 'CAT-A' }],
+            nextToken: null,
+        };
+        const withoutCatalog = request({
+            info: {
+                fieldName: 'listCampaignsByProfile',
+                selectionSetGraphQL:
+                    '{ __typename listCampaignsByProfile { campaigns { campaignId catalogId } } }',
+            },
+            prev: { result: connection },
+        });
+        assert.strictEqual(withoutCatalog.operation, undefined);
+        assert.deepStrictEqual(withoutCatalog, connection);
+    });
+
+    it('fails closed to BatchGetItem when info.fieldName is missing or empty on a wrapped root', () => {
+        for (const fieldName of [undefined, '']) {
+            const result = request({
+                info: {
+                    fieldName,
+                    selectionSetGraphQL: '{ listCampaignsByProfile { campaigns { catalog { catalogName } } } }',
+                },
+                prev: {
+                    result: {
+                        campaigns: [{ campaignId: 'C1', catalogId: 'CAT-A' }],
+                        nextToken: null,
+                    },
+                },
+            });
+            assert.strictEqual(result.operation, 'BatchGetItem');
+            assert.deepStrictEqual(result.tables[TABLE].keys, [{ catalogId: 'CAT-A' }]);
+        }
+    });
+
+    it('skips BatchGetItem on real LIST_CAMPAIGNS_BY_PROFILE and LIST_SCOUT_CAMPAIGN_JOINS docs, and batches on LIST_JOIN_CAMPAIGNS_BY_PROFILE', () => {
+        const connection = {
+            campaigns: [{ campaignId: 'C1', catalogId: 'CAT-A' }],
+            nextToken: null,
+        };
+
+        for (const docName of ['LIST_CAMPAIGNS_BY_PROFILE', 'LIST_SCOUT_CAMPAIGN_JOINS']) {
+            const selection = extractListCampaignsSelection(docName);
+            assert.strictEqual(selection.includes('...'), false, `${docName} must not contain a named fragment spread`);
+            const result = request({
+                info: {
+                    fieldName: 'listCampaignsByProfile',
+                    selectionSetGraphQL: selection,
+                },
+                prev: { result: connection },
+            });
+            assert.strictEqual(result.operation, undefined, `${docName} must skip BatchGetItem`);
+            assert.deepStrictEqual(result, connection);
+        }
+
+        const joinSelection = extractListCampaignsSelection('LIST_JOIN_CAMPAIGNS_BY_PROFILE');
+        assert.strictEqual(joinSelection.includes('...'), false);
+        const joinResult = request({
+            info: {
+                fieldName: 'listCampaignsByProfile',
+                selectionSetGraphQL: joinSelection,
+            },
+            prev: { result: connection },
+        });
+        assert.strictEqual(joinResult.operation, 'BatchGetItem');
+        assert.deepStrictEqual(joinResult.tables[TABLE].keys, [{ catalogId: 'CAT-A' }]);
     });
 
     it('skips the DynamoDB call when the page has no catalogIds', () => {

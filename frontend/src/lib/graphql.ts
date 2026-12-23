@@ -224,11 +224,26 @@ export const GET_PROFILE = gql`
 `;
 
 export const LIST_CAMPAIGNS_BY_PROFILE = gql`
-  ${CAMPAIGN_FRAGMENT}
   query ListCampaignsByProfile($profileId: ID!, $limit: Int, $nextToken: String) {
     listCampaignsByProfile(profileId: $profileId, limit: $limit, nextToken: $nextToken) {
       campaigns {
-        ...CampaignFields
+        campaignId
+        profileId
+        campaignName
+        campaignYear
+        startDate
+        endDate
+        catalogId
+        unitType
+        unitNumber
+        city
+        state
+        sharedCampaignCode
+        isActive
+        createdAt
+        updatedAt
+        totalOrders
+        totalRevenue
         unitCampaignId
       }
       nextToken
