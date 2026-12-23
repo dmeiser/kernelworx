@@ -1213,8 +1213,9 @@ def list_inventory_movements(
         query["ExpressionAttributeNames"] = names
         query["ExpressionAttributeValues"] = values
         query["FilterExpression"] = " and ".join(filters)
+        rows = _deduplicate_movements(query_all_items(tables.inventory, query))
     else:
-        query = _movement_base_query(
+        primary_query = _movement_base_query(
             unit_campaign_id,
             MOVEMENT_SK_PREFIX,
             product_id=None,
@@ -1225,7 +1226,20 @@ def list_inventory_movements(
             end_at=end_at,
             consistent=True,
         )
-    rows = _deduplicate_movements(query_all_items(tables.inventory, query))
+        legacy_query = _movement_base_query(
+            unit_campaign_id,
+            PRODUCT_KEY_PREFIX,
+            product_id=None,
+            movement_type=movement_type,
+            show_and_sell_id=show_and_sell_id,
+            profile_id=profile_id,
+            start_at=start_at,
+            end_at=end_at,
+            consistent=True,
+        )
+        rows = _deduplicate_movements(
+            [*query_all_items(tables.inventory, primary_query), *query_all_items(tables.inventory, legacy_query)]
+        )
     return sorted(rows, key=_movement_sort_key)
 
 
@@ -1439,12 +1453,11 @@ def _campaign_movements_query(
     start_at: Optional[str],
     end_at: Optional[str],
     cursor_boundary: Optional[tuple[str, str]],
-    consistent: bool,
 ) -> tuple[Dict[str, Any], bool]:
     names: Dict[str, str] = {f"#{ENTITY_TYPE_ATTRIBUTE}": ENTITY_TYPE_ATTRIBUTE}
     values: Dict[str, Any] = {":movementEntityType": MOVEMENT_ENTITY_TYPE}
     filters: List[str] = [f"#{ENTITY_TYPE_ATTRIBUTE} = :movementEntityType"]
-    if not consistent and profile_id is not None:
+    if profile_id is not None:
         query, ordered = _profile_movements_query(
             unit_campaign_id,
             profile_id,
@@ -1456,7 +1469,7 @@ def _campaign_movements_query(
             start_at=start_at,
             end_at=end_at,
         )
-    elif not consistent and show_and_sell_id is not None:
+    elif show_and_sell_id is not None:
         query, ordered = _event_movements_query(
             unit_campaign_id,
             show_and_sell_id,
@@ -1468,7 +1481,7 @@ def _campaign_movements_query(
             start_at=start_at,
             end_at=end_at,
         )
-    elif not consistent:
+    else:
         query, ordered = _campaign_time_movements_query(
             unit_campaign_id,
             names,
@@ -1481,33 +1494,64 @@ def _campaign_movements_query(
             end_at=end_at,
             cursor_boundary=cursor_boundary,
         )
-    else:
-        names["#pk"] = "pk"
-        names["#sk"] = "sk"
-        values[":pk"] = inventory_pk(unit_campaign_id)
-        values[":movementPrefix"] = MOVEMENT_SK_PREFIX
-        _append_movement_filter(
-            names,
-            values,
-            filters,
-            movement_type=movement_type,
-            show_and_sell_id=show_and_sell_id,
-            profile_id=profile_id,
-            start_at=start_at,
-            end_at=end_at,
-        )
-        query, ordered = (
-            {
-                "KeyConditionExpression": "#pk = :pk and begins_with(#sk, :movementPrefix)",
-                "ScanIndexForward": False,
-                "ConsistentRead": True,
-            },
-            True,
-        )
     query["ExpressionAttributeNames"] = names
     query["ExpressionAttributeValues"] = values
     query["FilterExpression"] = " and ".join(filters)
     return query, ordered
+
+
+def _query_campaign_movements_consistent_page(
+    unit_campaign_id: str,
+    *,
+    movement_type: Optional[str],
+    show_and_sell_id: Optional[str],
+    profile_id: Optional[str],
+    start_at: Optional[str],
+    end_at: Optional[str],
+    limit: int,
+    cursor_boundary: Optional[tuple[str, str]],
+) -> tuple[List[Dict[str, Any]], bool]:
+    primary_query = _movement_base_query(
+        unit_campaign_id,
+        MOVEMENT_SK_PREFIX,
+        product_id=None,
+        movement_type=movement_type,
+        show_and_sell_id=show_and_sell_id,
+        profile_id=profile_id,
+        start_at=start_at,
+        end_at=end_at,
+        consistent=True,
+    )
+    primary_query["ScanIndexForward"] = False
+    primary_rows, _ = _collect_top_movements(
+        query_all_items_iter(tables.inventory, primary_query),
+        limit=limit + 1,
+        cursor_boundary=cursor_boundary,
+        ordered_by_occurred_at=True,
+    )
+    legacy_query = _movement_base_query(
+        unit_campaign_id,
+        PRODUCT_KEY_PREFIX,
+        product_id=None,
+        movement_type=movement_type,
+        show_and_sell_id=show_and_sell_id,
+        profile_id=profile_id,
+        start_at=start_at,
+        end_at=end_at,
+        consistent=True,
+    )
+    legacy_rows, _ = _collect_top_movements(
+        query_all_items_iter(tables.inventory, legacy_query),
+        limit=limit + 1,
+        cursor_boundary=cursor_boundary,
+        ordered_by_occurred_at=False,
+    )
+    return _collect_top_movements(
+        _deduplicate_movements([*primary_rows, *legacy_rows]),
+        limit=limit,
+        cursor_boundary=cursor_boundary,
+        ordered_by_occurred_at=False,
+    )
 
 
 def _iter_unique_movements(
@@ -1575,6 +1619,17 @@ def list_inventory_movements_page(
             cursor_boundary=cursor_boundary,
             consistent=consistent,
         )
+    if consistent:
+        return _query_campaign_movements_consistent_page(
+            unit_campaign_id,
+            movement_type=movement_type,
+            show_and_sell_id=show_and_sell_id,
+            profile_id=profile_id,
+            start_at=start_at,
+            end_at=end_at,
+            limit=limit,
+            cursor_boundary=cursor_boundary,
+        )
     query, ordered_by_occurred_at = _campaign_movements_query(
         unit_campaign_id,
         movement_type=movement_type,
@@ -1583,7 +1638,6 @@ def list_inventory_movements_page(
         start_at=start_at,
         end_at=end_at,
         cursor_boundary=cursor_boundary,
-        consistent=consistent,
     )
     return _collect_top_movements(
         query_all_items_iter(tables.inventory, query),

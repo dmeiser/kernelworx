@@ -480,6 +480,16 @@ def test_legacy_movement_rows_dual_read_deduplicated_and_raw_cursor_ms(inventory
 
     monkeypatch.setattr(tables.inventory, "query", _capture)
 
+    # Consistent campaign-wide reads (product_id=None) also dual-read and deduplicate legacy + new rows.
+    consistent_all = inv.list_inventory_movements(CAMPAIGN, consistent=True)
+    assert [r["movementId"] for r in consistent_all] == ["mov-leg-1", "mov-js-1", "mov-js-2", "mov-other-prod"]
+    consistent_page, consistent_more = inv.list_inventory_movements_page(CAMPAIGN, limit=2, consistent=True)
+    assert [r["movementId"] for r in consistent_page] == ["mov-other-prod", "mov-js-2"]
+    assert consistent_more is True
+    consistent_page_all, consistent_more_all = inv.list_inventory_movements_page(CAMPAIGN, limit=10, consistent=True)
+    assert [r["movementId"] for r in consistent_page_all] == ["mov-other-prod", "mov-js-2", "mov-js-1", "mov-leg-1"]
+    assert consistent_more_all is False
+
     p1, more1 = inv.list_inventory_movements_page(CAMPAIGN, product_id=PRODUCT, limit=1, consistent=True)
     assert [r["movementId"] for r in p1] == ["mov-js-2"]
     assert more1 is True
@@ -621,15 +631,20 @@ def test_campaign_movement_page_uses_indexes_and_bounded_heap(inventory_table: A
     assert [r["movementId"] for r in page_m3] == ["mov-type-1"]
     assert more_m3 is True
 
-    # Base table with consistent=True seeks MOVEMENT# in descending order
+    # Base table with consistent=True seeks MOVEMENT# descending and dual-reads legacy PRODUCT#.
+    captured.clear()
     consistent_rows, consistent_more = inv.list_inventory_movements_page(CAMPAIGN, limit=2, consistent=True)
     assert [r["movementId"] for r in consistent_rows] == ["mov-issue-2", "mov-issue-1"]
     assert consistent_more is True
-    assert captured[-1].get("ConsistentRead") is True
-    assert captured[-1]["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :movementPrefix)"
-    assert captured[-1]["ExpressionAttributeValues"][":movementPrefix"] == inv.MOVEMENT_SK_PREFIX
-    assert captured[-1]["ScanIndexForward"] is False
-    assert "IndexName" not in captured[-1]
+    new_query = next(q for q in captured if q["ExpressionAttributeValues"][":prefix"] == inv.MOVEMENT_SK_PREFIX)
+    legacy_query = next(q for q in captured if q["ExpressionAttributeValues"][":prefix"] == inv.PRODUCT_KEY_PREFIX)
+    assert new_query.get("ConsistentRead") is True
+    assert new_query["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :prefix)"
+    assert new_query["ScanIndexForward"] is False
+    assert "IndexName" not in new_query
+    assert legacy_query.get("ConsistentRead") is True
+    assert legacy_query["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :prefix)"
+    assert "IndexName" not in legacy_query
 
 
 def test_movement_type_query_partitions_by_unit_campaign(inventory_table: Any, monkeypatch: Any) -> None:
@@ -745,15 +760,18 @@ def test_state_reads_never_scan_movements_and_movement_reads_never_scan_state(
     assert records[0][0]["KeyConditionExpression"] == "#unitCampaignId = :unitCampaignId"
     assert records[0][1] == movement_count
 
-    # 6. Unfiltered base-table list_inventory_movements_page seeks MOVEMENT# descending and stops early.
+    # 6. Unfiltered base-table list_inventory_movements_page seeks MOVEMENT# descending (plus legacy PRODUCT# dual-read).
     records.clear()
     page, has_more = inv.list_inventory_movements_page(CAMPAIGN, limit=2, consistent=True)
     assert [r["movementId"] for r in page] == ["mov-scan-14", "mov-scan-13"]
     assert has_more is True
-    assert records[0][0]["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :movementPrefix)"
-    assert records[0][0]["ExpressionAttributeValues"][":movementPrefix"] == "MOVEMENT#"
-    assert records[0][0]["ScanIndexForward"] is False
-    assert records[0][1] == movement_count
+    new_record = next(
+        rec for rec in records if rec[0]["ExpressionAttributeValues"].get(":prefix") == inv.MOVEMENT_SK_PREFIX
+    )
+    assert new_record[0]["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :prefix)"
+    assert new_record[0]["ScanIndexForward"] is False
+    assert new_record[1] == movement_count
+    assert any(rec[0]["ExpressionAttributeValues"].get(":prefix") == inv.PRODUCT_KEY_PREFIX for rec in records)
 
     # Unordered GSI paths still replace the heap minimum when a newer row arrives after the heap fills.
     unsorted = [
