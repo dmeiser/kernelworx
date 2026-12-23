@@ -510,12 +510,10 @@ def delete_orders_for_campaign(campaign_id: str, *, logger: Any = None) -> int:
 
 
 def _refuse_campaign_delete(reason: str) -> NoReturn:
-    """Refuse the Campaign delete before any Order or membership row is removed."""
     raise AppError(ErrorCode.CONFLICT, f"Cannot delete this Campaign: {reason}")
 
 
 def _total_candidate_scope_ids(candidates: List[Dict[str, Any]], campaign_id: str) -> Set[str]:
-    """Unit Campaigns named by SHOW_AND_SELL_TOTAL candidates for this Scout Campaign."""
     scope_ids: Set[str] = set()
     for candidate in candidates:
         if str(candidate.get("sk") or "") != show_and_sell_finalization_models.SHOW_AND_SELL_TOTAL_SK:
@@ -528,15 +526,8 @@ def _total_candidate_scope_ids(candidates: List[Dict[str, Any]], campaign_id: st
 def _verified_memberships_for_campaign(
     campaign: Dict[str, Any], campaign_id: str, profile_id: str
 ) -> Tuple[List[Dict[str, Any]], Set[str]]:
-    """Return the base-table membership rows for this Scout Campaign plus its Unit Campaign scope.
-
-    Discovery uses ``campaignId-index`` plus the legacy ``Campaign.unitCampaignId``
-    link, and every membership candidate is re-read strongly so an index lag can
-    never turn an ACTIVE membership into an inert one. The index also carries
-    ``SHOW_AND_SELL_TOTAL`` rows (they have ``campaignId``/``unitCampaignId``);
-    those are not memberships, but their Unit Campaigns join the scope returned
-    here so custody/total/event checks still run when the membership row is gone.
-    """
+    # GSI rows can carry stale status/campaignId, so membership state comes from consistent base-table reads;
+    # non-membership SHOW_AND_SELL_TOTAL rows still keep their unit in guard scope after its membership is gone.
     candidates = unit_campaign_models.list_memberships_for_campaign(campaign_id)
     legacy_unit_campaign_id = campaign.get("unitCampaignId")
     if legacy_unit_campaign_id and all(
@@ -582,7 +573,6 @@ def _verified_membership(
 
 
 def _assert_no_commitments_or_credit(campaign_id: str, profile_id: str, unit_campaign_ids: Set[str]) -> None:
-    """Refuse while any ACTIVE commitment projection or finalized credit names this Campaign."""
     for commitment in show_and_sell_models.commitment_rows(profile_id):
         is_active = commitment.get(show_and_sell_models.STATUS_ATTRIBUTE) == show_and_sell_models.SIGNUP_ACTIVE
         if is_active and str(commitment.get(show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE)) in unit_campaign_ids:
@@ -592,7 +582,6 @@ def _assert_no_commitments_or_credit(campaign_id: str, profile_id: str, unit_cam
 
 
 def _assert_no_event_work(campaign_id: str, profile_id: str, unit_campaign_id: str) -> None:
-    """Refuse while any ACTIVE event signup or finalized work snapshot names this Scout Campaign."""
     for event in show_and_sell_models.list_campaign_events(unit_campaign_id):
         event_id = str(event[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
         for signup in show_and_sell_models.event_signup_rows(event_id):
@@ -612,7 +601,6 @@ def _assert_no_event_work(campaign_id: str, profile_id: str, unit_campaign_id: s
 
 
 def _assert_no_custody_or_totals(campaign_id: str, profile_id: str, unit_campaign_ids: Set[str]) -> None:
-    """Refuse while With-Scout stock or a scoped credit total remains on any joined Unit Campaign."""
     for unit_campaign_id in sorted(unit_campaign_ids):
         for custody in inventory_models.campaign_custody_rows(unit_campaign_id, profile_id=profile_id):
             same_campaign = str(custody.get(inventory_models.CAMPAIGN_ID_ATTRIBUTE)) == campaign_id
@@ -624,7 +612,6 @@ def _assert_no_custody_or_totals(campaign_id: str, profile_id: str, unit_campaig
 
 
 def _assert_no_unit_orders_or_fulfillments(campaign_id: str) -> None:
-    """Refuse while any Order or OrderFulfillment on this Campaign belongs to a Unit Campaign."""
     orders = query_all_items(
         tables.orders,
         {
@@ -697,7 +684,6 @@ def _campaign_claim_actions(
     guard: Optional[Dict[str, Any]],
     claim_token: str,
 ) -> List[Dict[str, Any]]:
-    """Build Phase 1 TransactWriteItems: claim deletionPending while preserving membership/guard rows."""
     now_epoch = int(time.time())
     actions: List[Dict[str, Any]] = [
         {
@@ -735,7 +721,6 @@ def _inert_delete_actions(
     inert_memberships: List[Dict[str, Any]],
     guard: Optional[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """Build Phase 3 TransactWriteItems: delete inert memberships and released guard after Orders are gone."""
     actions: List[Dict[str, Any]] = [
         {"Delete": _inert_membership_condition(campaign_id, membership)} for membership in inert_memberships
     ]
@@ -760,13 +745,8 @@ def _execute_unit_transaction(actions: List[Dict[str, Any]], *, oversized_messag
 def preflight_campaign_unit_dependencies(
     campaign: Dict[str, Any], campaign_id: str, profile_id: str
 ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], Set[str], str]:
-    """Enforce impact doc §7.2 and claim ``deletionPending`` before any Order is deleted.
-
-    Phase 1 preserves inert membership and guard rows (``ConditionCheck`` only) so
-    that if Order deletion fails or times out, a retry still discovers the full
-    Unit Campaign scope. Returns ``(inert_memberships, guard, unit_campaign_ids)``
-    for Phase 3 cleanup after ``delete_orders_for_campaign`` completes.
-    """
+    # Preserve inert rows until Orders are deleted so a retry after claim release can rediscover them;
+    # deletionPending is claimed in this transaction before Order deletion to block concurrent joins.
     guard = unit_campaign_models.read_membership_guard(campaign_id)
     active_unit_campaign_id = unit_campaign_models.guard_active_unit_campaign_id(guard)
     if active_unit_campaign_id is not None:

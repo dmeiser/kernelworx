@@ -436,14 +436,6 @@ def _join_info(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
 
 def _join_context(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    """Return the exact catalog and authoritative Unit defaults for a join create.
-
-    A bare join code buys only ``UnitCampaignJoinPreview``. A caller that also
-    proves Owner or WRITE on the Scout profile it intends to join with may read
-    the exact catalog ID the Unit Campaign requires (§8.2) and the Unit's
-    structured unit fields, so the creation form never guesses either from a
-    display label.
-    """
     join_code = unit_campaign_models.normalize_join_code(_query_argument(event, "joinCode"))
     profile_id = _query_argument(event, "profileId")
     require_profile_access(caller_id, profile_id, "WRITE")
