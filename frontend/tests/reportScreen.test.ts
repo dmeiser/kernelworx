@@ -198,4 +198,25 @@ describe('walkReportReads', () => {
       walkReportReads(clientOf(pages, 'bal-2'), [readOf('balances')], { scope: { unitCampaignId: CAMPAIGN } }),
     ).rejects.toBeInstanceOf(ReportLoadError);
   });
+
+  it('preserves an explicit kind discriminant on loaded reads and omits it when absent', async () => {
+    const pages = new Map<DocumentNode, Readonly<Record<string, unknown>>>([
+      [BALANCES, { first: page([{ unitCampaignId: CAMPAIGN, productId: 'PROD#cheese', version: 3 }]) }],
+      [CUSTODY, { first: page([{ unitCampaignId: CAMPAIGN, productId: 'PROD#cheese', profileId: 'PROFILE#devon', version: 1 }]) }],
+    ]);
+    const tagged = reportRead<Record<string, string | number>, 'balances' | 'custody'>({
+      kind: 'balances',
+      label: 'balances',
+      query: BALANCES,
+      field: 'conn',
+      variables: { unitCampaignId: CAMPAIGN, read: 'balances' },
+      identity: (row) => `balances:${String(row.productId)}`,
+    });
+    const untagged = readOf('custody');
+
+    const walk = await walkReportReads(clientOf(pages), [tagged, untagged], { scope: { unitCampaignId: CAMPAIGN } });
+
+    expect(walk.reads[0].kind).toBe('balances');
+    expect('kind' in walk.reads[1]).toBe(false);
+  });
 });
