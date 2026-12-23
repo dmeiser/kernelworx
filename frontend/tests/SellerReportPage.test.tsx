@@ -7,20 +7,25 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { SellerReportPage } from '../src/pages/SellerReportPage';
 import {
   GET_UNIT_CAMPAIGN,
+  LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS,
   LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS,
+  LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS,
   LIST_UNIT_CAMPAIGN_ORDER_LINES,
+  LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
   LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS,
   LIST_UNIT_CAMPAIGN_ROSTER,
+  LIST_UNIT_CAMPAIGN_ROSTER_WATERMARKS,
 } from '../src/lib/graphql';
 import { assembleSellerReport, type SellerReportInput } from '../src/lib/sellerReport';
 import type { ReportRowData } from '../src/lib/reportModel';
 import { formatCell } from '../src/lib/reportModel';
-import { REPORT_DEFAULT_PAGE_SIZE } from '../src/lib/reportLoader';
+import { REPORT_DEFAULT_PAGE_SIZE, REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
 import { campaignFixture, membershipFixture } from './helpers/unitFixtures';
 
 const UNIT_ID = 'UNIT-3149';
 const CAMPAIGN_ID = 'UNITCAMP-fall';
 const PAGE = { limit: REPORT_DEFAULT_PAGE_SIZE };
+const WATERMARK_PAGE = { limit: REPORT_MAX_PAGE_SIZE };
 
 configure({ asyncUtilTimeout: 15000 });
 
@@ -123,7 +128,18 @@ function sellerReadMocks(overrides: { orderLines?: unknown[]; secondPage?: unkno
       connection('unitCampaignPendingAllocations', [pendingRow(CAMPAIGN_DEVON, DEVON, 250), pendingRow(CAMPAIGN_IVO, IVO, 150)]),
     ),
   ];
-  return [...walkReads(), ...walkReads()];
+  const verifyReads = () => [
+    read(LIST_UNIT_CAMPAIGN_ROSTER_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: WATERMARK_PAGE }, connection('unitCampaignRoster', rosterRows)),
+    read(LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignOrderLines', first, cursor)),
+    read(LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: { ...WATERMARK_PAGE, cursor: 'lines-2' } }, connection('unitCampaignOrderLines', second)),
+    read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignCreditAllocations', creditRows)),
+    read(
+      LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
+      { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE },
+      connection('unitCampaignPendingAllocations', [pendingRow(CAMPAIGN_DEVON, DEVON, 250), pendingRow(CAMPAIGN_IVO, IVO, 150)]),
+    ),
+  ];
+  return [...walkReads(), ...verifyReads()];
 }
 
 function renderSellers(mocks: unknown[]) {
@@ -310,7 +326,14 @@ describe('SellerReportPage', () => {
       read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignPendingAllocations', [pendingRow(CAMPAIGN_DEVON, DEVON, 250)], 'pending-2')),
       read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: { ...PAGE, cursor: 'pending-2' } }, connection('unitCampaignPendingAllocations', [pendingRow(CAMPAIGN_IVO, IVO, 150)])),
     ];
-    renderSellers([gateMock(), ...walkReads(), ...walkReads()]);
+    const verifyReads = () => [
+      read(LIST_UNIT_CAMPAIGN_ROSTER_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: WATERMARK_PAGE }, connection('unitCampaignRoster', rosterRows)),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignOrderLines', orderLineRows)),
+      read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignCreditAllocations', creditRows)),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignPendingAllocations', [pendingRow(CAMPAIGN_DEVON, DEVON, 250)], 'pending-2')),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: { ...WATERMARK_PAGE, cursor: 'pending-2' } }, connection('unitCampaignPendingAllocations', [pendingRow(CAMPAIGN_IVO, IVO, 150)])),
+    ];
+    renderSellers([gateMock(), ...walkReads(), ...verifyReads()]);
 
     const table = await screen.findByTestId('sellers-table');
     expect(within(table).getByText('Devon Scout')).toBeInTheDocument();
@@ -367,7 +390,14 @@ describe('SellerReportPage', () => {
       read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignPendingAllocations', [shared], 'pending-2')),
       read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: { ...PAGE, cursor: 'pending-2' } }, connection('unitCampaignPendingAllocations', [otherCampaign])),
     ];
-    renderSellers([gateMock(), ...walkReads(), ...walkReads()]);
+    const verifyReads = () => [
+      read(LIST_UNIT_CAMPAIGN_ROSTER_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: WATERMARK_PAGE }, connection('unitCampaignRoster', rosterRows)),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignOrderLines', orderLineRows)),
+      read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignCreditAllocations', creditRows)),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignPendingAllocations', [shared], 'pending-2')),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: { ...WATERMARK_PAGE, cursor: 'pending-2' } }, connection('unitCampaignPendingAllocations', [otherCampaign])),
+    ];
+    renderSellers([gateMock(), ...walkReads(), ...verifyReads()]);
 
     await screen.findByTestId('sellers-table');
     expect(screen.getByTestId('report-deduplication')).toHaveTextContent('0 repeated pending share(s)');
@@ -403,6 +433,13 @@ describe('SellerReportPage', () => {
       read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', rosterRows)),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', [pageOneA, pageOneB], 'lines-2')),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: { ...PAGE, cursor: 'lines-2' } }, connection('unitCampaignOrderLines', [movedA])),
+      // Sibling credit and pending reads run in parallel under mapBounded.
+      read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', creditRows)),
+      read(
+        LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS,
+        { unitCampaignId: CAMPAIGN_ID, page: PAGE },
+        connection('unitCampaignPendingAllocations', [pendingRow(CAMPAIGN_DEVON, DEVON, 250), pendingRow(CAMPAIGN_IVO, IVO, 150)]),
+      ),
       ...sellerReadMocks({ orderLines: [pageOneB, movedA], secondPage: [], cursor: null }),
     ]);
 

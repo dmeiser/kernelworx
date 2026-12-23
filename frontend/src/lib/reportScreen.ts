@@ -2,6 +2,7 @@ import type { ApolloClient, DocumentNode } from '@apollo/client';
 import {
   loadReportDataset,
   mapBounded,
+  REPORT_MAX_PAGE_SIZE,
   reportPageFetcher,
   type ReportProgress,
   type ReportScopeRule,
@@ -19,6 +20,8 @@ export interface ReportReadSpec<T, K extends string = string> {
   kind?: K;
   label: string;
   query: DocumentNode;
+  /** Optional minimal selection query used by verifyVersionPicture instead of re-walking full payloads. */
+  watermarkQuery?: DocumentNode;
   field: string;
   variables?: Record<string, unknown>;
   identity?: (row: T, position: number) => string;
@@ -59,6 +62,7 @@ export interface ReportRead<K extends string = string> {
   readonly kind?: K;
   label: string;
   query: DocumentNode;
+  watermarkQuery?: DocumentNode;
   field: string;
   variables?: Record<string, unknown>;
   identity?: (row: never, position: number) => string;
@@ -116,6 +120,69 @@ async function walkOne<T extends RowScope, K extends string = string>(
   };
 }
 
+async function walkVersions<T extends RowScope>(
+  client: ApolloClient,
+  read: ReportReadSpec<T>,
+  options: Pick<ReportWalkOptions, 'scope' | 'signal' | 'limit' | 'onProgress'>,
+): Promise<Record<string, number>> {
+  const dataset = await loadReportDataset<T>(
+    reportPageFetcher<T>({
+      client,
+      query: read.watermarkQuery ?? read.query,
+      field: read.field,
+      variables: read.variables,
+      signal: options.signal,
+    }),
+    {
+      limit: options.limit ?? REPORT_MAX_PAGE_SIZE,
+      signal: options.signal,
+      scope: read.scope,
+      onProgress: options.onProgress ? (progress) => options.onProgress?.(`Verifying ${read.label}`, progress) : undefined,
+    },
+  );
+  return validateReportDataset<T>(dataset, {
+    scope: options.scope,
+    versions: read.versions,
+  }).versions;
+}
+
+function createLinkedAbort(signal: AbortSignal | undefined): { controller: AbortController; detach: () => void } {
+  const controller = new AbortController();
+  const forward = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener('abort', forward, { once: true });
+  return { controller, detach: () => signal?.removeEventListener('abort', forward) };
+}
+
+function guardProgress(
+  onProgress: ReportWalkOptions['onProgress'],
+  isStopped: () => boolean,
+): ReportWalkOptions['onProgress'] {
+  if (!onProgress) return undefined;
+  return (label, progress) => {
+    if (!isStopped()) onProgress(label, progress);
+  };
+}
+
+async function withScopedAbort<T>(
+  signal: AbortSignal | undefined,
+  onProgress: ReportWalkOptions['onProgress'],
+  run: (scopedSignal: AbortSignal, scopedProgress: ReportWalkOptions['onProgress']) => Promise<T>,
+): Promise<T> {
+  const { controller, detach } = createLinkedAbort(signal);
+  let failed = false;
+  const scopedProgress = guardProgress(onProgress, () => failed || controller.signal.aborted);
+  try {
+    return await run(controller.signal, scopedProgress);
+  } catch (error) {
+    failed = true;
+    controller.abort();
+    throw error;
+  } finally {
+    detach();
+  }
+}
+
 export async function verifyVersionPicture(
   client: ApolloClient,
   reads: readonly ReportRead[],
@@ -133,22 +200,16 @@ export async function verifyVersionPicture(
   if (reads.length === 0) {
     throw new Error('Consistency verification was requested, but no read exposes versions to verify.');
   }
-  const pictures = await mapBounded(
-    reads,
-    async (read) => {
-      const done = await walkOne(client, read as unknown as ReportReadSpec<RowScope>, {
-        scope: options.scope,
-        signal: options.signal,
-        limit: options.limit,
-        onProgress: options.onProgress
-          ? (_label, progress) => options.onProgress?.(`Verifying ${read.label}`, progress)
-          : undefined,
-      });
-      return [done.versions];
-    },
-    { signal: options.signal },
-  );
-  const actualVersions = mergeVersionPictures(pictures);
+  const actualVersions = await withScopedAbort(options.signal, options.onProgress, async (signal, onProgress) => {
+    const pictures = await mapBounded(
+      reads,
+      async (read) => [
+        await walkVersions(client, read as unknown as ReportReadSpec<RowScope>, { ...options, signal, onProgress }),
+      ],
+      { signal },
+    );
+    return mergeVersionPictures(pictures);
+  });
   assertVersionPictureUnchanged(expectedVersions, actualVersions);
 }
 
@@ -157,19 +218,22 @@ export async function walkReportReads<K extends string = string>(
   reads: readonly ReportRead<K>[],
   options: ReportWalkOptions,
 ): Promise<ReportWalkResult<K>> {
-  const loaded: LoadedRead<unknown, K>[] = [];
-  const pictures: Record<string, number>[] = [];
-  for (const read of reads) {
-    const done = await walkOne(client, read as unknown as ReportReadSpec<RowScope, K>, options);
-    loaded.push({
-      ...(done.kind === undefined ? {} : { kind: done.kind }),
-      label: done.label,
-      rows: done.rows,
-      pages: done.pages,
-    });
-    pictures.push(done.versions);
-  }
-  const versions = mergeVersionPictures(pictures);
+  const completed = await withScopedAbort(options.signal, options.onProgress, (signal, onProgress) =>
+    mapBounded(
+      reads,
+      async (read) => [
+        await walkOne(client, read as unknown as ReportReadSpec<RowScope, K>, { ...options, signal, onProgress }),
+      ],
+      { signal },
+    ),
+  );
+  const loaded: LoadedRead<unknown, K>[] = completed.map((done) => ({
+    ...(done.kind === undefined ? {} : { kind: done.kind }),
+    label: done.label,
+    rows: done.rows,
+    pages: done.pages,
+  }));
+  const versions = mergeVersionPictures(completed.map((done) => done.versions));
   if (options.verifyConsistency === true) {
     await verifyVersionPicture(client, reads, versions, {
       scope: options.scope,

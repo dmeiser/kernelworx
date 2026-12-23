@@ -7,13 +7,16 @@ import {
   GET_SHOW_AND_SELL,
   GET_SHOW_AND_SELL_FINALIZATION,
   GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
+  LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS,
   LIST_EVENT_INVENTORY_ALLOCATIONS,
   LIST_FINALIZATION_CREDITS,
   LIST_FINALIZATION_RETURN_LINES,
   LIST_FINALIZATION_SALE_SNAPSHOTS,
   LIST_FINALIZATION_WORK_SNAPSHOTS,
   LIST_SHOW_AND_SELL_FINALIZATIONS,
+  LIST_SHOW_AND_SELL_SALE_WATERMARKS,
   LIST_SHOW_AND_SELL_SALES,
+  LIST_SHOW_AND_SELL_SIGNUP_WATERMARKS,
   LIST_SHOW_AND_SELL_SIGNUPS,
 } from '../lib/graphql';
 import { abortContext, loadReportDataset, reportPageFetcher } from '../lib/reportLoader';
@@ -168,6 +171,7 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
       reportRead<GqlShowAndSellSale>({
         label: 'Sales',
         query: LIST_SHOW_AND_SELL_SALES,
+        watermarkQuery: LIST_SHOW_AND_SELL_SALE_WATERMARKS,
         field: 'showAndSellSales',
         variables: { showAndSellId, status: undefined },
         identity: (row) => `sale:${row.saleId}`,
@@ -176,6 +180,7 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
       reportRead<GqlShowAndSellSignup>({
         label: 'Signups',
         query: LIST_SHOW_AND_SELL_SIGNUPS,
+        watermarkQuery: LIST_SHOW_AND_SELL_SIGNUP_WATERMARKS,
         field: 'showAndSellSignups',
         variables: { showAndSellId, status: undefined },
         identity: (row) => `signup:${row.showAndSellId}:${row.slotId}:${row.profileId}`,
@@ -187,6 +192,7 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
       reportRead<GqlShowAndSellAllocation>({
         label: 'Allocations',
         query: LIST_EVENT_INVENTORY_ALLOCATIONS,
+        watermarkQuery: LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS,
         field: 'eventInventoryAllocations',
         variables: { unitCampaignId, showAndSellId },
         identity: (row) => `allocation:${row.showAndSellId}:${row.productId}`,

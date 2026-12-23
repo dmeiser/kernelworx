@@ -102,21 +102,28 @@ export async function loadSharedCampaignUnitReport(
     discovery.scouts,
     (profileId) => sharedCampaignFetcher(client, profileId, signal),
     scope,
-    { signal, onProgress: trackPhase(), revalidateAccess },
+    {
+      signal,
+      onProgress: trackPhase(),
+      // Nothing is published between campaign and order reads; the pre-publish
+      // re-read in loadSharedCampaignOrders and consistent probes below verify access.
+      revalidateAccess: async (profileIds) => new Set(profileIds),
+    },
   );
   const orderDataset = await loadSharedCampaignOrders(
     campaignDataset.inScope,
     (campaignId) => sharedCampaignOrderFetcher(client, campaignId, signal),
     { signal, onProgress: trackPhase(), revalidateAccess },
   );
-  // listMyShares reads an eventually consistent GSI; re-read every attempted
-  // Scout through getProfile's consistent share check (even one whose campaign
-  // read answered an empty page), plus each in-scope campaign, before publishing.
-  await assertSharedCampaignScoutsReadable(
-    client,
-    discovery.scouts.filter((scout) => scout.canRead).map((scout) => scout.profileId),
-    signal,
-  );
+  // listMyShares reads an eventually consistent GSI, and listCampaignsByProfile
+  // answers an empty page on denial. getCampaign already executes the same
+  // strongly consistent share GetItem as getProfile, so only Scouts without an
+  // in-scope campaign still need a getProfile probe before publishing.
+  const coveredProfileIds = new Set(campaignDataset.inScope.map((campaign) => campaign.profileId));
+  const uncoveredProfileIds = discovery.scouts
+    .filter((scout) => scout.canRead && !coveredProfileIds.has(scout.profileId))
+    .map((scout) => scout.profileId);
+  await assertSharedCampaignScoutsReadable(client, uncoveredProfileIds, signal);
   await assertSharedCampaignsReadable(client, campaignDataset.inScope, signal);
   const summary = assembleSharedCampaignUnitSummary({
     scope,

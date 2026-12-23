@@ -9471,6 +9471,291 @@ export type GqlReopenShowAndSellMutation = {
   };
 };
 
+export type GqlGetInventoryPositionWatermarksQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  productIds?: InputMaybe<Array<Scalars['ID']['input']> | Scalars['ID']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlGetInventoryPositionWatermarksQuery = {
+  __typename?: 'Query';
+  inventoryPositions: {
+    __typename?: 'InventoryPositionConnection';
+    items: Array<{ __typename?: 'InventoryPosition'; unitCampaignId: string; productId: string; version: number }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlGetScoutCustodyBalanceWatermarksQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  profileId?: InputMaybe<Scalars['ID']['input']>;
+  productId?: InputMaybe<Scalars['ID']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlGetScoutCustodyBalanceWatermarksQuery = {
+  __typename?: 'Query';
+  scoutCustodyBalances: {
+    __typename?: 'ScoutCustodyBalanceConnection';
+    items: Array<{
+      __typename?: 'ScoutCustodyBalance';
+      unitCampaignId: string;
+      productId: string;
+      profileId: string;
+      version: number;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlListEventInventoryAllocationWatermarksQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  productId?: InputMaybe<Scalars['ID']['input']>;
+  showAndSellId?: InputMaybe<Scalars['ID']['input']>;
+  status?: InputMaybe<GqlAllocationStatus>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListEventInventoryAllocationWatermarksQuery = {
+  __typename?: 'Query';
+  eventInventoryAllocations: {
+    __typename?: 'EventInventoryAllocationConnection';
+    items: Array<{
+      __typename?: 'ShowAndSellAllocation';
+      unitCampaignId: string;
+      productId: string;
+      showAndSellId: string;
+      version: number;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlListWeOweObligationWatermarksQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  showAndSellId?: InputMaybe<Scalars['ID']['input']>;
+  productId?: InputMaybe<Scalars['ID']['input']>;
+  status?: InputMaybe<GqlWeOweStatus>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListWeOweObligationWatermarksQuery = {
+  __typename?: 'Query';
+  weOweObligations: {
+    __typename?: 'WeOweObligationConnection';
+    items: Array<{ __typename?: 'WeOweObligation'; unitCampaignId: string; weOweId: string; version: number }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlListUnitCampaignOrderLineWatermarksQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  campaignId?: InputMaybe<Scalars['ID']['input']>;
+  profileId?: InputMaybe<Scalars['ID']['input']>;
+  productId?: InputMaybe<Scalars['ID']['input']>;
+  fulfilled?: InputMaybe<Scalars['Boolean']['input']>;
+  dateRange?: InputMaybe<GqlDateRangeFilter>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListUnitCampaignOrderLineWatermarksQuery = {
+  __typename?: 'Query';
+  unitCampaignOrderLines: {
+    __typename?: 'AdminOrderLineFactConnection';
+    items: Array<{
+      __typename?: 'AdminOrderLineFact';
+      unitCampaignId?: string | null | undefined;
+      orderId: string;
+      lineItemId?: string | null | undefined;
+      productId: string;
+      orderDate: string;
+      fulfillmentVersion: number;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlListUnitCampaignRosterWatermarksQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  status?: InputMaybe<GqlMembershipStatus>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListUnitCampaignRosterWatermarksQuery = {
+  __typename?: 'Query';
+  unitCampaignRoster: {
+    __typename?: 'UnitCampaignMembershipConnection';
+    items: Array<{
+      __typename?: 'UnitCampaignMembership';
+      unitCampaignId: string;
+      campaignId: string;
+      profileId: string;
+      version: number;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlListUnitCampaignCreditAllocationWatermarksQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  campaignId?: InputMaybe<Scalars['ID']['input']>;
+  profileId?: InputMaybe<Scalars['ID']['input']>;
+  status?: InputMaybe<Scalars['String']['input']>;
+  showAndSellId?: InputMaybe<Scalars['ID']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListUnitCampaignCreditAllocationWatermarksQuery = {
+  __typename?: 'Query';
+  unitCampaignCreditAllocations: {
+    __typename?: 'ScoutSalesAllocationConnection';
+    items: Array<{
+      __typename?: 'ScoutSalesAllocation';
+      unitCampaignId: string;
+      allocationId: string;
+      versionNumber: number;
+      status: string;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlListScoutCampaignOrderLineWatermarksQueryVariables = Exact<{
+  campaignId: Scalars['ID']['input'];
+  unitCampaignId?: InputMaybe<Scalars['ID']['input']>;
+  productId?: InputMaybe<Scalars['ID']['input']>;
+  fulfilled?: InputMaybe<Scalars['Boolean']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListScoutCampaignOrderLineWatermarksQuery = {
+  __typename?: 'Query';
+  scoutCampaignOrderLines: {
+    __typename?: 'ParticipantOrderLineFactConnection';
+    items: Array<{
+      __typename?: 'ParticipantOrderLineFact';
+      profileId: string;
+      unitCampaignId?: string | null | undefined;
+      orderId: string;
+      lineItemId?: string | null | undefined;
+      productId: string;
+      orderDate: string;
+      fulfillmentVersion: number;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlListScoutCampaignCreditAllocationWatermarksQueryVariables = Exact<{
+  campaignId: Scalars['ID']['input'];
+  unitCampaignId?: InputMaybe<Scalars['ID']['input']>;
+  creditState?: InputMaybe<Scalars['String']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListScoutCampaignCreditAllocationWatermarksQuery = {
+  __typename?: 'Query';
+  scoutCampaignCreditAllocations: {
+    __typename?: 'ParticipantSalesCreditConnection';
+    items: Array<{
+      __typename?: 'ParticipantSalesCredit';
+      showAndSellId: string;
+      campaignId: string;
+      profileId: string;
+      unitCampaignId: string;
+      eventVersion: number;
+      creditState: string;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlListUnitCampaignPendingAllocationWatermarksQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListUnitCampaignPendingAllocationWatermarksQuery = {
+  __typename?: 'Query';
+  unitCampaignPendingAllocations: {
+    __typename?: 'ParticipantPendingAllocationConnection';
+    items: Array<{
+      __typename?: 'ParticipantPendingAllocation';
+      showAndSellId: string;
+      campaignId: string;
+      profileId: string;
+      unitCampaignId: string;
+      eventVersion: number;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlListScoutCampaignPendingAllocationWatermarksQueryVariables = Exact<{
+  campaignId: Scalars['ID']['input'];
+  unitCampaignId?: InputMaybe<Scalars['ID']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListScoutCampaignPendingAllocationWatermarksQuery = {
+  __typename?: 'Query';
+  scoutCampaignPendingAllocations: {
+    __typename?: 'ParticipantPendingAllocationConnection';
+    items: Array<{
+      __typename?: 'ParticipantPendingAllocation';
+      showAndSellId: string;
+      campaignId: string;
+      profileId: string;
+      unitCampaignId: string;
+      eventVersion: number;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlListShowAndSellSaleWatermarksQueryVariables = Exact<{
+  showAndSellId: Scalars['ID']['input'];
+  status?: InputMaybe<Scalars['String']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListShowAndSellSaleWatermarksQuery = {
+  __typename?: 'Query';
+  showAndSellSales: {
+    __typename?: 'ShowAndSellSaleConnection';
+    items: Array<{
+      __typename?: 'ShowAndSellSale';
+      unitCampaignId: string;
+      showAndSellId: string;
+      saleId: string;
+      revision: number;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlListShowAndSellSignupWatermarksQueryVariables = Exact<{
+  showAndSellId: Scalars['ID']['input'];
+  status?: InputMaybe<GqlSignupStatus>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListShowAndSellSignupWatermarksQuery = {
+  __typename?: 'Query';
+  showAndSellSignups: {
+    __typename?: 'ShowAndSellSignupConnection';
+    items: Array<{
+      __typename?: 'ShowAndSellSignup';
+      unitCampaignId: string;
+      showAndSellId: string;
+      slotId: string;
+      profileId: string;
+      version: number;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
 export type GqlPublicGetOrderOfferQueryVariables = Exact<{
   campaignId: Scalars['ID']['input'];
   token: Scalars['String']['input'];

@@ -2,10 +2,14 @@ import React, { useCallback, useMemo } from 'react';
 import { useApolloClient } from '@apollo/client/react';
 import { Typography } from '@mui/material';
 import {
+  LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS,
   LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS,
+  LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS,
   LIST_UNIT_CAMPAIGN_ORDER_LINES,
+  LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
   LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS,
   LIST_UNIT_CAMPAIGN_ROSTER,
+  LIST_UNIT_CAMPAIGN_ROSTER_WATERMARKS,
 } from '../lib/graphql';
 import {
   orderLineIdentity,
@@ -50,6 +54,7 @@ function sellerReads(unitCampaignId: string): ReportRead[] {
     reportRead<GqlUnitCampaignMembership>({
       label: 'Roster',
       query: LIST_UNIT_CAMPAIGN_ROSTER,
+      watermarkQuery: LIST_UNIT_CAMPAIGN_ROSTER_WATERMARKS,
       field: 'unitCampaignRoster',
       variables: { unitCampaignId, status: undefined },
       identity: (row) => `roster:${row.unitCampaignId}:${row.campaignId}:${row.profileId}`,
@@ -58,6 +63,7 @@ function sellerReads(unitCampaignId: string): ReportRead[] {
     reportRead<GqlAdminOrderLineFact>({
       label: 'Order lines',
       query: LIST_UNIT_CAMPAIGN_ORDER_LINES,
+      watermarkQuery: LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS,
       field: 'unitCampaignOrderLines',
       variables: { unitCampaignId },
       createIdentity: () => orderLineIdentity('line:'),
@@ -66,6 +72,7 @@ function sellerReads(unitCampaignId: string): ReportRead[] {
     reportRead<GqlScoutSalesAllocation>({
       label: 'Show & Sell credit',
       query: LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS,
+      watermarkQuery: LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS,
       field: 'unitCampaignCreditAllocations',
       variables: { unitCampaignId },
       identity: (row) => `credit:${row.allocationId}`,
@@ -74,6 +81,7 @@ function sellerReads(unitCampaignId: string): ReportRead[] {
     reportRead<GqlParticipantPendingAllocation>({
       label: 'Pending Show & Sell shares',
       query: LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS,
+      watermarkQuery: LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
       field: 'unitCampaignPendingAllocations',
       variables: { unitCampaignId },
       identity: (row) => `pending:${row.showAndSellId}:${row.profileId}:${row.campaignId}`,

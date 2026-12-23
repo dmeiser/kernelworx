@@ -216,10 +216,21 @@ function buildRoleAnswers(config: RoleClientConfig): Record<string, (vars: Recor
     return { getProfile: denied ? null : { profileId } };
   };
 
+  const profileByCampaign = new Map<string, string>();
+  for (const [profileId, rows] of Object.entries(config.campaignsByProfile)) {
+    for (const row of rows) profileByCampaign.set(row.campaignId, profileId);
+  }
+  const isOwnerRevoked = (campaignId: string): boolean => {
+    const ownerProfileId = profileByCampaign.get(campaignId);
+    return ownerProfileId !== undefined && Boolean(config.revokedOnRecheckProfiles?.has(ownerProfileId));
+  };
+  const campaignDenied = (campaignId: string): boolean => {
+    if (config.revokedOnReportsPage || isOwnerRevoked(campaignId)) return true;
+    return config.readableCampaigns ? !config.readableCampaigns.has(campaignId) : false;
+  };
   const campaignAccess = (vars: Record<string, unknown>) => {
     const campaignId = String(vars.campaignId);
-    const denied = config.revokedOnReportsPage || (config.readableCampaigns ? !config.readableCampaigns.has(campaignId) : false);
-    return { getCampaign: denied ? null : { campaignId } };
+    return { getCampaign: campaignDenied(campaignId) ? null : { campaignId } };
   };
 
   return {
