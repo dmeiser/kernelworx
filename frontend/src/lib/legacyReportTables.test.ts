@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   LEGACY_ORDER_SHEET,
   LEGACY_SELLER_SHEET,
@@ -8,6 +8,7 @@ import {
   legacyOrderRows,
   legacyOrderTableItemCount,
   legacyReportFileName,
+  legacyReportTableDimensions,
   legacySellerReportTable,
   writeLegacyWorkbook,
   type LegacyReportTable,
@@ -22,6 +23,7 @@ import {
   legacyScope,
   legacyShareRows,
 } from '../../tests/reportFixtures/legacyDatasets';
+import { ReportBudgetError, REPORT_MAX_ROWS } from './reportModel';
 import type { LegacyUnitSummary } from './legacyUnitSummary';
 import type { LegacyCampaignRow, LegacyOrderRow } from './legacyReportLoader';
 
@@ -386,5 +388,59 @@ describe('the Order Details', () => {
     const table = legacyOrderDetailsTable(summary);
     expect(table.rows[0]?.[3]).toBe(0.07);
     expect(legacyDollars(7)).toBe(0.07);
+  });
+});
+
+describe('the legacy workbook budget', () => {
+  /** A summary whose Order Details hold `count` orders: enough rows to exceed the WORK-621 row budget. */
+  function overBudgetSummary(count: number): LegacyUnitSummary {
+    return summaryOf([
+      {
+        profileId: 'PROFILE#crowd',
+        sellerName: 'Crowd Scout',
+        orders: Array.from({ length: count }, (_, index) => ({
+          orderId: `ORDER#crowd-${String(index)}`,
+          profileId: 'PROFILE#crowd',
+          campaignId: 'CAMPAIGN#PROFILE#crowd',
+          customerName: `Buyer ${String(index)}`,
+          orderDate: '2025-09-04T10:00:00Z',
+          paymentMethod: 'CASH',
+          totalAmount: 10,
+          lineItems: [{ productId: 'P', productName: 'Kettle Corn', quantity: 1, pricePerUnit: 10, subtotal: 10 }],
+        })),
+      },
+    ]);
+  }
+
+  it('refuses an over-budget workbook before rendering or writing, with the measured budget message', async () => {
+    const table = legacyOrderDetailsTable(overBudgetSummary(REPORT_MAX_ROWS + 1));
+    const reasons = table.rows.length + 2;
+    const mapSpy = vi.spyOn(table.rows, 'map');
+    let thrown: unknown;
+    try {
+      await writeLegacyWorkbook(table);
+    } catch (cause) {
+      thrown = cause;
+    }
+    expect(thrown).toBeInstanceOf(ReportBudgetError);
+    expect(mapSpy).not.toHaveBeenCalled();
+    const error = thrown as ReportBudgetError;
+    expect(error.message).toContain('too large to export as a spreadsheet');
+    expect(error.message).toContain(`${reasons.toLocaleString('en-US')} rows exceed the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`);
+    expect(error.message).toContain('Narrow the available filters or reduce the selected scope, then try again.');
+    // The refusal carries the measured budget, not a plain generic failure.
+    expect(error.budget.rows).toBe(reasons);
+    expect(error.budget.exceeded).toBe(true);
+    expect(legacyReportTableDimensions(table)).toEqual({
+      tableCount: 1,
+      rows: reasons,
+      columns: table.workbookHeader.length,
+      cells: reasons * table.workbookHeader.length,
+    });
+  });
+
+  it('still writes a workbook at the exact row budget', async () => {
+    const table = legacyOrderDetailsTable(overBudgetSummary(REPORT_MAX_ROWS - 2));
+    expect(await writeLegacyWorkbook(table)).toBeInstanceOf(Uint8Array);
   });
 });
