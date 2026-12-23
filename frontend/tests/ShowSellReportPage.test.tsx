@@ -486,7 +486,7 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText(/Version 2 — APPROVED/));
+    await user.click(await screen.findByText(/Version 2 — Approved/));
 
     const versions = await screen.findByTestId('report-source-versions');
     await waitFor(() =>
@@ -515,7 +515,7 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText(/Version 2 — APPROVED/));
+    await user.click(await screen.findByText(/Version 2 — Approved/));
 
     const waiting = await screen.findByTestId('report-waiting');
     await waitFor(() => expect(within(waiting).getByText(/Version FINAL#2 replaced FINAL#1, which this report never read/)).toBeInTheDocument());
@@ -532,7 +532,7 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    await user.click(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z'));
 
     const waiting = await screen.findByTestId('report-waiting');
     await waitFor(() => expect(within(waiting).getByText(/but the detail read answers version 2/)).toBeInTheDocument());
