@@ -1388,7 +1388,7 @@ def we_owe_reservation_targets(
     if increase > unassigned_qty:
         _refuse(
             RESERVATION_ABOVE_UNASSIGNED,
-            f"Only {unassigned_qty} unassigned kernels are available for this product; "
+            f"Only {unassigned_qty} unassigned units are available for this product; "
             f"reserving {increase} more would take stock already assigned to an event or reserved elsewhere.",
             we_owe_id=str(row[WE_OWE_ID_ATTRIBUTE]),
             unassignedQty=unassigned_qty,
@@ -1444,7 +1444,7 @@ def we_owe_fulfillment_targets(row: Mapping[str, Any], quantity: Any, source: An
         if amount > reserved:
             _refuse(
                 FULFILLMENT_ABOVE_RESERVED,
-                f"Only {reserved} kernels are reserved for this obligation; fulfill Kernel stock up to that "
+                f"Only {reserved} units are reserved for this obligation; fulfill Kernel stock up to that "
                 "or record the rest as EXTERNAL_COUNCIL.",
                 we_owe_id=obligation_id,
                 reservedQty=reserved,

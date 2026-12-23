@@ -94,7 +94,7 @@ type LineAnswer = { ok: true; entry: ReturnEntry } | { ok: false; error: string 
 export type ReturnEntry = { productId: string; actualQty: number; reason?: string };
 
 function returnAnswerForLine(line: GqlFinalizationReturnLineFieldsFragment, draft: ReturnDraft): LineAnswer {
-  const label = `Boxes returned for ${draft.name}`;
+  const label = `Units returned for ${draft.name}`;
   if (draft.actual.trim() === '') {
     return { ok: false, error: `${label} is missing. Enter the number actually handed back, including zero.` };
   }

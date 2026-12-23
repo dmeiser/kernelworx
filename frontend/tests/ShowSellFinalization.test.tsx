@@ -442,9 +442,17 @@ describe('the answer that approval carries', () => {
     await screen.findByTestId('return-card');
 
     expect(screen.getByTestId(`return-expected-${CARAMEL}`).textContent).toBe('4');
+    expect(screen.getByTestId(`return-actual-${CARAMEL}`)).toHaveAttribute(
+      'aria-label',
+      `Units actually returned for ${CARAMEL}`,
+    );
     await user.click(screen.getByTestId('finalize-event'));
 
-    expect(await screen.findByText(/is missing. Enter the number actually handed back, including zero/)).toBeTruthy();
+    expect(
+      await screen.findByText(
+        `Units returned for ${CARAMEL} is missing. Enter the number actually handed back, including zero.`,
+      ),
+    ).toBeTruthy();
     expect(sent.finalize).toHaveLength(0);
   });
 
@@ -468,7 +476,11 @@ describe('the answer that approval carries', () => {
 
     await typeInto(`return-actual-${CARAMEL}`, '3', user);
     await user.click(screen.getByTestId('finalize-event'));
-    expect(await screen.findByText(/differs from the expected 4/)).toBeTruthy();
+    expect(
+      await screen.findByText(
+        `Units returned for ${CARAMEL} differs from the expected 4. Say why so the stock-only adjustment is explained.`,
+      ),
+    ).toBeTruthy();
 
     await typeInto(`return-reason-${CARAMEL}`, 'Crushed in transit', user);
     await user.click(screen.getByTestId('finalize-event'));

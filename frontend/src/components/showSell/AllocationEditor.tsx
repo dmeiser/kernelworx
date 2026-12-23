@@ -139,7 +139,7 @@ export const AllocationEditor: React.FC<{
   return (
     <Box sx={{ pt: 2 }}>
       <Alert severity="info" sx={{ mb: 2 }} data-testid="allocation-note">
-        Enter how many Kernels this event should hold for each product. A product you leave alone keeps what it holds, a
+        Enter how many units this event should hold for each product. A product you leave alone keeps what it holds, a
         target of zero releases what it still holds, and what the event has already sold is never taken back. Assigning
         more than the campaign holds at the same moment is refused and writes nothing.
       </Alert>
@@ -264,7 +264,7 @@ const AllocationRow: React.FC<{
         disabled={!editable || loading}
         inputProps={{
           'data-testid': `allocation-target-${line.productId}`,
-          'aria-label': `Kernels this event should hold for ${line.name}`,
+          'aria-label': `Units this event should hold for ${line.name}`,
         }}
         sx={{ width: 110 }}
       />

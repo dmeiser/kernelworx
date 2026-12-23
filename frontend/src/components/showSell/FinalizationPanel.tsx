@@ -756,7 +756,7 @@ const ReturnRow: React.FC<{
         onChange={(input) => onDraft(line.productId, { ...draft, actual: input.target.value })}
         inputProps={{
           'data-testid': `return-actual-${line.productId}`,
-          'aria-label': `Boxes actually returned for ${line.productId}`,
+          'aria-label': `Units actually returned for ${line.productId}`,
         }}
         sx={{ width: 90 }}
       />

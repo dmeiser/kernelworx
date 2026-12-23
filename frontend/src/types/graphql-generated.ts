@@ -215,7 +215,7 @@ export type GqlAllocationTargetInput = {
   quantity: Scalars['Int']['input'];
 };
 
-/** A save that was allowed and said: the campaign holds less than its open allocations promise. Reported, never clamped, and never a refusal — a campaign may hold a morning and an afternoon event against the same four Kernels (spec ALLOC-03). */
+/** A save that was allowed and said: the campaign holds less than its open allocations promise. Reported, never clamped, and never a refusal — a campaign may hold a morning and an afternoon event against the same four units (spec ALLOC-03). */
 export type GqlAllocationWarning = {
   __typename?: 'AllocationWarning';
   /** What every open allocation of this campaign holds for that product, this write included. */
@@ -933,7 +933,7 @@ export type GqlFulfillIndividualOrderLineInput = {
   lineItemId: Scalars['ID']['input'];
   /** The Order whose line is fulfilled. Its own immutable Unit scope decides whose admin may act. */
   orderId: Scalars['ID']['input'];
-  /** Kernels fulfilled on this line; cannot exceed the line's still-unfulfilled quantity. */
+  /** Units fulfilled on this line; cannot exceed the line's still-unfulfilled quantity. */
   quantity: Scalars['Int']['input'];
   /** KERNEL_STOCK consumes unassigned Kernel stock; EXTERNAL_COUNCIL consumes no Kernel stock at all. SCOUT_CUSTODY is consumed by the sale itself, so it is not a choice here. */
   source: GqlOrderFulfillmentSource;
@@ -1079,7 +1079,7 @@ export type GqlInventoryMovementType =
 /** One product's stock position: the §5.7 balance row plus the §7 quantities derived from the open event allocations and custody rows. A product with no balance row yet answers as zeros at version 0. */
 export type GqlInventoryPosition = {
   __typename?: 'InventoryPosition';
-  /** Kernels still owed by open event allocations. */
+  /** Units still owed by open event allocations. */
   assignedOpenQty: Scalars['Int']['output'];
   /** Open allocations exceeding sellable stock: max(0, assignedOpen - sellable). A shortage, never a negative unassigned value. */
   assignmentOverageQty: Scalars['Int']['output'];
@@ -1087,7 +1087,7 @@ export type GqlInventoryPosition = {
   councilOnOrderQty: Scalars['Int']['output'];
   /** When the balance row was created, or null before the first receipt. */
   createdAt?: Maybe<Scalars['AWSDateTime']['output']>;
-  /** Central physical Kernel stock, including assigned and We Owe-reserved Kernels. */
+  /** Central physical Kernel stock, including assigned and We Owe-reserved units. */
   kernelPhysicalQty: Scalars['Int']['output'];
   /** The catalog product this balance is for. */
   productId: Scalars['ID']['output'];
@@ -1097,7 +1097,7 @@ export type GqlInventoryPosition = {
   soldInPossessionQty: Scalars['Int']['output'];
   /** Everything the campaign owns for this product and has not delivered: kernelPhysicalQty + withScoutQty. */
   totalUnitOwnedUndeliveredQty: Scalars['Int']['output'];
-  /** Sellable Kernels not claimed by any open allocation: max(0, sellable - assignedOpen). */
+  /** Sellable units not claimed by any open allocation: max(0, sellable - assignedOpen). */
   unassignedKernelQty: Scalars['Int']['output'];
   /** The Unit Campaign the balance belongs to. */
   unitCampaignId: Scalars['ID']['output'];
@@ -1105,7 +1105,7 @@ export type GqlInventoryPosition = {
   updatedAt?: Maybe<Scalars['AWSDateTime']['output']>;
   /** Balance version, incremented by every stock write; 0 when no balance row exists yet. */
   version: Scalars['Int']['output'];
-  /** Kernels physically in Scout custody for this product. */
+  /** Units physically in Scout custody for this product. */
   withScoutQty: Scalars['Int']['output'];
 };
 
@@ -1130,7 +1130,7 @@ export type GqlIssueStockToScoutInput = {
   productId: Scalars['ID']['input'];
   /** The Scout's profile; must be an ACTIVE member of this campaign's roster. */
   profileId: Scalars['ID']['input'];
-  /** Positive number of Kernels to issue; cannot exceed the unassigned stock. */
+  /** Positive number of units to issue; cannot exceed the unassigned stock. */
   quantity: Scalars['Int']['input'];
   /** The Unit Campaign issuing the stock. */
   unitCampaignId: Scalars['ID']['input'];
@@ -1214,7 +1214,7 @@ export type GqlMutation = {
   adminResetUserPassword: Scalars['Boolean']['output'];
   /** Set or clear a campaign's sharedCampaignCode, associating it with a shared campaign (admin only). Returns the updated campaign. */
   adminUpdateCampaignSharedCode: GqlCampaign;
-  /** Set how many Kernels a live event holds, per product, as one atomic save: the allocation rows, one movement each, the balance versions, the event's cumulative productIds, and the event version — while the event is reopened, only the admin's draft inputs, because a reopened event's stock answer belongs to re-finalization. A product left out keeps what it holds; a target of zero releases that product's remainder; what the event already sold is never taken back. Assigning more than the campaign holds at a shared instant is refused and writes nothing, and assigning more than it holds across events that never overlap saves with a warning naming the product, the stock, the assigned total, and the overage. Physical stock never moves. Unit Admin for the event's Unit. */
+  /** Set how many units a live event holds, per product, as one atomic save: the allocation rows, one movement each, the balance versions, the event's cumulative productIds, and the event version — while the event is reopened, only the admin's draft inputs, because a reopened event's stock answer belongs to re-finalization. A product left out keeps what it holds; a target of zero releases that product's remainder; what the event already sold is never taken back. Assigning more than the campaign holds at a shared instant is refused and writes nothing, and assigning more than it holds across events that never overlap saves with a warning naming the product, the stock, the assigned total, and the overage. Physical stock never moves. Unit Admin for the event's Unit. */
   assignShowAndSellInventory: GqlAssignShowAndSellInventoryPayload;
   /** Cancel an event before it starts, in one atomic workflow: the event goes CANCELLED with its reason and actor, every open allocation is cancelled with its remainder released, signups and their commitment projections are cancelled, slot counters go to zero, and each Scout's commitment guard moves. An event that has started is finished by finalizing it, not by cancelling it. Unit Admin for the event's Unit. */
   cancelShowAndSell: GqlCancelShowAndSellPayload;
@@ -2139,11 +2139,11 @@ export type GqlProductInput = {
   sortOrder: Scalars['Int']['input'];
 };
 
-/** One product and how many Kernels of it it names. */
+/** One product and how many units of it it names. */
 export type GqlProductQuantityInput = {
   /** The product. */
   productId: Scalars['ID']['input'];
-  /** Positive number of Kernels. */
+  /** Positive number of units. */
   quantity: Scalars['Int']['input'];
 };
 
@@ -2868,7 +2868,7 @@ export type GqlRecordInventoryReceiptInput = {
   occurredAt?: InputMaybe<Scalars['AWSDateTime']['input']>;
   /** The catalog product received; must be a product of this campaign's catalog. */
   productId: Scalars['ID']['input'];
-  /** Positive number of Kernels received. */
+  /** Positive number of units received. */
   quantity: Scalars['Int']['input'];
   /** The Unit Campaign receiving the stock. */
   unitCampaignId: Scalars['ID']['input'];
@@ -3094,7 +3094,7 @@ export type GqlScoutCustodyBalance = {
   updatedAt?: Maybe<Scalars['AWSDateTime']['output']>;
   /** Custody version, incremented by every issue, sale, and return on this row. */
   version: Scalars['Int']['output'];
-  /** Unsold unit-owned Kernels with this Scout; never negative. */
+  /** Unsold units belonging to the Unit with this Scout; never negative. */
   withScoutQty: Scalars['Int']['output'];
 };
 
@@ -4065,7 +4065,7 @@ export type GqlUnitOrderConnection = {
 /** One line of a Unit-scope Order: what was ordered, the stable id a fulfillment names, and how much of it is already fulfilled. */
 export type GqlUnitOrderLine = {
   __typename?: 'UnitOrderLine';
-  /** Kernels already fulfilled on this line. A row written before Wave 3 carries none, and is answered as 0. */
+  /** Units already fulfilled on this line. A row written before Wave 3 carries none, and is answered as 0. */
   fulfilledQuantity: Scalars['Int']['output'];
   /** The stable line identity (§5.19). A row written before stable line ids carries none, and such a line cannot be fulfilled by name. */
   lineItemId?: Maybe<Scalars['ID']['output']>;
@@ -4073,7 +4073,7 @@ export type GqlUnitOrderLine = {
   productId: Scalars['ID']['output'];
   /** The product's name as the Order recorded it. */
   productName: Scalars['String']['output'];
-  /** Kernels ordered on this line. */
+  /** Units ordered on this line. */
   quantity: Scalars['Int']['output'];
 };
 

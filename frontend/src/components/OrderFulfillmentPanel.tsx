@@ -712,7 +712,7 @@ const FulfillDialog: React.FC<{
       throw new Error(quantity.error);
     }
     if ((quantity.value as number) > owed) {
-      const message = `Only ${owed} ${owed === 1 ? 'Kernel is' : 'Kernels are'} left to fulfill on this line.`;
+      const message = `Only ${owed} ${owed === 1 ? 'unit is' : 'units are'} left to fulfill on this line.`;
       setState({ ...state, fieldError: message });
       throw new Error(message);
     }
@@ -819,7 +819,7 @@ const HistoryDialog: React.FC<{
             }}
           >
             <Typography variant="body2" data-testid="reversal-copy">
-              {`Reversing returns ${reversing.quantity} ${reversing.quantity === 1 ? 'Kernel' : 'Kernels'} to ${fulfillmentSourceLabel(reversing.source)}. The fulfillment stays in the history; the reversal is a new record linked to it.`}
+              {`Reversing returns ${reversing.quantity} ${reversing.quantity === 1 ? 'unit' : 'units'} to ${fulfillmentSourceLabel(reversing.source)}. The fulfillment stays in the history; the reversal is a new record linked to it.`}
             </Typography>
           </ConfirmDialog>
         ) : null}

@@ -386,12 +386,18 @@ describe('allocation editor arithmetic', () => {
     for (const text of ['four', '-1', '1.5', '12abc']) {
       const refused = allocationPlan(held, new Map([['PROD#caramel', text]]));
       expect(refused.targets).toEqual([]);
-      expect(refused.error).toContain('whole number');
+      expect(refused.error).toBe(
+        "Enter a whole number of units for every product, or leave a product's box empty. Product PROD#caramel is not a quantity.",
+      );
     }
     const mixed = allocationPlan(held, new Map([['PROD#caramel', '7'], ['PROD#butter', '12abc']]));
     expect(mixed.targets).toEqual([]);
-    expect(mixed.error).toContain('PROD#butter');
-    expect(allocationPlan(held, new Map([['legacy-7', 'x']])).error).toContain('legacy-7 is not a quantity');
+    expect(mixed.error).toBe(
+      "Enter a whole number of units for every product, or leave a product's box empty. Product PROD#butter is not a quantity.",
+    );
+    expect(allocationPlan(held, new Map([['legacy-7', 'x']])).error).toBe(
+      "Enter a whole number of units for every product, or leave a product's box empty. legacy-7 is not a quantity.",
+    );
     expect(hasAllocationChanges(held, new Map([['PROD#butter', '12abc']]))).toBe(true);
   });
 
