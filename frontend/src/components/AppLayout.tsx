@@ -44,11 +44,11 @@ import { legacyConnectionFetcher } from '../lib/legacyConnection';
 import { loadReportDataset } from '../lib/reportLoader';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
-import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES, LIST_SCOUT_CAMPAIGN_JOINS } from '../lib/graphql';
+import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES_SUMMARY, LIST_SCOUT_CAMPAIGN_JOINS } from '../lib/graphql';
 import { brand, displayFont } from '../lib/theme';
 import type {
   GqlListMyProfilesQuery,
-  GqlListMySharesQuery,
+  GqlListMySharesSummaryQuery,
   GqlListScoutCampaignJoinsQuery,
 } from '../types/graphql-generated';
 
@@ -494,7 +494,7 @@ const ProfileJoinObserver: React.FC<{
 };
 
 type OwnProfileRow = GqlListMyProfilesQuery['listMyProfiles']['profiles'][number];
-type SharedProfileRow = GqlListMySharesQuery['listMyShares'][number];
+type SharedProfileRow = GqlListMySharesSummaryQuery['listMyShares'][number];
 
 const EMPTY_OWN_PROFILES: readonly OwnProfileRow[] = [];
 const EMPTY_SHARED_PROFILES: readonly SharedProfileRow[] = [];
@@ -503,7 +503,7 @@ function ownProfilesOf(data: GqlListMyProfilesQuery | undefined): readonly OwnPr
   return data?.listMyProfiles?.profiles ?? EMPTY_OWN_PROFILES;
 }
 
-function sharedProfilesOf(data: GqlListMySharesQuery | undefined): readonly SharedProfileRow[] {
+function sharedProfilesOf(data: GqlListMySharesSummaryQuery | undefined): readonly SharedProfileRow[] {
   return data?.listMyShares ?? EMPTY_SHARED_PROFILES;
 }
 
@@ -631,7 +631,7 @@ function isSameJoinEntry(
 // generic picker route. Cached rows are kept on revalidation errors.
 function usableIdentityRows(
   profiles: { data?: GqlListMyProfilesQuery },
-  shares: { data?: GqlListMySharesQuery },
+  shares: { data?: GqlListMySharesSummaryQuery },
 ) {
   return {
     own: ownProfilesOf(profiles.data),
@@ -641,7 +641,7 @@ function usableIdentityRows(
 
 function useScoutNavigation(): ScoutNavigation {
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, { variables: { limit: 100 } });
-  const shares = useQuery<GqlListMySharesQuery>(LIST_MY_SHARES);
+  const shares = useQuery<GqlListMySharesSummaryQuery>(LIST_MY_SHARES_SUMMARY);
   const identitySettled = isIdentitySettled(profiles, shares);
   const identityComplete = isIdentityComplete(profiles, shares);
   const { own, shared } = usableIdentityRows(profiles, shares);

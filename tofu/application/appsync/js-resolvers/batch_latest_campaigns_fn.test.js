@@ -75,6 +75,88 @@ describe('batch_latest_campaigns_fn request', () => {
         const ctx = { prev: { result: { profiles: [], nextToken: null } } };
         assert.deepStrictEqual(request(ctx), ctx.prev.result);
     });
+
+    it('builds one BatchGetItem for an array of SharedProfile items (listMyShares)', () => {
+        const ctx = {
+            prev: {
+                result: [
+                    profile({ profileId: 'PROFILE#a', latestCampaignId: 'CAMPAIGN#1' }),
+                    profile({ profileId: 'PROFILE#old' }),
+                    profile({ profileId: 'PROFILE#b', latestCampaignId: 'CAMPAIGN#2' }),
+                ],
+            },
+            info: {
+                selectionSetList: ['profileId', 'latestCampaign', 'latestCampaign/campaignId'],
+            },
+        };
+
+        const result = request(ctx);
+
+        assert.strictEqual(result.operation, 'BatchGetItem');
+        assert.deepStrictEqual(result.tables[TABLE].keys, [
+            { profileId: 'PROFILE#a', campaignId: 'CAMPAIGN#1' },
+            { profileId: 'PROFILE#b', campaignId: 'CAMPAIGN#2' },
+        ]);
+    });
+
+    it('early-returns an array unchanged when there are 0 or >100 latestCampaignId keys', () => {
+        const none = [profile({ profileId: 'PROFILE#old' })];
+        assert.deepStrictEqual(request({ prev: { result: none } }), none);
+
+        const tooMany = Array.from({ length: 101 }, (_, i) =>
+            profile({ profileId: 'PROFILE#p' + i, latestCampaignId: 'CAMPAIGN#' + i })
+        );
+        assert.deepStrictEqual(request({ prev: { result: tooMany } }), tooMany);
+    });
+
+    it('skips BatchGetItem when selectionSetList omits latestCampaign', () => {
+        const shares = [profile({ profileId: 'PROFILE#a', latestCampaignId: 'CAMPAIGN#1' })];
+        const ctx = {
+            prev: { result: shares },
+            info: {
+                selectionSetList: ['profileId', 'sellerName', 'permissions'],
+                selectionSetGraphQL: '{ profileId sellerName permissions }',
+            },
+        };
+        assert.deepStrictEqual(request(ctx), shares);
+
+        const connection = { profiles: shares, nextToken: null };
+        assert.deepStrictEqual(
+            request({
+                prev: { result: connection },
+                info: {
+                    selectionSetList: ['profiles', 'profiles/profileId'],
+                    selectionSetGraphQL: '{ profiles { profileId } }',
+                },
+            }),
+            connection
+        );
+    });
+
+    it('runs BatchGetItem when latestCampaign is selected via nested path or alias fallback', () => {
+        const connection = {
+            profiles: [profile({ profileId: 'PROFILE#a', latestCampaignId: 'CAMPAIGN#1' })],
+        };
+        assert.strictEqual(
+            request({
+                prev: { result: connection },
+                info: { selectionSetList: ['profiles', 'profiles/latestCampaign/campaignId'] },
+            }).operation,
+            'BatchGetItem'
+        );
+
+        const shares = [profile({ profileId: 'PROFILE#a', latestCampaignId: 'CAMPAIGN#1' })];
+        assert.strictEqual(
+            request({
+                prev: { result: shares },
+                info: {
+                    selectionSetList: ['profileId', 'activeCampaign', 'activeCampaign/campaignId'],
+                    selectionSetGraphQL: '{ profileId activeCampaign: latestCampaign { campaignId } }',
+                },
+            }).operation,
+            'BatchGetItem'
+        );
+    });
 });
 
 describe('batch_latest_campaigns_fn response', () => {
@@ -169,6 +251,37 @@ describe('batch_latest_campaigns_fn response', () => {
 
         const result = response(ctx);
         assert.strictEqual(result.profiles[0].latestCampaign.isActive, true);
+    });
+
+    it('attaches fetched campaigns to an array of SharedProfile items and preserves misses', () => {
+        const campaign1 = { profileId: 'PROFILE#a', campaignId: 'CAMPAIGN#1', campaignName: 'Fall', isActive: true };
+        const ctx = {
+            prev: {
+                result: [
+                    profile({ profileId: 'PROFILE#a', latestCampaignId: 'CAMPAIGN#1' }),
+                    profile({ profileId: 'PROFILE#gone', latestCampaignId: 'CAMPAIGN#missing' }),
+                    profile({ profileId: 'PROFILE#off', latestCampaignId: 'CAMPAIGN#inactive' }),
+                    profile({ profileId: 'PROFILE#old' }),
+                ],
+            },
+            result: {
+                data: {
+                    [TABLE]: [
+                        campaign1,
+                        { profileId: 'PROFILE#off', campaignId: 'CAMPAIGN#inactive', isActive: false },
+                    ],
+                },
+            },
+        };
+
+        const result = response(ctx);
+
+        assert.ok(Array.isArray(result));
+        assert.strictEqual(result.length, 4);
+        assert.strictEqual(result[0].latestCampaign, campaign1);
+        assert.strictEqual(result[1].latestCampaign, undefined);
+        assert.strictEqual(result[2].latestCampaign, undefined);
+        assert.strictEqual(result[3].latestCampaign, undefined);
     });
 
     it('throws on datasource error', () => {

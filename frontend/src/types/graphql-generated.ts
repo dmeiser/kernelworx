@@ -4662,6 +4662,24 @@ export type GqlListMySharesQuery = {
   }>;
 };
 
+export type GqlListMySharesSummaryQueryVariables = Exact<{ [key: string]: never }>;
+
+export type GqlListMySharesSummaryQuery = {
+  __typename?: 'Query';
+  listMyShares: Array<{
+    __typename?: 'SharedProfile';
+    profileId: string;
+    ownerAccountId: string;
+    sellerName: string;
+    unitType?: string | null | undefined;
+    unitNumber?: number | null | undefined;
+    createdAt: string;
+    updatedAt: string;
+    isOwner: boolean;
+    permissions: Array<GqlPermissionType>;
+  }>;
+};
+
 export type GqlGetProfileQueryVariables = Exact<{
   profileId: Scalars['ID']['input'];
 }>;

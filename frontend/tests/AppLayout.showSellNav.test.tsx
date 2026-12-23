@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AppLayout } from '../src/components/AppLayout';
-import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES, LIST_SCOUT_CAMPAIGN_JOINS } from '../src/lib/graphql';
+import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES_SUMMARY, LIST_SCOUT_CAMPAIGN_JOINS } from '../src/lib/graphql';
 import type { Account } from '../src/types/auth';
 
 const navigate = vi.fn();
@@ -72,7 +72,7 @@ function profilesMock(profiles: unknown[]) {
 }
 
 function sharesMock(shares: unknown[] = []) {
-  return { request: { query: LIST_MY_SHARES, variables: {} }, result: { data: { listMyShares: shares } } };
+  return { request: { query: LIST_MY_SHARES_SUMMARY, variables: {} }, result: { data: { listMyShares: shares } } };
 }
 
 function joinsMock(profileId: string, campaigns: unknown[]) {
@@ -284,7 +284,6 @@ describe('AppLayout Show & Sell navigation', () => {
           updatedAt: '2026-01-01T00:00:00Z',
           isOwner: false,
           permissions: ['READ'],
-          latestCampaign: null,
         },
       ]),
     ]);
@@ -294,10 +293,10 @@ describe('AppLayout Show & Sell navigation', () => {
     expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
   });
 
-  it('keeps owned-profile navigation working when LIST_MY_SHARES fails', async () => {
+  it('keeps owned-profile navigation working when LIST_MY_SHARES_SUMMARY fails', async () => {
     renderLayout([
       profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
-      { request: { query: LIST_MY_SHARES, variables: {} }, error: new Error('shares unavailable') },
+      { request: { query: LIST_MY_SHARES_SUMMARY, variables: {} }, error: new Error('shares unavailable') },
       joinsMock('PROFILE#devon', [
         {
           __typename: 'Campaign',

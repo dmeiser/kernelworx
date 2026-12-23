@@ -8,9 +8,38 @@ function normalizeProfileId(profileId) {
     return normalizeIdOrPrefix(profileId, 'PROFILE#');
 }
 
+function wantsLatestCampaign(ctx) {
+    const selections = ctx.info && ctx.info.selectionSetList;
+    if (!Array.isArray(selections) || selections.length === 0) {
+        return true;
+    }
+    for (const field of selections) {
+        if (
+            typeof field === 'string'
+            && (field === 'latestCampaign'
+                || field.startsWith('latestCampaign/')
+                || field === 'profiles/latestCampaign'
+                || field.startsWith('profiles/latestCampaign/'))
+        ) {
+            return true;
+        }
+    }
+    // Aliased fields appear under their alias in selectionSetList; check the raw query text as a fallback.
+    const raw = ctx.info && ctx.info.selectionSetGraphQL;
+    if (typeof raw === 'string' && raw.includes('latestCampaign')) {
+        return true;
+    }
+    return false;
+}
+
 export function request(ctx) {
-    const connection = ctx.prev.result || { profiles: [] };
-    const profiles = connection.profiles || [];
+    const isArray = Array.isArray(ctx.prev.result);
+    const connection = isArray ? null : (ctx.prev.result || { profiles: [] });
+    const profiles = isArray ? ctx.prev.result : (connection.profiles || []);
+
+    if (!wantsLatestCampaign(ctx)) {
+        return runtime.earlyReturn(isArray ? profiles : connection);
+    }
 
     const keys = [];
     for (const profile of profiles) {
@@ -24,7 +53,7 @@ export function request(ctx) {
 
     // Skip batching above DynamoDB's 100-key BatchGetItem cap (ADR-0008).
     if (keys.length === 0 || keys.length > 100) {
-        return runtime.earlyReturn(connection);
+        return runtime.earlyReturn(isArray ? profiles : connection);
     }
 
     return {
@@ -42,8 +71,9 @@ export function response(ctx) {
         util.error(ctx.error.message, ctx.error.type);
     }
 
-    const connection = ctx.prev.result || { profiles: [] };
-    const profiles = connection.profiles || [];
+    const isArray = Array.isArray(ctx.prev.result);
+    const connection = isArray ? null : (ctx.prev.result || { profiles: [] });
+    const profiles = isArray ? ctx.prev.result : (connection.profiles || []);
 
     const tableData = (ctx.result && ctx.result.data && ctx.result.data[tableName]) || [];
     const campaignsById = {};
@@ -56,17 +86,16 @@ export function response(ctx) {
         }
     }
 
-    return {
-        ...connection,
-        profiles: profiles.map(profile => {
-            if (!profile || !profile.latestCampaignId) {
-                return profile;
-            }
-            const campaign = campaignsById[profile.latestCampaignId];
-            if (!campaign) {
-                return profile;
-            }
-            return { ...profile, latestCampaign: campaign };
-        }),
-    };
+    const hydrated = profiles.map(profile => {
+        if (!profile || !profile.latestCampaignId) {
+            return profile;
+        }
+        const campaign = campaignsById[profile.latestCampaignId];
+        if (!campaign) {
+            return profile;
+        }
+        return { ...profile, latestCampaign: campaign };
+    });
+
+    return isArray ? hydrated : { ...connection, profiles: hydrated };
 }
