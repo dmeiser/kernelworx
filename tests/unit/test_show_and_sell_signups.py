@@ -1486,7 +1486,7 @@ def test_confirm_work_with_bare_profile_ids_totals_the_batch_in_preview(world: D
             ]
         }
     )
-    preview = uo._work_preview(event_row, rows)
+    preview = uo._work_preview(event_row, rows, ssm.event_signup_rows(EVENT))
     assert preview["totalConfirmedMinutes"] == 190
     assert preview["confirmedWorkRows"] == 2
     assert preview["confirmedParticipants"] == 2
