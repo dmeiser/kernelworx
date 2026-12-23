@@ -260,6 +260,7 @@ export function assembleReport(header: ReportHeader, table: ReportTable): Report
   return { header, table };
 }
 
+// Caps bound synchronous main-thread DOM/CSV/XLSX work so oversized reports are refused instead of freezing the tab.
 export const REPORT_MAX_ROWS = 5_000;
 // Width limit applies to the widest single table (max across tables); the cells limit bounds the total.
 export const REPORT_MAX_COLUMNS = 100;
@@ -359,6 +360,8 @@ function captionCellCount(section: ReportTableSection, surface: ReportBudgetSurf
   return 0;
 }
 
+// Per-surface row counts are deliberate: csv/workbook also count serialized header and total rows,
+// so one dataset can pass table/print budgets yet fail csv/workbook budgets.
 export function measureReportDataset(
   subject: ReportEnvelope | ReportDataset,
   surface: ReportBudgetSurface = 'table',

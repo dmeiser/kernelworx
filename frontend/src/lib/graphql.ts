@@ -1923,9 +1923,6 @@ export const SHOW_AND_SELL_WORK_PREVIEW_FRAGMENT = gql`
   }
 `;
 
-// Participant documents select only participant-safe types; a guard suite fails a build that adds an admin field.
-// Signup writes return ParticipantSignup even for an admin actor so the result carries the caller's next token.
-
 export const PARTICIPANT_SIGNUP_FRAGMENT = gql`
   fragment ParticipantSignupFields on ParticipantSignup {
     showAndSellId

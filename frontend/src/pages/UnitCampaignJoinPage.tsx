@@ -106,7 +106,6 @@ export const UnitCampaignJoinPage: React.FC = () => {
   const [localMessage, setLocalMessage] = useState<string | null>(null);
   const [joined, setJoined] = useState<JoinedNotice | null>(null);
 
-  // Apollo v4 returns lazy query results on the result object; track the looked-up code separately so typing doesn't re-point the preview.
   const [lookupJoinInfo, lookup] = useLazyQuery<GqlGetUnitCampaignJoinInfoQuery>(GET_UNIT_CAMPAIGN_JOIN_INFO);
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, { variables: { limit: 100 } });
   // A profile shared with WRITE joins on the holder's behalf, so the picker's list is
@@ -317,7 +316,6 @@ const JoinProfileCard: React.FC<{
     onProfileUsed,
   });
 
-  // Rendered only after a code resolves to an open campaign and before the join lands.
   if (joined) return null;
 
   return (

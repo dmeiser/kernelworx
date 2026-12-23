@@ -1,5 +1,7 @@
 import type { WorkbookCell } from './artifactReaders';
 
+// Frozen golden expectations recorded from the pre-migration writers (commit 845e9dcd), not derived from
+// campaignOrderReport: never regenerate these literals from the code under test when exports change.
 export const legacyCampaignFileStem = 'campaign-reports-demo';
 
 export const legacyCampaignCsvName = `${legacyCampaignFileStem}.csv`;

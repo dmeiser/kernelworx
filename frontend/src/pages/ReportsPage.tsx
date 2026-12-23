@@ -117,7 +117,8 @@ async function walkCampaignOrders(
       signal,
       identity: (row) => String(row.orderId),
     });
-    // A revoked share returns an empty terminal page; confirm access via getCampaign first.
+    // A revoked share returns an empty terminal page; recheck via getCampaign after the walk
+    // and before returning rows so a mid-walk revocation cannot publish earlier pages.
     await assertSharedCampaignsReadable(client, [{ campaignId, profileId }], signal);
     return { loading: false, error: null, orders: dataset.rows.map(normalizeSharedCampaignOrder) };
   } catch (error) {
