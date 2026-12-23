@@ -224,7 +224,15 @@ describe('correction plan', () => {
   it('refuses a kept line below its fulfilled quantity', () => {
     const obligations = [obligation({ lineItemId: 'LINE#1', fulfilledQty: 2, reservedQty: 0, remainingQty: 1 })];
     const plan = correctionPlan(existing, [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '1', weOweQty: '1' }], CATALOG, obligations);
-    expect(plan.error).toContain('already fulfilled');
+    expect(plan.error).toBe(
+      'Caramel: 2 units are already fulfilled; a correction cannot take back stock the buyer has (SALE-M-03-02).',
+    );
+
+    const single = [obligation({ lineItemId: 'LINE#1', fulfilledQty: 1, reservedQty: 0, remainingQty: 2 })];
+    const singlePlan = correctionPlan(existing, [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '1', weOweQty: '0' }], CATALOG, single);
+    expect(singlePlan.error).toBe(
+      'Caramel: 1 unit is already fulfilled; a correction cannot take back stock the buyer has (SALE-M-03-02).',
+    );
   });
 
   it('refuses a kept line above the quantity it was entered with', () => {
@@ -258,10 +266,22 @@ describe('correction plan', () => {
       CATALOG,
       obligations,
     );
-    expect(plan.error).toContain('Butter');
-    expect(plan.error).toContain('already fulfilled');
+    expect(plan.error).toBe(
+      'Butter: 1 unit is already fulfilled; a correction cannot cancel a We Owe the buyer holds (SALE-M-03-02).',
+    );
     expect(plan.lines).toEqual([]);
     expect(plan.omitted).toEqual([]);
+
+    const plural = [obligation({ lineItemId: 'LINE#2', fulfilledQty: 2, reservedQty: 0, remainingQty: 0 })];
+    const pluralPlan = correctionPlan(
+      existing,
+      [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '2', weOweQty: '3' }],
+      CATALOG,
+      plural,
+    );
+    expect(pluralPlan.error).toBe(
+      'Butter: 2 units are already fulfilled; a correction cannot cancel a We Owe the buyer holds (SALE-M-03-02).',
+    );
   });
 });
 
@@ -282,20 +302,26 @@ describe('We Owe rules', () => {
     expect(reservationPlan('3', held).isRelease).toBe(false);
     const empty = obligation({ reservedQty: 0, remainingQty: 3 });
     expect(reservationPlan('0', empty).isRelease).toBe(false);
-    expect(reservationPlan('abc', empty).error).toContain('whole number');
-    expect(reservationPlan('-1', empty).error).toContain('whole number');
+    expect(reservationPlan('abc', empty).error).toBe('Enter a whole number of units.');
+    expect(reservationPlan('-1', empty).error).toBe('Enter a whole number of units.');
     expect(reservationPlan('4', empty).error).toContain('owes 3 more');
   });
 
   it('bounds fulfillment by the source and the remaining quantity', () => {
     const reserved = obligation({ reservedQty: 2, remainingQty: 3, uncoveredQty: 1 });
     expect(fulfillmentPlan('2', 'KERNEL_STOCK', reserved)).toMatchObject({ quantity: 2, maxBySource: 2, blocked: false });
-    expect(fulfillmentPlan('3', 'KERNEL_STOCK', reserved).error).toContain('Only 2 units are reserved');
+    expect(fulfillmentPlan('3', 'KERNEL_STOCK', reserved).error).toBe(
+      'Only 2 units are reserved for this obligation; release the reservation first or record the rest as EXTERNAL_COUNCIL.',
+    );
+    const singleReserved = obligation({ reservedQty: 1, remainingQty: 3, uncoveredQty: 2 });
+    expect(fulfillmentPlan('2', 'KERNEL_STOCK', singleReserved).error).toBe(
+      'Only 1 unit is reserved for this obligation; release the reservation first or record the rest as EXTERNAL_COUNCIL.',
+    );
     expect(fulfillmentPlan('1', 'EXTERNAL_COUNCIL', reserved).quantity).toBe(1);
     expect(fulfillmentPlan('2', 'EXTERNAL_COUNCIL', reserved).error).toContain('Only 1 is uncovered');
-    expect(fulfillmentPlan('0', 'KERNEL_STOCK', reserved).error).toContain('at least one');
+    expect(fulfillmentPlan('0', 'KERNEL_STOCK', reserved).error).toBe('Enter at least one unit to fulfill.');
     expect(fulfillmentPlan('4', 'EXTERNAL_COUNCIL', reserved).error).toContain('owes 3 more');
-    expect(fulfillmentPlan('x', 'KERNEL_STOCK', reserved).error).toContain('whole number');
+    expect(fulfillmentPlan('x', 'KERNEL_STOCK', reserved).error).toBe('Enter a whole number of units to fulfill.');
   });
 
   it('offers the sources an obligation can draw on, in order', () => {

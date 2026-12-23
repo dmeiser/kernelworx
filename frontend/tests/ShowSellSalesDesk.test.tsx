@@ -570,12 +570,19 @@ describe('the correction form', () => {
 
     await user.click(screen.getByTestId('correct-sale-SALE#1'));
     await screen.findByTestId('correction-line-immediate-0');
+    expect(screen.getByTestId('correction-line-immediate-0')).toHaveAttribute(
+      'aria-label',
+      'Units taken at the table on line 1',
+    );
+    expect(screen.getByTestId('correction-line-weowe-0')).toHaveAttribute(
+      'aria-label',
+      'Units owed later on line 1',
+    );
     expect(screen.queryByTestId('correction-omission-warning')).toBeNull();
 
     await user.click(screen.getByTestId('correction-line-remove-line-1'));
 
-    expect(await screen.findByTestId('correction-omission-warning')).toHaveTextContent('Butter');
-    expect(screen.getByTestId('correction-omission-warning')).toHaveTextContent('voids');
+    expect(await screen.findByTestId('correction-omission-warning')).toHaveTextContent('Butter (1 unit) voids that line');
   });
 
   it('writes the correction with the sale’s revision and the event version', async () => {
@@ -806,7 +813,7 @@ describe('the correction form', () => {
     await typeInto('correction-reason', 'Second box came back', user);
 
     expect(screen.getByTestId('correction-line-correcting-0')).toHaveTextContent('Correcting this line');
-    expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('across 2 lines');
+    expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('Draft: 6 units across 2 lines');
 
     await user.click(screen.getByTestId('save-correction'));
 
@@ -945,15 +952,41 @@ describe('the correction form', () => {
     await screen.findByTestId('sale-row-SALE#1');
 
     await user.click(screen.getByTestId('correct-sale-SALE#1'));
-    await waitFor(() => expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('across 2 lines'));
+    await waitFor(() =>
+      expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('Draft: 10 units across 2 lines'),
+    );
 
     await user.click(screen.getByTestId('correction-line-remove-line-0'));
-    await waitFor(() => expect(screen.getByTestId('correction-omission-warning')).toHaveTextContent('voids that line'));
-    expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('1 line omitted');
+    await waitFor(() =>
+      expect(screen.getByTestId('correction-omission-warning')).toHaveTextContent('Caramel (5 units) voids that line'),
+    );
+    expect(screen.getByTestId('correction-draft-total')).toHaveTextContent(
+      'Draft: 5 units across 1 line · 1 line omitted',
+    );
 
     await user.click(screen.getByTestId('correction-line-remove-line-0'));
-    await waitFor(() => expect(screen.getByTestId('correction-omission-warning')).toHaveTextContent('voids those lines'));
-    expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('2 lines omitted');
+    await waitFor(() =>
+      expect(screen.getByTestId('correction-omission-warning')).toHaveTextContent(
+        'Caramel (5 units), Butter (5 units) voids those lines',
+      ),
+    );
+    expect(screen.getByTestId('correction-draft-total')).toHaveTextContent(
+      'Draft: 0 units across 0 lines · 2 lines omitted',
+    );
+  });
+
+  it('uses singular unit wording in the correction draft total for a 1-unit draft', async () => {
+    const user = userEvent.setup();
+    const oneUnit = saleFixture({
+      lineItems: [saleLineFixture({ immediateQty: 1, weOweQty: 0, subtotalCents: 1000 })],
+    });
+    renderDesk({ sales: [oneUnit] });
+    await screen.findByTestId('sale-row-SALE#1');
+
+    await user.click(screen.getByTestId('correct-sale-SALE#1'));
+    await waitFor(() =>
+      expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('Draft: 1 unit across 1 line'),
+    );
   });
 
   it('keeps a product the catalog has dropped on a stored line', async () => {

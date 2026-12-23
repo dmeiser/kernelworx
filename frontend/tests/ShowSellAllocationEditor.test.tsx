@@ -381,8 +381,20 @@ describe('AllocationEditor', () => {
     await clearAndType(`allocation-target-${CARAMEL}`, 'nine', user);
     await clearAndType(`allocation-target-${BUTTER}`, '-1', user);
 
+    expect(screen.getByTestId('allocation-note')).toHaveTextContent(
+      'Enter how many units this event should hold for each product.',
+    );
+    expect(screen.getByTestId(`allocation-target-${CARAMEL}`)).toHaveAttribute(
+      'aria-label',
+      'Units this event should hold for Caramel Corn',
+    );
+
     await user.click(await screen.findByTestId('save-allocations'));
-    expect((await screen.findByText(/is not a quantity/)).textContent).toContain('PROD#caramel');
+    expect(
+      await screen.findByText(
+        "Enter a whole number of units for every product, or leave a product's box empty. Product PROD#caramel is not a quantity.",
+      ),
+    ).toBeTruthy();
     expect(onChanged).not.toHaveBeenCalled();
   });
 
