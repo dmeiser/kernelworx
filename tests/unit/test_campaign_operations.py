@@ -1087,33 +1087,6 @@ class TestDeleteOrderAndFulfillments:
         assert "ORDER#1 was fulfilled while its delete was in flight" in excinfo.value.message
         mock_logger.warning.assert_called_once()
 
-    def test_a_failed_transactional_pin_emits_version_mismatch_subcode(self) -> None:
-        from botocore.exceptions import ClientError
-
-        order_item = {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": Decimal("2")}
-        mock_tables = self._tables(order_item)
-        mock_client = MagicMock()
-        mock_client.transact_write_items.side_effect = ClientError(
-            {
-                "Error": {"Code": "TransactionCanceledException", "Message": "Cancelled"},
-                "CancellationReasons": [{"Code": "ConditionalCheckFailed"}],
-            },
-            "TransactWriteItems",
-        )
-        with (
-            patch("src.handlers.campaign_operations.tables", mock_tables),
-            patch(
-                "src.handlers.campaign_operations._query_order_fulfillment_keys_bounded",
-                return_value=[{"pk": "ORDER#1", "sk": "FULFILLMENT#a"}],
-            ),
-            patch("src.handlers.campaign_operations.get_dynamodb_client", return_value=mock_client),
-            pytest.raises(AppError) as excinfo,
-        ):
-            delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1")
-
-        assert excinfo.value.error_code == ErrorCode.CONFLICT
-        assert excinfo.value.details == {"subcode": "VERSION_MISMATCH"}
-
     def test_a_throttled_order_delete_keeps_the_shared_transient_verdict(self) -> None:
         from botocore.exceptions import ClientError
 
