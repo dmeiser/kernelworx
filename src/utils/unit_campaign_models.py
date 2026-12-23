@@ -446,17 +446,23 @@ def _put(item: Dict[str, Any], *, condition: str) -> Action:
     )
 
 
-def _delete(key: Dict[str, str], *, condition: str) -> Action:
-    return (
-        "Delete",
-        {
-            "TableName": tables.unit_campaigns.table_name,
-            "Key": wire_key(key),
-            "ConditionExpression": condition,
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+def _delete(
+    key: Dict[str, str],
+    *,
+    condition: str,
+    extra_names: Optional[Dict[str, str]] = None,
+    extra_values: Optional[Dict[str, Any]] = None,
+) -> Action:
+    body: Dict[str, Any] = {
+        "TableName": tables.unit_campaigns.table_name,
+        "Key": wire_key(key),
+        "ConditionExpression": condition,
+        "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk", **(extra_names or {})},
+        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+    }
+    if extra_values:
+        body["ExpressionAttributeValues"] = {name: wire_value(value) for name, value in extra_values.items()}
+    return ("Delete", body)
 
 
 def _guard_catalog(catalog_id: Any) -> Action:
@@ -477,6 +483,23 @@ def _guard_catalog(catalog_id: Any) -> Action:
     )
 
 
+def _release_catalog(catalog_id: Any) -> Action:
+    return (
+        "Update",
+        {
+            "TableName": tables.catalogs.table_name,
+            "Key": wire_key({"catalogId": str(catalog_id)}),
+            "UpdateExpression": "SET unitCampaignCount = unitCampaignCount - :one",
+            "ConditionExpression": "attribute_exists(catalogId) AND unitCampaignCount > :zero",
+            "ExpressionAttributeValues": {
+                ":zero": {"N": "0"},
+                ":one": {"N": "1"},
+            },
+            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+        },
+    )
+
+
 def create_campaign_actions(campaign: Dict[str, Any], pointer: Dict[str, Any]) -> List[Action]:
     claimed_campaign = {**campaign, "catalogClaimed": True}
     return [
@@ -487,10 +510,24 @@ def create_campaign_actions(campaign: Dict[str, Any], pointer: Dict[str, Any]) -
 
 
 def delete_campaign_actions(campaign: Dict[str, Any]) -> List[Action]:
-    return [
-        _delete(unit_campaign_metadata_key(str(campaign["unitCampaignId"])), condition=_PRESENT),
-        _delete(join_code_pointer_key(str(campaign["joinCode"])), condition=_PRESENT),
-    ]
+    metadata_key = unit_campaign_metadata_key(str(campaign["unitCampaignId"]))
+    pointer_delete = _delete(join_code_pointer_key(str(campaign["joinCode"])), condition=_PRESENT)
+    if campaign.get("catalogClaimed") is True:
+        catalog_id = str(campaign["catalogId"])
+        metadata_delete = _delete(
+            metadata_key,
+            condition=f"{_PRESENT} AND #catalogClaimed = :claimed AND #catalogId = :catalogId",
+            extra_names={"#catalogClaimed": "catalogClaimed", "#catalogId": "catalogId"},
+            extra_values={":claimed": True, ":catalogId": catalog_id},
+        )
+        return [metadata_delete, pointer_delete, _release_catalog(catalog_id)]
+    metadata_delete = _delete(
+        metadata_key,
+        condition=f"{_PRESENT} AND (attribute_not_exists(#catalogClaimed) OR #catalogClaimed = :claimed)",
+        extra_names={"#catalogClaimed": "catalogClaimed"},
+        extra_values={":claimed": False},
+    )
+    return [metadata_delete, pointer_delete]
 
 
 def put_membership_action(membership: Dict[str, Any]) -> Action:
