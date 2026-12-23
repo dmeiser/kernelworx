@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 
 from . import unit_common as _uc
 from .show_and_sell_common import (
+    backfill_event_counts,
     competing_allocations,
     event_allocation_row,
     event_allocations_payload,
@@ -1022,18 +1023,19 @@ def answer_with_version_number(answer: Dict[str, Any]) -> Dict[str, Any]:
 def enrich_replayed_answer(answer: Dict[str, Any]) -> Dict[str, Any]:
     enriched = answer_with_version_number(answer)
     event = enriched.get("event")
-    if not isinstance(event, dict) or ("allocations" in event and "slots" in event):
+    if not isinstance(event, dict):
         return enriched
     event_id = event.get(show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE)
     if not isinstance(event_id, str) or not event_id:
         return enriched
-    event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
     patched = dict(event)
-    if "allocations" not in patched:
-        patched["allocations"] = event_allocations_payload(event_row)
-    if "slots" not in patched:
-        patched["slots"] = event_slots_payload(event_id)
-    return {**enriched, "event": patched}
+    if "allocations" not in patched or "slots" not in patched:
+        event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
+        if "allocations" not in patched:
+            patched["allocations"] = event_allocations_payload(event_row)
+        if "slots" not in patched:
+            patched["slots"] = event_slots_payload(event_id)
+    return {**enriched, "event": backfill_event_counts(patched)}
 
 
 def _load_finalization_answer(stored_id: str) -> Dict[str, Any]:

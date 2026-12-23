@@ -11,6 +11,7 @@ from .show_and_sell_common import (
     re_approval_credit_count,
     require_event_finalization_feasible,
     require_read_version,
+    resolved_slot_count,
     signup_profile_id,
 )
 from .show_and_sell_sales import re_finalization_obligation_extra_actions
@@ -267,6 +268,7 @@ def _stage_slot_writes(
     expected_slot_version: Optional[int],
     moves: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]],
     guards: Mapping[str, int],
+    slot_count: int,
     now_iso: str,
 ) -> None:
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=slot_id)
@@ -314,6 +316,7 @@ def _stage_slot_writes(
             expected_version=expected_event_version,
             updated_by_account_id=caller_id,
             updated_at=now_iso,
+            slot_count=slot_count,
         )
     )
 
@@ -384,6 +387,7 @@ def upsert_show_and_sell_slot(event: Dict[str, Any], caller_id: str) -> Dict[str
         expected_slot_version=expected_slot_version,
         moves=moves,
         guards=guards,
+        slot_count=len(slots) + 1 if existing is None else len(slots),
         now_iso=now_iso,
     )
 
@@ -475,6 +479,7 @@ def delete_show_and_sell_slot(event: Dict[str, Any], caller_id: str) -> bool:
             expected_version=expected_event_version,
             updated_by_account_id=caller_id,
             updated_at=now_iso,
+            slot_count=max(0, resolved_slot_count(event_row, event_id) - 1),
         )
     )
     outcome = runner.execute(

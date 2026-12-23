@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeGuard
 
+from botocore.exceptions import ClientError
+
 from . import inventory_models
 from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
@@ -128,6 +130,7 @@ CAMPAIGN_ID_ATTRIBUTE = "campaignId"
 LABEL_ATTRIBUTE = "label"
 CAPACITY_ATTRIBUTE = "capacity"
 ACTIVE_SIGNUP_COUNT_ATTRIBUTE = "activeSignupCount"
+SLOT_COUNT_ATTRIBUTE = "slotCount"
 
 ACTUAL_MINUTES_ATTRIBUTE = "actualMinutes"
 SIGNED_UP_BY_ATTRIBUTE = "signedUpByAccountId"
@@ -157,6 +160,7 @@ EVENT_ROW_ATTRIBUTES: frozenset[str] = frozenset(
         SPLIT_METHOD_ATTRIBUTE,
         WE_OWE_ENABLED_ATTRIBUTE,
         PRODUCT_IDS_ATTRIBUTE,
+        SLOT_COUNT_ATTRIBUTE,
         ROUNDING_DRAFT_ATTRIBUTE,
         ALLOCATION_DRAFT_ATTRIBUTE,
         APPROVED_FINALIZATION_ID_ATTRIBUTE,
@@ -433,6 +437,7 @@ def build_show_and_sell_item(
         SPLIT_METHOD_ATTRIBUTE: normalize_split_method(split_method),
         WE_OWE_ENABLED_ATTRIBUTE: normalize_we_owe_enabled(we_owe_enabled),
         PRODUCT_IDS_ATTRIBUTE: normalize_product_ids(product_ids),
+        SLOT_COUNT_ATTRIBUTE: 0,
         APPROVED_FINALIZATION_ID_ATTRIBUTE: None,
         LATEST_FINALIZATION_ID_ATTRIBUTE: None,
         VERSION_ATTRIBUTE: normalize_required_version(version),
@@ -683,6 +688,62 @@ def event_allocations(event: Mapping[str, Any]) -> List[Dict[str, Any]]:
         consistent_read=True,
     )
     return [row for row in rows if row.get("entityType") == ALLOCATION_ENTITY_TYPE]
+
+
+def batch_event_allocations(events: Sequence[Mapping[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    keys: List[Dict[str, str]] = []
+    for event in events:
+        event_id = str(event[SHOW_AND_SELL_ID_ATTRIBUTE])
+        unit_campaign_id = str(event[UNIT_CAMPAIGN_ID_ATTRIBUTE])
+        grouped[event_id] = []
+        for product_id in normalize_product_ids(event.get(PRODUCT_IDS_ATTRIBUTE)):
+            keys.append(event_allocation_key(unit_campaign_id, product_id, event_id))
+    if not keys:
+        return grouped
+    rows: List[Dict[str, Any]] = []
+    batch_get_chunked(tables.inventory.table_name, keys, rows.append, consistent_read=True)
+    for row in rows:
+        if row.get("entityType") == ALLOCATION_ENTITY_TYPE:
+            grouped[str(row[SHOW_AND_SELL_ID_ATTRIBUTE])].append(row)
+    return grouped
+
+
+def count_event_slots(show_and_sell_id: str) -> int:
+    total = 0
+    query_kwargs: Dict[str, Any] = {
+        "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
+        "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
+        "ExpressionAttributeValues": {":pk": show_and_sell_pk(show_and_sell_id), ":prefix": f"{SLOT_SK_PREFIX}#"},
+        "ConsistentRead": True,
+        "Select": "COUNT",
+    }
+    while True:
+        page = tables.show_and_sells.query(**query_kwargs)
+        total += int(page.get("Count") or 0)
+        last_key = page.get("LastEvaluatedKey")
+        if not last_key:
+            return total
+        query_kwargs["ExclusiveStartKey"] = last_key
+
+
+def backfill_event_slot_count(show_and_sell_id: str, slot_count: int, expected_version: int) -> bool:
+    try:
+        tables.show_and_sells.update_item(
+            Key=event_metadata_key(show_and_sell_id),
+            UpdateExpression="SET #slotCount = :slotCount",
+            ConditionExpression="attribute_not_exists(#slotCount) AND #version = :expectedVersion",
+            ExpressionAttributeNames={"#slotCount": SLOT_COUNT_ATTRIBUTE, "#version": VERSION_ATTRIBUTE},
+            ExpressionAttributeValues={
+                ":slotCount": max(0, int(slot_count)),
+                ":expectedVersion": expected_version,
+            },
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code", "") == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True
 
 
 def query_partition_prefix_rows(
@@ -1522,16 +1583,20 @@ def bump_event_version_action(
     expected_version: int,
     updated_by_account_id: str,
     updated_at: str,
+    slot_count: Optional[int] = None,
 ) -> Tuple[str, Dict[str, Any]]:
+    sets: Dict[str, Any] = {
+        VERSION_ATTRIBUTE: expected_version + 1,
+        UPDATED_BY_ATTRIBUTE: updated_by_account_id,
+        UPDATED_AT_ATTRIBUTE: updated_at,
+    }
+    if slot_count is not None:
+        sets[SLOT_COUNT_ATTRIBUTE] = max(0, int(slot_count))
     return versioned_update_action(
         tables.show_and_sells.table_name,
         event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
-        sets={
-            VERSION_ATTRIBUTE: expected_version + 1,
-            UPDATED_BY_ATTRIBUTE: updated_by_account_id,
-            UPDATED_AT_ATTRIBUTE: updated_at,
-        },
+        sets=sets,
         extra_conditions=((":stateCondition", "#status = :stateCondition", STATUS_SCHEDULED),),
     )
 

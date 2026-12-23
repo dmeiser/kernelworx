@@ -1,9 +1,16 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+import re
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import unit_common as _uc
-from .show_and_sell_common import event_admin_guard, event_detail, require_read_version
+from .show_and_sell_common import (
+    backfill_event_counts,
+    backfill_event_payload_counts,
+    event_admin_guard,
+    event_detail,
+    require_read_version,
+)
 
 AppError = _uc.AppError
 ErrorCode = _uc.ErrorCode
@@ -94,7 +101,7 @@ def create_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
     )
     replayed = replay(runner, keys, fingerprint, CREATE_SHOW_AND_SELL_FIELD, _load_event_answer)
     if replayed is not None:
-        return replayed
+        return backfill_event_counts(replayed)
 
     event_id = show_and_sell_models.new_show_and_sell_id()
     item = show_and_sell_models.build_show_and_sell_item(
@@ -126,7 +133,7 @@ def create_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
         skip_replay=True,
     )
     if outcome.replayed:
-        return dict(outcome.result)
+        return backfill_event_counts(dict(outcome.result))
     created = build_result()
     log.info(
         "Show & Sell created",
@@ -209,7 +216,7 @@ def update_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
     )
     replayed = replay(runner, keys, fingerprint, UPDATE_SHOW_AND_SELL_FIELD, _load_event_answer)
     if replayed is not None:
-        return replayed
+        return backfill_event_counts(replayed)
 
     require_read_version(event_row, expected_version)
     changes = _event_update_changes(payload)
@@ -239,7 +246,7 @@ def update_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
         skip_replay=True,
     )
     if outcome.replayed:
-        return dict(outcome.result)
+        return backfill_event_counts(dict(outcome.result))
     updated = build_result()
     log.info(
         "Show & Sell updated",
@@ -398,7 +405,7 @@ def cancel_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
     )
     replayed = replay(runner, keys, fingerprint, CANCEL_SHOW_AND_SELL_FIELD, _cancellation_answer)
     if replayed is not None:
-        return replayed
+        return backfill_event_payload_counts(replayed)
 
     require_read_version(event_row, expected_version)
     show_and_sell_models.require_cancellable(event_row)
@@ -429,7 +436,7 @@ def cancel_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
         skip_replay=True,
     )
     if outcome.replayed:
-        return dict(outcome.result)
+        return backfill_event_payload_counts(dict(outcome.result))
     cancelled = build_result()
     log.info(
         "Show & Sell cancelled",
@@ -446,6 +453,239 @@ def show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     return event_detail(event_admin_guard(event, caller_id))
 
 
+_GQL_SELECTION_TOKEN = re.compile(
+    r"""
+    (?P<skip>[\s,]+|\#[^\r\n]*)
+    |(?P<block_string>\"\"\"(?:\\\"\"\"|.)*?\"\"\")
+    |(?P<string>\"(?:\\.|[^\"\\\r\n])*\")
+    |(?P<spread>\.\.\.)
+    |(?P<symbol>[{}():@])
+    |(?P<name>[_A-Za-z][_0-9A-Za-z]*)
+    |(?P<other>[^\s,{}():@\"\#.]+)
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+
+
+def _match_token_kind(match: re.Match[str]) -> Optional[str]:
+    for kind, value in match.groupdict().items():
+        if value is not None:
+            return kind
+    return None  # pragma: no cover
+
+
+def _tokenize_selection_graphql(source: str) -> Optional[List[Tuple[str, str]]]:
+    tokens: List[Tuple[str, str]] = []
+    pos = 0
+    for match in _GQL_SELECTION_TOKEN.finditer(source):
+        if match.start() != pos:
+            return None
+        pos = match.end()
+        kind = _match_token_kind(match)
+        if kind is not None and kind != "skip":
+            tokens.append((kind, match.group()))
+    return tokens if pos == len(source) else None
+
+
+def _skip_gql_parens(tokens: Sequence[Tuple[str, str]], index: int) -> Optional[int]:
+    depth = 1
+    index += 1
+    while index < len(tokens):
+        token = tokens[index]
+        if token == ("symbol", "("):
+            depth += 1
+        elif token == ("symbol", ")"):
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    return None
+
+
+def _skip_gql_directives(tokens: Sequence[Tuple[str, str]], index: int) -> Optional[int]:
+    while index < len(tokens) and tokens[index] == ("symbol", "@"):
+        index += 1
+        if index >= len(tokens) or tokens[index][0] != "name":
+            return None
+        index += 1
+        if index < len(tokens) and tokens[index] == ("symbol", "("):
+            skipped = _skip_gql_parens(tokens, index)
+            if skipped is None:
+                return None
+            index = skipped
+    return index
+
+
+def _consume_gql_spread(
+    tokens: Sequence[Tuple[str, str]], index: int, parent: str
+) -> Optional[Tuple[Optional[str], int]]:
+    inline = True
+    if index < len(tokens) and tokens[index][0] == "name":
+        if tokens[index][1] == "on":
+            index += 1
+            if index >= len(tokens) or tokens[index][0] != "name":
+                return None
+        else:
+            inline = False
+        index += 1
+    skipped = _skip_gql_directives(tokens, index)
+    if skipped is None:
+        return None
+    return (parent if inline else None), skipped
+
+
+def _consume_gql_field(tokens: Sequence[Tuple[str, str]], index: int, parent: str) -> Optional[Tuple[str, int]]:
+    field_name = tokens[index][1]
+    index += 1
+    if index < len(tokens) and tokens[index] == ("symbol", ":"):
+        index += 1
+        if index >= len(tokens) or tokens[index][0] != "name":
+            return None
+        field_name = tokens[index][1]
+        index += 1
+    if index < len(tokens) and tokens[index] == ("symbol", "("):
+        skipped = _skip_gql_parens(tokens, index)
+        if skipped is None:
+            return None
+        index = skipped
+    skipped = _skip_gql_directives(tokens, index)
+    if skipped is None:
+        return None
+    path = f"{parent}/{field_name}" if parent else field_name
+    return path, skipped
+
+
+def _step_selection_token(
+    tokens: Sequence[Tuple[str, str]],
+    index: int,
+    stack: List[str],
+    paths: set[str],
+    spread_parents: set[str],
+) -> Optional[int]:
+    token = tokens[index]
+    if token == ("spread", "..."):
+        consumed = _consume_gql_spread(tokens, index + 1, stack[-1])
+        if consumed is None:
+            return None
+        next_parent, index = consumed
+        if next_parent is None:
+            spread_parents.add(stack[-1])
+            return index
+        if index >= len(tokens) or tokens[index] != ("symbol", "{"):
+            return None
+        stack.append(next_parent)
+        return index + 1
+    if token[0] == "name":
+        field = _consume_gql_field(tokens, index, stack[-1])
+        if field is None:
+            return None
+        path, index = field
+        paths.add(path)
+        if index < len(tokens) and tokens[index] == ("symbol", "{"):
+            stack.append(path)
+            return index + 1
+        return index
+    return None
+
+
+def _parse_gql_selection_set(source: str) -> Optional[Tuple[set[str], set[str]]]:
+    tokens = _tokenize_selection_graphql(source)
+    if not tokens or tokens[0] != ("symbol", "{"):
+        return None
+    stack: List[str] = [""]
+    paths: set[str] = set()
+    spread_parents: set[str] = set()
+    index = 1
+    while index < len(tokens):
+        if tokens[index] == ("symbol", "}"):
+            stack.pop()
+            index += 1
+            if not stack:
+                return (paths, spread_parents) if index == len(tokens) else None
+            continue
+        next_index = _step_selection_token(tokens, index, stack, paths, spread_parents)
+        if next_index is None:
+            return None
+        index = next_index
+    return None
+
+
+def _strip_selection_prefix(entries: set[str], root_field: str) -> set[str]:
+    prefix = f"{root_field}/"
+    stripped: set[str] = set()
+    for entry in entries:
+        if entry == root_field:
+            stripped.add("")
+        elif entry.startswith(prefix):
+            stripped.add(entry[len(prefix) :])
+        else:
+            stripped.add(entry)
+    return stripped
+
+
+def _normalize_selection_root(paths: set[str], spread_parents: set[str], root_field: Any) -> Tuple[set[str], set[str]]:
+    if not isinstance(root_field, str) or not root_field or "" in spread_parents:
+        return paths, spread_parents
+    prefix = f"{root_field}/"
+    if root_field not in paths and not any(path.startswith(prefix) for path in paths):
+        return paths, spread_parents
+    normalized_paths = _strip_selection_prefix(paths, root_field)
+    normalized_paths.discard("")
+    return normalized_paths, _strip_selection_prefix(spread_parents, root_field)
+
+
+def _selection_includes_field(paths: set[str], spread_parents: set[str], target: str) -> bool:
+    if target in paths:
+        return True
+    parts = target.split("/")[:-1]
+    ancestors = [""]
+    for depth in range(len(parts)):
+        ancestors.append("/".join(parts[: depth + 1]))
+    return any(ancestor in spread_parents for ancestor in ancestors)
+
+
+def _selected_event_children(event: Mapping[str, Any]) -> tuple[bool, bool, bool, bool]:
+    info = event.get("info")
+    graphql_selection = info.get("selectionSetGraphQL") if isinstance(info, Mapping) else None
+    if not isinstance(graphql_selection, str):
+        return True, True, True, True
+    parsed = _parse_gql_selection_set(graphql_selection)
+    if parsed is None:
+        return True, True, True, True
+    root_field = info.get("fieldName") if isinstance(info, Mapping) else None
+    paths, spread_parents = _normalize_selection_root(parsed[0], parsed[1], root_field)
+    if (not isinstance(root_field, str) or not root_field) and "items" not in paths and "" not in spread_parents:
+        return True, True, True, True
+    return (
+        _selection_includes_field(paths, spread_parents, "items/allocations"),
+        _selection_includes_field(paths, spread_parents, "items/slots"),
+        _selection_includes_field(paths, spread_parents, "items/openAllocationCount"),
+        _selection_includes_field(paths, spread_parents, "items/slotCount"),
+    )
+
+
+def _hydrate_event_page(event: Mapping[str, Any], page_items: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    include_allocations, include_slots, include_open_allocation_count, include_slot_count = _selected_event_children(
+        event
+    )
+    allocations_by_event = (
+        show_and_sell_models.batch_event_allocations(page_items)
+        if page_items and (include_allocations or include_open_allocation_count)
+        else {}
+    )
+    return [
+        event_detail(
+            row,
+            include_allocations=include_allocations,
+            include_slots=include_slots,
+            include_open_allocation_count=include_open_allocation_count,
+            include_slot_count=include_slot_count,
+            allocation_rows=allocations_by_event.get(str(row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE]), ()),
+        )
+        for row in page_items
+    ]
+
+
 def show_and_sells(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
@@ -456,5 +696,5 @@ def show_and_sells(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     rows = [row for row in rows if _event_has_state(row, filters["status"])]
     token = "#".join("" if filters[name] is None else str(filters[name]) for name in ("status", "startAt", "endAt"))
     page = dict(paginate_page(rows, f"{SHOW_AND_SELLS_FIELD}#{unit_campaign_id}#{token}", _uc.page_argument(event)))
-    page["items"] = [event_detail(row) for row in page["items"]]
+    page["items"] = _hydrate_event_page(event, page["items"])
     return page

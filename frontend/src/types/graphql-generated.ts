@@ -3370,10 +3370,14 @@ export type GqlShowAndSellAdmin = {
   latestFinalizationId?: Maybe<Scalars['ID']['output']>;
   /** Required short name of where the event is. */
   locationName: Scalars['String']['output'];
+  /** Number of this event's stock allocations currently in the OPEN state. */
+  openAllocationCount: Scalars['Int']['output'];
   /** Every product this event has ever been allocated or sold, in the order they were added; no event-wide cap. */
   productIds: Array<Scalars['ID']['output']>;
   /** The event's stable ID; never derived from location or times. */
   showAndSellId: Scalars['ID']['output'];
+  /** Number of working slots on this event. */
+  slotCount: Scalars['Int']['output'];
   /** This event's working slots, soonest first. */
   slots: Array<GqlShowAndSellSlot>;
   /** How earnings split: the Unit default inherited at creation, or this event's override. */
@@ -4724,7 +4728,6 @@ export type GqlListCampaignsByProfileQuery = {
     nextToken?: string | null | undefined;
     campaigns: Array<{
       __typename?: 'Campaign';
-      unitCampaignId?: string | null | undefined;
       campaignId: string;
       profileId: string;
       campaignName: string;
@@ -4742,6 +4745,7 @@ export type GqlListCampaignsByProfileQuery = {
       updatedAt: string;
       totalOrders?: number | null | undefined;
       totalRevenue?: number | null | undefined;
+      unitCampaignId?: string | null | undefined;
     }>;
   };
 };
@@ -6855,8 +6859,6 @@ export type GqlAdminOrderLineFactFieldsFragment = {
   profileId: string;
   unitId?: string | null | undefined;
   unitCampaignId?: string | null | undefined;
-  customerName: string;
-  customerPhone?: string | null | undefined;
   productId: string;
   productName: string;
   lineItemId?: string | null | undefined;
@@ -6868,16 +6870,6 @@ export type GqlAdminOrderLineFactFieldsFragment = {
   paymentMethod: string;
   orderDate: string;
   fulfillmentVersion: number;
-  customerAddress?:
-    | {
-        __typename?: 'Address';
-        street?: string | null | undefined;
-        city?: string | null | undefined;
-        state?: string | null | undefined;
-        zipCode?: string | null | undefined;
-      }
-    | null
-    | undefined;
 };
 
 export type GqlSellerCreditRowFieldsFragment = {
@@ -7130,8 +7122,6 @@ export type GqlListUnitCampaignOrderLinesQuery = {
       profileId: string;
       unitId?: string | null | undefined;
       unitCampaignId?: string | null | undefined;
-      customerName: string;
-      customerPhone?: string | null | undefined;
       productId: string;
       productName: string;
       lineItemId?: string | null | undefined;
@@ -7143,16 +7133,6 @@ export type GqlListUnitCampaignOrderLinesQuery = {
       paymentMethod: string;
       orderDate: string;
       fulfillmentVersion: number;
-      customerAddress?:
-        | {
-            __typename?: 'Address';
-            street?: string | null | undefined;
-            city?: string | null | undefined;
-            state?: string | null | undefined;
-            zipCode?: string | null | undefined;
-          }
-        | null
-        | undefined;
     }>;
     pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
   };
@@ -7681,44 +7661,9 @@ export type GqlListShowAndSellsQuery = {
       status: GqlShowAndSellStatus;
       splitMethod: GqlSplitMethod;
       weOweEnabled: boolean;
-      productIds: Array<string>;
+      openAllocationCount: number;
+      slotCount: number;
       version: number;
-      createdAt: string;
-      updatedAt: string;
-      createdByAccountId: string;
-      updatedByAccountId: string;
-      cancelledByAccountId?: string | null | undefined;
-      cancelledAt?: string | null | undefined;
-      cancellationReason?: string | null | undefined;
-      allocations: Array<{
-        __typename?: 'ShowAndSellAllocation';
-        unitCampaignId: string;
-        productId: string;
-        showAndSellId: string;
-        startAt: string;
-        endAt: string;
-        status: GqlAllocationStatus;
-        allocatedQty: number;
-        soldQty: number;
-        releasedQty: number;
-        remainingQty: number;
-        version: number;
-        createdAt?: string | null | undefined;
-        updatedAt?: string | null | undefined;
-      }>;
-      slots: Array<{
-        __typename?: 'ShowAndSellSlot';
-        showAndSellId: string;
-        slotId: string;
-        label?: string | null | undefined;
-        startAt: string;
-        endAt: string;
-        capacity: number;
-        activeSignupCount: number;
-        version: number;
-        createdAt?: string | null | undefined;
-        updatedAt?: string | null | undefined;
-      }>;
     }>;
     pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
   };

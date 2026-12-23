@@ -56,6 +56,8 @@ const event = {
   splitMethod: 'TIME_WORKED',
   weOweEnabled: true,
   productIds: ['PROD#corn'],
+  openAllocationCount: 0,
+  slotCount: 0,
   allocations: [],
   slots: [],
   version: 4,

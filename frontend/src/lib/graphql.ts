@@ -224,11 +224,26 @@ export const GET_PROFILE = gql`
 `;
 
 export const LIST_CAMPAIGNS_BY_PROFILE = gql`
-  ${CAMPAIGN_FRAGMENT}
   query ListCampaignsByProfile($profileId: ID!, $limit: Int, $nextToken: String) {
     listCampaignsByProfile(profileId: $profileId, limit: $limit, nextToken: $nextToken) {
       campaigns {
-        ...CampaignFields
+        campaignId
+        profileId
+        campaignName
+        campaignYear
+        startDate
+        endDate
+        catalogId
+        unitType
+        unitNumber
+        city
+        state
+        sharedCampaignCode
+        isActive
+        createdAt
+        updatedAt
+        totalOrders
+        totalRevenue
         unitCampaignId
       }
       nextToken
@@ -1566,14 +1581,6 @@ export const ADMIN_ORDER_LINE_FACT_FRAGMENT = gql`
     profileId
     unitId
     unitCampaignId
-    customerName
-    customerPhone
-    customerAddress {
-      street
-      city
-      state
-      zipCode
-    }
     productId
     productName
     lineItemId
@@ -2154,7 +2161,6 @@ export const GET_SHOW_AND_SELL = gql`
 `;
 
 export const LIST_SHOW_AND_SELLS = gql`
-  ${SHOW_AND_SELL_ADMIN_FRAGMENT}
   query ListShowAndSells(
     $unitCampaignId: ID!
     $status: ShowAndSellStatus
@@ -2163,7 +2169,19 @@ export const LIST_SHOW_AND_SELLS = gql`
   ) {
     showAndSells(unitCampaignId: $unitCampaignId, status: $status, dateRange: $dateRange, page: $page) {
       items {
-        ...ShowAndSellAdminFields
+        showAndSellId
+        unitId
+        unitCampaignId
+        locationName
+        address
+        startAt
+        endAt
+        status
+        splitMethod
+        weOweEnabled
+        openAllocationCount
+        slotCount
+        version
       }
       pageInfo {
         endCursor
