@@ -318,8 +318,10 @@ def _create_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
     campaign = unit_campaign_models.load_unit_campaign_or_not_found(unit_campaign_id)
     try:
         unit = unit_models.load_unit_or_not_found(str(campaign["unitId"]))
-    except AppError:
-        raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found") from None
+    except AppError as refused:
+        if refused.error_code == ErrorCode.NOT_FOUND:
+            raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found") from None
+        raise
     _require_unit_admin_or_not_found(caller_id, str(campaign["unitId"]), "Unit Campaign not found")
 
     runner = IdempotentMutationRunner()
@@ -5315,8 +5317,10 @@ def _we_owe_row_for_admin(we_owe_id: str, caller_id: str) -> Dict[str, Any]:
         campaign = unit_campaign_models.load_unit_campaign_or_not_found(
             str(row[show_and_sell_sale_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
         )
-    except AppError:
-        raise AppError(ErrorCode.NOT_FOUND, "We Owe obligation not found") from None
+    except AppError as refused:
+        if refused.error_code == ErrorCode.NOT_FOUND:
+            raise AppError(ErrorCode.NOT_FOUND, "We Owe obligation not found") from None
+        raise
     _require_unit_admin_or_not_found(caller_id, str(campaign["unitId"]), "We Owe obligation not found")
     return row
 
