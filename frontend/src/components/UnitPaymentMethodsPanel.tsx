@@ -28,7 +28,7 @@ import {
 } from '../lib/graphql';
 import { linkIsLive } from '../lib/printQr';
 import { downloadBlob } from '../lib/reportExport';
-import { uploadToS3 } from '../lib/s3Upload';
+import { assertHttpsUrl, S3_FETCH_OPTIONS, uploadToS3 } from '../lib/s3Upload';
 import { isBuiltInMethod } from '../lib/saleDesk';
 import { isPaymentMethodTakenError, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -714,7 +714,8 @@ const QrPreviewBody: React.FC<{
 };
 
 async function downloadQrImage(url: string, fileName: string): Promise<void> {
-  const response = await fetch(url);
+  assertHttpsUrl(url, 'Download URL must use HTTPS.');
+  const response = await fetch(url, { ...S3_FETCH_OPTIONS });
   if (!response.ok) throw new Error(`storage answered ${response.status}`);
   downloadBlob(await response.blob(), fileName);
 }
