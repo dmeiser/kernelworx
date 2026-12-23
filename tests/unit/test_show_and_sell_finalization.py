@@ -939,3 +939,58 @@ def test_a_prior_events_reduction_movement_is_not_reported_again(world: Dict[str
     answer = _ok(_finalize(world, returns=[_return(actual=1)], cash=_cash(1000)))
     assert [row["code"] for row in answer["warnings"]] == ["AUTOMATIC_ALLOCATION_REDUCTION"]
     assert int(_allocation(world, LATER_EVENT)["allocatedQty"]) == 2
+
+
+def test_finalize_loads_sections_and_signups_once_and_returns_post_commit_positions(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    from src.handlers.inventory_operations import _position_payload
+    from src.utils.mutations import IdempotentMutationRunner
+    from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
+
+    _ended(world, boxes=4, allocated=3)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
+    _sell(world, boxes=2, key="perf-sale")
+    _seed_event(
+        world["show_and_sells"],
+        LATER_EVENT,
+        start_at=FUTURE_START,
+        end_at=FUTURE_END,
+        product_ids=[PRODUCT],
+        version=1,
+    )
+    _seed_allocation(world["inventory"], LATER_EVENT, PRODUCT, allocated=3, start_at=FUTURE_START, end_at=FUTURE_END)
+
+    real_sections = inv.campaign_product_sections
+    real_signups = ssm.event_signup_rows
+    real_replay = IdempotentMutationRunner.replay_or_reject
+    section_calls = 0
+    signup_calls = 0
+    replay_calls = 0
+
+    def spy_sections(*args: Any, **kwargs: Any) -> Any:
+        nonlocal section_calls
+        section_calls += 1
+        return real_sections(*args, **kwargs)
+
+    def spy_signups(*args: Any, **kwargs: Any) -> Any:
+        nonlocal signup_calls
+        signup_calls += 1
+        return real_signups(*args, **kwargs)
+
+    def spy_replay(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal replay_calls
+        replay_calls += 1
+        return real_replay(self, *args, **kwargs)
+
+    monkeypatch.setattr(inv, "campaign_product_sections", spy_sections)
+    monkeypatch.setattr(ssm, "event_signup_rows", spy_signups)
+    monkeypatch.setattr(IdempotentMutationRunner, "replay_or_reject", spy_replay)
+
+    answer = _ok(_finalize(world, returns=[_return(actual=1, reason="damaged")], cash=_cash(1000)))
+    assert section_calls == 1
+    assert signup_calls == 1
+    assert replay_calls == 1
+
+    fresh = real_sections(CAMPAIGN, [PRODUCT])
+    assert answer["inventoryPositions"] == [_position_payload(CAMPAIGN, PRODUCT, fresh[PRODUCT])]

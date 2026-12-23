@@ -289,6 +289,7 @@ def _create_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=unit_campaign_id,
         load_result=lambda stored: _created_campaign_payload(str(stored)),
         result_payload=build_result,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -394,6 +395,7 @@ def _update_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=unit_campaign_id,
         load_result=lambda stored: _created_campaign_payload(str(stored)),
         result_payload=build_result,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -644,6 +646,7 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=unit_campaign_id,
         load_result=lambda stored: _joined_membership_payload(str(stored), campaign_id),
         result_payload=build_result,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -719,6 +722,7 @@ def _remove_membership(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=unit_campaign_id,
         load_result=lambda stored: _joined_membership_payload(str(stored), campaign_id),
         result_payload=build_result,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
