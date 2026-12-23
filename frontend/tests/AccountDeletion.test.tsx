@@ -9,7 +9,8 @@ import { MockLink } from '@apollo/client/testing';
 import { GraphQLError } from 'graphql';
 import { DeleteAccountSection } from '../src/components/settings/DeleteAccountSection';
 import { apolloClient } from '../src/lib/apollo';
-import { LIST_MY_PROFILES, DELETE_SELLER_PROFILE, DELETE_MY_ACCOUNT } from '../src/lib/graphql';
+import { LIST_MY_PROFILES, DELETE_SELLER_PROFILE, DELETE_MY_ACCOUNT, MY_UNITS } from '../src/lib/graphql';
+import { UNIT_PAGE_SIZE } from '../src/lib/units';
 
 describe('DeleteAccountSection & AccountDeletionDialog', () => {
   beforeEach(() => {
@@ -91,6 +92,21 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
     },
   });
 
+  const createMyUnitsMock = () => ({
+    request: {
+      query: MY_UNITS,
+      variables: { page: { limit: UNIT_PAGE_SIZE } },
+    },
+    result: {
+      data: {
+        myUnits: {
+          items: [],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    },
+  });
+
   test('renders warning and notes that catalogs are preserved', () => {
     render(
       <MockedProvider>
@@ -114,6 +130,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -172,8 +189,10 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
         mocks={[
           createListProfilesMock(),
           failingMock,
+          createMyUnitsMock(),
           retryMock,
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -246,6 +265,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           notFoundMock,
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -284,7 +304,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
     };
 
     render(
-      <MockedProvider mocks={[emptyProfilesMock, createDeleteAccountMock()]}>
+      <MockedProvider mocks={[emptyProfilesMock, createMyUnitsMock(), createDeleteAccountMock()]}>
         <DeleteAccountSection userEmail="noprofiles@example.com" />
       </MockedProvider>
     );
@@ -389,6 +409,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -436,6 +457,8 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
           failingAccountMock,
+          createMyUnitsMock(),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -540,6 +563,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           page2Mock,
           createDeleteProfileMock('PROFILE#page-1'),
           createDeleteProfileMock('PROFILE#page-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -587,6 +611,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -704,6 +729,8 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
           failingAccountMock,
+          createMyUnitsMock(),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -741,7 +768,9 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           createDeleteProfileMock('PROFILE#scout-1'),
           failingSecond,
+          createMyUnitsMock(),
           retrySecond,
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -765,5 +794,119 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       },
       { timeout: 3000 }
     );
+  });
+
+  test('does not mark account row failed on zero-profile sole-admin preflight refusal', async () => {
+    const user = userEvent.setup();
+    const emptyProfilesMock = {
+      request: {
+        query: LIST_MY_PROFILES,
+        variables: {},
+      },
+      result: {
+        data: {
+          listMyProfiles: {
+            __typename: 'SellerProfileConnection',
+            profiles: [],
+            nextToken: null,
+          },
+        },
+      },
+    };
+    const soleAdminMock = {
+      request: {
+        query: MY_UNITS,
+        variables: { page: { limit: UNIT_PAGE_SIZE } },
+      },
+      result: {
+        data: {
+          myUnits: {
+            __typename: 'UnitConnection',
+            items: [
+              {
+                __typename: 'Unit',
+                unitId: 'UNIT#sole-1',
+                unitType: 'Pack',
+                unitNumber: '559',
+                city: 'Austin',
+                state: 'TX',
+                displayName: 'Pack 559',
+                timezone: 'America/Chicago',
+                splitDefault: 'EVEN',
+                councilNeedBasis: 'SALES',
+                adminCount: 1,
+                createdAt: '2026-01-01T00:00:00Z',
+                updatedAt: '2026-01-01T00:00:00Z',
+                createdByAccountId: 'ACCOUNT#user-1',
+                version: 1,
+              },
+            ],
+            pageInfo: { __typename: 'PageInfo', hasNextPage: false, endCursor: null },
+          },
+        },
+      },
+    };
+
+    render(
+      <MockedProvider mocks={[emptyProfilesMock, soleAdminMock]}>
+        <DeleteAccountSection userEmail="zeroprofile-refuse@example.com" />
+      </MockedProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /Delete My Account/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/No seller profiles found\./i)).toBeInTheDocument();
+    });
+    await user.type(screen.getByPlaceholderText('Type DELETE to confirm'), 'DELETE');
+    await user.click(screen.getByRole('button', { name: 'Delete Account' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Deletion Interrupted')).toBeInTheDocument();
+      expect(screen.getByText(/last Unit admin of Pack 559/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/^Failed:/i)).not.toBeInTheDocument();
+  });
+
+  test('marks account row failed on zero-profile DELETE_MY_ACCOUNT failure', async () => {
+    const user = userEvent.setup();
+    const emptyProfilesMock = {
+      request: {
+        query: LIST_MY_PROFILES,
+        variables: {},
+      },
+      result: {
+        data: {
+          listMyProfiles: {
+            __typename: 'SellerProfileConnection',
+            profiles: [],
+            nextToken: null,
+          },
+        },
+      },
+    };
+    const failingAccountMock = {
+      request: {
+        query: DELETE_MY_ACCOUNT,
+      },
+      error: new Error('account purge failed'),
+    };
+
+    render(
+      <MockedProvider mocks={[emptyProfilesMock, createMyUnitsMock(), failingAccountMock]}>
+        <DeleteAccountSection userEmail="zeroprofile-fail@example.com" />
+      </MockedProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /Delete My Account/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/No seller profiles found\./i)).toBeInTheDocument();
+    });
+    await user.type(screen.getByPlaceholderText('Type DELETE to confirm'), 'DELETE');
+    await user.click(screen.getByRole('button', { name: 'Delete Account' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Deletion Interrupted')).toBeInTheDocument();
+      expect(screen.getByText(/Failed: account purge failed/i)).toBeInTheDocument();
+    });
   });
 });

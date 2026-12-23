@@ -377,7 +377,7 @@ def test_ss_sm_04_returning_more_than_the_scout_holds_moves_nothing(
     refused = assert_is_error(
         return_from_scout(DOOR_TO_DOOR, ADMIN, [(BUTTER, 4)], key="sm04-over-return"), "INVALID_INPUT"
     )
-    assert "1 Kernels" in refused["message"]
+    assert "1 units" in refused["message"]
 
     assert stock_picture(inventory_table, DOOR_TO_DOOR, BUTTER) == before
     assert len(_movement_rows(inventory_table, DOOR_TO_DOOR)) == trail_before, "a refused return leaves no audit row"

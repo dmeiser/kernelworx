@@ -89,6 +89,23 @@ describe('the calendar invite', () => {
     expect(inviteUid({ ...inviteData, slotId: 'SLOT#midday' })).not.toBe(inviteUid(inviteData));
   });
 
+  it('escapes the UID so a hostile id cannot inject property or line content', () => {
+    const hostile = {
+      ...inviteData,
+      unitCampaignId: 'UNITCAMP#a;b',
+      showAndSellId: 'SSE#c,d',
+      slotId: 'SLOT#e\n',
+      profileId: 'PROFILE#f\\x',
+    };
+    const ics = buildInvite(hostile, AT);
+    const uidLine = property(ics, 'UID');
+    expect(uidLine).toBe(
+      'kernelworx-show-and-sell-UNITCAMP#a\\;b-SSE#c\\,d-SLOT#e\\n-PROFILE#f\\\\x@kernelworx.app',
+    );
+    expect(unfoldedLines(ics).filter((line) => line.startsWith('UID:')).length).toBe(1);
+    expect(uidLine).not.toContain('\n');
+  });
+
   it('writes instants as UTC with an explicit marker, and never invents a TZID', () => {
     expect(icsUtc('2026-03-28T15:00:00.000Z')).toBe('20260328T150000Z');
     expect(icsUtc('not a time')).toBe('');
@@ -378,5 +395,34 @@ describe('one calendar for several selected signups (BROWSER §6.3)', () => {
     expect(description).not.toContain('Slot:');
     expect(description).toContain('Unit: UNIT#pack-3149');
     expect(description).toContain('UTC: Mar 28, 2026, 3:00 PM – Mar 28, 2026, 4:30 PM');
+  });
+
+  it('reuses one TextEncoder and folds multi-byte UTF-8 and emoji lines at exact octet boundaries without splitting surrogates', () => {
+    const OriginalTextEncoder = globalThis.TextEncoder;
+    const encoderSpy = vi.fn(function (this: TextEncoder) {
+      return new OriginalTextEncoder();
+    });
+    vi.stubGlobal('TextEncoder', encoderSpy);
+
+    const cases = [
+      'A'.repeat(73 - 'LOCATION:'.length),
+      'A'.repeat(74 - 'LOCATION:'.length),
+      `${'A'.repeat(72 - 'LOCATION:'.length)}é`,
+      `${'A'.repeat(71 - 'LOCATION:'.length)}—`,
+      `${'A'.repeat(70 - 'LOCATION:'.length)}—`,
+      `${'A'.repeat(70 - 'LOCATION:'.length)}🎉tail`,
+      'Café — 🎉 '.repeat(25),
+    ];
+
+    for (const locationName of cases) {
+      const ics = buildInvite({ ...inviteData, locationName }, AT);
+      for (const line of ics.split('\r\n')) {
+        expect(new OriginalTextEncoder().encode(line).length).toBeLessThanOrEqual(75);
+        expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(line)).toBe(false);
+      }
+      expect(property(ics, 'LOCATION')).toBe(locationName);
+    }
+
+    expect(encoderSpy).not.toHaveBeenCalled();
   });
 });

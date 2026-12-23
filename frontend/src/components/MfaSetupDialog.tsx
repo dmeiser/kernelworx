@@ -14,7 +14,6 @@ import {
   Stack,
 } from '@mui/material';
 import { setUpTOTP, verifyTOTPSetup, updateMFAPreference } from 'aws-amplify/auth';
-import QRCode from 'qrcode';
 import { checkIsFederatedSession, attemptSignOut, handleSignOutAndRedirect } from '../lib/authUtils';
 
 export interface MfaSetupDialogProps {
@@ -44,6 +43,7 @@ const fetchTotpSetup = async (
   try {
     const totpDetails = await setUpTOTP();
     const uri = totpDetails.getSetupUri('KernelWorx');
+    const { default: QRCode } = await import('qrcode');
     const qr = await QRCode.toDataURL(uri.href);
     setSharedSecret(totpDetails.sharedSecret);
     setOtpauthUrl(uri.href);

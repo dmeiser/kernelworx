@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import secrets
+import time
 import uuid
 from decimal import Decimal
 from string import ascii_uppercase, digits
@@ -11,9 +12,9 @@ from boto3.dynamodb.conditions import Key
 from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
 from .ids import ensure_account_id
-from .mutations import wire_key, wire_value
+from .mutations import put_new_item_action, versioned_update_action, wire_key, wire_value
 from .pagination import query_all_items
-from .unit_models import MAX_ID_LENGTH, METADATA_SK, normalize_required_text
+from .unit_models import MAX_CAMPAIGN_ID_LENGTH, MAX_ID_LENGTH, METADATA_SK, normalize_required_text
 
 UNIT_CAMPAIGN_PK_PREFIX = "UNIT_CAMPAIGN"
 MEMBERSHIP_SK_PREFIX = "MEMBERSHIP"
@@ -114,8 +115,8 @@ def normalize_membership_status(value: Any) -> str:
     return value
 
 
-def normalize_campaign_id(value: Any, field: str) -> str:
-    return normalize_required_text(value, field, MAX_ID_LENGTH)
+def normalize_campaign_id(value: Any, field: str, max_length: int = MAX_ID_LENGTH) -> str:
+    return normalize_required_text(value, field, max_length)
 
 
 def build_unit_campaign_item(
@@ -173,7 +174,7 @@ def build_membership_item(
         "sk": membership_sk(normalize_campaign_id(profile_id, "profileId")),
         "unitCampaignId": normalize_campaign_id(unit_campaign_id, "unitCampaignId"),
         "unitId": normalize_campaign_id(unit_id, "unitId"),
-        "campaignId": normalize_campaign_id(campaign_id, "campaignId"),
+        "campaignId": normalize_campaign_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH),
         "profileId": normalize_campaign_id(profile_id, "profileId"),
         "status": normalize_membership_status(status),
         "joinedByAccountId": normalize_campaign_id(joined_by_account_id, "joinedByAccountId"),
@@ -197,9 +198,9 @@ def build_membership_guard_item(
     if version < 1:
         raise _invalid("membershipVersion", "must be a positive integer")
     item: Dict[str, Any] = {
-        "pk": guard_key(normalize_campaign_id(campaign_id, "campaignId"))["pk"],
+        "pk": guard_key(normalize_campaign_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH))["pk"],
         "sk": MEMBERSHIP_GUARD_SK,
-        "campaignId": normalize_campaign_id(campaign_id, "campaignId"),
+        "campaignId": normalize_campaign_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH),
         "profileId": normalize_campaign_id(profile_id, "profileId"),
         "membershipVersion": version,
         "updatedAt": normalize_required_text(now_iso, "nowIso", 40),
@@ -428,34 +429,26 @@ def reject_immutable_campaign_changes(changes: Any) -> None:
 
 Action = tuple[str, Dict[str, Any]]
 
-_ABSENT = "attribute_not_exists(#pk) AND attribute_not_exists(#sk)"
 _PRESENT = "attribute_exists(#pk) AND attribute_exists(#sk)"
 
 
-def _put(item: Dict[str, Any], *, condition: str) -> Action:
-    return (
-        "Put",
-        {
-            "TableName": tables.unit_campaigns.table_name,
-            "Item": {name: wire_value(value) for name, value in item.items()},
-            "ConditionExpression": condition,
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
-
-
-def _delete(key: Dict[str, str], *, condition: str) -> Action:
-    return (
-        "Delete",
-        {
-            "TableName": tables.unit_campaigns.table_name,
-            "Key": wire_key(key),
-            "ConditionExpression": condition,
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+def _delete(
+    key: Dict[str, str],
+    *,
+    condition: str,
+    extra_names: Optional[Dict[str, str]] = None,
+    extra_values: Optional[Dict[str, Any]] = None,
+) -> Action:
+    body: Dict[str, Any] = {
+        "TableName": tables.unit_campaigns.table_name,
+        "Key": wire_key(key),
+        "ConditionExpression": condition,
+        "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk", **(extra_names or {})},
+        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+    }
+    if extra_values:
+        body["ExpressionAttributeValues"] = {name: wire_value(value) for name, value in extra_values.items()}
+    return ("Delete", body)
 
 
 def _guard_catalog(catalog_id: Any) -> Action:
@@ -476,86 +469,87 @@ def _guard_catalog(catalog_id: Any) -> Action:
     )
 
 
+def _release_catalog(catalog_id: Any) -> Action:
+    return (
+        "Update",
+        {
+            "TableName": tables.catalogs.table_name,
+            "Key": wire_key({"catalogId": str(catalog_id)}),
+            "UpdateExpression": "SET unitCampaignCount = unitCampaignCount - :one",
+            "ConditionExpression": "attribute_exists(catalogId) AND unitCampaignCount > :zero",
+            "ExpressionAttributeValues": {
+                ":zero": {"N": "0"},
+                ":one": {"N": "1"},
+            },
+            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+        },
+    )
+
+
 def create_campaign_actions(campaign: Dict[str, Any], pointer: Dict[str, Any]) -> List[Action]:
     claimed_campaign = {**campaign, "catalogClaimed": True}
     return [
-        _put(claimed_campaign, condition=_ABSENT),
-        _put(pointer, condition=_ABSENT),
+        put_new_item_action(tables.unit_campaigns.table_name, claimed_campaign),
+        put_new_item_action(tables.unit_campaigns.table_name, pointer),
         _guard_catalog(campaign["catalogId"]),
     ]
 
 
 def delete_campaign_actions(campaign: Dict[str, Any]) -> List[Action]:
-    return [
-        _delete(unit_campaign_metadata_key(str(campaign["unitCampaignId"])), condition=_PRESENT),
-        _delete(join_code_pointer_key(str(campaign["joinCode"])), condition=_PRESENT),
-    ]
+    metadata_key = unit_campaign_metadata_key(str(campaign["unitCampaignId"]))
+    pointer_delete = _delete(join_code_pointer_key(str(campaign["joinCode"])), condition=_PRESENT)
+    if campaign.get("catalogClaimed") is True:
+        catalog_id = str(campaign["catalogId"])
+        metadata_delete = _delete(
+            metadata_key,
+            condition=f"{_PRESENT} AND #catalogClaimed = :claimed AND #catalogId = :catalogId",
+            extra_names={"#catalogClaimed": "catalogClaimed", "#catalogId": "catalogId"},
+            extra_values={":claimed": True, ":catalogId": catalog_id},
+        )
+        return [metadata_delete, pointer_delete, _release_catalog(catalog_id)]
+    metadata_delete = _delete(
+        metadata_key,
+        condition=f"{_PRESENT} AND (attribute_not_exists(#catalogClaimed) OR #catalogClaimed = :claimed)",
+        extra_names={"#catalogClaimed": "catalogClaimed"},
+        extra_values={":claimed": False},
+    )
+    return [metadata_delete, pointer_delete]
 
 
 def put_membership_action(membership: Dict[str, Any]) -> Action:
-    return _put(membership, condition=_ABSENT)
+    return put_new_item_action(tables.unit_campaigns.table_name, membership)
 
 
 def reactivate_membership_action(membership: Dict[str, Any], *, expected_version: int) -> Action:
-    return (
-        "Update",
-        {
-            "TableName": tables.unit_campaigns.table_name,
-            "Key": wire_key(membership_key(str(membership["unitCampaignId"]), str(membership["profileId"]))),
-            "UpdateExpression": (
-                "SET #status = :status, #joinedAt = :joinedAt, #joinedBy = :joinedBy, "
-                "#version = #version + :one REMOVE #removedAt, #removedBy"
-            ),
-            "ExpressionAttributeNames": {
-                "#status": "status",
-                "#joinedAt": "joinedAt",
-                "#joinedBy": "joinedByAccountId",
-                "#version": "version",
-                "#removedAt": "removedAt",
-                "#removedBy": "removedByAccountId",
-            },
-            "ExpressionAttributeValues": {
-                ":status": wire_value(MEMBERSHIP_STATUS_ACTIVE),
-                ":joinedAt": wire_value(membership["joinedAt"]),
-                ":joinedBy": wire_value(membership["joinedByAccountId"]),
-                ":version": wire_value(expected_version),
-                ":one": wire_value(1),
-                ":removed": wire_value(MEMBERSHIP_STATUS_REMOVED),
-            },
-            "ConditionExpression": "#version = :version AND #status = :removed",
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+    return versioned_update_action(
+        tables.unit_campaigns.table_name,
+        membership_key(str(membership["unitCampaignId"]), str(membership["profileId"])),
+        expected_version=expected_version,
+        sets={
+            "status": MEMBERSHIP_STATUS_ACTIVE,
+            "joinedAt": membership["joinedAt"],
+            "joinedByAccountId": membership["joinedByAccountId"],
         },
+        removes=("removedAt", "removedByAccountId"),
+        extra_conditions=((":removed", "#status = :removed", MEMBERSHIP_STATUS_REMOVED),),
+        increment_version=True,
     )
 
 
 def remove_membership_action(
     *, unit_campaign_id: str, profile_id: str, expected_version: int, removed_by_account_id: str, now_iso: str
 ) -> Action:
-    return (
-        "Update",
-        {
-            "TableName": tables.unit_campaigns.table_name,
-            "Key": wire_key(membership_key(unit_campaign_id, profile_id)),
-            "UpdateExpression": (
-                "SET #status = :removed, #removedAt = :removedAt, #removedBy = :removedBy, #version = #version + :one"
-            ),
-            "ExpressionAttributeNames": {
-                "#status": "status",
-                "#removedAt": "removedAt",
-                "#removedBy": "removedByAccountId",
-                "#version": "version",
-            },
-            "ExpressionAttributeValues": {
-                ":removed": wire_value(MEMBERSHIP_STATUS_REMOVED),
-                ":removedAt": wire_value(now_iso),
-                ":removedBy": wire_value(removed_by_account_id),
-                ":version": wire_value(expected_version),
-                ":one": wire_value(1),
-                ":active": wire_value(MEMBERSHIP_STATUS_ACTIVE),
-            },
-            "ConditionExpression": "#version = :version AND #status = :active",
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+    return versioned_update_action(
+        tables.unit_campaigns.table_name,
+        membership_key(unit_campaign_id, profile_id),
+        expected_version=expected_version,
+        sets={
+            "status": MEMBERSHIP_STATUS_REMOVED,
+            "removedAt": now_iso,
+            "removedByAccountId": removed_by_account_id,
         },
+        extra_conditions=((":active", "#status = :active", MEMBERSHIP_STATUS_ACTIVE),),
+        increment_version=True,
     )
 
 
@@ -611,7 +605,7 @@ def guard_claim_action(
             membership_version=1,
             now_iso=now_iso,
         )
-        return _put(item, condition=_ABSENT)
+        return put_new_item_action(tables.unit_campaigns.table_name, item)
     return (
         "Update",
         {
@@ -681,22 +675,29 @@ def campaign_latest_link_action(
         {
             "TableName": tables.campaigns.table_name,
             "Key": wire_key({"profileId": profile_id, "campaignId": campaign_id}),
-            "UpdateExpression": "SET #unitId = :unitId, #unitCampaignId = :unitCampaignId",
+            "UpdateExpression": (
+                "SET #unitId = :unitId, #unitCampaignId = :unitCampaignId "
+                "REMOVE #deletionPending, #deletionPendingExpiresAt"
+            ),
             "ExpressionAttributeNames": {
                 "#unitId": "unitId",
                 "#unitCampaignId": "unitCampaignId",
                 "#campaignId": "campaignId",
                 "#catalogId": "catalogId",
                 "#deletionPending": "deletionPending",
+                "#deletionPendingExpiresAt": "deletionPendingExpiresAt",
             },
             "ExpressionAttributeValues": {
                 ":unitId": wire_value(unit_id),
                 ":unitCampaignId": wire_value(unit_campaign_id),
                 ":expectedCatalogId": wire_value(expected_catalog_id),
+                ":nowEpoch": wire_value(int(time.time())),
             },
             "ConditionExpression": (
                 "attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId "
-                "AND attribute_not_exists(#deletionPending)"
+                "AND (attribute_not_exists(#deletionPending) "
+                "OR attribute_not_exists(#deletionPendingExpiresAt) "
+                "OR #deletionPendingExpiresAt < :nowEpoch)"
             ),
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         },

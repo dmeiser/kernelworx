@@ -9,6 +9,7 @@ import pytest
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
 from src.utils.errors import AppError
+from src.utils.mutations import wire_item, wire_value
 
 EVENT_ID = "SSE#model-event"
 OTHER_EVENT_ID = "SSE#model-other"
@@ -710,12 +711,12 @@ def test_the_commitment_guard_increments_in_the_write_itself() -> None:
 
 
 def test_expression_values_stay_scalar_and_row_values_get_the_total_encoder() -> None:
-    encoded = ssm.wire_values({":a": "text", ":b": 3, ":c": True, ":d": None})
+    encoded = wire_item({":a": "text", ":b": 3, ":c": True, ":d": None})
     assert encoded == {":a": {"S": "text"}, ":b": {"N": "3"}, ":c": {"BOOL": True}, ":d": {"NULL": True}}
-    assert ssm.wire_item_value(Decimal("3.50")) == {"N": "3.50"}
-    assert ssm.wire_item_value([PRODUCT, OTHER_PRODUCT]) == {"L": [{"S": PRODUCT}, {"S": OTHER_PRODUCT}]}
-    assert ssm.wire_item_value(("a",)) == {"L": [{"S": "a"}]}
-    row = ssm.wire_item(_event_row(product_ids=[PRODUCT]))
+    assert wire_value(Decimal("3.50")) == {"N": "3.50"}
+    assert wire_value([PRODUCT, OTHER_PRODUCT]) == {"L": [{"S": PRODUCT}, {"S": OTHER_PRODUCT}]}
+    assert wire_value(("a",)) == {"L": [{"S": "a"}]}
+    row = wire_item(_event_row(product_ids=[PRODUCT]))
     assert row[ssm.PRODUCT_IDS_ATTRIBUTE] == {"L": [{"S": PRODUCT}]}
     assert row[ssm.VERSION_ATTRIBUTE] == {"N": "1"}
     assert row[ssm.APPROVED_FINALIZATION_ID_ATTRIBUTE] == {"NULL": True}

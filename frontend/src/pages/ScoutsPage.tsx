@@ -224,6 +224,7 @@ const loadSharedProfilesWithErrorHandling = async (
       query,
       fetchPolicy: 'network-only',
     });
+    if (result.error) throw result.error;
     const profiles = getSharedProfilesFromResult(result);
     setSharedProfiles(profiles);
     setSharedProfilesLoaded(true);

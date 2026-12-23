@@ -1,5 +1,6 @@
 import type { ApolloClient } from '@apollo/client';
 import { GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD } from './graphql';
+import { graphqlErrorsOf, isApolloLikeError } from './api-utils';
 import type { PrintPaymentMethod, PrintQrImage } from './printDocuments';
 import type { GqlUnitPaymentMethodQrDownloadUrlQuery } from '../types/graphql-generated';
 
@@ -50,8 +51,7 @@ export interface QrLoadOptions {
 }
 
 function wasRefusedByServer(error: unknown): boolean {
-  const graphQLErrors = (error as { graphQLErrors?: unknown[] } | undefined)?.graphQLErrors;
-  return Array.isArray(graphQLErrors) && graphQLErrors.length > 0;
+  return isApolloLikeError(error) && graphqlErrorsOf(error).length > 0;
 }
 
 function payloadAnswer(data: GqlUnitPaymentMethodQrDownloadUrlQuery | undefined): QrDownloadAnswer | null {
@@ -100,7 +100,7 @@ function base64Of(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function linkIsLive(expiresAt: string, now: Date): boolean {
+export function linkIsLive(expiresAt: string, now: Date): boolean {
   const expiry = new Date(expiresAt);
   if (Number.isNaN(expiry.getTime())) return false;
   return expiry.getTime() > now.getTime();

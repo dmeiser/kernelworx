@@ -18,11 +18,29 @@ def _malformed_campaign() -> Dict[str, Any]:
 
 
 def _run(query_pages: List[Dict[str, Any]], log: MagicMock) -> Any:
-    with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+    with (
+        patch("src.handlers.deletion_cascade.tables") as mock_tables,
+        patch("src.utils.unit_deletion.tables") as mock_unit_tables,
+        patch("src.utils.unit_campaign_models.tables") as mock_uc_tables,
+        patch("src.utils.show_and_sell_models.tables") as mock_ss_tables,
+        patch("src.utils.show_and_sell_finalization_models.tables") as mock_finalization_tables,
+        patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
+    ):
         mock_tables.campaigns.query.side_effect = query_pages
         mock_tables.campaigns.meta.client.batch_write_item.return_value = {"UnprocessedItems": {}}
+        mock_unit_tables.unit_campaigns.query.return_value = {"Items": []}
+        mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
+        mock_unit_tables.inventory.query.return_value = {"Items": []}
+        mock_unit_tables.show_and_sells.scan.return_value = {"Items": []}
+        mock_finalization_tables.show_and_sells.query.return_value = {"Items": []}
+        mock_finalization_tables.show_and_sells.scan.return_value = {"Items": []}
+        mock_uc_tables.unit_campaigns.get_item.return_value = {}
+        mock_uc_tables.unit_campaigns.query.return_value = {"Items": []}
+        mock_uc_tables.unit_campaigns.scan.return_value = {"Items": []}
+        mock_ss_tables.unit_campaigns.query.return_value = {"Items": []}
+        mock_campaign_tables.order_fulfillments.query.return_value = {"Items": []}
         result = delete_user_campaigns([{"profileId": PROFILE_ID}], log)
-        return result, mock_tables
+        return result, mock_tables, mock_unit_tables
 
 
 class TestCampaignDeleteVerification:
@@ -71,7 +89,7 @@ class TestCampaignDeleteVerification:
     def test_positive_case_deletes_every_campaign_and_reports_count(self) -> None:
         log = MagicMock()
 
-        result, mock_tables = _run(
+        result, mock_tables, mock_unit_tables = _run(
             [
                 {"Items": [_campaign("CAMPAIGN#owner-1"), _campaign("CAMPAIGN#owner-2")]},
                 {"Items": []},
@@ -80,10 +98,8 @@ class TestCampaignDeleteVerification:
         )
 
         assert result == 2
-        assert mock_tables.campaigns.meta.client.batch_write_item.call_count == 1
-        sent = mock_tables.campaigns.meta.client.batch_write_item.call_args.kwargs["RequestItems"]
-        requests = [request for batch in sent.values() for request in batch]
-        assert [request["DeleteRequest"]["Key"]["campaignId"] for request in requests] == [
+        assert mock_unit_tables.campaigns.delete_item.call_count == 2
+        assert [call.kwargs["Key"]["campaignId"] for call in mock_unit_tables.campaigns.delete_item.call_args_list] == [
             "CAMPAIGN#owner-1",
             "CAMPAIGN#owner-2",
         ]
@@ -92,7 +108,7 @@ class TestCampaignDeleteVerification:
     def test_verification_queries_the_base_table_again_strongly_consistently(self) -> None:
         log = MagicMock()
 
-        _, mock_tables = _run([{"Items": [_campaign("CAMPAIGN#owner-1")]}, {"Items": []}], log)
+        _, mock_tables, _ = _run([{"Items": [_campaign("CAMPAIGN#owner-1")]}, {"Items": []}], log)
 
         assert mock_tables.campaigns.query.call_count == 2
         verification_kwargs = mock_tables.campaigns.query.call_args.kwargs
@@ -104,9 +120,46 @@ class TestCampaignDeleteVerification:
     def test_profile_without_campaigns_still_verifies(self) -> None:
         log = MagicMock()
 
-        result, mock_tables = _run([{"Items": []}, {"Items": []}], log)
+        result, mock_tables, _ = _run([{"Items": []}, {"Items": []}], log)
 
         assert result == 0
         assert mock_tables.campaigns.meta.client.batch_write_item.call_count == 0
         assert mock_tables.campaigns.query.call_count == 2
         assert mock_tables.campaigns.query.call_args.kwargs["ConsistentRead"] is True
+
+
+def test_profiles_without_profile_id_skip_preflight() -> None:
+    """Malformed profile rows without a profileId are skipped by the preflight loop."""
+    from src.handlers import deletion_cascade
+
+    log = MagicMock()
+    with (
+        patch.object(deletion_cascade, "assert_profile_deletable") as mock_guard,
+        patch.object(deletion_cascade, "batch_delete_keys", return_value=0),
+    ):
+        assert deletion_cascade.delete_user_profiles("user-1", [{"sellerName": "no-id"}], log) == 0
+        assert deletion_cascade.delete_user_orders([{"sellerName": "no-id"}], log) == 0
+        assert deletion_cascade.delete_user_shares([{"sellerName": "no-id"}], log) == 0
+        mock_guard.assert_not_called()
+
+    with (
+        patch.object(
+            deletion_cascade,
+            "get_user_profiles",
+            side_effect=[[{"sellerName": "no-id"}], []],
+        ),
+        patch.object(deletion_cascade, "assert_account_not_final_unit_admin"),
+        patch.object(deletion_cascade, "assert_profile_deletable") as mock_guard,
+        patch.object(deletion_cascade, "reconcile_account_unit_grants"),
+        patch.object(deletion_cascade, "delete_user_orders"),
+        patch.object(deletion_cascade, "delete_user_campaigns"),
+        patch.object(deletion_cascade, "delete_user_shares"),
+        patch.object(deletion_cascade, "delete_invites_for_owned_profiles"),
+        patch.object(deletion_cascade, "delete_inbound_shares"),
+        patch.object(deletion_cascade, "delete_user_s3_reports"),
+        patch.object(deletion_cascade, "delete_user_profiles"),
+        patch.object(deletion_cascade, "delete_all_user_qr_codes"),
+        patch.object(deletion_cascade.tables.accounts, "delete_item"),
+    ):
+        deletion_cascade.delete_all_user_data("user-1", log)
+        mock_guard.assert_not_called()

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApolloClient } from '@apollo/client/react';
 import { drainConnection, type ConnectionRead } from '../lib/units';
 
@@ -78,6 +78,10 @@ export function useCompleteConnection<T>(
     };
   }, [client, firstPage, cursor, more, attempt]);
 
-  const firstItems = firstPage ? [...(firstPage.items ?? [])] : [];
-  return { items: [...firstItems, ...rest.items], loadingRest: rest.loading, failedRest: rest.failed, retry, refresh };
+  const firstItems = firstPage?.items;
+  const items = useMemo(
+    () => [...(firstItems ?? []), ...rest.items],
+    [firstItems, rest.items],
+  );
+  return { items, loadingRest: rest.loading, failedRest: rest.failed, retry, refresh };
 }

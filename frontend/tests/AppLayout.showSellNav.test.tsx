@@ -1,11 +1,11 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AppLayout } from '../src/components/AppLayout';
-import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES, LIST_SCOUT_CAMPAIGN_JOINS } from '../src/lib/graphql';
+import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES_SUMMARY, LIST_SCOUT_CAMPAIGN_JOINS } from '../src/lib/graphql';
 import type { Account } from '../src/types/auth';
 
 const navigate = vi.fn();
@@ -72,7 +72,7 @@ function profilesMock(profiles: unknown[]) {
 }
 
 function sharesMock(shares: unknown[] = []) {
-  return { request: { query: LIST_MY_SHARES, variables: {} }, result: { data: { listMyShares: shares } } };
+  return { request: { query: LIST_MY_SHARES_SUMMARY, variables: {} }, result: { data: { listMyShares: shares } } };
 }
 
 function joinsMock(profileId: string, campaigns: unknown[]) {
@@ -87,6 +87,12 @@ function joinsPage2(profileId: string, campaigns: unknown[]) {
     request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId, limit: 100, nextToken: 'PAGE2' } },
     result: { data: { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns, nextToken: null } } },
   };
+}
+
+function reportLinkCount(node: Node): number {
+  if (!(node instanceof HTMLElement)) return 0;
+  const selfCount = node.dataset.testid === 'nav-scout-report' ? 1 : 0;
+  return selfCount + node.querySelectorAll('[data-testid="nav-scout-report"]').length;
 }
 
 describe('AppLayout Show & Sell navigation', () => {
@@ -269,7 +275,7 @@ describe('AppLayout Show & Sell navigation', () => {
     expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
   });
 
-  it('shows the Scout report link for a READ-only shared Scout profile without signups nav', async () => {
+  it('shows the Scout report link for a READ-only shared Scout profile without signups nav when unjoined', async () => {
     renderLayout([
       profilesMock([]),
       sharesMock([
@@ -284,9 +290,9 @@ describe('AppLayout Show & Sell navigation', () => {
           updatedAt: '2026-01-01T00:00:00Z',
           isOwner: false,
           permissions: ['READ'],
-          latestCampaign: null,
         },
       ]),
+      joinsMock('PROFILE#read-only', []),
     ]);
 
     await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
@@ -294,10 +300,50 @@ describe('AppLayout Show & Sell navigation', () => {
     expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
   });
 
-  it('keeps owned-profile navigation working when LIST_MY_SHARES fails', async () => {
+  it('shows signups nav and scoped report link for a READ-only shared Scout with an active join', async () => {
+    renderLayout([
+      profilesMock([]),
+      sharesMock([
+        {
+          __typename: 'SharedProfile',
+          profileId: 'PROFILE#read-only',
+          ownerAccountId: 'ACCOUNT#other',
+          sellerName: 'Read-only Scout',
+          unitType: 'Pack',
+          unitNumber: 3149,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          isOwner: false,
+          permissions: ['READ'],
+        },
+      ]),
+      joinsMock('PROFILE#read-only', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#read-only',
+          campaignName: 'Read-only 2026',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#pack-3149-fall',
+        },
+      ]),
+    ]);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('nav-scout-signups'));
+    expect(navigate).toHaveBeenCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/opportunities?profile=PROFILE%23read-only',
+    );
+    await user.click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/scout-report/PROFILE%23read-only',
+    );
+  });
+
+  it('keeps owned-profile navigation working when LIST_MY_SHARES_SUMMARY fails', async () => {
     renderLayout([
       profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
-      { request: { query: LIST_MY_SHARES, variables: {} }, error: new Error('shares unavailable') },
+      { request: { query: LIST_MY_SHARES_SUMMARY, variables: {} }, error: new Error('shares unavailable') },
       joinsMock('PROFILE#devon', [
         {
           __typename: 'Campaign',
@@ -400,11 +446,83 @@ describe('AppLayout Show & Sell navigation', () => {
     );
   });
 
+  it('never emits an unscoped report link before joins page 2 finishes draining', async () => {
+    let page2Asked = false;
+    let reportLinkAppearances = 0;
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of Array.from(record.addedNodes)) {
+          reportLinkAppearances += reportLinkCount(node);
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    try {
+      renderLayout([
+        profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
+        sharesMock(),
+        {
+          request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon', limit: 100 } },
+          result: {
+            data: {
+              listCampaignsByProfile: {
+                __typename: 'CampaignConnection',
+                campaigns: [
+                  {
+                    __typename: 'Campaign',
+                    campaignId: 'CAMPAIGN#unscoped',
+                    campaignName: 'Unscoped 2024',
+                    campaignYear: 2024,
+                    isActive: true,
+                    unitCampaignId: null,
+                  },
+                ],
+                nextToken: 'PAGE2',
+              },
+            },
+          },
+        },
+        {
+          request: {
+            query: LIST_SCOUT_CAMPAIGN_JOINS,
+            variables: { profileId: 'PROFILE#devon', limit: 100, nextToken: 'PAGE2' },
+          },
+          delay: () => {
+            page2Asked = true;
+            return 60000;
+          },
+          result: {
+            data: {
+              listCampaignsByProfile: {
+                __typename: 'CampaignConnection',
+                campaigns: [],
+                nextToken: null,
+              },
+            },
+          },
+        },
+      ]);
+
+      await waitFor(() => expect(page2Asked).toBe(true));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(reportLinkAppearances).toBe(0);
+      expect(screen.queryByTestId('nav-scout-report')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it('shows no signups nav and unscoped report when the joins read fails', async () => {
     renderLayout([
       profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
       sharesMock(),
-      { request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon', limit: 100 } }, error: new Error('joins down') },
+      {
+        request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon', limit: 100 } },
+        error: new Error('joins down'),
+      },
     ]);
 
     await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
@@ -429,7 +547,10 @@ describe('AppLayout Show & Sell navigation', () => {
         },
       },
       {
-        request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon', limit: 100, nextToken: 'PAGE2' } },
+        request: {
+          query: LIST_SCOUT_CAMPAIGN_JOINS,
+          variables: { profileId: 'PROFILE#devon', limit: 100, nextToken: 'PAGE2' },
+        },
         error: new Error('page 2 down'),
       },
     ]);

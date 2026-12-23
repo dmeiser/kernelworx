@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { useMutation, useQuery } from '@apollo/client/react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   Alert,
@@ -19,7 +19,7 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import { GET_UNIT_CAMPAIGN, GET_UNIT_CAMPAIGN_CATALOG, UPDATE_UNIT_CAMPAIGN } from '../lib/graphql';
 import { CampaignCatalogTable } from '../components/CampaignCatalogTable';
-import { ConfirmDialog } from '../components/ConfirmDialog';
+import { UnitCampaignToggleDialog } from '../components/UnitCampaignToggleDialog';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
@@ -56,14 +56,33 @@ function readCampaign(data: GqlGetUnitCampaignQuery | undefined): Campaign | nul
 }
 
 export const UnitCampaignWorkspacePage: React.FC = () => {
-  const { unitCampaignId = '' } = useParams();
+  const { unitId = '', unitCampaignId = '' } = useParams();
+  return <UnitCampaignWorkspace key={unitCampaignId} unitId={unitId} unitCampaignId={unitCampaignId} />;
+};
+
+const UnitCampaignWorkspace: React.FC<{ unitId: string; unitCampaignId: string }> = ({ unitId, unitCampaignId }) => {
   const [tab, setTab] = useUrlTab(CAMPAIGN_TABS, 'roster');
   const campaignQuery = useQuery<GqlGetUnitCampaignQuery>(GET_UNIT_CAMPAIGN, { variables: { unitCampaignId } });
+  const client = useApolloClient();
+  const pendingEviction = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  // Defer eviction so StrictMode's throwaway mount/unmount cancels it; keying by
+  // unitCampaignId ensures switching campaigns still evicts the campaign we left.
+  useEffect(() => {
+    if (pendingEviction.current !== undefined) clearTimeout(pendingEviction.current);
+    return () => {
+      pendingEviction.current = setTimeout(() => {
+        client.cache.evict({ id: 'ROOT_QUERY', fieldName: 'unitCampaign', args: { unitCampaignId } });
+        client.cache.gc();
+      }, 0);
+    };
+  }, [client, unitCampaignId]);
 
   if (campaignQuery.loading && !campaignQuery.data) return <LoadingState />;
   return (
     <CampaignWorkspaceBody
       campaign={readCampaign(campaignQuery.data)}
+      unitId={unitId}
       unitCampaignId={unitCampaignId}
       tab={tab}
       onTabChange={setTab}
@@ -74,17 +93,21 @@ export const UnitCampaignWorkspacePage: React.FC = () => {
 
 const CampaignWorkspaceBody: React.FC<{
   campaign: Campaign | null;
+  unitId: string;
   unitCampaignId: string;
   tab: CampaignTab;
   onTabChange: (tab: CampaignTab) => void;
   onCampaignChanged: () => Promise<unknown>;
-}> = ({ campaign, unitCampaignId, tab, onTabChange, onCampaignChanged }) => {
+}> = ({ campaign, unitId, unitCampaignId, tab, onTabChange, onCampaignChanged }) => {
   if (!campaign) return <ErrorAlert message="This campaign is not yours, or it no longer exists." />;
+  if (campaign.unitId !== unitId) {
+    return <ErrorAlert message="This campaign is not part of that Unit." />;
+  }
   return (
     <>
       <CampaignHeader campaign={campaign} />
       <JoinCodeCard campaign={campaign} />
-      <CampaignSettingsCard campaign={campaign} onSaved={onCampaignChanged} />
+      <CampaignSettingsCard key={campaign.unitCampaignId} campaign={campaign} onSaved={onCampaignChanged} />
       <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
         <Tabs
           value={tab}
@@ -97,7 +120,7 @@ const CampaignWorkspaceBody: React.FC<{
           <Tab label="Roster" value="roster" data-testid="tab-roster" />
           <Tab label="Catalog" value="catalog" data-testid="tab-catalog" />
           <Tab label="Stock" value="inventory" data-testid="tab-inventory" />
-          <Tab label="Scout custody" value="custody" data-testid="tab-custody" />
+          <Tab label="Stock with Scouts" value="custody" data-testid="tab-custody" />
           <Tab label="Order fulfillment" value="orders" data-testid="tab-orders" />
           <Tab label="Show &amp; Sells" value="show-sell" data-testid="tab-show-sell" />
           <Tab label="Reports" value="reports" data-testid="tab-reports" />
@@ -239,21 +262,19 @@ const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promis
   onSaved,
 }) => {
   const [name, setName] = useState(campaign.campaignName);
-  const [year, setYear] = useState(campaign.campaignYear);
+  const [yearText, setYearText] = useState(String(campaign.campaignYear));
   const [error, setError] = useState<string | null>(null);
   const [pendingToggle, setPendingToggle] = useState<PendingToggle | null>(null);
   const intent = useRef(createWriteIntent());
   const [updateCampaign, { loading }] = useMutation(UPDATE_UNIT_CAMPAIGN);
 
+  const draft = campaignSettingsDraft(name, yearText, campaign);
+
   const save = async () => {
+    const body = campaignSaveBody(draft, campaign);
+    if (!body) return;
     setError(null);
     try {
-      const body = {
-        unitCampaignId: campaign.unitCampaignId,
-        campaignName: name.trim(),
-        campaignYear: year,
-        version: { expectedVersion: campaign.version },
-      };
       await updateCampaign({
         variables: { input: { ...body, idempotency: { idempotencyKey: intent.current.keyFor(body) } } },
       });
@@ -295,14 +316,18 @@ const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promis
               value={name}
               onChange={(event) => setName(event.target.value)}
               disabled={loading}
+              error={draft.nameError !== undefined}
+              helperText={draft.nameError}
               data-testid="campaign-name"
               sx={{ flexGrow: 1 }}
             />
             <TextField
               label="Campaign year"
-              value={year}
-              onChange={(event) => setYear(Number(event.target.value))}
+              value={yearText}
+              onChange={(event) => setYearText(event.target.value)}
               disabled={loading}
+              error={draft.yearError !== undefined}
+              helperText={draft.yearError}
               inputMode="numeric"
               data-testid="campaign-year"
             />
@@ -310,7 +335,7 @@ const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promis
           <CatalogIsFixedNote catalogId={campaign.catalogId} />
           <ErrorNote message={error} />
           <Stack direction="row" spacing={2}>
-            <SaveSettingsButton loading={loading} disabled={!settingsChanged(name, year, campaign)} onSave={save} />
+            <SaveSettingsButton loading={loading} disabled={!draft.canSave} onSave={save} />
             <ActiveToggleButton
               isActive={campaign.isActive}
               onAskToggle={(isActive) => setPendingToggle({ isActive, idempotencyKey: newIdempotencyKey() })}
@@ -318,10 +343,56 @@ const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promis
           </Stack>
         </Stack>
       </CardContent>
-      <ToggleConfirm pending={pendingToggle} onCancel={() => setPendingToggle(null)} onConfirm={applyToggle} />
+      <UnitCampaignToggleDialog
+        nextIsActive={pendingToggle?.isActive ?? null}
+        onCancel={() => setPendingToggle(null)}
+        onConfirm={async () => {
+          if (pendingToggle) await applyToggle(pendingToggle);
+        }}
+      />
     </Card>
   );
 };
+
+interface CampaignSettingsDraft {
+  trimmedName: string;
+  parsedYear: number | null;
+  nameError: string | undefined;
+  yearError: string | undefined;
+  canSave: boolean;
+}
+
+function campaignSettingsDraft(name: string, yearText: string, campaign: Campaign): CampaignSettingsDraft {
+  const trimmedName = name.trim();
+  const nameError = trimmedName.length === 0 ? 'Campaign name is required.' : undefined;
+  const yearError = campaignYearError(yearText);
+  const parsedYear = yearError === undefined ? Number(yearText.trim()) : null;
+  const canSave = nameError === undefined && parsedYear !== null && settingsChanged(trimmedName, parsedYear, campaign);
+  return { trimmedName, parsedYear, nameError, yearError, canSave };
+}
+
+function campaignSaveBody(draft: CampaignSettingsDraft, campaign: Campaign) {
+  if (draft.nameError !== undefined || draft.parsedYear === null) return null;
+  return {
+    unitCampaignId: campaign.unitCampaignId,
+    campaignName: draft.trimmedName,
+    campaignYear: draft.parsedYear,
+    version: { expectedVersion: campaign.version },
+  };
+}
+
+const UNIT_CAMPAIGN_YEAR_MIN = 1900;
+const UNIT_CAMPAIGN_YEAR_MAX = 2100;
+
+function campaignYearError(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!/^\d{4}$/.test(trimmed)) return 'Enter a 4-digit integer year.';
+  const year = Number(trimmed);
+  if (year < UNIT_CAMPAIGN_YEAR_MIN || year > UNIT_CAMPAIGN_YEAR_MAX) {
+    return `Campaign year must be between ${UNIT_CAMPAIGN_YEAR_MIN} and ${UNIT_CAMPAIGN_YEAR_MAX}.`;
+  }
+  return undefined;
+}
 
 function settingsChanged(name: string, year: number, campaign: Campaign): boolean {
   return name.trim() !== campaign.campaignName || year !== campaign.campaignYear;
@@ -361,56 +432,6 @@ const ActiveToggleButton: React.FC<{ isActive: boolean; onAskToggle: (isActive: 
     {isActive ? 'Close campaign' : 'Open campaign'}
   </Button>
 );
-
-const ToggleConfirm: React.FC<{
-  pending: PendingToggle | null;
-  onCancel: () => void;
-  onConfirm: (pending: PendingToggle) => Promise<void>;
-}> = ({ pending, onCancel, onConfirm }) => {
-  const wording = toggleWordings(pending);
-  return (
-    <ConfirmDialog
-      open={wording.open}
-      title={wording.title}
-      confirmLabel={wording.label}
-      confirmColor={wording.color}
-      onClose={onCancel}
-      onConfirm={async () => {
-        if (pending) await onConfirm(pending);
-      }}
-    >
-      <Typography>{wording.body}</Typography>
-    </ConfirmDialog>
-  );
-};
-
-interface ToggleWording {
-  open: boolean;
-  title: string;
-  label: string;
-  color: 'warning' | 'primary';
-  body: string;
-}
-
-function toggleWordings(pending: PendingToggle | null): ToggleWording {
-  if (!pending) return { open: false, title: '', label: '', color: 'primary', body: '' };
-  if (pending.isActive) {
-    return {
-      open: true,
-      title: 'Open this campaign?',
-      label: 'Open campaign',
-      color: 'primary',
-      body: 'Opening lets Scouts with the join code participate again. Nothing else changes.',
-    };
-  }
-  return {
-    open: true,
-    title: 'Close this campaign?',
-    label: 'Close campaign',
-    color: 'warning',
-    body: 'Closing stops new joins and new participation. Roster history, orders, and obligations stay as they are.',
-  };
-}
 
 const CampaignCatalogCard: React.FC<{ unitCampaignId: string }> = ({ unitCampaignId }) => {
   const catalog = useQuery<GqlGetUnitCampaignCatalogQuery>(GET_UNIT_CAMPAIGN_CATALOG, {

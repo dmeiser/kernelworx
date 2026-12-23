@@ -23,9 +23,6 @@ const CARAMEL = 'PROD#caramel';
 const BUTTER = 'PROD#butter';
 const RETIRED = 'PROD#retired';
 
-const STALE_SENTENCE =
-  'That was refused because the event, a slot, or a signup has already moved. Reload this screen and try again with what it now shows.';
-
 const ALLOC_VARIABLES = {
   unitCampaignId: UC,
   productId: undefined,
@@ -381,8 +378,20 @@ describe('AllocationEditor', () => {
     await clearAndType(`allocation-target-${CARAMEL}`, 'nine', user);
     await clearAndType(`allocation-target-${BUTTER}`, '-1', user);
 
+    expect(screen.getByTestId('allocation-note')).toHaveTextContent(
+      'Enter how many units this event should hold for each product.',
+    );
+    expect(screen.getByTestId(`allocation-target-${CARAMEL}`)).toHaveAttribute(
+      'aria-label',
+      'Units this event should hold for Caramel Corn',
+    );
+
     await user.click(await screen.findByTestId('save-allocations'));
-    expect((await screen.findByText(/is not a quantity/)).textContent).toContain('PROD#caramel');
+    expect(
+      await screen.findByText(
+        "Enter a whole number of units for every product, or leave a product's box empty. Product PROD#caramel is not a quantity.",
+      ),
+    ).toBeTruthy();
     expect(onChanged).not.toHaveBeenCalled();
   });
 
@@ -486,7 +495,9 @@ describe('AllocationEditor', () => {
     await waitFor(() => expect(screen.getByTestId('save-allocations')).toBeEnabled());
     await user.click(screen.getByTestId('save-allocations'));
 
-    expect(await screen.findByText(STALE_SENTENCE)).toBeInTheDocument();
+    expect(
+      await screen.findByText('the concurrent-stock rule refuses six assigned against four in stock for the same window'),
+    ).toBeInTheDocument();
     expect(screen.getByTestId(`allocation-target-${CARAMEL}`)).toHaveValue('3');
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });

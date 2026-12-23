@@ -1,34 +1,34 @@
 import type { ApolloClient } from '@apollo/client';
-import { LIST_MY_PROFILES, LIST_MY_SHARES } from './graphql';
-import { legacyConnectionFetcher } from './legacyConnection';
-import { hasValue } from './legacyReportLoader';
+import { LIST_MY_PROFILES, LIST_MY_SHARES_SUMMARY } from './graphql';
+import { tokenConnectionFetcher } from './tokenConnection';
+import { hasValue } from './sharedCampaignReportLoader';
 import { abortContext, loadReportDataset, type ReportPageFetcher, type ReportProgress } from './reportLoader';
 
-export type LegacyPermission = 'READ' | 'WRITE';
+export type SharedCampaignPermission = 'READ' | 'WRITE';
 
-export interface LegacyScoutRecord {
+export interface SharedCampaignScoutRecord {
   profileId: string;
   ownerAccountId: string;
   sellerName: string;
   unitType?: string | null;
   unitNumber?: number | null;
   isOwner: boolean;
-  permissions?: readonly LegacyPermission[] | null;
+  permissions?: readonly SharedCampaignPermission[] | null;
 }
 
-export interface LegacyScout {
+export interface SharedCampaignScout {
   profileId: string;
   ownerAccountId: string;
   sellerName: string;
   unitType: string | null;
   unitNumber: number | null;
   isOwner: boolean;
-  permissions: LegacyPermission[];
+  permissions: SharedCampaignPermission[];
   canRead: boolean;
 }
 
-export interface LegacyScoutDataset {
-  scouts: LegacyScout[];
+export interface SharedCampaignScoutDataset {
+  scouts: SharedCampaignScout[];
   source: {
     profileRows: number;
     shareRows: number;
@@ -37,24 +37,24 @@ export interface LegacyScoutDataset {
   };
 }
 
-export interface LegacyDiscoveryReads {
-  profilePage: ReportPageFetcher<LegacyScoutRecord>;
-  shareRows: () => Promise<readonly LegacyScoutRecord[]>;
+export interface SharedCampaignDiscoveryReads {
+  profilePage: ReportPageFetcher<SharedCampaignScoutRecord>;
+  shareRows: () => Promise<readonly SharedCampaignScoutRecord[]>;
   signal?: AbortSignal;
 }
 
-function grantsRead(permissions: readonly LegacyPermission[]): boolean {
+function grantsRead(permissions: readonly SharedCampaignPermission[]): boolean {
   return permissions.includes('READ') || permissions.includes('WRITE');
 }
 
-function permissionsOf(record: LegacyScoutRecord): LegacyPermission[] {
+function permissionsOf(record: SharedCampaignScoutRecord): SharedCampaignPermission[] {
   if (record.isOwner) return ['READ', 'WRITE'];
   return [...(record.permissions ?? [])];
 }
 
-function foldScout(records: readonly LegacyScoutRecord[]): LegacyScout {
+function foldScout(records: readonly SharedCampaignScoutRecord[]): SharedCampaignScout {
   const first = records[0];
-  const permissions: LegacyPermission[] = [];
+  const permissions: SharedCampaignPermission[] = [];
   for (const record of records) {
     for (const permission of permissionsOf(record)) {
       if (!permissions.includes(permission)) permissions.push(permission);
@@ -72,9 +72,9 @@ function foldScout(records: readonly LegacyScoutRecord[]): LegacyScout {
   };
 }
 
-function unitValueOf(records: readonly LegacyScoutRecord[], field: 'unitType'): string | null;
-function unitValueOf(records: readonly LegacyScoutRecord[], field: 'unitNumber'): number | null;
-function unitValueOf(records: readonly LegacyScoutRecord[], field: 'unitType' | 'unitNumber'): string | number | null {
+function unitValueOf(records: readonly SharedCampaignScoutRecord[], field: 'unitType'): string | null;
+function unitValueOf(records: readonly SharedCampaignScoutRecord[], field: 'unitNumber'): number | null;
+function unitValueOf(records: readonly SharedCampaignScoutRecord[], field: 'unitType' | 'unitNumber'): string | number | null {
   for (const record of records) {
     const value = unitFieldOf(record, field);
     if (hasValue(value)) return value;
@@ -82,15 +82,15 @@ function unitValueOf(records: readonly LegacyScoutRecord[], field: 'unitType' | 
   return null;
 }
 
-function unitFieldOf(record: LegacyScoutRecord, field: 'unitType' | 'unitNumber'): string | number | null {
+function unitFieldOf(record: SharedCampaignScoutRecord, field: 'unitType' | 'unitNumber'): string | number | null {
   return field === 'unitType' ? (record.unitType ?? null) : (record.unitNumber ?? null);
 }
 
-export function foldLegacyScouts(
-  profileRows: readonly LegacyScoutRecord[],
-  shareRows: readonly LegacyScoutRecord[],
-): LegacyScoutDataset {
-  const byProfileId = new Map<string, LegacyScoutRecord[]>();
+export function foldSharedCampaignScouts(
+  profileRows: readonly SharedCampaignScoutRecord[],
+  shareRows: readonly SharedCampaignScoutRecord[],
+): SharedCampaignScoutDataset {
+  const byProfileId = new Map<string, SharedCampaignScoutRecord[]>();
   for (const record of [...profileRows, ...shareRows]) {
     const existing = byProfileId.get(record.profileId);
     if (existing) existing.push(record);
@@ -109,23 +109,23 @@ export function foldLegacyScouts(
   };
 }
 
-export interface LegacyDiscoveryOptions {
+export interface SharedCampaignDiscoveryOptions {
   limit?: number;
   signal?: AbortSignal;
   onProgress?: (progress: ReportProgress) => void;
 }
 
-function discoverySignal(options: LegacyDiscoveryOptions, reads: LegacyDiscoveryReads): AbortSignal | undefined {
+function discoverySignal(options: SharedCampaignDiscoveryOptions, reads: SharedCampaignDiscoveryReads): AbortSignal | undefined {
   if (options.signal !== undefined && reads.signal !== undefined && options.signal !== reads.signal) {
     throw new Error('Discovery was given two cancellations: pass the same signal to the reads and to the walk.');
   }
   return options.signal ?? reads.signal;
 }
 
-export async function discoverLegacyScouts(
-  reads: LegacyDiscoveryReads,
-  options: LegacyDiscoveryOptions = {},
-): Promise<LegacyScoutDataset> {
+export async function discoverSharedCampaignScouts(
+  reads: SharedCampaignDiscoveryReads,
+  options: SharedCampaignDiscoveryOptions = {},
+): Promise<SharedCampaignScoutDataset> {
   const signal = discoverySignal(options, reads);
   const profiles = await loadReportDataset(reads.profilePage, {
     limit: options.limit,
@@ -136,19 +136,19 @@ export async function discoverLegacyScouts(
   signal?.throwIfAborted();
   const shares = await reads.shareRows();
   signal?.throwIfAborted();
-  const folded = foldLegacyScouts(profiles.rows, shares);
+  const folded = foldSharedCampaignScouts(profiles.rows, shares);
   return {
     scouts: folded.scouts,
     source: { ...folded.source, profileRows: profiles.rows.length, shareRows: shares.length },
   };
 }
 
-export function legacyDiscoveryReads(
+export function sharedCampaignDiscoveryReads(
   client: ApolloClient,
   options: { signal?: AbortSignal } = {},
-): LegacyDiscoveryReads {
+): SharedCampaignDiscoveryReads {
   return {
-    profilePage: legacyConnectionFetcher<LegacyScoutRecord>({
+    profilePage: tokenConnectionFetcher<SharedCampaignScoutRecord>({
       client,
       query: LIST_MY_PROFILES,
       rootField: 'listMyProfiles',
@@ -157,8 +157,8 @@ export function legacyDiscoveryReads(
     }),
     signal: options.signal,
     shareRows: async () => {
-      const { data, error } = await client.query<{ listMyShares: readonly LegacyScoutRecord[] }>({
-        query: LIST_MY_SHARES,
+      const { data, error } = await client.query<{ listMyShares: readonly SharedCampaignScoutRecord[] }>({
+        query: LIST_MY_SHARES_SUMMARY,
         fetchPolicy: 'no-cache',
         context: abortContext(options.signal),
       });

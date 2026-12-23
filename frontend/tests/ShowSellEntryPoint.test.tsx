@@ -100,9 +100,12 @@ function connection(typename: string, field: string, items: readonly unknown[]) 
 }
 
 function mocks() {
-  const campaignRead = { request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: CAMPAIGN_ID } }, result: { data: { unitCampaign: campaign } } };
+  const campaignRead = {
+    request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: CAMPAIGN_ID } },
+    result: { data: { unitCampaign: campaign } },
+    maxUsageCount: 4,
+  };
   return [
-    campaignRead,
     campaignRead,
     {
       request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: UNIT_PAGE_SIZE } } },
@@ -146,7 +149,7 @@ function mocks() {
       result: { data: connection('ShowAndSellFinalizationSummaryConnection', 'showAndSellFinalizations', []) },
     },
     {
-      request: { query: LIST_SHOW_AND_SELL_FINALIZATIONS, variables: { showAndSellId: EVENT_ID, page: { limit: 50 } } },
+      request: { query: LIST_SHOW_AND_SELL_FINALIZATIONS, variables: { showAndSellId: EVENT_ID, page: { limit: 100 } } },
       result: { data: connection('ShowAndSellFinalizationSummaryConnection', 'showAndSellFinalizations', []) },
     },
     {

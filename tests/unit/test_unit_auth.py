@@ -228,3 +228,40 @@ def test_authorization_reads_are_consistent_with_just_written_grants(units_table
         table_name = call.get("TableName", "kernelworx-units-ue1-dev")
         assert table_name == "kernelworx-units-ue1-dev"
     assert any(call.get("ConsistentRead") is True for call in calls)
+
+
+def test_require_unit_admin_logs_warning_on_every_denial(units_table: Any, capsys: Any) -> None:
+    import json
+
+    _seed_unit(units_table, PACK_ID)
+
+    with pytest.raises(AppError) as missing_account:
+        require_unit_admin(None, PACK_ID)
+    with pytest.raises(AppError) as missing_unit:
+        require_unit_admin(RILEY, "unit-does-not-exist")
+    with pytest.raises(AppError) as missing_grant:
+        require_unit_admin(RILEY, PACK_ID)
+
+    assert missing_account.value.error_code == ErrorCode.UNAUTHORIZED
+    assert missing_unit.value.error_code == ErrorCode.NOT_FOUND
+    assert missing_grant.value.error_code == ErrorCode.NOT_FOUND
+    assert missing_unit.value.message == missing_grant.value.message
+
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip().startswith("{")]
+    assert len(records) == 3
+    for record in records:
+        assert record["level"] == "WARNING"
+        assert record["message"] == "Unit authorization denied"
+        assert record["correlationId"]
+
+    assert records[0]["reason"] == "missing_account"
+    assert "account_id" not in records[0]
+    assert records[0]["unit_id"] == PACK_ID
+
+    assert records[1]["reason"] == "unit_not_found"
+    assert records[1]["account_id"] == RILEY
+    assert records[1]["unit_id"] == "unit-does-not-exist"
+
+    assert records[2]["reason"] == "missing_grant"
+    assert records[2]["account_id"] == RILEY
+    assert records[2]["unit_id"] == PACK_ID

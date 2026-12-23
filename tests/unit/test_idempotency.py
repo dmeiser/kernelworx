@@ -1001,10 +1001,12 @@ class TestErrorClassification:
             operation="createUnit",
         )
         assert exc.error_code == ErrorCode.CONFLICT
+        assert exc.details == {"subcode": "VERSION_MISMATCH"}
 
     def test_transaction_without_reasons_still_classifies(self) -> None:
         exc = classify_transaction_error(_client_error("TransactionCanceledException"), operation="createUnit")
         assert exc.error_code == ErrorCode.CONFLICT
+        assert exc.details == {"subcode": "VERSION_MISMATCH"}
 
     def test_non_list_cancellation_reasons_are_ignored(self) -> None:
         error = ClientError({"Error": {"Code": "TransactionCanceledException"}, "CancellationReasons": "junk"}, "x")
@@ -1140,11 +1142,46 @@ class TestErrorClassification:
             runner.load_marker(_keys())
         assert exc.value.error_code == ErrorCode.RESOURCE_BUSY
 
+    def test_skip_replay_execute_skips_upfront_marker_read_but_replays_on_race(self) -> None:
+        with mock_aws():
+            client = _client()
+            spy = MagicMock(wraps=client)
+            runner = IdempotentMutationRunner(spy)
+            keys = _keys()
+            fingerprint = normalized_fingerprint(_payload())
+            plan = _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")])
+            first = runner.execute(
+                keys,
+                plan,
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-1",
+                skip_replay=True,
+            )
+            assert first == MutationOutcome(replayed=False, result_id="UNIT#u-1")
+            assert spy.get_item.call_count == 0
+
+            spy.get_item.reset_mock()
+            retry_plan = _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")])
+            replayed = runner.execute(
+                keys,
+                retry_plan,
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-1",
+                load_result=lambda stored: f"replayed:{stored}",
+                skip_replay=True,
+            )
+            assert replayed == MutationOutcome(replayed=True, result="replayed:UNIT#u-1")
+            assert spy.get_item.call_count == 1
+
 
 def test_the_shared_wire_encoder_is_the_only_wire_translation() -> None:
     assert wire_value("unit-1") == {"S": "unit-1"}
     assert wire_value(7) == {"N": "7"}
     assert wire_value(Decimal("7")) == {"N": "7"}
+    assert wire_value(1.5) == {"N": "1.5"}
     assert wire_value(True) == {"BOOL": True}
     assert wire_value(None) == {"NULL": True}
+    assert wire_value(["a", {"b": 2}]) == {"L": [{"S": "a"}, {"M": {"b": {"N": "2"}}}]}
     assert wire_key({"pk": "UNIT#u", "sk": "METADATA"}) == {"pk": {"S": "UNIT#u"}, "sk": {"S": "METADATA"}}

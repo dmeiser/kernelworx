@@ -15,7 +15,7 @@
  */
 
 /** How each surface with per-surface zero cells writes a quantity of zero. */
-export const LEGACY_ZERO_CELLS = {
+export const SHARED_CAMPAIGN_ZERO_CELLS = {
   orderWorkbook: '',
   orderScreen: '-',
   campaignWorkbook: '',
@@ -23,10 +23,10 @@ export const LEGACY_ZERO_CELLS = {
 } as const;
 
 /** What the campaign screen prints when an order has no phone number. */
-export const LEGACY_CAMPAIGN_SCREEN_EMPTY_PHONE = '—';
+export const SHARED_CAMPAIGN_SCREEN_EMPTY_PHONE = '—';
 
 /** The Seller Report's contract: one row per seller, highest sales first; unsold products print 0 on both surfaces. */
-export const LEGACY_SELLER_REPORT_MANIFEST = {
+export const SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST = {
   surface: 'seller-report',
   workbookFirstColumn: 'Scout Name',
   screenFirstColumn: 'Scout',
@@ -40,14 +40,14 @@ export const LEGACY_SELLER_REPORT_MANIFEST = {
 } as const;
 
 /** The Order Details report's contract: one row per visible order, plus a totals row. */
-export const LEGACY_ORDER_DETAILS_MANIFEST = {
+export const SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST = {
   surface: 'order-details',
   leadingColumns: ['Scout', 'Customer'],
   trailingColumns: ['Total'],
   sheetName: 'Order Details',
   fileSuffix: 'Order_Details',
-  workbookZeroQuantity: LEGACY_ZERO_CELLS.orderWorkbook,
-  screenZeroQuantity: LEGACY_ZERO_CELLS.orderScreen,
+  workbookZeroQuantity: SHARED_CAMPAIGN_ZERO_CELLS.orderWorkbook,
+  screenZeroQuantity: SHARED_CAMPAIGN_ZERO_CELLS.orderScreen,
   filters: ['profileId', 'productName'],
   sellerOrder: 'sales-descending-then-profile-id',
   orderOrder: 'order-read-order',
@@ -57,7 +57,7 @@ export const LEGACY_ORDER_DETAILS_MANIFEST = {
 } as const;
 
 /** The Unit Summary's contract: the five stat tiles and the top-sellers table. */
-export const LEGACY_UNIT_SUMMARY_MANIFEST = {
+export const SHARED_CAMPAIGN_UNIT_SUMMARY_MANIFEST = {
   surface: 'unit-summary',
   tiles: ['Total Sellers', 'Total Orders', 'Total Items', 'Total Sales', 'Avg per Seller'],
   topSellerColumns: ['Rank', 'Seller', 'Items', 'Sales', '% of Total'],
@@ -69,15 +69,15 @@ export const LEGACY_UNIT_SUMMARY_MANIFEST = {
 } as const;
 
 /** The campaign CSV and workbook contract: the columns ReportsPage has always written. */
-export const LEGACY_CAMPAIGN_EXPORT_MANIFEST = {
+export const SHARED_CAMPAIGN_EXPORT_MANIFEST = {
   surface: 'campaign-csv-xlsx',
   leadingColumns: ['Name', 'Phone', 'Address'],
   trailingColumns: ['Total'],
   sheetName: 'Orders',
   filePrefix: 'campaign-',
-  workbookZeroQuantity: LEGACY_ZERO_CELLS.campaignWorkbook,
-  screenZeroQuantity: LEGACY_ZERO_CELLS.campaignScreen,
-  screenEmptyPhone: LEGACY_CAMPAIGN_SCREEN_EMPTY_PHONE,
+  workbookZeroQuantity: SHARED_CAMPAIGN_ZERO_CELLS.campaignWorkbook,
+  screenZeroQuantity: SHARED_CAMPAIGN_ZERO_CELLS.campaignScreen,
+  screenEmptyPhone: SHARED_CAMPAIGN_SCREEN_EMPTY_PHONE,
   phoneRule: 'ten-or-eleven-digits-to-US-format-else-raw',
   addressRule: 'street-comma-city-state-zip-single-line',
   currency: 'dollars-number-in-file-formatCurrency-on-screen',
@@ -89,15 +89,15 @@ export const LEGACY_CAMPAIGN_EXPORT_MANIFEST = {
 } as const;
 
 /** Every legacy surface this wave migrates, keyed by its manifest entry. */
-export const LEGACY_PARITY_MANIFEST = {
-  'unit-summary': LEGACY_UNIT_SUMMARY_MANIFEST,
-  'seller-report': LEGACY_SELLER_REPORT_MANIFEST,
-  'order-details': LEGACY_ORDER_DETAILS_MANIFEST,
-  'campaign-csv-xlsx': LEGACY_CAMPAIGN_EXPORT_MANIFEST,
+export const SHARED_CAMPAIGN_REPORT_MANIFEST = {
+  'unit-summary': SHARED_CAMPAIGN_UNIT_SUMMARY_MANIFEST,
+  'seller-report': SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST,
+  'order-details': SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST,
+  'campaign-csv-xlsx': SHARED_CAMPAIGN_EXPORT_MANIFEST,
 } as const;
 
 /** Build the legacy download name for a unit summary, exactly as the page built it. */
-export function legacySummaryFileName(
+export function sharedCampaignSummaryFileName(
   summary: { unitType: string; unitNumber: number; campaignName: string; campaignYear: number },
   suffix: string,
 ): string {

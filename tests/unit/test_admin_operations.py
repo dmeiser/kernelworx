@@ -2900,6 +2900,17 @@ class TestCreateManagedCatalog:
 
 
 class TestAdminDeleteUserOrders:
+    @pytest.fixture(autouse=True)
+    def no_unit_dependencies(self) -> Any:
+        with (
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+            patch("src.handlers.deletion_cascade.claim_unjoined_campaign_rows", return_value=0),
+            patch("src.handlers.deletion_cascade.release_unjoined_campaign_rows"),
+        ):
+            yield
+
     def test_success_deletes_all_orders(
         self,
         dynamodb_table: Any,
@@ -2941,43 +2952,41 @@ class TestAdminDeleteUserOrders:
             ]
 
             orders_side_effect = [
-                {"Items": [{"orderId": "order-1", "campaignId": "campaign-1"}]},
+                {"Items": [{"orderId": "order-1", "campaignId": "campaign-1", "fulfillmentVersion": 2}]},
                 {
                     "Items": [
-                        {"orderId": "order-2", "campaignId": "campaign-2"},
-                        {"orderId": "order-3", "campaignId": "campaign-2"},
+                        {"orderId": "order-2", "campaignId": "campaign-2", "fulfillmentVersion": 0},
+                        {"orderId": "order-3", "campaignId": "campaign-2", "fulfillmentVersion": 1},
                     ]
                 },
             ]
             mock_campaign_tables.orders.query.side_effect = orders_side_effect
             mock_tables.orders.query.side_effect = orders_side_effect
-
-            mock_campaign_tables.orders.get_item.side_effect = _answer_order_reads(
-                {
-                    ("campaign-1", "order-1"): 2,
-                    ("campaign-2", "order-2"): 0,
-                    ("campaign-2", "order-3"): 1,
-                }
-            )
+            accept_batch_deletes(mock_campaign_tables.orders)
 
             mock_campaign_tables.campaigns.get_item.return_value = {}
 
             result = admin_delete_user_orders(event, lambda_context)
 
             assert result == 3
+            mock_campaign_tables.orders.get_item.assert_not_called()
             deletes = mock_campaign_tables.orders.delete_item.call_args_list
             assert [call.kwargs["Key"] for call in deletes] == [
                 {"campaignId": "campaign-1", "orderId": "order-1"},
-                {"campaignId": "campaign-2", "orderId": "order-2"},
                 {"campaignId": "campaign-2", "orderId": "order-3"},
             ]
             assert [call.kwargs["ExpressionAttributeValues"] for call in deletes] == [
                 {":expectedFulfillmentVersion": 2},
-                {":expectedFulfillmentVersion": 0},
                 {":expectedFulfillmentVersion": 1},
             ]
             assert all("ConditionExpression" in call.kwargs for call in deletes)
-            assert mock_campaign_tables.order_fulfillments.query.call_count == 3
+            batch_calls = mock_campaign_tables.orders.meta.client.batch_write_item.call_args_list
+            assert len(batch_calls) == 1
+            batch_requests = next(iter(batch_calls[0].kwargs["RequestItems"].values()))
+            assert [req["DeleteRequest"]["Key"] for req in batch_requests] == [
+                {"campaignId": "campaign-2", "orderId": "order-2"}
+            ]
+            assert mock_campaign_tables.order_fulfillments.query.call_count == 2
 
     def test_success_with_campaign_having_no_orders(
         self,
@@ -3021,19 +3030,18 @@ class TestAdminDeleteUserOrders:
             }
 
             orders_side_effect = [
-                {"Items": [{"orderId": "order-1", "campaignId": "campaign-1"}]},
+                {"Items": [{"orderId": "order-1", "campaignId": "campaign-1", "fulfillmentVersion": 4}]},
                 {"Items": []},
             ]
             mock_campaign_tables.orders.query.side_effect = orders_side_effect
             mock_tables.orders.query.side_effect = orders_side_effect
-
-            mock_campaign_tables.orders.get_item.side_effect = _answer_order_reads({("campaign-1", "order-1"): 4})
 
             mock_campaign_tables.campaigns.get_item.return_value = {}
 
             result = admin_delete_user_orders(event, lambda_context)
 
             assert result == 1
+            mock_campaign_tables.orders.get_item.assert_not_called()
             delete = mock_campaign_tables.orders.delete_item.call_args
             assert delete.kwargs["Key"] == {"campaignId": "campaign-1", "orderId": "order-1"}
             assert delete.kwargs["ExpressionAttributeValues"] == {":expectedFulfillmentVersion": 4}
@@ -3147,6 +3155,15 @@ class TestAdminDeleteUserOrders:
 
 
 class TestAdminDeleteUserCampaigns:
+    @pytest.fixture(autouse=True)
+    def no_unit_dependencies(self) -> Any:
+        with (
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+        ):
+            yield
+
     def test_success_deletes_all_campaigns(
         self,
         dynamodb_table: Any,
@@ -3170,8 +3187,17 @@ class TestAdminDeleteUserCampaigns:
         with (
             patch("src.handlers.deletion_cascade.tables") as mock_tables,
             patch("src.utils.dynamodb.get_dynamodb_resource") as mock_dynamo_resource,
+            patch("src.utils.unit_deletion.tables") as mock_unit_tables,
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
         ):
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
+            mock_unit_tables.units.scan.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
+            mock_unit_tables.inventory.query.return_value = {"Items": []}
+            mock_unit_tables.show_and_sells.query.return_value = {"Items": []}
+            mock_unit_tables.show_and_sells.scan.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [
                     {"profileId": "profile-1", "ownerAccountId": db_account_id},
@@ -3187,14 +3213,16 @@ class TestAdminDeleteUserCampaigns:
                 },
                 {"Items": []},
             ]
-
-            accept_batch_deletes(mock_tables.campaigns)
+            mock_tables.campaigns.delete_item.return_value = {}
 
             result = admin_delete_user_campaigns(event, lambda_context)
 
             assert result == 2
-            assert mock_tables.campaigns.meta.client.batch_write_item.call_count == 1
-            _assert_delete_requests(mock_tables.campaigns, 2)
+            assert mock_unit_tables.campaigns.delete_item.call_count == 2
+            assert [call.kwargs["Key"] for call in mock_unit_tables.campaigns.delete_item.call_args_list] == [
+                {"profileId": "profile-1", "campaignId": "campaign-1"},
+                {"profileId": "profile-1", "campaignId": "campaign-2"},
+            ]
 
     def test_throttled_returns_resource_busy(
         self,
@@ -3218,7 +3246,18 @@ class TestAdminDeleteUserCampaigns:
             "arguments": {"accountId": target_account_id},
         }
 
-        with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+        with (
+            patch("src.handlers.deletion_cascade.tables") as mock_tables,
+            patch("src.utils.unit_deletion.tables") as mock_unit_tables,
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+        ):
+            mock_unit_tables.units.scan.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
+            mock_unit_tables.inventory.query.return_value = {"Items": []}
+            mock_unit_tables.show_and_sells.query.return_value = {"Items": []}
+            mock_unit_tables.show_and_sells.scan.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": db_account_id}]
             }
@@ -3226,9 +3265,7 @@ class TestAdminDeleteUserCampaigns:
                 "Items": [{"campaignId": "campaign-1", "profileId": "profile-1"}]
             }
             error_response = {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "Throttled"}}
-            mock_tables.campaigns.meta.client.batch_write_item.side_effect = ClientError(
-                error_response, "BatchWriteItem"
-            )
+            mock_unit_tables.campaigns.delete_item.side_effect = ClientError(error_response, "DeleteItem")
 
             result = admin_delete_user_campaigns(event, lambda_context)
 
@@ -3289,12 +3326,16 @@ class TestAdminDeleteUserCampaigns:
         with (
             patch("src.handlers.deletion_cascade.tables") as mock_tables,
             patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
+            patch("src.utils.unit_deletion.tables") as mock_unit_tables,
         ):
             mock_campaign_tables.order_fulfillments.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": "ACCOUNT#target-user-123"}]
             }
             mock_tables.campaigns.query.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.query.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
+            mock_unit_tables.units.scan.return_value = {"Items": []}
             accept_batch_deletes(mock_tables.campaigns, mock_campaign_tables.campaigns)
 
             result = admin_delete_user_campaigns(event, lambda_context)
@@ -3328,6 +3369,15 @@ class TestAdminDeleteUserCampaigns:
 
 
 class TestAdminDeleteUserShares:
+    @pytest.fixture(autouse=True)
+    def no_unit_dependencies(self) -> Any:
+        with (
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+        ):
+            yield
+
     def test_success_deletes_all_shares(
         self,
         dynamodb_table: Any,
@@ -3361,6 +3411,7 @@ class TestAdminDeleteUserShares:
                     {"profileId": "profile-1", "targetAccountId": "shared-user-2"},
                 ]
             }
+            mock_tables.campaigns.query.return_value = {"Items": []}
 
             accept_batch_deletes(mock_tables.shares)
 
@@ -3372,6 +3423,7 @@ class TestAdminDeleteUserShares:
 
     def test_profile_with_no_shares_deletes_nothing(
         self,
+        dynamodb_table: Any,
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
         monkeypatch: Any,
@@ -3390,6 +3442,7 @@ class TestAdminDeleteUserShares:
                 "Items": [{"profileId": "profile-1", "ownerAccountId": "ACCOUNT#target-user-123"}]
             }
             mock_tables.shares.query.return_value = {"Items": []}
+            mock_tables.campaigns.query.return_value = {"Items": []}
             accept_batch_deletes(mock_tables.shares)
 
             result = admin_delete_user_shares(event, lambda_context)
@@ -3459,6 +3512,15 @@ class TestAdminDeleteUserShares:
 
 
 class TestAdminDeleteUserProfiles:
+    @pytest.fixture(autouse=True)
+    def no_unit_dependencies(self) -> Any:
+        with (
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+        ):
+            yield
+
     def test_success_deletes_all_profiles(
         self,
         dynamodb_table: Any,
@@ -3478,7 +3540,12 @@ class TestAdminDeleteUserProfiles:
             "arguments": {"accountId": target_account_id},
         }
 
-        with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+        with (
+            patch("src.handlers.deletion_cascade.tables") as mock_tables,
+            patch("src.utils.unit_deletion.tables") as mock_unit_tables,
+        ):
+            mock_unit_tables.units.scan.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [
                     {"profileId": "profile-1", "ownerAccountId": db_account_id},
@@ -3486,6 +3553,7 @@ class TestAdminDeleteUserProfiles:
                     {"profileId": "profile-3", "ownerAccountId": db_account_id},
                 ]
             }
+            mock_tables.campaigns.query.return_value = {"Items": []}
 
             accept_batch_deletes(mock_tables.profiles)
 

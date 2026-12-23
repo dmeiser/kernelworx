@@ -279,6 +279,18 @@ describe('accessible layout', () => {
     expect(printed.frames[0].getAttribute('aria-hidden')).toBe('true');
     expect(printed.frames[0].getAttribute('title')).toBe('Print document');
   });
+
+  it('sandboxes the print frame without allow-scripts or allow-forms', async () => {
+    const printed = await framesFor(() => printDocument(salesSheet()));
+    expect(printed.frames[0].getAttribute('sandbox')).toBe('allow-same-origin allow-modals');
+  });
+
+  it('sets a standalone CSP allowing only inline styles and data: images on event print sheets', () => {
+    for (const html of [salesSheet(), paymentSheet()]) {
+      const meta = parse(html).querySelector('head meta[http-equiv="Content-Security-Policy"]');
+      expect(meta?.getAttribute('content')).toBe("default-src 'none'; img-src data:; style-src 'unsafe-inline'");
+    }
+  });
 });
 
 describe('native print', () => {
@@ -499,6 +511,38 @@ describe('the payment/help sheet (PRINT-02)', () => {
     );
     expect(document.querySelectorAll('img')).toHaveLength(0);
     expect(document.body.textContent).toContain('No QR code for this method.');
+  });
+
+  it.each([
+    'data:image/svg+xml;base64,PHN2Zy8+',
+    'data:text/html;base64,PGI+',
+    'data:image/gif;base64,R0lGODdh',
+    'data:image/png,AAAA',
+    'data:application/octet-stream;base64,AAAA',
+    'data:image/png;base64',
+    'data:',
+  ])('renders the no-QR note instead of a non-allowlisted data URL (%s)', (dataUrl) => {
+    const document = parse(
+      paymentSheet([{ paymentMethodId: 'pm-1', displayName: 'Bad code', qr: { dataUrl, altText: 'Bad QR' } }]),
+    );
+    expect(document.querySelector('img')).toBeNull();
+    expect(document.querySelectorAll('figure')).toHaveLength(0);
+    expect(document.querySelector('li')?.textContent).toContain('No QR code for this method.');
+  });
+
+  it.each([
+    'data:image/png;base64,AAAA',
+    'data:image/jpeg;base64,AAAA',
+    'data:image/webp;base64,AAAA',
+    'DATA:IMAGE/PNG;BASE64,AAAA',
+    'DATA:IMAGE/JPEG;BASE64,AAAA',
+    'DATA:IMAGE/WEBP;BASE64,AAAA',
+  ])('embeds an allowlisted base64 raster QR data URL (%s)', (dataUrl) => {
+    const document = parse(
+      paymentSheet([{ paymentMethodId: 'pm-1', displayName: 'Venmo', qr: { dataUrl, altText: 'Venmo QR' } }]),
+    );
+    expect(document.querySelector('figure img')?.getAttribute('src')).toBe(dataUrl);
+    expect(document.body.textContent).not.toContain('No QR code for this method.');
   });
 
   it('lists each method, embeds the QR image that applies, and says where there is none', () => {

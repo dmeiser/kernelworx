@@ -7,7 +7,7 @@ export interface ApolloLikeError extends Error {
   networkError?: Error | null;
 }
 
-function graphqlErrorsOf(error: ApolloLikeError): ReadonlyArray<GraphQLFormattedError> {
+export function graphqlErrorsOf(error: ApolloLikeError): ReadonlyArray<GraphQLFormattedError> {
   if (Array.isArray(error.errors) && error.errors.length > 0) {
     return error.errors;
   }
@@ -178,7 +178,15 @@ function getErrorDetails(error: ApolloLikeError | unknown): Record<string, unkno
 }
 
 const AUTHORIZED_SUBCODES: Record<string, ReadonlyArray<string>> = {
-  CONFLICT: ['OPERATION_TOO_LARGE', 'DUPLICATE_PAYMENT_METHOD_NAME', 'PAYMENT_METHOD_LIMIT_REACHED'],
+  CONFLICT: [
+    'OPERATION_TOO_LARGE',
+    'DUPLICATE_PAYMENT_METHOD_NAME',
+    'PAYMENT_METHOD_LIMIT_REACHED',
+    'ORDER_INDEX_INCOMPLETE',
+    'VERSION_MISMATCH',
+    'STALE_SALE_REVISION',
+    'WE_OWE_VERSION_STALE',
+  ],
   INVALID_INPUT: ['DUPLICATE_UNIT_METADATA'],
 };
 
@@ -323,6 +331,11 @@ export function formatCurrency(amount: number | null | undefined, currency = 'US
   }
 
   return currencyFormatterFor(currency).format(amount);
+}
+
+export function formatCents(cents: number): string {
+  const truncated = Math.trunc(cents);
+  return formatCurrency(truncated === 0 ? 0 : truncated / 100);
 }
 
 export function formatPhoneNumber(phone: string | undefined): string {

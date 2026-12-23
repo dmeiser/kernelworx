@@ -6,10 +6,12 @@ from boto3.dynamodb.conditions import Key
 
 from .dynamodb import tables
 from .errors import AppError, ErrorCode
+from .logging import get_logger
 from .pagination import query_all_items
 from .unit_models import GRANT_SK_PREFIX, grant_key, read_unit, unit_pk
 
 _NOT_FOUND = "Unit not found"
+logger = get_logger(__name__)
 
 
 def _as_item(value: Any) -> Optional[Dict[str, Any]]:
@@ -27,11 +29,24 @@ def is_unit_admin(account_id: str, unit_id: str) -> bool:
 
 def require_unit_admin(account_id: Optional[str], unit_id: str) -> Dict[str, Any]:
     if not account_id:
+        logger.warning("Unit authorization denied", reason="missing_account", unit_id=unit_id)
         raise AppError(ErrorCode.UNAUTHORIZED, "A signed-in account is required")
     if read_unit(unit_id) is None:
+        logger.warning(
+            "Unit authorization denied",
+            reason="unit_not_found",
+            account_id=account_id,
+            unit_id=unit_id,
+        )
         raise AppError(ErrorCode.NOT_FOUND, _NOT_FOUND)
     grant = read_grant(unit_id, account_id)
     if grant is None:
+        logger.warning(
+            "Unit authorization denied",
+            reason="missing_grant",
+            account_id=account_id,
+            unit_id=unit_id,
+        )
         raise AppError(ErrorCode.NOT_FOUND, _NOT_FOUND)
     return grant
 

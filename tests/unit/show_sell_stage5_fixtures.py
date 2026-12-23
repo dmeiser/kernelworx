@@ -969,14 +969,23 @@ def balance_row(inventory_table: Any, unit_campaign_id: str, product_id: str) ->
 
 def reconcile_ledger(inventory_table: Any, unit_campaign_id: str) -> None:
     sums: Dict[str, Dict[str, int]] = {}
-    for _kind, product, physical, _assigned, possession in ledger(inventory_table, unit_campaign_id):
-        totals = sums.setdefault(product, {"physical": 0, "possession": 0})
+    for _kind, product, physical, assigned, possession in ledger(inventory_table, unit_campaign_id):
+        totals = sums.setdefault(product, {"physical": 0, "assigned": 0, "possession": 0})
         totals["physical"] += physical
+        totals["assigned"] += assigned
         totals["possession"] += possession
     balances = campaign_balances(unit_campaign_id)
     assert sorted(sums) == sorted(product_suffix(product_id) for product_id in balances), (
         f"a product holds a balance no ledger reaches: {sorted(sums)} vs {sorted(balances)}"
     )
+    allocations_by_product: Dict[str, List[Dict[str, Any]]] = {}
+    for row in _paged(
+        tables.inventory,
+        KeyConditionExpression="pk = :pk",
+        ExpressionAttributeValues={":pk": inv.inventory_pk(unit_campaign_id)},
+    ):
+        if row.get("entityType") == inv.ALLOCATION_ENTITY_TYPE:
+            allocations_by_product.setdefault(product_suffix(row[inv.PRODUCT_ID_ATTRIBUTE]), []).append(row)
     for product, totals in sums.items():
         stored = next(balance for product_id, balance in balances.items() if product_suffix(product_id) == product)
         assert totals["physical"] == stored[inv.KERNEL_PHYSICAL_QTY], (
@@ -986,6 +995,10 @@ def reconcile_ledger(inventory_table: Any, unit_campaign_id: str) -> None:
         assert totals["possession"] == stored[inv.SOLD_IN_POSSESSION_QTY], (
             f"{product}: movements sum to {totals['possession']} in possession, "
             f"the row holds {stored[inv.SOLD_IN_POSSESSION_QTY]}"
+        )
+        assigned_open = inv.assigned_open_qty(allocations_by_product.get(product, ()))
+        assert totals["assigned"] == assigned_open, (
+            f"{product}: movements sum to {totals['assigned']} assigned, open allocations hold {assigned_open}"
         )
 
 

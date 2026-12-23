@@ -53,6 +53,15 @@ ALPHABET = string.ascii_letters + string.digits + "!@#$%^&*-_+="
 
 SECRETS_FILE = os.environ.get("QA_FIXTURE_SECRETS_FILE") or os.path.expanduser("~/.kernelworx/qa-fixture-secrets.json")
 
+USAGE = """\
+usage: uv run python scripts/qa_fixture.py <action>
+
+    status   read-only: fixture identities, group membership, leaked strays
+    up       create or refresh the fixture identities
+    down     plan, confirm, delete fixture rows + identities (--yes skips confirmation)
+    sweep    delete one acceptance lane's rows: --lane <kind>=<value> tokens, --yes required
+"""
+
 
 def cip() -> Any:
     return boto3.Session().client("cognito-idp", region_name=REGION)
@@ -975,7 +984,7 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
 def main(argv: list[str], out: TextIO = sys.stdout) -> int:
     action = argv[1] if len(argv) > 1 else "status"
     if action not in {"status", "up", "down", "sweep"}:
-        print(__doc__, file=out)
+        print(USAGE, file=out)
         return 2
     cognito = cip()
     if action == "status":

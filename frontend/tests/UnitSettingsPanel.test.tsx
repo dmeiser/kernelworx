@@ -84,7 +84,9 @@ describe('UnitSettingsPanel', () => {
             },
           },
         },
-        error: new GraphQLError('The Unit changed underneath this edit', { extensions: { code: 'CONFLICT' } }),
+        error: new GraphQLError('The Unit changed underneath this edit', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
     ];
     renderPanel(unit, onSaved, mocks);
@@ -278,7 +280,9 @@ describe('UnitSettingsPanel', () => {
             },
           },
         },
-        error: new GraphQLError('The Unit changed underneath this edit', { extensions: { code: 'CONFLICT' } }),
+        error: new GraphQLError('The Unit changed underneath this edit', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       {
         request: {

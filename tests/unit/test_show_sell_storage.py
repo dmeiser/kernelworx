@@ -31,37 +31,33 @@ TABLE_SPECS: dict[str, dict] = {
         "indexes": {
             "unitId-createdAt-index": {"unitId": "HASH", "createdAt": "RANGE"},
             "campaignId-index": {"campaignId": "HASH"},
-            "profileId-unitCampaignId-index": {"profileId": "HASH", "unitCampaignId": "RANGE"},
             "catalogId-index": {"catalogId": "HASH"},
         },
-        "attributes": {"pk", "sk", "unitId", "createdAt", "campaignId", "profileId", "unitCampaignId", "catalogId"},
+        "attributes": {"pk", "sk", "unitId", "createdAt", "campaignId", "catalogId"},
     },
     "inventory": {
         "aws_suffix": "inventory",
         "indexes": {
             "showAndSellId-index": {"showAndSellId": "HASH"},
             "profileId-unitCampaignId-index": {"profileId": "HASH", "unitCampaignId": "RANGE"},
-            "movementType-occurredAt-index": {"movementType": "HASH", "occurredAt": "RANGE"},
+            "unitCampaignId-occurredAt-index": {"unitCampaignId": "HASH", "occurredAt": "RANGE"},
         },
-        "attributes": {"pk", "sk", "showAndSellId", "profileId", "unitCampaignId", "movementType", "occurredAt"},
+        "attributes": {"pk", "sk", "showAndSellId", "profileId", "unitCampaignId", "occurredAt"},
     },
     "order_fulfillments": {
         "aws_suffix": "order-fulfillments",
-        "indexes": {
-            "campaignId-createdAt-index": {"campaignId": "HASH", "createdAt": "RANGE"},
-        },
-        "attributes": {"pk", "sk", "campaignId", "createdAt"},
+        "indexes": {},
+        "attributes": {"pk", "sk"},
     },
     "show_and_sells": {
         "aws_suffix": "show-and-sells",
         "indexes": {
             "unitCampaignId-startAt-index": {"unitCampaignId": "HASH", "startAt": "RANGE"},
-            "saleId-index": {"saleId": "HASH"},
             "weOweId-index": {"weOweId": "HASH"},
             "campaignId-status-index": {"campaignId": "HASH", "status": "RANGE"},
             "unitCampaignId-status-index": {"unitCampaignId": "HASH", "status": "RANGE"},
         },
-        "attributes": {"pk", "sk", "unitCampaignId", "startAt", "saleId", "weOweId", "campaignId", "status"},
+        "attributes": {"pk", "sk", "unitCampaignId", "startAt", "weOweId", "campaignId", "status"},
     },
 }
 
@@ -173,6 +169,26 @@ class TestShowSellTables:
         (ttl,) = table["ttl"]
         assert ttl["attribute_name"] == "expiresAtEpoch"
         assert ttl["enabled"] is True
+
+
+class TestDroppedCoreTableIndexes:
+    def test_profiles_drops_unused_unit_type_number_index(self, dynamodb_tables: dict) -> None:
+        table = dynamodb_tables["profiles"]
+        gsi_names = {g["name"] for g in table.get("global_secondary_index", [])}
+        assert "profileId-index" in gsi_names
+        assert "unitType-unitNumber-index" not in gsi_names
+        attrs = {a["name"] for a in table.get("attribute", [])}
+        assert "unitType" not in attrs
+        assert "unitNumber" not in attrs
+
+    def test_campaigns_drops_unused_unit_campaign_key_index(self, dynamodb_tables: dict) -> None:
+        table = dynamodb_tables["campaigns"]
+        gsi_names = {g["name"] for g in table.get("global_secondary_index", [])}
+        assert {"campaignId-index", "catalogId-index", "profileId-createdAt-index"} == gsi_names
+        assert "unitCampaignKey-index" not in gsi_names
+        attrs = {a["name"] for a in table.get("attribute", [])}
+        assert "unitCampaignKey" not in attrs
+        assert "createdAt" in attrs
 
 
 class TestKeyNamespaceDocumentation:

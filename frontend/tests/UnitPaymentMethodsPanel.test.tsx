@@ -1,7 +1,10 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ApolloClient, ApolloLink, InMemoryCache } from '@apollo/client';
+import { ApolloProvider } from '@apollo/client/react';
+import { MockLink } from '@apollo/client/testing';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { GraphQLError } from 'graphql';
 import {
@@ -24,8 +27,12 @@ const WISE = 'PM#wise';
 
 const QR_KEY = 'payment-qr-codes/units/pack-3149/PM#wise/8f2a4c1e.png';
 const SIGNED_URL = 'https://kernelworx-exports-ue1-dev.s3.amazonaws.com/payment-qr-codes/units/pack-3149?X-Amz-Signature=abc';
+const SIGNED_URL_FRESH = 'https://kernelworx-exports-ue1-dev.s3.amazonaws.com/payment-qr-codes/units/pack-3149?X-Amz-Signature=def';
+const EXPIRED_QR_COPY = 'The QR image link has expired. Close this dialog and open it again.';
 const STALE_COPY = 'This payment method changed while you were working. The list has been reloaded — check it and try again.';
 const RACE_SENTENCE = 'The resource changed underneath this request. Re-read and try again.';
+
+const liveExpiresAt = () => new Date(Date.now() + 5 * 60_000).toISOString();
 
 let keySequence = 0;
 
@@ -92,6 +99,29 @@ function renderPanel(mocks: unknown[]) {
       <UnitPaymentMethodsPanel unit={unitFixture()} />
     </MockedProvider>,
   );
+}
+
+function renderPanelWithCache(mocks: unknown[]): { operations: string[]; cache: InMemoryCache } {
+  const operations: string[] = [];
+  const recordingLink = new ApolloLink((operation, forward) => {
+    operations.push(operation.operationName ?? 'anonymous');
+    return forward(operation);
+  });
+  const cache = new InMemoryCache();
+  const client = new ApolloClient({
+    link: recordingLink.concat(new MockLink(mocks as never)),
+    cache,
+  });
+  render(
+    <ApolloProvider client={client}>
+      <UnitPaymentMethodsPanel unit={unitFixture()} />
+    </ApolloProvider>,
+  );
+  return { operations, cache };
+}
+
+function renderPanelRecording(mocks: unknown[]): string[] {
+  return renderPanelWithCache(mocks).operations;
 }
 
 async function rowControls(paymentMethodId: string) {
@@ -231,7 +261,9 @@ describe('UnitPaymentMethodsPanel', () => {
             },
           },
         },
-        error: refused('CONFLICT', RACE_SENTENCE),
+        error: new GraphQLError(RACE_SENTENCE, {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       listRead([customMethod({ displayName: 'Wise Pay', version: 4 })], false, 2),
     ]);
@@ -289,7 +321,9 @@ describe('UnitPaymentMethodsPanel', () => {
             },
           },
         },
-        error: refused('CONFLICT', RACE_SENTENCE),
+        error: new GraphQLError(RACE_SENTENCE, {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       listRead([], false, 2),
     ]);
@@ -327,7 +361,7 @@ describe('UnitPaymentMethodsPanel', () => {
             unitPaymentMethodQrDownloadUrl: {
               __typename: 'UnitPaymentMethodQrDownload',
               downloadUrl: SIGNED_URL,
-              expiresAt: '2026-02-06T15:05:00Z',
+              expiresAt: liveExpiresAt(),
             },
           },
         },
@@ -341,6 +375,142 @@ describe('UnitPaymentMethodsPanel', () => {
     expect(image).toHaveAttribute('src', SIGNED_URL);
     expect(within(dialog).getByTestId('save-qr-file')).toHaveTextContent('Save image');
     expect(within(dialog).queryByTestId('qr-download-link')).not.toBeInTheDocument();
+  });
+
+  it('re-opening the QR preview bypasses Apollo cache and never stores presigned URLs', async () => {
+    const user = userEvent.setup();
+    const { operations, cache } = renderPanelWithCache([
+      listRead([customMethod({ qrCodeS3Key: QR_KEY })]),
+      {
+        request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
+        result: {
+          data: {
+            unitPaymentMethodQrDownloadUrl: {
+              __typename: 'UnitPaymentMethodQrDownload',
+              downloadUrl: SIGNED_URL,
+              expiresAt: liveExpiresAt(),
+            },
+          },
+        },
+      },
+      {
+        request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
+        result: {
+          data: {
+            unitPaymentMethodQrDownloadUrl: {
+              __typename: 'UnitPaymentMethodQrDownload',
+              downloadUrl: SIGNED_URL_FRESH,
+              expiresAt: liveExpiresAt(),
+            },
+          },
+        },
+      },
+    ]);
+
+    await user.click(await screen.findByTestId(`view-qr-${WISE}`));
+    const firstDialog = await screen.findByRole('dialog');
+    expect(await within(firstDialog).findByAltText('QR code for Wise')).toHaveAttribute('src', SIGNED_URL);
+
+    await user.click(within(firstDialog).getByTestId('close-qr-preview'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(await screen.findByTestId(`view-qr-${WISE}`));
+    const secondDialog = await screen.findByRole('dialog');
+    expect(await within(secondDialog).findByAltText('QR code for Wise')).toHaveAttribute('src', SIGNED_URL_FRESH);
+
+    expect(operations.filter((name) => name === 'UnitPaymentMethodQrDownloadUrl')).toHaveLength(2);
+    const snapshot = JSON.stringify(cache.extract());
+    expect(snapshot).not.toContain('X-Amz-Signature');
+    expect(snapshot).not.toContain('unitPaymentMethodQrDownloadUrl');
+  });
+
+  it('rejects an expired QR download URL without displaying or offering to save it', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      listRead([customMethod({ qrCodeS3Key: QR_KEY })]),
+      {
+        request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
+        result: {
+          data: {
+            unitPaymentMethodQrDownloadUrl: {
+              __typename: 'UnitPaymentMethodQrDownload',
+              downloadUrl: SIGNED_URL,
+              expiresAt: new Date(Date.now() - 60_000).toISOString(),
+            },
+          },
+        },
+      },
+    ]);
+
+    await user.click(await screen.findByTestId(`view-qr-${WISE}`));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(EXPIRED_QR_COPY);
+    expect(within(dialog).queryByRole('img')).not.toBeInTheDocument();
+    expect(within(dialog).queryByTestId('save-qr-file')).not.toBeInTheDocument();
+  });
+
+  it('rejects a QR download URL with an unreadable expiry timestamp', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      listRead([customMethod({ qrCodeS3Key: QR_KEY })]),
+      {
+        request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
+        result: {
+          data: {
+            unitPaymentMethodQrDownloadUrl: {
+              __typename: 'UnitPaymentMethodQrDownload',
+              downloadUrl: SIGNED_URL,
+              expiresAt: 'not-a-timestamp',
+            },
+          },
+        },
+      },
+    ]);
+
+    await user.click(await screen.findByTestId(`view-qr-${WISE}`));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(EXPIRED_QR_COPY);
+    expect(within(dialog).queryByRole('img')).not.toBeInTheDocument();
+    expect(within(dialog).queryByTestId('save-qr-file')).not.toBeInTheDocument();
+  });
+
+  it('refuses to reuse a previewed QR download URL once it has expired before saving', async () => {
+    const fetchSave = vi.fn();
+    vi.stubGlobal('fetch', fetchSave);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-22T12:00:00Z'));
+      const user = userEvent.setup();
+      renderPanel([
+        listRead([customMethod({ qrCodeS3Key: QR_KEY })]),
+        {
+          request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
+          result: {
+            data: {
+              unitPaymentMethodQrDownloadUrl: {
+                __typename: 'UnitPaymentMethodQrDownload',
+                downloadUrl: SIGNED_URL,
+                expiresAt: '2026-12-22T12:05:00Z',
+              },
+            },
+          },
+        },
+      ]);
+
+      await user.click(await screen.findByTestId(`view-qr-${WISE}`));
+      const dialog = await screen.findByRole('dialog');
+      expect(await within(dialog).findByAltText('QR code for Wise')).toHaveAttribute('src', SIGNED_URL);
+
+      vi.setSystemTime(new Date('2026-12-22T12:05:01Z'));
+      await user.click(within(dialog).getByTestId('save-qr-file'));
+
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(EXPIRED_QR_COPY);
+      expect(fetchSave).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('saving the QR image fetches the bytes and hands over a file, without leaving the screen', async () => {
@@ -366,7 +536,7 @@ describe('UnitPaymentMethodsPanel', () => {
             unitPaymentMethodQrDownloadUrl: {
               __typename: 'UnitPaymentMethodQrDownload',
               downloadUrl: SIGNED_URL,
-              expiresAt: '2026-02-06T15:05:00Z',
+              expiresAt: liveExpiresAt(),
             },
           },
         },
@@ -378,7 +548,11 @@ describe('UnitPaymentMethodsPanel', () => {
     await user.click(await within(dialog).findByTestId('save-qr-file'));
 
     await waitFor(() => expect(saved).toHaveLength(1));
-    expect(fetchSave).toHaveBeenCalledWith(SIGNED_URL);
+    expect(fetchSave).toHaveBeenCalledWith(SIGNED_URL, {
+      credentials: 'omit',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+    });
     expect(saved[0]).toEqual({ download: '8f2a4c1e.png', href: 'blob:kernelworx/qr-file' });
     expect(objectUrl.mock.calls[0][0]).toBeInstanceOf(Blob);
     expect((objectUrl.mock.calls[0][0] as Blob).size).toBe(bytes.length);
@@ -402,7 +576,7 @@ describe('UnitPaymentMethodsPanel', () => {
             unitPaymentMethodQrDownloadUrl: {
               __typename: 'UnitPaymentMethodQrDownload',
               downloadUrl: SIGNED_URL,
-              expiresAt: '2026-02-06T15:05:00Z',
+              expiresAt: liveExpiresAt(),
             },
           },
         },
@@ -415,6 +589,38 @@ describe('UnitPaymentMethodsPanel', () => {
 
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('The image could not be saved: storage answered 403');
     expect(within(dialog).getByAltText('QR code for Wise')).toBeInTheDocument();
+  });
+
+  it('refuses to download a QR image from a non-HTTPS URL', async () => {
+    const user = userEvent.setup();
+    const fetchSave = vi.fn();
+    vi.stubGlobal('fetch', fetchSave);
+    const insecureUrl = 'http://kernelworx-exports-ue1-dev.s3.amazonaws.com/payment-qr-codes/qr.png';
+
+    renderPanel([
+      listRead([customMethod({ qrCodeS3Key: QR_KEY })]),
+      {
+        request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
+        result: {
+          data: {
+            unitPaymentMethodQrDownloadUrl: {
+              __typename: 'UnitPaymentMethodQrDownload',
+              downloadUrl: insecureUrl,
+              expiresAt: liveExpiresAt(),
+            },
+          },
+        },
+      },
+    ]);
+
+    await user.click(await screen.findByTestId(`view-qr-${WISE}`));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(await within(dialog).findByTestId('save-qr-file'));
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'The image could not be saved: Download URL must use HTTPS.',
+    );
+    expect(fetchSave).not.toHaveBeenCalled();
   });
 
   it('a download the browser refuses still revokes the object URL holding the QR bytes', async () => {
@@ -436,7 +642,7 @@ describe('UnitPaymentMethodsPanel', () => {
             unitPaymentMethodQrDownloadUrl: {
               __typename: 'UnitPaymentMethodQrDownload',
               downloadUrl: SIGNED_URL,
-              expiresAt: '2026-02-06T15:05:00Z',
+              expiresAt: liveExpiresAt(),
             },
           },
         },
@@ -529,9 +735,46 @@ describe('UnitPaymentMethodsPanel', () => {
     expect(await screen.findByTestId(`view-qr-${WISE}`)).toBeInTheDocument();
     expect(screen.getByTestId(`qr-${WISE}`)).toHaveTextContent('Replace QR');
     expect(fetchPost.mock.calls[0][0]).toBe('https://kernelworx-exports-ue1-dev.s3.amazonaws.com');
-    const form = (fetchPost.mock.calls[0][1] as RequestInit).body as FormData;
+    const init = fetchPost.mock.calls[0][1] as RequestInit;
+    expect(init.credentials).toBe('omit');
+    expect(init.cache).toBe('no-store');
+    expect(init.referrerPolicy).toBe('no-referrer');
+    const form = init.body as FormData;
     expect([...form.keys()].pop()).toBe('file');
     expect(form.get('key')).toBe(QR_KEY);
+  });
+
+  it('refuses a QR upload target with a non-HTTPS URL before calling fetch or confirm', async () => {
+    const user = userEvent.setup();
+    const fetchPost = vi.fn();
+    vi.stubGlobal('fetch', fetchPost);
+    renderPanel([
+      listRead([customMethod({ version: 3 })]),
+      uploadAsk(`{"key":"${QR_KEY}"}`, undefined, 'test-idem-1', 'http://kernelworx-exports-ue1-dev.s3.amazonaws.com'),
+    ]);
+
+    await user.click(await screen.findByTestId(`qr-${WISE}`));
+    await chooseAndUpload(user);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Upload URL must use HTTPS.');
+    expect(fetchPost).not.toHaveBeenCalled();
+  });
+
+  it('refuses a QR upload target with non-string fields before calling fetch or confirm', async () => {
+    const user = userEvent.setup();
+    const fetchPost = vi.fn();
+    vi.stubGlobal('fetch', fetchPost);
+    renderPanel([listRead([customMethod({ version: 3 })]), uploadAsk(`{"key":"${QR_KEY}","bad":123}`)]);
+
+    await user.click(await screen.findByTestId(`qr-${WISE}`));
+    await chooseAndUpload(user);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Upload fields must be a plain object with string values.',
+    );
+    expect(fetchPost).not.toHaveBeenCalled();
   });
 
   it('declares the SHA-256 of the bytes it posts, which is what the confirm step proves', async () => {
@@ -721,7 +964,9 @@ describe('UnitPaymentMethodsPanel', () => {
       listRead([customMethod({ qrCodeS3Key: QR_KEY })]),
       {
         request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
-        error: refused('CONFLICT', RACE_SENTENCE),
+        error: new GraphQLError(RACE_SENTENCE, {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
     ]);
 
@@ -798,7 +1043,16 @@ describe('UnitPaymentMethodsPanel', () => {
   it('a confirm that finds a newer row says it changed, with the file still in the dialog', async () => {
     const user = userEvent.setup();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
-    renderPanel([listRead([customMethod({ version: 3 })]), uploadAsk(`{"key":"${QR_KEY}"}`), uploadConfirmRefused('CONFLICT', RACE_SENTENCE)]);
+    renderPanel([
+      listRead([customMethod({ version: 3 })]),
+      uploadAsk(`{"key":"${QR_KEY}"}`),
+      {
+        ...uploadConfirmRefused('CONFLICT', RACE_SENTENCE),
+        error: new GraphQLError(RACE_SENTENCE, {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
+      },
+    ]);
 
     await user.click(await screen.findByTestId(`qr-${WISE}`));
     await chooseAndUpload(user);
@@ -858,7 +1112,81 @@ describe('UnitPaymentMethodsPanel', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('Enter in the name field saves the name exactly as the dialog button does', async () => {
+  it('a second confirm click, Enter, or programmatic submit during a pending name save fires no duplicate write', async () => {
+    const user = userEvent.setup();
+    const operations = renderPanelRecording([
+      listRead([]),
+      {
+        request: {
+          query: CREATE_UNIT_PAYMENT_METHOD,
+          variables: {
+            input: { unitId: UNIT_ID, displayName: 'Wise', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        result: { data: { createUnitPaymentMethod: customMethod() } },
+        delay: Infinity,
+      },
+    ]);
+
+    await user.click(await screen.findByTestId('create-payment-method'));
+    await typeInto('method-name-field', 'Wise', user);
+    await user.click(screen.getByRole('button', { name: 'Add method' }));
+
+    const working = await screen.findByRole('button', { name: /Working/i });
+    expect(working).toBeDisabled();
+    const form = screen.getByRole('dialog').querySelector('form');
+    if (!form) throw new Error('Expected NameFormDialog to render inside a <form>');
+
+    fireEvent.click(working);
+    fireEvent.submit(form);
+    await user.keyboard('{Enter}');
+
+    expect(operations.filter((name) => name === 'CreateUnitPaymentMethod')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /Working/i })).toBeDisabled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('a second Enter, click, or programmatic submit during a pending rename fires no duplicate write', async () => {
+    const user = userEvent.setup();
+    const operations = renderPanelRecording([
+      listRead([customMethod({ version: 2 })]),
+      {
+        request: {
+          query: UPDATE_UNIT_PAYMENT_METHOD,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              paymentMethodId: WISE,
+              displayName: 'Wise Pay',
+              version: { expectedVersion: 2 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { updateUnitPaymentMethod: customMethod({ displayName: 'Wise Pay', version: 3 }) } },
+        delay: Infinity,
+      },
+    ]);
+
+    await user.click(await screen.findByTestId(`rename-${WISE}`));
+    await clearAndType('method-name-field', 'Wise Pay', user);
+    await user.keyboard('{Enter}');
+
+    const working = await screen.findByRole('button', { name: /Working/i });
+    expect(working).toBeDisabled();
+    const form = screen.getByRole('dialog').querySelector('form');
+    if (!form) throw new Error('Expected NameFormDialog to render inside a <form>');
+
+    fireEvent.click(working);
+    fireEvent.submit(form);
+    await user.keyboard('{Enter}');
+
+    expect(operations.filter((name) => name === 'UpdateUnitPaymentMethod')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /Working/i })).toBeDisabled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('Enter in the name field saves the name through the pending guard, exactly as the dialog button does', async () => {
     const user = userEvent.setup();
     renderPanel([
       listRead([]),
@@ -898,7 +1226,16 @@ describe('UnitPaymentMethodsPanel', () => {
             },
           },
         },
-        result: refused_by_the_api('CONFLICT', RACE_SENTENCE),
+        result: {
+          data: null,
+          errors: [
+            {
+              message: RACE_SENTENCE,
+              errorType: 'CONFLICT',
+              errorInfo: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+            },
+          ],
+        },
       },
       listRead([customMethod({ version: 3, isActive: false })], false, 2),
     ]);
@@ -955,7 +1292,16 @@ describe('UnitPaymentMethodsPanel', () => {
             },
           },
         },
-        result: refused_by_the_api('CONFLICT', RACE_SENTENCE),
+        result: {
+          data: null,
+          errors: [
+            {
+              message: RACE_SENTENCE,
+              errorType: 'CONFLICT',
+              errorInfo: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+            },
+          ],
+        },
       },
       listRead([customMethod({ version: 5 })]),
       uploadAsk(`{"key":"${QR_KEY}"}`, undefined, 'test-idem-3'),
@@ -990,13 +1336,18 @@ describe('UnitPaymentMethodsPanel', () => {
   });
 });
 
-function uploadAsk(fields: unknown, target: unknown = undefined, idempotencyKey = 'test-idem-1') {
+function uploadAsk(
+  fields: unknown,
+  target: unknown = undefined,
+  idempotencyKey = 'test-idem-1',
+  uploadUrl = 'https://kernelworx-exports-ue1-dev.s3.amazonaws.com',
+) {
   const info =
     target === null
       ? null
       : {
           __typename: 'S3UploadInfo',
-          uploadUrl: 'https://kernelworx-exports-ue1-dev.s3.amazonaws.com',
+          uploadUrl,
           fields,
           s3Key: QR_KEY,
         };

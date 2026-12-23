@@ -1,3 +1,5 @@
+import { util } from '@aws-appsync/utils';
+
 export function validatePhone(phone) {
     if (typeof phone !== 'string' || !phone.trim()) {
         return { valid: false, error: 'Phone number is required when provided' };
@@ -38,4 +40,12 @@ export function validateAddress(address) {
         return { valid: false, error: 'ZIP code must be 5 or 9 digits' };
     }
     return { valid: true };
+}
+
+export function validateOrderDate(orderDate) {
+    if (!orderDate || typeof orderDate !== 'string' || !orderDate.trim()) {
+        util.error('Order date is required', 'INVALID_INPUT');
+        return false;
+    }
+    return true;
 }

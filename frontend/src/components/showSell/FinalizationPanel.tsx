@@ -756,7 +756,7 @@ const ReturnRow: React.FC<{
         onChange={(input) => onDraft(line.productId, { ...draft, actual: input.target.value })}
         inputProps={{
           'data-testid': `return-actual-${line.productId}`,
-          'aria-label': `Boxes actually returned for ${line.productId}`,
+          'aria-label': `Units actually returned for ${line.productId}`,
         }}
         sx={{ width: 90 }}
       />
@@ -789,7 +789,7 @@ const CashForm: React.FC<{
       </Typography>
       <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap alignItems="center">
         <Typography data-testid="cash-expected">
-          Expected from payment snapshots: {centsLabel(expectedCents)}
+          Expected cash from sales: {centsLabel(expectedCents)}
         </Typography>
         <Typography data-testid="cash-discrepancy">Counted differs by {centsLabel(discrepancyCents)}</Typography>
       </Stack>
@@ -1113,7 +1113,7 @@ const VersionDetailCard: React.FC<{ event: Event; selected: string | null; timez
   if (selected === null) {
     return (
       <Typography color="text.secondary" data-testid="history-prompt">
-        Choose a version to read exactly what that approval recorded: the pool, the cash reconciliation, and who acted.
+        Choose a version to read exactly what that approval recorded: the pool, the cash count, and who acted.
       </Typography>
     );
   }

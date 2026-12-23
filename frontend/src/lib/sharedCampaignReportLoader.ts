@@ -1,6 +1,6 @@
 import type { ApolloClient } from '@apollo/client';
 import { LIST_CAMPAIGNS_BY_PROFILE, LIST_ORDERS_BY_CAMPAIGN } from './graphql';
-import { legacyConnectionFetcher, type LegacyConnectionRead } from './legacyConnection';
+import { tokenConnectionFetcher, type TokenConnectionRead } from './tokenConnection';
 import {
   loadReportDataset,
   mapBounded,
@@ -9,9 +9,9 @@ import {
   type ReportPageFetcher,
   type ReportProgress,
 } from './reportLoader';
-import type { LegacyScout } from './legacyScoutDiscovery';
+import type { SharedCampaignScout } from './sharedCampaignScoutDiscovery';
 
-export interface LegacyUnitScope {
+export interface SharedCampaignUnitScope {
   unitType: string;
   unitNumber: number;
   city: string;
@@ -21,7 +21,7 @@ export interface LegacyUnitScope {
   catalogId: string;
 }
 
-export interface LegacyCampaignRow {
+export interface SharedCampaignRow {
   campaignId: string;
   profileId: string;
   campaignName: string;
@@ -37,14 +37,14 @@ export interface LegacyCampaignRow {
   endDate?: string | null;
 }
 
-export interface LegacyAddress {
+export interface SharedCampaignAddress {
   street?: string | null;
   city?: string | null;
   state?: string | null;
   zipCode?: string | null;
 }
 
-export interface LegacyLineItemRow {
+export interface SharedCampaignLineItemRow {
   productId?: string | null;
   productName?: string | null;
   quantity?: number | null;
@@ -52,37 +52,37 @@ export interface LegacyLineItemRow {
   subtotal?: number | null;
 }
 
-export interface LegacyOrderRow {
+export interface SharedCampaignOrderRow {
   orderId?: string | null;
   profileId?: string | null;
   campaignId?: string | null;
   customerName?: string | null;
   customerPhone?: string | null;
-  customerAddress?: LegacyAddress | null;
+  customerAddress?: SharedCampaignAddress | null;
   orderDate?: string | null;
   paymentMethod?: string | null;
   notes?: string | null;
   status?: string | null;
   totalAmount?: number | null;
-  lineItems?: readonly (LegacyLineItemRow | null)[] | null;
+  lineItems?: readonly (SharedCampaignLineItemRow | null)[] | null;
 }
 
-export interface LegacyOrder {
+export interface SharedCampaignOrder {
   orderId: string;
   profileId: string;
   campaignId: string;
   customerName: string;
   customerPhone: string | null;
-  customerAddress: LegacyAddress | null;
+  customerAddress: SharedCampaignAddress | null;
   orderDate: string;
   paymentMethod: string;
   notes: string | null;
   status: string | null;
   totalCents: number;
-  lineItems: LegacyLine[];
+  lineItems: SharedCampaignLine[];
 }
 
-export interface LegacyLine {
+export interface SharedCampaignLine {
   productId: string;
   productName: string;
   quantity: number;
@@ -90,13 +90,13 @@ export interface LegacyLine {
   subtotalCents: number;
 }
 
-export class LegacyIncompleteRowError extends Error {
+export class SharedCampaignIncompleteRowError extends Error {
   readonly where: string;
   readonly missing: string;
 
   constructor(where: string, missing: string) {
     super(`An incomplete row stopped this report: ${where} has no ${missing}.`);
-    this.name = 'LegacyIncompleteRowError';
+    this.name = 'SharedCampaignIncompleteRowError';
     this.where = where;
     this.missing = missing;
   }
@@ -116,17 +116,17 @@ export function unitCampaignKeyOf(parts: {
   return `${unitType}#${unitNumber}#${city}#${state}#${campaignName}#${campaignYear ?? ''}`;
 }
 
-export function campaignMatchesScope(campaign: LegacyCampaignRow, scope: LegacyUnitScope): boolean {
+export function campaignMatchesScope(campaign: SharedCampaignRow, scope: SharedCampaignUnitScope): boolean {
   const key = unitCampaignKeyOf(campaign);
   return key !== null && key === unitCampaignKeyOf(scope) && campaign.catalogId === scope.catalogId;
 }
 
-function isActive(campaign: LegacyCampaignRow): boolean {
+function isActive(campaign: SharedCampaignRow): boolean {
   return campaign.isActive === true;
 }
 
-export interface LegacyScopeOption {
-  scope: LegacyUnitScope;
+export interface SharedCampaignScopeOption {
+  scope: SharedCampaignUnitScope;
   campaignName: string;
   campaignYear: number;
   unitType: string;
@@ -136,8 +136,8 @@ export interface LegacyScopeOption {
   campaignCount: number;
 }
 
-export function selectableLegacyScopes(campaigns: readonly LegacyCampaignRow[]): LegacyScopeOption[] {
-  const byScope = new Map<string, LegacyScopeOption>();
+export function selectableSharedCampaignScopes(campaigns: readonly SharedCampaignRow[]): SharedCampaignScopeOption[] {
+  const byScope = new Map<string, SharedCampaignScopeOption>();
   for (const campaign of campaigns) {
     if (!isActive(campaign)) continue;
     const key = unitCampaignKeyOf(campaign);
@@ -150,7 +150,7 @@ export function selectableLegacyScopes(campaigns: readonly LegacyCampaignRow[]):
   return [...byScope.values()];
 }
 
-function scopeOptionOf(campaign: LegacyCampaignRow): LegacyScopeOption {
+function scopeOptionOf(campaign: SharedCampaignRow): SharedCampaignScopeOption {
   return {
     scope: {
       unitType: String(campaign.unitType),
@@ -187,23 +187,23 @@ export function toCents(value: number): number {
 
 function centsOf(value: number | null | undefined, where: string, field: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new LegacyIncompleteRowError(where, field);
+    throw new SharedCampaignIncompleteRowError(where, field);
   }
   return toCents(value);
 }
 
 const ORDER_TEXT_FIELDS = ['orderId', 'profileId', 'campaignId', 'customerName', 'orderDate', 'paymentMethod'] as const;
 
-function missingOrderField(order: LegacyOrderRow): string | null {
+function missingOrderField(order: SharedCampaignOrderRow): string | null {
   for (const field of ORDER_TEXT_FIELDS) {
     if (typeof order[field] !== 'string' || order[field] === '') return field;
   }
   return null;
 }
 
-function lineItemOf(item: LegacyLineItemRow | null, orderId: string, index: number): LegacyLine {
+function lineItemOf(item: SharedCampaignLineItemRow | null, orderId: string, index: number): SharedCampaignLine {
   const where = `Order ${orderId} line ${index + 1}`;
-  if (item === null) throw new LegacyIncompleteRowError(where, 'line item');
+  if (item === null) throw new SharedCampaignIncompleteRowError(where, 'line item');
   const productName = requiredText(item.productName, where, 'productName');
   const quantity = requiredNumber(item.quantity, where, 'quantity');
   return {
@@ -216,20 +216,20 @@ function lineItemOf(item: LegacyLineItemRow | null, orderId: string, index: numb
 }
 
 function requiredText(value: string | null | undefined, where: string, field: string): string {
-  if (typeof value !== 'string' || value === '') throw new LegacyIncompleteRowError(where, field);
+  if (typeof value !== 'string' || value === '') throw new SharedCampaignIncompleteRowError(where, field);
   return value;
 }
 
 function requiredNumber(value: number | null | undefined, where: string, field: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) throw new LegacyIncompleteRowError(where, field);
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new SharedCampaignIncompleteRowError(where, field);
   return value;
 }
 
-export function normalizeLegacyOrder(order: LegacyOrderRow): LegacyOrder {
+export function normalizeSharedCampaignOrder(order: SharedCampaignOrderRow): SharedCampaignOrder {
   const missing = missingOrderField(order);
-  if (missing !== null) throw new LegacyIncompleteRowError('An Order', missing);
+  if (missing !== null) throw new SharedCampaignIncompleteRowError('An Order', missing);
   if (!Array.isArray(order.lineItems)) {
-    throw new LegacyIncompleteRowError(`Order ${String(order.orderId)}`, 'line items');
+    throw new SharedCampaignIncompleteRowError(`Order ${String(order.orderId)}`, 'line items');
   }
   const orderId = String(order.orderId);
   const where = `Order ${orderId}`;
@@ -241,7 +241,7 @@ export function normalizeLegacyOrder(order: LegacyOrderRow): LegacyOrder {
   };
 }
 
-function identityFieldsOf(order: LegacyOrderRow): Omit<LegacyOrder, 'orderId' | 'totalCents' | 'lineItems'> {
+function identityFieldsOf(order: SharedCampaignOrderRow): Omit<SharedCampaignOrder, 'orderId' | 'totalCents' | 'lineItems'> {
   return {
     profileId: String(order.profileId),
     campaignId: String(order.campaignId),
@@ -276,31 +276,31 @@ class WalkCounters {
   }
 }
 
-export type LegacyAccessRecheck = (profileIds: readonly string[], signal?: AbortSignal) => Promise<ReadonlySet<string>>;
+export type SharedCampaignAccessRecheck = (profileIds: readonly string[], signal?: AbortSignal) => Promise<ReadonlySet<string>>;
 
-export class LegacyAccessRecheckMissingError extends Error {
+export class SharedCampaignAccessRecheckMissingError extends Error {
   constructor(where: string) {
     super(`${where} cannot publish rows without re-reading access: pass 'revalidateAccess'.`);
-    this.name = 'LegacyAccessRecheckMissingError';
+    this.name = 'SharedCampaignAccessRecheckMissingError';
   }
 }
 
-export class LegacyAccessRevokedError extends Error {
+export class SharedCampaignAccessRevokedError extends Error {
   readonly revokedProfileIds: readonly string[];
   readonly extensions = { code: 'FORBIDDEN' };
 
   constructor(revokedProfileIds: readonly string[]) {
     super(`Access to ${revokedProfileIds.join(', ')} changed while this report was loading; nothing was published.`);
-    this.name = 'LegacyAccessRevokedError';
+    this.name = 'SharedCampaignAccessRevokedError';
     this.revokedProfileIds = revokedProfileIds;
   }
 }
 
-export interface LegacyLoadOptions {
+export interface SharedCampaignLoadOptions {
   limit?: number;
   signal?: AbortSignal;
   onProgress?: (progress: ReportProgress) => void;
-  revalidateAccess: LegacyAccessRecheck;
+  revalidateAccess: SharedCampaignAccessRecheck;
 }
 
 function refuseCancelled(signal?: AbortSignal): void {
@@ -309,31 +309,31 @@ function refuseCancelled(signal?: AbortSignal): void {
 
 async function requireStillReadable(
   profileIds: readonly string[],
-  recheck: LegacyAccessRecheck | undefined,
+  recheck: SharedCampaignAccessRecheck | undefined,
   where: string,
   signal?: AbortSignal,
 ): Promise<void> {
   refuseCancelled(signal);
   if (profileIds.length === 0) return;
-  if (recheck === undefined) throw new LegacyAccessRecheckMissingError(where);
+  if (recheck === undefined) throw new SharedCampaignAccessRecheckMissingError(where);
   const stillReadable = await recheck(profileIds, signal);
   const revoked = profileIds.filter((profileId) => !stillReadable.has(profileId));
-  if (revoked.length > 0) throw new LegacyAccessRevokedError(revoked);
+  if (revoked.length > 0) throw new SharedCampaignAccessRevokedError(revoked);
 }
 
-export interface LegacyCampaignDataset {
-  campaigns: LegacyCampaignRow[];
-  inScope: LegacyCampaignRow[];
+export interface SharedCampaignDataset {
+  campaigns: SharedCampaignRow[];
+  inScope: SharedCampaignRow[];
   source: { scouts: number; campaignRows: number; pages: number };
 }
 
-export async function loadLegacyCampaigns(
-  scouts: readonly LegacyScout[],
-  campaignFetcher: (profileId: string) => ReportPageFetcher<LegacyCampaignRow>,
-  scope: LegacyUnitScope,
-  options: LegacyLoadOptions,
-): Promise<LegacyCampaignDataset> {
-  const { limit, signal, onProgress, revalidateAccess } = options ?? ({} as Partial<LegacyLoadOptions>);
+export async function loadSharedCampaigns(
+  scouts: readonly SharedCampaignScout[],
+  campaignFetcher: (profileId: string) => ReportPageFetcher<SharedCampaignRow>,
+  scope: SharedCampaignUnitScope,
+  options: SharedCampaignLoadOptions,
+): Promise<SharedCampaignDataset> {
+  const { limit, signal, onProgress, revalidateAccess } = options ?? ({} as Partial<SharedCampaignLoadOptions>);
   const walks = new WalkCounters(onProgress);
   const datasets = await walkEvery(
     scouts,
@@ -372,11 +372,11 @@ async function walkEvery<T, K>(
 }
 
 async function walkCampaignsOf(
-  scout: LegacyScout,
-  campaignFetcher: (profileId: string) => ReportPageFetcher<LegacyCampaignRow>,
-  options: Pick<LegacyLoadOptions, 'limit' | 'signal'>,
+  scout: SharedCampaignScout,
+  campaignFetcher: (profileId: string) => ReportPageFetcher<SharedCampaignRow>,
+  options: Pick<SharedCampaignLoadOptions, 'limit' | 'signal'>,
   walks: WalkCounters,
-): Promise<ReportDataset<LegacyCampaignRow>> {
+): Promise<ReportDataset<SharedCampaignRow>> {
   const dataset = await loadReportDataset(campaignFetcher(scout.profileId), {
     limit: options.limit,
     signal: options.signal,
@@ -386,17 +386,17 @@ async function walkCampaignsOf(
   return dataset;
 }
 
-export interface LegacyOrderDataset {
-  orders: LegacyOrder[];
+export interface SharedCampaignOrderDataset {
+  orders: SharedCampaignOrder[];
   source: { campaigns: number; orderRows: number; pages: number };
 }
 
-export async function loadLegacyOrders(
+export async function loadSharedCampaignOrders(
   campaigns: readonly { campaignId: string; profileId: string }[],
-  orderFetcher: (campaignId: string) => ReportPageFetcher<LegacyOrderRow>,
-  options: LegacyLoadOptions,
-): Promise<LegacyOrderDataset> {
-  const { limit, signal, onProgress, revalidateAccess } = options ?? ({} as Partial<LegacyLoadOptions>);
+  orderFetcher: (campaignId: string) => ReportPageFetcher<SharedCampaignOrderRow>,
+  options: SharedCampaignLoadOptions,
+): Promise<SharedCampaignOrderDataset> {
+  const { limit, signal, onProgress, revalidateAccess } = options ?? ({} as Partial<SharedCampaignLoadOptions>);
   const campaignIds = [...new Set(campaigns.map((campaign) => campaign.campaignId))];
   const walks = new WalkCounters(onProgress);
   const datasets = await walkEvery(
@@ -405,17 +405,17 @@ export async function loadLegacyOrders(
     walks,
     signal,
   );
-  const orders = datasets.flatMap((dataset) => dataset.rows.map(normalizeLegacyOrder));
+  const orders = datasets.flatMap((dataset) => dataset.rows.map(normalizeSharedCampaignOrder));
   await requireStillReadable(uniqueProfileIds(campaigns), revalidateAccess, 'The Order load', signal);
   return { orders, source: { campaigns: campaignIds.length, orderRows: orders.length, pages: walks.pages } };
 }
 
 async function walkOrdersOf(
   campaignId: string,
-  orderFetcher: (campaignId: string) => ReportPageFetcher<LegacyOrderRow>,
-  options: Pick<LegacyLoadOptions, 'limit' | 'signal'>,
+  orderFetcher: (campaignId: string) => ReportPageFetcher<SharedCampaignOrderRow>,
+  options: Pick<SharedCampaignLoadOptions, 'limit' | 'signal'>,
   walks: WalkCounters,
-): Promise<ReportDataset<LegacyOrderRow>> {
+): Promise<ReportDataset<SharedCampaignOrderRow>> {
   const dataset = await loadReportDataset(orderFetcher(campaignId), {
     limit: options.limit,
     signal: options.signal,
@@ -425,12 +425,12 @@ async function walkOrdersOf(
   return dataset;
 }
 
-export function legacyCampaignFetcher(
+export function sharedCampaignFetcher(
   client: ApolloClient,
   profileId: string,
   signal?: AbortSignal,
-): ReportPageFetcher<LegacyCampaignRow> {
-  const read: LegacyConnectionRead = {
+): ReportPageFetcher<SharedCampaignRow> {
+  const read: TokenConnectionRead = {
     client,
     query: LIST_CAMPAIGNS_BY_PROFILE,
     rootField: 'listCampaignsByProfile',
@@ -438,15 +438,15 @@ export function legacyCampaignFetcher(
     variables: { profileId },
     signal,
   };
-  return legacyConnectionFetcher<LegacyCampaignRow>(read);
+  return tokenConnectionFetcher<SharedCampaignRow>(read);
 }
 
-export function legacyOrderFetcher(
+export function sharedCampaignOrderFetcher(
   client: ApolloClient,
   campaignId: string,
   signal?: AbortSignal,
-): ReportPageFetcher<LegacyOrderRow> {
-  const read: LegacyConnectionRead = {
+): ReportPageFetcher<SharedCampaignOrderRow> {
+  const read: TokenConnectionRead = {
     client,
     query: LIST_ORDERS_BY_CAMPAIGN,
     rootField: 'listOrdersByCampaign',
@@ -454,5 +454,5 @@ export function legacyOrderFetcher(
     variables: { campaignId },
     signal,
   };
-  return legacyConnectionFetcher<LegacyOrderRow>(read);
+  return tokenConnectionFetcher<SharedCampaignOrderRow>(read);
 }

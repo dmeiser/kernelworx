@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Any, List
 from unittest.mock import MagicMock, call, patch
 
@@ -6,8 +7,10 @@ from botocore.exceptions import ClientError
 
 from src.utils.errors import AppError
 from src.utils.pagination import (
+    decode_page_cursor,
     encode_keyset_cursor,
     paginate_keyset_page,
+    parse_page_limit,
     query_all_items,
     query_all_items_iter,
 )
@@ -291,6 +294,34 @@ class TestMaxItems:
         assert result == [{"pk": "1"}, {"pk": "2"}]
 
 
+class TestScanAllItems:
+    """Strongly consistent base-table scan pagination."""
+
+    def test_scan_all_items_follows_last_evaluated_key(self) -> None:
+        from src.utils.pagination import scan_all_items
+
+        table = MagicMock()
+        table.scan.side_effect = [
+            {"Items": [{"unitId": "u1"}], "LastEvaluatedKey": {"pk": "UNIT#u1", "sk": "METADATA"}},
+            {"Items": [{"unitId": "u2"}]},
+        ]
+
+        result = scan_all_items(table, {"ConsistentRead": True})
+
+        assert result == [{"unitId": "u1"}, {"unitId": "u2"}]
+        assert table.scan.call_count == 2
+        assert table.scan.call_args_list[1].kwargs["ExclusiveStartKey"] == {"pk": "UNIT#u1", "sk": "METADATA"}
+
+    def test_scan_all_items_stops_at_max_items(self) -> None:
+        from src.utils.pagination import scan_all_items
+
+        table = MagicMock()
+        table.scan.return_value = {"Items": [{"pk": "1"}, {"pk": "2"}], "LastEvaluatedKey": {"pk": "2"}}
+
+        assert scan_all_items(table, {}, max_items=1) == [{"pk": "1"}]
+        assert table.scan.call_count == 1
+
+
 class TestKeysetPagination:
     @staticmethod
     def _rows(*ids: str) -> List[dict[str, Any]]:
@@ -352,6 +383,36 @@ class TestKeysetPagination:
         page = paginate_keyset_page(self._rows("c", "b"), key_of=self._key, scope="s", page=None)
         assert [row["id"] for row in page["items"]] == ["c", "b"]
         assert page["pageInfo"] == {"endCursor": None, "hasNextPage": False}
+
+
+class TestStrictIntegerParsing:
+    @pytest.mark.parametrize(
+        "raw",
+        [True, False, 1.9, 1.0, Decimal("1.9"), Decimal("NaN"), Decimal("Infinity"), "1.9", "abc", {"nested": 1}],
+    )
+    def test_parse_page_limit_rejects_non_integer_values(self, raw: Any) -> None:
+        with pytest.raises(AppError) as raised:
+            parse_page_limit({"limit": raw})
+        assert raised.value.error_code == "INVALID_INPUT"
+        assert raised.value.message == "page.limit must be an integer"
+
+    def test_parse_page_limit_accepts_integers_and_integral_decimals(self) -> None:
+        assert parse_page_limit({"limit": 10}) == 10
+        assert parse_page_limit({"limit": "10"}) == 10
+        assert parse_page_limit({"limit": Decimal("10")}) == 10
+        assert parse_page_limit({"limit": Decimal("10.0")}) == 10
+
+    @pytest.mark.parametrize("offset", [True, False, 1.9, 1.0, -1, "1", None])
+    def test_decode_page_cursor_rejects_non_integer_or_bool_offsets(self, offset: Any) -> None:
+        token = _keyset_token({"v": 1, "s": "s", "o": offset})
+        with pytest.raises(AppError) as raised:
+            decode_page_cursor("s", token)
+        assert raised.value.error_code == "INVALID_INPUT"
+        assert raised.value.message == "page.cursor is not a valid cursor"
+
+    def test_decode_page_cursor_accepts_non_negative_int_offsets(self) -> None:
+        assert decode_page_cursor("s", _keyset_token({"v": 1, "s": "s", "o": 0})) == 0
+        assert decode_page_cursor("s", _keyset_token({"v": 1, "s": "s", "o": 5})) == 5
 
 
 def _keyset_token(payload: Any) -> str:

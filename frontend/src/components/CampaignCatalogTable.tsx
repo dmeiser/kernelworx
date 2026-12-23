@@ -1,14 +1,13 @@
 import React from 'react';
 import { Card, Table, TableBody, TableCell, TableHead, TableRow, Box, Typography } from '@mui/material';
+import { formatCurrency } from '../lib/api-utils';
 import type { GqlProduct, GqlUnitCampaignCatalog } from '../types/graphql-generated';
-
-const formatPrice = (price: number): string => `$${Number(price).toFixed(2)}`;
 
 const CatalogProductRow: React.FC<{ product: GqlProduct }> = ({ product }) => (
   <TableRow data-testid={`catalog-product-${product.productId}`}>
     <TableCell>{product.productName}</TableCell>
     <TableCell>{product.description ?? ''}</TableCell>
-    <TableCell align="right">{formatPrice(product.price)}</TableCell>
+    <TableCell align="right">{formatCurrency(Number(product.price))}</TableCell>
   </TableRow>
 );
 

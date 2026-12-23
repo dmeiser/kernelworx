@@ -747,6 +747,24 @@ def test_inv_m_07_04_a_second_reversal_of_one_fulfillment_conflicts(
     assert len([row for row in _movement_rows(inventory_table) if row["movementType"] == "REVERSAL"]) == 1
 
 
+def test_second_reversal_with_remaining_fulfillment_reports_already_reversed(
+    world: Dict[str, Any], inventory_table: Any, order_fulfillments_table: Any
+) -> None:
+    _ok(_receipt(quantity=10))
+    first_id = str(_ok(_fulfill(quantity=2, version=0, key="fulfill-first"))["fulfillment"]["fulfillmentId"])
+    _ok(_fulfill(quantity=2, version=1, key="fulfill-second"))
+    _ok(_reverse(fulfillment_id=first_id, version=2, key="reverse-first"))
+
+    refused = assert_is_error(_reverse(fulfillment_id=first_id, version=3, key="reverse-again"), "CONFLICT")
+
+    assert refused["errorCode"] == "CONFLICT"
+    assert refused["message"] == "This fulfillment record has already been reversed."
+    reversals = [row for row in _fulfillment_rows(order_fulfillments_table) if row["recordType"] == "REVERSAL"]
+    assert len(reversals) == 1
+    assert _balance_row(inventory_table)["kernelPhysicalQty"] == 8
+    assert len([row for row in _movement_rows(inventory_table) if row["movementType"] == "REVERSAL"]) == 1
+
+
 def test_inv_m_07_05_a_reversal_record_cannot_itself_be_reversed(
     world: Dict[str, Any], order_fulfillments_table: Any
 ) -> None:
@@ -1305,3 +1323,187 @@ def test_replayed_fulfillment_execute_returns_committed_result(
     )
     assert _ok(_fulfill(quantity=1, version=1, key="ful-replay")) == sentinel
     assert _ok(_reverse(fulfillment_id=fulfillment_id, version=1, key="rev-replay")) == sentinel
+
+
+def test_js_minted_long_ids_work_across_fulfill_reverse_and_campaign_handlers(
+    world: Dict[str, Any],
+    unit_campaigns_table: Any,
+    inventory_table: Any,
+    orders_table: Any,
+    order_fulfillments_table: Any,
+) -> None:
+    from src.handlers import show_and_sell_operations, unit_campaign_operations
+    from src.utils import unit_campaign_models as ucm
+    from src.utils.errors import AppError, ErrorCode
+
+    profile_uuid = "u" * 36
+    safe_key = "k" * 128
+    bare = f"IDEM-{profile_uuid}-{safe_key}"
+    long_campaign_id = f"CAMPAIGN#{bare}"  # 179 chars
+    long_order_id = f"ORDER#{bare}#{profile_uuid}"  # 213 chars
+    too_long_campaign_id = f"CAMPAIGN#{'c' * 172}"  # 181 chars
+    too_long_other_id = "x" * 101
+
+    long_order = dict(ORDER)
+    long_order["orderId"] = long_order_id
+    long_order["campaignId"] = long_campaign_id
+    long_order["fulfillmentVersion"] = 0
+    long_order["lineItems"] = [order_line_item(line_item_id=LINE, quantity=4, fulfilled_quantity=0)]
+    orders_table.put_item(Item=long_order)
+
+    # unitScoutCampaignOrders returns orders for a 179-char campaignId and rejects 181 chars.
+    listed = _ok(_orders(campaign_id=long_campaign_id))
+    assert [row["orderId"] for row in listed["items"]] == [long_order_id]
+    assert_is_error(_orders(campaign_id=too_long_campaign_id), "INVALID_INPUT")
+
+    # _order_line_filters accepts 179-char campaignId and keeps profileId/productId at 100.
+    line_filters = inventory_operations._order_line_filters({"arguments": {"campaignId": long_campaign_id}})
+    assert line_filters["campaignId"] == long_campaign_id
+    for field, bad_value in (("campaignId", too_long_campaign_id), ("profileId", too_long_other_id)):
+        with pytest.raises(AppError) as exc:
+            inventory_operations._order_line_filters({"arguments": {field: bad_value}})
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    # _credit_allocation_filters accepts 179-char campaignId and keeps profileId/showAndSellId at 100.
+    credit_filters = show_and_sell_operations._credit_allocation_filters(
+        {"arguments": {"campaignId": long_campaign_id}}
+    )
+    assert credit_filters["campaignId"] == long_campaign_id
+    for field, bad_value in (("campaignId", too_long_campaign_id), ("profileId", too_long_other_id)):
+        with pytest.raises(AppError) as exc:
+            show_and_sell_operations._credit_allocation_filters({"arguments": {field: bad_value}})
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    # _scout_campaign_read_scope accepts 179-char campaignId and rejects 181 chars.
+    scope_campaign_id, scope_uc_id, _ = unit_campaign_operations._scout_campaign_read_scope(
+        {"arguments": {"unitCampaignId": CAMPAIGN, "campaignId": long_campaign_id}},
+        account_id("Avery"),
+    )
+    assert scope_campaign_id == long_campaign_id
+    assert scope_uc_id == CAMPAIGN
+    with pytest.raises(AppError) as exc:
+        unit_campaign_operations._scout_campaign_read_scope(
+            {"arguments": {"unitCampaignId": CAMPAIGN, "campaignId": too_long_campaign_id}},
+            account_id("Avery"),
+        )
+    assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    # Active membership lets issueStockToScout, returnStockFromScout, and _signup_scout_identity run.
+    unit_campaigns_table.put_item(
+        Item=ucm.build_membership_item(
+            unit_campaign_id=CAMPAIGN,
+            unit_id=PACK_3149,
+            campaign_id=long_campaign_id,
+            profile_id=DEVON_PROFILE,
+            joined_by_account_id=account_id("Avery"),
+            now_iso="2026-11-01T00:00:00+00:00",
+        )
+    )
+    signup_member = show_and_sell_operations._signup_scout_identity(
+        {"profileId": DEVON_PROFILE, "campaignId": long_campaign_id},
+        {"unitCampaignId": CAMPAIGN, "unitId": PACK_3149},
+        account_id("Avery"),
+    )
+    assert signup_member["campaignId"] == long_campaign_id
+    with pytest.raises(AppError) as exc:
+        show_and_sell_operations._signup_scout_identity(
+            {"profileId": DEVON_PROFILE, "campaignId": too_long_campaign_id},
+            {"unitCampaignId": CAMPAIGN, "unitId": PACK_3149},
+            account_id("Avery"),
+        )
+    assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    # fulfillIndividualOrderLine (KERNEL_STOCK) exercises build_fulfillment_item and _movement_links.
+    _ok(_receipt(quantity=10))
+    fulfilled = _ok(_fulfill(order_id=long_order_id, quantity=2, version=0, key="long-fulfill-kernel"))
+    kernel_ful_id = fulfilled["fulfillment"]["fulfillmentId"]
+    kernel_movements = [row for row in _movement_rows(inventory_table) if row["movementType"] == "INDIVIDUAL_FULFILL"]
+    assert len(kernel_movements) == 1
+    assert kernel_movements[0]["orderId"] == long_order_id
+
+    # reverseIndividualOrderFulfillment (KERNEL_STOCK) restores stock and writes REVERSAL movement.
+    _ok(_reverse(order_id=long_order_id, fulfillment_id=kernel_ful_id, version=1, key="long-reverse-kernel"))
+    assert _balance_row(inventory_table)["kernelPhysicalQty"] == 10
+    reversal_movements = [
+        row
+        for row in _movement_rows(inventory_table)
+        if row["movementType"] == "REVERSAL" and row["orderId"] == long_order_id
+    ]
+    assert len(reversal_movements) == 1
+
+    # reverseIndividualOrderFulfillment (SCOUT_CUSTODY) with NO prior custody row exercises
+    # build_scout_custody_balance_item with the 179-char campaignId.
+    assert _custody_row(inventory_table) is None
+    _plant_fulfillment(
+        order_fulfillments_table,
+        order=long_order,
+        fulfillment_id="ful-long-custody",
+        source="SCOUT_CUSTODY",
+        quantity=2,
+    )
+    _sale_fulfilled_line(orders_table, long_order, quantity=2, version=2)
+    _ok(_reverse(order_id=long_order_id, fulfillment_id="ful-long-custody", version=2, key="long-reverse-custody"))
+    custody = _custody_row(inventory_table)
+    assert custody is not None
+    assert custody["campaignId"] == long_campaign_id
+    assert custody["withScoutQty"] == 2
+
+    # issueStockToScout and returnStockFromScout accept 179-char campaignId and reject 181 chars.
+    _ok(
+        _call(
+            "issueStockToScout",
+            "Avery",
+            mutation={
+                "unitCampaignId": CAMPAIGN,
+                "campaignId": long_campaign_id,
+                "profileId": DEVON_PROFILE,
+                "productId": PRODUCT,
+                "quantity": 1,
+                **_idem("long-issue"),
+            },
+        )
+    )
+    assert _custody_row(inventory_table)["withScoutQty"] == 3
+    _ok(
+        _call(
+            "returnStockFromScout",
+            "Avery",
+            mutation={
+                "unitCampaignId": CAMPAIGN,
+                "campaignId": long_campaign_id,
+                "profileId": DEVON_PROFILE,
+                "items": [{"productId": PRODUCT, "quantity": 1}],
+                **_idem("long-return"),
+            },
+        )
+    )
+    assert _custody_row(inventory_table)["withScoutQty"] == 2
+    assert_is_error(
+        _call(
+            "issueStockToScout",
+            "Avery",
+            mutation={
+                "unitCampaignId": CAMPAIGN,
+                "campaignId": too_long_campaign_id,
+                "profileId": DEVON_PROFILE,
+                "productId": PRODUCT,
+                "quantity": 1,
+                **_idem("too-long-issue"),
+            },
+        ),
+        "INVALID_INPUT",
+    )
+    assert_is_error(
+        _call(
+            "returnStockFromScout",
+            "Avery",
+            mutation={
+                "unitCampaignId": CAMPAIGN,
+                "campaignId": too_long_campaign_id,
+                "profileId": DEVON_PROFILE,
+                "items": [{"productId": PRODUCT, "quantity": 1}],
+                **_idem("too-long-return"),
+            },
+        ),
+        "INVALID_INPUT",
+    )

@@ -1,6 +1,7 @@
 import base64
 import json
 import time
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from botocore.exceptions import ClientError
@@ -8,6 +9,7 @@ from botocore.exceptions import ClientError
 if TYPE_CHECKING:  # pragma: no cover
     from mypy_boto3_dynamodb.service_resource import Table
 
+from .dynamodb_errors import is_transient_client_error
 from .errors import AppError, ErrorCode
 from .logging import get_logger
 
@@ -29,9 +31,6 @@ def _is_throughput_error(exc: BaseException) -> bool:
     response = getattr(exc, "response", None)
     if not isinstance(response, dict):
         return False
-    # Lazy import avoids circular import (dynamodb.py imports this module).
-    from .dynamodb import is_transient_client_error
-
     return is_transient_client_error(exc)  # type: ignore[arg-type]
 
 
@@ -108,6 +107,21 @@ def query_all_items(
     return list(_paginated_query(table, query_kwargs, max_items=max_items))
 
 
+def scan_all_items(
+    table: "Table",
+    scan_kwargs: Dict[str, Any],
+    max_items: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Execute a DynamoDB scan and follow pagination to return all matching items.
+
+    Unlike a GSI query, a scan with ``ConsistentRead=True`` reads the base
+    table authoritatively, so a just-committed row cannot be missed behind
+    index propagation lag. Use a narrow ``FilterExpression`` and
+    ``ProjectionExpression`` to bound the read.
+    """
+    return list(_paginated(table, "scan", scan_kwargs, max_items=max_items, log_label="scan"))
+
+
 def query_all_items_iter(
     table: "Table",
     query_kwargs: Dict[str, Any],
@@ -123,16 +137,26 @@ _CURSOR_VERSION = 1
 _CURSOR_MAX_LENGTH = 512
 
 
+def _parse_page_limit_int(raw: Any) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, (int, str, Decimal)):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer")
+    if isinstance(raw, Decimal):
+        if not raw.is_finite() or raw != raw.to_integral_value():
+            raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer")
+        return int(raw)
+    try:
+        return int(raw)
+    except ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer") from None
+
+
 def parse_page_limit(page: Optional[Mapping[str, Any]]) -> int:
     if page is None:
         return DEFAULT_PAGE_LIMIT
     raw = page.get("limit")
     if raw is None:
         return DEFAULT_PAGE_LIMIT
-    try:
-        limit = int(raw)
-    except TypeError, ValueError:
-        raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer") from None
+    limit = _parse_page_limit_int(raw)
     if limit < 1 or limit > MAX_PAGE_LIMIT:
         raise AppError(ErrorCode.INVALID_INPUT, f"page.limit must be between 1 and {MAX_PAGE_LIMIT}")
     return limit
@@ -163,7 +187,7 @@ def decode_page_cursor(scope: str, cursor: Optional[str]) -> int:
     if not isinstance(payload, dict) or payload.get("v") != _CURSOR_VERSION or payload.get("s") != scope:
         raise AppError(ErrorCode.INVALID_INPUT, "page.cursor was issued for a different request")
     offset = payload.get("o")
-    if not isinstance(offset, int) or offset < 0:
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
     return offset
 

@@ -814,7 +814,7 @@ def test_a_corrected_sale_moves_only_the_difference_between_the_two_versions(wor
     adjustments = _adjustments(world)
     assert len(adjustments) == 1, "one product, one net adjustment, whatever the drafts touched"
     assert int(adjustments[0][inv.KERNEL_PHYSICAL_DELTA]) == 2
-    assert int(adjustments[0][inv.ASSIGNED_DELTA]) == -2
+    assert int(adjustments[0][inv.ASSIGNED_DELTA]) == 0
     assert adjustments[0][inv.SHOW_AND_SELL_ID_ATTRIBUTE] == ENDED_EVENT
     assert adjustments[0][inv.FINALIZATION_ID_ATTRIBUTE] == second_id
 
@@ -846,7 +846,7 @@ def test_a_voided_sale_hands_its_stock_back_once_at_re_finalization(world: Dict[
     second_id = str(second["finalization"]["finalizationId"])
 
     adjustments = _adjustments(world)
-    assert [(int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in adjustments] == [(12, -12)]
+    assert [(int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in adjustments] == [(12, 0)]
     assert int(_balance_of(world)[inv.KERNEL_PHYSICAL_QTY]) == int(balance_before[inv.KERNEL_PHYSICAL_QTY]) + 12
     assert _quantities(_allocation_of(world)) == (12, 0, 12, 0)
 
@@ -891,7 +891,7 @@ def test_a_product_that_joined_while_reopened_carries_only_its_own_effect(world:
     assert [
         (m["productId"], int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA]))
         for m in sorted(_adjustments(world), key=lambda row: str(row["productId"]))
-    ] == [(PRODUCT, 1, -1), (OTHER_PRODUCT, -1, 0)], "each product's delta is its own, never the whole event"
+    ] == [(PRODUCT, 1, 0), (OTHER_PRODUCT, -1, 0)], "each product's delta is its own, never the whole event"
 
     line = _line_for(world, second_id, OTHER_PRODUCT)
     assert (line[fm.ALLOCATED_QTY_ATTRIBUTE], line[fm.EXPECTED_QTY_ATTRIBUTE], line[fm.ACTUAL_QTY_ATTRIBUTE]) == (
@@ -1027,7 +1027,7 @@ def test_a_re_finalization_line_without_a_physical_move_links_no_adjustment(worl
     )
     assert line[fm.VARIANCE_QTY_ATTRIBUTE] == 1
     assert line[fm.RECONCILIATION_MOVEMENT_ID_ATTRIBUTE] is None
-    assert [(int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in _adjustments(world)] == [(0, -1)]
+    assert _adjustments(world) == []
     assert _balance_of(world) == balance_before
 
 
@@ -1542,7 +1542,7 @@ def test_a_saved_target_for_a_product_the_event_already_holds_is_the_one_that_ap
     )
     assert line[fm.VARIANCE_QTY_ATTRIBUTE] == 2
     assert _quantities(_allocation_of(world)) == (14, 12, 2, 0), "the released row carries the saved target"
-    assert [(int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in _adjustments(world)] == [(2, -2)]
+    assert [(int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in _adjustments(world)] == [(2, 0)]
     assert int(_balance_of(world)[inv.KERNEL_PHYSICAL_QTY]) == int(balance_before[inv.KERNEL_PHYSICAL_QTY]) + 2
 
 
@@ -1615,7 +1615,7 @@ def test_a_zero_target_releases_the_remainder_without_taking_back_what_was_sold(
     assert (line[fm.ALLOCATED_QTY_ATTRIBUTE], line[fm.EXPECTED_QTY_ATTRIBUTE]) == (12, 0)
     assert _quantities(_allocation_of(world)) == (12, 12, 0, 0), "the unsold remainder is released"
     assert _balance_of(world) == balance_before, "physical stock does not move when an allocation is released"
-    assert [(int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in _adjustments(world)] == [(0, 2)]
+    assert _adjustments(world) == []
 
 
 def test_a_zero_target_cannot_assign_new_draft_sales_past_the_published_target(
@@ -1699,8 +1699,8 @@ def test_a_net_zero_change_to_the_return_and_target_is_published_on_the_new_vers
     assert (old_line[fm.ALLOCATED_QTY_ATTRIBUTE], old_line[fm.ACTUAL_QTY_ATTRIBUTE]) == (14, 2)
     assert (new_line[fm.ALLOCATED_QTY_ATTRIBUTE], new_line[fm.ACTUAL_QTY_ATTRIBUTE]) == (12, 0)
     assert _quantities(_allocation_of(world)) == (12, 12, 0, 0)
-    assert [(int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in _adjustments(world)] == [(0, 2)], (
-        "only the released assignment moves; the return correction nets to zero physical stock"
+    assert _adjustments(world) == [], (
+        "the return correction nets to zero physical stock and the allocation stays released"
     )
 
 
@@ -1886,7 +1886,7 @@ def test_a_physical_loss_and_a_freed_reservation_cancel_in_one_approval(world: D
     )
 
     assert [(int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in _adjustments(world)] == [
-        (-2, 2)
+        (-2, 0)
     ], "the loss is one net adjustment; the freed hold rides the release row"
     assert len(_releases(world)) == 1
     assert int(_releases(world)[0][inv.SOLD_POSSESSION_DELTA]) == -2
@@ -2234,12 +2234,7 @@ def test_a_re_approval_moving_stock_names_the_balance_version_that_write_produce
     second = _ok(_finalize(world, returns=[_return(actual=2)], cash=_cash(6000), key="approve-2"))
 
     adjustments = [m for m in _movements(world) if m.get("movementType") == inv.EVENT_RE_FINALIZE_ADJUST]
-    assert [(m["productId"], int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in adjustments] == [
-        (PRODUCT, 0, -2)
-    ], "the target moved; the shelf did not"
-    assert [m.get(inv.INVENTORY_VERSION_ATTRIBUTE) for m in adjustments] == [None], (
-        "a version-check-only balance write has no new version to name"
-    )
+    assert adjustments == [], "the target moved; neither the shelf nor open assignments did"
     assert int(_balance_row(world, PRODUCT)[inv.VERSION_ATTRIBUTE]) == read_version
     assert int(second["finalization"]["versionNumber"]) == 2
 
@@ -2704,3 +2699,54 @@ def test_confirmed_work_moved_while_the_approval_was_planned_cancels_it_too(
         fm.FINALIZATION_STATUS_SUSPENDED
     ]
     assert int(_stored_signup_minutes(world, A_SCOUT)) == 200, "the confirmation that won the race is the answer"
+
+
+def test_re_finalize_loads_sections_and_signups_once_and_returns_post_commit_positions(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    from src.handlers.inventory_operations import _position_payload
+    from src.utils.mutations import IdempotentMutationRunner
+
+    _approved(world)
+    _ok(_reopen(world, reason="recount return stock"))
+
+    real_sections = inv.campaign_product_sections
+    real_signups = ssm.event_signup_rows
+    real_replay = IdempotentMutationRunner.replay_or_reject
+    section_calls = 0
+    signup_calls = 0
+    replay_calls = 0
+
+    def spy_sections(*args: Any, **kwargs: Any) -> Any:
+        nonlocal section_calls
+        section_calls += 1
+        return real_sections(*args, **kwargs)
+
+    def spy_signups(*args: Any, **kwargs: Any) -> Any:
+        nonlocal signup_calls
+        signup_calls += 1
+        return real_signups(*args, **kwargs)
+
+    def spy_replay(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal replay_calls
+        replay_calls += 1
+        return real_replay(self, *args, **kwargs)
+
+    monkeypatch.setattr(inv, "campaign_product_sections", spy_sections)
+    monkeypatch.setattr(ssm, "event_signup_rows", spy_signups)
+    monkeypatch.setattr(IdempotentMutationRunner, "replay_or_reject", spy_replay)
+
+    answer = _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=1, reason="found box")],
+            cash=_cash(6000),
+            key="re-finalize-perf",
+        )
+    )
+    assert section_calls == 1
+    assert signup_calls == 1
+    assert replay_calls == 1
+
+    fresh = real_sections(CAMPAIGN, [PRODUCT])
+    assert answer["inventoryPositions"] == [_position_payload(CAMPAIGN, PRODUCT, fresh[PRODUCT])]

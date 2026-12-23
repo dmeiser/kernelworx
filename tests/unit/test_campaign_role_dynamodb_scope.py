@@ -85,6 +85,7 @@ ALLOWED_ACTIONS = {
     "GetItem",
     "Query",
     "BatchGetItem",
+    "BatchWriteItem",
     "DeleteItem",
     "UpdateItem",
     "ConditionCheckItem",
@@ -155,6 +156,8 @@ def assert_within_campaign_role_scope(calls: List[Tuple[str, str]]) -> None:
     assert delete_item_tables <= {ORDERS_TABLE, ORDER_FULFILLMENTS_TABLE, UNIT_CAMPAIGNS_TABLE}, (
         f"DeleteItem outside orders/order-fulfillments/unit_campaigns: {delete_item_tables}"
     )
+    batch_write_tables = {table for op, table in calls if op == "BatchWriteItem"}
+    assert batch_write_tables <= {ORDERS_TABLE}, f"BatchWriteItem outside orders: {batch_write_tables}"
     grants = _campaign_role_grants()
     missing = sorted({(op, table) for op, table in calls if op not in grants.get(table, set())})
     assert not missing, "lambda_campaign_dynamodb does not grant these DynamoDB (action, table) pairs: " + ", ".join(
@@ -218,6 +221,11 @@ class TestDeleteCampaignOrdersScope:
         dynamodb_calls: DynamoDbCallRecorder,
     ) -> None:
         seed_campaign_with_orders(profiles_table, campaigns_table, orders_table)
+        orders_table.update_item(
+            Key={"campaignId": CAMPAIGN_ID, "orderId": "ORDER#1"},
+            UpdateExpression="SET fulfillmentVersion = :v",
+            ExpressionAttributeValues={":v": 1},
+        )
         order_fulfillments_table.put_item(
             Item={
                 "pk": "ORDER#1",
@@ -236,10 +244,10 @@ class TestDeleteCampaignOrdersScope:
             {"arguments": {"campaignId": CAMPAIGN_ID}, "identity": {"sub": OWNER_SUB}}, lambda_context
         )
 
-        assert result == {"deletedCount": 3}
+        assert result["deletedCount"] == 3 and result["claimToken"]
         assert ("TransactWriteItems", ORDERS_TABLE) in dynamodb_calls.calls
         assert ("TransactWriteItems", ORDER_FULFILLMENTS_TABLE) in dynamodb_calls.calls
-        assert ("DeleteItem", ORDERS_TABLE) in dynamodb_calls.calls
+        assert ("BatchWriteItem", ORDERS_TABLE) in dynamodb_calls.calls
         assert_within_campaign_role_scope(dynamodb_calls.calls)
 
         assert order_fulfillments_table.scan()["Items"] == [], "the campaign delete orphaned fulfillment history"
@@ -291,7 +299,7 @@ class TestDeleteCampaignOrdersScope:
             {"arguments": {"campaignId": CAMPAIGN_ID}, "identity": {"sub": OWNER_SUB}}, lambda_context
         )
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
         assert ("TransactWriteItems", UNIT_CAMPAIGNS_TABLE) in dynamodb_calls.calls
         assert_within_campaign_role_scope(dynamodb_calls.calls)
         assert (
@@ -317,7 +325,7 @@ class TestDeleteCampaignOrdersScope:
             {"arguments": {"campaignId": CAMPAIGN_ID}, "identity": {"sub": FRIEND_SUB}}, lambda_context
         )
 
-        assert result == {"deletedCount": 3}
+        assert result["deletedCount"] == 3 and result["claimToken"]
         assert ("GetItem", SHARES_TABLE) in dynamodb_calls.calls
         assert_within_campaign_role_scope(dynamodb_calls.calls)
         assert order_fulfillments_table.scan()["Items"] == []

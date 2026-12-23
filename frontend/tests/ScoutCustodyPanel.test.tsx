@@ -221,7 +221,7 @@ describe('ScoutCustodyPanel', () => {
       }),
     );
 
-    expect(await screen.findByTestId('custody-total')).toHaveTextContent('9 Kernels are held by 2 Scouts in this campaign.');
+    expect(await screen.findByTestId('custody-total')).toHaveTextContent('9 units are held by 2 Scouts in this campaign.');
 
     const avery = screen.getByTestId(`custody-scout-row-${held(AVERY)}`);
     expect(within(avery).getByTestId(`custody-scout-held-${held(AVERY)}`)).toHaveTextContent('4');
@@ -237,7 +237,8 @@ describe('ScoutCustodyPanel', () => {
     expect(screen.getByTestId(`custody-line-${AVERY}-${CARAMEL}`)).toBeInTheDocument();
     expect(screen.getByTestId(`custody-line-qty-${AVERY}-${CARAMEL}`)).toHaveTextContent('4');
     expect(screen.getByTestId(`custody-line-${BETH}-${BUTTER}`)).toBeInTheDocument();
-    expect(screen.getByTestId('custody-line-count')).toHaveTextContent('2 custody lines shown');
+    expect(screen.getByRole('heading', { name: 'Stock with Scouts by product' })).toBeInTheDocument();
+    expect(screen.getByTestId('custody-line-count')).toHaveTextContent('2 product lines shown');
   });
 
   it('names the Scout in the issue picker, because an id is not a choice', async () => {
@@ -302,12 +303,12 @@ describe('ScoutCustodyPanel', () => {
     await openIssue(user);
     await chooseOption('custody-scout', SCOUT_AVERY, user);
     await chooseOption('custody-product', 'Caramel Corn', user);
-    expect(await screen.findByText('14 unassigned Kernels of this product.')).toBeInTheDocument();
+    expect(await screen.findByText('14 unassigned units of this product.')).toBeInTheDocument();
     await typeInto('custody-quantity', '4', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
 
     expect(await screen.findByTestId(`custody-line-qty-${AVERY}-${CARAMEL}`)).toHaveTextContent('4');
-    expect(screen.getByTestId('custody-total')).toHaveTextContent('4 Kernels are held by 1 Scout in this campaign.');
+    expect(screen.getByTestId('custody-total')).toHaveTextContent('4 units are held by 1 Scout in this campaign.');
     await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
   });
 
@@ -352,7 +353,7 @@ describe('ScoutCustodyPanel', () => {
     await typeInto('custody-quantity', '4', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
     await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
-    expect(await screen.findByTestId('custody-total')).toHaveTextContent('4 Kernels are held by 1 Scout in this campaign.');
+    expect(await screen.findByTestId('custody-total')).toHaveTextContent('4 units are held by 1 Scout in this campaign.');
 
     await openIssue(user);
     await chooseOption('custody-scout', SCOUT_AVERY, user);
@@ -364,7 +365,7 @@ describe('ScoutCustodyPanel', () => {
     await user.click(screen.getByTestId('form-dialog-confirm'));
     await waitFor(() => expect(screen.getByTestId(`custody-line-qty-${AVERY}-${CARAMEL}`)).toHaveTextContent('8'), { timeout: 3000 });
     await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
-    expect(screen.getByTestId('custody-total')).toHaveTextContent('8 Kernels are held by 1 Scout in this campaign.');
+    expect(screen.getByTestId('custody-total')).toHaveTextContent('8 units are held by 1 Scout in this campaign.');
   });
 
   it("partial-sale: the held figure is the server's own, already fallen by what sold", async () => {
@@ -378,7 +379,7 @@ describe('ScoutCustodyPanel', () => {
 
     expect(await screen.findByTestId(`custody-line-qty-${AVERY}-${CARAMEL}`)).toHaveTextContent('1');
     expect(screen.getByTestId(`custody-scout-held-${held(AVERY)}`)).toHaveTextContent('1');
-    expect(screen.getByTestId('custody-total')).toHaveTextContent('1 Kernel is held by 1 Scout in this campaign.');
+    expect(screen.getByTestId('custody-total')).toHaveTextContent('1 unit is held by 1 Scout in this campaign.');
     expect(screen.getByTestId('custody-note')).toHaveTextContent('still owes whatever they hold');
   });
 
@@ -424,7 +425,7 @@ describe('ScoutCustodyPanel', () => {
     expect(await screen.findByTestId(`custody-line-qty-${AVERY}-${BUTTER}`)).toHaveTextContent('2');
     expect(screen.getByTestId(`custody-line-qty-${AVERY}-${CARAMEL}`)).toHaveTextContent('1');
     expect(screen.getByTestId(`custody-scout-held-${held(AVERY)}`)).toHaveTextContent('3');
-    expect(screen.getByTestId('custody-total')).toHaveTextContent('3 Kernels are held by 1 Scout in this campaign.');
+    expect(screen.getByTestId('custody-total')).toHaveTextContent('3 units are held by 1 Scout in this campaign.');
   });
 
   it('return-1: one click brings the whole batch back in one write', async () => {
@@ -463,8 +464,8 @@ describe('ScoutCustodyPanel', () => {
     await user.click(screen.getByTestId('form-dialog-confirm'));
 
     expect(await screen.findByText('No Scout holds stock for this campaign yet.')).toBeInTheDocument();
-    expect(screen.getByTestId('custody-total')).toHaveTextContent('0 Kernels are held by 0 Scouts in this campaign.');
-    expect(screen.getByTestId('custody-line-count')).toHaveTextContent('0 custody lines shown');
+    expect(screen.getByTestId('custody-total')).toHaveTextContent('0 units are held by 0 Scouts in this campaign.');
+    expect(screen.getByTestId('custody-line-count')).toHaveTextContent('0 product lines shown');
   });
 
   it('a batch is named line by line before it is returned, and one click is enough to return it', async () => {
@@ -527,7 +528,7 @@ describe('ScoutCustodyPanel', () => {
     expect(screen.getByTestId(`custody-scout-held-${held(AVERY)}`)).toHaveTextContent('4');
 
     await user.click(screen.getByTestId('form-dialog-confirm'));
-    expect(await screen.findByText('0 Kernels are held by 0 Scouts in this campaign.')).toBeInTheDocument();
+    expect(await screen.findByText('0 units are held by 0 Scouts in this campaign.')).toBeInTheDocument();
   });
 
   it('one Scout holding under two Scout Campaigns gets one return batch per campaign', async () => {
@@ -584,7 +585,7 @@ describe('ScoutCustodyPanel', () => {
     expect(screen.queryByTestId(`return-batch-line-${CARAMEL}`)).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId('form-dialog-confirm'));
-    expect(await screen.findByText('2 Kernels are held by 1 Scout in this campaign.')).toBeInTheDocument();
+    expect(await screen.findByText('2 units are held by 1 Scout in this campaign.')).toBeInTheDocument();
   });
 
   it('over-return rollback: a refused line refuses the whole batch, and the stock on screen has not moved', async () => {
@@ -619,11 +620,11 @@ describe('ScoutCustodyPanel', () => {
     await user.click(await screen.findByTestId(`return-stock-${held(AVERY)}`));
     await user.click(screen.getByTestId('form-dialog-confirm'));
 
-    expect(await screen.findByText(/stock or a version has already moved/)).toBeInTheDocument();
+    expect(await screen.findByText('Butter custody would return more than the Scout holds.')).toBeInTheDocument();
     expect(screen.getByTestId('form-dialog-confirm')).toBeInTheDocument();
     expect(screen.getByTestId(`custody-line-qty-${AVERY}-${CARAMEL}`)).toHaveTextContent('4');
     expect(screen.getByTestId(`custody-line-qty-${AVERY}-${BUTTER}`)).toHaveTextContent('10');
-    expect(screen.getByTestId('custody-total')).toHaveTextContent('14 Kernels are held by 1 Scout in this campaign.');
+    expect(screen.getByTestId('custody-total')).toHaveTextContent('14 units are held by 1 Scout in this campaign.');
   });
 
   it('replays one intent when a refused return is confirmed again', async () => {
@@ -686,7 +687,7 @@ describe('ScoutCustodyPanel', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     expect(await screen.findByTestId(`return-stock-${held(BETH)}`)).toBeEnabled();
-    expect(screen.getByTestId('custody-total')).toHaveTextContent('2 Kernels are held by 1 Scout in this campaign.');
+    expect(screen.getByTestId('custody-total')).toHaveTextContent('2 units are held by 1 Scout in this campaign.');
   });
 
   it('will not offer an issue when nobody on the roster can hold stock', async () => {

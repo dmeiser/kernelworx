@@ -90,7 +90,7 @@ const ORDER_NOTE =
   'A door-to-door sale consumes the stock this Scout is holding first. What it cannot consume is not an error: it stays unfulfilled on the line until Kernel stock or a direct Council supply covers it.';
 
 const CATALOG_MISMATCH_NOTE =
-  "This Scout Campaign sells from a different catalog than the stock this campaign holds. An individual sale is priced in the Scout Campaign's own catalog, and product identity belongs to one catalog - nothing maps it into another - so a sale recorded here could not draw on this campaign's stock. The Scout's campaign has to sell from this campaign's catalog.";
+  "This Scout Campaign uses a different catalog than this campaign's stock, so sales recorded here cannot draw from it. The Scout's campaign must use this campaign's catalog to fulfill from this stock.";
 
 export const OrderFulfillmentPanel: React.FC<{ unitCampaignId: string }> = ({ unitCampaignId }) => {
   const roster = useQuery<GqlListUnitCampaignRosterQuery>(LIST_UNIT_CAMPAIGN_ROSTER, {
@@ -614,6 +614,7 @@ const SaleDialog: React.FC<{
               size="small"
               disabled={paymentMethodsLoading || formState.loading}
               onClick={() => void refetchPaymentMethods().catch(() => undefined)}
+              type="button"
             >
               Retry
             </Button>
@@ -711,7 +712,7 @@ const FulfillDialog: React.FC<{
       throw new Error(quantity.error);
     }
     if ((quantity.value as number) > owed) {
-      const message = `Only ${owed} ${owed === 1 ? 'Kernel is' : 'Kernels are'} left to fulfill on this line.`;
+      const message = `Only ${owed} ${owed === 1 ? 'unit is' : 'units are'} left to fulfill on this line.`;
       setState({ ...state, fieldError: message });
       throw new Error(message);
     }
@@ -818,7 +819,7 @@ const HistoryDialog: React.FC<{
             }}
           >
             <Typography variant="body2" data-testid="reversal-copy">
-              {`Reversing returns ${reversing.quantity} ${reversing.quantity === 1 ? 'Kernel' : 'Kernels'} to ${fulfillmentSourceLabel(reversing.source)}. The fulfillment stays in the history; the reversal is a new record linked to it.`}
+              {`Reversing returns ${reversing.quantity} ${reversing.quantity === 1 ? 'unit' : 'units'} to ${fulfillmentSourceLabel(reversing.source)}. The fulfillment stays in the history; the reversal is a new record linked to it.`}
             </Typography>
           </ConfirmDialog>
         ) : null}
@@ -835,7 +836,7 @@ const ParticipantBlock: React.FC<{
 
   if (!asked) {
     return (
-      <Button variant="text" onClick={() => setAsked(true)} data-testid="participant-view-toggle">
+      <Button variant="text" onClick={() => setAsked(true)} type="button" data-testid="participant-view-toggle">
         What the Scout sees
       </Button>
     );
@@ -844,8 +845,7 @@ const ParticipantBlock: React.FC<{
   return (
     <Box data-testid="participant-view">
       <Typography variant="body2" color="text.secondary" data-testid="participant-note">
-        This is the participant projection: the same records without the admin account or the inventory movement behind
-        them.
+        Preview of what the Scout's family sees: the same records without the admin account or stock movement details.
       </Typography>
       {rows.map((record) => (
         <Typography key={record.fulfillmentId} variant="body2" data-testid={`participant-row-${record.fulfillmentId}`}>
@@ -952,6 +952,7 @@ const HistoryRow: React.FC<{
           variant="outlined"
           color="warning"
           onClick={() => onAskReverse(record.fulfillmentId)}
+          type="button"
           data-testid={`reverse-${record.fulfillmentId}`}
         >
           Reverse

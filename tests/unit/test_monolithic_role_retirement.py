@@ -141,11 +141,19 @@ class TestEveryFunctionHasScopedRole:
     def test_all_non_admin_functions_have_domain_entries(self) -> None:
         function_keys = _all_function_keys()
         assert function_keys
+        iam_outputs = {name: body for entry in IAM_DOC.get("output", []) for name, body in entry.items()}
         for env in ENVIRONMENTS:
-            domain_map = _lambda_module_block(env)["lambda_domain_role_arns"]
+            raw = _lambda_module_block(env)["lambda_domain_role_arns"]
+            if isinstance(raw, dict):
+                domain_map = raw
+            else:
+                assert str(raw) == "${module.iam.lambda_domain_role_arns}", (
+                    f"{env}: lambda_domain_role_arns must be module.iam.lambda_domain_role_arns, got {raw}"
+                )
+                domain_map = block(iam_outputs["lambda_domain_role_arns"]["value"])
             missing = [k for k in function_keys if k not in domain_map]
             assert not missing, f"{env}: functions missing a lambda_domain_role_arns entry: {missing}"
-            assert domain_map["post-auth"] == "${module.iam.lambda_post_auth_execution_role_arn}", (
+            assert "lambda_post_auth_execution" in str(domain_map["post-auth"]), (
                 f"{env}: post-auth trigger must map to the scoped post-auth role"
             )
 

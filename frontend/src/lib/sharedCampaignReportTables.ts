@@ -33,27 +33,28 @@
  * cents the load holds exactly once, at the row boundary.
  */
 
+import { assertReportDimensionsWithinBudget, type ReportDimensions } from './reportModel';
 import { sanitizeReportValue } from './reportExport';
-import { keyedTotals } from './legacyReportLoader';
+import { keyedTotals } from './sharedCampaignReportLoader';
 import {
-  LEGACY_ORDER_DETAILS_MANIFEST,
-  LEGACY_SELLER_REPORT_MANIFEST,
-  legacySummaryFileName,
-} from './legacyParityManifest';
+  SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST,
+  SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST,
+  sharedCampaignSummaryFileName,
+} from './sharedCampaignReportManifest';
 import {
   grandProductTotals,
-  legacyDollars,
-  legacyProductNames,
+  sharedCampaignDollars,
+  sharedCampaignProductNames,
   sellerItemCount,
   sellerProductTotals,
-  type LegacyUnitSummary,
-} from './legacyUnitSummary';
+  type SharedCampaignUnitSummary,
+} from './sharedCampaignUnitSummary';
 
 /** A cell of a legacy report: text, or a number that stays a number in a workbook. */
-export type LegacyCell = string | number;
+export type SharedCampaignReportCell = string | number;
 
 /** The surface a legacy report is being shown on. */
-export type LegacyReportSurface = 'screen' | 'workbook';
+export type SharedCampaignReportSurface = 'screen' | 'workbook';
 
 /**
  * One legacy report as assembled — the facts, before either surface renders them.
@@ -61,40 +62,40 @@ export type LegacyReportSurface = 'screen' | 'workbook';
  * The text here is raw: neutralizing it is the workbook's job, and a screen that
  * saw neutralized text would show a name the volunteer never typed.
  */
-export interface LegacyReportTable {
+export interface SharedCampaignReportTable {
   sheetName: string;
   fileName: string;
   /** The column labels the workbook carries. */
-  workbookHeader: LegacyCell[];
+  workbookHeader: SharedCampaignReportCell[];
   /** The labels the screen carries for the same columns; the shipped page names them differently. */
-  screenHeader: LegacyCell[];
-  rows: LegacyCell[][];
-  totalsRow: LegacyCell[];
+  screenHeader: SharedCampaignReportCell[];
+  rows: SharedCampaignReportCell[][];
+  totalsRow: SharedCampaignReportCell[];
   /** Which columns hold sold quantities: a zero there is written differently per surface. */
   quantityColumns: readonly number[];
   /** How this report writes a zero quantity on each surface, when its manifest differs by surface. */
-  zeroCells?: Record<LegacyReportSurface, LegacyCell>;
+  zeroCells?: Record<SharedCampaignReportSurface, SharedCampaignReportCell>;
 }
 
 /** One surface's rendering: the header and cells that surface prints. */
-export interface LegacyRenderedTable {
+export interface SharedCampaignRenderedTable {
   sheetName: string;
   fileName: string;
-  header: LegacyCell[];
-  rows: LegacyCell[][];
-  totalsRow: LegacyCell[];
+  header: SharedCampaignReportCell[];
+  rows: SharedCampaignReportCell[][];
+  totalsRow: SharedCampaignReportCell[];
 }
 
 /** The Order Details columns that come before the product columns. */
-const ORDER_DETAILS_LEADING = LEGACY_ORDER_DETAILS_MANIFEST.leadingColumns;
+const ORDER_DETAILS_LEADING = SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST.leadingColumns;
 
 /** The sheet name of each legacy report, as the files have always been named. */
-export const LEGACY_SELLER_SHEET: string = LEGACY_SELLER_REPORT_MANIFEST.sheetName;
-export const LEGACY_ORDER_SHEET: string = LEGACY_ORDER_DETAILS_MANIFEST.sheetName;
+export const SHARED_CAMPAIGN_SELLER_SHEET: string = SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST.sheetName;
+export const SHARED_CAMPAIGN_ORDER_SHEET: string = SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST.sheetName;
 
 /** The download name, built from the report's own scope exactly as the page built it. */
-export function legacyReportFileName(summary: LegacyUnitSummary, suffix: string): string {
-  return legacySummaryFileName(summary, suffix);
+export function sharedCampaignReportFileName(summary: SharedCampaignUnitSummary, suffix: string): string {
+  return sharedCampaignSummaryFileName(summary, suffix);
 }
 
 /**
@@ -107,7 +108,7 @@ export function legacyReportFileName(summary: LegacyUnitSummary, suffix: string)
  * negative quantity, so a negative count is a real, if odd, row: the file shows the
  * number and the screen shows the dash, exactly as the page does today.
  */
-function isUnsoldQuantity(cell: LegacyCell, surface: LegacyReportSurface): boolean {
+function isUnsoldQuantity(cell: SharedCampaignReportCell, surface: SharedCampaignReportSurface): boolean {
   if (typeof cell !== 'number') return false;
   return surface === 'screen' ? cell <= 0 : cell === 0;
 }
@@ -119,10 +120,11 @@ function isUnsoldQuantity(cell: LegacyCell, surface: LegacyReportSurface): boole
  * a spreadsheet as text — and writes an unsold quantity as an empty cell. The screen
  * prints the text it read, because React escapes it, and writes `-`.
  */
-export function legacyRenderedTable(table: LegacyReportTable, surface: LegacyReportSurface): LegacyRenderedTable {
+export function sharedCampaignRenderedTable(table: SharedCampaignReportTable, surface: SharedCampaignReportSurface): SharedCampaignRenderedTable {
   const header = surface === 'workbook' ? table.workbookHeader : table.screenHeader;
-  const line = (cells: LegacyCell[]): LegacyCell[] =>
-    cells.map((cell, column) => cellForSurface(cell, surface, table.zeroCells, table.quantityColumns.includes(column)));
+  const quantityColumns = new Set(table.quantityColumns);
+  const line = (cells: SharedCampaignReportCell[]): SharedCampaignReportCell[] =>
+    cells.map((cell, column) => cellForSurface(cell, surface, table.zeroCells, quantityColumns.has(column)));
   return {
     sheetName: table.sheetName,
     fileName: table.fileName,
@@ -135,16 +137,16 @@ export function legacyRenderedTable(table: LegacyReportTable, surface: LegacyRep
 }
 
 function cellForSurface(
-  cell: LegacyCell,
-  surface: LegacyReportSurface,
-  zeroCells: Record<LegacyReportSurface, LegacyCell> | undefined,
+  cell: SharedCampaignReportCell,
+  surface: SharedCampaignReportSurface,
+  zeroCells: Record<SharedCampaignReportSurface, SharedCampaignReportCell> | undefined,
   isQuantity: boolean,
-): LegacyCell {
+): SharedCampaignReportCell {
   if (isQuantity && zeroCells && isUnsoldQuantity(cell, surface)) return zeroCells[surface];
   return neutralizeWorkbookCell(cell, surface);
 }
 
-function neutralizeWorkbookCell(cell: LegacyCell, surface: LegacyReportSurface): LegacyCell {
+function neutralizeWorkbookCell(cell: SharedCampaignReportCell, surface: SharedCampaignReportSurface): SharedCampaignReportCell {
   // Only the workbook neutralizes: React escapes what it renders.
   return surface === 'workbook' && typeof cell === 'string' ? String(sanitizeReportValue(cell)) : cell;
 }
@@ -157,15 +159,15 @@ function neutralizeWorkbookCell(cell: LegacyCell, surface: LegacyReportSurface):
  * are the unit's product names sorted, which is how the workbook has always laid
  * itself out — a seller who sold none of a product still gets that column, at zero.
  */
-export function legacySellerReportTable(summary: LegacyUnitSummary): LegacyReportTable {
-  const productNames = legacyProductNames(summary);
-  const labels = (first: string): LegacyCell[] => [first, ...productNames, ...LEGACY_SELLER_REPORT_MANIFEST.trailingColumns];
+export function sharedCampaignSellerReportTable(summary: SharedCampaignUnitSummary): SharedCampaignReportTable {
+  const productNames = sharedCampaignProductNames(summary);
+  const labels = (first: string): SharedCampaignReportCell[] => [first, ...productNames, ...SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST.trailingColumns];
   const rows = summary.sellers.map((seller) => sellerReportRow(seller, productNames));
   return {
-    sheetName: LEGACY_SELLER_SHEET,
-    fileName: legacyReportFileName(summary, LEGACY_SELLER_REPORT_MANIFEST.fileSuffix),
-    workbookHeader: labels(LEGACY_SELLER_REPORT_MANIFEST.workbookFirstColumn),
-    screenHeader: labels(LEGACY_SELLER_REPORT_MANIFEST.screenFirstColumn),
+    sheetName: SHARED_CAMPAIGN_SELLER_SHEET,
+    fileName: sharedCampaignReportFileName(summary, SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST.fileSuffix),
+    workbookHeader: labels(SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST.workbookFirstColumn),
+    screenHeader: labels(SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST.screenFirstColumn),
     rows,
     totalsRow: sellerTotalsRow(summary, productNames),
     // Both shipped renderings print an unsold product as 0 here, so there is
@@ -175,20 +177,20 @@ export function legacySellerReportTable(summary: LegacyUnitSummary): LegacyRepor
 }
 
 /** Bind cells to manifest columns by name, so reordering moves values with their headers. */
-function cellsForColumns<T extends string>(columns: readonly T[], values: Record<T, LegacyCell>): LegacyCell[] {
+function cellsForColumns<T extends string>(columns: readonly T[], values: Record<T, SharedCampaignReportCell>): SharedCampaignReportCell[] {
   return columns.map((label) => values[label]);
 }
 
 /** The trailing cells for a Seller Report row, in the manifest's trailing column order. */
-function sellerTrailingCells(totalItems: number, salesCents: number): LegacyCell[] {
-  return cellsForColumns(LEGACY_SELLER_REPORT_MANIFEST.trailingColumns, {
+function sellerTrailingCells(totalItems: number, salesCents: number): SharedCampaignReportCell[] {
+  return cellsForColumns(SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST.trailingColumns, {
     'Total Items': totalItems,
-    'Total Sales': legacyDollars(salesCents),
+    'Total Sales': sharedCampaignDollars(salesCents),
   });
 }
 
 /** One seller's row: name, per-product quantities, then the manifest's trailing columns. */
-function sellerReportRow(seller: LegacyUnitSummary['sellers'][number], productNames: readonly string[]): LegacyCell[] {
+function sellerReportRow(seller: SharedCampaignUnitSummary['sellers'][number], productNames: readonly string[]): SharedCampaignReportCell[] {
   const { totals, totalItems } = sellerProductTotals(seller, productNames);
   return [
     seller.sellerName,
@@ -198,7 +200,7 @@ function sellerReportRow(seller: LegacyUnitSummary['sellers'][number], productNa
 }
 
 /** The grand-total row: every product of the unit, then the manifest's trailing totals. */
-function sellerTotalsRow(summary: LegacyUnitSummary, productNames: readonly string[]): LegacyCell[] {
+function sellerTotalsRow(summary: SharedCampaignUnitSummary, productNames: readonly string[]): SharedCampaignReportCell[] {
   const { totals, totalItems } = grandProductTotals(summary, productNames);
   return [
     'Total',
@@ -208,7 +210,7 @@ function sellerTotalsRow(summary: LegacyUnitSummary, productNames: readonly stri
 }
 
 /** One order of the Order Details view, with the seller's name carried onto the row. */
-export interface LegacyOrderRowView {
+export interface SharedCampaignOrderRowView {
   orderId: string;
   profileId: string;
   sellerName: string;
@@ -219,7 +221,7 @@ export interface LegacyOrderRowView {
 }
 
 /** Which orders the Order Details view shows, and in what order. */
-export interface LegacyOrderRowFilter {
+export interface SharedCampaignOrderRowFilter {
   /** Restrict to one seller's orders; omitted means every seller in the report. */
   profileId?: string;
   /** Restrict to orders containing one product; omitted means every product. */
@@ -242,7 +244,7 @@ export interface LegacyOrderRowFilter {
  * the unit and limited to what the caller is authorized to read, so narrowing to
  * one seller or one product removes rows, it never reveals them.
  */
-export function legacyOrderRows(summary: LegacyUnitSummary, filter: LegacyOrderRowFilter = {}): LegacyOrderRowView[] {
+export function sharedCampaignOrderRows(summary: SharedCampaignUnitSummary, filter: SharedCampaignOrderRowFilter = {}): SharedCampaignOrderRowView[] {
   return summary.sellers
     .filter((seller) => filter.profileId === undefined || seller.profileId === filter.profileId)
     .flatMap((seller) =>
@@ -280,16 +282,16 @@ function quantitiesOf(lineItems: readonly { productName: string; quantity: numbe
  * The Order Details table: Scout, Customer, one column per product, the order's
  * total, and the totals row for the rows the view shows.
  */
-export function legacyOrderDetailsTable(summary: LegacyUnitSummary, filter: LegacyOrderRowFilter = {}): LegacyReportTable {
-  const productNames = legacyProductNames(summary);
-  const rows = legacyOrderRows(summary, filter);
+export function sharedCampaignOrderDetailsTable(summary: SharedCampaignUnitSummary, filter: SharedCampaignOrderRowFilter = {}): SharedCampaignReportTable {
+  const productNames = sharedCampaignProductNames(summary);
+  const rows = sharedCampaignOrderRows(summary, filter);
   // One label list for both surfaces: the file and the page name these columns the
   // same way, and the quantity columns are derived from the same counts, so a
   // column added here cannot quietly move the zeros onto the wrong cells.
-  const labels: LegacyCell[] = [...ORDER_DETAILS_LEADING, ...productNames, ...LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns];
+  const labels: SharedCampaignReportCell[] = [...ORDER_DETAILS_LEADING, ...productNames, ...SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST.trailingColumns];
   return {
-    sheetName: LEGACY_ORDER_SHEET,
-    fileName: legacyReportFileName(summary, LEGACY_ORDER_DETAILS_MANIFEST.fileSuffix),
+    sheetName: SHARED_CAMPAIGN_ORDER_SHEET,
+    fileName: sharedCampaignReportFileName(summary, SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST.fileSuffix),
     workbookHeader: labels,
     screenHeader: labels,
     rows: rows.map((row) => orderDetailsRow(row, productNames)),
@@ -298,18 +300,18 @@ export function legacyOrderDetailsTable(summary: LegacyUnitSummary, filter: Lega
     // prints a dash, which is what each of the shipped builders writes.
     quantityColumns: productNames.map((_name, index) => ORDER_DETAILS_LEADING.length + index),
     zeroCells: {
-      workbook: LEGACY_ORDER_DETAILS_MANIFEST.workbookZeroQuantity,
-      screen: LEGACY_ORDER_DETAILS_MANIFEST.screenZeroQuantity,
+      workbook: SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST.workbookZeroQuantity,
+      screen: SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST.screenZeroQuantity,
     },
   };
 }
 
 /** One order's row: the quantities as numbers, and the surface writes the zeros. */
-function orderDetailsRow(row: LegacyOrderRowView, productNames: readonly string[]): LegacyCell[] {
+function orderDetailsRow(row: SharedCampaignOrderRowView, productNames: readonly string[]): SharedCampaignReportCell[] {
   return [
     ...cellsForColumns(ORDER_DETAILS_LEADING, { Scout: row.sellerName, Customer: row.customerName }),
     ...productNames.map((name) => row.quantities[name] ?? 0),
-    ...cellsForColumns(LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns, { Total: legacyDollars(row.totalCents) }),
+    ...cellsForColumns(SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST.trailingColumns, { Total: sharedCampaignDollars(row.totalCents) }),
   ];
 }
 
@@ -322,7 +324,7 @@ function orderDetailsRow(row: LegacyOrderRowView, productNames: readonly string[
  * unit's sales in the next is a footer nobody can reconcile, and it is the one
  * place in this report where two scopes could meet unnoticed.
  */
-function orderDetailsTotals(rows: readonly LegacyOrderRowView[], productNames: readonly string[]): LegacyCell[] {
+function orderDetailsTotals(rows: readonly SharedCampaignOrderRowView[], productNames: readonly string[]): SharedCampaignReportCell[] {
   const totals = keyedTotals(productNames);
   let salesCents = 0;
   for (const row of rows) {
@@ -336,13 +338,27 @@ function orderDetailsTotals(rows: readonly LegacyOrderRowView[], productNames: r
   return [
     ...cellsForColumns(ORDER_DETAILS_LEADING, { Scout: 'Total', Customer: '' }),
     ...productNames.map((name) => totals[name]),
-    ...cellsForColumns(LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns, { Total: legacyDollars(salesCents) }),
+    ...cellsForColumns(SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST.trailingColumns, { Total: sharedCampaignDollars(salesCents) }),
   ];
 }
 
 /** Every item the report sold, which the Order Details footer reconciles to. */
-export function legacyOrderTableItemCount(summary: LegacyUnitSummary): number {
+export function sharedCampaignOrderTableItemCount(summary: SharedCampaignUnitSummary): number {
   return summary.sellers.reduce((sum, seller) => sum + sellerItemCount(seller), 0);
+}
+
+/**
+ * The row, column, and cell footprint of one assembled legacy table: the header
+ * row, every data row, and the totals row at full width.
+ *
+ * Both the screen budget check and `writeSharedCampaignWorkbook` read this directly from
+ * `SharedCampaignReportTable` so the UI and export guards share one definition and never
+ * allocate a rendered copy via `sharedCampaignRenderedTable` just to refuse it.
+ */
+export function sharedCampaignReportTableDimensions(facts: SharedCampaignReportTable): ReportDimensions {
+  const columns = facts.workbookHeader.length;
+  const rows = facts.rows.length + 2;
+  return { tableCount: 1, rows, columns, cells: rows * columns };
 }
 
 /**
@@ -353,8 +369,11 @@ export function legacyOrderTableItemCount(summary: LegacyUnitSummary): number {
  * Stage 7 writer does it, so the parser stays out of the bundle of every page that
  * never exports.
  */
-export async function writeLegacyWorkbook(facts: LegacyReportTable): Promise<Uint8Array<ArrayBuffer>> {
-  const table = legacyRenderedTable(facts, 'workbook');
+export async function writeSharedCampaignWorkbook(facts: SharedCampaignReportTable): Promise<Uint8Array<ArrayBuffer>> {
+  // Measure before rendering: sharedCampaignRenderedTable duplicates every cell, which is
+  // the exact allocation cost this budget exists to avoid on an over-budget dataset.
+  assertReportDimensionsWithinBudget(sharedCampaignReportTableDimensions(facts), 'workbook');
+  const table = sharedCampaignRenderedTable(facts, 'workbook');
   const XLSX = await import('xlsx');
   const workbook = XLSX.utils.book_new();
   const sheet = XLSX.utils.aoa_to_sheet([table.header, ...table.rows, table.totalsRow]);

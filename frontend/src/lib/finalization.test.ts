@@ -60,11 +60,14 @@ function cashDraft(overrides: Partial<CashDraft> = {}): CashDraft {
 }
 
 describe('cents labels', () => {
-  it('prints whole cents without floating point', () => {
+  it('prints whole cents with thousands separators', () => {
     expect(centsLabel(0)).toBe('$0.00');
     expect(centsLabel(10001)).toBe('$100.01');
     expect(centsLabel(-1)).toBe('-$0.01');
     expect(centsLabel(3333)).toBe('$33.33');
+    expect(centsLabel(123456)).toBe('$1,234.56');
+    expect(centsLabel(-123456)).toBe('-$1,234.56');
+    expect(centsLabel(123456.9)).toBe('$1,234.56');
   });
 });
 
@@ -116,8 +119,9 @@ describe('the return count', () => {
   it('refuses an uncounted product instead of reading it as zero', () => {
     const plan = returnPlan([returnLine(CARAMEL, 4)], new Map());
     expect(plan.returns).toEqual([]);
-    expect(plan.error).toContain('is missing');
-    expect(plan.error).toContain(CARAMEL);
+    expect(plan.error).toBe(
+      `Units returned for ${CARAMEL} is missing. Enter the number actually handed back, including zero.`,
+    );
   });
 
   it('refuses a decimal without discarding the other lines typed', () => {
@@ -127,12 +131,16 @@ describe('the return count', () => {
     ]);
     const plan = returnPlan([returnLine(CARAMEL, 4), returnLine(BUTTER, 2)], drafts);
     expect(plan.returns).toEqual([]);
-    expect(plan.error).toMatch(/whole number/);
+    expect(plan.error).toBe(
+      `Units returned for ${BUTTER} must be a whole number, 0 or more — enter digits only.`,
+    );
   });
 
   it('requires the reason exactly where the count differs', () => {
     const withoutReason = new Map<string, ReturnDraft>([[CARAMEL, draft({ actual: '3' })]]);
-    expect(returnPlan([returnLine(CARAMEL, 4)], withoutReason).error).toMatch(/differs from the expected 4/);
+    expect(returnPlan([returnLine(CARAMEL, 4)], withoutReason).error).toBe(
+      `Units returned for ${CARAMEL} differs from the expected 4. Say why so the stock-only adjustment is explained.`,
+    );
 
     const withReason = new Map<string, ReturnDraft>([[CARAMEL, draft({ actual: '3', reason: 'Crushed in transit' })]]);
     expect(returnPlan([returnLine(CARAMEL, 4)], withReason).returns).toEqual([
@@ -244,10 +252,10 @@ describe('blockers carried through to the button', () => {
           __typename: 'ValidationIssue' as const,
           code: 'ROUNDING_CENTS_UNASSIGNED',
           field: 'roundingDraft',
-          message: 'every leftover cent must be assigned before approval (SPLIT-10)',
+          message: 'every leftover cent must be assigned before approval',
         },
       ],
     } as unknown as GqlFinalizationPreviewFieldsFragment;
-    expect(approvalIssues(preview)).toEqual(['every leftover cent must be assigned before approval (SPLIT-10)']);
+    expect(approvalIssues(preview)).toEqual(['every leftover cent must be assigned before approval']);
   });
 });

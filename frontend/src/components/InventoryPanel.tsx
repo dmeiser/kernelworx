@@ -466,8 +466,8 @@ const ReasonField: React.FC<{
     minRows={2}
     helperText={
       wordings.reasonRequired
-        ? 'Who it was for or why the count changed — this is what the audit trail answers with.'
-        : 'Say why the expectation changed, if you want the history to explain itself.'
+        ? 'Note who this was for or why the count changed for the audit trail.'
+        : 'Note why the expected quantity changed.'
     }
     data-testid="stock-reason"
   />

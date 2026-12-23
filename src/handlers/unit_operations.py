@@ -46,8 +46,8 @@ if TYPE_CHECKING:  # pragma: no cover
         unit_payload,
         unit_payment_models,
         utc_now_iso,
+        versioned_update_action,
         wire_key,
-        wire_value,
     )
 else:  # pragma: no cover
     try:  # pragma: no cover
@@ -93,8 +93,8 @@ else:  # pragma: no cover
             unit_payload,
             unit_payment_models,
             utc_now_iso,
+            versioned_update_action,
             wire_key,
-            wire_value,
         )
     except ModuleNotFoundError:  # pragma: no cover
         from .unit_common import (
@@ -139,12 +139,13 @@ else:  # pragma: no cover
             unit_payload,
             unit_payment_models,
             utc_now_iso,
+            versioned_update_action,
             wire_key,
-            wire_value,
         )
 
 
 if TYPE_CHECKING:  # pragma: no cover
+    from ..utils.dynamodb_errors import is_condition_check_failed_at, is_transient_client_error
     from ..utils.errors import AppError as AppErrorType
     from ..utils.handlers import lambda_handler as with_error_handling
 else:  # pragma: no cover
@@ -152,6 +153,10 @@ else:  # pragma: no cover
         from utils.handlers import lambda_handler as with_error_handling
     except ModuleNotFoundError:
         from ..utils.handlers import lambda_handler as with_error_handling
+    try:
+        from utils.dynamodb_errors import is_condition_check_failed_at, is_transient_client_error
+    except ModuleNotFoundError:
+        from ..utils.dynamodb_errors import is_condition_check_failed_at, is_transient_client_error
 
 CREATE_UNIT_FIELD = "createUnit"
 
@@ -277,6 +282,7 @@ def _create_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=unit_id,
         load_result=lambda stored: _create_payload(str(stored)),
         result_payload=build_result,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -312,26 +318,14 @@ def _require_stored_unit(unit_id: str) -> Dict[str, Any]:
 
 
 def _versioned_unit_update(unit_id: str, changes: Mapping[str, Any], *, expected_version: int) -> Dict[str, Any]:
-    names: Dict[str, str] = {"#version": "version", "#updatedAt": "updatedAt"}
-    values: Dict[str, Any] = {
-        ":expectedVersion": {"N": str(expected_version)},
-        ":one": {"N": "1"},
-        ":updatedAt": {"S": utc_now_iso()},
-    }
-    sets: List[str] = ["#version = #version + :one", "#updatedAt = :updatedAt"]
-    for field, value in changes.items():
-        names[f"#{field}"] = field
-        values[f":{field}"] = wire_value(value)
-        sets.append(f"#{field} = :{field}")
-    return {
-        "TableName": tables.units.table_name,
-        "Key": wire_key(unit_models.unit_metadata_key(unit_id)),
-        "UpdateExpression": "SET " + ", ".join(sets),
-        "ExpressionAttributeNames": names,
-        "ExpressionAttributeValues": values,
-        "ConditionExpression": "#version = :expectedVersion",
-        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-    }
+    _, action = versioned_update_action(
+        tables.units.table_name,
+        unit_models.unit_metadata_key(unit_id),
+        expected_version=expected_version,
+        sets={**changes, "updatedAt": utc_now_iso()},
+        increment_version=True,
+    )
+    return cast(Dict[str, Any], action)
 
 
 def _update_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -369,6 +363,7 @@ def _update_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=unit_id,
         load_result=lambda stored: unit_payload(_require_stored_unit(str(stored))),
         result_payload=build_result,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -440,6 +435,7 @@ def _revoke_grant(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=unit_id,
         load_result=lambda stored: unit_payload(_require_stored_unit(str(stored))),
         result_payload=build_result,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -584,6 +580,7 @@ def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
                 result_id=invite_code,
                 load_result=lambda stored: _loaded_invite(str(stored)),
                 result_payload=build_result,
+                skip_replay=True,
             )
         except AppError as exc:
             if exc.error_code == ErrorCode.CONFLICT and _condition_check_rejected(exc, _ADMIN_GRANT_CHECK_ACTION_INDEX):
@@ -609,6 +606,22 @@ def _current_redemption_window() -> tuple[str, int]:
 
 def _throttle_key(account_id: str, window_start: str) -> str:
     return f"{_THROTTLE_KEY_PREFIX}#{account_id}#WINDOW#{window_start}"
+
+
+_INVITE_REDEMPTION_THROTTLE = "INVITE_REDEMPTION_THROTTLE"
+
+
+def _log_redemption_throttle(
+    *, account_id: str, window_start: str, reason: str, attempts: Optional[int] = None
+) -> None:
+    get_logger(__name__).warning(
+        "Invite redemption throttled",
+        subcode=_INVITE_REDEMPTION_THROTTLE,
+        account_id=account_id,
+        window=window_start,
+        reason=reason,
+        attempts=attempts,
+    )
 
 
 def _record_failed_redemption(account_id: str) -> None:
@@ -644,7 +657,14 @@ def _record_failed_redemption(account_id: str) -> None:
         )
     except ClientError as exc:
         raise _attempt_counter_failure(exc) from exc
-    if _counter_attempts(updated) > INVITE_FAILURES_PER_HOUR:
+    attempts = _counter_attempts(updated)
+    if attempts > INVITE_FAILURES_PER_HOUR:
+        _log_redemption_throttle(
+            account_id=account_id,
+            window_start=window_start,
+            reason="failed_attempt_exceeded_limit",
+            attempts=attempts,
+        )
         raise _window_refusal(window_start)
 
 
@@ -654,7 +674,7 @@ def _window_refusal(window_start: str) -> "AppErrorType":
         AppError(
             ErrorCode.RATE_LIMIT_EXCEEDED,
             "Too many failed invite redemptions. Try again later.",
-            details={"subcode": "INVITE_REDEMPTION_THROTTLE", "window": window_start},
+            details={"subcode": _INVITE_REDEMPTION_THROTTLE, "window": window_start},
         ),
     )
 
@@ -669,6 +689,12 @@ def _enforce_redemption_window(account_id: str) -> None:
     )
     attempts = _counter_attempts(response)
     if attempts >= INVITE_FAILURES_PER_HOUR:
+        _log_redemption_throttle(
+            account_id=account_id,
+            window_start=window_start,
+            reason="window_exhausted",
+            attempts=attempts,
+        )
         raise _window_refusal(window_start)
 
 
@@ -686,25 +712,11 @@ _WINDOW_CHECK_ACTION_INDEX = 1
 
 
 def _condition_check_rejected(exc: "AppErrorType", action_index: int) -> bool:
-    cause = exc.__cause__
-    if not isinstance(cause, ClientError):
-        return False
-    if cause.response.get("Error", {}).get("Code") != "TransactionCanceledException":
-        return False
-    reasons = cause.response.get("CancellationReasons") or []
-    if not isinstance(reasons, list) or len(reasons) <= action_index:
-        return False
-    reason = reasons[action_index]
-    return isinstance(reason, Mapping) and reason.get("Code") == "ConditionalCheckFailed"
+    return is_condition_check_failed_at(exc, action_index)
 
 
 def _window_condition_rejected(exc: "AppErrorType") -> bool:
     return _condition_check_rejected(exc, _WINDOW_CHECK_ACTION_INDEX)
-
-
-_RETRYABLE_COUNTER_ERRORS: frozenset[str] = frozenset(
-    {"ProvisionedThroughputExceededException", "ThrottlingException", "TooManyRequestsException"}
-)
 
 
 def _counter_attempts(updated: Mapping[str, Any]) -> int:
@@ -717,8 +729,7 @@ def _counter_attempts(updated: Mapping[str, Any]) -> int:
 
 
 def _attempt_counter_failure(exc: ClientError) -> "AppErrorType":
-    code = str(exc.response.get("Error", {}).get("Code", ""))
-    if code in _RETRYABLE_COUNTER_ERRORS:
+    if is_transient_client_error(exc):
         return cast(
             "AppErrorType", AppError(ErrorCode.RESOURCE_BUSY, "The invite attempt counter is busy. Try again shortly.")
         )
@@ -785,9 +796,15 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
             result_id=unit_id,
             load_result=lambda stored: _redeemed_payload(str(stored), caller_id),
             result_payload=build_result,
+            skip_replay=True,
         )
     except AppError as exc:
         if exc.error_code == ErrorCode.CONFLICT and _window_condition_rejected(exc):
+            _log_redemption_throttle(
+                account_id=caller_id,
+                window_start=window_start,
+                reason="window_race_exhausted",
+            )
             raise _window_refusal(window_start) from exc
         raise
     if outcome.replayed:
@@ -886,6 +903,7 @@ def _revoke_invite(event: Dict[str, Any], caller_id: str) -> bool:
         result_id=invite_code,
         load_result=lambda stored: True,
         result_payload=lambda: True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return bool(outcome.result)
@@ -1059,6 +1077,7 @@ def _create_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, A
         result_id=payment_method_id,
         load_result=load_payment,
         result_payload=build_result,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1241,6 +1260,7 @@ def _update_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, A
         result_id=payment_method_id,
         load_result=load_payment,
         result_payload=build_result,
+        skip_replay=True,
     )
     if outcome.replayed:
         _drain_payment_qr_ledger(unit_id, payment_method_id)
@@ -1332,6 +1352,7 @@ def _deactivate_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[st
         result_id=payment_method_id,
         load_result=load_payment,
         result_payload=build_result,
+        skip_replay=True,
     )
     if outcome.replayed:
         _drain_payment_qr_ledger(unit_id, payment_method_id)
@@ -1411,6 +1432,7 @@ def _request_unit_payment_qr_upload(event: Dict[str, Any], caller_id: str) -> Di
         result_id=s3_key,
         load_result=lambda stored: sign(str(stored)),
         result_payload=lambda: sign(s3_key),
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1612,6 +1634,7 @@ def _confirm_unit_payment_qr_upload(event: Dict[str, Any], caller_id: str) -> Di
             result_id=payment_method_id,
             load_result=load_payment,
             result_payload=build_result,
+            skip_replay=True,
         )
     except AppError:
         qr_objects.delete_qr_object(_exports_bucket(), attachment_key)
@@ -1677,6 +1700,7 @@ def _delete_unit_payment_qr_code(event: Dict[str, Any], caller_id: str) -> Dict[
         result_id=payment_method_id,
         load_result=load_payment,
         result_payload=build_result,
+        skip_replay=True,
     )
     if outcome.replayed:
         _drain_payment_qr_ledger(unit_id, payment_method_id)

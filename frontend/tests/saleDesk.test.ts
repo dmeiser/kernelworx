@@ -5,6 +5,7 @@ import {
   BUYER_NAME_MAX_CHARS,
   BUYER_PHONE_MAX_CHARS,
   OTHER_DETAILS_MAX_CHARS,
+  SALE_REASON_MAX_CHARS,
   SPLIT_PAYMENT_TOOLTIP,
   acceptsSaleEntry,
   closeReasonLabel,
@@ -18,6 +19,7 @@ import {
   isDraftOnly,
   isOtherMethodOption,
   noticesOf,
+  otherDetailsError,
   paymentMethodCode,
   paymentMethodCodeOf,
   paymentMethodOptions,
@@ -25,6 +27,7 @@ import {
   reservationTargetOf,
   saleAtWindowError,
   salePlan,
+  saleReasonError,
   validateSaleLine,
   weOweLineError,
   weOweStatusLabel,
@@ -150,6 +153,27 @@ describe('payment method options', () => {
     expect(BUYER_NAME_MAX_CHARS).toBe(200);
     expect(BUYER_PHONE_MAX_CHARS).toBe(40);
     expect(BUYER_EMAIL_MAX_CHARS).toBe(254);
+    expect(SALE_REASON_MAX_CHARS).toBe(500);
+  });
+
+  it('validates Other-method details with one shared rule for entry and correction', () => {
+    expect(otherDetailsError(false, '')).toBeNull();
+    expect(otherDetailsError(false, 'x'.repeat(OTHER_DETAILS_MAX_CHARS + 1))).toBeNull();
+    expect(otherDetailsError(true, '')).toBe('Describe how the buyer paid');
+    expect(otherDetailsError(true, '   ')).toBe('Describe how the buyer paid');
+    expect(otherDetailsError(true, '  ' + 'x'.repeat(OTHER_DETAILS_MAX_CHARS) + '  ')).toBeNull();
+    expect(otherDetailsError(true, 'x'.repeat(OTHER_DETAILS_MAX_CHARS + 1))).toBe(
+      `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`,
+    );
+  });
+
+  it('validates correction and void reasons against SALE_REASON_MAX_CHARS', () => {
+    expect(saleReasonError('', 'corrected')).toBe('Say why the sale is being corrected.');
+    expect(saleReasonError('   ', 'voided')).toBe('Say why the sale is being voided.');
+    expect(saleReasonError('  ' + 'r'.repeat(SALE_REASON_MAX_CHARS) + '  ', 'corrected')).toBeNull();
+    expect(saleReasonError('r'.repeat(SALE_REASON_MAX_CHARS + 1), 'voided')).toBe(
+      `The reason may not exceed ${SALE_REASON_MAX_CHARS} characters.`,
+    );
   });
 
   it('names the code a selection carries, or refuses an unknown one', () => {
@@ -224,7 +248,15 @@ describe('correction plan', () => {
   it('refuses a kept line below its fulfilled quantity', () => {
     const obligations = [obligation({ lineItemId: 'LINE#1', fulfilledQty: 2, reservedQty: 0, remainingQty: 1 })];
     const plan = correctionPlan(existing, [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '1', weOweQty: '1' }], CATALOG, obligations);
-    expect(plan.error).toContain('already fulfilled');
+    expect(plan.error).toBe(
+      'Caramel: 2 units are already fulfilled; a correction cannot take back stock the buyer has.',
+    );
+
+    const single = [obligation({ lineItemId: 'LINE#1', fulfilledQty: 1, reservedQty: 0, remainingQty: 2 })];
+    const singlePlan = correctionPlan(existing, [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '1', weOweQty: '0' }], CATALOG, single);
+    expect(singlePlan.error).toBe(
+      'Caramel: 1 unit is already fulfilled; a correction cannot take back stock the buyer has.',
+    );
   });
 
   it('refuses a kept line above the quantity it was entered with', () => {
@@ -242,6 +274,68 @@ describe('correction plan', () => {
     expect(plan.error).toBeNull();
     expect(plan.lines).toEqual([{ productId: 'PROD#butter', immediateQty: 1, weOweQty: 1 }]);
   });
+
+  it('refuses an empty correction rather than sending zero lines', () => {
+    const plan = correctionPlan(existing, [], CATALOG);
+    expect(plan.error).toContain('at least one line');
+    expect(plan.lines).toEqual([]);
+    expect(plan.omitted).toEqual([]);
+  });
+
+  it('refuses to omit a line whose We Owe the buyer already holds', () => {
+    const obligations = [obligation({ lineItemId: 'LINE#2', fulfilledQty: 1, reservedQty: 0, remainingQty: 0 })];
+    const plan = correctionPlan(
+      existing,
+      [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '2', weOweQty: '3' }],
+      CATALOG,
+      obligations,
+    );
+    expect(plan.error).toBe(
+      'Butter: 1 unit is already fulfilled; a correction cannot cancel a We Owe the buyer holds.',
+    );
+    expect(plan.lines).toEqual([]);
+    expect(plan.omitted).toEqual([]);
+
+    const plural = [obligation({ lineItemId: 'LINE#2', fulfilledQty: 2, reservedQty: 0, remainingQty: 0 })];
+    const pluralPlan = correctionPlan(
+      existing,
+      [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '2', weOweQty: '3' }],
+      CATALOG,
+      plural,
+    );
+    expect(pluralPlan.error).toBe(
+      'Butter: 2 units are already fulfilled; a correction cannot cancel a We Owe the buyer holds.',
+    );
+  });
+
+  it('explains fulfilled We Owe refusals without spec codes', () => {
+    const obligations = [
+      obligation({ lineItemId: 'LINE#1', fulfilledQty: 2, reservedQty: 0, remainingQty: 1 }),
+      obligation({ lineItemId: 'LINE#2', fulfilledQty: 1, reservedQty: 0, remainingQty: 0 }),
+    ];
+    const reduced = correctionPlan(
+      existing,
+      [
+        { lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '1', weOweQty: '1' },
+        { lineItemId: 'LINE#2', productId: 'PROD#butter', immediateQty: '1', weOweQty: '0' },
+      ],
+      CATALOG,
+      obligations,
+    );
+    expect(reduced.error).toBe(
+      'Caramel: 2 units are already fulfilled; a correction cannot take back stock the buyer has.',
+    );
+
+    const omitted = correctionPlan(
+      existing,
+      [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '2', weOweQty: '3' }],
+      CATALOG,
+      obligations,
+    );
+    expect(omitted.error).toBe(
+      'Butter: 1 unit is already fulfilled; a correction cannot cancel a We Owe the buyer holds.',
+    );
+  });
 });
 
 describe('We Owe rules', () => {
@@ -252,26 +346,35 @@ describe('We Owe rules', () => {
     expect(reservationTargetOf('4', obligation({ reservedQty: 2, remainingQty: 3 }))).toBeNull();
   });
 
-  it('plans a release, a new hold and the zero release', () => {
+  it('plans a release, a new hold, an unchanged blank target, and the zero release', () => {
     const held = obligation({ reservedQty: 2, remainingQty: 3 });
+    expect(reservationPlan('', held)).toEqual({ target: 2, error: null, current: 2, isRelease: false });
+    expect(reservationPlan('   ', held)).toEqual({ target: 2, error: null, current: 2, isRelease: false });
     expect(reservationPlan('1', held).isRelease).toBe(true);
     expect(reservationPlan('0', held).isRelease).toBe(true);
     expect(reservationPlan('3', held).isRelease).toBe(false);
     const empty = obligation({ reservedQty: 0, remainingQty: 3 });
     expect(reservationPlan('0', empty).isRelease).toBe(false);
-    expect(reservationPlan('abc', empty).error).toContain('whole number');
+    expect(reservationPlan('abc', empty).error).toBe('Enter a whole number of units.');
+    expect(reservationPlan('-1', empty).error).toBe('Enter a whole number of units.');
     expect(reservationPlan('4', empty).error).toContain('owes 3 more');
   });
 
   it('bounds fulfillment by the source and the remaining quantity', () => {
     const reserved = obligation({ reservedQty: 2, remainingQty: 3, uncoveredQty: 1 });
     expect(fulfillmentPlan('2', 'KERNEL_STOCK', reserved)).toMatchObject({ quantity: 2, maxBySource: 2, blocked: false });
-    expect(fulfillmentPlan('3', 'KERNEL_STOCK', reserved).error).toContain('Only 2 Kernels are reserved');
+    expect(fulfillmentPlan('3', 'KERNEL_STOCK', reserved).error).toBe(
+      'Only 2 units are reserved for this obligation; release the reservation first or record the rest as EXTERNAL_COUNCIL.',
+    );
+    const singleReserved = obligation({ reservedQty: 1, remainingQty: 3, uncoveredQty: 2 });
+    expect(fulfillmentPlan('2', 'KERNEL_STOCK', singleReserved).error).toBe(
+      'Only 1 unit is reserved for this obligation; release the reservation first or record the rest as EXTERNAL_COUNCIL.',
+    );
     expect(fulfillmentPlan('1', 'EXTERNAL_COUNCIL', reserved).quantity).toBe(1);
     expect(fulfillmentPlan('2', 'EXTERNAL_COUNCIL', reserved).error).toContain('Only 1 is uncovered');
-    expect(fulfillmentPlan('0', 'KERNEL_STOCK', reserved).error).toContain('at least one');
+    expect(fulfillmentPlan('0', 'KERNEL_STOCK', reserved).error).toBe('Enter at least one unit to fulfill.');
     expect(fulfillmentPlan('4', 'EXTERNAL_COUNCIL', reserved).error).toContain('owes 3 more');
-    expect(fulfillmentPlan('x', 'KERNEL_STOCK', reserved).error).toContain('whole number');
+    expect(fulfillmentPlan('x', 'KERNEL_STOCK', reserved).error).toBe('Enter a whole number of units to fulfill.');
   });
 
   it('offers the sources an obligation can draw on, in order', () => {
@@ -346,10 +449,10 @@ describe('one typed line, on its own', () => {
       error: 'Choose a product for every line.',
     });
     expect(validateSaleLine({ productId: 'PROD#caramel', immediateQty: '2.5', weOweQty: '' }, CATALOG)).toEqual({
-      error: 'Enter a whole number of Kernels handed over at the table for Caramel.',
+      error: 'Enter a whole number of units handed over at the table for Caramel.',
     });
     expect(validateSaleLine({ productId: 'PROD#caramel', immediateQty: '2', weOweQty: 'x' }, CATALOG)).toEqual({
-      error: 'Enter a whole number of Kernels owed later for Caramel.',
+      error: 'Enter a whole number of units owed later for Caramel.',
     });
     expect(validateSaleLine({ productId: 'PROD#caramel', immediateQty: '0', weOweQty: '0' }, CATALOG)).toEqual({
       error: 'Caramel needs at least one item, handed over or owed later.',
@@ -362,7 +465,7 @@ describe('one typed line, on its own', () => {
   it('has no plan for an empty batch, in words that say what to add', () => {
     expect(emptySalePlan()).toEqual({
       lines: [],
-      error: 'Add at least one line — a sale with nothing on it is not a sale.',
+      error: 'Add at least one line to record a sale.',
       totalCents: 0,
     });
     expect(salePlan([], CATALOG).error).toBe(emptySalePlan().error);

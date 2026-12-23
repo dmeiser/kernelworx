@@ -553,10 +553,11 @@ def test_a_read_share_and_a_write_share_each_open_the_same_credit_read(world: Di
 
 def test_a_unit_admin_must_name_an_authorized_scope_and_gets_only_that_scope(world: Dict[str, Any]) -> None:
     _seed_participant_credit(world)
-    assert_is_error(
+    error = assert_is_error(
         _query(SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", campaignId=DEVON_CAMPAIGN),
         "FORBIDDEN",
     )
+    assert error["message"] == "Unit Admins must specify a unitCampaignId when reading credit."
     assert [row["profileId"] for row in _scout_rows("Avery", DEVON_CAMPAIGN, unitCampaignId=CAMPAIGN)] == [
         DEVON_PROFILE
     ]

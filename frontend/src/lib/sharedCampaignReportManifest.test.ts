@@ -12,30 +12,30 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  LEGACY_CAMPAIGN_EXPORT_MANIFEST,
-  LEGACY_ORDER_DETAILS_MANIFEST,
-  LEGACY_PARITY_MANIFEST,
-  LEGACY_SELLER_REPORT_MANIFEST,
-  legacySummaryFileName,
-} from './legacyParityManifest';
+  SHARED_CAMPAIGN_EXPORT_MANIFEST,
+  SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST,
+  SHARED_CAMPAIGN_REPORT_MANIFEST,
+  SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST,
+  sharedCampaignSummaryFileName,
+} from './sharedCampaignReportManifest';
 import {
-  assembleLegacyUnitSummary,
-  legacyDollars,
-  legacyProductNames,
-  legacyScopeLabel,
-  legacyTopSellers,
+  assembleSharedCampaignUnitSummary,
+  sharedCampaignDollars,
+  sharedCampaignProductNames,
+  sharedCampaignScopeLabel,
+  sharedCampaignTopSellers,
   sellerItemCount,
   sellerShareOfTotal,
-  type LegacyUnitSummary,
-} from './legacyUnitSummary';
-import { campaignMatchesScope, loadLegacyOrders, normalizeLegacyOrder } from './legacyReportLoader';
-import { foldLegacyScouts } from './legacyScoutDiscovery';
+  type SharedCampaignUnitSummary,
+} from './sharedCampaignUnitSummary';
+import { campaignMatchesScope, loadSharedCampaignOrders, normalizeSharedCampaignOrder } from './sharedCampaignReportLoader';
+import { foldSharedCampaignScouts } from './sharedCampaignScoutDiscovery';
 import {
-  legacyOrderDetailsTable,
-  legacyRenderedTable,
-  legacySellerReportTable,
-  writeLegacyWorkbook,
-} from './legacyReportTables';
+  sharedCampaignOrderDetailsTable,
+  sharedCampaignRenderedTable,
+  sharedCampaignSellerReportTable,
+  writeSharedCampaignWorkbook,
+} from './sharedCampaignReportTables';
 import { campaignOrderCsvText, campaignOrderScreenQuantity, campaignOrderTable, campaignOrderWorkbookBytes } from './campaignOrderReport';
 import { parseCsvRecord, parseWorkbookRows } from '../../tests/reportFixtures/artifactReaders';
 import {
@@ -57,19 +57,19 @@ import {
   legacyCampaignXlsxRows,
 } from '../../tests/reportFixtures/legacyCampaignExports';
 
-const scouts = foldLegacyScouts(legacyProfileRows, legacyShareRows).scouts;
+const scouts = foldSharedCampaignScouts(legacyProfileRows, legacyShareRows).scouts;
 const inScope = Object.values(legacyCampaignsByProfile)
   .flat()
   .filter((campaign) => campaignMatchesScope(campaign, legacyScope));
 
 /** The fixture unit assembled from its raw Campaign and Order pages. */
-async function fixtureSummary(): Promise<LegacyUnitSummary> {
-  const loaded = await loadLegacyOrders(
+async function fixtureSummary(): Promise<SharedCampaignUnitSummary> {
+  const loaded = await loadSharedCampaignOrders(
     inScope,
     (campaignId) => scriptedPages(legacyOrdersByCampaign[campaignId] ?? [[]]).fetch,
     { revalidateAccess: async (profileIds) => new Set(profileIds) },
   );
-  return assembleLegacyUnitSummary({
+  return assembleSharedCampaignUnitSummary({
     scope: legacyScope,
     scouts,
     campaigns: inScope,
@@ -81,17 +81,17 @@ async function fixtureSummary(): Promise<LegacyUnitSummary> {
 describe('Unit Summary parity', () => {
   it('reproduces the endpoint answer: counts, dollars, seller order, and scope label', async () => {
     const summary = await fixtureSummary();
-    const manifest = LEGACY_PARITY_MANIFEST['unit-summary'];
+    const manifest = SHARED_CAMPAIGN_REPORT_MANIFEST['unit-summary'];
     expect(summary.unitType).toBe(legacyAnswer.unitType);
     expect(summary.totalOrders).toBe(legacyAnswer.totalOrders);
-    expect(legacyDollars(summary.totalSalesCents)).toBe(legacyAnswer.totalSales);
+    expect(sharedCampaignDollars(summary.totalSalesCents)).toBe(legacyAnswer.totalSales);
     expect(summary.sellers.map((seller) => seller.profileId)).toEqual(legacyAnswer.sellers.map((seller) => seller.profileId));
-    expect(summary.sellers.map((seller) => legacyDollars(seller.totalSalesCents))).toEqual(
+    expect(summary.sellers.map((seller) => sharedCampaignDollars(seller.totalSalesCents))).toEqual(
       legacyAnswer.sellers.map((seller) => seller.totalSales),
     );
     expect(summary.sellers.reduce((sum, seller) => sum + sellerItemCount(seller), 0)).toBe(summary.totalItems);
-    expect(legacyScopeLabel(summary)).toBe(`${summary.unitType} ${summary.unitNumber} - ${summary.campaignName} ${summary.campaignYear}`);
-    expect(legacyTopSellers(summary)).toHaveLength(Math.min(manifest.topSellerCount, summary.sellers.length));
+    expect(sharedCampaignScopeLabel(summary)).toBe(`${summary.unitType} ${summary.unitNumber} - ${summary.campaignName} ${summary.campaignYear}`);
+    expect(sharedCampaignTopSellers(summary)).toHaveLength(Math.min(manifest.topSellerCount, summary.sellers.length));
     for (const seller of summary.sellers) {
       const share = sellerShareOfTotal(seller, summary);
       expect(share).toBeCloseTo((seller.totalSalesCents / summary.totalSalesCents) * 100, 6);
@@ -99,7 +99,7 @@ describe('Unit Summary parity', () => {
   });
 
   it('answers an empty scope with scope metadata and zeros', () => {
-    const empty = assembleLegacyUnitSummary({
+    const empty = assembleSharedCampaignUnitSummary({
       scope: legacyScope,
       scouts,
       campaigns: [],
@@ -107,17 +107,17 @@ describe('Unit Summary parity', () => {
     });
     expect(empty.sellers).toEqual([]);
     expect(empty.totalOrders).toBe(legacyEmptyAnswer.totalOrders);
-    expect(legacyDollars(empty.totalSalesCents)).toBe(legacyEmptyAnswer.totalSales);
-    expect(legacyProductNames(empty)).toEqual([]);
+    expect(sharedCampaignDollars(empty.totalSalesCents)).toBe(legacyEmptyAnswer.totalSales);
+    expect(sharedCampaignProductNames(empty)).toEqual([]);
   });
 });
 
 describe('Seller Report parity', () => {
   it('matches the manifest headers, sheet, filename, zeros, and totals in the parsed workbook', async () => {
     const summary = await fixtureSummary();
-    const manifest = LEGACY_SELLER_REPORT_MANIFEST;
-    const table = legacySellerReportTable(summary);
-    const products = legacyProductNames(summary);
+    const manifest = SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST;
+    const table = sharedCampaignSellerReportTable(summary);
+    const products = sharedCampaignProductNames(summary);
 
     // Independent golden values pin the manifest itself, so both writer and test
     // cannot drift together from the shipped sheet names or headers.
@@ -129,15 +129,15 @@ describe('Seller Report parity', () => {
     expect(table.workbookHeader).toEqual([manifest.workbookFirstColumn, ...products, ...manifest.trailingColumns]);
     expect(table.screenHeader).toEqual([manifest.screenFirstColumn, ...products, ...manifest.trailingColumns]);
     expect(table.sheetName).toBe('Seller Report');
-    expect(table.fileName).toBe(legacySummaryFileName(summary, manifest.fileSuffix));
+    expect(table.fileName).toBe(sharedCampaignSummaryFileName(summary, manifest.fileSuffix));
 
     // Zero-quantity cells stay numbers here, not dashes or blanks, on both surfaces.
-    const screen = legacyRenderedTable(table, 'screen');
+    const screen = sharedCampaignRenderedTable(table, 'screen');
     expect(screen.rows).toEqual(table.rows);
-    expect(table.totalsRow.at(-1)).toBe(legacyDollars(summary.totalSalesCents));
+    expect(table.totalsRow.at(-1)).toBe(sharedCampaignDollars(summary.totalSalesCents));
 
     const XLSX = await import('xlsx');
-    const parsed = XLSX.read(await writeLegacyWorkbook(table), { type: 'array' });
+    const parsed = XLSX.read(await writeSharedCampaignWorkbook(table), { type: 'array' });
     expect(parsed.SheetNames).toEqual(['Seller Report']);
     const rows = await parseWorkbookRows(XLSX.write(parsed, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
     expect(rows[0]).toEqual(table.workbookHeader);
@@ -150,9 +150,9 @@ describe('Seller Report parity', () => {
 describe('Order Details parity', () => {
   it('matches the manifest headers, filename, per-surface zeros, and filters', async () => {
     const summary = await fixtureSummary();
-    const manifest = LEGACY_ORDER_DETAILS_MANIFEST;
-    const table = legacyOrderDetailsTable(summary);
-    const products = legacyProductNames(summary);
+    const manifest = SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST;
+    const table = sharedCampaignOrderDetailsTable(summary);
+    const products = sharedCampaignProductNames(summary);
 
     expect(manifest.sheetName).toBe('Order Details');
     expect(manifest.leadingColumns).toEqual(['Scout', 'Customer']);
@@ -160,10 +160,10 @@ describe('Order Details parity', () => {
 
     expect(table.workbookHeader).toEqual([...manifest.leadingColumns, ...products, ...manifest.trailingColumns]);
     expect(table.sheetName).toBe('Order Details');
-    expect(table.fileName).toBe(legacySummaryFileName(summary, manifest.fileSuffix));
+    expect(table.fileName).toBe(sharedCampaignSummaryFileName(summary, manifest.fileSuffix));
 
-    const workbook = legacyRenderedTable(table, 'workbook');
-    const screen = legacyRenderedTable(table, 'screen');
+    const workbook = sharedCampaignRenderedTable(table, 'workbook');
+    const screen = sharedCampaignRenderedTable(table, 'screen');
     for (const row of [...workbook.rows, workbook.totalsRow, ...screen.rows, screen.totalsRow]) {
       expect(row.length).toBe(table.workbookHeader.length);
     }
@@ -182,22 +182,22 @@ describe('Order Details parity', () => {
 
     // A filtered view sums the rows it shows, not the whole unit.
     const firstSeller = summary.sellers[0];
-    const filtered = legacyOrderDetailsTable(summary, { profileId: firstSeller.profileId });
+    const filtered = sharedCampaignOrderDetailsTable(summary, { profileId: firstSeller.profileId });
     expect(filtered.rows.length).toBe(firstSeller.orderCount);
-    expect(filtered.totalsRow.at(-1)).toBe(legacyDollars(firstSeller.totalSalesCents));
+    expect(filtered.totalsRow.at(-1)).toBe(sharedCampaignDollars(firstSeller.totalSalesCents));
 
     // An empty filter result is a header plus a zero totals row.
-    const none = legacyOrderDetailsTable(summary, { productName: 'No Such Product' });
+    const none = sharedCampaignOrderDetailsTable(summary, { productName: 'No Such Product' });
     expect(none.rows).toEqual([]);
     expect(none.totalsRow.at(-1)).toBe(0);
   });
 });
 
 describe('campaign CSV and XLSX parity', () => {
-  const loadedCampaignOrders = reportsOrders.map(normalizeLegacyOrder);
+  const loadedCampaignOrders = reportsOrders.map(normalizeSharedCampaignOrder);
 
   it('matches the manifest on the campaign CSV: quoted cells, leading/trailing columns, name', () => {
-    const manifest = LEGACY_CAMPAIGN_EXPORT_MANIFEST;
+    const manifest = SHARED_CAMPAIGN_EXPORT_MANIFEST;
     const text = campaignOrderCsvText(loadedCampaignOrders, reportsCampaignUrlId);
     const parsed = text.split('\n').map(parseCsvRecord);
     expect(text).toBe(legacyCampaignCsvText);
@@ -209,7 +209,7 @@ describe('campaign CSV and XLSX parity', () => {
   });
 
   it('matches the manifest on the campaign workbook: sheet, filename, cell types, and totals', async () => {
-    const manifest = LEGACY_CAMPAIGN_EXPORT_MANIFEST;
+    const manifest = SHARED_CAMPAIGN_EXPORT_MANIFEST;
     const bytes = await campaignOrderWorkbookBytes(loadedCampaignOrders, reportsCampaignUrlId);
     const XLSX = await import('xlsx');
     const parsed = XLSX.read(new Uint8Array(bytes), { type: 'array' });
@@ -225,10 +225,10 @@ describe('campaign CSV and XLSX parity', () => {
   it('writes the manifest empty-phone placeholder and screen zero dash on the assembled view', () => {
     const table = campaignOrderTable(loadedCampaignOrders, reportsCampaignUrlId);
     const noPhone = table.views.find((view) => view.orderId === 'ORDER#reports-2');
-    expect(LEGACY_CAMPAIGN_EXPORT_MANIFEST.screenEmptyPhone).toBe('—');
-    expect(noPhone?.screenPhone).toBe(LEGACY_CAMPAIGN_EXPORT_MANIFEST.screenEmptyPhone);
-    expect(campaignOrderScreenQuantity(0)).toBe(LEGACY_CAMPAIGN_EXPORT_MANIFEST.screenZeroQuantity);
-    expect(LEGACY_CAMPAIGN_EXPORT_MANIFEST.screenZeroQuantity).toBe('-');
+    expect(SHARED_CAMPAIGN_EXPORT_MANIFEST.screenEmptyPhone).toBe('—');
+    expect(noPhone?.screenPhone).toBe(SHARED_CAMPAIGN_EXPORT_MANIFEST.screenEmptyPhone);
+    expect(campaignOrderScreenQuantity(0)).toBe(SHARED_CAMPAIGN_EXPORT_MANIFEST.screenZeroQuantity);
+    expect(SHARED_CAMPAIGN_EXPORT_MANIFEST.screenZeroQuantity).toBe('-');
   });
 
   it('keeps the empty campaign state: header only and no data rows', () => {

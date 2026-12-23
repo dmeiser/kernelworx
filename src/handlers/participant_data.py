@@ -358,8 +358,10 @@ def _show_and_sell_signup_calendar_data(event: Dict[str, Any], caller_id: str) -
         campaign_row = unit_campaign_models.load_unit_campaign_or_not_found(
             str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
         )
-    except AppError:
-        raise AppError(ErrorCode.NOT_FOUND, "Show & Sell not found") from None
+    except AppError as refused:
+        if refused.error_code == ErrorCode.NOT_FOUND:
+            raise AppError(ErrorCode.NOT_FOUND, "Show & Sell not found") from None
+        raise
 
     log.info(
         "Show & Sell calendar data read",

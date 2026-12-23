@@ -1,8 +1,8 @@
 
-import type { LegacyCampaignRow, LegacyOrderRow, LegacyUnitScope } from '../../src/lib/legacyReportLoader';
-import type { LegacyScoutRecord } from '../../src/lib/legacyScoutDiscovery';
+import type { SharedCampaignRow, SharedCampaignOrderRow, SharedCampaignUnitScope } from '../../src/lib/sharedCampaignReportLoader';
+import type { SharedCampaignScoutRecord } from '../../src/lib/sharedCampaignScoutDiscovery';
 
-export const legacyScope: LegacyUnitScope = {
+export const legacyScope: SharedCampaignUnitScope = {
   unitType: 'Pack',
   unitNumber: 42,
   city: 'Springfield',
@@ -12,7 +12,7 @@ export const legacyScope: LegacyUnitScope = {
   catalogId: 'CATALOG#popcorn-2025',
 };
 
-export const inactiveOnlyScope: LegacyUnitScope = {
+export const inactiveOnlyScope: SharedCampaignUnitScope = {
   unitType: 'Troop',
   unitNumber: 7,
   city: 'Peoria',
@@ -22,7 +22,7 @@ export const inactiveOnlyScope: LegacyUnitScope = {
   catalogId: 'CATALOG#fall-2024',
 };
 
-export const legacyProfileRows: LegacyScoutRecord[] = [
+export const legacyProfileRows: SharedCampaignScoutRecord[] = [
   {
     profileId: 'PROFILE#ada',
     ownerAccountId: 'ACCOUNT#caller',
@@ -39,7 +39,7 @@ export const legacyProfileRows: LegacyScoutRecord[] = [
   },
 ];
 
-export const legacyShareRows: LegacyScoutRecord[] = [
+export const legacyShareRows: SharedCampaignScoutRecord[] = [
   {
     profileId: 'PROFILE#beth',
     ownerAccountId: 'ACCOUNT#other',
@@ -80,8 +80,8 @@ export const legacyShareRows: LegacyScoutRecord[] = [
 
 function campaign(
   campaignId: string,
-  overrides: Partial<LegacyCampaignRow> & { profileId: string },
-): LegacyCampaignRow {
+  overrides: Partial<SharedCampaignRow> & { profileId: string },
+): SharedCampaignRow {
   return {
     campaignId,
     campaignName: 'Popcorn Sale',
@@ -96,7 +96,7 @@ function campaign(
   };
 }
 
-export const legacyCampaignsByProfile: Record<string, LegacyCampaignRow[]> = {
+export const legacyCampaignsByProfile: Record<string, SharedCampaignRow[]> = {
   'PROFILE#ada': [
     campaign('CAMPAIGN#ada-fall', { campaignId: 'CAMPAIGN#ada-fall', profileId: 'PROFILE#ada' }),
     campaign('CAMPAIGN#ada-spring', {
@@ -134,18 +134,18 @@ export const legacyCampaignsByProfile: Record<string, LegacyCampaignRow[]> = {
   ],
 };
 
-export const legacyUnauthorizedCampaigns: Record<string, LegacyCampaignRow[]> = {
+export const legacyUnauthorizedCampaigns: Record<string, SharedCampaignRow[]> = {
   'PROFILE#faye': [campaign('CAMPAIGN#faye-fall', { campaignId: 'CAMPAIGN#faye-fall', profileId: 'PROFILE#faye' })],
 };
 
-export const legacyCrossTenantCampaign: LegacyCampaignRow = campaign('CAMPAIGN#other-unit', {
+export const legacyCrossTenantCampaign: SharedCampaignRow = campaign('CAMPAIGN#other-unit', {
   campaignId: 'CAMPAIGN#other-unit',
   profileId: 'PROFILE#ada',
   unitNumber: 999,
   catalogId: 'CATALOG#other-tenant',
 });
 
-export const legacyOtherCatalogCampaign: LegacyCampaignRow = campaign('CAMPAIGN#other-catalog', {
+export const legacyOtherCatalogCampaign: SharedCampaignRow = campaign('CAMPAIGN#other-catalog', {
   campaignId: 'CAMPAIGN#other-catalog',
   profileId: 'PROFILE#ada',
   catalogId: 'CATALOG#other-tenant',
@@ -161,7 +161,7 @@ function line(productName: string, quantity: number, pricePerUnit: number) {
   };
 }
 
-function order(orderId: string, profileId: string, campaignId: string, customerName: string, lines: ReturnType<typeof line>[]): LegacyOrderRow {
+function order(orderId: string, profileId: string, campaignId: string, customerName: string, lines: ReturnType<typeof line>[]): SharedCampaignOrderRow {
   const totalAmount = Number(lines.reduce((sum, item) => sum + item.subtotal, 0).toFixed(2));
   return {
     orderId,
@@ -179,7 +179,7 @@ function order(orderId: string, profileId: string, campaignId: string, customerN
   };
 }
 
-export const legacyOrdersByCampaign: Record<string, LegacyOrderRow[][]> = {
+export const legacyOrdersByCampaign: Record<string, SharedCampaignOrderRow[][]> = {
   'CAMPAIGN#ada-fall': [
     [
       order('ORDER#ada-1', 'PROFILE#ada', 'CAMPAIGN#ada-fall', 'Nina Park', [
@@ -200,7 +200,7 @@ export const legacyOrdersByCampaign: Record<string, LegacyOrderRow[][]> = {
   'CAMPAIGN#ada-nounit': [],
 };
 
-export const legacyUnauthorizedOrders: LegacyOrderRow[][] = [
+export const legacyUnauthorizedOrders: SharedCampaignOrderRow[][] = [
   [order('ORDER#faye-1', 'PROFILE#faye', 'CAMPAIGN#faye-fall', 'Zed Holt', [line('Caramel', 4, 18.0)])],
 ];
 
@@ -346,7 +346,7 @@ export const legacyEmptyAnswer: LegacyAnswer = {
   totalOrders: 0,
 };
 
-export const legacyMultiCampaignScout: LegacyScoutRecord = {
+export const legacyMultiCampaignScout: SharedCampaignScoutRecord = {
   profileId: 'PROFILE#multi',
   ownerAccountId: 'ACCOUNT#caller',
   sellerName: 'Mia Multi',
@@ -354,14 +354,14 @@ export const legacyMultiCampaignScout: LegacyScoutRecord = {
   permissions: ['READ', 'WRITE'],
 };
 
-export const legacyMultiCampaigns: Record<string, LegacyCampaignRow[]> = {
+export const legacyMultiCampaigns: Record<string, SharedCampaignRow[]> = {
   'PROFILE#multi': [
     campaign('CAMPAIGN#multi-a', { campaignId: 'CAMPAIGN#multi-a', profileId: 'PROFILE#multi' }),
     campaign('CAMPAIGN#multi-b', { campaignId: 'CAMPAIGN#multi-b', profileId: 'PROFILE#multi' }),
   ],
 };
 
-export const legacyMultiCampaignOrders: Record<string, LegacyOrderRow[][]> = {
+export const legacyMultiCampaignOrders: Record<string, SharedCampaignOrderRow[][]> = {
   'CAMPAIGN#multi-a': [
     [order('ORDER#multi-a-1', 'PROFILE#multi', 'CAMPAIGN#multi-a', 'Ada First', [line('Kettle Corn', 2, 12)])],
   ],
@@ -370,7 +370,7 @@ export const legacyMultiCampaignOrders: Record<string, LegacyOrderRow[][]> = {
   ],
 };
 
-export const legacyEmptyNameProfileRows: LegacyScoutRecord[] = [
+export const legacyEmptyNameProfileRows: SharedCampaignScoutRecord[] = [
   {
     profileId: 'PROFILE#blank-name',
     ownerAccountId: 'ACCOUNT#caller',

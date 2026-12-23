@@ -1,10 +1,4 @@
-import {
-  graphQLErrorCode,
-  isStaleVersionError,
-  nonStaleConflictCopy,
-  refreshQuery,
-  type WriteIntent,
-} from './units';
+import { describeWriteFailure, graphQLErrorCode, isStaleVersionError, refreshQuery, type WriteIntent } from './units';
 import type {
   GqlAllocationWarning,
   GqlParticipantSignupFieldsFragment,
@@ -12,11 +6,10 @@ import type {
   GqlShowAndSellOpportunityFieldsFragment,
   GqlShowAndSellSlotFieldsFragment,
   GqlShowAndSellStatus,
-  GqlSignupStatus,
   GqlSplitMethod,
 } from '../types/graphql-generated';
 
-export const SHOW_AND_SELL_PAGE_SIZE = 50;
+export const SHOW_AND_SELL_PAGE_SIZE = 100;
 
 export const MAX_SLOTS_PER_EVENT = 20;
 
@@ -53,11 +46,6 @@ export const SPLIT_METHOD_LABELS: Record<GqlSplitMethod, string> = {
 export function splitMethodLabel(splitMethod: GqlSplitMethod): string {
   return SPLIT_METHOD_LABELS[splitMethod] ?? splitMethod;
 }
-
-export const SIGNUP_STATUS_LABELS: Record<GqlSignupStatus, string> = {
-  ACTIVE: 'Holding a place',
-  CANCELLED: 'Cancelled',
-};
 
 export function acceptsSignups(status: GqlShowAndSellStatus): boolean {
   return status === 'SCHEDULED';
@@ -103,8 +91,24 @@ const ZONE_PARTS: Intl.DateTimeFormatOptions = {
   hour12: false,
 };
 
+type DateTimeFormatterStyle = 'zone-parts' | 'display';
+
+const DATE_TIME_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+
+function getDateTimeFormatter(timeZone: string, style: DateTimeFormatterStyle): Intl.DateTimeFormat {
+  const key = `${style}\0${timeZone}`;
+  const cached = DATE_TIME_FORMATTER_CACHE.get(key);
+  if (cached !== undefined) return cached;
+  const formatter =
+    style === 'zone-parts'
+      ? new Intl.DateTimeFormat('en-CA', { ...ZONE_PARTS, timeZone })
+      : new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone });
+  DATE_TIME_FORMATTER_CACHE.set(key, formatter);
+  return formatter;
+}
+
 function zonePartsOf(instant: Date, timeZone: string): { wallClockUtc: number; hour: number } {
-  const formatter = new Intl.DateTimeFormat('en-CA', { ...ZONE_PARTS, timeZone });
+  const formatter = getDateTimeFormatter(timeZone, 'zone-parts');
   const parts = formatter.formatToParts(instant);
   const value = (type: Intl.DateTimeFormatPartTypes): number =>
     Number(parts.find((part) => part.type === type)?.value ?? '0');
@@ -165,7 +169,7 @@ export function utcToZonedWallClock(instant: string, timeZone: string): string {
   const date = new Date(instant);
   if (Number.isNaN(date.getTime())) return '';
   try {
-    const parts = new Intl.DateTimeFormat('en-CA', { ...ZONE_PARTS, timeZone }).formatToParts(date);
+    const parts = getDateTimeFormatter(timeZone, 'zone-parts').formatToParts(date);
     const value = (type: Intl.DateTimeFormatPartTypes): string =>
       parts.find((part) => part.type === type)?.value ?? '00';
     const hour = value('hour') === '24' ? '00' : value('hour');
@@ -192,7 +196,7 @@ export function parseInterval(startRaw: string, endRaw: string, timeZone: string
     return intervalRefused(intervalRefusalSentence(startRaw, endRaw, start === null, timeZone));
   }
   if (end.getTime() <= start.getTime()) {
-    return intervalRefused('The end must be after the start — an event cannot end before it begins.');
+    return intervalRefused('The end must be after the start.');
   }
   return { startAt: start.toISOString(), endAt: end.toISOString(), error: null };
 }
@@ -234,11 +238,7 @@ export function durationLabel(minutes: number): string {
 
 export function formatInstant(instant: string, timeZone: string): string {
   try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-      timeZone,
-    });
+    const formatter = getDateTimeFormatter(timeZone, 'display');
     return formatter.format(new Date(instant));
   } catch {
     // Intl can throw in jsdom without full ICU data or invalid timezones.
@@ -464,7 +464,7 @@ function keepsTheSameHold(quantity: number, current?: GqlShowAndSellAllocationFi
 }
 
 function notAQuantity(productId: string): string {
-  return `Enter a whole number of Kernels for every product, or leave a product's box empty. ${productName(
+  return `Enter a whole number of units for every product, or leave a product's box empty. ${productName(
     productId,
   )} is not a quantity.`;
 }
@@ -534,19 +534,19 @@ export function slotAvailabilityLabel(
 ): string {
   const place = participantPlaceLabel(signup);
   if (place !== null) return place;
-  if (!acceptsSignups(status)) return 'This event is no longer taking places';
+  if (!acceptsSignups(status)) return 'This event is no longer accepting signups';
   return placesLabel(openPlaces(slot));
 }
 
 function participantPlaceLabel(signup?: GqlParticipantSignupFieldsFragment): string | null {
   if (signup?.status === 'ACTIVE') return 'You are signed up for this slot';
-  if (signup?.status === 'CANCELLED') return 'You gave this place back';
+  if (signup?.status === 'CANCELLED') return 'Signup cancelled';
   return null;
 }
 
 function placesLabel(open: number): string {
   if (open === 0) return 'This slot is full';
-  return `${open} ${open === 1 ? 'place' : 'places'} left`;
+  return `${open} ${open === 1 ? 'spot' : 'spots'} left`;
 }
 
 export function intervalsOverlap(
@@ -646,16 +646,10 @@ const SHOW_AND_SELL_FAILURE_COPY: Record<string, string> = {
   INVALID_INPUT: 'The server refused what was entered. Check the values and try again.',
 };
 
-export function describeShowAndSellFailure(error: unknown, fallback: string): string {
-  const conflictCopy = nonStaleConflictCopy(error);
-  if (conflictCopy) return conflictCopy;
-  const coded = SHOW_AND_SELL_FAILURE_COPY[graphQLErrorCode(error) ?? ''];
-  if (coded) return coded;
-  return failureMessage(error) || fallback;
-}
+const SHOW_AND_SELL_MESSAGE_CODES: ReadonlyArray<string> = ['CONFLICT', 'INVALID_INPUT'];
 
-function failureMessage(error: unknown): string {
-  return String((error as { message?: string } | undefined)?.message ?? '');
+export function describeShowAndSellFailure(error: unknown, fallback: string): string {
+  return describeWriteFailure(error, fallback, SHOW_AND_SELL_FAILURE_COPY, SHOW_AND_SELL_MESSAGE_CODES);
 }
 
 export function isSignupConflictError(error: unknown): boolean {

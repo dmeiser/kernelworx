@@ -27,9 +27,15 @@ def require_int(arguments: Mapping[str, Any], name: str) -> int:
     value = arguments.get(name)
     if value is None:
         raise AppError(ErrorCode.INVALID_INPUT, f"Argument '{name}' is required")
+    if isinstance(value, bool) or not isinstance(value, (int, str, Decimal)):
+        raise AppError(ErrorCode.INVALID_INPUT, f"Argument '{name}' must be an integer")
+    if isinstance(value, Decimal):
+        if not value.is_finite() or value != value.to_integral_value():
+            raise AppError(ErrorCode.INVALID_INPUT, f"Argument '{name}' must be an integer")
+        return int(value)
     try:
         return int(value)
-    except ValueError, TypeError:
+    except ValueError:
         raise AppError(ErrorCode.INVALID_INPUT, f"Argument '{name}' must be an integer") from None
 
 

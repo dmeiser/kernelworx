@@ -1,6 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeId } from './lib/ids.js';
-import { currentUnitCampaignId, orderOrigin } from './lib/order_origin.js';
+import { currentUnitCampaignId, membershipGuardKey, orderOrigin } from './lib/order_origin.js';
 import {
     MODE_CONSUME_SCOUT_CUSTODY,
     parseFulfillmentMode,
@@ -9,6 +9,7 @@ import {
     custodyReadKeys,
     unitAdminGrantKey,
     authorizeCustodySale,
+    denyCustodySaleOr,
     isBuiltinUnitPaymentName,
     normalizeUnitPaymentName,
     UNIT_PAYMENT_NAME_MAX_CHARS
@@ -20,19 +21,31 @@ const unitCampaignsTableName = '${unit_campaigns_table_name}';
 const inventoryTableName = '${inventory_table_name}';
 const orderFulfillmentsTableName = '${order_fulfillments_table_name}';
 const unitsTableName = '${units_table_name}';
+// DynamoDB BatchGetItem caps at 100 keys across all requested tables.
+const MAX_BATCH_GET_KEYS = 100;
 
-function guardKey(campaignId) {
-    return util.dynamodb.toMapValues({
-        pk: 'SCOUT_CAMPAIGN#' + campaignId,
-        sk: 'MEMBERSHIP_GUARD'
-    });
+function operationTooLarge(totalKeys) {
+    util.error(
+        'This custody sale needs ' + totalKeys + ' item reads; the limit is ' + MAX_BATCH_GET_KEYS,
+        'CONFLICT',
+        null,
+        {
+            errorCode: 'CONFLICT',
+            details: {
+                subcode: 'OPERATION_TOO_LARGE',
+                plannedActions: totalKeys,
+                maxActions: MAX_BATCH_GET_KEYS,
+                reduction: 'Split the sale into smaller orders with fewer distinct products.'
+            }
+        }
+    );
 }
 
 export function request(ctx) {
     const stash = ctx.stash || {};
     const campaignId = normalizeId(stash.campaignId, 'CAMPAIGN#');
     if (!campaignId) {
-        util.error('campaignId is required to read the join guard', 'INVALID_INPUT');
+        denyCustodySaleOr(stash, 'campaignId is required to read the join guard', 'INVALID_INPUT');
     }
 
     const input = (ctx.args && ctx.args.input) || {};
@@ -40,7 +53,7 @@ export function request(ctx) {
     if (mode !== MODE_CONSUME_SCOUT_CUSTODY) {
         return {
             operation: 'GetItem',
-            key: guardKey(campaignId),
+            key: membershipGuardKey(campaignId),
             consistentRead: true
         };
     }
@@ -57,28 +70,52 @@ export function request(ctx) {
     const keys = custodyReadKeys(linkedUnitCampaignId, profileId, input.lineItems);
 
     const tables = {};
-    tables[unitCampaignsTableName] = { keys: [guardKey(campaignId)], consistentRead: true };
+    tables[unitCampaignsTableName] = { keys: [membershipGuardKey(campaignId)], consistentRead: true };
     if (keys.length > 0) {
         tables[inventoryTableName] = { keys: keys, consistentRead: true };
     }
     tables[orderFulfillmentsTableName] = { keys: [guardMarkerKeyFor(actorId, campaignId, idempotencyKey)], consistentRead: true };
 
-    if (stash.profileWriteAuthorized !== true) {
-        const linkedUnitId = stash.campaign && stash.campaign.unitId != null ? stash.campaign.unitId + '' : null;
-        if (linkedUnitId !== null) {
-            const unitKeys = [util.dynamodb.toMapValues(unitAdminGrantKey(linkedUnitId, actorId))];
-            // WORK-662: a Unit Admin without profile WRITE must never read the Scout parent's
-            // personal account payment methods, so the Unit's own payment row substitutes for them.
-            const normalizedName = unitPaymentMethodToLookUp(input);
-            if (normalizedName !== null) {
-                unitKeys.push(util.dynamodb.toMapValues({
-                    pk: 'UNIT#' + linkedUnitId,
-                    sk: 'PAYMENT#' + normalizedName
-                }));
-                ctx.stash.unitPaymentMethodLookup = true;
-            }
-            tables[unitsTableName] = { keys: unitKeys, consistentRead: true };
+    const linkedUnitId = stash.campaign && stash.campaign.unitId != null ? stash.campaign.unitId + '' : null;
+    if (stash.profileWriteAuthorized !== true && linkedUnitId !== null) {
+        const unitKeys = [util.dynamodb.toMapValues(unitAdminGrantKey(linkedUnitId, actorId))];
+        // WORK-662: a Unit Admin without profile WRITE must never read the Scout parent's
+        // personal account payment methods, so the Unit's own payment row substitutes for them.
+        const normalizedName = unitPaymentMethodToLookUp(input);
+        if (normalizedName !== null) {
+            unitKeys.push(util.dynamodb.toMapValues({
+                pk: 'UNIT#' + linkedUnitId,
+                sk: 'PAYMENT#' + normalizedName
+            }));
+            ctx.stash.unitPaymentMethodLookup = true;
         }
+        tables[unitsTableName] = { keys: unitKeys, consistentRead: true };
+    }
+
+    let totalKeys = 0;
+    for (const tableName of Object.keys(tables)) {
+        totalKeys = totalKeys + tables[tableName].keys.length;
+    }
+    if (totalKeys > MAX_BATCH_GET_KEYS) {
+        if (stash.profileWriteAuthorized !== false) {
+            operationTooLarge(totalKeys);
+        }
+        if (linkedUnitId === null) {
+            denyCustodySaleOr(stash, 'This custody sale needs ' + totalKeys + ' item reads; the limit is ' + MAX_BATCH_GET_KEYS, 'CONFLICT');
+        }
+        // Verify Unit Admin status before surfacing OPERATION_TOO_LARGE so
+        // unauthorized callers cannot distinguish joined campaigns by batch size.
+        const authTables = {};
+        authTables[unitCampaignsTableName] = tables[unitCampaignsTableName];
+        authTables[unitsTableName] = tables[unitsTableName];
+        ctx.stash.custodySaleRead = {
+            unitCampaignId: linkedUnitCampaignId,
+            profileId: profileId,
+            idempotencyKey: idempotencyKey,
+            actorAccountId: actorId,
+            deferredTooLarge: totalKeys
+        };
+        return { operation: 'BatchGetItem', tables: authTables };
     }
 
     ctx.stash.custodySaleRead = {
@@ -174,6 +211,9 @@ export function response(ctx) {
         }
 
         authorizeCustodySale(ctx.stash, orderOrigin(guard), ctx.stash.custodySaleRead.actorAccountId);
+        if (ctx.stash.custodySaleRead.deferredTooLarge) {
+            operationTooLarge(ctx.stash.custodySaleRead.deferredTooLarge);
+        }
     }
     return ctx.stash.activeUnitCampaignId;
 }

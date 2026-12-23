@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 import pytest
 
+from src.handlers import show_and_sell_operations
 from src.handlers.participant_data import (
     MY_COMMITMENTS_FIELD,
     SIGNUP_CALENDAR_FIELD,
@@ -17,6 +18,7 @@ from src.handlers.show_and_sell_operations import (
 )
 from src.utils import show_and_sell_models as ssm
 from src.utils import unit_campaign_models as ucm
+from src.utils.errors import AppError, ErrorCode
 from tests.unit.show_sell_fixtures import (
     PACK_3149,
     PACK_3149_FALL,
@@ -876,7 +878,7 @@ def test_a_finalized_or_cancelled_event_is_closed_over_its_signups(world: Dict[s
     _seed_event(world["show_and_sells"], "SSE#final", status=ssm.STATUS_FINALIZED)
     _seed_signup(world["show_and_sells"], "SSE#final")
     message = _refusal(_cancel("Avery", event_id="SSE#final"), "CONFLICT")
-    assert "Reopen it" in message
+    assert message == "This event is finalized. Reopen it before correcting a signup."
 
     _seed_event(world["show_and_sells"], "SSE#gone", status=ssm.STATUS_CANCELLED)
     _seed_signup(world["show_and_sells"], "SSE#gone")
@@ -1001,7 +1003,10 @@ def test_work_is_confirmed_while_active_ended_or_reopened(world: Dict[str, Any])
 
 def test_a_scheduled_event_has_no_work_to_confirm(world: Dict[str, Any]) -> None:
     _seed_signup(world["show_and_sells"])
-    assert "no shift here" in _refusal(_confirm("Avery"), "CONFLICT")
+    assert (
+        _refusal(_confirm("Avery"), "CONFLICT")
+        == "Work can only be confirmed while the event is active, ended, or reopened. This event is SCHEDULED."
+    )
     assert _stored_signup(world["show_and_sells"])[ssm.ACTUAL_MINUTES_ATTRIBUTE] == 0
 
 
@@ -1208,6 +1213,64 @@ def test_a_unit_admin_sees_only_the_unit_they_name(world: Dict[str, Any]) -> Non
     )
     _refusal(_commitments("Emery", persona="Devon", unitId=PACK_3149), "NOT_FOUND")
     _refusal(_commitments("Emery", persona="Devon"), "FORBIDDEN")
+
+
+def test_my_scout_commitments_with_unit_id_does_not_leak_profile_existence(
+    world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing_profile = "PROFILE#missing-profile"
+    existing_profile = _profile("Devon")
+
+    existing_msg = _refusal(
+        _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": existing_profile, "unitId": PACK_3149}),
+        "NOT_FOUND",
+    )
+    missing_msg = _refusal(
+        _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": missing_profile, "unitId": PACK_3149}),
+        "NOT_FOUND",
+    )
+    missing_unit_msg = _refusal(
+        _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": missing_profile, "unitId": "UNIT#missing-unit"}),
+        "NOT_FOUND",
+    )
+    assert existing_msg == "Unit not found"
+    assert missing_msg == existing_msg
+    assert missing_unit_msg == existing_msg
+
+    # Unit admin querying a nonexistent profile in their unit falls through to unit auth and sees no rows.
+    admin_answer = _ok(
+        _call(MY_COMMITMENTS_FIELD, "Avery", arguments={"profileId": missing_profile, "unitId": PACK_3149})
+    )
+    assert admin_answer["items"] == []
+
+    # Without unitId, profile-level refusal behavior is unchanged.
+    without_unit_msg = _refusal(
+        _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": missing_profile}),
+        "NOT_FOUND",
+    )
+    assert "Profile" in without_unit_msg and "not found" in without_unit_msg
+
+    # FORBIDDEN from check_profile_access also falls through to require_unit_admin when unitId is provided.
+    def _raise_forbidden(*_args: Any, **_kwargs: Any) -> bool:
+        raise AppError(ErrorCode.FORBIDDEN, "Profile forbidden")
+
+    monkeypatch.setattr(show_and_sell_operations, "check_profile_access", _raise_forbidden)
+    forbidden_fallthrough_msg = _refusal(
+        _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": existing_profile, "unitId": PACK_3149}),
+        "NOT_FOUND",
+    )
+    assert forbidden_fallthrough_msg == "Unit not found"
+
+    # Unexpected AppError codes from check_profile_access are still re-raised unchanged.
+    def _raise_internal(*_args: Any, **_kwargs: Any) -> bool:
+        raise AppError(ErrorCode.INTERNAL_ERROR, "Profile lookup failed")
+
+    monkeypatch.setattr(show_and_sell_operations, "check_profile_access", _raise_internal)
+    internal_msg = _refusal(
+        _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": existing_profile, "unitId": PACK_3149}),
+        "INTERNAL_ERROR",
+    )
+    assert internal_msg == "Profile lookup failed"
 
 
 def test_a_read_only_share_may_see_the_profile_it_holds(world: Dict[str, Any]) -> None:

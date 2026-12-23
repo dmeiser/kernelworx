@@ -902,8 +902,14 @@ class TestAsyncGetAllCatalogIds:
         async def mock_table(table_name: str) -> AsyncMock:
             if "profiles" in table_name:
                 return mock_profiles_table
+            if "unit-campaigns" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
             if "campaigns" in table_name:
                 return mock_campaigns_table
+            if "catalogs" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
+            if "units" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
             return mock_shares_table
 
         mock_dynamodb = AsyncMock()
@@ -959,8 +965,14 @@ class TestAsyncGetAllCatalogIds:
         async def mock_table(table_name: str) -> AsyncMock:
             if "profiles" in table_name:
                 return mock_profiles_table
+            if "unit-campaigns" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
             if "campaigns" in table_name:
                 return mock_campaigns_table
+            if "catalogs" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
+            if "units" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
             return mock_shares_table
 
         mock_dynamodb = AsyncMock()
@@ -994,6 +1006,9 @@ class TestAsyncGetAllCatalogIds:
         os.environ["PROFILES_TABLE_NAME"] = "test-profiles"
         os.environ["CAMPAIGNS_TABLE_NAME"] = "test-campaigns"
         os.environ["SHARES_TABLE_NAME"] = "test-shares"
+        os.environ["CATALOGS_TABLE_NAME"] = "test-catalogs"
+        os.environ["UNITS_TABLE_NAME"] = "test-units"
+        os.environ["UNIT_CAMPAIGNS_TABLE_NAME"] = "test-unit-campaigns"
 
         importlib.reload(module)
 
@@ -1009,8 +1024,14 @@ class TestAsyncGetAllCatalogIds:
         async def mock_table(table_name: str) -> AsyncMock:
             if "profiles" in table_name:
                 return mock_profiles_table
+            if "unit-campaigns" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
             if "campaigns" in table_name:
                 return mock_campaigns_table
+            if "catalogs" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
+            if "units" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
             return mock_shares_table
 
         mock_dynamodb = AsyncMock()
@@ -1120,8 +1141,14 @@ class TestHandler:
         async def mock_table(table_name: str) -> AsyncMock:
             if "profiles" in table_name:
                 return mock_profiles_table
+            if "unit-campaigns" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
             if "campaigns" in table_name:
                 return mock_campaigns_table
+            if "catalogs" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
+            if "units" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
             return mock_shares_table
 
         mock_dynamodb = AsyncMock()
@@ -1156,6 +1183,9 @@ class TestHandler:
         os.environ["PROFILES_TABLE_NAME"] = "test-profiles"
         os.environ["CAMPAIGNS_TABLE_NAME"] = "test-campaigns"
         os.environ["SHARES_TABLE_NAME"] = "test-shares"
+        os.environ["CATALOGS_TABLE_NAME"] = "test-catalogs"
+        os.environ["UNITS_TABLE_NAME"] = "test-units"
+        os.environ["UNIT_CAMPAIGNS_TABLE_NAME"] = "test-unit-campaigns"
 
         mock_profiles_table = AsyncMock()
         mock_profiles_table.query.return_value = {"Items": [{"profileId": "PROFILE#owned1"}]}
@@ -1174,8 +1204,14 @@ class TestHandler:
         async def mock_table(table_name: str) -> AsyncMock:
             if "profiles" in table_name:
                 return mock_profiles_table
+            if "unit-campaigns" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
             if "campaigns" in table_name:
                 return mock_campaigns_table
+            if "catalogs" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
+            if "units" in table_name:
+                return AsyncMock(query=AsyncMock(return_value={"Items": []}))
             return mock_shares_table
 
         mock_dynamodb = AsyncMock()
@@ -1233,3 +1269,286 @@ class TestHandler:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.NOT_FOUND
+
+
+class TestUnitCampaignCatalogs:
+    @pytest.mark.asyncio
+    async def test_includes_owned_catalog_with_unit_campaign_count_and_unit_campaign_catalogs(self) -> None:
+        from decimal import Decimal
+
+        import src.handlers.list_catalogs_in_use as module
+
+        mock_profiles_table = AsyncMock()
+        mock_profiles_table.query.return_value = {"Items": []}
+        mock_shares_table = AsyncMock()
+        mock_shares_table.query.return_value = {"Items": []}
+        mock_campaigns_table = AsyncMock()
+        mock_campaigns_table.query.return_value = {"Items": []}
+        mock_catalogs_table = AsyncMock()
+        mock_catalogs_table.query.return_value = {
+            "Items": [
+                {"catalogId": "CATALOG#owned-uc", "unitCampaignCount": Decimal("2")},
+                {"catalogId": "CATALOG#unused-zero", "unitCampaignCount": Decimal("0")},
+                {"catalogId": "CATALOG#unused-missing"},
+                {"catalogId": "CATALOG#unused-bool", "unitCampaignCount": True},
+                {"unitCampaignCount": 1},
+            ]
+        }
+        mock_units_table = AsyncMock()
+        mock_units_table.query.return_value = {
+            "Items": [{"unitId": "UNIT_A"}, {"unitId": "UNIT_REVOKED"}, {"unitId": "UNIT_A"}]
+        }
+
+        async def mock_unit_get_item(Key: Dict[str, str], ConsistentRead: bool = False) -> Dict[str, Any]:
+            assert ConsistentRead is True
+            if Key == {"pk": "UNIT#UNIT_A", "sk": "GRANT#test-user"}:
+                return {"Item": Key}
+            return {}
+
+        mock_units_table.get_item.side_effect = mock_unit_get_item
+
+        mock_unit_campaigns_table = AsyncMock()
+        mock_unit_campaigns_table.query.return_value = {"Items": [{"catalogId": "CATALOG#public-uc"}]}
+
+        tables_by_name = {
+            "unit-campaigns": mock_unit_campaigns_table,
+            "profiles": mock_profiles_table,
+            "shares": mock_shares_table,
+            "campaigns": mock_campaigns_table,
+            "catalogs": mock_catalogs_table,
+            "units": mock_units_table,
+        }
+
+        async def mock_table(table_name: str) -> AsyncMock:
+            for key, tbl in tables_by_name.items():
+                if key in table_name:
+                    return tbl
+            raise AssertionError(f"Unexpected table name: {table_name}")
+
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table = mock_table
+        mock_session = MagicMock()
+        mock_context_manager = AsyncMock()
+        mock_context_manager.__aenter__.return_value = mock_dynamodb
+        mock_context_manager.__aexit__.return_value = None
+        mock_session.resource.return_value = mock_context_manager
+
+        original_session = module.aioboto3.Session
+        module.aioboto3.Session = MagicMock(return_value=mock_session)
+        try:
+            owned, shared_profiles, shared_catalogs = await module._async_get_all_catalog_ids("ACCOUNT#test-user")
+        finally:
+            module.aioboto3.Session = original_session
+
+        assert owned == {"CATALOG#owned-uc", "CATALOG#public-uc"}
+        assert shared_profiles == []
+        assert shared_catalogs == set()
+        assert mock_unit_campaigns_table.query.await_count == 1
+        assert mock_units_table.query.await_args.kwargs["ExpressionAttributeValues"][":accountId"] == "test-user"
+
+    @pytest.mark.asyncio
+    async def test_owned_unit_catalog_query_handles_pagination_and_expression_validation(self) -> None:
+        from src.handlers.list_catalogs_in_use import _async_get_owned_unit_catalog_ids
+
+        mock_table = AsyncMock()
+        mock_table.query.side_effect = [
+            {
+                "Items": [{"catalogId": "CATALOG#uc1", "unitCampaignCount": 1}],
+                "LastEvaluatedKey": {"catalogId": "CATALOG#uc1"},
+            },
+            {
+                "Items": [
+                    {"catalogId": "CATALOG#uc2", "unitCampaignCount": 3},
+                    {"catalogId": "CATALOG#zero", "unitCampaignCount": 0},
+                ]
+            },
+        ]
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table.return_value = mock_table
+
+        result = await _async_get_owned_unit_catalog_ids(mock_dynamodb, "catalogs-table", "ACCOUNT#test-user")
+        assert result == {"CATALOG#uc1", "CATALOG#uc2"}
+        assert mock_table.query.call_count == 2
+
+        query_kwargs = dict(mock_table.query.call_args_list[0].kwargs)
+        query_kwargs.pop("ExclusiveStartKey", None)
+
+        with mock_aws():
+            dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+            dynamodb.create_table(
+                TableName="catalogs-table",
+                KeySchema=[{"AttributeName": "catalogId", "KeyType": "HASH"}],
+                AttributeDefinitions=[
+                    {"AttributeName": "catalogId", "AttributeType": "S"},
+                    {"AttributeName": "ownerAccountId", "AttributeType": "S"},
+                ],
+                GlobalSecondaryIndexes=[
+                    {
+                        "IndexName": "ownerAccountId-index",
+                        "KeySchema": [{"AttributeName": "ownerAccountId", "KeyType": "HASH"}],
+                        "Projection": {"ProjectionType": "ALL"},
+                    }
+                ],
+                BillingMode="PAY_PER_REQUEST",
+            )
+            real_table = dynamodb.Table("catalogs-table")
+            real_table.put_item(
+                Item={
+                    "catalogId": "CATALOG#uc1",
+                    "ownerAccountId": "ACCOUNT#test-user",
+                    "unitCampaignCount": 1,
+                }
+            )
+            real_table.put_item(
+                Item={
+                    "catalogId": "CATALOG#zero",
+                    "ownerAccountId": "ACCOUNT#test-user",
+                    "unitCampaignCount": 0,
+                }
+            )
+            real_table.put_item(
+                Item={
+                    "catalogId": "CATALOG#none",
+                    "ownerAccountId": "ACCOUNT#test-user",
+                }
+            )
+            response = real_table.query(**query_kwargs)
+
+        assert [item["catalogId"] for item in response["Items"]] == ["CATALOG#uc1"]
+
+    @pytest.mark.asyncio
+    async def test_unit_ids_and_unit_campaigns_queries_pass_dynamodb_expression_validation(self) -> None:
+        from src.handlers.list_catalogs_in_use import (
+            _async_get_unit_campaigns_for_unit,
+            _async_get_unit_ids_for_account,
+        )
+
+        mock_units_table = AsyncMock()
+        mock_units_table.query.return_value = {"Items": []}
+        mock_unit_campaigns_table = AsyncMock()
+        mock_unit_campaigns_table.query.return_value = {"Items": [{"catalogId": "CATALOG#uc-pub"}]}
+
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table.return_value = mock_units_table
+        assert await _async_get_unit_ids_for_account(mock_dynamodb, "units-table", "ACCOUNT#test-user") == []
+        units_query_kwargs = dict(mock_units_table.query.call_args.kwargs)
+
+        mock_dynamodb.Table.return_value = mock_unit_campaigns_table
+        assert await _async_get_unit_campaigns_for_unit(mock_dynamodb, "unit-campaigns-table", "UNIT_1") == {
+            "CATALOG#uc-pub"
+        }
+        uc_query_kwargs = dict(mock_unit_campaigns_table.query.call_args.kwargs)
+
+        with mock_aws():
+            dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+            dynamodb.create_table(
+                TableName="units-table",
+                KeySchema=[
+                    {"AttributeName": "pk", "KeyType": "HASH"},
+                    {"AttributeName": "sk", "KeyType": "RANGE"},
+                ],
+                AttributeDefinitions=[
+                    {"AttributeName": "pk", "AttributeType": "S"},
+                    {"AttributeName": "sk", "AttributeType": "S"},
+                    {"AttributeName": "accountId", "AttributeType": "S"},
+                    {"AttributeName": "unitId", "AttributeType": "S"},
+                ],
+                GlobalSecondaryIndexes=[
+                    {
+                        "IndexName": "accountId-unitId-index",
+                        "KeySchema": [
+                            {"AttributeName": "accountId", "KeyType": "HASH"},
+                            {"AttributeName": "unitId", "KeyType": "RANGE"},
+                        ],
+                        "Projection": {"ProjectionType": "ALL"},
+                    }
+                ],
+                BillingMode="PAY_PER_REQUEST",
+            )
+            real_units = dynamodb.Table("units-table")
+            real_units.put_item(
+                Item={"pk": "UNIT#UNIT_1", "sk": "GRANT#test-user", "accountId": "test-user", "unitId": "UNIT_1"}
+            )
+            real_units.put_item(
+                Item={"pk": "UNIT#UNIT_2", "sk": "GRANTED#test-user", "accountId": "test-user", "unitId": "UNIT_2"}
+            )
+            units_resp = real_units.query(**units_query_kwargs)
+
+            dynamodb.create_table(
+                TableName="unit-campaigns-table",
+                KeySchema=[
+                    {"AttributeName": "pk", "KeyType": "HASH"},
+                    {"AttributeName": "sk", "KeyType": "RANGE"},
+                ],
+                AttributeDefinitions=[
+                    {"AttributeName": "pk", "AttributeType": "S"},
+                    {"AttributeName": "sk", "AttributeType": "S"},
+                    {"AttributeName": "unitId", "AttributeType": "S"},
+                    {"AttributeName": "createdAt", "AttributeType": "S"},
+                ],
+                GlobalSecondaryIndexes=[
+                    {
+                        "IndexName": "unitId-createdAt-index",
+                        "KeySchema": [
+                            {"AttributeName": "unitId", "KeyType": "HASH"},
+                            {"AttributeName": "createdAt", "KeyType": "RANGE"},
+                        ],
+                        "Projection": {"ProjectionType": "ALL"},
+                    }
+                ],
+                BillingMode="PAY_PER_REQUEST",
+            )
+            real_uc = dynamodb.Table("unit-campaigns-table")
+            real_uc.put_item(
+                Item={
+                    "pk": "UNIT_CAMPAIGN#UC_1",
+                    "sk": "METADATA",
+                    "unitId": "UNIT_1",
+                    "createdAt": "2026-01-01T00:00:00Z",
+                    "catalogId": "CATALOG#uc-pub",
+                }
+            )
+            real_uc.put_item(
+                Item={
+                    "pk": "UNIT_CAMPAIGN#UC_1",
+                    "sk": "MEMBERSHIP#PROFILE#p1",
+                    "unitId": "UNIT_1",
+                    "createdAt": "2026-01-02T00:00:00Z",
+                    "catalogId": "CATALOG#should-skip",
+                }
+            )
+            uc_resp = real_uc.query(**uc_query_kwargs)
+
+        assert [item["unitId"] for item in units_resp["Items"]] == ["UNIT_1"]
+        assert [item["catalogId"] for item in uc_resp["Items"]] == ["CATALOG#uc-pub"]
+
+    @pytest.mark.asyncio
+    async def test_unit_campaign_catalog_ids_empty_and_throttle_handling(self) -> None:
+        from botocore.exceptions import ClientError
+
+        from src.handlers.list_catalogs_in_use import _async_get_unit_campaign_catalog_ids
+        from src.utils.errors import AppError, ErrorCode
+
+        mock_dynamodb = AsyncMock()
+        assert await _async_get_unit_campaign_catalog_ids(mock_dynamodb, "unit-campaigns-table", []) == set()
+
+        async def throttled_query(**kwargs: object) -> Dict[str, List[Dict[str, str]]]:
+            raise ClientError(
+                {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "throttled"}},
+                "Query",
+            )
+
+        mock_table = AsyncMock()
+        mock_table.query.side_effect = throttled_query
+        mock_dynamodb.Table.return_value = mock_table
+
+        with pytest.raises(AppError) as exc_info:
+            await _async_get_unit_campaign_catalog_ids(mock_dynamodb, "unit-campaigns-table", ["UNIT_1"])
+        assert exc_info.value.error_code == ErrorCode.RESOURCE_BUSY
+
+    def test_iam_account_reporting_role_grants_units_and_unit_campaigns(self) -> None:
+        from pathlib import Path
+
+        iam_main = Path("tofu/application/modules/iam/main.tf").read_text(encoding="utf-8")
+        assert '"units"' in iam_main.split("account_reporting_table_keys")[1].split("]")[0]
+        assert '"unit_campaigns"' in iam_main.split("account_reporting_table_keys")[1].split("]")[0]

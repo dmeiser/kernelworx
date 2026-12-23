@@ -4,6 +4,7 @@ import ast
 import re
 from pathlib import Path
 
+import hcl2
 import pytest
 
 from tests.unit.test_edge_security import REPO_ROOT, TF_APP, block, load_hcl
@@ -123,11 +124,19 @@ def _extra_env(key: str) -> dict[str, str]:
     if isinstance(block(raw), dict):
         return {str(name): str(value) for name, value in block(raw).items()}
     text = str(raw)
-    reference = re.fullmatch(r'"\$\{local\.([a-z_]+)\}"', text)
+    reference = re.fullmatch(r'"?\$\{local\.([a-z_]+)\}"?', text)
     if reference:
         target = block(_locals(reference.group(1)))
         if isinstance(target, dict):
             return {str(name): str(value) for name, value in target.items()}
+    merged = re.fullmatch(r"\$\{merge\(local\.([a-z_]+),\s*(\{.*\})\)\}", text, re.DOTALL)
+    if merged:
+        target = block(_locals(merged.group(1)))
+        extra = hcl2.loads(f"extra = {merged.group(2)}")["extra"]
+        if isinstance(target, dict) and isinstance(extra, dict):
+            resolved = {str(name): str(value) for name, value in target.items()}
+            resolved.update({str(name): str(value) for name, value in extra.items()})
+            return resolved
     assert "TABLE_NAME" not in text, (
         f"{key}: extra_env = {text} is not statically enumerable and mentions table names — the pins would go blind"
     )
@@ -146,8 +155,18 @@ def environment_table_keys(env_name: str) -> set[str]:
     doc = load_hcl(ENVIRONMENTS / env_name / "main.tf")
     for entry in doc.get("module", []):
         for name, bodies in entry.items():
-            if name == "lambda":
-                return set(block(bodies)["table_names"])
+            if name != "lambda":
+                continue
+            raw = block(bodies)["table_names"]
+            if isinstance(raw, dict):
+                return set(raw)
+            if str(raw) in ("${module.dynamodb.table_names}", "module.dynamodb.table_names"):
+                for out in load_hcl(TF_APP / "modules" / "dynamodb" / "main.tf").get("output", []):
+                    if "table_names" in out:
+                        return set(block(out["table_names"]["value"]))
+            raise AssertionError(
+                f"{env_name}: module.lambda.table_names is neither a map nor module.dynamodb.table_names: {raw}"
+            )
     raise AssertionError(f"{env_name}: no module.lambda block")
 
 

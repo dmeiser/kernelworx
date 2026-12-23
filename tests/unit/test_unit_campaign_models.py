@@ -732,8 +732,157 @@ def test_deleting_a_campaign_takes_its_pointer_with_it(unit_campaigns_table: Any
 def test_delete_actions_are_conditional_on_the_row_being_present() -> None:
     actions = ucm.delete_campaign_actions(_campaign_item())
     assert [action for action, _body in actions] == ["Delete", "Delete"]
-    for _action, body in actions:
-        assert body["ConditionExpression"] == "attribute_exists(#pk) AND attribute_exists(#sk)"
+    metadata_body = actions[0][1]
+    pointer_body = actions[1][1]
+    assert metadata_body["ConditionExpression"] == (
+        "attribute_exists(#pk) AND attribute_exists(#sk) "
+        "AND (attribute_not_exists(#catalogClaimed) OR #catalogClaimed = :claimed)"
+    )
+    assert metadata_body["ExpressionAttributeNames"] == {
+        "#pk": "pk",
+        "#sk": "sk",
+        "#catalogClaimed": "catalogClaimed",
+    }
+    assert metadata_body["ExpressionAttributeValues"] == {":claimed": {"BOOL": False}}
+    assert pointer_body["ConditionExpression"] == "attribute_exists(#pk) AND attribute_exists(#sk)"
+
+
+def _create_claimed_campaign(
+    unit_campaign_id: str,
+    *,
+    unit_id: str,
+    join_code: str,
+    catalog_id: str = "CATALOG#fixture-default",
+) -> Dict[str, Any]:
+    campaign = ucm.build_unit_campaign_item(
+        unit_campaign_id=unit_campaign_id,
+        unit_id=unit_id,
+        campaign_name=f"{unit_id} Fall Show & Sell",
+        campaign_year=2026,
+        catalog_id=catalog_id,
+        join_code=join_code,
+        created_by_account_id=AVERY,
+        now_iso=NOW,
+    )
+    pointer = ucm.build_join_code_pointer_item(join_code=join_code, unit_campaign_id=unit_campaign_id, now_iso=NOW)
+    _transact(ucm.create_campaign_actions(campaign, pointer))
+    stored = ucm.read_unit_campaign(unit_campaign_id)
+    assert stored is not None
+    return stored
+
+
+def test_deleting_a_claimed_campaign_decrements_catalog_count_and_unblocks_delete(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    catalog_id = "CATALOG#fixture-default"
+    catalogs_table.put_item(Item=catalog_item(catalog_id, "Fixture Default Catalog"))
+    stored = _create_claimed_campaign(PACK_ID, unit_id="unit-pack-3149-aurora", join_code=PACK_JOIN_CODE)
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 1
+
+    actions = ucm.delete_campaign_actions(stored)
+    assert [action for action, _body in actions] == ["Delete", "Delete", "Update"]
+    _transact(actions)
+
+    assert ucm.read_unit_campaign(PACK_ID) is None
+    assert ucm.resolve_join_code(PACK_JOIN_CODE) is None
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 0
+    _delete_guarded_catalog(catalogs_table, catalog_id)
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["isDeleted"] is True
+
+
+def test_deleting_one_of_two_claimed_campaigns_keeps_catalog_blocked_until_last_deleted(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    catalog_id = "CATALOG#fixture-default"
+    catalogs_table.put_item(Item=catalog_item(catalog_id, "Fixture Default Catalog"))
+    first = _create_claimed_campaign(PACK_ID, unit_id="unit-pack-3149-aurora", join_code=PACK_JOIN_CODE)
+    second = _create_claimed_campaign(CREW_ID, unit_id="unit-crew-529-denver", join_code=CREW_JOIN_CODE)
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 2
+
+    _transact(ucm.delete_campaign_actions(first))
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 1
+    with pytest.raises(ClientError) as blocked:
+        _delete_guarded_catalog(catalogs_table, catalog_id)
+    assert blocked.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
+
+    _transact(ucm.delete_campaign_actions(second))
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 0
+    _delete_guarded_catalog(catalogs_table, catalog_id)
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["isDeleted"] is True
+
+
+def test_deleting_a_claimed_campaign_cannot_decrement_count_below_zero(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    catalog_id = "CATALOG#fixture-default"
+    catalogs_table.put_item(Item=catalog_item(catalog_id, "Fixture Default Catalog"))
+    stored = _create_claimed_campaign(PACK_ID, unit_id="unit-pack-3149-aurora", join_code=PACK_JOIN_CODE)
+    catalogs_table.update_item(
+        Key={"catalogId": catalog_id},
+        UpdateExpression="SET unitCampaignCount = :zero",
+        ExpressionAttributeValues={":zero": 0},
+    )
+
+    with pytest.raises(ClientError) as cancelled:
+        _transact(ucm.delete_campaign_actions(stored))
+    assert "ConditionalCheckFailed" in _cancellation_codes(cancelled.value)
+    assert ucm.read_unit_campaign(PACK_ID) is not None
+    assert ucm.resolve_join_code(PACK_JOIN_CODE) is not None
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 0
+
+
+def test_deleting_with_stale_unclaimed_copy_cannot_leak_a_catalog_claim(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    catalog_id = "CATALOG#fixture-default"
+    catalogs_table.put_item(Item=catalog_item(catalog_id, "Fixture Default Catalog"))
+    stored = _create_claimed_campaign(PACK_ID, unit_id="unit-pack-3149-aurora", join_code=PACK_JOIN_CODE)
+    stale = {key: value for key, value in stored.items() if key != "catalogClaimed"}
+
+    with pytest.raises(ClientError) as cancelled:
+        _transact(ucm.delete_campaign_actions(stale))
+    assert "ConditionalCheckFailed" in _cancellation_codes(cancelled.value)
+    assert ucm.read_unit_campaign(PACK_ID) is not None
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 1
+
+
+def test_deleting_a_claimed_campaign_with_mismatched_catalog_id_cancels(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    catalog_id = "CATALOG#fixture-default"
+    other_catalog_id = "CATALOG#other"
+    catalogs_table.put_item(Item=catalog_item(catalog_id, "Fixture Default Catalog"))
+    catalogs_table.put_item(Item=catalog_item(other_catalog_id, "Other Catalog"))
+    catalogs_table.update_item(
+        Key={"catalogId": other_catalog_id},
+        UpdateExpression="SET unitCampaignCount = :one",
+        ExpressionAttributeValues={":one": 1},
+    )
+    stored = _create_claimed_campaign(PACK_ID, unit_id="unit-pack-3149-aurora", join_code=PACK_JOIN_CODE)
+
+    with pytest.raises(ClientError) as cancelled:
+        _transact(ucm.delete_campaign_actions({**stored, "catalogId": other_catalog_id}))
+    assert "ConditionalCheckFailed" in _cancellation_codes(cancelled.value)
+    assert ucm.read_unit_campaign(PACK_ID) is not None
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 1
+    assert catalogs_table.get_item(Key={"catalogId": other_catalog_id})["Item"]["unitCampaignCount"] == 1
+
+
+def test_deleting_an_unclaimed_legacy_campaign_leaves_shared_catalog_count_intact(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    catalog_id = "CATALOG#fixture-default"
+    catalogs_table.put_item(Item=catalog_item(catalog_id, "Fixture Default Catalog"))
+    legacy = _seed_campaign(unit_campaigns_table)
+    _create_claimed_campaign(CREW_ID, unit_id="unit-crew-529-denver", join_code=CREW_JOIN_CODE)
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 1
+
+    _transact(ucm.delete_campaign_actions(legacy))
+    assert ucm.read_unit_campaign(PACK_ID) is None
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 1
+    with pytest.raises(ClientError) as blocked:
+        _delete_guarded_catalog(catalogs_table, catalog_id)
+    assert blocked.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
 
 
 def _join_actions(membership: Dict[str, Any], *, expected_guard_version: Any) -> List[tuple[str, Dict[str, Any]]]:
@@ -794,6 +943,29 @@ def test_join_link_cancels_when_scout_catalog_changed_before_commit(
     assert ucm.read_membership(PACK_ID, PACK_PROFILE) is None
     assert ucm.read_membership_guard(PACK_CAMPAIGN) is None
     stored = campaigns_table.get_item(Key={"profileId": scout["profileId"], "campaignId": scout["campaignId"]})["Item"]
+    assert "unitCampaignId" not in stored
+
+
+def test_join_cancels_when_scout_campaign_is_marked_for_deletion(
+    unit_campaigns_table: Any, campaigns_table: Any
+) -> None:
+    """ARCH-4: a join arriving after a deletion claim cancels instead of orphaning Orders."""
+    from src.utils.unit_deletion import claim_unjoined_campaign_rows
+
+    _seed_campaign(unit_campaigns_table)
+    scout = _seed_scout_campaign(campaigns_table)
+    assert claim_unjoined_campaign_rows(PACK_PROFILE, [{"campaignId": PACK_CAMPAIGN}]) == 1
+
+    with pytest.raises(ClientError) as caught:
+        _transact(_join_actions(_membership(), expected_guard_version=None))
+
+    assert caught.value.response["Error"]["Code"] == "TransactionCanceledException"
+    assert _cancellation_codes(caught.value)[-1] == "ConditionalCheckFailed"
+    assert ucm.read_membership(PACK_ID, PACK_PROFILE) is None
+    assert ucm.read_membership_guard(PACK_CAMPAIGN) is None
+    stored = campaigns_table.get_item(Key={"profileId": scout["profileId"], "campaignId": scout["campaignId"]})["Item"]
+    assert isinstance(stored["deletionPending"], str) and stored["deletionPending"]
+    assert int(stored["deletionPendingExpiresAt"]) > 0
     assert "unitCampaignId" not in stored
 
 

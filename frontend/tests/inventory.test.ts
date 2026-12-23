@@ -132,6 +132,24 @@ describe('describeInventoryFailure', () => {
     expect(describeInventoryFailure(asError('NOT_FOUND'), 'unused')).toContain('not one you can reach');
   });
 
+  it('preserves a buyer-facing CONFLICT sentence and masks infrastructure details', () => {
+    expect(describeInventoryFailure({ message: 'Stock cannot go negative.', extensions: { code: 'CONFLICT' } }, 'unused')).toBe(
+      'Stock cannot go negative.',
+    );
+    expect(
+      describeInventoryFailure(
+        { message: 'version moved', extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } } },
+        'unused',
+      ),
+    ).toContain('already moved');
+    expect(
+      describeInventoryFailure(
+        { message: 'DynamoDB ConditionalCheckFailedException', extensions: { code: 'CONFLICT' } },
+        'unused',
+      ),
+    ).toContain('already moved');
+  });
+
   it('names an oversized write instead of stale-version copy', () => {
     const oversized = {
       message: 'too large',
@@ -179,7 +197,8 @@ describe('movement wording', () => {
 });
 
 describe('page', () => {
-  it('asks for the page size every Show & Sell list uses', () => {
+  it('asks for the maximum page size every Show & Sell drain uses', () => {
+    expect(INVENTORY_PAGE_SIZE).toBe(100);
     expect(page()).toEqual({ limit: INVENTORY_PAGE_SIZE });
     expect(page(25)).toEqual({ limit: 25 });
   });

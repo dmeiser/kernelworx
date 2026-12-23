@@ -50,6 +50,20 @@ resource "aws_appsync_resolver" "campaign_total_revenue" {
   code = file("${local.js_resolvers_dir}/campaign_total_revenue_resolver.js")
 }
 
+resource "aws_appsync_resolver" "campaign_active_unit_campaign_id" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Campaign"
+  field       = "activeUnitCampaignId"
+  data_source = aws_appsync_datasource.unit_campaigns.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/campaign_active_unit_campaign_id_resolver.js")
+}
+
 resource "aws_appsync_resolver" "seller_profile_owner_account_id" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "SellerProfile"

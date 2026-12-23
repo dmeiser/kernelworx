@@ -2,12 +2,12 @@ import type { ApolloClient } from '@apollo/client';
 import type { DocumentNode } from 'graphql';
 import { abortContext, type ReportConnection, type ReportPageFetcher } from './reportLoader';
 
-export interface LegacyConnectionAnswer {
+export interface TokenConnectionAnswer {
   rows: unknown[];
   nextToken: string | null;
 }
 
-export interface LegacyConnectionRead {
+export interface TokenConnectionRead {
   client: ApolloClient;
   query: DocumentNode;
   rootField: string;
@@ -16,17 +16,17 @@ export interface LegacyConnectionRead {
   signal?: AbortSignal;
 }
 
-export function legacyAnswerOf(
+export function tokenAnswerOf(
   data: Record<string, unknown> | undefined,
-  read: Pick<LegacyConnectionRead, 'rootField' | 'rowsField'>,
-): LegacyConnectionAnswer {
+  read: Pick<TokenConnectionRead, 'rootField' | 'rowsField'>,
+): TokenConnectionAnswer {
   const connection = data?.[read.rootField] as Record<string, unknown> | undefined;
   return { rows: rowsOf(connection, read), nextToken: tokenOf(connection as Record<string, unknown>, read.rootField) };
 }
 
 function rowsOf(
   connection: Record<string, unknown> | undefined,
-  read: Pick<LegacyConnectionRead, 'rootField' | 'rowsField'>,
+  read: Pick<TokenConnectionRead, 'rootField' | 'rowsField'>,
 ): unknown[] {
   const rows = connection?.[read.rowsField];
   if (!Array.isArray(rows)) {
@@ -47,14 +47,14 @@ function tokenOf(connection: Record<string, unknown>, rootField: string): string
   return token;
 }
 
-function toConnection(answer: LegacyConnectionAnswer): ReportConnection<unknown> {
+function toConnection(answer: TokenConnectionAnswer): ReportConnection<unknown> {
   return {
     items: answer.rows,
     pageInfo: { endCursor: answer.nextToken, hasNextPage: answer.nextToken !== null },
   };
 }
 
-async function ask(read: LegacyConnectionRead, cursor: string | null, limit: number): Promise<LegacyConnectionAnswer> {
+async function ask(read: TokenConnectionRead, cursor: string | null, limit: number): Promise<TokenConnectionAnswer> {
   const { data, error } = await read.client.query<Record<string, unknown>>({
     query: read.query,
     variables: { ...(read.variables ?? {}), limit, ...(cursor === null ? {} : { nextToken: cursor }) },
@@ -62,10 +62,10 @@ async function ask(read: LegacyConnectionRead, cursor: string | null, limit: num
     context: abortContext(read.signal),
   });
   if (error) throw error;
-  return legacyAnswerOf(data, read);
+  return tokenAnswerOf(data, read);
 }
 
-export function legacyConnectionFetcher<T>(read: LegacyConnectionRead): ReportPageFetcher<T> {
+export function tokenConnectionFetcher<T>(read: TokenConnectionRead): ReportPageFetcher<T> {
   return async (cursor, limit) => {
     const skipped = new Set<string>(cursor === null ? [] : [cursor]);
     let answer = await ask(read, cursor, limit);

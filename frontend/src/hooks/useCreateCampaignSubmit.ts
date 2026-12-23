@@ -19,6 +19,8 @@ export interface CreateCampaignInput {
   endDate?: string;
   shareWithCreator?: boolean;
   idempotencyKey?: string;
+  unitCampaignJoinCode?: string;
+  unitCampaignJoinId?: string;
 }
 
 interface SubmitHandlerParams {

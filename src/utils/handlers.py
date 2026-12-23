@@ -7,6 +7,16 @@ from .logging import get_logger
 HandlerFunc = Callable[[Dict[str, Any], Any], Any]
 
 
+_DENIAL_ERROR_CODES = frozenset(
+    {
+        ErrorCode.UNAUTHORIZED,
+        ErrorCode.FORBIDDEN,
+        ErrorCode.MFA_REQUIRED,
+        ErrorCode.INSUFFICIENT_PERMISSIONS,
+        ErrorCode.RATE_LIMIT_EXCEEDED,
+    }
+)
+
 _AUTHORIZED_ERROR_DETAILS: Dict[tuple[str, str], frozenset[str]] = {
     (ErrorCode.CONFLICT, ErrorCode.OPERATION_TOO_LARGE): frozenset(
         {"subcode", "plannedActions", "maxActions", "reduction"}
@@ -14,6 +24,10 @@ _AUTHORIZED_ERROR_DETAILS: Dict[tuple[str, str], frozenset[str]] = {
     (ErrorCode.INVALID_INPUT, "DUPLICATE_UNIT_METADATA"): frozenset({"subcode"}),
     (ErrorCode.CONFLICT, "DUPLICATE_PAYMENT_METHOD_NAME"): frozenset({"subcode"}),
     (ErrorCode.CONFLICT, "PAYMENT_METHOD_LIMIT_REACHED"): frozenset({"subcode"}),
+    (ErrorCode.CONFLICT, "ORDER_INDEX_INCOMPLETE"): frozenset({"subcode"}),
+    (ErrorCode.CONFLICT, "VERSION_MISMATCH"): frozenset({"subcode"}),
+    (ErrorCode.CONFLICT, "STALE_SALE_REVISION"): frozenset({"subcode"}),
+    (ErrorCode.CONFLICT, "WE_OWE_VERSION_STALE"): frozenset({"subcode"}),
 }
 
 
@@ -58,6 +72,14 @@ def lambda_handler(
             try:
                 return target(event, context)
             except AppError as e:
+                if e.error_code in _DENIAL_ERROR_CODES:
+                    info = event.get("info")
+                    field_name = info.get("fieldName") if isinstance(info, dict) else None
+                    get_logger(target.__module__).warning(
+                        f"Request denied in {target.__name__}",
+                        error_code=e.error_code,
+                        field_name=str(field_name) if field_name else None,
+                    )
                 return _structured_error(e.error_code, e.message, e.details)
             except Exception as e:
                 logger = get_logger(target.__module__)

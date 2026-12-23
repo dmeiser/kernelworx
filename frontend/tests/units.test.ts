@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLError } from 'graphql';
 import {
+  UNIT_PAGE_SIZE,
   bareAccountId,
   createWriteIntent,
   drainConnection,
@@ -9,11 +10,18 @@ import {
   isStaleVersionError,
   joinableProfiles,
   newIdempotencyKey,
+  readableProfiles,
   refreshQuery,
   unitCampaignStatusLabel,
   unitDisplayName,
 } from '../src/lib/units';
 import { unitFixture } from './helpers/unitFixtures';
+
+describe('UNIT_PAGE_SIZE', () => {
+  it('requests the backend maximum page size of 100 for full-dataset drains', () => {
+    expect(UNIT_PAGE_SIZE).toBe(100);
+  });
+});
 
 describe('idempotency keys', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -52,10 +60,15 @@ describe('reading a refused write', () => {
   });
 
   it('keeps a stale version a separate answer from a duplicate', () => {
-    const stale = new GraphQLError('The row changed underneath this write', { extensions: { code: 'CONFLICT' } });
+    const stale = new GraphQLError('The row changed underneath this write', {
+      extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+    });
 
     expect(isStaleVersionError(stale)).toBe(true);
     expect(isDuplicateUnitError(stale)).toBe(false);
+
+    const bareConflict = new GraphQLError('Business rule refused this write', { extensions: { code: 'CONFLICT' } });
+    expect(isStaleVersionError(bareConflict)).toBe(false);
   });
 
   it('treats an error with no codes as neither', () => {
@@ -159,6 +172,22 @@ describe('naming', () => {
     expect(joinableProfiles(owned, [{ profileId: 'PROFILE#share', permissions: null }])).toEqual(owned);
   });
 
+  it('lists readable profiles: owned plus READ and WRITE shares once, excluding empty permissions', () => {
+    const owned = [{ profileId: 'PROFILE#devon' }];
+    const write = { profileId: 'PROFILE#writer', permissions: ['WRITE'] };
+    const read = { profileId: 'PROFILE#reader', permissions: ['READ'] };
+    const none = { profileId: 'PROFILE#none', permissions: [] as string[] };
+    const missing = { profileId: 'PROFILE#missing', permissions: null };
+    const duplicate = { profileId: 'PROFILE#devon', permissions: ['READ'] };
+
+    expect(readableProfiles(owned, [write, read, none, missing, duplicate]).map((profile) => profile.profileId)).toEqual([
+      'PROFILE#devon',
+      'PROFILE#writer',
+      'PROFILE#reader',
+    ]);
+    expect(readableProfiles(undefined, undefined)).toEqual([]);
+  });
+
   it('walks a connection by cursor until the server stops handing one out', async () => {
     const reads: unknown[] = [];
     const pages: Record<string, unknown> = {
@@ -211,6 +240,18 @@ describe('naming', () => {
     await expect(
       drainConnection(noItems as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),
     ).resolves.toEqual([]);
+
+    const noPageInfo = { query: async () => ({ data: { myUnits: { items: ['a'] } } }) };
+    await expect(
+      drainConnection(noPageInfo as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),
+    ).resolves.toEqual(['a']);
+    await expect(
+      drainConnection(
+        noPageInfo as never,
+        { query: {} as never, field: 'myUnits', limit: 50, strictPageInfo: true },
+        'cursor-1',
+      ),
+    ).rejects.toThrow('returned no pageInfo');
 
     const failed = { query: async () => ({ error: new Error('offline') }) };
     await expect(

@@ -21,6 +21,7 @@ import {
     saleFulfillmentAction,
     saleMovementAction,
     saleMarkerAction,
+    denyCustodySaleOr,
     normalizeUnitPaymentName,
     isBuiltinUnitPaymentName,
     isAccountReservedPaymentName
@@ -40,6 +41,26 @@ describe('parseFulfillmentMode', () => {
 
     it('refuses a mode that is not one of the two, rather than reading it as NONE', () => {
         assert.throws(() => parseFulfillmentMode({ fulfillmentMode: 'CONSUME_KERNEL' }), /INVALID_INPUT: Unknown fulfillmentMode: CONSUME_KERNEL/);
+    });
+});
+
+describe('denyCustodySaleOr', () => {
+    it('normalizes to the custody-sale FORBIDDEN message when profileWriteAuthorized is false', () => {
+        assert.throws(
+            () => denyCustodySaleOr({ profileWriteAuthorized: false }, 'Campaign not found', 'NOT_FOUND'),
+            /^Error: FORBIDDEN: Forbidden: a custody sale needs the profile owner/
+        );
+    });
+
+    it('preserves the original error when profileWriteAuthorized is true or unset', () => {
+        assert.throws(
+            () => denyCustodySaleOr({ profileWriteAuthorized: true }, 'Campaign not found', 'NOT_FOUND'),
+            /^Error: NOT_FOUND: Campaign not found$/
+        );
+        assert.throws(
+            () => denyCustodySaleOr({}, 'Campaign is being deleted', 'CONFLICT'),
+            /^Error: CONFLICT: Campaign is being deleted$/
+        );
     });
 });
 

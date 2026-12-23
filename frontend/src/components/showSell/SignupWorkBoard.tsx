@@ -223,11 +223,12 @@ async function readCalendarData(
   client: ReturnType<typeof useApolloClient>,
   signup: Signup,
 ): Promise<NonNullable<GqlGetSignupCalendarDataQuery['showAndSellSignupCalendarData']>> {
-  const { data } = await client.query<GqlGetSignupCalendarDataQuery>({
+  const { data, error } = await client.query<GqlGetSignupCalendarDataQuery>({
     query: GET_SIGNUP_CALENDAR_DATA,
     variables: { showAndSellId: signup.showAndSellId, slotId: signup.slotId, profileId: signup.profileId },
     fetchPolicy: 'network-only',
   });
+  if (error) throw error;
   const invite = data?.showAndSellSignupCalendarData;
   if (!invite) throw new Error('The server answered no calendar data for this signup.');
   return invite;
@@ -374,9 +375,14 @@ const WorkPreviewAbsent: React.FC = () => (
   <Card variant="outlined" sx={{ mt: 3 }} data-testid="work-preview-empty">
     <CardContent>
       <Typography color="text.secondary">
-        The pending work picture appears after worked time is saved. It is computed, never approved — approving credit
-        is what finalization does.
+        Pending work totals appear after worked time is saved. Finalizing the event approves Scout credit.
       </Typography>
     </CardContent>
   </Card>
 );
+
+/* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
+export {
+  readCalendarData,
+};
+/* eslint-enable react-refresh/only-export-components */

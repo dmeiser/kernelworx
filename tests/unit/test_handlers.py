@@ -68,6 +68,21 @@ class TestLambdaHandlerDecorator:
                 {"subcode": "PAYMENT_METHOD_LIMIT_REACHED", "activeMethods": 20},
                 "PAYMENT_METHOD_LIMIT_REACHED",
             ),
+            (
+                ErrorCode.CONFLICT,
+                {"subcode": "VERSION_MISMATCH", "expectedVersion": 1, "currentVersion": 2},
+                "VERSION_MISMATCH",
+            ),
+            (
+                ErrorCode.CONFLICT,
+                {"subcode": "STALE_SALE_REVISION", "revision": 3, "expectedRevision": 2},
+                "STALE_SALE_REVISION",
+            ),
+            (
+                ErrorCode.CONFLICT,
+                {"subcode": "WE_OWE_VERSION_STALE", "we_owe_id": "WO#1", "currentVersion": 4},
+                "WE_OWE_VERSION_STALE",
+            ),
         ]
         for error_code, details, expected_subcode in cases:
 
@@ -155,3 +170,55 @@ class TestLambdaHandlerDecorator:
         assert entry["level"] == "ERROR"
         assert entry["message"] == "Unexpected error in my_failing_handler"
         assert entry["error"] == "kaput"
+
+    def test_denial_app_error_logs_warning_without_payload_or_details(self, capsys: Any) -> None:
+        import json
+
+        @lambda_handler
+        def guarded_handler(event: Dict[str, Any], context: Any) -> Any:
+            raise AppError(
+                ErrorCode.RATE_LIMIT_EXCEEDED,
+                "Too many attempts",
+                {"subcode": "INVITE_REDEMPTION_THROTTLE", "window": "2026-12-22T23"},
+            )
+
+        secret_code = "SECRET-INVITE-CODE"
+        result = guarded_handler(
+            {"info": {"fieldName": "redeemUnitInvite"}, "arguments": {"input": {"inviteCode": secret_code}}},
+            None,
+        )
+
+        assert result["errorCode"] == ErrorCode.RATE_LIMIT_EXCEEDED
+        raw_out = capsys.readouterr().out
+        assert secret_code not in raw_out
+        assert "INVITE_REDEMPTION_THROTTLE" not in raw_out
+        entry = json.loads(raw_out.strip())
+        assert entry["level"] == "WARNING"
+        assert entry["message"] == "Request denied in guarded_handler"
+        assert entry["error_code"] == ErrorCode.RATE_LIMIT_EXCEEDED
+        assert entry["field_name"] == "redeemUnitInvite"
+
+    def test_denial_app_error_without_field_name_logs_warning(self, capsys: Any) -> None:
+        import json
+
+        @lambda_handler
+        def guarded_handler(event: Dict[str, Any], context: Any) -> Any:
+            raise AppError(ErrorCode.UNAUTHORIZED, "Sign in required")
+
+        result = guarded_handler({"info": "not-a-dict"}, None)
+
+        assert result["errorCode"] == ErrorCode.UNAUTHORIZED
+        entry = json.loads(capsys.readouterr().out.strip())
+        assert entry["level"] == "WARNING"
+        assert entry["error_code"] == ErrorCode.UNAUTHORIZED
+        assert "field_name" not in entry
+
+    def test_non_denial_app_error_does_not_log_warning(self, capsys: Any) -> None:
+        @lambda_handler
+        def lookup_handler(event: Dict[str, Any], context: Any) -> Any:
+            raise AppError(ErrorCode.NOT_FOUND, "Missing")
+
+        result = lookup_handler({}, None)
+
+        assert result["errorCode"] == ErrorCode.NOT_FOUND
+        assert capsys.readouterr().out.strip() == ""

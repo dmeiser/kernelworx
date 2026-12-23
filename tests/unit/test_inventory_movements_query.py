@@ -492,7 +492,7 @@ def test_campaign_movement_page_uses_indexes_and_bounded_heap(inventory_table: A
         limit=5,
     )
     assert [r["movementId"] for r in both_bounds] == ["mov-type-2", "mov-type-1"]
-    assert captured[-1]["IndexName"] == "movementType-occurredAt-index"
+    assert captured[-1]["IndexName"] == "unitCampaignId-occurredAt-index"
 
     start_only, _ = inv.list_inventory_movements_page(
         CAMPAIGN, movement_type=inv.RECEIPT, start_at="2026-11-07T08:02:00+00:00", limit=5
@@ -543,6 +543,32 @@ def test_campaign_movement_page_uses_indexes_and_bounded_heap(inventory_table: A
     assert "IndexName" not in captured[-1]
 
 
+def test_movement_type_query_partitions_by_unit_campaign(inventory_table: Any, monkeypatch: Any) -> None:
+    tables.inventory.put_item(Item=_movement(PRODUCT, "mov-own", LATER, movement_type=inv.RECEIPT))
+    tables.inventory.put_item(
+        Item=_movement(PRODUCT, "mov-other-tenant", LATER, movement_type=inv.RECEIPT, unit_campaign_id=OTHER_CAMPAIGN)
+    )
+
+    captured: List[Dict[str, Any]] = []
+    real_query = tables.inventory.query
+
+    def _capture_query(**kwargs: Any) -> Dict[str, Any]:
+        captured.append(dict(kwargs))
+        return real_query(**kwargs)
+
+    monkeypatch.setattr(tables.inventory, "query", _capture_query)
+
+    rows, _ = inv.list_inventory_movements_page(CAMPAIGN, movement_type=inv.RECEIPT, limit=10)
+
+    assert [r["movementId"] for r in rows] == ["mov-own"]
+    query = captured[-1]
+    assert query["IndexName"] == "unitCampaignId-occurredAt-index"
+    assert query["KeyConditionExpression"].startswith("#unitCampaignId = :unitCampaignId")
+    assert query["ExpressionAttributeValues"][":unitCampaignId"] == CAMPAIGN
+    assert "#unitCampaignId" not in query["FilterExpression"]
+    assert "#movementType = :movementType" in query["FilterExpression"]
+
+
 def test_movement_cursor_boundary_rejects_malformed_keyset() -> None:
     from src.handlers import inventory_operations as ops
     from src.utils.errors import AppError
@@ -553,3 +579,67 @@ def test_movement_cursor_boundary_rejects_malformed_keyset() -> None:
         ops._movement_cursor_boundary(["only-one"])
     with pytest.raises(AppError, match="not a valid cursor"):
         ops._movement_cursor_boundary([123, "mov-1"])
+
+
+def test_list_inventory_movements_page_short_circuits_when_cursor_before_start_at(
+    inventory_table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start_at = "2026-11-07T08:00:00+00:00"
+    cursor_before = ("2026-11-07T07:59:59+00:00", "mov-old")
+    tables.inventory.put_item(Item=_movement(PRODUCT, "mov-at-start-a", start_at, movement_type=inv.RECEIPT))
+    tables.inventory.put_item(
+        Item=_movement(PRODUCT, "mov-in-window", "2026-11-07T09:00:00+00:00", movement_type=inv.RECEIPT)
+    )
+    calls: List[Dict[str, Any]] = []
+    real_query = tables.inventory.query
+
+    def _capture_query(**kwargs: Any) -> Dict[str, Any]:
+        calls.append(dict(kwargs))
+        return real_query(**kwargs)
+
+    monkeypatch.setattr(tables.inventory, "query", _capture_query)
+
+    # movementType GSI path: with and without end_at, previously emitted BETWEEN with :startAt > :endAt.
+    assert inv.list_inventory_movements_page(
+        CAMPAIGN,
+        movement_type=inv.RECEIPT,
+        start_at=start_at,
+        end_at="2026-11-07T10:00:00+00:00",
+        cursor_boundary=cursor_before,
+        limit=5,
+    ) == ([], False)
+    assert inv.list_inventory_movements_page(
+        CAMPAIGN,
+        movement_type=inv.RECEIPT,
+        start_at=start_at,
+        cursor_boundary=cursor_before,
+        limit=5,
+    ) == ([], False)
+    # Other query paths also short-circuit without querying DynamoDB.
+    for extra in (
+        {"product_id": PRODUCT},
+        {"profile_id": SCOUT},
+        {"show_and_sell_id": EVENT},
+        {},
+    ):
+        assert inv.list_inventory_movements_page(
+            CAMPAIGN,
+            start_at=start_at,
+            cursor_boundary=cursor_before,
+            limit=5,
+            **extra,
+        ) == ([], False)
+    assert calls == []
+
+    # Boundary equality (cursor_boundary[0] == start_at) must still query DynamoDB and return earlier tie rows.
+    rows, has_more = inv.list_inventory_movements_page(
+        CAMPAIGN,
+        movement_type=inv.RECEIPT,
+        start_at=start_at,
+        end_at="2026-11-07T10:00:00+00:00",
+        cursor_boundary=(start_at, "mov-at-start-b"),
+        limit=5,
+    )
+    assert [r["movementId"] for r in rows] == ["mov-at-start-a"]
+    assert has_more is False
+    assert len(calls) == 1

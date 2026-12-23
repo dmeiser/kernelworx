@@ -94,7 +94,7 @@ function previewOf(
         __typename: 'ValidationIssue',
         code: 'ROUNDING_CENTS_UNASSIGNED',
         field: 'roundingDraft',
-        message: 'every leftover cent must be assigned before approval (SPLIT-10)',
+        message: 'every leftover cent must be assigned before approval',
       },
     ],
     ...overrides,
@@ -349,7 +349,7 @@ describe('the pending picture', () => {
     expect(screen.getByTestId('finalization-expected-cash').textContent).toContain('$100.00');
     expect(screen.getByTestId('finalization-participants').textContent).toContain('3 Scouts with confirmed work');
     expect(screen.getByTestId('finalization-issues').textContent).toContain(
-      'every leftover cent must be assigned before approval (SPLIT-10)',
+      'every leftover cent must be assigned before approval',
     );
     expect(screen.getByTestId('finalize-event')).toBeDisabled();
     expect(screen.getByTestId('finalization-state-chip').textContent).toBe('Pending');
@@ -442,9 +442,17 @@ describe('the answer that approval carries', () => {
     await screen.findByTestId('return-card');
 
     expect(screen.getByTestId(`return-expected-${CARAMEL}`).textContent).toBe('4');
+    expect(screen.getByTestId(`return-actual-${CARAMEL}`)).toHaveAttribute(
+      'aria-label',
+      `Units actually returned for ${CARAMEL}`,
+    );
     await user.click(screen.getByTestId('finalize-event'));
 
-    expect(await screen.findByText(/is missing. Enter the number actually handed back, including zero/)).toBeTruthy();
+    expect(
+      await screen.findByText(
+        `Units returned for ${CARAMEL} is missing. Enter the number actually handed back, including zero.`,
+      ),
+    ).toBeTruthy();
     expect(sent.finalize).toHaveLength(0);
   });
 
@@ -468,7 +476,11 @@ describe('the answer that approval carries', () => {
 
     await typeInto(`return-actual-${CARAMEL}`, '3', user);
     await user.click(screen.getByTestId('finalize-event'));
-    expect(await screen.findByText(/differs from the expected 4/)).toBeTruthy();
+    expect(
+      await screen.findByText(
+        `Units returned for ${CARAMEL} differs from the expected 4. Say why so the stock-only adjustment is explained.`,
+      ),
+    ).toBeTruthy();
 
     await typeInto(`return-reason-${CARAMEL}`, 'Crushed in transit', user);
     await user.click(screen.getByTestId('finalize-event'));
@@ -514,6 +526,7 @@ describe('the answer that approval carries', () => {
     renderPanel(mocksFor(frozen(CLEAN), [], [finalizeMock(expected)]));
     await screen.findByTestId('cash-actual');
 
+    expect(screen.getByTestId('cash-expected').textContent).toContain('Expected cash from sales: $100.00');
     await typeInto('cash-actual', '9850', user);
     expect(screen.getByTestId('cash-discrepancy').textContent).toContain('-$1.50');
     await user.click(screen.getByTestId('finalize-event'));
@@ -547,7 +560,9 @@ describe('the answer that approval carries', () => {
 describe('a picture that moved under the screen', () => {
   it('names a CONFLICT as a stale read and offers no approval until it is re-read', async () => {
     const user = userEvent.setup();
-    const conflict = new GraphQLError('version condition failed', { extensions: { code: 'CONFLICT' } });
+    const conflict = new GraphQLError('version condition failed', {
+      extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+    });
     const expected = {
       returns: [],
       cash: { actualCashCents: 10000 },
@@ -587,6 +602,28 @@ describe('the version the screen writes against', () => {
     expect((sent.finalize[0].input as Record<string, unknown>).version).toEqual({ expectedVersion: 9 });
   });
 
+  it('keeps user-entered drafts when a business-rule CONFLICT has no stale-version subcode', async () => {
+    const user = userEvent.setup();
+    const conflict = new GraphQLError('Adjusted expected cash would go below zero.', {
+      extensions: { code: 'CONFLICT' },
+    });
+    const expected = {
+      returns: [],
+      cash: { actualCashCents: 10000 },
+      roundingAssignments: [{ profileId: BRIDGE, cents: 1 }],
+      key: 'test-idem-1',
+    };
+    renderPanel(mocksFor(frozen(CLEAN), [], [finalizeFailure(expected, conflict)]));
+    await screen.findByTestId('cash-actual');
+
+    await typeInto('cash-actual', '10000', user);
+    await user.click(screen.getByTestId('finalize-event'));
+
+    expect(await screen.findByText('Adjusted expected cash would go below zero.')).toBeInTheDocument();
+    expect(screen.queryByTestId('finalization-stale-note')).toBeNull();
+    expect((screen.getByTestId('cash-actual') as HTMLInputElement).value).toBe('10000');
+  });
+
   it('refuses approval while the picture is older than the event it describes', async () => {
     renderPanel(mocksFor(frozen(CLEAN), []), eventOf({ version: 9 }));
 
@@ -598,7 +635,9 @@ describe('the version the screen writes against', () => {
 
   it('throws away the typed answer after a version conflict and re-keys the retry at the new version', async () => {
     const user = userEvent.setup();
-    const conflict = new GraphQLError('version condition failed', { extensions: { code: 'CONFLICT' } });
+    const conflict = new GraphQLError('version condition failed', {
+      extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+    });
     const atEight = previewOf({ eventVersion: 8, unassignedCents: 2 });
     renderPanel(
       [
@@ -870,7 +909,9 @@ describe('the screen stays mounted through the write', () => {
 
   it('keeps the history as it stands when the reopen is refused', async () => {
     const user = userEvent.setup();
-    const conflict = new GraphQLError('version condition failed', { extensions: { code: 'CONFLICT' } });
+    const conflict = new GraphQLError('version condition failed', {
+      extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+    });
     renderPanel(
       [
         historyMock([summaryOf(1, 'APPROVED')]),
@@ -1183,6 +1224,8 @@ describe('the version history', () => {
     await user.click(screen.getByTestId('finalization-history-tab'));
 
     expect(screen.getByTestId('history-prompt').textContent).toContain('Choose a version');
+    expect(screen.getByTestId('history-prompt').textContent).toContain('the cash count');
+    expect(screen.getByTestId('history-prompt').textContent).not.toContain('reconciliation');
     await user.click(screen.getByTestId('history-select-1'));
 
     const record = await screen.findByTestId('version-record-1');

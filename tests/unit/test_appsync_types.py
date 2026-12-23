@@ -1,4 +1,7 @@
+from decimal import Decimal
 from typing import Any, Dict
+
+import pytest
 
 from src.utils.appsync_types import get_caller_id, require_int
 from src.utils.errors import AppError, ErrorCode
@@ -41,3 +44,16 @@ class TestRequireInt:
 
     def test_valid_returns_int(self) -> None:
         assert require_int({"x": "42"}, "x") == 42
+        assert require_int({"x": 42}, "x") == 42
+        assert require_int({"x": Decimal("42")}, "x") == 42
+        assert require_int({"x": Decimal("42.0")}, "x") == 42
+
+    @pytest.mark.parametrize(
+        "value",
+        [True, False, 1.9, 1.0, Decimal("1.9"), Decimal("NaN"), Decimal("Infinity"), "1.9", "abc", {"nested": 1}],
+    )
+    def test_non_integer_values_raise_invalid_input(self, value: Any) -> None:
+        with pytest.raises(AppError) as raised:
+            require_int({"x": value}, "x")
+        assert raised.value.error_code == ErrorCode.INVALID_INPUT
+        assert raised.value.message == "Argument 'x' must be an integer"

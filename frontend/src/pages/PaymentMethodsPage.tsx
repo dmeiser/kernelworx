@@ -22,6 +22,7 @@ import { CreatePaymentMethodDialog } from '../components/CreatePaymentMethodDial
 import { EditPaymentMethodDialog } from '../components/EditPaymentMethodDialog';
 import { DeletePaymentMethodDialog } from '../components/DeletePaymentMethodDialog';
 import { QRUploadDialog } from '../components/QRUploadDialog';
+import { uploadToS3 } from '../lib/s3Upload';
 
 interface PaymentMethod {
   name: string;
@@ -320,20 +321,6 @@ export const PaymentMethodsPage: React.FC = () => {
     setQrUploadDialogOpen(true);
     setError(null);
     setQrUploadError(null);
-  };
-
-  const uploadToS3 = async (uploadUrl: string, fields: string, file: File): Promise<void> => {
-    const parsedFields = typeof fields === 'string' ? JSON.parse(fields) : fields;
-    const formData = new FormData();
-    Object.entries(parsedFields).forEach(([key, value]) => {
-      formData.append(key, value as string);
-    });
-    formData.append('file', file);
-
-    const uploadResponse = await fetch(uploadUrl, { method: 'POST', body: formData });
-    if (!uploadResponse.ok) {
-      throw new Error('Failed to upload file to S3');
-    }
   };
 
   const handleQRUpload = async (file: File): Promise<void> => {

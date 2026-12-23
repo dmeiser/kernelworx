@@ -55,7 +55,7 @@ export function response(ctx) {
     }
     const persisted = ctx.result;
     if (!persisted) {
-        util.error('Idempotent create replay could not load the committed campaign', 'InternalError');
+        util.error('Idempotent create replay could not load the committed campaign', 'INTERNAL_ERROR');
     }
     const requested = ctx.stash.createdCampaign;
     for (const field of REPLAYED_FIELDS) {

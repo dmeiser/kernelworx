@@ -35,20 +35,20 @@ import { useAuth } from '../contexts/AuthContext';
 import {
   isIdentityComplete,
   isIdentitySettled,
-  joinableProfiles,
+  readableProfiles,
   scoutReportPath,
   scoutSignupsPath,
   SHOW_SELL_BASE,
 } from '../lib/units';
-import { legacyConnectionFetcher } from '../lib/legacyConnection';
+import { tokenConnectionFetcher } from '../lib/tokenConnection';
 import { loadReportDataset } from '../lib/reportLoader';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
-import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES, LIST_SCOUT_CAMPAIGN_JOINS } from '../lib/graphql';
+import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES_SUMMARY, LIST_SCOUT_CAMPAIGN_JOINS } from '../lib/graphql';
 import { brand, displayFont } from '../lib/theme';
 import type {
   GqlListMyProfilesQuery,
-  GqlListMySharesQuery,
+  GqlListMySharesSummaryQuery,
   GqlListScoutCampaignJoinsQuery,
 } from '../types/graphql-generated';
 
@@ -400,6 +400,7 @@ type ApolloClient = ReturnType<typeof useApolloClient>;
 
 type JoinRestState = {
   profileId: string;
+  nextToken: string | null;
   campaigns: CampaignJoin[];
   loading: boolean;
   failed: boolean;
@@ -415,7 +416,7 @@ function drainObserverJoins(
   nextToken: string,
   signal: AbortSignal,
 ): Promise<CampaignJoin[]> {
-  const fetchPage = legacyConnectionFetcher<CampaignJoin>({
+  const fetchPage = tokenConnectionFetcher<CampaignJoin>({
     client,
     query: LIST_SCOUT_CAMPAIGN_JOINS,
     rootField: 'listCampaignsByProfile',
@@ -450,8 +451,11 @@ function observerCampaigns(
   profileId: string,
 ): { campaigns: readonly CampaignJoin[] | null; loadingRest: boolean; failedRest: boolean } {
   const firstCampaigns = incomingCampaignsOf(data);
-  if (!nextTokenOf(data)) return { campaigns: firstCampaigns, loadingRest: false, failedRest: false };
-  if (rest.profileId !== profileId) return { campaigns: firstCampaigns, loadingRest: true, failedRest: false };
+  const nextToken = nextTokenOf(data);
+  if (!nextToken) return { campaigns: firstCampaigns, loadingRest: false, failedRest: false };
+  if (rest.profileId !== profileId || rest.nextToken !== nextToken) {
+    return { campaigns: firstCampaigns, loadingRest: true, failedRest: false };
+  }
   return { campaigns: restCampaigns(rest, firstCampaigns), loadingRest: rest.loading, failedRest: rest.failed };
 }
 
@@ -465,18 +469,18 @@ const ProfileJoinObserver: React.FC<{
   });
   const firstCampaigns = React.useMemo(() => incomingCampaignsOf(data) ?? [], [data]);
   const nextToken = data?.listCampaignsByProfile?.nextToken ?? null;
-  const [rest, setRest] = React.useState<JoinRestState>({ profileId, campaigns: [], loading: false, failed: false });
+  const [rest, setRest] = React.useState<JoinRestState>({ profileId, nextToken: null, campaigns: [], loading: false, failed: false });
   React.useEffect(() => {
     if (!nextToken) return undefined;
     const controller = new AbortController();
     let active = true;
-    setRest({ profileId, campaigns: [], loading: true, failed: false });
+    setRest({ profileId, nextToken, campaigns: [], loading: true, failed: false });
     void drainObserverJoins(client, profileId, firstCampaigns, nextToken, controller.signal)
       .then((campaigns) => {
-        if (active) setRest({ profileId, campaigns, loading: false, failed: false });
+        if (active) setRest({ profileId, nextToken, campaigns, loading: false, failed: false });
       })
       .catch(() => {
-        if (active) setRest({ profileId, campaigns: [], loading: false, failed: true });
+        if (active) setRest({ profileId, nextToken, campaigns: [], loading: false, failed: true });
       });
     return () => {
       active = false;
@@ -494,7 +498,7 @@ const ProfileJoinObserver: React.FC<{
 };
 
 type OwnProfileRow = GqlListMyProfilesQuery['listMyProfiles']['profiles'][number];
-type SharedProfileRow = GqlListMySharesQuery['listMyShares'][number];
+type SharedProfileRow = GqlListMySharesSummaryQuery['listMyShares'][number];
 
 const EMPTY_OWN_PROFILES: readonly OwnProfileRow[] = [];
 const EMPTY_SHARED_PROFILES: readonly SharedProfileRow[] = [];
@@ -503,7 +507,7 @@ function ownProfilesOf(data: GqlListMyProfilesQuery | undefined): readonly OwnPr
   return data?.listMyProfiles?.profiles ?? EMPTY_OWN_PROFILES;
 }
 
-function sharedProfilesOf(data: GqlListMySharesQuery | undefined): readonly SharedProfileRow[] {
+function sharedProfilesOf(data: GqlListMySharesSummaryQuery | undefined): readonly SharedProfileRow[] {
   return data?.listMyShares ?? EMPTY_SHARED_PROFILES;
 }
 
@@ -580,24 +584,24 @@ function toSignupsNavItems(groups: readonly JoinedGroup[]): ScoutSignupsNavItem[
 
 // Agrees with activeJoinsOf: a failed joins read falls back to the
 // unscoped report for this profile rather than a possibly stale scope.
-function needsUnscopedReport(joinable: boolean, entry: JoinEntry | undefined): boolean {
-  return !joinable || Boolean(entry?.error);
+function needsUnscopedReport(readable: boolean, entry: JoinEntry | undefined): boolean {
+  return !readable || Boolean(entry?.error);
 }
 
 function singleProfileReportPath(
   profileId: string,
-  joinable: boolean,
+  readable: boolean,
   entry: JoinEntry | undefined,
   unitCampaignId: string | null,
 ): string | null {
-  if (needsUnscopedReport(joinable, entry)) return scoutReportPath({ profileId });
-  if (!entry || (entry.loading && !entry.campaigns)) return null;
+  if (needsUnscopedReport(readable, entry)) return scoutReportPath({ profileId });
+  if (!entry || entry.loading) return null;
   return scoutReportPath({ unitCampaignId, profileId });
 }
 
 function resolveScoutReportPath(
   reportProfileIds: readonly string[],
-  joinableProfileIds: readonly string[],
+  readableProfileIds: readonly string[],
   joinsByProfile: Record<string, JoinEntry>,
   groups: readonly JoinedGroup[],
   identityComplete: boolean,
@@ -608,7 +612,7 @@ function resolveScoutReportPath(
   const unitCampaignId = groups.length > 0 ? groups[0].unitCampaignId : null;
   return singleProfileReportPath(
     singleProfileId,
-    joinableProfileIds.includes(singleProfileId),
+    readableProfileIds.includes(singleProfileId),
     joinsByProfile[singleProfileId],
     unitCampaignId,
   );
@@ -631,7 +635,7 @@ function isSameJoinEntry(
 // generic picker route. Cached rows are kept on revalidation errors.
 function usableIdentityRows(
   profiles: { data?: GqlListMyProfilesQuery },
-  shares: { data?: GqlListMySharesQuery },
+  shares: { data?: GqlListMySharesSummaryQuery },
 ) {
   return {
     own: ownProfilesOf(profiles.data),
@@ -641,12 +645,12 @@ function usableIdentityRows(
 
 function useScoutNavigation(): ScoutNavigation {
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, { variables: { limit: 100 } });
-  const shares = useQuery<GqlListMySharesQuery>(LIST_MY_SHARES);
+  const shares = useQuery<GqlListMySharesSummaryQuery>(LIST_MY_SHARES_SUMMARY);
   const identitySettled = isIdentitySettled(profiles, shares);
   const identityComplete = isIdentityComplete(profiles, shares);
   const { own, shared } = usableIdentityRows(profiles, shares);
   const profileIds = React.useMemo(
-    () => (identitySettled ? joinableProfiles(own, shared).map((p) => p.profileId) : []),
+    () => (identitySettled ? readableProfiles(own, shared).map((p) => p.profileId) : []),
     [identitySettled, own, shared],
   );
   const reportProfileIds = React.useMemo(

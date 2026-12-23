@@ -35,7 +35,7 @@ from .show_and_sell_sale_models import (
     sale_line_payload,
 )
 from .unit_campaign_models import SCOUT_CAMPAIGN_PK_PREFIX, UNIT_CAMPAIGN_PK_PREFIX
-from .unit_models import MAX_ID_LENGTH, normalize_optional_text, normalize_required_text
+from .unit_models import MAX_CAMPAIGN_ID_LENGTH, MAX_ID_LENGTH, normalize_optional_text, normalize_required_text
 
 FINALIZATION_ENTITY_TYPE = "ShowAndSellFinalization"
 RETURN_LINE_ENTITY_TYPE = "ShowAndSellFinalizationReturnLine"
@@ -366,7 +366,7 @@ def credit_key(show_and_sell_id: str, finalization_id: str, profile_id: str) -> 
 
 def total_key(unit_campaign_id: str, campaign_id: str) -> Dict[str, str]:
     unit = normalize_sale_key_id(unit_campaign_id, UNIT_CAMPAIGN_ID_ATTRIBUTE)
-    campaign = normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE)
+    campaign = normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH)
     return {
         "pk": f"{UNIT_CAMPAIGN_PK_PREFIX}#{unit}#{SCOUT_CAMPAIGN_PK_PREFIX}#{campaign}",
         "sk": SHOW_AND_SELL_TOTAL_SK,
@@ -406,7 +406,7 @@ def cash_reconciliation(
     if discrepancy != 0 and explanation is None:
         _refuse(
             CASH_DISCREPANCY_EXPLANATION_REQUIRED,
-            "a nonzero cash discrepancy must carry an explanation before approval (CASH-04)",
+            "a nonzero cash discrepancy must carry an explanation before approval",
             discrepancyCents=discrepancy,
         )
     if discrepancy == 0 and explanation is not None:
@@ -466,7 +466,7 @@ def _validate_stock_adjustment_link(
     if not informational_variance and movement_id is None and varied:
         _refuse(
             RETURN_VARIANCE_UNADJUSTED,
-            "a return variance changes stock only through a linked stock-only adjustment with a reason (FIN-03)",
+            "a return variance changes stock only through a linked stock-only adjustment with a reason",
             productId=product_id,
             varianceQty=variance,
         )
@@ -477,7 +477,7 @@ def _validate_stock_adjustment_link(
             productId=product_id,
         )
     if movement_id is not None and line_reason is None:
-        raise _invalid(REASON_ATTRIBUTE, "is required with a stock-only adjustment (INV-03)")
+        raise _invalid(REASON_ATTRIBUTE, "is required with a stock-only adjustment")
 
 
 def build_return_line_row(
@@ -574,7 +574,7 @@ def _require_snapshot_sale_shape(sale: Mapping[str, Any]) -> None:
     if snapshot_missing:
         _refuse(
             SNAPSHOT_INPUT_INCOMPLETE,
-            "the payment snapshot must carry its methodCode and displayName; a later rename never reaches this version (PAY-06)",
+            "the payment snapshot must carry its methodCode and displayName; a later rename never reaches this version",
             saleId=sale[SALE_ID_ATTRIBUTE],
             missing=snapshot_missing,
         )
@@ -653,7 +653,7 @@ def build_work_snapshot_row(
         FINALIZATION_ID_ATTRIBUTE: fid,
         SLOT_ID_ATTRIBUTE: normalize_sale_key_id(slot_id, SLOT_ID_ATTRIBUTE),
         PROFILE_ID_ATTRIBUTE: normalize_required_text(profile_id, PROFILE_ID_ATTRIBUTE, MAX_ID_LENGTH),
-        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE),
+        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH),
         ACTUAL_MINUTES_ATTRIBUTE: minutes,
         SOURCE_SIGNUP_VERSION_ATTRIBUTE: version,
     }
@@ -961,7 +961,7 @@ def build_credit_row(
         FINALIZATION_ID_ATTRIBUTE: fid,
         SHOW_AND_SELL_ID_ATTRIBUTE: finalization[SHOW_AND_SELL_ID_ATTRIBUTE],
         UNIT_CAMPAIGN_ID_ATTRIBUTE: finalization[UNIT_CAMPAIGN_ID_ATTRIBUTE],
-        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE),
+        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH),
         PROFILE_ID_ATTRIBUTE: profile,
         ACTUAL_MINUTES_ATTRIBUTE: minutes,
         BASE_AMOUNT_CENTS_ATTRIBUTE: base,
@@ -991,7 +991,7 @@ def validate_credit_set(finalization: Mapping[str, Any], credit_rows: Sequence[M
     if total != pool:
         _refuse(
             CREDIT_POOL_MISMATCH,
-            "approved allocations must equal the whole-event pool exactly (SPLIT-09)",
+            "approved allocations must equal the whole-event pool exactly",
             wholePoolCents=pool,
             allocationTotalCents=total,
         )
@@ -1009,7 +1009,7 @@ def build_total_row(
     row: Dict[str, Any] = {
         **total_key(str(unit_campaign_id), str(campaign_id)),
         "entityType": TOTAL_ENTITY_TYPE,
-        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE),
+        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH),
         PROFILE_ID_ATTRIBUTE: normalize_required_text(profile_id, PROFILE_ID_ATTRIBUTE, MAX_ID_LENGTH),
         UNIT_CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(unit_campaign_id, UNIT_CAMPAIGN_ID_ATTRIBUTE),
         APPROVED_AMOUNT_CENTS_ATTRIBUTE: normalize_money_cents(approved_amount_cents, APPROVED_AMOUNT_CENTS_ATTRIBUTE),

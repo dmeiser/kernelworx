@@ -1616,6 +1616,17 @@ def test_the_sweep_cli_requires_a_typed_lane_token_and_yes(mod: ModuleType) -> N
     assert "--yes" in without_yes.getvalue()
 
 
+def test_an_invalid_subcommand_prints_usage_not_the_stripped_docstring(mod: ModuleType) -> None:
+    assert mod.__doc__ is None, "ADR-0001 stripped the module docstring"
+    out = io.StringIO()
+    assert mod.main(["qa_fixture.py", "--help"], out=out) == 2
+    text = out.getvalue()
+    assert "None" not in text, "the stripped docstring must never print"
+    for action in ("status", "up", "down", "sweep"):
+        assert action in text, f"{action} must be named in the usage"
+    assert "--lane" in text and "--yes" in text, "the sweep flags must be named in the usage"
+
+
 def test_down_asks_before_writing_and_aborts_on_any_answer_but_yes(mod: ModuleType) -> None:
     c = StubCognito(users=_fixture_users(mod))
     d = StubDynamo(_rows())

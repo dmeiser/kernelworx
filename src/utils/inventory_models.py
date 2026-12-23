@@ -9,9 +9,9 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, cast
 
 from .dynamodb import tables
 from .errors import AppError, ErrorCode
-from .mutations import wire_key, wire_value
+from .mutations import put_new_item_action, wire_key, wire_value
 from .pagination import _call_with_retry, query_all_items, query_all_items_iter
-from .unit_models import MAX_ID_LENGTH, normalize_required_text
+from .unit_models import MAX_CAMPAIGN_ID_LENGTH, MAX_ID_LENGTH, MAX_ORDER_ID_LENGTH, normalize_required_text
 
 INVENTORY_PK_PREFIX = "UNIT_CAMPAIGN"
 PRODUCT_SK_PREFIX = "PRODUCT"
@@ -227,8 +227,8 @@ def new_inventory_movement_id() -> str:
     return str(uuid.uuid4())
 
 
-def normalize_inventory_id(value: Any, field: str) -> str:
-    text = normalize_required_text(value, field, MAX_ID_LENGTH)
+def normalize_inventory_id(value: Any, field: str, max_length: int = MAX_ID_LENGTH) -> str:
+    text = normalize_required_text(value, field, max_length)
     if "#" in text:
         if text.startswith("#") or text.endswith("#") or "##" in text:
             raise _invalid(field, "must not contain an empty # segment")
@@ -455,7 +455,7 @@ def _movement_deltas(
     if outside:
         raise _invalid(
             MOVEMENT_TYPE_ATTRIBUTE,
-            f"{kind} movements carry no {', '.join(outside)}; §5.8 gives that delta to another type",
+            f"{kind} movements carry no {', '.join(outside)}; another movement type records that change",
         )
     for name, value in deltas.items():
         if abs(value) > MAX_QUANTITY:
@@ -487,9 +487,13 @@ def _movement_links(
     if missing:
         raise _invalid(
             MOVEMENT_TYPE_ATTRIBUTE,
-            f"{kind} movements must name {', '.join(missing)}; §5.8 makes them traceable",
+            f"{kind} movements must name {', '.join(missing)}; these links trace the movement to its source",
         )
-    return {name: normalize_inventory_id(value, name) for name, value in raw.items() if value is not None}
+    return {
+        name: normalize_inventory_id(value, name, MAX_ORDER_ID_LENGTH if name == ORDER_ID_ATTRIBUTE else MAX_ID_LENGTH)
+        for name, value in raw.items()
+        if value is not None
+    }
 
 
 def build_inventory_movement_item(
@@ -619,7 +623,7 @@ def build_scout_custody_balance_item(
         UNIT_CAMPAIGN_ID_ATTRIBUTE: normalize_inventory_id(unit_campaign_id, "unitCampaignId"),
         PRODUCT_ID_ATTRIBUTE: normalize_inventory_id(product_id, "productId"),
         PROFILE_ID_ATTRIBUTE: normalize_inventory_id(profile_id, "profileId"),
-        CAMPAIGN_ID_ATTRIBUTE: normalize_inventory_id(campaign_id, "campaignId"),
+        CAMPAIGN_ID_ATTRIBUTE: normalize_inventory_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH),
         WITH_SCOUT_QTY: normalize_quantity(with_scout_qty, WITH_SCOUT_QTY),
         VERSION_ATTRIBUTE: normalize_quantity(version, VERSION_ATTRIBUTE, minimum=1),
         CREATED_AT_ATTRIBUTE: normalize_moment(now_iso, CREATED_AT_ATTRIBUTE),
@@ -1141,7 +1145,7 @@ def _occurred_at_key_condition(
     effective_end = end_at
     if cursor_boundary is not None and (effective_end is None or cursor_boundary[0] < effective_end):
         effective_end = cursor_boundary[0]
-    condition = "#movementType = :movementType"
+    condition = "#unitCampaignId = :unitCampaignId"
     if start_at is not None and effective_end is not None:
         names["#occurredAt"] = OCCURRED_AT_ATTRIBUTE
         values[":startAt"] = start_at
@@ -1213,16 +1217,16 @@ def _type_movements_query(
     end_at: Optional[str],
     cursor_boundary: Optional[tuple[str, str]],
 ) -> tuple[Dict[str, Any], bool]:
-    names["#movementType"] = MOVEMENT_TYPE_ATTRIBUTE
     names["#unitCampaignId"] = UNIT_CAMPAIGN_ID_ATTRIBUTE
-    values[":movementType"] = movement_type
     values[":unitCampaignId"] = unit_campaign_id
-    filters.append("#unitCampaignId = :unitCampaignId")
+    names["#movementType"] = MOVEMENT_TYPE_ATTRIBUTE
+    values[":movementType"] = movement_type
+    filters.append("#movementType = :movementType")
     key_condition = _occurred_at_key_condition(names, values, start_at, end_at, cursor_boundary)
     _append_movement_filter(names, values, filters, show_and_sell_id=show_and_sell_id, profile_id=profile_id)
     return (
         {
-            "IndexName": "movementType-occurredAt-index",
+            "IndexName": "unitCampaignId-occurredAt-index",
             "KeyConditionExpression": key_condition,
             "ScanIndexForward": False,
         },
@@ -1342,6 +1346,8 @@ def list_inventory_movements_page(
     cursor_boundary: Optional[tuple[str, str]] = None,
     consistent: bool = False,
 ) -> tuple[List[Dict[str, Any]], bool]:
+    if start_at is not None and cursor_boundary is not None and cursor_boundary[0] < start_at:
+        return [], False
     if product_id is not None:
         return _query_product_movements_page(
             unit_campaign_id,
@@ -1396,29 +1402,11 @@ def campaign_product_sections(
 
 
 def put_inventory_balance_action(item: Mapping[str, Any]) -> tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.inventory.table_name,
-            "Item": {name: wire_value(value) for name, value in item.items()},
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.inventory.table_name, item)
 
 
 def put_inventory_movement_action(item: Mapping[str, Any]) -> tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.inventory.table_name,
-            "Item": {name: wire_value(value) for name, value in item.items()},
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.inventory.table_name, item)
 
 
 def inventory_balance_delta_action(
@@ -1507,16 +1495,7 @@ def _balance_condition(
 
 
 def put_scout_custody_action(item: Mapping[str, Any]) -> tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.inventory.table_name,
-            "Item": {name: wire_value(value) for name, value in item.items()},
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.inventory.table_name, item)
 
 
 def scout_custody_delta_action(

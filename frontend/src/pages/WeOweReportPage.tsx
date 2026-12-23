@@ -28,6 +28,14 @@ interface WeOweFilterValues {
   productId: string;
 }
 
+interface WeOweSnapshot {
+  obligations: readonly WeOweObligationFact[];
+  fulfillments: readonly WeOweFulfillmentFact[];
+  generatedAt: string;
+  sourceVersions: Record<string, number>;
+  baseReport: WeOweReportResult;
+}
+
 function weOweReads(unitCampaignId: string): ReportRead[] {
   return [
     reportRead<GqlWeOweObligation>({
@@ -96,7 +104,7 @@ async function readFulfillments(
   signal: AbortSignal,
 ): Promise<WeOweFulfillmentFact[]> {
   return mapBounded(
-    obligations,
+    obligations.filter((obligation) => obligation.fulfilledQty > 0),
     async (obligation) => readFulfillmentHistory(client, obligation.weOweId, versions[`obligation:${obligation.weOweId}`], signal),
     { signal },
   );
@@ -128,27 +136,45 @@ const WeOweReportBody: React.FC<{ unitId: string; unitCampaignId: string; campai
   const products = catalogQuery.data?.unitCampaignCatalog?.products ?? [];
   const reads = useMemo(() => weOweReads(unitCampaignId), [unitCampaignId]);
   const assemble = useCallback(
-    async (walk: ReportWalkResult, generatedAt: string, signal: AbortSignal): Promise<WeOweReportResult> => {
+    async (walk: ReportWalkResult, generatedAt: string, signal: AbortSignal): Promise<WeOweSnapshot> => {
       const obligations = (walk.reads[0].rows as readonly GqlWeOweObligation[]).map(obligationFact);
       const fulfillments = await readFulfillments(client, obligations, walk.versions, signal);
       await verifyVersionPicture(client, reads, walk.versions, { scope: { unitCampaignId }, signal });
-      return assembleWeOweReport(
-        { unitCampaignId, obligations, fulfillments, filter: assemblerFilter(filter) },
-        { filters: filterLabels(filter), generatedAt, sourceVersions: walk.versions },
+      const baseReport = assembleWeOweReport(
+        { unitCampaignId, obligations, fulfillments },
+        { filters: [], generatedAt, sourceVersions: walk.versions },
       );
+      return { obligations, fulfillments, generatedAt, sourceVersions: walk.versions, baseReport };
     },
-    [client, filter, reads, unitCampaignId],
+    [client, reads, unitCampaignId],
   );
 
-  const screen = useReportScreen<WeOweReportResult>({
+  const screen = useReportScreen<WeOweSnapshot>({
     client,
     scope: { unitCampaignId },
     reads,
-    walkKey: `${unitCampaignId}|${filter.status}|${filter.productId}`,
+    walkKey: unitCampaignId,
     assemble,
   });
 
-  const report = screen.state.report;
+  const snapshot = screen.state.report;
+  const report = useMemo<WeOweReportResult | undefined>(() => {
+    if (snapshot === undefined) return undefined;
+    if (filter.status === '' && filter.productId === '') return snapshot.baseReport;
+    return assembleWeOweReport(
+      {
+        unitCampaignId,
+        obligations: snapshot.obligations,
+        fulfillments: snapshot.fulfillments,
+        filter: assemblerFilter(filter),
+      },
+      {
+        filters: filterLabels(filter),
+        generatedAt: snapshot.generatedAt,
+        sourceVersions: snapshot.sourceVersions,
+      },
+    );
+  }, [filter, snapshot, unitCampaignId]);
   return (
     <ReportScreenView<WeOweReportResult>
       title="We Owe"

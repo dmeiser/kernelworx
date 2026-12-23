@@ -5483,7 +5483,7 @@ def _race_probes(
             needle in message.lower()
             for needle in (
                 "pooled sales are entered while an event is active",
-                "changed since you read it",
+                "was updated elsewhere. refresh and try again.",
                 "needs confirmed work",
                 "unassigned cent",
                 "cash discrepancy",

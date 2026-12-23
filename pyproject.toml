@@ -7,7 +7,6 @@ requires-python = ">=3.14"
 dependencies = [
     "aioboto3>=14.3.0",
     "boto3>=1.35.0",
-    "openpyxl>=3.1.0",
     # Lambda base image may lack a tz database; ship tzdata explicitly.
     "tzdata>=2024.1",
 ]
@@ -21,6 +20,10 @@ dev = [
     "pytest>=9.0.1",
     "pytest-asyncio>=1.0.0",
     "pytest-cov>=7.0.0",
+    # openpyxl is imported only by tests/e2e/test_smoke_campaign_reports.py; keeping
+    # it in the dev group stops uv export --no-dev (scripts/build-lambda-layer.sh)
+    # from bundling openpyxl and et-xmlfile into the production Lambda layer (WORK-679).
+    "openpyxl>=3.1.0",
     "types-openpyxl>=3.1.5.20250919",
     "radon>=6.0.1",
     "xenon>=0.9.3",

@@ -272,7 +272,8 @@ def test_inventory_operations_can_query_only_the_orders_reporting_index() -> Non
     assert len(index_statements) == 1
     assert set(index_statements[0]["actions"]) == {"dynamodb:Query"}
     assert [str(r).strip('"') for r in index_statements[0]["resources"]] == [
-        '${var.dynamodb_table_arns["orders"]}/index/unitCampaignId-orderSortKey-index'
+        '${var.dynamodb_table_arns["orders"]}/index/unitCampaignId-orderSortKey-index',
+        '${var.dynamodb_table_arns["orders"]}/index/orderId-index',
     ]
 
 
@@ -284,11 +285,29 @@ def test_every_environment_assigns_each_scoped_domain_role(env_name: str) -> Non
             if name != "lambda":
                 continue
             body = block(bodies)
-            roles = body["lambda_domain_role_arns"]
+            raw_roles = body["lambda_domain_role_arns"]
+            if isinstance(raw_roles, dict):
+                roles = raw_roles
+            else:
+                assert str(raw_roles) == "${module.iam.lambda_domain_role_arns}"
+                roles = next(
+                    block(out["lambda_domain_role_arns"]["value"])
+                    for out in load_hcl(IAM_MODULE).get("output", [])
+                    if "lambda_domain_role_arns" in out
+                )
             for function_key, (_, _, _, role_label, _) in DOMAIN_LAMBDAS.items():
                 assert function_key in roles, f"{env_name}: {function_key} has no execution role entry"
                 assert role_label in str(roles[function_key]), f"{env_name}: {function_key} must run on {role_label}"
-            table_names = body["table_names"]
+            raw_tables = body["table_names"]
+            if isinstance(raw_tables, dict):
+                table_names = raw_tables
+            else:
+                assert str(raw_tables) == "${module.dynamodb.table_names}"
+                table_names = next(
+                    block(out["table_names"]["value"])
+                    for out in load_hcl(MODULES / "dynamodb" / "main.tf").get("output", [])
+                    if "table_names" in out
+                )
             assert "units" in table_names and "unit_campaigns" in table_names
 
 

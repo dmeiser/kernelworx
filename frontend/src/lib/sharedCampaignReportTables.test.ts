@@ -1,20 +1,21 @@
 import * as XLSX from 'xlsx';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
-  LEGACY_ORDER_SHEET,
-  LEGACY_SELLER_SHEET,
-  legacyOrderDetailsTable,
-  legacyRenderedTable,
-  legacyOrderRows,
-  legacyOrderTableItemCount,
-  legacyReportFileName,
-  legacySellerReportTable,
-  writeLegacyWorkbook,
-  type LegacyReportTable,
-} from './legacyReportTables';
-import { assembleLegacyUnitSummary, legacyProductNames, legacyDollars } from './legacyUnitSummary';
-import { campaignMatchesScope, normalizeLegacyOrder } from './legacyReportLoader';
-import { foldLegacyScouts } from './legacyScoutDiscovery';
+  SHARED_CAMPAIGN_ORDER_SHEET,
+  SHARED_CAMPAIGN_SELLER_SHEET,
+  sharedCampaignOrderDetailsTable,
+  sharedCampaignRenderedTable,
+  sharedCampaignOrderRows,
+  sharedCampaignOrderTableItemCount,
+  sharedCampaignReportFileName,
+  sharedCampaignReportTableDimensions,
+  sharedCampaignSellerReportTable,
+  writeSharedCampaignWorkbook,
+  type SharedCampaignReportTable,
+} from './sharedCampaignReportTables';
+import { assembleSharedCampaignUnitSummary, sharedCampaignProductNames, sharedCampaignDollars } from './sharedCampaignUnitSummary';
+import { campaignMatchesScope, normalizeSharedCampaignOrder } from './sharedCampaignReportLoader';
+import { foldSharedCampaignScouts } from './sharedCampaignScoutDiscovery';
 import {
   legacyCampaignsByProfile,
   legacyOrdersByCampaign,
@@ -22,26 +23,27 @@ import {
   legacyScope,
   legacyShareRows,
 } from '../../tests/reportFixtures/legacyDatasets';
-import type { LegacyUnitSummary } from './legacyUnitSummary';
-import type { LegacyCampaignRow, LegacyOrderRow } from './legacyReportLoader';
+import { ReportBudgetError, REPORT_MAX_ROWS } from './reportModel';
+import type { SharedCampaignUnitSummary } from './sharedCampaignUnitSummary';
+import type { SharedCampaignRow, SharedCampaignOrderRow } from './sharedCampaignReportLoader';
 
-function fixtureSummary(): LegacyUnitSummary {
+function fixtureSummary(): SharedCampaignUnitSummary {
   const campaigns = Object.values(legacyCampaignsByProfile)
     .flat()
     .filter((campaign) => campaignMatchesScope(campaign, legacyScope));
   const orders = campaigns
     .flatMap((campaign) => (legacyOrdersByCampaign[campaign.campaignId] ?? [[]]).flat())
-    .map(normalizeLegacyOrder);
-  return assembleLegacyUnitSummary({
+    .map(normalizeSharedCampaignOrder);
+  return assembleSharedCampaignUnitSummary({
     scope: legacyScope,
-    scouts: foldLegacyScouts(legacyProfileRows, legacyShareRows).scouts,
+    scouts: foldSharedCampaignScouts(legacyProfileRows, legacyShareRows).scouts,
     campaigns,
     orders,
   });
 }
 
-function summaryOf(sellers: { profileId: string; sellerName: string; orders: LegacyOrderRow[] }[]): LegacyUnitSummary {
-  const campaigns: LegacyCampaignRow[] = sellers.map((seller) => ({
+function summaryOf(sellers: { profileId: string; sellerName: string; orders: SharedCampaignOrderRow[] }[]): SharedCampaignUnitSummary {
+  const campaigns: SharedCampaignRow[] = sellers.map((seller) => ({
     campaignId: `CAMPAIGN#${seller.profileId}`,
     profileId: seller.profileId,
     campaignName: 'Popcorn Sale',
@@ -53,9 +55,9 @@ function summaryOf(sellers: { profileId: string; sellerName: string; orders: Leg
     state: 'IL',
     isActive: true,
   }));
-  return assembleLegacyUnitSummary({
+  return assembleSharedCampaignUnitSummary({
     scope: legacyScope,
-    scouts: foldLegacyScouts(
+    scouts: foldSharedCampaignScouts(
       sellers.map((seller) => ({
         profileId: seller.profileId,
         ownerAccountId: 'ACCOUNT#caller',
@@ -66,19 +68,19 @@ function summaryOf(sellers: { profileId: string; sellerName: string; orders: Leg
       [],
     ).scouts,
     campaigns,
-    orders: sellers.flatMap((seller) => seller.orders.map(normalizeLegacyOrder)),
+    orders: sellers.flatMap((seller) => seller.orders.map(normalizeSharedCampaignOrder)),
   });
 }
 
-function workbookView(table: LegacyReportTable) {
-  return legacyRenderedTable(table, 'workbook');
+function workbookView(table: SharedCampaignReportTable) {
+  return sharedCampaignRenderedTable(table, 'workbook');
 }
-function screenView(table: LegacyReportTable) {
-  return legacyRenderedTable(table, 'screen');
+function screenView(table: SharedCampaignReportTable) {
+  return sharedCampaignRenderedTable(table, 'screen');
 }
 
-async function workbookRows(table: LegacyReportTable): Promise<{ name: string; rows: unknown[][] }[]> {
-  const bytes = await writeLegacyWorkbook(table);
+async function workbookRows(table: SharedCampaignReportTable): Promise<{ name: string; rows: unknown[][] }[]> {
+  const bytes = await writeSharedCampaignWorkbook(table);
   const workbook = XLSX.read(new Uint8Array(bytes), { type: 'array' });
   return workbook.SheetNames.map((name) => ({
     name,
@@ -92,8 +94,8 @@ async function workbookRows(table: LegacyReportTable): Promise<{ name: string; r
 
 describe('the Seller Report', () => {
   it('lays out Scout, one column per unit product, item count, sales, then the totals row', () => {
-    const table = legacySellerReportTable(fixtureSummary());
-    expect(table.sheetName).toBe(LEGACY_SELLER_SHEET);
+    const table = sharedCampaignSellerReportTable(fixtureSummary());
+    expect(table.sheetName).toBe(SHARED_CAMPAIGN_SELLER_SHEET);
     expect(table.fileName).toBe('Pack_42_Popcorn Sale_2025_Seller_Report.xlsx');
     expect(workbookView(table).header).toEqual([
       'Scout Name',
@@ -115,23 +117,23 @@ describe('the Seller Report', () => {
   });
 
   it('writes the golden workbook: the parsed file equals the table the screen prints', async () => {
-    const table = legacySellerReportTable(fixtureSummary());
+    const table = sharedCampaignSellerReportTable(fixtureSummary());
     const [sheet] = await workbookRows(table);
-    expect(sheet?.name).toBe(LEGACY_SELLER_SHEET);
+    expect(sheet?.name).toBe(SHARED_CAMPAIGN_SELLER_SHEET);
     const view = workbookView(table);
     expect(sheet?.rows).toEqual([view.header, ...view.rows, view.totalsRow]);
   });
 
   it('keeps quantities and money as numbers, so the file still sums a column', async () => {
-    const [sheet] = await workbookRows(legacySellerReportTable(fixtureSummary()));
+    const [sheet] = await workbookRows(sharedCampaignSellerReportTable(fixtureSummary()));
     const quantities = (sheet?.rows[1] ?? []).slice(1, 5);
     expect(quantities.every((cell) => typeof cell === 'number')).toBe(true);
     expect(typeof sheet?.rows[1]?.[6]).toBe('number');
   });
 
   it('carries a Unicode product name through the header and the sheet unchanged', async () => {
-    const table = legacySellerReportTable(fixtureSummary());
-    expect(legacyProductNames(fixtureSummary())).toContain('Café Caramel');
+    const table = sharedCampaignSellerReportTable(fixtureSummary());
+    expect(sharedCampaignProductNames(fixtureSummary())).toContain('Café Caramel');
     const [sheet] = await workbookRows(table);
     expect(sheet?.rows[0]).toContain('Café Caramel');
   });
@@ -163,14 +165,14 @@ describe('the Seller Report', () => {
         ],
       },
     ]);
-    const sellerTable = legacySellerReportTable(summary);
+    const sellerTable = sharedCampaignSellerReportTable(summary);
     expect(workbookView(sellerTable).header[0]).toBe('Scout Name');
     expect(workbookView(sellerTable).rows[0][0]).toBe("'=SUM(1,2)");
     expect(screenView(sellerTable).header[0]).toBe('Scout');
     expect(screenView(sellerTable).rows[0][0]).toBe('=SUM(1,2)');
     expect(screenView(sellerTable).header[1]).toBe("@cmd|'C\\WINDOWS\\system32\\calc.exe'!A0");
 
-    const orderTable = legacyOrderDetailsTable(summary);
+    const orderTable = sharedCampaignOrderDetailsTable(summary);
     expect(workbookView(orderTable).header).toEqual([
       'Scout',
       'Customer',
@@ -186,7 +188,7 @@ describe('the Seller Report', () => {
   });
 
   it('orders several sellers by sales, the same rows the workbook writes', () => {
-    const table = legacySellerReportTable(fixtureSummary());
+    const table = sharedCampaignSellerReportTable(fixtureSummary());
     expect(table.rows.map((row) => row[0])).toEqual([
       'Ada Owned',
       'Beth Reader',
@@ -197,14 +199,14 @@ describe('the Seller Report', () => {
   });
 
   it('prints an unsold product as 0 on both surfaces, as both shipped builders do', () => {
-    const table = legacySellerReportTable(fixtureSummary());
+    const table = sharedCampaignSellerReportTable(fixtureSummary());
     expect(workbookView(table).rows[1]).toEqual(['Beth Reader', 0, 0, 3, 0, 3, 36]);
     expect(screenView(table).rows[1]).toEqual(['Beth Reader', 0, 0, 3, 0, 3, 36]);
   });
 
   it('still writes the columns and the totals row for a unit with no sales', async () => {
     const empty = summaryOf([{ profileId: 'PROFILE#solo', sellerName: 'Solo Scout', orders: [] }]);
-    const table = legacySellerReportTable(empty);
+    const table = sharedCampaignSellerReportTable(empty);
     expect(table.rows).toEqual([]);
     expect(workbookView(table).header).toEqual(['Scout Name', 'Total Items', 'Total Sales']);
     expect(workbookView(table).totalsRow).toEqual(['Total', 0, 0]);
@@ -216,8 +218,8 @@ describe('the Seller Report', () => {
 
 describe('the Order Details', () => {
   it('lists Scout, Customer, one column per product, and the order total', () => {
-    const table = legacyOrderDetailsTable(fixtureSummary());
-    expect(table.sheetName).toBe(LEGACY_ORDER_SHEET);
+    const table = sharedCampaignOrderDetailsTable(fixtureSummary());
+    expect(table.sheetName).toBe(SHARED_CAMPAIGN_ORDER_SHEET);
     expect(table.fileName).toBe('Pack_42_Popcorn Sale_2025_Order_Details.xlsx');
     expect(workbookView(table).header).toEqual([
       'Scout',
@@ -240,17 +242,17 @@ describe('the Order Details', () => {
   });
 
   it('writes a dash on screen and an empty cell in the file for the same zero quantity', () => {
-    const table = legacyOrderDetailsTable(fixtureSummary());
+    const table = sharedCampaignOrderDetailsTable(fixtureSummary());
     expect(workbookView(table).rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '', '', '', 2, 24]);
     expect(screenView(table).rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '-', '-', '-', 2, 24]);
   });
 
   it('parses back to the same rows and totals the table holds', async () => {
-    const table = legacyOrderDetailsTable(fixtureSummary());
+    const table = sharedCampaignOrderDetailsTable(fixtureSummary());
     const view = workbookView(table);
     const [sheet] = await workbookRows(table);
     expect(sheet?.rows).toEqual([view.header, ...view.rows, view.totalsRow]);
-    expect(await writeLegacyWorkbook(table)).toBeInstanceOf(Uint8Array);
+    expect(await writeSharedCampaignWorkbook(table)).toBeInstanceOf(Uint8Array);
   });
 
   it('totals a product named like an inherited object property as an ordinary name', async () => {
@@ -282,7 +284,7 @@ describe('the Order Details', () => {
         ],
       },
     ]);
-    const sellerTable = legacySellerReportTable(summary);
+    const sellerTable = sharedCampaignSellerReportTable(summary);
     expect(workbookView(sellerTable).header).toEqual([
       'Scout Name',
       'constructor',
@@ -292,7 +294,7 @@ describe('the Order Details', () => {
     ]);
     expect(workbookView(sellerTable).rows[0]).toEqual(['Proto Scout', 2, 1, 3, 36]);
     expect(workbookView(sellerTable).totalsRow).toEqual(['Total', 2, 1, 3, 36]);
-    const orderTable = legacyOrderDetailsTable(summary);
+    const orderTable = sharedCampaignOrderDetailsTable(summary);
     expect(workbookView(orderTable).rows[0]).toEqual(['Proto Scout', 'Ada Key', 2, '', 24]);
     expect(workbookView(orderTable).totalsRow).toEqual(['Total', '', 2, 1, 36]);
     const [sheet] = await workbookRows(orderTable);
@@ -319,14 +321,14 @@ describe('the Order Details', () => {
         ],
       },
     ]);
-    const table = legacyOrderDetailsTable(summary);
+    const table = sharedCampaignOrderDetailsTable(summary);
     expect(workbookView(table).rows[0]).toEqual(['Ned Negative', 'Ada Back', -1, -12]);
     expect(screenView(table).rows[0]).toEqual(['Ned Negative', 'Ada Back', '-', -12]);
   });
 
   it('groups the rows by seller in report order, and reconciles the item count to the summary', () => {
     const summary = fixtureSummary();
-    const rows = legacyOrderRows(summary);
+    const rows = sharedCampaignOrderRows(summary);
     expect(rows.map((row) => `${row.sellerName}/${row.orderId}`)).toEqual([
       'Ada Owned/ORDER#ada-1',
       'Ada Owned/ORDER#ada-2',
@@ -335,31 +337,41 @@ describe('the Order Details', () => {
       'Dana Owned/ORDER#dana-1',
       'Erin Inactive/ORDER#erin-1',
     ]);
-    expect(legacyOrderTableItemCount(summary)).toBe(summary.totalItems);
+    expect(sharedCampaignOrderTableItemCount(summary)).toBe(summary.totalItems);
   });
 
   it('filters to one seller or one product without changing the report total', () => {
     const summary = fixtureSummary();
-    const oneSeller = legacyOrderDetailsTable(summary, { profileId: 'PROFILE#beth' });
+    const oneSeller = sharedCampaignOrderDetailsTable(summary, { profileId: 'PROFILE#beth' });
     expect(workbookView(oneSeller).rows).toEqual([['Beth Reader', 'Pia Shaw', '', '', 3, '', 36]]);
     expect(workbookView(oneSeller).totalsRow).toEqual(['Total', '', 0, 0, 3, 0, 36]);
-    const oneProduct = legacyOrderDetailsTable(summary, { productName: 'Café Caramel' });
+    const oneProduct = sharedCampaignOrderDetailsTable(summary, { productName: 'Café Caramel' });
     expect(workbookView(oneProduct).rows).toEqual([['Cai Writer', 'Rae Cole', 1, '', '', '', 18]]);
     expect(workbookView(oneProduct).totalsRow).toEqual(['Total', '', 1, 0, 0, 0, 18]);
-    expect(legacyOrderRows(summary, { profileId: 'PROFILE#nobody' })).toEqual([]);
+    expect(sharedCampaignOrderRows(summary, { profileId: 'PROFILE#nobody' })).toEqual([]);
   });
 
   it('shows only the rows the caller may read: a scout outside the report has none', () => {
     const summary = fixtureSummary();
-    const rows = legacyOrderRows(summary);
+    const rows = sharedCampaignOrderRows(summary);
     expect(rows.some((row) => row.profileId === 'PROFILE#faye')).toBe(false);
     expect(rows.some((row) => row.customerName === 'Zed Holt')).toBe(false);
   });
 
+  it('checks quantity columns via a Set instead of calling quantityColumns.includes per cell', () => {
+    const table = sharedCampaignOrderDetailsTable(fixtureSummary());
+    const includesSpy = vi.spyOn(table.quantityColumns, 'includes');
+    const workbook = sharedCampaignRenderedTable(table, 'workbook');
+    const screen = sharedCampaignRenderedTable(table, 'screen');
+    expect(includesSpy).not.toHaveBeenCalled();
+    expect(workbook.rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '', '', '', 2, 24]);
+    expect(screen.rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '-', '-', '-', 2, 24]);
+  });
+
   it('derives the download name from the report scope, as the current file is named', () => {
     const summary = fixtureSummary();
-    expect(legacyReportFileName(summary, 'Seller_Report')).toBe('Pack_42_Popcorn Sale_2025_Seller_Report.xlsx');
-    expect(legacyReportFileName(summary, 'Order_Details')).toBe('Pack_42_Popcorn Sale_2025_Order_Details.xlsx');
+    expect(sharedCampaignReportFileName(summary, 'Seller_Report')).toBe('Pack_42_Popcorn Sale_2025_Seller_Report.xlsx');
+    expect(sharedCampaignReportFileName(summary, 'Order_Details')).toBe('Pack_42_Popcorn Sale_2025_Order_Details.xlsx');
   });
 
   it('keeps the order total exact in dollars after the cents round trip', () => {
@@ -383,8 +395,62 @@ describe('the Order Details', () => {
         ],
       },
     ]);
-    const table = legacyOrderDetailsTable(summary);
+    const table = sharedCampaignOrderDetailsTable(summary);
     expect(table.rows[0]?.[3]).toBe(0.07);
-    expect(legacyDollars(7)).toBe(0.07);
+    expect(sharedCampaignDollars(7)).toBe(0.07);
+  });
+});
+
+describe('the legacy workbook budget', () => {
+  /** A summary whose Order Details hold `count` orders: enough rows to exceed the WORK-621 row budget. */
+  function overBudgetSummary(count: number): SharedCampaignUnitSummary {
+    return summaryOf([
+      {
+        profileId: 'PROFILE#crowd',
+        sellerName: 'Crowd Scout',
+        orders: Array.from({ length: count }, (_, index) => ({
+          orderId: `ORDER#crowd-${String(index)}`,
+          profileId: 'PROFILE#crowd',
+          campaignId: 'CAMPAIGN#PROFILE#crowd',
+          customerName: `Buyer ${String(index)}`,
+          orderDate: '2025-09-04T10:00:00Z',
+          paymentMethod: 'CASH',
+          totalAmount: 10,
+          lineItems: [{ productId: 'P', productName: 'Kettle Corn', quantity: 1, pricePerUnit: 10, subtotal: 10 }],
+        })),
+      },
+    ]);
+  }
+
+  it('refuses an over-budget workbook before rendering or writing, with the measured budget message', async () => {
+    const table = sharedCampaignOrderDetailsTable(overBudgetSummary(REPORT_MAX_ROWS + 1));
+    const reasons = table.rows.length + 2;
+    const mapSpy = vi.spyOn(table.rows, 'map');
+    let thrown: unknown;
+    try {
+      await writeSharedCampaignWorkbook(table);
+    } catch (cause) {
+      thrown = cause;
+    }
+    expect(thrown).toBeInstanceOf(ReportBudgetError);
+    expect(mapSpy).not.toHaveBeenCalled();
+    const error = thrown as ReportBudgetError;
+    expect(error.message).toContain('too large to export as a spreadsheet');
+    expect(error.message).toContain(`${reasons.toLocaleString('en-US')} rows exceed the ${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit`);
+    expect(error.message).toContain('Narrow the available filters or reduce the selected scope, then try again.');
+    // The refusal carries the measured budget, not a plain generic failure.
+    expect(error.budget.rows).toBe(reasons);
+    expect(error.budget.exceeded).toBe(true);
+    expect(sharedCampaignReportTableDimensions(table)).toEqual({
+      tableCount: 1,
+      rows: reasons,
+      columns: table.workbookHeader.length,
+      cells: reasons * table.workbookHeader.length,
+    });
+  });
+
+  it('still writes a workbook at the exact row budget', async () => {
+    const table = sharedCampaignOrderDetailsTable(overBudgetSummary(REPORT_MAX_ROWS - 2));
+    expect(await writeSharedCampaignWorkbook(table)).toBeInstanceOf(Uint8Array);
   });
 });

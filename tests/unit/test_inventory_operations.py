@@ -368,7 +368,10 @@ def test_inv_m_02_03_an_adjustment_below_zero_physical_stock_is_refused(
     world: Dict[str, Any], inventory_table: Any
 ) -> None:
     _seed_balance(inventory_table, physical=3)
-    assert_is_error(_adjust(delta=-4, key="adjust-1"), "INVALID_INPUT")
+    refused = assert_is_error(_adjust(delta=-4, key="adjust-1"), "INVALID_INPUT")
+    assert refused["message"] == (
+        "Adjustment cannot reduce physical stock below zero (this campaign currently holds 3 unit(s))."
+    )
     assert _balances(inventory_table)[0]["kernelPhysicalQty"] == 3
     assert _movement_rows(inventory_table) == []
 

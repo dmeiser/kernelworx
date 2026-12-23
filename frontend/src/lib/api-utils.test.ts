@@ -14,6 +14,7 @@ import {
   isValidationError,
   formatDate,
   formatCurrency,
+  formatCents,
   formatPhoneNumber,
   parseNumber,
   parseInt,
@@ -605,6 +606,23 @@ describe('formatCurrency', () => {
 
   it('should format negative numbers', () => {
     expect(formatCurrency(-50.5)).toBe('-$50.50');
+  });
+});
+
+describe('formatCents', () => {
+  it('formats integer cents with USD symbol and thousands separators', () => {
+    expect(formatCents(0)).toBe('$0.00');
+    expect(formatCents(-0)).toBe('$0.00');
+    expect(formatCents(5)).toBe('$0.05');
+    expect(formatCents(-1)).toBe('-$0.01');
+    expect(formatCents(123_456)).toBe('$1,234.56');
+    expect(formatCents(-123_456)).toBe('-$1,234.56');
+    expect(formatCents(123_456_789)).toBe('$1,234,567.89');
+  });
+
+  it('truncates fractional cents before formatting', () => {
+    expect(formatCents(123_456.9)).toBe('$1,234.56');
+    expect(formatCents(-0.5)).toBe('$0.00');
   });
 });
 

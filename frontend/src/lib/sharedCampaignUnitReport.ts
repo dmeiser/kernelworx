@@ -5,9 +5,9 @@
  * `CampaignReportsPage` used to call `getUnitReport`, and the server walked
  * `listMyProfiles` / `listMyShares`, then every Campaign page of each Scout, then
  * every Order page of each Campaign in scope. The browser now walks the exact
- * same path through the shared loader: discovery (`legacyScoutDiscovery`), scoped
- * Campaigns (`loadLegacyCampaigns`), their Orders (`loadLegacyOrders`), and one
- * assembly (`assembleLegacyUnitSummary`), with a re-read of who the caller can
+ * same path through the shared loader: discovery (`sharedCampaignScoutDiscovery`), scoped
+ * Campaigns (`loadSharedCampaigns`), their Orders (`loadSharedCampaignOrders`), and one
+ * assembly (`assembleSharedCampaignUnitSummary`), with a re-read of who the caller can
  * still see before the rows are published.
  *
  * Nothing is added to the API: the caller sees the same Scouts, Campaigns and
@@ -17,31 +17,31 @@
 
 import type { ApolloClient } from '@apollo/client';
 import {
-  loadLegacyCampaigns,
-  loadLegacyOrders,
-  legacyCampaignFetcher,
-  legacyOrderFetcher,
-  type LegacyUnitScope,
-} from './legacyReportLoader';
-import { assertLegacyCampaignsReadable, assertLegacyScoutsReadable } from './legacyCampaignRecheck';
-import { discoverLegacyScouts, legacyDiscoveryReads } from './legacyScoutDiscovery';
-import { assembleLegacyUnitSummary, type LegacyUnitSummary } from './legacyUnitSummary';
+  loadSharedCampaigns,
+  loadSharedCampaignOrders,
+  sharedCampaignFetcher,
+  sharedCampaignOrderFetcher,
+  type SharedCampaignUnitScope,
+} from './sharedCampaignReportLoader';
+import { assertSharedCampaignsReadable, assertSharedCampaignScoutsReadable } from './sharedCampaignAccessRecheck';
+import { discoverSharedCampaignScouts, sharedCampaignDiscoveryReads } from './sharedCampaignScoutDiscovery';
+import { assembleSharedCampaignUnitSummary, type SharedCampaignUnitSummary } from './sharedCampaignUnitSummary';
 import {
-  legacyOrderDetailsTable,
-  legacySellerReportTable,
-  type LegacyReportTable,
-} from './legacyReportTables';
+  sharedCampaignOrderDetailsTable,
+  sharedCampaignSellerReportTable,
+  type SharedCampaignReportTable,
+} from './sharedCampaignReportTables';
 import type { ReportProgress } from './reportLoader';
 
 /** What the page renders and exports from: the assembled facts and both workbooks. */
-export interface LegacyUnitReport {
-  summary: LegacyUnitSummary;
-  sellerTable: LegacyReportTable;
-  orderTable: LegacyReportTable;
+export interface SharedCampaignUnitReport {
+  summary: SharedCampaignUnitSummary;
+  sellerTable: SharedCampaignReportTable;
+  orderTable: SharedCampaignReportTable;
 }
 
 /** The unit a shared campaign selects, as its fields read on `GqlSharedCampaign`. */
-export function legacyScopeOfCampaign(campaign: {
+export function sharedCampaignScopeOfCampaign(campaign: {
   unitType: string;
   unitNumber: number;
   city: string;
@@ -49,7 +49,7 @@ export function legacyScopeOfCampaign(campaign: {
   campaignName: string;
   campaignYear: number;
   catalogId: string;
-}): LegacyUnitScope {
+}): SharedCampaignUnitScope {
   return {
     unitType: campaign.unitType,
     unitNumber: campaign.unitNumber,
@@ -69,11 +69,11 @@ export function legacyScopeOfCampaign(campaign: {
  * summary is returned. The caller's signal cancels both the walk and the HTTP
  * requests it has not yet answered.
  */
-export async function loadLegacyUnitReport(
+export async function loadSharedCampaignUnitReport(
   client: ApolloClient,
-  scope: LegacyUnitScope,
+  scope: SharedCampaignUnitScope,
   options: { signal?: AbortSignal; onProgress?: (progress: ReportProgress) => void } = {},
-): Promise<LegacyUnitReport> {
+): Promise<SharedCampaignUnitReport> {
   const { signal } = options;
   // Each phase walks with its own counter starting at zero; report one running
   // total so a progress line never falls back at a phase boundary.
@@ -88,37 +88,37 @@ export async function loadLegacyUnitReport(
       : undefined;
   };
   const discoveryProgress = trackPhase();
-  const discovery = await discoverLegacyScouts(legacyDiscoveryReads(client, { signal }), { signal, onProgress: discoveryProgress });
+  const discovery = await discoverSharedCampaignScouts(sharedCampaignDiscoveryReads(client, { signal }), { signal, onProgress: discoveryProgress });
   const revalidateAccess = async (profileIds: readonly string[], checkSignal?: AbortSignal) => {
     const rereadSignal = checkSignal ?? signal;
     // Internal validation only: keep its re-walk out of the dataset's progress total.
-    const reread = await discoverLegacyScouts(legacyDiscoveryReads(client, { signal: rereadSignal }), {
+    const reread = await discoverSharedCampaignScouts(sharedCampaignDiscoveryReads(client, { signal: rereadSignal }), {
       signal: rereadSignal,
     });
     const readable = new Set(reread.scouts.filter((scout) => scout.canRead).map((scout) => scout.profileId));
     return new Set(profileIds.filter((profileId) => readable.has(profileId)));
   };
-  const campaignDataset = await loadLegacyCampaigns(
+  const campaignDataset = await loadSharedCampaigns(
     discovery.scouts,
-    (profileId) => legacyCampaignFetcher(client, profileId, signal),
+    (profileId) => sharedCampaignFetcher(client, profileId, signal),
     scope,
     { signal, onProgress: trackPhase(), revalidateAccess },
   );
-  const orderDataset = await loadLegacyOrders(
+  const orderDataset = await loadSharedCampaignOrders(
     campaignDataset.inScope,
-    (campaignId) => legacyOrderFetcher(client, campaignId, signal),
+    (campaignId) => sharedCampaignOrderFetcher(client, campaignId, signal),
     { signal, onProgress: trackPhase(), revalidateAccess },
   );
   // listMyShares reads an eventually consistent GSI; re-read every attempted
   // Scout through getProfile's consistent share check (even one whose campaign
   // read answered an empty page), plus each in-scope campaign, before publishing.
-  await assertLegacyScoutsReadable(
+  await assertSharedCampaignScoutsReadable(
     client,
     discovery.scouts.filter((scout) => scout.canRead).map((scout) => scout.profileId),
     signal,
   );
-  await assertLegacyCampaignsReadable(client, campaignDataset.inScope, signal);
-  const summary = assembleLegacyUnitSummary({
+  await assertSharedCampaignsReadable(client, campaignDataset.inScope, signal);
+  const summary = assembleSharedCampaignUnitSummary({
     scope,
     scouts: discovery.scouts,
     campaigns: campaignDataset.inScope,
@@ -131,7 +131,7 @@ export async function loadLegacyUnitReport(
   });
   return {
     summary,
-    sellerTable: legacySellerReportTable(summary),
-    orderTable: legacyOrderDetailsTable(summary),
+    sellerTable: sharedCampaignSellerReportTable(summary),
+    orderTable: sharedCampaignOrderDetailsTable(summary),
   };
 }

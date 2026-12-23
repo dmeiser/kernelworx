@@ -626,9 +626,9 @@ def test_ver_01_a_mutation_holding_a_version_that_is_not_the_row_it_read_is_refu
     event_id = _seed_event(world["show_and_sells"], "SSE#version-race")
 
     refused = assert_is_error(_update(event_id=event_id, expected_version=2, key="update-ahead"), "CONFLICT")
-    assert "changed since you read it" in str(refused.get("message") or "")
+    assert str(refused.get("message") or "") == "This event was updated elsewhere. Refresh and try again."
     refused = assert_is_error(_cancel(event_id=event_id, expected_version=2, key="cancel-ahead"), "CONFLICT")
-    assert "changed since you read it" in str(refused.get("message") or "")
+    assert str(refused.get("message") or "") == "This event was updated elsewhere. Refresh and try again."
 
     stored = _stored(world["show_and_sells"], event_id)
     assert stored[ssm.VERSION_ATTRIBUTE] == 1
@@ -1315,16 +1315,16 @@ def test_evt_q_03_02_a_removed_scout_sees_the_view_only_with_a_signup(world: Dic
 def test_concurrent_create_show_and_sell_returns_committed_event_id(world: Dict[str, Any], monkeypatch: Any) -> None:
     from src.utils.mutations import IdempotentMutationRunner
 
-    real_load = IdempotentMutationRunner.load_marker
-    state: Dict[str, Any] = {"calls": 0, "winner": None}
+    real_execute = IdempotentMutationRunner.execute
+    state: Dict[str, Any] = {"done": False, "winner": None}
 
-    def load_marker(self: Any, keys: Any) -> Any:
-        state["calls"] += 1
-        if state["calls"] == 2 and state["winner"] is None:
+    def execute(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if not state["done"]:
+            state["done"] = True
             state["winner"] = _ok(_create(key="concurrent-create-key"))
-        return real_load(self, keys)
+        return real_execute(self, *args, **kwargs)
 
-    monkeypatch.setattr(IdempotentMutationRunner, "load_marker", load_marker)
+    monkeypatch.setattr(IdempotentMutationRunner, "execute", execute)
     loser = _ok(_create(key="concurrent-create-key"))
     winner = state["winner"]
     assert winner is not None

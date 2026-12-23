@@ -506,8 +506,8 @@ const ReleaseHint: React.FC<{ obligation: Obligation; plannedTarget: number; isR
 }) => (
   <Typography variant="caption" color="text.secondary" data-testid={`we-owe-release-hint-${obligation.weOweId}`}>
     {isRelease
-      ? `Releases ${obligation.reservedQty - plannedTarget} Kernel${obligation.reservedQty - plannedTarget === 1 ? '' : 's'} back to sellable stock.`
-      : `Holds ${plannedTarget} Kernel${plannedTarget === 1 ? '' : 's'} against this obligation.`}
+      ? `Releases ${obligation.reservedQty - plannedTarget} unit${obligation.reservedQty - plannedTarget === 1 ? '' : 's'} back to sellable stock.`
+      : `Holds ${plannedTarget} unit${plannedTarget === 1 ? '' : 's'} against this obligation.`}
   </Typography>
 );
 

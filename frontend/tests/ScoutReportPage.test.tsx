@@ -7,7 +7,7 @@ import { MockLink } from '@apollo/client/testing';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { print } from 'graphql';
-import { ScoutReportPage } from '../src/pages/ScoutReportPage';
+import { groupRows, readsFor, ScoutReportPage } from '../src/pages/ScoutReportPage';
 import { dedupeScopes } from '../src/lib/scoutScopes';
 import {
   LIST_CAMPAIGNS_BY_PROFILE,
@@ -641,6 +641,8 @@ describe('ScoutReportPage', () => {
     ];
     const first = renderAt(ALL_SCOPES_URL, identities);
     const picker = await first.findByTestId('scout-report-picker');
+    expect(within(picker).getByText(/their sales, credit, and stock/)).toBeInTheDocument();
+    expect(within(picker).queryByText(/its sales/i)).not.toBeInTheDocument();
     expect(within(picker).getByText(/Ana Scout/)).toBeInTheDocument();
     expect(within(picker).getByText(/Bo Scout/)).toBeInTheDocument();
     expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
@@ -752,6 +754,35 @@ describe('ScoutReportPage', () => {
     expect(within(custodyTable).getByText('PRODUCT-9')).toBeInTheDocument();
     expect(screen.getAllByText(new RegExp(UC_ONE)).length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: 'My signups' })).toBeInTheDocument();
+  });
+
+  it('URI-encodes the Unit Campaign id in picker and back links through the shared path helpers (DRY-5)', async () => {
+    const trickyUc = 'UNIT CAMP/one?x=1';
+    const encodedUc = encodeURIComponent(trickyUc);
+    const pickerView = renderAt(`/show-sell/campaigns/${encodedUc}/scout-report`, [
+      myProfiles([
+        { profileId: PROFILE, name: 'Ana Scout' },
+        { profileId: SHARED, name: 'Bo Scout' },
+      ]),
+      myShares([]),
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop', unitCampaignId: trickyUc }]),
+      profileCampaigns(SHARED, [{ campaignId: CAMPAIGN, name: 'Camp Shop', unitCampaignId: trickyUc }]),
+    ]);
+    const picker = await pickerView.findByTestId('scout-report-picker');
+    expect(within(picker).getByTestId(`scout-report-choice-${PROFILE}`).closest('a')?.getAttribute('href')).toBe(
+      `/show-sell/campaigns/${encodedUc}/scout-report/${encodeURIComponent(PROFILE)}`,
+    );
+    pickerView.unmount();
+
+    renderAt(`/show-sell/campaigns/${encodedUc}/scout-report/${encodeURIComponent(PROFILE)}`, [
+      ...oneScout({ lines: [line({ unitCampaignId: trickyUc })], credits: [], pending: [] }, trickyUc),
+      custodyRead(PROFILE, trickyUc, []),
+    ]);
+    await screen.findByTestId('scouts-table');
+    expect(screen.getByRole('link', { name: 'My signups' })).toHaveAttribute(
+      'href',
+      `/show-sell/campaigns/${encodedUc}/opportunities`,
+    );
   });
 
   it('queries custody directly for a campaign-scoped report even when there are no sales, credits, or joined unitCampaignId (PERF-5)', async () => {
@@ -1285,5 +1316,58 @@ describe('ScoutReportPage', () => {
     renderAt(ALL_SCOPES_URL, [...oneScout({ lines: [line()], credits: [], pending: [] }), custodyRead(PROFILE, UC_ONE, [custody()])]);
     expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
     await screen.findByTestId('scouts-table');
+  });
+
+  it('tags Scout report reads with explicit kind discriminants', () => {
+    const reads = readsFor(
+      [{ campaignId: CAMPAIGN, campaignName: 'Camp Shop', profileId: PROFILE, scoutName: 'Ana Scout', access: 'OWNER', unitCampaignId: null }],
+      UC_ONE,
+    );
+    expect(reads.map((item) => item.kind)).toEqual(['orderLines', 'credits', 'pending']);
+  });
+
+  it('demultiplexes reordered and non-multiple-of-3 reads by kind instead of index % 3', () => {
+    const sampleLine = line({ lineItemId: null, unitCampaignId: null });
+    const sampleCredit = credit();
+    const samplePending = pending();
+
+    const grouped = groupRows([
+      { kind: 'pending', label: 'Pending — A', rows: [samplePending], pages: 1 },
+      { kind: 'orderLines', label: 'Order lines — A', rows: [sampleLine], pages: 1 },
+      { kind: 'credits', label: 'Credit — A', rows: [sampleCredit], pages: 1 },
+      { kind: 'pending', label: 'Pending — B', rows: [pending({ showAndSellId: 'EVENT-3' })], pages: 1 },
+    ]);
+
+    expect(grouped.lines).toHaveLength(1);
+    expect(grouped.lines[0].orderId).toBe('ORDER-1');
+    expect(grouped.lines[0].lineItemId).toBeNull();
+    expect(grouped.lines[0].unitCampaignId).toBeNull();
+    expect(grouped.credits).toHaveLength(1);
+    expect(grouped.credits[0].showAndSellId).toBe('EVENT-1');
+    expect(grouped.pending.map((row) => row.showAndSellId)).toEqual(['EVENT-2', 'EVENT-3']);
+  });
+
+  it('rejects reads with missing or unknown kinds and rows with invalid shapes', () => {
+    expect(() => groupRows([{ label: 'Untagged', rows: [], pages: 1 }])).toThrow(
+      /Unexpected Scout report read kind "undefined"/,
+    );
+    expect(() => groupRows([{ kind: 'unknown', label: 'Odd', rows: [], pages: 1 }])).toThrow(
+      /Unexpected Scout report read kind "unknown"/,
+    );
+    expect(() => groupRows([{ kind: 'orderLines', label: 'Order lines', rows: [null], pages: 1 }])).toThrow(
+      /expected an object/,
+    );
+    expect(() => groupRows([{ kind: 'orderLines', label: 'Order lines', rows: [{ ...line(), orderId: 42 }], pages: 1 }])).toThrow(
+      /expected string "orderId"/,
+    );
+    expect(() => groupRows([{ kind: 'orderLines', label: 'Order lines', rows: [{ ...line(), lineItemId: 42 }], pages: 1 }])).toThrow(
+      /expected string or null "lineItemId"/,
+    );
+    expect(() => groupRows([{ kind: 'credits', label: 'Credit', rows: [{ ...credit(), amountCents: '400' }], pages: 1 }])).toThrow(
+      /expected number "amountCents"/,
+    );
+    expect(() => groupRows([{ kind: 'pending', label: 'Pending', rows: [{ ...pending(), showAndSellId: null }], pages: 1 }])).toThrow(
+      /expected string "showAndSellId"/,
+    );
   });
 });

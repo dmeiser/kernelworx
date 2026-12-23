@@ -200,6 +200,15 @@ function sellerOf(rows: readonly ReportRowData[], profileId: string, campaignId:
 }
 
 describe('SellerReportPage', () => {
+  it('renders the report subtitle without internal requirement codes', async () => {
+    renderSellers([gateMock(), ...sellerReadMocks()]);
+
+    await screen.findByTestId('sellers-table');
+    expect(
+      screen.getByText('Fall Popcorn — each Scout Campaign and Scout, with sales, credit by state, and the approved-only total'),
+    ).toBeInTheDocument();
+  });
+
   it('prints the assembler’s figures, including SPLIT-08’s approved-only total', async () => {
     renderSellers([gateMock(), ...sellerReadMocks()]);
 

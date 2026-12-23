@@ -1,5 +1,5 @@
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
-import { Suspense, lazy, useEffect } from 'react';
+import { Suspense, useEffect } from 'react';
 import { ApolloProvider } from '@apollo/client/react';
 import { Box, CircularProgress } from '@mui/material';
 import { AuthProvider } from './contexts/AuthContext';
@@ -9,18 +9,7 @@ import { DevFooter } from './components/DevFooter';
 import { publicApolloClient } from './lib/publicApollo';
 import './lib/amplify';
 import { AppLayout } from './components/AppLayout';
-import { RouteErrorBoundary } from './components/RouteErrorBoundary';
-
-function lazyRoute(factory: () => Promise<{ default: React.ComponentType }>): React.FC {
-  const LazyComponent = lazy(factory);
-  return function LazyRouteWrapper() {
-    return (
-      <RouteErrorBoundary>
-        <LazyComponent />
-      </RouteErrorBoundary>
-    );
-  };
-}
+import { lazyRoute } from './components/lazyRoute';
 
 const LandingPage = lazyRoute(() => import('./pages/LandingPage').then((m) => ({ default: m.LandingPage })));
 const LoginPage = lazyRoute(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));

@@ -140,3 +140,76 @@ describe('verify_shared_campaign_catalog_fn response', () => {
         );
     });
 });
+describe('verify_shared_campaign_catalog_fn response: unit campaign join delegation', () => {
+    const input = {
+        catalogId: 'CATALOG#cat-private',
+        unitCampaignJoinId: 'uc-1',
+        unitCampaignJoinCode: 'JOIN1234CODE5678',
+    };
+    const target = {
+        unitCampaignId: 'uc-1',
+        catalogId: 'CATALOG#cat-private',
+        joinCode: 'JOIN1234CODE5678',
+        isActive: true,
+        createdByAccountId: 'ACCOUNT#creator-1',
+    };
+    const privateCatalog = {
+        catalogId: 'CATALOG#cat-private',
+        catalogType: 'USER_CREATED',
+        isPublic: false,
+        ownerAccountId: 'ACCOUNT#creator-1',
+    };
+
+    function ctx(stash, catalog) {
+        return {
+            stash,
+            args: { input },
+            result: catalog,
+            identity: { sub: 'joiner-1' },
+        };
+    }
+
+    it('rejects a private catalog for a non-owner without delegation stash', () => {
+        assert.throws(
+            () => response(ctx({}, privateCatalog)),
+            /NOT_FOUND: Catalog not found/
+        );
+    });
+
+    it('allows a private catalog when a verified Unit Campaign join target matches it and is owned by its creator', () => {
+        const catalog = response(ctx({ unitCampaignJoinTarget: target }, privateCatalog));
+        assert.deepStrictEqual(catalog, privateCatalog);
+    });
+
+    it('rejects when the Unit Campaign catalogId differs from input.catalogId', () => {
+        const wrong = { ...target, catalogId: 'CATALOG#other' };
+        assert.throws(
+            () => response(ctx({ unitCampaignJoinTarget: wrong }, privateCatalog)),
+            /NOT_FOUND: Catalog not found/
+        );
+    });
+
+    it('rejects when the private catalog is no longer owned by the Unit Campaign creator', () => {
+        const catalog = { ...privateCatalog, ownerAccountId: 'ACCOUNT#third-party' };
+        assert.throws(
+            () => response(ctx({ unitCampaignJoinTarget: target }, catalog)),
+            /NOT_FOUND: Catalog not found/
+        );
+    });
+
+    it('rejects when the Unit Campaign is inactive', () => {
+        const inactive = { ...target, isActive: false };
+        assert.throws(
+            () => response(ctx({ unitCampaignJoinTarget: inactive }, privateCatalog)),
+            /NOT_FOUND: Catalog not found/
+        );
+    });
+
+    it('rejects when the Unit Campaign target lacks isActive (fail-closed)', () => {
+        const missingActive = { ...target, isActive: undefined };
+        assert.throws(
+            () => response(ctx({ unitCampaignJoinTarget: missingActive }, privateCatalog)),
+            /NOT_FOUND: Catalog not found/
+        );
+    });
+});

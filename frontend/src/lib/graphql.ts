@@ -198,6 +198,22 @@ export const LIST_MY_SHARES = gql`
   }
 `;
 
+export const LIST_MY_SHARES_SUMMARY = gql`
+  query ListMySharesSummary {
+    listMyShares {
+      profileId
+      ownerAccountId
+      sellerName
+      unitType
+      unitNumber
+      createdAt
+      updatedAt
+      isOwner
+      permissions
+    }
+  }
+`;
+
 export const GET_PROFILE = gql`
   ${SELLER_PROFILE_FRAGMENT}
   query GetProfile($profileId: ID!) {
@@ -225,6 +241,7 @@ export const GET_CAMPAIGN = gql`
   query GetCampaign($campaignId: ID!) {
     getCampaign(campaignId: $campaignId) {
       ...CampaignFields
+      activeUnitCampaignId
       catalog {
         catalogId
         catalogName
@@ -1097,6 +1114,7 @@ export const GET_UNIT_CAMPAIGN_JOIN_INFO = gql`
 export const GET_UNIT_CAMPAIGN_JOIN_CONTEXT = gql`
   query GetUnitCampaignJoinContext($joinCode: String!, $profileId: ID!) {
     unitCampaignJoinContext(joinCode: $joinCode, profileId: $profileId) {
+      unitCampaignId
       catalogId
       unitType
       unitNumber

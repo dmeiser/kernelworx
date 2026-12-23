@@ -35,7 +35,7 @@ import { ErrorAlert } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
 import { QueryGate } from '../components/QueryGate';
-import { ReportAccessGate } from '../components/ReportAccessGate';
+import { UnitCampaignAccessGate } from '../components/UnitCampaignAccessGate';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import {
   EventActionDialogs,
@@ -74,9 +74,9 @@ function useRouteIds(): { unitId: string; unitCampaignId: string } {
 export const ShowSellEventListPage: React.FC = () => {
   const { unitId, unitCampaignId } = useRouteIds();
   return (
-    <ReportAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
+    <UnitCampaignAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
       {(campaign) => <EventListUnitGate campaign={campaign} />}
-    </ReportAccessGate>
+    </UnitCampaignAccessGate>
   );
 };
 
@@ -110,14 +110,13 @@ const EventListBody: React.FC<{ unit: Unit; campaign: UnitCampaign }> = ({ unit,
     unitCampaignId,
     timezone: unit.timezone,
     splitDefault: unit.splitDefault,
-    campaignName,
   };
   const eventsPath = `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}/show-sell`;
 
   return (
     <>
       <PageHeader
-        title={`Show & Sell — ${context.campaignName}`}
+        title={`Show & Sell — ${campaignName}`}
         subtitle={`${unitDisplayName(unit)} · times shown in ${unit.timezone}`}
         backButton={{
           onClick: () => void navigate(`${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}`),
