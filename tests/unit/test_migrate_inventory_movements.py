@@ -5,7 +5,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Dict, List
 
+import boto3
 import pytest
+from botocore.exceptions import ClientError
 
 from src.utils import inventory_models as inv
 from src.utils.dynamodb import get_dynamodb_client, tables
@@ -95,6 +97,12 @@ def test_migrate_inventory_movements_dry_run_apply_and_state_scan_isolation(
     tables.inventory.put_item(Item=already_legacy)
 
     client = get_dynamodb_client()
+    # Prove migrate() scans through the supplied dynamodb_client and never creates a default boto3 resource.
+    monkeypatch.setattr(
+        boto3,
+        "resource",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unexpected boto3.resource call")),
+    )
     dry = mod.migrate(table_name, apply=False, dynamodb_client=client)
     assert dry == {"scanned": 7, "matched": 3, "migrated": 0, "already_migrated": 0, "failed": 0}
 
@@ -135,3 +143,66 @@ def test_migrate_inventory_movements_dry_run_apply_and_state_scan_isolation(
     scanned.clear()
     assert len(inv.campaign_allocation_rows(CAMPAIGN)) == 1
     assert scanned == [3]
+
+
+def _client_error(code: str, *, reasons: List[Dict[str, str]] | None = None) -> ClientError:
+    payload: Dict[str, Any] = {"Error": {"Code": code, "Message": code}}
+    if reasons is not None:
+        payload["CancellationReasons"] = reasons
+    return ClientError(payload, "TestOp")
+
+
+def test_migrate_retries_transient_errors_and_handles_recovery_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _load_migration_module()
+    monkeypatch.setattr(mod.time, "sleep", lambda _delay: None)
+
+    raw_items = [
+        mod._serialize_item(_legacy_movement("mov-retry", NOW)),
+        mod._serialize_item(_legacy_movement("mov-concurrent", JS_MS)),
+        mod._serialize_item(_legacy_movement("mov-get-err", LATER)),
+        mod._serialize_item(_legacy_movement("mov-non-cond", "2026-11-17T10:00:00+00:00")),
+    ]
+
+    class StubClient:
+        def __init__(self) -> None:
+            self.scan_calls = 0
+            self.tx_calls: Dict[str, int] = {}
+            self.get_calls: List[str] = []
+
+        def scan(self, **_kwargs: Any) -> Dict[str, Any]:
+            self.scan_calls += 1
+            if self.scan_calls == 1:
+                raise _client_error("ThrottlingException")
+            if self.scan_calls == 2:
+                return {"Items": raw_items[:2], "LastEvaluatedKey": {"pk": {"S": "k"}}}
+            return {"Items": raw_items[2:]}
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            sk = kwargs["TransactItems"][0]["Put"]["Item"]["sk"]["S"]
+            self.tx_calls[sk] = self.tx_calls.get(sk, 0) + 1
+            if "mov-retry" in sk:
+                if self.tx_calls[sk] == 1:
+                    raise _client_error("TransactionCanceledException", reasons=[{"Code": "TransactionConflict"}])
+                return {}
+            if "mov-non-cond" in sk:
+                raise _client_error("TransactionCanceledException", reasons=[{"Code": "ValidationError"}])
+            raise _client_error(
+                "TransactionCanceledException", reasons=[{"Code": "ConditionalCheckFailed"}, {"Code": "None"}]
+            )
+
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            sk = kwargs["Key"]["sk"]["S"]
+            self.get_calls.append(sk)
+            if "mov-get-err" in sk:
+                raise _client_error("AccessDeniedException")
+            return {"Item": {"pk": {"S": inv.inventory_pk(CAMPAIGN)}, "sk": {"S": sk}}}
+
+        def delete_item(self, **_kwargs: Any) -> Dict[str, Any]:
+            raise _client_error("ConditionalCheckFailedException")
+
+    stub = StubClient()
+    counts = mod.migrate("test-table", apply=True, dynamodb_client=stub, max_attempts=3, base_delay_seconds=0.0)
+    assert counts == {"scanned": 4, "matched": 4, "migrated": 1, "already_migrated": 1, "failed": 2}
+    assert stub.scan_calls == 3
+    assert len(stub.get_calls) == 2
+    assert not any("mov-non-cond" in sk for sk in stub.get_calls)
