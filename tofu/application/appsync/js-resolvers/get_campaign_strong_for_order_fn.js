@@ -1,5 +1,6 @@
 import { util } from '@aws-appsync/utils';
-import { normalizeId, normalizeIdOrPrefix } from './lib/ids.js';
+import { normalizeId } from './lib/ids.js';
+import { stashCampaignForOrder } from './lib/order_campaign.js';
 
 export function request(ctx) {
     const located = (ctx.stash || {}).campaign;
@@ -46,14 +47,7 @@ export function response(ctx) {
     if (campaign.deletionPending != null && campaign.deletionPending !== false) {
         util.error('Campaign is being deleted', 'CONFLICT');
     }
-    if (campaign.isActive == null) {
-        campaign.isActive = true;
-    }
-    if (!campaign.catalogId) {
-        util.error('Campaign has no catalog assigned', 'INVALID_INPUT');
-    }
-    ctx.stash.campaign = campaign;
-    ctx.stash.catalogId = normalizeIdOrPrefix(campaign.catalogId, 'CATALOG#');
+    stashCampaignForOrder(ctx, campaign);
     ctx.stash.campaignId = campaign.campaignId + '';
     return campaign;
 }

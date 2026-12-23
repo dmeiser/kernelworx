@@ -1,5 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
+import { membershipGuardKey } from './lib/order_origin.js';
 
 const campaignsTableName = '${campaigns_table_name}';
 const unitCampaignsTableName = '${unit_campaigns_table_name}';
@@ -237,10 +238,7 @@ export function request(ctx) {
                 {
                     operation: 'ConditionCheck',
                     table: unitCampaignsTableName,
-                    key: util.dynamodb.toMapValues({
-                        pk: 'SCOUT_CAMPAIGN#' + campaignId,
-                        sk: 'MEMBERSHIP_GUARD'
-                    }),
+                    key: membershipGuardKey(campaignId),
                     condition: { expression: 'attribute_not_exists(activeUnitCampaignId)' }
                 }
             ]

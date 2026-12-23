@@ -1,5 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
+import { stashCampaignForOrder } from './lib/order_campaign.js';
 
 export function request(ctx) {
     const campaignId = normalizeIdOrPrefix(ctx.args.input.campaignId, 'CAMPAIGN#');
@@ -24,21 +25,5 @@ export function response(ctx) {
         util.error('Campaign not found', 'NOT_FOUND');
     }
     
-    const campaign = items[0];
-    
-    if (campaign.isActive == null) {
-        campaign.isActive = true;
-    }
-    
-    if (!campaign.catalogId) {
-        util.error('Campaign has no catalog assigned', 'INVALID_INPUT');
-    }
-
-    const rawCatalogId = campaign.catalogId;
-    const normalizedCatalogId = normalizeIdOrPrefix(rawCatalogId, 'CATALOG#');
-
-    ctx.stash.campaign = campaign;
-    ctx.stash.catalogId = normalizedCatalogId;
-
-    return campaign;
+    return stashCampaignForOrder(ctx, items[0]);
 }

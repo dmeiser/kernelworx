@@ -1,6 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeId } from './lib/ids.js';
-import { currentUnitCampaignId, orderOrigin } from './lib/order_origin.js';
+import { currentUnitCampaignId, membershipGuardKey, orderOrigin } from './lib/order_origin.js';
 import {
     MODE_CONSUME_SCOUT_CUSTODY,
     parseFulfillmentMode,
@@ -20,13 +20,6 @@ const unitsTableName = '${units_table_name}';
 // DynamoDB BatchGetItem caps at 100 keys across all requested tables.
 const MAX_BATCH_GET_KEYS = 100;
 
-function guardKey(campaignId) {
-    return util.dynamodb.toMapValues({
-        pk: 'SCOUT_CAMPAIGN#' + campaignId,
-        sk: 'MEMBERSHIP_GUARD'
-    });
-}
-
 export function request(ctx) {
     const stash = ctx.stash || {};
     const campaignId = normalizeId(stash.campaignId, 'CAMPAIGN#');
@@ -39,7 +32,7 @@ export function request(ctx) {
     if (mode !== MODE_CONSUME_SCOUT_CUSTODY) {
         return {
             operation: 'GetItem',
-            key: guardKey(campaignId),
+            key: membershipGuardKey(campaignId),
             consistentRead: true
         };
     }
@@ -56,7 +49,7 @@ export function request(ctx) {
     const keys = custodyReadKeys(linkedUnitCampaignId, profileId, input.lineItems);
 
     const tables = {};
-    tables[unitCampaignsTableName] = { keys: [guardKey(campaignId)], consistentRead: true };
+    tables[unitCampaignsTableName] = { keys: [membershipGuardKey(campaignId)], consistentRead: true };
     if (keys.length > 0) {
         tables[inventoryTableName] = { keys: keys, consistentRead: true };
     }

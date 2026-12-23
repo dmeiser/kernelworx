@@ -1,5 +1,5 @@
 import { util, runtime } from '@aws-appsync/utils';
-import { validatePhone, validateAddress } from './lib/validation.js';
+import { validatePhone, validateAddress, validateOrderDate } from './lib/validation.js';
 import { normalizeId } from './lib/ids.js';
 import { enrichLineItems } from './lib/line_items.js';
 import { buildOrderKey } from './lib/order_keys.js';
@@ -58,13 +58,6 @@ function validateCustomer(input) {
     }
 
     return { customerPhone };
-}
-
-function validateOrderDate(orderDate) {
-    if (!orderDate || typeof orderDate !== 'string' || !orderDate.trim()) {
-        util.error('Order date is required', 'INVALID_INPUT');
-        return;
-    }
 }
 
 function callerAccount(ctx) {
