@@ -891,7 +891,7 @@ def test_ver_01_a_slot_write_holding_a_stale_event_version_writes_nothing(
     world: Dict[str, Any],
 ) -> None:
     message = _refusal(_upsert(version=2), "CONFLICT")
-    assert "event changed since you read it" in message, message
+    assert message == "This event was updated elsewhere. Refresh and try again.", message
     assert _refusal(_upsert(slot_id="slot-1", slot_version=1), "NOT_FOUND"), (
         "the event's guard is checked before the slot row is read, so a matching event "
         "version and an unknown slot answer the same thing an unknown event does"
@@ -908,7 +908,7 @@ def test_ver_01_a_slot_edit_holding_a_stale_slot_version_writes_nothing(
     slot_id = created["slotId"]
 
     message = _refusal(_upsert(slot_id=slot_id, slot_version=0, version=2), "CONFLICT")
-    assert "slot changed since you read it" in message, message
+    assert message == "This slot was updated elsewhere. Refresh and try again.", message
 
     stored = _stored_slot(world["show_and_sells"], slot_id=slot_id)
     assert stored is not None and stored[ssm.VERSION_ATTRIBUTE] == 1
@@ -918,7 +918,7 @@ def test_ver_01_a_slot_edit_holding_a_stale_slot_version_writes_nothing(
 def test_two_slot_edits_planned_from_one_read_commit_one_at_a_time(world: Dict[str, Any]) -> None:
     first = _ok(_upsert(key="admin-a"))
     second = assert_is_error(_upsert(slot_id=first["slotId"], slot_version=1, capacity=9, key="admin-b"), "CONFLICT")
-    assert "event changed since you read it" in str(second.get("message") or "")
+    assert str(second.get("message") or "") == "This event was updated elsewhere. Refresh and try again."
 
     assert len(_slot_rows(world["show_and_sells"])) == 1
     assert _stored_slot(world["show_and_sells"], slot_id=first["slotId"]) is not None
@@ -1073,7 +1073,7 @@ def test_ver_01_a_stale_event_version_deletes_nothing(world: Dict[str, Any]) -> 
     created = _ok(_upsert(key="create-1"))
 
     message = _refusal(_delete(slot_id=created["slotId"], version=1), "CONFLICT")
-    assert "event changed since you read it" in message, message
+    assert message == "This event was updated elsewhere. Refresh and try again.", message
 
     assert _stored_slot(world["show_and_sells"], slot_id=created["slotId"]) is not None
     assert _stored(world["show_and_sells"])[ssm.VERSION_ATTRIBUTE] == 2

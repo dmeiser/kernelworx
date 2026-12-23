@@ -439,7 +439,7 @@ STAGE_THREE_REFUSAL_ANSWERS: Mapping[str, Mapping[str, str]] = {
     "stale-event-version": {
         "code": "CONFLICT",
         "subcode": "VERSION_MISMATCH",
-        "sentence": "changed since you read it.",
+        "sentence": "was updated elsewhere. Refresh and try again.",
         "source": "src/handlers/show_and_sell_operations.py",
     },
     "slot-limit": {

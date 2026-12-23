@@ -227,7 +227,7 @@ def test_a_stale_expected_version_writes_nothing(world: Dict[str, Any]) -> None:
         _draft(assignments=[{"profileId": B_SCOUT, "cents": 1}], version=version, key="draft-loser"),
         "CONFLICT",
     )
-    assert "changed since you read it" in error["message"]
+    assert error["message"] == "This event was updated elsewhere. Refresh and try again."
     assert _stored_draft(world["show_and_sells"]) == {A_SCOUT: 1}
 
 

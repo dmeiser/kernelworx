@@ -781,7 +781,7 @@ def test_ss_api_01_two_assignments_planned_from_one_read_commit_one_at_a_time(
 
     assert first["warnings"] == []
     error = assert_is_error(second, "CONFLICT")
-    assert "changed since you read it" in error["message"]
+    assert error["message"] == "This event was updated elsewhere. Refresh and try again."
 
     rows = _allocations(world["inventory"])
     assert [(r[inv.SHOW_AND_SELL_ID_ATTRIBUTE], r[inv.ALLOCATED_QTY]) for r in rows] == [(MORNING, 3)]
@@ -797,7 +797,7 @@ def test_ver_01_a_stale_event_version_is_refused_rather_than_applied(world: Dict
     refused = _assign(items=[_target(3)], version=1, key="second")
 
     error = assert_is_error(refused, "CONFLICT")
-    assert "changed since you read it" in error["message"]
+    assert error["message"] == "This event was updated elsewhere. Refresh and try again."
     assert _stored_allocation(world["inventory"], MORNING) is not None
     assert _stored_allocation(world["inventory"], MORNING)[inv.ALLOCATED_QTY] == 2
     assert len(_movements(world["inventory"])) == 1
