@@ -6,7 +6,7 @@ import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { LIST_ORDERS_BY_CAMPAIGN, GET_PAYMENT_METHODS_FOR_PROFILE } from '../src/lib/graphql';
-import { GET_CAMPAIGN_ACCESS } from '../src/lib/legacyCampaignRecheck';
+import { GET_CAMPAIGN_ACCESS } from '../src/lib/sharedCampaignAccessRecheck';
 import { REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
 import { CampaignSummaryPage } from '../src/pages/CampaignSummaryPage';
 

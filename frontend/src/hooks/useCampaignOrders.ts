@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ApolloClient } from '@apollo/client';
 import { useApolloClient } from '@apollo/client/react';
 import { LIST_ORDERS_BY_CAMPAIGN } from '../lib/graphql';
-import { assertLegacyCampaignsReadable } from '../lib/legacyCampaignRecheck';
-import { legacyConnectionFetcher } from '../lib/legacyConnection';
+import { assertSharedCampaignsReadable } from '../lib/sharedCampaignAccessRecheck';
+import { tokenConnectionFetcher } from '../lib/tokenConnection';
 import { REPORT_MAX_PAGE_SIZE, loadReportDataset } from '../lib/reportLoader';
 import type { GqlOrder } from '../types';
 
@@ -37,7 +37,7 @@ async function drainCampaignOrders(
   profileId: string,
   signal: AbortSignal,
 ): Promise<GqlOrder[]> {
-  const fetchPage = legacyConnectionFetcher<GqlOrder>({
+  const fetchPage = tokenConnectionFetcher<GqlOrder>({
     client,
     query: LIST_ORDERS_BY_CAMPAIGN,
     rootField: 'listOrdersByCampaign',
@@ -54,13 +54,13 @@ async function drainCampaignOrders(
   });
   // `listOrdersByCampaign` returns an empty terminal page instead of an error when
   // authorization is revoked mid-walk; recheck via strongly consistent `getCampaign`.
-  await assertLegacyCampaignsReadable(client, [{ campaignId, profileId }], signal);
+  await assertSharedCampaignsReadable(client, [{ campaignId, profileId }], signal);
   return dataset.rows;
 }
 
 /**
  * Drains every page of `LIST_ORDERS_BY_CAMPAIGN` for a campaign via the shared
- * `legacyConnectionFetcher` + `loadReportDataset` helpers and verifies read access
+ * `tokenConnectionFetcher` + `loadReportDataset` helpers and verifies read access
  * before publishing rows.
  */
 export function useCampaignOrders(
