@@ -1514,7 +1514,11 @@ def _order_line_filters(event: Dict[str, Any]) -> Dict[str, Any]:
                 raw, name, unit_models.MAX_CAMPAIGN_ID_LENGTH if name == "campaignId" else unit_models.MAX_ID_LENGTH
             )
         )
-        values[name] = str(ensure_campaign_id(value)) if name == "campaignId" and value is not None else value
+        if value is not None and name == "campaignId":
+            value = str(ensure_campaign_id(value))
+        elif value is not None and name == "profileId":
+            value = str(ensure_profile_id(value))
+        values[name] = value
     values["fulfilled"] = _optional_boolean(event, "fulfilled")
     values["startAt"], values["endAt"] = inventory_models.normalize_date_range(_optional_argument(event, "dateRange"))
     return values

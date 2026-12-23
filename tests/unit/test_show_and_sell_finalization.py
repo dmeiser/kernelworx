@@ -1041,3 +1041,10 @@ def test_finalize_routes_unassigned_cent_with_bare_rounding_profile_id(world: Di
     )
     credits = {row["profileId"]: row for row in answer["scoutAllocations"]}
     assert credits[A_SCOUT]["roundingCreditCents"] == 1
+
+
+def test_parse_rounding_answer_rejects_duplicate_bare_and_prefixed_profile_ids() -> None:
+    bare = A_SCOUT.removeprefix("PROFILE#")
+    with pytest.raises(uo.AppError) as caught:
+        uo._parse_rounding_answer([_assign(bare, 1), _assign(A_SCOUT, 0)])
+    assert caught.value.details.get("subcode") == fm.DUPLICATE_ROUNDING_PARTICIPANT

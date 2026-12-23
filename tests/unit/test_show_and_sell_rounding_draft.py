@@ -327,3 +327,16 @@ def test_a_draft_with_bare_profile_ids_normalizes_to_eligible_participants(world
     by_profile = {row["profileId"]: row for row in answer["baseAllocations"]}
     assert by_profile[A_SCOUT]["roundingCreditCents"] == 1
     assert _stored_draft(world["show_and_sells"]) == {A_SCOUT: 1}
+
+
+def test_a_draft_rejects_duplicate_bare_and_prefixed_profile_ids(world: Dict[str, Any]) -> None:
+    version = _hundred_dollar_three_way(world)
+    bare = A_SCOUT.removeprefix("PROFILE#")
+    refused = _draft(
+        assignments=[{"profileId": bare, "cents": 1}, {"profileId": A_SCOUT, "cents": 0}],
+        version=version,
+        key="draft-dup-mixed-profile",
+    )
+    assert refused.get("__isError") is True
+    assert refused.get("errorCode") == "CONFLICT"
+    assert "cannot appear twice" in str(refused.get("message", ""))

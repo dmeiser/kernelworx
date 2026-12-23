@@ -2509,8 +2509,10 @@ def _update_rounding_draft(event: Dict[str, Any], caller_id: str) -> Dict[str, A
         raise AppError(
             ErrorCode.INVALID_INPUT, "assignments is required and must be a list of {profileId, cents} entries"
         )
-    draft = show_and_sell_finalization_models.normalize_rounding_assignments([dict(entry) for entry in raw_assignments])
-    draft = {str(ensure_profile_id(profile)): cents for profile, cents in draft.items()}
+    normalized_entries = [
+        {**entry, show_and_sell_models.PROFILE_ID_ATTRIBUTE: _signup_profile_id(entry)} for entry in raw_assignments
+    ]
+    draft = show_and_sell_finalization_models.normalize_rounding_assignments(normalized_entries)
 
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
     _require_unit_admin_or_not_found(
@@ -2611,8 +2613,10 @@ def _parse_rounding_answer(raw_assignments: Any) -> Dict[str, int]:
         raise AppError(
             ErrorCode.INVALID_INPUT, "roundingAssignments is required and must be a list of {profileId, cents}"
         )
-    draft = show_and_sell_finalization_models.normalize_rounding_assignments([dict(entry) for entry in raw_assignments])
-    return {str(ensure_profile_id(profile)): cents for profile, cents in draft.items()}
+    normalized_entries = [
+        {**entry, show_and_sell_models.PROFILE_ID_ATTRIBUTE: _signup_profile_id(entry)} for entry in raw_assignments
+    ]
+    return dict(show_and_sell_finalization_models.normalize_rounding_assignments(normalized_entries))
 
 
 def _finalization_input(
