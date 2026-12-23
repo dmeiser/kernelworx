@@ -2,6 +2,16 @@ export interface GraphQLErrorEvent {
   errorCode: string;
   message: string;
   operation: string;
+  reloadRequired?: boolean;
+}
+
+export const STALE_CLIENT_MESSAGE = 'The app has been updated. Please reload the page to continue.';
+
+const FIELD_UNDEFINED_PATTERN =
+  /Validation error of type FieldUndefined:\s*Field\s+'[^']+'\s+in\s+type\s+'[^']+'\s+is\s+undefined/i;
+
+export function isSchemaValidationError(message: string | undefined): boolean {
+  return typeof message === 'string' && FIELD_UNDEFINED_PATTERN.test(message);
 }
 
 export function setupGraphQLErrorListener(onError: (error: GraphQLErrorEvent) => void): () => void {

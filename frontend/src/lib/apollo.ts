@@ -15,6 +15,7 @@ import { fetchAuthSession } from 'aws-amplify/auth';
 import { isMfaRequiredError, MFA_REQUIRED_ERROR_CODE } from './mfaErrors';
 import { mapErrorCodeToMessage as mapSharedErrorCodeToMessage } from './errorCodes';
 import { getErrorCode } from './api-utils';
+import { isSchemaValidationError } from './graphql-error-handler';
 import type { GraphQLErrorExtensions } from './errorCodes';
 
 const httpLink = createHttpLink({
@@ -68,22 +69,26 @@ const dispatchGraphQLErrorEvent = (
   errorCode: string | undefined,
   message: string,
   operationName: string | undefined,
+  reloadRequired?: boolean,
 ): void => {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(
-      new CustomEvent('graphql-error', {
-        detail: {
-          errorCode,
-          message,
-          operation: operationName,
-        },
-      }),
-    );
+    const detail = reloadRequired
+      ? { errorCode, message, operation: operationName, reloadRequired: true }
+      : { errorCode, message, operation: operationName };
+    window.dispatchEvent(new CustomEvent('graphql-error', { detail }));
   }
 };
 
 const shouldSuppressErrorToast = (operation: Operation, errorCode: string | undefined): boolean =>
   operation.getContext?.()?.suppressErrorToast === true && errorCode === 'FORBIDDEN';
+
+const resolveGraphQLErrorToast = (
+  errorCode: string | undefined,
+  message: string,
+): { message: string; reloadRequired: boolean } =>
+  isSchemaValidationError(message)
+    ? { message, reloadRequired: true }
+    : { message: mapErrorCodeToMessage(errorCode, message), reloadRequired: false };
 
 const processGraphQLError = (err: GraphQLFormattedError, operation: Operation): void => {
   const typedErr = err as GraphQLErrorWithExtensions;
@@ -105,8 +110,8 @@ const processGraphQLError = (err: GraphQLFormattedError, operation: Operation): 
   // MFA handling, and network/5xx errors still run.
   if (shouldSuppressErrorToast(operation, errorCode)) return;
 
-  const userMessage = mapErrorCodeToMessage(errorCode, message);
-  dispatchGraphQLErrorEvent(errorCode, userMessage, operationName);
+  const toast = resolveGraphQLErrorToast(errorCode, message);
+  dispatchGraphQLErrorEvent(errorCode, toast.message, operationName, toast.reloadRequired);
 };
 
 const processNetworkError = (networkError: ErrorLike, operationName: string | undefined): void => {

@@ -210,6 +210,91 @@ describe('lib/apollo', () => {
       window.removeEventListener('graphql-error', handler as any);
     });
 
+    it('flags AppSync FieldUndefined schema-validation errors for reload without swallowing them', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      try {
+        const validationMessage =
+          "Validation error of type FieldUndefined: Field 'getUnitReport' in type 'Query' is undefined @ 'getUnitReport'";
+        const error = new CombinedGraphQLErrors({
+          errors: [{ message: validationMessage, locations: [{ line: 1, column: 3 }] }],
+        });
+
+        handleApolloError({
+          error,
+          operation: { operationName: 'GetUnitReport' },
+        } as any);
+
+        expect(handler).toHaveBeenCalledTimes(1);
+        const ev = (handler.mock.calls[0] as any)[0];
+        expect(ev.detail).toEqual({
+          errorCode: undefined,
+          message: validationMessage,
+          operation: 'GetUnitReport',
+          reloadRequired: true,
+        });
+      } finally {
+        window.removeEventListener('graphql-error', handler as any);
+      }
+    });
+
+    it('flags AppSync FieldUndefined errors even when extensions carry VALIDATION_ERROR', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      try {
+        const validationMessage =
+          "Validation error of type FieldUndefined: Field 'getUnitReport' in type 'Query' is undefined";
+        const error = new CombinedGraphQLErrors({
+          errors: [{ message: validationMessage, extensions: { errorCode: 'VALIDATION_ERROR' } }],
+        });
+
+        handleApolloError({
+          error,
+          operation: { operationName: 'GetUnitReport' },
+        } as any);
+
+        expect(handler).toHaveBeenCalledTimes(1);
+        const ev = (handler.mock.calls[0] as any)[0];
+        expect(ev.detail).toEqual({
+          errorCode: 'VALIDATION_ERROR',
+          message: validationMessage,
+          operation: 'GetUnitReport',
+          reloadRequired: true,
+        });
+      } finally {
+        window.removeEventListener('graphql-error', handler as any);
+      }
+    });
+
+    it('does not flag ordinary VALIDATION_ERROR responses for reload', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      try {
+        const error = new CombinedGraphQLErrors({
+          errors: [{ message: 'Field email is invalid', extensions: { errorCode: 'VALIDATION_ERROR' } }],
+        });
+
+        handleApolloError({
+          error,
+          operation: { operationName: 'UpdateProfile' },
+        } as any);
+
+        expect(handler).toHaveBeenCalledTimes(1);
+        const ev = (handler.mock.calls[0] as any)[0];
+        expect(ev.detail).toEqual({
+          errorCode: 'VALIDATION_ERROR',
+          message: 'Please check your input and try again.',
+          operation: 'UpdateProfile',
+        });
+        expect(ev.detail.reloadRequired).toBeUndefined();
+      } finally {
+        window.removeEventListener('graphql-error', handler as any);
+      }
+    });
+
     it('dispatches mfa-required event when GraphQL error message is "MFA required"', () => {
       const mfaHandler = vi.fn();
       window.addEventListener('mfa-required', mfaHandler as any);
