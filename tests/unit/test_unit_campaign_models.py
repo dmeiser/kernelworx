@@ -1234,3 +1234,71 @@ def test_guard_claim_against_a_missing_guard_row_cannot_double_create(
 def test_module_exports_its_own_name_only_where_needed() -> None:
     assert module.MEMBERSHIP_STATUSES == frozenset({"ACTIVE", "REMOVED"})
     assert campaign_item("Devon", unit_id="u", unit_campaign_id=PACK_ID)["unitCampaignId"] == PACK_ID
+
+
+def test_id_prefix_normalization_matches_prefixed_and_bare_ids(
+    catalogs_table: Any, campaigns_table: Any, unit_campaigns_table: Any
+) -> None:
+    bare_profile = PACK_PROFILE.removeprefix("PROFILE#")
+    bare_campaign = PACK_CAMPAIGN.removeprefix("CAMPAIGN#")
+    bare_catalog = "fixture-default"
+    canonical_catalog = f"CATALOG#{bare_catalog}"
+
+    assert ucm.membership_key(PACK_ID, bare_profile) == ucm.membership_key(PACK_ID, PACK_PROFILE)
+    assert ucm.guard_key(bare_campaign) == ucm.guard_key(PACK_CAMPAIGN)
+
+    membership = ucm.build_membership_item(
+        unit_campaign_id=PACK_ID,
+        unit_id="unit-pack-3149-aurora",
+        campaign_id=bare_campaign,
+        profile_id=bare_profile,
+        joined_by_account_id=DEVON,
+        now_iso=NOW,
+    )
+    assert membership["sk"] == f"MEMBERSHIP#{PACK_PROFILE}"
+    assert membership["profileId"] == PACK_PROFILE
+    assert membership["campaignId"] == PACK_CAMPAIGN
+
+    guard = ucm.build_membership_guard_item(
+        campaign_id=bare_campaign,
+        profile_id=bare_profile,
+        active_unit_campaign_id=PACK_ID,
+        membership_version=1,
+        now_iso=NOW,
+    )
+    assert guard["pk"] == f"SCOUT_CAMPAIGN#{PACK_CAMPAIGN}"
+    assert guard["campaignId"] == PACK_CAMPAIGN
+    assert guard["profileId"] == PACK_PROFILE
+
+    unit_campaign = ucm.build_unit_campaign_item(
+        unit_campaign_id=PACK_ID,
+        unit_id="unit-pack-3149-aurora",
+        campaign_name="Pack 3149 Fall",
+        campaign_year=2026,
+        catalog_id=bare_catalog,
+        join_code=PACK_JOIN_CODE,
+        created_by_account_id=AVERY,
+        now_iso=NOW,
+    )
+    assert unit_campaign["catalogId"] == canonical_catalog
+
+    catalogs_table.put_item(Item=catalog_item(canonical_catalog, "Fixture Default"))
+    assert ucm.read_catalog(bare_catalog) is not None
+    assert ucm.read_catalog(canonical_catalog) is not None
+
+    campaigns_table.put_item(
+        Item={
+            "profileId": PACK_PROFILE,
+            "campaignId": PACK_CAMPAIGN,
+            "campaignName": "Devon Fixture Campaign",
+            "campaignYear": 2026,
+            "catalogId": canonical_catalog,
+            "isActive": True,
+        }
+    )
+    assert ucm.read_scout_campaign(bare_campaign) is not None
+    assert ucm.read_scout_campaign(PACK_CAMPAIGN) is not None
+
+    unit_campaigns_table.put_item(Item=membership)
+    assert len(ucm.list_memberships_for_campaign(bare_campaign)) == 1
+    assert ucm.read_membership(PACK_ID, bare_profile) is not None

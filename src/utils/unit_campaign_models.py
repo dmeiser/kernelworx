@@ -11,7 +11,7 @@ from boto3.dynamodb.conditions import Key
 
 from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
-from .ids import ensure_account_id
+from .ids import ensure_account_id, ensure_campaign_id, ensure_catalog_id, ensure_profile_id
 from .mutations import put_new_item_action, versioned_update_action, wire_key, wire_value
 from .pagination import query_all_items
 from .unit_models import (
@@ -65,7 +65,7 @@ def unit_campaign_metadata_key(unit_campaign_id: str) -> Dict[str, str]:
 
 
 def membership_sk(profile_id: str) -> str:
-    return f"{MEMBERSHIP_SK_PREFIX}#{profile_id}"
+    return f"{MEMBERSHIP_SK_PREFIX}#{ensure_profile_id(profile_id)}"
 
 
 def membership_key(unit_campaign_id: str, profile_id: str) -> Dict[str, str]:
@@ -81,7 +81,7 @@ def join_code_pointer_key(join_code: str) -> Dict[str, str]:
 
 
 def guard_key(campaign_id: str) -> Dict[str, str]:
-    return {"pk": f"{SCOUT_CAMPAIGN_PK_PREFIX}#{campaign_id}", "sk": MEMBERSHIP_GUARD_SK}
+    return {"pk": f"{SCOUT_CAMPAIGN_PK_PREFIX}#{ensure_campaign_id(campaign_id)}", "sk": MEMBERSHIP_GUARD_SK}
 
 
 def normalize_campaign_year(value: Any) -> int:
@@ -140,7 +140,7 @@ def build_unit_campaign_item(
         "unitId": normalize_campaign_id(unit_id, "unitId"),
         "campaignName": normalize_required_text(campaign_name, "campaignName"),
         "campaignYear": normalize_campaign_year(campaign_year),
-        "catalogId": normalize_campaign_id(catalog_id, "catalogId"),
+        "catalogId": str(ensure_catalog_id(normalize_campaign_id(catalog_id, "catalogId"))),
         "joinCode": normalize_join_code(join_code),
         "isActive": bool(is_active),
         "version": 1,
@@ -171,13 +171,20 @@ def build_membership_item(
     now_iso: Any,
     status: Any = MEMBERSHIP_STATUS_ACTIVE,
 ) -> Dict[str, Any]:
+    unit_campaign = normalize_campaign_id(unit_campaign_id, "unitCampaignId")
+    profile = str(ensure_profile_id(normalize_campaign_id(profile_id, "profileId")))
+    campaign = normalize_campaign_id(
+        ensure_campaign_id(normalize_campaign_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH)),
+        "campaignId",
+        MAX_CAMPAIGN_ID_LENGTH,
+    )
     return {
-        "pk": unit_campaign_pk(normalize_campaign_id(unit_campaign_id, "unitCampaignId")),
-        "sk": membership_sk(normalize_campaign_id(profile_id, "profileId")),
-        "unitCampaignId": normalize_campaign_id(unit_campaign_id, "unitCampaignId"),
+        "pk": unit_campaign_pk(unit_campaign),
+        "sk": membership_sk(profile),
+        "unitCampaignId": unit_campaign,
         "unitId": normalize_campaign_id(unit_id, "unitId"),
-        "campaignId": normalize_campaign_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH),
-        "profileId": normalize_campaign_id(profile_id, "profileId"),
+        "campaignId": campaign,
+        "profileId": profile,
         "status": normalize_membership_status(status),
         "joinedByAccountId": normalize_campaign_id(joined_by_account_id, "joinedByAccountId"),
         "joinedAt": normalize_required_text(now_iso, "nowIso", 40),
@@ -199,11 +206,17 @@ def build_membership_guard_item(
     )
     if version < 1:
         raise invalid_input("membershipVersion", "must be a positive integer")
+    campaign = normalize_campaign_id(
+        ensure_campaign_id(normalize_campaign_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH)),
+        "campaignId",
+        MAX_CAMPAIGN_ID_LENGTH,
+    )
+    profile = str(ensure_profile_id(normalize_campaign_id(profile_id, "profileId")))
     item: Dict[str, Any] = {
-        "pk": guard_key(normalize_campaign_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH))["pk"],
+        "pk": guard_key(campaign)["pk"],
         "sk": MEMBERSHIP_GUARD_SK,
-        "campaignId": normalize_campaign_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH),
-        "profileId": normalize_campaign_id(profile_id, "profileId"),
+        "campaignId": campaign,
+        "profileId": profile,
         "membershipVersion": version,
         "updatedAt": normalize_required_text(now_iso, "nowIso", 40),
     }
@@ -308,25 +321,27 @@ def list_memberships(
 
 
 def list_memberships_for_campaign(campaign_id: str) -> List[Dict[str, Any]]:
+    canonical_campaign_id = str(ensure_campaign_id(campaign_id))
     rows = query_all_items(
         tables.unit_campaigns,
         {
             "IndexName": "campaignId-index",
             "KeyConditionExpression": "campaignId = :campaign_id",
-            "ExpressionAttributeValues": {":campaign_id": campaign_id},
+            "ExpressionAttributeValues": {":campaign_id": canonical_campaign_id},
         },
     )
     return [dict(row) for row in rows if row.get("unitCampaignId") is not None]
 
 
 def read_scout_campaign(campaign_id: str) -> Optional[Dict[str, Any]]:
+    canonical_campaign_id = str(ensure_campaign_id(campaign_id))
     rows = list(
         query_all_items(
             tables.campaigns,
             {
                 "IndexName": "campaignId-index",
                 "KeyConditionExpression": "campaignId = :campaign_id",
-                "ExpressionAttributeValues": {":campaign_id": campaign_id},
+                "ExpressionAttributeValues": {":campaign_id": canonical_campaign_id},
             },
         )
     )
@@ -380,7 +395,7 @@ def membership_display(profile_id: Any, campaign_id: Any) -> Dict[str, Any]:
 
 
 def read_catalog(catalog_id: str) -> Optional[Dict[str, Any]]:
-    response = tables.catalogs.get_item(Key={"catalogId": catalog_id}, ConsistentRead=True)
+    response = tables.catalogs.get_item(Key={"catalogId": str(ensure_catalog_id(catalog_id))}, ConsistentRead=True)
     item = response.get("Item")
     return dict(item) if isinstance(item, dict) else None
 

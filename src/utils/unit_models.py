@@ -55,7 +55,7 @@ def unit_metadata_key(unit_id: str) -> Dict[str, str]:
 
 
 def grant_sk(account_id: str) -> str:
-    return f"{GRANT_SK_PREFIX}#{account_id}"
+    return f"{GRANT_SK_PREFIX}#{account_id.removeprefix('ACCOUNT#')}"
 
 
 def grant_key(unit_id: str, account_id: str) -> Dict[str, str]:

@@ -1437,4 +1437,22 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(message).toBeInTheDocument();
     expect(screen.queryByText('Only a Unit Admin of this Unit can make this change.')).toBeNull();
   });
+
+  it('normalizes a bare profile query parameter to the matching prefixed Scout option', async () => {
+    renderPage(
+      [
+        profilesQuery([profileFixture(), profileFixture({ profileId: SHARED, sellerName: 'Shared Scout' })]),
+        sharesQuery([]),
+        joinsQuery(SHARED, [campaignJoin()]),
+        commitmentsQuery(SHARED, []),
+        opportunitiesQuery([opportunityFixture()]),
+      ],
+      '?profile=shared',
+    );
+    expect(await screen.findByTestId(`opportunity-${SSE}`)).toBeInTheDocument();
+    const picker = screen.getByTestId('profile-picker');
+    expect(picker).toHaveTextContent('Shared Scout');
+>>>>>>> f0b44064 (fix: idempotently normalize account, profile, campaign, and catalog IDs (WORK-726))
+  });
+});
 });

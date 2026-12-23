@@ -1370,4 +1370,15 @@ describe('ScoutReportPage', () => {
       /expected string "showAndSellId"/,
     );
   });
+
+  it('normalizes a bare :profileId route param to the prefixed Scout scope', async () => {
+    renderAt('/show-sell/scout/report/ana', [
+      ...oneScout({ lines: [line()], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, [custody()]),
+    ]);
+    expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
+    expect(screen.queryByTestId('scout-report-unknown-subject')).toBeNull();
+>>>>>>> f0b44064 (fix: idempotently normalize account, profile, campaign, and catalog IDs (WORK-726))
+  });
+});
 });

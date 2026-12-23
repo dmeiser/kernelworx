@@ -32,6 +32,8 @@ if TYPE_CHECKING:  # pragma: no cover
         _resource_id,
         decode_keyset_cursor,
         encode_keyset_cursor,
+        ensure_campaign_id,
+        ensure_profile_id,
         get_logger,
         inventory_models,
         order_fulfillment_models,
@@ -76,6 +78,8 @@ else:  # pragma: no cover
             _resource_id,
             decode_keyset_cursor,
             encode_keyset_cursor,
+            ensure_campaign_id,
+            ensure_profile_id,
             get_logger,
             inventory_models,
             order_fulfillment_models,
@@ -119,6 +123,8 @@ else:  # pragma: no cover
             _resource_id,
             decode_keyset_cursor,
             encode_keyset_cursor,
+            ensure_campaign_id,
+            ensure_profile_id,
             get_logger,
             inventory_models,
             order_fulfillment_models,
@@ -684,9 +690,15 @@ def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     campaign = _campaign_for_inventory_write(payload, caller_id)
     unit_campaign_id = str(campaign["unitCampaignId"])
     campaign_id = inventory_models.normalize_inventory_id(
-        payload.get("campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+        ensure_campaign_id(
+            inventory_models.normalize_inventory_id(
+                payload.get("campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+            )
+        ),
+        "campaignId",
+        unit_models.MAX_CAMPAIGN_ID_LENGTH,
     )
-    profile_id = inventory_models.normalize_inventory_id(payload.get("profileId"), "profileId")
+    profile_id = str(ensure_profile_id(inventory_models.normalize_inventory_id(payload.get("profileId"), "profileId")))
     product_id = inventory_models.normalize_inventory_id(payload.get("productId"), "productId")
     quantity = inventory_models.normalize_quantity(payload.get("quantity"), "quantity", minimum=1)
     occurred_at = inventory_models.normalize_moment(payload.get("occurredAt") or utc_now_iso(), "occurredAt")
@@ -815,9 +827,15 @@ def _return_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     campaign = _campaign_for_inventory_write(payload, caller_id)
     unit_campaign_id = str(campaign["unitCampaignId"])
     campaign_id = inventory_models.normalize_inventory_id(
-        payload.get("campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+        ensure_campaign_id(
+            inventory_models.normalize_inventory_id(
+                payload.get("campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+            )
+        ),
+        "campaignId",
+        unit_models.MAX_CAMPAIGN_ID_LENGTH,
     )
-    profile_id = inventory_models.normalize_inventory_id(payload.get("profileId"), "profileId")
+    profile_id = str(ensure_profile_id(inventory_models.normalize_inventory_id(payload.get("profileId"), "profileId")))
     items = inventory_models.normalize_return_items(payload.get("items"))
     occurred_at = inventory_models.normalize_moment(payload.get("occurredAt") or utc_now_iso(), "occurredAt")
 

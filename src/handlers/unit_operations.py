@@ -395,7 +395,9 @@ def _revoke_grant(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     key = _idempotency_key(payload)
     fingerprint = _fingerprint(payload)
     unit_id = _resource_id(payload, "unitId")
-    target_account_id = _resource_id(payload, "accountId")
+    target_account_id = _resource_id(payload, "accountId").removeprefix("ACCOUNT#").strip()
+    if not target_account_id:
+        raise AppError(ErrorCode.INVALID_INPUT, "accountId is required")
     expected_version = _expected_version(payload)
     runner = IdempotentMutationRunner()
 

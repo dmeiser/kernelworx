@@ -63,7 +63,13 @@ get_required_env = import_from_utils("dynamodb", "get_required_env")
 ensure_account_id = import_from_utils("ids", "ensure_account_id")
 
 
+ensure_campaign_id = import_from_utils("ids", "ensure_campaign_id")
+
+
 ensure_catalog_id = import_from_utils("ids", "ensure_catalog_id")
+
+
+ensure_profile_id = import_from_utils("ids", "ensure_profile_id")
 
 
 batch_check_profile_access = import_from_utils("auth", "batch_check_profile_access")
@@ -513,7 +519,9 @@ __all__ = [
     "decode_keyset_cursor",
     "encode_keyset_cursor",
     "ensure_account_id",
+    "ensure_campaign_id",
     "ensure_catalog_id",
+    "ensure_profile_id",
     "get_caller_id",
     "get_dynamodb_client",
     "get_logger",

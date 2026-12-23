@@ -284,3 +284,13 @@ def test_require_unit_admin_logs_warning_on_every_denial(units_table: Any, capsy
     assert records[2]["reason"] == "missing_grant"
     assert records[2]["account_id"] == RILEY
     assert records[2]["unit_id"] == PACK_ID
+
+
+def test_unit_auth_normalizes_prefixed_account_ids(units_table: Any) -> None:
+    _seed_unit(units_table, PACK_ID)
+    _grant(units_table, PACK_ID, CASEY, created_by=AVERY)
+    prefixed = f"ACCOUNT#{CASEY}"
+    assert read_grant(PACK_ID, prefixed) is not None
+    assert is_unit_admin(prefixed, PACK_ID) is True
+    assert require_unit_admin(prefixed, PACK_ID)["accountId"] == CASEY
+    assert list_unit_ids_for_account(prefixed) == [PACK_ID]

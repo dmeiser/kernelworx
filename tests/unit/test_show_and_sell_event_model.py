@@ -952,3 +952,35 @@ def test_event_sale_and_finalization_prefix_queries_preserve_filtering_and_order
         finalization_models.FINALIZATION_ENTITY_TYPE,
     ) in seen
     assert (ssm.show_and_sell_pk(EVENT_ID), f"{ssm.SALE_SK_PREFIX}#", sale_models.SALE_ENTITY_TYPE) in seen
+
+
+def test_signup_and_commitment_normalize_bare_profile_and_campaign_ids() -> None:
+    bare_profile = PROFILE.removeprefix("PROFILE#")
+    bare_campaign = CAMPAIGN_SCOUT.removeprefix("CAMPAIGN#")
+    assert ssm.signup_sk("slot-1", bare_profile) == ssm.signup_sk("slot-1", PROFILE)
+
+    signup = ssm.build_show_and_sell_signup_item(
+        event=_event_row(),
+        slot_id="slot-1",
+        profile_id=bare_profile,
+        campaign_id=bare_campaign,
+        signed_up_by_account_id=ACTOR,
+        now_iso=BEFORE,
+    )
+    assert signup["sk"] == ssm.signup_sk("slot-1", PROFILE)
+    assert signup["profileId"] == PROFILE
+    assert signup["campaignId"] == CAMPAIGN_SCOUT
+
+    commitment = ssm.build_scout_commitment_item(
+        profile_id=bare_profile,
+        unit_campaign_id=CAMPAIGN,
+        show_and_sell_id=EVENT_ID,
+        slot_id="slot-1",
+        start_at=START,
+        end_at=END,
+        now_iso=BEFORE,
+        version=1,
+    )
+    assert commitment["pk"] == PROFILE
+    assert commitment["profileId"] == PROFILE
+    assert commitment[ssm.COMMITMENT_ID_ATTRIBUTE] == ssm.signup_sk("slot-1", PROFILE)

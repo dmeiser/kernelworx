@@ -86,6 +86,7 @@ def test_key_layout_matches_the_documented_shapes() -> None:
     assert unit_pk(PACK_ID) == f"UNIT#{PACK_ID}"
     assert unit_metadata_key(PACK_ID) == {"pk": f"UNIT#{PACK_ID}", "sk": "METADATA"}
     assert grant_key(PACK_ID, AVERY) == {"pk": f"UNIT#{PACK_ID}", "sk": f"GRANT#{AVERY}"}
+    assert grant_key(PACK_ID, f"ACCOUNT#{AVERY}") == {"pk": f"UNIT#{PACK_ID}", "sk": f"GRANT#{AVERY}"}
     assert invite_pk(CODE_ACTIVE) == f"INVITE#{CODE_ACTIVE}"
 
 

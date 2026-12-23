@@ -36,6 +36,8 @@ if TYPE_CHECKING:  # pragma: no cover
         allocation_models,
         batch_check_profile_access,
         check_profile_access,
+        ensure_campaign_id,
+        ensure_profile_id,
         get_logger,
         inventory_models,
         paginate_page,
@@ -88,6 +90,8 @@ else:  # pragma: no cover
             allocation_models,
             batch_check_profile_access,
             check_profile_access,
+            ensure_campaign_id,
+            ensure_profile_id,
             get_logger,
             inventory_models,
             paginate_page,
@@ -139,6 +143,8 @@ else:  # pragma: no cover
             allocation_models,
             batch_check_profile_access,
             check_profile_access,
+            ensure_campaign_id,
+            ensure_profile_id,
             get_logger,
             inventory_models,
             paginate_page,
@@ -1524,14 +1530,22 @@ def _delete_show_and_sell_slot(event: Dict[str, Any], caller_id: str) -> bool:
 
 def _signup_profile_id(payload: Mapping[str, Any]) -> str:
     return str(
-        show_and_sell_models.normalize_event_id(payload.get("profileId"), show_and_sell_models.PROFILE_ID_ATTRIBUTE)
+        ensure_profile_id(
+            show_and_sell_models.normalize_event_id(payload.get("profileId"), show_and_sell_models.PROFILE_ID_ATTRIBUTE)
+        )
     )
 
 
 def _signup_scout_identity(payload: Mapping[str, Any], event_row: Mapping[str, Any], caller_id: str) -> Dict[str, Any]:
     profile_id = _signup_profile_id(payload)
     campaign_id = unit_campaign_models.normalize_campaign_id(
-        payload.get("campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+        ensure_campaign_id(
+            unit_campaign_models.normalize_campaign_id(
+                payload.get("campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+            )
+        ),
+        "campaignId",
+        unit_models.MAX_CAMPAIGN_ID_LENGTH,
     )
     unit_campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     if not unit_auth.is_unit_admin(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE])):
