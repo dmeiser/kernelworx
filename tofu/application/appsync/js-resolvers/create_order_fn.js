@@ -184,9 +184,9 @@ export function request(ctx) {
         util.error('Invalid campaignId', 'INVALID_INPUT');
     }
 
-    const idempotencyKey = idempotencyKeyFor(mode, input);
-    const actorAccountId = callerAccount(ctx);
-    if (idempotencyKey !== null && actorAccountId === null) {
+    const idemKey = idempotencyKeyFor(mode, input);
+    const actorId = callerAccount(ctx);
+    if (idemKey !== null && actorId === null) {
         util.error('A signed-in account is required to place a custody sale', 'UNAUTHORIZED');
     }
 
@@ -204,7 +204,7 @@ export function request(ctx) {
 
     const origin = orderOrigin(ctx.stash.membershipGuard);
     if (mode === MODE_CONSUME_SCOUT_CUSTODY) {
-        authorizeCustodySale(ctx.stash, origin, actorAccountId);
+        authorizeCustodySale(ctx.stash, origin, actorId);
     }
 
     const fingerprint = requestFingerprint({
@@ -220,7 +220,7 @@ export function request(ctx) {
         lineItems: input.lineItems
     });
 
-    if (idempotencyKey !== null) {
+    if (idemKey !== null) {
         const replayed = replayAnswer(ctx, fingerprint);
         if (replayed !== null) {
             return runtime.earlyReturn(replayed);
@@ -267,6 +267,9 @@ export function request(ctx) {
     if (input.notes) {
         orderItem.notes = input.notes;
     }
+    if (actorId !== null) {
+        orderItem.createdByAccountId = actorId;
+    }
 
     if (!campaignId || typeof campaignId !== 'string') {
         util.error('Invalid campaignId for PutItem: ' + campaignId, 'INVALID_INPUT');
@@ -293,16 +296,16 @@ export function request(ctx) {
                 profileId: profileId,
                 unitId: origin.unitId,
                 unitCampaignId: origin.unitCampaignId,
-                actorAccountId: actorAccountId,
-                idempotencyKey: idempotencyKey,
+                actorAccountId: actorId,
+                idempotencyKey: idemKey,
                 occurredAt: canonicalMoment(now)
             });
         }
     }
 
     let markerAction = null;
-    if (idempotencyKey !== null) {
-        markerAction = saleMarkerAction(orderFulfillmentsTableName, markerKeysFor(actorAccountId, campaignId, idempotencyKey), {
+    if (idemKey !== null) {
+        markerAction = saleMarkerAction(orderFulfillmentsTableName, markerKeysFor(actorId, campaignId, idemKey), {
             fingerprint: fingerprint,
             expiresAtEpoch: util.time.nowEpochSeconds() + MARKER_TTL_SECONDS,
             orderId: orderId,
