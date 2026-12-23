@@ -738,6 +738,7 @@ def test_the_admin_projection_reports_the_derived_state_and_the_full_audit() -> 
         "pk",
         "sk",
         "entityType",
+        ssm.SLOT_COUNT_ATTRIBUTE,
         ssm.ROUNDING_DRAFT_ATTRIBUTE,
         ssm.ALLOCATION_DRAFT_ATTRIBUTE,
     }
