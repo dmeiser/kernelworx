@@ -931,4 +931,30 @@ describe('create_order_fn request: a sale is authorized by Profile WRITE or the 
 
         assert.strictEqual(itemsOnTable(result, ORDERS_TABLE).length, 1);
     });
+
+    it('returns FORBIDDEN (not UNAUTHORIZED) on campaign-profile mismatch when profileWriteAuthorized is true (SEC-10)', () => {
+        const ctx = adminCtx({ profileWrite: true, grant: null });
+        ctx.stash.campaign.profileId = 'PROFILE#other';
+
+        assert.throws(() => request(ctx), /FORBIDDEN: Campaign does not belong to the specified profile/);
+    });
+
+    it('returns the normalized custody-sale FORBIDDEN error for missing or mismatched campaign.profileId when profileWriteAuthorized is false (SEC-10)', () => {
+        const expected =
+            'FORBIDDEN: Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit';
+        const mismatched = adminCtx({ profileWrite: false, grant: null });
+        mismatched.stash.campaign.profileId = 'PROFILE#other';
+        const missing = adminCtx({ profileWrite: false, grant: null });
+        delete missing.stash.campaign.profileId;
+
+        for (const ctx of [mismatched, missing]) {
+            assert.throws(
+                () => request(ctx),
+                (err) => {
+                    assert.strictEqual(err.message, expected);
+                    return true;
+                }
+            );
+        }
+    });
 });

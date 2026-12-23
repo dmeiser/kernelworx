@@ -14,6 +14,7 @@ import {
     markerKeysFor,
     requestFingerprint,
     authorizeCustodySale,
+    denyCustodySaleOr,
     replayDecision,
     canonicalMoment,
     planLineConsumption,
@@ -191,11 +192,10 @@ export function request(ctx) {
     }
 
     if (!campaign || !campaign.profileId) {
-        util.error('Campaign profile association missing', 'INVALID_INPUT');
+        denyCustodySaleOr(ctx.stash, 'Campaign profile association missing', 'INVALID_INPUT');
     }
-    const normalizedCampaignProfileId = normalizeId(campaign.profileId, 'PROFILE#');
-    if (normalizedCampaignProfileId !== profileId) {
-        util.error('Campaign does not belong to the specified profile', 'UNAUTHORIZED');
+    if (normalizeId(campaign.profileId, 'PROFILE#') !== profileId) {
+        denyCustodySaleOr(ctx.stash, 'Campaign does not belong to the specified profile', 'FORBIDDEN');
     }
 
     checkLineItemCount(input.lineItems);
