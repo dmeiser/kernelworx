@@ -20,6 +20,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ApolloProvider } from '@apollo/client/react';
 import { ReportsPage } from '../src/pages/ReportsPage';
+import * as apiUtils from '../src/lib/api-utils';
 import { reportsCampaignUrlId, reportsOrdersByPage } from './reportFixtures/legacyCampaignOrders';
 
 /** One read the page made: the operation it named and the variables it sent. */
@@ -213,9 +214,12 @@ describe('WEB-MIG-02: ReportsPage reads every order page and writes the same fil
     const asked: Asked[] = [];
     renderPage(pagingClient(asked));
     await screen.findByText('Nina Park');
+    const phoneSpy = vi.spyOn(apiUtils, 'formatPhoneNumber');
     await userEvent.click(screen.getByRole('button', { name: 'CSV' }));
     await userEvent.click(screen.getByRole('button', { name: 'XLSX' }));
     await waitFor(() => expect(names).toEqual([`campaign-${reportsCampaignUrlId}.csv`, `campaign-${reportsCampaignUrlId}.xlsx`]));
+    // Reuses the memoized CampaignOrderTable instead of re-running campaignOrderTable on download clicks.
+    expect(phoneSpy).not.toHaveBeenCalled();
     // The page asked for rows and nothing else: no campaign report, no report URL.
     expect([...new Set(asked.map((read) => read.operation))]).toEqual(['ListOrdersByCampaign', 'GetCampaignAccess']);
   });

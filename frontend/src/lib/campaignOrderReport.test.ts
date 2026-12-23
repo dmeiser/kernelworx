@@ -22,9 +22,13 @@ import {
   campaignOrderScreenQuantity,
   campaignOrderScreenTotal,
   campaignOrderTable,
+  campaignOrderTableCsvText,
+  campaignOrderTableWorkbookBytes,
   campaignOrderWorkbookBytes,
   campaignReportProductNames,
   downloadCampaignOrderCsv,
+  downloadCampaignOrderTableCsv,
+  downloadCampaignOrderTableWorkbook,
   downloadCampaignOrderWorkbook,
   formatCampaignReportAddress,
   formatCampaignReportPhone,
@@ -305,5 +309,18 @@ describe('dataset budget on the legacy serializers', () => {
     await expect(campaignOrderWorkbookBytes(oversized, reportsCampaignUrlId)).rejects.toThrow(
       REPORT_NARROWING_GUIDANCE,
     );
+  });
+
+  it('reuses a pre-built CampaignOrderTable for CSV and workbook exports', async () => {
+    const orders = loadedOrders();
+    const table = campaignOrderTable(orders, reportsCampaignUrlId);
+    expect(campaignOrderTableCsvText(table)).toBe(campaignOrderCsvText(orders, reportsCampaignUrlId));
+    expect(await parseWorkbookRows(await campaignOrderTableWorkbookBytes(table))).toEqual(legacyCampaignXlsxRows);
+
+    const downloads = captureDownloads();
+    downloadCampaignOrderTableCsv(table);
+    await downloadCampaignOrderTableWorkbook(table);
+    expect(downloads.names).toEqual([legacyCampaignCsvName, legacyCampaignXlsxName]);
+    downloads.restore();
   });
 });

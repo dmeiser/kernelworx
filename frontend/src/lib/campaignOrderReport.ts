@@ -197,11 +197,14 @@ function assertCampaignOrderWithinBudget(
   );
 }
 
-/** The CSV text of one campaign's orders, header row first. */
-export function campaignOrderCsvText(orders: readonly LegacyOrder[], campaignId: string): string {
-  const table = campaignOrderTable(orders, campaignId);
+export function campaignOrderTableCsvText(table: CampaignOrderTable): string {
   assertCampaignOrderWithinBudget(table, 'csv');
   return [table.header, ...table.rows].map((row) => row.map(escapeCsvCell).join(',')).join('\n');
+}
+
+/** The CSV text of one campaign's orders, header row first. */
+export function campaignOrderCsvText(orders: readonly LegacyOrder[], campaignId: string): string {
+  return campaignOrderTableCsvText(campaignOrderTable(orders, campaignId));
 }
 
 /** Column widths the workbook has always used: the widest cell plus two, capped at 50. */
@@ -215,9 +218,7 @@ function columnWidths(rows: readonly (readonly (string | number)[])[]): { wch: n
   });
 }
 
-/** The workbook bytes for one campaign's orders, sheet `Orders`. */
-export async function campaignOrderWorkbookBytes(orders: readonly LegacyOrder[], campaignId: string): Promise<ArrayBuffer> {
-  const table = campaignOrderTable(orders, campaignId);
+export async function campaignOrderTableWorkbookBytes(table: CampaignOrderTable): Promise<ArrayBuffer> {
   assertCampaignOrderWithinBudget(table, 'workbook');
   // Imported only when a workbook is asked for, so the parser stays out of the
   // bundle of every page that never exports.
@@ -231,17 +232,30 @@ export async function campaignOrderWorkbookBytes(orders: readonly LegacyOrder[],
   return XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
 }
 
+/** The workbook bytes for one campaign's orders, sheet `Orders`. */
+export async function campaignOrderWorkbookBytes(orders: readonly LegacyOrder[], campaignId: string): Promise<ArrayBuffer> {
+  return campaignOrderTableWorkbookBytes(campaignOrderTable(orders, campaignId));
+}
+
+export function downloadCampaignOrderTableCsv(table: CampaignOrderTable): void {
+  const blob = new Blob([campaignOrderTableCsvText(table)], { type: 'text/csv;charset=utf-8;' });
+  downloadBlob(blob, campaignOrderFileName(table.campaignId, 'csv'));
+}
+
 /** Hand the CSV to the browser as a download. */
 export function downloadCampaignOrderCsv(orders: readonly LegacyOrder[], campaignId: string): void {
-  const blob = new Blob([campaignOrderCsvText(orders, campaignId)], { type: 'text/csv;charset=utf-8;' });
-  downloadBlob(blob, campaignOrderFileName(campaignId, 'csv'));
+  downloadCampaignOrderTableCsv(campaignOrderTable(orders, campaignId));
+}
+
+export async function downloadCampaignOrderTableWorkbook(table: CampaignOrderTable): Promise<void> {
+  const bytes = await campaignOrderTableWorkbookBytes(table);
+  const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  downloadBlob(blob, campaignOrderFileName(table.campaignId, 'xlsx'));
 }
 
 /** Hand the workbook to the browser as a download. */
 export async function downloadCampaignOrderWorkbook(orders: readonly LegacyOrder[], campaignId: string): Promise<void> {
-  const bytes = await campaignOrderWorkbookBytes(orders, campaignId);
-  const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  downloadBlob(blob, campaignOrderFileName(campaignId, 'xlsx'));
+  await downloadCampaignOrderTableWorkbook(campaignOrderTable(orders, campaignId));
 }
 
 /** The screen's quantity cell: a dash for anything that is not a sold count. */
