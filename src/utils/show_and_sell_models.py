@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeGuard
 
+from botocore.exceptions import ClientError
+
 from . import inventory_models
 from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
@@ -723,6 +725,25 @@ def count_event_slots(show_and_sell_id: str) -> int:
         if not last_key:
             return total
         query_kwargs["ExclusiveStartKey"] = last_key
+
+
+def backfill_event_slot_count(show_and_sell_id: str, slot_count: int, expected_version: int) -> bool:
+    try:
+        tables.show_and_sells.update_item(
+            Key=event_metadata_key(show_and_sell_id),
+            UpdateExpression="SET #slotCount = :slotCount",
+            ConditionExpression="attribute_not_exists(#slotCount) AND #version = :expectedVersion",
+            ExpressionAttributeNames={"#slotCount": SLOT_COUNT_ATTRIBUTE, "#version": VERSION_ATTRIBUTE},
+            ExpressionAttributeValues={
+                ":slotCount": max(0, int(slot_count)),
+                ":expectedVersion": expected_version,
+            },
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code", "") == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True
 
 
 def query_partition_prefix_rows(

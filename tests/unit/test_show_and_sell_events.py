@@ -1521,8 +1521,15 @@ def test_list_show_and_sells_frontend_document_skips_child_reads_and_uses_slot_c
     by_id = {item["showAndSellId"]: item for item in answer["items"]}
     assert by_id[event_id]["slotCount"] == 2
     assert by_id[legacy_id]["slotCount"] == 2
-    # Only the single legacy event missing slotCount triggers count_event_slots; zero slot_rows or per-event allocations.
+    # Only the single legacy event missing slotCount triggers count_event_slots, and it is conditionally persisted.
     assert calls == {"batch_allocations": 1, "per_event_allocations": 0, "slot_rows": 0, "slot_counts": 1}
+    assert ssm.load_show_and_sell_or_not_found(legacy_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 2
+
+    # A second list read hits zero count_event_slots calls because slotCount was backfilled on the legacy row.
+    second_answer = _ok(dispatch_unit_event(event_payload, None))
+    second_by_id = {item["showAndSellId"]: item for item in second_answer["items"]}
+    assert second_by_id[legacy_id]["slotCount"] == 2
+    assert calls == {"batch_allocations": 2, "per_event_allocations": 0, "slot_rows": 0, "slot_counts": 1}
 
     # Deleting a slot on the denormalized event decrements slotCount atomically.
     assert (
@@ -1537,7 +1544,12 @@ def test_list_show_and_sells_frontend_document_skips_child_reads_and_uses_slot_c
     )
     assert ssm.load_show_and_sell_or_not_found(event_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 1
 
-    # Deleting a slot on the legacy event computes the exact fallback count and stores slotCount=1.
+    # Remove slotCount again on the legacy event so deletion exercises the fallback path and persists slotCount=1.
+    world["show_and_sells"].update_item(
+        Key=ssm.event_metadata_key(legacy_id),
+        UpdateExpression="REMOVE #slotCount",
+        ExpressionAttributeNames={"#slotCount": ssm.SLOT_COUNT_ATTRIBUTE},
+    )
     legacy_version = int(ssm.load_show_and_sell_or_not_found(legacy_id)[ssm.VERSION_ATTRIBUTE])
     assert (
         _ok(
@@ -1555,6 +1567,56 @@ def test_list_show_and_sells_frontend_document_skips_child_reads_and_uses_slot_c
         is True
     )
     assert ssm.load_show_and_sell_or_not_found(legacy_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 1
+
+
+def test_backfill_event_slot_count_handles_conditional_race_and_errors(world: Dict[str, Any], monkeypatch: Any) -> None:
+    from botocore.exceptions import ClientError
+
+    event_id = _seed_event(world["show_and_sells"], "SSE#backfill-race")
+    world["show_and_sells"].update_item(
+        Key=ssm.event_metadata_key(event_id),
+        UpdateExpression="REMOVE #slotCount",
+        ExpressionAttributeNames={"#slotCount": ssm.SLOT_COUNT_ATTRIBUTE},
+    )
+    # Wrong version triggers ConditionalCheckFailedException and returns False without setting slotCount.
+    assert ssm.backfill_event_slot_count(event_id, 5, expected_version=99) is False
+    assert ssm.SLOT_COUNT_ATTRIBUTE not in ssm.load_show_and_sell_or_not_found(event_id)
+
+    # Matching version and absent attribute persists slotCount; a second backfill sees attribute_exists and skips.
+    version = int(ssm.load_show_and_sell_or_not_found(event_id)[ssm.VERSION_ATTRIBUTE])
+    assert ssm.backfill_event_slot_count(event_id, 3, expected_version=version) is True
+    assert ssm.load_show_and_sell_or_not_found(event_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 3
+    assert ssm.backfill_event_slot_count(event_id, 9, expected_version=version) is False
+    assert ssm.load_show_and_sell_or_not_found(event_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 3
+
+    # Non-conditional ClientError propagates.
+    def boom(**kwargs: Any) -> Any:
+        raise ClientError({"Error": {"Code": "InternalServerError", "Message": "boom"}}, "UpdateItem")
+
+    monkeypatch.setattr(ssm.tables.show_and_sells, "update_item", boom)
+    with pytest.raises(ClientError):
+        ssm.backfill_event_slot_count(event_id, 1, expected_version=version)
+
+
+def test_event_detail_loads_allocations_when_count_requested_without_allocation_rows(world: Dict[str, Any]) -> None:
+    from src.handlers import show_and_sell_common as ssc
+
+    event_id = _seed_event(world["show_and_sells"], "SSE#count-without-rows", product_ids=[PRODUCT, "PRODUCT#caramel"])
+    _seed_allocation(world["inventory"], event_id, PRODUCT, status=inv.ALLOCATION_OPEN)
+    _seed_allocation(world["inventory"], event_id, "PRODUCT#caramel", status="RELEASED")
+    event_row = ssm.load_show_and_sell_or_not_found(event_id)
+
+    detail = ssc.event_detail(
+        event_row,
+        include_allocations=False,
+        include_open_allocation_count=True,
+        include_slots=False,
+        include_slot_count=False,
+    )
+    assert detail["allocations"] == []
+    assert detail["openAllocationCount"] == 1
+    assert detail["slots"] == []
+    assert detail["slotCount"] == 0
 
 
 def test_show_and_sells_skips_unselected_allocations_and_slots(world: Dict[str, Any], monkeypatch: Any) -> None:

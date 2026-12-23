@@ -54,7 +54,14 @@ def stored_slot_count(event_row: Mapping[str, Any]) -> Optional[int]:
 
 def resolved_slot_count(event_row: Mapping[str, Any], event_id: str) -> int:
     stored = stored_slot_count(event_row)
-    return int(show_and_sell_models.count_event_slots(event_id)) if stored is None else stored
+    if stored is not None:
+        return stored
+    computed = int(show_and_sell_models.count_event_slots(event_id))
+    expected_version = show_and_sell_models.normalize_required_version(
+        event_row.get(show_and_sell_models.VERSION_ATTRIBUTE, 1)
+    )
+    show_and_sell_models.backfill_event_slot_count(event_id, computed, expected_version)
+    return computed
 
 
 def _missing_open_allocation_count(event_payload: Mapping[str, Any]) -> int:
@@ -113,9 +120,13 @@ def event_detail(
         payload["openAllocationCount"] = count_open_allocations(raw_allocations)
     else:
         payload["allocations"] = []
-        payload["openAllocationCount"] = (
-            count_open_allocations(allocation_rows or ()) if include_open_allocation_count else 0
-        )
+        if include_open_allocation_count:
+            source_rows = (
+                show_and_sell_models.event_allocations(event_row) if allocation_rows is None else allocation_rows
+            )
+            payload["openAllocationCount"] = count_open_allocations(source_rows)
+        else:
+            payload["openAllocationCount"] = 0
     if include_slots:
         payload["slots"] = event_slots_payload(event_id)
         payload["slotCount"] = len(payload["slots"])
