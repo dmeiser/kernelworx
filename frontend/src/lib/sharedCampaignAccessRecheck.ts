@@ -17,7 +17,7 @@
 
 import { gql, type ApolloClient } from '@apollo/client';
 import { abortContext, mapBounded } from './reportLoader';
-import { LegacyAccessRevokedError, type LegacyCampaignRow } from './legacyReportLoader';
+import { SharedCampaignAccessRevokedError, type SharedCampaignRow } from './sharedCampaignReportLoader';
 
 /** The minimal access probe: the same `getCampaign` authorization, without the catalog payload. */
 export const GET_CAMPAIGN_ACCESS = gql`
@@ -38,7 +38,7 @@ export const GET_PROFILE_ACCESS = gql`
 `;
 
 /** The minimum campaign identity a recheck needs to name a revoked owner. */
-export type RecheckCampaign = Pick<LegacyCampaignRow, 'campaignId' | 'profileId'>;
+export type RecheckCampaign = Pick<SharedCampaignRow, 'campaignId' | 'profileId'>;
 
 async function isCampaignReadable(client: ApolloClient, campaignId: string, signal?: AbortSignal): Promise<boolean> {
   const result = await client.query<{ getCampaign: { campaignId: string } | null }>({
@@ -54,7 +54,7 @@ async function isCampaignReadable(client: ApolloClient, campaignId: string, sign
  * Verify every campaign through `getCampaign` before any report row is published.
  * Any revoked campaign — or a failed recheck read — fails the load closed.
  */
-export async function assertLegacyCampaignsReadable(
+export async function assertSharedCampaignsReadable(
   client: ApolloClient,
   campaigns: readonly RecheckCampaign[],
   signal?: AbortSignal,
@@ -65,14 +65,14 @@ export async function assertLegacyCampaignsReadable(
     async (campaignId) => ((await isCampaignReadable(client, campaignId, signal)) ? [] : [byId.get(campaignId) ?? campaignId]),
     { signal },
   );
-  if (revoked.length > 0) throw new LegacyAccessRevokedError([...new Set(revoked)]);
+  if (revoked.length > 0) throw new SharedCampaignAccessRevokedError([...new Set(revoked)]);
 }
 
 /**
  * Verify every attempted Scout through `getProfile` before publishing the unit
  * report — including a revoked Scout whose campaign read answered an empty page.
  */
-export async function assertLegacyScoutsReadable(
+export async function assertSharedCampaignScoutsReadable(
   client: ApolloClient,
   profileIds: readonly string[],
   signal?: AbortSignal,
@@ -82,7 +82,7 @@ export async function assertLegacyScoutsReadable(
     async (profileId) => ((await isProfileReadable(client, profileId, signal)) ? [] : [profileId]),
     { signal },
   );
-  if (revoked.length > 0) throw new LegacyAccessRevokedError([...new Set(revoked)]);
+  if (revoked.length > 0) throw new SharedCampaignAccessRevokedError([...new Set(revoked)]);
 }
 
 async function isProfileReadable(client: ApolloClient, profileId: string, signal?: AbortSignal): Promise<boolean> {

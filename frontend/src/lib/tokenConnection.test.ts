@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { legacyAnswerOf, legacyConnectionFetcher } from './legacyConnection';
+import { tokenAnswerOf, tokenConnectionFetcher } from './tokenConnection';
 import { loadReportDataset } from './reportLoader';
 
 function fakeClient(responses: Record<string, unknown>[]) {
@@ -25,7 +25,7 @@ describe('a legacy connection in the walker shape', () => {
       { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#b' }], nextToken: null } },
     ]);
     const dataset = await loadReportDataset(
-      legacyConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read }),
+      tokenConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read }),
     );
     expect(dataset.rows.map((row) => row.campaignId)).toEqual(['CAMPAIGN#a', 'CAMPAIGN#b']);
     expect(asked[1]).toMatchObject({ nextToken: 't2', limit: 50 });
@@ -39,7 +39,7 @@ describe('a legacy connection in the walker shape', () => {
       { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#c' }], nextToken: null } },
     ]);
     const dataset = await loadReportDataset(
-      legacyConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read }),
+      tokenConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read }),
     );
     expect(dataset.rows).toHaveLength(1);
     expect(asked).toHaveLength(3);
@@ -50,7 +50,7 @@ describe('a legacy connection in the walker shape', () => {
       { listCampaignsByProfile: { campaigns: [], nextToken: 't2' } },
       { listCampaignsByProfile: { campaigns: [], nextToken: 't2' } },
     ]);
-    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read });
+    const fetch = tokenConnectionFetcher({ client, query: {} as never, ...read });
     await expect(fetch(null, 50)).rejects.toThrow('answered token t2 twice');
   });
 
@@ -59,7 +59,7 @@ describe('a legacy connection in the walker shape', () => {
       { listCampaignsByProfile: { campaigns: [], nextToken: 't1' } },
       { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#stall' }], nextToken: null } },
     ]);
-    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read });
+    const fetch = tokenConnectionFetcher({ client, query: {} as never, ...read });
     await expect(fetch('t1', 50)).rejects.toThrow('answered token t1 twice');
     expect(asked).toHaveLength(1);
   });
@@ -72,7 +72,7 @@ describe('a legacy connection in the walker shape', () => {
       { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#d' }], nextToken: null } },
     ]);
     const dataset = await loadReportDataset(
-      legacyConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read }),
+      tokenConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read }),
       { retry: { attempts: 2, baseDelayMs: 0 } },
     );
     expect(dataset.rows).toHaveLength(1);
@@ -90,7 +90,7 @@ describe('a legacy connection in the walker shape', () => {
       { listCampaignsByProfile: { campaigns: [], nextToken: null } },
     ]);
     const dataset = await loadReportDataset(
-      legacyConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read }),
+      tokenConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read }),
       { limit: 2 },
     );
     expect(dataset.rows.map((row) => row.campaignId)).toEqual(['CAMPAIGN#a', 'CAMPAIGN#b']);
@@ -102,7 +102,7 @@ describe('a legacy connection in the walker shape', () => {
       { listCampaignsByProfile: { campaigns: [], nextToken: 't1' } },
       { listCampaignsByProfile: { campaigns: [], nextToken: null } },
     ]);
-    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read });
+    const fetch = tokenConnectionFetcher({ client, query: {} as never, ...read });
     await expect(fetch(null, 50)).resolves.toHaveProperty('items.length', 0);
   });
 
@@ -111,7 +111,7 @@ describe('a legacy connection in the walker shape', () => {
       { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: 't2' } },
       { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#b' }] } },
     ]);
-    const fetch = legacyConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read });
+    const fetch = tokenConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read });
     await expect(fetch(null, 50)).resolves.toHaveProperty('items.length', 1);
     await expect(fetch('t2', 50)).rejects.toThrow('answered a page with no nextToken field');
     expect(asked).toHaveLength(2);
@@ -121,21 +121,21 @@ describe('a legacy connection in the walker shape', () => {
     const { client } = fakeClient([
       { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: 7 } },
     ]);
-    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read });
+    const fetch = tokenConnectionFetcher({ client, query: {} as never, ...read });
     await expect(fetch(null, 50)).rejects.toThrow('answered nextToken as number');
   });
 
   it('refuses a connection that answers no row list, rather than an empty dataset', () => {
-    expect(() => legacyAnswerOf({ listCampaignsByProfile: { nextToken: null } }, read)).toThrow(
+    expect(() => tokenAnswerOf({ listCampaignsByProfile: { nextToken: null } }, read)).toThrow(
       'listCampaignsByProfile read answered no campaigns list',
     );
-    expect(() => legacyAnswerOf(undefined, read)).toThrow('answered no campaigns list');
+    expect(() => tokenAnswerOf(undefined, read)).toThrow('answered no campaigns list');
   });
 
   it('fails the load when the read reports an error of its own', async () => {
     const client = { query: async () => ({ data: {}, error: new Error('the API refused the page') }) };
     await expect(
-      loadReportDataset(legacyConnectionFetcher({ client: client as never, query: {} as never, ...read })),
+      loadReportDataset(tokenConnectionFetcher({ client: client as never, query: {} as never, ...read })),
     ).rejects.toThrow('the API refused the page');
   });
 
@@ -145,7 +145,7 @@ describe('a legacy connection in the walker shape', () => {
     const { client } = fakeClient([
       { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: null } },
     ]);
-    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read, signal: controller.signal });
+    const fetch = tokenConnectionFetcher({ client, query: {} as never, ...read, signal: controller.signal });
     const page = await fetch(null, 50);
     expect(page?.items).toHaveLength(1);
   });
@@ -156,7 +156,7 @@ describe('a legacy connection in the walker shape', () => {
       { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#b' }], nextToken: null } },
     ]);
     await loadReportDataset(
-      legacyConnectionFetcher({ client, query: {} as never, ...read, variables: { profileId: 'PROFILE#ada' } }),
+      tokenConnectionFetcher({ client, query: {} as never, ...read, variables: { profileId: 'PROFILE#ada' } }),
     );
     expect(asked.every((variables) => variables.profileId === 'PROFILE#ada')).toBe(true);
   });

@@ -1,33 +1,33 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  LegacyAccessRevokedError,
-  LegacyAccessRecheckMissingError,
-  LegacyIncompleteRowError,
+  SharedCampaignAccessRevokedError,
+  SharedCampaignAccessRecheckMissingError,
+  SharedCampaignIncompleteRowError,
   campaignMatchesScope,
-  legacyCampaignFetcher,
-  legacyOrderFetcher,
-  loadLegacyCampaigns,
-  loadLegacyOrders,
-  normalizeLegacyOrder,
-  selectableLegacyScopes,
+  sharedCampaignFetcher,
+  sharedCampaignOrderFetcher,
+  loadSharedCampaigns,
+  loadSharedCampaignOrders,
+  normalizeSharedCampaignOrder,
+  selectableSharedCampaignScopes,
   toCents,
   unitCampaignKeyOf,
-  type LegacyAccessRecheck,
-  type LegacyLoadOptions,
-  type LegacyCampaignRow,
-  type LegacyOrderRow,
-} from './legacyReportLoader';
-import { legacyConnectionFetcher } from './legacyConnection';
+  type SharedCampaignAccessRecheck,
+  type SharedCampaignLoadOptions,
+  type SharedCampaignRow,
+  type SharedCampaignOrderRow,
+} from './sharedCampaignReportLoader';
+import { tokenConnectionFetcher } from './tokenConnection';
 
-const grantAll: LegacyAccessRecheck = async (profileIds) => new Set(profileIds);
+const grantAll: SharedCampaignAccessRecheck = async (profileIds) => new Set(profileIds);
 
-const opts = (over: Partial<LegacyLoadOptions> = {}): LegacyLoadOptions => ({ revalidateAccess: grantAll, ...over });
+const opts = (over: Partial<SharedCampaignLoadOptions> = {}): SharedCampaignLoadOptions => ({ revalidateAccess: grantAll, ...over });
 import { ReportLoadError } from './reportLoader';
-import { assembleLegacyUnitSummary } from './legacyUnitSummary';
-import { legacyOrderRows } from './legacyReportTables';
-import { foldLegacyScouts } from './legacyScoutDiscovery';
+import { assembleSharedCampaignUnitSummary } from './sharedCampaignUnitSummary';
+import { sharedCampaignOrderRows } from './sharedCampaignReportTables';
+import { foldSharedCampaignScouts } from './sharedCampaignScoutDiscovery';
 import { failingConnection, pagesOf, scriptedPages } from '../../tests/reportFixtures/legacyPages';
 import { REPORT_FOLLOWUP_CONCURRENCY, type ReportPageFetcher } from './reportLoader';
 import {
@@ -47,7 +47,7 @@ import {
   legacyMultiCampaignScout,
 } from '../../tests/reportFixtures/legacyDatasets';
 
-const scouts = foldLegacyScouts(legacyProfileRows, legacyShareRows).scouts;
+const scouts = foldSharedCampaignScouts(legacyProfileRows, legacyShareRows).scouts;
 
 function fixtureCampaignFetcher(profileId: string) {
   return scriptedPages(pagesOf(legacyCampaignsByProfile[profileId] ?? [], 2)).fetch;
@@ -92,7 +92,7 @@ function queuedRead(rootField: string, rowsField: string, responses: Record<stri
     },
   };
   return <T>(): ReportPageFetcher<T> =>
-    legacyConnectionFetcher<T>({
+    tokenConnectionFetcher<T>({
       client: client as never,
       query: {} as never,
       rootField,
@@ -110,15 +110,15 @@ function fixtureOrderFetcher(campaignId: string) {
 
 export function loadsThatDoNotCompile(
   readScouts: readonly (typeof scouts)[number][],
-  campaignFetcher: (profileId: string) => ReportPageFetcher<LegacyCampaignRow>,
+  campaignFetcher: (profileId: string) => ReportPageFetcher<SharedCampaignRow>,
   readCampaigns: readonly { campaignId: string; profileId: string }[],
 ): void {
   /* v8 ignore start -- these calls exist for tsc, which reads the two directives
    below as the proof; running them would be a report with no recheck at all */
   // @ts-expect-error no recheck means no revocation guard, so this does not compile.
-  void loadLegacyCampaigns(readScouts, campaignFetcher, legacyScope);
+  void loadSharedCampaigns(readScouts, campaignFetcher, legacyScope);
   // @ts-expect-error the Order load requires the same re-read.
-  void loadLegacyOrders(readCampaigns, fixtureOrderFetcher, {});
+  void loadSharedCampaignOrders(readCampaigns, fixtureOrderFetcher, {});
   /* v8 ignore stop */
 }
 
@@ -134,8 +134,8 @@ describe('the unit/campaign key that decides scope', () => {
 
   it('a campaign with no unit fields has no key, so it is in no unit report', () => {
     const noUnit = legacyCampaignsByProfile['PROFILE#ada'].find((row) => row.campaignId === 'CAMPAIGN#ada-nounit');
-    expect(unitCampaignKeyOf(noUnit ?? ({} as LegacyCampaignRow))).toBeNull();
-    expect(campaignMatchesScope(noUnit ?? ({} as LegacyCampaignRow), legacyScope)).toBe(false);
+    expect(unitCampaignKeyOf(noUnit ?? ({} as SharedCampaignRow))).toBeNull();
+    expect(campaignMatchesScope(noUnit ?? ({} as SharedCampaignRow), legacyScope)).toBe(false);
   });
 
   it('a different season, unit, or catalog is out of scope', () => {
@@ -156,14 +156,14 @@ describe('the unit/campaign key that decides scope', () => {
   it('an inactive campaign of the unit stays in scope, as the index read keeps it', () => {
     const inactive = legacyCampaignsByProfile['PROFILE#erin'].find((row) => row.campaignId === 'CAMPAIGN#erin-fall');
     expect(inactive?.isActive).toBe(false);
-    expect(campaignMatchesScope(inactive as LegacyCampaignRow, legacyScope)).toBe(true);
+    expect(campaignMatchesScope(inactive as SharedCampaignRow, legacyScope)).toBe(true);
   });
 });
 
 describe('the scopes the report offers', () => {
   it('lists each unit/season/catalog once, from active campaigns only', () => {
     const campaigns = Object.values(legacyCampaignsByProfile).flat();
-    const options = selectableLegacyScopes(campaigns);
+    const options = selectableSharedCampaignScopes(campaigns);
     expect(options.map((option) => `${option.unitType} ${option.unitNumber} ${option.campaignYear}`)).toEqual([
       'Pack 42 2025',
       'Pack 42 2026',
@@ -173,7 +173,7 @@ describe('the scopes the report offers', () => {
 
   it('a unit whose only campaign is inactive is not offered at all', () => {
     const campaigns = Object.values(legacyCampaignsByProfile).flat();
-    const options = selectableLegacyScopes(campaigns);
+    const options = selectableSharedCampaignScopes(campaigns);
     expect(
       options.some(
         (option) =>
@@ -186,7 +186,7 @@ describe('the scopes the report offers', () => {
 describe('loading every Campaign page of every readable scout', () => {
   it('reads every scout and every page, and counts what it read', async () => {
     const asked: string[] = [];
-    const dataset = await loadLegacyCampaigns(
+    const dataset = await loadSharedCampaigns(
       scouts,
       (profileId) => {
         asked.push(profileId);
@@ -207,9 +207,9 @@ describe('loading every Campaign page of every readable scout', () => {
   });
 
   it('a scout whose Campaign read is refused stops the load, instead of dropping the scout', async () => {
-    const refused = failingConnection<LegacyCampaignRow>('FORBIDDEN');
+    const refused = failingConnection<SharedCampaignRow>('FORBIDDEN');
     await expect(
-      loadLegacyCampaigns(
+      loadSharedCampaigns(
         scouts,
         (profileId) => (profileId === 'PROFILE#cai' ? refused.fetch : fixtureCampaignFetcher(profileId)),
         legacyScope,
@@ -220,8 +220,8 @@ describe('loading every Campaign page of every readable scout', () => {
   });
 
   it('a scout that stopped appearing in discovery is never asked for again after revocation', async () => {
-    const before = foldLegacyScouts(legacyProfileRows, legacyShareRows).scouts;
-    const afterRevocation = foldLegacyScouts(
+    const before = foldSharedCampaignScouts(legacyProfileRows, legacyShareRows).scouts;
+    const afterRevocation = foldSharedCampaignScouts(
       legacyProfileRows,
       legacyShareRows.filter((row) => row.profileId !== 'PROFILE#erin'),
     ).scouts;
@@ -231,15 +231,15 @@ describe('loading every Campaign page of every readable scout', () => {
       sink.push(profileId);
       return fixtureCampaignFetcher(profileId);
     };
-    await loadLegacyCampaigns(before, capture(askedBefore), legacyScope, opts());
-    const afterDataset = await loadLegacyCampaigns(afterRevocation, capture(askedAfter), legacyScope, opts());
+    await loadSharedCampaigns(before, capture(askedBefore), legacyScope, opts());
+    const afterDataset = await loadSharedCampaigns(afterRevocation, capture(askedAfter), legacyScope, opts());
     expect(askedBefore).toContain('PROFILE#erin');
     expect(askedAfter).not.toContain('PROFILE#erin');
     expect(afterDataset.inScope.map((campaign) => campaign.campaignId)).not.toContain('CAMPAIGN#erin-fall');
     expect(legacyUnauthorizedCampaigns['PROFILE#faye'][0].campaignId).toBe('CAMPAIGN#faye-fall');
     expect(afterDataset.inScope.map((campaign) => campaign.campaignId)).not.toContain('CAMPAIGN#faye-fall');
     const orderReads: string[] = [];
-    const loaded = await loadLegacyOrders(
+    const loaded = await loadSharedCampaignOrders(
       afterDataset.inScope,
       (campaignId) => {
         orderReads.push(campaignId);
@@ -259,7 +259,7 @@ describe('loading every Order page of every scoped Campaign', () => {
     const campaigns = Object.values(legacyCampaignsByProfile)
       .flat()
       .filter((campaign) => campaignMatchesScope(campaign, legacyScope));
-    const dataset = await loadLegacyOrders(campaigns, fixtureOrderFetcher, opts());
+    const dataset = await loadSharedCampaignOrders(campaigns, fixtureOrderFetcher, opts());
     expect(dataset.source).toEqual({ campaigns: 5, orderRows: 6, pages: 6 });
     const ada = dataset.orders.find((order) => order.orderId === 'ORDER#ada-1');
     expect(ada).toMatchObject({
@@ -299,7 +299,7 @@ describe('loading every Order page of every scoped Campaign', () => {
 
   it('reports progress as one load, never restarting the count per scout', async () => {
     const reported: { pages: number; rows: number }[] = [];
-    await loadLegacyCampaigns(
+    await loadSharedCampaigns(
       scouts,
       fixtureCampaignFetcher,
       legacyScope,
@@ -319,7 +319,7 @@ describe('loading every Order page of every scoped Campaign', () => {
   it('refuses progress from a walk that finishes after the load failed', async () => {
     const reported: number[] = [];
     const base = fixtureCampaignFetcherFor('PROFILE#slow');
-    const slow: ReportPageFetcher<LegacyCampaignRow> = async (cursor, limit) => {
+    const slow: ReportPageFetcher<SharedCampaignRow> = async (cursor, limit) => {
       await new Promise((resolve) => setTimeout(resolve, 40));
       return base(cursor, limit);
     };
@@ -327,9 +327,9 @@ describe('loading every Order page of every scoped Campaign', () => {
       { ...scouts[0], profileId: 'PROFILE#slow' },
       { ...scouts[0], profileId: 'PROFILE#denied' },
     ];
-    const failure = await loadLegacyCampaigns(
+    const failure = await loadSharedCampaigns(
       two,
-      (profileId) => (profileId === 'PROFILE#denied' ? failingConnection<LegacyCampaignRow>('FORBIDDEN').fetch : slow),
+      (profileId) => (profileId === 'PROFILE#denied' ? failingConnection<SharedCampaignRow>('FORBIDDEN').fetch : slow),
       legacyScope,
       opts({ onProgress: (progress) => reported.push(progress.pages) }),
     ).then(
@@ -357,33 +357,33 @@ describe('loading every Order page of every scoped Campaign', () => {
       ...scouts[0],
       profileId: `PROFILE#scout-${index}`,
     }));
-    await loadLegacyCampaigns(many, (profileId) => counting(fixtureCampaignFetcherFor(profileId)), legacyScope, opts());
+    await loadSharedCampaigns(many, (profileId) => counting(fixtureCampaignFetcherFor(profileId)), legacyScope, opts());
     expect(inflight.max).toBeGreaterThan(1);
     expect(inflight.max).toBeLessThanOrEqual(REPORT_FOLLOWUP_CONCURRENCY);
   });
 
   it('reads two campaigns of one seller in the order the read answered them', async () => {
-    const multi = foldLegacyScouts([legacyMultiCampaignScout], []).scouts;
-    const loaded = await loadLegacyCampaigns(
+    const multi = foldSharedCampaignScouts([legacyMultiCampaignScout], []).scouts;
+    const loaded = await loadSharedCampaigns(
       multi,
       () => scriptedPages(pagesOf(legacyMultiCampaigns['PROFILE#multi'], 2)).fetch,
       legacyScope,
       opts(),
     );
     expect(loaded.inScope.map((campaign) => campaign.campaignId)).toEqual(['CAMPAIGN#multi-a', 'CAMPAIGN#multi-b']);
-    const orders = await loadLegacyOrders(
+    const orders = await loadSharedCampaignOrders(
       loaded.inScope,
       (campaignId) => scriptedPages(legacyMultiCampaignOrders[campaignId] ?? [[]]).fetch,
       opts(),
     );
     expect(orders.orders.map((order) => order.orderId)).toEqual(['ORDER#multi-a-1', 'ORDER#multi-b-1']);
-    const summary = assembleLegacyUnitSummary({
+    const summary = assembleSharedCampaignUnitSummary({
       scope: legacyScope,
       scouts: multi,
       campaigns: loaded.inScope,
       orders: orders.orders,
     });
-    expect(legacyOrderRows(summary).map((row) => `${row.sellerName}/${row.orderId}`)).toEqual([
+    expect(sharedCampaignOrderRows(summary).map((row) => `${row.sellerName}/${row.orderId}`)).toEqual([
       'Mia Multi/ORDER#multi-a-1',
       'Mia Multi/ORDER#multi-b-1',
     ]);
@@ -395,9 +395,9 @@ describe('loading every Order page of every scoped Campaign', () => {
       { listCampaignsByProfile: { campaigns: adaCampaigns.slice(0, 2), nextToken: 'trailing' } },
       { listCampaignsByProfile: { campaigns: [], nextToken: null } },
     ]);
-    const loaded = await loadLegacyCampaigns(
+    const loaded = await loadSharedCampaigns(
       scoutOf('PROFILE#ada'),
-      (profileId) => legacyCampaignFetcher(client, profileId),
+      (profileId) => sharedCampaignFetcher(client, profileId),
       legacyScope,
       opts({ limit: 2 }),
     );
@@ -415,9 +415,9 @@ describe('loading every Order page of every scoped Campaign', () => {
       { listOrdersByCampaign: { orders: flat.slice(0, 2), nextToken: 'trailing' } },
       { listOrdersByCampaign: { orders: [], nextToken: null } },
     ]);
-    const loaded = await loadLegacyOrders(
+    const loaded = await loadSharedCampaignOrders(
       [campaign],
-      (campaignId) => legacyOrderFetcher(client, campaignId),
+      (campaignId) => sharedCampaignOrderFetcher(client, campaignId),
       opts({ limit: 2 }),
     );
     expect(loaded.orders.map((order) => order.orderId)).toEqual(flat.slice(0, 2).map((row) => String(row.orderId)));
@@ -429,7 +429,7 @@ describe('loading every Order page of every scoped Campaign', () => {
       { listCampaignsByProfile: { campaigns: adaCampaigns.slice(0, 2), nextToken: 'trailing' } },
       { listCampaignsByProfile: { campaigns: [], nextToken: null } },
     ]);
-    const failure = await loadLegacyCampaigns(
+    const failure = await loadSharedCampaigns(
       scoutOf('PROFILE#ada'),
       () => fetch(),
       legacyScope,
@@ -441,8 +441,8 @@ describe('loading every Order page of every scoped Campaign', () => {
       () => null,
       (error: unknown) => error,
     );
-    expect(failure).toBeInstanceOf(LegacyAccessRevokedError);
-    expect((failure as LegacyAccessRevokedError).revokedProfileIds).toEqual(['PROFILE#ada']);
+    expect(failure).toBeInstanceOf(SharedCampaignAccessRevokedError);
+    expect((failure as SharedCampaignAccessRevokedError).revokedProfileIds).toEqual(['PROFILE#ada']);
   });
 
   it('publishes the Campaign rows when the re-read still grants them', async () => {
@@ -452,7 +452,7 @@ describe('loading every Order page of every scoped Campaign', () => {
       { listCampaignsByProfile: { campaigns: [], nextToken: null } },
     ]);
     const askedBack: string[][] = [];
-    const loaded = await loadLegacyCampaigns(
+    const loaded = await loadSharedCampaigns(
       scoutOf('PROFILE#ada'),
       () => fetch(),
       legacyScope,
@@ -474,14 +474,14 @@ describe('loading every Order page of every scoped Campaign', () => {
       { listOrdersByCampaign: { orders: (legacyOrdersByCampaign[campaign.campaignId] ?? []).flat(), nextToken: null } },
     ]);
     await expect(
-      loadLegacyOrders([campaign], () => fetch(), opts({ revalidateAccess: async () => new Set<string>() })),
-    ).rejects.toThrow(LegacyAccessRevokedError);
+      loadSharedCampaignOrders([campaign], () => fetch(), opts({ revalidateAccess: async () => new Set<string>() })),
+    ).rejects.toThrow(SharedCampaignAccessRevokedError);
   });
 
   it('rechecks the scouts whose reads answered nothing, which are exactly the revoked ones', async () => {
     const askedBack: string[][] = [];
     const answeredNothing = scriptedPages([[]]).fetch;
-    const failure = await loadLegacyCampaigns(
+    const failure = await loadSharedCampaigns(
       scouts,
       (profileId) => (profileId === 'PROFILE#cai' ? answeredNothing : fixtureCampaignFetcher(profileId)),
       legacyScope,
@@ -495,15 +495,15 @@ describe('loading every Order page of every scoped Campaign', () => {
       () => null,
       (error: unknown) => error,
     );
-    expect(failure).toBeInstanceOf(LegacyAccessRevokedError);
-    expect((failure as LegacyAccessRevokedError).revokedProfileIds).toEqual(['PROFILE#cai']);
-    expect((failure as LegacyAccessRevokedError).extensions.code).toBe('FORBIDDEN');
+    expect(failure).toBeInstanceOf(SharedCampaignAccessRevokedError);
+    expect((failure as SharedCampaignAccessRevokedError).revokedProfileIds).toEqual(['PROFILE#cai']);
+    expect((failure as SharedCampaignAccessRevokedError).extensions.code).toBe('FORBIDDEN');
     expect(askedBack[0]).toContain('PROFILE#cai');
     expect(askedBack[0]).toHaveLength(scouts.length);
   });
 
   it('rechecks a scout whose campaigns are all out of scope for this report', async () => {
-    const failure = await loadLegacyCampaigns(
+    const failure = await loadSharedCampaigns(
       scouts,
       fixtureCampaignFetcher,
       inactiveOnlyScope,
@@ -514,13 +514,13 @@ describe('loading every Order page of every scoped Campaign', () => {
       () => null,
       (error: unknown) => error,
     );
-    expect(failure).toBeInstanceOf(LegacyAccessRevokedError);
-    expect((failure as LegacyAccessRevokedError).revokedProfileIds).toEqual(['PROFILE#cai']);
+    expect(failure).toBeInstanceOf(SharedCampaignAccessRevokedError);
+    expect((failure as SharedCampaignAccessRevokedError).revokedProfileIds).toEqual(['PROFILE#cai']);
   });
 
   it('reports a unit with no readable scouts without asking the recheck for anyone', async () => {
     const askedBack: string[][] = [];
-    const loaded = await loadLegacyCampaigns(
+    const loaded = await loadSharedCampaigns(
       [],
       fixtureCampaignFetcher,
       legacyScope,
@@ -537,13 +537,13 @@ describe('loading every Order page of every scoped Campaign', () => {
   });
 
   it('refuses the rows of a caller that passed no recheck at all', async () => {
-    const noOptions = undefined as unknown as LegacyLoadOptions;
-    const campaignFailure = await loadLegacyCampaigns(scouts, fixtureCampaignFetcher, legacyScope, noOptions).then(
+    const noOptions = undefined as unknown as SharedCampaignLoadOptions;
+    const campaignFailure = await loadSharedCampaigns(scouts, fixtureCampaignFetcher, legacyScope, noOptions).then(
       () => null,
       (error: unknown) => error,
     );
-    expect(campaignFailure).toBeInstanceOf(LegacyAccessRecheckMissingError);
-    const orderFailure = await loadLegacyOrders(
+    expect(campaignFailure).toBeInstanceOf(SharedCampaignAccessRecheckMissingError);
+    const orderFailure = await loadSharedCampaignOrders(
       legacyCampaignsByProfile['PROFILE#ada'] ?? [],
       fixtureOrderFetcher,
       noOptions,
@@ -551,14 +551,14 @@ describe('loading every Order page of every scoped Campaign', () => {
       () => null,
       (error: unknown) => error,
     );
-    expect(orderFailure).toBeInstanceOf(LegacyAccessRecheckMissingError);
+    expect(orderFailure).toBeInstanceOf(SharedCampaignAccessRecheckMissingError);
   });
 
   it('publishes nothing once the load is cancelled, even when the walk had nothing to do', async () => {
     const controller = new AbortController();
     controller.abort();
     let rechecks = 0;
-    const failure = await loadLegacyCampaigns(
+    const failure = await loadSharedCampaigns(
       [],
       fixtureCampaignFetcher,
       legacyScope,
@@ -580,7 +580,7 @@ describe('loading every Order page of every scoped Campaign', () => {
   it('carries the load cancellation into the recheck read', async () => {
     const controller = new AbortController();
     const signals: (AbortSignal | undefined)[] = [];
-    await loadLegacyCampaigns(
+    await loadSharedCampaigns(
       scoutOf('PROFILE#ada'),
       fixtureCampaignFetcher,
       legacyScope,
@@ -606,7 +606,7 @@ describe('loading every Order page of every scoped Campaign', () => {
     let assembled: unknown = null;
     await expect(
       (async () => {
-        const campaigns = await loadLegacyCampaigns(
+        const campaigns = await loadSharedCampaigns(
           scoutOf('PROFILE#ada'),
           () => campaignFetch(),
           legacyScope,
@@ -614,14 +614,14 @@ describe('loading every Order page of every scoped Campaign', () => {
             revalidateAccess: async () => new Set<string>(['PROFILE#ada']),
           }),
         );
-        const orders = await loadLegacyOrders(
+        const orders = await loadSharedCampaignOrders(
           campaigns.inScope,
           () => orderFetch(),
           opts({
             revalidateAccess: async () => new Set<string>(),
           }),
         );
-        assembled = assembleLegacyUnitSummary({
+        assembled = assembleSharedCampaignUnitSummary({
           scope: legacyScope,
           scouts: scoutOf('PROFILE#ada'),
           campaigns: campaigns.inScope,
@@ -629,7 +629,7 @@ describe('loading every Order page of every scoped Campaign', () => {
         });
         return assembled;
       })(),
-    ).rejects.toThrow(LegacyAccessRevokedError);
+    ).rejects.toThrow(SharedCampaignAccessRevokedError);
     expect(assembled).toBeNull();
   });
 
@@ -639,7 +639,7 @@ describe('loading every Order page of every scoped Campaign', () => {
       { listCampaignsByProfile: { campaigns: adaCampaigns.slice(0, 2), nextToken: 't2' } },
       { listCampaignsByProfile: { campaigns: adaCampaigns.slice(2) } },
     ]);
-    await expect(loadLegacyCampaigns(scoutOf('PROFILE#ada'), () => fetch(), legacyScope, opts())).rejects.toThrow(
+    await expect(loadSharedCampaigns(scoutOf('PROFILE#ada'), () => fetch(), legacyScope, opts())).rejects.toThrow(
       'answered a page with no nextToken field',
     );
   });
@@ -651,16 +651,16 @@ describe('loading every Order page of every scoped Campaign', () => {
       { listOrdersByCampaign: { orders: pages[0] ?? [], nextToken: 't2' } },
       { listOrdersByCampaign: { orders: pages[1] ?? [] } },
     ]);
-    await expect(loadLegacyOrders([campaign], () => fetch(), opts())).rejects.toThrow(
+    await expect(loadSharedCampaignOrders([campaign], () => fetch(), opts())).rejects.toThrow(
       'answered a page with no nextToken field',
     );
   });
 
   it('an Order page that answers no rows for a campaign ends the load', async () => {
     await expect(
-      loadLegacyOrders(
+      loadSharedCampaignOrders(
         [{ campaignId: 'CAMPAIGN#ada-fall', profileId: 'PROFILE#ada' }],
-        () => failingConnection<LegacyOrderRow>('FORBIDDEN').fetch,
+        () => failingConnection<SharedCampaignOrderRow>('FORBIDDEN').fetch,
         opts(),
       ),
     ).rejects.toBeInstanceOf(ReportLoadError);
@@ -668,7 +668,7 @@ describe('loading every Order page of every scoped Campaign', () => {
 });
 
 describe('failing visibly on an incomplete row', () => {
-  const whole: LegacyOrderRow = {
+  const whole: SharedCampaignOrderRow = {
     orderId: 'ORDER#x',
     profileId: 'PROFILE#x',
     campaignId: 'CAMPAIGN#x',
@@ -683,34 +683,34 @@ describe('failing visibly on an incomplete row', () => {
 
   it('refuses an Order missing a field a report column prints', () => {
     for (const field of ['orderId', 'customerName', 'orderDate', 'paymentMethod'] as const) {
-      const broken = { ...whole, [field]: null } as LegacyOrderRow;
-      expect(() => normalizeLegacyOrder(broken)).toThrow(new LegacyIncompleteRowError('An Order', field));
+      const broken = { ...whole, [field]: null } as SharedCampaignOrderRow;
+      expect(() => normalizeSharedCampaignOrder(broken)).toThrow(new SharedCampaignIncompleteRowError('An Order', field));
     }
   });
 
   it('refuses an Order with no line items, and one whose total is not a number', () => {
-    expect(() => normalizeLegacyOrder({ ...whole, lineItems: null })).toThrow('has no line items');
-    expect(() => normalizeLegacyOrder({ ...whole, totalAmount: null })).toThrow('has no totalAmount');
+    expect(() => normalizeSharedCampaignOrder({ ...whole, lineItems: null })).toThrow('has no line items');
+    expect(() => normalizeSharedCampaignOrder({ ...whole, totalAmount: null })).toThrow('has no totalAmount');
   });
 
   it('refuses a null line item and a line item missing its product name or quantity', () => {
-    expect(() => normalizeLegacyOrder({ ...whole, lineItems: [null] })).toThrow('line 1 has no line item');
-    const noName = { ...whole, lineItems: [{ ...whole.lineItems?.[0], productName: null }] } as LegacyOrderRow;
-    expect(() => normalizeLegacyOrder(noName)).toThrow('has no productName');
-    const noQuantity = { ...whole, lineItems: [{ ...whole.lineItems?.[0], quantity: null }] } as LegacyOrderRow;
-    expect(() => normalizeLegacyOrder(noQuantity)).toThrow('has no quantity');
-    const noPrice = { ...whole, lineItems: [{ ...whole.lineItems?.[0], pricePerUnit: null }] } as LegacyOrderRow;
-    expect(() => normalizeLegacyOrder(noPrice)).toThrow('has no pricePerUnit');
+    expect(() => normalizeSharedCampaignOrder({ ...whole, lineItems: [null] })).toThrow('line 1 has no line item');
+    const noName = { ...whole, lineItems: [{ ...whole.lineItems?.[0], productName: null }] } as SharedCampaignOrderRow;
+    expect(() => normalizeSharedCampaignOrder(noName)).toThrow('has no productName');
+    const noQuantity = { ...whole, lineItems: [{ ...whole.lineItems?.[0], quantity: null }] } as SharedCampaignOrderRow;
+    expect(() => normalizeSharedCampaignOrder(noQuantity)).toThrow('has no quantity');
+    const noPrice = { ...whole, lineItems: [{ ...whole.lineItems?.[0], pricePerUnit: null }] } as SharedCampaignOrderRow;
+    expect(() => normalizeSharedCampaignOrder(noPrice)).toThrow('has no pricePerUnit');
     const noSubtotal = {
       ...whole,
       lineItems: [{ ...whole.lineItems?.[0], subtotal: 'nope' }],
-    } as unknown as LegacyOrderRow;
-    expect(() => normalizeLegacyOrder(noSubtotal)).toThrow('has no subtotal');
+    } as unknown as SharedCampaignOrderRow;
+    expect(() => normalizeSharedCampaignOrder(noSubtotal)).toThrow('has no subtotal');
   });
 
   it('keeps a line item whose product ID is absent, naming it by product name instead', () => {
-    const noId = { ...whole, lineItems: [{ ...whole.lineItems?.[0], productId: null }] } as LegacyOrderRow;
-    expect(normalizeLegacyOrder(noId).lineItems[0].productId).toBe('Kettle Corn');
+    const noId = { ...whole, lineItems: [{ ...whole.lineItems?.[0], productId: null }] } as SharedCampaignOrderRow;
+    expect(normalizeSharedCampaignOrder(noId).lineItems[0].productId).toBe('Kettle Corn');
   });
 });
 
@@ -738,15 +738,15 @@ describe('the shipped reads behind the loader', () => {
   it('issues only `listCampaignsByProfile` and `listOrdersByCampaign`, never `getUnitReport`', async () => {
     const campaigns = capturingClient({ listCampaignsByProfile: { campaigns: [], nextToken: null } });
     const orders = capturingClient({ listOrdersByCampaign: { orders: [], nextToken: null } });
-    await loadLegacyCampaigns(
+    await loadSharedCampaigns(
       scouts.slice(0, 1),
-      () => legacyCampaignFetcher(campaigns.client, 'PROFILE#ada'),
+      () => sharedCampaignFetcher(campaigns.client, 'PROFILE#ada'),
       legacyScope,
       opts(),
     );
-    await loadLegacyOrders(
+    await loadSharedCampaignOrders(
       [{ campaignId: 'CAMPAIGN#ada-fall', profileId: 'PROFILE#ada' }],
-      () => legacyOrderFetcher(orders.client, 'CAMPAIGN#ada-fall'),
+      () => sharedCampaignOrderFetcher(orders.client, 'CAMPAIGN#ada-fall'),
       opts(),
     );
     expect(campaigns.asked.map((read) => read.name)).toEqual(['ListCampaignsByProfile']);
@@ -759,8 +759,8 @@ describe('the shipped reads behind the loader', () => {
     const controller = new AbortController();
     const campaigns = capturingClient({ listCampaignsByProfile: { campaigns: [], nextToken: null } });
     const orders = capturingClient({ listOrdersByCampaign: { orders: [], nextToken: null } });
-    await legacyCampaignFetcher(campaigns.client, 'PROFILE#ada', controller.signal)(null, 50);
-    await legacyOrderFetcher(orders.client, 'CAMPAIGN#ada-fall', controller.signal)(null, 50);
+    await sharedCampaignFetcher(campaigns.client, 'PROFILE#ada', controller.signal)(null, 50);
+    await sharedCampaignOrderFetcher(orders.client, 'CAMPAIGN#ada-fall', controller.signal)(null, 50);
     expect((campaigns.asked[0].context as { fetchOptions: { signal: AbortSignal } }).fetchOptions.signal).toBe(
       controller.signal,
     );
@@ -768,17 +768,17 @@ describe('the shipped reads behind the loader', () => {
       controller.signal,
     );
     const plain = capturingClient({ listOrdersByCampaign: { orders: [], nextToken: null } });
-    await legacyOrderFetcher(plain.client, 'CAMPAIGN#ada-fall')(null, 50);
+    await sharedCampaignOrderFetcher(plain.client, 'CAMPAIGN#ada-fall')(null, 50);
     expect(plain.asked[0].context).toEqual({});
   });
 
   it('no legacy reporting module names a report endpoint at all', () => {
     const sources = [
-      'legacyScoutDiscovery.ts',
-      'legacyReportLoader.ts',
-      'legacyConnection.ts',
-      'legacyUnitSummary.ts',
-      'legacyReportTables.ts',
+      'sharedCampaignScoutDiscovery.ts',
+      'sharedCampaignReportLoader.ts',
+      'tokenConnection.ts',
+      'sharedCampaignUnitSummary.ts',
+      'sharedCampaignReportTables.ts',
     ];
     const offenders = sources
       .map((file) => join('src', 'lib', file))
@@ -799,5 +799,61 @@ describe('the fixture report and its answer', () => {
     expect(legacyAnswer.sellers.map((seller) => seller.totalSales)).toEqual(
       [...legacyAnswer.sellers.map((seller) => seller.totalSales)].sort((a, b) => b - a),
     );
+  });
+});
+
+describe('active reporting and pagination modules do not carry legacy* prefixes', () => {
+  const retiredModules = [
+    'legacyConnection',
+    'legacyUnitReport',
+    'legacyReportLoader',
+    'legacyReportTables',
+    'legacyScoutDiscovery',
+    'legacyUnitSummary',
+    'legacyCampaignRecheck',
+    'legacyParityManifest',
+  ];
+  const renamedModules = [
+    'tokenConnection.ts',
+    'sharedCampaignUnitReport.ts',
+    'sharedCampaignReportLoader.ts',
+    'sharedCampaignReportTables.ts',
+    'sharedCampaignScoutDiscovery.ts',
+    'sharedCampaignUnitSummary.ts',
+    'sharedCampaignAccessRecheck.ts',
+    'sharedCampaignReportManifest.ts',
+  ];
+
+  const listSourceFiles = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const fullPath = join(dir, entry.name);
+      if (entry.isDirectory()) return listSourceFiles(fullPath);
+      return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) ? [fullPath] : [];
+    });
+
+  it('replaces every retired legacy* module with its domain-named module', () => {
+    for (const moduleName of retiredModules) {
+      expect(existsSync(join('src', 'lib', `${moduleName}.ts`))).toBe(false);
+      expect(existsSync(join('src', 'lib', `${moduleName}.test.ts`))).toBe(false);
+    }
+    for (const fileName of renamedModules) {
+      expect(existsSync(join('src', 'lib', fileName))).toBe(true);
+    }
+  });
+
+  it('exports no legacy*-prefixed symbols from the renamed modules', () => {
+    const legacyExportRe = /\bexport\s+(?:declare\s+)?(?:async\s+)?(?:function|const|let|var|class|interface|type|enum)\s+(?:legacy|Legacy|LEGACY_)/;
+    const offenders = renamedModules.filter((fileName) =>
+      legacyExportRe.test(readFileSync(join('src', 'lib', fileName), 'utf8')),
+    );
+    expect(offenders).toEqual([]);
+  });
+
+  it('imports no retired legacy* module path anywhere in frontend source', () => {
+    const retiredImportRe = new RegExp(`['"]\\.\\.?/(?:lib/)?(?:${retiredModules.join('|')})['"]`);
+    const scanned = ['src/lib', 'src/pages', 'src/hooks', 'src/components'].flatMap(listSourceFiles);
+    expect(scanned.length).toBeGreaterThan(0);
+    const offenders = scanned.filter((file) => retiredImportRe.test(readFileSync(file, 'utf8')));
+    expect(offenders).toEqual([]);
   });
 });

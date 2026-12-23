@@ -514,7 +514,7 @@ describe('CampaignReportsPage browser reports and workbook sanitization', () => 
     expect(screen.queryByText('Buyer 0')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Export to Excel/i }));
-    // writeLegacyWorkbook refuses with ReportBudgetError; handler shows the export budget message.
+    // writeSharedCampaignWorkbook refuses with ReportBudgetError; handler shows the export budget message.
     await waitFor(() => expect(screen.getByText(/too large to export/i)).toBeInTheDocument());
   });
 

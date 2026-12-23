@@ -33,7 +33,7 @@
  */
 
 import { formatCurrency, formatPhoneNumber } from './api-utils';
-import { LEGACY_CAMPAIGN_EXPORT_MANIFEST } from './legacyParityManifest';
+import { SHARED_CAMPAIGN_EXPORT_MANIFEST } from './sharedCampaignReportManifest';
 import { downloadBlob, sanitizeReportValue } from './reportExport';
 import {
   assertReportDimensionsWithinBudget,
@@ -41,23 +41,23 @@ import {
   type ReportBudgetResult,
   type ReportBudgetSurface,
 } from './reportModel';
-import { keyedTotals, type LegacyAddress, type LegacyOrder } from './legacyReportLoader';
-import { legacyDollars } from './legacyUnitSummary';
+import { keyedTotals, type SharedCampaignAddress, type SharedCampaignOrder } from './sharedCampaignReportLoader';
+import { sharedCampaignDollars } from './sharedCampaignUnitSummary';
 
 /** The sheet name the campaign workbook has always had. */
-export const CAMPAIGN_ORDER_SHEET: string = LEGACY_CAMPAIGN_EXPORT_MANIFEST.sheetName;
+export const CAMPAIGN_ORDER_SHEET: string = SHARED_CAMPAIGN_EXPORT_MANIFEST.sheetName;
 
 /** The column labels before the product columns, as both surfaces print them. */
-export const CAMPAIGN_ORDER_LEADING: readonly string[] = LEGACY_CAMPAIGN_EXPORT_MANIFEST.leadingColumns;
+export const CAMPAIGN_ORDER_LEADING: readonly string[] = SHARED_CAMPAIGN_EXPORT_MANIFEST.leadingColumns;
 
 /** The campaign order labels for one surface's column list. */
 function campaignOrderLabels(productNames: readonly string[]): string[] {
-  return [...CAMPAIGN_ORDER_LEADING, ...productNames, ...LEGACY_CAMPAIGN_EXPORT_MANIFEST.trailingColumns];
+  return [...CAMPAIGN_ORDER_LEADING, ...productNames, ...SHARED_CAMPAIGN_EXPORT_MANIFEST.trailingColumns];
 }
 
 /** The download name, from the campaign id as the URL carried it. */
 export function campaignOrderFileName(campaignId: string, extension: 'csv' | 'xlsx'): string {
-  return `${LEGACY_CAMPAIGN_EXPORT_MANIFEST.filePrefix}${campaignId}.${extension}`;
+  return `${SHARED_CAMPAIGN_EXPORT_MANIFEST.filePrefix}${campaignId}.${extension}`;
 }
 
 /**
@@ -73,14 +73,14 @@ export function formatCampaignReportPhone(phone?: string | null): string {
 }
 
 /** An address as the file writes it: one line, street then city/state/zip. */
-export function formatCampaignReportAddress(address?: LegacyAddress | null): string {
+export function formatCampaignReportAddress(address?: SharedCampaignAddress | null): string {
   if (!address) return '';
   const cityStateZip = [address.city, address.state, address.zipCode].filter(Boolean).join(' ');
   return [address.street, cityStateZip].filter(Boolean).join(', ');
 }
 
 /** The product columns: every name the campaign sold, sorted. */
-export function campaignReportProductNames(orders: readonly LegacyOrder[]): string[] {
+export function campaignReportProductNames(orders: readonly SharedCampaignOrder[]): string[] {
   const names = new Set<string>();
   for (const order of orders) {
     for (const line of order.lineItems) names.add(line.productName);
@@ -96,7 +96,7 @@ export interface CampaignOrderRowView {
   filePhone: string;
   /** The phone the screen prints (`—` when the Order has none). */
   screenPhone: string;
-  address: LegacyAddress | null;
+  address: SharedCampaignAddress | null;
   /** The address on one line, as the file writes it. */
   fileAddress: string;
   /** The quantity of each product column, in the table's column order. */
@@ -121,7 +121,7 @@ export interface CampaignOrderTable {
 }
 
 /** The quantities of one order, in the table's column order. */
-function quantitiesOf(order: LegacyOrder, productNames: readonly string[]): number[] {
+function quantitiesOf(order: SharedCampaignOrder, productNames: readonly string[]): number[] {
   const totals = keyedTotals(productNames);
   for (const line of order.lineItems) totals[line.productName] = (totals[line.productName] ?? 0) + line.quantity;
   return productNames.map((name) => totals[name]);
@@ -134,14 +134,14 @@ function fileRowOf(view: CampaignOrderRowView): (string | number)[] {
     sanitizeReportValue(view.filePhone),
     sanitizeReportValue(view.fileAddress),
     ...view.quantities.map((quantity) =>
-      sanitizeReportValue(quantity === 0 ? LEGACY_CAMPAIGN_EXPORT_MANIFEST.workbookZeroQuantity : quantity),
+      sanitizeReportValue(quantity === 0 ? SHARED_CAMPAIGN_EXPORT_MANIFEST.workbookZeroQuantity : quantity),
     ),
     view.totalDollars,
   ];
 }
 
 /** Assemble one campaign's orders into the report's table. */
-export function campaignOrderTable(orders: readonly LegacyOrder[], campaignId: string): CampaignOrderTable {
+export function campaignOrderTable(orders: readonly SharedCampaignOrder[], campaignId: string): CampaignOrderTable {
   const productNames = campaignReportProductNames(orders);
   const views = orders.map((order) => rowViewOf(order, productNames));
   return {
@@ -156,18 +156,18 @@ export function campaignOrderTable(orders: readonly LegacyOrder[], campaignId: s
 }
 
 /** One order's row view: the two surfaces' phones and the shared quantities. */
-function rowViewOf(order: LegacyOrder, productNames: readonly string[]): CampaignOrderRowView {
+function rowViewOf(order: SharedCampaignOrder, productNames: readonly string[]): CampaignOrderRowView {
   return {
     orderId: order.orderId,
     customerName: order.customerName,
     filePhone: formatCampaignReportPhone(order.customerPhone),
     screenPhone: order.customerPhone
       ? formatPhoneNumber(order.customerPhone)
-      : LEGACY_CAMPAIGN_EXPORT_MANIFEST.screenEmptyPhone,
+      : SHARED_CAMPAIGN_EXPORT_MANIFEST.screenEmptyPhone,
     address: order.customerAddress,
     fileAddress: formatCampaignReportAddress(order.customerAddress),
     quantities: quantitiesOf(order, productNames),
-    totalDollars: legacyDollars(order.totalCents),
+    totalDollars: sharedCampaignDollars(order.totalCents),
   };
 }
 
@@ -203,7 +203,7 @@ export function campaignOrderTableCsvText(table: CampaignOrderTable): string {
 }
 
 /** The CSV text of one campaign's orders, header row first. */
-export function campaignOrderCsvText(orders: readonly LegacyOrder[], campaignId: string): string {
+export function campaignOrderCsvText(orders: readonly SharedCampaignOrder[], campaignId: string): string {
   return campaignOrderTableCsvText(campaignOrderTable(orders, campaignId));
 }
 
@@ -233,7 +233,7 @@ export async function campaignOrderTableWorkbookBytes(table: CampaignOrderTable)
 }
 
 /** The workbook bytes for one campaign's orders, sheet `Orders`. */
-export async function campaignOrderWorkbookBytes(orders: readonly LegacyOrder[], campaignId: string): Promise<ArrayBuffer> {
+export async function campaignOrderWorkbookBytes(orders: readonly SharedCampaignOrder[], campaignId: string): Promise<ArrayBuffer> {
   return campaignOrderTableWorkbookBytes(campaignOrderTable(orders, campaignId));
 }
 
@@ -243,7 +243,7 @@ export function downloadCampaignOrderTableCsv(table: CampaignOrderTable): void {
 }
 
 /** Hand the CSV to the browser as a download. */
-export function downloadCampaignOrderCsv(orders: readonly LegacyOrder[], campaignId: string): void {
+export function downloadCampaignOrderCsv(orders: readonly SharedCampaignOrder[], campaignId: string): void {
   downloadCampaignOrderTableCsv(campaignOrderTable(orders, campaignId));
 }
 
@@ -254,13 +254,13 @@ export async function downloadCampaignOrderTableWorkbook(table: CampaignOrderTab
 }
 
 /** Hand the workbook to the browser as a download. */
-export async function downloadCampaignOrderWorkbook(orders: readonly LegacyOrder[], campaignId: string): Promise<void> {
+export async function downloadCampaignOrderWorkbook(orders: readonly SharedCampaignOrder[], campaignId: string): Promise<void> {
   await downloadCampaignOrderTableWorkbook(campaignOrderTable(orders, campaignId));
 }
 
 /** The screen's quantity cell: a dash for anything that is not a sold count. */
 export function campaignOrderScreenQuantity(quantity: number): string | number {
-  return quantity > 0 ? quantity : LEGACY_CAMPAIGN_EXPORT_MANIFEST.screenZeroQuantity;
+  return quantity > 0 ? quantity : SHARED_CAMPAIGN_EXPORT_MANIFEST.screenZeroQuantity;
 }
 
 /** The screen's money cell. */

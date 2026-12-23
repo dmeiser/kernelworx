@@ -40,13 +40,13 @@ import {
 import { ensureCampaignId, ensureProfileId } from '../lib/ids';
 import { loadReportDataset } from '../lib/reportLoader';
 import {
-  legacyOrderFetcher,
-  normalizeLegacyOrder,
-  type LegacyAddress,
-  type LegacyOrder,
-  type LegacyOrderRow,
-} from '../lib/legacyReportLoader';
-import { assertLegacyCampaignsReadable } from '../lib/legacyCampaignRecheck';
+  sharedCampaignOrderFetcher,
+  normalizeSharedCampaignOrder,
+  type SharedCampaignAddress,
+  type SharedCampaignOrder,
+  type SharedCampaignOrderRow,
+} from '../lib/sharedCampaignReportLoader';
+import { assertSharedCampaignsReadable } from '../lib/sharedCampaignAccessRecheck';
 import { OversizeNotice } from '../components/ReportTable';
 import { ReportBudgetError, reportBudgetMessage } from '../lib/reportModel';
 import {
@@ -64,7 +64,7 @@ import type { ApolloClient } from '@apollo/client';
 import { useSnackbar } from '../hooks/useSnackbar';
 
 // Helper to format city/state/zip into a single string
-const formatCityStateZip = (address: LegacyAddress | null): string =>
+const formatCityStateZip = (address: SharedCampaignAddress | null): string =>
   [address?.city, address?.state, address?.zipCode].filter(Boolean).join(' ');
 
 // Helper to check if address has displayable content
@@ -72,7 +72,7 @@ const hasAddressContent = (street: boolean, cityStateZip: string): boolean => st
 
 // Helper component to render customer address
 const CustomerAddressCell: React.FC<{
-  address: LegacyAddress | null;
+  address: SharedCampaignAddress | null;
 }> = ({ address }) => {
   if (!address) return <>-</>;
 
@@ -96,7 +96,7 @@ const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decod
 interface OrderLoadState {
   loading: boolean;
   error: string | null;
-  orders: LegacyOrder[];
+  orders: SharedCampaignOrder[];
 }
 
 const loadingState: OrderLoadState = { loading: true, error: null, orders: [] };
@@ -140,15 +140,15 @@ async function walkCampaignOrders(
   signal: AbortSignal,
 ): Promise<OrderLoadState> {
   try {
-    const dataset = await loadReportDataset<LegacyOrderRow>(legacyOrderFetcher(client, campaignId, signal), {
+    const dataset = await loadReportDataset<SharedCampaignOrderRow>(sharedCampaignOrderFetcher(client, campaignId, signal), {
       signal,
       identity: (row) => String(row.orderId),
     });
     // A revoked share makes the deployed order resolver answer an empty terminal
     // page, so confirm access through getCampaign's consistent share check before
     // publishing the rows.
-    await assertLegacyCampaignsReadable(client, [{ campaignId, profileId }], signal);
-    return { loading: false, error: null, orders: dataset.rows.map(normalizeLegacyOrder) };
+    await assertSharedCampaignsReadable(client, [{ campaignId, profileId }], signal);
+    return { loading: false, error: null, orders: dataset.rows.map(normalizeSharedCampaignOrder) };
   } catch (error) {
     return { loading: false, error: loadFailureMessage(error), orders: [] };
   }

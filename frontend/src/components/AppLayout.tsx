@@ -40,7 +40,7 @@ import {
   scoutSignupsPath,
   SHOW_SELL_BASE,
 } from '../lib/units';
-import { legacyConnectionFetcher } from '../lib/legacyConnection';
+import { tokenConnectionFetcher } from '../lib/tokenConnection';
 import { loadReportDataset } from '../lib/reportLoader';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
@@ -415,7 +415,7 @@ function drainObserverJoins(
   nextToken: string,
   signal: AbortSignal,
 ): Promise<CampaignJoin[]> {
-  const fetchPage = legacyConnectionFetcher<CampaignJoin>({
+  const fetchPage = tokenConnectionFetcher<CampaignJoin>({
     client,
     query: LIST_SCOUT_CAMPAIGN_JOINS,
     rootField: 'listCampaignsByProfile',
