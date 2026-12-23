@@ -111,6 +111,7 @@ REASON_ATTRIBUTE = "reason"
 
 
 MAX_MONEY_CENTS = 100_000_000
+MAX_LINE_ITEMS = 100
 MAX_BUYER_NAME_LENGTH = 200
 MAX_BUYER_PHONE_LENGTH = 40
 MAX_BUYER_EMAIL_LENGTH = 254
@@ -479,6 +480,8 @@ def normalize_correction_lines(value: Any) -> List[Dict[str, Any]]:
 def _normalize_lines(value: Any, *, allow_line_ids: bool) -> List[Dict[str, Any]]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or not value:
         raise _invalid("lineItems", "must be a non-empty list of sale lines")
+    if len(value) > MAX_LINE_ITEMS:
+        raise _invalid("lineItems", f"must contain at most {MAX_LINE_ITEMS} items")
     lines: List[Dict[str, Any]] = []
     seen: set[str] = set()
     for index, raw in enumerate(value):
@@ -648,6 +651,8 @@ def sale_invariant_violations(item: Mapping[str, Any]) -> List[str]:
     lines = list(item[LINE_ITEMS_ATTRIBUTE] or [])
     if not lines:
         violations.append("lineItems must not be empty")
+    elif len(lines) > MAX_LINE_ITEMS:
+        violations.append(f"lineItems must contain at most {MAX_LINE_ITEMS} items")
     for line in lines:
         violations.extend(sale_line_violations(line))
     violations.extend(_sale_total_violation(item, lines))

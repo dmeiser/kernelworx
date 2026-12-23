@@ -234,6 +234,19 @@ def test_sale_line_input_rejects_zero_total_and_non_object_lines() -> None:
         sm.normalize_sale_lines([])
 
 
+def test_sale_line_input_enforces_max_line_items() -> None:
+    at_limit = [{"productId": PRODUCT, "immediateQty": 1, "weOweQty": 0} for _ in range(sm.MAX_LINE_ITEMS)]
+    assert len(sm.normalize_sale_lines(at_limit)) == sm.MAX_LINE_ITEMS
+    assert len(sm.normalize_correction_lines(at_limit)) == sm.MAX_LINE_ITEMS
+
+    over_limit = at_limit + [{"productId": PRODUCT, "immediateQty": 1, "weOweQty": 0}]
+    for fn in (sm.normalize_sale_lines, sm.normalize_correction_lines):
+        with pytest.raises(AppError) as raised:
+            fn(over_limit)
+        assert raised.value.error_code == ErrorCode.INVALID_INPUT
+        assert f"at most {sm.MAX_LINE_ITEMS} items" in raised.value.message
+
+
 def test_correction_lines_address_one_line_once_and_may_name_a_new_line() -> None:
     lines = sm.normalize_correction_lines(
         [
@@ -874,6 +887,10 @@ def test_sale_invariants_cover_empty_lines_revision_and_the_payment_snapshot() -
     violations = sm.sale_invariant_violations(empty)
     assert "lineItems must not be empty" in violations
     assert "totalCents must equal the sum of the line subtotals" in violations
+
+    over_limit = dict(item)
+    over_limit[sm.LINE_ITEMS_ATTRIBUTE] = [item[sm.LINE_ITEMS_ATTRIBUTE][0]] * (sm.MAX_LINE_ITEMS + 1)
+    assert f"lineItems must contain at most {sm.MAX_LINE_ITEMS} items" in sm.sale_invariant_violations(over_limit)
 
     no_revision = dict(item)
     no_revision[sm.REVISION_ATTRIBUTE] = 0

@@ -29,6 +29,28 @@ describe('update_order_fn request', () => {
     );
   });
 
+  it('rejects lineItems exceeding MAX_ORDER_LINE_ITEMS before touching the catalog', () => {
+    const ctx = {
+      stash: {
+        order: {
+          campaignId: 'CAMPAIGN#c1',
+          orderId: 'ORDER#o1',
+        },
+        catalog: null,
+      },
+      args: {
+        input: {
+          lineItems: Array.from({ length: 101 }, () => ({ productId: 'PROD1', quantity: 1 })),
+        },
+      },
+    };
+
+    assert.throws(
+      () => request(ctx),
+      /INVALID_INPUT: Order must have at most 100 line items/
+    );
+  });
+
   it('accepts a non-empty lineItems array and calculates totals with integer cents', () => {
     const ctx = {
       stash: {

@@ -1,7 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
-import { enrichLineItems, MAX_MONEY_CENTS, MAX_ORDER_QUANTITY, unitPriceCents } from './line_items.js';
+import {
+    checkLineItemCount,
+    enrichLineItems,
+    MAX_MONEY_CENTS,
+    MAX_ORDER_LINE_ITEMS,
+    MAX_ORDER_QUANTITY,
+    unitPriceCents,
+} from './line_items.js';
 
 const CATALOG = {
     products: [
@@ -223,6 +230,37 @@ describe('enrichLineItems', () => {
         );
     });
 
+    it('rejects unknown and duplicate "__proto__" lineItemIds instead of silently minting a new line', () => {
+        assert.throws(
+            () =>
+                enrichLineItems(
+                    [{ productId: 'PROD#1', quantity: 1, lineItemId: '__proto__' }],
+                    CATALOG,
+                    [{ productId: 'PROD#1', lineItemId: 'LINE#A' }]
+                ),
+            /INVALID_INPUT: Unknown lineItemId __proto__ for this order/
+        );
+        assert.throws(
+            () =>
+                enrichLineItems(
+                    [
+                        { productId: 'PROD#1', quantity: 1, lineItemId: '__proto__' },
+                        { productId: 'PROD#2', quantity: 1, lineItemId: '__proto__' },
+                    ],
+                    CATALOG,
+                    [{ productId: 'PROD#1', lineItemId: 'LINE#A' }]
+                ),
+            /INVALID_INPUT: lineItemId __proto__ appears more than once/
+        );
+        const { enrichedLineItems } = enrichLineItems(
+            [{ productId: 'PROD#1', quantity: 3, lineItemId: '__proto__' }],
+            CATALOG,
+            [{ productId: 'PROD#1', lineItemId: '__proto__', fulfilledQuantity: 2, quantity: 3 }]
+        );
+        assert.strictEqual(enrichedLineItems[0].lineItemId, '__proto__');
+        assert.strictEqual(enrichedLineItems[0].fulfilledQuantity, 2);
+    });
+
     it('refuses to edit a line below the quantity already fulfilled', () => {
         assert.throws(
             () =>
@@ -277,6 +315,68 @@ describe('enrichLineItems', () => {
                 ),
             /INVALID_INPUT: lineItemId LINE#A appears more than once/
         );
+    });
+
+    it('accepts MAX_ORDER_LINE_ITEMS and rejects one more in checkLineItemCount and enrichLineItems', () => {
+        const atLimit = [];
+        for (let i = 0; i < MAX_ORDER_LINE_ITEMS; i += 1) {
+            atLimit.push({ productId: 'PROD#1', quantity: 1 });
+        }
+        assert.strictEqual(checkLineItemCount(atLimit), true);
+        const { enrichedLineItems } = enrichLineItems(atLimit, CATALOG);
+        assert.strictEqual(enrichedLineItems.length, MAX_ORDER_LINE_ITEMS);
+
+        const overLimit = atLimit.concat([{ productId: 'PROD#1', quantity: 1 }]);
+        assert.throws(
+            () => checkLineItemCount(overLimit),
+            /INVALID_INPUT: Order must have at most 100 line items/
+        );
+        assert.throws(
+            () => enrichLineItems(overLimit, CATALOG),
+            /INVALID_INPUT: Order must have at most 100 line items/
+        );
+    });
+
+    it('pre-indexes existing lines so unnamed rows never steal an explicitly named lineItemId', () => {
+        const stored = [
+            { productId: 'PROD#1', lineItemId: 'LINE#A', fulfilledQuantity: 2, quantity: 3 },
+            { productId: 'PROD#1', lineItemId: 'LINE#B', fulfilledQuantity: 0, quantity: 1 },
+        ];
+        const { enrichedLineItems } = enrichLineItems(
+            [
+                { productId: 'PROD#1', quantity: 1 },
+                { productId: 'PROD#1', quantity: 3, lineItemId: 'LINE#A' },
+            ],
+            CATALOG,
+            stored
+        );
+        assert.deepStrictEqual(
+            enrichedLineItems.map(function (line) { return [line.lineItemId, line.fulfilledQuantity, line.quantity]; }),
+            [['LINE#B', 0, 1], ['LINE#A', 2, 3]]
+        );
+    });
+
+    it('matches a full MAX_ORDER_LINE_ITEMS edit cleanly across indexed maps', () => {
+        const products = [];
+        const stored = [];
+        const input = [];
+        for (let i = 0; i < MAX_ORDER_LINE_ITEMS; i += 1) {
+            const pid = 'PROD#' + i;
+            products.push({ productId: pid, productName: 'Item ' + i, price: 1 });
+            stored.push({ productId: pid, lineItemId: 'LINE#' + i, fulfilledQuantity: i % 2, quantity: 2 });
+            input.push(
+                i % 2 === 0
+                    ? { productId: pid, quantity: 2, lineItemId: 'LINE#' + i }
+                    : { productId: pid, quantity: 2 }
+            );
+        }
+        const { enrichedLineItems, totalAmountCents } = enrichLineItems(input, { products }, stored);
+        assert.strictEqual(enrichedLineItems.length, MAX_ORDER_LINE_ITEMS);
+        assert.strictEqual(totalAmountCents, MAX_ORDER_LINE_ITEMS * 200);
+        for (let i = 0; i < MAX_ORDER_LINE_ITEMS; i += 1) {
+            assert.strictEqual(enrichedLineItems[i].lineItemId, 'LINE#' + i);
+            assert.strictEqual(enrichedLineItems[i].fulfilledQuantity, i % 2);
+        }
     });
 
     it('binds each named identity to exactly one row when the ids differ', () => {

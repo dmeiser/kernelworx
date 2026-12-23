@@ -1,7 +1,7 @@
 import { util, runtime } from '@aws-appsync/utils';
 import { validatePhone, validateAddress, validateOrderDate } from './lib/validation.js';
 import { normalizeId } from './lib/ids.js';
-import { enrichLineItems } from './lib/line_items.js';
+import { enrichLineItems, checkLineItemCount } from './lib/line_items.js';
 import { buildOrderKey } from './lib/order_keys.js';
 import { buildOrderSortKey } from './lib/order_sort_key.js';
 import { orderOrigin, membershipGuardCurrencyCheck, cancelledTransactIndexes } from './lib/order_origin.js';
@@ -198,9 +198,7 @@ export function request(ctx) {
         util.error('Campaign does not belong to the specified profile', 'UNAUTHORIZED');
     }
 
-    if (!input.lineItems || input.lineItems.length === 0) {
-        util.error('Order must have at least one line item', 'INVALID_INPUT');
-    }
+    checkLineItemCount(input.lineItems);
 
     const origin = orderOrigin(ctx.stash.membershipGuard);
     if (mode === MODE_CONSUME_SCOUT_CUSTODY) {
