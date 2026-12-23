@@ -9,7 +9,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, cast
 
 from .dynamodb import tables
 from .errors import AppError, ErrorCode
-from .mutations import wire_key, wire_value
+from .mutations import put_new_item_action, wire_key, wire_value
 from .pagination import _call_with_retry, query_all_items, query_all_items_iter
 from .unit_models import MAX_CAMPAIGN_ID_LENGTH, MAX_ID_LENGTH, MAX_ORDER_ID_LENGTH, normalize_required_text
 
@@ -1402,29 +1402,11 @@ def campaign_product_sections(
 
 
 def put_inventory_balance_action(item: Mapping[str, Any]) -> tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.inventory.table_name,
-            "Item": {name: wire_value(value) for name, value in item.items()},
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.inventory.table_name, item)
 
 
 def put_inventory_movement_action(item: Mapping[str, Any]) -> tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.inventory.table_name,
-            "Item": {name: wire_value(value) for name, value in item.items()},
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.inventory.table_name, item)
 
 
 def inventory_balance_delta_action(
@@ -1513,16 +1495,7 @@ def _balance_condition(
 
 
 def put_scout_custody_action(item: Mapping[str, Any]) -> tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.inventory.table_name,
-            "Item": {name: wire_value(value) for name, value in item.items()},
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.inventory.table_name, item)
 
 
 def scout_custody_delta_action(

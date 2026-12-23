@@ -39,6 +39,7 @@ if TYPE_CHECKING:  # pragma: no cover
         get_logger,
         inventory_models,
         paginate_page,
+        put_new_item_action,
         require_profile_access,
         route_unit_event,
         sale_payment_models,
@@ -90,6 +91,7 @@ else:  # pragma: no cover
             get_logger,
             inventory_models,
             paginate_page,
+            put_new_item_action,
             require_profile_access,
             route_unit_event,
             sale_payment_models,
@@ -140,6 +142,7 @@ else:  # pragma: no cover
             get_logger,
             inventory_models,
             paginate_page,
+            put_new_item_action,
             require_profile_access,
             route_unit_event,
             sale_payment_models,
@@ -2594,15 +2597,8 @@ def _version_check(
 
 
 def _put_new_row(table_name: str, row: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": table_name,
-            "Item": show_and_sell_models.wire_item(row),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
+    return cast(
+        Tuple[str, Dict[str, Any]], put_new_item_action(table_name, row, encoder=show_and_sell_models.wire_item)
     )
 
 

@@ -42,6 +42,7 @@ MARKER_STATUS_IN_FLIGHT = "IN_FLIGHT"
 MARKER_STATUS_COMPLETED = "COMPLETED"
 
 MARKER_PUT_CONDITION: str = "attribute_not_exists(#pk)"
+NEW_ITEM_PUT_CONDITION: str = "attribute_not_exists(#pk) AND attribute_not_exists(#sk)"
 MARKER_GUARD_ATTRIBUTE: str = "pk"
 
 MARKER_PK_PREFIX = "IDEM"
@@ -199,6 +200,28 @@ def wire_value(value: Any) -> dict[str, Any]:
 
 def wire_key(key: Mapping[str, Any]) -> dict[str, Any]:
     return {name: wire_value(value) for name, value in key.items()}
+
+
+def _flat_wire_item(item: Mapping[str, Any]) -> dict[str, Any]:
+    return {name: wire_value(value) for name, value in item.items()}
+
+
+def put_new_item_action(
+    table_name: str,
+    item: Mapping[str, Any],
+    *,
+    encoder: Callable[[Mapping[str, Any]], dict[str, Any]] = _flat_wire_item,
+) -> tuple[str, dict[str, Any]]:
+    return (
+        "Put",
+        {
+            "TableName": table_name,
+            "Item": encoder(item),
+            "ConditionExpression": NEW_ITEM_PUT_CONDITION,
+            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
+            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+        },
+    )
 
 
 def build_marker_item(

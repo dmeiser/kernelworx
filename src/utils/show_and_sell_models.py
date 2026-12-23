@@ -25,7 +25,7 @@ from .inventory_models import (
 from .inventory_models import (
     normalize_moment as normalize_moment,
 )
-from .mutations import wire_key, wire_value
+from .mutations import put_new_item_action, wire_key, wire_value
 from .pagination import query_all_items
 from .unit_models import (
     MAX_CAMPAIGN_ID_LENGTH,
@@ -790,16 +790,7 @@ def slots_holding_signups(show_and_sell_id: str) -> List[Dict[str, Any]]:
 
 
 def put_show_and_sell_action(item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.show_and_sells.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.show_and_sells.table_name, item, encoder=wire_item)
 
 
 def wire_values(values: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1067,16 +1058,7 @@ def event_release_movement_action(
 
 
 def put_allocation_action(allocation: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.inventory.table_name,
-            "Item": wire_item(allocation),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.inventory.table_name, allocation, encoder=wire_item)
 
 
 def assignment_allocation_action(
@@ -1202,16 +1184,7 @@ def assignment_draft_action(
 
 
 def put_signup_action(*, item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.show_and_sells.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.show_and_sells.table_name, item, encoder=wire_item)
 
 
 def zero_slot_counter_action(
@@ -1318,16 +1291,7 @@ def move_commitment_action(
 
 
 def put_commitment_action(*, item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.unit_campaigns.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.unit_campaigns.table_name, item, encoder=wire_item)
 
 
 def bump_commitment_guard_action(
@@ -1596,16 +1560,7 @@ def build_commitment_guard_item(*, profile_id: Any, commitment_version: Any, now
 
 
 def put_slot_action(item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.show_and_sells.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.show_and_sells.table_name, item, encoder=wire_item)
 
 
 def update_slot_action(
@@ -2031,16 +1986,7 @@ def slot_signup_count_action(
 
 
 def put_commitment_guard_action(*, item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.unit_campaigns.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.unit_campaigns.table_name, item, encoder=wire_item)
 
 
 def signup_event_version_action(

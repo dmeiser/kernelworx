@@ -12,7 +12,7 @@ from boto3.dynamodb.conditions import Key
 from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
 from .ids import ensure_account_id
-from .mutations import wire_key, wire_value
+from .mutations import put_new_item_action, wire_key, wire_value
 from .pagination import query_all_items
 from .unit_models import MAX_CAMPAIGN_ID_LENGTH, MAX_ID_LENGTH, METADATA_SK, normalize_required_text
 
@@ -429,21 +429,7 @@ def reject_immutable_campaign_changes(changes: Any) -> None:
 
 Action = tuple[str, Dict[str, Any]]
 
-_ABSENT = "attribute_not_exists(#pk) AND attribute_not_exists(#sk)"
 _PRESENT = "attribute_exists(#pk) AND attribute_exists(#sk)"
-
-
-def _put(item: Dict[str, Any], *, condition: str) -> Action:
-    return (
-        "Put",
-        {
-            "TableName": tables.unit_campaigns.table_name,
-            "Item": {name: wire_value(value) for name, value in item.items()},
-            "ConditionExpression": condition,
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
 
 
 def _delete(
@@ -503,8 +489,8 @@ def _release_catalog(catalog_id: Any) -> Action:
 def create_campaign_actions(campaign: Dict[str, Any], pointer: Dict[str, Any]) -> List[Action]:
     claimed_campaign = {**campaign, "catalogClaimed": True}
     return [
-        _put(claimed_campaign, condition=_ABSENT),
-        _put(pointer, condition=_ABSENT),
+        put_new_item_action(tables.unit_campaigns.table_name, claimed_campaign),
+        put_new_item_action(tables.unit_campaigns.table_name, pointer),
         _guard_catalog(campaign["catalogId"]),
     ]
 
@@ -531,7 +517,7 @@ def delete_campaign_actions(campaign: Dict[str, Any]) -> List[Action]:
 
 
 def put_membership_action(membership: Dict[str, Any]) -> Action:
-    return _put(membership, condition=_ABSENT)
+    return put_new_item_action(tables.unit_campaigns.table_name, membership)
 
 
 def reactivate_membership_action(membership: Dict[str, Any], *, expected_version: int) -> Action:
@@ -649,7 +635,7 @@ def guard_claim_action(
             membership_version=1,
             now_iso=now_iso,
         )
-        return _put(item, condition=_ABSENT)
+        return put_new_item_action(tables.unit_campaigns.table_name, item)
     return (
         "Update",
         {

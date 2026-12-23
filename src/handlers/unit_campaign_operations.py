@@ -29,10 +29,10 @@ if TYPE_CHECKING:  # pragma: no cover
         ensure_catalog_id,
         get_logger,
         inventory_models,
-        marker_keys,
         paginate_page,
         require_profile_access,
         route_unit_event,
+        table_marker,
         tables,
         unit_auth,
         unit_campaign_models,
@@ -69,10 +69,10 @@ else:  # pragma: no cover
             ensure_catalog_id,
             get_logger,
             inventory_models,
-            marker_keys,
             paginate_page,
             require_profile_access,
             route_unit_event,
+            table_marker,
             tables,
             unit_auth,
             unit_campaign_models,
@@ -108,10 +108,10 @@ else:  # pragma: no cover
             ensure_catalog_id,
             get_logger,
             inventory_models,
-            marker_keys,
             paginate_page,
             require_profile_access,
             route_unit_event,
+            table_marker,
             tables,
             unit_auth,
             unit_campaign_models,
@@ -199,13 +199,8 @@ def membership_payload(
 
 
 def _campaign_marker(*, caller_id: str, operation: str, scope: str, idempotency_key: str) -> Any:
-    return marker_keys(
-        table_key="unit_campaigns",
-        table_name=tables.unit_campaigns.table_name,
-        actor_id=caller_id,
-        operation=operation,
-        scope=scope,
-        idempotency_key=idempotency_key,
+    return table_marker(
+        "unit_campaigns", caller_id=caller_id, operation=operation, scope=scope, idempotency_key=idempotency_key
     )
 
 
@@ -802,13 +797,8 @@ def _list_roster(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
 
 def _inventory_marker(*, caller_id: str, operation: str, scope: str, idempotency_key: str) -> Any:
-    return marker_keys(
-        table_key="inventory",
-        table_name=tables.inventory.table_name,
-        actor_id=caller_id,
-        operation=operation,
-        scope=scope,
-        idempotency_key=idempotency_key,
+    return table_marker(
+        "inventory", caller_id=caller_id, operation=operation, scope=scope, idempotency_key=idempotency_key
     )
 
 

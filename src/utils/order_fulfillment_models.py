@@ -13,7 +13,7 @@ from .inventory_models import (
     normalize_quantity,
     normalize_signed_delta,
 )
-from .mutations import wire_key, wire_value
+from .mutations import put_new_item_action, wire_key, wire_value
 from .order_keys import ORDER_ID_PREFIX, ORDER_SORT_KEY_ATTRIBUTE, build_order_sort_key, parse_order_id
 from .pagination import _call_with_retry, query_all_items, query_all_items_iter
 from .unit_models import MAX_CAMPAIGN_ID_LENGTH, MAX_ID_LENGTH, MAX_ORDER_ID_LENGTH, normalize_required_text
@@ -512,13 +512,4 @@ def order_fulfillment_update_action(
 
 
 def put_fulfillment_action(item: Mapping[str, Any]) -> tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.order_fulfillments.table_name,
-            "Item": {name: wire_value(value) for name, value in item.items()},
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.order_fulfillments.table_name, item)

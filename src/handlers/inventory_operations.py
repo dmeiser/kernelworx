@@ -35,13 +35,13 @@ if TYPE_CHECKING:  # pragma: no cover
         encode_keyset_cursor,
         get_logger,
         inventory_models,
-        marker_keys,
         order_fulfillment_models,
         paginate_keyset_page,
         paginate_page,
         parse_page_cursor,
         parse_page_limit,
         route_unit_event,
+        table_marker,
         tables,
         unit_campaign_models,
         unit_models,
@@ -78,13 +78,13 @@ else:  # pragma: no cover
             encode_keyset_cursor,
             get_logger,
             inventory_models,
-            marker_keys,
             order_fulfillment_models,
             paginate_keyset_page,
             paginate_page,
             parse_page_cursor,
             parse_page_limit,
             route_unit_event,
+            table_marker,
             tables,
             unit_campaign_models,
             unit_models,
@@ -120,13 +120,13 @@ else:  # pragma: no cover
             encode_keyset_cursor,
             get_logger,
             inventory_models,
-            marker_keys,
             order_fulfillment_models,
             paginate_keyset_page,
             paginate_page,
             parse_page_cursor,
             parse_page_limit,
             route_unit_event,
+            table_marker,
             tables,
             unit_campaign_models,
             unit_models,
@@ -921,13 +921,8 @@ def _scout_custody_balances(event: Dict[str, Any], caller_id: str) -> Dict[str, 
 
 
 def _order_fulfillment_marker(*, caller_id: str, operation: str, order_id: str, idempotency_key: str) -> Any:
-    return marker_keys(
-        table_key="order_fulfillments",
-        table_name=tables.order_fulfillments.table_name,
-        actor_id=caller_id,
-        operation=operation,
-        scope=order_id,
-        idempotency_key=idempotency_key,
+    return table_marker(
+        "order_fulfillments", caller_id=caller_id, operation=operation, scope=order_id, idempotency_key=idempotency_key
     )
 
 
@@ -1801,13 +1796,8 @@ def _scout_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[s
 
 
 def _show_and_sell_marker(*, caller_id: str, operation: str, scope: str, idempotency_key: str) -> Any:
-    return marker_keys(
-        table_key="show_and_sells",
-        table_name=tables.show_and_sells.table_name,
-        actor_id=caller_id,
-        operation=operation,
-        scope=scope,
-        idempotency_key=idempotency_key,
+    return table_marker(
+        "show_and_sells", caller_id=caller_id, operation=operation, scope=scope, idempotency_key=idempotency_key
     )
 
 
