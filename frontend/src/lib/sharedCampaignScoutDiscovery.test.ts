@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { print, type DocumentNode } from 'graphql';
 import {
-  discoverLegacyScouts,
-  foldLegacyScouts,
-  legacyDiscoveryReads,
-  type LegacyDiscoveryReads,
-  type LegacyScout,
-  type LegacyScoutRecord,
-} from './legacyScoutDiscovery';
+  discoverSharedCampaignScouts,
+  foldSharedCampaignScouts,
+  sharedCampaignDiscoveryReads,
+  type SharedCampaignDiscoveryReads,
+  type SharedCampaignScout,
+  type SharedCampaignScoutRecord,
+} from './sharedCampaignScoutDiscovery';
 import { LIST_MY_SHARES, LIST_MY_SHARES_SUMMARY } from './graphql';
 import { ReportLoadError } from './reportLoader';
 import { pagesOf, scriptedPages } from '../../tests/reportFixtures/legacyPages';
@@ -18,17 +18,17 @@ import {
 } from '../../tests/reportFixtures/legacyDatasets';
 
 function readsFor(
-  profileRows: readonly LegacyScoutRecord[],
-  shareRows: readonly LegacyScoutRecord[],
+  profileRows: readonly SharedCampaignScoutRecord[],
+  shareRows: readonly SharedCampaignScoutRecord[],
   pageSize = 2,
-): LegacyDiscoveryReads {
+): SharedCampaignDiscoveryReads {
   return {
     profilePage: scriptedPages(pagesOf(profileRows, pageSize)).fetch,
     shareRows: async () => shareRows,
   };
 }
 
-function scoutOf(scouts: readonly LegacyScout[], profileId: string): LegacyScout {
+function scoutOf(scouts: readonly SharedCampaignScout[], profileId: string): SharedCampaignScout {
   const scout = scouts.find((candidate) => candidate.profileId === profileId);
   if (!scout) throw new Error(`${profileId} is not in the report: ${scouts.map((s) => s.profileId).join(', ')}`);
   return scout;
@@ -36,7 +36,7 @@ function scoutOf(scouts: readonly LegacyScout[], profileId: string): LegacyScout
 
 describe('the owner half of discovery', () => {
   it('every owned profile is a scout the caller can read', async () => {
-    const result = await discoverLegacyScouts(readsFor(legacyProfileRows.slice(0, 1), []));
+    const result = await discoverSharedCampaignScouts(readsFor(legacyProfileRows.slice(0, 1), []));
     expect(result.scouts.map((scout) => scout.profileId)).toEqual(['PROFILE#ada']);
     expect(scoutOf(result.scouts, 'PROFILE#ada')).toMatchObject({
       isOwner: true,
@@ -48,25 +48,25 @@ describe('the owner half of discovery', () => {
   });
 
   it('every page of the owner read is walked, so no scout is missing from the unit', async () => {
-    const owned: LegacyScoutRecord[] = [
+    const owned: SharedCampaignScoutRecord[] = [
       ...legacyProfileRows,
       { profileId: 'PROFILE#gwen', ownerAccountId: 'ACCOUNT#caller', sellerName: 'Gwen Fifth', isOwner: true },
     ];
     const connection = scriptedPages(pagesOf(owned, 2));
-    const result = await discoverLegacyScouts({ profilePage: connection.fetch, shareRows: async () => [] });
+    const result = await discoverSharedCampaignScouts({ profilePage: connection.fetch, shareRows: async () => [] });
     expect(result.scouts).toHaveLength(3);
     expect(connection.asked).toEqual([null, 'token-1']);
   });
 
   it('the same profile twice in the owner read is a fault, not a scout counted twice', async () => {
     const doubled = [...legacyProfileRows, legacyProfileRows[0]];
-    await expect(discoverLegacyScouts(readsFor(doubled, []))).rejects.toBeInstanceOf(ReportLoadError);
+    await expect(discoverSharedCampaignScouts(readsFor(doubled, []))).rejects.toBeInstanceOf(ReportLoadError);
   });
 });
 
 describe('the share half of discovery', () => {
   it('a READ share is a scout the caller can read', async () => {
-    const result = await discoverLegacyScouts(readsFor([], legacyShareRows.slice(0, 1)));
+    const result = await discoverSharedCampaignScouts(readsFor([], legacyShareRows.slice(0, 1)));
     expect(scoutOf(result.scouts, 'PROFILE#beth')).toMatchObject({
       isOwner: false,
       permissions: ['READ'],
@@ -75,7 +75,7 @@ describe('the share half of discovery', () => {
   });
 
   it('a non-owner WRITE share grants READ, as the server share check reads it', async () => {
-    const result = await discoverLegacyScouts(readsFor([], legacyShareRows.slice(1, 2)));
+    const result = await discoverSharedCampaignScouts(readsFor([], legacyShareRows.slice(1, 2)));
     expect(scoutOf(result.scouts, 'PROFILE#cai')).toMatchObject({
       isOwner: false,
       permissions: ['WRITE'],
@@ -84,10 +84,10 @@ describe('the share half of discovery', () => {
   });
 
   it('a share row that answers no permission list grants nothing', async () => {
-    const bare: LegacyScoutRecord[] = [
+    const bare: SharedCampaignScoutRecord[] = [
       { profileId: 'PROFILE#bare', ownerAccountId: 'ACCOUNT#other', sellerName: 'Bare Share', isOwner: false },
     ];
-    const result = await discoverLegacyScouts(readsFor([], bare));
+    const result = await discoverSharedCampaignScouts(readsFor([], bare));
     expect(result.scouts).toEqual([]);
     expect(result.source.unreadable).toBe(1);
   });
@@ -96,7 +96,7 @@ describe('the share half of discovery', () => {
     const client = {
       query: async () => ({ data: { listMyProfiles: { profiles: [], nextToken: null } } }),
     };
-    const dataset = await discoverLegacyScouts(legacyDiscoveryReads(client as never));
+    const dataset = await discoverSharedCampaignScouts(sharedCampaignDiscoveryReads(client as never));
     expect(dataset.scouts).toEqual([]);
     expect(dataset.source).toEqual({ profileRows: 0, shareRows: 0, duplicateRows: 0, unreadable: 0 });
   });
@@ -109,11 +109,11 @@ describe('the share half of discovery', () => {
         return { data: { listMyProfiles: { profiles: legacyProfileRows, nextToken: null } } };
       },
     };
-    await expect(discoverLegacyScouts(legacyDiscoveryReads(client as never))).rejects.toThrow('the share read failed');
+    await expect(discoverSharedCampaignScouts(sharedCampaignDiscoveryReads(client as never))).rejects.toThrow('the share read failed');
   });
 
   it('a share that grants nothing contributes no scout, and says so', async () => {
-    const none: LegacyScoutRecord[] = [
+    const none: SharedCampaignScoutRecord[] = [
       {
         profileId: 'PROFILE#nil',
         ownerAccountId: 'ACCOUNT#other',
@@ -122,13 +122,13 @@ describe('the share half of discovery', () => {
         permissions: [],
       },
     ];
-    const result = await discoverLegacyScouts(readsFor([], none));
+    const result = await discoverSharedCampaignScouts(readsFor([], none));
     expect(result.scouts).toEqual([]);
     expect(result.source.unreadable).toBe(1);
   });
 
   it('a profile reached by both reads is one scout, and the fold names the overlap', async () => {
-    const result = await discoverLegacyScouts(readsFor(legacyProfileRows, legacyShareRows));
+    const result = await discoverSharedCampaignScouts(readsFor(legacyProfileRows, legacyShareRows));
     expect(result.scouts.map((scout) => scout.profileId)).toEqual([
       'PROFILE#ada',
       'PROFILE#dana',
@@ -140,13 +140,13 @@ describe('the share half of discovery', () => {
   });
 
   it('a share row that repeats inside `listMyShares` is folded too', () => {
-    const folded = foldLegacyScouts([], [...legacyShareRows, legacyShareRows[0]]);
+    const folded = foldSharedCampaignScouts([], [...legacyShareRows, legacyShareRows[0]]);
     expect(folded.scouts.filter((scout) => scout.profileId === 'PROFILE#beth')).toHaveLength(1);
     expect(folded.source.duplicateRows).toBe(1);
   });
 
   it('the fold keeps the unit metadata whichever read named it, and the owner flag from either', async () => {
-    const result = await discoverLegacyScouts(readsFor(legacyProfileRows, legacyShareRows));
+    const result = await discoverSharedCampaignScouts(readsFor(legacyProfileRows, legacyShareRows));
     expect(scoutOf(result.scouts, 'PROFILE#dana')).toMatchObject({ unitType: 'Pack', unitNumber: 42, isOwner: true });
     expect(scoutOf(result.scouts, 'PROFILE#ada')).toMatchObject({ unitType: null, unitNumber: null });
   });
@@ -154,23 +154,23 @@ describe('the share half of discovery', () => {
 
 describe('access that is not there', () => {
   it('a revoked share disappears: the scout is gone on the next discovery', async () => {
-    const before = await discoverLegacyScouts(readsFor([], legacyShareRows));
+    const before = await discoverSharedCampaignScouts(readsFor([], legacyShareRows));
     const afterRevocation = legacyShareRows.filter((row) => row.profileId !== 'PROFILE#erin');
-    const after = await discoverLegacyScouts(readsFor([], afterRevocation));
+    const after = await discoverSharedCampaignScouts(readsFor([], afterRevocation));
     expect(scoutOf(before.scouts, 'PROFILE#erin').canRead).toBe(true);
     expect(after.scouts.some((scout) => scout.profileId === 'PROFILE#erin')).toBe(false);
     expect(after.scouts).toHaveLength(3);
   });
 
   it('a cross-tenant caller discovers nothing, and the report is empty rather than wrong', async () => {
-    const result = await discoverLegacyScouts(readsFor([], []));
+    const result = await discoverSharedCampaignScouts(readsFor([], []));
     expect(result.scouts).toEqual([]);
     expect(result.source).toEqual({ profileRows: 0, shareRows: 0, duplicateRows: 0, unreadable: 0 });
   });
 
   it('a refused share read fails discovery instead of reporting the owned half of the unit', async () => {
     await expect(
-      discoverLegacyScouts({
+      discoverSharedCampaignScouts({
         profilePage: scriptedPages(pagesOf(legacyProfileRows, 2)).fetch,
         shareRows: async () => {
           throw Object.assign(new Error('FORBIDDEN'), { extensions: { code: 'FORBIDDEN' } });
@@ -186,7 +186,7 @@ describe('cancellation', () => {
     controller.abort();
     let sharesAsked = false;
     await expect(
-      discoverLegacyScouts(
+      discoverSharedCampaignScouts(
         {
           profilePage: scriptedPages(pagesOf(legacyProfileRows, 2)).fetch,
           shareRows: async () => {
@@ -217,8 +217,8 @@ describe('the shipped reads behind discovery', () => {
         };
       },
     };
-    const reads = legacyDiscoveryReads(client as never);
-    const dataset = await discoverLegacyScouts(reads);
+    const reads = sharedCampaignDiscoveryReads(client as never);
+    const dataset = await discoverSharedCampaignScouts(reads);
     expect(asked).toEqual(['ListMyProfiles', 'ListMySharesSummary']);
     expect(dataset.scouts.map((scout) => scout.profileId)).toEqual([
       'PROFILE#ada',
@@ -242,8 +242,8 @@ describe('the shipped reads behind discovery', () => {
         };
       },
     };
-    const failure = await discoverLegacyScouts(
-      legacyDiscoveryReads(client as never, { signal: controller.signal }),
+    const failure = await discoverSharedCampaignScouts(
+      sharedCampaignDiscoveryReads(client as never, { signal: controller.signal }),
     ).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(ReportLoadError);
     expect((failure as ReportLoadError).failure).toBe('aborted');
@@ -251,7 +251,7 @@ describe('the shipped reads behind discovery', () => {
   });
 
   it('keeps an empty seller name through the fold, because the read cannot answer an absent one', () => {
-    expect(foldLegacyScouts(legacyEmptyNameProfileRows, []).scouts[0].sellerName).toBe('');
+    expect(foldSharedCampaignScouts(legacyEmptyNameProfileRows, []).scouts[0].sellerName).toBe('');
   });
 
   it('refuses a load handed two different cancellations, instead of reporting a failed page', async () => {
@@ -264,7 +264,7 @@ describe('the shipped reads behind discovery', () => {
       }),
     };
     await expect(
-      discoverLegacyScouts(legacyDiscoveryReads(client as never, { signal: readsSignal.signal }), {
+      discoverSharedCampaignScouts(sharedCampaignDiscoveryReads(client as never, { signal: readsSignal.signal }), {
         signal: walkSignal.signal,
       }),
     ).rejects.toThrow('two cancellations');
@@ -274,7 +274,7 @@ describe('the shipped reads behind discovery', () => {
         data: { listMyProfiles: { profiles: legacyProfileRows, nextToken: null }, listMyShares: legacyShareRows },
       }),
     };
-    const ok = await discoverLegacyScouts(legacyDiscoveryReads(clientForRows as never, { signal: shared.signal }), {
+    const ok = await discoverSharedCampaignScouts(sharedCampaignDiscoveryReads(clientForRows as never, { signal: shared.signal }), {
       signal: shared.signal,
     });
     expect(ok.source.profileRows).toBe(legacyProfileRows.length);
@@ -289,7 +289,7 @@ describe('the shipped reads behind discovery', () => {
         return { data: { listMyProfiles: { profiles: [], nextToken: null }, listMyShares: [] } };
       },
     };
-    await discoverLegacyScouts(legacyDiscoveryReads(client as never, { signal: controller.signal }));
+    await discoverSharedCampaignScouts(sharedCampaignDiscoveryReads(client as never, { signal: controller.signal }));
     expect(contexts).toHaveLength(2);
     expect(
       contexts.every(
@@ -300,7 +300,7 @@ describe('the shipped reads behind discovery', () => {
 
   it('a `listMyProfiles` page that answers no row list fails visibly instead of ending the walk', async () => {
     const client = { query: async () => ({ data: { listMyProfiles: { nextToken: null } } }) };
-    await expect(discoverLegacyScouts(legacyDiscoveryReads(client as never))).rejects.toThrow(
+    await expect(discoverSharedCampaignScouts(sharedCampaignDiscoveryReads(client as never))).rejects.toThrow(
       'listMyProfiles read answered no profiles list',
     );
   });
@@ -317,7 +317,7 @@ describe('the shipped reads behind discovery', () => {
         return { data: { listMyProfiles: { profiles: [], nextToken: null }, listMyShares: [] } };
       },
     };
-    await discoverLegacyScouts(legacyDiscoveryReads(client as never));
+    await discoverSharedCampaignScouts(sharedCampaignDiscoveryReads(client as never));
     expect(capturedShareQuery).toBe(LIST_MY_SHARES_SUMMARY);
   });
 });

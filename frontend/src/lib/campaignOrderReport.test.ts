@@ -34,11 +34,11 @@ import {
   formatCampaignReportPhone,
 } from './campaignOrderReport';
 import {
-  legacyOrderFetcher,
-  normalizeLegacyOrder,
-  type LegacyOrder,
-  type LegacyOrderRow,
-} from './legacyReportLoader';
+  sharedCampaignOrderFetcher,
+  normalizeSharedCampaignOrder,
+  type SharedCampaignOrder,
+  type SharedCampaignOrderRow,
+} from './sharedCampaignReportLoader';
 import { loadReportDataset, ReportLoadError, type ReportPageFetcher } from './reportLoader';
 import { REPORT_NARROWING_GUIDANCE } from './reportModel';
 import { parseWorkbookRows, parseCsvText, everyFieldQuoted } from '../../tests/reportFixtures/artifactReaders';
@@ -59,14 +59,14 @@ import {
 import { failingConnection, scriptedPages } from '../../tests/reportFixtures/legacyPages';
 
 /** The fixture rows, loaded and normalized the way the page loads them. */
-function loadedOrders(rows: readonly LegacyOrderRow[] = reportsOrders): LegacyOrder[] {
-  return rows.map(normalizeLegacyOrder);
+function loadedOrders(rows: readonly SharedCampaignOrderRow[] = reportsOrders): SharedCampaignOrder[] {
+  return rows.map(normalizeSharedCampaignOrder);
 }
 
 describe('the campaign order dataset is complete', () => {
   it('walks every page of the campaign and keeps the read order', async () => {
-    const pages = scriptedPages<LegacyOrderRow>(reportsOrdersByPage);
-    const dataset = await loadReportDataset<LegacyOrderRow>(pages.fetch, {
+    const pages = scriptedPages<SharedCampaignOrderRow>(reportsOrdersByPage);
+    const dataset = await loadReportDataset<SharedCampaignOrderRow>(pages.fetch, {
       limit: 2,
       identity: (row) => String(row.orderId),
     });
@@ -77,9 +77,9 @@ describe('the campaign order dataset is complete', () => {
   });
 
   it('refuses to build a report from a page that failed', async () => {
-    const failing = failingConnection<LegacyOrderRow>('FORBIDDEN');
+    const failing = failingConnection<SharedCampaignOrderRow>('FORBIDDEN');
     await expect(
-      loadReportDataset<LegacyOrderRow>(failing.fetch as ReportPageFetcher<LegacyOrderRow>, {
+      loadReportDataset<SharedCampaignOrderRow>(failing.fetch as ReportPageFetcher<SharedCampaignOrderRow>, {
         limit: 2,
         retry: { attempts: 1, baseDelayMs: 0 },
       }),
@@ -87,16 +87,16 @@ describe('the campaign order dataset is complete', () => {
   });
 
   it('refuses an Order row that cannot be a report row', () => {
-    const broken: LegacyOrderRow = { ...reportsOrders[0], lineItems: null };
-    expect(() => normalizeLegacyOrder(broken)).toThrow(/line items/);
+    const broken: SharedCampaignOrderRow = { ...reportsOrders[0], lineItems: null };
+    expect(() => normalizeSharedCampaignOrder(broken)).toThrow(/line items/);
   });
 
   it('refuses a page that hands back a row it already answered', async () => {
     // The same Order twice would double its quantities and its sales in every total.
     const duplicated = [[reportsOrders[0]], [reportsOrders[0], reportsOrders[1]], []];
-    const pages = scriptedPages<LegacyOrderRow>(duplicated);
+    const pages = scriptedPages<SharedCampaignOrderRow>(duplicated);
     await expect(
-      loadReportDataset<LegacyOrderRow>(pages.fetch, { limit: 2, identity: (row) => String(row.orderId) }),
+      loadReportDataset<SharedCampaignOrderRow>(pages.fetch, { limit: 2, identity: (row) => String(row.orderId) }),
     ).rejects.toBeInstanceOf(ReportLoadError);
   });
 
@@ -109,7 +109,7 @@ describe('the campaign order dataset is complete', () => {
         return { data: { listOrdersByCampaign: { orders: [], nextToken: null } } };
       },
     } as never;
-    await legacyOrderFetcher(client, reportsCampaignId)(null, 50);
+    await sharedCampaignOrderFetcher(client, reportsCampaignId)(null, 50);
     expect(asked).toEqual(['ListOrdersByCampaign']);
   });
 });
@@ -196,7 +196,7 @@ describe('the table both surfaces read', () => {
 
 describe('the text a volunteer typed cannot become a formula', () => {
   it('doubles an embedded quote and neutralizes a triggering product name in the header', () => {
-    const quoted = normalizeLegacyOrder({
+    const quoted = normalizeSharedCampaignOrder({
       ...reportsOrders[0],
       orderId: 'ORDER#quotes',
       customerName: 'Robert "Bob" Smith',
@@ -212,14 +212,14 @@ describe('the text a volunteer typed cannot become a formula', () => {
   });
 
   it('gives every product of the campaign one column, in sorted order', () => {
-    const second = normalizeLegacyOrder({
+    const second = normalizeSharedCampaignOrder({
       ...reportsOrders[1],
       orderId: 'ORDER#zesty',
       customerName: 'Zed Holt',
       lineItems: [{ productId: 'PRODUCT#zesty', productName: 'Zesty Corn', quantity: 1, pricePerUnit: 6.0, subtotal: 6.0 }],
       totalAmount: 6.0,
     });
-    const table = campaignOrderTable([normalizeLegacyOrder(reportsOrders[0]), second], reportsCampaignUrlId);
+    const table = campaignOrderTable([normalizeSharedCampaignOrder(reportsOrders[0]), second], reportsCampaignUrlId);
     expect(table.productNames).toEqual(['Café Caramel', 'Kettle Corn', 'Zesty Corn']);
     // The order that sold none of Zesty Corn still carries that column, empty.
     expect(table.rows[0][table.productNames.indexOf('Zesty Corn') + 3]).toBe('');
@@ -229,9 +229,9 @@ describe('the text a volunteer typed cannot become a formula', () => {
 describe('no browser reporting code calls a server report endpoint', () => {
   const sources = [
     'campaignOrderReport.ts',
-    'legacyReportLoader.ts',
-    'legacyReportTables.ts',
-    'legacyScoutDiscovery.ts',
+    'sharedCampaignReportLoader.ts',
+    'sharedCampaignReportTables.ts',
+    'sharedCampaignScoutDiscovery.ts',
     'reportLoader.ts',
     'reportExport.ts',
   ];
@@ -302,7 +302,7 @@ afterEach(() => {
 
 describe('dataset budget on the legacy serializers', () => {
   it('refuses CSV and workbook serialization for an oversize order set', async () => {
-    const one = normalizeLegacyOrder(reportsOrders[0]);
+    const one = normalizeSharedCampaignOrder(reportsOrders[0]);
     const oversized = Array.from({ length: 6_000 }, () => one);
 
     expect(() => campaignOrderCsvText(oversized, reportsCampaignUrlId)).toThrow(REPORT_NARROWING_GUIDANCE);

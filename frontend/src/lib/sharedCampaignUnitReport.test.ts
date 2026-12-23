@@ -9,9 +9,9 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { loadLegacyUnitReport, legacyScopeOfCampaign } from './legacyUnitReport';
-import { LegacyAccessRevokedError } from './legacyReportLoader';
-import { legacyDollars } from './legacyUnitSummary';
+import { loadSharedCampaignUnitReport, sharedCampaignScopeOfCampaign } from './sharedCampaignUnitReport';
+import { SharedCampaignAccessRevokedError } from './sharedCampaignReportLoader';
+import { sharedCampaignDollars } from './sharedCampaignUnitSummary';
 import {
   legacyAnswer,
   legacyCampaignsByProfile,
@@ -95,13 +95,13 @@ function fixtureClient(overrides: {
   return { client, asked };
 }
 
-describe('loadLegacyUnitReport', () => {
+describe('loadSharedCampaignUnitReport', () => {
   it('assembles the endpoint answer from discovery, scoped campaigns, and orders', async () => {
     const { client, asked } = fixtureClient();
-    const { summary, sellerTable, orderTable } = await loadLegacyUnitReport(client, legacyScope);
+    const { summary, sellerTable, orderTable } = await loadSharedCampaignUnitReport(client, legacyScope);
 
     expect(summary.sellers.map((s) => s.profileId)).toEqual(legacyAnswer.sellers.map((s) => s.profileId));
-    expect(legacyDollars(summary.totalSalesCents)).toBe(legacyAnswer.totalSales);
+    expect(sharedCampaignDollars(summary.totalSalesCents)).toBe(legacyAnswer.totalSales);
     expect(summary.totalOrders).toBe(legacyAnswer.totalOrders);
     // The duplicate Dana share is one Scout, and revoked/cross-tenant Faye is never read.
     expect(asked.filter((a) => a.operation === 'ListCampaignsByProfile' && a.profileId === 'PROFILE#dana').length).toBe(1);
@@ -129,12 +129,12 @@ describe('loadLegacyUnitReport', () => {
         return originalQuery(request);
       },
     } as never;
-    await expect(loadLegacyUnitReport(revokingClient, legacyScope)).rejects.toBeInstanceOf(LegacyAccessRevokedError);
+    await expect(loadSharedCampaignUnitReport(revokingClient, legacyScope)).rejects.toBeInstanceOf(SharedCampaignAccessRevokedError);
   });
 
   it('keeps only active-or-inactive campaigns inside the selected unit and catalog scope', async () => {
     const { client } = fixtureClient();
-    const { summary } = await loadLegacyUnitReport(client, legacyScope);
+    const { summary } = await loadSharedCampaignUnitReport(client, legacyScope);
     // Ada's spring campaign and Erin's Troop 7 campaign are outside Pack 42's Popcorn Sale.
     const ada = summary.sellers.find((seller) => seller.profileId === 'PROFILE#ada');
     expect(ada?.orders.map((order) => order.orderId)).toEqual(['ORDER#ada-1', 'ORDER#ada-2']);
@@ -167,7 +167,7 @@ describe('loadLegacyUnitReport', () => {
         // and Beth's campaign read answers the deployed empty-page denial shape.
         midWalkDenied(operationNameOf(request.query), request.variables?.profileId, revoked) ?? originalQuery(request),
     } as never;
-    await expect(loadLegacyUnitReport(midWalkRevokedClient, legacyScope)).rejects.toBeInstanceOf(LegacyAccessRevokedError);
+    await expect(loadSharedCampaignUnitReport(midWalkRevokedClient, legacyScope)).rejects.toBeInstanceOf(SharedCampaignAccessRevokedError);
   });
 
   it('fails closed through getCampaign even when the eventually consistent listMyShares index still lists the share', async () => {
@@ -179,13 +179,13 @@ describe('loadLegacyUnitReport', () => {
         return originalQuery(request);
       },
     } as never;
-    await expect(loadLegacyUnitReport(laggingIndexClient, legacyScope)).rejects.toBeInstanceOf(LegacyAccessRevokedError);
+    await expect(loadSharedCampaignUnitReport(laggingIndexClient, legacyScope)).rejects.toBeInstanceOf(SharedCampaignAccessRevokedError);
   });
 
   it('reports one cumulative progress count across discovery, campaign, and order phases', async () => {
     const { client } = fixtureClient();
     const progress: { pages: number; rows: number }[] = [];
-    await loadLegacyUnitReport(client, legacyScope, { onProgress: (next) => progress.push(next) });
+    await loadSharedCampaignUnitReport(client, legacyScope, { onProgress: (next) => progress.push(next) });
     expect(progress.length).toBeGreaterThan(1);
     const pages = progress.map((entry) => entry.pages);
     expect(pages).toEqual([...pages].sort((a, b) => a - b));
@@ -194,7 +194,7 @@ describe('loadLegacyUnitReport', () => {
 
   it('maps a shared campaign to the exact legacy scope', () => {
     expect(
-      legacyScopeOfCampaign({
+      sharedCampaignScopeOfCampaign({
         unitType: 'Pack',
         unitNumber: 42,
         city: 'Springfield',

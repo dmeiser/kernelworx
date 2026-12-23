@@ -27,7 +27,7 @@ import {
   withIdempotency,
 } from '../lib/showSell';
 import { buildInvite, downloadInvite, inviteFileName } from '../lib/reportIcs';
-import { legacyConnectionFetcher } from '../lib/legacyConnection';
+import { tokenConnectionFetcher } from '../lib/tokenConnection';
 import { loadReportDataset } from '../lib/reportLoader';
 import {
   createWriteIntent,
@@ -98,7 +98,7 @@ function drainScoutCampaignJoins(
   nextToken: string,
   signal: AbortSignal,
 ): Promise<ScoutCampaignJoin[]> {
-  const fetchPage = legacyConnectionFetcher<ScoutCampaignJoin>({
+  const fetchPage = tokenConnectionFetcher<ScoutCampaignJoin>({
     client,
     query: LIST_SCOUT_CAMPAIGN_JOINS,
     rootField: 'listCampaignsByProfile',

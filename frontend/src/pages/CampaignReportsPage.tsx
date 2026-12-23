@@ -37,23 +37,23 @@ import { centsLabel } from '../lib/finalization';
 import { downloadBlob } from '../lib/reportExport';
 import {
   averageSalesPerSeller,
-  legacyProductNames,
-  legacyScopeLabel,
-  legacyTopSellers,
+  sharedCampaignProductNames,
+  sharedCampaignScopeLabel,
+  sharedCampaignTopSellers,
   sellerItemCount,
   sellerShareOfTotal,
-  type LegacyUnitSummary,
-} from '../lib/legacyUnitSummary';
+  type SharedCampaignUnitSummary,
+} from '../lib/sharedCampaignUnitSummary';
 import {
-  legacyRenderedTable,
-  legacyReportTableDimensions,
-  writeLegacyWorkbook,
-  type LegacyCell,
-  type LegacyReportTable,
-} from '../lib/legacyReportTables';
+  sharedCampaignRenderedTable,
+  sharedCampaignReportTableDimensions,
+  writeSharedCampaignWorkbook,
+  type SharedCampaignReportCell,
+  type SharedCampaignReportTable,
+} from '../lib/sharedCampaignReportTables';
 import { measureReportDimensions, reportBudgetMessage, ReportBudgetError } from '../lib/reportModel';
 import { OversizeNotice } from '../components/ReportTable';
-import { loadLegacyUnitReport, legacyScopeOfCampaign, type LegacyUnitReport } from '../lib/legacyUnitReport';
+import { loadSharedCampaignUnitReport, sharedCampaignScopeOfCampaign, type SharedCampaignUnitReport } from '../lib/sharedCampaignUnitReport';
 import type { GqlSharedCampaign } from '../types';
 
 type ReportView = 'summary' | 'detailed' | 'unit';
@@ -187,7 +187,7 @@ const CampaignDetails: React.FC<{ campaign: GqlSharedCampaign }> = ({ campaign }
   </Paper>
 );
 
-const ReportSummaryChips: React.FC<{ summary: LegacyUnitSummary }> = ({ summary }) => (
+const ReportSummaryChips: React.FC<{ summary: SharedCampaignUnitSummary }> = ({ summary }) => (
   <Stack direction="row" spacing={2} flexWrap="wrap">
     <Chip label={`${summary.sellers.length} Sellers`} color="primary" variant="outlined" />
     <Chip label={`${summary.totalOrders} Orders`} color="secondary" variant="outlined" />
@@ -240,14 +240,14 @@ const screenColumnAlign = (index: number, columnCount: number, leadingColumns: n
   return index === columnCount - 1 ? 'right' : 'center';
 };
 
-const screenCellText = (cell: LegacyCell, isMoney: boolean): React.ReactNode =>
+const screenCellText = (cell: SharedCampaignReportCell, isMoney: boolean): React.ReactNode =>
   isMoney && typeof cell === 'number' ? formatCurrency(cell) : cell;
 
-const LegacyScreenMatrix: React.FC<{ table: LegacyReportTable; leadingColumns: number }> = ({
+const LegacyScreenMatrix: React.FC<{ table: SharedCampaignReportTable; leadingColumns: number }> = ({
   table,
   leadingColumns,
 }) => {
-  const screen = legacyRenderedTable(table, 'screen');
+  const screen = sharedCampaignRenderedTable(table, 'screen');
   const columnCount = screen.header.length;
   return (
     <TableContainer sx={{ overflowX: 'auto' }}>
@@ -294,10 +294,10 @@ const LegacyScreenMatrix: React.FC<{ table: LegacyReportTable; leadingColumns: n
 };
 
 const SellerReportSection: React.FC<{
-  table: LegacyReportTable;
+  table: SharedCampaignReportTable;
   onExport: () => void;
 }> = ({ table, onExport }) => {
-  const budget = measureReportDimensions(legacyReportTableDimensions(table));
+  const budget = measureReportDimensions(sharedCampaignReportTableDimensions(table));
   return (
     <ReportSectionFrame title="Seller Report" onExport={onExport}>
       {budget.exceeded ? (
@@ -310,10 +310,10 @@ const SellerReportSection: React.FC<{
 };
 
 const OrderDetailsSection: React.FC<{
-  table: LegacyReportTable;
+  table: SharedCampaignReportTable;
   onExport: () => void;
 }> = ({ table, onExport }) => {
-  const budget = measureReportDimensions(legacyReportTableDimensions(table));
+  const budget = measureReportDimensions(sharedCampaignReportTableDimensions(table));
   return (
     <ReportSectionFrame title="All Orders" onExport={onExport}>
       {budget.exceeded ? (
@@ -325,7 +325,7 @@ const OrderDetailsSection: React.FC<{
   );
 };
 
-const UnitSummarySection: React.FC<{ summary: LegacyUnitSummary }> = ({ summary }) => (
+const UnitSummarySection: React.FC<{ summary: SharedCampaignUnitSummary }> = ({ summary }) => (
   <Paper sx={{ p: 3 }}>
     <Stack spacing={3}>
       <Typography variant="h6">Unit Overview</Typography>
@@ -380,7 +380,7 @@ const UnitSummarySection: React.FC<{ summary: LegacyUnitSummary }> = ({ summary 
             </TableRow>
           </TableHead>
           <TableBody>
-            {legacyTopSellers(summary).map((seller, idx) => (
+            {sharedCampaignTopSellers(summary).map((seller, idx) => (
               <TableRow key={seller.profileId}>
                 <TableCell>{idx + 1}</TableCell>
                 <TableCell>{seller.sellerName}</TableCell>
@@ -536,17 +536,17 @@ const useSharedCampaignSelection = () => {
   };
 };
 
-type LoadedReportState = { scopeKey: string; report?: LegacyUnitReport };
+type LoadedReportState = { scopeKey: string; report?: SharedCampaignUnitReport };
 
-type LegacyUnitReportScope = Parameters<typeof loadLegacyUnitReport>[1];
+type SharedCampaignUnitReportScope = Parameters<typeof loadSharedCampaignUnitReport>[1];
 
-const scopeFromKey = (scopeKey: string): LegacyUnitReportScope | undefined =>
-  scopeKey ? (JSON.parse(scopeKey) as LegacyUnitReportScope) : undefined;
+const scopeFromKey = (scopeKey: string): SharedCampaignUnitReportScope | undefined =>
+  scopeKey ? (JSON.parse(scopeKey) as SharedCampaignUnitReportScope) : undefined;
 
 /** Run one scope's browser load and publish only if it was not superseded or aborted. */
 const runUnitReportLoad = async (
   client: ReturnType<typeof useApolloClient>,
-  scope: LegacyUnitReportScope,
+  scope: SharedCampaignUnitReportScope,
   scopeKey: string,
   controller: AbortController,
   setLoadedState: (state: LoadedReportState) => void,
@@ -554,7 +554,7 @@ const runUnitReportLoad = async (
   setError: (error: Error | null) => void,
 ): Promise<void> => {
   try {
-    const next = await loadLegacyUnitReport(client, scope, { signal: controller.signal });
+    const next = await loadSharedCampaignUnitReport(client, scope, { signal: controller.signal });
     if (!controller.signal.aborted) setLoadedState({ scopeKey, report: next });
   } catch (cause) {
     failUnitReportLoad(cause, controller.signal, scopeKey, setLoadedState, setError);
@@ -577,7 +577,7 @@ const failUnitReportLoad = (
 
 const useUnitReport = (selectedCampaign: GqlSharedCampaign | undefined, canGenerateReport: boolean) => {
   const client = useApolloClient();
-  const scopeKey = selectedCampaign ? JSON.stringify(legacyScopeOfCampaign(selectedCampaign)) : '';
+  const scopeKey = selectedCampaign ? JSON.stringify(sharedCampaignScopeOfCampaign(selectedCampaign)) : '';
   const scope = useMemo(() => scopeFromKey(scopeKey), [scopeKey]);
   // Tag the result with the scope it was assembled for: a campaign switch hides
   // the previous unit's report (and export buttons) while the new scope loads,
@@ -615,8 +615,8 @@ const createGenerateHandler = (canGenerate: boolean, refetch: () => void) => {
 };
 
 /** Write one assembled legacy workbook to the browser as a download. */
-const downloadLegacyTable = async (table: Parameters<typeof writeLegacyWorkbook>[0]) => {
-  const bytes = await writeLegacyWorkbook(table);
+const downloadSharedCampaignTable = async (table: Parameters<typeof writeSharedCampaignWorkbook>[0]) => {
+  const bytes = await writeSharedCampaignWorkbook(table);
   downloadBlob(
     new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
     table.fileName,
@@ -637,20 +637,20 @@ const reportDownloadFailure = (err: unknown, label: string, showSnackbar: (messa
 };
 
 const createExportSellerHandler = async (
-  loaded: LegacyUnitReport | undefined,
+  loaded: SharedCampaignUnitReport | undefined,
   showSnackbar: (message: string) => void,
 ) => {
-  if (!loaded || !legacyProductNames(loaded.summary).length) return;
+  if (!loaded || !sharedCampaignProductNames(loaded.summary).length) return;
   try {
-    await downloadLegacyTable(loaded.sellerTable);
+    await downloadSharedCampaignTable(loaded.sellerTable);
   } catch (err) {
     reportDownloadFailure(err, 'seller report', showSnackbar);
   }
 };
 
-const createExportOrderHandler = async (loaded: LegacyUnitReport, showSnackbar: (message: string) => void) => {
+const createExportOrderHandler = async (loaded: SharedCampaignUnitReport, showSnackbar: (message: string) => void) => {
   try {
-    await downloadLegacyTable(loaded.orderTable);
+    await downloadSharedCampaignTable(loaded.orderTable);
   } catch (err) {
     reportDownloadFailure(err, 'order details', showSnackbar);
   }
@@ -664,7 +664,7 @@ const useReportActions = ({
 }: {
   canGenerateReport: boolean;
   refetch: () => void;
-  loaded: LegacyUnitReport | undefined;
+  loaded: SharedCampaignUnitReport | undefined;
   showSnackbar: (message: string) => void;
 }) => {
   const handleGenerateReport = useCallback(
@@ -677,7 +677,7 @@ const useReportActions = ({
   }, [loaded, showSnackbar]);
 
   const handleExportOrderDetails = useCallback(() => {
-    if (!loaded || !legacyProductNames(loaded.summary).length || !loaded.orderTable.rows.length) return;
+    if (!loaded || !sharedCampaignProductNames(loaded.summary).length || !loaded.orderTable.rows.length) return;
     void createExportOrderHandler(loaded, showSnackbar);
   }, [loaded, showSnackbar]);
 
@@ -689,7 +689,7 @@ const useReportActions = ({
 };
 
 const ReportPanels: React.FC<{
-  report?: LegacyUnitReport;
+  report?: SharedCampaignUnitReport;
   reportView: ReportView;
   onChangeView: (view: ReportView) => void;
   onExportSellerReport: () => void;
@@ -719,13 +719,13 @@ const ReportPanels: React.FC<{
 };
 
 const ReportHeaderCard: React.FC<{
-  summary: LegacyUnitSummary;
+  summary: SharedCampaignUnitSummary;
   hasSellers: boolean;
 }> = ({ summary, hasSellers }) => (
   <Paper sx={{ p: 3 }}>
     <Stack spacing={2}>
       <Typography variant="h5" sx={{ wordBreak: 'break-word' }}>
-        {legacyScopeLabel(summary)}
+        {sharedCampaignScopeLabel(summary)}
       </Typography>
       <ReportSummaryChips summary={summary} />
       {!hasSellers && (
@@ -739,9 +739,9 @@ const ReportHeaderCard: React.FC<{
 );
 
 const ReportViewContent: React.FC<{
-  summary: LegacyUnitSummary;
-  sellerTable: LegacyReportTable;
-  orderTable: LegacyReportTable;
+  summary: SharedCampaignUnitSummary;
+  sellerTable: SharedCampaignReportTable;
+  orderTable: SharedCampaignReportTable;
   reportView: ReportView;
   onChangeView: (view: ReportView) => void;
   onExportSellerReport: () => void;

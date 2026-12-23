@@ -7,24 +7,24 @@ import { ApolloClient, ApolloLink, InMemoryCache, Observable } from '@apollo/cli
 import { ApolloProvider } from '@apollo/client/react';
 import { CampaignReportsPage } from '../src/pages/CampaignReportsPage';
 import { formatCurrency } from '../src/lib/api-utils';
-import * as legacyTables from '../src/lib/legacyReportTables';
-import * as legacySummary from '../src/lib/legacyUnitSummary';
+import * as legacyTables from '../src/lib/sharedCampaignReportTables';
+import * as legacySummary from '../src/lib/sharedCampaignUnitSummary';
 
-vi.mock('../src/lib/legacyReportTables', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/legacyReportTables')>();
+vi.mock('../src/lib/sharedCampaignReportTables', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/sharedCampaignReportTables')>();
   return {
     ...actual,
-    legacyRenderedTable: vi.fn(actual.legacyRenderedTable),
+    sharedCampaignRenderedTable: vi.fn(actual.sharedCampaignRenderedTable),
   };
 });
 
-vi.mock('../src/lib/legacyUnitSummary', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/legacyUnitSummary')>();
+vi.mock('../src/lib/sharedCampaignUnitSummary', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/sharedCampaignUnitSummary')>();
   return {
     ...actual,
     averageSalesPerSeller: vi.fn(actual.averageSalesPerSeller),
-    legacyScopeLabel: vi.fn(actual.legacyScopeLabel),
-    legacyTopSellers: vi.fn(actual.legacyTopSellers),
+    sharedCampaignScopeLabel: vi.fn(actual.sharedCampaignScopeLabel),
+    sharedCampaignTopSellers: vi.fn(actual.sharedCampaignTopSellers),
     sellerItemCount: vi.fn(actual.sellerItemCount),
     sellerShareOfTotal: vi.fn(actual.sellerShareOfTotal),
   };
@@ -185,7 +185,7 @@ async function renderGeneratedReport(user: ReturnType<typeof userEvent.setup>) {
 }
 
 function screenResultsForTables() {
-  const mocked = vi.mocked(legacyTables.legacyRenderedTable);
+  const mocked = vi.mocked(legacyTables.sharedCampaignRenderedTable);
   return mocked.mock.calls
     .map(([, surface], index) => ({ surface, result: mocked.mock.results[index]?.value }))
     .filter((entry) => entry.surface === 'screen')
@@ -204,7 +204,7 @@ describe('CampaignReportsPage shared legacy report helpers', () => {
     vi.clearAllMocks();
   });
 
-  test('Unit Summary renders from LegacyUnitReport through the shared summary helpers', async () => {
+  test('Unit Summary renders from SharedCampaignUnitReport through the shared summary helpers', async () => {
     const user = userEvent.setup();
     await renderGeneratedReport(user);
 
@@ -212,9 +212,9 @@ describe('CampaignReportsPage shared legacy report helpers', () => {
     const summary = vi.mocked(legacySummary.averageSalesPerSeller).mock.calls[0][0];
     expect(summary.totalSalesCents).toBe(4468);
 
-    const title = screen.getByText(legacySummary.legacyScopeLabel(summary));
+    const title = screen.getByText(legacySummary.sharedCampaignScopeLabel(summary));
     expect(title).toHaveTextContent('Troop 101 - Fall Fundraiser 2025');
-    expect(vi.mocked(legacySummary.legacyScopeLabel)).toHaveBeenCalledWith(summary);
+    expect(vi.mocked(legacySummary.sharedCampaignScopeLabel)).toHaveBeenCalledWith(summary);
     expect(screen.getByText('$44.68 Total Sales')).toBeInTheDocument();
 
     const expectedTiles: [string, string][] = [
@@ -228,7 +228,7 @@ describe('CampaignReportsPage shared legacy report helpers', () => {
       expect(screen.getByText(label).nextElementSibling).toHaveTextContent(value);
     }
 
-    expect(vi.mocked(legacySummary.legacyTopSellers)).toHaveBeenCalledWith(summary);
+    expect(vi.mocked(legacySummary.sharedCampaignTopSellers)).toHaveBeenCalledWith(summary);
     expect(vi.mocked(legacySummary.sellerItemCount)).toHaveBeenCalled();
     expect(vi.mocked(legacySummary.sellerShareOfTotal)).toHaveBeenCalled();
     const topSellers = screen.getByText('Top Sellers').parentElement as HTMLElement;
@@ -241,7 +241,7 @@ describe('CampaignReportsPage shared legacy report helpers', () => {
     ]);
   });
 
-  test('Seller Report and Order Details render the shared legacyRenderedTable screen surface', async () => {
+  test('Seller Report and Order Details render the shared sharedCampaignRenderedTable screen surface', async () => {
     const user = userEvent.setup();
     await renderGeneratedReport(user);
 
