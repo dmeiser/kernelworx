@@ -73,6 +73,7 @@ export function reportPrintHtml(
   assertReportWithinBudget({ header: envelope.header, tables: sections }, 'print');
   return [
     '<!doctype html><html lang="en"><head><meta charset="utf-8">',
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">`,
     `<title>${escapeHtml(title)}</title>`,
     '<style>body{font:12pt/1.4 system-ui;margin:1cm}h1{font-size:16pt;margin:0 0 .2cm}h2{font-size:13pt;margin:.6cm 0 .2cm}',
     'header ul{margin:0;padding-left:1.2cm;color:#444}table{border-collapse:collapse;width:100%}',

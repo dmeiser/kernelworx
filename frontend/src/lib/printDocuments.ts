@@ -76,6 +76,7 @@ function documentHead(title: string): string {
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <title>${escapeText(title)}</title>
 <style>${sheetStyles()}</style>
 </head>`;
@@ -286,6 +287,7 @@ export class PrintDocumentError extends Error {
 
 function printFrame(): HTMLIFrameElement {
   const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-same-origin allow-modals');
   frame.setAttribute('aria-hidden', 'true');
   frame.setAttribute('title', 'Print document');
   frame.style.position = 'fixed';
