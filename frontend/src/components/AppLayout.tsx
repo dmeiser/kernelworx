@@ -433,7 +433,7 @@ function watchJoinCaches(client: ApolloClient, ids: readonly string[], onChange:
   return ids.map((profileId) =>
     client.cache.watch({
       query: LIST_SCOUT_CAMPAIGN_JOINS,
-      variables: { profileId, limit: 100 },
+      variables: { profileId },
       optimistic: false,
       callback: onChange,
     }),
@@ -618,32 +618,39 @@ function useScoutNavigation(): ScoutNavigation {
     () => (identitySettled ? allReportableProfileIds(own, shared) : []),
     [identitySettled, own, shared],
   );
-  const [joinsByProfile, setJoinsByProfile] = React.useState<Record<string, JoinEntry>>({});
+  const [loadedBatch, setLoadedBatch] = React.useState<{ key: string; joins: Record<string, JoinEntry> }>({
+    key: '',
+    joins: {},
+  });
   const refreshVersion = useJoinsRefreshVersion(client, profileIdsKey);
+  const batchKey = JSON.stringify([profileIds, refreshVersion]);
   React.useEffect(() => {
     const ids = JSON.parse(profileIdsKey) as string[];
     if (ids.length === 0) {
-      setJoinsByProfile((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      setLoadedBatch((prev) => (prev.key === batchKey ? prev : { key: batchKey, joins: {} }));
       return undefined;
     }
     const controller = new AbortController();
     let active = true;
     void loadAllProfileJoins(client, ids, controller.signal)
       .then((nextJoins) => {
-        if (active) setJoinsByProfile(nextJoins);
+        if (active) setLoadedBatch({ key: batchKey, joins: nextJoins });
       })
       .catch(() => undefined);
     return () => {
       active = false;
       controller.abort();
     };
-  }, [client, profileIdsKey, refreshVersion]);
+  }, [client, profileIdsKey, batchKey]);
+  const refreshing = profileIds.length > 0 && loadedBatch.key !== batchKey;
+  const joinsByProfile = loadedBatch.joins;
   const groups = React.useMemo(() => collectJoinedGroups(profileIds, joinsByProfile), [profileIds, joinsByProfile]);
   return {
     scoutSignupsItems: identitySettled ? toSignupsNavItems(groups) : [],
-    scoutReportPath: identitySettled
-      ? resolveScoutReportPath(reportProfileIds, profileIds, joinsByProfile, groups, identityComplete)
-      : null,
+    scoutReportPath:
+      identitySettled && !refreshing
+        ? resolveScoutReportPath(reportProfileIds, profileIds, joinsByProfile, groups, identityComplete)
+        : null,
   };
 }
 

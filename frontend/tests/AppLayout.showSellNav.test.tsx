@@ -642,9 +642,24 @@ describe('AppLayout Show & Sell navigation', () => {
       ListMySharesSummary: { data: { listMyShares: [] } },
     });
 
+    const producerRows: Record<string, unknown[]> = {};
+    const handleProducerJoins = (operation: ApolloLink.Operation): Observable<ApolloLink.Result> => {
+      const profileId = String(operation.variables.profileId);
+      return immediate({
+        data: {
+          listCampaignsByProfile: {
+            __typename: 'CampaignConnection',
+            campaigns: producerRows[profileId] ?? [],
+            nextToken: null,
+          },
+        },
+      });
+    };
     const link = new ApolloLink((operation) => {
       const name = operation.operationName ?? '';
-      if (name === 'ListScoutCampaignJoins') return handleJoins(operation);
+      if (name === 'ListScoutCampaignJoins') {
+        return operation.variables.limit === undefined ? handleProducerJoins(operation) : handleJoins(operation);
+      }
       const response = staticResponses()[name];
       if (response) return immediate(response);
       throw new Error(`Unexpected operation ${name}`);
@@ -665,6 +680,7 @@ describe('AppLayout Show & Sell navigation', () => {
       pending,
       signals,
       getMaxInFlight: () => maxInFlight,
+      producerRows,
     };
   }
 
@@ -824,7 +840,7 @@ describe('AppLayout Show & Sell navigation', () => {
     expect(harness.started).toHaveLength(profileIds.length);
   });
 
-  it('coalesces simultaneous Apollo cache updates to LIST_SCOUT_CAMPAIGN_JOINS into one batched refresh', async () => {
+  it('refreshes once in a batch when real producer cache reads ({ profileId }) update', async () => {
     const profileIds = ['PROFILE#1', 'PROFILE#2'];
     const harness = deferredJoinsHarness(profileIds);
 
@@ -844,29 +860,83 @@ describe('AppLayout Show & Sell navigation', () => {
     }
     expect(await screen.findByTestId('nav-scout-report')).toBeInTheDocument();
 
+    await act(async () => {
+      for (const profileId of profileIds) {
+        await harness.client.query({
+          query: LIST_SCOUT_CAMPAIGN_JOINS,
+          variables: { profileId },
+        });
+      }
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    for (const id of profileIds) {
+      if (harness.pending.has(id)) harness.pending.get(id)!.resolve([]);
+    }
+    await waitFor(() => expect(screen.getByTestId('nav-scout-report')).toBeInTheDocument());
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
     harness.started.length = 0;
-    act(() => {
-      harness.client.cache.writeQuery({
-        query: LIST_SCOUT_CAMPAIGN_JOINS,
-        variables: { profileId: 'PROFILE#1', limit: 100 },
-        data: { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [joinCampaign(1)], nextToken: null } },
-      });
-      harness.client.cache.writeQuery({
-        query: LIST_SCOUT_CAMPAIGN_JOINS,
-        variables: { profileId: 'PROFILE#2', limit: 100 },
-        data: { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [joinCampaign(2)], nextToken: null } },
-      });
+    for (const profileId of profileIds) {
+      harness.producerRows[profileId] = [joinCampaign(Number(profileId.split('#')[1]))];
+    }
+    await act(async () => {
+      await Promise.all(
+        profileIds.map((profileId) =>
+          harness.client.query({
+            query: LIST_SCOUT_CAMPAIGN_JOINS,
+            variables: { profileId },
+            fetchPolicy: 'network-only',
+          }),
+        ),
+      );
     });
 
     await waitFor(() => {
       expect(harness.started).toEqual(profileIds);
     });
-    harness.pending.get('PROFILE#1')!.resolve([joinCampaign(1)]);
+    harness.pending.get('PROFILE#1')!.resolve(harness.producerRows['PROFILE#1']);
     expect(screen.queryByTestId('nav-scout-signups-UNITCAMP#pack-1')).not.toBeInTheDocument();
-    harness.pending.get('PROFILE#2')!.resolve([joinCampaign(2)]);
+    harness.pending.get('PROFILE#2')!.resolve(harness.producerRows['PROFILE#2']);
 
     expect(await screen.findByTestId('nav-scout-signups-UNITCAMP#pack-1')).toBeInTheDocument();
     expect(screen.getByTestId('nav-scout-signups-UNITCAMP#pack-2')).toBeInTheDocument();
     expect(harness.started).toEqual(profileIds);
+  });
+
+  it('hides a single-profile Scout report link until a refresh batch settles', async () => {
+    const profileIds = ['PROFILE#1'];
+    const harness = deferredJoinsHarness(profileIds);
+
+    render(
+      <ApolloProvider client={harness.client}>
+        <MemoryRouter initialEntries={['/home']}>
+          <AppLayout>
+            <p>Page</p>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => expect(harness.pending.has('PROFILE#1')).toBe(true));
+    harness.pending.get('PROFILE#1')!.resolve([]);
+
+    await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report/PROFILE%231');
+
+    harness.started.length = 0;
+    act(() => {
+      notifyScoutCampaignJoinsChanged();
+    });
+
+    await waitFor(() => expect(harness.pending.has('PROFILE#1')).toBe(true));
+    await waitFor(() => expect(screen.queryByTestId('nav-scout-report')).not.toBeInTheDocument());
+
+    harness.pending.get('PROFILE#1')!.resolve([joinCampaign(1)]);
+
+    await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenLastCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23pack-1/scout-report/PROFILE%231',
+    );
+    expect(harness.started).toEqual(['PROFILE#1']);
   });
 });
