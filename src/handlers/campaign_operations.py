@@ -213,75 +213,61 @@ def _is_non_empty_field(value: Any) -> bool:
     return bool(value)
 
 
+_DECIMAL_DIGITS = frozenset("0123456789")
+
+
+def _parse_exponent(exp_part: str) -> bool:
+    if not exp_part:
+        return False
+    digits = exp_part[1:] if exp_part[0] in ("+", "-") else exp_part
+    return bool(digits) and all(ch in _DECIMAL_DIGITS for ch in digits)
+
+
+def _parse_mantissa(mantissa: str) -> Optional[bool]:
+    if not mantissa or mantissa.count(".") > 1:
+        return None
+    digits = mantissa.replace(".", "", 1)
+    if not digits or not all(ch in _DECIMAL_DIGITS for ch in digits):
+        return None
+    return any(ch != "0" for ch in digits)
+
+
 def _string_quantity_blocks_delete(raw: str) -> bool:
     """Match delete_order_fn.js stringQuantityBlocksDelete; fail closed on invalid strings."""
     trimmed = raw.strip()
     if not trimmed:
         return False
     negative = trimmed.startswith("-")
-    start = 1 if negative or trimmed.startswith("+") else 0
-    body = trimmed[start:]
-    if not body:
+    body = trimmed[1:] if negative or trimmed.startswith("+") else trimmed
+    lower = body.lower()
+    if not lower or lower.count("e") > 1:
         return True
-    digits = "0123456789"
-    phase = "mantissa"
-    seen_dot = False
-    seen_mantissa_digit = False
-    seen_non_zero_mantissa = False
-    seen_exp_digit = False
-    for ch in body:
-        if phase == "mantissa":
-            if ch == "." and not seen_dot:
-                seen_dot = True
-            elif ch in ("e", "E"):
-                if not seen_mantissa_digit:
-                    return True
-                phase = "exp_sign"
-            elif ch in digits:
-                seen_mantissa_digit = True
-                if ch != "0":
-                    seen_non_zero_mantissa = True
-            else:
-                return True
-        elif phase == "exp_sign":
-            if ch in ("+", "-"):
-                phase = "exp_digits"
-            elif ch in digits:
-                phase = "exp_digits"
-                seen_exp_digit = True
-            else:
-                return True
-        elif ch in digits:
-            seen_exp_digit = True
-        else:
-            return True
-    if not seen_mantissa_digit or (phase != "mantissa" and not seen_exp_digit):
+    mantissa, sep, exp_part = lower.partition("e")
+    if sep and not _parse_exponent(exp_part):
         return True
-    return not negative and seen_non_zero_mantissa
+    has_non_zero = _parse_mantissa(mantissa)
+    if has_non_zero is None:
+        return True
+    return not negative and has_non_zero
+
+
+def _quantity_blocks_delete(raw: Any) -> bool:
+    if raw is None or isinstance(raw, bool):
+        return False
+    if isinstance(raw, str):
+        return _string_quantity_blocks_delete(raw)
+    if isinstance(raw, float):
+        return not math.isfinite(raw) or raw > 0
+    if isinstance(raw, Decimal):
+        return not raw.is_finite() or raw > 0
+    return isinstance(raw, int) and raw > 0
 
 
 def _has_fulfilled_line_items(order: Dict[str, Any]) -> bool:
     line_items = order.get("lineItems")
     if not isinstance(line_items, list):
         return False
-    for line in line_items:
-        if not isinstance(line, dict):
-            continue
-        raw = line.get("fulfilledQuantity")
-        if raw is None or isinstance(raw, bool):
-            continue
-        if isinstance(raw, str):
-            if _string_quantity_blocks_delete(raw):
-                return True
-        elif isinstance(raw, float):
-            if not math.isfinite(raw) or raw > 0:
-                return True
-        elif isinstance(raw, Decimal):
-            if not raw.is_finite() or raw > 0:
-                return True
-        elif isinstance(raw, int) and raw > 0:
-            return True
-    return False
+    return any(isinstance(line, dict) and _quantity_blocks_delete(line.get("fulfilledQuantity")) for line in line_items)
 
 
 def _assert_order_deletable(order: Dict[str, Any], order_id: str) -> None:
