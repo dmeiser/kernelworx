@@ -2258,7 +2258,8 @@ def test_a_sale_joined_while_reopened_pays_for_the_re_approval_it_brought(world:
             event_id=ENDED_EVENT,
             version=_version_of(world),
             sale_at=ENDED_SALE_AT,
-            lines=[_line(PRODUCT, immediate=1, we_owe=0)],
+            lines=[_line(PRODUCT, immediate=0, we_owe=1)],
+            buyerName=_BUYER,
             key="joined-while-reopened",
         ),
         "CONFLICT",
@@ -2274,9 +2275,29 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
     third_later = f"{CATALOG_ID}#prod-9"
-    _ended(world, boxes=102, allocated=100)
+    products = _offer_products(world["catalogs"], _PRODUCTS_AT_THE_BOUNDARY)
+    _ended_over_products(world, products, boxes=102)
+    extra_returns_first = [_return(product_id, actual=102) for product_id in products if product_id != PRODUCT]
+    extra_returns_second = [
+        _return(product_id, actual=101, reason="one box short") for product_id in products if product_id != PRODUCT
+    ]
+    product_alloc = _allocation_of(world)
+    product_alloc[inv.ALLOCATED_QTY] = 100
+    product_alloc[inv.REMAINING_QTY] = 100
+    world["inventory"].put_item(Item=product_alloc)
     for index in range(_SCOUTS_AT_THE_BOUNDARY):
         _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=f"PROFILE#boundary-{index}")
+    # Put 5 scouts in distinct campaigns and 1 sharing the 5th (6 credits + 5 totals = 11) so the
+    # re-approval sits at 89 before reductions and crosses 90 when target=101 triggers a reduction.
+    signups = [
+        row
+        for row in _rows(world["show_and_sells"], ssm.ENTITY_TYPE_SIGNUP)
+        if row.get(ssm.SHOW_AND_SELL_ID_ATTRIBUTE) == ENDED_EVENT
+    ]
+    for index, row in enumerate(sorted(signups, key=lambda item: str(item[ssm.PROFILE_ID_ATTRIBUTE]))):
+        row[ssm.CAMPAIGN_ID_ATTRIBUTE] = f"SC#boundary-{min(index, 4)}"
+        world["show_and_sells"].put_item(Item=row)
+    rounding = [_assign(f"PROFILE#boundary-{index}", 1) for index in range(4)]
     for index in range(_SALES_AT_THE_BOUNDARY):
         _sell(world, boxes=1, key=f"boundary-{index}")
     _sell(world, boxes=1, we_owe=1, buyerName=_BUYER, key="boundary-owe")
@@ -2301,8 +2322,9 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
     first = _ok(
         _finalize(
             world,
-            returns=[_return(actual=0, reason="every box stayed in the trailer")],
+            returns=[_return(actual=0, reason="every box stayed in the trailer"), *extra_returns_first],
             cash=_cash((_SALES_AT_THE_BOUNDARY + 2) * 500),
+            rounding=rounding,
         )
     )
     assert [(m["productId"], int(m[inv.ASSIGNED_DELTA])) for m in _movements(world, inv.EVENT_AUTO_REDUCE)] == [
@@ -2314,8 +2336,9 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
     denied = assert_is_error(
         _finalize(
             world,
-            returns=[_return(actual=0, reason="every box stayed in the trailer")],
+            returns=[_return(actual=0, reason="every box stayed in the trailer"), *extra_returns_second],
             cash=_cash((_SALES_AT_THE_BOUNDARY + 2) * 500),
+            rounding=rounding,
             key="approve-2",
         ),
         "CONFLICT",
@@ -2344,8 +2367,9 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
     second = _ok(
         _finalize(
             world,
-            returns=[_return(actual=0, reason="every box stayed in the trailer")],
+            returns=[_return(actual=0, reason="every box stayed in the trailer"), *extra_returns_second],
             cash=_cash((_SALES_AT_THE_BOUNDARY + 2) * 500),
+            rounding=rounding,
             key="approve-3",
         )
     )
@@ -2365,10 +2389,11 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
     )
 
 
-_PRODUCTS_JOINED_WHILE_ENDED = 19
+_PRODUCTS_JOINED_WHILE_ENDED = 20
+_PRODUCTS_AT_THE_BOUNDARY = 16
 
 _SALES_AT_THE_BOUNDARY = 60
-_SCOUTS_AT_THE_BOUNDARY = 5
+_SCOUTS_AT_THE_BOUNDARY = 6
 
 _SCOUTS_AT_THE_CEILING = 20
 
@@ -2407,7 +2432,7 @@ def _one_campaign_per_scout(world: Dict[str, Any]) -> None:
         world["show_and_sells"].put_item(Item=row)
 
 
-_SCOUTS_PAST_THE_CEILING = 27
+_SCOUTS_PAST_THE_CEILING = 28
 
 
 def test_an_event_too_wide_to_re_open_is_refused_while_it_is_still_editable(world: Dict[str, Any]) -> None:
@@ -2425,7 +2450,7 @@ def test_an_event_too_wide_to_re_open_is_refused_while_it_is_still_editable(worl
         key="over-wide-sale",
     )
     error = assert_is_error(refused, "CONFLICT")
-    assert "118 actions" in error["message"], error["message"]
+    assert "93 actions" in error["message"], error["message"]
     assert _rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE) == []
     assert _rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE) == []
     event = _stored_event(world["show_and_sells"], ENDED_EVENT)
@@ -2436,21 +2461,21 @@ def test_an_event_too_wide_to_re_open_is_refused_while_it_is_still_editable(worl
         row
         for row in _rows(world["show_and_sells"], ssm.ENTITY_TYPE_SIGNUP)
         if row.get(ssm.SHOW_AND_SELL_ID_ATTRIBUTE) == ENDED_EVENT
-    ][:7]:
+    ][:8]:
         row[ssm.ACTUAL_MINUTES_ATTRIBUTE] = 0
         world["show_and_sells"].put_item(Item=row)
     _ok(_sell(world, boxes=9, we_owe=9, buyerName=_BUYER, key="wide-sale-after-clearing"))
     assert len(_rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)) == 1
 
 
-_SCOUTS_IN_THE_GROWING_ORDER = 21
-_WORK_CONFIRMED_BEFORE_THE_REOPEN = 18
+_SCOUTS_IN_THE_GROWING_ORDER = 28
+_WORK_CONFIRMED_BEFORE_THE_REOPEN = 26
 
 
 def test_a_reopened_event_cannot_confirm_work_past_the_credit_set_its_successor_must_retire(
     world: Dict[str, Any],
 ) -> None:
-    _ended(world, boxes=18, split="TIME_WORKED")
+    _ended(world, boxes=26, split="TIME_WORKED")
     for index in range(_SCOUTS_IN_THE_GROWING_ORDER):
         _seed_signup(
             world["show_and_sells"],
@@ -2460,11 +2485,11 @@ def test_a_reopened_event_cannot_confirm_work_past_the_credit_set_its_successor_
         )
     _one_campaign_per_scout(world)
     _seed_work_slot(world, capacity=_SCOUTS_IN_THE_GROWING_ORDER)
-    _sell(world, boxes=18, key="grow-sale")
-    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(9000), key="grow-approve-1"))
+    _sell(world, boxes=26, key="grow-sale")
+    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(13000), key="grow-approve-1"))
     assert len(_rows(world["show_and_sells"], fm.CREDIT_ENTITY_TYPE)) == _WORK_CONFIRMED_BEFORE_THE_REOPEN
 
-    _ok(_reopen(world, reason="three more Scouts turned up after the pool closed"))
+    _ok(_reopen(world, reason="two more Scouts turned up after the pool closed"))
 
     refused = _call(
         uo.CONFIRM_WORK_FIELD,
@@ -2479,7 +2504,7 @@ def test_a_reopened_event_cannot_confirm_work_past_the_credit_set_its_successor_
         },
     )
     error = assert_is_error(refused, "CONFLICT")
-    assert "93 actions" in error["message"], error["message"]
+    assert "92 actions" in error["message"], error["message"]
     confirmed = [
         row
         for row in _rows(world["show_and_sells"], ssm.ENTITY_TYPE_SIGNUP)
@@ -2490,7 +2515,7 @@ def test_a_reopened_event_cannot_confirm_work_past_the_credit_set_its_successor_
         fm.FINALIZATION_STATUS_SUSPENDED
     ], "and it published no version either"
 
-    second = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(9000), key="grow-approve-2"))
+    second = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(13000), key="grow-approve-2"))
     assert second["finalization"]["versionNumber"] == 2
     approved = [
         row
@@ -2508,7 +2533,7 @@ def test_a_cash_only_correction_at_the_write_ceiling_publishes_a_second_version(
     first_id = str(first["finalization"]["finalizationId"])
     first_plan = sizes[-1]
     assert first_plan <= unit_common.MAX_TRANSACTION_ACTIONS, "the first approval fits the real budget"
-    assert first_plan == 69, "measured: 3 + 4 + 1 sale + 20 work snapshots + 20 credits + 20 totals + 1 obligation"
+    assert first_plan == 48, "measured: 3 + 4 + 20 credits + 20 totals + 1 obligation (snapshots pre-written)"
 
     _ok(_reopen(world, reason="the till was counted twice"))
     reopen_plan = sizes[-1]

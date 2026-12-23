@@ -84,6 +84,8 @@ class OneReadTwoPlans:
         harness = self
 
         def intercept(client: Any, operation_name: str, params: Any) -> Any:
+            if harness._armed and operation_name == "DeleteItem":
+                return {}
             if harness._armed and operation_name == "TransactWriteItems":
                 harness._captured = deepcopy(list(params.get("TransactItems", [])))
                 raise ClientError(

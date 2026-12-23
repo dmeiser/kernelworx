@@ -433,6 +433,75 @@ def _stage_sale_event_write(
     )
 
 
+def obligations_by_sale(obligations: Sequence[Mapping[str, Any]]) -> Dict[str, List[Mapping[str, Any]]]:
+    grouped: Dict[str, List[Mapping[str, Any]]] = {}
+    for row in obligations:
+        sale_id = str(row.get(show_and_sell_sale_models.SALE_ID_ATTRIBUTE) or "")
+        grouped.setdefault(sale_id, []).append(row)
+    for sale_rows in grouped.values():
+        sale_rows.sort(key=lambda row: str(row.get(show_and_sell_sale_models.LINE_ITEM_ID_ATTRIBUTE) or ""))
+    return grouped
+
+
+def re_finalization_obligations(
+    event_id: str,
+    active_sales: Sequence[Mapping[str, Any]],
+    obligations: Sequence[Mapping[str, Any]],
+    now_iso: str,
+) -> Tuple[List[Tuple[Dict[str, Any], WeOweTarget]], List[Dict[str, Any]], Dict[str, int]]:
+    corrected_lines = {
+        str(sale[show_and_sell_sale_models.SALE_ID_ATTRIBUTE]): cast(
+            Sequence[Mapping[str, Any]], sale[show_and_sell_sale_models.LINE_ITEMS_ATTRIBUTE]
+        )
+        for sale in active_sales
+    }
+    corrected_buyers = {
+        str(sale[show_and_sell_sale_models.SALE_ID_ATTRIBUTE]): sale.get(show_and_sell_sale_models.BUYER_NAME_ATTRIBUTE)
+        for sale in active_sales
+    }
+    grouped_obligations = obligations_by_sale(obligations)
+    updates: List[Tuple[Dict[str, Any], WeOweTarget]] = []
+    created: List[Dict[str, Any]] = []
+    releases: Dict[str, int] = {}
+    for sale_row in show_and_sell_sale_models.event_sale_rows(event_id):
+        sale_id = str(sale_row[show_and_sell_sale_models.SALE_ID_ATTRIBUTE])
+        line_items = corrected_lines.get(sale_id, [])
+        sale_updates, sale_releases = correction_obligation_plan(
+            sale_row, line_items, obligations=grouped_obligations.get(sale_id, ())
+        )
+        updates.extend((row, target) for row, target in sale_updates if target.changed or target.release_qty)
+        for product_id, qty in sale_releases.items():
+            releases[product_id] = releases.get(product_id, 0) + qty
+        if sale_id not in corrected_lines:
+            continue
+        created.extend(
+            supplemental_obligations(
+                sale_row,
+                line_items,
+                corrected_buyers.get(sale_id, sale_row.get(show_and_sell_sale_models.BUYER_NAME_ATTRIBUTE)),
+                sale_updates,
+                now_iso,
+            )
+        )
+    return updates, created, releases
+
+
+def re_finalization_obligation_extra_actions(
+    event_row: Mapping[str, Any], active_sales: Optional[Sequence[Mapping[str, Any]]] = None
+) -> int:
+    if show_and_sell_models.derive_event_status(event_row) != show_and_sell_models.STATUS_REOPENED:
+        return 0
+    event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+    sales = active_event_sales(event_id) if active_sales is None else active_sales
+    obligations = [
+        row
+        for row in show_and_sell_models.event_we_owe_rows(event_id)
+        if str(row.get("entityType")) == show_and_sell_sale_models.WE_OWE_ENTITY_TYPE
+    ]
+    updates, created, _releases = re_finalization_obligations(event_id, sales, obligations, utc_now_iso())
+    return sum(1 for _row, target in updates if target.release_qty) + len(created)
+
+
 def _sale_feasible(
     event_row: Mapping[str, Any],
     product_ids: Sequence[str],
@@ -440,6 +509,7 @@ def _sale_feasible(
     sale_delta: int,
     pool_delta_cents: int,
     obligation_delta: int = 0,
+    corrected_sale: Optional[Tuple[str, Sequence[Mapping[str, Any]], Optional[str]]] = None,
 ) -> None:
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     active_sales = active_event_sales(event_id)
@@ -454,12 +524,28 @@ def _sale_feasible(
                 "projectedTotalCents": projected_pool,
             },
         )
+    candidate_sales: Sequence[Mapping[str, Any]] = active_sales
+    if corrected_sale is not None:
+        corrected_id, corrected_lines, corrected_buyer = corrected_sale
+        candidate_sales = [
+            {
+                **row,
+                show_and_sell_sale_models.LINE_ITEMS_ATTRIBUTE: [dict(line) for line in corrected_lines],
+                show_and_sell_sale_models.BUYER_NAME_ATTRIBUTE: corrected_buyer,
+            }
+            if str(row[show_and_sell_sale_models.SALE_ID_ATTRIBUTE]) == corrected_id
+            else row
+            for row in active_sales
+        ]
+    extra_obligations = re_finalization_obligation_extra_actions(event_row, candidate_sales)
     require_event_finalization_feasible(
         event_row,
         len(product_ids),
+        product_ids=product_ids,
         sale_delta=sale_delta,
         obligation_delta=obligation_delta,
         sale_count=len(active_sales),
+        re_finalization_obligation_actions=extra_obligations,
     )
 
 
@@ -736,7 +822,8 @@ def correct_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[st
         product_ids,
         sale_delta=0,
         pool_delta_cents=corrected_total_cents - prior_total_cents,
-        obligation_delta=len(created),
+        obligation_delta=len(created) if live else 0,
+        corrected_sale=(sale_id, line_items, buyer) if not live else None,
     )
 
     plan = WritePlan()

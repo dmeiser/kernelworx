@@ -963,7 +963,7 @@ def test_a_batch_confirms_two_signups_and_totals_the_event(world: Dict[str, Any]
         "totalConfirmedMinutes": 190,
         "confirmedWorkRows": 2,
         "confirmedParticipants": 2,
-        "minimumFinalizationActions": 3 + 2 + 4 + 1 + 2,
+        "minimumFinalizationActions": 3 + 4 + 1 + 2,
     }
     assert _stored_signup(world["show_and_sells"])["actualMinutes"] == 75
     assert _stored_signup(world["show_and_sells"], slot_id="slot-2", persona="Emery")[
@@ -1071,7 +1071,7 @@ def test_the_work_batch_is_bounded_by_the_finalization_budget_it_frees(
     ]
     answer = _ok(_confirm("Avery", work=cleared, key="work-freed"))
     assert answer["preview"]["confirmedWorkRows"] == 20
-    assert answer["preview"]["minimumFinalizationActions"] == 3 + 20 + 2 * 20 + 1 + 20 <= 90
+    assert answer["preview"]["minimumFinalizationActions"] == 3 + 2 * 20 + 1 + 20 <= 90
 
 
 def test_a_confirmation_racing_a_cancellation_loses_on_the_row_itself(world: Dict[str, Any]) -> None:

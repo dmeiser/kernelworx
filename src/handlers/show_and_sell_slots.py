@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
 from . import unit_common as _uc
 from .show_and_sell_common import (
+    competing_action_counts,
     event_admin_guard,
     event_obligation_count,
     event_sale_count,
@@ -12,6 +13,7 @@ from .show_and_sell_common import (
     require_read_version,
     signup_profile_id,
 )
+from .show_and_sell_sales import re_finalization_obligation_extra_actions
 
 AppError = _uc.AppError
 ErrorCode = _uc.ErrorCode
@@ -597,6 +599,7 @@ def _refuse_signup_budget(event_row: Mapping[str, Any], signups: Sequence[Mappin
         len(show_and_sell_models.event_allocations(event_row)),
         confirmed_work_rows=confirmed,
         participating_scouts=len(profiles),
+        re_finalization_obligation_actions=re_finalization_obligation_extra_actions(event_row),
     )
 
 
@@ -954,11 +957,14 @@ def _work_row_targets(
     return targets
 
 
-def _work_preview(
+def _work_preview_with_counts(
     event_row: Mapping[str, Any],
     rows: Sequence[Mapping[str, Any]],
     signup_rows: Sequence[Mapping[str, Any]],
-) -> Dict[str, Any]:
+    *,
+    competing_counts: Optional[Tuple[int, int]] = None,
+    re_finalization_obligation_actions: Optional[int] = None,
+) -> Tuple[Dict[str, Any], Tuple[int, int], int]:
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     batch = {(str(row["slotId"]), str(row["profileId"])): int(row["actualMinutes"]) for row in rows}
     total_minutes = 0
@@ -976,7 +982,14 @@ def _work_preview(
         if minutes > 0:
             confirmed_rows += 1
             scouts.add(key_pair[1])
-    return {
+    resolved_competing = competing_action_counts(event_row) if competing_counts is None else competing_counts
+    later_reductions, competing_events = resolved_competing
+    extra_obligations = (
+        re_finalization_obligation_extra_actions(event_row)
+        if re_finalization_obligation_actions is None
+        else re_finalization_obligation_actions
+    )
+    preview = {
         "eventVersion": show_and_sell_models.normalize_required_version(
             event_row.get(show_and_sell_models.VERSION_ATTRIBUTE, 1)
         ),
@@ -989,26 +1002,58 @@ def _work_preview(
             participating_scouts=len(scouts),
             sale_count=event_sale_count(event_id),
             we_owe_count=event_obligation_count(event_id),
+            later_reduction_count=later_reductions,
+            competing_event_count=competing_events,
+            re_finalization_obligation_actions=extra_obligations,
             re_approval_credit_count=re_approval_credit_count(event_row),
         ),
     }
+    return preview, resolved_competing, extra_obligations
+
+
+def _work_preview(
+    event_row: Mapping[str, Any],
+    rows: Sequence[Mapping[str, Any]],
+    signup_rows: Sequence[Mapping[str, Any]],
+    *,
+    competing_counts: Optional[Tuple[int, int]] = None,
+    re_finalization_obligation_actions: Optional[int] = None,
+) -> Dict[str, Any]:
+    preview, _competing_counts, _extra_obligations = _work_preview_with_counts(
+        event_row,
+        rows,
+        signup_rows,
+        competing_counts=competing_counts,
+        re_finalization_obligation_actions=re_finalization_obligation_actions,
+    )
+    return preview
 
 
 def _refuse_work_budget(
     event_row: Mapping[str, Any],
     rows: Sequence[Mapping[str, Any]],
     signup_rows: Sequence[Mapping[str, Any]],
-) -> None:
-    preview = _work_preview(event_row, rows, signup_rows)
+) -> Tuple[Tuple[int, int], int]:
+    preview, competing_counts, extra_obligations = _work_preview_with_counts(event_row, rows, signup_rows)
     require_event_finalization_feasible(
         event_row,
         len(show_and_sell_models.event_allocations(event_row)),
         confirmed_work_rows=int(preview["confirmedWorkRows"]),
         participating_scouts=int(preview["confirmedParticipants"]),
+        competing_counts=competing_counts,
+        re_finalization_obligation_actions=extra_obligations,
     )
+    return competing_counts, extra_obligations
 
 
-def _work_answer(event_id: str, rows: Sequence[Mapping[str, Any]], event_row: Mapping[str, Any]) -> Dict[str, Any]:
+def _work_answer(
+    event_id: str,
+    rows: Sequence[Mapping[str, Any]],
+    event_row: Mapping[str, Any],
+    *,
+    competing_counts: Optional[Tuple[int, int]] = None,
+    re_finalization_obligation_actions: Optional[int] = None,
+) -> Dict[str, Any]:
     signup_rows = show_and_sell_models.event_signup_rows(event_id)
     signups_by_key = _signups_by_key(signup_rows)
     items = []
@@ -1017,7 +1062,16 @@ def _work_answer(event_id: str, rows: Sequence[Mapping[str, Any]], event_row: Ma
         if signup is None:  # pragma: no cover - the rows were read back after a commit that wrote them
             raise AppError(ErrorCode.NOT_FOUND, "Show & Sell signup not found")
         items.append(show_and_sell_models.signup_admin_payload(signup))
-    return {"work": items, "preview": _work_preview(event_row, rows, signup_rows)}
+    return {
+        "work": items,
+        "preview": _work_preview(
+            event_row,
+            rows,
+            signup_rows,
+            competing_counts=competing_counts,
+            re_finalization_obligation_actions=re_finalization_obligation_actions,
+        ),
+    }
 
 
 def confirm_show_and_sell_work(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -1050,7 +1104,7 @@ def confirm_show_and_sell_work(event: Dict[str, Any], caller_id: str) -> Dict[st
     require_read_version(event_row, expected_event_version)
     signup_rows = show_and_sell_models.event_signup_rows(event_id)
     targets = _work_row_targets(event_row, rows, signup_rows)
-    _refuse_work_budget(event_row, rows, signup_rows)
+    competing_counts, extra_obligations = _refuse_work_budget(event_row, rows, signup_rows)
 
     now_iso = utc_now_iso()
     plan = WritePlan()
@@ -1079,14 +1133,28 @@ def confirm_show_and_sell_work(event: Dict[str, Any], caller_id: str) -> Dict[st
 
     answer_event_row = dict(event_row)
     answer_event_row[show_and_sell_models.VERSION_ATTRIBUTE] = expected_event_version + 1
-    build_result = once(lambda: _work_answer(event_id, rows, answer_event_row))
+    build_result = once(
+        lambda: _work_answer(
+            event_id,
+            rows,
+            answer_event_row,
+            competing_counts=competing_counts,
+            re_finalization_obligation_actions=extra_obligations,
+        )
+    )
     outcome = runner.execute(
         keys,
         plan,
         operation=CONFIRM_WORK_FIELD,
         fingerprint=fingerprint,
         result_id=event_id,
-        load_result=lambda stored: _work_answer(event_id, rows, answer_event_row),
+        load_result=lambda stored: _work_answer(
+            event_id,
+            rows,
+            answer_event_row,
+            competing_counts=competing_counts,
+            re_finalization_obligation_actions=extra_obligations,
+        ),
         result_payload=build_result,
         skip_replay=True,
     )

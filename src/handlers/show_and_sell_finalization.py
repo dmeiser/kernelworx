@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple, cast
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
 from . import unit_common as _uc
 from .show_and_sell_common import (
+    competing_allocations,
     event_allocation_row,
     event_allocations_payload,
     event_detail,
@@ -16,10 +17,9 @@ from .show_and_sell_common import (
 )
 from .show_and_sell_preview import eligible_work_from_signups, finalization_preview_for_row
 from .show_and_sell_sales import (
-    correction_obligation_plan,
+    re_finalization_obligations,
     stage_obligation_writes,
     stage_sale_release_writes,
-    supplemental_obligations,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -27,19 +27,24 @@ if TYPE_CHECKING:  # pragma: no cover
 
 AbstractSet = _uc.AbstractSet
 AppError = _uc.AppError
+BotoCoreError = _uc.BotoCoreError
+ClientError = _uc.ClientError
 show_and_sell_sale_models = _uc.show_and_sell_sale_models
 ErrorCode = _uc.ErrorCode
 IdempotentMutationRunner = _uc.IdempotentMutationRunner
 MAX_TRANSACTION_ACTIONS = _uc.MAX_TRANSACTION_ACTIONS
 SHOW_AND_SELL_ID_ARGUMENT = _uc.SHOW_AND_SELL_ID_ARGUMENT
 WritePlan = _uc.WritePlan
+classify_transaction_error = _uc.classify_transaction_error
 idempotency_key = _uc.idempotency_key
+json = _uc.json
 once = _uc.once
 replay = _uc.replay
 require_input = _uc.require_input
 require_unit_admin_or_not_found = _uc.require_unit_admin_or_not_found
 resource_id = _uc.resource_id
 update_fingerprint = _uc.update_fingerprint
+get_dynamodb_client = _uc.get_dynamodb_client
 get_logger = _uc.get_logger
 inventory_models = _uc.inventory_models
 put_new_item_action = _uc.put_new_item_action
@@ -394,39 +399,6 @@ def _return_plans(
     return plans, balances
 
 
-def _competing_allocations(
-    event_row: Mapping[str, Any],
-    balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
-    sections: Mapping[str, Mapping[str, Any]],
-) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, int]]:
-    event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
-    own_start = str(event_row[show_and_sell_models.START_AT_ATTRIBUTE])
-    later: List[Dict[str, Any]] = []
-    event_rows: Dict[str, Dict[str, Any]] = {}
-    earlier: Dict[str, int] = {}
-    for product_id, (_, version) in balances.items():
-        for row in sections[product_id]["allocations"]:
-            if (
-                str(row.get("status")) != inventory_models.ALLOCATION_OPEN
-                or str(row.get(show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE)) == event_id
-            ):
-                continue
-            other_id = str(row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
-            other = event_rows.setdefault(
-                other_id, dict(show_and_sell_models.load_show_and_sell_or_not_found(other_id))
-            )
-            if str(show_and_sell_models.derive_event_status(other)) in (
-                show_and_sell_models.STATUS_FINALIZED,
-                show_and_sell_models.STATUS_CANCELLED,
-            ):
-                continue
-            if str(other[show_and_sell_models.START_AT_ATTRIBUTE]) < own_start:
-                earlier[product_id] = earlier.get(product_id, 0) + int(row[inventory_models.REMAINING_QTY])
-            else:
-                later.append({"allocation": row, "productId": product_id, "eventRow": other, "version": version})
-    return later, event_rows, earlier
-
-
 def _reduction_rows(
     later: Sequence[Mapping[str, Any]],
     remaining: Dict[str, int],
@@ -490,7 +462,7 @@ def _later_reduction_plans(
     sections: Mapping[str, Mapping[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
-    later, event_rows, earlier = _competing_allocations(event_row, balances, sections)
+    later, event_rows, earlier = competing_allocations(event_row, balances, sections)
     returned_delta = dict(sellable_deltas)
     remaining = {
         product_id: max(
@@ -728,7 +700,7 @@ def _re_finalization_plans(
     for product_id in product_ids:
         balance = section_balance(sections[product_id])
         balances[product_id] = (balance, int(balance["version"]) + 1 if balance is not None else 1)
-    _, _, earlier = _competing_allocations(event_row, balances, sections)
+    _, _, earlier = competing_allocations(event_row, balances, sections)
     plans: List[Dict[str, Any]] = []
     for product_id in product_ids:
         plan_entry, _ = _re_finalization_plan(
@@ -799,55 +771,6 @@ def _stage_superseded_version(plan: Any, event_id: str, prior_version: Mapping[s
     plan.add(*fm.supersede_finalization_action(prior_version))
     for credit in fm.finalization_credit_rows(event_id, str(prior_version[fm.FINALIZATION_ID_ATTRIBUTE])):
         plan.add(*fm.supersede_credit_action(credit, updated_at=now_iso))
-
-
-def _obligations_by_sale(obligations: Sequence[Mapping[str, Any]]) -> Dict[str, List[Mapping[str, Any]]]:
-    grouped: Dict[str, List[Mapping[str, Any]]] = {}
-    for row in obligations:
-        sale_id = str(row.get(show_and_sell_sale_models.SALE_ID_ATTRIBUTE) or "")
-        grouped.setdefault(sale_id, []).append(row)
-    for sale_rows in grouped.values():
-        sale_rows.sort(key=lambda row: str(row.get(show_and_sell_sale_models.LINE_ITEM_ID_ATTRIBUTE) or ""))
-    return grouped
-
-
-def _re_finalization_obligations(
-    event_id: str,
-    active_sales: Sequence[Mapping[str, Any]],
-    obligations: Sequence[Mapping[str, Any]],
-    now_iso: str,
-) -> Tuple[List[Tuple[Dict[str, Any], WeOweTarget]], List[Dict[str, Any]], Dict[str, int]]:
-    corrected_lines = {
-        str(sale[show_and_sell_sale_models.SALE_ID_ATTRIBUTE]): cast(
-            Sequence[Mapping[str, Any]], sale[show_and_sell_sale_models.LINE_ITEMS_ATTRIBUTE]
-        )
-        for sale in active_sales
-    }
-    obligations_by_sale = _obligations_by_sale(obligations)
-    updates: List[Tuple[Dict[str, Any], WeOweTarget]] = []
-    created: List[Dict[str, Any]] = []
-    releases: Dict[str, int] = {}
-    for sale_row in show_and_sell_sale_models.event_sale_rows(event_id):
-        sale_id = str(sale_row[show_and_sell_sale_models.SALE_ID_ATTRIBUTE])
-        line_items = corrected_lines.get(sale_id, [])
-        sale_updates, sale_releases = correction_obligation_plan(
-            sale_row, line_items, obligations=obligations_by_sale.get(sale_id, ())
-        )
-        updates.extend((row, target) for row, target in sale_updates if target.changed or target.release_qty)
-        for product_id, qty in sale_releases.items():
-            releases[product_id] = releases.get(product_id, 0) + qty
-        if sale_id not in corrected_lines:
-            continue
-        created.extend(
-            supplemental_obligations(
-                sale_row,
-                line_items,
-                sale_row.get(show_and_sell_sale_models.BUYER_NAME_ATTRIBUTE),
-                sale_updates,
-                now_iso,
-            )
-        )
-    return updates, created, releases
 
 
 def _obligations_to_pin(
@@ -1254,17 +1177,135 @@ def _scoped_totals(credits: Sequence[Dict[str, Any]], now_iso: str) -> List[Dict
     return totals
 
 
-def _stage_documents(
-    plan: Any,
-    finalization: Mapping[str, Any],
+def _cleanup_finalization_snapshots(snapshots: Sequence[Mapping[str, Any]]) -> None:
+    log = get_logger(__name__)
+    for snapshot in snapshots:
+        try:
+            tables.show_and_sells.delete_item(Key={"pk": str(snapshot["pk"]), "sk": str(snapshot["sk"])})
+        except (ClientError, BotoCoreError) as exc:
+            log.warning(
+                "Failed to clean up unapproved finalization snapshot",
+                pk=str(snapshot["pk"]),
+                sk=str(snapshot["sk"]),
+                error=str(exc),
+            )
+
+
+def _cleanup_if_not_committed(
+    runner: Any,
+    keys: Any,
+    result_id: str,
+    written_snapshots: Sequence[Mapping[str, Any]],
+) -> None:
+    log = get_logger(__name__)
+    try:
+        marker = runner.load_marker(keys)
+    except AppError as exc:
+        log.warning(
+            "Could not verify finalization marker after failure; preserving snapshots",
+            result_id=result_id,
+            error=str(exc),
+        )
+        return
+    stored_result_id = marker.get("resultId", {}).get("S") if isinstance(marker, Mapping) else None
+    if stored_result_id != result_id:
+        _cleanup_finalization_snapshots(written_snapshots)
+
+
+def _complete_finalization_marker(
+    runner: Any,
+    keys: Any,
+    *,
+    fingerprint: str,
+    result_id: str,
+    build_result: Callable[[], Dict[str, Any]],
+) -> None:
+    log = get_logger(__name__)
+    payload: Optional[str] = None
+    try:
+        payload = json.dumps(build_result())
+    except (AppError, TypeError, ValueError) as exc:
+        log.warning(
+            "Idempotency result payload could not be stored; replay will re-read",
+            operation=FINALIZE_SHOW_AND_SELL_FIELD,
+            result_id=result_id,
+            error=str(exc),
+        )
+    try:
+        runner.complete_marker(keys, fingerprint=fingerprint, result_id=result_id, result_payload=payload)
+    except AppError as exc:
+        log.warning(
+            "Failed to complete finalization idempotency marker after commit",
+            operation=FINALIZE_SHOW_AND_SELL_FIELD,
+            result_id=result_id,
+            error=str(exc),
+        )
+
+
+def _write_finalization_snapshots(
     sale_snapshots: Sequence[Mapping[str, Any]],
     work_snapshots: Sequence[Mapping[str, Any]],
-) -> None:
+) -> List[Mapping[str, Any]]:
+    client = get_dynamodb_client()
+    table_name = tables.show_and_sells.table_name
+    written: List[Mapping[str, Any]] = []
+    for snapshot in (*sale_snapshots, *work_snapshots):
+        try:
+            client.put_item(
+                TableName=table_name,
+                Item=show_and_sell_models.wire_item(snapshot),
+                ConditionExpression="attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
+                ExpressionAttributeNames={"#pk": "pk", "#sk": "sk"},
+            )
+        except (ClientError, BotoCoreError, TypeError, ValueError) as exc:
+            _cleanup_finalization_snapshots(written)
+            raise classify_transaction_error(exc, operation=FINALIZE_SHOW_AND_SELL_FIELD) from exc
+        written.append(snapshot)
+    return written
+
+
+def _execute_finalization_with_snapshots(
+    *,
+    runner: Any,
+    keys: Any,
+    plan: Any,
+    fingerprint: str,
+    result_id: str,
+    build_result: Callable[[], Dict[str, Any]],
+    sale_snapshots: Sequence[Mapping[str, Any]],
+    work_snapshots: Sequence[Mapping[str, Any]],
+    skip_replay: bool = False,
+) -> Any:
+    written_snapshots = _write_finalization_snapshots(sale_snapshots, work_snapshots)
+    try:
+        outcome = runner.execute(
+            keys,
+            plan,
+            operation=FINALIZE_SHOW_AND_SELL_FIELD,
+            fingerprint=fingerprint,
+            result_id=result_id,
+            load_result=_load_finalization_answer,
+            backfill_marker=False,
+            skip_replay=skip_replay,
+        )
+    except AppError:
+        _cleanup_if_not_committed(runner, keys, result_id, written_snapshots)
+        raise
+    if outcome.replayed:
+        _cleanup_finalization_snapshots(written_snapshots)
+        return outcome
+    _complete_finalization_marker(
+        runner,
+        keys,
+        fingerprint=fingerprint,
+        result_id=result_id,
+        build_result=build_result,
+    )
+    return outcome
+
+
+def _stage_documents(plan: Any, finalization: Mapping[str, Any]) -> None:
     plan.add(*_put_new_row(tables.show_and_sells.table_name, finalization))
-    for snapshot in sale_snapshots:
-        plan.add(*_put_new_row(tables.show_and_sells.table_name, snapshot))
-    for snapshot in work_snapshots:
-        plan.add(*_put_new_row(tables.show_and_sells.table_name, snapshot))
 
 
 def _stage_source_checks(plan: Any, obligations: Sequence[Mapping[str, Any]]) -> None:
@@ -1517,7 +1558,7 @@ def finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, A
         if str(row.get("entityType")) == show_and_sell_sale_models.WE_OWE_ENTITY_TYPE
     ]
     obligation_updates, new_obligations, reservation_releases = (
-        _re_finalization_obligations(event_id, active_sales, obligations, now_iso) if re_finalizing else ([], [], {})
+        re_finalization_obligations(event_id, active_sales, obligations, now_iso) if re_finalizing else ([], [], {})
     )
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     product_ids = show_and_sell_models.normalize_product_ids(event_row.get(show_and_sell_models.PRODUCT_IDS_ATTRIBUTE))
@@ -1570,7 +1611,7 @@ def finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, A
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=result_id)
     if re_finalizing:
         _stage_superseded_version(plan, event_id, prior_version, now_iso)
-    _stage_documents(plan, finalization, sale_snapshots, work_snapshots)
+    _stage_documents(plan, finalization)
     _stage_source_checks(plan, _obligations_to_pin(obligations, obligation_updates))
     _stage_finalization_products(
         plan=plan,
@@ -1603,14 +1644,15 @@ def finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, A
     }
     build_result = once(lambda: _finalization_answer(event_id, finalization_id, committed=committed))
 
-    outcome = runner.execute(
-        keys,
-        plan,
-        operation=FINALIZE_SHOW_AND_SELL_FIELD,
+    outcome = _execute_finalization_with_snapshots(
+        runner=runner,
+        keys=keys,
+        plan=plan,
         fingerprint=fingerprint,
         result_id=result_id,
-        load_result=_load_finalization_answer,
-        result_payload=build_result,
+        build_result=build_result,
+        sale_snapshots=sale_snapshots,
+        work_snapshots=work_snapshots,
         skip_replay=True,
     )
     if outcome.replayed:
