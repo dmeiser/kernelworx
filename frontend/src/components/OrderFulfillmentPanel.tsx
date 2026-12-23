@@ -62,6 +62,7 @@ import {
   type ValidationResult,
 } from '../lib/orderEntry';
 import { isForbiddenError } from '../lib/api-utils';
+import { MAX_QUANTITY } from '../lib/inventory';
 import { QueryGate } from './QueryGate';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { useOrderForm, type OrderFormState } from '../hooks/useOrderForm';
@@ -682,7 +683,7 @@ function saleDraftError(formState: OrderFormState, orderDate: string, validation
 
 function saleLineError(lineItems: OrderFormState['lineItems'], validation: ValidationResult): string | null {
   if (lineItems.some((item) => item.productId && item.quantity <= 0))
-    return 'Enter a whole number quantity between 1 and 99,999.';
+    return `Enter a whole number quantity between 1 and ${MAX_QUANTITY.toLocaleString('en-US')}.`;
   if (!validation.isValid) return 'Add at least one product line with a quantity above zero.';
   if (validation.validLineItems.length !== lineItems.length)
     return 'Choose a product and quantity for every line, or remove the empty line.';

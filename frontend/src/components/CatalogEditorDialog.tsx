@@ -17,6 +17,7 @@ import {
 import { Add as AddIcon, Delete as DeleteIcon } from '@mui/icons-material';
 import type { GqlProductInput, GqlCatalog, GqlProduct } from '../types';
 import { useFormState } from '../hooks/useFormState';
+import { MAX_MONEY_CENTS, MAX_PRODUCT_NAME_LENGTH, unitPriceCents } from '../lib/saleDesk';
 
 interface CatalogInput {
   catalogId?: string;
@@ -36,6 +37,25 @@ interface CatalogEditorDialogProps {
 interface CatalogFormValues {
   catalogName: string;
   isPublic: boolean;
+}
+
+function validateProductName(product: GqlProductInput, index: number): string | null {
+  const trimmedName = product.productName.trim();
+  if (!trimmedName) return `Product ${index + 1} name is required`;
+  if (trimmedName.length > MAX_PRODUCT_NAME_LENGTH) {
+    return `Product ${index + 1} name must not exceed ${MAX_PRODUCT_NAME_LENGTH} characters`;
+  }
+  return null;
+}
+
+function validateProduct(product: GqlProductInput, index: number): string | null {
+  const nameError = validateProductName(product, index);
+  if (nameError) return nameError;
+  if (product.price <= 0) return `Product ${index + 1} price must be greater than 0`;
+  if (unitPriceCents(product.price) === null) {
+    return `Product ${index + 1} price must not exceed $${(MAX_MONEY_CENTS / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  return null;
 }
 
 export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, onClose, onSave, initialCatalog }) => {
@@ -95,16 +115,10 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
   };
 
   const validateProducts = (): string | null => {
-    if (products.length === 0) {
-      return 'At least one product is required';
-    }
+    if (products.length === 0) return 'At least one product is required';
     for (let i = 0; i < products.length; i++) {
-      if (!products[i].productName.trim()) {
-        return `Product ${i + 1} name is required`;
-      }
-      if (products[i].price <= 0) {
-        return `Product ${i + 1} price must be greater than 0`;
-      }
+      const productError = validateProduct(products[i], i);
+      if (productError) return productError;
     }
     return null;
   };
@@ -210,6 +224,7 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
                       fullWidth
                       required
                       size="small"
+                      inputProps={{ maxLength: MAX_PRODUCT_NAME_LENGTH }}
                       placeholder="e.g., Caramel Popcorn"
                     />
 
@@ -232,7 +247,7 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
                       fullWidth
                       required
                       size="small"
-                      inputProps={{ min: 0, step: 0.01 }}
+                      inputProps={{ min: 0, max: MAX_MONEY_CENTS / 100, step: 0.01 }}
                     />
                   </Stack>
                 </Box>

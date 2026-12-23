@@ -41,6 +41,7 @@ import {
   type PaymentMethodOption,
 } from '../lib/orderEntry';
 import type { OrderFormState, LineItemInput } from '../hooks/useOrderForm';
+import { MAX_QUANTITY } from '../lib/inventory';
 
 export type { OrderEntryTestIds, PaymentMethodOption } from '../lib/orderEntry';
 
@@ -223,7 +224,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           disabled={loading}
           size="small"
           sx={{ width: 80 }}
-          inputProps={{ min: 1, max: 99999, step: 1 }}
+          inputProps={{ min: 1, max: MAX_QUANTITY, step: 1 }}
           data-testid={testIds.lineQuantity(index)}
         />
       </TableCell>

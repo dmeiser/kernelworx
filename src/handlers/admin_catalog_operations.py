@@ -12,6 +12,8 @@ try:  # pragma: no cover
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_account_id
     from utils.logging import get_logger
+    from utils.show_and_sell_sale_models import unit_price_cents
+    from utils.unit_models import MAX_NAME_LENGTH
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.auth import require_admin_mfa
@@ -19,6 +21,8 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_account_id
     from ..utils.logging import get_logger
+    from ..utils.show_and_sell_sale_models import unit_price_cents
+    from ..utils.unit_models import MAX_NAME_LENGTH
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.handlers import lambda_handler as with_error_handling
@@ -43,6 +47,7 @@ def _parse_product_price(price: Any) -> Decimal:
 
     if price_decimal < 0:
         raise AppError(ErrorCode.INVALID_INPUT, "Valid product price is required")
+    unit_price_cents(price_decimal)
     return price_decimal
 
 
@@ -51,6 +56,8 @@ def _validate_and_process_product(product: Dict[str, Any]) -> Dict[str, Any]:
 
     if not product_name:
         raise AppError(ErrorCode.INVALID_INPUT, "Product name is required")
+    if len(product_name) > MAX_NAME_LENGTH:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Product name must not exceed {MAX_NAME_LENGTH} characters")
 
     processed_product: Dict[str, Any] = {
         "productId": f"PRODUCT#{uuid.uuid4()}",

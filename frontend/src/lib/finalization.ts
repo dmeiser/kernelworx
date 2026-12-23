@@ -6,7 +6,8 @@ import type {
 } from '../types/graphql-generated';
 
 export const MAX_RETURN_QUANTITY = 1_000_000;
-export const MAX_CASH_CENTS = 10_000_000;
+// Aligned with backend MAX_MONEY_CENTS in src/utils/show_and_sell_sale_models.py.
+export const MAX_CASH_CENTS = 100_000_000;
 export const MAX_FINALIZATION_REASON_LENGTH = 500;
 
 export const FINALIZATION_STATUS_LABELS: Record<string, string> = {

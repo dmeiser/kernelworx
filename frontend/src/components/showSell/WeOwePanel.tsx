@@ -16,6 +16,7 @@ import {
 } from '@mui/material';
 import HelpOutlineIcon from '@mui/icons-material/HelpOutline';
 import { FULFILL_WE_OWE, LIST_WE_OWE_OBLIGATIONS, SET_WE_OWE_RESERVATION } from '../../lib/graphql';
+import { MAX_QUANTITY } from '../../lib/inventory';
 import {
   closeReasonLabel,
   fulfillmentPlan,
@@ -558,7 +559,7 @@ const ReservationRow: React.FC<{
         inputProps={{
           'aria-label': 'Reservation target',
           'data-testid': `we-owe-reserve-target-${obligation.weOweId}`,
-          maxLength: 4,
+          maxLength: String(MAX_QUANTITY).length,
         }}
         sx={{ width: 130 }}
       />
@@ -612,7 +613,7 @@ const FulfillmentRow: React.FC<{
       inputProps={{
         'aria-label': 'Quantity to fulfill',
         'data-testid': `we-owe-fulfill-qty-${obligation.weOweId}`,
-        maxLength: 4,
+        maxLength: String(MAX_QUANTITY).length,
       }}
       sx={{ width: 120 }}
     />

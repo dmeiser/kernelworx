@@ -11,12 +11,18 @@
     #if(!$util.isString($product.productName) || $util.isNullOrBlank($product.productName))
         $util.error("Product name is required", "INVALID_INPUT")
     #end
+    #if($product.productName.trim().length() > 100)
+        $util.error("Product name must not exceed 100 characters", "INVALID_INPUT")
+    #end
     #if(!$util.isNumber($product.price) || !($product.price >= 0))
         $util.error("Valid product price is required", "INVALID_INPUT")
     #end
     #set($priceStr = "$product.price")
     #if($priceStr == "Infinity" || $priceStr == "+Infinity" || $priceStr == "-Infinity" || $priceStr == "NaN")
         $util.error("Valid product price is required", "INVALID_INPUT")
+    #end
+    #if($product.price >= 1000000.005)
+        $util.error("Product price must be a non-negative finite number within 100000000 cents", "INVALID_INPUT")
     #end
     #set($productId = "PRODUCT#$util.autoId()")
     #set($productWithId = {

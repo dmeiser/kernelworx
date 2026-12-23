@@ -2815,6 +2815,60 @@ class TestCreateManagedCatalog:
 
         assert result["products"][0]["price"] == Decimal("0")
 
+    def test_product_name_and_price_bounds_match_sale_models(
+        self,
+        dynamodb_table: Any,
+        admin_appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
+
+        too_long = {
+            **admin_appsync_event,
+            "arguments": {
+                "input": {
+                    "catalogName": "Test Catalog",
+                    "products": [{"productName": "a" * 101, "price": "5.00"}],
+                }
+            },
+        }
+        result = create_managed_catalog(too_long, lambda_context)
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.INVALID_INPUT
+        assert "100 characters" in result["message"]
+
+        too_expensive = {
+            **admin_appsync_event,
+            "arguments": {
+                "input": {
+                    "catalogName": "Test Catalog",
+                    "products": [{"productName": "Expensive", "price": "1000000.005"}],
+                }
+            },
+        }
+        result = create_managed_catalog(too_expensive, lambda_context)
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.INVALID_INPUT
+        assert "100000000 cents" in result["message"]
+
+        boundary_ok = {
+            **admin_appsync_event,
+            "arguments": {
+                "input": {
+                    "catalogName": "Test Catalog",
+                    "products": [
+                        {"productName": "a" * 100, "price": "999999.995"},
+                        {"productName": "Boundary", "price": "1000000.004"},
+                    ],
+                }
+            },
+        }
+        result = create_managed_catalog(boundary_ok, lambda_context)
+        assert result["products"][0]["productName"] == "a" * 100
+        assert result["products"][0]["price"] == Decimal("999999.995")
+        assert result["products"][1]["price"] == Decimal("1000000.004")
+
     def test_missing_caller_id_raises_error(
         self,
         dynamodb_table: Any,
