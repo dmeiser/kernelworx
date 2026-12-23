@@ -9,7 +9,7 @@ export const MODE_CONSUME_SCOUT_CUSTODY = 'CONSUME_SCOUT_CUSTODY';
 export const RECORD_TYPE_FULFILL = 'FULFILL';
 export const SOURCE_SCOUT_CUSTODY = 'SCOUT_CUSTODY';
 
-export const MOVEMENT_INDIVIDUAL_FULFILL = 'INDIVIDUAL_FULFILL';
+export const MOVEMENT_SCOUT_SALE_CONSUME = 'SCOUT_SALE_CONSUME';
 
 // Written COMPLETED directly: each APPSYNC_JS function allows one datastore call.
 export const MARKER_STATUS_COMPLETED = 'COMPLETED';
@@ -408,7 +408,7 @@ export function saleMovementAction(inventoryTable, opts) {
             movementId: opts.movementId,
             productId: opts.productId,
             campaignProductId: opts.unitCampaignId + '#' + opts.productId,
-            movementType: MOVEMENT_INDIVIDUAL_FULFILL,
+            movementType: MOVEMENT_SCOUT_SALE_CONSUME,
             occurredAt: moment,
             actorAccountId: opts.actorAccountId,
             idempotencyKey: opts.idempotencyKey,

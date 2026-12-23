@@ -290,6 +290,35 @@ def test_a_custody_movement_needs_the_scout_and_never_an_event_it_did_not_happen
         assert "profileId" in str(caught.value.message)
 
 
+def test_scout_sale_consume_links_profile_order_and_fulfillment_without_sale_id() -> None:
+    row = _movement(
+        inv.SCOUT_SALE_CONSUME,
+        with_scout_delta=-3,
+        profile_id=SCOUT,
+        order_id="ORDER#camp#order-1",
+        fulfillment_id="ful-1",
+    )
+    assert row["movementType"] == inv.SCOUT_SALE_CONSUME
+    assert row["withScoutDelta"] == -3 and row["kernelPhysicalDelta"] == 0
+    assert row["profileId"] == SCOUT and row["orderId"] == "ORDER#camp#order-1" and row["fulfillmentId"] == "ful-1"
+    assert "saleId" not in row and "showAndSellId" not in row
+    for missing_kw, link_name in (
+        ("profile_id", "profileId"),
+        ("order_id", "orderId"),
+        ("fulfillment_id", "fulfillmentId"),
+    ):
+        kwargs: Dict[str, Any] = {
+            "with_scout_delta": -3,
+            "profile_id": SCOUT,
+            "order_id": "ORDER#camp#order-1",
+            "fulfillment_id": "ful-1",
+        }
+        kwargs[missing_kw] = None
+        with pytest.raises(AppError) as caught:
+            _movement(inv.SCOUT_SALE_CONSUME, **kwargs)
+        assert link_name in str(caught.value.message)
+
+
 def test_quantity_and_delta_rules_reject_what_a_form_should_not_send() -> None:
     assert inv.normalize_quantity(Decimal("12"), "quantity", minimum=1) == 12
     assert inv.normalize_signed_delta(-3, "quantityDelta", nonzero=True) == -3

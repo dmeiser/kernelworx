@@ -450,13 +450,10 @@ resource "aws_cognito_user_pool_domain" "prefix" {
   }
 }
 
-resource "aws_cognito_user_group" "show_sell_preview" {
-  name         = "show-sell-preview"
-  user_pool_id = aws_cognito_user_pool.main.id
-  description  = "Show & Sell preview access gate (revealed in wave 7)"
-
+removed {
+  from = aws_cognito_user_group.show_sell_preview
   lifecycle {
-    prevent_destroy = var.prevent_destroy
+    destroy = false
   }
 }
 
@@ -473,11 +470,6 @@ output "user_pool_arn" {
 output "user_pool_endpoint" {
   description = "Endpoint of the Cognito User Pool"
   value       = aws_cognito_user_pool.main.endpoint
-}
-
-output "show_sell_preview_group_name" {
-  description = "Name of the Show & Sell preview Cognito group (reveal gate for the Show & Sell UI)"
-  value       = aws_cognito_user_group.show_sell_preview.name
 }
 
 output "client_id" {

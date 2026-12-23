@@ -453,10 +453,13 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         });
         assert.strictEqual(movements.length, 1);
         const movement = movements[0].attributeValues;
-        assert.strictEqual(movement.movementType, 'INDIVIDUAL_FULFILL');
+        assert.strictEqual(movement.movementType, 'SCOUT_SALE_CONSUME');
         assert.strictEqual(movement.withScoutDelta, -5);
+        assert.strictEqual(movement.kernelPhysicalDelta, 0);
         assert.strictEqual(movement.profileId, 'PROFILE#p1');
         assert.strictEqual(movement.orderId, order.orderId);
+        assert.strictEqual(movement.fulfillmentId, record.fulfillmentId);
+        assert.strictEqual(movement.saleId, undefined);
         assert.strictEqual(movement.idempotencyKey, 'sale-1');
 
         const markers = itemsByTable(result, FULFILLMENT_TABLE).filter(function (item) {

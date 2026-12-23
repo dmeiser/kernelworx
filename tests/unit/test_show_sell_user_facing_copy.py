@@ -130,6 +130,6 @@ def test_inventory_movement_refusals_carry_no_spec_reference() -> None:
             finalization_id=None,
         )
     assert missing_links.value.message == (
-        "movementType SCOUT_SALE_CONSUME movements must name profileId, saleId; "
+        "movementType SCOUT_SALE_CONSUME movements must name fulfillmentId, orderId, profileId; "
         "these links trace the movement to its source"
     )
