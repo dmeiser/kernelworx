@@ -106,106 +106,69 @@ locals {
     PUBLIC_ORDER_THROTTLES_TABLE_NAME = var.table_names.public_order_throttles
   }
 
+  unit_tables_env = {
+    UNITS_TABLE_NAME          = var.table_names.units
+    UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
+    INVENTORY_TABLE_NAME      = var.table_names.inventory
+    SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
+  }
+
   functions = {
     "list-catalogs-in-use" = {
       handler     = "handlers.list_catalogs_in_use.handler"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "unit-operations" = {
       handler     = "handlers.unit_operations.handle_unit_operation"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "unit-campaign-operations" = {
       handler     = "handlers.unit_campaign_operations.handle_unit_campaign_operation"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "inventory-operations" = {
       handler     = "handlers.inventory_operations.handle_inventory_operation"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "show-and-sell-operations" = {
       handler     = "handlers.show_and_sell_operations.handle_show_and_sell_operation"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "participant-data" = {
       handler     = "handlers.participant_data.handle_participant_data"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "delete-campaign-orders" = {
       handler     = "handlers.campaign_operations.delete_campaign_orders"
       timeout     = 60
       memory_size = 512
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "delete-profile-cascade" = {
       handler     = "handlers.delete_profile_cascade.lambda_handler"
       timeout     = 60
       memory_size = 512
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "delete-account" = {
       handler     = "handlers.account_operations.delete_my_account"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        USER_POOL_ID              = var.user_pool_id
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env = merge(local.unit_tables_env, {
+        USER_POOL_ID = var.user_pool_id
+      })
     }
     "transfer-ownership" = {
       handler     = "handlers.transfer_profile_ownership.lambda_handler"
@@ -236,13 +199,9 @@ locals {
       handler     = "handlers.admin_operations.lambda_handler"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        USER_POOL_ID              = var.user_pool_id
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env = merge(local.unit_tables_env, {
+        USER_POOL_ID = var.user_pool_id
+      })
     }
     "public-orders" = {
       handler     = "handlers.public_orders_offer.handler"

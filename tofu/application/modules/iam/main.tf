@@ -1178,6 +1178,27 @@ output "lambda_public_orders_execution_role_arn" {
   value       = aws_iam_role.lambda_public_orders_execution.arn
 }
 
+output "lambda_domain_role_arns" {
+  description = "Map of Lambda function key to its scoped domain execution role ARN, wired into modules/lambda lambda_domain_role_arns"
+  value = {
+    "delete-campaign-orders"         = aws_iam_role.lambda_campaign_execution.arn
+    "transfer-ownership"             = aws_iam_role.lambda_profile_sharing_execution.arn
+    "delete-profile-cascade"         = aws_iam_role.lambda_profile_sharing_execution.arn
+    "request-qr-upload"              = aws_iam_role.lambda_payment_execution.arn
+    "confirm-qr-upload"              = aws_iam_role.lambda_payment_execution.arn
+    "generate-qr-code-presigned-url" = aws_iam_role.lambda_payment_execution.arn
+    "delete-qr-code"                 = aws_iam_role.lambda_payment_execution.arn
+    "list-catalogs-in-use"           = aws_iam_role.lambda_account_reporting_execution.arn
+    "post-auth"                      = aws_iam_role.lambda_post_auth_execution.arn
+    "public-orders"                  = aws_iam_role.lambda_public_orders_execution.arn
+    "unit-operations"                = aws_iam_role.lambda_unit_tenant_execution.arn
+    "unit-campaign-operations"       = aws_iam_role.lambda_unit_campaign_execution.arn
+    "inventory-operations"           = aws_iam_role.lambda_inventory_execution.arn
+    "show-and-sell-operations"       = aws_iam_role.lambda_show_and_sell_execution.arn
+    "participant-data"               = aws_iam_role.lambda_participant_data_execution.arn
+  }
+}
+
 output "appsync_service_role_arn" {
   description = "ARN of the AppSync service role"
   value       = aws_iam_role.appsync_service.arn
