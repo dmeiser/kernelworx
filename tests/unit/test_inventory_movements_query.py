@@ -121,7 +121,7 @@ def test_an_index_query_may_filter_a_base_table_key_attribute_that_the_index_doe
         ExpressionAttributeNames={"#sk": "sk"},
         ExpressionAttributeValues={
             ":event": EVENT,
-            ":prefix": inv.product_movement_prefix(PRODUCT),
+            ":prefix": inv.MOVEMENT_SK_PREFIX,
         },
         FilterExpression="begins_with(#sk, :prefix)",
     )
@@ -195,10 +195,11 @@ def test_the_history_read_names_no_key_attribute_in_its_filter(inventory_table: 
         assert violating_key_attribute(query, _SCOPES) is None
         assert query["KeyConditionExpression"].startswith("#pk = :pk")
     campaign_wide, product_scoped = captured
-    assert campaign_wide["KeyConditionExpression"] == "#pk = :pk"
+    assert campaign_wide["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :prefix)"
+    assert campaign_wide["ExpressionAttributeValues"][":prefix"] == inv.MOVEMENT_SK_PREFIX
     assert campaign_wide["FilterExpression"] == "#entityType = :movementEntityType"
     assert product_scoped["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :prefix)"
-    assert product_scoped["ExpressionAttributeValues"][":prefix"] == inv.product_movement_prefix(PRODUCT)
+    assert product_scoped["ExpressionAttributeValues"][":prefix"] == inv.MOVEMENT_SK_PREFIX
     assert product_scoped["FilterExpression"] == (
         "#entityType = :movementEntityType and #productId = :movementProductId and #movementType = :movementType"
     )
@@ -311,12 +312,15 @@ def test_position_reads_bound_sort_key_range_and_exclude_movements(inventory_tab
     assert any(row.get(inv.SHOW_AND_SELL_ID_ATTRIBUTE) == emoji_event for row in rows)
     product_query = captured[-1]
     assert product_query["KeyConditionExpression"] == "#pk = :pk and #sk BETWEEN :start and :end"
-    assert product_query["ExpressionAttributeValues"][":end"] < inv.product_movement_prefix(PRODUCT)
+    assert product_query["ExpressionAttributeValues"][":start"].startswith(inv.PRODUCT_KEY_PREFIX)
+    assert product_query["ExpressionAttributeValues"][":end"].startswith(inv.PRODUCT_KEY_PREFIX)
     assert violating_key_attribute(product_query, _SCOPES) is None
 
     campaign_rows = inv.read_campaign_inventory_rows(CAMPAIGN)
     assert all(row[inv.ENTITY_TYPE_ATTRIBUTE] != inv.MOVEMENT_ENTITY_TYPE for row in campaign_rows)
     campaign_query = captured[-1]
+    assert campaign_query["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :productPrefix)"
+    assert campaign_query["ExpressionAttributeValues"][":productPrefix"] == inv.PRODUCT_KEY_PREFIX
     assert "#entityType IN (:balance, :allocation, :custody)" in campaign_query["FilterExpression"]
     assert violating_key_attribute(campaign_query, _SCOPES) is None
 
@@ -535,11 +539,14 @@ def test_campaign_movement_page_uses_indexes_and_bounded_heap(inventory_table: A
     assert [r["movementId"] for r in page_m3] == ["mov-type-1"]
     assert more_m3 is True
 
-    # Base table with consistent=True
+    # Base table with consistent=True seeks MOVEMENT# in descending order
     consistent_rows, consistent_more = inv.list_inventory_movements_page(CAMPAIGN, limit=2, consistent=True)
     assert [r["movementId"] for r in consistent_rows] == ["mov-issue-2", "mov-issue-1"]
     assert consistent_more is True
     assert captured[-1].get("ConsistentRead") is True
+    assert captured[-1]["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :movementPrefix)"
+    assert captured[-1]["ExpressionAttributeValues"][":movementPrefix"] == inv.MOVEMENT_SK_PREFIX
+    assert captured[-1]["ScanIndexForward"] is False
     assert "IndexName" not in captured[-1]
 
 
@@ -567,6 +574,114 @@ def test_movement_type_query_partitions_by_unit_campaign(inventory_table: Any, m
     assert query["ExpressionAttributeValues"][":unitCampaignId"] == CAMPAIGN
     assert "#unitCampaignId" not in query["FilterExpression"]
     assert "#movementType = :movementType" in query["FilterExpression"]
+
+
+def test_state_reads_never_scan_movements_and_movement_reads_never_scan_state(
+    inventory_table: Any, monkeypatch: Any
+) -> None:
+    tables.inventory.put_item(
+        Item=inv.build_inventory_balance_item(
+            unit_campaign_id=CAMPAIGN, product_id=PRODUCT, kernel_physical_qty=10, now_iso=NOW
+        )
+    )
+    tables.inventory.put_item(
+        Item=inv.build_scout_custody_balance_item(
+            unit_campaign_id=CAMPAIGN,
+            product_id=PRODUCT,
+            profile_id=SCOUT,
+            campaign_id="CAMPAIGN#devon",
+            with_scout_qty=2,
+            now_iso=NOW,
+        )
+    )
+    tables.inventory.put_item(
+        Item=inv.build_event_inventory_allocation_item(
+            unit_campaign_id=CAMPAIGN,
+            product_id=PRODUCT,
+            show_and_sell_id=EVENT,
+            start_at=NOW,
+            end_at=LATER,
+            allocated_qty=3,
+            now_iso=NOW,
+        )
+    )
+    movement_count = 15
+    for index in range(movement_count):
+        item = _movement(PRODUCT, f"mov-scan-{index:02d}", f"2026-11-07T08:{index:02d}:00+00:00")
+        assert item["sk"].startswith("MOVEMENT#")
+        assert not item["sk"].startswith("PRODUCT#")
+        tables.inventory.put_item(Item=item)
+
+    records: List[tuple[Dict[str, Any], int]] = []
+    real_query = tables.inventory.query
+
+    def _capture_query(**kwargs: Any) -> Dict[str, Any]:
+        response = real_query(**kwargs)
+        records.append((dict(kwargs), int(response["ScannedCount"])))
+        return response
+
+    monkeypatch.setattr(tables.inventory, "query", _capture_query)
+
+    # 1. Default inventoryPositions state read (read_campaign_inventory_rows) scans only the 3 state rows.
+    records.clear()
+    rows = inv.read_campaign_inventory_rows(CAMPAIGN)
+    assert len(rows) == 3
+    assert len(records) == 1
+    assert records[0][0]["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :productPrefix)"
+    assert records[0][0]["ExpressionAttributeValues"][":productPrefix"] == "PRODUCT#"
+    assert records[0][1] == 3
+
+    # 2. Unfiltered scoutCustodyBalances (campaign_custody_rows without product_id) scans only the 3 state rows.
+    records.clear()
+    custody = inv.campaign_custody_rows(CAMPAIGN)
+    assert len(custody) == 1
+    assert records[0][0]["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :prefix)"
+    assert records[0][0]["ExpressionAttributeValues"][":prefix"] == "PRODUCT#"
+    assert records[0][1] == 3
+
+    # 3. deleteCampaign preflight (campaign_custody_rows with profile_id, no product_id, consistent=True).
+    records.clear()
+    preflight_custody = inv.campaign_custody_rows(CAMPAIGN, profile_id=SCOUT, consistent=True)
+    assert len(preflight_custody) == 1
+    assert records[0][0]["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :prefix)"
+    assert records[0][0]["ExpressionAttributeValues"][":prefix"] == "PRODUCT#"
+    assert records[0][1] == 3
+
+    # 4. eventInventoryAllocations (campaign_allocation_rows without product_id) scans only the 3 state rows.
+    records.clear()
+    allocations = inv.campaign_allocation_rows(CAMPAIGN)
+    assert len(allocations) == 1
+    assert records[0][0]["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :prefix)"
+    assert records[0][0]["ExpressionAttributeValues"][":prefix"] == "PRODUCT#"
+    assert records[0][1] == 3
+
+    # 5. Unfiltered list_inventory_movements scans only movement rows (zero state rows).
+    records.clear()
+    movements = inv.list_inventory_movements(CAMPAIGN)
+    assert len(movements) == movement_count
+    assert records[0][0]["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :prefix)"
+    assert records[0][0]["ExpressionAttributeValues"][":prefix"] == "MOVEMENT#"
+    assert records[0][1] == movement_count
+
+    # 6. Unfiltered base-table list_inventory_movements_page seeks MOVEMENT# descending and stops early.
+    records.clear()
+    page, has_more = inv.list_inventory_movements_page(CAMPAIGN, limit=2, consistent=True)
+    assert [r["movementId"] for r in page] == ["mov-scan-14", "mov-scan-13"]
+    assert has_more is True
+    assert records[0][0]["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :movementPrefix)"
+    assert records[0][0]["ExpressionAttributeValues"][":movementPrefix"] == "MOVEMENT#"
+    assert records[0][0]["ScanIndexForward"] is False
+    assert records[0][1] == movement_count
+
+    # Unordered GSI paths still replace the heap minimum when a newer row arrives after the heap fills.
+    unsorted = [
+        {"occurredAt": "2026-11-07T08:00:00+00:00", "movementId": "m-1"},
+        {"occurredAt": "2026-11-07T08:01:00+00:00", "movementId": "m-2"},
+        {"occurredAt": "2026-11-07T08:02:00+00:00", "movementId": "m-3"},
+    ]
+    top, more = inv._collect_top_movements(unsorted, limit=1, cursor_boundary=None, ordered_by_occurred_at=False)
+    assert [row["movementId"] for row in top] == ["m-3"]
+    assert more is True
 
 
 def test_movement_cursor_boundary_rejects_malformed_keyset() -> None:

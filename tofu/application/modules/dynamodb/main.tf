@@ -761,7 +761,7 @@ resource "aws_dynamodb_table" "unit_campaigns" {
 # SK: sk ("PRODUCT#<productId>#BALANCE"                          InventoryBalance
 #         | "PRODUCT#<productId>#EVENT#<showAndSellId>"          EventInventoryAllocation
 #         | "PRODUCT#<productId>#CUSTODY#<profileId>"            ScoutCustodyBalance
-#         | "PRODUCT#<productId>#MOVEMENT#<occurredAt>#<movementId>"  InventoryMovement (append-only))
+#         | "MOVEMENT#<occurredAt>#<movementId>"                        InventoryMovement (append-only))
 resource "aws_dynamodb_table" "inventory" {
   name                        = "${var.name_prefix}-inventory${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"

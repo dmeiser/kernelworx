@@ -199,7 +199,7 @@ def _row_kind(key: str) -> str:
         return "workSnapshot"
     if "#RETURN#" in key:
         return "returnLine"
-    if "#MOVEMENT#" in key:
+    if key.startswith("MOVEMENT#"):
         return "movement"
     if key.endswith("#BALANCE"):
         return "balance"

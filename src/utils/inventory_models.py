@@ -25,6 +25,8 @@ BALANCE_SK_SUFFIX = "BALANCE"
 ALLOCATION_SK_MARKER = "EVENT"
 CUSTODY_SK_MARKER = "CUSTODY"
 MOVEMENT_SK_MARKER = "MOVEMENT"
+PRODUCT_KEY_PREFIX = f"{PRODUCT_SK_PREFIX}#"
+MOVEMENT_SK_PREFIX = f"{MOVEMENT_SK_MARKER}#"
 
 
 RECEIPT = "RECEIPT"
@@ -371,19 +373,14 @@ def custody_sk(product_id: str, profile_id: str) -> str:
     return f"{PRODUCT_SK_PREFIX}#{product}#{CUSTODY_SK_MARKER}#{profile}"
 
 
-def movement_sk(product_id: str, occurred_at: str, movement_id: str) -> str:
-    product = normalize_inventory_id(product_id, "productId")
+def movement_sk(occurred_at: str, movement_id: str) -> str:
     moment = normalize_moment(occurred_at, OCCURRED_AT_ATTRIBUTE)
     identifier = normalize_inventory_id(movement_id, MOVEMENT_ID_ATTRIBUTE)
-    return f"{PRODUCT_SK_PREFIX}#{product}#{MOVEMENT_SK_MARKER}#{moment}#{identifier}"
+    return f"{MOVEMENT_SK_PREFIX}{moment}#{identifier}"
 
 
 def product_scope_prefix(product_id: str) -> str:
-    return f"{PRODUCT_SK_PREFIX}#{normalize_inventory_id(product_id, 'productId')}#"
-
-
-def product_movement_prefix(product_id: str) -> str:
-    return f"{product_scope_prefix(product_id)}{MOVEMENT_SK_MARKER}#"
+    return f"{PRODUCT_KEY_PREFIX}{normalize_inventory_id(product_id, 'productId')}#"
 
 
 def balance_key(unit_campaign_id: str, product_id: str) -> Dict[str, str]:
@@ -530,7 +527,7 @@ def build_inventory_movement_item(
     moment = normalize_moment(occurred_at, OCCURRED_AT_ATTRIBUTE)
     item: Dict[str, Any] = {
         "pk": inventory_pk(str(unit_campaign_id)),
-        "sk": movement_sk(str(product_id), moment, str(movement_id)),
+        "sk": movement_sk(moment, str(movement_id)),
         ENTITY_TYPE_ATTRIBUTE: MOVEMENT_ENTITY_TYPE,
         UNIT_CAMPAIGN_ID_ATTRIBUTE: normalize_inventory_id(unit_campaign_id, "unitCampaignId"),
         MOVEMENT_ID_ATTRIBUTE: normalize_inventory_id(movement_id, MOVEMENT_ID_ATTRIBUTE),
@@ -778,14 +775,16 @@ def read_campaign_inventory_rows(unit_campaign_id: str) -> List[Dict[str, Any]]:
         query_all_items(
             tables.inventory,
             {
-                "KeyConditionExpression": "#pk = :pk",
+                "KeyConditionExpression": "#pk = :pk and begins_with(#sk, :productPrefix)",
                 "FilterExpression": "#entityType IN (:balance, :allocation, :custody)",
                 "ExpressionAttributeNames": {
                     "#pk": "pk",
+                    "#sk": "sk",
                     "#entityType": ENTITY_TYPE_ATTRIBUTE,
                 },
                 "ExpressionAttributeValues": {
                     ":pk": inventory_pk(unit_campaign_id),
+                    ":productPrefix": PRODUCT_KEY_PREFIX,
                     ":balance": BALANCE_ENTITY_TYPE,
                     ":allocation": ALLOCATION_ENTITY_TYPE,
                     ":custody": CUSTODY_ENTITY_TYPE,
@@ -847,19 +846,18 @@ def campaign_custody_rows(
         return [item]
     if not consistent and profile_id is not None and product_id is None:
         return _custody_by_profile_index(unit_campaign_id, profile_id)
-    names: Dict[str, str] = {"#pk": "pk", "#entityType": ENTITY_TYPE_ATTRIBUTE}
+    names: Dict[str, str] = {"#pk": "pk", "#sk": "sk", "#entityType": ENTITY_TYPE_ATTRIBUTE}
     values: Dict[str, Any] = {":pk": inventory_pk(unit_campaign_id), ":custodyType": CUSTODY_ENTITY_TYPE}
     filters: List[str] = ["#entityType = :custodyType"]
+    key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
     if product_id is not None:
         wanted = normalize_inventory_id(product_id, "productId")
-        names["#sk"] = "sk"
         names["#productId"] = PRODUCT_ID_ATTRIBUTE
         values[":prefix"] = f"{product_scope_prefix(wanted)}{CUSTODY_SK_MARKER}#"
         values[":productId"] = wanted
-        key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
         filters.append("#productId = :productId")
     else:
-        key_condition = "#pk = :pk"
+        values[":prefix"] = PRODUCT_KEY_PREFIX
     if profile_id is not None:
         names["#profileId"] = PROFILE_ID_ATTRIBUTE
         values[":profileId"] = profile_id
@@ -941,16 +939,16 @@ def campaign_allocation_rows(
     wanted = None if status is None else normalize_allocation_status(status)
     if product_id is not None and show_and_sell_id is not None:
         return _read_exact_allocation(unit_campaign_id, product_id, show_and_sell_id, wanted)
-    names: Dict[str, str] = {"#pk": "pk", "#entityType": ENTITY_TYPE_ATTRIBUTE}
+    names: Dict[str, str] = {"#pk": "pk", "#sk": "sk", "#entityType": ENTITY_TYPE_ATTRIBUTE}
     values: Dict[str, Any] = {":pk": inventory_pk(unit_campaign_id), ":allocationType": ALLOCATION_ENTITY_TYPE}
     filters: List[str] = ["#entityType = :allocationType"]
-    key_condition = "#pk = :pk"
+    key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
     if product_id is not None:
         wanted_product = normalize_inventory_id(product_id, "productId")
-        names["#sk"] = "sk"
         values[":prefix"] = f"{product_scope_prefix(wanted_product)}{ALLOCATION_SK_MARKER}#"
-        key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
         _append_eq_filter(names, values, filters, PRODUCT_ID_ATTRIBUTE, wanted_product)
+    else:
+        values[":prefix"] = PRODUCT_KEY_PREFIX
     _append_eq_filter(names, values, filters, SHOW_AND_SELL_ID_ATTRIBUTE, show_and_sell_id)
     _append_eq_filter(names, values, filters, STATUS_ATTRIBUTE, wanted)
     return list(
@@ -1024,21 +1022,17 @@ def list_inventory_movements(
     end_at: Optional[str] = None,
     consistent: bool = False,
 ) -> List[Dict[str, Any]]:
-    names = {"#pk": "pk"}
-    values: Dict[str, Any] = {":pk": inventory_pk(unit_campaign_id)}
+    names = {"#pk": "pk", "#sk": "sk"}
+    values: Dict[str, Any] = {":pk": inventory_pk(unit_campaign_id), ":prefix": MOVEMENT_SK_PREFIX}
     filters: List[str] = []
     names[f"#{ENTITY_TYPE_ATTRIBUTE}"] = ENTITY_TYPE_ATTRIBUTE
     values[":movementEntityType"] = MOVEMENT_ENTITY_TYPE
     filters.append(f"#{ENTITY_TYPE_ATTRIBUTE} = :movementEntityType")
+    key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
     if product_id is not None:
-        values[":prefix"] = product_movement_prefix(product_id)
-        key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
-        names["#sk"] = "sk"
         names[f"#{PRODUCT_ID_ATTRIBUTE}"] = PRODUCT_ID_ATTRIBUTE
         values[":movementProductId"] = normalize_inventory_id(product_id, "productId")
         filters.append(f"#{PRODUCT_ID_ATTRIBUTE} = :movementProductId")
-    else:
-        key_condition = "#pk = :pk"
     _append_movement_filter(
         names,
         values,
@@ -1086,7 +1080,7 @@ def _query_product_movements_page(
     }
     values: Dict[str, Any] = {
         ":pk": inventory_pk(unit_campaign_id),
-        ":prefix": product_movement_prefix(wanted),
+        ":prefix": MOVEMENT_SK_PREFIX,
         ":movementEntityType": MOVEMENT_ENTITY_TYPE,
         ":movementProductId": wanted,
     }
@@ -1118,7 +1112,7 @@ def _query_product_movements_page(
     if cursor_boundary is not None:
         query_kwargs["ExclusiveStartKey"] = {
             "pk": inventory_pk(unit_campaign_id),
-            "sk": movement_sk(wanted, cursor_boundary[0], cursor_boundary[1]),
+            "sk": movement_sk(cursor_boundary[0], cursor_boundary[1]),
         }
     matched: List[Dict[str, Any]] = []
     while True:
@@ -1285,7 +1279,9 @@ def _campaign_movements_query(
         )
     else:
         names["#pk"] = "pk"
+        names["#sk"] = "sk"
         values[":pk"] = inventory_pk(unit_campaign_id)
+        values[":movementPrefix"] = MOVEMENT_SK_PREFIX
         _append_movement_filter(
             names,
             values,
@@ -1296,7 +1292,13 @@ def _campaign_movements_query(
             start_at=start_at,
             end_at=end_at,
         )
-        query, ordered = {"KeyConditionExpression": "#pk = :pk"}, False
+        query, ordered = (
+            {
+                "KeyConditionExpression": "#pk = :pk and begins_with(#sk, :movementPrefix)",
+                "ScanIndexForward": False,
+            },
+            True,
+        )
         if consistent:
             query["ConsistentRead"] = True
     query["ExpressionAttributeNames"] = names

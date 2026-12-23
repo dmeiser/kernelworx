@@ -556,7 +556,8 @@ def _rule_inventory(item: dict[str, Any], tokens: dict[str, set[str]], subs: set
     actor = flat.get("actorAccountId", "")
     if actor and not (_owner_ids(actor) & subs):
         return "keep", f"inventory row in lane Unit Campaign {campaign} written by {actor}, not a fixture identity"
-    if flat.get("entityType") == "InventoryMovement" or "#MOVEMENT#" in flat.get("sk", ""):
+    sk = flat.get("sk", "")
+    if flat.get("entityType") == "InventoryMovement" or sk.startswith("MOVEMENT#") or "#MOVEMENT#" in sk:
         return (
             "history",
             f"append-only inventory movement history in lane Unit Campaign {campaign}: immutable audit record, "

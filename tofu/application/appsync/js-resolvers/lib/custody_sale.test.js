@@ -166,7 +166,7 @@ describe('key grammar', () => {
     it('spells the custody, movement and fulfillment keys the Python writers spell', () => {
         assert.strictEqual(custodyPartitionKey('uc-1'), 'UNIT_CAMPAIGN#uc-1');
         assert.strictEqual(custodySortKey('CATALOG#d#p1', 'PROFILE#a'), 'PRODUCT#CATALOG#d#p1#CUSTODY#PROFILE#a');
-        assert.strictEqual(movementSortKey('P1', '2026-11-17T08:00:00+00:00', 'm1'), 'PRODUCT#P1#MOVEMENT#2026-11-17T08:00:00+00:00#m1');
+        assert.strictEqual(movementSortKey('2026-11-17T08:00:00+00:00', 'm1'), 'MOVEMENT#2026-11-17T08:00:00+00:00#m1');
     });
 
     it('prefixes the fulfillment partition only once, because order ids already carry ORDER#', () => {
@@ -329,7 +329,7 @@ describe('saleMovementAction', () => {
 
     it('moves With Scout down and Kernel stock not at all', () => {
         const action = saleMovementAction('inv-table', opts);
-        assert.deepStrictEqual(action.key, { pk: 'UNIT_CAMPAIGN#uc-1', sk: 'PRODUCT#P1#MOVEMENT#2026-11-17T08:00:00+00:00#m1' });
+        assert.deepStrictEqual(action.key, { pk: 'UNIT_CAMPAIGN#uc-1', sk: 'MOVEMENT#2026-11-17T08:00:00+00:00#m1' });
         const item = action.attributeValues;
         assert.strictEqual(item.movementType, 'INDIVIDUAL_FULFILL');
         assert.strictEqual(item.withScoutDelta, -3);
