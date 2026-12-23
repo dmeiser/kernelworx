@@ -78,6 +78,9 @@ const util = {
   error: (message: unknown, errorType: unknown) => {
     throw new VtlError(String(message), String(errorType));
   },
+  unauthorized: () => {
+    throw new VtlError('Unauthorized', 'Unauthorized');
+  },
   toJson: (value: unknown) =>
     value === undefined ? '' : JSON.stringify(value),
   qr: () => QUIET,

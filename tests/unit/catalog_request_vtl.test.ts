@@ -116,7 +116,7 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
         const request = render(validInput());
 
         if (operation === 'PutItem') {
-          expect(request.version).toBe('2017-02-28');
+          expect(request.version).toBe('2018-05-29');
         }
         expect(request.operation).toBe(operation);
 
@@ -281,6 +281,75 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
       }
     });
   }
+});
+
+describe('catalog and shared campaign unit resolver VTL request templates — 2018-05-29', () => {
+  const GET_CATALOG_TEMPLATE = readFileSync(
+    join(TEMPLATES_DIR, 'get_catalog_request.vtl'),
+    'utf8'
+  );
+  const GET_SHARED_CAMPAIGN_TEMPLATE = readFileSync(
+    join(TEMPLATES_DIR, 'get_shared_campaign_request.vtl'),
+    'utf8'
+  );
+
+  test('createCatalog renders version 2018-05-29 with PutItem and full field mapping', () => {
+    const request = renderCreate(validInput());
+    expect(request.version).toBe('2018-05-29');
+    expect(request.operation).toBe('PutItem');
+    expect(request.key.catalogId.S).toMatch(/^CATALOG#/);
+    expect(request.attributeValues.catalogName.S).toBe('Campfire Catalog');
+    expect(request.attributeValues.catalogType.S).toBe('USER_CREATED');
+    expect(request.attributeValues.ownerAccountId.S).toBe('ACCOUNT#user-sub-123');
+    expect(request.attributeValues.isPublic.BOOL).toBe(true);
+    expect(request.attributeValues.isPublicStr.S).toBe('true');
+    expect(request.attributeValues.createdAt.S).toBeDefined();
+    expect(request.attributeValues.updatedAt.S).toBe(request.attributeValues.createdAt.S);
+    expect(request.attributeValues.products.L).toHaveLength(1);
+    expect(request.attributeValues.products.L[0].M.productName.S).toBe('Popcorn');
+  });
+
+  test('getCatalog renders version 2018-05-29 with GetItem and catalogId key', () => {
+    const request = JSON.parse(
+      renderVtlTemplate(GET_CATALOG_TEMPLATE, {
+        args: { catalogId: 'CATALOG#lookup-1' },
+        identity: { sub: 'user-sub-123' },
+        stash: {},
+      })
+    );
+    expect(request.version).toBe('2018-05-29');
+    expect(request.operation).toBe('GetItem');
+    expect(request.key).toEqual({ catalogId: { S: 'CATALOG#lookup-1' } });
+  });
+
+  test('getSharedCampaign renders version 2018-05-29 with GetItem and sharedCampaignCode key for an authenticated caller', () => {
+    const request = JSON.parse(
+      renderVtlTemplate(GET_SHARED_CAMPAIGN_TEMPLATE, {
+        args: { sharedCampaignCode: 'SHARE-ABC' },
+        identity: { sub: 'user-sub-123' },
+        stash: {},
+      })
+    );
+    expect(request.version).toBe('2018-05-29');
+    expect(request.operation).toBe('GetItem');
+    expect(request.key).toEqual({ sharedCampaignCode: { S: 'SHARE-ABC' } });
+  });
+
+  test('getSharedCampaign denies callers without an identity via $util.unauthorized()', () => {
+    expect(() =>
+      renderVtlTemplate(GET_SHARED_CAMPAIGN_TEMPLATE, {
+        args: { sharedCampaignCode: 'SHARE-ABC' },
+        identity: null,
+        stash: {},
+      })
+    ).toThrowError(
+      expect.objectContaining({
+        name: 'VtlError',
+        message: 'Unauthorized',
+        errorType: 'Unauthorized',
+      }) as Error
+    );
+  });
 });
 
 describe('catalog request VTL templates — input validation behavior', () => {
