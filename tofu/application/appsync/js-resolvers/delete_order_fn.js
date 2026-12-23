@@ -1,15 +1,55 @@
 import { util, runtime } from '@aws-appsync/utils';
 import { fulfillmentVersionGuard, currentFulfillmentVersion } from './lib/fulfillment_version.js';
 
-const ordersTableName = '${orders_table_name}';
-const orderFulfillmentsTableName = '${order_fulfillments_table_name}';
-// DynamoDB TransactWriteItems caps at 100 actions; 1 slot is reserved for the Order DeleteItem.
-const MAX_CHILDREN_PER_DELETE = 99;
+function isNonEmptyValue(value) {
+    if (value === null || value === undefined) {
+        return false;
+    }
+    if (typeof value === 'string') {
+        return value.trim().length > 0;
+    }
+    return Boolean(value);
+}
+
+function hasFulfilledLineItems(order) {
+    if (!Array.isArray(order.lineItems)) {
+        return false;
+    }
+    for (const line of order.lineItems) {
+        if (!line || typeof line !== 'object') {
+            continue;
+        }
+        const qty = line.fulfilledQuantity;
+        if (typeof qty === 'number' && qty > 0) {
+            return true;
+        }
+        if (typeof qty === 'string' && qty.trim().length > 0 && Number(qty) > 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 export function request(ctx) {
     const order = ctx.stash.order;
     if (!order) {
         return runtime.earlyReturn(true);
+    }
+
+    if (isNonEmptyValue(order.unitId) || isNonEmptyValue(order.unitCampaignId)) {
+        util.error(
+            'Orders linked to a Unit or Unit Campaign cannot be hard-deleted; nothing was deleted',
+            'CONFLICT'
+        );
+        return null;
+    }
+
+    if (hasFulfilledLineItems(order)) {
+        util.error(
+            'Orders with fulfilled line items cannot be hard-deleted; nothing was deleted',
+            'CONFLICT'
+        );
+        return null;
     }
 
     const children = ctx.stash.fulfillmentKeys;
@@ -20,38 +60,10 @@ export function request(ctx) {
         util.error('The fulfillment history for this order could not be verified; nothing was deleted', 'INTERNAL_ERROR');
         return null;
     }
-    if (ctx.stash.fulfillmentSweepIncomplete === true) {
+    if (ctx.stash.fulfillmentSweepIncomplete === true || children.length > 0) {
         util.error(
-            'This order\'s fulfillment history could not be verified within one query page; nothing was deleted',
-            'CONFLICT',
-            null,
-            {
-                errorCode: 'CONFLICT',
-                details: {
-                    subcode: 'OPERATION_TOO_LARGE',
-                    maxChildren: MAX_CHILDREN_PER_DELETE,
-                    maxActions: MAX_CHILDREN_PER_DELETE + 1,
-                    historyIncomplete: true,
-                    reduction: 'Orders with more than ' + MAX_CHILDREN_PER_DELETE + ' fulfillment records cannot be hard-deleted atomically.'
-                }
-            }
-        );
-        return null;
-    }
-    if (children.length > MAX_CHILDREN_PER_DELETE) {
-        util.error(
-            'This order has more than ' + MAX_CHILDREN_PER_DELETE + ' fulfillment records and cannot be deleted in one atomic write; nothing was deleted',
-            'CONFLICT',
-            null,
-            {
-                errorCode: 'CONFLICT',
-                details: {
-                    subcode: 'OPERATION_TOO_LARGE',
-                    maxChildren: MAX_CHILDREN_PER_DELETE,
-                    maxActions: MAX_CHILDREN_PER_DELETE + 1,
-                    reduction: 'Orders with more than ' + MAX_CHILDREN_PER_DELETE + ' fulfillment records cannot be hard-deleted atomically.'
-                }
-            }
+            'Orders with fulfillment history cannot be hard-deleted; nothing was deleted',
+            'CONFLICT'
         );
         return null;
     }
@@ -64,35 +76,10 @@ export function request(ctx) {
         revenue: revenue
     };
 
-    const orderKey = util.dynamodb.toMapValues({ campaignId: order.campaignId, orderId: order.orderId });
-    const guard = versionCondition(currentFulfillmentVersion(order));
-
-    const childDeletes = [];
-    for (const child of children) {
-        childDeletes.push({
-            table: orderFulfillmentsTableName,
-            operation: 'DeleteItem',
-            key: util.dynamodb.toMapValues({ pk: child.pk, sk: child.sk })
-        });
-    }
-
-    if (childDeletes.length === 0) {
-        return {
-            operation: 'DeleteItem',
-            key: orderKey,
-            condition: guard
-        };
-    }
-
-    childDeletes.push({
-        table: ordersTableName,
-        operation: 'DeleteItem',
-        key: orderKey,
-        condition: guard
-    });
     return {
-        operation: 'TransactWriteItems',
-        transactItems: childDeletes
+        operation: 'DeleteItem',
+        key: util.dynamodb.toMapValues({ campaignId: order.campaignId, orderId: order.orderId }),
+        condition: versionCondition(currentFulfillmentVersion(order))
     };
 }
 
