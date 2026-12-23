@@ -663,8 +663,8 @@ describe('UnitCampaignWorkspacePage', () => {
       ['2026.5', 'Enter a 4-digit integer year.'],
       ['202', 'Enter a 4-digit integer year.'],
       ['20260', 'Enter a 4-digit integer year.'],
-      ['1999', 'Campaign year must be between 2020 and 2050.'],
-      ['2051', 'Campaign year must be between 2020 and 2050.'],
+      ['1899', 'Campaign year must be between 1900 and 2100.'],
+      ['2101', 'Campaign year must be between 1900 and 2100.'],
     ] as const) {
       await user.clear(year);
       if (invalid) await user.type(year, invalid);
@@ -681,6 +681,44 @@ describe('UnitCampaignWorkspacePage', () => {
 
     await user.click(saveButton);
     await waitFor(() => expect(screen.getByText('2027 · Active')).toBeInTheDocument());
+  });
+
+  it('allows renaming a campaign whose year is within the backend 1900-2100 range but outside 2020-2050', async () => {
+    const legacy = campaignFixture({ campaignYear: 2019, version: 1 });
+    const renamed = campaignFixture({ campaignName: 'Fall 2019 Popcorn', campaignYear: 2019, version: 2 });
+    renderWorkspace([
+      campaignMock(legacy),
+      rosterMock([]),
+      {
+        request: {
+          query: UPDATE_UNIT_CAMPAIGN,
+          variables: {
+            input: {
+              unitCampaignId: CAMPAIGN_ID,
+              campaignName: 'Fall 2019 Popcorn',
+              campaignYear: 2019,
+              version: { expectedVersion: 1 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { updateUnitCampaign: renamed } },
+      },
+      campaignMock(renamed),
+    ]);
+    const user = userEvent.setup();
+
+    const name = (await screen.findByTestId('campaign-name')).querySelector('input') as HTMLInputElement;
+    const year = (screen.getByTestId('campaign-year')).querySelector('input') as HTMLInputElement;
+    expect(year).toHaveAttribute('aria-invalid', 'false');
+
+    await user.clear(name);
+    await user.type(name, 'Fall 2019 Popcorn');
+    const saveButton = screen.getByTestId('save-campaign');
+    expect(saveButton).toBeEnabled();
+
+    await user.click(saveButton);
+    expect(await screen.findByText('Fall 2019 Popcorn')).toBeInTheDocument();
   });
 
   it('resets CampaignSettingsCard draft state when campaign.unitCampaignId changes without remounting the workspace', async () => {

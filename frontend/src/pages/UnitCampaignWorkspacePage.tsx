@@ -17,7 +17,6 @@ import {
 } from '@mui/material';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import VisibilityIcon from '@mui/icons-material/Visibility';
-import { CAMPAIGN_YEAR_MAX, CAMPAIGN_YEAR_MIN, isCampaignYearInRange } from '../constants/campaign';
 import { GET_UNIT_CAMPAIGN, GET_UNIT_CAMPAIGN_CATALOG, UPDATE_UNIT_CAMPAIGN } from '../lib/graphql';
 import { CampaignCatalogTable } from '../components/CampaignCatalogTable';
 import { UnitCampaignToggleDialog } from '../components/UnitCampaignToggleDialog';
@@ -382,11 +381,15 @@ function campaignSaveBody(draft: CampaignSettingsDraft, campaign: Campaign) {
   };
 }
 
+const UNIT_CAMPAIGN_YEAR_MIN = 1900;
+const UNIT_CAMPAIGN_YEAR_MAX = 2100;
+
 function campaignYearError(raw: string): string | undefined {
   const trimmed = raw.trim();
   if (!/^\d{4}$/.test(trimmed)) return 'Enter a 4-digit integer year.';
-  if (!isCampaignYearInRange(Number(trimmed))) {
-    return `Campaign year must be between ${CAMPAIGN_YEAR_MIN} and ${CAMPAIGN_YEAR_MAX}.`;
+  const year = Number(trimmed);
+  if (year < UNIT_CAMPAIGN_YEAR_MIN || year > UNIT_CAMPAIGN_YEAR_MAX) {
+    return `Campaign year must be between ${UNIT_CAMPAIGN_YEAR_MIN} and ${UNIT_CAMPAIGN_YEAR_MAX}.`;
   }
   return undefined;
 }
