@@ -1999,9 +1999,9 @@ def _commitment_item(
 
 def test_unit_invite_is_swept_for_lane_unit_and_masks_code(mod: ModuleType) -> None:
     lane_invite = "ABCD2345EFGH6789"
-    other_owner_invite = "JKLM2345NPQR6789"
-    no_owner_invite = "STUV2345WXYZ6789"
-    sk_only_invite = "BCDE3456FGHI7892"
+    other_owner_invite = "ABCD2346EFGH6782"
+    no_owner_invite = "WXYZ2345ABCD6789"
+    sk_only_invite = "EFGH3456WXYZ7892"
     foreign_unit_invite = "ZZZZ9999YYYY8888"
     rows = {
         "kernelworx-units-ue1-dev": [
@@ -2062,8 +2062,8 @@ def test_unit_invite_is_swept_for_lane_unit_and_masks_code(mod: ModuleType) -> N
 
 def test_unit_invite_mismatched_or_unknown_shape_fails_closed(mod: ModuleType) -> None:
     mismatch_sk = "ABCD2345EFGH6789"
-    mismatch_attr = "JKLM2345NPQR6789"
-    unknown_lane_sk = "STUV2345WXYZ6789"
+    mismatch_attr = "ABCD2346EFGH6782"
+    unknown_lane_sk = "WXYZ2345ABCD6789"
     unknown_foreign_sk = "ZZZZ9999YYYY8888"
     rows = {
         "kernelworx-units-ue1-dev": [
