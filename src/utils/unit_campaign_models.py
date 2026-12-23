@@ -13,7 +13,7 @@ from .errors import AppError, ErrorCode
 from .ids import ensure_account_id
 from .mutations import wire_key, wire_value
 from .pagination import query_all_items
-from .unit_models import MAX_ID_LENGTH, METADATA_SK, normalize_required_text
+from .unit_models import MAX_CAMPAIGN_ID_LENGTH, MAX_ID_LENGTH, METADATA_SK, normalize_required_text
 
 UNIT_CAMPAIGN_PK_PREFIX = "UNIT_CAMPAIGN"
 MEMBERSHIP_SK_PREFIX = "MEMBERSHIP"
@@ -114,8 +114,8 @@ def normalize_membership_status(value: Any) -> str:
     return value
 
 
-def normalize_campaign_id(value: Any, field: str) -> str:
-    return normalize_required_text(value, field, MAX_ID_LENGTH)
+def normalize_campaign_id(value: Any, field: str, max_length: int = MAX_ID_LENGTH) -> str:
+    return normalize_required_text(value, field, max_length)
 
 
 def build_unit_campaign_item(
@@ -173,7 +173,7 @@ def build_membership_item(
         "sk": membership_sk(normalize_campaign_id(profile_id, "profileId")),
         "unitCampaignId": normalize_campaign_id(unit_campaign_id, "unitCampaignId"),
         "unitId": normalize_campaign_id(unit_id, "unitId"),
-        "campaignId": normalize_campaign_id(campaign_id, "campaignId"),
+        "campaignId": normalize_campaign_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH),
         "profileId": normalize_campaign_id(profile_id, "profileId"),
         "status": normalize_membership_status(status),
         "joinedByAccountId": normalize_campaign_id(joined_by_account_id, "joinedByAccountId"),
@@ -197,9 +197,9 @@ def build_membership_guard_item(
     if version < 1:
         raise _invalid("membershipVersion", "must be a positive integer")
     item: Dict[str, Any] = {
-        "pk": guard_key(normalize_campaign_id(campaign_id, "campaignId"))["pk"],
+        "pk": guard_key(normalize_campaign_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH))["pk"],
         "sk": MEMBERSHIP_GUARD_SK,
-        "campaignId": normalize_campaign_id(campaign_id, "campaignId"),
+        "campaignId": normalize_campaign_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH),
         "profileId": normalize_campaign_id(profile_id, "profileId"),
         "membershipVersion": version,
         "updatedAt": normalize_required_text(now_iso, "nowIso", 40),

@@ -1519,7 +1519,9 @@ def _signup_profile_id(payload: Mapping[str, Any]) -> str:
 
 def _signup_scout_identity(payload: Mapping[str, Any], event_row: Mapping[str, Any], caller_id: str) -> Dict[str, Any]:
     profile_id = _signup_profile_id(payload)
-    campaign_id = unit_campaign_models.normalize_campaign_id(payload.get("campaignId"), "campaignId")
+    campaign_id = unit_campaign_models.normalize_campaign_id(
+        payload.get("campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+    )
     unit_campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     if not unit_auth.is_unit_admin(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE])):
         require_profile_access(caller_id, profile_id, "WRITE")
@@ -4199,7 +4201,11 @@ def _credit_allocation_filters(event: Dict[str, Any]) -> Dict[str, Any]:
             else (
                 show_and_sell_models.normalize_event_id(value)
                 if name == "showAndSellId"
-                else inventory_models.normalize_inventory_id(value, name)
+                else inventory_models.normalize_inventory_id(
+                    value,
+                    name,
+                    unit_models.MAX_CAMPAIGN_ID_LENGTH if name == "campaignId" else unit_models.MAX_ID_LENGTH,
+                )
             )
         )
     filters["status"] = (

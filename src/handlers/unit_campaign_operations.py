@@ -808,7 +808,9 @@ def _scout_campaign_read_scope(
     subject: str = "credit",
     allow_campaign_owner: bool = False,
 ) -> Tuple[str, Optional[str], Optional[set[str]]]:
-    campaign_id = inventory_models.normalize_inventory_id(_query_argument(event, "campaignId"), "campaignId")
+    campaign_id = inventory_models.normalize_inventory_id(
+        _query_argument(event, "campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+    )
     raw_unit_campaign = _optional_argument(event, "unitCampaignId")
     unit_campaign_id = (
         None

@@ -27,7 +27,14 @@ from .inventory_models import (
 )
 from .mutations import wire_key, wire_value
 from .pagination import query_all_items
-from .unit_models import MAX_ID_LENGTH, METADATA_SK, normalize_enum, normalize_optional_text, normalize_required_text
+from .unit_models import (
+    MAX_CAMPAIGN_ID_LENGTH,
+    MAX_ID_LENGTH,
+    METADATA_SK,
+    normalize_enum,
+    normalize_optional_text,
+    normalize_required_text,
+)
 
 SHOW_AND_SELL_PK_PREFIX = "SHOW_AND_SELL"
 SLOT_SK_PREFIX = "SLOT"
@@ -276,8 +283,8 @@ def new_slot_id() -> str:
     return str(uuid.uuid4())
 
 
-def normalize_event_id(value: Any, field: str = SHOW_AND_SELL_ID_ATTRIBUTE) -> str:
-    text = normalize_required_text(value, field, MAX_ID_LENGTH)
+def normalize_event_id(value: Any, field: str = SHOW_AND_SELL_ID_ATTRIBUTE, max_length: int = MAX_ID_LENGTH) -> str:
+    text = normalize_required_text(value, field, max_length)
     if "#" in text and (text.startswith("#") or text.endswith("#") or "##" in text):
         raise _invalid(field, "must not contain an empty # segment")
     return text
@@ -1496,7 +1503,7 @@ def build_show_and_sell_signup_item(
         UNIT_CAMPAIGN_ID_ATTRIBUTE: normalize_event_id(
             event.get(UNIT_CAMPAIGN_ID_ATTRIBUTE), UNIT_CAMPAIGN_ID_ATTRIBUTE
         ),
-        CAMPAIGN_ID_ATTRIBUTE: normalize_event_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE),
+        CAMPAIGN_ID_ATTRIBUTE: normalize_event_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH),
         STATUS_ATTRIBUTE: normalize_signup_status(status),
         ACTUAL_MINUTES_ATTRIBUTE: normalize_actual_minutes(actual_minutes),
         SIGNED_UP_BY_ATTRIBUTE: normalize_event_id(signed_up_by_account_id, SIGNED_UP_BY_ATTRIBUTE),
