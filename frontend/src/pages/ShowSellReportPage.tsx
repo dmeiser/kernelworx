@@ -784,7 +784,7 @@ const ReportNote: React.FC<{
 
 function modeNote(event: GqlShowAndSellAdminFieldsFragment, finalizationId: string | null, report: ShowAndSellReportResult): string {
   if (finalizationId !== null) {
-    return `Assembled only from the rows frozen at version ${String(report.summary.versionNumber ?? '')} (${finalizationStateLabel(report.summary.state == null ? null : String(report.summary.state))}). Live corrections and voids are not part of this report.`;
+    return `Assembled only from the rows frozen at version ${String(report.summary.versionNumber ?? '')} (${finalizationStateLabel(typeof report.summary.state === 'string' ? report.summary.state : null)}). Live corrections and voids are not part of this report.`;
   }
   if (NO_PENDING_PICTURE.includes(event.status)) {
     return `This event is ${showAndSellStatusLabel(event.status).toLowerCase()}, so no pending share is computed; its approved figures live in a finalization version below.`;

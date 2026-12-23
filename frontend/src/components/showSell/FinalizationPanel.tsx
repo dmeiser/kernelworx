@@ -1162,10 +1162,7 @@ const VersionRecord: React.FC<{ version: VersionDetail; timezone: string }> = ({
         </Stack>
         <Stack spacing={0.5}>
           <Typography data-testid={`version-pool-${version.versionNumber}`}>
-            Pool {centsLabel(version.wholePoolCents)} ·{' '}
-            {version.splitMethod === 'EQUAL' || version.splitMethod === 'TIME_WORKED'
-              ? splitMethodLabel(version.splitMethod)
-              : version.splitMethod}
+            Pool {centsLabel(version.wholePoolCents)} · {splitMethodLabel(version.splitMethod)}
           </Typography>
           <VersionCash version={version} />
           <VersionActor version={version} timezone={timezone} />

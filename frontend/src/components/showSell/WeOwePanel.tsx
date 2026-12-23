@@ -16,7 +16,7 @@ import {
 } from '@mui/material';
 import HelpOutlineIcon from '@mui/icons-material/HelpOutline';
 import { FULFILL_WE_OWE, LIST_WE_OWE_OBLIGATIONS, SET_WE_OWE_RESERVATION } from '../../lib/graphql';
-import { MAX_QUANTITY } from '../../lib/inventory';
+import { MAX_QUANTITY, fulfillmentSourceLabel } from '../../lib/inventory';
 import {
   closeReasonLabel,
   fulfillmentPlan,
@@ -631,7 +631,7 @@ const FulfillmentRow: React.FC<{
       <MenuItem value="">Choose a source</MenuItem>
       {sources.map((entry) => (
         <MenuItem key={entry} value={entry} data-testid={`we-owe-source-${entry}-${obligation.weOweId}`}>
-          {entry === 'KERNEL_STOCK' ? 'Kernel stock (reserved)' : 'External Council (uncovered)'}
+          {`${fulfillmentSourceLabel(entry)} (${entry === 'KERNEL_STOCK' ? 'reserved' : 'uncovered'})`}
         </MenuItem>
       ))}
     </Select>
@@ -712,7 +712,7 @@ const OpenObligation: React.FC<{
     />
     {sources.length === 0 ? <NoSourceNote obligation={obligation} /> : null}
     <Tooltip
-      title="Unit stock may only reach what is reserved; direct from Council may only reach what is not covered. A covered portion must be released first."
+      title={`${fulfillmentSourceLabel('KERNEL_STOCK')} may only reach what is reserved; ${fulfillmentSourceLabel('EXTERNAL_COUNCIL')} may only reach what is not covered. A covered portion must be released first.`}
       describeChild
     >
       <IconButton

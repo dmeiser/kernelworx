@@ -230,8 +230,8 @@ describe('the obligation rows', () => {
 
     await userEvent.setup().hover(screen.getByTestId('we-owe-help-WEOWE#1'));
     const tooltip = await screen.findByRole('tooltip');
-    expect(tooltip).toHaveTextContent('Unit stock may only reach what is reserved');
-    expect(tooltip).toHaveTextContent('direct from Council');
+    expect(tooltip).toHaveTextContent('Kernel stock may only reach what is reserved');
+    expect(tooltip).toHaveTextContent('Direct from Council');
     expect(tooltip).not.toHaveTextContent(/KERNEL_STOCK|EXTERNAL_COUNCIL/);
   });
 
@@ -554,7 +554,7 @@ describe('fulfillment', () => {
     renderPanel([obligationFixture({ reservedQty: 3, uncoveredQty: 1, remainingQty: 4 })]);
 
     await screen.findByTestId('we-owe-card-WEOWE#1');
-    await chooseOption('we-owe-source-WEOWE#1', 'External Council (uncovered)', user);
+    await chooseOption('we-owe-source-WEOWE#1', 'Direct from Council (uncovered)', user);
     await typeInto('we-owe-fulfill-qty-WEOWE#1', '2', user);
 
     expect(screen.getByTestId('we-owe-error-WEOWE#1')).toHaveTextContent('Only 1 is uncovered');
@@ -579,7 +579,7 @@ describe('fulfillment', () => {
     ]);
 
     await screen.findByTestId('we-owe-card-WEOWE#1');
-    await chooseOption('we-owe-source-WEOWE#1', 'External Council (uncovered)', user);
+    await chooseOption('we-owe-source-WEOWE#1', 'Direct from Council (uncovered)', user);
     await typeInto('we-owe-fulfill-qty-WEOWE#1', '1', user);
     await user.click(screen.getByTestId('we-owe-fulfill-WEOWE#1'));
 
@@ -692,7 +692,7 @@ describe('the source rule after review', () => {
     ]);
 
     await screen.findByTestId('we-owe-card-WEOWE#1');
-    expect(screen.getByTestId('we-owe-source-WEOWE#1')).toHaveTextContent('External Council (uncovered)');
+    expect(screen.getByTestId('we-owe-source-WEOWE#1')).toHaveTextContent('Direct from Council (uncovered)');
 
     await typeInto('we-owe-fulfill-qty-WEOWE#1', '1', user);
     expect(screen.queryByTestId('we-owe-error-WEOWE#1')).toBeNull();
