@@ -10,7 +10,7 @@ export function request(ctx) {
     if (!campaign.campaignId) {
         util.error('Created campaign not found for latestCampaignId write', 'InternalError');
     }
-    // A replayed or inactive campaign must not overwrite the pointer to a newer ACTIVE campaign.
+    // A replay's original createdAt may predate the latest campaign, so never restamp from it.
     if (campaign.isActive === false || (ctx.stash && ctx.stash.campaignReplayed)) {
         ctx.stash.skipLatestStamp = true;
         return {

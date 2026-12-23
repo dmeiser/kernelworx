@@ -526,8 +526,8 @@ def _total_candidate_scope_ids(candidates: List[Dict[str, Any]], campaign_id: st
 def _verified_memberships_for_campaign(
     campaign: Dict[str, Any], campaign_id: str, profile_id: str
 ) -> Tuple[List[Dict[str, Any]], Set[str]]:
-    # The eventually consistent campaignId-index plus legacy unitCampaignId candidates are re-read
-    # strongly so index lag never hides ACTIVE rows; SHOW_AND_SELL_TOTAL rows also widen the scope.
+    # GSI rows can carry stale status/campaignId, so membership state comes from consistent base-table reads;
+    # non-membership SHOW_AND_SELL_TOTAL rows still keep their unit in guard scope after its membership is gone.
     candidates = unit_campaign_models.list_memberships_for_campaign(campaign_id)
     legacy_unit_campaign_id = campaign.get("unitCampaignId")
     if legacy_unit_campaign_id and all(
@@ -745,8 +745,8 @@ def _execute_unit_transaction(actions: List[Dict[str, Any]], *, oversized_messag
 def preflight_campaign_unit_dependencies(
     campaign: Dict[str, Any], campaign_id: str, profile_id: str
 ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], Set[str], str]:
-    # Phase 1 only ConditionChecks inert membership and guard rows so a retry after a failed Order
-    # delete still discovers the full Unit Campaign scope before claiming deletionPending.
+    # Preserve inert rows until Orders are deleted so a retry after claim release can rediscover them;
+    # deletionPending is claimed in this transaction before Order deletion to block concurrent joins.
     guard = unit_campaign_models.read_membership_guard(campaign_id)
     active_unit_campaign_id = unit_campaign_models.guard_active_unit_campaign_id(guard)
     if active_unit_campaign_id is not None:

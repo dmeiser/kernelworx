@@ -59,7 +59,9 @@ def test_unknown_and_json_lines_are_content() -> None:
 def test_vtl_double_hash_comments_are_comment_but_directives_are_code() -> None:
     assert gate.line_is_comment_or_prose("tofu/application/appsync/mapping-templates/x.vtl", "  ## explain the payload")
     for directive in ("#if($util.str.notEmpty($ctx.args.id))", "#set($item = {})", "#foreach($i in $list)", "#end"):
-        assert not gate.line_is_comment_or_prose("tofu/application/appsync/mapping-templates/x.vtl", directive), directive
+        assert not gate.line_is_comment_or_prose("tofu/application/appsync/mapping-templates/x.vtl", directive), (
+            directive
+        )
 
     comment_only = added("tofu/application/appsync/mapping-templates/x.vtl", ["## explain the payload"])
     verdict = gate.assess(comment_only, labels=[], body="explains payload")
@@ -403,3 +405,181 @@ def test_script_exits_two_without_pr_shas(tmp_path: Path) -> None:
         text=True,
     )
     assert result.returncode == 2
+
+
+def test_python_code_sharing_line_with_docstring_is_content() -> None:
+    base = 'def f(): """doc"""; return 1\n'
+    head = 'def f(): """doc"""; return 2\n'
+    diff = (
+        "diff --git a/src/x.py b/src/x.py\n"
+        "--- a/src/x.py\n"
+        "+++ b/src/x.py\n"
+        "@@ -1 +1 @@\n"
+        '-def f(): """doc"""; return 1\n'
+        '+def f(): """doc"""; return 2\n'
+    )
+    verdict = gate.assess(
+        diff,
+        labels=[],
+        body="updates return value",
+        base_file=lambda _p: base,
+        head_file=lambda _p: head,
+    )
+    assert verdict.ok
+
+    utf8_base = 'def f(): """café"""; return 1\n'
+    utf8_head = 'def f(): """café"""; return 2\n'
+    utf8_diff = (
+        "diff --git a/src/x.py b/src/x.py\n"
+        "--- a/src/x.py\n"
+        "+++ b/src/x.py\n"
+        "@@ -1 +1 @@\n"
+        '-def f(): """café"""; return 1\n'
+        '+def f(): """café"""; return 2\n'
+    )
+    assert gate.assess(
+        utf8_diff,
+        labels=[],
+        body="updates return value",
+        base_file=lambda _p: utf8_base,
+        head_file=lambda _p: utf8_head,
+    ).ok
+
+
+def test_ast_path_does_not_treat_triple_quoted_interior_string_as_docstring() -> None:
+    base = "TEMPLATE = '''\n\"\"\"old\"\"\"\n'''\n"
+    head = "TEMPLATE = '''\n\"\"\"new\"\"\"\n'''\n"
+    diff = 'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/x.py\n@@ -2 +2 @@\n-"""old"""\n+"""new"""\n'
+    verdict = gate.assess(
+        diff,
+        labels=[],
+        body="changes template",
+        base_file=lambda _p: base,
+        head_file=lambda _p: head,
+    )
+    assert verdict.ok
+
+
+def test_docstring_tracker_resets_across_disconnected_hunks_and_syntax_error() -> None:
+    diff = (
+        "diff --git a/src/x.py b/src/x.py\n"
+        "--- a/src/x.py\n"
+        "+++ b/src/x.py\n"
+        "@@ -1,0 +1,1 @@\n"
+        '+"""open docstring\n'
+        "@@ -10,0 +11,1 @@\n"
+        "+x = 1\n"
+    )
+    assert gate.assess(diff, labels=[], body="adds code").ok
+
+    # SyntaxError in source must fall back to the tracker instead of disabling multiline detection.
+    broken_head = 'def f(:\n    """Line one.\n\n    Line two.\n    """\n'
+    broken_diff = (
+        "diff --git a/src/x.py b/src/x.py\n"
+        "--- a/src/x.py\n"
+        "+++ b/src/x.py\n"
+        "@@ -1,0 +2,4 @@\n"
+        '+    """Line one.\n'
+        "+\n"
+        "+    Line two.\n"
+        '+    """\n'
+    )
+    assert not gate.assess(broken_diff, labels=[], body="adds docstring", head_file=lambda _p: broken_head).ok
+
+
+def test_diff_parser_ignores_in_hunk_dashes_and_non_lf_separators() -> None:
+    base = '"""header\n-- note\n"""\nx = 1\n'
+    head = '"""header\n"""\n'
+    diff = (
+        "diff --git a/src/x.py b/src/x.py\n"
+        "--- a/src/x.py\n"
+        "+++ b/src/x.py\n"
+        "@@ -2,3 +2,1 @@\n"
+        "--- note\n"
+        '-"""\n'
+        "-x = 1\n"
+        '+"""\n'
+    )
+    assert gate.assess(diff, labels=[], body="removes code", base_file=lambda _p: base, head_file=lambda _p: head).ok
+
+    # Form feed inside a docstring line must not split diff lines and shift line numbers.
+    ff_base = '"""a\x0c- b\n"""\n'
+    ff_head = '"""a\x0c- c\n"""\n'
+    ff_diff = (
+        'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/x.py\n@@ -1 +1 @@\n-"""a\x0c- b\n+"""a\x0c- c\n'
+    )
+    assert not gate.assess(
+        ff_diff, labels=[], body="edits docstring", base_file=lambda _p: ff_base, head_file=lambda _p: ff_head
+    ).ok
+
+
+def test_assess_only_fetches_sources_for_changed_sides_of_python_and_vtl() -> None:
+    calls: list[tuple[str, str]] = []
+    diff = (
+        added("docs/readme.md", ["updated docs"])
+        + added("src/app.js", ["// note"])
+        + added("src/mod.py", ["# note"])
+        + added("src/query.vtl", ["## note"])
+    )
+    gate.assess(
+        diff,
+        labels=[],
+        body="comments",
+        base_file=lambda path: calls.append(("base", path)) or "",
+        head_file=lambda path: calls.append(("head", path)) or "",
+    )
+    assert calls == [("head", "src/mod.py"), ("head", "src/query.vtl")]
+
+
+def test_script_handles_latin1_python_file_with_pep263_header(scratch_repo: tuple[Path, str]) -> None:
+    repo, _ = scratch_repo
+    base_bytes = b"# -*- coding: latin-1 -*-\nLABEL = 'caf\xe9'\ndef f():\n    '''old'''\n    return LABEL\n"
+    head_bytes = b"# -*- coding: latin-1 -*-\nLABEL = 'caf\xe9'\ndef f():\n    '''new'''\n    return LABEL\n"
+    (repo / "latin1.py").write_bytes(base_bytes)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "seed latin1 file")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "latin1.py").write_bytes(head_bytes)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "edit ascii docstring in latin1 file")
+    head = _git(repo, "rev-parse", "HEAD")
+
+    result = _run(repo, base, head, body="edits docstring")
+    assert result.returncode == 1, result.stderr + result.stdout
+    assert RULE_FRAGMENT in result.stdout
+
+
+def test_vtl_block_comments_are_comment_only_without_affecting_directives() -> None:
+    assert gate.line_is_comment_or_prose("x.vtl", "#* Explain payload *#")
+    assert gate.line_is_comment_or_prose("x.vtl", "#** Doc comment *#")
+    assert gate.line_is_comment_or_prose("x.vtl", "##* line comment")
+    assert not gate.line_is_comment_or_prose("x.vtl", "#* Explain *# #set($x = 1)")
+
+    single_block = added("x.vtl", ["#* Explain payload *#"])
+    assert not gate.assess(single_block, labels=[], body="adds block comment").ok
+
+    # Interior edit of a multi-line block comment using full file context.
+    base = "#*\nold line\n*#\n#set($x = 1)\n"
+    head = "#*\nnew line\n*#\n#set($x = 1)\n"
+    interior_diff = "diff --git a/x.vtl b/x.vtl\n--- a/x.vtl\n+++ b/x.vtl\n@@ -2 +2 @@\n-old line\n+new line\n"
+    assert not gate.assess(
+        interior_diff, labels=[], body="edits block comment", base_file=lambda _p: base, head_file=lambda _p: head
+    ).ok
+
+    # Disconnected hunk after an unclosed #* must not inherit in_block state.
+    disconnected = (
+        "diff --git a/x.vtl b/x.vtl\n--- a/x.vtl\n+++ b/x.vtl\n@@ -1,0 +1,1 @@\n+#*\n@@ -10,0 +11,1 @@\n+#set($x = 1)\n"
+    )
+    assert gate.assess(disconnected, labels=[], body="adds directive").ok
+
+    # Line comment containing #* must not open a block comment.
+    line_comment_source = "## not a block #* comment\n#set($x = 1)\n"
+    directive_diff = "diff --git a/x.vtl b/x.vtl\n--- a/x.vtl\n+++ b/x.vtl\n@@ -2 +2 @@\n-#set($x = 0)\n+#set($x = 1)\n"
+    assert gate.assess(
+        directive_diff,
+        labels=[],
+        body="updates directive",
+        base_file=lambda _p: "## not a block #* comment\n#set($x = 0)\n",
+        head_file=lambda _p: line_comment_source,
+    ).ok
