@@ -465,7 +465,7 @@ describe('one typed line, on its own', () => {
   it('has no plan for an empty batch, in words that say what to add', () => {
     expect(emptySalePlan()).toEqual({
       lines: [],
-      error: 'Add at least one line — a sale with nothing on it is not a sale.',
+      error: 'Add at least one line to record a sale.',
       totalCents: 0,
     });
     expect(salePlan([], CATALOG).error).toBe(emptySalePlan().error);

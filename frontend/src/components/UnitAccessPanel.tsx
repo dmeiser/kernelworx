@@ -280,8 +280,7 @@ const AdminSection: React.FC<{
       Unit admins
     </Typography>
     <Typography color="text.secondary" sx={{ mb: 2 }}>
-      Every Unit admin is equal: the same settings, invites, roster, and campaigns. No per-admin permission levels are
-      offered because none exist.
+      All Unit admins have the same access to settings, invites, roster, and campaigns.
     </Typography>
     <Card variant="outlined">
       <Table size="small">

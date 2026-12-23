@@ -402,6 +402,7 @@ describe('InventoryPanel', () => {
 
     expect(await screen.findByText('Say why the stock changed.')).toBeInTheDocument();
     expect(screen.getByTestId('stock-reason')).toBeInTheDocument();
+    expect(screen.getByText('Note who this was for or why the count changed for the audit trail.')).toBeInTheDocument();
   });
 
   it('refuses to write a change it cannot name a product for, and lets the admin put the refusal away', async () => {
@@ -444,6 +445,7 @@ describe('InventoryPanel', () => {
     ]);
 
     await openAction('adjust-on-order', user);
+    expect(screen.getByText('Note why the expected quantity changed.')).toBeInTheDocument();
     await fillStock(BUTTER, '-6', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
 

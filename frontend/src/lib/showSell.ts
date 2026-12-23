@@ -202,7 +202,7 @@ export function parseInterval(startRaw: string, endRaw: string, timeZone: string
     return intervalRefused(intervalRefusalSentence(startRaw, endRaw, start === null, timeZone));
   }
   if (end.getTime() <= start.getTime()) {
-    return intervalRefused('The end must be after the start — an event cannot end before it begins.');
+    return intervalRefused('The end must be after the start.');
   }
   return { startAt: start.toISOString(), endAt: end.toISOString(), error: null };
 }

@@ -172,7 +172,7 @@ describe('EVT-M-01: creating an event', () => {
     await typeInto('event-end-input', '2026-03-28T09:00', user);
     await user.click(screen.getByTestId('submit-create-event'));
 
-    await screen.findByText('The end must be after the start — an event cannot end before it begins.');
+    await screen.findByText('The end must be after the start.');
   });
 
   it('keeps the form when the create write is refused, and says why in the refusal’s words', async () => {

@@ -375,8 +375,7 @@ const WorkPreviewAbsent: React.FC = () => (
   <Card variant="outlined" sx={{ mt: 3 }} data-testid="work-preview-empty">
     <CardContent>
       <Typography color="text.secondary">
-        The pending work picture appears after worked time is saved. It is computed, never approved — approving credit
-        is what finalization does.
+        Pending work totals appear after worked time is saved. Finalizing the event approves Scout credit.
       </Typography>
     </CardContent>
   </Card>

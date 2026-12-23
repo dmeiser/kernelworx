@@ -200,7 +200,7 @@ export function salePlan(drafts: readonly SaleLineDraft[], catalog: readonly Cat
 }
 
 export function emptySalePlan(): SalePlan {
-  return { lines: [], error: 'Add at least one line — a sale with nothing on it is not a sale.', totalCents: 0 };
+  return { lines: [], error: 'Add at least one line to record a sale.', totalCents: 0 };
 }
 
 export interface ExistingLine {

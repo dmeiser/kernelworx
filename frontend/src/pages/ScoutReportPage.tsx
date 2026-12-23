@@ -244,8 +244,8 @@ const ScoutPicker: React.FC<{
       Which Scout?
     </Typography>
     <Typography variant="body2" color="text.secondary">
-      This account holds more than one Scout profile, and a Scout report counts one Scout: its sales, its credit, its
-      stock. Choose the one to report on.
+      This account holds more than one Scout profile, and each report covers one Scout — their sales, credit, and
+      stock. Choose the Scout to report on.
     </Typography>
     {subjects.map((subject) => (
       <Button
