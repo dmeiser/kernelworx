@@ -50,6 +50,7 @@ interface OrderData {
   paymentMethod?: string;
   notes?: string;
   lineItems: GqlLineItem[];
+  catalog?: GqlCatalog;
 }
 
 function buildCreateOrderInput(
@@ -258,6 +259,14 @@ function extractProducts(campaignData: { getCampaign: CampaignData } | undefined
   return campaignData?.getCampaign?.catalog?.products ?? [];
 }
 
+// The Order's own originating catalog, resolved by the Order.catalog field
+// pipeline. An edit renders against this, not the Scout Campaign's current
+// catalog — a Scout that left a Unit Campaign and switched catalogs would
+// otherwise render '—'/0.00 for lines sold under the originating catalog.
+function extractOrderProducts(orderData: { getOrder: OrderData } | undefined): GqlProduct[] {
+  return orderData?.getOrder?.catalog?.products ?? [];
+}
+
 function checkWritePermission(profileData: { getProfile: ProfileData } | undefined): boolean {
   const profile = profileData?.getProfile;
   if (!profile) {
@@ -306,7 +315,9 @@ function useOrderData(urlParams: ParsedOrderParams): UseOrderDataResult {
   });
 
   return {
-    products: extractProducts(campaignData),
+    products: urlParams.isEditing
+      ? extractOrderProducts(orderData)
+      : extractProducts(campaignData),
     hasWritePermission: checkWritePermission(profileData),
     isOwnerOrWrite: checkIsOwnerOrWrite(profileData),
     paymentMethods: paymentMethodsData?.paymentMethodsForProfile ?? [],

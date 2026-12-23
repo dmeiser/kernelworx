@@ -1768,6 +1768,8 @@ export type GqlOrder = {
   __typename?: 'Order';
   /** The ID of the campaign the order belongs to. */
   campaignId: Scalars['ID']['output'];
+  /** The catalog this order was sold from, resolved from the Order's immutable originating Unit Campaign catalog when unitCampaignId is set and the Scout Campaign's current catalog otherwise. Returns the stored catalog including soft-deleted ones, or throws NOT_FOUND if the origin catalog row is missing. */
+  catalog?: Maybe<GqlCatalog>;
   /** When the order was confirmed by the seller (for CONFIRMED orders). */
   confirmedAt?: Maybe<Scalars['AWSDateTime']['output']>;
   /** The account ID of the user who confirmed the order (for CONFIRMED orders). */
@@ -4533,6 +4535,13 @@ export type GqlOrderFieldsFragment = {
     lineItemId?: string | null | undefined;
     fulfilledQuantity?: number | null | undefined;
   }>;
+  catalog?:
+    | {
+        __typename?: 'Catalog';
+        products: Array<{ __typename?: 'Product'; productId: string; productName: string; price: number }>;
+      }
+    | null
+    | undefined;
 };
 
 export type GqlCatalogFieldsFragment = {
@@ -4808,6 +4817,13 @@ export type GqlListOrdersByCampaignQuery = {
         lineItemId?: string | null | undefined;
         fulfilledQuantity?: number | null | undefined;
       }>;
+      catalog?:
+        | {
+            __typename?: 'Catalog';
+            products: Array<{ __typename?: 'Product'; productId: string; productName: string; price: number }>;
+          }
+        | null
+        | undefined;
     }>;
   };
 };
@@ -4853,6 +4869,13 @@ export type GqlGetOrderQuery = {
           lineItemId?: string | null | undefined;
           fulfilledQuantity?: number | null | undefined;
         }>;
+        catalog?:
+          | {
+              __typename?: 'Catalog';
+              products: Array<{ __typename?: 'Product'; productId: string; productName: string; price: number }>;
+            }
+          | null
+          | undefined;
       }
     | null
     | undefined;
@@ -5124,6 +5147,13 @@ export type GqlCreateOrderMutation = {
       lineItemId?: string | null | undefined;
       fulfilledQuantity?: number | null | undefined;
     }>;
+    catalog?:
+      | {
+          __typename?: 'Catalog';
+          products: Array<{ __typename?: 'Product'; productId: string; productName: string; price: number }>;
+        }
+      | null
+      | undefined;
   };
 };
 
@@ -5167,6 +5197,13 @@ export type GqlUpdateOrderMutation = {
       lineItemId?: string | null | undefined;
       fulfilledQuantity?: number | null | undefined;
     }>;
+    catalog?:
+      | {
+          __typename?: 'Catalog';
+          products: Array<{ __typename?: 'Product'; productId: string; productName: string; price: number }>;
+        }
+      | null
+      | undefined;
   };
 };
 

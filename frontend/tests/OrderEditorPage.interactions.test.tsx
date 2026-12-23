@@ -1770,6 +1770,86 @@ describe('OrderEditorPage - Edit Order', () => {
       { timeout: 5000 },
     );
   }, 25000);
+
+  // WORK-666 regression: a joined Order priced against the originating
+  // Unit Campaign catalog must render its line's price from `Order.catalog`,
+  // not from the Scout Campaign's current catalog after the Scout left the
+  // Unit Campaign and switched catalogs. Pre-fix this renders '—'/$0.00;
+  // post-fix it renders the originating price.
+  test('renders pricing from the Order originating catalog after a Scout catalog switch', async () => {
+    const joinedOrder = {
+      getOrder: {
+        ...mockExistingOrder.getOrder,
+        catalog: {
+          __typename: 'Catalog',
+          catalogId: 'CAT~origin',
+          catalogName: 'Origin Catalog',
+          products: [PRODUCT_A],
+        },
+      },
+    };
+    const switchedCampaign = {
+      getCampaign: {
+        ...mockCampaign.getCampaign,
+        catalog: {
+          __typename: 'Catalog',
+          catalogId: 'CAT~switched',
+          catalogName: 'Switched Catalog',
+          products: [PRODUCT_B],
+        },
+      },
+    };
+    const mocks: MockedResponse[] = [
+      { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: switchedCampaign } },
+      { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+      { request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockPaymentMethods } },
+      { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: { data: joinedOrder } },
+    ];
+    renderEditOrder(mocks);
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /edit order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    expect(screen.getByText('$10.00')).toBeInTheDocument();
+    expect(screen.getAllByText('$20.00').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('—')).not.toBeInTheDocument();
+    expect(screen.queryByText('$0.00')).not.toBeInTheDocument();
+  }, 20000);
+
+  test('locks the remove button for a fulfilled line and leaves it enabled for an unfulfilled line', async () => {
+    const fulfilledOrder = {
+      getOrder: {
+        ...mockExistingOrder.getOrder,
+        lineItems: [
+          { __typename: 'LineItem', productId: 'PROD~A', productName: 'Caramel Corn', quantity: 5, pricePerUnit: 10, subtotal: 50, lineItemId: 'LINE#1', fulfilledQuantity: 2 },
+          { __typename: 'LineItem', productId: 'PROD~B', productName: 'Butter Popcorn', quantity: 3, pricePerUnit: 20, subtotal: 60, lineItemId: 'LINE#2', fulfilledQuantity: 0 },
+        ],
+        totalAmount: 110,
+      },
+    };
+    const mocks: MockedResponse[] = [
+      { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: mockCampaign } },
+      { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+      { request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockPaymentMethods } },
+      { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: { data: fulfilledOrder } },
+    ];
+    renderEditOrder(mocks);
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /edit order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    const removeButtons = screen.getAllByRole('button', { name: /remove product/i });
+    expect(removeButtons[0]).toBeDisabled();
+    expect(removeButtons[1]).not.toBeDisabled();
+  }, 20000);
 });
 
 describe('OrderEditorPage - QR Code', () => {

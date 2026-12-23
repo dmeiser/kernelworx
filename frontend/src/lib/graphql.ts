@@ -84,6 +84,13 @@ export const ORDER_FRAGMENT = gql`
       lineItemId
       fulfilledQuantity
     }
+    catalog {
+      products {
+        productId
+        productName
+        price
+      }
+    }
     totalAmount
     notes
     createdAt
