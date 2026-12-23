@@ -24,7 +24,6 @@ const UNIT: EventUnitContext = {
   unitCampaignId: UC,
   timezone: 'America/Denver',
   splitDefault: 'EQUAL',
-  campaignName: 'Fall Popcorn 2026',
 };
 
 function eventFixture(overrides: Partial<GqlShowAndSellAdminFieldsFragment> = {}): GqlShowAndSellAdminFieldsFragment {

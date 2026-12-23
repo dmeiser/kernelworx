@@ -51,7 +51,6 @@ export interface EventUnitContext {
   unitCampaignId: string;
   timezone: string;
   splitDefault: GqlSplitMethod;
-  campaignName: string;
 }
 
 export interface CancelSummary {

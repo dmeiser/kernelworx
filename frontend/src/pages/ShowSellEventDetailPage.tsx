@@ -13,7 +13,7 @@ import {
   showAndSellStatusLabel,
   splitMethodLabel,
 } from '../lib/showSell';
-import { SHOW_SELL_BASE, unitDisplayName } from '../lib/units';
+import { SHOW_SELL_BASE } from '../lib/units';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
@@ -69,7 +69,6 @@ function contextOf(unit: Unit | null, unitCampaignId: string, timezone: string):
     unitCampaignId,
     timezone,
     splitDefault: unit?.splitDefault ?? 'EQUAL',
-    campaignName: unit === null ? unitCampaignId : unitDisplayName(unit),
   };
 }
 
