@@ -458,6 +458,7 @@ def order_fulfillment_update_action(
         raise AppError(
             ErrorCode.CONFLICT,
             f"the Order changed since it was read: expected fulfillmentVersion {expected_version}, read {read_version}",
+            details={"subcode": "VERSION_MISMATCH"},
         )
 
     condition = fulfillment_version_condition(expected_version)

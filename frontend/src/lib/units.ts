@@ -1,4 +1,4 @@
-import { getErrorCode, getErrorMessage, getErrorSubcode } from './api-utils';
+import { getErrorCode, getErrorMessage, getErrorSubcode, isBuyerFacingMessage } from './api-utils';
 import { claimNextCursor } from './paginationCursor';
 import type { GqlUnit } from '../types/graphql-generated';
 
@@ -36,13 +36,15 @@ export function isDuplicateUnitError(error: unknown): boolean {
   return graphQLErrorCode(error) === 'INVALID_INPUT' && /already exists/i.test(errorSentence(error));
 }
 
+const STALE_VERSION_SUBCODES: ReadonlyArray<string> = [
+  'VERSION_MISMATCH',
+  'STALE_SALE_REVISION',
+  'WE_OWE_VERSION_STALE',
+];
+
 export function isStaleVersionError(error: unknown): boolean {
-  return (
-    graphQLErrorCode(error) === 'CONFLICT' &&
-    getErrorSubcode(error) === undefined &&
-    !isOversizedWriteError(error) &&
-    !isPaymentMethodTakenError(error)
-  );
+  const subcode = getErrorSubcode(error);
+  return subcode !== undefined && STALE_VERSION_SUBCODES.includes(subcode);
 }
 
 export function isOversizedWriteError(error: unknown): boolean {
@@ -77,6 +79,39 @@ export function nonStaleConflictCopy(error: unknown): string | undefined {
     return 'That payment method name is already taken, or the payment-method limit has been reached.';
   }
   return undefined;
+}
+
+function codedConflictCopy(error: unknown, copy: Record<string, string>): string | undefined {
+  return nonStaleConflictCopy(error) ?? (isStaleVersionError(error) ? copy.CONFLICT : undefined);
+}
+
+function preservedFailureMessage(error: unknown, messageCodes: ReadonlyArray<string>): string | undefined {
+  const code = graphQLErrorCode(error);
+  const message = errorSentence(error);
+  return messageCodes.includes(code ?? '') && isBuyerFacingMessage(message) ? message.trim() : undefined;
+}
+
+function codedFailureCopy(error: unknown, copy: Record<string, string>): string | undefined {
+  const code = graphQLErrorCode(error);
+  return code ? copy[code] : undefined;
+}
+
+export function describeWriteFailure(
+  error: unknown,
+  fallback: string,
+  copy: Record<string, string>,
+  messageCodes: ReadonlyArray<string>,
+): string {
+  return (
+    codedConflictCopy(error, copy) ??
+    preservedFailureMessage(error, messageCodes) ??
+    codedFailureCopy(error, copy) ??
+    failureMessageOf(error, fallback)
+  );
+}
+
+function failureMessageOf(error: unknown, fallback: string): string {
+  return String((error as { message?: string } | undefined)?.message ?? '') || fallback;
 }
 
 export const SHOW_SELL_BASE = '/show-sell';

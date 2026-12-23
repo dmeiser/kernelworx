@@ -1,7 +1,7 @@
 import type { ApolloClient } from '@apollo/client';
 import { GET_INVENTORY_POSITIONS, LIST_UNIT_SCOUT_CAMPAIGN_ORDERS } from './graphql';
 import { claimNextCursor } from './paginationCursor';
-import { graphQLErrorCode, nonStaleConflictCopy } from './units';
+import { describeWriteFailure } from './units';
 import type {
   GqlDateRangeFilter,
   GqlGetInventoryPositionsQuery,
@@ -132,16 +132,10 @@ const INVENTORY_FAILURE_COPY: Record<string, string> = {
   NOT_FOUND: 'This campaign, product, or record is not one you can reach.',
 };
 
-export function describeInventoryFailure(error: unknown, fallback: string): string {
-  const conflictCopy = nonStaleConflictCopy(error);
-  if (conflictCopy) return conflictCopy;
-  const coded = INVENTORY_FAILURE_COPY[graphQLErrorCode(error) ?? ''];
-  if (coded) return coded;
-  return serverMessageOf(error) || fallback;
-}
+const INVENTORY_MESSAGE_CODES: ReadonlyArray<string> = ['CONFLICT'];
 
-function serverMessageOf(error: unknown): string {
-  return String((error as { message?: string } | undefined)?.message ?? '');
+export function describeInventoryFailure(error: unknown, fallback: string): string {
+  return describeWriteFailure(error, fallback, INVENTORY_FAILURE_COPY, INVENTORY_MESSAGE_CODES);
 }
 
 export const STOCK_ONLY_NOTE =

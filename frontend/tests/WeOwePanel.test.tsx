@@ -480,7 +480,11 @@ describe('reservation', () => {
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         obligation,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     ]);
 
@@ -609,7 +613,11 @@ describe('fulfillment', () => {
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         obligation,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     ]);
 
@@ -879,7 +887,11 @@ describe('FUNC-15: unified connection refresh across writes and conflicts', () =
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         stale,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     );
 
@@ -908,7 +920,11 @@ describe('FUNC-15: unified connection refresh across writes and conflicts', () =
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         stale,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     );
 

@@ -261,7 +261,9 @@ describe('UnitPaymentMethodsPanel', () => {
             },
           },
         },
-        error: refused('CONFLICT', RACE_SENTENCE),
+        error: new GraphQLError(RACE_SENTENCE, {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       listRead([customMethod({ displayName: 'Wise Pay', version: 4 })], false, 2),
     ]);
@@ -319,7 +321,9 @@ describe('UnitPaymentMethodsPanel', () => {
             },
           },
         },
-        error: refused('CONFLICT', RACE_SENTENCE),
+        error: new GraphQLError(RACE_SENTENCE, {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       listRead([], false, 2),
     ]);
@@ -960,7 +964,9 @@ describe('UnitPaymentMethodsPanel', () => {
       listRead([customMethod({ qrCodeS3Key: QR_KEY })]),
       {
         request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
-        error: refused('CONFLICT', RACE_SENTENCE),
+        error: new GraphQLError(RACE_SENTENCE, {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
     ]);
 
@@ -1037,7 +1043,16 @@ describe('UnitPaymentMethodsPanel', () => {
   it('a confirm that finds a newer row says it changed, with the file still in the dialog', async () => {
     const user = userEvent.setup();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
-    renderPanel([listRead([customMethod({ version: 3 })]), uploadAsk(`{"key":"${QR_KEY}"}`), uploadConfirmRefused('CONFLICT', RACE_SENTENCE)]);
+    renderPanel([
+      listRead([customMethod({ version: 3 })]),
+      uploadAsk(`{"key":"${QR_KEY}"}`),
+      {
+        ...uploadConfirmRefused('CONFLICT', RACE_SENTENCE),
+        error: new GraphQLError(RACE_SENTENCE, {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
+      },
+    ]);
 
     await user.click(await screen.findByTestId(`qr-${WISE}`));
     await chooseAndUpload(user);
@@ -1211,7 +1226,16 @@ describe('UnitPaymentMethodsPanel', () => {
             },
           },
         },
-        result: refused_by_the_api('CONFLICT', RACE_SENTENCE),
+        result: {
+          data: null,
+          errors: [
+            {
+              message: RACE_SENTENCE,
+              errorType: 'CONFLICT',
+              errorInfo: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+            },
+          ],
+        },
       },
       listRead([customMethod({ version: 3, isActive: false })], false, 2),
     ]);
@@ -1268,7 +1292,16 @@ describe('UnitPaymentMethodsPanel', () => {
             },
           },
         },
-        result: refused_by_the_api('CONFLICT', RACE_SENTENCE),
+        result: {
+          data: null,
+          errors: [
+            {
+              message: RACE_SENTENCE,
+              errorType: 'CONFLICT',
+              errorInfo: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+            },
+          ],
+        },
       },
       listRead([customMethod({ version: 5 })]),
       uploadAsk(`{"key":"${QR_KEY}"}`, undefined, 'test-idem-3'),

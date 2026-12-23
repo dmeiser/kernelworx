@@ -250,6 +250,7 @@ def _handle_order_delete_tx_error(
             ErrorCode.CONFLICT,
             f"Order {order_id} was fulfilled while its delete was in flight; "
             "nothing was deleted for it, re-read and retry",
+            details={"subcode": "VERSION_MISMATCH"},
         ) from error
     _raise_delete_error(orders_table_name, error, log)
 
@@ -344,6 +345,7 @@ def _delete_order_pinned(campaign_id: str, order_id: str, observed_version: int,
                 ErrorCode.CONFLICT,
                 f"Order {order_id} was fulfilled while its delete was in flight; "
                 "nothing was deleted for it, re-read and retry",
+                details={"subcode": "VERSION_MISMATCH"},
             ) from error
         _raise_delete_error(_table_name(tables.orders, "ORDERS_TABLE_NAME"), error, log)
 

@@ -68,6 +68,21 @@ class TestLambdaHandlerDecorator:
                 {"subcode": "PAYMENT_METHOD_LIMIT_REACHED", "activeMethods": 20},
                 "PAYMENT_METHOD_LIMIT_REACHED",
             ),
+            (
+                ErrorCode.CONFLICT,
+                {"subcode": "VERSION_MISMATCH", "expectedVersion": 1, "currentVersion": 2},
+                "VERSION_MISMATCH",
+            ),
+            (
+                ErrorCode.CONFLICT,
+                {"subcode": "STALE_SALE_REVISION", "revision": 3, "expectedRevision": 2},
+                "STALE_SALE_REVISION",
+            ),
+            (
+                ErrorCode.CONFLICT,
+                {"subcode": "WE_OWE_VERSION_STALE", "we_owe_id": "WO#1", "currentVersion": 4},
+                "WE_OWE_VERSION_STALE",
+            ),
         ]
         for error_code, details, expected_subcode in cases:
 

@@ -1,10 +1,4 @@
-import {
-  graphQLErrorCode,
-  isStaleVersionError,
-  nonStaleConflictCopy,
-  refreshQuery,
-  type WriteIntent,
-} from './units';
+import { describeWriteFailure, graphQLErrorCode, isStaleVersionError, refreshQuery, type WriteIntent } from './units';
 import type {
   GqlAllocationWarning,
   GqlParticipantSignupFieldsFragment,
@@ -652,16 +646,10 @@ const SHOW_AND_SELL_FAILURE_COPY: Record<string, string> = {
   INVALID_INPUT: 'The server refused what was entered. Check the values and try again.',
 };
 
-export function describeShowAndSellFailure(error: unknown, fallback: string): string {
-  const conflictCopy = nonStaleConflictCopy(error);
-  if (conflictCopy) return conflictCopy;
-  const coded = SHOW_AND_SELL_FAILURE_COPY[graphQLErrorCode(error) ?? ''];
-  if (coded) return coded;
-  return failureMessage(error) || fallback;
-}
+const SHOW_AND_SELL_MESSAGE_CODES: ReadonlyArray<string> = ['CONFLICT', 'INVALID_INPUT'];
 
-function failureMessage(error: unknown): string {
-  return String((error as { message?: string } | undefined)?.message ?? '');
+export function describeShowAndSellFailure(error: unknown, fallback: string): string {
+  return describeWriteFailure(error, fallback, SHOW_AND_SELL_FAILURE_COPY, SHOW_AND_SELL_MESSAGE_CODES);
 }
 
 export function isSignupConflictError(error: unknown): boolean {

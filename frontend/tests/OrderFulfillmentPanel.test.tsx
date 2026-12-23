@@ -869,7 +869,9 @@ describe('OrderFulfillmentPanel', () => {
             },
           },
         },
-        error: new GraphQLError('The fulfillment version has moved.', { extensions: { code: 'CONFLICT' } }),
+        error: new GraphQLError('The fulfillment version has moved.', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       ordersQuery([orderFixture({ fulfillmentVersion: 4, lineItems: [lineFixture({ fulfilledQuantity: 2 })] })]),
       {

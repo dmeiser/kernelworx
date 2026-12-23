@@ -98,18 +98,37 @@ describe('telling the two CONFLICTs apart', () => {
     expect(isOversizedWriteError(sentence)).toBe(true);
   });
 
-  it('leaves a version conflict as a version conflict', () => {
-    const stale = new GraphQLError('version condition failed', { extensions: { code: 'CONFLICT' } });
-    expect(isOversizedWriteError(stale)).toBe(false);
-    expect(isStaleVersionError(stale)).toBe(true);
+  it('matches stale-version conflicts only on authorized stale-version subcodes', () => {
+    for (const subcode of ['VERSION_MISMATCH', 'STALE_SALE_REVISION', 'WE_OWE_VERSION_STALE']) {
+      const stale = new GraphQLError('version condition failed', {
+        extensions: { code: 'CONFLICT', details: { subcode } },
+      });
+      expect(isOversizedWriteError(stale)).toBe(false);
+      expect(isStaleVersionError(stale)).toBe(true);
+    }
+    const bare = new GraphQLError('business rule refused', { extensions: { code: 'CONFLICT' } });
+    expect(isStaleVersionError(bare)).toBe(false);
+    const domain = new GraphQLError('stock insufficient', {
+      extensions: { code: 'CONFLICT', details: { subcode: 'INSUFFICIENT_STOCK' } },
+    });
+    expect(isStaleVersionError(domain)).toBe(false);
+    const mismatched = new GraphQLError('wrong code', {
+      extensions: { code: 'INVALID_INPUT', details: { subcode: 'VERSION_MISMATCH' } },
+    });
+    expect(isStaleVersionError(mismatched)).toBe(false);
   });
 
-  it('reads the code from carrier extensions when the GraphQL error list is empty or bare', () => {
-    expect(isStaleVersionError({ graphQLErrors: [], extensions: { code: 'CONFLICT' } })).toBe(true);
+  it('reads the code and subcode from carrier extensions when the GraphQL error list is empty or bare', () => {
+    expect(
+      isStaleVersionError({
+        graphQLErrors: [],
+        extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+      }),
+    ).toBe(true);
     expect(
       isStaleVersionError({
         graphQLErrors: [{ message: 'version condition failed' }],
-        extensions: { code: 'CONFLICT' },
+        extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
       }),
     ).toBe(true);
   });
