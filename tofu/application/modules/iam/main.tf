@@ -508,7 +508,7 @@ resource "aws_iam_role_policy" "lambda_payment_s3" {
 }
 
 locals {
-  account_reporting_table_keys = ["profiles", "shares", "campaigns", "orders", "catalogs"]
+  account_reporting_table_keys = ["profiles", "shares", "campaigns", "orders", "catalogs", "units", "unit_campaigns"]
   account_reporting_table_arns = [for k in local.account_reporting_table_keys : var.dynamodb_table_arns[k]]
   account_reporting_index_arns = [for arn in local.account_reporting_table_arns : "${arn}/index/*"]
 }
