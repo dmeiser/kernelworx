@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { configure, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ApolloClient, ApolloLink, InMemoryCache } from '@apollo/client';
+import { ApolloClient, ApolloLink, InMemoryCache, Observable, type FetchResult } from '@apollo/client';
 import { ApolloProvider } from '@apollo/client/react';
 import { MockLink } from '@apollo/client/testing';
 import { MockedProvider } from '@apollo/client/testing/react';
@@ -425,6 +425,106 @@ describe('InventoryReportPage', () => {
     const table = await screen.findByTestId('inventory-table');
     expect(within(table).getAllByTestId(/^inventory-row-\d+/)).toHaveLength(1);
     expect(screen.getByTestId('report-filters')).toHaveTextContent('product PROD#caramel');
+  }, 60000);
+
+  it('starts unit, names, and inventory reads concurrently while the campaign access check is pending', async () => {
+    const started: string[] = [];
+    let releaseCampaign!: (result: FetchResult) => void;
+    const gateLink = new ApolloLink((operation, forward) => {
+      started.push(operation.operationName ?? '');
+      if (operation.operationName === 'GetUnitCampaign') {
+        return new Observable<FetchResult>((observer) => {
+          releaseCampaign = (result) => {
+            observer.next(result);
+            observer.complete();
+          };
+        });
+      }
+      return forward(operation);
+    });
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: gateLink.concat(new MockLink([...contextMocks().slice(1), ...inventoryReadMocks()] as never)),
+    });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}/reports/inventory`]}>
+          <Routes>
+            <Route path="/units/:unitId/campaigns/:unitCampaignId/reports/inventory" element={<InventoryReportPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    const expectedConcurrent = [
+      'GetUnitCampaign',
+      'GetUnit',
+      'GetUnitCampaignCatalog',
+      'ListUnitCampaignRoster',
+      'GetInventoryPositions',
+      'GetScoutCustodyBalances',
+      'ListEventInventoryAllocations',
+      'ListWeOweObligations',
+      'ListUnitCampaignOrderLines',
+    ];
+    await waitFor(() => {
+      for (const operationName of expectedConcurrent) {
+        expect(started, `${operationName} waited on the campaign gate`).toContain(operationName);
+      }
+    });
+    expect(screen.queryByTestId('inventory-table')).toBeNull();
+
+    releaseCampaign({
+      data: { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: 'UNIT-OTHER' }) },
+    });
+
+    expect(await screen.findByText(/not part of that Unit/)).toBeInTheDocument();
+    expect(screen.queryByTestId('inventory-table')).toBeNull();
+  }, 60000);
+
+  it('uses the unit basis once GetUnit arrives without re-walking inventory reads', async () => {
+    const started: string[] = [];
+    let releaseUnit!: (result: FetchResult) => void;
+    const gateLink = new ApolloLink((operation, forward) => {
+      started.push(operation.operationName ?? '');
+      if (operation.operationName === 'GetUnit') {
+        return new Observable<FetchResult>((observer) => {
+          releaseUnit = (result) => {
+            observer.next(result);
+            observer.complete();
+          };
+        });
+      }
+      return forward(operation);
+    });
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: gateLink.concat(
+        new MockLink([contextMocks()[0], ...contextMocks().slice(2), ...inventoryReadMocks()] as never),
+      ),
+    });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}/reports/inventory`]}>
+          <Routes>
+            <Route path="/units/:unitId/campaigns/:unitCampaignId/reports/inventory" element={<InventoryReportPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => {
+      expect(started.filter((name) => name === 'GetInventoryPositions')).toHaveLength(2);
+    });
+    expect(screen.queryByTestId('inventory-table')).toBeNull();
+
+    releaseUnit({ data: { unit: unitFixture({ unitId: UNIT_ID, councilNeedBasis: 'AFTER_ASSIGNMENTS' }) } });
+
+    expect(await screen.findByTestId('inventory-table')).toBeInTheDocument();
+    expect(screen.getByTestId('report-council-need-basis')).toHaveTextContent('after-assignments need');
+    expect(started.filter((name) => name === 'GetInventoryPositions')).toHaveLength(2);
   }, 60000);
 });
 

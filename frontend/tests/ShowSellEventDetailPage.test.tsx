@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
+import { ApolloClient, ApolloLink, InMemoryCache, Observable, type FetchResult } from '@apollo/client';
+import { ApolloProvider } from '@apollo/client/react';
+import { MockLink } from '@apollo/client/testing';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { GraphQLError } from 'graphql';
 import {
@@ -823,8 +826,6 @@ describe('the read the page is standing on', () => {
     expect(screen.queryByTestId('edit-event')).toBeNull();
     expect(screen.queryByTestId('cancel-event')).toBeNull();
     expect(screen.queryByTestId('tab-allocations')).toBeNull();
-    expect(sent.event).toHaveLength(0);
-    expect(sent.unit).toHaveLength(0);
   });
 
   it('shows neutral load-failure copy instead of report wording on a campaign transport failure', async () => {
@@ -841,7 +842,53 @@ describe('the read the page is standing on', () => {
     expect(failure.textContent).toContain('This campaign could not be loaded.');
     expect(failure.textContent).not.toMatch(/nothing to report on/i);
     expect(screen.queryByTestId('event-status')).toBeNull();
-    expect(sent.event).toHaveLength(0);
+  });
+
+  it('starts event and unit reads concurrently while the campaign access check is still pending', async () => {
+    const started = new Map<string, Record<string, unknown>>();
+    let releaseCampaign!: (result: FetchResult) => void;
+    const gateLink = new ApolloLink((operation, forward) => {
+      started.set(operation.operationName ?? '', operation.variables as Record<string, unknown>);
+      if (operation.operationName === 'GetUnitCampaign') {
+        return new Observable<FetchResult>((observer) => {
+          releaseCampaign = (result) => {
+            observer.next(result);
+            observer.complete();
+          };
+        });
+      }
+      return forward(operation);
+    });
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: gateLink.concat(new MockLink([eventRead(), unitRead(), catalogRead(), allocationsRead()] as never)),
+    });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[DETAIL_ROUTE]}>
+          <Routes>
+            <Route path={DETAIL_PATH} element={<ShowSellEventDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => {
+      expect(started.has('GetUnitCampaign')).toBe(true);
+      expect(started.has('GetShowAndSell')).toBe(true);
+      expect(started.has('GetUnit')).toBe(true);
+    });
+    expect(started.get('GetShowAndSell')).toEqual({ showAndSellId: SSE });
+    expect(started.get('GetUnit')).toEqual({ unitId: UNIT });
+    expect(screen.queryByTestId('event-status')).toBeNull();
+
+    releaseCampaign({ data: { unitCampaign: campaignFixture({ unitId: 'pack-9999' }) } });
+
+    await screen.findByText(SCOPE_MISMATCH);
+    expect(screen.queryByTestId('event-status')).toBeNull();
+    expect(screen.queryByTestId('edit-event')).toBeNull();
+    expect(screen.queryByTestId('tab-allocations')).toBeNull();
   });
 
   it('a route that names no id reads nothing and answers the same sentence', async () => {

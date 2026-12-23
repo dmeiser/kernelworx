@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ApolloClient, InMemoryCache } from '@apollo/client';
+import { ApolloProvider } from '@apollo/client/react';
+import { MockLink } from '@apollo/client/testing';
 import { MockedProvider } from '@apollo/client/testing/react';
-import { UnitCampaignAccessGate } from '../src/components/UnitCampaignAccessGate';
+import { UnitCampaignAccessGate, UnitCampaignGateView, useUnitCampaignAccess } from '../src/components/UnitCampaignAccessGate';
 import { GET_UNIT_CAMPAIGN } from '../src/lib/graphql';
 import { campaignFixture } from './helpers/unitFixtures';
 
@@ -58,5 +61,45 @@ describe('UnitCampaignAccessGate', () => {
 
     expect(await screen.findByTestId('gate-child')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByTestId('unit-campaign-gate-failure')).toBeNull());
+  });
+
+  it('scopes held state and cache eviction per unitCampaignId when useUnitCampaignAccess changes routes', async () => {
+    const otherId = 'UNITCAMP-winter';
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: new MockLink([
+        read({ unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
+        {
+          request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: otherId } },
+          error: new TypeError('Failed to fetch'),
+        },
+      ] as never),
+    });
+    function Probe({ unitCampaignId }: { unitCampaignId: string }) {
+      const { gate, retry } = useUnitCampaignAccess(unitCampaignId, UNIT_ID);
+      return (
+        <UnitCampaignGateView gate={gate} onRetry={retry}>
+          {(campaign) => <div data-testid="gate-child">{campaign.campaignName}</div>}
+        </UnitCampaignGateView>
+      );
+    }
+
+    const view = render(
+      <ApolloProvider client={client}>
+        <Probe unitCampaignId={CAMPAIGN_ID} />
+      </ApolloProvider>,
+    );
+    expect(await screen.findByTestId('gate-child')).toBeInTheDocument();
+
+    view.rerender(
+      <ApolloProvider client={client}>
+        <Probe unitCampaignId={otherId} />
+      </ApolloProvider>,
+    );
+    expect(await screen.findByTestId('unit-campaign-gate-failure')).toBeInTheDocument();
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(JSON.stringify(client.cache.extract())).not.toContain(CAMPAIGN_ID);
   });
 });

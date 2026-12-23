@@ -89,7 +89,18 @@ function namesAnotherUnit(campaign: GqlUnitCampaignAdmin, unitId: string | undef
   return unitId !== undefined && unitId !== '' && campaign.unitId !== unitId;
 }
 
-const GateView: React.FC<{
+export const UnitCampaignGateView: React.FC<{
+  gate: Gate;
+  copy?: UnitCampaignAccessGateCopy;
+  onRetry: () => void;
+  children: (campaign: GqlUnitCampaignAdmin) => ReactNode;
+}> = ({ gate, copy = DEFAULT_COPY, onRetry, children }) => (
+  <GateViewBody gate={gate} copy={copy} onRetry={onRetry}>
+    {children}
+  </GateViewBody>
+);
+
+const GateViewBody: React.FC<{
   gate: Gate;
   copy: UnitCampaignAccessGateCopy;
   onRetry: () => void;
@@ -116,6 +127,49 @@ const GateView: React.FC<{
   }
 };
 
+export interface UnitCampaignAccessResult {
+  gate: Gate;
+  retry: () => void;
+}
+
+/* eslint-disable react-refresh/only-export-components -- Hook shared by pages collapsing mount waterfalls */
+export function useUnitCampaignAccess(
+  unitCampaignId: string,
+  unitId?: string,
+  copy: UnitCampaignAccessGateCopy = DEFAULT_COPY,
+): UnitCampaignAccessResult {
+  const query = useQuery<GqlGetUnitCampaignQuery>(GET_UNIT_CAMPAIGN, { variables: { unitCampaignId } });
+  const client = useApolloClient();
+  useCampaignCacheEviction(client, unitCampaignId);
+  const answered = query.data === undefined ? undefined : query.data.unitCampaign;
+  const refusedByGuard = query.error !== undefined && isGuardRefusal(query.error);
+  const held = useHeldAnswer(unitCampaignId, answered, refusedByGuard, query.loading);
+  const answer = answerOfTheMoment(answered, held, query.loading);
+  const gate = gateOfAnswer(answer, refusedByGuard, query.loading, query.error, unitId, copy.transportFailure);
+  return { gate, retry: () => void query.refetch() };
+}
+/* eslint-enable react-refresh/only-export-components */
+
+function useCampaignCacheEviction(client: ReturnType<typeof useApolloClient>, unitCampaignId: string): void {
+  const pendingEvictions = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  useEffect(() => {
+    const evictions = pendingEvictions.current;
+    const existing = evictions.get(unitCampaignId);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      evictions.delete(unitCampaignId);
+    }
+    return () => {
+      const timer = setTimeout(() => {
+        evictions.delete(unitCampaignId);
+        client.cache.evict({ id: 'ROOT_QUERY', fieldName: 'unitCampaign', args: { unitCampaignId } });
+        client.cache.gc();
+      }, 0);
+      evictions.set(unitCampaignId, timer);
+    };
+  }, [client, unitCampaignId]);
+}
+
 export const UnitCampaignAccessGate: React.FC<{
   unitCampaignId: string;
   unitId?: string;
@@ -129,27 +183,11 @@ const RouteGate: React.FC<{
   copy: UnitCampaignAccessGateCopy;
   children: (campaign: GqlUnitCampaignAdmin) => ReactNode;
 }> = ({ unitCampaignId, unitId, copy, children }) => {
-  const query = useQuery<GqlGetUnitCampaignQuery>(GET_UNIT_CAMPAIGN, { variables: { unitCampaignId } });
-  const client = useApolloClient();
-  const pendingEviction = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => {
-    if (pendingEviction.current !== undefined) clearTimeout(pendingEviction.current);
-    return () => {
-      pendingEviction.current = setTimeout(() => {
-        client.cache.evict({ id: 'ROOT_QUERY', fieldName: 'unitCampaign', args: { unitCampaignId } });
-        client.cache.gc();
-      }, 0);
-    };
-  }, [client, unitCampaignId]);
-  const answered = query.data === undefined ? undefined : query.data.unitCampaign;
-  const refusedByGuard = query.error !== undefined && isGuardRefusal(query.error);
-  const held = useHeldAnswer(answered, refusedByGuard, query.loading);
-  const answer = answerOfTheMoment(answered, held, query.loading);
-  const gate = gateOfAnswer(answer, refusedByGuard, query.loading, query.error, unitId, copy.transportFailure);
+  const { gate, retry } = useUnitCampaignAccess(unitCampaignId, unitId, copy);
   return (
-    <GateView gate={gate} copy={copy} onRetry={() => void query.refetch()}>
+    <UnitCampaignGateView gate={gate} copy={copy} onRetry={retry}>
       {children}
-    </GateView>
+    </UnitCampaignGateView>
   );
 };
 
@@ -175,28 +213,35 @@ function answerOfTheMoment(
   return answered;
 }
 
-type HeldAnswer = { campaign: GqlUnitCampaignAdmin | null };
+type HeldAnswer = { unitCampaignId: string; campaign: GqlUnitCampaignAdmin | null };
+
+function scopedHeld(current: HeldAnswer | null, unitCampaignId: string): HeldAnswer | null {
+  return current !== null && current.unitCampaignId === unitCampaignId ? current : null;
+}
 
 function useHeldAnswer(
+  unitCampaignId: string,
   answered: GqlUnitCampaignAdmin | null | undefined,
   refusedByGuard: boolean,
   loading: boolean,
 ): HeldAnswer | null {
   const [held, setHeld] = useState<HeldAnswer | null>(null);
   useEffect(() => {
-    setHeld((current) => nextHeldAnswer(answered, refusedByGuard, loading, current));
-  }, [answered, refusedByGuard, loading]);
-  return held;
+    setHeld((current) => nextHeldAnswer(unitCampaignId, answered, refusedByGuard, loading, current));
+  }, [unitCampaignId, answered, refusedByGuard, loading]);
+  return scopedHeld(held, unitCampaignId);
 }
 
 function nextHeldAnswer(
+  unitCampaignId: string,
   answered: GqlUnitCampaignAdmin | null | undefined,
   refusedByGuard: boolean,
   loading: boolean,
   current: HeldAnswer | null,
 ): HeldAnswer | null {
-  if (refusedByGuard) return { campaign: null };
-  if (answered === undefined) return current;
-  if (loading && current !== null) return current;
-  return { campaign: answered };
+  const scoped = scopedHeld(current, unitCampaignId);
+  if (refusedByGuard) return { unitCampaignId, campaign: null };
+  if (answered === undefined) return scoped;
+  if (loading && scoped !== null) return scoped;
+  return { unitCampaignId, campaign: answered };
 }

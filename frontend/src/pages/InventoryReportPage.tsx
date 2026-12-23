@@ -32,10 +32,11 @@ import {
   type WeOweQuantityFact,
 } from '../lib/inventoryReport';
 import { orderLineIdentity, reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
-import { useReportScreen } from '../hooks/useReportScreen';
+import { useReportScreen, type ReportScreenState } from '../hooks/useReportScreen';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { ReportScreenView, type ReportScreenSection } from '../components/ReportScreenView';
-import { ReportAccessGate } from '../components/ReportAccessGate';
+import { REPORT_GATE_COPY, useReportAccess } from '../components/ReportAccessGate';
+import { UnitCampaignGateView } from '../components/UnitCampaignAccessGate';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { getErrorMessage } from '../lib/api-utils';
 import { LoadingState } from '../components/LoadingState';
@@ -45,7 +46,6 @@ import type {
   GqlAdminOrderLineFact,
   GqlGetUnitCampaignCatalogQuery,
   GqlUnit,
-  GqlUnitCampaignAdmin,
   GqlGetUnitQuery,
   GqlScoutCustodyBalance,
   GqlShowAndSellAllocation,
@@ -110,18 +110,23 @@ function lineOrigin(row: GqlAdminOrderLineFact): string {
   return row.unitCampaignId;
 }
 
-function inventoryInput(
-  walk: ReportWalkResult,
-  unitCampaignId: string,
-  names: {
-    productNames: Readonly<Record<string, string>>;
-    scoutNames: Readonly<Record<string, string>>;
-    basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS';
-  },
-) {
+interface RawInventoryRows {
+  balances: InventoryBalanceFact[];
+  custody: CustodyFact[];
+  allocations: EventAllocationFact[];
+  obligations: WeOweQuantityFact[];
+  orderLines: OrderLineDemandFact[];
+}
+
+interface RawInventoryWalk {
+  rows: RawInventoryRows;
+  versions: Record<string, number>;
+  generatedAt: string;
+}
+
+function extractInventoryRows(walk: ReportWalkResult): RawInventoryRows {
   const [balances, custody, allocations, obligations, orderLines] = walk.reads.map((read) => read.rows);
   return {
-    unitCampaignId,
     balances: (balances as readonly GqlInventoryPosition[]).map((row): InventoryBalanceFact => ({
       unitCampaignId: row.unitCampaignId,
       productId: row.productId,
@@ -160,20 +165,20 @@ function inventoryInput(
       quantity: row.quantity,
       fulfilledQuantity: row.fulfilledQuantity,
     })),
-    primaryBasis: names.basis,
-    productNames: names.productNames,
-    scoutNames: names.scoutNames,
   };
 }
 
-function useCampaignNames(unitCampaignId: string, basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS') {
+function useCampaignNames(unitCampaignId: string) {
+  const skip = unitCampaignId === '';
   const catalogQuery = useQuery<GqlGetUnitCampaignCatalogQuery>(GET_UNIT_CAMPAIGN_CATALOG, {
     variables: { unitCampaignId },
     fetchPolicy: 'no-cache',
+    skip,
   });
   const rosterQuery = useQuery<GqlListUnitCampaignRosterQuery>(LIST_UNIT_CAMPAIGN_ROSTER, {
     variables: { unitCampaignId, status: undefined, page: { limit: ROSTER_PAGE_SIZE } },
     fetchPolicy: 'no-cache',
+    skip,
   });
   const roster = useCompleteConnection<GqlUnitCampaignMembership>(rosterQuery.data?.unitCampaignRoster, {
     query: LIST_UNIT_CAMPAIGN_ROSTER,
@@ -184,6 +189,7 @@ function useCampaignNames(unitCampaignId: string, basis: 'PHYSICAL_STOCK' | 'AFT
   });
   const products = useMemo(() => catalogQuery.data?.unitCampaignCatalog?.products ?? [], [catalogQuery.data]);
   const blockers = [
+    skip,
     catalogQuery.loading,
     catalogQuery.error !== undefined,
     rosterQuery.loading,
@@ -197,9 +203,8 @@ function useCampaignNames(unitCampaignId: string, basis: 'PHYSICAL_STOCK' | 'AFT
     () => ({
       productNames: Object.fromEntries(products.map((product) => [product.productId, product.productName])),
       scoutNames: Object.fromEntries(roster.items.map((row) => [row.profileId, scoutLabel(row)])),
-      basis,
     }),
-    [basis, products, roster.items],
+    [products, roster.items],
   );
   return {
     names,
@@ -233,87 +238,125 @@ function scoutLabel(row: GqlUnitCampaignMembership): string {
   return name === '' ? row.profileId : name;
 }
 
+const STILL_LOADING: ReportScreenState<InventoryReportResult> = { phase: 'loading' };
+
+function assembledReportOf(
+  screenState: ReportScreenState<RawInventoryWalk>,
+  namesReady: boolean,
+  unitCampaignId: string,
+  productId: string,
+  basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS',
+  names: { productNames: Readonly<Record<string, string>>; scoutNames: Readonly<Record<string, string>> },
+): { load: ReportScreenState<InventoryReportResult>; report: InventoryReportResult | undefined } {
+  const raw = screenState.report;
+  if (screenState.phase !== 'ready' || raw === undefined) {
+    return {
+      load: {
+        phase: screenState.phase,
+        progress: screenState.progress,
+        message: screenState.message,
+        versions: screenState.versions,
+      },
+      report: undefined,
+    };
+  }
+  if (!namesReady) {
+    return { load: STILL_LOADING, report: undefined };
+  }
+  return buildInventoryReport(raw, unitCampaignId, productId, basis, names);
+}
+
+function buildInventoryReport(
+  raw: RawInventoryWalk,
+  unitCampaignId: string,
+  productId: string,
+  basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS',
+  names: { productNames: Readonly<Record<string, string>>; scoutNames: Readonly<Record<string, string>> },
+): { load: ReportScreenState<InventoryReportResult>; report: InventoryReportResult | undefined } {
+  try {
+    const report = assembleInventoryReport(
+      { ...raw.rows, unitCampaignId, primaryBasis: basis, productNames: names.productNames, scoutNames: names.scoutNames },
+      {
+        filters: productId === '' ? [] : [`product ${productId}`],
+        generatedAt: raw.generatedAt,
+        sourceVersions: raw.versions,
+      },
+    );
+    return { load: { phase: 'ready', report, versions: raw.versions }, report };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { load: { phase: 'failed', message }, report: undefined };
+  }
+}
+
+const NamesFailureAlert: React.FC<{ message: string; onRetry: () => void }> = ({ message, onRetry }) => (
+  <>
+    <ErrorAlert message={`The report cannot be assembled yet. ${message}`} data-testid="report-names-failure" />
+    <Button onClick={onRetry} data-testid="report-names-retry" sx={{ minHeight: 44 }}>
+      Try again
+    </Button>
+  </>
+);
+
 export const InventoryReportPage: React.FC = () => {
   const { unitId, unitCampaignId } = useReportParams();
-  return (
-    <ReportAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
-      {(campaign) => <UnitBasisGate unitId={unitId} unitCampaignId={unitCampaignId} campaign={campaign} />}
-    </ReportAccessGate>
-  );
-};
-
-const UnitBasisGate: React.FC<{
-  unitId: string;
-  unitCampaignId: string;
-  campaign: GqlUnitCampaignAdmin;
-}> = ({ unitId, unitCampaignId, campaign }) => {
-  const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, { variables: { unitId }, fetchPolicy: 'no-cache' });
-  if (unitQuery.error !== undefined) return <ErrorAlert message={unitQuery.error.message} />;
-  if (unitQuery.loading) return <LoadingState />;
-  return (
-    <InventoryReportBody
-      unitId={unitId}
-      unitCampaignId={unitCampaignId}
-      campaign={campaign}
-      basis={unitBasis(unitQuery.data?.unit)}
-    />
-  );
-};
-
-const InventoryReportBody: React.FC<{
-  unitId: string;
-  unitCampaignId: string;
-  campaign: GqlUnitCampaignAdmin;
-  basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS';
-}> = ({ unitId, unitCampaignId, campaign, basis }) => {
   const client = useApolloClient();
   const [productId, setProductId] = useState('');
-  const { names, products, ready, namesFailure, retry } = useCampaignNames(unitCampaignId, basis);
+  const access = useReportAccess(unitCampaignId, unitId);
+  const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, {
+    variables: { unitId },
+    fetchPolicy: 'no-cache',
+    skip: unitId === '',
+  });
+  const { names, products, ready, namesFailure, retry } = useCampaignNames(unitCampaignId);
+  const basis = unitBasis(unitQuery.data?.unit);
 
   const reads = useMemo(() => inventoryReads(unitCampaignId, productId), [unitCampaignId, productId]);
   const assemble = useCallback(
-    (walk: ReportWalkResult, generatedAt: string): InventoryReportResult =>
-      assembleInventoryReport(inventoryInput(walk, unitCampaignId, names), {
-        filters: productId === '' ? [] : [`product ${productId}`],
-        generatedAt,
-        sourceVersions: walk.versions,
-      }),
-    [names, productId, unitCampaignId],
+    (walk: ReportWalkResult, generatedAt: string): RawInventoryWalk => ({
+      rows: extractInventoryRows(walk),
+      versions: walk.versions,
+      generatedAt,
+    }),
+    [],
   );
 
-  const screen = useReportScreen<InventoryReportResult>({
+  const screen = useReportScreen<RawInventoryWalk>({
     client,
     scope: { unitCampaignId },
     reads,
-    walkKey: `${unitCampaignId}|${productId}|${basis}`,
-    enabled: ready,
+    walkKey: `${unitCampaignId}|${productId}`,
+    enabled: unitCampaignId !== '',
     verifyConsistency: true,
     assemble,
   });
 
-  const report = screen.state.report;
-  if (namesFailure !== null) {
+  const assembled = useMemo(
+    () => assembledReportOf(screen.state, ready && !unitQuery.loading, unitCampaignId, productId, basis, names),
+    [basis, names, productId, ready, screen.state, unitCampaignId, unitQuery.loading],
+  );
+
+  if (access.gate.kind !== 'ready') {
     return (
-      <>
-        <ErrorAlert
-          message={`The report cannot be assembled yet. ${namesFailure}`}
-          data-testid="report-names-failure"
-        />
-        <Button onClick={retry} data-testid="report-names-retry" sx={{ minHeight: 44 }}>
-          Try again
-        </Button>
-      </>
+      <UnitCampaignGateView gate={access.gate} copy={REPORT_GATE_COPY} onRetry={access.retry}>
+        {() => null}
+      </UnitCampaignGateView>
     );
   }
+  const unitBlocker = unitGateOf(unitQuery);
+  if (unitBlocker !== null) return unitBlocker;
+  if (namesFailure !== null) return <NamesFailureAlert message={namesFailure} onRetry={retry} />;
+
+  const report = assembled.report;
   return (
     <ReportScreenView<InventoryReportResult>
       title="Inventory and Council Needs"
-      subtitle={`${campaign.campaignName} — stock, allocations, custody, We Owe coverage, and what is still needed`}
+      subtitle={`${access.gate.campaign.campaignName} — stock, allocations, custody, We Owe coverage, and what is still needed`}
       backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}?tab=reports`, label: 'Campaign' }}
       filters={<ProductFilter products={products} value={productId} onChange={setProductId} />}
       offered={['csv', 'xlsx', 'print']}
       note={<CouncilNeedBasisLine basis={leadingBasis(report, basis)} />}
-      load={screen.state}
+      load={assembled.load}
       onRetry={screen.reload}
       onCancel={screen.cancel}
       report={report}
@@ -324,6 +367,12 @@ const InventoryReportBody: React.FC<{
     />
   );
 };
+
+function unitGateOf(unitQuery: { error?: Error; loading: boolean }): React.ReactElement | null {
+  if (unitQuery.error !== undefined) return <ErrorAlert message={unitQuery.error.message} />;
+  if (unitQuery.loading) return <LoadingState />;
+  return null;
+}
 
 const ProductFilter: React.FC<{
   products: readonly { productId: string; productName: string }[];
