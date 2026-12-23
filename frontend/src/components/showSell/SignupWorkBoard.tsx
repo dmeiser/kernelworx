@@ -223,11 +223,12 @@ async function readCalendarData(
   client: ReturnType<typeof useApolloClient>,
   signup: Signup,
 ): Promise<NonNullable<GqlGetSignupCalendarDataQuery['showAndSellSignupCalendarData']>> {
-  const { data } = await client.query<GqlGetSignupCalendarDataQuery>({
+  const { data, error } = await client.query<GqlGetSignupCalendarDataQuery>({
     query: GET_SIGNUP_CALENDAR_DATA,
     variables: { showAndSellId: signup.showAndSellId, slotId: signup.slotId, profileId: signup.profileId },
     fetchPolicy: 'network-only',
   });
+  if (error) throw error;
   const invite = data?.showAndSellSignupCalendarData;
   if (!invite) throw new Error('The server answered no calendar data for this signup.');
   return invite;
@@ -380,3 +381,9 @@ const WorkPreviewAbsent: React.FC = () => (
     </CardContent>
   </Card>
 );
+
+/* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
+export {
+  readCalendarData,
+};
+/* eslint-enable react-refresh/only-export-components */
