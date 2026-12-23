@@ -4,12 +4,12 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from string import ascii_uppercase, digits
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, Iterable, List, Optional, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from boto3.dynamodb.conditions import Key
 
-from .dynamodb import tables
+from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
 from .pagination import query_all_items
 from .validation import validate_unit_number
@@ -272,6 +272,17 @@ def read_unit(unit_id: str) -> Optional[Dict[str, Any]]:
     response = tables.units.get_item(Key=unit_metadata_key(unit_id), ConsistentRead=True)
     item = response.get("Item")
     return cast(Optional[Dict[str, Any]], item) if isinstance(item, dict) else None
+
+
+def read_units(unit_ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    keys = [unit_metadata_key(unit_id) for unit_id in dict.fromkeys(unit_ids)]
+    units: Dict[str, Dict[str, Any]] = {}
+
+    def _remember_unit(item: Dict[str, Any]) -> None:
+        units[str(item["unitId"])] = item
+
+    batch_get_chunked(tables.units.table_name, keys, _remember_unit, consistent_read=True)
+    return units
 
 
 def load_unit_or_not_found(unit_id: str) -> Dict[str, Any]:

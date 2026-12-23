@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from boto3.dynamodb.conditions import Key
 
-from .dynamodb import tables
+from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
 from .logging import get_logger
 from .pagination import query_all_items
@@ -73,5 +73,14 @@ def list_unit_ids_for_account(account_id: str) -> List[str]:
             "ExpressionAttributeValues": {":grant_prefix": GRANT_SK_PREFIX},
         },
     )
-    unit_ids = {str(item["unitId"]) for item in items if item.get("unitId")}
-    return sorted(unit_id for unit_id in unit_ids if read_grant(unit_id, account_id) is not None)
+    unit_ids = sorted({str(item["unitId"]) for item in items if item.get("unitId")})
+    if not unit_ids:
+        return []
+    keys = [grant_key(unit_id, account_id) for unit_id in unit_ids]
+    verified: set[str] = set()
+
+    def _remember_grant(item: Dict[str, Any]) -> None:
+        verified.add(str(item["unitId"]))
+
+    batch_get_chunked(tables.units.table_name, keys, _remember_grant, consistent_read=True)
+    return sorted(verified)

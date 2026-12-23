@@ -1410,3 +1410,64 @@ def test_replayed_signup_execute_returns_committed_result(world: Dict[str, Any],
     assert _ok(_cancel("Devon", key="su-x-replay")) == sentinel
     _seed_event(world["show_and_sells"], start_at=_shift(-10), end_at=_shift(-6), status=ssm.STATUS_ENDED)
     assert _ok(_confirm("Avery", key="su-w-replay")) == sentinel
+
+
+def test_confirm_work_indexes_slots_and_signups_once_instead_of_get_item_loops(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    event_id = "SSE#work-batch"
+    start, end = _shift(-6), _shift(-2)
+    _seed_event(world["show_and_sells"], event_id, start_at=start, end_at=end, status=ssm.STATUS_REOPENED)
+    slot_start, slot_end = _inside(start, end)
+    rows = []
+    for idx, persona in enumerate(("Devon", "Emery", "Taylor"), start=1):
+        slot_id = f"slot-{idx}"
+        _seed_slot(world["show_and_sells"], event_id, slot_id=slot_id, start_at=slot_start, end_at=slot_end)
+        _seed_signup(world["show_and_sells"], event_id, slot_id=slot_id, persona=persona)
+        rows.append({"slotId": slot_id, "profileId": _profile(persona), "actualMinutes": 60})
+
+    monkeypatch.setattr(
+        ssm,
+        "load_slot_or_not_found",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unexpected per-row slot GetItem")),
+    )
+    monkeypatch.setattr(
+        ssm,
+        "read_signup",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unexpected per-row signup GetItem")),
+    )
+    signup_queries = 0
+    real_event_signup_rows = ssm.event_signup_rows
+
+    def _counting_signup_rows(eid: str) -> list[dict[str, Any]]:
+        nonlocal signup_queries
+        signup_queries += 1
+        return real_event_signup_rows(eid)
+
+    slot_queries = 0
+    real_event_slot_rows = ssm.event_slot_rows
+
+    def _counting_slot_rows(eid: str) -> list[dict[str, Any]]:
+        nonlocal slot_queries
+        slot_queries += 1
+        return real_event_slot_rows(eid)
+
+    monkeypatch.setattr(ssm, "event_signup_rows", _counting_signup_rows)
+    monkeypatch.setattr(ssm, "event_slot_rows", _counting_slot_rows)
+
+    answer = _ok(_confirm("Avery", event_id=event_id, version=1, work=rows, key="work-batch-key"))
+    assert len(answer["work"]) == 3
+    assert answer["preview"]["totalConfirmedMinutes"] == 180
+    assert slot_queries == 1
+    # Once pre-commit (targets + preview), once inside _require_event_finalization_feasible,
+    # and once post-commit (answer + preview) — zero per-row GetItem calls.
+    assert signup_queries == 3
+
+
+def test_confirm_work_missing_slot_returns_not_found(world: Dict[str, Any]) -> None:
+    _seed_event(world["show_and_sells"], status=ssm.STATUS_REOPENED)
+    message = _refusal(
+        _confirm("Avery", work=[{"slotId": "missing-slot", "profileId": _profile("Devon"), "actualMinutes": 30}]),
+        "NOT_FOUND",
+    )
+    assert "Slot not found" in message

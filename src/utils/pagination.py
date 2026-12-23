@@ -85,6 +85,8 @@ def _paginated(
             yield item
             yielded += 1
 
+        if _reached_limit(yielded, max_items):
+            return
         last_evaluated_key = response.get("LastEvaluatedKey")
         if last_evaluated_key is None:
             break

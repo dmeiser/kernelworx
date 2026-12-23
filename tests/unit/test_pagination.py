@@ -276,6 +276,26 @@ class TestMaxItems:
         assert result == [{"pk": "1"}, {"pk": "2"}, {"pk": "3"}]
         assert table.query.call_count == 2
 
+    def test_query_all_items_does_not_follow_last_evaluated_key_after_reaching_max_items(self) -> None:
+        table = MagicMock()
+        table.query.side_effect = [
+            {"Items": [{"pk": "1"}], "LastEvaluatedKey": {"pk": "1"}},
+            {"Items": [{"pk": "2"}]},
+        ]
+
+        result = query_all_items(
+            table,
+            {
+                "KeyConditionExpression": "pk = :pk",
+                "ExpressionAttributeValues": {":pk": "value"},
+                "Limit": 1,
+            },
+            max_items=1,
+        )
+
+        assert result == [{"pk": "1"}]
+        assert table.query.call_count == 1
+
     def test_query_all_items_iter_stops_at_max_items(self) -> None:
         table = MagicMock()
         table.query.return_value = {"Items": [{"pk": "1"}, {"pk": "2"}, {"pk": "3"}]}

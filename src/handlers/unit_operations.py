@@ -920,8 +920,10 @@ def _list_invites(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
 def _my_units(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     unit_ids = unit_auth.list_unit_ids_for_account(caller_id)
-    items = [unit_payload(unit) for unit_id in unit_ids if (unit := unit_models.read_unit(unit_id)) is not None]
-    return dict(paginate_page(items, f"{MY_UNITS_FIELD}#{caller_id}", _page_argument(event)))
+    page = paginate_page(unit_ids, f"{MY_UNITS_FIELD}#{caller_id}", _page_argument(event))
+    units = unit_models.read_units(page["items"])
+    items = [unit_payload(units[unit_id]) for unit_id in page["items"] if unit_id in units]
+    return {"items": items, "pageInfo": page["pageInfo"]}
 
 
 def _get_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -952,15 +954,17 @@ def _list_admins(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     unit_id = _query_argument(event, "unitId")
     _require_active_admin(caller_id, unit_id)
     grants = unit_auth.list_unit_grants(unit_id)
-    directory = _account_directory([str(grant["accountId"]) for grant in grants])
+    page = paginate_page(grants, f"{UNIT_ADMINS_FIELD}#{unit_id}", _page_argument(event))
+    visible_grants = page["items"]
+    directory = _account_directory([str(grant["accountId"]) for grant in visible_grants])
     items = []
-    for grant in grants:
+    for grant in visible_grants:
         account = directory.get(str(grant["accountId"]))
         admin = grant_payload(grant)
         admin["email"] = account.get("email") if account is not None else None
         admin["name"] = _account_name(account)
         items.append(admin)
-    return dict(paginate_page(items, f"{UNIT_ADMINS_FIELD}#{unit_id}", _page_argument(event)))
+    return {"items": items, "pageInfo": page["pageInfo"]}
 
 
 def _loaded_payment_method(unit_id: str, payment_method_id: str) -> Dict[str, Any]:

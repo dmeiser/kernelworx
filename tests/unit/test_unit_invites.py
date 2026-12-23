@@ -1320,3 +1320,82 @@ def test_redeem_throttle_race_logs_warning_once_without_raw_invite_code(
     assert throttle_records[0]["reason"] == "window_race_exhausted"
     assert throttle_records[0]["window"]
     assert "attempts" not in throttle_records[0]
+
+
+def test_my_units_paginates_before_batch_reading_units(units_table: Any, monkeypatch: Any) -> None:
+    from src.utils import dynamodb
+
+    seeded = ["unit-a-1", "unit-b-2", "unit-c-3", "unit-d-4"]
+    for unit_id, city in zip(seeded, ("Aurora", "Boulder", "Denver", "Erie"), strict=True):
+        _seed_unit(units_table, unit_id, admins=[AVERY], city=city)
+
+    batch_calls: list[Dict[str, Any]] = []
+    real_resource = dynamodb.get_dynamodb_resource()
+    real_batch_get = real_resource.batch_get_item
+
+    def _recording_batch_get(**kwargs: Any) -> Dict[str, Any]:
+        batch_calls.append(kwargs)
+        return real_batch_get(**kwargs)
+
+    get_item_calls: list[Dict[str, Any]] = []
+    real_get_item = units_table.get_item
+
+    def _recording_get_item(**kwargs: Any) -> Dict[str, Any]:
+        get_item_calls.append(kwargs)
+        return real_get_item(**kwargs)
+
+    monkeypatch.setattr(real_resource, "batch_get_item", _recording_batch_get)
+    monkeypatch.setattr(units_table, "get_item", _recording_get_item)
+
+    first = _call(MY_UNITS_FIELD, AVERY, arguments={"page": {"limit": 2}})
+    assert [item["unitId"] for item in first["items"]] == ["unit-a-1", "unit-b-2"]
+    assert first["pageInfo"]["hasNextPage"] is True
+    assert get_item_calls == []
+    assert len(batch_calls) == 2
+    unit_metadata_keys = batch_calls[1]["RequestItems"][units_table.table_name]["Keys"]
+    assert [key["pk"] for key in unit_metadata_keys] == ["UNIT#unit-a-1", "UNIT#unit-b-2"]
+
+    second = _call(MY_UNITS_FIELD, AVERY, arguments={"page": {"limit": 2, "cursor": first["pageInfo"]["endCursor"]}})
+    assert [item["unitId"] for item in second["items"]] == ["unit-c-3", "unit-d-4"]
+    assert second["pageInfo"]["hasNextPage"] is False
+
+
+def test_list_admins_paginates_before_batch_reading_accounts(
+    units_table: Any, accounts_table: Any, monkeypatch: Any
+) -> None:
+    from src.utils import dynamodb
+
+    admins = [
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333",
+        "44444444-4444-4444-8444-444444444444",
+    ]
+    _seed_unit(units_table, PACK_ID, admins=admins)
+    for admin_id in admins:
+        accounts_table.put_item(Item={"accountId": f"ACCOUNT#{admin_id}", "email": f"{admin_id[:4]}@example.com"})
+
+    batch_calls: list[Dict[str, Any]] = []
+    real_resource = dynamodb.get_dynamodb_resource()
+    real_batch_get = real_resource.batch_get_item
+
+    def _recording_batch_get(**kwargs: Any) -> Dict[str, Any]:
+        batch_calls.append(kwargs)
+        return real_batch_get(**kwargs)
+
+    monkeypatch.setattr(real_resource, "batch_get_item", _recording_batch_get)
+
+    first = _call(UNIT_ADMINS_FIELD, admins[0], arguments={"unitId": PACK_ID, "page": {"limit": 2}})
+    assert [item["accountId"] for item in first["items"]] == admins[:2]
+    assert first["pageInfo"]["hasNextPage"] is True
+    assert len(batch_calls) == 1
+    account_keys = batch_calls[0]["RequestItems"][accounts_table.table_name]["Keys"]
+    assert len(account_keys) == 2
+
+    second = _call(
+        UNIT_ADMINS_FIELD,
+        admins[0],
+        arguments={"unitId": PACK_ID, "page": {"limit": 2, "cursor": first["pageInfo"]["endCursor"]}},
+    )
+    assert [item["accountId"] for item in second["items"]] == admins[2:]
+    assert second["pageInfo"]["hasNextPage"] is False
