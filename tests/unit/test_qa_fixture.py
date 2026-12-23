@@ -139,9 +139,32 @@ class StubDynamo:
         self.tables = tables
         self.deleted: List[tuple[str, Dict[str, str]]] = []
         self.fail_keys = fail_keys or {}
+        self.queries: List[Dict[str, Any]] = []
 
     def scan(self, *, TableName: str, **_: Any) -> Dict[str, Any]:
         return {"Items": list(self.tables.get(TableName, []))}
+
+    def query(self, *, TableName: str, **kwargs: Any) -> Dict[str, Any]:
+        self.queries.append({"TableName": TableName, **kwargs})
+        pk = kwargs["ExpressionAttributeValues"][":pk"]["S"]
+        rows = [item for item in self.tables.get(TableName, []) if item["pk"]["S"] == pk]
+        limit = kwargs.get("Limit") or len(rows) or 1
+        start = 0
+        last_key = kwargs.get("ExclusiveStartKey")
+        if last_key:
+            for index, item in enumerate(rows):
+                if {"pk": item["pk"]["S"], "sk": item["sk"]["S"]} == {
+                    "pk": last_key["pk"]["S"],
+                    "sk": last_key["sk"]["S"],
+                }:
+                    start = index + 1
+                    break
+        page = rows[start : start + limit]
+        out: Dict[str, Any] = {"Items": list(page)}
+        if start + limit < len(rows):
+            last = page[-1]
+            out["LastEvaluatedKey"] = {"pk": dict(last["pk"]), "sk": dict(last["sk"])}
+        return out
 
     def get_item(self, *, TableName: str, Key: Dict[str, Any], **_: Any) -> Dict[str, Any]:
         key = {k: v["S"] for k, v in Key.items()}
@@ -2058,3 +2081,483 @@ def test_the_lanes_payment_methods_capacity_counter_and_unit_markers_are_swept(m
     assert "carries no createdByAccountId naming a fixture identity" in text
     assert "names a lane resource but no fixture identity wrote it" in text
     assert "kept   units" in text
+
+
+def _commitment_item(
+    profile: str,
+    unit_campaign: str,
+    event: str,
+    *,
+    slot: str = "slot-1",
+    entity_type: str = "ScoutCommitment",
+    profile_attr: str | None = None,
+    include_uc_attr: bool = True,
+) -> Dict[str, Any]:
+    row = _item(
+        pk=f"PROFILE#{profile}",
+        sk=f"COMMITMENT#2026-12-01T10:00:00Z#{unit_campaign}#{slot}",
+        entityType=entity_type,
+        profileId=profile_attr if profile_attr is not None else profile,
+        showAndSellId=event,
+        slotId=slot,
+    )
+    if include_uc_attr:
+        row["unitCampaignId"] = _s(unit_campaign)
+    return row
+
+
+def test_unit_invite_is_swept_for_lane_unit_and_masks_code(mod: ModuleType) -> None:
+    lane_invite = "ABCD2345EFGH6789"
+    other_owner_invite = "ABCD2346EFGH6782"
+    no_owner_invite = "WXYZ2345ABCD6789"
+    sk_only_invite = "EFGH3456WXYZ7892"
+    foreign_unit_invite = "ZZZZ9999YYYY8888"
+    rows = {
+        "kernelworx-units-ue1-dev": [
+            _item(
+                pk=f"INVITE#{lane_invite}",
+                sk=f"UNIT#{_LANE_UNIT}",
+                inviteCode=lane_invite,
+                unitId=_LANE_UNIT,
+                createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+            ),
+            _item(
+                pk=f"INVITE#{sk_only_invite}",
+                sk=f"UNIT#{_LANE_UNIT}",
+                createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+            ),
+            _item(
+                pk=f"INVITE#{other_owner_invite}",
+                sk=f"UNIT#{_LANE_UNIT}",
+                inviteCode=other_owner_invite,
+                unitId=_LANE_UNIT,
+                createdByAccountId="ACCOUNT#someone-else",
+            ),
+            _item(
+                pk=f"INVITE#{no_owner_invite}",
+                sk=f"UNIT#{_LANE_UNIT}",
+                inviteCode=no_owner_invite,
+                unitId=_LANE_UNIT,
+            ),
+            _item(
+                pk=f"INVITE#{foreign_unit_invite}",
+                sk=f"UNIT#{_OTHER_UNIT}",
+                inviteCode=foreign_unit_invite,
+                unitId=_OTHER_UNIT,
+                createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+            ),
+        ]
+    }
+    d = StubDynamo(rows)
+    out = io.StringIO()
+    tokens, problems = mod.parse_lane_tokens([f"unit={_LANE_UNIT}"])
+    assert not problems, problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 0
+    text = out.getvalue()
+    deleted = {(t, tuple(sorted(k.items()))) for t, k in d.deleted}
+
+    assert ("kernelworx-units-ue1-dev", (("pk", f"INVITE#{lane_invite}"), ("sk", f"UNIT#{_LANE_UNIT}"))) in deleted
+    assert ("kernelworx-units-ue1-dev", (("pk", f"INVITE#{sk_only_invite}"), ("sk", f"UNIT#{_LANE_UNIT}"))) in deleted
+    survivors = _survivors(d)
+    assert f"kernelworx-units-ue1-dev/INVITE#{other_owner_invite}/UNIT#{_LANE_UNIT}" in survivors
+    assert f"kernelworx-units-ue1-dev/INVITE#{no_owner_invite}/UNIT#{_LANE_UNIT}" in survivors
+    assert f"kernelworx-units-ue1-dev/INVITE#{foreign_unit_invite}/UNIT#{_OTHER_UNIT}" in survivors
+    for code in (lane_invite, sk_only_invite, other_owner_invite, no_owner_invite, foreign_unit_invite):
+        assert code not in text, f"invite code {code} must never appear unmasked in output"
+    assert "*" * 16 in text
+    assert "carries no createdByAccountId naming a fixture identity" in text
+
+
+def test_unit_invite_mismatched_or_unknown_shape_fails_closed(mod: ModuleType) -> None:
+    mismatch_sk = "ABCD2345EFGH6789"
+    mismatch_attr = "ABCD2346EFGH6782"
+    unknown_lane_sk = "WXYZ2345ABCD6789"
+    unknown_foreign_sk = "ZZZZ9999YYYY8888"
+    rows = {
+        "kernelworx-units-ue1-dev": [
+            _item(
+                pk=f"INVITE#{mismatch_sk}",
+                sk=f"UNIT#{_LANE_UNIT}",
+                unitId=_OTHER_UNIT,
+                createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+            ),
+            _item(
+                pk=f"INVITE#{mismatch_attr}",
+                sk=f"UNIT#{_OTHER_UNIT}",
+                unitId=_LANE_UNIT,
+                createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+            ),
+            _item(pk=f"INVITE#{unknown_lane_sk}", sk="SOMETHING#ELSE", unitId=_LANE_UNIT),
+            _item(pk=f"INVITE#{unknown_foreign_sk}", sk="SOMETHING#ELSE", unitId=_OTHER_UNIT),
+        ]
+    }
+    d = StubDynamo(rows)
+    out = io.StringIO()
+    tokens, problems = mod.parse_lane_tokens([f"unit={_LANE_UNIT}"])
+    assert not problems, problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 1
+    text = out.getvalue()
+    assert d.deleted == []
+    assert "3 row(s) a lane token names are UNRESOLVED" in text
+    assert "in sk but Unit" in text
+    assert "row shape 'SOMETHING#ELSE' on invite INVITE#**************** for lane Unit" in text
+    for code in (mismatch_sk, mismatch_attr, unknown_lane_sk, unknown_foreign_sk):
+        assert code not in text
+
+
+@pytest.mark.parametrize(
+    ("raw_tokens", "include_uc_attr"),
+    [
+        ([f"profile={_LANE_PROFILE}", f"unit-campaign={_LANE_UC}", f"show-and-sell={_LANE_SS}"], True),
+        ([f"profile={_LANE_PROFILE}", f"unit-campaign={_LANE_UC}"], True),
+        ([f"profile={_LANE_PROFILE}", f"show-and-sell={_LANE_SS}"], True),
+        ([f"profile={_LANE_PROFILE}", f"unit-campaign={_LANE_UC}"], False),
+    ],
+)
+def test_scout_commitment_is_swept_when_profile_and_scope_match(
+    mod: ModuleType, raw_tokens: List[str], include_uc_attr: bool
+) -> None:
+    rows = {
+        "kernelworx-unit-campaigns-ue1-dev": [
+            _commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS, include_uc_attr=include_uc_attr),
+            _commitment_item(_OTHER_PROFILE, _LANE_UC, _LANE_SS, include_uc_attr=include_uc_attr),
+            _commitment_item(_OTHER_PROFILE, _OTHER_UC, _OTHER_SS, include_uc_attr=include_uc_attr),
+        ]
+    }
+    d = StubDynamo(rows)
+    out = io.StringIO()
+    tokens, problems = mod.parse_lane_tokens(raw_tokens)
+    assert not problems, problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 0
+    text = out.getvalue()
+    expected_sk = f"COMMITMENT#2026-12-01T10:00:00Z#{_LANE_UC}#slot-1"
+    assert [k for _t, k in d.deleted] == [{"pk": f"PROFILE#{_LANE_PROFILE}", "sk": expected_sk}]
+    survivors = _survivors(d)
+    assert f"kernelworx-unit-campaigns-ue1-dev/PROFILE#{_OTHER_PROFILE}/{expected_sk}" in survivors
+    assert (
+        f"kernelworx-unit-campaigns-ue1-dev/PROFILE#{_OTHER_PROFILE}/COMMITMENT#2026-12-01T10:00:00Z#{_OTHER_UC}#slot-1"
+        in survivors
+    )
+    assert "that profile is not this lane's" in text
+    assert _OTHER_PROFILE in text
+    assert _OTHER_UC not in text
+
+
+def test_scout_commitment_ambiguous_or_corrupt_rows_fail_closed(mod: ModuleType) -> None:
+    rows = {
+        "kernelworx-unit-campaigns-ue1-dev": [
+            _commitment_item(_LANE_PROFILE, _OTHER_UC, _OTHER_SS, slot="s-other-both"),
+            _commitment_item(_LANE_PROFILE, _LANE_UC, _OTHER_SS, slot="s-other-event"),
+            _commitment_item(_LANE_PROFILE, _OTHER_UC, _LANE_SS, slot="s-other-uc"),
+            _commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS, slot="s-bad-profile", profile_attr=_OTHER_PROFILE),
+            _commitment_item(_OTHER_PROFILE, _LANE_UC, _LANE_SS, slot="s-bad-foreign", profile_attr=_LANE_PROFILE),
+            _commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS, slot="s-bad-type", entity_type="OtherEntity"),
+        ]
+    }
+    d = StubDynamo(rows)
+    out = io.StringIO()
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, _stage4_tokens(mod), out) == 1
+    text = out.getvalue()
+    assert d.deleted == []
+    assert "6 row(s) a lane token names are UNRESOLVED" in text
+    assert "is not uniquely named by this lane's unit-campaign/show-and-sell tokens" in text
+    assert "in pk but profile" in text
+    assert "is not a ScoutCommitment" in text
+
+    profile_only, problems = mod.parse_lane_tokens([f"profile={_LANE_PROFILE}"])
+    assert not problems, problems
+    d_only = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [_commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS)]})
+    out_only = io.StringIO()
+    assert mod.sweep_lane_rows(d_only, {_ADMIN_SUB}, profile_only, out_only) == 1
+    assert d_only.deleted == []
+    assert "1 row(s) a lane token names are UNRESOLVED" in out_only.getvalue()
+
+
+def test_commitment_guard_requires_exact_profile_token_and_fails_closed(mod: ModuleType) -> None:
+    guard_row = _item(
+        pk=f"PROFILE#{_LANE_PROFILE}",
+        sk="COMMITMENT_GUARD",
+        entityType="ScoutCommitmentGuard",
+        profileId=_LANE_PROFILE,
+    )
+    prefixed_guard = _item(
+        pk=f"PROFILE#{_OTHER_PROFILE}",
+        sk="COMMITMENT_GUARD",
+        entityType="ScoutCommitmentGuard",
+        profileId=f"PROFILE#{_OTHER_PROFILE}",
+    )
+
+    no_profile_tokens, problems = mod.parse_lane_tokens([f"unit-campaign={_LANE_UC}", f"show-and-sell={_LANE_SS}"])
+    assert not problems, problems
+    d_no_profile = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, prefixed_guard]})
+    out_no_profile = io.StringIO()
+    assert mod.sweep_lane_rows(d_no_profile, {_ADMIN_SUB}, no_profile_tokens, out_no_profile) == 0
+    assert d_no_profile.deleted == []
+    assert _LANE_PROFILE not in out_no_profile.getvalue()
+
+    profile_tokens, problems = mod.parse_lane_tokens([f"profile={_LANE_PROFILE}"])
+    assert not problems, problems
+    d_lane = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, prefixed_guard]})
+    out_lane = io.StringIO()
+    assert mod.sweep_lane_rows(d_lane, {_ADMIN_SUB}, profile_tokens, out_lane) == 0
+    assert [k for _t, k in d_lane.deleted] == [{"pk": f"PROFILE#{_LANE_PROFILE}", "sk": "COMMITMENT_GUARD"}]
+    assert _OTHER_PROFILE not in out_lane.getvalue()
+
+    other_profile_tokens, problems = mod.parse_lane_tokens([f"profile={_OTHER_PROFILE}"])
+    assert not problems, problems
+    d_prefixed = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [prefixed_guard]})
+    assert mod.sweep_lane_rows(d_prefixed, {_ADMIN_SUB}, other_profile_tokens, io.StringIO()) == 0
+    assert [k for _t, k in d_prefixed.deleted] == [{"pk": f"PROFILE#{_OTHER_PROFILE}", "sk": "COMMITMENT_GUARD"}]
+
+    bad_rows = {
+        "kernelworx-unit-campaigns-ue1-dev": [
+            _item(
+                pk=f"PROFILE#{_LANE_PROFILE}",
+                sk="COMMITMENT_GUARD",
+                entityType="WrongGuard",
+                profileId=_LANE_PROFILE,
+            ),
+            _item(
+                pk=f"PROFILE#{_LANE_PROFILE}",
+                sk="COMMITMENT_GUARD",
+                entityType="ScoutCommitmentGuard",
+                profileId=_OTHER_PROFILE,
+            ),
+            _item(pk=f"PROFILE#{_LANE_PROFILE}", sk="MYSTERY#ROW", profileId=_LANE_PROFILE),
+        ]
+    }
+    d_bad = StubDynamo(bad_rows)
+    out_bad = io.StringIO()
+    assert mod.sweep_lane_rows(d_bad, {_ADMIN_SUB}, profile_tokens, out_bad) == 1
+    assert d_bad.deleted == []
+    text_bad = out_bad.getvalue()
+    assert "3 row(s) a lane token names are UNRESOLVED" in text_bad
+    assert "is not a ScoutCommitmentGuard" in text_bad
+    assert "in pk but profile" in text_bad
+    assert "row shape 'MYSTERY#ROW' on lane profile" in text_bad
+
+
+def test_commitment_guard_kept_when_other_profile_rows_survive(mod: ModuleType) -> None:
+    guard_row = _item(
+        pk=f"PROFILE#{_LANE_PROFILE}",
+        sk="COMMITMENT_GUARD",
+        entityType="ScoutCommitmentGuard",
+        profileId=_LANE_PROFILE,
+    )
+    lane_commitment = _commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS, slot="s-lane")
+    other_uc_commitment = _commitment_item(_LANE_PROFILE, _OTHER_UC, _OTHER_SS, slot="s-other")
+    mystery_row = _item(pk=f"PROFILE#{_LANE_PROFILE}", sk="MYSTERY#ROW", profileId=_LANE_PROFILE)
+    lane_tokens = _stage4_tokens(mod)
+
+    # All commitments on the profile are deleted -> commitments delete first, then guard deletes.
+    d_clean = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, lane_commitment]})
+    out_clean = io.StringIO()
+    assert mod.sweep_lane_rows(d_clean, {_ADMIN_SUB}, lane_tokens, out_clean) == 0
+    assert [k for _t, k in d_clean.deleted] == [
+        {"pk": f"PROFILE#{_LANE_PROFILE}", "sk": lane_commitment["sk"]["S"]},
+        {"pk": f"PROFILE#{_LANE_PROFILE}", "sk": "COMMITMENT_GUARD"},
+    ]
+
+    # A surviving commitment from another campaign blocks guard deletion, even if the lane commitment deletes.
+    d_mixed = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, lane_commitment, other_uc_commitment]})
+    out_mixed = io.StringIO()
+    assert mod.sweep_lane_rows(d_mixed, {_ADMIN_SUB}, lane_tokens, out_mixed) == 1
+    assert [k for _t, k in d_mixed.deleted] == [{"pk": f"PROFILE#{_LANE_PROFILE}", "sk": lane_commitment["sk"]["S"]}]
+    text_mixed = out_mixed.getvalue()
+    assert "cannot be deleted while other rows remain on that profile partition" in text_mixed
+    assert "1 row(s) a lane token names are UNRESOLVED" in text_mixed
+    assert guard_row in d_mixed.tables["kernelworx-unit-campaigns-ue1-dev"]
+
+    # Profile-only token with a surviving commitment also blocks guard deletion.
+    profile_only, problems = mod.parse_lane_tokens([f"profile={_LANE_PROFILE}"])
+    assert not problems, problems
+    d_profile_only = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, lane_commitment]})
+    out_profile_only = io.StringIO()
+    assert mod.sweep_lane_rows(d_profile_only, {_ADMIN_SUB}, profile_only, out_profile_only) == 1
+    assert d_profile_only.deleted == []
+    assert "cannot be deleted while other rows remain on that profile partition" in out_profile_only.getvalue()
+
+    # An unresolved non-guard row on the profile partition also blocks guard deletion.
+    d_mystery = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, mystery_row]})
+    out_mystery = io.StringIO()
+    assert mod.sweep_lane_rows(d_mystery, {_ADMIN_SUB}, profile_only, out_mystery) == 1
+    assert d_mystery.deleted == []
+    assert "cannot be deleted while other rows remain on that profile partition" in out_mystery.getvalue()
+
+    # If deleting the lane commitment fails, the guard is NOT deleted either.
+    class FailCommitmentDelete(StubDynamo):
+        def delete_item(self, *, TableName: str, Key: Dict[str, Dict[str, str]]) -> None:
+            if Key["sk"]["S"].startswith("COMMITMENT#"):
+                raise RuntimeError("boom")
+            super().delete_item(TableName=TableName, Key=Key)
+
+    d_fail = FailCommitmentDelete({"kernelworx-unit-campaigns-ue1-dev": [guard_row, lane_commitment]})
+    out_fail = io.StringIO()
+    assert mod.sweep_lane_rows(d_fail, {_ADMIN_SUB}, lane_tokens, out_fail) == 1
+    assert d_fail.deleted == []
+    assert "kept because another row on this profile partition failed to delete" in out_fail.getvalue()
+
+
+@pytest.mark.parametrize(
+    "raw_tokens",
+    [
+        [f"unit-campaign={_LANE_UC}"],
+        [f"show-and-sell={_LANE_SS}"],
+        [f"unit-campaign={_LANE_UC}", f"show-and-sell={_LANE_SS}"],
+    ],
+)
+def test_scout_commitment_without_profile_token_is_swept_by_lane_uc_or_event(
+    mod: ModuleType, raw_tokens: List[str]
+) -> None:
+    guard_row = _item(
+        pk=f"PROFILE#{_LANE_PROFILE}",
+        sk="COMMITMENT_GUARD",
+        entityType="ScoutCommitmentGuard",
+        profileId=_LANE_PROFILE,
+    )
+    lane_commitment = _commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS)
+    membership_row = _item(
+        pk=f"UNIT_CAMPAIGN#{_LANE_UC}",
+        sk=f"MEMBERSHIP#PROFILE#{_LANE_PROFILE}",
+        profileId=f"PROFILE#{_LANE_PROFILE}",
+    )
+    d = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [lane_commitment, guard_row, membership_row]})
+    out = io.StringIO()
+    tokens, problems = mod.parse_lane_tokens(raw_tokens)
+    assert not problems, problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 0
+    deleted = {k["sk"] for _t, k in d.deleted}
+    assert deleted == {lane_commitment["sk"]["S"], "COMMITMENT_GUARD"}
+    assert d.tables["kernelworx-unit-campaigns-ue1-dev"] == [membership_row]
+
+
+def _guard_row(profile: str = _LANE_PROFILE) -> Dict[str, Any]:
+    return _item(
+        pk=f"PROFILE#{profile}",
+        sk="COMMITMENT_GUARD",
+        entityType="ScoutCommitmentGuard",
+        profileId=profile,
+    )
+
+
+def test_commitment_guard_kept_alongside_non_lane_commitments_without_failing_sweep(mod: ModuleType) -> None:
+    guard_row = _guard_row()
+    lane_commitment = _commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS, slot="s-lane")
+    other_uc_commitment = _commitment_item(_LANE_PROFILE, _OTHER_UC, _OTHER_SS, slot="s-other")
+    d = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, lane_commitment, other_uc_commitment]})
+    out = io.StringIO()
+    tokens, problems = mod.parse_lane_tokens([f"unit-campaign={_LANE_UC}", f"show-and-sell={_LANE_SS}"])
+    assert not problems, problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 0
+    assert [k for _t, k in d.deleted] == [{"pk": f"PROFILE#{_LANE_PROFILE}", "sk": lane_commitment["sk"]["S"]}]
+    assert sorted(item["sk"]["S"] for item in d.tables["kernelworx-unit-campaigns-ue1-dev"]) == sorted(
+        [other_uc_commitment["sk"]["S"], "COMMITMENT_GUARD"]
+    )
+    assert "cannot be deleted while other rows remain on that profile partition" in out.getvalue()
+
+
+def test_lane_callers_sweep_tokens_clean_commitments_and_guards_but_keep_roster(mod: ModuleType) -> None:
+    from tests.e2e import show_sell_stage3_lane as lane3
+    from tests.e2e import show_sell_stage6_security as sec
+
+    lane_uc = "22222222-2222-4222-8222-222222222222"
+    other_uc = "33333333-3333-4333-8333-333333333333"
+    profile = "66666666-6666-4666-8666-666666666666"
+    event = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    other_event = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    lane = {
+        "dataId": "stage3-12345",
+        "unitId": "11111111-1111-4111-8111-111111111111",
+        "unitCampaignId": lane_uc,
+        "scoutCampaignId": "44444444-4444-4444-8444-444444444444",
+        "profileId": f"PROFILE#{profile}",
+    }
+    ctx = {
+        "dataId": "w190sec-test",
+        "showAndSellId": event,
+        "profileId": f"PROFILE#{profile}",
+        "outsider": {
+            "unitId": "55555555-5555-4555-8555-555555555555",
+            "unitCampaignId": other_uc,
+            "showAndSellId": other_event,
+        },
+    }
+    raw_tokens = lane3.sweep_tokens(lane, {"showAndSellId": event}) + sec.extra_sweep_tokens(ctx, {})
+    assert not any(token.startswith("profile=") for token in raw_tokens), "roster profile tokens stay omitted"
+    tokens, problems = mod.parse_lane_tokens(raw_tokens)
+    assert not problems, problems
+
+    guard_row = _guard_row(profile)
+    commitment = _commitment_item(profile, lane_uc, event)
+    membership_row = _item(
+        pk=f"UNIT_CAMPAIGN#{lane_uc}",
+        sk=f"MEMBERSHIP#PROFILE#{profile}",
+        profileId=f"PROFILE#{profile}",
+    )
+    d = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, commitment, membership_row]})
+    out = io.StringIO()
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 0
+    assert {k["sk"] for _t, k in d.deleted} == {commitment["sk"]["S"], "COMMITMENT_GUARD"}
+    assert d.tables["kernelworx-unit-campaigns-ue1-dev"] == [membership_row]
+
+
+def test_commitment_guard_strongly_consistent_recheck_blocks_delete_and_fail_closed(mod: ModuleType) -> None:
+    guard_row = _guard_row()
+    lane_commitment = _commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS)
+    surprise_commitment = _commitment_item(_LANE_PROFILE, _OTHER_UC, _OTHER_SS, slot="s-race")
+
+    class LateCommitmentDynamo(StubDynamo):
+        def query(self, *, TableName: str, **kwargs: Any) -> Dict[str, Any]:
+            self.tables[TableName].append(surprise_commitment)
+            return super().query(TableName=TableName, **kwargs)
+
+    d = LateCommitmentDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, lane_commitment]})
+    out = io.StringIO()
+    tokens, problems = mod.parse_lane_tokens([f"unit-campaign={_LANE_UC}"])
+    assert not problems, problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 1
+    assert {k["sk"] for _t, k in d.deleted} == {lane_commitment["sk"]["S"]}
+    assert guard_row in d.tables["kernelworx-unit-campaigns-ue1-dev"]
+    assert "kept because a strongly consistent check found other rows on this profile partition" in out.getvalue()
+    assert d.queries, "the guard delete must run a base-table query"
+    assert all(q["ConsistentRead"] is True and q["KeyConditionExpression"] == "pk = :pk" for q in d.queries)
+
+
+def test_commitment_guard_strongly_consistent_recheck_paginates_and_fails_closed_on_error(mod: ModuleType) -> None:
+    guard_row = _guard_row()
+    extra_item = _item(pk=f"PROFILE#{_LANE_PROFILE}", sk="OTHER#ROW")
+    calls: List[Dict[str, Any]] = []
+
+    class PagedQueryDynamo(StubDynamo):
+        def query(self, *, TableName: str, **kwargs: Any) -> Dict[str, Any]:
+            calls.append({"TableName": TableName, **kwargs})
+            if "ExclusiveStartKey" not in kwargs:
+                return {
+                    "Items": [guard_row],
+                    "LastEvaluatedKey": {"pk": {"S": f"PROFILE#{_LANE_PROFILE}"}, "sk": {"S": "COMMITMENT_GUARD"}},
+                }
+            return {"Items": [extra_item]}
+
+    d = PagedQueryDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row]})
+    out = io.StringIO()
+    tokens, _problems = mod.parse_lane_tokens([f"profile={_LANE_PROFILE}"])
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 1
+    assert d.deleted == []
+    assert len(calls) == 2 and "ExclusiveStartKey" in calls[1]
+    assert "kept because a strongly consistent check found other rows on this profile partition" in out.getvalue()
+
+    class DeniedQueryDynamo(StubDynamo):
+        def query(self, *, TableName: str, **kwargs: Any) -> Dict[str, Any]:
+            raise RuntimeError("AccessDeniedException")
+
+    d_denied = DeniedQueryDynamo({"kernelworx-unit-campaigns-ue1-dev": [_guard_row()]})
+    assert mod.sweep_lane_rows(d_denied, {_ADMIN_SUB}, tokens, io.StringIO()) == 1
+    assert d_denied.deleted == []
