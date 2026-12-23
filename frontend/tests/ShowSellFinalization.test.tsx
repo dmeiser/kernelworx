@@ -547,7 +547,9 @@ describe('the answer that approval carries', () => {
 describe('a picture that moved under the screen', () => {
   it('names a CONFLICT as a stale read and offers no approval until it is re-read', async () => {
     const user = userEvent.setup();
-    const conflict = new GraphQLError('version condition failed', { extensions: { code: 'CONFLICT' } });
+    const conflict = new GraphQLError('version condition failed', {
+      extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+    });
     const expected = {
       returns: [],
       cash: { actualCashCents: 10000 },
@@ -587,6 +589,28 @@ describe('the version the screen writes against', () => {
     expect((sent.finalize[0].input as Record<string, unknown>).version).toEqual({ expectedVersion: 9 });
   });
 
+  it('keeps user-entered drafts when a business-rule CONFLICT has no stale-version subcode', async () => {
+    const user = userEvent.setup();
+    const conflict = new GraphQLError('Adjusted expected cash would go below zero.', {
+      extensions: { code: 'CONFLICT' },
+    });
+    const expected = {
+      returns: [],
+      cash: { actualCashCents: 10000 },
+      roundingAssignments: [{ profileId: BRIDGE, cents: 1 }],
+      key: 'test-idem-1',
+    };
+    renderPanel(mocksFor(frozen(CLEAN), [], [finalizeFailure(expected, conflict)]));
+    await screen.findByTestId('cash-actual');
+
+    await typeInto('cash-actual', '10000', user);
+    await user.click(screen.getByTestId('finalize-event'));
+
+    expect(await screen.findByText('Adjusted expected cash would go below zero.')).toBeInTheDocument();
+    expect(screen.queryByTestId('finalization-stale-note')).toBeNull();
+    expect((screen.getByTestId('cash-actual') as HTMLInputElement).value).toBe('10000');
+  });
+
   it('refuses approval while the picture is older than the event it describes', async () => {
     renderPanel(mocksFor(frozen(CLEAN), []), eventOf({ version: 9 }));
 
@@ -598,7 +622,9 @@ describe('the version the screen writes against', () => {
 
   it('throws away the typed answer after a version conflict and re-keys the retry at the new version', async () => {
     const user = userEvent.setup();
-    const conflict = new GraphQLError('version condition failed', { extensions: { code: 'CONFLICT' } });
+    const conflict = new GraphQLError('version condition failed', {
+      extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+    });
     const atEight = previewOf({ eventVersion: 8, unassignedCents: 2 });
     renderPanel(
       [
@@ -870,7 +896,9 @@ describe('the screen stays mounted through the write', () => {
 
   it('keeps the history as it stands when the reopen is refused', async () => {
     const user = userEvent.setup();
-    const conflict = new GraphQLError('version condition failed', { extensions: { code: 'CONFLICT' } });
+    const conflict = new GraphQLError('version condition failed', {
+      extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+    });
     renderPanel(
       [
         historyMock([summaryOf(1, 'APPROVED')]),

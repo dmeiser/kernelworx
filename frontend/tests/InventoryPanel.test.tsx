@@ -480,7 +480,7 @@ describe('InventoryPanel', () => {
     await typeInto('stock-reason', 'bin miscount', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
 
-    expect(await screen.findByText(/stock or a version has already moved/)).toBeInTheDocument();
+    expect(await screen.findByText('Kernel stock would go below what We Owe holds.')).toBeInTheDocument();
     await user.click(screen.getByTestId('form-dialog-confirm'));
 
     await waitFor(() => expect(screen.getByTestId(`position-kernel-${CARAMEL}`)).toHaveTextContent('12'));

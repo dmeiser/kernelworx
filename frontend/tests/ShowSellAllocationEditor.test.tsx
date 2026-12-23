@@ -23,9 +23,6 @@ const CARAMEL = 'PROD#caramel';
 const BUTTER = 'PROD#butter';
 const RETIRED = 'PROD#retired';
 
-const STALE_SENTENCE =
-  'That was refused because the event, a slot, or a signup has already moved. Reload this screen and try again with what it now shows.';
-
 const ALLOC_VARIABLES = {
   unitCampaignId: UC,
   productId: undefined,
@@ -486,7 +483,9 @@ describe('AllocationEditor', () => {
     await waitFor(() => expect(screen.getByTestId('save-allocations')).toBeEnabled());
     await user.click(screen.getByTestId('save-allocations'));
 
-    expect(await screen.findByText(STALE_SENTENCE)).toBeInTheDocument();
+    expect(
+      await screen.findByText('the concurrent-stock rule refuses six assigned against four in stock for the same window'),
+    ).toBeInTheDocument();
     expect(screen.getByTestId(`allocation-target-${CARAMEL}`)).toHaveValue('3');
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });

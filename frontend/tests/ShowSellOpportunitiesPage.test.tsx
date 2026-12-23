@@ -453,7 +453,7 @@ describe('ShowSellOpportunitiesPage', () => {
     await scoutViewReady(SSE);
     await user.click(await enabledTake('SLOT#first'));
 
-    expect(await screen.findByText(STALE_SENTENCE)).toBeInTheDocument();
+    expect(await screen.findByText('capacity: this slot is now full')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('This slot is full'));
     expect(screen.getByTestId('take-SLOT#first')).toBeDisabled();
     expect(screen.queryByTestId('signup-notice')).not.toBeInTheDocument();
@@ -513,7 +513,9 @@ describe('ShowSellOpportunitiesPage', () => {
             input: { showAndSellId: SSE, slotId: 'SLOT#first', profileId: AVERY, version: { expectedVersion: 4 }, idempotency: { idempotencyKey: 'test-idem-1' } },
           },
         },
-        error: new GraphQLError('the signup moved', { extensions: { code: 'CONFLICT', errorCode: 'CONFLICT' } }),
+        error: new GraphQLError('the signup moved', {
+          extensions: { code: 'CONFLICT', errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       {
         request: { query: LIST_UNIT_CAMPAIGN_OPPORTUNITIES, variables: OPPORTUNITY_READ },
@@ -918,7 +920,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await user.click(take);
 
-    expect(await screen.findByText(STALE_SENTENCE)).toBeInTheDocument();
+    expect(await screen.findByText('SLOT#grove-pm overlaps a signup this Scout already holds')).toBeInTheDocument();
     expect(screen.queryByTestId('signup-notice')).toBeNull();
     expect(screen.getByTestId('slot-conflict-SLOT#booth')).toBeInTheDocument();
   });
@@ -1353,5 +1355,36 @@ describe('ShowSellOpportunitiesPage', () => {
     await waitFor(() => expect(libraryCalls).toBe(2));
     await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('You gave this place back'));
     expect(groveCalls).toBe(1);
+  });
+
+  it('shows participant-accurate FORBIDDEN copy on signup refusal instead of Unit-Admin-only wording', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      profilesQuery([profileFixture()]),
+      sharesQuery([]),
+      joinsQuery(AVERY, [campaignJoin()]),
+      commitmentsQuery(AVERY, []),
+      opportunitiesQuery([
+        opportunityFixture({ slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 1, openCapacity: 1 })] }),
+      ]),
+      {
+        request: {
+          query: SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
+          variables: {
+            input: { showAndSellId: SSE, slotId: 'SLOT#first', campaignId: CAMP_AVERY, profileId: AVERY, idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        error: new GraphQLError('forbidden', { extensions: { code: 'FORBIDDEN' } }),
+      },
+    ]);
+
+    await scoutViewReady(SSE);
+    await user.click(await enabledTake('SLOT#first'));
+
+    const message = await screen.findByText(
+      'Only a Unit Admin of this Unit or someone with write access to this Scout profile can make this change.',
+    );
+    expect(message).toBeInTheDocument();
+    expect(screen.queryByText('Only a Unit Admin of this Unit can make this change.')).toBeNull();
   });
 });

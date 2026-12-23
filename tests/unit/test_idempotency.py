@@ -1001,10 +1001,12 @@ class TestErrorClassification:
             operation="createUnit",
         )
         assert exc.error_code == ErrorCode.CONFLICT
+        assert exc.details == {"subcode": "VERSION_MISMATCH"}
 
     def test_transaction_without_reasons_still_classifies(self) -> None:
         exc = classify_transaction_error(_client_error("TransactionCanceledException"), operation="createUnit")
         assert exc.error_code == ErrorCode.CONFLICT
+        assert exc.details == {"subcode": "VERSION_MISMATCH"}
 
     def test_non_list_cancellation_reasons_are_ignored(self) -> None:
         error = ClientError({"Error": {"Code": "TransactionCanceledException"}, "CancellationReasons": "junk"}, "x")

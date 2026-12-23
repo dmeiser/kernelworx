@@ -52,10 +52,15 @@ describe('reading a refused write', () => {
   });
 
   it('keeps a stale version a separate answer from a duplicate', () => {
-    const stale = new GraphQLError('The row changed underneath this write', { extensions: { code: 'CONFLICT' } });
+    const stale = new GraphQLError('The row changed underneath this write', {
+      extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+    });
 
     expect(isStaleVersionError(stale)).toBe(true);
     expect(isDuplicateUnitError(stale)).toBe(false);
+
+    const bareConflict = new GraphQLError('Business rule refused this write', { extensions: { code: 'CONFLICT' } });
+    expect(isStaleVersionError(bareConflict)).toBe(false);
   });
 
   it('treats an error with no codes as neither', () => {

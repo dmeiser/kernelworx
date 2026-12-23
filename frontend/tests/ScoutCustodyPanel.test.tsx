@@ -619,7 +619,7 @@ describe('ScoutCustodyPanel', () => {
     await user.click(await screen.findByTestId(`return-stock-${held(AVERY)}`));
     await user.click(screen.getByTestId('form-dialog-confirm'));
 
-    expect(await screen.findByText(/stock or a version has already moved/)).toBeInTheDocument();
+    expect(await screen.findByText('Butter custody would return more than the Scout holds.')).toBeInTheDocument();
     expect(screen.getByTestId('form-dialog-confirm')).toBeInTheDocument();
     expect(screen.getByTestId(`custody-line-qty-${AVERY}-${CARAMEL}`)).toHaveTextContent('4');
     expect(screen.getByTestId(`custody-line-qty-${AVERY}-${BUTTER}`)).toHaveTextContent('10');

@@ -204,7 +204,7 @@ describe('EVT-M-01: creating an event', () => {
     await typeInto('event-end-input', '2026-03-28T12:30', user);
     await user.click(screen.getByTestId('submit-create-event'));
 
-    await screen.findByText('The server refused what was entered. Check the values and try again.');
+    await screen.findByText('This Unit is at its event limit.');
     expect(harness.onClose).not.toHaveBeenCalled();
     expect(screen.getByLabelText('Where is it')).toHaveValue('Library on Main');
   });
@@ -299,7 +299,9 @@ describe('EVT-M-02: editing an event', () => {
             },
           },
         },
-        error: new GraphQLError('The row already moved.', { extensions: { errorCode: 'CONFLICT' } }),
+        error: new GraphQLError('The row already moved.', {
+          extensions: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
     ]);
 
@@ -466,7 +468,9 @@ describe('EVT-M-03: cancelling an event', () => {
             },
           },
         },
-        error: new GraphQLError('The row already moved.', { extensions: { errorCode: 'CONFLICT' } }),
+        error: new GraphQLError('The row already moved.', {
+          extensions: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
     ]);
 
@@ -547,7 +551,9 @@ describe('EVT-M-02/03: a stale write is retried against the row the page re-read
             },
           },
         },
-        error: new GraphQLError('The row already moved.', { extensions: { errorCode: 'CONFLICT' } }),
+        error: new GraphQLError('The row already moved.', {
+          extensions: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       {
         request: {
@@ -594,7 +600,9 @@ describe('EVT-M-02/03: a stale write is retried against the row the page re-read
             },
           },
         },
-        error: new GraphQLError('The row already moved.', { extensions: { errorCode: 'CONFLICT' } }),
+        error: new GraphQLError('The row already moved.', {
+          extensions: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       {
         request: {

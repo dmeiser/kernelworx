@@ -296,7 +296,11 @@ def _contention_or_conflict_batch_error(exc: ClientError, operation: str) -> App
         operation=operation,
         cancellation_reasons=_cancellation_summary(exc),
     )
-    return AppError(ErrorCode.CONFLICT, "The resource changed underneath this request. Re-read and try again.")
+    return AppError(
+        ErrorCode.CONFLICT,
+        "The resource changed underneath this request. Re-read and try again.",
+        details={"subcode": "VERSION_MISMATCH"},
+    )
 
 
 def _is_oversize_validation_exception(exc: ClientError, code: str) -> bool:

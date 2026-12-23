@@ -923,7 +923,7 @@ describe('the correction form', () => {
           },
         },
       },
-      error: new GraphQLError('conflict', { extensions: { code: 'CONFLICT' } }),
+      error: new GraphQLError('conflict', { extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } } }),
     };
     const onChanged = renderDesk({ sales: [saleFixture()], mutationMocks: [mutation] });
     await screen.findByTestId('sale-row-SALE#1');
@@ -1193,7 +1193,7 @@ describe('the void form', () => {
           },
         },
       },
-      error: new GraphQLError('conflict', { extensions: { code: 'CONFLICT' } }),
+      error: new GraphQLError('conflict', { extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } } }),
     };
     const onChanged = renderDesk({ sales: [saleFixture()], mutationMocks: [mutation] });
     await screen.findByTestId('sale-row-SALE#1');
@@ -1388,7 +1388,14 @@ describe('the entry form after review', () => {
   it('shows the stale sentence and re-reads the board when a create is refused with CONFLICT', async () => {
     const user = userEvent.setup();
     const onChanged = renderDesk({
-      mutationMocks: [createMutation('test-idem-1', new GraphQLError('expectedVersion 7 does not match 9', { extensions: { code: 'CONFLICT' } }))],
+      mutationMocks: [
+        createMutation(
+          'test-idem-1',
+          new GraphQLError('expectedVersion 7 does not match 9', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+          }),
+        ),
+      ],
     });
     await screen.findByTestId('sale-entry-form');
     await fillCashSale(user);

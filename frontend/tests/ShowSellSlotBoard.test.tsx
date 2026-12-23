@@ -266,7 +266,7 @@ describe('SlotBoard', () => {
     ]);
 
     await fillSlotDialog(user, '', '2026-03-28T09:00', '2026-03-28T12:30', '1');
-    expect(await screen.findByText('The server refused what was entered. Check the values and try again.')).toBeInTheDocument();
+    expect(await screen.findByText('an event holds at most 20 slots')).toBeInTheDocument();
     expect(onChanged).not.toHaveBeenCalled();
     expect(screen.getByTestId('submit-slot')).toBeInTheDocument();
   });
@@ -324,7 +324,9 @@ describe('SlotBoard', () => {
     const onChanged = renderBoard(eventFixture([slotFixture()]), [
       {
         request: { query: UPSERT_SHOW_AND_SELL_SLOT, variables: { input: stale } },
-        error: new GraphQLError('expectedVersion 7 does not match 11', { extensions: { code: 'CONFLICT' } }),
+        error: new GraphQLError('expectedVersion 7 does not match 11', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
     ]);
 
@@ -413,7 +415,9 @@ describe('SlotBoard', () => {
             },
           },
         },
-        error: new GraphQLError('a signup moved under this slot', { extensions: { code: 'CONFLICT' } }),
+        error: new GraphQLError('a signup moved under this slot', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
     ]);
 

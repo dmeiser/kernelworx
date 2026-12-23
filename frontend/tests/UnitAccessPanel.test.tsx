@@ -250,7 +250,9 @@ describe('UnitAccessPanel', () => {
             },
           },
         },
-        error: new GraphQLError('The Unit changed underneath this write.', { extensions: { code: 'CONFLICT' } }),
+        error: new GraphQLError('The Unit changed underneath this write.', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       adminsQuery(grants),
       invitesQuery([]),

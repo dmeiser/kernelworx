@@ -324,7 +324,9 @@ describe('write shape', () => {
 
   it('reloads after a version conflict and still names the refusal', () => {
     const reload = vi.fn(async () => undefined);
-    const conflict = new GraphQLError('version', { extensions: { errorCode: 'CONFLICT' } });
+    const conflict = new GraphQLError('version', {
+      extensions: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+    });
     return reportWriteFailure(conflict, 'fallback', reload).then((message) => {
       expect(reload).toHaveBeenCalled();
       expect(message).toContain('has already moved');
@@ -560,13 +562,24 @@ describe('work rows', () => {
 });
 
 describe('failure copy', () => {
-  it('names each Show & Sell refusal, and falls back to the transport sentence', () => {
-    const coded = (errorCode: string) => new GraphQLError('server said', { extensions: { errorCode } });
-    expect(describeShowAndSellFailure(coded('CONFLICT'), 'fallback')).toContain('already moved');
+  it('names each Show & Sell refusal, preserves domain CONFLICT/INVALID_INPUT messages, and falls back to the transport sentence', () => {
+    const coded = (errorCode: string, message = 'server said', details?: Record<string, unknown>) =>
+      new GraphQLError(message, { extensions: { errorCode, ...(details ? { details } : {}) } });
+    expect(describeShowAndSellFailure(coded('CONFLICT', 'server said', { subcode: 'VERSION_MISMATCH' }), 'fallback')).toContain(
+      'already moved',
+    );
+    expect(describeShowAndSellFailure(coded('CONFLICT', 'Slot is now full.'), 'fallback')).toBe('Slot is now full.');
+    expect(describeShowAndSellFailure(coded('CONFLICT', ''), 'fallback')).toContain('already moved');
+    expect(describeShowAndSellFailure(coded('CONFLICT', 'DynamoDB ConditionalCheckFailedException'), 'fallback')).toContain(
+      'already moved',
+    );
     expect(describeShowAndSellFailure(coded('RESOURCE_BUSY'), 'fallback')).toContain('nothing was changed');
     expect(describeShowAndSellFailure(coded('FORBIDDEN'), 'fallback')).toContain('Unit Admin');
     expect(describeShowAndSellFailure(coded('NOT_FOUND'), 'fallback')).toContain('not one you can reach');
-    expect(describeShowAndSellFailure(coded('INVALID_INPUT'), 'fallback')).toContain('refused what was entered');
+    expect(describeShowAndSellFailure(coded('INVALID_INPUT', 'An event holds at most 20 slots.'), 'fallback')).toBe(
+      'An event holds at most 20 slots.',
+    );
+    expect(describeShowAndSellFailure(coded('INVALID_INPUT', ''), 'fallback')).toContain('refused what was entered');
     expect(describeShowAndSellFailure(coded('SOMETHING_NEW'), 'fallback')).toBe('server said');
     expect(describeShowAndSellFailure(new Error('plain'), 'fallback')).toBe('plain');
     expect(describeShowAndSellFailure(undefined, 'fallback')).toBe('fallback');

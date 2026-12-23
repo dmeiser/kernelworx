@@ -549,7 +549,9 @@ describe('SignupWorkBoard', () => {
             },
           },
         },
-        error: new GraphQLError('event version moved', { extensions: { code: 'CONFLICT' } }),
+        error: new GraphQLError('event version moved', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
     ]);
 

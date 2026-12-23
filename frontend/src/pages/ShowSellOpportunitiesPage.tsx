@@ -26,6 +26,7 @@ import {
   slotAvailabilityLabel,
   withIdempotency,
 } from '../lib/showSell';
+import { isForbiddenError } from '../lib/api-utils';
 import { buildInvite, downloadInvite, inviteFileName } from '../lib/reportIcs';
 import { legacyConnectionFetcher } from '../lib/legacyConnection';
 import { loadReportDataset } from '../lib/reportLoader';
@@ -69,6 +70,14 @@ const OPPORTUNITY_VARIABLES = (unitCampaignId: string, includePast: boolean) => 
   includePast,
   page: { limit: SHOW_AND_SELL_PAGE_SIZE },
 });
+
+const PARTICIPANT_FORBIDDEN_COPY =
+  'Only a Unit Admin of this Unit or someone with write access to this Scout profile can make this change.';
+
+function describeOpportunityFailure(error: unknown, fallback: string): string {
+  if (isForbiddenError(error)) return PARTICIPANT_FORBIDDEN_COPY;
+  return describeShowAndSellFailure(error, fallback);
+}
 
 function matchedOption(options: readonly Profile[], requested: string | null): string | null {
   if (!requested) return null;
@@ -267,7 +276,7 @@ const ScoutWorkspace: React.FC<{
       setNotice('You have a place in this slot. Download the calendar invite if you want it on your calendar.');
       setPendingInvite(`${event.showAndSellId}:${slotId}`);
     } catch (mutationError) {
-      setError(describeShowAndSellFailure(mutationError, 'Could not take this place.'));
+      setError(describeOpportunityFailure(mutationError, 'Could not take this place.'));
       setPendingInvite(null);
     }
     await refreshQuery(opportunities.refetch);
@@ -288,7 +297,7 @@ const ScoutWorkspace: React.FC<{
       await cancelSignup({ variables: { input: withIdempotency(body, intent.current) } });
       setNotice('You gave this place back. Anyone else may now take it.');
     } catch (mutationError) {
-      setError(describeShowAndSellFailure(mutationError, 'Could not give this place back.'));
+      setError(describeOpportunityFailure(mutationError, 'Could not give this place back.'));
     }
     await refreshQuery(opportunities.refetch);
     await refreshQuery(commitments.refetch);
@@ -305,7 +314,7 @@ const ScoutWorkspace: React.FC<{
         'The invite was downloaded by your browser. It is not stored anywhere, and it will not update itself if the plan changes.',
       );
     } catch (calendarError) {
-      setError(describeShowAndSellFailure(calendarError, 'Could not read the calendar data for this place.'));
+      setError(describeOpportunityFailure(calendarError, 'Could not read the calendar data for this place.'));
     }
   };
 
