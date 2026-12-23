@@ -347,3 +347,13 @@ def test_two_phase_fetch_profile_check_uses_distinct_functions() -> None:
         assert pipeline.index(step1) < pipeline.index(step2), (
             f"{query} must run the ownership read before the share-path lookup"
         )
+
+
+def test_list_my_shares_batches_latest_campaigns() -> None:
+    resolvers = _resolver_pipelines("resolvers_queries.tf")
+    pipeline = resolvers["list_my_shares"]
+    assert pipeline == [
+        "${aws_appsync_function.query_my_shares.function_id}",
+        "${aws_appsync_function.batch_get_shared_profiles.function_id}",
+        "${aws_appsync_function.batch_latest_campaigns.function_id}",
+    ], f"list_my_shares must batch-hydrate latestCampaign after loading shared profiles; got {pipeline}"

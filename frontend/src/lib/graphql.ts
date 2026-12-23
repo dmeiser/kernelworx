@@ -198,6 +198,22 @@ export const LIST_MY_SHARES = gql`
   }
 `;
 
+export const LIST_MY_SHARES_SUMMARY = gql`
+  query ListMySharesSummary {
+    listMyShares {
+      profileId
+      ownerAccountId
+      sellerName
+      unitType
+      unitNumber
+      createdAt
+      updatedAt
+      isOwner
+      permissions
+    }
+  }
+`;
+
 export const GET_PROFILE = gql`
   ${SELLER_PROFILE_FRAGMENT}
   query GetProfile($profileId: ID!) {

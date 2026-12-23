@@ -57,7 +57,7 @@ function fixtureClient(overrides: {
   const asked: { operation: string; profileId?: string; campaignId?: string }[] = [];
   const handlers: Record<string, (v: Record<string, unknown>) => unknown> = {
     ListMyProfiles: () => ({ listMyProfiles: { profiles: legacyProfileRows, nextToken: null } }),
-    ListMyShares: () => ({ listMyShares: overrides.shares ?? legacyShareRows }),
+    ListMySharesSummary: () => ({ listMyShares: overrides.shares ?? legacyShareRows }),
     ListCampaignsByProfile: (v) => {
       const profileId = String(v.profileId);
       asked.push({ operation: 'ListCampaignsByProfile', profileId });
@@ -125,7 +125,7 @@ describe('loadLegacyUnitReport', () => {
         if (name === 'ListOrdersByCampaign' && request.variables.campaignId === 'CAMPAIGN#ada-fall') {
           shares = shares.filter((share) => share.profileId !== 'PROFILE#beth');
         }
-        if (name === 'ListMyShares') return { data: { listMyShares: shares } };
+        if (name === 'ListMySharesSummary') return { data: { listMyShares: shares } };
         return originalQuery(request);
       },
     } as never;

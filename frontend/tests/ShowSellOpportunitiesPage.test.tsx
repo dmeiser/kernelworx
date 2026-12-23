@@ -13,7 +13,7 @@ import {
   GET_SIGNUP_CALENDAR_DATA,
   LIST_MY_PROFILES,
   LIST_MY_SCOUT_COMMITMENTS,
-  LIST_MY_SHARES,
+  LIST_MY_SHARES_SUMMARY,
   LIST_SCOUT_CAMPAIGN_JOINS,
   LIST_UNIT_CAMPAIGN_OPPORTUNITIES,
   SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
@@ -72,7 +72,6 @@ function shareFixture(overrides: Record<string, unknown> = {}) {
     updatedAt: '2026-01-02T15:00:00Z',
     isOwner: false,
     permissions: ['WRITE'],
-    latestCampaign: { __typename: 'Campaign', campaignId: 'CAMP#shared-fall', campaignName: 'Shared 2026', campaignYear: 2026, isActive: true },
     ...overrides,
   };
 }
@@ -140,7 +139,7 @@ function profilesQuery(profiles: unknown[]) {
 }
 
 function sharesQuery(shares: unknown[]) {
-  return { request: { query: LIST_MY_SHARES }, result: { data: { listMyShares: shares } } };
+  return { request: { query: LIST_MY_SHARES_SUMMARY }, result: { data: { listMyShares: shares } } };
 }
 
 function joinsQuery(profileId: string, campaigns: unknown[]) {
@@ -289,7 +288,7 @@ function scoutIdsIn(mock: Mock): string[] {
 
 const SCOUT_READERS = new Map<unknown, (data: Record<string, unknown>) => string[]>([
   [LIST_MY_PROFILES, ownedScoutIds],
-  [LIST_MY_SHARES, sharedScoutIds],
+  [LIST_MY_SHARES_SUMMARY, sharedScoutIds],
 ]);
 
 function ownedScoutIds(data: Record<string, unknown>): string[] {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { print, type DocumentNode } from 'graphql';
 import {
   discoverLegacyScouts,
   foldLegacyScouts,
@@ -7,6 +8,7 @@ import {
   type LegacyScout,
   type LegacyScoutRecord,
 } from './legacyScoutDiscovery';
+import { LIST_MY_SHARES, LIST_MY_SHARES_SUMMARY } from './graphql';
 import { ReportLoadError } from './reportLoader';
 import { pagesOf, scriptedPages } from '../../tests/reportFixtures/legacyPages';
 import {
@@ -103,7 +105,7 @@ describe('the share half of discovery', () => {
     const client = {
       query: async ({ query }: { query: { definitions: readonly { name?: { value?: string } }[] } }) => {
         const name = query.definitions.find((definition) => definition.name?.value)?.name?.value;
-        if (name === 'ListMyShares') return { error: new Error('the share read failed') };
+        if (name === 'ListMySharesSummary') return { error: new Error('the share read failed') };
         return { data: { listMyProfiles: { profiles: legacyProfileRows, nextToken: null } } };
       },
     };
@@ -217,7 +219,7 @@ describe('the shipped reads behind discovery', () => {
     };
     const reads = legacyDiscoveryReads(client as never);
     const dataset = await discoverLegacyScouts(reads);
-    expect(asked).toEqual(['ListMyProfiles', 'ListMyShares']);
+    expect(asked).toEqual(['ListMyProfiles', 'ListMySharesSummary']);
     expect(dataset.scouts.map((scout) => scout.profileId)).toEqual([
       'PROFILE#ada',
       'PROFILE#dana',
@@ -301,5 +303,21 @@ describe('the shipped reads behind discovery', () => {
     await expect(discoverLegacyScouts(legacyDiscoveryReads(client as never))).rejects.toThrow(
       'listMyProfiles read answered no profiles list',
     );
+  });
+
+  it('requests LIST_MY_SHARES_SUMMARY without selecting latestCampaign', async () => {
+    expect(print(LIST_MY_SHARES)).toContain('latestCampaign');
+    expect(print(LIST_MY_SHARES_SUMMARY)).not.toContain('latestCampaign');
+
+    let capturedShareQuery: DocumentNode | undefined;
+    const client = {
+      query: async ({ query }: { query: DocumentNode }) => {
+        const name = query.definitions.find((d) => d.kind === 'OperationDefinition')?.name?.value;
+        if (name === 'ListMySharesSummary') capturedShareQuery = query;
+        return { data: { listMyProfiles: { profiles: [], nextToken: null }, listMyShares: [] } };
+      },
+    };
+    await discoverLegacyScouts(legacyDiscoveryReads(client as never));
+    expect(capturedShareQuery).toBe(LIST_MY_SHARES_SUMMARY);
   });
 });

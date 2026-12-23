@@ -1,5 +1,5 @@
 import type { ApolloClient } from '@apollo/client';
-import { LIST_MY_PROFILES, LIST_MY_SHARES } from './graphql';
+import { LIST_MY_PROFILES, LIST_MY_SHARES_SUMMARY } from './graphql';
 import { legacyConnectionFetcher } from './legacyConnection';
 import { hasValue } from './legacyReportLoader';
 import { abortContext, loadReportDataset, type ReportPageFetcher, type ReportProgress } from './reportLoader';
@@ -158,7 +158,7 @@ export function legacyDiscoveryReads(
     signal: options.signal,
     shareRows: async () => {
       const { data, error } = await client.query<{ listMyShares: readonly LegacyScoutRecord[] }>({
-        query: LIST_MY_SHARES,
+        query: LIST_MY_SHARES_SUMMARY,
         fetchPolicy: 'no-cache',
         context: abortContext(options.signal),
       });

@@ -9,7 +9,7 @@ import {
   GET_SIGNUP_CALENDAR_DATA,
   LIST_MY_PROFILES,
   LIST_MY_SCOUT_COMMITMENTS,
-  LIST_MY_SHARES,
+  LIST_MY_SHARES_SUMMARY,
   LIST_SCOUT_CAMPAIGN_JOINS,
   LIST_UNIT_CAMPAIGN_OPPORTUNITIES,
   SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
@@ -49,7 +49,7 @@ import type {
   GqlGetSignupCalendarDataQuery,
   GqlListMyProfilesQuery,
   GqlListMyScoutCommitmentsQuery,
-  GqlListMySharesQuery,
+  GqlListMySharesSummaryQuery,
   GqlListScoutCampaignJoinsQuery,
   GqlListUnitCampaignOpportunitiesQuery,
   GqlParticipantCommitmentFieldsFragment,
@@ -179,7 +179,7 @@ function otherActivePlaces(commitments: readonly Commitment[], slotId: string): 
 export const ShowSellOpportunitiesPage: React.FC = () => {
   const { unitCampaignId = '' } = useParams();
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, {});
-  const shares = useQuery<GqlListMySharesQuery>(LIST_MY_SHARES, {});
+  const shares = useQuery<GqlListMySharesSummaryQuery>(LIST_MY_SHARES_SUMMARY, {});
   const options = useMemo(
     () => joinableProfiles(profiles.data?.listMyProfiles.profiles ?? [], shares.data?.listMyShares ?? []),
     [profiles.data, shares.data],
@@ -194,7 +194,7 @@ const ScoutWorkspace: React.FC<{
   options: readonly Profile[];
   unitCampaignId: string;
   profiles: { data?: GqlListMyProfilesQuery };
-  shares: { data?: GqlListMySharesQuery };
+  shares: { data?: GqlListMySharesSummaryQuery };
 }> = ({ options, unitCampaignId, profiles, shares }) => {
   const client = useApolloClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -837,7 +837,7 @@ const CommitmentRow: React.FC<{
 
 function canWrite(
   profileData: GqlListMyProfilesQuery | undefined,
-  shareData: GqlListMySharesQuery | undefined,
+  shareData: GqlListMySharesSummaryQuery | undefined,
   profileId: string,
 ): boolean {
   if (profileId === '') return false;
@@ -848,7 +848,7 @@ function ownsProfile(profileData: GqlListMyProfilesQuery | undefined, profileId:
   return (profileData?.listMyProfiles.profiles ?? []).some((profile) => profile.profileId === profileId);
 }
 
-function hasWriteShare(shareData: GqlListMySharesQuery | undefined, profileId: string): boolean {
+function hasWriteShare(shareData: GqlListMySharesSummaryQuery | undefined, profileId: string): boolean {
   return (shareData?.listMyShares ?? []).some(
     (share) => share.profileId === profileId && (share.permissions ?? []).includes('WRITE'),
   );

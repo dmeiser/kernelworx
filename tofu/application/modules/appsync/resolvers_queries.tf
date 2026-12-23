@@ -70,6 +70,7 @@ resource "aws_appsync_resolver" "list_my_shares" {
     functions = [
       aws_appsync_function.query_my_shares.function_id,
       aws_appsync_function.batch_get_shared_profiles.function_id,
+      aws_appsync_function.batch_latest_campaigns.function_id,
     ]
   }
 
