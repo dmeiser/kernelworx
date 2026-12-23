@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 import pytest
 
-from src.handlers import show_and_sell_operations
+from src.handlers import participant_data
 from src.handlers.participant_data import (
     MY_COMMITMENTS_FIELD,
     SIGNUP_CALENDAR_FIELD,
@@ -1254,7 +1254,7 @@ def test_my_scout_commitments_with_unit_id_does_not_leak_profile_existence(
     def _raise_forbidden(*_args: Any, **_kwargs: Any) -> bool:
         raise AppError(ErrorCode.FORBIDDEN, "Profile forbidden")
 
-    monkeypatch.setattr(show_and_sell_operations, "check_profile_access", _raise_forbidden)
+    monkeypatch.setattr(participant_data, "check_profile_access", _raise_forbidden)
     forbidden_fallthrough_msg = _refusal(
         _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": existing_profile, "unitId": PACK_3149}),
         "NOT_FOUND",
@@ -1265,7 +1265,7 @@ def test_my_scout_commitments_with_unit_id_does_not_leak_profile_existence(
     def _raise_internal(*_args: Any, **_kwargs: Any) -> bool:
         raise AppError(ErrorCode.INTERNAL_ERROR, "Profile lookup failed")
 
-    monkeypatch.setattr(show_and_sell_operations, "check_profile_access", _raise_internal)
+    monkeypatch.setattr(participant_data, "check_profile_access", _raise_internal)
     internal_msg = _refusal(
         _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": existing_profile, "unitId": PACK_3149}),
         "INTERNAL_ERROR",
@@ -1474,7 +1474,7 @@ def test_confirm_work_missing_slot_returns_not_found(world: Dict[str, Any]) -> N
 
 
 def test_confirm_work_with_bare_profile_ids_totals_the_batch_in_preview(world: Dict[str, Any]) -> None:
-    from src.handlers import show_and_sell_operations as uo
+    from src.handlers import show_and_sell_slots as uo
 
     _two_scouts(world)
     event_row = ssm.load_show_and_sell_or_not_found(EVENT)

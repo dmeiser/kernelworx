@@ -540,7 +540,7 @@ def test_the_projection_reads_all_answer_the_same_cents(endpoint_world: Dict[str
 def test_unit_campaign_pending_allocations_computes_each_event_once_and_authorizes(
     endpoint_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.handlers import show_and_sell_operations as ops
+    from src.handlers import show_and_sell_finalization_reads as finalization_reads
 
     lane: FinalizationLane = endpoint_world["lane"]
     receive_stock(lane, product_a=12)
@@ -590,13 +590,13 @@ def test_unit_campaign_pending_allocations_computes_each_event_once_and_authoriz
     assert refused_unknown["message"] == refused_non_admin["message"]
 
     preview_calls: List[str] = []
-    original_preview = ops._finalization_preview_for_row
+    original_preview = finalization_reads.finalization_preview_for_row
 
     def tracked_preview(event_row: Dict[str, Any], *, with_returns: bool = True) -> Dict[str, Any]:
         preview_calls.append(str(event_row[ssm.SHOW_AND_SELL_ID_ATTRIBUTE]))
         return original_preview(event_row, with_returns=with_returns)
 
-    monkeypatch.setattr(ops, "_finalization_preview_for_row", tracked_preview)
+    monkeypatch.setattr(finalization_reads, "finalization_preview_for_row", tracked_preview)
 
     first_full = _ok(_call("unitCampaignPendingAllocations", ADMIN, unitCampaignId=lane.lane_campaign))
     rows = _rows(first_full)

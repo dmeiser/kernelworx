@@ -4,7 +4,8 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 
-from src.handlers import show_and_sell_operations as uo
+from src.handlers import show_and_sell_finalization as uo
+from src.handlers import unit_common
 from src.handlers.show_and_sell_operations import (
     FINALIZE_SHOW_AND_SELL_FIELD,
 )
@@ -211,7 +212,7 @@ def test_an_identical_retry_that_wins_the_marker_race_returns_the_committed_id(
     before = dict(_stored_event(world["show_and_sells"], ENDED_EVENT))
     first = _ok(_finalize(world, returns=[_return(actual=2)], cash=_cash(), key="race-key"))
 
-    monkeypatch.setattr(uo, "_replay", lambda *args, **kwargs: None)
+    monkeypatch.setattr(uo, "replay", lambda *args, **kwargs: None)
     real_load = ssm.load_show_and_sell_or_not_found
 
     def stale(event_id: str) -> Dict[str, Any]:
@@ -384,7 +385,7 @@ def test_a_replay_returns_the_committed_warnings_even_without_a_marker_payload(w
     read_version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
     answer = _ok(_finalize(world, returns=[_return(actual=1)], cash=_cash(1000), version=read_version))
     assert _finalize(world, returns=[_return(actual=1)], cash=_cash(1000), version=read_version) == answer
-    marker = uo._show_and_sell_marker(
+    marker = unit_common.show_and_sell_marker(
         caller_id=account_id("Avery"),
         operation=FINALIZE_SHOW_AND_SELL_FIELD,
         scope=ENDED_EVENT,
@@ -944,7 +945,7 @@ def test_a_prior_events_reduction_movement_is_not_reported_again(world: Dict[str
 def test_finalize_loads_sections_and_signups_once_and_returns_post_commit_positions(
     world: Dict[str, Any], monkeypatch: Any
 ) -> None:
-    from src.handlers.inventory_operations import _position_payload
+    from src.handlers.unit_common import position_payload
     from src.utils.mutations import IdempotentMutationRunner
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
@@ -993,7 +994,7 @@ def test_finalize_loads_sections_and_signups_once_and_returns_post_commit_positi
     assert replay_calls == 1
 
     fresh = real_sections(CAMPAIGN, [PRODUCT])
-    assert answer["inventoryPositions"] == [_position_payload(CAMPAIGN, PRODUCT, fresh[PRODUCT])]
+    assert answer["inventoryPositions"] == [position_payload(CAMPAIGN, PRODUCT, fresh[PRODUCT])]
 
 
 def test_finalize_routes_unassigned_cent_with_bare_rounding_profile_id(world: Dict[str, Any]) -> None:

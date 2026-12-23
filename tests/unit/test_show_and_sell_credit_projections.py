@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from src.handlers import show_and_sell_operations as uo
+from src.handlers import participant_data, show_and_sell_finalization, show_and_sell_preview, unit_common
 from src.handlers.participant_data import (
     SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
     SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
@@ -284,7 +284,7 @@ def test_a_reopened_shortage_is_a_blocker_for_the_admin_and_no_sentence_for_the_
 
 
 def _mark_marker_legacy(world: Dict[str, Any], *, operation: str, idempotency_key: str) -> None:
-    marker = uo._show_and_sell_marker(
+    marker = unit_common.show_and_sell_marker(
         caller_id=account_id("Avery"), operation=operation, scope=ENDED_EVENT, idempotency_key=idempotency_key
     )
     stored = world["show_and_sells"].get_item(Key={"pk": marker.pk, "sk": marker.sk})["Item"]
@@ -339,17 +339,19 @@ def test_a_retry_of_a_committed_reopen_answers_the_version_number_a_legacy_marke
 
 def test_the_replay_enrichment_derives_only_what_the_stored_answer_already_holds() -> None:
     no_finalization = {"scoutAllocations": [{"allocationId": "a"}]}
-    assert uo._answer_with_version_number(no_finalization) == no_finalization
+    assert show_and_sell_finalization.answer_with_version_number(no_finalization) == no_finalization
 
     no_number = {"finalization": {"versionNumber": "1"}, "scoutAllocations": [{"allocationId": "a"}]}
-    assert uo._answer_with_version_number(no_number) == no_number
+    assert show_and_sell_finalization.answer_with_version_number(no_number) == no_number
     assert "versionNumber" not in no_number["scoutAllocations"][0]
 
     already = {"finalization": {"versionNumber": 2}, "scoutAllocations": [{"allocationId": "a", "versionNumber": 9}]}
-    assert uo._answer_with_version_number(already)["scoutAllocations"] == [{"allocationId": "a", "versionNumber": 9}]
+    assert show_and_sell_finalization.answer_with_version_number(already)["scoutAllocations"] == [
+        {"allocationId": "a", "versionNumber": 9}
+    ]
 
     odd_rows = {"finalization": {"versionNumber": 2}, "scoutAllocations": ["not a row"]}
-    assert uo._answer_with_version_number(odd_rows)["scoutAllocations"] == ["not a row"]
+    assert show_and_sell_finalization.answer_with_version_number(odd_rows)["scoutAllocations"] == ["not a row"]
 
 
 def _seed_finalization(
@@ -1106,13 +1108,13 @@ def test_single_scout_pending_report_only_previews_participated_events(
     )
 
     previewed: List[str] = []
-    real_preview = uo._finalization_preview_for_row
+    real_preview = show_and_sell_preview.finalization_preview_for_row
 
     def spy_preview(event_row: Dict[str, Any], *, with_returns: bool = True) -> Dict[str, Any]:
         previewed.append(str(event_row[ssm.SHOW_AND_SELL_ID_ATTRIBUTE]))
         return real_preview(event_row, with_returns=with_returns)
 
-    monkeypatch.setattr(uo, "_finalization_preview_for_row", spy_preview)
+    monkeypatch.setattr(participant_data, "finalization_preview_for_row", spy_preview)
 
     rows = _pending_rows("Devon", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
     assert previewed == [ENDED_EVENT]

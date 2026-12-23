@@ -7,6 +7,7 @@ import botocore.client
 import pytest
 from botocore.exceptions import ClientError
 
+from src.handlers import show_and_sell_common, show_and_sell_finalization, show_and_sell_reopening, unit_common
 from src.handlers import show_and_sell_operations as uo
 from src.handlers.inventory_operations import RECORD_RECEIPT_FIELD
 from src.handlers.show_and_sell_operations import (
@@ -204,7 +205,7 @@ def test_finalize_and_reopen_return_the_full_event_detail_with_allocations_and_s
         ),
         (REOPEN_SHOW_AND_SELL_FIELD, "reopen-1", lambda: _reopen(world, version=reopen_version)),
     ):
-        marker = uo._show_and_sell_marker(
+        marker = unit_common.show_and_sell_marker(
             caller_id=account_id("Avery"), operation=operation, scope=ENDED_EVENT, idempotency_key=key
         )
         world["show_and_sells"].update_item(
@@ -238,7 +239,7 @@ def test_a_retry_of_a_pre_fix_marker_fills_missing_allocations_and_slots_without
     ):
         legacy_event = ssm.event_admin_payload(_stored_event(world["show_and_sells"], ENDED_EVENT))
         legacy_payload = json.dumps({**answer, "event": legacy_event})
-        marker = uo._show_and_sell_marker(
+        marker = unit_common.show_and_sell_marker(
             caller_id=account_id("Avery"), operation=operation, scope=ENDED_EVENT, idempotency_key=key
         )
         world["show_and_sells"].update_item(
@@ -255,14 +256,17 @@ def test_a_retry_of_a_pre_fix_marker_fills_missing_allocations_and_slots_without
 
     stored_event = _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.SHOW_AND_SELL_ID_ATTRIBUTE]
     partial_allocations = {"event": {"showAndSellId": stored_event, "slots": []}}
-    assert uo._enrich_replayed_answer(partial_allocations)["event"]["allocations"][0]["productId"] == PRODUCT
-    assert uo._enrich_replayed_answer(partial_allocations)["event"]["slots"] == []
+    assert (
+        show_and_sell_finalization.enrich_replayed_answer(partial_allocations)["event"]["allocations"][0]["productId"]
+        == PRODUCT
+    )
+    assert show_and_sell_finalization.enrich_replayed_answer(partial_allocations)["event"]["slots"] == []
     partial_slots = {"event": {"showAndSellId": stored_event, "allocations": []}}
-    assert uo._enrich_replayed_answer(partial_slots)["event"]["slots"][0]["slotId"] == "slot-1"
-    assert uo._enrich_replayed_answer(partial_slots)["event"]["allocations"] == []
+    assert show_and_sell_finalization.enrich_replayed_answer(partial_slots)["event"]["slots"][0]["slotId"] == "slot-1"
+    assert show_and_sell_finalization.enrich_replayed_answer(partial_slots)["event"]["allocations"] == []
     for odd_event in ("not-a-dict", {}, {"showAndSellId": ""}):
         odd = {"event": odd_event}
-        assert uo._enrich_replayed_answer(odd) == odd
+        assert show_and_sell_finalization.enrich_replayed_answer(odd) == odd
 
 
 def test_fin_m_03_02_a_non_finalized_event_cannot_be_reopened(world: Dict[str, Any]) -> None:
@@ -371,7 +375,7 @@ def test_reopen_replays_the_suspended_answer_without_a_marker_payload(world: Dic
     approved = _approved(world)
     version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
     answer = _ok(_reopen(world, version=version))
-    marker = uo._show_and_sell_marker(
+    marker = unit_common.show_and_sell_marker(
         caller_id=account_id("Avery"),
         operation=REOPEN_SHOW_AND_SELL_FIELD,
         scope=ENDED_EVENT,
@@ -393,7 +397,7 @@ def test_an_identical_retry_that_won_the_marker_race_returns_the_committed_id(
     standing_credits = fm.finalization_credit_rows(ENDED_EVENT, fid)
     standing_totals = {str(row[fm.CAMPAIGN_ID_ATTRIBUTE]): row for row in _totals(world)}
     first = _ok(_reopen(world, version=version))
-    monkeypatch.setattr(uo, "_replay", lambda *args, **kwargs: None)
+    monkeypatch.setattr(show_and_sell_reopening, "replay", lambda *args, **kwargs: None)
     monkeypatch.setattr(fm, "read_finalization", lambda *_args, **_kwargs: standing)
     monkeypatch.setattr(fm, "finalization_credit_rows", lambda *_args, **_kwargs: standing_credits)
     monkeypatch.setattr(fm, "load_campaign_total", lambda _unit, campaign: standing_totals[campaign])
@@ -1446,7 +1450,7 @@ def test_a_reservation_landing_mid_commit_rolls_back_the_whole_we_owe_reconcilia
     )
     obligations_before = _obligations(world)
     balance_before = _balance_of(world)
-    real_execute = uo.IdempotentMutationRunner.execute
+    real_execute = unit_common.IdempotentMutationRunner.execute
 
     def reserve_both(runner: Any, keys: Any, plan: Any, **kwargs: Any) -> Any:
         for row, extra in zip(_obligations(world), (1, 1)):
@@ -1461,7 +1465,7 @@ def test_a_reservation_landing_mid_commit_rolls_back_the_whole_we_owe_reconcilia
             )
         return real_execute(runner, keys, plan, **kwargs)
 
-    monkeypatch.setattr(uo.IdempotentMutationRunner, "execute", reserve_both)
+    monkeypatch.setattr(unit_common.IdempotentMutationRunner, "execute", reserve_both)
 
     error = _finalize(world, returns=[_return(actual=8)], cash=_cash(3000), key="approve-2")
     assert_is_error(error, "CONFLICT")
@@ -1771,10 +1775,10 @@ def test_a_returned_box_of_a_product_with_no_stock_row_creates_that_row(world: D
 
 def test_a_reopened_event_is_priced_with_the_re_approval_it_is_about_to_commit(world: Dict[str, Any]) -> None:
     _approved(world)
-    estimate = uo._re_approval_credit_count(_stored_event(world["show_and_sells"], ENDED_EVENT))
+    estimate = show_and_sell_common.re_approval_credit_count(_stored_event(world["show_and_sells"], ENDED_EVENT))
     _ok(_reopen(world))
     assert estimate is None, "a FINALIZED event prices its approval as a first approval"
-    assert uo._re_approval_credit_count(_stored_event(world["show_and_sells"], ENDED_EVENT)) == 2, (
+    assert show_and_sell_common.re_approval_credit_count(_stored_event(world["show_and_sells"], ENDED_EVENT)) == 2, (
         "a reopened event is priced with the version and the credits its approval retires"
     )
 
@@ -1904,10 +1908,10 @@ def test_a_reopen_retry_after_the_event_was_approved_again_replays_the_reopen_an
 ) -> None:
     _approved(world)
     version = _version_of(world)
-    marker = uo._show_and_sell_marker(
+    marker = unit_common.show_and_sell_marker(
         caller_id=AVERY, operation=REOPEN_SHOW_AND_SELL_FIELD, scope=ENDED_EVENT, idempotency_key="reopen-1"
     )
-    monkeypatch.setattr(uo.IdempotentMutationRunner, "complete_marker", lambda *args, **kwargs: None)
+    monkeypatch.setattr(unit_common.IdempotentMutationRunner, "complete_marker", lambda *args, **kwargs: None)
 
     answer = _ok(_reopen(world, version=version))
     staged = world["show_and_sells"].get_item(Key={"pk": marker.pk, "sk": marker.sk})["Item"]
@@ -2371,13 +2375,13 @@ _SCOUTS_AT_THE_CEILING = 20
 
 def _plan_sizes(world: Dict[str, Any], monkeypatch: Any) -> List[int]:
     sizes: List[int] = []
-    real_execute = uo.IdempotentMutationRunner.execute
+    real_execute = unit_common.IdempotentMutationRunner.execute
 
     def measured(self: Any, keys: Any, plan: Any, **kwargs: Any) -> Any:
         sizes.append(plan.action_count)
         return real_execute(self, keys, plan, **kwargs)
 
-    monkeypatch.setattr(uo.IdempotentMutationRunner, "execute", measured)
+    monkeypatch.setattr(unit_common.IdempotentMutationRunner, "execute", measured)
     return sizes
 
 
@@ -2503,7 +2507,7 @@ def test_a_cash_only_correction_at_the_write_ceiling_publishes_a_second_version(
     first = _approval_at_the_write_ceiling(world)
     first_id = str(first["finalization"]["finalizationId"])
     first_plan = sizes[-1]
-    assert first_plan <= uo.MAX_TRANSACTION_ACTIONS, "the first approval fits the real budget"
+    assert first_plan <= unit_common.MAX_TRANSACTION_ACTIONS, "the first approval fits the real budget"
     assert first_plan == 69, "measured: 3 + 4 + 1 sale + 20 work snapshots + 20 credits + 20 totals + 1 obligation"
 
     _ok(_reopen(world, reason="the till was counted twice"))
@@ -2519,7 +2523,7 @@ def test_a_cash_only_correction_at_the_write_ceiling_publishes_a_second_version(
     second_plan = sizes[-1]
     assert reopen_plan == 43, "the reopen suspends the version and its 20 credits, and moves no stock"
 
-    assert second_plan <= uo.MAX_TRANSACTION_ACTIONS, (
+    assert second_plan <= unit_common.MAX_TRANSACTION_ACTIONS, (
         f"a re-approval retires {first_plan} actions' worth of work and still fits: {second_plan}"
     )
     assert second_plan > first_plan, "the second version pays for the version and credits it retires"
@@ -2704,7 +2708,7 @@ def test_confirmed_work_moved_while_the_approval_was_planned_cancels_it_too(
 def test_re_finalize_loads_sections_and_signups_once_and_returns_post_commit_positions(
     world: Dict[str, Any], monkeypatch: Any
 ) -> None:
-    from src.handlers.inventory_operations import _position_payload
+    from src.handlers.unit_common import position_payload
     from src.utils.mutations import IdempotentMutationRunner
 
     _approved(world)
@@ -2749,7 +2753,7 @@ def test_re_finalize_loads_sections_and_signups_once_and_returns_post_commit_pos
     assert replay_calls == 1
 
     fresh = real_sections(CAMPAIGN, [PRODUCT])
-    assert answer["inventoryPositions"] == [_position_payload(CAMPAIGN, PRODUCT, fresh[PRODUCT])]
+    assert answer["inventoryPositions"] == [position_payload(CAMPAIGN, PRODUCT, fresh[PRODUCT])]
 
 
 def test_re_finalization_reads_event_we_owe_rows_once_across_multiple_sales(

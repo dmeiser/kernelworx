@@ -14,7 +14,9 @@ import pytest
 from src.handlers import (
     inventory_operations,
     participant_data,
-    show_and_sell_operations,
+    show_and_sell_common,
+    show_and_sell_events,
+    show_and_sell_we_owe,
     unit_common,
 )
 from src.utils import show_and_sell_models, show_and_sell_sale_models, unit_auth, unit_campaign_models
@@ -31,7 +33,7 @@ def test_require_unit_admin_or_not_found_normalizes_not_found_only(monkeypatch: 
 
     monkeypatch.setattr(unit_auth, "require_unit_admin", raise_not_found)
     with pytest.raises(AppError) as not_found_exc:
-        unit_common._require_unit_admin_or_not_found("caller-1", "unit-1", "Resource not found")
+        unit_common.require_unit_admin_or_not_found("caller-1", "unit-1", "Resource not found")
     assert not_found_exc.value.error_code == ErrorCode.NOT_FOUND
     assert not_found_exc.value.message == "Resource not found"
 
@@ -40,7 +42,7 @@ def test_require_unit_admin_or_not_found_normalizes_not_found_only(monkeypatch: 
 
     monkeypatch.setattr(unit_auth, "require_unit_admin", raise_unauthorized)
     with pytest.raises(AppError) as unauth_exc:
-        unit_common._require_unit_admin_or_not_found("", "unit-1", "Resource not found")
+        unit_common.require_unit_admin_or_not_found("", "unit-1", "Resource not found")
     assert unauth_exc.value.error_code == ErrorCode.UNAUTHORIZED
     assert unauth_exc.value.message == "A signed-in account is required"
 
@@ -51,7 +53,7 @@ def test_campaign_admin_guard_matches_for_missing_and_unauthorized_campaign(monk
 
     monkeypatch.setattr(unit_campaign_models, "load_unit_campaign_or_not_found", missing_campaign)
     with pytest.raises(AppError) as missing_exc:
-        unit_common._campaign_admin_guard(_event({"unitCampaignId": "SUC#missing"}), "caller-1", "unitCampaignId")
+        unit_common.campaign_admin_guard(_event({"unitCampaignId": "SUC#missing"}), "caller-1", "unitCampaignId")
 
     monkeypatch.setattr(
         unit_campaign_models,
@@ -64,7 +66,7 @@ def test_campaign_admin_guard_matches_for_missing_and_unauthorized_campaign(monk
         lambda _caller, _unit: (_ for _ in ()).throw(AppError(ErrorCode.NOT_FOUND, "Unit not found")),
     )
     with pytest.raises(AppError) as unauth_exc:
-        unit_common._campaign_admin_guard(_event({"unitCampaignId": "SUC#other"}), "caller-1", "unitCampaignId")
+        unit_common.campaign_admin_guard(_event({"unitCampaignId": "SUC#other"}), "caller-1", "unitCampaignId")
 
     assert unauth_exc.value.to_dict() == missing_exc.value.to_dict()
     assert unauth_exc.value.error_code == ErrorCode.NOT_FOUND
@@ -105,7 +107,7 @@ def test_event_admin_guard_matches_for_missing_and_unauthorized_event(monkeypatc
 
     monkeypatch.setattr(show_and_sell_models, "load_show_and_sell_or_not_found", missing_event)
     with pytest.raises(AppError) as missing_exc:
-        show_and_sell_operations._event_admin_guard(_event({"showAndSellId": "SSE#missing"}), "caller-1")
+        show_and_sell_common.event_admin_guard(_event({"showAndSellId": "SSE#missing"}), "caller-1")
 
     monkeypatch.setattr(
         show_and_sell_models,
@@ -121,7 +123,7 @@ def test_event_admin_guard_matches_for_missing_and_unauthorized_event(monkeypatc
         lambda _caller, _unit: (_ for _ in ()).throw(AppError(ErrorCode.NOT_FOUND, "Unit not found")),
     )
     with pytest.raises(AppError) as unauth_exc:
-        show_and_sell_operations._event_admin_guard(_event({"showAndSellId": "SSE#other"}), "caller-1")
+        show_and_sell_common.event_admin_guard(_event({"showAndSellId": "SSE#other"}), "caller-1")
 
     assert unauth_exc.value.to_dict() == missing_exc.value.to_dict()
     assert unauth_exc.value.error_code == ErrorCode.NOT_FOUND
@@ -308,7 +310,7 @@ def test_we_owe_row_for_admin_matches_for_missing_and_unauthorized_obligation(
 
     monkeypatch.setattr(show_and_sell_sale_models, "load_we_owe_by_id_or_not_found", missing_obligation)
     with pytest.raises(AppError) as missing_exc:
-        show_and_sell_operations._we_owe_row_for_admin("weowe-missing", "caller-1")
+        show_and_sell_we_owe._we_owe_row_for_admin("weowe-missing", "caller-1")
 
     monkeypatch.setattr(
         show_and_sell_sale_models,
@@ -326,7 +328,7 @@ def test_we_owe_row_for_admin_matches_for_missing_and_unauthorized_obligation(
         lambda _caller, _unit: (_ for _ in ()).throw(AppError(ErrorCode.NOT_FOUND, "Unit not found")),
     )
     with pytest.raises(AppError) as unauth_exc:
-        show_and_sell_operations._we_owe_row_for_admin("weowe-other", "caller-1")
+        show_and_sell_we_owe._we_owe_row_for_admin("weowe-other", "caller-1")
 
     assert unauth_exc.value.to_dict() == missing_exc.value.to_dict()
     assert unauth_exc.value.error_code == ErrorCode.NOT_FOUND
@@ -339,7 +341,7 @@ def test_we_owe_row_for_admin_matches_for_missing_and_unauthorized_obligation(
         lambda _cid: (_ for _ in ()).throw(AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found")),
     )
     with pytest.raises(AppError) as orphan_exc:
-        show_and_sell_operations._we_owe_row_for_admin("weowe-orphan", "caller-1")
+        show_and_sell_we_owe._we_owe_row_for_admin("weowe-orphan", "caller-1")
     assert orphan_exc.value.to_dict() == missing_exc.value.to_dict()
 
 
@@ -495,22 +497,22 @@ def test_calendar_reraises_other_profile_codes(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_create_show_and_sell_orphan_unit_normalized(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(show_and_sell_operations, "_require_input", lambda _e: {"unitCampaignId": "SUC#other"})
-    monkeypatch.setattr(show_and_sell_operations, "_idempotency_key", lambda _p: "key-1")
-    monkeypatch.setattr(show_and_sell_operations, "_fingerprint", lambda _p: "fp-1")
-    monkeypatch.setattr(show_and_sell_operations, "_resource_id", lambda _p, _n: "SUC#other")
+    monkeypatch.setattr(show_and_sell_events, "require_input", lambda _e: {"unitCampaignId": "SUC#other"})
+    monkeypatch.setattr(show_and_sell_events, "idempotency_key", lambda _p: "key-1")
+    monkeypatch.setattr(unit_common, "fingerprint", lambda _p: "fp-1")
+    monkeypatch.setattr(show_and_sell_events, "resource_id", lambda _p, _n: "SUC#other")
     monkeypatch.setattr(
         unit_campaign_models,
         "load_unit_campaign_or_not_found",
         lambda _cid: {"unitCampaignId": "SUC#other", "unitId": "unit-gone"},
     )
     monkeypatch.setattr(
-        show_and_sell_operations.unit_models,
+        show_and_sell_events.unit_models,
         "load_unit_or_not_found",
         lambda _uid: (_ for _ in ()).throw(AppError(ErrorCode.NOT_FOUND, "Unit not found")),
     )
     with pytest.raises(AppError) as exc:
-        show_and_sell_operations._create_show_and_sell({"arguments": {}}, "caller-1")
+        show_and_sell_events.create_show_and_sell({"arguments": {}}, "caller-1")
     assert exc.value.error_code == ErrorCode.NOT_FOUND
     assert exc.value.message == "Unit Campaign not found"
 
@@ -559,22 +561,22 @@ def test_calendar_downstream_loads_reraise_non_not_found_app_errors(
 def test_create_show_and_sell_unit_load_reraises_non_not_found_app_errors(
     monkeypatch: pytest.MonkeyPatch, error_code: ErrorCode, message: str
 ) -> None:
-    monkeypatch.setattr(show_and_sell_operations, "_require_input", lambda _e: {"unitCampaignId": "SUC#other"})
-    monkeypatch.setattr(show_and_sell_operations, "_idempotency_key", lambda _p: "key-1")
-    monkeypatch.setattr(show_and_sell_operations, "_fingerprint", lambda _p: "fp-1")
-    monkeypatch.setattr(show_and_sell_operations, "_resource_id", lambda _p, _n: "SUC#other")
+    monkeypatch.setattr(show_and_sell_events, "require_input", lambda _e: {"unitCampaignId": "SUC#other"})
+    monkeypatch.setattr(show_and_sell_events, "idempotency_key", lambda _p: "key-1")
+    monkeypatch.setattr(unit_common, "fingerprint", lambda _p: "fp-1")
+    monkeypatch.setattr(show_and_sell_events, "resource_id", lambda _p, _n: "SUC#other")
     monkeypatch.setattr(
         unit_campaign_models,
         "load_unit_campaign_or_not_found",
         lambda _cid: {"unitCampaignId": "SUC#other", "unitId": "unit-other"},
     )
     monkeypatch.setattr(
-        show_and_sell_operations.unit_models,
+        show_and_sell_events.unit_models,
         "load_unit_or_not_found",
         lambda _uid: (_ for _ in ()).throw(AppError(error_code, message)),
     )
     with pytest.raises(AppError) as exc:
-        show_and_sell_operations._create_show_and_sell({"arguments": {}}, "caller-1")
+        show_and_sell_events.create_show_and_sell({"arguments": {}}, "caller-1")
     assert exc.value.error_code == error_code
     assert exc.value.message == message
 
@@ -600,6 +602,6 @@ def test_we_owe_row_for_admin_campaign_load_reraises_non_not_found_app_errors(
         lambda _cid: (_ for _ in ()).throw(AppError(error_code, message)),
     )
     with pytest.raises(AppError) as exc:
-        show_and_sell_operations._we_owe_row_for_admin("weowe-other", "caller-1")
+        show_and_sell_we_owe._we_owe_row_for_admin("weowe-other", "caller-1")
     assert exc.value.error_code == error_code
     assert exc.value.message == message
