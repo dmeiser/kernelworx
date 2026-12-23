@@ -1444,3 +1444,18 @@ def test_create_join_and_remove_accept_bare_catalog_and_campaign_ids(
     removed = _remove("Avery", PACK_3149_FALL, bare_campaign, 1, 1, key="uc-bare-remove")
     assert removed["campaignId"] == _CAMPAIGN_OF["Blake"]
     assert removed["status"] == "REMOVED"
+
+
+def test_scout_campaign_owner_profile_ids_uses_read_scout_campaign(monkeypatch: Any) -> None:
+    from src.handlers import unit_common
+
+    calls: List[str] = []
+
+    def _fake_read(campaign_id: str) -> Dict[str, Any] | None:
+        calls.append(campaign_id)
+        return {"campaignId": campaign_id, "profileId": "PROFILE#owner-1"} if campaign_id == "CAMPAIGN#hit" else None
+
+    monkeypatch.setattr(unit_common.unit_campaign_models, "read_scout_campaign", _fake_read)
+    assert unit_common._scout_campaign_owner_profile_ids("hit") == ["PROFILE#owner-1"]
+    assert unit_common._scout_campaign_owner_profile_ids("CAMPAIGN#miss") == []
+    assert calls == ["CAMPAIGN#hit", "CAMPAIGN#miss"]

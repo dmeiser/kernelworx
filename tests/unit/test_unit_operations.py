@@ -690,3 +690,20 @@ def test_revoking_a_grant_rejects_bare_account_prefix(units_table: Any) -> None:
 
     denied = _revoke(units_table, AVERY, PACK_ID, "ACCOUNT#", 1, key="revoke-empty-prefix")
     assert_is_error(denied, ErrorCode.INVALID_INPUT)
+
+
+def test_remember_account_delegates_to_strip_prefix(monkeypatch: Any) -> None:
+    from src.handlers import unit_operations
+
+    calls: list[str] = []
+
+    def _fake_strip(value: str | None) -> str:
+        calls.append(str(value))
+        return "bare-acct"
+
+    monkeypatch.setattr(unit_operations, "strip_prefix", _fake_strip)
+    directory: dict[str, dict[str, Any]] = {}
+    unit_operations._remember_account(directory, {"accountId": "ACCOUNT#acct-1", "givenName": "Ada"})
+
+    assert calls == ["ACCOUNT#acct-1"]
+    assert directory == {"bare-acct": {"accountId": "ACCOUNT#acct-1", "givenName": "Ada"}}

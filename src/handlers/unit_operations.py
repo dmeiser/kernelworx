@@ -49,6 +49,7 @@ require_active_admin = _uc.require_active_admin
 require_input = _uc.require_input
 resource_id = _uc.resource_id
 route_unit_event = _uc.route_unit_event
+strip_prefix = _uc.strip_prefix
 tables = _uc.tables
 unit_auth = _uc.unit_auth
 unit_from_input = _uc.unit_from_input
@@ -877,7 +878,7 @@ def _account_directory(account_ids: list[str]) -> Dict[str, Dict[str, Any]]:
 
 
 def _remember_account(directory: Dict[str, Dict[str, Any]], item: Dict[str, Any]) -> None:
-    directory[str(item.get("accountId", "")).split("#", 1)[-1]] = item
+    directory[strip_prefix(str(item.get("accountId", "")))] = item
 
 
 def _account_name(account: Optional[Mapping[str, Any]]) -> Optional[str]:

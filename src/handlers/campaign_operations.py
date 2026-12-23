@@ -4,9 +4,16 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Dict, List, NoReturn, Optional, Set, Tuple
 
 import botocore.exceptions
+from boto3.dynamodb.types import TypeDeserializer
 
 try:  # pragma: no cover
-    from utils import inventory_models, show_and_sell_finalization_models, show_and_sell_models, unit_campaign_models
+    from utils import (
+        inventory_models,
+        order_fulfillment_models,
+        show_and_sell_finalization_models,
+        show_and_sell_models,
+        unit_campaign_models,
+    )
     from utils.appsync_types import get_caller_id
     from utils.auth import require_profile_access
     from utils.dynamodb import batch_get_chunked, get_dynamodb_client, get_required_env, tables
@@ -17,7 +24,13 @@ try:  # pragma: no cover
     from utils.pagination import query_all_items
     from utils.unit_deletion import DELETION_CLAIM_TTL_SECONDS, new_deletion_claim_token, release_unjoined_campaign_rows
 except ModuleNotFoundError:  # pragma: no cover
-    from ..utils import inventory_models, show_and_sell_finalization_models, show_and_sell_models, unit_campaign_models
+    from ..utils import (
+        inventory_models,
+        order_fulfillment_models,
+        show_and_sell_finalization_models,
+        show_and_sell_models,
+        unit_campaign_models,
+    )
     from ..utils.appsync_types import get_caller_id
     from ..utils.auth import require_profile_access
     from ..utils.dynamodb import batch_get_chunked, get_dynamodb_client, get_required_env, tables
@@ -49,16 +62,7 @@ BATCH_SIZE = 25
 MAX_BATCH_WRITE_ATTEMPTS = 5
 BATCH_WRITE_BACKOFF_SECONDS = 0.05
 
-
-def _get_campaign_by_id(campaign_id: str) -> Optional[Dict[str, Any]]:
-    response = tables.campaigns.query(
-        IndexName="campaignId-index",
-        KeyConditionExpression="campaignId = :campaignId",
-        ExpressionAttributeValues={":campaignId": campaign_id},
-        Limit=1,
-    )
-    items = response.get("Items", [])
-    return items[0] if items else None
+_TYPE_DESERIALIZER = TypeDeserializer()
 
 
 def _get_campaign_consistent(profile_id: str, campaign_id: str) -> Optional[Dict[str, Any]]:
@@ -283,21 +287,6 @@ def _assert_order_deletable(order: Dict[str, Any], order_id: str) -> None:
         )
 
 
-def _fulfillment_version_delete_condition(expected_version: int) -> Dict[str, Any]:
-    # Spelled locally instead of importing order_fulfillment_models to avoid pulling inventory/units into unrelated Lambdas' env closures (ADR-0003).
-    placeholder = f"#{ORDER_FULFILLMENT_VERSION_ATTRIBUTE}"
-    equality = f"{placeholder} = :expectedFulfillmentVersion"
-    version_test = f"(attribute_not_exists({placeholder}) OR {equality})" if expected_version == 0 else equality
-    return {
-        "ConditionExpression": f"{version_test} AND attribute_exists(#orderId)",
-        "ExpressionAttributeNames": {
-            placeholder: ORDER_FULFILLMENT_VERSION_ATTRIBUTE,
-            "#orderId": "orderId",
-        },
-        "ExpressionAttributeValues": {":expectedFulfillmentVersion": expected_version},
-    }
-
-
 def _order_fulfillment_version(order: Dict[str, Any]) -> int:
     raw = order.get(ORDER_FULFILLMENT_VERSION_ATTRIBUTE)
     return 0 if raw is None else int(raw)
@@ -324,10 +313,16 @@ def _read_order_for_delete(campaign_id: str, order_id: str) -> Optional[Dict[str
 
 
 def _delete_order_pinned(campaign_id: str, order_id: str, observed_version: int, log: Any) -> None:
+    condition = order_fulfillment_models.fulfillment_version_condition(observed_version)
     try:
         tables.orders.delete_item(
             Key={"campaignId": campaign_id, "orderId": order_id},
-            **_fulfillment_version_delete_condition(observed_version),
+            ConditionExpression=condition["ConditionExpression"],
+            ExpressionAttributeNames=condition["ExpressionAttributeNames"],
+            ExpressionAttributeValues={
+                name: _TYPE_DESERIALIZER.deserialize(value)
+                for name, value in condition["ExpressionAttributeValues"].items()
+            },
         )
     except botocore.exceptions.ClientError as error:
         if error.response.get("Error", {}).get("Code", "") == "ConditionalCheckFailedException":
@@ -813,7 +808,7 @@ def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any
     db_campaign_id = ensure_campaign_id(campaign_id_arg)
     assert db_campaign_id is not None
 
-    campaign = _get_campaign_by_id(db_campaign_id)
+    campaign = unit_campaign_models.read_scout_campaign(db_campaign_id)
     if not campaign:
         raise AppError(ErrorCode.NOT_FOUND, f"Campaign {campaign_id_arg} not found")
 
