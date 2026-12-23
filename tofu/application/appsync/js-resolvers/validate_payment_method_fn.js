@@ -1,6 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
-import { isBuiltinUnitPaymentName } from './lib/custody_sale.js';
+import { isBuiltinUnitPaymentName, isAccountReservedPaymentName } from './lib/custody_sale.js';
 
 function noopRequest() {
   return {
@@ -30,7 +30,11 @@ export function request(ctx) {
     util.error('Payment method is required', 'INVALID_INPUT');
   }
 
-  if (isBuiltinUnitPaymentName(paymentMethod)) {
+  // Account-scope builtins (RESERVED_NAMES in src/utils/payment_methods.py) are
+  // only cash and check. 'other' is a Unit builtin, not an account builtin, so
+  // it must not skip account validation here — accounts may carry a custom
+  // method named 'Other'.
+  if (isAccountReservedPaymentName(paymentMethod)) {
     ctx.stash.skipPaymentMethodValidation = true;
     return noopRequest();
   }
@@ -38,6 +42,12 @@ export function request(ctx) {
   // WORK-662: a custody sale authorized by Unit Admin grant (not profile WRITE) validates
   // against the Unit's payment methods, never the Scout parent's personal account.
   if (ctx.stash.custodySaleRead != null && ctx.stash.profileWriteAuthorized !== true) {
+    // 'other' is a Unit builtin (BUILTIN_PAYMENT_METHODS); the guard's lookup
+    // returns null for builtins, so skip validation rather than fail closed.
+    if (isBuiltinUnitPaymentName(paymentMethod)) {
+      ctx.stash.skipPaymentMethodValidation = true;
+      return noopRequest();
+    }
     // The guard ran the PAYMENT# lookup only when it stashed this flag; without it the
     // Unit row is unknown, and falling through would read the parent's personal account.
     if (ctx.stash.unitPaymentMethodLookup !== true) {

@@ -105,12 +105,21 @@ function unitPaymentMethodToLookUp(input) {
     if (isBuiltinUnitPaymentName(paymentMethod)) {
         return null;
     }
-    const normalized = normalizeUnitPaymentName(paymentMethod);
-    if (normalized.length > UNIT_PAYMENT_NAME_MAX_CHARS) {
+    // Python's normalize_required_text caps at 100 Unicode code points of the
+    // trimmed input before casefolding; JS String.length counts UTF-16 code
+    // units, so a name with <=100 code points can carry surrogate pairs and
+    // blow the UTF-16 budget. Count code points (for...of iterates code
+    // points, not code units) without ++ per ADR-0007.
+    const trimmed = paymentMethod.trim();
+    let charCount = 0;
+    for (const ch of trimmed) {
+        charCount = charCount + 1;
+    }
+    if (charCount > UNIT_PAYMENT_NAME_MAX_CHARS) {
         util.error('paymentMethod must be at most ' + UNIT_PAYMENT_NAME_MAX_CHARS + ' characters', 'INVALID_INPUT');
         return null;
     }
-    return normalized;
+    return normalizeUnitPaymentName(trimmed);
 }
 
 // Retry/fail on unprocessedKeys (DynamoDB did not read those keys).

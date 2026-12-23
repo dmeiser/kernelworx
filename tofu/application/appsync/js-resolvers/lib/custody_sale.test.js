@@ -22,7 +22,8 @@ import {
     saleMovementAction,
     saleMarkerAction,
     normalizeUnitPaymentName,
-    isBuiltinUnitPaymentName
+    isBuiltinUnitPaymentName,
+    isAccountReservedPaymentName
 } from './custody_sale.js';
 
 describe('parseFulfillmentMode', () => {
@@ -353,6 +354,53 @@ describe('normalizeUnitPaymentName', () => {
         assert.strictEqual(normalizeUnitPaymentName('\ufb00ee'), 'ffee');
         assert.strictEqual(normalizeUnitPaymentName('\u0130'), 'i\u0307');
     });
+
+    // Python casefold() maps more characters than JS toLowerCase() covers.
+    // The expansions below catch the divergent single-char mappings so the
+    // normalized name matches the Python-stored sort key exactly (#WORK-662).
+    it('expands the divergent casefolds Python produces that JS toLowerCase() misses (#WORK-662)', () => {
+        // ẞ (U+1E9E): Python casefold -> 'ss'; JS toLowerCase -> 'ß', then expansion 'ß'->'ss'.
+        assert.strictEqual(normalizeUnitPaymentName('\u1e9e'), 'ss');
+        // ς (final sigma, U+3C2): Python casefold -> 'σ'; JS toLowerCase leaves it, expansion 'ς'->'σ'.
+        assert.strictEqual(normalizeUnitPaymentName('\u03c2'), 'σ');
+        // Greek symbol variants: Python casefold maps each to its lowercase letter.
+        assert.strictEqual(normalizeUnitPaymentName('\u03d0'), 'β'); // ϐ
+        assert.strictEqual(normalizeUnitPaymentName('\u03d1'), 'θ'); // ϑ
+        assert.strictEqual(normalizeUnitPaymentName('\u03d5'), 'φ'); // ϕ
+        assert.strictEqual(normalizeUnitPaymentName('\u03d6'), 'π'); // ϖ
+        assert.strictEqual(normalizeUnitPaymentName('\u03f0'), 'κ'); // ϰ
+        assert.strictEqual(normalizeUnitPaymentName('\u03f1'), 'ρ'); // ϱ
+        assert.strictEqual(normalizeUnitPaymentName('\u03f5'), 'ε'); // ϵ
+        // Ligatures: Python casefold expands each to its component letters.
+        assert.strictEqual(normalizeUnitPaymentName('\ufb00'), 'ff');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb01'), 'fi');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb02'), 'fl');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb03'), 'ffi');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb04'), 'ffl');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb05'), 'st');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb06'), 'st');
+    });
+
+    // Cherokee syllabary: JS toLowerCase() maps Ꭰ..Ꮎ to ꭰ..ꮎ, but Python
+    // casefold() leaves them unchanged. The expansions map the JS-lowercase
+    // form back to the original, so the normalized name matches Python.
+    it('keeps Cherokee unchanged through the JS-lowercase-then-expand round trip (#WORK-662)', () => {
+        assert.strictEqual(normalizeUnitPaymentName('\u13a0'), 'Ꭰ'); // Ꭰ
+        assert.strictEqual(normalizeUnitPaymentName('\u13a1'), 'Ꭱ'); // Ꭱ
+        assert.strictEqual(normalizeUnitPaymentName('\u13a2'), 'Ꭲ'); // Ꭲ
+        assert.strictEqual(normalizeUnitPaymentName('\u13a4'), 'Ꭴ'); // Ꭴ
+        assert.strictEqual(normalizeUnitPaymentName('\u13a6'), 'Ꭶ'); // Ꭶ
+        assert.strictEqual(normalizeUnitPaymentName('\u13a8'), 'Ꭸ'); // Ꭸ
+        assert.strictEqual(normalizeUnitPaymentName('\u13ac'), 'Ꭼ'); // Ꭼ
+        assert.strictEqual(normalizeUnitPaymentName('\u13ae'), 'Ꭾ'); // Ꭾ
+        assert.strictEqual(normalizeUnitPaymentName('\u13b0'), 'Ꮀ'); // Ꮀ
+        assert.strictEqual(normalizeUnitPaymentName('\u13b2'), 'Ꮂ'); // Ꮂ
+        assert.strictEqual(normalizeUnitPaymentName('\u13b4'), 'Ꮄ'); // Ꮄ
+        assert.strictEqual(normalizeUnitPaymentName('\u13b8'), 'Ꮈ'); // Ꮈ
+        assert.strictEqual(normalizeUnitPaymentName('\u13ba'), 'Ꮊ'); // Ꮊ
+        assert.strictEqual(normalizeUnitPaymentName('\u13bc'), 'Ꮌ'); // Ꮌ
+        assert.strictEqual(normalizeUnitPaymentName('\u13be'), 'Ꮎ'); // Ꮎ
+    });
 });
 
 describe('isBuiltinUnitPaymentName', () => {
@@ -362,5 +410,19 @@ describe('isBuiltinUnitPaymentName', () => {
         assert.strictEqual(isBuiltinUnitPaymentName('Other'), true);
         assert.strictEqual(isBuiltinUnitPaymentName('Venmo'), false);
         assert.strictEqual(isBuiltinUnitPaymentName(' Others '), false);
+    });
+});
+
+describe('isAccountReservedPaymentName', () => {
+    // RESERVED_NAMES in src/utils/payment_methods.py is only {cash, check}.
+    // 'other' is a Unit builtin (BUILTIN_PAYMENT_METHODS), not an account
+    // builtin — accounts may carry a custom method named 'Other', so the
+    // account-scope skip must not treat it as reserved (#WORK-662).
+    it('matches only the two account builtins, cash and check, and not other', () => {
+        assert.strictEqual(isAccountReservedPaymentName('Cash'), true);
+        assert.strictEqual(isAccountReservedPaymentName('check'), true);
+        assert.strictEqual(isAccountReservedPaymentName('Other'), false);
+        assert.strictEqual(isAccountReservedPaymentName('other'), false);
+        assert.strictEqual(isAccountReservedPaymentName('Venmo'), false);
     });
 });

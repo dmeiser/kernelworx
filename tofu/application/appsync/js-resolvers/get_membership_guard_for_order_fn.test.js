@@ -398,6 +398,27 @@ describe('get_membership_guard_for_order_fn: the Unit payment row rides the sale
         assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, undefined);
     });
 
+    // Python's normalize_required_text caps at 100 Unicode code points of the trimmed
+    // input before casefolding; String.length counts UTF-16 code units, so a name with
+    // <=100 code points can carry surrogate pairs and exceed the UTF-16 budget. The guard
+    // must count code points, not code units, so a 100-code-point name with surrogate
+    // pairs (200 UTF-16 units) passes where the old UTF-16 guard would have rejected it.
+    it('counts Unicode code points, not UTF-16 code units, so a 100-code-point name with surrogate pairs passes (#WORK-662)', () => {
+        // U+1F600 is a surrogate pair (2 UTF-16 units per code point); 100 of them =
+        // 200 UTF-16 units but only 100 code points. toLowerCase() and casefold() both
+        // leave it unchanged, so normalizeUnitPaymentName returns it as-is.
+        const name = String.fromCodePoint(0x1F600).repeat(100);
+        assert.strictEqual([...name].length, 100);
+        assert.strictEqual(name.length, 200);
+        const requestCtx = ctx({ noProfileWrite: true, paymentMethod: name });
+        const result = request(requestCtx);
+        assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, true);
+        assert.deepStrictEqual(result.tables[UNITS_TABLE].keys, [
+            { pk: 'UNIT#pack-3149', sk: 'GRANT#' + ACCOUNT },
+            { pk: 'UNIT#pack-3149', sk: 'PAYMENT#' + name }
+        ]);
+    });
+
     it('adds no payment row key when the Profile half already authorized the sale', () => {
         const result = request(ctx({ paymentMethod: 'Unit Card Reader' }));
         assert.ok(!Object.hasOwn(result.tables, UNITS_TABLE));

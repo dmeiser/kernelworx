@@ -112,8 +112,14 @@ export function unitAdminGrantKey(unitId, accountId) {
 }
 
 // Mirrors src/utils/unit_payment_models.py: the write path stores payment names
-// with str.casefold(), which JS lacks; the known multi-character casefolds are
-// expanded with split/join because APPSYNC_JS rejects regexes (ADR-0007).
+// with str.casefold(), which JS lacks. toLowerCase() first maps 'ẞ' (U+1E9E) to
+// 'ß', then the multi-character expansions catch both forms; split/jjoin is used
+// because APPSYNC_JS rejects regexes (ADR-0007). Python casefold() also maps
+// 'ς'→'σ', Greek symbol variants (ϐ→β, ϑ→θ, ϕ→φ, ϖ→π, ϰ→κ, ϱ→ρ, ϵ→ε), and
+// Cherokee syllabary letters; those single-char mappings are listed below.
+// This is still a subset of Python casefold() — other less common mappings
+// (e.g. ligature-adjacent forms, Mongolian) can diverge, so the comment noting
+// this is a subset is helpful.
 const CASEFOLD_EXPANSIONS = [
     ['ß', 'ss'],
     ['ﬀ', 'ff'],
@@ -122,19 +128,42 @@ const CASEFOLD_EXPANSIONS = [
     ['ﬃ', 'ffi'],
     ['ﬄ', 'ffl'],
     ['ﬅ', 'st'],
-    ['ﬆ', 'st']
+    ['ﬆ', 'st'],
+    ['ς', 'σ'],
+    ['ϐ', 'β'],
+    ['ϑ', 'θ'],
+    ['ϕ', 'φ'],
+    ['ϖ', 'π'],
+    ['ϰ', 'κ'],
+    ['ϱ', 'ρ'],
+    ['ϵ', 'ε'],
+    ['ꭰ', 'Ꭰ'],
+    ['ꭱ', 'Ꭱ'],
+    ['ꭲ', 'Ꭲ'],
+    ['ꭴ', 'Ꭴ'],
+    ['ꭶ', 'Ꭶ'],
+    ['ꭸ', 'Ꭸ'],
+    ['ꭼ', 'Ꭼ'],
+    ['ꭾ', 'Ꭾ'],
+    ['ꮀ', 'Ꮀ'],
+    ['ꮂ', 'Ꮂ'],
+    ['ꮄ', 'Ꮄ'],
+    ['ꮈ', 'Ꮈ'],
+    ['ꮊ', 'Ꮊ'],
+    ['ꮌ', 'Ꮌ'],
+    ['ꮎ', 'Ꮎ']
 ];
 
 export const UNIT_PAYMENT_NAME_MAX_CHARS = 100;
 
 export function normalizeUnitPaymentName(value) {
-    let text = (value + '').trim();
+    let text = (value + '').trim().toLowerCase();
     for (const expansion of CASEFOLD_EXPANSIONS) {
         if (text.indexOf(expansion[0]) !== -1) {
             text = text.split(expansion[0]).join(expansion[1]);
         }
     }
-    return text.toLowerCase();
+    return text;
 }
 
 // BUILTIN_PAYMENT_METHODS in src/utils/unit_payment_models.py; builtins are
@@ -142,6 +171,15 @@ export function normalizeUnitPaymentName(value) {
 export function isBuiltinUnitPaymentName(value) {
     const normalized = normalizeUnitPaymentName(value);
     return normalized === 'cash' || normalized === 'check' || normalized === 'other';
+}
+
+// RESERVED_NAMES in src/utils/payment_methods.py: the account-level builtins are
+// only cash and check. 'other' is a Unit builtin (BUILTIN_PAYMENT_METHODS), not
+// an account builtin — accounts may legitimately carry a custom method named
+// 'Other', so the account-scope skip must not treat it as reserved.
+export function isAccountReservedPaymentName(value) {
+    const normalized = normalizeUnitPaymentName(value);
+    return normalized === 'cash' || normalized === 'check';
 }
 
 export function grantNamesUnit(grant, unitId, accountId) {

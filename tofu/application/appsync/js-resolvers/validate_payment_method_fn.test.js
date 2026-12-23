@@ -81,19 +81,34 @@ describe('validate_payment_method_fn request', () => {
     }
   });
 
-  it('skips DynamoDB query when paymentMethod is Other (case-insensitive)', () => {
+  it('does not skip account validation for Other on a non-custody order, because other is a Unit builtin, not an account builtin (#WORK-662)', () => {
+    // accounts may legitimately carry a custom method named 'Other'; RESERVED_NAMES
+    // in src/utils/payment_methods.py is only {cash, check}, so 'Other' must not
+    // skip the account lookup on non-custody callers.
     for (const val of ['Other', 'other', 'OTHER', 'oThEr']) {
       const ctx = {
         args: { input: { paymentMethod: val } },
-        stash: {}
+        stash: { profileOwner: 'user-123' }
       };
       const req = request(ctx);
-      assert.strictEqual(ctx.stash.skipPaymentMethodValidation, true);
+      assert.strictEqual(ctx.stash.skipPaymentMethodValidation, undefined);
+      assert.strictEqual(ctx.stash.paymentMethodToValidate, val);
       assert.deepStrictEqual(req, {
         operation: 'GetItem',
-        key: { accountId: 'NOOP' }
+        key: { accountId: 'ACCOUNT#user-123' },
+        consistentRead: true
       });
     }
+    // with no owner in the stash it fails closed instead of silently skipping
+    const ctx = {
+      args: { input: { paymentMethod: 'Other' } },
+      stash: {}
+    };
+    assert.throws(
+      () => request(ctx),
+      /INVALID_INPUT: Owner account ID not found in pipeline context/
+    );
+    assert.strictEqual(ctx.stash.skipPaymentMethodValidation, undefined);
   });
 
   it('generates DynamoDB GetItem request with ACCOUNT# prefix for custom payment method using profileOwner', () => {
