@@ -39,6 +39,7 @@ positive_int = _uc.positive_int
 query_argument = _uc.query_argument
 replay = _uc.replay
 require_catalog_product = _uc.require_catalog_product
+require_expected_version = _uc.require_expected_version
 require_input = _uc.require_input
 require_unit_admin_or_not_found = _uc.require_unit_admin_or_not_found
 resource_id = _uc.resource_id
@@ -942,7 +943,7 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     line_item_id = resource_id(payload, "lineItemId")
     quantity = inventory_models.normalize_quantity(payload.get("quantity"), "quantity", minimum=1)
     source = order_fulfillment_models.normalize_fulfillment_source(payload.get("source"))
-    expected_version = positive_int(payload, "expectedFulfillmentVersion", minimum=0)
+    expected_version = require_expected_version(payload, "fulfillmentVersion", minimum=0)
     order = _order_for_fulfillment(order_id, caller_id)
     if source == order_fulfillment_models.SOURCE_SCOUT_CUSTODY:
         raise AppError(
@@ -1149,7 +1150,7 @@ def _reverse_fulfillment(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
     payload = require_input(event)
     order_id = resource_id(payload, "orderId")
     fulfillment_id = resource_id(payload, "fulfillmentId")
-    expected_version = positive_int(payload, "expectedFulfillmentVersion", minimum=0)
+    expected_version = require_expected_version(payload, "fulfillmentVersion", minimum=0)
     order = _order_for_fulfillment(order_id, caller_id)
 
     key = idempotency_key(payload)

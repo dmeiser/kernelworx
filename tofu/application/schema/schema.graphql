@@ -1452,9 +1452,9 @@ input RemoveUnitCampaignMembershipInput {
   """The Scout Campaign to remove from the roster."""
   campaignId: ID!
   """The membership version the caller last read (optimistic concurrency)."""
-  expectedMembershipVersion: Int!
+  membershipVersion: VersionedInput!
   """The ScoutCampaignMembershipGuard version the caller last read (optimistic concurrency)."""
-  expectedGuardVersion: Int!
+  guardVersion: VersionedInput!
   """Idempotency for the mutation."""
   idempotency: IdempotencyInput!
 }
@@ -1756,7 +1756,7 @@ input FulfillIndividualOrderLineInput {
   """KERNEL_STOCK consumes unassigned Kernel stock; EXTERNAL_COUNCIL consumes no Kernel stock at all. SCOUT_CUSTODY is consumed by the sale itself, so it is not a choice here."""
   source: OrderFulfillmentSource!
   """The Order.fulfillmentVersion this caller read. A stale value conflicts instead of double-fulfilling one line."""
-  expectedFulfillmentVersion: Int!
+  fulfillmentVersion: VersionedInput!
   """Idempotency for the mutation."""
   idempotency: IdempotencyInput!
 }
@@ -1768,7 +1768,7 @@ input ReverseIndividualOrderFulfillmentInput {
   """The FULFILL record to reverse. A REVERSAL cannot be reversed."""
   fulfillmentId: ID!
   """The Order.fulfillmentVersion this caller read."""
-  expectedFulfillmentVersion: Int!
+  fulfillmentVersion: VersionedInput!
   """Idempotency for the mutation."""
   idempotency: IdempotencyInput!
 }
@@ -2497,6 +2497,34 @@ type FinalizationPreview {
   eventVersion: Int!
 }
 
+"""Administrative state of a Scout's credit allocation row."""
+enum AllocationCreditStatus {
+  """Credit stands under the approved finalization version."""
+  APPROVED
+  """Credit is suspended while the event is reopened."""
+  SUSPENDED
+  """Credit was replaced by a later approved finalization version."""
+  SUPERSEDED
+}
+
+"""Participant-visible state of a Scout's credit row (SUPERSEDED is never exposed)."""
+enum ParticipantCreditState {
+  """Credit stands under the approved finalization version."""
+  APPROVED
+  """Credit is suspended while the event is reopened."""
+  SUSPENDED
+}
+
+"""State of a Show & Sell finalization version."""
+enum FinalizationStatus {
+  """Currently approved finalization version."""
+  APPROVED
+  """Suspended because the event was reopened."""
+  SUSPENDED
+  """Replaced by a later approved finalization version."""
+  SUPERSEDED
+}
+
 """One Scout's credit under one finalization version. The status is the version's: an approved version's credit is APPROVED, and a reopen suspends it as a unit — never a third, torn state. ``amountCents`` is always base plus rounding; the row carries its scope so a report never joins back to the version to know which Unit Campaign owns it."""
 type ScoutSalesAllocation {
   """Stable id of this credit row."""
@@ -2522,7 +2550,7 @@ type ScoutSalesAllocation {
   """baseAmountCents plus roundingCreditCents."""
   amountCents: Int!
   """APPROVED, SUSPENDED or SUPERSEDED — moves exactly as the version moves."""
-  status: String!
+  status: AllocationCreditStatus!
   """When the credit was approved."""
   createdAt: AWSDateTime!
   """When the credit last moved with its version."""
@@ -2550,7 +2578,7 @@ type ParticipantSalesCredit {
   """The credit in whole cents."""
   amountCents: Int!
   """APPROVED, or SUSPENDED by a reopen that has not been re-approved."""
-  creditState: String!
+  creditState: ParticipantCreditState!
   """The event version this credit was approved against, so a screen reading an event that has since moved can say so."""
   eventVersion: Int!
   """When this credit last moved with its version."""
@@ -2616,11 +2644,11 @@ type ShowAndSellFinalization {
   """One-based version number; re-finalization appends the next one."""
   versionNumber: Int!
   """APPROVED, SUSPENDED or SUPERSEDED."""
-  status: String!
+  status: FinalizationStatus!
   """The whole-event sales pool this version split."""
   wholePoolCents: Int!
   """The split method the shares were computed under."""
-  splitMethod: String!
+  splitMethod: SplitMethod!
   """The cash reconciliation as approved."""
   cash: ShowAndSellCashReconciliation!
   """The version this one replaced; null on a first approval."""
@@ -2646,7 +2674,7 @@ type ShowAndSellFinalizationSummary {
   """One-based version number."""
   versionNumber: Int!
   """APPROVED, SUSPENDED or SUPERSEDED."""
-  status: String!
+  status: FinalizationStatus!
   """When it was approved."""
   approvedAt: AWSDateTime!
   """The version this one replaced; null on a first approval."""
@@ -3107,7 +3135,7 @@ type Query {
     """The event whose sales are being read."""
     showAndSellId: ID!
     """Filter to one sale state; omit for both, since a voided sale is history an admin needs to see."""
-    status: String
+    status: SaleStatus
     """Pagination parameters."""
     page: PageInput
   ): ShowAndSellSaleConnection!
@@ -3178,7 +3206,7 @@ type Query {
     """Filter to one Scout."""
     profileId: ID
     """Filter to one credit status; omit for APPROVED, SUSPENDED and SUPERSEDED together."""
-    status: String
+    status: AllocationCreditStatus
     """Filter to one event's finalizations."""
     showAndSellId: ID
     """Pagination parameters."""
@@ -3198,7 +3226,7 @@ type Query {
     """Restrict the answer to one Unit Campaign; required for, and authorizing for, a Unit Admin."""
     unitCampaignId: ID
     """Filter to APPROVED or SUSPENDED; omit for both."""
-    creditState: String
+    creditState: ParticipantCreditState
     """Pagination parameters."""
     page: PageInput
   ): ParticipantSalesCreditConnection!
@@ -3466,6 +3494,14 @@ type SalePaymentSnapshot {
   otherDetails: String
 }
 
+"""Lifecycle state of a pooled Show & Sell sale."""
+enum SaleStatus {
+  """Active sale counted in the event pool."""
+  ACTIVE
+  """Voided sale kept as history."""
+  VOIDED
+}
+
 """One pooled sale of a Show & Sell event, at its current revision. Administrative only: buyer contact detail is never part of a participant-safe projection."""
 type ShowAndSellSale {
   saleId: ID!
@@ -3487,7 +3523,7 @@ type ShowAndSellSale {
   """This sale's revision counter, and its optimistic-concurrency token: `correctShowAndSellSale` and `voidShowAndSellSale` condition on it."""
   revision: Int!
   """`ACTIVE` or `VOIDED`."""
-  status: String!
+  status: SaleStatus!
   voidedByAccountId: ID
   voidedAt: AWSDateTime
   createdAt: AWSDateTime
@@ -3511,7 +3547,7 @@ type ShowAndSellSaleRevision {
   totalCents: Int!
   paymentMethodSnapshot: SalePaymentSnapshot!
   """The sale's status as this revision had it, so a void that is later corrected still reads as a void at the revision that was voided."""
-  status: String!
+  status: SaleStatus!
   correctedByAccountId: ID!
   correctedAt: AWSDateTime!
   reason: String!

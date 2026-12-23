@@ -66,6 +66,7 @@ The principal decisions are:
 | `WeOweCloseReason` | `FULFILLED`, `CANCELLED` |
 | `FinalizationStatus` | `APPROVED`, `SUSPENDED`, `SUPERSEDED` |
 | `AllocationCreditStatus` | `APPROVED`, `SUSPENDED`, `SUPERSEDED` |
+| `ParticipantCreditState` | `APPROVED`, `SUSPENDED` (participant projection never exposes `SUPERSEDED`) |
 | `FulfillmentSource` | `KERNEL_STOCK`, `SCOUT_CUSTODY`, `EXTERNAL_COUNCIL` |
 | `FulfillmentRecordType` | `FULFILL`, `REVERSAL` |
 | `BuiltInPaymentMethod` | `Cash`, `Check`, `Other`; these exact snapshots are not renamed |

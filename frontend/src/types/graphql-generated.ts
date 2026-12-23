@@ -198,6 +198,15 @@ export type GqlAdminUserConnection = {
   users: Array<GqlAdminUser>;
 };
 
+/** Administrative state of a Scout's credit allocation row. */
+export type GqlAllocationCreditStatus =
+  /** Credit stands under the approved finalization version. */
+  | 'APPROVED'
+  /** Credit was replaced by a later approved finalization version. */
+  | 'SUPERSEDED'
+  /** Credit is suspended while the event is reopened. */
+  | 'SUSPENDED';
+
 /** One event's reservation of one product's stock. OPEN counts as assigned against the campaign balance; CANCELLED is an event cancellation and RELEASED is finalization, and both are terminal. */
 export type GqlAllocationStatus =
   /** Released by a pre-start event cancellation. */
@@ -887,6 +896,15 @@ export type GqlFinalizationSaleSnapshotConnection = {
   pageInfo: GqlPageInfo;
 };
 
+/** State of a Show & Sell finalization version. */
+export type GqlFinalizationStatus =
+  /** Currently approved finalization version. */
+  | 'APPROVED'
+  /** Replaced by a later approved finalization version. */
+  | 'SUPERSEDED'
+  /** Suspended because the event was reopened. */
+  | 'SUSPENDED';
+
 /** One participant's confirmed work for one slot, frozen at approval — minutes as the version saw them, immune to later corrections. */
 export type GqlFinalizationWorkSnapshot = {
   __typename?: 'FinalizationWorkSnapshot';
@@ -930,7 +948,7 @@ export type GqlFinalizeShowAndSellInput = {
 /** Input for fulfillIndividualOrderLine. Fills part or all of one individual Order line from a Kernel-chosen source. */
 export type GqlFulfillIndividualOrderLineInput = {
   /** The Order.fulfillmentVersion this caller read. A stale value conflicts instead of double-fulfilling one line. */
-  expectedFulfillmentVersion: Scalars['Int']['input'];
+  fulfillmentVersion: GqlVersionedInput;
   /** Idempotency for the mutation. */
   idempotency: GqlIdempotencyInput;
   /** The stable line identity. A line without a recorded stable identity cannot be named by id. */
@@ -1945,6 +1963,13 @@ export type GqlParticipantCommitmentConnection = {
   pageInfo: GqlPageInfo;
 };
 
+/** Participant-visible state of a Scout's credit row (SUPERSEDED is never exposed). */
+export type GqlParticipantCreditState =
+  /** Credit stands under the approved finalization version. */
+  | 'APPROVED'
+  /** Credit is suspended while the event is reopened. */
+  | 'SUSPENDED';
+
 /** The participant-safe projection of an OrderFulfillment: the custody/quantity history of the caller's own Order lines, with no actor account, no inventory movement id, and no other administrative audit. The full audit is served only by the Unit-Admin `orderFulfillments` query. */
 export type GqlParticipantOrderFulfillment = {
   __typename?: 'ParticipantOrderFulfillment';
@@ -2055,7 +2080,7 @@ export type GqlParticipantSalesCredit = {
   /** The Scout Campaign credited. */
   campaignId: Scalars['ID']['output'];
   /** APPROVED, or SUSPENDED by a reopen that has not been re-approved. */
-  creditState: Scalars['String']['output'];
+  creditState: GqlParticipantCreditState;
   /** The event version this credit was approved against, so a screen reading an event that has since moved can say so. */
   eventVersion: Scalars['Int']['output'];
   /** The Scout credited. */
@@ -2648,7 +2673,7 @@ export type GqlQuery_PublicGetOrderReceiptArgs = {
 /** The root query object for the KernelWorx API. */
 export type GqlQuery_ScoutCampaignCreditAllocationsArgs = {
   campaignId: Scalars['ID']['input'];
-  creditState?: InputMaybe<Scalars['String']['input']>;
+  creditState?: InputMaybe<GqlParticipantCreditState>;
   page?: InputMaybe<GqlPageInput>;
   unitCampaignId?: InputMaybe<Scalars['ID']['input']>;
 };
@@ -2738,7 +2763,7 @@ export type GqlQuery_ShowAndSellOpportunityArgs = {
 export type GqlQuery_ShowAndSellSalesArgs = {
   page?: InputMaybe<GqlPageInput>;
   showAndSellId: Scalars['ID']['input'];
-  status?: InputMaybe<Scalars['String']['input']>;
+  status?: InputMaybe<GqlSaleStatus>;
 };
 
 /** The root query object for the KernelWorx API. */
@@ -2790,7 +2815,7 @@ export type GqlQuery_UnitCampaignCreditAllocationsArgs = {
   page?: InputMaybe<GqlPageInput>;
   profileId?: InputMaybe<Scalars['ID']['input']>;
   showAndSellId?: InputMaybe<Scalars['ID']['input']>;
-  status?: InputMaybe<Scalars['String']['input']>;
+  status?: InputMaybe<GqlAllocationCreditStatus>;
   unitCampaignId: Scalars['ID']['input'];
 };
 
@@ -2917,11 +2942,11 @@ export type GqlRemoveUnitCampaignMembershipInput = {
   /** The Scout Campaign to remove from the roster. */
   campaignId: Scalars['ID']['input'];
   /** The ScoutCampaignMembershipGuard version the caller last read (optimistic concurrency). */
-  expectedGuardVersion: Scalars['Int']['input'];
-  /** The membership version the caller last read (optimistic concurrency). */
-  expectedMembershipVersion: Scalars['Int']['input'];
+  guardVersion: GqlVersionedInput;
   /** Idempotency for the mutation. */
   idempotency: GqlIdempotencyInput;
+  /** The membership version the caller last read (optimistic concurrency). */
+  membershipVersion: GqlVersionedInput;
   /** The Unit Campaign the membership is on. */
   unitCampaignId: Scalars['ID']['input'];
 };
@@ -3020,10 +3045,10 @@ export type GqlReturnStockFromScoutPayload = {
 
 /** Input for reverseIndividualOrderFulfillment. Undoes one fulfillment and returns only the stock source it took. */
 export type GqlReverseIndividualOrderFulfillmentInput = {
-  /** The Order.fulfillmentVersion this caller read. */
-  expectedFulfillmentVersion: Scalars['Int']['input'];
   /** The FULFILL record to reverse. A REVERSAL cannot be reversed. */
   fulfillmentId: Scalars['ID']['input'];
+  /** The Order.fulfillmentVersion this caller read. */
+  fulfillmentVersion: GqlVersionedInput;
   /** Idempotency for the mutation. */
   idempotency: GqlIdempotencyInput;
   /** The Order the fulfillment belongs to. */
@@ -3101,6 +3126,13 @@ export type GqlSalePaymentSnapshot = {
   otherDetails?: Maybe<Scalars['String']['output']>;
 };
 
+/** Lifecycle state of a pooled Show & Sell sale. */
+export type GqlSaleStatus =
+  /** Active sale counted in the event pool. */
+  | 'ACTIVE'
+  /** Voided sale kept as history. */
+  | 'VOIDED';
+
 /** One Scout's custody of one product in one Unit Campaign: unsold unit-owned stock issued for individual sales. Stock with a Scout is not sellable Kernel stock until it is returned or consumed by a sale; it still counts in total unit-owned stock. */
 export type GqlScoutCustodyBalance = {
   __typename?: 'ScoutCustodyBalance';
@@ -3168,7 +3200,7 @@ export type GqlScoutSalesAllocation = {
   /** The event finalized. */
   showAndSellId: Scalars['ID']['output'];
   /** APPROVED, SUSPENDED or SUPERSEDED — moves exactly as the version moves. */
-  status: Scalars['String']['output'];
+  status: GqlAllocationCreditStatus;
   /** The Unit Campaign the credit belongs to. */
   unitCampaignId: Scalars['ID']['output'];
   /** When the credit last moved with its version. */
@@ -3488,9 +3520,9 @@ export type GqlShowAndSellFinalization = {
   /** The event version the approval conditioned on. */
   sourceEventVersion: Scalars['Int']['output'];
   /** The split method the shares were computed under. */
-  splitMethod: Scalars['String']['output'];
+  splitMethod: GqlSplitMethod;
   /** APPROVED, SUSPENDED or SUPERSEDED. */
-  status: Scalars['String']['output'];
+  status: GqlFinalizationStatus;
   /** When this version was suspended; null until then. */
   suspendedAt?: Maybe<Scalars['AWSDateTime']['output']>;
   /** Who reopened the event and suspended this version; null until then. */
@@ -3515,7 +3547,7 @@ export type GqlShowAndSellFinalizationSummary = {
   /** The version this one replaced; null on a first approval. */
   previousFinalizationId?: Maybe<Scalars['ID']['output']>;
   /** APPROVED, SUSPENDED or SUPERSEDED. */
-  status: Scalars['String']['output'];
+  status: GqlFinalizationStatus;
   /** One-based version number. */
   versionNumber: Scalars['Int']['output'];
 };
@@ -3603,7 +3635,7 @@ export type GqlShowAndSellSale = {
   saleId: Scalars['ID']['output'];
   showAndSellId: Scalars['ID']['output'];
   /** `ACTIVE` or `VOIDED`. */
-  status: Scalars['String']['output'];
+  status: GqlSaleStatus;
   /** The sum of the line subtotals, in cents. */
   totalCents: Scalars['Int']['output'];
   unitCampaignId: Scalars['ID']['output'];
@@ -3690,7 +3722,7 @@ export type GqlShowAndSellSaleRevision = {
   saleId: Scalars['ID']['output'];
   showAndSellId: Scalars['ID']['output'];
   /** The sale's status as this revision had it, so a void that is later corrected still reads as a void at the revision that was voided. */
-  status: Scalars['String']['output'];
+  status: GqlSaleStatus;
   totalCents: Scalars['Int']['output'];
 };
 
@@ -6885,14 +6917,14 @@ export type GqlSellerCreditRowFieldsFragment = {
   baseAmountCents: number;
   roundingCreditCents: number;
   amountCents: number;
-  status: string;
+  status: GqlAllocationCreditStatus;
 };
 
 export type GqlListUnitCampaignCreditAllocationsQueryVariables = Exact<{
   unitCampaignId: Scalars['ID']['input'];
   campaignId?: InputMaybe<Scalars['ID']['input']>;
   profileId?: InputMaybe<Scalars['ID']['input']>;
-  status?: InputMaybe<Scalars['String']['input']>;
+  status?: InputMaybe<GqlAllocationCreditStatus>;
   showAndSellId?: InputMaybe<Scalars['ID']['input']>;
   page?: InputMaybe<GqlPageInput>;
 }>;
@@ -6914,7 +6946,7 @@ export type GqlListUnitCampaignCreditAllocationsQuery = {
       baseAmountCents: number;
       roundingCreditCents: number;
       amountCents: number;
-      status: string;
+      status: GqlAllocationCreditStatus;
     }>;
     pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
   };
@@ -7037,7 +7069,7 @@ export type GqlParticipantSalesCreditFieldsFragment = {
   profileId: string;
   actualMinutes: number;
   amountCents: number;
-  creditState: string;
+  creditState: GqlParticipantCreditState;
   eventVersion: number;
   updatedAt: string;
 };
@@ -7045,7 +7077,7 @@ export type GqlParticipantSalesCreditFieldsFragment = {
 export type GqlListScoutCampaignCreditAllocationsQueryVariables = Exact<{
   campaignId: Scalars['ID']['input'];
   unitCampaignId?: InputMaybe<Scalars['ID']['input']>;
-  creditState?: InputMaybe<Scalars['String']['input']>;
+  creditState?: InputMaybe<GqlParticipantCreditState>;
   page?: InputMaybe<GqlPageInput>;
 }>;
 
@@ -7061,7 +7093,7 @@ export type GqlListScoutCampaignCreditAllocationsQuery = {
       profileId: string;
       actualMinutes: number;
       amountCents: number;
-      creditState: string;
+      creditState: GqlParticipantCreditState;
       eventVersion: number;
       updatedAt: string;
     }>;
@@ -8345,7 +8377,7 @@ export type GqlShowAndSellSaleFieldsFragment = {
   buyerEmail?: string | null | undefined;
   totalCents: number;
   revision: number;
-  status: string;
+  status: GqlSaleStatus;
   voidedByAccountId?: string | null | undefined;
   voidedAt?: string | null | undefined;
   createdAt?: string | null | undefined;
@@ -8395,7 +8427,7 @@ export type GqlWeOweObligationFieldsFragment = {
 
 export type GqlListShowAndSellSalesQueryVariables = Exact<{
   showAndSellId: Scalars['ID']['input'];
-  status?: InputMaybe<Scalars['String']['input']>;
+  status?: InputMaybe<GqlSaleStatus>;
   page?: InputMaybe<GqlPageInput>;
 }>;
 
@@ -8416,7 +8448,7 @@ export type GqlListShowAndSellSalesQuery = {
       buyerEmail?: string | null | undefined;
       totalCents: number;
       revision: number;
-      status: string;
+      status: GqlSaleStatus;
       voidedByAccountId?: string | null | undefined;
       voidedAt?: string | null | undefined;
       createdAt?: string | null | undefined;
@@ -8560,7 +8592,7 @@ export type GqlCreateShowAndSellSaleMutation = {
       buyerEmail?: string | null | undefined;
       totalCents: number;
       revision: number;
-      status: string;
+      status: GqlSaleStatus;
       voidedByAccountId?: string | null | undefined;
       voidedAt?: string | null | undefined;
       createdAt?: string | null | undefined;
@@ -8640,7 +8672,7 @@ export type GqlCorrectShowAndSellSaleMutation = {
       buyerEmail?: string | null | undefined;
       totalCents: number;
       revision: number;
-      status: string;
+      status: GqlSaleStatus;
       voidedByAccountId?: string | null | undefined;
       voidedAt?: string | null | undefined;
       createdAt?: string | null | undefined;
@@ -8675,7 +8707,7 @@ export type GqlCorrectShowAndSellSaleMutation = {
           buyerPhone?: string | null | undefined;
           buyerEmail?: string | null | undefined;
           totalCents: number;
-          status: string;
+          status: GqlSaleStatus;
           correctedByAccountId: string;
           correctedAt: string;
           reason: string;
@@ -8755,7 +8787,7 @@ export type GqlVoidShowAndSellSaleMutation = {
       buyerEmail?: string | null | undefined;
       totalCents: number;
       revision: number;
-      status: string;
+      status: GqlSaleStatus;
       voidedByAccountId?: string | null | undefined;
       voidedAt?: string | null | undefined;
       createdAt?: string | null | undefined;
@@ -8790,7 +8822,7 @@ export type GqlVoidShowAndSellSaleMutation = {
           buyerPhone?: string | null | undefined;
           buyerEmail?: string | null | undefined;
           totalCents: number;
-          status: string;
+          status: GqlSaleStatus;
           correctedByAccountId: string;
           correctedAt: string;
           reason: string;
@@ -8977,7 +9009,7 @@ export type GqlShowAndSellFinalizationSummaryFieldsFragment = {
   __typename?: 'ShowAndSellFinalizationSummary';
   finalizationId: string;
   versionNumber: number;
-  status: string;
+  status: GqlFinalizationStatus;
   approvedAt: string;
   previousFinalizationId?: string | null | undefined;
 };
@@ -8999,9 +9031,9 @@ export type GqlShowAndSellFinalizationFieldsFragment = {
   showAndSellId: string;
   unitCampaignId: string;
   versionNumber: number;
-  status: string;
+  status: GqlFinalizationStatus;
   wholePoolCents: number;
-  splitMethod: string;
+  splitMethod: GqlSplitMethod;
   previousFinalizationId?: string | null | undefined;
   approvedByAccountId: string;
   approvedAt: string;
@@ -9031,7 +9063,7 @@ export type GqlScoutSalesAllocationFieldsFragment = {
   baseAmountCents: number;
   roundingCreditCents: number;
   amountCents: number;
-  status: string;
+  status: GqlAllocationCreditStatus;
 };
 
 export type GqlGetShowAndSellFinalizationPreviewQueryVariables = Exact<{
@@ -9086,7 +9118,7 @@ export type GqlListShowAndSellFinalizationsQuery = {
       __typename?: 'ShowAndSellFinalizationSummary';
       finalizationId: string;
       versionNumber: number;
-      status: string;
+      status: GqlFinalizationStatus;
       approvedAt: string;
       previousFinalizationId?: string | null | undefined;
     }>;
@@ -9108,9 +9140,9 @@ export type GqlGetShowAndSellFinalizationQuery = {
         showAndSellId: string;
         unitCampaignId: string;
         versionNumber: number;
-        status: string;
+        status: GqlFinalizationStatus;
         wholePoolCents: number;
-        splitMethod: string;
+        splitMethod: GqlSplitMethod;
         previousFinalizationId?: string | null | undefined;
         approvedByAccountId: string;
         approvedAt: string;
@@ -9270,7 +9302,7 @@ export type GqlListFinalizationCreditsQuery = {
       baseAmountCents: number;
       roundingCreditCents: number;
       amountCents: number;
-      status: string;
+      status: GqlAllocationCreditStatus;
     }>;
     pageInfo: { __typename?: 'PageInfo'; hasNextPage: boolean; endCursor?: string | null | undefined };
   };
@@ -9329,9 +9361,9 @@ export type GqlFinalizeShowAndSellMutation = {
       showAndSellId: string;
       unitCampaignId: string;
       versionNumber: number;
-      status: string;
+      status: GqlFinalizationStatus;
       wholePoolCents: number;
-      splitMethod: string;
+      splitMethod: GqlSplitMethod;
       previousFinalizationId?: string | null | undefined;
       approvedByAccountId: string;
       approvedAt: string;
@@ -9360,7 +9392,7 @@ export type GqlFinalizeShowAndSellMutation = {
       baseAmountCents: number;
       roundingCreditCents: number;
       amountCents: number;
-      status: string;
+      status: GqlAllocationCreditStatus;
     }>;
     warnings: Array<{ __typename?: 'AllocationWarning'; message: string }>;
   };
@@ -9380,9 +9412,9 @@ export type GqlReopenShowAndSellMutation = {
       showAndSellId: string;
       unitCampaignId: string;
       versionNumber: number;
-      status: string;
+      status: GqlFinalizationStatus;
       wholePoolCents: number;
-      splitMethod: string;
+      splitMethod: GqlSplitMethod;
       previousFinalizationId?: string | null | undefined;
       approvedByAccountId: string;
       approvedAt: string;
@@ -9411,7 +9443,7 @@ export type GqlReopenShowAndSellMutation = {
       baseAmountCents: number;
       roundingCreditCents: number;
       amountCents: number;
-      status: string;
+      status: GqlAllocationCreditStatus;
     }>;
   };
 };
@@ -9545,7 +9577,7 @@ export type GqlListUnitCampaignCreditAllocationWatermarksQueryVariables = Exact<
   unitCampaignId: Scalars['ID']['input'];
   campaignId?: InputMaybe<Scalars['ID']['input']>;
   profileId?: InputMaybe<Scalars['ID']['input']>;
-  status?: InputMaybe<Scalars['String']['input']>;
+  status?: InputMaybe<GqlAllocationCreditStatus>;
   showAndSellId?: InputMaybe<Scalars['ID']['input']>;
   page?: InputMaybe<GqlPageInput>;
 }>;
@@ -9559,7 +9591,7 @@ export type GqlListUnitCampaignCreditAllocationWatermarksQuery = {
       unitCampaignId: string;
       allocationId: string;
       versionNumber: number;
-      status: string;
+      status: GqlAllocationCreditStatus;
     }>;
     pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
   };
@@ -9594,7 +9626,7 @@ export type GqlListScoutCampaignOrderLineWatermarksQuery = {
 export type GqlListScoutCampaignCreditAllocationWatermarksQueryVariables = Exact<{
   campaignId: Scalars['ID']['input'];
   unitCampaignId?: InputMaybe<Scalars['ID']['input']>;
-  creditState?: InputMaybe<Scalars['String']['input']>;
+  creditState?: InputMaybe<GqlParticipantCreditState>;
   page?: InputMaybe<GqlPageInput>;
 }>;
 
@@ -9609,7 +9641,7 @@ export type GqlListScoutCampaignCreditAllocationWatermarksQuery = {
       profileId: string;
       unitCampaignId: string;
       eventVersion: number;
-      creditState: string;
+      creditState: GqlParticipantCreditState;
     }>;
     pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
   };
@@ -9660,7 +9692,7 @@ export type GqlListScoutCampaignPendingAllocationWatermarksQuery = {
 
 export type GqlListShowAndSellSaleWatermarksQueryVariables = Exact<{
   showAndSellId: Scalars['ID']['input'];
-  status?: InputMaybe<Scalars['String']['input']>;
+  status?: InputMaybe<GqlSaleStatus>;
   page?: InputMaybe<GqlPageInput>;
 }>;
 

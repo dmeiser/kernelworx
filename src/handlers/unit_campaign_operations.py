@@ -23,6 +23,7 @@ optional_boolean = _uc.optional_boolean
 positive_int = _uc.positive_int
 query_argument = _uc.query_argument
 replay = _uc.replay
+require_expected_version = _uc.require_expected_version
 require_input = _uc.require_input
 require_unit_admin_or_not_found = _uc.require_unit_admin_or_not_found
 resource_id = _uc.resource_id
@@ -557,8 +558,8 @@ def _remove_membership(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     fingerprint = _uc.fingerprint(payload)
     unit_campaign_id = resource_id(payload, "unitCampaignId")
     campaign_id = str(ensure_campaign_id(resource_id(payload, "campaignId")))
-    membership_version = positive_int(payload, "expectedMembershipVersion")
-    guard_version = positive_int(payload, "expectedGuardVersion")
+    membership_version = require_expected_version(payload, "membershipVersion", minimum=1)
+    guard_version = require_expected_version(payload, "guardVersion", minimum=1)
     runner = IdempotentMutationRunner()
 
     keys = _campaign_marker(

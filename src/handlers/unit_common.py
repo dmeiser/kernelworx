@@ -208,6 +208,15 @@ def expected_version(payload: Mapping[str, Any]) -> int:
     return value
 
 
+def require_expected_version(payload: Mapping[str, Any], field: str, *, minimum: int = 1) -> int:
+    value = read_expected_version(payload, field)
+    if value is None:
+        raise AppError(ErrorCode.INVALID_INPUT, f"{field}.expectedVersion is required")
+    if value < minimum:
+        raise AppError(ErrorCode.INVALID_INPUT, f"{field}.expectedVersion must not be below {minimum}")
+    return value
+
+
 def fingerprint(payload: Mapping[str, Any]) -> str:
     return str(normalized_fingerprint(payload, drop_none=True))
 

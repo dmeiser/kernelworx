@@ -118,7 +118,7 @@ def _fulfill(
                 "lineItemId": LINE,
                 "quantity": quantity,
                 "source": ful.SOURCE_KERNEL_STOCK,
-                "expectedFulfillmentVersion": expected_version,
+                "fulfillmentVersion": {"expectedVersion": expected_version},
                 **_idem(key),
             },
         )
@@ -183,8 +183,8 @@ def _rejoin() -> Dict[str, Any]:
             mutation={
                 "unitCampaignId": FROM_CAMPAIGN,
                 "campaignId": SCOUT_CAMPAIGN,
-                "expectedMembershipVersion": 1,
-                "expectedGuardVersion": 1,
+                "membershipVersion": {"expectedVersion": 1},
+                "guardVersion": {"expectedVersion": 1},
                 **_idem("scope-rejoin-remove"),
             },
         )

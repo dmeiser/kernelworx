@@ -458,7 +458,7 @@ def fulfill_line(
             "lineItemId": line_item_id,
             "quantity": quantity,
             "source": source,
-            "expectedFulfillmentVersion": version,
+            "fulfillmentVersion": {"expectedVersion": version},
             **_idem(key),
         },
     )
@@ -471,7 +471,7 @@ def reverse_fulfillment(order_id: str, fulfillment_id: str, *, version: int, cal
         mutation={
             "orderId": order_id,
             "fulfillmentId": fulfillment_id,
-            "expectedFulfillmentVersion": version,
+            "fulfillmentVersion": {"expectedVersion": version},
             **_idem(key),
         },
     )

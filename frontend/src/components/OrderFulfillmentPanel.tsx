@@ -491,14 +491,14 @@ function useFulfillmentWrites(refreshOrders: () => Promise<void>) {
           lineItemId: line.lineItemId as string,
           quantity,
           source,
-          expectedFulfillmentVersion: version,
+          fulfillmentVersion: { expectedVersion: version },
         },
         'The line could not be fulfilled.',
       ),
     reverse: (order: UnitOrderRow, fulfillmentId: string, version: number) =>
       send(
         reverseFulfillment,
-        { orderId: order.orderId, fulfillmentId, expectedFulfillmentVersion: version },
+        { orderId: order.orderId, fulfillmentId, fulfillmentVersion: { expectedVersion: version } },
         'The fulfillment could not be reversed.',
       ),
   };

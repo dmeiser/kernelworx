@@ -205,7 +205,7 @@ Any mutation attempted outside this matrix returns `CONFLICT`, except a cross-te
 | `createUnitCampaign` | `unitId`, `campaignName`, `campaignYear`, `catalogId`, `idempotencyKey` | `UnitCampaignAdmin` including joinCode | Unit Admin; catalog must exist and be usable by the Unit Campaign |
 | `updateUnitCampaign` | `unitCampaignId`, optional name/year/isActive, `expectedVersion`, `idempotencyKey` | `UnitCampaignAdmin` | Unit Admin; deactivation has no inventory/obligation side effects; `catalogId` is immutable after creation |
 | `joinUnitCampaign` | `joinCode`, `campaignId`, `idempotencyKey` | `UnitCampaignMembership` | Account with Owner/WRITE for the Campaign's SellerProfile; one active membership per Campaign; target roster identity must match the Scout; removed historical links do not block a new target |
-| `removeUnitCampaignMembership` | `unitCampaignId`, `campaignId`, `expectedMembershipVersion`, `expectedGuardVersion`, `idempotencyKey` | `UnitCampaignMembership` | Unit Admin; sets `REMOVED`, blocks new signups only, performs no historical cascade |
+| `removeUnitCampaignMembership` | `unitCampaignId`, `campaignId`, `membershipVersion: { expectedVersion }`, `guardVersion: { expectedVersion }`, `idempotency: { idempotencyKey }` | `UnitCampaignMembership` | Unit Admin; sets `REMOVED`, blocks new signups only, performs no historical cascade |
 
 ## 5. Inventory and Scout-custody resolvers
 
@@ -232,8 +232,8 @@ All inventory mutations are Unit Admin-only and require `idempotencyKey`. Balanc
 | `adjustCouncilOnOrder` | `unitCampaignId`, `productId`, `quantityDelta`, optional `reason`, `idempotencyKey` | `InventoryPosition` | Separate on-order balance; cannot become negative; never auto-subtracted from Council Needs |
 | `issueStockToScout` | `unitCampaignId`, `campaignId`, `profileId`, `productId`, `quantity`, `idempotencyKey` | `inventoryPosition`, `custodyBalance` | Campaign/Profile must match roster identity; uses unassigned stock; creates no sale/fulfillment/credit |
 | `returnStockFromScout` | `unitCampaignId`, `campaignId`, `profileId`, `items[ProductQuantityInput]` (computed transaction-safe batch), `idempotencyKey` | `inventoryPositions`, `custodyBalances` | One-click atomic return; cannot exceed per-product With Scout balance or the 90-action write plan; larger returns are split |
-| `fulfillIndividualOrderLine` | `orderId`, `lineItemId`, `quantity`, `source: KERNEL_STOCK or EXTERNAL_COUNCIL`, `expectedFulfillmentVersion`, `idempotencyKey` | `order`, `fulfillment`, optional `inventoryPosition` | Unit Admin for the Order's originating Unit; quantity cannot exceed unfulfilled; Kernel source uses unassigned stock; external source changes no stock |
-| `reverseIndividualOrderFulfillment` | `orderId`, `fulfillmentId`, `expectedFulfillmentVersion`, `idempotencyKey` | `order`, `reversal`, optional `inventoryPosition` | Unit Admin for the originating Unit; at most one reversal per fulfillment; restores only original stock source and demand |
+| `fulfillIndividualOrderLine` | `orderId`, `lineItemId`, `quantity`, `source: KERNEL_STOCK or EXTERNAL_COUNCIL`, `fulfillmentVersion: { expectedVersion }`, `idempotency: { idempotencyKey }` | `order`, `fulfillment`, optional `inventoryPosition` | Unit Admin for the Order's originating Unit; quantity cannot exceed unfulfilled; Kernel source uses unassigned stock; external source changes no stock |
+| `reverseIndividualOrderFulfillment` | `orderId`, `fulfillmentId`, `fulfillmentVersion: { expectedVersion }`, `idempotency: { idempotencyKey }` | `order`, `reversal`, optional `inventoryPosition` | Unit Admin for the originating Unit; at most one reversal per fulfillment; restores only original stock source and demand |
 
 ## 6. Show & Sell event, slot, and signup resolvers
 

@@ -250,12 +250,18 @@ describe("Show & Sell Stage 1 SDL (schema.graphql)", () => {
     }
   });
 
-  test("removeUnitCampaignMembership is the two-version exception, not a VersionedInput", () => {
+  test("removeUnitCampaignMembership nests both versions in VersionedInput", () => {
     const input = definition("RemoveUnitCampaignMembershipInput");
     const names = fieldNameSet(input);
-    expect(names.has("expectedMembershipVersion")).toBe(true);
-    expect(names.has("expectedGuardVersion")).toBe(true);
+    expect(names.has("membershipVersion")).toBe(true);
+    expect(names.has("guardVersion")).toBe(true);
     expect(names.has("version"), "must not also carry the generic VersionedInput").toBe(false);
+    expect(fieldsOf(input).find((f) => f.name === "membershipVersion")!.text).toMatch(
+      /membershipVersion\s*:\s*VersionedInput!/,
+    );
+    expect(fieldsOf(input).find((f) => f.name === "guardVersion")!.text).toMatch(
+      /guardVersion\s*:\s*VersionedInput!/,
+    );
     const versioned = definition("VersionedInput");
     expect([...fieldNameSet(versioned)]).toEqual(["expectedVersion"]);
   });
@@ -597,8 +603,8 @@ const SS3_TYPE_FIELDS: Record<string, string[]> = {
 };
 
 const SS3_INPUT_FIELDS: Record<string, string[]> = {
-  FulfillIndividualOrderLineInput: ["orderId", "lineItemId", "quantity", "source", "expectedFulfillmentVersion", "idempotency"],
-  ReverseIndividualOrderFulfillmentInput: ["orderId", "fulfillmentId", "expectedFulfillmentVersion", "idempotency"],
+  FulfillIndividualOrderLineInput: ["orderId", "lineItemId", "quantity", "source", "fulfillmentVersion", "idempotency"],
+  ReverseIndividualOrderFulfillmentInput: ["orderId", "fulfillmentId", "fulfillmentVersion", "idempotency"],
 };
 
 const SS3_MUTATION_FIELDS: string[] = ["fulfillIndividualOrderLine", "reverseIndividualOrderFulfillment"];
@@ -670,8 +676,8 @@ describe("Show & Sell Stage 3 order-fulfillment SDL (schema.graphql)", () => {
       }
       const idem = fieldsOf(definition(name)).find((f) => f.name === "idempotency");
       expect(idem!.text, `${name}.idempotency is required`).toMatch(/idempotency\s*:\s*IdempotencyInput!/);
-      const version = fieldsOf(definition(name)).find((f) => f.name === "expectedFulfillmentVersion");
-      expect(version!.text, `${name}.expectedFulfillmentVersion is required`).toMatch(/expectedFulfillmentVersion\s*:\s*Int!/);
+      const version = fieldsOf(definition(name)).find((f) => f.name === "fulfillmentVersion");
+      expect(version!.text, `${name}.fulfillmentVersion is required`).toMatch(/fulfillmentVersion\s*:\s*VersionedInput!/);
     }
     const fulfill = fieldsOf(definition("FulfillIndividualOrderLineInput"));
     expect(fulfill.find((f) => f.name === "source")!.text).toMatch(/source\s*:\s*OrderFulfillmentSource!/);
@@ -1811,7 +1817,7 @@ describe("Show & Sell Wave 5.5 raw sale SDL (schema.graphql)", () => {
     const list = rootFieldByName("Query", "showAndSellSales");
     expect(list, "Query.showAndSellSales is missing").toBeDefined();
     expect(list!.text).toMatch(/showAndSellId\s*:\s*ID!/);
-    expect(list!.text).toMatch(/status\s*:\s*String(?!\s*!)/);
+    expect(list!.text).toMatch(/status\s*:\s*SaleStatus(?!\s*!)/);
     expect(list!.text).toMatch(/page\s*:\s*PageInput/);
     expect(returnTypeName(list!.text)).toBe("ShowAndSellSaleConnection");
     expect(list!.text).toMatch(/\):\s*ShowAndSellSaleConnection!/);
@@ -2146,7 +2152,10 @@ describe("Show & Sell Wave 6.4 credit projection SDL (schema.graphql)", () => {
     expect(admin, "Query.unitCampaignCreditAllocations is missing").toBeDefined();
     expect(admin!.text).toMatch(/unitCampaignId\s*:\s*ID!/);
     for (const filter of ["campaignId", "profileId", "status", "showAndSellId"]) {
-      expect(admin!.text, `the ${filter} filter is part of the contract`).toMatch(new RegExp(`${filter}\\s*:\\s*ID?\\b|${filter}\\s*:\\s*String`));
+      const pattern = filter === "status"
+        ? /status\s*:\s*AllocationCreditStatus(?!\s*!)/
+        : new RegExp(`${filter}\\s*:\\s*ID?\\b`);
+      expect(admin!.text, `the ${filter} filter is part of the contract`).toMatch(pattern);
     }
     expect(admin!.text).toMatch(/page\s*:\s*PageInput/);
     expect(returnTypeName(admin!.text)).toBe("ScoutSalesAllocationConnection");
@@ -2155,7 +2164,7 @@ describe("Show & Sell Wave 6.4 credit projection SDL (schema.graphql)", () => {
     expect(credit, "Query.scoutCampaignCreditAllocations is missing").toBeDefined();
     expect(credit!.text).toMatch(/campaignId\s*:\s*ID!/);
     expect(credit!.text).toMatch(/unitCampaignId\s*:\s*ID(?!!)/, "the Unit Campaign scope is optional");
-    expect(credit!.text).toMatch(/creditState\s*:\s*String/);
+    expect(credit!.text).toMatch(/creditState\s*:\s*ParticipantCreditState(?!\s*!)/);
     expect(credit!.text).toMatch(/\):\s*ParticipantSalesCreditConnection!/);
 
     const pending = rootFieldByName("Query", "scoutCampaignPendingAllocations");
@@ -2356,6 +2365,51 @@ describe("Show & Sell Wave 7.1 raw Order-line reporting SDL (schema.graphql)", (
       for (const field of fieldsOf(definition(type))) {
         expect(field.name, `${type} carries no per-seller or per-campaign aggregate`).not.toMatch(/seller|campaignTotal|scoutTotal|summary/i);
       }
+    }
+  });
+});
+
+describe("Show & Sell enum typing and contract boundaries (WORK-785)", () => {
+  test("every cited Show & Sell enum exists with its data-model values", () => {
+    const expectedEnums: Record<string, string[]> = {
+      SaleStatus: ["ACTIVE", "VOIDED"],
+      FinalizationStatus: ["APPROVED", "SUSPENDED", "SUPERSEDED"],
+      AllocationCreditStatus: ["APPROVED", "SUSPENDED", "SUPERSEDED"],
+      ParticipantCreditState: ["APPROVED", "SUSPENDED"],
+    };
+    for (const [name, values] of Object.entries(expectedEnums)) {
+      const def = definition(name);
+      expect(def.kind, `${name} must be an enum`).toBe("enum");
+      const found = def.body.split("\n").map((l) => l.trim()).filter((l) => /^[A-Z][A-Z0-9_]*$/.test(l));
+      expect(found, `${name} values`).toEqual(values);
+    }
+  });
+
+  test("cited Show & Sell output fields use enums while AdminUser.status stays String!", () => {
+    const fieldTypes: Array<[string, string, string]> = [
+      ["ShowAndSellFinalization", "splitMethod", "SplitMethod!"],
+      ["ShowAndSellFinalization", "status", "FinalizationStatus!"],
+      ["ShowAndSellFinalizationSummary", "status", "FinalizationStatus!"],
+      ["ShowAndSellSale", "status", "SaleStatus!"],
+      ["ShowAndSellSaleRevision", "status", "SaleStatus!"],
+      ["ScoutSalesAllocation", "status", "AllocationCreditStatus!"],
+      ["ParticipantSalesCredit", "creditState", "ParticipantCreditState!"],
+      ["AdminUser", "status", "String!"],
+    ];
+    for (const [typeName, fieldName, expectedType] of fieldTypes) {
+      const field = fieldsOf(definition(typeName)).find((f) => f.name === fieldName);
+      expect(field, `${typeName}.${fieldName} is missing`).toBeDefined();
+      expect(field!.text, `${typeName}.${fieldName}`).toMatch(
+        new RegExp(`\\b${fieldName}\\s*:\\s*${expectedType.replace("!", "\\!")}(?!\\w)`),
+      );
+    }
+  });
+
+  test("legacy CreateCampaignInput and CreateOrderInput keep optional flat idempotencyKey", () => {
+    for (const inputName of ["CreateCampaignInput", "CreateOrderInput"]) {
+      const field = fieldsOf(definition(inputName)).find((f) => f.name === "idempotencyKey");
+      expect(field, `${inputName}.idempotencyKey is missing`).toBeDefined();
+      expect(field!.text, `${inputName}.idempotencyKey`).toMatch(/idempotencyKey\s*:\s*String(?!\s*!)/);
     }
   });
 });

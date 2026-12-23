@@ -255,8 +255,10 @@ def test_the_removed_member_lane_removes_with_the_product_mutation_conditions_on
     assert [step.step for step in steps] == ["roster-before", "remove", "roster-after", "signup-after"]
     assert scenario.removed_member_problems(steps) == []
     removal = api.sent("removeUnitCampaignMembership")
-    assert removal["expectedMembershipVersion"] == 4, "the version came from the roster read, not a literal"
-    assert removal["expectedGuardVersion"] == 2
+    assert removal["membershipVersion"] == {"expectedVersion": 4}, (
+        "the version came from the roster read, not a literal"
+    )
+    assert removal["guardVersion"] == {"expectedVersion": 2}
     assert removal["campaignId"] == ids["campaign.devon"]
     assert api.fields.count("roster") == 2, "the removal must be bracketed by roster reads"
     assert api.sent("signupScoutForShowAndSellSlot")["profileId"] == ids["profile.devon"]

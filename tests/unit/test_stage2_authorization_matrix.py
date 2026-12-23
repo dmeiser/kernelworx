@@ -146,7 +146,7 @@ def arguments_for(field: str) -> Dict[str, Any]:
                 "lineItemId": LINE,
                 "quantity": 1,
                 "source": "KERNEL_STOCK",
-                "expectedFulfillmentVersion": 1,
+                "fulfillmentVersion": {"expectedVersion": 1},
                 **_idem("auth-fulfill"),
             }
         }
@@ -155,7 +155,7 @@ def arguments_for(field: str) -> Dict[str, Any]:
             "input": {
                 "orderId": ORDER_ID,
                 "fulfillmentId": FULFILLMENT_ID,
-                "expectedFulfillmentVersion": 1,
+                "fulfillmentVersion": {"expectedVersion": 1},
                 **_idem("auth-reverse"),
             }
         }

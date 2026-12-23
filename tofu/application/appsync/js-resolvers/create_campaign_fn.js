@@ -2,6 +2,10 @@ import { util } from '@aws-appsync/utils';
 import { isSafeKey, normalizeIdOrPrefix, stripIdPrefix } from './lib/ids.js';
 import { buildUnitCampaignKey, validateCampaignUnitFields } from './lib/validate_unit_fields.js';
 
+function normalizeDateTime(value) {
+    return value.includes('T') ? value : value + 'T00:00:00.000Z';
+}
+
 function parseIsoToMs(dateStr) {
     if (typeof dateStr !== 'string') {
         return null;
@@ -81,10 +85,20 @@ export function request(ctx) {
     }
     const catalogId = normalizeIdOrPrefix(rawCatalogId, 'CATALOG#');
 
-    if (startDate && endDate) {
-        if (typeof startDate !== 'string' || typeof endDate !== 'string') {
+    if (startDate !== undefined && startDate !== null && startDate !== '') {
+        if (typeof startDate !== 'string') {
             util.error('Invalid date format for startDate or endDate', 'INVALID_INPUT');
         }
+        startDate = normalizeDateTime(startDate);
+    }
+    if (endDate !== undefined && endDate !== null && endDate !== '') {
+        if (typeof endDate !== 'string') {
+            util.error('Invalid date format for startDate or endDate', 'INVALID_INPUT');
+        }
+        endDate = normalizeDateTime(endDate);
+    }
+
+    if (startDate && endDate) {
         const startMs = parseIsoToMs(startDate);
         const endMs = parseIsoToMs(endDate);
         if (startMs === null || endMs === null) {
@@ -92,13 +106,6 @@ export function request(ctx) {
         }
         if (endMs <= startMs) {
             util.error('endDate must be after startDate', 'INVALID_INPUT');
-        }
-    } else {
-        if (startDate && typeof startDate !== 'string') {
-            util.error('Invalid date format for startDate or endDate', 'INVALID_INPUT');
-        }
-        if (endDate && typeof endDate !== 'string') {
-            util.error('Invalid date format for startDate or endDate', 'INVALID_INPUT');
         }
     }
 

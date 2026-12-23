@@ -135,7 +135,7 @@ def _fulfill(
             "lineItemId": line,
             "quantity": quantity,
             "source": source,
-            "expectedFulfillmentVersion": version,
+            "fulfillmentVersion": {"expectedVersion": version},
             **_idem(key),
         },
     )
@@ -148,7 +148,7 @@ def _reverse(order_id: str, fulfillment_id: str, *, version: int, key: str = "re
         mutation={
             "orderId": order_id,
             "fulfillmentId": fulfillment_id,
-            "expectedFulfillmentVersion": version,
+            "fulfillmentVersion": {"expectedVersion": version},
             **_idem(key),
         },
     )
@@ -327,7 +327,7 @@ def _mutation_input(key: str, **fields: Any) -> Dict[str, Any]:
                     "lineItemId": LINE,
                     "quantity": 1,
                     "source": "KERNEL_STOCK",
-                    "expectedFulfillmentVersion": 0,
+                    "fulfillmentVersion": {"expectedVersion": 0},
                     **_idem("no-order"),
                 }
             },
@@ -340,7 +340,7 @@ def _mutation_input(key: str, **fields: Any) -> Dict[str, Any]:
                 "input": {
                     "orderId": NO_ORDER,
                     "fulfillmentId": NO_FULFILLMENT,
-                    "expectedFulfillmentVersion": 0,
+                    "fulfillmentVersion": {"expectedVersion": 0},
                     **_idem("no-fulfillment"),
                 }
             },
