@@ -306,4 +306,69 @@ describe('Toast', () => {
     expect(screen.getByText(/app has been updated/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /reload page/i })).toBeInTheDocument();
   });
+
+  it('ignores outside clicks while the reload prompt is open, while explicit Close still dismisses it', async () => {
+    const user = userEvent.setup();
+    const triggerFollowUpError = () => {
+      handleApolloError({
+        error: new CombinedGraphQLErrors({
+          errors: [{ message: 'Follow-up ordinary error', extensions: { errorCode: 'INTERNAL_ERROR' } }],
+        }),
+        operation: { operationName: 'GetCampaign' },
+      } as never);
+    };
+
+    render(
+      <>
+        <div data-testid="outside-area">Blank area</div>
+        <button type="button" onClick={triggerFollowUpError}>
+          Trigger follow-up error
+        </button>
+        <Toast />
+      </>,
+    );
+
+    const bodyText = JSON.stringify({
+      errors: [
+        {
+          errorType: 'FieldUndefined',
+          message:
+            "Validation error of type FieldUndefined: Field 'getUnitReport' in type 'Query' is undefined @ 'getUnitReport'",
+        },
+      ],
+    });
+    act(() => {
+      handleApolloError({
+        error: new ServerError('Response not successful: Received status code 400', {
+          response: new Response(bodyText, { status: 400, headers: { 'content-type': 'application/json' } }),
+          bodyText,
+        }),
+        operation: { operationName: 'GetUnitReport' },
+      } as never);
+    });
+
+    expect(await screen.findByRole('button', { name: /reload page/i })).toBeInTheDocument();
+
+    // Clicking blank space outside the Snackbar must not dismiss the reload prompt.
+    await user.click(screen.getByTestId('outside-area'));
+    expect(screen.getByText(/app has been updated/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /reload page/i })).toBeInTheDocument();
+
+    // Clicking an external button that triggers an ordinary error must neither dismiss
+    // nor overwrite the open reload prompt.
+    await user.click(screen.getByRole('button', { name: /trigger follow-up error/i }));
+    expect(screen.getByText(/app has been updated/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /reload page/i })).toBeInTheDocument();
+    expect(screen.queryByText(/an internal error occurred/i)).not.toBeInTheDocument();
+
+    // Explicit Close dismisses the reload prompt and lets subsequent ordinary errors appear.
+    await user.click(screen.getByRole('button', { name: /^close$/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /trigger follow-up error/i }));
+    expect(await screen.findByText(/an internal error occurred/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /reload page/i })).not.toBeInTheDocument();
+  });
 });

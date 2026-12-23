@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import Snackbar from '@mui/material/Snackbar';
+import Snackbar, { type SnackbarCloseReason } from '@mui/material/Snackbar';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -73,12 +73,18 @@ export const Toast: React.FC = () => {
   }, []);
 
   const handleClose = () => setToast((prev) => ({ ...prev, open: false, reloadRequired: false }));
+  const handleSnackbarClose = (_event: React.SyntheticEvent | Event, reason: SnackbarCloseReason) => {
+    // cspell:ignore clickaway
+    setToast((prev) =>
+      prev.reloadRequired && reason === 'clickaway' ? prev : { ...prev, open: false, reloadRequired: false },
+    );
+  };
   const handleReload = () => {
     window.location.reload();
   };
 
   return (
-    <Snackbar open={toast.open} autoHideDuration={toast.reloadRequired ? null : 6000} onClose={handleClose}>
+    <Snackbar open={toast.open} autoHideDuration={toast.reloadRequired ? null : 6000} onClose={handleSnackbarClose}>
       <Alert
         onClose={handleClose}
         severity={toast.severity}
