@@ -701,6 +701,10 @@ input CreateCampaignInput {
   shareWithCreator: Boolean
   """Optional key that makes creation replay-safe: retries and concurrent submissions for the same profile and key resolve to the original campaign instead of creating a duplicate."""
   idempotencyKey: String
+  """With unitCampaignJoinId: join code of the Unit Campaign whose catalog the new Scout Campaign will sell; authorizes attaching that catalog."""
+  unitCampaignJoinCode: String
+  """With unitCampaignJoinCode: the Unit Campaign's unitCampaignId from unitCampaignJoinContext, checked against its joinCode and catalogId."""
+  unitCampaignJoinId: ID
 }
 
 """Input for updateCampaign. Only the provided fields are changed. An explicit null is rejected with INVALID_INPUT for campaignName, campaignYear, isActive, and catalogId, which the Campaign type declares non-null."""
@@ -1277,6 +1281,8 @@ type UnitCampaignJoinPreview {
 
 """The exact catalog and authoritative Unit defaults for creating a Scout Campaign to join a Unit Campaign. Returned only to a caller holding Owner or WRITE on the target Scout profile; never exposed on the bare-code preview."""
 type UnitCampaignJoinContext {
+  """The ID of the Unit Campaign this join context belongs to, for createCampaign join authorization."""
+  unitCampaignId: ID!
   """The exact catalog ID the Unit Campaign sells from, which the Scout Campaign must match."""
   catalogId: ID!
   """The Scout unit type from the Unit record."""

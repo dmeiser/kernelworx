@@ -573,6 +573,7 @@ def test_join_context_resolves_exact_catalog_and_unit_defaults_with_custom_name(
         arguments={"joinCode": FALL_CODE, "profileId": _PROFILE_OF["Blake"]},
     )
     assert result == {
+        "unitCampaignId": str(ucm.resolve_join_code(FALL_CODE)["unitCampaignId"]),
         "catalogId": DEFAULT_CATALOG,
         "unitType": "Pack",
         "unitNumber": 3149,

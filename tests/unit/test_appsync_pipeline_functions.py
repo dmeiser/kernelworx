@@ -362,3 +362,28 @@ def test_list_my_shares_batches_latest_campaigns() -> None:
         "${aws_appsync_function.batch_get_shared_profiles.function_id}",
         "${aws_appsync_function.batch_latest_campaigns.function_id}",
     ], f"list_my_shares must batch-hydrate latestCampaign after loading shared profiles; got {pipeline}"
+
+
+def test_create_campaign_join_delegation_pipeline_wiring() -> None:
+    resolvers = _resolver_pipelines("resolvers_mutations.tf")
+    pipeline = resolvers["create_campaign"]
+    shared = "${aws_appsync_function.lookup_shared_campaign.function_id}"
+    join_lookup = "${aws_appsync_function.lookup_unit_campaign_for_join.function_id}"
+    catalog_verify = "${aws_appsync_function.verify_shared_campaign_catalog.function_id}"
+    write = "${aws_appsync_function.create_campaign.function_id}"
+
+    assert pipeline.count(join_lookup) == 1
+    assert pipeline.index(shared) < pipeline.index(join_lookup) < pipeline.index(catalog_verify) < pipeline.index(write)
+    assert len(pipeline) <= 10, f"createCampaign carries {len(pipeline)} functions"
+
+    functions = _function_attrs("functions_campaigns.tf")
+    attrs = functions["lookup_unit_campaign_for_join"]
+    assert attrs["data_source"] == "${aws_appsync_datasource.unit_campaigns.name}"
+    assert "lookup_unit_campaign_for_join_fn.js" in str(attrs["code"])
+
+    schema = (TF_APP / "schema" / "schema.graphql").read_text()
+    join_context = schema.split("type UnitCampaignJoinContext {", 1)[1].split("\n}", 1)[0]
+    assert "unitCampaignId: ID!" in join_context
+    create_input = schema.split("input CreateCampaignInput {", 1)[1].split("\n}", 1)[0]
+    assert "unitCampaignJoinCode: String" in create_input
+    assert "unitCampaignJoinId: ID" in create_input

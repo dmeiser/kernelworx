@@ -1114,6 +1114,7 @@ export const GET_UNIT_CAMPAIGN_JOIN_INFO = gql`
 export const GET_UNIT_CAMPAIGN_JOIN_CONTEXT = gql`
   query GetUnitCampaignJoinContext($joinCode: String!, $profileId: ID!) {
     unitCampaignJoinContext(joinCode: $joinCode, profileId: $profileId) {
+      unitCampaignId
       catalogId
       unitType
       unitNumber

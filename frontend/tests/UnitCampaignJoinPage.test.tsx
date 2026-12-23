@@ -104,6 +104,7 @@ function joinContextQuery(
       data: {
         unitCampaignJoinContext: {
           __typename: 'UnitCampaignJoinContext',
+          unitCampaignId: 'UNIT_CAMPAIGN#uc-join-1',
           catalogId: 'CATALOG#popcorn-2026',
           unitType: 'Pack',
           unitNumber: 3149,
@@ -1294,6 +1295,8 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
       city: 'Springfield',
       state: 'IL',
       idempotencyKey: 'test-idem-1',
+      unitCampaignJoinCode: JOIN_CODE,
+      unitCampaignJoinId: 'UNIT_CAMPAIGN#uc-join-1',
     },
   };
   const createdCampaign = {
@@ -1691,6 +1694,7 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
           data: {
             unitCampaignJoinContext: {
               __typename: 'UnitCampaignJoinContext',
+              unitCampaignId: 'UNIT_CAMPAIGN#uc-join-1',
               catalogId: 'CATALOG#second',
               unitType: 'Troop',
               unitNumber: 77,
@@ -1731,6 +1735,8 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
         city: 'Denver',
         state: 'CO',
         idempotencyKey: 'test-idem-2',
+        unitCampaignJoinCode: JOIN_CODE,
+        unitCampaignJoinId: 'UNIT_CAMPAIGN#uc-join-1',
       },
     };
     renderPage([
@@ -1745,6 +1751,7 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
           data: {
             unitCampaignJoinContext: {
               __typename: 'UnitCampaignJoinContext',
+              unitCampaignId: 'UNIT_CAMPAIGN#uc-join-1',
               catalogId: 'CATALOG#popcorn-2026',
               unitType: 'Troop',
               unitNumber: 77,
