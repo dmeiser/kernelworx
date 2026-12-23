@@ -214,6 +214,29 @@ describe('SlotBoard', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(3));
   });
 
+  it('ARCH-4: creating an identical slot after a confirmed success mints a new idempotency key', async () => {
+    const user = userEvent.setup();
+    const body = {
+      showAndSellId: SSE,
+      label: 'First Sales',
+      startAt: '2026-03-28T15:00:00.000Z',
+      endAt: '2026-03-28T16:30:00.000Z',
+      capacity: 1,
+      version: { expectedVersion: 7 },
+    };
+    const onChanged = renderBoard(eventFixture([]), [
+      upsertMock({ ...body, idempotency: { idempotencyKey: 'test-idem-1' } }, slotFixture()),
+      upsertMock({ ...body, idempotency: { idempotencyKey: 'test-idem-2' } }, slotFixture({ slotId: 'SLOT#second' })),
+    ]);
+
+    await fillSlotDialog(user, 'First Sales', '2026-03-28T09:00', '2026-03-28T10:30', '1');
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByTestId('submit-slot')).not.toBeInTheDocument());
+
+    await fillSlotDialog(user, 'First Sales', '2026-03-28T09:00', '2026-03-28T10:30', '1');
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
+  });
+
   it('§3.3.2: a slot that reaches outside the event window is refused in the form, with no write', async () => {
     const user = userEvent.setup();
     const onChanged = renderBoard(eventFixture([]));

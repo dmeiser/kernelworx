@@ -624,6 +624,68 @@ describe('the version the screen writes against', () => {
     expect((screen.getByTestId('cash-actual') as HTMLInputElement).value).toBe('10000');
   });
 
+  it('ARCH-4: saving the same rounding draft after a confirmed success mints a new idempotency key', async () => {
+    const user = userEvent.setup();
+    const sameVersion = {
+      request: {
+        query: UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT,
+        variables: {
+          input: {
+            showAndSellId: SSE,
+            assignments: [{ profileId: BRIDGE, cents: 1 }],
+            version: { expectedVersion: 7 },
+            idempotency: { idempotencyKey: 'test-idem-1' },
+          },
+        },
+      },
+      result: (variables: Record<string, unknown>) => {
+        sent.rounding.push(variables);
+        return { data: { updateShowAndSellRoundingDraft: previewOf({ eventVersion: 7 }) } };
+      },
+    };
+    const secondSave = {
+      request: {
+        query: UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT,
+        variables: {
+          input: {
+            showAndSellId: SSE,
+            assignments: [{ profileId: BRIDGE, cents: 1 }],
+            version: { expectedVersion: 7 },
+            idempotency: { idempotencyKey: 'test-idem-2' },
+          },
+        },
+      },
+      result: (variables: Record<string, unknown>) => {
+        sent.rounding.push(variables);
+        return { data: { updateShowAndSellRoundingDraft: previewOf({ eventVersion: 8 }) } };
+      },
+    };
+    renderPanel(
+      [
+        previewMock(frozen(previewOf())),
+        historyMock([]),
+        sameVersion,
+        previewMock(frozen(previewOf())),
+        secondSave,
+        previewMock(frozen(previewOf({ eventVersion: 8 }))),
+      ],
+      eventOf({ version: 7 }),
+    );
+    await screen.findByTestId('finalization-preview');
+
+    await typeInto(`rounding-cents-${BRIDGE}`, '1', user);
+    await user.click(screen.getByTestId('save-rounding-draft'));
+    await waitFor(() => expect(sent.rounding).toHaveLength(1));
+
+    await clearField(`rounding-cents-${BRIDGE}`, user);
+    await typeInto(`rounding-cents-${BRIDGE}`, '1', user);
+    await user.click(screen.getByTestId('save-rounding-draft'));
+    await waitFor(() => expect(sent.rounding).toHaveLength(2));
+    expect((sent.rounding[1].input as Record<string, unknown>).idempotency).toEqual({
+      idempotencyKey: 'test-idem-2',
+    });
+  });
+
   it('refuses approval while the picture is older than the event it describes', async () => {
     renderPanel(mocksFor(frozen(CLEAN), []), eventOf({ version: 9 }));
 

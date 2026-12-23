@@ -244,6 +244,44 @@ describe('UnitsPage', () => {
     expect(await screen.findByText('Timezone is not a known IANA zone')).toBeInTheDocument();
   });
 
+  it('ARCH-4: CreateUnitDialog replays the key on unchanged retry and mints a new key after an edit', async () => {
+    const user = userEvent.setup();
+    const peoriaForm: UnitFormValues = { ...FILLED_FORM, city: 'Peoria' };
+    renderPage([
+      listMock(emptyUnitsResult),
+      {
+        request: { query: CREATE_UNIT, variables: createInput() },
+        error: new GraphQLError('Timezone is not a known IANA zone', { extensions: { errorCode: 'INVALID_INPUT' } }),
+      },
+      {
+        request: { query: CREATE_UNIT, variables: createInput() },
+        error: new GraphQLError('Timezone is not a known IANA zone', { extensions: { errorCode: 'INVALID_INPUT' } }),
+      },
+      {
+        request: {
+          query: CREATE_UNIT,
+          variables: { input: createUnitInput(peoriaForm, 'test-idem-2', false) },
+        },
+        result: CREATED,
+      },
+      listMock(unitsResult),
+    ]);
+
+    await openCreateForm(user);
+    await user.click(await submitCreateButton());
+    expect(await screen.findByText('Timezone is not a known IANA zone')).toBeInTheDocument();
+
+    await user.click(await submitCreateButton());
+    expect(await screen.findByText('Timezone is not a known IANA zone')).toBeInTheDocument();
+
+    const cityField = screen.getByTestId('unit-city');
+    const cityInput = (cityField.tagName === 'INPUT' ? cityField : cityField.querySelector('input')) as HTMLElement;
+    await user.clear(cityInput);
+    await user.type(cityInput, 'Peoria');
+    await user.click(await submitCreateButton());
+    expect(await screen.findByTestId('unit-name-UNIT#pack-3149')).toBeInTheDocument();
+  });
+
   it('redeems an invite code and refreshes the list', async () => {
     const user = userEvent.setup();
     renderPage([

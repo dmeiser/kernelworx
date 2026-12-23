@@ -211,6 +211,47 @@ describe('UnitPaymentMethodsPanel', () => {
     expect(screen.getByTestId('method-name-field')).toBeInTheDocument();
   });
 
+  it('ARCH-4: NameDialog replays the key on unchanged retry and mints a new key after an edit', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      listRead([customMethod()]),
+      {
+        request: {
+          query: CREATE_UNIT_PAYMENT_METHOD,
+          variables: { input: { unitId: UNIT_ID, displayName: 'wise', idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: refused('CONFLICT', 'This Unit already has a payment method with this name.'),
+      },
+      {
+        request: {
+          query: CREATE_UNIT_PAYMENT_METHOD,
+          variables: { input: { unitId: UNIT_ID, displayName: 'wise', idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: refused('CONFLICT', 'This Unit already has a payment method with this name.'),
+      },
+      {
+        request: {
+          query: CREATE_UNIT_PAYMENT_METHOD,
+          variables: { input: { unitId: UNIT_ID, displayName: 'Venmo', idempotency: { idempotencyKey: 'test-idem-2' } } },
+        },
+        result: { data: { createUnitPaymentMethod: customMethod({ paymentMethodId: 'PM#venmo', displayName: 'Venmo' }) } },
+      },
+      listRead([customMethod(), customMethod({ paymentMethodId: 'PM#venmo', displayName: 'Venmo' })], false, 2),
+    ]);
+
+    await user.click(await screen.findByTestId('create-payment-method'));
+    await typeInto('method-name-field', 'wise', user);
+    await user.click(screen.getByRole('button', { name: 'Add method' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('This Unit already has a payment method with this name.');
+
+    await user.click(screen.getByRole('button', { name: 'Add method' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('This Unit already has a payment method with this name.');
+
+    await clearAndType('method-name-field', 'Venmo', user);
+    await user.click(screen.getByRole('button', { name: 'Add method' }));
+    expect(await screen.findByTestId('method-row-PM#venmo')).toBeInTheDocument();
+  });
+
   it('a reserved name is refused with the three names that are spoken for', async () => {
     const user = userEvent.setup();
     renderPanel([

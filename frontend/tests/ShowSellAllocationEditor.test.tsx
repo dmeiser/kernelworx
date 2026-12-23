@@ -149,11 +149,18 @@ function renderEditor(mocks: unknown[], event = eventFixture()) {
   return onChanged;
 }
 
-function assignMock(items: unknown[], warnings?: unknown[]) {
+function assignMock(items: unknown[], warnings?: unknown[], keyIndex = 1, expectedVersion = 7) {
   return {
     request: {
       query: ASSIGN_SHOW_AND_SELL_INVENTORY,
-      variables: { input: { showAndSellId: SSE, items, version: { expectedVersion: 7 }, idempotency: { idempotencyKey: 'test-idem-1' } } },
+      variables: {
+        input: {
+          showAndSellId: SSE,
+          items,
+          version: { expectedVersion },
+          idempotency: { idempotencyKey: `test-idem-${keyIndex}` },
+        },
+      },
     },
     result: {
       data: {
@@ -516,5 +523,74 @@ describe('AllocationEditor', () => {
 
     expect(await screen.findByText('Could not load this campaign’s allocations.')).toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
+  });
+
+  it('ARCH-4: saving again after a confirmed success mints a new idempotency key', async () => {
+    const user = userEvent.setup();
+    const onChanged = renderEditor([
+      catalogQuery(),
+      allocationsQuery(CAMPAIGN_ROWS),
+      assignMock([{ productId: CARAMEL, quantity: 6 }], undefined, 1),
+      allocationsQuery(CAMPAIGN_ROWS),
+      assignMock([{ productId: CARAMEL, quantity: 6 }], undefined, 2),
+      allocationsQuery(CAMPAIGN_ROWS),
+    ]);
+
+    await clearAndType(`allocation-target-${CARAMEL}`, '6', user);
+    await waitFor(() => expect(screen.getByTestId('save-allocations')).toBeEnabled());
+    await user.click(screen.getByTestId('save-allocations'));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+
+    await clearAndType(`allocation-target-${CARAMEL}`, '6', user);
+    await waitFor(() => expect(screen.getByTestId('save-allocations')).toBeEnabled());
+    await user.click(screen.getByTestId('save-allocations'));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
+  });
+
+  it('ARCH-4: saving the same items after an event version bump mints a new idempotency key', async () => {
+    const user = userEvent.setup();
+    const onChanged = vi.fn(async () => undefined);
+    const mocks = [
+      catalogQuery(),
+      allocationsQuery(CAMPAIGN_ROWS),
+      {
+        request: {
+          query: ASSIGN_SHOW_AND_SELL_INVENTORY,
+          variables: {
+            input: {
+              showAndSellId: SSE,
+              items: [{ productId: CARAMEL, quantity: 6 }],
+              version: { expectedVersion: 7 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        error: new GraphQLError('Version mismatch', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
+      },
+      allocationsQuery(CAMPAIGN_ROWS),
+      assignMock([{ productId: CARAMEL, quantity: 6 }], undefined, 2, 8),
+      allocationsQuery(CAMPAIGN_ROWS),
+    ];
+    const { rerender } = render(
+      <MockedProvider mocks={mocks as never}>
+        <AllocationEditor event={eventFixture({ version: 7 })} onChanged={onChanged} />
+      </MockedProvider>,
+    );
+
+    await clearAndType(`allocation-target-${CARAMEL}`, '6', user);
+    await waitFor(() => expect(screen.getByTestId('save-allocations')).toBeEnabled());
+    await user.click(screen.getByTestId('save-allocations'));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId(`allocation-target-${CARAMEL}`)).toHaveValue('6');
+
+    rerender(
+      <MockedProvider mocks={mocks as never}>
+        <AllocationEditor event={eventFixture({ version: 8 })} onChanged={onChanged} />
+      </MockedProvider>,
+    );
+    await user.click(screen.getByTestId('save-allocations'));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
   });
 });

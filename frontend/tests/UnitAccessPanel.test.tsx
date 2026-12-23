@@ -236,6 +236,50 @@ describe('UnitAccessPanel', () => {
     expect(screen.queryByTestId('invite-code-value')).not.toBeInTheDocument();
   });
 
+  it('ARCH-4: retrying a failed createInvite replays the key, and creating another after success mints a new key', async () => {
+    const first = inviteFixture({ inviteCode: 'TESTCODE111111111' });
+    const second = inviteFixture({ inviteCode: 'TESTCODE222222222' });
+    const mocks = [
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: new Error('network dropped'),
+      },
+      invitesQuery([]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        result: { data: { createUnitInvite: first } },
+      },
+      invitesQuery([first]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-2' } } },
+        },
+        result: { data: { createUnitInvite: second } },
+      },
+      invitesQuery([first, second]),
+    ];
+    renderPanel(mocks);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId('create-invite'));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('create-invite'));
+    expect(await screen.findByTestId('invite-code-value')).toHaveTextContent('TESTCODE111111111');
+
+    await user.click(screen.getByTestId('create-invite'));
+    await waitFor(() => expect(screen.getByTestId('invite-code-value')).toHaveTextContent('TESTCODE222222222'));
+  });
+
   it('names a stale Unit version as a reload, not a retry', async () => {
     const grants = [grantFixture({ accountId: 'ACCOUNT#avery', name: 'Avery Admin' }), grantFixture()];
     const onUnitChanged = renderPanel([
