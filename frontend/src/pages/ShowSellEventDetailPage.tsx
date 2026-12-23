@@ -78,15 +78,17 @@ export const ShowSellEventDetailPage: React.FC = () => {
   const eventQuery = useQuery<GqlGetShowAndSellQuery>(GET_SHOW_AND_SELL, {
     variables: { showAndSellId },
     skip: showAndSellId === '',
+    context: { suppressErrorToast: true },
   });
   const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, {
     variables: { unitId },
     skip: unitId === '',
+    context: { suppressErrorToast: true },
   });
 
   if (access.gate.kind !== 'ready') {
     return (
-      <UnitCampaignGateView gate={access.gate} onRetry={access.retry}>
+      <UnitCampaignGateView gate={access.gate} copy={access.copy} onRetry={access.retry}>
         {() => null}
       </UnitCampaignGateView>
     );
@@ -104,6 +106,7 @@ export const ShowSellEventDetailPage: React.FC = () => {
   };
   return (
     <EventDetailBody
+      key={`${campaign.unitCampaignId}:${showAndSellId}`}
       event={event}
       unit={unitOf(unitQuery.data)}
       unitCampaignId={campaign.unitCampaignId}

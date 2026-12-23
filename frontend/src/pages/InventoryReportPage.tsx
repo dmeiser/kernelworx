@@ -4,7 +4,7 @@ function unitBasis(unit?: GqlUnit | null): 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS
 
 import React, { useCallback, useMemo, useState } from 'react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
-import { Button, MenuItem, TextField, Typography } from '@mui/material';
+import { Button, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import {
   GET_INVENTORY_POSITIONS,
   GET_SCOUT_CUSTODY_BALANCES,
@@ -32,10 +32,10 @@ import {
   type WeOweQuantityFact,
 } from '../lib/inventoryReport';
 import { orderLineIdentity, reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
-import { useReportScreen, type ReportScreenState } from '../hooks/useReportScreen';
+import { useReportScreen, type ReportScreenPhase, type ReportScreenState } from '../hooks/useReportScreen';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { ReportScreenView, type ReportScreenSection } from '../components/ReportScreenView';
-import { REPORT_GATE_COPY, useReportAccess } from '../components/ReportAccessGate';
+import { useReportAccess } from '../components/ReportAccessGate';
 import { UnitCampaignGateView } from '../components/UnitCampaignAccessGate';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { getErrorMessage } from '../lib/api-utils';
@@ -119,6 +119,7 @@ interface RawInventoryRows {
 }
 
 interface RawInventoryWalk {
+  walkKey: string;
   rows: RawInventoryRows;
   versions: Record<string, number>;
   generatedAt: string;
@@ -239,6 +240,21 @@ function scoutLabel(row: GqlUnitCampaignMembership): string {
 }
 
 const STILL_LOADING: ReportScreenState<InventoryReportResult> = { phase: 'loading' };
+const RETRYABLE_WALK_PHASES: readonly ReportScreenPhase[] = ['failed', 'incomplete', 'cancelled'];
+
+function pendingLoadOf(
+  screenState: ReportScreenState<RawInventoryWalk>,
+  raw: RawInventoryWalk | undefined,
+  currentWalkKey: string,
+): ReportScreenState<InventoryReportResult> {
+  if (raw !== undefined && raw.walkKey !== currentWalkKey) return STILL_LOADING;
+  return {
+    phase: screenState.phase,
+    progress: screenState.progress,
+    message: screenState.message,
+    versions: screenState.versions,
+  };
+}
 
 function assembledReportOf(
   screenState: ReportScreenState<RawInventoryWalk>,
@@ -249,16 +265,9 @@ function assembledReportOf(
   names: { productNames: Readonly<Record<string, string>>; scoutNames: Readonly<Record<string, string>> },
 ): { load: ReportScreenState<InventoryReportResult>; report: InventoryReportResult | undefined } {
   const raw = screenState.report;
-  if (screenState.phase !== 'ready' || raw === undefined) {
-    return {
-      load: {
-        phase: screenState.phase,
-        progress: screenState.progress,
-        message: screenState.message,
-        versions: screenState.versions,
-      },
-      report: undefined,
-    };
+  const currentWalkKey = `${unitCampaignId}|${productId}`;
+  if (screenState.phase !== 'ready' || raw === undefined || raw.walkKey !== currentWalkKey) {
+    return { load: pendingLoadOf(screenState, raw, currentWalkKey), report: undefined };
   }
   if (!namesReady) {
     return { load: STILL_LOADING, report: undefined };
@@ -300,6 +309,10 @@ const NamesFailureAlert: React.FC<{ message: string; onRetry: () => void }> = ({
 
 export const InventoryReportPage: React.FC = () => {
   const { unitId, unitCampaignId } = useReportParams();
+  return <InventoryReportRoute key={`${unitId}:${unitCampaignId}`} unitId={unitId} unitCampaignId={unitCampaignId} />;
+};
+
+const InventoryReportRoute: React.FC<{ unitId: string; unitCampaignId: string }> = ({ unitId, unitCampaignId }) => {
   const client = useApolloClient();
   const [productId, setProductId] = useState('');
   const access = useReportAccess(unitCampaignId, unitId);
@@ -310,22 +323,24 @@ export const InventoryReportPage: React.FC = () => {
   });
   const { names, products, ready, namesFailure, retry } = useCampaignNames(unitCampaignId);
   const basis = unitBasis(unitQuery.data?.unit);
+  const currentWalkKey = `${unitCampaignId}|${productId}`;
 
   const reads = useMemo(() => inventoryReads(unitCampaignId, productId), [unitCampaignId, productId]);
   const assemble = useCallback(
     (walk: ReportWalkResult, generatedAt: string): RawInventoryWalk => ({
+      walkKey: currentWalkKey,
       rows: extractInventoryRows(walk),
       versions: walk.versions,
       generatedAt,
     }),
-    [],
+    [currentWalkKey],
   );
 
   const screen = useReportScreen<RawInventoryWalk>({
     client,
     scope: { unitCampaignId },
     reads,
-    walkKey: `${unitCampaignId}|${productId}`,
+    walkKey: currentWalkKey,
     enabled: unitCampaignId !== '',
     verifyConsistency: true,
     assemble,
@@ -336,16 +351,28 @@ export const InventoryReportPage: React.FC = () => {
     [basis, names, productId, ready, screen.state, unitCampaignId, unitQuery.loading],
   );
 
+  const retryGate = () => {
+    access.retry();
+    if (unitQuery.error !== undefined) void unitQuery.refetch().catch(() => undefined);
+  };
+  const retryUnit = () => {
+    void unitQuery.refetch().catch(() => undefined);
+  };
+  const retryNames = () => {
+    retry();
+    if (RETRYABLE_WALK_PHASES.includes(screen.state.phase)) screen.reload();
+  };
+
   if (access.gate.kind !== 'ready') {
     return (
-      <UnitCampaignGateView gate={access.gate} copy={REPORT_GATE_COPY} onRetry={access.retry}>
+      <UnitCampaignGateView gate={access.gate} copy={access.copy} onRetry={retryGate}>
         {() => null}
       </UnitCampaignGateView>
     );
   }
-  const unitBlocker = unitGateOf(unitQuery);
+  const unitBlocker = unitGateOf(unitQuery, retryUnit);
   if (unitBlocker !== null) return unitBlocker;
-  if (namesFailure !== null) return <NamesFailureAlert message={namesFailure} onRetry={retry} />;
+  if (namesFailure !== null) return <NamesFailureAlert message={namesFailure} onRetry={retryNames} />;
 
   const report = assembled.report;
   return (
@@ -368,8 +395,17 @@ export const InventoryReportPage: React.FC = () => {
   );
 };
 
-function unitGateOf(unitQuery: { error?: Error; loading: boolean }): React.ReactElement | null {
-  if (unitQuery.error !== undefined) return <ErrorAlert message={unitQuery.error.message} />;
+function unitGateOf(unitQuery: { error?: Error; loading: boolean }, onRetry: () => void): React.ReactElement | null {
+  if (unitQuery.error !== undefined) {
+    return (
+      <Stack spacing={1.5}>
+        <ErrorAlert message={unitQuery.error.message} />
+        <Button onClick={onRetry} data-testid="report-unit-retry" sx={{ minHeight: 44, alignSelf: 'flex-start' }}>
+          Try again
+        </Button>
+      </Stack>
+    );
+  }
   if (unitQuery.loading) return <LoadingState />;
   return null;
 }

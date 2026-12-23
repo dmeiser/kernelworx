@@ -7,7 +7,7 @@ import { MockedProvider } from '@apollo/client/testing/react';
 import { ApolloClient, ApolloLink, InMemoryCache, Observable, type FetchResult } from '@apollo/client';
 import { ApolloProvider } from '@apollo/client/react';
 import { MockLink } from '@apollo/client/testing';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { GraphQLError } from 'graphql';
 import {
   CANCEL_SHOW_AND_SELL,
@@ -845,10 +845,13 @@ describe('the read the page is standing on', () => {
   });
 
   it('starts event and unit reads concurrently while the campaign access check is still pending', async () => {
-    const started = new Map<string, Record<string, unknown>>();
+    const started = new Map<string, { variables: Record<string, unknown>; context: Record<string, unknown> }>();
     let releaseCampaign!: (result: FetchResult) => void;
     const gateLink = new ApolloLink((operation, forward) => {
-      started.set(operation.operationName ?? '', operation.variables as Record<string, unknown>);
+      started.set(operation.operationName ?? '', {
+        variables: operation.variables as Record<string, unknown>,
+        context: operation.getContext() as Record<string, unknown>,
+      });
       if (operation.operationName === 'GetUnitCampaign') {
         return new Observable<FetchResult>((observer) => {
           releaseCampaign = (result) => {
@@ -879,8 +882,10 @@ describe('the read the page is standing on', () => {
       expect(started.has('GetShowAndSell')).toBe(true);
       expect(started.has('GetUnit')).toBe(true);
     });
-    expect(started.get('GetShowAndSell')).toEqual({ showAndSellId: SSE });
-    expect(started.get('GetUnit')).toEqual({ unitId: UNIT });
+    expect(started.get('GetShowAndSell')?.variables).toEqual({ showAndSellId: SSE });
+    expect(started.get('GetUnit')?.variables).toEqual({ unitId: UNIT });
+    expect(started.get('GetShowAndSell')?.context.suppressErrorToast).toBe(true);
+    expect(started.get('GetUnit')?.context.suppressErrorToast).toBe(true);
     expect(screen.queryByTestId('event-status')).toBeNull();
 
     releaseCampaign({ data: { unitCampaign: campaignFixture({ unitId: 'pack-9999' }) } });
@@ -889,6 +894,100 @@ describe('the read the page is standing on', () => {
     expect(screen.queryByTestId('event-status')).toBeNull();
     expect(screen.queryByTestId('edit-event')).toBeNull();
     expect(screen.queryByTestId('tab-allocations')).toBeNull();
+  });
+
+  it('resets EventDetailBody tab and dialog state when navigating between cached campaign event routes', async () => {
+    const otherCampaign = 'pack-3149-winter';
+    const otherEvent = 'school';
+    const user = userEvent.setup();
+    const otherEventFixture = eventFixture({
+      showAndSellId: otherEvent,
+      unitCampaignId: otherCampaign,
+      locationName: 'School Gym',
+    });
+    const otherMocks = [
+      ...pageReads(),
+      {
+        request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: otherCampaign } },
+        maxUsageCount: READ_LIMIT,
+        result: { data: { unitCampaign: campaignFixture({ unitCampaignId: otherCampaign, campaignName: 'Winter Popcorn 2026' }) } },
+      },
+      {
+        request: { query: GET_SHOW_AND_SELL, variables: { showAndSellId: otherEvent } },
+        maxUsageCount: READ_LIMIT,
+        result: { data: { showAndSell: otherEventFixture } },
+      },
+      {
+        request: { query: GET_UNIT_CAMPAIGN_CATALOG, variables: { unitCampaignId: otherCampaign } },
+        maxUsageCount: READ_LIMIT,
+        result: {
+          data: {
+            unitCampaignCatalog: {
+              __typename: 'UnitCampaignCatalog',
+              catalogId: 'CATALOG#popcorn-2026',
+              catalogName: 'Popcorn 2026',
+              products: [],
+            },
+          },
+        },
+      },
+      {
+        request: { query: LIST_EVENT_INVENTORY_ALLOCATIONS, variables: { ...ALLOCATION_VARIABLES, unitCampaignId: otherCampaign } },
+        maxUsageCount: READ_LIMIT,
+        result: {
+          data: {
+            eventInventoryAllocations: {
+              __typename: 'EventInventoryAllocationConnection',
+              items: [],
+              pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+            },
+          },
+        },
+      },
+    ];
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: new MockLink(otherMocks as never),
+    });
+    function RouteSwitcher() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="switch-event"
+            onClick={() => void navigate(`/show-sell/units/${UNIT}/campaigns/${otherCampaign}/show-sell/${otherEvent}`)}
+          >
+            Switch
+          </button>
+          <ShowSellEventDetailPage />
+        </>
+      );
+    }
+    // Pre-warm cache for the second event route so navigation renders synchronously.
+    await client.query({ query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: otherCampaign } });
+    await client.query({ query: GET_SHOW_AND_SELL, variables: { showAndSellId: otherEvent } });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[DETAIL_ROUTE]}>
+          <Routes>
+            <Route path={DETAIL_PATH} element={<RouteSwitcher />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await screen.findByTestId('event-status');
+    await user.click(screen.getByTestId('tab-slots'));
+    expect(screen.getByTestId('tab-slots')).toHaveAttribute('aria-selected', 'true');
+    await user.click(screen.getByTestId('edit-event'));
+    expect(await screen.findByTestId('edit-event-title')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('switch-event'));
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('School Gym');
+    expect(screen.getByTestId('tab-allocations')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByTestId('edit-event-title')).toBeNull();
   });
 
   it('a route that names no id reads nothing and answers the same sentence', async () => {

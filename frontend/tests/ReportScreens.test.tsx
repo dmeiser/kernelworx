@@ -6,7 +6,7 @@ import { ApolloClient, ApolloLink, InMemoryCache, Observable, type FetchResult }
 import { ApolloProvider } from '@apollo/client/react';
 import { MockLink } from '@apollo/client/testing';
 import { MockedProvider } from '@apollo/client/testing/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { InventoryReportPage } from '../src/pages/InventoryReportPage';
 import { WeOweReportPage } from '../src/pages/WeOweReportPage';
 import {
@@ -525,6 +525,187 @@ describe('InventoryReportPage', () => {
     expect(await screen.findByTestId('inventory-table')).toBeInTheDocument();
     expect(screen.getByTestId('report-council-need-basis')).toHaveTextContent('after-assignments need');
     expect(started.filter((name) => name === 'GetInventoryPositions')).toHaveLength(2);
+  }, 60000);
+
+  it('recovers when GetUnitCampaign and GetUnit fail together and gate retry is clicked', async () => {
+    renderInventory([
+      { request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: CAMPAIGN_ID } }, error: new TypeError('Failed to fetch') },
+      { request: { query: GET_UNIT, variables: { unitId: UNIT_ID } }, error: new TypeError('Failed to fetch') },
+      ...contextMocks().slice(2),
+      ...inventoryReadMocks(),
+      ...contextMocks().slice(0, 2),
+    ]);
+
+    await screen.findByTestId('report-gate-failure');
+    await userEvent.click(screen.getByTestId('report-gate-retry'));
+
+    expect(await screen.findByTestId('inventory-table')).toBeInTheDocument();
+  }, 60000);
+
+  it('offers a retry button when only GetUnit fails', async () => {
+    renderInventory([
+      contextMocks()[0],
+      { request: { query: GET_UNIT, variables: { unitId: UNIT_ID } }, error: new Error('the Unit read was refused') },
+      ...contextMocks().slice(2),
+      ...inventoryReadMocks(),
+      contextMocks()[1],
+    ]);
+
+    expect(await screen.findByText('the Unit read was refused')).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('report-unit-retry'));
+
+    expect(await screen.findByTestId('inventory-table')).toBeInTheDocument();
+  }, 60000);
+
+  it('reloads a simultaneously failed walk when names retry is clicked', async () => {
+    renderInventory([
+      ...contextMocks().slice(0, 2),
+      { request: { query: GET_UNIT_CAMPAIGN_CATALOG, variables: { unitCampaignId: CAMPAIGN_ID } }, error: new Error('catalog unavailable') },
+      contextMocks()[3],
+      readError(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: PAGE }),
+      readError(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }),
+      readError(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }),
+      readError(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }),
+      readError(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }),
+      ...contextMocks().slice(2),
+      ...inventoryReadMocks(),
+    ]);
+
+    await screen.findByTestId('report-names-failure');
+    await userEvent.click(screen.getByTestId('report-names-retry'));
+
+    expect(await screen.findByTestId('inventory-table')).toBeInTheDocument();
+  }, 60000);
+
+  it('resets productId filter when navigating directly to another campaign inventory report', async () => {
+    const otherCampaign = 'UNITCAMP-spring';
+    const seenPositions: Array<Record<string, unknown>> = [];
+    const spyLink = new ApolloLink((operation, forward) => {
+      if (operation.operationName === 'GetInventoryPositions') {
+        seenPositions.push(operation.variables as Record<string, unknown>);
+      }
+      return forward(operation);
+    });
+    const otherPass = () => [
+      read(GET_INVENTORY_POSITIONS, { unitCampaignId: otherCampaign, productIds: undefined, page: PAGE }, connection('inventoryPositions', [{ ...balance('PROD#cheese', 10, 0, 1), unitCampaignId: otherCampaign }])),
+      read(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: otherCampaign, productId: undefined, page: PAGE }, connection('scoutCustodyBalances', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: otherCampaign, productId: undefined, page: PAGE }, connection('eventInventoryAllocations', [])),
+      read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: otherCampaign, productId: undefined, page: PAGE }, connection('weOweObligations', [])),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: otherCampaign, productId: undefined, page: PAGE }, connection('unitCampaignOrderLines', [])),
+    ];
+    const filtered = [
+      read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: ['PROD#caramel'], page: PAGE }, connection('inventoryPositions', [balance('PROD#caramel', 12, 0, 1)])),
+      read(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('scoutCustodyBalances', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('eventInventoryAllocations', [])),
+      read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('weOweObligations', [])),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('unitCampaignOrderLines', [])),
+    ];
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: spyLink.concat(
+        new MockLink([
+          ...contextMocks(),
+          ...inventoryReadMocks(),
+          ...filtered,
+          ...filtered,
+          read(GET_UNIT_CAMPAIGN, { unitCampaignId: otherCampaign }, { unitCampaign: campaignFixture({ unitCampaignId: otherCampaign, unitId: UNIT_ID, campaignName: 'Spring 2026' }) }),
+          read(GET_UNIT, { unitId: UNIT_ID }, { unit: unitFixture({ unitId: UNIT_ID, councilNeedBasis: 'AFTER_ASSIGNMENTS' }) }),
+          read(GET_UNIT_CAMPAIGN_CATALOG, { unitCampaignId: otherCampaign }, { unitCampaignCatalog: catalogViewFixture() }),
+          read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: otherCampaign, status: undefined, page: { limit: 100 } }, connection('unitCampaignRoster', [])),
+          ...otherPass(),
+          ...otherPass(),
+        ] as never),
+      ),
+    });
+    function CampaignSwitcher() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="switch-campaign"
+            onClick={() => void navigate(`/units/${UNIT_ID}/campaigns/${otherCampaign}/reports/inventory`)}
+          >
+            Switch
+          </button>
+          <InventoryReportPage />
+        </>
+      );
+    }
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}/reports/inventory`]}>
+          <Routes>
+            <Route path="/units/:unitId/campaigns/:unitCampaignId/reports/inventory" element={<CampaignSwitcher />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    const user = userEvent.setup();
+    await screen.findByTestId('inventory-table');
+    await chooseOptionByName('Product', 'Caramel', user);
+    await waitFor(() => expect(screen.getByTestId('report-filters')).toHaveTextContent('product PROD#caramel'));
+
+    await user.click(screen.getByTestId('switch-campaign'));
+    await waitFor(() => expect(screen.getByTestId('report-scope')).toHaveTextContent(otherCampaign));
+    expect(screen.getByTestId('report-filters')).toHaveTextContent('No filters');
+    const springVars = seenPositions.filter((vars) => vars.unitCampaignId === otherCampaign);
+    expect(springVars.length).toBeGreaterThan(0);
+    expect(springVars.every((vars) => vars.productIds === undefined)).toBe(true);
+  }, 60000);
+
+  it('never renders or exports stale product rows while a newly selected product filter walk is pending', async () => {
+    const releases: Array<(result: FetchResult) => void> = [];
+    const holdLink = new ApolloLink((operation, forward) => {
+      const vars = operation.variables as { productIds?: string[] };
+      if (operation.operationName === 'GetInventoryPositions' && vars.productIds?.[0] === 'PROD#caramel') {
+        return new Observable<FetchResult>((observer) => {
+          releases.push((result) => {
+            observer.next(result);
+            observer.complete();
+          });
+        });
+      }
+      return forward(operation);
+    });
+    const filtered = [
+      read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: ['PROD#caramel'], page: PAGE }, connection('inventoryPositions', [balance('PROD#caramel', 12, 0, 1)])),
+      read(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('scoutCustodyBalances', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('eventInventoryAllocations', [])),
+      read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('weOweObligations', [])),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('unitCampaignOrderLines', [])),
+    ];
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: holdLink.concat(new MockLink([...contextMocks(), ...inventoryReadMocks(), ...filtered, ...filtered] as never)),
+    });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}/reports/inventory`]}>
+          <Routes>
+            <Route path="/units/:unitId/campaigns/:unitCampaignId/reports/inventory" element={<InventoryReportPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    const user = userEvent.setup();
+    await screen.findByTestId('inventory-table');
+    await chooseOptionByName('Product', 'Caramel', user);
+
+    await waitFor(() => expect(screen.getByTestId('report-csv')).toBeDisabled());
+    expect(screen.queryByTestId('inventory-table')).toBeNull();
+
+    // Release pass 1, then pass 2 once verifyConsistency starts it.
+    await waitFor(() => expect(releases.length).toBeGreaterThanOrEqual(1));
+    releases[0]({ data: connection('inventoryPositions', [balance('PROD#caramel', 12, 0, 1)]) });
+    await waitFor(() => expect(releases.length).toBeGreaterThanOrEqual(2));
+    releases[1]({ data: connection('inventoryPositions', [balance('PROD#caramel', 12, 0, 1)]) });
+
+    expect(await screen.findByTestId('inventory-table')).toBeInTheDocument();
   }, 60000);
 });
 

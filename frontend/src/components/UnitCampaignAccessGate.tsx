@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, type ReactNode } from 'react';
+import React, { useEffect, useState, type ReactNode } from 'react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import { Button, Stack } from '@mui/material';
 import { GET_UNIT_CAMPAIGN } from '../lib/graphql';
@@ -91,17 +91,6 @@ function namesAnotherUnit(campaign: GqlUnitCampaignAdmin, unitId: string | undef
 
 export const UnitCampaignGateView: React.FC<{
   gate: Gate;
-  copy?: UnitCampaignAccessGateCopy;
-  onRetry: () => void;
-  children: (campaign: GqlUnitCampaignAdmin) => ReactNode;
-}> = ({ gate, copy = DEFAULT_COPY, onRetry, children }) => (
-  <GateViewBody gate={gate} copy={copy} onRetry={onRetry}>
-    {children}
-  </GateViewBody>
-);
-
-const GateViewBody: React.FC<{
-  gate: Gate;
   copy: UnitCampaignAccessGateCopy;
   onRetry: () => void;
   children: (campaign: GqlUnitCampaignAdmin) => ReactNode;
@@ -129,6 +118,7 @@ const GateViewBody: React.FC<{
 
 export interface UnitCampaignAccessResult {
   gate: Gate;
+  copy: UnitCampaignAccessGateCopy;
   retry: () => void;
 }
 
@@ -146,26 +136,61 @@ export function useUnitCampaignAccess(
   const held = useHeldAnswer(unitCampaignId, answered, refusedByGuard, query.loading);
   const answer = answerOfTheMoment(answered, held, query.loading);
   const gate = gateOfAnswer(answer, refusedByGuard, query.loading, query.error, unitId, copy.transportFailure);
-  return { gate, retry: () => void query.refetch() };
+  return { gate, copy, retry: () => void query.refetch() };
 }
 /* eslint-enable react-refresh/only-export-components */
 
+interface EvictionEntry {
+  refs: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+const evictionRegistry = new WeakMap<object, Map<string, EvictionEntry>>();
+
+function evictionEntryFor(client: object, unitCampaignId: string): EvictionEntry {
+  let byCampaign = evictionRegistry.get(client);
+  if (byCampaign === undefined) {
+    byCampaign = new Map();
+    evictionRegistry.set(client, byCampaign);
+  }
+  let entry = byCampaign.get(unitCampaignId);
+  if (entry === undefined) {
+    entry = { refs: 0, timer: undefined };
+    byCampaign.set(unitCampaignId, entry);
+  }
+  return entry;
+}
+
+function cancelEvictionTimer(entry: EvictionEntry): void {
+  if (entry.timer !== undefined) {
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+  }
+}
+
+function scheduleEviction(
+  client: ReturnType<typeof useApolloClient>,
+  unitCampaignId: string,
+  entry: EvictionEntry,
+): void {
+  cancelEvictionTimer(entry);
+  entry.timer = setTimeout(() => {
+    entry.timer = undefined;
+    if (entry.refs > 0) return;
+    evictionRegistry.get(client)?.delete(unitCampaignId);
+    client.cache.evict({ id: 'ROOT_QUERY', fieldName: 'unitCampaign', args: { unitCampaignId } });
+    client.cache.gc();
+  }, 0);
+}
+
 function useCampaignCacheEviction(client: ReturnType<typeof useApolloClient>, unitCampaignId: string): void {
-  const pendingEvictions = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   useEffect(() => {
-    const evictions = pendingEvictions.current;
-    const existing = evictions.get(unitCampaignId);
-    if (existing !== undefined) {
-      clearTimeout(existing);
-      evictions.delete(unitCampaignId);
-    }
+    const entry = evictionEntryFor(client, unitCampaignId);
+    entry.refs += 1;
+    cancelEvictionTimer(entry);
     return () => {
-      const timer = setTimeout(() => {
-        evictions.delete(unitCampaignId);
-        client.cache.evict({ id: 'ROOT_QUERY', fieldName: 'unitCampaign', args: { unitCampaignId } });
-        client.cache.gc();
-      }, 0);
-      evictions.set(unitCampaignId, timer);
+      entry.refs = Math.max(0, entry.refs - 1);
+      if (entry.refs === 0) scheduleEviction(client, unitCampaignId, entry);
     };
   }, [client, unitCampaignId]);
 }
