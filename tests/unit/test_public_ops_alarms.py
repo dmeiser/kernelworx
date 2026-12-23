@@ -51,7 +51,7 @@ def test_alarms_module_exists_and_owns_every_alarm() -> None:
         assert (ALARMS_DIR / filename).is_file(), f"the alarms module is missing {filename}"
 
     alarms = _alarms_of_type("aws_cloudwatch_metric_alarm")
-    assert len(alarms) == 5, f"expected exactly five alarms, found {[a for a, _ in alarms]}"
+    assert len(alarms) == 6, f"expected exactly six alarms, found {[a for a, _ in alarms]}"
 
     for tf in TOFU_ROOT.rglob("*.tf"):
         if ALARMS_DIR in tf.parents:
@@ -175,7 +175,7 @@ def test_every_alarm_notifies_the_modules_own_ops_topic() -> None:
 
 def test_public_abuse_metric_filters_watch_the_exact_resolver_markers() -> None:
     filters = {label: body for label, body in _alarms_of_type("aws_cloudwatch_log_metric_filter")}
-    assert set(filters) == {"public_token_mismatch", "public_cap_rejected"}
+    assert set(filters) == {"public_token_mismatch", "public_cap_rejected", "invite_redemption_throttle"}
 
     token_filter = filters["public_token_mismatch"]
     assert "PUBLIC_ORDER_TOKEN_MISMATCH" in str(token_filter["pattern"])
@@ -185,10 +185,45 @@ def test_public_abuse_metric_filters_watch_the_exact_resolver_markers() -> None:
     cap_filter = filters["public_cap_rejected"]
     assert "PUBLIC_ORDER_CAP_REJECTED" in str(cap_filter["pattern"])
 
-    for label, body in filters.items():
-        transform = body["metric_transformation"][0]
+    for label in ("public_token_mismatch", "public_cap_rejected"):
+        transform = filters[label]["metric_transformation"][0]
         assert transform["namespace"] == "KernelWorx/PublicOrders"
         assert transform["value"] == "1"
+
+
+def test_invite_redemption_throttle_filter_and_alarm_watch_unit_operations_logs() -> None:
+    filters = {label: body for label, body in _alarms_of_type("aws_cloudwatch_log_metric_filter")}
+    throttle_filter = filters["invite_redemption_throttle"]
+    assert "INVITE_REDEMPTION_THROTTLE" in str(throttle_filter["pattern"])
+    assert "unit_operations_log_group_name" in str(throttle_filter["log_group_name"])
+    transform = throttle_filter["metric_transformation"][0]
+    assert transform["name"] == "InviteRedemptionThrottle"
+    assert transform["namespace"] == "KernelWorx/UnitInvites"
+    assert transform["value"] == "1"
+
+    alarms = {label: body for label, body in _alarms_of_type("aws_cloudwatch_metric_alarm")}
+    alarm = alarms["invite_redemption_throttle"]
+    assert alarm["namespace"] == "KernelWorx/UnitInvites"
+    assert alarm["metric_name"] == "InviteRedemptionThrottle"
+    assert alarm["statistic"] == "Sum"
+    assert alarm["treat_missing_data"] == "notBreaching"
+    assert alarm["comparison_operator"] == "GreaterThanOrEqualToThreshold"
+    assert "invite_redemption_throttle_period_seconds" in str(alarm["period"])
+    assert "aws_sns_topic.ops_alerts" in str(alarm["alarm_actions"])
+
+    defaults = _variable_defaults()
+    assert float(defaults["invite_redemption_throttle_threshold"]) <= 10
+
+    lambda_main = TF_APP / "modules" / "lambda" / "main.tf"
+    lambda_outputs = load_hcl(lambda_main).get("output", [])
+    output_names = {name for entry in lambda_outputs for name in entry}
+    assert "function_log_group_names" in output_names
+
+    for env_main in (DEV_MAIN, PROD_MAIN):
+        module_args = _module_blocks(env_main)["alarms"]
+        assert 'module.lambda.function_log_group_names["unit-operations"]' in str(
+            module_args["unit_operations_log_group_name"]
+        )
 
 
 def test_public_abuse_alarms_use_the_filter_metrics() -> None:

@@ -298,6 +298,7 @@ module "alarms" {
   name_prefix                     = local.name_prefix
   environment                     = var.environment
   appsync_api_id                  = module.appsync.api_id
+  unit_operations_log_group_name  = module.lambda.function_log_group_names["unit-operations"]
   alert_email                     = var.alert_email
   api_key_expiry                  = module.appsync.api_key_expires
   ses_reputation_enabled          = false

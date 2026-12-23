@@ -611,6 +611,22 @@ def _throttle_key(account_id: str, window_start: str) -> str:
     return f"{_THROTTLE_KEY_PREFIX}#{account_id}#WINDOW#{window_start}"
 
 
+_INVITE_REDEMPTION_THROTTLE = "INVITE_REDEMPTION_THROTTLE"
+
+
+def _log_redemption_throttle(
+    *, account_id: str, window_start: str, reason: str, attempts: Optional[int] = None
+) -> None:
+    get_logger(__name__).warning(
+        "Invite redemption throttled",
+        subcode=_INVITE_REDEMPTION_THROTTLE,
+        account_id=account_id,
+        window=window_start,
+        reason=reason,
+        attempts=attempts,
+    )
+
+
 def _record_failed_redemption(account_id: str) -> None:
     window_start, window_epoch = _current_redemption_window()
     throttle_key = _throttle_key(account_id, window_start)
@@ -644,7 +660,14 @@ def _record_failed_redemption(account_id: str) -> None:
         )
     except ClientError as exc:
         raise _attempt_counter_failure(exc) from exc
-    if _counter_attempts(updated) > INVITE_FAILURES_PER_HOUR:
+    attempts = _counter_attempts(updated)
+    if attempts > INVITE_FAILURES_PER_HOUR:
+        _log_redemption_throttle(
+            account_id=account_id,
+            window_start=window_start,
+            reason="failed_attempt_exceeded_limit",
+            attempts=attempts,
+        )
         raise _window_refusal(window_start)
 
 
@@ -654,7 +677,7 @@ def _window_refusal(window_start: str) -> "AppErrorType":
         AppError(
             ErrorCode.RATE_LIMIT_EXCEEDED,
             "Too many failed invite redemptions. Try again later.",
-            details={"subcode": "INVITE_REDEMPTION_THROTTLE", "window": window_start},
+            details={"subcode": _INVITE_REDEMPTION_THROTTLE, "window": window_start},
         ),
     )
 
@@ -669,6 +692,12 @@ def _enforce_redemption_window(account_id: str) -> None:
     )
     attempts = _counter_attempts(response)
     if attempts >= INVITE_FAILURES_PER_HOUR:
+        _log_redemption_throttle(
+            account_id=account_id,
+            window_start=window_start,
+            reason="window_exhausted",
+            attempts=attempts,
+        )
         raise _window_refusal(window_start)
 
 
@@ -788,6 +817,11 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         )
     except AppError as exc:
         if exc.error_code == ErrorCode.CONFLICT and _window_condition_rejected(exc):
+            _log_redemption_throttle(
+                account_id=caller_id,
+                window_start=window_start,
+                reason="window_race_exhausted",
+            )
             raise _window_refusal(window_start) from exc
         raise
     if outcome.replayed:

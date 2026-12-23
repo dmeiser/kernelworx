@@ -20,6 +20,23 @@ variable "appsync_api_id" {
   type        = string
 }
 
+variable "unit_operations_log_group_name" {
+  description = "CloudWatch log group name for the unit-operations Lambda function (source of INVITE_REDEMPTION_THROTTLE warnings)"
+  type        = string
+}
+
+variable "invite_redemption_throttle_period_seconds" {
+  description = "Aggregation window for the INVITE_REDEMPTION_THROTTLE metric-filter alarm"
+  type        = number
+  default     = 300
+}
+
+variable "invite_redemption_throttle_threshold" {
+  description = "Alarm when redeemUnitInvite brute-force throttle rejections reach this count in invite_redemption_throttle_period_seconds"
+  type        = number
+  default     = 5
+}
+
 variable "alert_email" {
   description = "Ops address that receives alarm notifications (the same address the bootstrap cost budgets notify). The SNS email subscription must be confirmed once, out of band, before any notification is delivered."
   type        = string
