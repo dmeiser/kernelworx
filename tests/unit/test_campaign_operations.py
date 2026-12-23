@@ -927,19 +927,50 @@ class TestDeleteOrderAndFulfillments:
         mock_tables.orders.delete_item.assert_not_called()
 
     @pytest.mark.parametrize(
-        "line_items",
+        "qty",
         [
-            [{"productId": "PROD#1", "quantity": 2, "fulfilledQuantity": Decimal("1")}],
-            [{"productId": "PROD#1", "quantity": 2, "fulfilledQuantity": 2}],
-            [{"productId": "PROD#1", "quantity": 2, "fulfilledQuantity": "1"}],
-            [
-                {"productId": "PROD#1", "quantity": 2, "fulfilledQuantity": 0},
-                {"productId": "PROD#2", "quantity": 1, "fulfilledQuantity": Decimal("1")},
-            ],
+            Decimal("1"),
+            Decimal("NaN"),
+            Decimal("Infinity"),
+            2,
+            0.5,
+            float("inf"),
+            float("-inf"),
+            float("nan"),
+            "2",
+            "0.5",
+            "+1",
+            ".5",
+            "5.",
+            "1e2",
+            "1E2",
+            "1e+2",
+            "1e-2",
+            "+0.5E-10",
+            "1e99999",
+            "Infinity",
+            "-Infinity",
+            "NaN",
+            "abc",
+            "1.2.3",
+            "e2",
+            ".e2",
+            "1e",
+            "1e+",
+            "1e-",
+            "1ea",
+            "1e2.3",
+            ".",
+            "+",
+            "-",
         ],
     )
-    def test_refuses_with_conflict_when_any_line_item_is_fulfilled(self, line_items: List[Dict[str, Any]]) -> None:
-        order_item = {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "lineItems": line_items}
+    def test_refuses_with_conflict_when_any_line_item_is_fulfilled_or_invalid(self, qty: Any) -> None:
+        order_item = {
+            "campaignId": "CAMPAIGN#c1",
+            "orderId": "ORDER#1",
+            "lineItems": [{"productId": "PROD#1", "quantity": 2, "fulfilledQuantity": qty}],
+        }
         mock_tables = self._tables(order_item)
         with (
             patch("src.handlers.campaign_operations.tables", mock_tables),
@@ -963,8 +994,21 @@ class TestDeleteOrderAndFulfillments:
                 "not-a-dict",
                 {"productId": "PROD#1", "fulfilledQuantity": None},
                 {"productId": "PROD#2", "fulfilledQuantity": ""},
-                {"productId": "PROD#3", "fulfilledQuantity": True},
-                {"productId": "PROD#4", "fulfilledQuantity": 0},
+                {"productId": "PROD#3", "fulfilledQuantity": "   "},
+                {"productId": "PROD#4", "fulfilledQuantity": True},
+                {"productId": "PROD#5", "fulfilledQuantity": 0},
+                {"productId": "PROD#6", "fulfilledQuantity": -1},
+                {"productId": "PROD#7", "fulfilledQuantity": Decimal("0")},
+                {"productId": "PROD#8", "fulfilledQuantity": 0.0},
+                {"productId": "PROD#9", "fulfilledQuantity": "0"},
+                {"productId": "PROD#10", "fulfilledQuantity": "0.0"},
+                {"productId": "PROD#11", "fulfilledQuantity": "-0"},
+                {"productId": "PROD#12", "fulfilledQuantity": ".0"},
+                {"productId": "PROD#13", "fulfilledQuantity": "0."},
+                {"productId": "PROD#14", "fulfilledQuantity": "0e5"},
+                {"productId": "PROD#15", "fulfilledQuantity": "0E-3"},
+                {"productId": "PROD#16", "fulfilledQuantity": "-1"},
+                {"productId": "PROD#17", "fulfilledQuantity": "-1e2"},
             ],
         }
         mock_tables = self._tables(order_item)

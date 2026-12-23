@@ -1,3 +1,4 @@
+import math
 import time
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Dict, List, NoReturn, Optional, Set, Tuple
@@ -9,12 +10,6 @@ try:  # pragma: no cover
     from utils.appsync_types import get_caller_id
     from utils.auth import require_profile_access
     from utils.dynamodb import batch_get_chunked, get_dynamodb_client, get_required_env, tables
-    from utils.dynamodb_errors import (
-        RETRYABLE_TX_CANCEL_CODES,
-        TOP_LEVEL_TX_CONTENTION_CODES,
-        TRANSIENT_ERROR_CODES,
-        cancellation_codes,
-    )
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_campaign_id
     from utils.logging import get_logger
@@ -26,12 +21,6 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.auth import require_profile_access
     from ..utils.dynamodb import batch_get_chunked, get_dynamodb_client, get_required_env, tables
-    from ..utils.dynamodb_errors import (
-        RETRYABLE_TX_CANCEL_CODES,
-        TOP_LEVEL_TX_CONTENTION_CODES,
-        TRANSIENT_ERROR_CODES,
-        cancellation_codes,
-    )
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_campaign_id
     from ..utils.logging import get_logger
@@ -224,6 +213,53 @@ def _is_non_empty_field(value: Any) -> bool:
     return bool(value)
 
 
+def _string_quantity_blocks_delete(raw: str) -> bool:
+    """Match delete_order_fn.js stringQuantityBlocksDelete; fail closed on invalid strings."""
+    trimmed = raw.strip()
+    if not trimmed:
+        return False
+    negative = trimmed.startswith("-")
+    start = 1 if negative or trimmed.startswith("+") else 0
+    body = trimmed[start:]
+    if not body:
+        return True
+    digits = "0123456789"
+    phase = "mantissa"
+    seen_dot = False
+    seen_mantissa_digit = False
+    seen_non_zero_mantissa = False
+    seen_exp_digit = False
+    for ch in body:
+        if phase == "mantissa":
+            if ch == "." and not seen_dot:
+                seen_dot = True
+            elif ch in ("e", "E"):
+                if not seen_mantissa_digit:
+                    return True
+                phase = "exp_sign"
+            elif ch in digits:
+                seen_mantissa_digit = True
+                if ch != "0":
+                    seen_non_zero_mantissa = True
+            else:
+                return True
+        elif phase == "exp_sign":
+            if ch in ("+", "-"):
+                phase = "exp_digits"
+            elif ch in digits:
+                phase = "exp_digits"
+                seen_exp_digit = True
+            else:
+                return True
+        elif ch in digits:
+            seen_exp_digit = True
+        else:
+            return True
+    if not seen_mantissa_digit or (phase != "mantissa" and not seen_exp_digit):
+        return True
+    return not negative and seen_non_zero_mantissa
+
+
 def _has_fulfilled_line_items(order: Dict[str, Any]) -> bool:
     line_items = order.get("lineItems")
     if not isinstance(line_items, list):
@@ -232,9 +268,18 @@ def _has_fulfilled_line_items(order: Dict[str, Any]) -> bool:
         if not isinstance(line, dict):
             continue
         raw = line.get("fulfilledQuantity")
-        if raw in (None, "") or isinstance(raw, bool):
+        if raw is None or isinstance(raw, bool):
             continue
-        if Decimal(str(raw)) > 0:
+        if isinstance(raw, str):
+            if _string_quantity_blocks_delete(raw):
+                return True
+        elif isinstance(raw, float):
+            if not math.isfinite(raw) or raw > 0:
+                return True
+        elif isinstance(raw, Decimal):
+            if not raw.is_finite() or raw > 0:
+                return True
+        elif isinstance(raw, int) and raw > 0:
             return True
     return False
 

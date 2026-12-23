@@ -11,29 +11,61 @@ function isNonEmptyValue(value) {
     return value ? true : false;
 }
 
-function isPositiveStringNumber(raw) {
+function stringQuantityBlocksDelete(raw) {
     const trimmed = raw.trim();
-    if (trimmed.length === 0 || trimmed.startsWith('-')) {
+    if (trimmed.length === 0) {
         return false;
     }
-    const start = trimmed.startsWith('+') ? 1 : 0;
+    const negative = trimmed.startsWith('-');
+    const start = negative || trimmed.startsWith('+') ? 1 : 0;
+    const body = trimmed.substring(start);
+    if (body.length === 0) {
+        return true;
+    }
     const digits = '0123456789';
+    let phase = 'mantissa';
     let seenDot = false;
-    let seenNonZero = false;
-    for (const ch of trimmed.substring(start)) {
-        if (ch === '.' && !seenDot) {
-            seenDot = true;
+    let seenMantissaDigit = false;
+    let seenNonZeroMantissa = false;
+    let seenExpDigit = false;
+    for (const ch of body) {
+        if (phase === 'mantissa') {
+            if (ch === '.' && !seenDot) {
+                seenDot = true;
+            } else if (ch === 'e' || ch === 'E') {
+                if (!seenMantissaDigit) {
+                    return true;
+                }
+                phase = 'exp_sign';
+            } else {
+                const d = digits.indexOf(ch);
+                if (d === -1) {
+                    return true;
+                }
+                seenMantissaDigit = true;
+                if (d > 0) {
+                    seenNonZeroMantissa = true;
+                }
+            }
+        } else if (phase === 'exp_sign') {
+            if (ch === '+' || ch === '-') {
+                phase = 'exp_digits';
+            } else if (digits.indexOf(ch) !== -1) {
+                phase = 'exp_digits';
+                seenExpDigit = true;
+            } else {
+                return true;
+            }
+        } else if (digits.indexOf(ch) !== -1) {
+            seenExpDigit = true;
         } else {
-            const d = digits.indexOf(ch);
-            if (d === -1) {
-                return false;
-            }
-            if (d > 0) {
-                seenNonZero = true;
-            }
+            return true;
         }
     }
-    return seenNonZero;
+    if (!seenMantissaDigit || (phase !== 'mantissa' && !seenExpDigit)) {
+        return true;
+    }
+    return !negative && seenNonZeroMantissa;
 }
 
 function hasFulfilledLineItems(order) {
@@ -43,10 +75,10 @@ function hasFulfilledLineItems(order) {
     for (const line of order.lineItems) {
         if (line && typeof line === 'object') {
             const qty = line.fulfilledQuantity;
-            if (typeof qty === 'number' && qty > 0) {
+            if (typeof qty === 'number' && (!Number.isFinite(qty) || qty > 0)) {
                 return true;
             }
-            if (typeof qty === 'string' && isPositiveStringNumber(qty)) {
+            if (typeof qty === 'string' && stringQuantityBlocksDelete(qty)) {
                 return true;
             }
         }

@@ -2368,6 +2368,8 @@ def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> lis
             f"unit-campaign={bare(ctx['outsider']['unitCampaignId'])}",
             f"show-and-sell={bare(ctx['outsider']['showAndSellId'])}",
         ]
+    if (ctx.get("order") or {}).get("orderId"):
+        tokens.append(f"order={ctx['order']['orderId']}")
     if ctx.get("membership2"):
         tokens.append(f"campaign={bare(ctx['membership2']['scoutCampaignId'])}")
     if ctx.get("membershipWave"):
@@ -3211,6 +3213,26 @@ def _wave_place_released(casey_token: str, wave_event: str, profile_id: str) -> 
     return "released: the commitment read answers no standing place for that board"
 
 
+def _assert_delete_order_refused(token: str, order_id: str) -> str:
+    raw = api.gql_raw(token, DOCUMENTS["deleteOrder"], {"orderId": order_id})
+    codes = [str(item.get("code") or "") for item in api.error_summaries(raw)]
+    assert "CONFLICT" in codes, f"expected deleteOrder to refuse {order_id} with CONFLICT, got {raw!r}"
+    assert (raw.get("data") or {}).get("deleteOrder") is not True, (
+        f"deleteOrder unexpectedly deleted {order_id}: {raw!r}"
+    )
+    return "refused with CONFLICT (rows retained for table sweep)"
+
+
+def _assert_delete_campaign_refused(token: str, campaign_id: str) -> str:
+    raw = api.gql_raw(token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"], {"campaignId": campaign_id})
+    codes = [str(item.get("code") or "") for item in api.error_summaries(raw)]
+    assert "CONFLICT" in codes, f"expected deleteCampaign to refuse {campaign_id} with CONFLICT, got {raw!r}"
+    assert (raw.get("data") or {}).get("deleteCampaign") is not True, (
+        f"deleteCampaign unexpectedly deleted {campaign_id}: {raw!r}"
+    )
+    return "refused with CONFLICT while Unit-linked Order remains for table sweep"
+
+
 def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
     from tests.e2e import show_sell_stage3_lane as lane3
 
@@ -3454,15 +3476,8 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
     if ctx.get("orderCreated"):
         cleanup_rows.append(
             stage3.run_cleanup_step(
-                "6.3 delete the lane's Order",
-                lambda: (
-                    api.gql(
-                        tokens["morgan"],
-                        DOCUMENTS["deleteOrder"],
-                        {"orderId": str(ctx["order"]["orderId"])},
-                    )
-                    and "deleted"
-                ),
+                "6.3 verify deleteOrder refuses the lane's Order",
+                lambda: _assert_delete_order_refused(tokens["morgan"], str(ctx["order"]["orderId"])),
             )
         )
     if ctx.get("paymentMethodId"):
@@ -4481,11 +4496,8 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
     if ctx.get("blakeOrder"):
         cleanup.append(
             stage3.run_cleanup_step(
-                "6.3.2 delete the collaborator Order",
-                lambda: (
-                    api.gql(tokens["morgan"], DOCUMENTS["deleteOrder"], {"orderId": str(ctx["blakeOrder"]["orderId"])})
-                    and "deleted"
-                ),
+                "6.3.2 verify deleteOrder refuses the collaborator Order",
+                lambda: _assert_delete_order_refused(tokens["morgan"], str(ctx["blakeOrder"]["orderId"])),
             )
         )
     for acceptance, profile_id, account in (
@@ -4531,23 +4543,32 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
             )
         )
     if blake:
-        cleanup.append(
-            stage3.run_cleanup_step(
-                "6.3.2 delete the second Scout Campaign",
-                lambda: (
-                    api.gql(
-                        tokens["morgan"],
-                        stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"],
-                        {"campaignId": blake},
-                    )
-                    and "deleted"
-                ),
+        if ctx.get("blakeOrder"):
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.3.2 verify deleteCampaign refuses the second Scout Campaign while collaborator Order stands",
+                    lambda: _assert_delete_campaign_refused(tokens["morgan"], blake),
+                )
             )
-        )
+        else:
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.3.2 delete the second Scout Campaign",
+                    lambda: (
+                        api.gql(
+                            tokens["morgan"],
+                            stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"],
+                            {"campaignId": blake},
+                        )
+                        and "deleted"
+                    ),
+                )
+            )
     cleanup.extend(lane3.teardown(tokens["alex"], tokens["morgan"], ctx["lane"], ctx.get("progress") or {}))
     tokens_for_sweep = (
         sweep_tokens(ctx["lane"], ctx.get("progress") or {})
         + extra_sweep_tokens(ctx, tokens)
+        + ([f"order={ctx['blakeOrder']['orderId']}"] if ctx.get("blakeOrder") else [])
         + [
             f"idem={stage3.idempotency_key_for(op, data_id, step)}"
             for op, step in (

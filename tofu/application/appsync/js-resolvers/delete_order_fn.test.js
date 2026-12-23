@@ -157,40 +157,74 @@ describe('delete_order_fn request: refuses Unit-linked and fulfilled orders', ()
         }
     });
 
-    it('refuses with CONFLICT when any line item has fulfilledQuantity > 0', () => {
-        for (const lineItems of [
-            [{ productId: 'PROD#1', quantity: 2, fulfilledQuantity: 1 }],
-            [{ productId: 'PROD#1', quantity: 2, fulfilledQuantity: '2' }],
-            [{ productId: 'PROD#1', quantity: 2, fulfilledQuantity: '0.5' }],
-            [{ productId: 'PROD#1', quantity: 2, fulfilledQuantity: '+1' }],
-            [{ productId: 'PROD#1', quantity: 2, fulfilledQuantity: 0 }, { productId: 'PROD#2', quantity: 1, fulfilledQuantity: 1 }]
+    it('refuses with CONFLICT when any line item has positive, non-finite, or malformed fulfilledQuantity', () => {
+        for (const qty of [
+            1,
+            Infinity,
+            -Infinity,
+            NaN,
+            '2',
+            '0.5',
+            '+1',
+            '.5',
+            '5.',
+            '1e2',
+            '1E2',
+            '1e+2',
+            '1e-2',
+            '+0.5E-10',
+            '1e99999',
+            'Infinity',
+            '-Infinity',
+            'NaN',
+            'abc',
+            '1.2.3',
+            'e2',
+            '.e2',
+            '1e',
+            '1e+',
+            '1e-',
+            '1ea',
+            '1e2.3',
+            '.',
+            '+',
+            '-',
         ]) {
             const ctx = ctxFor({
-                order: Object.assign({}, ORDER, { lineItems }),
+                order: Object.assign({}, ORDER, {
+                    lineItems: [{ productId: 'PROD#1', quantity: 2, fulfilledQuantity: qty }]
+                }),
                 fulfillmentKeys: [],
                 fulfillmentSweepIncomplete: false
             });
             assert.throws(
                 () => request(ctx),
-                /CONFLICT: Orders with fulfilled line items cannot be hard-deleted; nothing was deleted/
+                /CONFLICT: Orders with fulfilled line items cannot be hard-deleted; nothing was deleted/,
+                `expected CONFLICT for fulfilledQuantity=${String(qty)}`
             );
             assert.strictEqual(ctx.stash.totalsDelta, undefined);
         }
     });
 
-    it('allows deletion when line items are malformed or have non-positive fulfilledQuantity', () => {
+    it('allows deletion when line items are malformed or have blank/non-positive numeric fulfilledQuantity', () => {
         const ctx = ctxFor({
             order: Object.assign({}, ORDER, {
                 lineItems: [
                     null,
                     { productId: 'PROD#1', quantity: 2, fulfilledQuantity: 0 },
                     { productId: 'PROD#2', quantity: 1 },
-                    { productId: 'PROD#3', quantity: 1, fulfilledQuantity: '0' },
-                    { productId: 'PROD#4', quantity: 1, fulfilledQuantity: '0.0' },
-                    { productId: 'PROD#5', quantity: 1, fulfilledQuantity: '-1' },
-                    { productId: 'PROD#6', quantity: 1, fulfilledQuantity: '   ' },
-                    { productId: 'PROD#7', quantity: 1, fulfilledQuantity: 'abc' },
-                    { productId: 'PROD#8', quantity: 1, fulfilledQuantity: '1.2.3' }
+                    { productId: 'PROD#3', quantity: 1, fulfilledQuantity: '' },
+                    { productId: 'PROD#4', quantity: 1, fulfilledQuantity: '   ' },
+                    { productId: 'PROD#5', quantity: 1, fulfilledQuantity: '0' },
+                    { productId: 'PROD#6', quantity: 1, fulfilledQuantity: '0.0' },
+                    { productId: 'PROD#7', quantity: 1, fulfilledQuantity: '-0' },
+                    { productId: 'PROD#8', quantity: 1, fulfilledQuantity: '.0' },
+                    { productId: 'PROD#9', quantity: 1, fulfilledQuantity: '0.' },
+                    { productId: 'PROD#10', quantity: 1, fulfilledQuantity: '0e5' },
+                    { productId: 'PROD#11', quantity: 1, fulfilledQuantity: '0E-3' },
+                    { productId: 'PROD#12', quantity: 1, fulfilledQuantity: '-1' },
+                    { productId: 'PROD#13', quantity: 1, fulfilledQuantity: '-1e2' },
+                    { productId: 'PROD#14', quantity: 1, fulfilledQuantity: -1 }
                 ]
             }),
             fulfillmentKeys: [],
