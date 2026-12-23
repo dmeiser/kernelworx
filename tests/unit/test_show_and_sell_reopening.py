@@ -2706,7 +2706,7 @@ def test_confirmed_work_moved_while_the_approval_was_planned_cancels_it_too(
     assert int(_stored_signup_minutes(world, A_SCOUT)) == 200, "the confirmation that won the race is the answer"
 
 
-def test_refinalize_loads_sections_and_signups_once_and_returns_post_commit_positions(
+def test_re_finalize_loads_sections_and_signups_once_and_returns_post_commit_positions(
     world: Dict[str, Any], monkeypatch: Any
 ) -> None:
     from src.handlers.inventory_operations import _position_payload
@@ -2746,7 +2746,7 @@ def test_refinalize_loads_sections_and_signups_once_and_returns_post_commit_posi
             world,
             returns=[_return(actual=1, reason="found box")],
             cash=_cash(6000),
-            key="refinalize-perf",
+            key="re-finalize-perf",
         )
     )
     assert section_calls == 1

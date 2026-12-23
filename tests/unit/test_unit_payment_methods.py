@@ -504,18 +504,17 @@ def _plant_active_methods(units_table: Any, count: int) -> None:
 
 
 def _twin_commits_in_the_write_window(monkeypatch: pytest.MonkeyPatch, twin: Callable[[], Any]) -> None:
-    real_load = IdempotentMutationRunner.load_marker
-    state = {"calls": 0, "done": False}
+    real_execute = IdempotentMutationRunner.execute
+    state = {"done": False}
 
-    def load_marker(self: Any, keys: Any) -> Any:
-        state["calls"] += 1
-        if state["calls"] == 2 and not state["done"]:
+    def execute(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if not state["done"]:
             state["done"] = True
             committed = twin()
             assert not isinstance(committed, dict) or "__isError" not in committed, committed
-        return real_load(self, keys)
+        return real_execute(self, *args, **kwargs)
 
-    monkeypatch.setattr(IdempotentMutationRunner, "load_marker", load_marker)
+    monkeypatch.setattr(IdempotentMutationRunner, "execute", execute)
 
 
 def test_two_creates_competing_for_the_last_slot_settle_on_the_counter(units_table: Any, monkeypatch: Any) -> None:

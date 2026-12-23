@@ -1140,7 +1140,7 @@ class TestErrorClassification:
             runner.load_marker(_keys())
         assert exc.value.error_code == ErrorCode.RESOURCE_BUSY
 
-    def test_prechecked_execute_skips_upfront_marker_read_but_replays_on_race(self) -> None:
+    def test_skip_replay_execute_skips_upfront_marker_read_but_replays_on_race(self) -> None:
         with mock_aws():
             client = _client()
             spy = MagicMock(wraps=client)
@@ -1154,7 +1154,7 @@ class TestErrorClassification:
                 operation="createUnit",
                 fingerprint=fingerprint,
                 result_id="UNIT#u-1",
-                prechecked=True,
+                skip_replay=True,
             )
             assert first == MutationOutcome(replayed=False, result_id="UNIT#u-1")
             assert spy.get_item.call_count == 0
@@ -1168,7 +1168,7 @@ class TestErrorClassification:
                 fingerprint=fingerprint,
                 result_id="UNIT#u-1",
                 load_result=lambda stored: f"replayed:{stored}",
-                prechecked=True,
+                skip_replay=True,
             )
             assert replayed == MutationOutcome(replayed=True, result="replayed:UNIT#u-1")
             assert spy.get_item.call_count == 1

@@ -357,7 +357,7 @@ def _create_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         result_id=event_id,
         load_result=_load_event_answer,
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -485,7 +485,7 @@ def _update_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         result_id=event_id,
         load_result=_load_event_answer,
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -675,7 +675,7 @@ def _cancel_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         result_id=event_id,
         load_result=_cancellation_answer,
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1044,7 +1044,7 @@ def _assign_show_and_sell_inventory(event: Dict[str, Any], caller_id: str) -> Di
         result_id=event_id,
         load_result=_load_assignment_answer,
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1420,7 +1420,7 @@ def _upsert_show_and_sell_slot(event: Dict[str, Any], caller_id: str) -> Dict[st
         result_id=slot_id,
         load_result=lambda stored: _load_slot_answer(event_id, stored),
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1509,7 +1509,7 @@ def _delete_show_and_sell_slot(event: Dict[str, Any], caller_id: str) -> bool:
         result_id=slot_id,
         load_result=lambda stored: True,
         result_payload=lambda: True,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return bool(outcome.result)
@@ -1807,7 +1807,7 @@ def _signup_scout_for_show_and_sell_slot(event: Dict[str, Any], caller_id: str) 
         result_id=slot_id,
         load_result=lambda stored: _load_signup_answer(event_id, slot_id, profile_id),
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -1929,7 +1929,7 @@ def _cancel_show_and_sell_signup(event: Dict[str, Any], caller_id: str) -> Dict[
         result_id=slot_id,
         load_result=lambda stored: _load_signup_answer(event_id, slot_id, profile_id),
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -2150,7 +2150,7 @@ def _confirm_show_and_sell_work(event: Dict[str, Any], caller_id: str) -> Dict[s
         result_id=event_id,
         load_result=lambda stored: _work_answer(event_id, rows, answer_event_row),
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -2502,7 +2502,7 @@ def _update_rounding_draft(event: Dict[str, Any], caller_id: str) -> Dict[str, A
         result_id=event_id,
         load_result=_rounding_draft_answer,
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -4031,7 +4031,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         result_id=result_id,
         load_result=_load_finalization_answer,
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return _enrich_replayed_answer(dict(outcome.result))
@@ -4202,7 +4202,7 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         result_id=result_id,
         load_result=_load_reopen_answer,
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return _enrich_replayed_answer(dict(outcome.result))
@@ -5172,7 +5172,7 @@ def _create_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[st
         result_id=f"{event_id}:{sale_id}",
         load_result=_load_sale_answer,
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -5312,7 +5312,7 @@ def _correct_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[s
         result_id=f"{event_id}:{sale_id}",
         load_result=_load_sale_answer,
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -5424,7 +5424,7 @@ def _void_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[str,
         result_id=f"{event_id}:{sale_id}",
         load_result=_load_sale_answer,
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -5658,7 +5658,7 @@ def _set_we_owe_reservation(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         result_id=f"{event_id}:{we_owe_id}",
         load_result=_reservation_answer,
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)
@@ -5794,7 +5794,7 @@ def _fulfill_we_owe(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         result_id=result_id,
         load_result=_fulfill_answer,
         result_payload=build_result,
-        prechecked=True,
+        skip_replay=True,
     )
     if outcome.replayed:
         return dict(outcome.result)

@@ -536,9 +536,9 @@ class IdempotentMutationRunner:
         load_result: Optional[Callable[[str], Any]] = None,
         result_payload: Optional[Callable[[], Any]] = None,
         backfill_marker: bool = True,
-        prechecked: bool = False,
+        skip_replay: bool = False,
     ) -> MutationOutcome:
-        if not prechecked:
+        if not skip_replay:
             handled, replayed = self.replay_or_reject(keys, fingerprint, operation=operation, load_result=load_result)
             if handled:
                 return MutationOutcome(replayed=True, result=replayed)
