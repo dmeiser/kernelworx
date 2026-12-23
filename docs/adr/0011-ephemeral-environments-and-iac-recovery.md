@@ -5,7 +5,7 @@
 
 ## Context
 
-Pull requests deploy isolated ephemeral stacks (`pr-<n>`), which can leave stale Terraform locks, missing state objects, non-empty S3 buckets, or drifted integration-test `.env` files if CI runners cancel or crash mid-run.
+When enabled, ephemeral PR stacks (`pr-<n>`)—or manual runs of `scripts/ephemeral-env.sh`—can leave stale Terraform locks, missing state objects, non-empty S3 buckets, or drifted integration-test `.env` files if CI runners cancel or crash mid-run.
 
 ## Decision
 

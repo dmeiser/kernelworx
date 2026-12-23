@@ -1340,9 +1340,15 @@ class TestWorkflowDispatchSurface:
         if "pull_request" not in triggers:
             assert "schedule" in triggers
             assert "deploys same-repo PRs" not in adr
+            assert "Pull requests deploy isolated ephemeral stacks" not in adr
             assert "WORK-76" in adr
             assert re.search(r"per-PR (?:ephemeral )?(?:provisioning|deployment)s?[^\n.]*disabled", adr, re.IGNORECASE)
             assert re.search(r"nightly `sweep`[^\n.]*active", adr, re.IGNORECASE)
+            assert re.search(r"restoring the `pull_request` block", adr, re.IGNORECASE)
+        else:
+            assert not re.search(
+                r"per-PR (?:ephemeral )?(?:provisioning|deployment)s?[^\n.]*disabled", adr, re.IGNORECASE
+            )
 
     def test_sweep_job_has_ephemeral_environment(self, repo_root: Path) -> None:
         workflow = self._load_workflow(repo_root)
