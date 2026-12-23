@@ -129,7 +129,7 @@ export type GqlAdminOrderLineFact = {
   fulfilledQuantity: Scalars['Int']['output'];
   /** Serialization version for fulfilling and reversing this Order's lines. Defaults to 0 when unset. */
   fulfillmentVersion: Scalars['Int']['output'];
-  /** The stable line identity. Empty when no stable line identity is recorded. */
+  /** The stable line identity. Absent when no stable line identity is recorded. */
   lineItemId?: Maybe<Scalars['ID']['output']>;
   /** The Order's business moment. */
   orderDate: Scalars['AWSDateTime']['output'];
@@ -1158,9 +1158,9 @@ export type GqlJoinUnitCampaignInput = {
 /** A single product line within an order. */
 export type GqlLineItem = {
   __typename?: 'LineItem';
-  /** How much of this line has been fulfilled, from Kernel stock, Scout custody, or an external Council. It never exceeds quantity and defaults to 0 when unset. */
+  /** How much of this line has been fulfilled, from Kernel stock, Scout custody, or an external Council. It never exceeds quantity; null when no fulfillment quantity was recorded. */
   fulfilledQuantity?: Maybe<Scalars['Int']['output']>;
-  /** Stable identity of this line inside its Order. Assigned when the Order is written and never rewritten, so a fulfillment can name the line it belongs to even after a later edit re-orders the list. Empty when the line has no recorded stable identity. */
+  /** Stable identity of this line inside its Order. Assigned when the Order is written and never rewritten, so a fulfillment can name the line it belongs to even after a later edit re-orders the list. Absent when the line has no recorded stable identity. */
   lineItemId?: Maybe<Scalars['ID']['output']>;
   /** The product's unit price captured from the catalog at order time. */
   pricePerUnit: Scalars['Float']['output'];
@@ -1782,7 +1782,7 @@ export type GqlOrder = {
   customerName: Scalars['String']['output'];
   /** The customer's phone number, if provided. */
   customerPhone?: Maybe<Scalars['String']['output']>;
-  /** Serialization version for fulfillment and reversal of this order's lines. Every fulfillment and every reversal increments it, including an external-Council change that touches no inventory version. Defaults to 0 when unset. */
+  /** Serialization version for fulfillment and reversal of this order's lines. Every fulfillment and every reversal increments it, including an external-Council change that touches no inventory version. Null when no fulfillment version was recorded. */
   fulfillmentVersion?: Maybe<Scalars['Int']['output']>;
   /** The fulfillment and reversal history of this order's lines, in the participant-safe projection: no actor account, no inventory movement id, no other administrative audit. Paginated so a participant can reach her own whole history herself - no admin-only surface is needed to see what was omitted. A Unit Admin reads the full audit through `orderFulfillments`. */
   fulfillments: GqlParticipantOrderFulfillmentConnection;
@@ -1980,7 +1980,7 @@ export type GqlParticipantOrderLineFact = {
   fulfilledQuantity: Scalars['Int']['output'];
   /** Serialization version for fulfilling and reversing this Order's lines. Defaults to 0 when unset. */
   fulfillmentVersion: Scalars['Int']['output'];
-  /** The stable line identity. Empty when no stable line identity is recorded. */
+  /** The stable line identity. Absent when no stable line identity is recorded. */
   lineItemId?: Maybe<Scalars['ID']['output']>;
   /** The Order's business moment. */
   orderDate: Scalars['AWSDateTime']['output'];
@@ -2176,16 +2176,27 @@ export type GqlProfileInvite = {
 
 /** Input for publicCreateOrder, submitted anonymously from the public order page. Input types carry no auth directive: AppSync field-level authorization does not govern inputs. */
 export type GqlPublicCreateOrderInput = {
+  /** Must be true; the order is refused otherwise. */
   acknowledgementsAccepted: Scalars['Boolean']['input'];
+  /** The buyer's address; all four fields are required when provided. Either phone or address is required. */
   address?: InputMaybe<GqlAddressInput>;
+  /** The campaign's ID in bare (unprefixed) form. */
   campaignId: Scalars['ID']['input'];
+  /** The buyer's email address. */
   email?: InputMaybe<Scalars['AWSEmail']['input']>;
+  /** The buyer's first name (up to 100 characters). */
   firstName: Scalars['String']['input'];
+  /** The buyer's last name (up to 100 characters). */
   lastName: Scalars['String']['input'];
+  /** The line items to order (1-20 items, each with quantity 1-999). */
   lineItems: Array<GqlLineItemInput>;
+  /** Free-text notes about the order (up to 500 characters). */
   notes?: InputMaybe<Scalars['String']['input']>;
+  /** The payment method name; must be on the campaign's public allowlist. */
   paymentMethod: Scalars['String']['input'];
+  /** The buyer's phone number (US 10-digit format). Either phone or address is required. */
   phone?: InputMaybe<Scalars['String']['input']>;
+  /** The campaign's rotatable public share token. */
   token: Scalars['String']['input'];
 };
 
@@ -2271,6 +2282,7 @@ export type GqlPublicOrderSettings = {
   campaignName: Scalars['String']['output'];
   campaignState: GqlCampaignState;
   enabled: Scalars['Boolean']['output'];
+  /** Lifetime count of public orders placed on this campaign, including orders that were later deleted; counts against the campaign's public order cap. */
   publicOrderCount?: Maybe<Scalars['Int']['output']>;
   shareToken?: Maybe<Scalars['String']['output']>;
 };
@@ -2442,7 +2454,7 @@ export type GqlQuery = {
   unitScoutCampaignOrders: GqlUnitOrderConnection;
   /** One We Owe obligation with its full fulfillment history: the quantities each source covered, the inventory movement a kernel fulfillment consumed, and the versions a follow-up write conditions on. `NOT_FOUND` for another Unit's obligation or an unknown id. Unit Admin only. */
   weOweObligation: GqlWeOweObligationDetail;
-  /** One Unit Campaign's We Owe obligations, open obligations first then newest first: filter by event, product, or state. Only OPEN and CLOSED are filterable, because obligations have no due date, aging, or assignee, so those cannot be filtered on. Buyer-name filters match the snapshot the obligation carries, exactly or by prefix. Unit Admin only. */
+  /** One Unit Campaign's We Owe obligations, open obligations first then newest first: filter by event, product, or state. `status` filters by `OPEN` or `CLOSED`. Obligations have no due date, aging, or assignee fields to filter on. Buyer-name filters match the snapshot the obligation carries, exactly or by prefix. Unit Admin only. */
   weOweObligations: GqlWeOweObligationConnection;
 };
 

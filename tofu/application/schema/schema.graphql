@@ -307,7 +307,7 @@ type Order {
   unitId: ID
   """The Unit Campaign the campaign was joined to when this order was created; null for an independent campaign. Captured immutably at order creation."""
   unitCampaignId: ID
-  """Serialization version for fulfillment and reversal of this order's lines. Every fulfillment and every reversal increments it, including an external-Council change that touches no inventory version. Defaults to 0 when unset."""
+  """Serialization version for fulfillment and reversal of this order's lines. Every fulfillment and every reversal increments it, including an external-Council change that touches no inventory version. Null when no fulfillment version was recorded."""
   fulfillmentVersion: Int
   """The fulfillment and reversal history of this order's lines, in the participant-safe projection: no actor account, no inventory movement id, no other administrative audit. Paginated so a participant can reach her own whole history herself - no admin-only surface is needed to see what was omitted. A Unit Admin reads the full audit through `orderFulfillments`."""
   fulfillments(
@@ -344,9 +344,9 @@ type LineItem {
   pricePerUnit: Float!
   """quantity times pricePerUnit."""
   subtotal: Float!
-  """Stable identity of this line inside its Order. Assigned when the Order is written and never rewritten, so a fulfillment can name the line it belongs to even after a later edit re-orders the list. Empty when the line has no recorded stable identity."""
+  """Stable identity of this line inside its Order. Assigned when the Order is written and never rewritten, so a fulfillment can name the line it belongs to even after a later edit re-orders the list. Absent when the line has no recorded stable identity."""
   lineItemId: ID
-  """How much of this line has been fulfilled, from Kernel stock, Scout custody, or an external Council. It never exceeds quantity and defaults to 0 when unset."""
+  """How much of this line has been fulfilled, from Kernel stock, Scout custody, or an external Council. It never exceeds quantity; null when no fulfillment quantity was recorded."""
   fulfilledQuantity: Int
 }
 
@@ -524,6 +524,7 @@ type PublicOrderSettings {
   campaignState: CampaignState!
   allowedPaymentMethods: [String!]!
   shareToken: String
+  """Lifetime count of public orders placed on this campaign, including orders that were later deleted; counts against the campaign's public order cap."""
   publicOrderCount: Int
   acknowledgedAt: AWSDateTime
   ackVersion: Int
@@ -905,16 +906,27 @@ input UpdateCampaignPublicOrderSettingsInput {
 
 """Input for publicCreateOrder, submitted anonymously from the public order page. Input types carry no auth directive: AppSync field-level authorization does not govern inputs."""
 input PublicCreateOrderInput {
+  """The campaign's ID in bare (unprefixed) form."""
   campaignId: ID!
+  """The campaign's rotatable public share token."""
   token: String!
+  """Must be true; the order is refused otherwise."""
   acknowledgementsAccepted: Boolean!
+  """The buyer's first name (up to 100 characters)."""
   firstName: String!
+  """The buyer's last name (up to 100 characters)."""
   lastName: String!
+  """The buyer's phone number (US 10-digit format). Either phone or address is required."""
   phone: String
+  """The buyer's address; all four fields are required when provided. Either phone or address is required."""
   address: AddressInput
+  """The buyer's email address."""
   email: AWSEmail
+  """The payment method name; must be on the campaign's public allowlist."""
   paymentMethod: String!
+  """The line items to order (1-20 items, each with quantity 1-999)."""
   lineItems: [LineItemInput!]!
+  """Free-text notes about the order (up to 500 characters)."""
   notes: String
 }
 
@@ -2793,7 +2805,7 @@ type AdminOrderLineFact {
   productId: ID!
   """The product's display name as the Order captured it."""
   productName: String!
-  """The stable line identity. Empty when no stable line identity is recorded."""
+  """The stable line identity. Absent when no stable line identity is recorded."""
   lineItemId: ID
   """Units ordered on this line."""
   quantity: Int!
@@ -2837,7 +2849,7 @@ type ParticipantOrderLineFact {
   productId: ID!
   """The product's display name as the Order captured it."""
   productName: String!
-  """The stable line identity. Empty when no stable line identity is recorded."""
+  """The stable line identity. Absent when no stable line identity is recorded."""
   lineItemId: ID
   """Units ordered on this line."""
   quantity: Int!
@@ -3062,7 +3074,7 @@ type Query {
     """The obligation ID."""
     weOweId: ID!
   ): WeOweObligationDetail!
-  """One Unit Campaign's We Owe obligations, open obligations first then newest first: filter by event, product, or state. Only OPEN and CLOSED are filterable, because obligations have no due date, aging, or assignee, so those cannot be filtered on. Buyer-name filters match the snapshot the obligation carries, exactly or by prefix. Unit Admin only."""
+  """One Unit Campaign's We Owe obligations, open obligations first then newest first: filter by event, product, or state. `status` filters by `OPEN` or `CLOSED`. Obligations have no due date, aging, or assignee fields to filter on. Buyer-name filters match the snapshot the obligation carries, exactly or by prefix. Unit Admin only."""
   weOweObligations(
     """The Unit Campaign whose obligations are being read."""
     unitCampaignId: ID!
