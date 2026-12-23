@@ -145,6 +145,7 @@ else:  # pragma: no cover
 
 
 if TYPE_CHECKING:  # pragma: no cover
+    from ..utils.dynamodb_errors import is_condition_check_failed_at, is_transient_client_error
     from ..utils.errors import AppError as AppErrorType
     from ..utils.handlers import lambda_handler as with_error_handling
 else:  # pragma: no cover
@@ -152,6 +153,10 @@ else:  # pragma: no cover
         from utils.handlers import lambda_handler as with_error_handling
     except ModuleNotFoundError:
         from ..utils.handlers import lambda_handler as with_error_handling
+    try:
+        from utils.dynamodb_errors import is_condition_check_failed_at, is_transient_client_error
+    except ModuleNotFoundError:
+        from ..utils.dynamodb_errors import is_condition_check_failed_at, is_transient_client_error
 
 CREATE_UNIT_FIELD = "createUnit"
 
@@ -719,25 +724,11 @@ _WINDOW_CHECK_ACTION_INDEX = 1
 
 
 def _condition_check_rejected(exc: "AppErrorType", action_index: int) -> bool:
-    cause = exc.__cause__
-    if not isinstance(cause, ClientError):
-        return False
-    if cause.response.get("Error", {}).get("Code") != "TransactionCanceledException":
-        return False
-    reasons = cause.response.get("CancellationReasons") or []
-    if not isinstance(reasons, list) or len(reasons) <= action_index:
-        return False
-    reason = reasons[action_index]
-    return isinstance(reason, Mapping) and reason.get("Code") == "ConditionalCheckFailed"
+    return is_condition_check_failed_at(exc, action_index)
 
 
 def _window_condition_rejected(exc: "AppErrorType") -> bool:
     return _condition_check_rejected(exc, _WINDOW_CHECK_ACTION_INDEX)
-
-
-_RETRYABLE_COUNTER_ERRORS: frozenset[str] = frozenset(
-    {"ProvisionedThroughputExceededException", "ThrottlingException", "TooManyRequestsException"}
-)
 
 
 def _counter_attempts(updated: Mapping[str, Any]) -> int:
@@ -750,8 +741,7 @@ def _counter_attempts(updated: Mapping[str, Any]) -> int:
 
 
 def _attempt_counter_failure(exc: ClientError) -> "AppErrorType":
-    code = str(exc.response.get("Error", {}).get("Code", ""))
-    if code in _RETRYABLE_COUNTER_ERRORS:
+    if is_transient_client_error(exc):
         return cast(
             "AppErrorType", AppError(ErrorCode.RESOURCE_BUSY, "The invite attempt counter is busy. Try again shortly.")
         )

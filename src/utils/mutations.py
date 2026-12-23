@@ -12,7 +12,16 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, cast
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .dynamodb import get_dynamodb_client, is_transient_client_error
+from .dynamodb import get_dynamodb_client
+from .dynamodb_errors import PER_ITEM_CONTENTION_CODES as PER_ITEM_CONTENTION_CODES
+from .dynamodb_errors import PER_ITEM_THROTTLE_CODES as PER_ITEM_THROTTLE_CODES
+from .dynamodb_errors import (
+    RETRYABLE_TX_CANCEL_CODES,
+    TOP_LEVEL_TX_CONTENTION_CODES,
+    cancellation_codes,
+    cancellation_reasons,
+    is_transient_client_error,
+)
 from .errors import AppError, ErrorCode
 from .logging import get_logger
 
@@ -22,10 +31,6 @@ if TYPE_CHECKING:  # pragma: no cover
 logger = get_logger(__name__)
 
 MAX_TRANSACTION_ACTIONS: int = 90
-
-PER_ITEM_THROTTLE_CODES: frozenset[str] = frozenset({"ThrottlingError", "ProvisionedThroughputExceeded"})
-
-PER_ITEM_CONTENTION_CODES: frozenset[str] = frozenset({"TransactionConflict"})
 
 _PK_MAX_BYTES = 1024
 
@@ -281,9 +286,7 @@ def _get_client() -> "DynamoDBClient":
 
 
 def _contention_or_conflict_batch_error(exc: ClientError, operation: str) -> AppError:
-    retryable_reasons = [
-        c for c in _cancellation_summary(exc) if c in PER_ITEM_THROTTLE_CODES or c in PER_ITEM_CONTENTION_CODES
-    ]
+    retryable_reasons = [c for c in cancellation_codes(exc) if c in RETRYABLE_TX_CANCEL_CODES]
     if retryable_reasons:
         logger.warning(
             "Transaction cancelled by retryable contention",
@@ -294,7 +297,7 @@ def _contention_or_conflict_batch_error(exc: ClientError, operation: str) -> App
     logger.warning(
         "Transaction cancelled",
         operation=operation,
-        cancellation_reasons=_cancellation_summary(exc),
+        cancellation_reasons=cancellation_codes(exc),
     )
     return AppError(ErrorCode.CONFLICT, "The resource changed underneath this request. Re-read and try again.")
 
@@ -320,7 +323,7 @@ def _oversize_or_duplicate_error(exc: ClientError, operation: str) -> AppError:
 
 
 def _is_top_level_contention(exc: ClientError, code: str) -> bool:
-    return code in ("TransactionInProgressException", "TransactionConflictException") or is_transient_client_error(exc)
+    return code in TOP_LEVEL_TX_CONTENTION_CODES or is_transient_client_error(exc)
 
 
 def classify_transaction_error(exc: BaseException, *, operation: str) -> AppError:
@@ -353,17 +356,6 @@ def _is_oversize_or_duplicate_transaction(exc: ClientError) -> bool:
     return any(marker in message for marker in _OVERSIZE_OR_DUPLICATE_MARKERS)
 
 
-def _cancellation_reasons(exc: ClientError) -> list[dict[str, Any]]:
-    raw = exc.response.get("CancellationReasons") or []
-    if not isinstance(raw, list):
-        return []
-    return [cast("dict[str, Any]", entry) for entry in raw if isinstance(entry, dict)]
-
-
-def _cancellation_summary(exc: ClientError) -> list[str]:
-    return [str(reason.get("Code", "UNKNOWN")) for reason in _cancellation_reasons(exc)]
-
-
 def _is_marker_put(action: Mapping[str, Any], keys: MarkerKeys) -> bool:
     put = action.get("Put")
     if not isinstance(put, dict):
@@ -385,7 +377,7 @@ def _is_marker_condition_rejection(exc: BaseException) -> bool:
         return False
     if exc.response.get("Error", {}).get("Code") != "TransactionCanceledException":
         return False
-    for reason in _cancellation_reasons(exc):
+    for reason in cancellation_reasons(exc):
         item = reason.get("Item")
         if not isinstance(item, dict):
             continue

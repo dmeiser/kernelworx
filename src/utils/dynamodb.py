@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, cast
 import boto3
 from botocore.exceptions import ClientError
 
+from .dynamodb_errors import TRANSIENT_ERROR_CODES as TRANSIENT_ERROR_CODES
+from .dynamodb_errors import is_transient_client_error as is_transient_client_error
 from .errors import AppError, ErrorCode
 from .logging import get_logger
 from .pagination import BASE_BACKOFF_SECONDS, MAX_RETRY_ATTEMPTS
@@ -20,23 +22,6 @@ EMAIL_SEARCH_KEY = "EMAIL"
 _logger = get_logger(__name__)
 
 BATCH_GET_CHUNK_SIZE: int = 100
-
-_THROTTLING_ERROR_CODES = frozenset(
-    {
-        "ProvisionedThroughputExceededException",
-        "ThrottlingException",
-        "TooManyRequestsException",
-        "RequestLimitExceeded",
-    }
-)
-
-TRANSIENT_ERROR_CODES = frozenset(
-    {"ProvisionedThroughputExceededException", "ThrottlingException", "TooManyRequestsException"}
-)
-
-
-def is_transient_client_error(error: ClientError) -> bool:
-    return error.response.get("Error", {}).get("Code", "") in TRANSIENT_ERROR_CODES
 
 
 _table_overrides: dict[str, Optional["Table"]] = {}
@@ -91,7 +76,7 @@ def _batch_get_attempt(
         response: Any = get_dynamodb_resource().batch_get_item(RequestItems=cast(Any, {table_name: key_spec}))
     except ClientError as exc:
         error_code = exc.response.get("Error", {}).get("Code", "")
-        if error_code in _THROTTLING_ERROR_CODES:
+        if error_code in TRANSIENT_ERROR_CODES:
             log.warning("BatchGetItem throttled", error=str(exc), error_code=error_code, table_name=table_name)
             raise AppError(ErrorCode.RESOURCE_BUSY, "Temporarily unable to load data. Please retry.") from exc
         log.error("BatchGetItem failed", error=str(exc), error_code=error_code, table_name=table_name)

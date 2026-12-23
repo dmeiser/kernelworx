@@ -9,6 +9,7 @@ from botocore.exceptions import ClientError
 if TYPE_CHECKING:  # pragma: no cover
     from mypy_boto3_dynamodb.service_resource import Table
 
+from .dynamodb_errors import is_transient_client_error
 from .errors import AppError, ErrorCode
 from .logging import get_logger
 
@@ -30,9 +31,6 @@ def _is_throughput_error(exc: BaseException) -> bool:
     response = getattr(exc, "response", None)
     if not isinstance(response, dict):
         return False
-    # Lazy import avoids circular import (dynamodb.py imports this module).
-    from .dynamodb import is_transient_client_error
-
     return is_transient_client_error(exc)  # type: ignore[arg-type]
 
 
