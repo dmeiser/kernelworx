@@ -860,11 +860,6 @@ resource "aws_dynamodb_table" "inventory" {
   }
 
   attribute {
-    name = "movementType"
-    type = "S"
-  }
-
-  attribute {
     name = "occurredAt"
     type = "S"
   }
@@ -895,11 +890,11 @@ resource "aws_dynamodb_table" "inventory" {
   }
 
   global_secondary_index {
-    name            = "movementType-occurredAt-index"
+    name            = "unitCampaignId-occurredAt-index"
     projection_type = "ALL"
 
     key_schema {
-      attribute_name = "movementType"
+      attribute_name = "unitCampaignId"
       key_type       = "HASH"
     }
 

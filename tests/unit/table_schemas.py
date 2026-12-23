@@ -391,7 +391,6 @@ def create_inventory_table_schema() -> dict[str, Any]:
             {"AttributeName": "showAndSellId", "AttributeType": "S"},
             {"AttributeName": "profileId", "AttributeType": "S"},
             {"AttributeName": "unitCampaignId", "AttributeType": "S"},
-            {"AttributeName": "movementType", "AttributeType": "S"},
             {"AttributeName": "occurredAt", "AttributeType": "S"},
         ],
         "BillingMode": "PAY_PER_REQUEST",
@@ -410,9 +409,9 @@ def create_inventory_table_schema() -> dict[str, Any]:
                 "Projection": {"ProjectionType": "ALL"},
             },
             {
-                "IndexName": "movementType-occurredAt-index",
+                "IndexName": "unitCampaignId-occurredAt-index",
                 "KeySchema": [
-                    {"AttributeName": "movementType", "KeyType": "HASH"},
+                    {"AttributeName": "unitCampaignId", "KeyType": "HASH"},
                     {"AttributeName": "occurredAt", "KeyType": "RANGE"},
                 ],
                 "Projection": {"ProjectionType": "ALL"},
