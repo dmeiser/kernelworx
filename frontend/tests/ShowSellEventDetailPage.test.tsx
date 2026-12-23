@@ -1,4 +1,5 @@
 
+import type { ComponentProps } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -19,9 +20,23 @@ import {
   LIST_WE_OWE_OBLIGATIONS,
 } from '../src/lib/graphql';
 import { ShowSellEventDetailPage } from '../src/pages/ShowSellEventDetailPage';
+import type { EventUnitContext } from '../src/components/showSell/EventDialogs';
 import { SHOW_AND_SELL_PAGE_SIZE } from '../src/lib/showSell';
 import { UNIT_PAGE_SIZE } from '../src/lib/units';
 import { findOption, typeInto } from './helpers/unitUi';
+
+const dialogContexts = vi.hoisted(() => [] as EventUnitContext[]);
+
+vi.mock('../src/components/showSell/EventDialogs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/components/showSell/EventDialogs')>();
+  return {
+    ...actual,
+    EventActionDialogs: (props: ComponentProps<typeof actual.EventActionDialogs>) => {
+      dialogContexts.push(props.context);
+      return <actual.EventActionDialogs {...props} />;
+    },
+  };
+});
 
 const UNIT = 'pack-3149';
 const UC = 'pack-3149-fall';
@@ -61,6 +76,7 @@ let sent: Record<string, unknown[]>;
 
 beforeEach(() => {
   keySequence = 0;
+  dialogContexts.length = 0;
   sent = { event: [], unit: [], catalog: [], allocations: [], signups: [], roster: [], sales: [], methods: [], obligations: [] };
   vi.stubGlobal('crypto', { randomUUID: () => `test-idem-${++keySequence}` });
 });
@@ -699,6 +715,14 @@ describe('SSE-07, §6.1: the dialogs the header opens', () => {
     expect(screen.getByTestId('event-end-input')).toHaveValue('');
     expect(screen.getByTestId('event-start-input')).toBeEnabled();
     expect(screen.queryByTestId('times-immutable-note')).toBeNull();
+  });
+
+  it('passes EventUnitContext without a campaignName field', async () => {
+    renderPage(pageReads());
+
+    await screen.findByTestId('event-status');
+    expect(dialogContexts.length).toBeGreaterThan(0);
+    expect(dialogContexts.at(-1)).not.toHaveProperty('campaignName');
   });
 });
 

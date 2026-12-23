@@ -110,14 +110,13 @@ const EventListBody: React.FC<{ unit: Unit; campaign: UnitCampaign }> = ({ unit,
     unitCampaignId,
     timezone: unit.timezone,
     splitDefault: unit.splitDefault,
-    campaignName,
   };
   const eventsPath = `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}/show-sell`;
 
   return (
     <>
       <PageHeader
-        title={`Show & Sell — ${context.campaignName}`}
+        title={`Show & Sell — ${campaignName}`}
         subtitle={`${unitDisplayName(unit)} · times shown in ${unit.timezone}`}
         backButton={{
           onClick: () => void navigate(`${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}`),

@@ -172,6 +172,7 @@ describe('§3.5.1: the list reads as the server answered it', () => {
     renderPage([unitMock, campaignMock, listMock([eventFixture()])]);
 
     const row = await screen.findByTestId('event-row-library');
+    expect(screen.getByRole('heading', { name: 'Show & Sell — Fall Popcorn 2026' })).toBeInTheDocument();
     expect(within(row).getByText('Library on Main')).toBeTruthy();
     expect(within(row).getByTestId('event-interval-library').textContent).toContain('9:00 AM');
     expect(within(row).getByTestId('event-slots-library').textContent).toBe('1');
