@@ -451,7 +451,7 @@ users total=26  leaked strays=0
 
 That transcript is the state as created on 2026-11-16, and the scout's row reads
 `preview=no want=False` because the script's table said so at that moment. The scout
-holds the group in the pool now — re-read later the same day, and the add was not
+held the group in the pool then — re-read later the same day, and the add was not
 made by this script:
 
 ```text

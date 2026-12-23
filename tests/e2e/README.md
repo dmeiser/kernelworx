@@ -272,7 +272,8 @@ password, and none is ever taken from a command line.
 ### Run it
 
 The QA runtime is the single source of these variables: the platform writes the
-ten identity pairs, the base URL, and the app client id into every QA run. For
+five identity pairs (ten values), the base URL, and the app client id into every
+QA run. For
 that path the command is the whole recipe — nothing to find, nothing to source:
 
 ```bash
@@ -283,7 +284,7 @@ A human runner holds the same variables in the `0600` file `scripts/qa_fixture.p
 writes. That file is **JSON, not shell**: `write_secrets()` ends in `json.dump`, so
 it has to be read by a JSON parser. Sourcing it is the failure a reader hits first —
 `.` hands each `"KEY": "value"` line to bash as a command, which answers `command
-not found` nine times, exports nothing, and the journey then stops with `the
+not found` eleven times, exports nothing, and the journey then stops with `the
 acceptance run needs the deployed app URL`. A `jq` expression works too; what never
 works is treating JSON as a shell script.
 
@@ -315,14 +316,16 @@ uv run pytest tests/e2e/test_smoke_show_sell.py -v
 ```
 
 Either way the run needs three things and stops naming the key when one is
-missing: the ten `TEST_QA_SHOW_SELL_*` identity values, a base URL, and
-`TEST_USER_POOL_CLIENT_ID`. The fixture file carries the first two — its eleven keys
-include `TEST_QA_SHOW_SELL_BASE_URL` — and the client id is the one id
+missing: the eight `TEST_QA_SHOW_SELL_*` identity values for its four personas
+(`admin`, `admin2`, `scout`, `outside`), a base URL, and
+`TEST_USER_POOL_CLIENT_ID`. The fixture file carries the first two — its eleven
+keys hold all five identity pairs (ten values, including the Stage 6 `API` pair)
+plus `TEST_QA_SHOW_SELL_BASE_URL` — and the client id is the one id
 `uv run python scripts/qa_fixture.py up` prints in its sign-in proof. Nothing in
 that list is a repository secret, and nothing needs AWS credentials to run the
 journey itself.
 
-`TEST_USER_POOL_CLIENT_ID` sits outside the card's nine-key list and has to be
+`TEST_USER_POOL_CLIENT_ID` sits outside the card's eleven-key list and has to be
 written into the QA environment alongside them. The dev pool has many clients
 named `KernelWorx-Web` and only one enables `USER_PASSWORD_AUTH`, so guessing it
 by name is not an option — see [ADR-0005](../../docs/adr/0005-cognito-auth-mfa-passkeys-and-listusers-filtering.md).
