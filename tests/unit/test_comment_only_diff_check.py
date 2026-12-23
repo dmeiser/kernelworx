@@ -56,6 +56,70 @@ def test_unknown_and_json_lines_are_content() -> None:
     assert not gate.line_is_comment_or_prose("Makefile", "# notes kept conservative")
 
 
+def test_vtl_double_hash_comments_are_comment_but_directives_are_code() -> None:
+    assert gate.line_is_comment_or_prose("tofu/application/appsync/mapping-templates/x.vtl", "  ## explain the payload")
+    for directive in ("#if($util.str.notEmpty($ctx.args.id))", "#set($item = {})", "#foreach($i in $list)", "#end"):
+        assert not gate.line_is_comment_or_prose("tofu/application/appsync/mapping-templates/x.vtl", directive), directive
+
+    comment_only = added("tofu/application/appsync/mapping-templates/x.vtl", ["## explain the payload"])
+    verdict = gate.assess(comment_only, labels=[], body="explains payload")
+    assert not verdict.ok
+    assert RULE_FRAGMENT in verdict.message
+
+    with_directive = added(
+        "tofu/application/appsync/mapping-templates/x.vtl",
+        ["## explain the payload", "#set($item = {})"],
+    )
+    assert gate.assess(with_directive, labels=[], body="wires payload").ok
+
+
+def test_python_single_and_multiline_docstring_diffs_are_comment_only() -> None:
+    assert gate.line_is_comment_or_prose("src/x.py", '    """Refuse the Campaign delete."""')
+    assert gate.line_is_comment_or_prose("src/x.py", "    '''Refuse the Campaign delete.'''")
+
+    single = added("src/handlers/campaign_operations.py", ['    """Refuse the Campaign delete."""'])
+    assert not gate.assess(single, labels=[], body="adds docstring").ok
+
+    multiline = added(
+        "src/handlers/campaign_operations.py",
+        [
+            '    """Return verified memberships for this Campaign.',
+            "",
+            "    Re-reads candidates strongly so index lag never hides ACTIVE rows.",
+            '    """',
+        ],
+    )
+    assert not gate.assess(multiline, labels=[], body="adds docstring").ok
+
+    replacement = (
+        "diff --git a/src/x.py b/src/x.py\n"
+        "--- a/src/x.py\n"
+        "+++ b/src/x.py\n"
+        "@@ -2,4 +2,3 @@\n"
+        '-    """Old summary line.\n'
+        "-\n"
+        "-    Old detail.\n"
+        '-    """\n'
+        "+    '''New summary line.'''\n"
+    )
+    assert not gate.assess(replacement, labels=[], body="rewrites docstring").ok
+
+
+def test_python_non_docstring_strings_and_code_lines_are_not_docstrings() -> None:
+    assert not gate.line_is_comment_or_prose("src/x.py", '    label = """assigned string"""')
+    assert not gate.line_is_comment_or_prose("src/x.py", '    """prefix""" + suffix')
+    assert not gate.line_is_comment_or_prose("src/x.py", '    label = "plain string"')
+
+    assigned_multiline = added(
+        "src/x.py",
+        ['    label = """first', "    second", '    """'],
+    )
+    assert gate.assess(assigned_multiline, labels=[], body="sets a string constant").ok
+
+    code_plus_docstring = added("src/x.py", ['    """Docstring."""', "    value = 1"])
+    assert gate.assess(code_plus_docstring, labels=[], body="adds value").ok
+
+
 def test_markdown_lines_are_docs_prose() -> None:
     assert gate.line_is_comment_or_prose("docs/readme.md", "the flag is named --dry-run")
 
@@ -232,6 +296,102 @@ def test_script_rejection_names_both_requirements_with_and(scratch_repo: tuple[P
     assert result.returncode == 1
     assert "; and " in result.stdout
     assert "; or " not in result.stdout
+
+
+def test_script_rejects_python_docstring_only_pr(scratch_repo: tuple[Path, str]) -> None:
+    repo, base = scratch_repo
+    (repo / "items.py").write_text(
+        "def items() -> list[int]:\n"
+        '    """Return the items currently held for this caller.\n'
+        "\n"
+        "    An empty list is returned when nothing is held.\n"
+        '    """\n'
+        "    return []\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "add function docstring")
+    head = _git(repo, "rev-parse", "HEAD")
+    result = _run(repo, base, head, body="documents the return value")
+    assert result.returncode == 1, result.stdout
+    assert RULE_FRAGMENT in result.stdout
+
+
+def test_script_rejects_interior_edit_of_multiline_docstring(scratch_repo: tuple[Path, str]) -> None:
+    repo, _ = scratch_repo
+    (repo / "items.py").write_text(
+        "def items() -> list[int]:\n"
+        '    """Return the items currently held for this caller.\n'
+        "\n"
+        "    Original interior prose about an empty list.\n"
+        '    """\n'
+        "    return []\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "seed docstring")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "items.py").write_text(
+        "def items() -> list[int]:\n"
+        '    """Return the items currently held for this caller.\n'
+        "\n"
+        "    Rewritten interior prose about an empty list.\n"
+        '    """\n'
+        "    return []\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "rewrite docstring interior")
+    head = _git(repo, "rev-parse", "HEAD")
+    result = _run(repo, base, head, body="clarifies prose")
+    assert result.returncode == 1, result.stdout
+
+
+def test_script_rejects_vtl_comment_only_pr_and_accepts_directive_change(scratch_repo: tuple[Path, str]) -> None:
+    repo, base = scratch_repo
+    (repo / "request.vtl").write_text("#set($x = 1)\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "add vtl template")
+    vtl_base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "request.vtl").write_text("## compute the value\n#set($x = 1)\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "comment only vtl")
+    head = _git(repo, "rev-parse", "HEAD")
+    comment_only = _run(repo, vtl_base, head, body="adds vtl note")
+    assert comment_only.returncode == 1, comment_only.stdout
+    assert base != vtl_base
+
+    (repo / "request.vtl").write_text("## compute the value\n#set($x = 2)\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "change vtl directive")
+    directive_head = _git(repo, "rev-parse", "HEAD")
+    with_code = _run(repo, head, directive_head, body="changes value")
+    assert with_code.returncode == 0, with_code.stdout
+    assert "not comment-only" in with_code.stdout
+
+
+def test_script_accepts_non_docstring_string_literal_change(scratch_repo: tuple[Path, str]) -> None:
+    repo, _ = scratch_repo
+    (repo / "items.py").write_text(
+        'TEXT = """first line\nold assigned line\n"""\n',
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "seed string constant")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "items.py").write_text(
+        'TEXT = """first line\nnew assigned line\n"""\n',
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "change assigned string literal")
+    head = _git(repo, "rev-parse", "HEAD")
+    result = _run(repo, base, head, body="changes message text")
+    assert result.returncode == 0, result.stdout
+    assert "not comment-only" in result.stdout
 
 
 def test_script_exits_two_without_pr_shas(tmp_path: Path) -> None:
