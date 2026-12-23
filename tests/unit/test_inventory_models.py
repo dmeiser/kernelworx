@@ -101,27 +101,26 @@ def test_product_ids_keep_their_hash_because_that_is_how_they_are_spelled() -> N
 
 
 def test_movement_sort_key_orders_by_instant_then_identity() -> None:
-    first = inv.movement_sk(PRODUCT, "2026-11-07T08:00:00+00:00", "mov-a")
-    same_instant = inv.movement_sk(PRODUCT, "2026-11-07T08:00:00+00:00", "mov-b")
-    later = inv.movement_sk(PRODUCT, "2026-11-07T08:00:01+00:00", "mov-z")
+    first = inv.movement_sk("2026-11-07T08:00:00+00:00", "mov-a")
+    same_instant = inv.movement_sk("2026-11-07T08:00:00+00:00", "mov-b")
+    later = inv.movement_sk("2026-11-07T08:00:01+00:00", "mov-z")
+    assert first.startswith(inv.MOVEMENT_SK_PREFIX)
+    assert not first.startswith(inv.PRODUCT_KEY_PREFIX)
     assert first != same_instant
     assert first < same_instant < later
 
 
 def test_sort_key_spelling_is_fixed_so_lexicographic_order_is_chronological() -> None:
-    assert inv.movement_sk(PRODUCT, "2026-11-07T08:00:00Z", "mov-a") == inv.movement_sk(
-        PRODUCT, "2026-11-07T08:00:00+00:00", "mov-a"
-    )
-    offset = inv.movement_sk(PRODUCT, "2026-11-07T03:00:00-05:00", "mov-a")
-    assert offset == inv.movement_sk(PRODUCT, "2026-11-07T08:00:00+00:00", "mov-a")
+    assert inv.movement_sk("2026-11-07T08:00:00Z", "mov-a") == inv.movement_sk("2026-11-07T08:00:00+00:00", "mov-a")
+    offset = inv.movement_sk("2026-11-07T03:00:00-05:00", "mov-a")
+    assert offset == inv.movement_sk("2026-11-07T08:00:00+00:00", "mov-a")
 
 
 def test_a_product_prefix_cannot_reach_a_sibling_product() -> None:
     prefix = inv.product_scope_prefix(PRODUCT)
     assert prefix == f"PRODUCT#{PRODUCT}#"
     assert not SIBLING.startswith(f"{PRODUCT}#")
-    assert not inv.product_movement_prefix(PRODUCT).startswith(inv.product_movement_prefix(SIBLING))
-    assert inv.product_movement_prefix(PRODUCT) == f"{prefix}MOVEMENT#"
+    assert not inv.MOVEMENT_SK_PREFIX.startswith(inv.PRODUCT_KEY_PREFIX)
 
 
 def test_a_balance_row_stores_every_quantity_including_zero() -> None:

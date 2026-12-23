@@ -26,6 +26,8 @@ BALANCE_SK_SUFFIX = "BALANCE"
 ALLOCATION_SK_MARKER = "EVENT"
 CUSTODY_SK_MARKER = "CUSTODY"
 MOVEMENT_SK_MARKER = "MOVEMENT"
+PRODUCT_KEY_PREFIX = f"{PRODUCT_SK_PREFIX}#"
+MOVEMENT_SK_PREFIX = f"{MOVEMENT_SK_MARKER}#"
 
 
 RECEIPT = "RECEIPT"
@@ -138,6 +140,7 @@ MOVEMENT_DELTA_ATTRIBUTES: frozenset[str] = frozenset(
 )
 
 MOVEMENT_ID_ATTRIBUTE = "movementId"
+CAMPAIGN_PRODUCT_ID_ATTRIBUTE = "campaignProductId"
 MOVEMENT_TYPE_ATTRIBUTE = "movementType"
 SALE_ID_ATTRIBUTE = "saleId"
 ORDER_ID_ATTRIBUTE = "orderId"
@@ -200,6 +203,7 @@ MOVEMENT_ROW_ATTRIBUTES: frozenset[str] = frozenset(
         UNIT_CAMPAIGN_ID_ATTRIBUTE,
         MOVEMENT_ID_ATTRIBUTE,
         PRODUCT_ID_ATTRIBUTE,
+        CAMPAIGN_PRODUCT_ID_ATTRIBUTE,
         MOVEMENT_TYPE_ATTRIBUTE,
         PROFILE_ID_ATTRIBUTE,
         SHOW_AND_SELL_ID_ATTRIBUTE,
@@ -372,19 +376,25 @@ def custody_sk(product_id: str, profile_id: str) -> str:
     return f"{PRODUCT_SK_PREFIX}#{product}#{CUSTODY_SK_MARKER}#{profile}"
 
 
-def movement_sk(product_id: str, occurred_at: str, movement_id: str) -> str:
-    product = normalize_inventory_id(product_id, "productId")
+def movement_sk(occurred_at: str, movement_id: str) -> str:
     moment = normalize_moment(occurred_at, OCCURRED_AT_ATTRIBUTE)
     identifier = normalize_inventory_id(movement_id, MOVEMENT_ID_ATTRIBUTE)
-    return f"{PRODUCT_SK_PREFIX}#{product}#{MOVEMENT_SK_MARKER}#{moment}#{identifier}"
+    return f"{MOVEMENT_SK_PREFIX}{moment}#{identifier}"
 
 
 def product_scope_prefix(product_id: str) -> str:
-    return f"{PRODUCT_SK_PREFIX}#{normalize_inventory_id(product_id, 'productId')}#"
+    return f"{PRODUCT_KEY_PREFIX}{normalize_inventory_id(product_id, 'productId')}#"
 
 
 def product_movement_prefix(product_id: str) -> str:
     return f"{product_scope_prefix(product_id)}{MOVEMENT_SK_MARKER}#"
+
+
+def campaign_product_key(unit_campaign_id: str, product_id: str) -> str:
+    return (
+        f"{normalize_inventory_id(unit_campaign_id, 'unitCampaignId')}"
+        f"#{normalize_inventory_id(product_id, 'productId')}"
+    )
 
 
 def balance_key(unit_campaign_id: str, product_id: str) -> Dict[str, str]:
@@ -529,13 +539,16 @@ def build_inventory_movement_item(
         council_on_order_delta=council_on_order_delta,
     )
     moment = normalize_moment(occurred_at, OCCURRED_AT_ATTRIBUTE)
+    unit_campaign = normalize_inventory_id(unit_campaign_id, "unitCampaignId")
+    product = normalize_inventory_id(product_id, "productId")
     item: Dict[str, Any] = {
         "pk": inventory_pk(str(unit_campaign_id)),
-        "sk": movement_sk(str(product_id), moment, str(movement_id)),
+        "sk": movement_sk(moment, str(movement_id)),
         ENTITY_TYPE_ATTRIBUTE: MOVEMENT_ENTITY_TYPE,
-        UNIT_CAMPAIGN_ID_ATTRIBUTE: normalize_inventory_id(unit_campaign_id, "unitCampaignId"),
+        UNIT_CAMPAIGN_ID_ATTRIBUTE: unit_campaign,
         MOVEMENT_ID_ATTRIBUTE: normalize_inventory_id(movement_id, MOVEMENT_ID_ATTRIBUTE),
-        PRODUCT_ID_ATTRIBUTE: normalize_inventory_id(product_id, "productId"),
+        PRODUCT_ID_ATTRIBUTE: product,
+        CAMPAIGN_PRODUCT_ID_ATTRIBUTE: f"{unit_campaign}#{product}",
         MOVEMENT_TYPE_ATTRIBUTE: kind,
         OCCURRED_AT_ATTRIBUTE: moment,
         ACTOR_ACCOUNT_ID_ATTRIBUTE: normalize_required_text(
@@ -785,14 +798,16 @@ def read_campaign_inventory_rows(unit_campaign_id: str) -> List[Dict[str, Any]]:
         query_all_items(
             tables.inventory,
             {
-                "KeyConditionExpression": "#pk = :pk",
+                "KeyConditionExpression": "#pk = :pk and begins_with(#sk, :productPrefix)",
                 "FilterExpression": "#entityType IN (:balance, :allocation, :custody)",
                 "ExpressionAttributeNames": {
                     "#pk": "pk",
+                    "#sk": "sk",
                     "#entityType": ENTITY_TYPE_ATTRIBUTE,
                 },
                 "ExpressionAttributeValues": {
                     ":pk": inventory_pk(unit_campaign_id),
+                    ":productPrefix": PRODUCT_KEY_PREFIX,
                     ":balance": BALANCE_ENTITY_TYPE,
                     ":allocation": ALLOCATION_ENTITY_TYPE,
                     ":custody": CUSTODY_ENTITY_TYPE,
@@ -854,19 +869,18 @@ def campaign_custody_rows(
         return [item]
     if not consistent and profile_id is not None and product_id is None:
         return _custody_by_profile_index(unit_campaign_id, profile_id)
-    names: Dict[str, str] = {"#pk": "pk", "#entityType": ENTITY_TYPE_ATTRIBUTE}
+    names: Dict[str, str] = {"#pk": "pk", "#sk": "sk", "#entityType": ENTITY_TYPE_ATTRIBUTE}
     values: Dict[str, Any] = {":pk": inventory_pk(unit_campaign_id), ":custodyType": CUSTODY_ENTITY_TYPE}
     filters: List[str] = ["#entityType = :custodyType"]
+    key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
     if product_id is not None:
         wanted = normalize_inventory_id(product_id, "productId")
-        names["#sk"] = "sk"
         names["#productId"] = PRODUCT_ID_ATTRIBUTE
         values[":prefix"] = f"{product_scope_prefix(wanted)}{CUSTODY_SK_MARKER}#"
         values[":productId"] = wanted
-        key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
         filters.append("#productId = :productId")
     else:
-        key_condition = "#pk = :pk"
+        values[":prefix"] = PRODUCT_KEY_PREFIX
     if profile_id is not None:
         names["#profileId"] = PROFILE_ID_ATTRIBUTE
         values[":profileId"] = str(ensure_profile_id(profile_id))
@@ -948,16 +962,16 @@ def campaign_allocation_rows(
     wanted = None if status is None else normalize_allocation_status(status)
     if product_id is not None and show_and_sell_id is not None:
         return _read_exact_allocation(unit_campaign_id, product_id, show_and_sell_id, wanted)
-    names: Dict[str, str] = {"#pk": "pk", "#entityType": ENTITY_TYPE_ATTRIBUTE}
+    names: Dict[str, str] = {"#pk": "pk", "#sk": "sk", "#entityType": ENTITY_TYPE_ATTRIBUTE}
     values: Dict[str, Any] = {":pk": inventory_pk(unit_campaign_id), ":allocationType": ALLOCATION_ENTITY_TYPE}
     filters: List[str] = ["#entityType = :allocationType"]
-    key_condition = "#pk = :pk"
+    key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
     if product_id is not None:
         wanted_product = normalize_inventory_id(product_id, "productId")
-        names["#sk"] = "sk"
         values[":prefix"] = f"{product_scope_prefix(wanted_product)}{ALLOCATION_SK_MARKER}#"
-        key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
         _append_eq_filter(names, values, filters, PRODUCT_ID_ATTRIBUTE, wanted_product)
+    else:
+        values[":prefix"] = PRODUCT_KEY_PREFIX
     _append_eq_filter(names, values, filters, SHOW_AND_SELL_ID_ATTRIBUTE, show_and_sell_id)
     _append_eq_filter(names, values, filters, STATUS_ATTRIBUTE, wanted)
     return list(
@@ -1020,32 +1034,45 @@ def _append_movement_filter(
         filters.append("#occurredAt <= :endAt")
 
 
-def list_inventory_movements(
+def _deduplicate_movements(rows: Iterable[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    seen: set[str] = set()
+    result: List[Dict[str, Any]] = []
+    for row in rows:
+        movement_id = str(row[MOVEMENT_ID_ATTRIBUTE])
+        if movement_id in seen:
+            continue
+        seen.add(movement_id)
+        result.append(cast(Dict[str, Any], dict(row)))
+    return result
+
+
+def _movement_base_query(
     unit_campaign_id: str,
+    prefix: str,
     *,
-    product_id: Optional[str] = None,
-    movement_type: Optional[str] = None,
-    show_and_sell_id: Optional[str] = None,
-    profile_id: Optional[str] = None,
-    start_at: Optional[str] = None,
-    end_at: Optional[str] = None,
-    consistent: bool = False,
-) -> List[Dict[str, Any]]:
-    names = {"#pk": "pk"}
-    values: Dict[str, Any] = {":pk": inventory_pk(unit_campaign_id)}
-    filters: List[str] = []
-    names[f"#{ENTITY_TYPE_ATTRIBUTE}"] = ENTITY_TYPE_ATTRIBUTE
-    values[":movementEntityType"] = MOVEMENT_ENTITY_TYPE
-    filters.append(f"#{ENTITY_TYPE_ATTRIBUTE} = :movementEntityType")
+    product_id: Optional[str],
+    movement_type: Optional[str],
+    show_and_sell_id: Optional[str],
+    profile_id: Optional[str],
+    start_at: Optional[str],
+    end_at: Optional[str],
+    consistent: bool,
+) -> Dict[str, Any]:
+    names: Dict[str, str] = {
+        "#pk": "pk",
+        "#sk": "sk",
+        f"#{ENTITY_TYPE_ATTRIBUTE}": ENTITY_TYPE_ATTRIBUTE,
+    }
+    values: Dict[str, Any] = {
+        ":pk": inventory_pk(unit_campaign_id),
+        ":prefix": prefix,
+        ":movementEntityType": MOVEMENT_ENTITY_TYPE,
+    }
+    filters: List[str] = [f"#{ENTITY_TYPE_ATTRIBUTE} = :movementEntityType"]
     if product_id is not None:
-        values[":prefix"] = product_movement_prefix(product_id)
-        key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
-        names["#sk"] = "sk"
         names[f"#{PRODUCT_ID_ATTRIBUTE}"] = PRODUCT_ID_ATTRIBUTE
         values[":movementProductId"] = normalize_inventory_id(product_id, "productId")
         filters.append(f"#{PRODUCT_ID_ATTRIBUTE} = :movementProductId")
-    else:
-        key_condition = "#pk = :pk"
     _append_movement_filter(
         names,
         values,
@@ -1057,18 +1084,184 @@ def list_inventory_movements(
         end_at=end_at,
     )
     query: Dict[str, Any] = {
-        "KeyConditionExpression": key_condition,
+        "KeyConditionExpression": "#pk = :pk and begins_with(#sk, :prefix)",
         "ExpressionAttributeNames": names,
         "ExpressionAttributeValues": values,
         "FilterExpression": " and ".join(filters),
     }
     if consistent:
         query["ConsistentRead"] = True
-    rows = query_all_items(tables.inventory, query)
-    return sorted(
-        (cast(Dict[str, Any], dict(row)) for row in rows),
-        key=_movement_sort_key,
+    return query
+
+
+def _movement_product_index_query(
+    unit_campaign_id: str,
+    wanted_product: str,
+    *,
+    movement_type: Optional[str],
+    show_and_sell_id: Optional[str],
+    profile_id: Optional[str],
+    start_at: Optional[str],
+    end_at: Optional[str],
+    cursor_boundary: Optional[tuple[str, str]],
+) -> Dict[str, Any]:
+    names: Dict[str, str] = {
+        f"#{ENTITY_TYPE_ATTRIBUTE}": ENTITY_TYPE_ATTRIBUTE,
+        f"#{CAMPAIGN_PRODUCT_ID_ATTRIBUTE}": CAMPAIGN_PRODUCT_ID_ATTRIBUTE,
+        f"#{UNIT_CAMPAIGN_ID_ATTRIBUTE}": UNIT_CAMPAIGN_ID_ATTRIBUTE,
+        f"#{PRODUCT_ID_ATTRIBUTE}": PRODUCT_ID_ATTRIBUTE,
+    }
+    values: Dict[str, Any] = {
+        ":movementEntityType": MOVEMENT_ENTITY_TYPE,
+        ":campaignProductId": campaign_product_key(unit_campaign_id, wanted_product),
+        ":unitCampaignId": normalize_inventory_id(unit_campaign_id, "unitCampaignId"),
+        ":movementProductId": wanted_product,
+    }
+    filters: List[str] = [
+        f"#{ENTITY_TYPE_ATTRIBUTE} = :movementEntityType",
+        f"#{UNIT_CAMPAIGN_ID_ATTRIBUTE} = :unitCampaignId",
+        f"#{PRODUCT_ID_ATTRIBUTE} = :movementProductId",
+    ]
+    key_condition = _occurred_at_key_condition(
+        names,
+        values,
+        start_at,
+        end_at,
+        cursor_boundary,
+        hash_name="#campaignProductId",
+        hash_value=":campaignProductId",
     )
+    _append_movement_filter(
+        names,
+        values,
+        filters,
+        movement_type=movement_type,
+        show_and_sell_id=show_and_sell_id,
+        profile_id=profile_id,
+    )
+    return {
+        "IndexName": "campaignProductId-occurredAt-index",
+        "KeyConditionExpression": key_condition,
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
+        "FilterExpression": " and ".join(filters),
+        "ScanIndexForward": False,
+    }
+
+
+def list_inventory_movements(
+    unit_campaign_id: str,
+    *,
+    product_id: Optional[str] = None,
+    movement_type: Optional[str] = None,
+    show_and_sell_id: Optional[str] = None,
+    profile_id: Optional[str] = None,
+    start_at: Optional[str] = None,
+    end_at: Optional[str] = None,
+    consistent: bool = False,
+) -> List[Dict[str, Any]]:
+    if product_id is not None:
+        wanted = normalize_inventory_id(product_id, "productId")
+        primary_query = (
+            _movement_base_query(
+                unit_campaign_id,
+                MOVEMENT_SK_PREFIX,
+                product_id=wanted,
+                movement_type=movement_type,
+                show_and_sell_id=show_and_sell_id,
+                profile_id=profile_id,
+                start_at=start_at,
+                end_at=end_at,
+                consistent=True,
+            )
+            if consistent
+            else _movement_product_index_query(
+                unit_campaign_id,
+                wanted,
+                movement_type=movement_type,
+                show_and_sell_id=show_and_sell_id,
+                profile_id=profile_id,
+                start_at=start_at,
+                end_at=end_at,
+                cursor_boundary=None,
+            )
+        )
+        legacy_query = _movement_base_query(
+            unit_campaign_id,
+            product_movement_prefix(wanted),
+            product_id=wanted,
+            movement_type=movement_type,
+            show_and_sell_id=show_and_sell_id,
+            profile_id=profile_id,
+            start_at=start_at,
+            end_at=end_at,
+            consistent=consistent,
+        )
+        rows = _deduplicate_movements(
+            [*query_all_items(tables.inventory, primary_query), *query_all_items(tables.inventory, legacy_query)]
+        )
+        return sorted(rows, key=_movement_sort_key)
+    if not consistent:
+        names: Dict[str, str] = {f"#{ENTITY_TYPE_ATTRIBUTE}": ENTITY_TYPE_ATTRIBUTE}
+        values: Dict[str, Any] = {":movementEntityType": MOVEMENT_ENTITY_TYPE}
+        filters: List[str] = [f"#{ENTITY_TYPE_ATTRIBUTE} = :movementEntityType"]
+        query, _ = _campaign_time_movements_query(
+            unit_campaign_id,
+            names,
+            values,
+            filters,
+            movement_type=movement_type,
+            show_and_sell_id=show_and_sell_id,
+            profile_id=profile_id,
+            start_at=start_at,
+            end_at=end_at,
+            cursor_boundary=None,
+        )
+        query["ExpressionAttributeNames"] = names
+        query["ExpressionAttributeValues"] = values
+        query["FilterExpression"] = " and ".join(filters)
+        rows = _deduplicate_movements(query_all_items(tables.inventory, query))
+    else:
+        primary_query = _movement_base_query(
+            unit_campaign_id,
+            MOVEMENT_SK_PREFIX,
+            product_id=None,
+            movement_type=movement_type,
+            show_and_sell_id=show_and_sell_id,
+            profile_id=profile_id,
+            start_at=start_at,
+            end_at=end_at,
+            consistent=True,
+        )
+        legacy_query = _movement_base_query(
+            unit_campaign_id,
+            PRODUCT_KEY_PREFIX,
+            product_id=None,
+            movement_type=movement_type,
+            show_and_sell_id=show_and_sell_id,
+            profile_id=profile_id,
+            start_at=start_at,
+            end_at=end_at,
+            consistent=True,
+        )
+        rows = _deduplicate_movements(
+            [*query_all_items(tables.inventory, primary_query), *query_all_items(tables.inventory, legacy_query)]
+        )
+    return sorted(rows, key=_movement_sort_key)
+
+
+def _drain_movement_page_query(query_kwargs: Dict[str, Any], limit: int) -> tuple[List[Dict[str, Any]], bool]:
+    matched: List[Dict[str, Any]] = []
+    while True:
+        response = _call_with_retry(cast(Any, tables.inventory.query), query_kwargs, "query")
+        for item in response.get("Items", []):
+            matched.append(cast(Dict[str, Any], dict(item)))
+            if len(matched) > limit:
+                return matched[:limit], True
+        last_evaluated_key = response.get("LastEvaluatedKey")
+        if last_evaluated_key is None:
+            return matched, False
+        query_kwargs["ExclusiveStartKey"] = last_evaluated_key
 
 
 def _query_product_movements_page(
@@ -1085,59 +1278,71 @@ def _query_product_movements_page(
     consistent: bool,
 ) -> tuple[List[Dict[str, Any]], bool]:
     wanted = normalize_inventory_id(product_id, "productId")
-    names: Dict[str, str] = {
-        "#pk": "pk",
-        "#sk": "sk",
-        f"#{ENTITY_TYPE_ATTRIBUTE}": ENTITY_TYPE_ATTRIBUTE,
-        f"#{PRODUCT_ID_ATTRIBUTE}": PRODUCT_ID_ATTRIBUTE,
-    }
-    values: Dict[str, Any] = {
-        ":pk": inventory_pk(unit_campaign_id),
-        ":prefix": product_movement_prefix(wanted),
-        ":movementEntityType": MOVEMENT_ENTITY_TYPE,
-        ":movementProductId": wanted,
-    }
-    filters: List[str] = [
-        f"#{ENTITY_TYPE_ATTRIBUTE} = :movementEntityType",
-        f"#{PRODUCT_ID_ATTRIBUTE} = :movementProductId",
-    ]
-    _append_movement_filter(
-        names,
-        values,
-        filters,
+    has_extra_filters = any(v is not None for v in (movement_type, show_and_sell_id, profile_id, start_at, end_at))
+    if consistent:
+        primary_query = _movement_base_query(
+            unit_campaign_id,
+            MOVEMENT_SK_PREFIX,
+            product_id=wanted,
+            movement_type=movement_type,
+            show_and_sell_id=show_and_sell_id,
+            profile_id=profile_id,
+            start_at=start_at,
+            end_at=end_at,
+            consistent=True,
+        )
+        primary_query["ScanIndexForward"] = False
+        # productId is evaluated in FilterExpression under MOVEMENT#, so fetch larger batches.
+        primary_query["Limit"] = max(limit + 1, 50)
+        if cursor_boundary is not None:
+            primary_query["ExclusiveStartKey"] = {
+                "pk": inventory_pk(unit_campaign_id),
+                "sk": f"{MOVEMENT_SK_PREFIX}{cursor_boundary[0]}#{cursor_boundary[1]}",
+            }
+        primary_rows, _ = _drain_movement_page_query(primary_query, limit + 1)
+    else:
+        index_query = _movement_product_index_query(
+            unit_campaign_id,
+            wanted,
+            movement_type=movement_type,
+            show_and_sell_id=show_and_sell_id,
+            profile_id=profile_id,
+            start_at=start_at,
+            end_at=end_at,
+            cursor_boundary=cursor_boundary,
+        )
+        primary_rows, _ = _collect_top_movements(
+            query_all_items_iter(tables.inventory, index_query),
+            limit=limit + 1,
+            cursor_boundary=cursor_boundary,
+            ordered_by_occurred_at=True,
+        )
+    legacy_prefix = product_movement_prefix(wanted)
+    legacy_query = _movement_base_query(
+        unit_campaign_id,
+        legacy_prefix,
+        product_id=wanted,
         movement_type=movement_type,
         show_and_sell_id=show_and_sell_id,
         profile_id=profile_id,
         start_at=start_at,
         end_at=end_at,
+        consistent=consistent,
     )
-    has_extra_filters = any(v is not None for v in (movement_type, show_and_sell_id, profile_id, start_at, end_at))
-    query_kwargs: Dict[str, Any] = {
-        "KeyConditionExpression": "#pk = :pk and begins_with(#sk, :prefix)",
-        "ExpressionAttributeNames": names,
-        "ExpressionAttributeValues": values,
-        "FilterExpression": " and ".join(filters),
-        "ScanIndexForward": False,
-        "Limit": max(limit + 1, 50) if has_extra_filters else limit + 1,
-    }
-    if consistent:
-        query_kwargs["ConsistentRead"] = True
+    legacy_query["ScanIndexForward"] = False
+    legacy_query["Limit"] = max(limit + 1, 50) if has_extra_filters else limit + 1
     if cursor_boundary is not None:
-        query_kwargs["ExclusiveStartKey"] = {
+        legacy_query["ExclusiveStartKey"] = {
             "pk": inventory_pk(unit_campaign_id),
-            "sk": movement_sk(wanted, cursor_boundary[0], cursor_boundary[1]),
+            "sk": f"{legacy_prefix}{cursor_boundary[0]}#{cursor_boundary[1]}",
         }
-    matched: List[Dict[str, Any]] = []
-    while True:
-        response = _call_with_retry(cast(Any, tables.inventory.query), query_kwargs, "query")
-        for item in response.get("Items", []):
-            matched.append(cast(Dict[str, Any], dict(item)))
-            if len(matched) > limit:
-                return matched[:limit], True
-        last_evaluated_key = response.get("LastEvaluatedKey")
-        if last_evaluated_key is None:
-            return matched, False
-        query_kwargs["ExclusiveStartKey"] = last_evaluated_key
+    legacy_rows, _ = _drain_movement_page_query(legacy_query, limit + 1)
+    return _collect_top_movements(
+        _deduplicate_movements([*primary_rows, *legacy_rows]),
+        limit=limit,
+        cursor_boundary=cursor_boundary,
+        ordered_by_occurred_at=False,
+    )
 
 
 def _occurred_at_key_condition(
@@ -1146,11 +1351,14 @@ def _occurred_at_key_condition(
     start_at: Optional[str],
     end_at: Optional[str],
     cursor_boundary: Optional[tuple[str, str]],
+    *,
+    hash_name: str = "#unitCampaignId",
+    hash_value: str = ":unitCampaignId",
 ) -> str:
     effective_end = end_at
     if cursor_boundary is not None and (effective_end is None or cursor_boundary[0] < effective_end):
         effective_end = cursor_boundary[0]
-    condition = "#unitCampaignId = :unitCampaignId"
+    condition = f"{hash_name} = {hash_value}"
     if start_at is not None and effective_end is not None:
         names["#occurredAt"] = OCCURRED_AT_ATTRIBUTE
         values[":startAt"] = start_at
@@ -1209,13 +1417,13 @@ def _event_movements_query(
     )
 
 
-def _type_movements_query(
+def _campaign_time_movements_query(
     unit_campaign_id: str,
-    movement_type: str,
     names: Dict[str, str],
     values: Dict[str, Any],
     filters: List[str],
     *,
+    movement_type: Optional[str],
     show_and_sell_id: Optional[str],
     profile_id: Optional[str],
     start_at: Optional[str],
@@ -1224,11 +1432,15 @@ def _type_movements_query(
 ) -> tuple[Dict[str, Any], bool]:
     names["#unitCampaignId"] = UNIT_CAMPAIGN_ID_ATTRIBUTE
     values[":unitCampaignId"] = unit_campaign_id
-    names["#movementType"] = MOVEMENT_TYPE_ATTRIBUTE
-    values[":movementType"] = movement_type
-    filters.append("#movementType = :movementType")
     key_condition = _occurred_at_key_condition(names, values, start_at, end_at, cursor_boundary)
-    _append_movement_filter(names, values, filters, show_and_sell_id=show_and_sell_id, profile_id=profile_id)
+    _append_movement_filter(
+        names,
+        values,
+        filters,
+        movement_type=movement_type,
+        show_and_sell_id=show_and_sell_id,
+        profile_id=profile_id,
+    )
     return (
         {
             "IndexName": "unitCampaignId-occurredAt-index",
@@ -1248,12 +1460,11 @@ def _campaign_movements_query(
     start_at: Optional[str],
     end_at: Optional[str],
     cursor_boundary: Optional[tuple[str, str]],
-    consistent: bool,
 ) -> tuple[Dict[str, Any], bool]:
     names: Dict[str, str] = {f"#{ENTITY_TYPE_ATTRIBUTE}": ENTITY_TYPE_ATTRIBUTE}
     values: Dict[str, Any] = {":movementEntityType": MOVEMENT_ENTITY_TYPE}
     filters: List[str] = [f"#{ENTITY_TYPE_ATTRIBUTE} = :movementEntityType"]
-    if not consistent and profile_id is not None:
+    if profile_id is not None:
         query, ordered = _profile_movements_query(
             unit_campaign_id,
             profile_id,
@@ -1265,7 +1476,7 @@ def _campaign_movements_query(
             start_at=start_at,
             end_at=end_at,
         )
-    elif not consistent and show_and_sell_id is not None:
+    elif show_and_sell_id is not None:
         query, ordered = _event_movements_query(
             unit_campaign_id,
             show_and_sell_id,
@@ -1277,23 +1488,9 @@ def _campaign_movements_query(
             start_at=start_at,
             end_at=end_at,
         )
-    elif not consistent and movement_type is not None:
-        query, ordered = _type_movements_query(
-            unit_campaign_id,
-            movement_type,
-            names,
-            values,
-            filters,
-            show_and_sell_id=show_and_sell_id,
-            profile_id=profile_id,
-            start_at=start_at,
-            end_at=end_at,
-            cursor_boundary=cursor_boundary,
-        )
     else:
-        names["#pk"] = "pk"
-        values[":pk"] = inventory_pk(unit_campaign_id)
-        _append_movement_filter(
+        query, ordered = _campaign_time_movements_query(
+            unit_campaign_id,
             names,
             values,
             filters,
@@ -1302,14 +1499,80 @@ def _campaign_movements_query(
             profile_id=profile_id,
             start_at=start_at,
             end_at=end_at,
+            cursor_boundary=cursor_boundary,
         )
-        query, ordered = {"KeyConditionExpression": "#pk = :pk"}, False
-        if consistent:
-            query["ConsistentRead"] = True
     query["ExpressionAttributeNames"] = names
     query["ExpressionAttributeValues"] = values
     query["FilterExpression"] = " and ".join(filters)
     return query, ordered
+
+
+def _query_campaign_movements_consistent_page(
+    unit_campaign_id: str,
+    *,
+    movement_type: Optional[str],
+    show_and_sell_id: Optional[str],
+    profile_id: Optional[str],
+    start_at: Optional[str],
+    end_at: Optional[str],
+    limit: int,
+    cursor_boundary: Optional[tuple[str, str]],
+) -> tuple[List[Dict[str, Any]], bool]:
+    primary_query = _movement_base_query(
+        unit_campaign_id,
+        MOVEMENT_SK_PREFIX,
+        product_id=None,
+        movement_type=movement_type,
+        show_and_sell_id=show_and_sell_id,
+        profile_id=profile_id,
+        start_at=start_at,
+        end_at=end_at,
+        consistent=True,
+    )
+    primary_query["ScanIndexForward"] = False
+    primary_rows, _ = _collect_top_movements(
+        query_all_items_iter(tables.inventory, primary_query),
+        limit=limit + 1,
+        cursor_boundary=cursor_boundary,
+        ordered_by_occurred_at=True,
+    )
+    legacy_query = _movement_base_query(
+        unit_campaign_id,
+        PRODUCT_KEY_PREFIX,
+        product_id=None,
+        movement_type=movement_type,
+        show_and_sell_id=show_and_sell_id,
+        profile_id=profile_id,
+        start_at=start_at,
+        end_at=end_at,
+        consistent=True,
+    )
+    legacy_rows, _ = _collect_top_movements(
+        query_all_items_iter(tables.inventory, legacy_query),
+        limit=limit + 1,
+        cursor_boundary=cursor_boundary,
+        ordered_by_occurred_at=False,
+    )
+    return _collect_top_movements(
+        _deduplicate_movements([*primary_rows, *legacy_rows]),
+        limit=limit,
+        cursor_boundary=cursor_boundary,
+        ordered_by_occurred_at=False,
+    )
+
+
+def _iter_unique_movements(
+    rows: Iterable[Mapping[str, Any]], cursor_boundary: Optional[tuple[str, str]]
+) -> Iterable[tuple[tuple[str, str], Dict[str, Any]]]:
+    seen: set[str] = set()
+    for row in rows:
+        key = _movement_sort_key(row)
+        if cursor_boundary is not None and key >= cursor_boundary:
+            continue
+        if key[1] in seen:
+            continue
+        seen.add(key[1])
+        yield key, cast(Dict[str, Any], dict(row))
 
 
 def _collect_top_movements(
@@ -1322,13 +1585,10 @@ def _collect_top_movements(
     keep = limit + 1
     heap: List[tuple[tuple[str, str], int, Dict[str, Any]]] = []
     counter = 0
-    for row in rows:
-        key = _movement_sort_key(row)
-        if cursor_boundary is not None and key >= cursor_boundary:
-            continue
+    for key, item in _iter_unique_movements(rows, cursor_boundary):
         if ordered_by_occurred_at and len(heap) >= keep and key[0] < heap[0][0][0]:
             break
-        entry = (key, counter, cast(Dict[str, Any], dict(row)))
+        entry = (key, counter, item)
         counter += 1
         if len(heap) < keep:
             heapq.heappush(heap, entry)
@@ -1366,6 +1626,17 @@ def list_inventory_movements_page(
             cursor_boundary=cursor_boundary,
             consistent=consistent,
         )
+    if consistent:
+        return _query_campaign_movements_consistent_page(
+            unit_campaign_id,
+            movement_type=movement_type,
+            show_and_sell_id=show_and_sell_id,
+            profile_id=profile_id,
+            start_at=start_at,
+            end_at=end_at,
+            limit=limit,
+            cursor_boundary=cursor_boundary,
+        )
     query, ordered_by_occurred_at = _campaign_movements_query(
         unit_campaign_id,
         movement_type=movement_type,
@@ -1374,7 +1645,6 @@ def list_inventory_movements_page(
         start_at=start_at,
         end_at=end_at,
         cursor_boundary=cursor_boundary,
-        consistent=consistent,
     )
     return _collect_top_movements(
         query_all_items_iter(tables.inventory, query),

@@ -1160,7 +1160,10 @@ def test_inv_m_05_01_a_two_product_return_lands_as_one_atomic_result(
 
     assert sorted(row["kernelPhysicalQty"] for row in _balances(inventory_table)) == [6, 6]
     assert sorted(row["withScoutQty"] for row in _custody_rows(inventory_table)) == [0, 0]
-    returns = [row for row in _movement_rows(inventory_table) if row["movementType"] == "SCOUT_RETURN"]
+    returns = sorted(
+        (row for row in _movement_rows(inventory_table) if row["movementType"] == "SCOUT_RETURN"),
+        key=lambda row: str(row["productId"]),
+    )
     assert [(row["productId"], row["kernelPhysicalDelta"], row["withScoutDelta"]) for row in returns] == [
         (PRODUCT, 2, -2),
         (SIBLING_PRODUCT, 3, -3),

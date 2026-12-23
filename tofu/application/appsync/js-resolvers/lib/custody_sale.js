@@ -245,8 +245,8 @@ export function custodySortKey(productId, profileId) {
     return 'PRODUCT#' + productId + '#CUSTODY#' + profileId;
 }
 
-export function movementSortKey(productId, moment, movementId) {
-    return 'PRODUCT#' + productId + '#MOVEMENT#' + moment + '#' + movementId;
+export function movementSortKey(moment, movementId) {
+    return 'MOVEMENT#' + moment + '#' + movementId;
 }
 
 export function fulfillmentPartitionKey(orderId) {
@@ -400,13 +400,14 @@ export function saleMovementAction(inventoryTable, opts) {
         table: inventoryTable,
         key: util.dynamodb.toMapValues({
             pk: custodyPartitionKey(opts.unitCampaignId),
-            sk: movementSortKey(opts.productId, moment, opts.movementId)
+            sk: movementSortKey(moment, opts.movementId)
         }),
         attributeValues: util.dynamodb.toMapValues({
             entityType: 'InventoryMovement',
             unitCampaignId: opts.unitCampaignId,
             movementId: opts.movementId,
             productId: opts.productId,
+            campaignProductId: opts.unitCampaignId + '#' + opts.productId,
             movementType: MOVEMENT_INDIVIDUAL_FULFILL,
             occurredAt: moment,
             actorAccountId: opts.actorAccountId,

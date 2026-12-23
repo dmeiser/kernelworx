@@ -708,13 +708,13 @@ def _lane_rows(*, residue: bool = True) -> Dict[str, List[Dict[str, Any]]]:
             ),
             _item(
                 pk=f"UNIT_CAMPAIGN#{_LANE_UC}",
-                sk="PRODUCT#p1#MOVEMENT#2026-11-19T00:00:00Z#m1",
+                sk="MOVEMENT#2026-11-19T00:00:00Z#m1",
                 entityType="InventoryMovement",
                 actorAccountId=f"ACCOUNT#{_ADMIN_SUB}",
             ),
             _item(
                 pk=f"UNIT_CAMPAIGN#{_LANE_UC}",
-                sk="PRODUCT#p1#MOVEMENT#2026-11-19T00:00:01Z#m2",
+                sk="MOVEMENT#2026-11-19T00:00:01Z#m2",
                 entityType="InventoryMovement",
                 actorAccountId="ACCOUNT#someone-else",
             ),
@@ -741,7 +741,7 @@ def _lane_rows(*, residue: bool = True) -> Dict[str, List[Dict[str, Any]]]:
         rows["kernelworx-inventory-ue1-dev"] = [
             item
             for item in rows["kernelworx-inventory-ue1-dev"]
-            if not item["sk"]["S"].startswith("PRODUCT#p1#MOVEMENT#2026-11-19T00:00:00Z")
+            if not item["sk"]["S"].startswith("MOVEMENT#2026-11-19T00:00:00Z")
         ]
     return rows
 
@@ -820,14 +820,10 @@ def test_sweep_reports_every_lane_token_match_and_deletes_only_its_own(mod: Modu
         f"kernelworx-inventory-ue1-dev/UNIT_CAMPAIGN#{_LANE_UC}/PRODUCT#p1#CUSTODY#PROFILE#{_OTHER_PROFILE}"
         in survivors
     )
-    assert (
-        f"kernelworx-inventory-ue1-dev/UNIT_CAMPAIGN#{_LANE_UC}/PRODUCT#p1#MOVEMENT#2026-11-19T00:00:00Z#m1"
-        in survivors
-    ), "the lane's own movement trail is append-only history, never a teardown target"
-    assert (
-        f"kernelworx-inventory-ue1-dev/UNIT_CAMPAIGN#{_LANE_UC}/PRODUCT#p1#MOVEMENT#2026-11-19T00:00:01Z#m2"
-        in survivors
+    assert f"kernelworx-inventory-ue1-dev/UNIT_CAMPAIGN#{_LANE_UC}/MOVEMENT#2026-11-19T00:00:00Z#m1" in survivors, (
+        "the lane's own movement trail is append-only history, never a teardown target"
     )
+    assert f"kernelworx-inventory-ue1-dev/UNIT_CAMPAIGN#{_LANE_UC}/MOVEMENT#2026-11-19T00:00:01Z#m2" in survivors
     assert (
         f"kernelworx-unit-campaigns-ue1-dev/IDEM#someone-else#joinUnitCampaign#{_LANE_CODE}"
         "/IDEM#deadbeef-2222-4222-8222-222222222222"
@@ -1390,7 +1386,7 @@ def test_the_lanes_own_history_is_residue_the_gate_stays_open_on(mod: ModuleType
             _item(pk=f"UNIT_CAMPAIGN#{_LANE_UC}", sk="PRODUCT#p1#BALANCE", entityType="InventoryBalance"),
             _item(
                 pk=f"UNIT_CAMPAIGN#{_LANE_UC}",
-                sk="PRODUCT#p1#MOVEMENT#2026-11-19T00:00:00Z#m1",
+                sk="MOVEMENT#2026-11-19T00:00:00Z#m1",
                 entityType="InventoryMovement",
                 actorAccountId=f"ACCOUNT#{_ADMIN_SUB}",
             ),
