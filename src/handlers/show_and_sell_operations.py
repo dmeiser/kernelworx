@@ -4383,7 +4383,13 @@ def _commitment_read_scope(caller_id: str, profile_id: str, unit_id: Any) -> Opt
     if unit_id is None:
         require_profile_access(caller_id, profile_id, "READ")
         return None
-    if not check_profile_access(caller_id, profile_id, "READ"):
+    try:
+        has_profile_access = check_profile_access(caller_id, profile_id, "READ")
+    except AppError as refused:
+        if refused.error_code not in (ErrorCode.NOT_FOUND, ErrorCode.FORBIDDEN):
+            raise
+        has_profile_access = False
+    if not has_profile_access:
         unit_auth.require_unit_admin(caller_id, str(unit_id))
     return {
         str(campaign[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
