@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
-import { enrichLineItems, MAX_MONEY_CENTS, MAX_ORDER_QUANTITY, unitPriceCents } from './line_items.js';
+import { enrichLineItems, MAX_MONEY_CENTS, MAX_ORDER_LINE_ITEMS, MAX_ORDER_QUANTITY, unitPriceCents } from './line_items.js';
 
 const CATALOG = {
     products: [
@@ -294,6 +294,93 @@ describe('enrichLineItems', () => {
         assert.deepStrictEqual(
             enrichedLineItems.map(function (line) { return [line.lineItemId, line.fulfilledQuantity, line.quantity]; }),
             [['LINE#A', 2, 2], ['LINE#B', 1, 1]]
+        );
+    });
+
+    it('rejects more than MAX_ORDER_LINE_ITEMS lines with INVALID_INPUT', () => {
+        const oversized = [];
+        for (let i = 0; i < MAX_ORDER_LINE_ITEMS + 1; i += 1) {
+            oversized.push({ productId: 'PROD#1', quantity: 1 });
+        }
+        assert.throws(
+            () => enrichLineItems(oversized, CATALOG),
+            new RegExp('INVALID_INPUT: Order must have at most ' + MAX_ORDER_LINE_ITEMS + ' line items')
+        );
+    });
+
+    it('accepts exactly MAX_ORDER_LINE_ITEMS lines', () => {
+        const atCap = [];
+        for (let i = 0; i < MAX_ORDER_LINE_ITEMS; i += 1) {
+            atCap.push({ productId: 'PROD#1', quantity: 1 });
+        }
+        const { enrichedLineItems, totalAmountCents } = enrichLineItems(atCap, CATALOG);
+        assert.strictEqual(enrichedLineItems.length, MAX_ORDER_LINE_ITEMS);
+        assert.strictEqual(totalAmountCents, MAX_ORDER_LINE_ITEMS * 199);
+    });
+
+    it('matches every stored line by id through the pre-index when the order is at the cap', () => {
+        const stored = [];
+        const input = [];
+        for (let i = 0; i < MAX_ORDER_LINE_ITEMS; i += 1) {
+            stored.push({ productId: 'PROD#1', lineItemId: 'LINE#' + i, fulfilledQuantity: 0, quantity: 1 });
+            input.push({ productId: 'PROD#1', quantity: 1, lineItemId: 'LINE#' + i });
+        }
+        const { enrichedLineItems } = enrichLineItems(input, CATALOG, stored);
+        assert.strictEqual(enrichedLineItems.length, MAX_ORDER_LINE_ITEMS);
+        for (let i = 0; i < MAX_ORDER_LINE_ITEMS; i += 1) {
+            assert.strictEqual(enrichedLineItems[i].lineItemId, 'LINE#' + i);
+        }
+    });
+
+    it('matches stored lines anonymously by product through the pre-index when the order is at the cap', () => {
+        const stored = [];
+        const input = [];
+        for (let i = 0; i < MAX_ORDER_LINE_ITEMS; i += 1) {
+            stored.push({ productId: 'PROD#1', lineItemId: 'LINE#' + i, fulfilledQuantity: 0, quantity: 1 });
+            input.push({ productId: 'PROD#1', quantity: 1 });
+        }
+        const { enrichedLineItems } = enrichLineItems(input, CATALOG, stored);
+        assert.strictEqual(enrichedLineItems.length, MAX_ORDER_LINE_ITEMS);
+        for (let i = 0; i < MAX_ORDER_LINE_ITEMS; i += 1) {
+            assert.strictEqual(enrichedLineItems[i].lineItemId, 'LINE#' + i);
+        }
+    });
+
+    it('rejects an input lineItemId of __proto__ as an unknown id when no stored line names it', () => {
+        assert.throws(
+            () =>
+                enrichLineItems(
+                    [{ productId: 'PROD#1', quantity: 1, lineItemId: '__proto__' }],
+                    CATALOG,
+                    [{ productId: 'PROD#1', lineItemId: 'LINE#A' }]
+                ),
+            /INVALID_INPUT: Unknown lineItemId __proto__ for this order/
+        );
+    });
+
+    it('matches a stored __proto__ lineItemId by id through the prefixed index', () => {
+        const stored = [{ productId: 'PROD#1', lineItemId: '__proto__', fulfilledQuantity: 1, quantity: 3 }];
+        const { enrichedLineItems } = enrichLineItems(
+            [{ productId: 'PROD#1', quantity: 4, lineItemId: '__proto__' }],
+            CATALOG,
+            stored
+        );
+        assert.strictEqual(enrichedLineItems[0].lineItemId, '__proto__');
+        assert.strictEqual(enrichedLineItems[0].fulfilledQuantity, 1);
+    });
+
+    it('refuses repeated __proto__ ids because the second row would re-key the first', () => {
+        assert.throws(
+            () =>
+                enrichLineItems(
+                    [
+                        { productId: 'PROD#1', quantity: 2, lineItemId: '__proto__' },
+                        { productId: 'PROD#1', quantity: 1, lineItemId: '__proto__' },
+                    ],
+                    CATALOG,
+                    [{ productId: 'PROD#1', lineItemId: '__proto__', fulfilledQuantity: 0, quantity: 3 }]
+                ),
+            /INVALID_INPUT: lineItemId __proto__ appears more than once/
         );
     });
 });

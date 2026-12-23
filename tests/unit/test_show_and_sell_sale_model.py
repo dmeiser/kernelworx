@@ -234,6 +234,22 @@ def test_sale_line_input_rejects_zero_total_and_non_object_lines() -> None:
         sm.normalize_sale_lines([])
 
 
+def test_sale_lines_are_capped_at_max_line_items() -> None:
+    """A lineItems list past MAX_LINE_ITEMS is refused before any write (PERF-3)."""
+    oversized = [{"productId": PRODUCT, "immediateQty": 1, "weOweQty": 0}] * (sm.MAX_LINE_ITEMS + 1)
+    with pytest.raises(AppError) as raised:
+        sm.normalize_sale_lines(oversized)
+    assert raised.value.error_code == ErrorCode.INVALID_INPUT
+    assert f"must be at most {sm.MAX_LINE_ITEMS} sale lines" in raised.value.message
+
+    at_cap = [{"productId": PRODUCT, "immediateQty": 1, "weOweQty": 0}] * sm.MAX_LINE_ITEMS
+    assert len(sm.normalize_sale_lines(at_cap)) == sm.MAX_LINE_ITEMS
+
+    with pytest.raises(AppError) as raised:
+        sm.normalize_correction_lines(oversized)
+    assert raised.value.error_code == ErrorCode.INVALID_INPUT
+
+
 def test_correction_lines_address_one_line_once_and_may_name_a_new_line() -> None:
     lines = sm.normalize_correction_lines(
         [

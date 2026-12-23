@@ -117,6 +117,7 @@ MAX_BUYER_NAME_LENGTH = 200
 MAX_BUYER_PHONE_LENGTH = 40
 MAX_BUYER_EMAIL_LENGTH = 254
 MAX_SALE_REASON_LENGTH = 500
+MAX_LINE_ITEMS = 100
 
 
 INSUFFICIENT_EVENT_STOCK = "INSUFFICIENT_EVENT_STOCK"
@@ -481,6 +482,8 @@ def normalize_correction_lines(value: Any) -> List[Dict[str, Any]]:
 def _normalize_lines(value: Any, *, allow_line_ids: bool) -> List[Dict[str, Any]]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or not value:
         raise _invalid("lineItems", "must be a non-empty list of sale lines")
+    if len(value) > MAX_LINE_ITEMS:
+        raise _invalid("lineItems", f"must be at most {MAX_LINE_ITEMS} sale lines")
     lines: List[Dict[str, Any]] = []
     seen: set[str] = set()
     for index, raw in enumerate(value):
