@@ -1,7 +1,7 @@
 import type { DocumentNode } from '@apollo/client';
 import type { ApolloClient } from '@apollo/client';
+import { getErrorCode, getErrorMessage } from './api-utils';
 import { claimNextCursor } from './paginationCursor';
-import { graphQLErrorCode } from './units';
 
 export const REPORT_DEFAULT_PAGE_SIZE = 100;
 
@@ -100,7 +100,7 @@ export class ReportLoadError<T = unknown> extends Error {
 const NOT_RETRYABLE_CODES = new Set(['FORBIDDEN', 'UNAUTHORIZED', 'NOT_FOUND', 'INVALID_INPUT', 'VALIDATION_ERROR']);
 
 export function isRetryableReportError(error: unknown): boolean {
-  const code = graphQLErrorCode(error);
+  const code = getErrorCode(error);
   return code === undefined || !NOT_RETRYABLE_CODES.has(code);
 }
 
@@ -248,10 +248,6 @@ async function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function messageOf(error: unknown): string {
-  return String((error as { message?: string } | undefined)?.message ?? error);
-}
-
 type PageAttempt<T> = { ok: true; page: ReportConnection<T> } | { ok: false; error: unknown };
 
 interface RetryPolicy {
@@ -305,7 +301,7 @@ async function fetchPageWithRetry<T>(walk: Walk<T>, fetchPage: ReportPageFetcher
     if (!policy.isRetryable(lastError) || round + 1 >= policy.attempts) break;
     await policy.sleep(policy.baseDelayMs * 2 ** round, walk.options.signal);
   }
-  return walk.fail('failed-page', `Loading this report failed: ${messageOf(lastError)}`);
+  return walk.fail('failed-page', `Loading this report failed: ${getErrorMessage(lastError)}`);
 }
 
 export async function loadReportDataset<T>(
