@@ -5,15 +5,17 @@ const FIELD_NAME = 'Order.fulfillments';
 const MAX_PAGE_LIMIT = 100;
 const DEFAULT_PAGE_LIMIT = 50;
 const CURSOR_MAX_LENGTH = 512;
+const CURSOR_OFFSET_MAX_DIGITS = 15;
 
 const HIDDEN_ADMIN_FIELDS = ['actorAccountId', 'inventoryMovementId', 'pk', 'sk', 'entityType'];
 
 export function request(ctx) {
     const pk = normalizeIdOrPrefix(ctx.source.orderId, 'ORDER#');
     const page = ctx.args && ctx.args.page ? ctx.args.page : null;
-    // Validates page.limit before the data source read; the Query is intentionally
-    // unbounded and pagination windows in response(), so the returned limit is unused here.
+    // Validates page.limit and page.cursor before the data source read; the Query is
+    // intentionally unbounded and pagination windows in response(), so the returned values are unused here.
     pageLimit(page);
+    pageOffset(pk, page);
 
     const queryRequest = {
         operation: 'Query',
@@ -42,9 +44,9 @@ export function response(ctx) {
     const result = ctx.result || {};
     // AppSync does not auto-paginate the DynamoDB source; a returned nextToken means the
     // partition exceeded one 1MB Query and this in-memory sort would silently drop later
-    // rows, so fail loudly instead (mirrors query_my_shares_fn.js).
+    // rows, so fail loudly (like query_my_shares_fn.js) with canonical ErrorCode INTERNAL_ERROR.
     if (result.nextToken) {
-        util.error('order fulfillment history is too large to resolve in a single query', 'DynamoDB:PageLimitExceeded');
+        util.error('order fulfillment history is too large to resolve in a single query', 'INTERNAL_ERROR');
     }
     const items = Array.isArray(result.items) ? result.items : [];
     const rows = chronological(items).map(toParticipantRow);
@@ -72,7 +74,7 @@ function pageLimit(page) {
     if (raw === null || raw === undefined) {
         return DEFAULT_PAGE_LIMIT;
     }
-    if (typeof raw !== 'number' || !isFinite(raw) || raw !== Math.floor(raw)) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw !== Math.floor(raw)) {
         util.error('page.limit must be an integer', 'INVALID_INPUT');
     }
     if (raw < 1 || raw > MAX_PAGE_LIMIT) {
@@ -99,7 +101,7 @@ function pageOffset(pk, page) {
         util.error('page.cursor was issued for a different request', 'INVALID_INPUT');
     }
     const digits = raw.substring(scope.length);
-    if (digits === '') {
+    if (digits === '' || digits.length > CURSOR_OFFSET_MAX_DIGITS) {
         util.error('page.cursor is not a valid cursor', 'INVALID_INPUT');
     }
     let offset = 0;

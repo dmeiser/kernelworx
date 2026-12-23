@@ -74,6 +74,21 @@ describe('order_fulfillments_field_resolver request', () => {
         assert.doesNotThrow(() => request({ source: { orderId: 'ORDER#c#u' }, args: {} }));
         assert.doesNotThrow(() => request({ source: { orderId: 'ORDER#c#u' } }));
     });
+
+    it('rejects a malformed, oversized, or foreign page.cursor with INVALID_INPUT before the data source read', () => {
+        assert.throws(
+            () => request({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#other#1' } } }),
+            /INVALID_INPUT: page\.cursor was issued for a different request/,
+        );
+        assert.throws(
+            () => request({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#c#u#12x' } } }),
+            /INVALID_INPUT: page\.cursor is not a valid cursor/,
+        );
+        assert.throws(
+            () => request({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#c#u#' + '9'.repeat(16) } } }),
+            /INVALID_INPUT: page\.cursor is not a valid cursor/,
+        );
+    });
 });
 
 describe('order_fulfillments_field_resolver response', () => {
@@ -144,7 +159,7 @@ describe('order_fulfillments_field_resolver response', () => {
     it('raises instead of silently truncating when the partition exceeds one DynamoDB page (nextToken)', () => {
         assert.throws(
             () => response({ source: { orderId: 'ORDER#c#u' }, result: { items: [adminRow], nextToken: 'more-pages' } }),
-            /DynamoDB:PageLimitExceeded: order fulfillment history is too large to resolve in a single query/,
+            /INTERNAL_ERROR: order fulfillment history is too large to resolve in a single query/,
         );
     });
 });
@@ -253,6 +268,14 @@ describe('order_fulfillments_field_resolver response: consistent global (created
         );
         assert.throws(
             () => response({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#c#u#12x' } }, result: { items: [] } }),
+            /INVALID_INPUT: page\.cursor is not a valid cursor/,
+        );
+        assert.throws(
+            () => response({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#c#u#' + '9'.repeat(16) } }, result: { items: [] } }),
+            /INVALID_INPUT: page\.cursor is not a valid cursor/,
+        );
+        assert.throws(
+            () => response({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#c#u#' + '9'.repeat(400) } }, result: { items: [] } }),
             /INVALID_INPUT: page\.cursor is not a valid cursor/,
         );
     });
