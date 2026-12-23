@@ -1,6 +1,6 @@
 import { util } from '@aws-appsync/utils';
 
-const VALID_UNIT_TYPES = ['Pack', 'Troop', 'Crew', 'Ship', 'Post'];
+const VALID_UNIT_TYPES = ['Pack', 'Troop', 'Crew', 'Ship', 'Post', 'Club'];
 
 export function validateUnitFields(input) {
     const source = input || {};
@@ -8,7 +8,7 @@ export function validateUnitFields(input) {
 
     if (source.unitType !== undefined && source.unitType !== null) {
         if (!VALID_UNIT_TYPES.includes(source.unitType)) {
-            util.error('unitType must be one of: Crew, Pack, Post, Ship, Troop', 'INVALID_INPUT');
+            util.error('unitType must be one of: Club, Crew, Pack, Post, Ship, Troop', 'INVALID_INPUT');
         }
         validated.unitType = source.unitType;
     }
@@ -29,7 +29,11 @@ export function validateUnitFields(input) {
 }
 
 function isNonEmptyUnitField(value) {
-    return value !== undefined && value !== null && value !== '' && (typeof value !== 'string' || value.trim() !== '');
+    return isUnitFieldProvided(value) && (typeof value !== 'string' || value.trim() !== '');
+}
+
+function isUnitFieldProvided(value) {
+    return value !== undefined && value !== null && value !== '';
 }
 
 export function validateCampaignUnitFields(input) {
@@ -52,9 +56,9 @@ export function validateCampaignUnitFields(input) {
             util.error('state is required when unitType is provided', 'INVALID_INPUT');
         }
     } else if (
-        isNonEmptyUnitField(unitNumber) ||
-        isNonEmptyUnitField(city) ||
-        isNonEmptyUnitField(state)
+        isUnitFieldProvided(unitNumber) ||
+        isUnitFieldProvided(city) ||
+        isUnitFieldProvided(state)
     ) {
         util.error('unitType is required when unit fields are present', 'INVALID_INPUT');
     }

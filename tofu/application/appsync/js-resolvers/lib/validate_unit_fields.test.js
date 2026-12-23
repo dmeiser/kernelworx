@@ -13,7 +13,7 @@ describe('validateUnitFields', () => {
     });
 
     it('accepts every valid unit type', () => {
-        for (const unitType of ['Pack', 'Troop', 'Crew', 'Ship', 'Post']) {
+        for (const unitType of ['Pack', 'Troop', 'Crew', 'Ship', 'Post', 'Club']) {
             assert.deepStrictEqual(validateUnitFields({ unitType }), { unitType });
         }
     });
@@ -21,7 +21,7 @@ describe('validateUnitFields', () => {
     it('rejects a unit type outside the whitelist', () => {
         assert.throws(
             () => validateUnitFields({ unitType: 'Den' }),
-            /INVALID_INPUT: unitType must be one of: Crew, Pack, Post, Ship, Troop/
+            /INVALID_INPUT: unitType must be one of: Club, Crew, Pack, Post, Ship, Troop/
         );
     });
 
@@ -81,11 +81,20 @@ describe('validateCampaignUnitFields', () => {
         }));
     });
 
+    it('accepts Club to match the UI unit-type options', () => {
+        assert.doesNotThrow(() => validateCampaignUnitFields({
+            unitType: 'Club',
+            unitNumber: 3,
+            city: 'Springfield',
+            state: 'IL',
+        }));
+    });
+
     it('rejects invalid unitType values including case, whitespace, and empty string', () => {
         for (const unitType of ['Den', 'troop', ' Troop ', '']) {
             assert.throws(
                 () => validateCampaignUnitFields({ unitType, unitNumber: 1, city: 'Springfield', state: 'IL' }),
-                /INVALID_INPUT: unitType must be one of: Crew, Pack, Post, Ship, Troop/
+                /INVALID_INPUT: unitType must be one of: Club, Crew, Pack, Post, Ship, Troop/
             );
         }
     });
@@ -119,6 +128,15 @@ describe('validateCampaignUnitFields', () => {
             () => validateCampaignUnitFields({ unitNumber: 10, city: 'Springfield', state: 'IL' }),
             /INVALID_INPUT: unitType is required when unit fields are present/
         );
+    });
+
+    it('rejects whitespace-only unit fields when unitType is missing', () => {
+        for (const input of [{ city: '   ' }, { state: '  ' }, { unitNumber: '  ' }]) {
+            assert.throws(
+                () => validateCampaignUnitFields(input),
+                /INVALID_INPUT: unitType is required when unit fields are present/
+            );
+        }
     });
 });
 

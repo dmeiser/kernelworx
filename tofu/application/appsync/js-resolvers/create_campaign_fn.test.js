@@ -116,7 +116,45 @@ describe('create_campaign_fn request', () => {
 
             assert.throws(
                 () => request(ctx),
-                /INVALID_INPUT: unitType must be one of: Crew, Pack, Post, Ship, Troop/
+                /INVALID_INPUT: unitType must be one of: Club, Crew, Pack, Post, Ship, Troop/
+            );
+        }
+    });
+
+    it('accepts Club unitType offered by the UI', () => {
+        const ctx = {
+            args: {
+                input: {
+                    ...baseInput,
+                    unitType: 'Club',
+                    unitNumber: 3,
+                    city: 'Springfield',
+                    state: 'IL',
+                },
+            },
+            stash: {},
+        };
+
+        const result = request(ctx);
+        assert.strictEqual(result.attributeValues.unitType, 'Club');
+        assert.strictEqual(result.attributeValues.unitCampaignKey, 'Club#3#Springfield#IL#Popcorn Sale#2025');
+    });
+
+    it('rejects whitespace-only unit fields when unitType is missing', () => {
+        for (const extra of [{ city: '   ' }, { state: '   ' }, { unitNumber: '   ' }]) {
+            const ctx = {
+                args: {
+                    input: {
+                        ...baseInput,
+                        ...extra,
+                    },
+                },
+                stash: {},
+            };
+
+            assert.throws(
+                () => request(ctx),
+                /INVALID_INPUT: unitType is required when unit fields are present/
             );
         }
     });

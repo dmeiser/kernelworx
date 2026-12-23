@@ -726,7 +726,60 @@ describe('update_campaign_fn request', () => {
 
       assert.throws(
         () => request(ctx),
-        /INVALID_INPUT: unitType must be one of: Crew, Pack, Post, Ship, Troop/
+        /INVALID_INPUT: unitType must be one of: Club, Crew, Pack, Post, Ship, Troop/
+      );
+    }
+  });
+
+  it('accepts Club unitType when updating unit fields on a Club campaign', () => {
+    const ctx = {
+      stash: {
+        campaign: {
+          profileId: 'PROFILE#scout',
+          campaignId: 'CAMPAIGN#c1',
+          campaignName: 'Fall',
+          campaignYear: 2024,
+          unitType: 'Club',
+          unitNumber: 3,
+          city: 'Springfield',
+          state: 'IL',
+        },
+      },
+      args: {
+        input: {
+          unitType: 'Club',
+          city: 'Shelbyville',
+        },
+      },
+    };
+
+    const result = request(ctx);
+    const updates = Array.isArray(result) ? result : [result];
+    const serialized = JSON.stringify(updates);
+    assert.ok(serialized.includes('Club#3#Shelbyville#IL#Fall#2024'));
+  });
+
+  it('rejects whitespace-only unit fields when campaign has no unitType', () => {
+    for (const extra of [{ city: '   ' }, { state: '   ' }]) {
+      const ctx = {
+        stash: {
+          campaign: {
+            profileId: 'PROFILE#scout',
+            campaignId: 'CAMPAIGN#c1',
+            campaignName: 'Fall',
+            campaignYear: 2024,
+          },
+        },
+        args: {
+          input: {
+            ...extra,
+          },
+        },
+      };
+
+      assert.throws(
+        () => request(ctx),
+        /INVALID_INPUT: unitType is required when unit fields are present/
       );
     }
   });
