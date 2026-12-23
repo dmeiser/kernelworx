@@ -220,10 +220,13 @@ function buildRoleAnswers(config: RoleClientConfig): Record<string, (vars: Recor
   for (const [profileId, rows] of Object.entries(config.campaignsByProfile)) {
     for (const row of rows) profileByCampaign.set(row.campaignId, profileId);
   }
-  const campaignDenied = (campaignId: string): boolean => {
+  const isOwnerRevoked = (campaignId: string): boolean => {
     const ownerProfileId = profileByCampaign.get(campaignId);
-    const profileRevoked = ownerProfileId !== undefined && Boolean(config.revokedOnRecheckProfiles?.has(ownerProfileId));
-    return Boolean(config.revokedOnReportsPage) || profileRevoked || Boolean(config.readableCampaigns && !config.readableCampaigns.has(campaignId));
+    return ownerProfileId !== undefined && Boolean(config.revokedOnRecheckProfiles?.has(ownerProfileId));
+  };
+  const campaignDenied = (campaignId: string): boolean => {
+    if (config.revokedOnReportsPage || isOwnerRevoked(campaignId)) return true;
+    return config.readableCampaigns ? !config.readableCampaigns.has(campaignId) : false;
   };
   const campaignAccess = (vars: Record<string, unknown>) => {
     const campaignId = String(vars.campaignId);
