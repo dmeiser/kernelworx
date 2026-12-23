@@ -34,7 +34,12 @@ require_unit_admin_or_not_found = _uc.require_unit_admin_or_not_found
 resource_id = _uc.resource_id
 allocation_models = _uc.allocation_models
 get_logger = _uc.get_logger
-paginate_page = _uc.paginate_page
+cursor_scope = _uc.cursor_scope
+decode_string_cursor = _uc.decode_string_cursor
+keyset_page_response = _uc.keyset_page_response
+paginate_keyset_page = _uc.paginate_keyset_page
+parse_page_cursor = _uc.parse_page_cursor
+parse_page_limit = _uc.parse_page_limit
 require_profile_access = _uc.require_profile_access
 show_and_sell_marker = _uc.show_and_sell_marker
 show_and_sell_models = _uc.show_and_sell_models
@@ -1181,27 +1186,38 @@ def show_and_sell_signups(event: Dict[str, Any], caller_id: str) -> Dict[str, An
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     raw_status = optional_argument(event, "status")
     status = None if raw_status is None else show_and_sell_models.normalize_signup_status(raw_status)
-    rows = [
-        row
-        for row in show_and_sell_models.event_signup_rows(event_id)
-        if status is None or str(row.get(show_and_sell_models.STATUS_ATTRIBUTE) or "") == status
-    ]
-    rows.sort(
-        key=lambda row: (
-            str(row.get(show_and_sell_models.SLOT_ID_ATTRIBUTE) or ""),
-            str(row.get(show_and_sell_models.PROFILE_ID_ATTRIBUTE) or ""),
+    page_arg = _uc.page_argument(event)
+    limit = parse_page_limit(page_arg)
+    scope = cursor_scope(f"{SHOW_AND_SELL_SIGNUPS_FIELD}#{event_id}#{status or 'ALL'}")
+    boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=1)
+    rows, has_more = show_and_sell_models.event_signup_rows_page(
+        event_id,
+        status=status,
+        limit=limit,
+        start_sk=boundary[0] if boundary else None,
+    )
+    page = dict(
+        keyset_page_response(
+            rows,
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda row: [str(row["sk"])],
         )
     )
-    return dict(
-        paginate_page(
-            [show_and_sell_models.signup_admin_payload(row) for row in rows],
-            f"{SHOW_AND_SELL_SIGNUPS_FIELD}#{event_id}#{status or 'ALL'}",
-            _uc.page_argument(event),
-        )
+    page["items"] = [show_and_sell_models.signup_admin_payload(row) for row in page["items"]]
+    return page
+
+
+def _sale_sort_key(row: Mapping[str, Any]) -> Tuple[str, str]:
+    return (
+        str(row.get(show_and_sell_sale_models.SALE_AT_ATTRIBUTE) or ""),
+        str(row.get(show_and_sell_sale_models.SALE_ID_ATTRIBUTE) or ""),
     )
 
 
 def show_and_sell_sales(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    # Uses keyset pagination over event_sale_rows: saleId is a random UUID and
+    # no GSI orders sales by (saleAt, saleId) ascending without schema changes.
     event_row = event_admin_guard(event, caller_id)
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     raw_status = optional_argument(event, "status")
@@ -1211,17 +1227,15 @@ def show_and_sell_sales(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]
         for row in show_and_sell_sale_models.event_sale_rows(event_id)
         if status is None or str(row.get(show_and_sell_sale_models.STATUS_ATTRIBUTE) or "") == status
     ]
-    rows.sort(
-        key=lambda row: (
-            str(row.get(show_and_sell_sale_models.SALE_AT_ATTRIBUTE) or ""),
-            str(row.get(show_and_sell_sale_models.SALE_ID_ATTRIBUTE) or ""),
-        )
-    )
+    rows.sort(key=_sale_sort_key)
+    scope = cursor_scope(f"{SHOW_AND_SELL_SALES_FIELD}#{event_id}#{status or 'ALL'}")
     page = dict(
-        paginate_page(
+        paginate_keyset_page(
             rows,
-            f"{SHOW_AND_SELL_SALES_FIELD}#{event_id}#{status or 'ALL'}",
-            _uc.page_argument(event),
+            key_of=_sale_sort_key,
+            scope=scope,
+            page=_uc.page_argument(event),
+            descending=False,
         )
     )
     page["items"] = [show_and_sell_sale_models.sale_payload(row) for row in page["items"]]

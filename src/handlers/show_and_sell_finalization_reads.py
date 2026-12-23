@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -16,7 +15,12 @@ ensure_profile_id = _uc.ensure_profile_id
 optional_argument = _uc.optional_argument
 query_argument = _uc.query_argument
 inventory_models = _uc.inventory_models
-paginate_page = _uc.paginate_page
+cursor_scope = _uc.cursor_scope
+decode_string_cursor = _uc.decode_string_cursor
+keyset_page_response = _uc.keyset_page_response
+paginate_keyset_page = _uc.paginate_keyset_page
+parse_page_cursor = _uc.parse_page_cursor
+parse_page_limit = _uc.parse_page_limit
 show_and_sell_finalization_models = _uc.show_and_sell_finalization_models
 show_and_sell_models = _uc.show_and_sell_models
 unit_models = _uc.unit_models
@@ -50,15 +54,29 @@ _CREDIT_FILTER_ORDER: Tuple[str, ...] = ("campaignId", "profileId", "status", "s
 
 
 def show_and_sell_finalizations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    # Uses keyset pagination over finalization_rows: finalizationId is a random
+    # UUID and the API contract requires oldest-version-first ordering
+    # (versionNumber, finalizationId), which has no GSI without schema changes.
     event_row = event_admin_guard(event, caller_id)
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     rows = show_and_sell_finalization_models.finalization_rows(event_id)
-    rows.sort(key=lambda row: int(row[show_and_sell_finalization_models.VERSION_NUMBER_ATTRIBUTE]))
+    rows.sort(
+        key=lambda row: (
+            int(row[show_and_sell_finalization_models.VERSION_NUMBER_ATTRIBUTE]),
+            str(row[show_and_sell_finalization_models.FINALIZATION_ID_ATTRIBUTE]),
+        )
+    )
+    scope = cursor_scope(f"{SHOW_AND_SELL_FINALIZATIONS_FIELD}#{event_id}")
     page = dict(
-        paginate_page(
+        paginate_keyset_page(
             rows,
-            f"{SHOW_AND_SELL_FINALIZATIONS_FIELD}#{event_id}",
-            _uc.page_argument(event),
+            key_of=lambda row: [
+                int(row[show_and_sell_finalization_models.VERSION_NUMBER_ATTRIBUTE]),
+                str(row[show_and_sell_finalization_models.FINALIZATION_ID_ATTRIBUTE]),
+            ],
+            scope=scope,
+            page=_uc.page_argument(event),
+            descending=False,
         )
     )
     page["items"] = [show_and_sell_finalization_models.finalization_summary_payload(row) for row in page["items"]]
@@ -85,20 +103,28 @@ def _finalization_child_page(
     caller_id: str,
     *,
     field: str,
-    load_rows: Any,
+    load_page: Any,
     payload: Any,
-    sort_key: Any,
 ) -> Dict[str, Any]:
     event_id, finalization_id = _finalization_address(event, caller_id)
     if show_and_sell_finalization_models.read_finalization(event_id, finalization_id) is None:
         raise AppError(ErrorCode.NOT_FOUND, "Show & Sell finalization not found")
-    rows = load_rows(event_id, finalization_id)
-    rows.sort(key=sort_key)
+    page_arg = _uc.page_argument(event)
+    limit = parse_page_limit(page_arg)
+    scope = cursor_scope(f"{field}#{event_id}#{finalization_id}")
+    boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=1)
+    rows, has_more = load_page(
+        event_id,
+        finalization_id,
+        limit=limit,
+        start_sk=boundary[0] if boundary else None,
+    )
     page = dict(
-        paginate_page(
+        keyset_page_response(
             rows,
-            f"{field}#{event_id}#{finalization_id}",
-            _uc.page_argument(event),
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda row: [str(row["sk"])],
         )
     )
     page["items"] = [payload(row) for row in page["items"]]
@@ -110,9 +136,8 @@ def show_and_sell_finalization_sale_snapshots(event: Dict[str, Any], caller_id: 
         event,
         caller_id,
         field=FINALIZATION_SALE_SNAPSHOTS_FIELD,
-        load_rows=show_and_sell_finalization_models.finalization_sale_snapshot_rows,
+        load_page=show_and_sell_finalization_models.finalization_sale_snapshot_rows_page,
         payload=show_and_sell_finalization_models.finalization_sale_snapshot_payload,
-        sort_key=lambda row: str(row[show_and_sell_finalization_models.SALE_ID_ATTRIBUTE]),
     )
 
 
@@ -121,12 +146,8 @@ def show_and_sell_finalization_work_snapshots(event: Dict[str, Any], caller_id: 
         event,
         caller_id,
         field=FINALIZATION_WORK_SNAPSHOTS_FIELD,
-        load_rows=show_and_sell_finalization_models.finalization_work_snapshot_rows,
+        load_page=show_and_sell_finalization_models.finalization_work_snapshot_rows_page,
         payload=show_and_sell_finalization_models.finalization_work_snapshot_payload,
-        sort_key=lambda row: (
-            str(row[show_and_sell_finalization_models.SLOT_ID_ATTRIBUTE]),
-            str(row[show_and_sell_finalization_models.PROFILE_ID_ATTRIBUTE]),
-        ),
     )
 
 
@@ -135,9 +156,8 @@ def show_and_sell_finalization_return_lines(event: Dict[str, Any], caller_id: st
         event,
         caller_id,
         field=FINALIZATION_RETURN_LINES_FIELD,
-        load_rows=show_and_sell_finalization_models.finalization_return_line_rows,
+        load_page=show_and_sell_finalization_models.finalization_return_line_rows_page,
         payload=show_and_sell_finalization_models.finalization_return_line_payload,
-        sort_key=lambda row: str(row[show_and_sell_finalization_models.PRODUCT_ID_ATTRIBUTE]),
     )
 
 
@@ -147,11 +167,10 @@ def show_and_sell_finalization_credits(event: Dict[str, Any], caller_id: str) ->
         event,
         caller_id,
         field=FINALIZATION_CREDITS_FIELD,
-        load_rows=show_and_sell_finalization_models.finalization_credit_rows,
+        load_page=show_and_sell_finalization_models.finalization_credit_rows_page,
         payload=lambda row: show_and_sell_finalization_models.finalization_credit_payload(
             row, _credit_version_number(row, versions)
         ),
-        sort_key=lambda row: str(row[show_and_sell_finalization_models.PROFILE_ID_ATTRIBUTE]),
     )
 
 
@@ -201,24 +220,41 @@ def _credit_admin_guard(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]
         ) from refused
 
 
+def _credit_filter_matches(row: Mapping[str, Any], filters: Mapping[str, Any]) -> bool:
+    return all(
+        filters[name] is None or str(row.get(name) or "") == str(filters[name])
+        for name in ("campaignId", "profileId", "showAndSellId")
+    )
+
+
 def unit_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     campaign = _credit_admin_guard(event, caller_id)
     unit_campaign_id = str(campaign["unitCampaignId"])
     filters = _credit_allocation_filters(event)
-    rows = show_and_sell_finalization_models.unit_campaign_credit_rows(unit_campaign_id, status=filters["status"])
-    rows = [
-        row
-        for row in rows
-        if all(
-            filters[name] is None or str(row.get(name) or "") == str(filters[name])
-            for name in ("campaignId", "profileId", "showAndSellId")
-        )
-    ]
-    encoded_filters = json.dumps([filters[name] for name in _CREDIT_FILTER_ORDER], separators=(",", ":"))
-    token = hashlib.sha256(encoded_filters.encode("utf-8")).hexdigest()
+    token = json.dumps([filters[name] for name in _CREDIT_FILTER_ORDER], separators=(",", ":"))
+    scope = cursor_scope(f"{UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD}#{unit_campaign_id}#{token}")
+    page_arg = _uc.page_argument(event)
+    limit = parse_page_limit(page_arg)
+    boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=3)
+    paged_rows, has_more = show_and_sell_finalization_models.unit_campaign_credit_rows_page(
+        unit_campaign_id,
+        None if filters["status"] is None else str(filters["status"]),
+        limit=limit,
+        cursor_pk=boundary[0] if boundary else None,
+        cursor_sk=boundary[1] if boundary else None,
+        cursor_status=boundary[2] if boundary else None,
+        row_filter=lambda row: _credit_filter_matches(row, filters),
+    )
     page = dict(
-        paginate_page(
-            rows, f"{UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD}#{unit_campaign_id}#{token}", _uc.page_argument(event)
+        keyset_page_response(
+            paged_rows,
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda row: [
+                str(row["pk"]),
+                str(row["sk"]),
+                str(row[show_and_sell_finalization_models.STATUS_ATTRIBUTE]),
+            ],
         )
     )
     versions: Dict[Tuple[str, str], int] = {}

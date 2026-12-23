@@ -29,7 +29,11 @@ resource_id = _uc.resource_id
 ensure_campaign_id = _uc.ensure_campaign_id
 ensure_catalog_id = _uc.ensure_catalog_id
 get_logger = _uc.get_logger
-paginate_page = _uc.paginate_page
+cursor_scope = _uc.cursor_scope
+decode_string_cursor = _uc.decode_string_cursor
+keyset_page_response = _uc.keyset_page_response
+parse_page_cursor = _uc.parse_page_cursor
+parse_page_limit = _uc.parse_page_limit
 require_profile_access = _uc.require_profile_access
 route_unit_event = _uc.route_unit_event
 table_marker = _uc.table_marker
@@ -629,13 +633,28 @@ def _list_campaigns(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     unit_id = query_argument(event, "unitId")
     unit_auth.require_unit_admin(caller_id, unit_id)
     is_active = optional_boolean(event, "isActive")
-    items = [
-        campaign_payload(campaign)
-        for campaign in unit_campaign_models.list_unit_campaigns(unit_id)
-        if is_active is None or bool(campaign["isActive"]) == is_active
-    ]
     filter_token = "all" if is_active is None else str(is_active).lower()
-    return dict(paginate_page(items, f"{UNIT_CAMPAIGNS_FIELD}#{unit_id}#{filter_token}", _uc.page_argument(event)))
+    page = _uc.page_argument(event)
+    limit = parse_page_limit(page)
+    scope = cursor_scope(f"{UNIT_CAMPAIGNS_FIELD}#{unit_id}#{filter_token}")
+    boundary = decode_string_cursor(scope, parse_page_cursor(page), expected_count=2)
+    campaigns, has_more = unit_campaign_models.list_unit_campaigns_page(
+        unit_id,
+        is_active=is_active,
+        limit=limit,
+        start_created_at=boundary[0] if boundary else None,
+        start_pk=boundary[1] if boundary else None,
+    )
+    result = dict(
+        keyset_page_response(
+            campaigns,
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda campaign: [str(campaign["createdAt"]), str(campaign["pk"])],
+        )
+    )
+    result["items"] = [campaign_payload(campaign) for campaign in result["items"]]
+    return result
 
 
 def _campaign_catalog(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -658,9 +677,23 @@ def _list_roster(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     raw_status = arguments.get("status") if isinstance(arguments, Mapping) else None
     status = None if raw_status is None else unit_campaign_models.normalize_membership_status(raw_status)
     unit_campaign_id = str(campaign["unitCampaignId"])
-    members = unit_campaign_models.list_memberships(unit_campaign_id, status=status)
-    page = paginate_page(
-        members, f"{UNIT_CAMPAIGN_ROSTER_FIELD}#{unit_campaign_id}#{status or 'ALL'}", _uc.page_argument(event)
+    page_arg = _uc.page_argument(event)
+    limit = parse_page_limit(page_arg)
+    scope = cursor_scope(f"{UNIT_CAMPAIGN_ROSTER_FIELD}#{unit_campaign_id}#{status or 'ALL'}")
+    boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=1)
+    members, has_more = unit_campaign_models.list_memberships_page(
+        unit_campaign_id,
+        status=status,
+        limit=limit,
+        start_sk=boundary[0] if boundary else None,
+    )
+    page = dict(
+        keyset_page_response(
+            members,
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda membership: [str(membership["sk"])],
+        )
     )
     visible_members = page["items"]
     displays = unit_campaign_models.roster_display(visible_members)

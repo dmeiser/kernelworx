@@ -8,9 +8,10 @@ from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, cast
 
 from .dynamodb import tables
+from .errors import AppError, ErrorCode
 from .ids import ensure_campaign_id, ensure_profile_id
 from .mutations import put_new_item_action, wire_key, wire_value
-from .pagination import _call_with_retry, query_all_items, query_all_items_iter
+from .pagination import _call_with_retry, query_all_items, query_all_items_iter, query_keyset_page
 from .unit_models import (
     MAX_CAMPAIGN_ID_LENGTH,
     MAX_ID_LENGTH,
@@ -952,6 +953,40 @@ def _append_eq_filter(
         filters.append(f"#{attr} = :{attr}")
 
 
+def _allocation_query_kwargs(
+    unit_campaign_id: str,
+    *,
+    product_id: Optional[str] = None,
+    show_and_sell_id: Optional[str] = None,
+    status: Optional[str] = None,
+) -> tuple[Dict[str, Any], str]:
+    wanted = None if status is None else normalize_allocation_status(status)
+    names: Dict[str, str] = {"#pk": "pk", "#sk": "sk", "#entityType": ENTITY_TYPE_ATTRIBUTE}
+    values: Dict[str, Any] = {":pk": inventory_pk(unit_campaign_id), ":allocationType": ALLOCATION_ENTITY_TYPE}
+    filters: List[str] = ["#entityType = :allocationType"]
+    key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
+    if product_id is not None:
+        wanted_product = normalize_inventory_id(product_id, "productId")
+        sk_prefix = f"{product_scope_prefix(wanted_product)}{ALLOCATION_SK_MARKER}#"
+        values[":prefix"] = sk_prefix
+        _append_eq_filter(names, values, filters, PRODUCT_ID_ATTRIBUTE, wanted_product)
+    else:
+        sk_prefix = PRODUCT_KEY_PREFIX
+        values[":prefix"] = sk_prefix
+    _append_eq_filter(names, values, filters, SHOW_AND_SELL_ID_ATTRIBUTE, show_and_sell_id)
+    _append_eq_filter(names, values, filters, STATUS_ATTRIBUTE, wanted)
+    return (
+        {
+            "KeyConditionExpression": key_condition,
+            "FilterExpression": " and ".join(filters),
+            "ExpressionAttributeNames": names,
+            "ExpressionAttributeValues": values,
+            "ConsistentRead": True,
+        },
+        sk_prefix,
+    )
+
+
 def campaign_allocation_rows(
     unit_campaign_id: str,
     *,
@@ -962,30 +997,36 @@ def campaign_allocation_rows(
     wanted = None if status is None else normalize_allocation_status(status)
     if product_id is not None and show_and_sell_id is not None:
         return _read_exact_allocation(unit_campaign_id, product_id, show_and_sell_id, wanted)
-    names: Dict[str, str] = {"#pk": "pk", "#sk": "sk", "#entityType": ENTITY_TYPE_ATTRIBUTE}
-    values: Dict[str, Any] = {":pk": inventory_pk(unit_campaign_id), ":allocationType": ALLOCATION_ENTITY_TYPE}
-    filters: List[str] = ["#entityType = :allocationType"]
-    key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
-    if product_id is not None:
-        wanted_product = normalize_inventory_id(product_id, "productId")
-        values[":prefix"] = f"{product_scope_prefix(wanted_product)}{ALLOCATION_SK_MARKER}#"
-        _append_eq_filter(names, values, filters, PRODUCT_ID_ATTRIBUTE, wanted_product)
-    else:
-        values[":prefix"] = PRODUCT_KEY_PREFIX
-    _append_eq_filter(names, values, filters, SHOW_AND_SELL_ID_ATTRIBUTE, show_and_sell_id)
-    _append_eq_filter(names, values, filters, STATUS_ATTRIBUTE, wanted)
-    return list(
-        query_all_items(
-            tables.inventory,
-            {
-                "KeyConditionExpression": key_condition,
-                "FilterExpression": " and ".join(filters),
-                "ExpressionAttributeNames": names,
-                "ExpressionAttributeValues": values,
-                "ConsistentRead": True,
-            },
-        )
+    query_kwargs, _ = _allocation_query_kwargs(
+        unit_campaign_id, product_id=product_id, show_and_sell_id=show_and_sell_id, status=wanted
     )
+    return list(query_all_items(tables.inventory, query_kwargs))
+
+
+def campaign_allocation_rows_page(
+    unit_campaign_id: str,
+    *,
+    product_id: Optional[str] = None,
+    show_and_sell_id: Optional[str] = None,
+    status: Optional[str] = None,
+    limit: int,
+    start_sk: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    wanted = None if status is None else normalize_allocation_status(status)
+    if product_id is not None and show_and_sell_id is not None:
+        rows = _read_exact_allocation(unit_campaign_id, product_id, show_and_sell_id, wanted)
+        if start_sk is not None:
+            rows = [row for row in rows if str(row.get("sk") or "") > start_sk]
+        return rows[:limit], False
+    query_kwargs, sk_prefix = _allocation_query_kwargs(
+        unit_campaign_id, product_id=product_id, show_and_sell_id=show_and_sell_id, status=wanted
+    )
+    start_key: Optional[Dict[str, str]] = None
+    if start_sk is not None:
+        if not start_sk.startswith(sk_prefix):
+            raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+        start_key = {"pk": inventory_pk(unit_campaign_id), "sk": start_sk}
+    return query_keyset_page(tables.inventory, query_kwargs, limit=limit, start_key=start_key)
 
 
 def product_inventory_sections(rows: Sequence[Mapping[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:

@@ -419,17 +419,22 @@ def _seed_credit_history(world: Dict[str, Any]) -> Dict[str, str]:
 def test_the_admin_read_returns_every_credit_status_across_the_campaign(world: Dict[str, Any]) -> None:
     _seed_credit_history(world)
     rows = _admin_rows()
-    assert [(row["showAndSellId"], row["finalizationId"], row["profileId"], row["status"]) for row in rows] == [
-        (SECOND_EVENT, "fin-third", B_SCOUT, "SUSPENDED"),
-        (ENDED_EVENT, "fin-first", A_SCOUT, "APPROVED"),
-        (ENDED_EVENT, "fin-first", B_SCOUT, "APPROVED"),
-        (ENDED_EVENT, "fin-second", A_SCOUT, "SUPERSEDED"),
-    ]
-    assert [(row["finalizationId"], row["versionNumber"]) for row in rows] == [
-        ("fin-third", 3),
+    assert [row["status"] for row in rows] == ["APPROVED", "APPROVED", "SUPERSEDED", "SUSPENDED"]
+    assert sorted((row["showAndSellId"], row["finalizationId"], row["profileId"], row["status"]) for row in rows) == (
+        sorted(
+            [
+                (SECOND_EVENT, "fin-third", B_SCOUT, "SUSPENDED"),
+                (ENDED_EVENT, "fin-first", A_SCOUT, "APPROVED"),
+                (ENDED_EVENT, "fin-first", B_SCOUT, "APPROVED"),
+                (ENDED_EVENT, "fin-second", A_SCOUT, "SUPERSEDED"),
+            ]
+        )
+    )
+    assert sorted((row["finalizationId"], row["versionNumber"]) for row in rows) == [
         ("fin-first", 1),
         ("fin-first", 1),
         ("fin-second", 2),
+        ("fin-third", 3),
     ]
     assert all(set(row) == ADMIN_FIELDS for row in rows)
     assert all(row["amountCents"] == row["baseAmountCents"] + row["roundingCreditCents"] for row in rows)

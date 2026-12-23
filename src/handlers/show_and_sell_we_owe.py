@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import hashlib
 import json
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence
 
 from . import unit_common as _uc
 from .show_and_sell_common import sale_sections, section_balance
@@ -28,7 +27,8 @@ require_unit_admin_or_not_found = _uc.require_unit_admin_or_not_found
 resource_id = _uc.resource_id
 get_logger = _uc.get_logger
 inventory_models = _uc.inventory_models
-paginate_page = _uc.paginate_page
+cursor_scope = _uc.cursor_scope
+paginate_keyset_page = _uc.paginate_keyset_page
 position_payload = _uc.position_payload
 show_and_sell_marker = _uc.show_and_sell_marker
 tables = _uc.tables
@@ -120,7 +120,35 @@ def _we_owe_filter_match(row: Mapping[str, Any], filters: Mapping[str, Any]) -> 
     return _we_owe_link_match(row, filters) and _we_owe_buyer_match(row, filters)
 
 
+def _we_owe_key(row: Mapping[str, Any]) -> List[Any]:
+    is_open = (
+        str(row.get(show_and_sell_sale_models.STATUS_ATTRIBUTE) or "") == show_and_sell_sale_models.WE_OWE_STATUS_OPEN
+    )
+    return [
+        0 if is_open else 1,
+        str(row.get(show_and_sell_sale_models.CREATED_AT_ATTRIBUTE) or ""),
+        str(row.get(show_and_sell_sale_models.WE_OWE_ID_ATTRIBUTE) or ""),
+    ]
+
+
+def _we_owe_after_boundary(candidate: Sequence[Any], boundary: Sequence[Any]) -> bool:
+    if (
+        len(boundary) != 3
+        or type(boundary[0]) is not int
+        or not isinstance(boundary[1], str)
+        or not isinstance(boundary[2], str)
+    ):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    if candidate[0] != boundary[0]:
+        return bool(candidate[0] > boundary[0])
+    return bool((candidate[1], candidate[2]) < (boundary[1], boundary[2]))
+
+
 def we_owe_obligations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    # Uses keyset pagination over campaign_we_owe_rows: the contract requires
+    # OPEN-first then newest-first (createdAt desc, weOweId desc) with no
+    # createdAt GSI, and both status partitions must be verified against the
+    # base table with ConsistentRead=True to prevent lagging-index omissions.
     campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
     campaign_id = str(campaign["unitCampaignId"])
     filters = _we_owe_filters(event)
@@ -129,9 +157,17 @@ def we_owe_obligations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         for row in show_and_sell_sale_models.campaign_we_owe_rows(campaign_id, status=filters["status"])
         if _we_owe_filter_match(row, filters)
     ]
-    encoded_filters = json.dumps([filters[name] for name in _WE_OWE_FILTER_ORDER], separators=(",", ":"))
-    token = hashlib.sha256(encoded_filters.encode("utf-8")).hexdigest()
-    page = dict(paginate_page(rows, f"{WE_OWE_OBLIGATIONS_FIELD}#{campaign_id}#{token}", _uc.page_argument(event)))
+    token = json.dumps([filters[name] for name in _WE_OWE_FILTER_ORDER], separators=(",", ":"))
+    scope = cursor_scope(f"{WE_OWE_OBLIGATIONS_FIELD}#{campaign_id}#{token}")
+    page = dict(
+        paginate_keyset_page(
+            rows,
+            key_of=_we_owe_key,
+            scope=scope,
+            page=_uc.page_argument(event),
+            after=_we_owe_after_boundary,
+        )
+    )
     page["items"] = [show_and_sell_sale_models.we_owe_payload(row) for row in page["items"]]
     return page
 

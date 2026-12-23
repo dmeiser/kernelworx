@@ -32,7 +32,11 @@ require_unit_admin_or_not_found = _uc.require_unit_admin_or_not_found
 resource_id = _uc.resource_id
 get_logger = _uc.get_logger
 inventory_models = _uc.inventory_models
-paginate_page = _uc.paginate_page
+cursor_scope = _uc.cursor_scope
+decode_string_cursor = _uc.decode_string_cursor
+keyset_page_response = _uc.keyset_page_response
+parse_page_cursor = _uc.parse_page_cursor
+parse_page_limit = _uc.parse_page_limit
 position_payload = _uc.position_payload
 show_and_sell_marker = _uc.show_and_sell_marker
 show_and_sell_models = _uc.show_and_sell_models
@@ -338,15 +342,26 @@ def event_inventory_allocations(event: Dict[str, Any], caller_id: str) -> Dict[s
     campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
     filters = _allocation_filters(event)
-    rows = inventory_models.campaign_allocation_rows(
+    token = "#".join("" if filters[name] is None else str(filters[name]) for name in _ALLOCATION_FILTER_ORDER)
+    scope = cursor_scope(f"{EVENT_INVENTORY_ALLOCATIONS_FIELD}#{unit_campaign_id}#{token}")
+    page_arg = _uc.page_argument(event)
+    limit = parse_page_limit(page_arg)
+    boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=1)
+    rows, has_more = inventory_models.campaign_allocation_rows_page(
         unit_campaign_id,
         product_id=filters["productId"],
         show_and_sell_id=filters["showAndSellId"],
         status=filters["status"],
+        limit=limit,
+        start_sk=boundary[0] if boundary else None,
     )
-    token = "#".join("" if filters[name] is None else str(filters[name]) for name in _ALLOCATION_FILTER_ORDER)
     page = dict(
-        paginate_page(rows, f"{EVENT_INVENTORY_ALLOCATIONS_FIELD}#{unit_campaign_id}#{token}", _uc.page_argument(event))
+        keyset_page_response(
+            rows,
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda row: [str(row["sk"])],
+        )
     )
     page["items"] = [show_and_sell_models.allocation_payload(row) for row in page["items"]]
     return page

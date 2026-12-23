@@ -11,7 +11,7 @@ from boto3.dynamodb.conditions import Key
 
 from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
-from .pagination import query_all_items
+from .pagination import query_all_items, query_keyset_page
 from .validation import validate_unit_number
 
 UNIT_PK_PREFIX = "UNIT"
@@ -373,3 +373,37 @@ def list_active_invites(unit_id: str, *, now: Optional[datetime] = None) -> List
         },
     )
     return [item for item in items if invite_is_active(item, now=now)]
+
+
+def list_active_invites_page(
+    unit_id: str,
+    *,
+    limit: int,
+    start_created_at: Optional[str] = None,
+    start_pk: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    start_key: Optional[Dict[str, str]] = None
+    if start_created_at is not None and start_pk is not None:
+        if not start_pk.startswith(f"{INVITE_PK_PREFIX}#"):
+            raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+        start_key = {
+            "unitId": unit_id,
+            "createdAt": start_created_at,
+            "pk": start_pk,
+            "sk": unit_pk(unit_id),
+        }
+    return query_keyset_page(
+        tables.units,
+        {
+            "IndexName": "unitId-createdAt-index",
+            "KeyConditionExpression": "unitId = :unit_id",
+            "FilterExpression": "begins_with(#pk, :invite_prefix)",
+            "ExpressionAttributeNames": {"#pk": "pk"},
+            "ExpressionAttributeValues": {":unit_id": unit_id, ":invite_prefix": INVITE_PK_PREFIX},
+            "ScanIndexForward": False,
+        },
+        limit=limit,
+        start_key=start_key,
+        row_filter=lambda item: invite_is_active(item, now=now),
+    )

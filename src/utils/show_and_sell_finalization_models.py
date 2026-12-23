@@ -13,6 +13,7 @@ from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
 from .mutations import wire_key, wire_value
 from .pagination import (
+    _call_with_retry,
     decode_page_cursor,
     encode_page_cursor,
     paginate_page,
@@ -23,9 +24,11 @@ from .pagination import (
 from .show_and_sell_models import (
     CREDIT_SK_PREFIX,
     FINALIZATION_SK_PREFIX,
+    SHOW_AND_SELL_PK_PREFIX,
     SPLIT_METHOD_EQUAL,
     SPLIT_METHOD_TIME_WORKED,
     query_partition_prefix_rows,
+    query_partition_prefix_rows_page,
     show_and_sell_pk,
 )
 from .show_and_sell_sale_models import (
@@ -1136,12 +1139,44 @@ def finalization_return_line_rows(show_and_sell_id: str, finalization_id: str) -
     )
 
 
+def finalization_return_line_rows_page(
+    show_and_sell_id: str,
+    finalization_id: str,
+    *,
+    limit: int,
+    start_sk: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    return query_partition_prefix_rows_page(
+        tables.show_and_sells,
+        show_and_sell_pk(show_and_sell_id),
+        f"{finalization_sk(finalization_id)}{RETURN_SK_MARKER}",
+        limit=limit,
+        start_sk=start_sk,
+    )
+
+
 def finalization_sale_snapshot_rows(show_and_sell_id: str, finalization_id: str) -> List[Dict[str, Any]]:
     return query_partition_prefix_rows(
         tables.show_and_sells,
         show_and_sell_pk(show_and_sell_id),
         f"{finalization_sk(finalization_id)}{SALE_SNAPSHOT_SK_MARKER}",
         entity_type=SALE_SNAPSHOT_ENTITY_TYPE,
+    )
+
+
+def finalization_sale_snapshot_rows_page(
+    show_and_sell_id: str,
+    finalization_id: str,
+    *,
+    limit: int,
+    start_sk: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    return query_partition_prefix_rows_page(
+        tables.show_and_sells,
+        show_and_sell_pk(show_and_sell_id),
+        f"{finalization_sk(finalization_id)}{SALE_SNAPSHOT_SK_MARKER}",
+        limit=limit,
+        start_sk=start_sk,
     )
 
 
@@ -1154,12 +1189,44 @@ def finalization_work_snapshot_rows(show_and_sell_id: str, finalization_id: str)
     )
 
 
+def finalization_work_snapshot_rows_page(
+    show_and_sell_id: str,
+    finalization_id: str,
+    *,
+    limit: int,
+    start_sk: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    return query_partition_prefix_rows_page(
+        tables.show_and_sells,
+        show_and_sell_pk(show_and_sell_id),
+        f"{finalization_sk(finalization_id)}{WORK_SNAPSHOT_SK_MARKER}",
+        limit=limit,
+        start_sk=start_sk,
+    )
+
+
 def finalization_credit_rows(show_and_sell_id: str, finalization_id: str) -> List[Dict[str, Any]]:
     return query_partition_prefix_rows(
         tables.show_and_sells,
         show_and_sell_pk(show_and_sell_id),
         f"{CREDIT_SK_PREFIX}#{normalize_finalization_id(finalization_id)}#",
         entity_type=CREDIT_ENTITY_TYPE,
+    )
+
+
+def finalization_credit_rows_page(
+    show_and_sell_id: str,
+    finalization_id: str,
+    *,
+    limit: int,
+    start_sk: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    return query_partition_prefix_rows_page(
+        tables.show_and_sells,
+        show_and_sell_pk(show_and_sell_id),
+        f"{CREDIT_SK_PREFIX}#{normalize_finalization_id(finalization_id)}#",
+        limit=limit,
+        start_sk=start_sk,
     )
 
 
@@ -1331,6 +1398,253 @@ def _credit_identity(row: Mapping[str, Any]) -> Tuple[str, str, str]:
         str(row.get(SHOW_AND_SELL_ID_ATTRIBUTE) or ""),
         str(row.get(FINALIZATION_ID_ATTRIBUTE) or ""),
         str(row.get(PROFILE_ID_ATTRIBUTE) or ""),
+    )
+
+
+def _credit_item_entry(row: Mapping[str, Any]) -> Optional[Tuple[Tuple[str, str], Dict[str, str], Optional[str]]]:
+    event_id = str(row.get(SHOW_AND_SELL_ID_ATTRIBUTE) or "")
+    finalization = str(row.get(FINALIZATION_ID_ATTRIBUTE) or "")
+    profile = str(row.get(PROFILE_ID_ATTRIBUTE) or "")
+    if not (event_id and finalization and profile):
+        return None
+    key = credit_key(event_id, finalization, profile)
+    raw_status = row.get(STATUS_ATTRIBUTE)
+    return (key["pk"], key["sk"]), key, (None if raw_status is None else str(raw_status))
+
+
+def _ordered_credit_entries(
+    items: Sequence[Mapping[str, Any]],
+) -> List[Tuple[Tuple[str, str], Dict[str, str], Optional[str]]]:
+    ordered: List[Tuple[Tuple[str, str], Dict[str, str], Optional[str]]] = []
+    seen: set[Tuple[str, str]] = set()
+    for item in items:
+        entry = _credit_item_entry(item)
+        if entry is None or entry[0] in seen:
+            continue
+        seen.add(entry[0])
+        ordered.append(entry)
+    return ordered
+
+
+def _credit_page_start_key(
+    scope_attribute: str,
+    scope_id: str,
+    status: Optional[str],
+    cursor_pk: Optional[str],
+    cursor_sk: Optional[str],
+    cursor_status: Optional[str] = None,
+) -> Optional[Dict[str, str]]:
+    if cursor_pk is None or cursor_sk is None:
+        return None
+    if not cursor_pk.startswith(f"{SHOW_AND_SELL_PK_PREFIX}#") or not cursor_sk.startswith(f"{CREDIT_SK_PREFIX}#"):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    key_status = status if status is not None else cursor_status
+    if key_status is None:
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    return {
+        scope_attribute: scope_id,
+        "status": normalize_allocation_status(key_status),
+        "pk": cursor_pk,
+        "sk": cursor_sk,
+    }
+
+
+def _credit_query_kwargs(
+    index: str,
+    scope_attribute: str,
+    scope_id: str,
+    status: Optional[str],
+) -> Dict[str, Any]:
+    names = {"#scope": scope_attribute, "#entityType": "entityType"}
+    values: Dict[str, Any] = {":scope": scope_id, ":creditType": CREDIT_ENTITY_TYPE}
+    key_condition = "#scope = :scope"
+    if status is not None:
+        names["#status"] = STATUS_ATTRIBUTE
+        values[":status"] = status
+        key_condition = f"{key_condition} AND #status = :status"
+    return {
+        "IndexName": index,
+        "KeyConditionExpression": key_condition,
+        "FilterExpression": "#entityType = :creditType",
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
+    }
+
+
+def _credit_status_allowed(
+    row_status: str,
+    gsi_status: Optional[str],
+    wanted: Optional[str],
+    allowed: Optional[frozenset[str]],
+) -> bool:
+    if gsi_status is not None and row_status != gsi_status:
+        return False
+    if wanted is not None and row_status != wanted:
+        return False
+    return allowed is None or row_status in allowed
+
+
+def _credit_row_matches(
+    row: Optional[Dict[str, Any]],
+    gsi_status: Optional[str],
+    wanted: Optional[str],
+    allowed: Optional[frozenset[str]],
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]],
+) -> bool:
+    if row is None or row.get("entityType") != CREDIT_ENTITY_TYPE:
+        return False
+    if not _credit_status_allowed(str(row.get(STATUS_ATTRIBUTE) or ""), gsi_status, wanted, allowed):
+        return False
+    return row_filter is None or row_filter(row)
+
+
+def _collect_credit_chunk(
+    items: Sequence[Mapping[str, Any]],
+    wanted: Optional[str],
+    allowed: Optional[frozenset[str]],
+    matched: List[Dict[str, Any]],
+    limit: int,
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]],
+) -> bool:
+    offset = 0
+    while offset < len(items):
+        batch_size = max(1, limit + 1 - len(matched))
+        ordered = _ordered_credit_entries(items[offset : offset + batch_size])
+        offset += batch_size
+        fetched: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        if ordered:
+            batch_get_chunked(
+                tables.show_and_sells.table_name,
+                [entry[1] for entry in ordered],
+                lambda row: fetched.__setitem__((str(row["pk"]), str(row["sk"])), row),
+                consistent_read=True,
+            )
+        # Preserve GSI physical order so ExclusiveStartKey resumes without omitting rows.
+        for identity, _key, gsi_status in ordered:
+            row = fetched.get(identity)
+            if _credit_row_matches(row, gsi_status, wanted, allowed, row_filter):
+                matched.append(row)  # type: ignore[arg-type]
+                if len(matched) > limit:
+                    return True
+    return False
+
+
+def _drain_credit_partition(
+    method: Callable[..., Dict[str, Any]],
+    kwargs: Dict[str, Any],
+    wanted: Optional[str],
+    allowed: Optional[frozenset[str]],
+    matched: List[Dict[str, Any]],
+    limit: int,
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]],
+) -> bool:
+    while True:
+        remaining = limit + 1 - len(matched)
+        kwargs["Limit"] = max(remaining * 4, remaining)
+        response = _call_with_retry(method, kwargs, "query")
+        if _collect_credit_chunk(response.get("Items", []), wanted, allowed, matched, limit, row_filter):
+            return True
+        last_evaluated_key = response.get("LastEvaluatedKey")
+        if last_evaluated_key is None:
+            return False
+        kwargs["ExclusiveStartKey"] = last_evaluated_key
+
+
+def _credit_status_walk_plan(
+    wanted: Optional[str],
+    allowed: Optional[frozenset[str]],
+    start_key: Optional[Dict[str, str]],
+) -> List[Optional[str]]:
+    if wanted is not None:
+        return [wanted]
+    if allowed is None:
+        return [None]
+    ordered_states = sorted(allowed)
+    if start_key is None:
+        return list(ordered_states)
+    resume_status = start_key["status"]
+    if resume_status not in ordered_states:
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    return [state for state in ordered_states if state >= resume_status]
+
+
+def _scoped_credit_rows_page(
+    index: str,
+    scope_attribute: str,
+    scope_id: str,
+    status: Optional[str],
+    *,
+    limit: int,
+    cursor_pk: Optional[str] = None,
+    cursor_sk: Optional[str] = None,
+    cursor_status: Optional[str] = None,
+    allowed_statuses: Optional[Sequence[str]] = None,
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    wanted = None if status is None else normalize_allocation_status(status)
+    allowed = None if allowed_statuses is None else frozenset(normalize_allocation_status(s) for s in allowed_statuses)
+    start_key = _credit_page_start_key(scope_attribute, scope_id, wanted, cursor_pk, cursor_sk, cursor_status)
+    walk_states = _credit_status_walk_plan(wanted, allowed, start_key)
+    matched: List[Dict[str, Any]] = []
+    method = getattr(tables.show_and_sells, "query")
+    # DynamoDB forbids indexing sort key attributes in FilterExpression; query each
+    # allowed status via KeyConditionExpression and track resume state per partition.
+    for state in walk_states:
+        kwargs = _credit_query_kwargs(index, scope_attribute, scope_id, state)
+        if start_key is not None and (state is None or state == start_key["status"]):
+            kwargs["ExclusiveStartKey"] = start_key
+        if _drain_credit_partition(method, kwargs, wanted, allowed, matched, limit, row_filter):
+            return matched[:limit], True
+    return matched, False
+
+
+def unit_campaign_credit_rows_page(
+    unit_campaign_id: str,
+    status: Optional[str],
+    *,
+    limit: int,
+    cursor_pk: Optional[str] = None,
+    cursor_sk: Optional[str] = None,
+    cursor_status: Optional[str] = None,
+    allowed_statuses: Optional[Sequence[str]] = None,
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    return _scoped_credit_rows_page(
+        CREDIT_UNIT_CAMPAIGN_INDEX,
+        UNIT_CAMPAIGN_ID_ATTRIBUTE,
+        unit_campaign_id,
+        status,
+        limit=limit,
+        cursor_pk=cursor_pk,
+        cursor_sk=cursor_sk,
+        cursor_status=cursor_status,
+        allowed_statuses=allowed_statuses,
+        row_filter=row_filter,
+    )
+
+
+def campaign_credit_rows_page(
+    campaign_id: str,
+    status: Optional[str],
+    *,
+    limit: int,
+    cursor_pk: Optional[str] = None,
+    cursor_sk: Optional[str] = None,
+    cursor_status: Optional[str] = None,
+    allowed_statuses: Optional[Sequence[str]] = None,
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    return _scoped_credit_rows_page(
+        CREDIT_CAMPAIGN_INDEX,
+        CAMPAIGN_ID_ATTRIBUTE,
+        campaign_id,
+        status,
+        limit=limit,
+        cursor_pk=cursor_pk,
+        cursor_sk=cursor_sk,
+        cursor_status=cursor_status,
+        allowed_statuses=allowed_statuses,
+        row_filter=row_filter,
     )
 
 
