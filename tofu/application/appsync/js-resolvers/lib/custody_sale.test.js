@@ -20,7 +20,9 @@ import {
     custodyDecrementAction,
     saleFulfillmentAction,
     saleMovementAction,
-    saleMarkerAction
+    saleMarkerAction,
+    normalizeUnitPaymentName,
+    isBuiltinUnitPaymentName
 } from './custody_sale.js';
 
 describe('parseFulfillmentMode', () => {
@@ -340,5 +342,25 @@ describe('saleMarkerAction', () => {
         assert.strictEqual(JSON.parse(item.resultPayload).orderId, 'ORDER#c1#o1');
         assert.strictEqual(item.expiresAtEpoch, 1704067200 + MARKER_TTL_SECONDS);
         assert.strictEqual(action.condition.expression, 'attribute_not_exists(#pk) AND attribute_not_exists(#sk)');
+    });
+});
+
+
+describe('normalizeUnitPaymentName', () => {
+    it('trims and casefolds so the lookup key matches the Python-stored sort key', () => {
+        assert.strictEqual(normalizeUnitPaymentName(' Wise '), 'wise');
+        assert.strictEqual(normalizeUnitPaymentName('Straße'), 'strasse');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb00ee'), 'ffee');
+        assert.strictEqual(normalizeUnitPaymentName('\u0130'), 'i\u0307');
+    });
+});
+
+describe('isBuiltinUnitPaymentName', () => {
+    it('matches the three Unit builtins case-insensitively', () => {
+        assert.strictEqual(isBuiltinUnitPaymentName('Cash'), true);
+        assert.strictEqual(isBuiltinUnitPaymentName('check'), true);
+        assert.strictEqual(isBuiltinUnitPaymentName('Other'), true);
+        assert.strictEqual(isBuiltinUnitPaymentName('Venmo'), false);
+        assert.strictEqual(isBuiltinUnitPaymentName(' Others '), false);
     });
 });

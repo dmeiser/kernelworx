@@ -8,7 +8,10 @@ import {
     markerKeysFor,
     custodyReadKeys,
     unitAdminGrantKey,
-    authorizeCustodySale
+    authorizeCustodySale,
+    isBuiltinUnitPaymentName,
+    normalizeUnitPaymentName,
+    UNIT_PAYMENT_NAME_MAX_CHARS
 } from './lib/custody_sale.js';
 
 // Reads base table directly; campaignId-index GSI is eventually consistent (ADR-0006).
@@ -66,11 +69,11 @@ export function request(ctx) {
             const unitKeys = [util.dynamodb.toMapValues(unitAdminGrantKey(linkedUnitId, actorId))];
             // WORK-662: a Unit Admin without profile WRITE must never read the Scout parent's
             // personal account payment methods, so the Unit's own payment row substitutes for them.
-            const paymentMethod = unitPaymentMethodToLookUp(input);
-            if (paymentMethod !== null) {
+            const normalizedName = unitPaymentMethodToLookUp(input);
+            if (normalizedName !== null) {
                 unitKeys.push(util.dynamodb.toMapValues({
                     pk: 'UNIT#' + linkedUnitId,
-                    sk: 'PAYMENT#' + paymentMethod.toLowerCase()
+                    sk: 'PAYMENT#' + normalizedName
                 }));
                 ctx.stash.unitPaymentMethodLookup = true;
             }
@@ -93,16 +96,21 @@ function guardMarkerKeyFor(actorId, campaignId, idempotencyKey) {
     return util.dynamodb.toMapValues({ pk: keys.pk, sk: keys.sk });
 }
 
+// Builtins have no stored row, so a null return means the caller skips the lookup entirely.
 function unitPaymentMethodToLookUp(input) {
     const paymentMethod = input && input.paymentMethod != null ? input.paymentMethod + '' : '';
     if (paymentMethod === '') {
         return null;
     }
-    const methodLower = paymentMethod.toLowerCase();
-    if (methodLower === 'cash' || methodLower === 'check') {
+    if (isBuiltinUnitPaymentName(paymentMethod)) {
         return null;
     }
-    return paymentMethod;
+    const normalized = normalizeUnitPaymentName(paymentMethod);
+    if (normalized.length > UNIT_PAYMENT_NAME_MAX_CHARS) {
+        util.error('paymentMethod must be at most ' + UNIT_PAYMENT_NAME_MAX_CHARS + ' characters', 'INVALID_INPUT');
+        return null;
+    }
+    return normalized;
 }
 
 // Retry/fail on unprocessedKeys (DynamoDB did not read those keys).

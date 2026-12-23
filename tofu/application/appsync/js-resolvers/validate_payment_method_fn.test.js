@@ -81,6 +81,21 @@ describe('validate_payment_method_fn request', () => {
     }
   });
 
+  it('skips DynamoDB query when paymentMethod is Other (case-insensitive)', () => {
+    for (const val of ['Other', 'other', 'OTHER', 'oThEr']) {
+      const ctx = {
+        args: { input: { paymentMethod: val } },
+        stash: {}
+      };
+      const req = request(ctx);
+      assert.strictEqual(ctx.stash.skipPaymentMethodValidation, true);
+      assert.deepStrictEqual(req, {
+        operation: 'GetItem',
+        key: { accountId: 'NOOP' }
+      });
+    }
+  });
+
   it('generates DynamoDB GetItem request with ACCOUNT# prefix for custom payment method using profileOwner', () => {
     const ctx = {
       args: { input: { paymentMethod: 'Venmo' } },
@@ -151,7 +166,8 @@ describe('validate_payment_method_fn request', () => {
       stash: {
         profileOwner: 'parent-account-999',
         custodySaleRead: { unitCampaignId: 'uc-1', profileId: 'PROFILE#p1', idempotencyKey: 'sale-1' },
-        profileWriteAuthorized: false
+        profileWriteAuthorized: false,
+        unitPaymentMethodLookup: true
       }
     };
     const req = request(ctx);
@@ -161,6 +177,23 @@ describe('validate_payment_method_fn request', () => {
       operation: 'GetItem',
       key: { accountId: 'NOOP' }
     });
+  });
+
+  it('custody sale fails closed with FORBIDDEN when the guard never ran the Unit lookup (#WORK-662)', () => {
+    const ctx = {
+      args: { input: { paymentMethod: 'Venmo' } },
+      stash: {
+        profileOwner: 'parent-account-999',
+        custodySaleRead: { unitCampaignId: 'uc-1', profileId: 'PROFILE#p1', idempotencyKey: 'sale-1' },
+        profileWriteAuthorized: false
+      }
+    };
+    assert.throws(
+      () => request(ctx),
+      /FORBIDDEN: Custody-sale payment validation requires the Unit payment-method lookup from the membership guard/
+    );
+    assert.strictEqual(ctx.stash.unitPaymentMethodToValidate, undefined);
+    assert.strictEqual(ctx.stash.paymentMethodToValidate, undefined);
   });
 
   it('custody sale with profile WRITE still reads the owner account (#WORK-662)', () => {

@@ -361,8 +361,8 @@ describe('get_membership_guard_for_order_fn: the Unit payment row rides the sale
         assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, true);
     });
 
-    it('adds no payment row key for cash or check, which need no validation', () => {
-        for (const paymentMethod of ['Cash', 'check', undefined]) {
+    it('adds no payment row key for the builtins (cash, check, other), which need no validation', () => {
+        for (const paymentMethod of ['Cash', 'check', 'Other', 'OTHER', undefined]) {
             const requestCtx = ctx({ noProfileWrite: true, paymentMethod });
             const result = request(requestCtx);
             assert.deepStrictEqual(result.tables[UNITS_TABLE].keys, [
@@ -370,6 +370,32 @@ describe('get_membership_guard_for_order_fn: the Unit payment row rides the sale
             ]);
             assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, undefined);
         }
+    });
+
+    it('normalizes the lookup key like the Python write path (trim + casefold)', () => {
+        const cases = [
+            [' Wise ', 'wise'],
+            ['Straße', 'strasse'],
+            ['ﬀee Fi', 'ffee fi']
+        ];
+        for (const pair of cases) {
+            const requestCtx = ctx({ noProfileWrite: true, paymentMethod: pair[0] });
+            const result = request(requestCtx);
+            assert.deepStrictEqual(result.tables[UNITS_TABLE].keys, [
+                { pk: 'UNIT#pack-3149', sk: 'GRANT#' + ACCOUNT },
+                { pk: 'UNIT#pack-3149', sk: 'PAYMENT#' + pair[1] }
+            ]);
+            assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, true);
+        }
+    });
+
+    it('rejects a paymentMethod past the Unit payment name maximum before it becomes a sort key', () => {
+        const requestCtx = ctx({ noProfileWrite: true, paymentMethod: 'A'.repeat(101) });
+        assert.throws(
+            () => request(requestCtx),
+            /INVALID_INPUT: paymentMethod must be at most 100 characters/
+        );
+        assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, undefined);
     });
 
     it('adds no payment row key when the Profile half already authorized the sale', () => {

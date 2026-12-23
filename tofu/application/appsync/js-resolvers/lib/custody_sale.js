@@ -111,6 +111,39 @@ export function unitAdminGrantKey(unitId, accountId) {
     return { pk: 'UNIT#' + unitId, sk: 'GRANT#' + accountId };
 }
 
+// Mirrors src/utils/unit_payment_models.py: the write path stores payment names
+// with str.casefold(), which JS lacks; the known multi-character casefolds are
+// expanded with split/join because APPSYNC_JS rejects regexes (ADR-0007).
+const CASEFOLD_EXPANSIONS = [
+    ['ß', 'ss'],
+    ['ﬀ', 'ff'],
+    ['ﬁ', 'fi'],
+    ['ﬂ', 'fl'],
+    ['ﬃ', 'ffi'],
+    ['ﬄ', 'ffl'],
+    ['ﬅ', 'st'],
+    ['ﬆ', 'st']
+];
+
+export const UNIT_PAYMENT_NAME_MAX_CHARS = 100;
+
+export function normalizeUnitPaymentName(value) {
+    let text = (value + '').trim();
+    for (const expansion of CASEFOLD_EXPANSIONS) {
+        if (text.indexOf(expansion[0]) !== -1) {
+            text = text.split(expansion[0]).join(expansion[1]);
+        }
+    }
+    return text.toLowerCase();
+}
+
+// BUILTIN_PAYMENT_METHODS in src/utils/unit_payment_models.py; builtins are
+// computed, never stored as PAYMENT# rows, and their names are reserved.
+export function isBuiltinUnitPaymentName(value) {
+    const normalized = normalizeUnitPaymentName(value);
+    return normalized === 'cash' || normalized === 'check' || normalized === 'other';
+}
+
 export function grantNamesUnit(grant, unitId, accountId) {
     if (grant == null || unitId == null || accountId == null) {
         return false;

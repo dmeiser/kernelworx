@@ -1,5 +1,13 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
+import { isBuiltinUnitPaymentName } from './lib/custody_sale.js';
+
+function noopRequest() {
+  return {
+    operation: 'GetItem',
+    key: util.dynamodb.toMapValues({ accountId: 'NOOP' })
+  };
+}
 
 export function request(ctx) {
   const input = ctx.args && ctx.args.input;
@@ -15,33 +23,28 @@ export function request(ctx) {
 
   if (paymentMethod === null) {
     ctx.stash.skipPaymentMethodValidation = true;
-    return {
-      operation: 'GetItem',
-      key: util.dynamodb.toMapValues({ accountId: 'NOOP' })
-    };
+    return noopRequest();
   }
 
   if (paymentMethod === '') {
     util.error('Payment method is required', 'INVALID_INPUT');
   }
 
-  const methodLower = paymentMethod.toLowerCase();
-  if (methodLower === 'cash' || methodLower === 'check') {
+  if (isBuiltinUnitPaymentName(paymentMethod)) {
     ctx.stash.skipPaymentMethodValidation = true;
-    return {
-      operation: 'GetItem',
-      key: util.dynamodb.toMapValues({ accountId: 'NOOP' })
-    };
+    return noopRequest();
   }
 
   // WORK-662: a custody sale authorized by Unit Admin grant (not profile WRITE) validates
   // against the Unit's payment methods, never the Scout parent's personal account.
   if (ctx.stash.custodySaleRead != null && ctx.stash.profileWriteAuthorized !== true) {
+    // The guard ran the PAYMENT# lookup only when it stashed this flag; without it the
+    // Unit row is unknown, and falling through would read the parent's personal account.
+    if (ctx.stash.unitPaymentMethodLookup !== true) {
+      util.error('Custody-sale payment validation requires the Unit payment-method lookup from the membership guard', 'FORBIDDEN');
+    }
     ctx.stash.unitPaymentMethodToValidate = paymentMethod;
-    return {
-      operation: 'GetItem',
-      key: util.dynamodb.toMapValues({ accountId: 'NOOP' })
-    };
+    return noopRequest();
   }
 
   const rawOwner = ctx.stash.profileOwner ||
