@@ -2,6 +2,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { configure, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ApolloClient, ApolloLink, InMemoryCache } from '@apollo/client';
+import { ApolloProvider } from '@apollo/client/react';
+import { MockLink } from '@apollo/client/testing';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { InventoryReportPage } from '../src/pages/InventoryReportPage';
@@ -475,6 +478,31 @@ function renderWeOwe(mocks: unknown[]) {
   );
 }
 
+function renderWeOweRecorded(mocks: unknown[]) {
+  const operations: { operationName: string | undefined; variables: Record<string, unknown> }[] = [];
+  const recordingLink = new ApolloLink((operation, forward) => {
+    operations.push({
+      operationName: operation.operationName,
+      variables: operation.variables as Record<string, unknown>,
+    });
+    return forward(operation);
+  });
+  const client = new ApolloClient({
+    cache: new InMemoryCache(),
+    link: recordingLink.concat(new MockLink(mocks as never)),
+  });
+  render(
+    <ApolloProvider client={client}>
+      <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}/reports/we-owe`]}>
+        <Routes>
+          <Route path="/units/:unitId/campaigns/:unitCampaignId/reports/we-owe" element={<WeOweReportPage />} />
+        </Routes>
+      </MemoryRouter>
+    </ApolloProvider>,
+  );
+  return { operations };
+}
+
 describe('WeOweReportPage', () => {
   const facts = (): { obligations: WeOweObligationFact[]; fulfillments: WeOweFulfillmentFact[] } => ({
     obligations: [...OBLIGATION_PAGE_1, ...OBLIGATION_PAGE_2].map((row) => ({
@@ -520,16 +548,77 @@ describe('WeOweReportPage', () => {
     expect(screen.queryByTestId('report-ics')).toBeNull();
   }, 60000);
 
-  it('filters by state without loosening the walk, and prints the filter it applied', async () => {
-    renderWeOwe([...contextMocks(), ...weOweReadMocks(), ...weOweReadMocks()]);
+  it('filters by state and product client-side without re-walking the report', async () => {
+    const { operations } = renderWeOweRecorded([...contextMocks(), ...weOweReadMocks()]);
 
-    await screen.findByTestId('weowe-table');
+    const initialTable = await screen.findByTestId('weowe-table');
+    expect(within(initialTable).getAllByTestId(/^weowe-row-\d+/)).toHaveLength(2);
     expect(screen.getByTestId('report-filters')).toHaveTextContent('No filters');
 
-    await chooseOptionByName('State', 'Still owed', userEvent.setup());
+    const walkOpsAfterLoad = operations.filter(
+      (op) => op.operationName === 'ListWeOweObligations' || op.operationName === 'GetWeOweObligation',
+    ).length;
+
+    const user = userEvent.setup();
+    await chooseOptionByName('Product', 'Caramel', user);
+
+    await waitFor(() => expect(screen.getByTestId('report-filters')).toHaveTextContent('product PROD#caramel'));
+    const caramelTable = screen.getByTestId('weowe-table');
+    expect(within(caramelTable).getAllByTestId(/^weowe-row-\d+/)).toHaveLength(1);
+    expect(within(caramelTable).getByTestId('weowe-cell-productId-0')).toHaveTextContent('PROD#caramel');
+    expect(within(caramelTable).getByTestId('weowe-cell-externalFulfilledQty-0')).toHaveTextContent('3');
+
+    await chooseOptionByName('State', 'Still owed', user);
 
     await waitFor(() => expect(screen.getByTestId('report-filters')).toHaveTextContent('state still owed'));
-    expect(await screen.findByTestId('weowe-table')).toBeInTheDocument();
+    expect(within(screen.getByTestId('weowe-table')).queryAllByTestId(/^weowe-row-\d+/)).toHaveLength(0);
+
+    await chooseOptionByName('State', 'Closed', user);
+
+    await waitFor(() => expect(screen.getByTestId('report-filters')).toHaveTextContent('state closed'));
+    expect(within(screen.getByTestId('weowe-table')).getAllByTestId(/^weowe-row-\d+/)).toHaveLength(1);
+
+    await chooseOptionByName('Product', 'All products', user);
+    await chooseOptionByName('State', 'Still owed', user);
+
+    await waitFor(() => expect(screen.getByTestId('report-filters')).not.toHaveTextContent('product PROD#caramel'));
+    expect(within(screen.getByTestId('weowe-table')).getAllByTestId(/^weowe-row-\d+/)).toHaveLength(1);
+    expect(within(screen.getByTestId('weowe-table')).getByTestId('weowe-cell-productId-0')).toHaveTextContent('PROD#cheese');
+
+    const walkOpsAfterFilters = operations.filter(
+      (op) => op.operationName === 'ListWeOweObligations' || op.operationName === 'GetWeOweObligation',
+    ).length;
+    expect(walkOpsAfterFilters).toBe(walkOpsAfterLoad);
+  }, 60000);
+
+  it('skips fulfillment detail queries for obligations with zero fulfilledQty', async () => {
+    const fulfilled = obligation('OWE-1', 'PROD#cheese', { originalQty: 5, fulfilledQty: 3, cancelledQty: 0, reservedQty: 0 });
+    const unfulfilled = obligation('OWE-2', 'PROD#caramel', { originalQty: 3, fulfilledQty: 0, cancelledQty: 0, reservedQty: 0 });
+    const listPass = () => [
+      read(LIST_WE_OWE_OBLIGATIONS, { ...WE_OWE_VARS, page: PAGE }, connection('weOweObligations', [fulfilled, unfulfilled])),
+    ];
+    const { operations } = renderWeOweRecorded([
+      ...contextMocks(),
+      ...listPass(),
+      read(
+        GET_WE_OWE_OBLIGATION,
+        { weOweId: 'OWE-1' },
+        {
+          weOweObligation: {
+            obligation: fulfilled,
+            fulfillments: [fulfillment('OWE-1', 'F-1', 2, 'KERNEL_STOCK'), fulfillment('OWE-1', 'F-2', 1, 'EXTERNAL_COUNCIL')],
+          },
+        },
+      ),
+      ...listPass(),
+    ]);
+
+    const table = await screen.findByTestId('weowe-table');
+    expect(within(table).getAllByTestId(/^weowe-row-\d+/)).toHaveLength(2);
+    const detailIds = operations
+      .filter((op) => op.operationName === 'GetWeOweObligation')
+      .map((op) => op.variables.weOweId);
+    expect(detailIds).toEqual(['OWE-1']);
   }, 60000);
 
   it('refuses the report when an obligation’s history cannot be read, rather than answering without it', async () => {
