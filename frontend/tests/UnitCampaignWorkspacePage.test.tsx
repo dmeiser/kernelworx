@@ -613,4 +613,163 @@ describe('UnitCampaignWorkspacePage', () => {
       expect(snapshot).toContain(otherJoinCode);
     });
   });
+
+  it('disables Save and reports an error for whitespace-only campaign names', async () => {
+    renderWorkspace([campaignMock(), rosterMock([])]);
+    const user = userEvent.setup();
+
+    const name = (await screen.findByTestId('campaign-name')).querySelector('input') as HTMLInputElement;
+    const saveButton = screen.getByTestId('save-campaign');
+    expect(saveButton).toBeDisabled();
+
+    await user.clear(name);
+    await user.type(name, '   ');
+
+    expect(saveButton).toBeDisabled();
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText('Campaign name is required.')).toBeInTheDocument();
+  });
+
+  it('rejects non-4-digit, non-integer, cleared, and out-of-range campaign years before saving', async () => {
+    const updated = campaignFixture({ campaignYear: 2027, version: 2 });
+    renderWorkspace([
+      campaignMock(),
+      rosterMock([]),
+      {
+        request: {
+          query: UPDATE_UNIT_CAMPAIGN,
+          variables: {
+            input: {
+              unitCampaignId: CAMPAIGN_ID,
+              campaignName: 'Fall Popcorn',
+              campaignYear: 2027,
+              version: { expectedVersion: 1 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { updateUnitCampaign: updated } },
+      },
+      campaignMock(updated),
+    ]);
+    const user = userEvent.setup();
+
+    const year = (await screen.findByTestId('campaign-year')).querySelector('input') as HTMLInputElement;
+    const saveButton = screen.getByTestId('save-campaign');
+
+    for (const [invalid, expectedMessage] of [
+      ['', 'Enter a 4-digit integer year.'],
+      ['abc', 'Enter a 4-digit integer year.'],
+      ['2026.5', 'Enter a 4-digit integer year.'],
+      ['202', 'Enter a 4-digit integer year.'],
+      ['20260', 'Enter a 4-digit integer year.'],
+      ['1899', 'Campaign year must be between 1900 and 2100.'],
+      ['2101', 'Campaign year must be between 1900 and 2100.'],
+    ] as const) {
+      await user.clear(year);
+      if (invalid) await user.type(year, invalid);
+      expect(year.value, `input "${invalid}" should not be coerced`).toBe(invalid);
+      expect(saveButton, `Save should be disabled for "${invalid}"`).toBeDisabled();
+      expect(year).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByText(expectedMessage)).toBeInTheDocument();
+    }
+
+    await user.clear(year);
+    await user.type(year, '2027');
+    expect(year).toHaveAttribute('aria-invalid', 'false');
+    expect(saveButton).toBeEnabled();
+
+    await user.click(saveButton);
+    await waitFor(() => expect(screen.getByText('2027 · Active')).toBeInTheDocument());
+  });
+
+  it('allows renaming a campaign whose year is within the backend 1900-2100 range but outside 2020-2050', async () => {
+    const legacy = campaignFixture({ campaignYear: 2019, version: 1 });
+    const renamed = campaignFixture({ campaignName: 'Fall 2019 Popcorn', campaignYear: 2019, version: 2 });
+    renderWorkspace([
+      campaignMock(legacy),
+      rosterMock([]),
+      {
+        request: {
+          query: UPDATE_UNIT_CAMPAIGN,
+          variables: {
+            input: {
+              unitCampaignId: CAMPAIGN_ID,
+              campaignName: 'Fall 2019 Popcorn',
+              campaignYear: 2019,
+              version: { expectedVersion: 1 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { updateUnitCampaign: renamed } },
+      },
+      campaignMock(renamed),
+    ]);
+    const user = userEvent.setup();
+
+    const name = (await screen.findByTestId('campaign-name')).querySelector('input') as HTMLInputElement;
+    const year = (screen.getByTestId('campaign-year')).querySelector('input') as HTMLInputElement;
+    expect(year).toHaveAttribute('aria-invalid', 'false');
+
+    await user.clear(name);
+    await user.type(name, 'Fall 2019 Popcorn');
+    const saveButton = screen.getByTestId('save-campaign');
+    expect(saveButton).toBeEnabled();
+
+    await user.click(saveButton);
+    expect(await screen.findByText('Fall 2019 Popcorn')).toBeInTheDocument();
+  });
+
+  it('resets CampaignSettingsCard draft state when campaign.unitCampaignId changes without remounting the workspace', async () => {
+    const replacement = campaignFixture({
+      unitCampaignId: 'UNITCAMP#pack-3149-replacement',
+      campaignName: 'Spring Popcorn',
+      campaignYear: 2028,
+      isActive: false,
+      version: 2,
+    });
+    renderWorkspace([
+      campaignMock(),
+      rosterMock([]),
+      {
+        request: {
+          query: UPDATE_UNIT_CAMPAIGN,
+          variables: {
+            input: {
+              unitCampaignId: CAMPAIGN_ID,
+              isActive: false,
+              version: { expectedVersion: 1 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { updateUnitCampaign: replacement } },
+      },
+      campaignMock(replacement),
+    ]);
+    const user = userEvent.setup();
+
+    const name = (await screen.findByTestId('campaign-name')).querySelector('input') as HTMLInputElement;
+    const year = (screen.getByTestId('campaign-year')).querySelector('input') as HTMLInputElement;
+
+    await user.clear(name);
+    await user.type(name, 'Unsaved Draft');
+    await user.clear(year);
+    await user.type(year, '2029');
+    expect(screen.getByTestId('save-campaign')).toBeEnabled();
+
+    await user.click(screen.getByTestId('toggle-campaign'));
+    await waitFor(() => expect(screen.getAllByRole('dialog').length).toBeGreaterThan(0));
+    const dialog = screen.getAllByRole('dialog').at(-1) as HTMLElement;
+    await user.click(within(dialog).getByRole('button', { name: 'Close campaign' }));
+
+    await waitFor(() => {
+      const nextName = (screen.getByTestId('campaign-name')).querySelector('input') as HTMLInputElement;
+      const nextYear = (screen.getByTestId('campaign-year')).querySelector('input') as HTMLInputElement;
+      expect(nextName.value).toBe('Spring Popcorn');
+      expect(nextYear.value).toBe('2028');
+      expect(screen.getByTestId('save-campaign')).toBeDisabled();
+    });
+  });
 });
