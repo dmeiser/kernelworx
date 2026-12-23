@@ -1274,6 +1274,15 @@ class TestEphemeralEnvTableExports:
             assert per_block["up"][f"{resource.upper()}_TABLE_NAME"] == match.group(1)
             assert per_block["env"][f"{resource.upper()}_TABLE_NAME"] == match.group(1)
 
+    def test_env_example_and_e2e_readme_document_table_override_placeholders(self, repo_root: Path) -> None:
+        missing_by_file: dict[str, list[str]] = {}
+        for rel_path in (".env.example", "tests/e2e/README.md"):
+            content = (repo_root / rel_path).read_text(encoding="utf-8")
+            missing = [key for key in self.EXPECTED_TABLES if re.search(rf"^# {key}=$", content, re.MULTILINE) is None]
+            if missing:
+                missing_by_file[rel_path] = missing
+        assert not missing_by_file, f"Missing commented table override placeholders: {missing_by_file}"
+
 
 class TestWorkflowDispatchSurface:
     def _load_workflow(self, repo_root: Path, filename: str = "ephemeral-test.yml") -> dict:
