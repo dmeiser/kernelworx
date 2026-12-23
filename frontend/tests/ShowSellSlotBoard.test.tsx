@@ -118,6 +118,7 @@ async function fillSlotDialog(
   capacity: string,
 ) {
   await user.click(await screen.findByTestId('add-slot'));
+  expect(screen.getByLabelText('Max Scouts')).toHaveAttribute('data-testid', 'slot-capacity-input');
   if (label !== '') await typeInto('slot-label-input', label, user);
   await clearAndType('slot-start-input', startAt, user);
   await clearAndType('slot-end-input', endAt, user);

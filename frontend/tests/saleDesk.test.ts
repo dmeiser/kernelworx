@@ -159,8 +159,8 @@ describe('payment method options', () => {
   it('validates Other-method details with one shared rule for entry and correction', () => {
     expect(otherDetailsError(false, '')).toBeNull();
     expect(otherDetailsError(false, 'x'.repeat(OTHER_DETAILS_MAX_CHARS + 1))).toBeNull();
-    expect(otherDetailsError(true, '')).toBe('Say what makes this payment an Other one.');
-    expect(otherDetailsError(true, '   ')).toBe('Say what makes this payment an Other one.');
+    expect(otherDetailsError(true, '')).toBe('Describe how the buyer paid');
+    expect(otherDetailsError(true, '   ')).toBe('Describe how the buyer paid');
     expect(otherDetailsError(true, '  ' + 'x'.repeat(OTHER_DETAILS_MAX_CHARS) + '  ')).toBeNull();
     expect(otherDetailsError(true, 'x'.repeat(OTHER_DETAILS_MAX_CHARS + 1))).toBe(
       `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`,

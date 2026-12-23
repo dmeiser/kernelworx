@@ -646,13 +646,13 @@ const SaleEntryFormView: React.FC<{
       />
       <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
         <TextField
-          label="When the sale happened"
+          label="Sale time"
           type="datetime-local"
           size="small"
           value={form.saleAt}
           onChange={(change) => setForm((current) => ({ ...current, saleAt: change.target.value }))}
           disabled={disabled}
-          inputProps={{ 'aria-label': 'When the sale happened', 'data-testid': 'sale-at' }}
+          inputProps={{ 'aria-label': 'Sale time', 'data-testid': 'sale-at' }}
         />
         <SalePaymentFields
           idPrefix="sale"

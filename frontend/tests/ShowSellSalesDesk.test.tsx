@@ -295,6 +295,7 @@ describe('the entry form', () => {
     const user = userEvent.setup();
     renderDesk();
     await screen.findByTestId('sale-entry-form');
+    expect(screen.getByLabelText('Sale time')).toHaveAttribute('data-testid', 'sale-at');
     await fillFirstLine(user);
     await clearAndType('sale-at', '2026-03-27T12:00', user);
 
@@ -333,7 +334,7 @@ describe('the entry form', () => {
     await fillFirstLine(user);
     await chooseOption('sale-payment-method', 'Other', user);
 
-    expect(screen.getByTestId('sale-entry-error')).toHaveTextContent('Say what makes this payment an Other one');
+    expect(screen.getByTestId('sale-entry-error')).toHaveTextContent('Describe how the buyer paid');
     expect(screen.getByTestId('save-sale')).toBeDisabled();
   });
 
@@ -642,6 +643,7 @@ describe('the correction form', () => {
 
     await user.click(screen.getByTestId('correct-sale-SALE#1'));
     await screen.findByTestId('correction-reason');
+    expect(screen.getByLabelText('Reason for correction')).toHaveAttribute('data-testid', 'correction-reason');
     await clearAndType('correction-line-weowe-0', '2', user);
     await typeInto('correction-reason', 'Fix the split', user);
     await user.click(screen.getByTestId('save-correction'));
@@ -727,7 +729,7 @@ describe('the correction form', () => {
     await chooseOption('correction-payment-method', 'Other', user);
     await typeInto('correction-reason', 'Paid by chit', user);
 
-    expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Say what makes this payment an Other one');
+    expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Describe how the buyer paid');
     expect(screen.getByTestId('save-correction')).toBeDisabled();
     expect(sent.correct).toHaveLength(0);
   });
@@ -1102,7 +1104,7 @@ describe('the correction form', () => {
     await waitFor(() => expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('buyer name'));
 
     await typeInto('correction-buyer-name', 'Avery', user);
-    await waitFor(() => expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Say what makes this payment an Other one'));
+    await waitFor(() => expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Describe how the buyer paid'));
 
     await typeInto('correction-other-details', 'Paid at the door', user);
 
@@ -1200,6 +1202,7 @@ describe('the void form', () => {
     await screen.findByTestId('sale-row-SALE#1');
 
     await user.click(screen.getByTestId('void-sale-SALE#1'));
+    expect(screen.getByLabelText('Reason for voiding')).toHaveAttribute('data-testid', 'void-reason');
     await typeInto('void-reason', 'Duplicate entry', user);
     await user.click(screen.getByTestId('save-void'));
 
