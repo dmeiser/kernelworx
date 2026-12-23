@@ -54,18 +54,32 @@ function dollarsToCents(parts: { negative: boolean; dollars: string; fraction: s
   return parts.negative ? -magnitude : magnitude;
 }
 
-export function parseDollarAmount(raw: string, label: string, maximumCents: number): IntegerParse {
+function dollarValidation(cents: number, maximumCents: number, allowNegative: boolean, label: string): string | null {
+  if (!allowNegative && cents < 0) {
+    return `${label} must be a non-negative dollar amount, like 125.50.`;
+  }
+  if (!Number.isSafeInteger(cents) || Math.abs(cents) > maximumCents) {
+    return `${label} must be between ${centsLabel(-maximumCents)} and ${centsLabel(maximumCents)}.`;
+  }
+  return null;
+}
+
+export function parseDollarAmount(
+  raw: string,
+  label: string,
+  maximumCents: number,
+  allowNegative = true,
+): IntegerParse {
   const parts = dollarParts(raw.trim());
   if (parts === null) {
     return { value: null, error: `${label} must be a dollar amount, like 125.50.` };
   }
-  if (!Number.isSafeInteger(dollarsToCents(parts)) || Math.abs(dollarsToCents(parts)) > maximumCents) {
-    return {
-      value: null,
-      error: `${label} must be between ${centsLabel(-maximumCents)} and ${centsLabel(maximumCents)}.`,
-    };
+  const cents = dollarsToCents(parts);
+  const error = dollarValidation(cents, maximumCents, allowNegative, label);
+  if (error !== null) {
+    return { value: null, error };
   }
-  return { value: dollarsToCents(parts), error: null };
+  return { value: cents, error: null };
 }
 
 export interface ReturnDraft {
@@ -214,7 +228,7 @@ export function cashPlan(expectedCents: number, draft: CashDraft): CashAnswer {
 }
 
 function cashNumbers(draft: CashDraft): { actual: number | null; adjustment: number; error: string | null } {
-  const actual = parseDollarAmount(draft.actual, 'Cash counted', MAX_CASH_CENTS);
+  const actual = parseDollarAmount(draft.actual, 'Cash counted', MAX_CASH_CENTS, false);
   if (actual.value === null) return { actual: null, adjustment: 0, error: actual.error };
   const adjustmentRaw = draft.adjustment.trim() === '' ? '0' : draft.adjustment.trim();
   const adjustment = parseDollarAmount(adjustmentRaw, 'Cash adjustment', MAX_CASH_CENTS);

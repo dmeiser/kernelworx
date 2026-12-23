@@ -849,7 +849,7 @@ const CashField: React.FC<{
     inputMode={numeric ? 'decimal' : undefined}
     value={value}
     onChange={(input) => onChange(input.target.value)}
-    inputProps={{ 'data-testid': testId, 'aria-label': label }}
+    inputProps={{ 'data-testid': testId }}
     sx={{ width }}
   />
 );

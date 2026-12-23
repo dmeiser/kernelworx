@@ -236,6 +236,12 @@ describe('dollar amount entry', () => {
     expect(plan.cash.actualCashCents).toBe(12550);
     expect(plan.discrepancyCents).toBe(0);
   });
+
+  it('refuses a negative counted cash, and keeps the signed adjustment', () => {
+    expect(parseDollarAmount('-50.00', 'Cash counted', MAX_CASH_CENTS, false).error).toMatch(/non-negative/);
+    expect(cashPlan(12000, cashDraft({ actual: '-50.00' })).error).toMatch(/non-negative/);
+    expect(parseDollarAmount('-5.00', 'Cash adjustment', MAX_CASH_CENTS).value).toBe(-500);
+  });
 });
 
 describe('the cash count', () => {
