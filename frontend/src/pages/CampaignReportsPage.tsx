@@ -33,167 +33,35 @@ import { PageHeader } from '../components/PageHeader';
 import { useSnackbar } from '../hooks/useSnackbar';
 import { LIST_MY_SHARED_CAMPAIGNS } from '../lib/graphql';
 import { formatCurrency } from '../lib/api-utils';
+import { centsLabel } from '../lib/finalization';
 import { downloadBlob } from '../lib/reportExport';
-import { legacyDollars } from '../lib/legacyUnitSummary';
 import {
+  averageSalesPerSeller,
+  legacyProductNames,
+  legacyScopeLabel,
+  legacyTopSellers,
+  sellerItemCount,
+  sellerShareOfTotal,
+  type LegacyUnitSummary,
+} from '../lib/legacyUnitSummary';
+import {
+  legacyRenderedTable,
   legacyReportTableDimensions,
   writeLegacyWorkbook,
+  type LegacyCell,
   type LegacyReportTable,
 } from '../lib/legacyReportTables';
 import { measureReportDimensions, reportBudgetMessage, ReportBudgetError } from '../lib/reportModel';
 import { OversizeNotice } from '../components/ReportTable';
-import {
-  loadLegacyUnitReport,
-  legacyScopeOfCampaign,
-  type LegacyUnitReport,
-} from '../lib/legacyUnitReport';
-import type { GqlSharedCampaign, GqlLineItem } from '../types';
-
-// Type alias for clarity in this module
-type LineItem = GqlLineItem;
-
-interface UnitOrderDetail {
-  orderId: string;
-  customerName: string;
-  orderDate: string;
-  totalAmount: number;
-  lineItems: LineItem[];
-}
-
-interface UnitSellerSummary {
-  profileId: string;
-  sellerName: string;
-  totalSales: number;
-  orderCount: number;
-  orders: UnitOrderDetail[];
-}
-
-interface UnitReport {
-  unitType: string;
-  unitNumber: number;
-  campaignName: string;
-  campaignYear: number;
-  sellers: UnitSellerSummary[];
-  totalSales: number;
-  totalOrders: number;
-}
+import { loadLegacyUnitReport, legacyScopeOfCampaign, type LegacyUnitReport } from '../lib/legacyUnitReport';
+import type { GqlSharedCampaign } from '../types';
 
 type ReportView = 'summary' | 'detailed' | 'unit';
 
-type SellerOrder = UnitOrderDetail & { sellerName: string };
-
-type ProductTotals = Record<string, number>;
+type ColumnAlign = 'left' | 'center' | 'right';
 
 const getActiveCampaigns = (data?: { listMySharedCampaigns: GqlSharedCampaign[] }) =>
   data?.listMySharedCampaigns?.filter((campaign) => campaign.isActive) || [];
-
-const getProductList = (report?: UnitReport): string[] => {
-  if (!report) return [];
-  const allProducts = new Set<string>();
-  report.sellers.forEach((seller) => {
-    seller.orders.forEach((order) => {
-      order.lineItems.forEach((item) => allProducts.add(item.productName));
-    });
-  });
-  return Array.from(allProducts).sort();
-};
-
-const getAllOrders = (report?: UnitReport): SellerOrder[] => {
-  if (!report) return [];
-  return report.sellers.flatMap((seller) =>
-    seller.orders.map((order) => ({ ...order, sellerName: seller.sellerName })),
-  );
-};
-
-const calculateSellerProductTotals = (
-  seller: UnitSellerSummary,
-  productList: string[],
-): { totals: ProductTotals; totalItems: number } => {
-  const totals: ProductTotals = {};
-  let totalItems = 0;
-  seller.orders.forEach((order) => {
-    order.lineItems.forEach((item) => {
-      totals[item.productName] = (totals[item.productName] || 0) + item.quantity;
-      totalItems += item.quantity;
-    });
-  });
-  productList.forEach((product) => {
-    if (!totals[product]) totals[product] = 0;
-  });
-  return { totals, totalItems };
-};
-
-const calculateGrandTotals = (report: UnitReport, productList: string[]) => {
-  const grandTotals: ProductTotals = {};
-  let grandTotalItems = 0;
-  report.sellers.forEach((seller) => {
-    seller.orders.forEach((order) => {
-      order.lineItems.forEach((item) => {
-        grandTotals[item.productName] = (grandTotals[item.productName] || 0) + item.quantity;
-        grandTotalItems += item.quantity;
-      });
-    });
-  });
-  productList.forEach((product) => {
-    if (!grandTotals[product]) grandTotals[product] = 0;
-  });
-  return { grandTotals, grandTotalItems };
-};
-
-const calculateProductTotalsForOrders = (orders: SellerOrder[]) => {
-  const totals: ProductTotals = {};
-  orders.forEach((order) => {
-    order.lineItems.forEach((item) => {
-      totals[item.productName] = (totals[item.productName] || 0) + item.quantity;
-    });
-  });
-  return totals;
-};
-
-const calculateTotalItems = (report?: UnitReport): number => {
-  if (!report) return 0;
-  return report.sellers.reduce((sum, seller) => {
-    const sellerItems = seller.orders.reduce((orderSum, order) => {
-      return orderSum + order.lineItems.reduce((itemSum, item) => itemSum + item.quantity, 0);
-    }, 0);
-    return sum + sellerItems;
-  }, 0);
-};
-
-const getTopSellers = (report?: UnitReport) => {
-  if (!report) return [] as UnitSellerSummary[];
-  return [...report.sellers].sort((a, b) => b.totalSales - a.totalSales).slice(0, 5);
-};
-
-/** Convert the browser-assembled summary into the view shape the tables below read. */
-const toUnitReport = (loaded: LegacyUnitReport): UnitReport => ({
-  unitType: loaded.summary.unitType,
-  unitNumber: loaded.summary.unitNumber,
-  campaignName: loaded.summary.campaignName,
-  campaignYear: loaded.summary.campaignYear,
-  totalSales: legacyDollars(loaded.summary.totalSalesCents),
-  totalOrders: loaded.summary.totalOrders,
-  sellers: loaded.summary.sellers.map((seller) => ({
-    profileId: seller.profileId,
-    sellerName: seller.sellerName,
-    totalSales: legacyDollars(seller.totalSalesCents),
-    orderCount: seller.orderCount,
-    orders: seller.orders.map((order) => ({
-      orderId: order.orderId,
-      customerName: order.customerName,
-      orderDate: order.orderDate,
-      totalAmount: legacyDollars(order.totalCents),
-      lineItems: order.lineItems.map((line) => ({
-        __typename: 'LineItem' as const,
-        productId: line.productId,
-        productName: line.productName,
-        quantity: line.quantity,
-        pricePerUnit: legacyDollars(line.pricePerUnitCents),
-        subtotal: legacyDollars(line.subtotalCents),
-      })),
-    })),
-  })),
-});
 
 interface CampaignSelectorProps {
   campaigns: GqlSharedCampaign[];
@@ -319,11 +187,11 @@ const CampaignDetails: React.FC<{ campaign: GqlSharedCampaign }> = ({ campaign }
   </Paper>
 );
 
-const ReportSummaryChips: React.FC<{ report: UnitReport }> = ({ report }) => (
+const ReportSummaryChips: React.FC<{ summary: LegacyUnitSummary }> = ({ summary }) => (
   <Stack direction="row" spacing={2} flexWrap="wrap">
-    <Chip label={`${report.sellers.length} Sellers`} color="primary" variant="outlined" />
-    <Chip label={`${report.totalOrders} Orders`} color="secondary" variant="outlined" />
-    <Chip label={`${formatCurrency(report.totalSales)} Total Sales`} color="success" variant="outlined" />
+    <Chip label={`${summary.sellers.length} Sellers`} color="primary" variant="outlined" />
+    <Chip label={`${summary.totalOrders} Orders`} color="secondary" variant="outlined" />
+    <Chip label={`${centsLabel(summary.totalSalesCents)} Total Sales`} color="success" variant="outlined" />
   </Stack>
 );
 
@@ -367,180 +235,97 @@ const ReportSectionFrame: React.FC<{
   </Paper>
 );
 
+const screenColumnAlign = (index: number, columnCount: number, leadingColumns: number): ColumnAlign => {
+  if (index < leadingColumns) return 'left';
+  return index === columnCount - 1 ? 'right' : 'center';
+};
+
+const screenCellText = (cell: LegacyCell, isMoney: boolean): React.ReactNode =>
+  isMoney && typeof cell === 'number' ? formatCurrency(cell) : cell;
+
+const LegacyScreenMatrix: React.FC<{ table: LegacyReportTable; leadingColumns: number }> = ({
+  table,
+  leadingColumns,
+}) => {
+  const screen = legacyRenderedTable(table, 'screen');
+  const columnCount = screen.header.length;
+  return (
+    <TableContainer sx={{ overflowX: 'auto' }}>
+      <Table size="small">
+        <TableHead>
+          <TableRow sx={{ bgcolor: 'grey.100' }}>
+            {screen.header.map((label, index) => (
+              <TableCell
+                key={`${String(index)}-${String(label)}`}
+                align={screenColumnAlign(index, columnCount, leadingColumns)}
+              >
+                <strong>{label}</strong>
+              </TableCell>
+            ))}
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {screen.rows.map((row, rowIndex) => (
+            <TableRow key={rowIndex}>
+              {row.map((cell, index) => (
+                <TableCell key={index} align={screenColumnAlign(index, row.length, leadingColumns)}>
+                  {screenCellText(cell, index === row.length - 1)}
+                </TableCell>
+              ))}
+            </TableRow>
+          ))}
+          <TableRow sx={{ bgcolor: 'grey.100' }}>
+            {screen.totalsRow.map((cell, index) =>
+              index > 0 && index < leadingColumns ? null : (
+                <TableCell
+                  key={index}
+                  colSpan={index === 0 ? leadingColumns : 1}
+                  align={screenColumnAlign(index, screen.totalsRow.length, leadingColumns)}
+                >
+                  <strong>{screenCellText(cell, index === screen.totalsRow.length - 1)}</strong>
+                </TableCell>
+              ),
+            )}
+          </TableRow>
+        </TableBody>
+      </Table>
+    </TableContainer>
+  );
+};
+
 const SellerReportSection: React.FC<{
   table: LegacyReportTable;
-  report: UnitReport;
-  productList: string[];
   onExport: () => void;
-}> = ({ table, report, productList, onExport }) => {
+}> = ({ table, onExport }) => {
   const budget = measureReportDimensions(legacyReportTableDimensions(table));
   return (
     <ReportSectionFrame title="Seller Report" onExport={onExport}>
       {budget.exceeded ? (
         <OversizeNotice caption="Seller Report" testId="seller-report" message={reportBudgetMessage(budget, 'table')} />
       ) : (
-        <TableContainer sx={{ overflowX: 'auto' }}>
-          <Table size="small">
-            <TableHead>
-              <TableRow sx={{ bgcolor: 'grey.100' }}>
-                <TableCell>
-                  <strong>Scout</strong>
-                </TableCell>
-                {productList.map((productName) => (
-                  <TableCell key={productName} align="center">
-                    <strong>{productName}</strong>
-                  </TableCell>
-                ))}
-                <TableCell align="center">
-                  <strong>Total Items</strong>
-                </TableCell>
-                <TableCell align="right">
-                  <strong>Total Sales</strong>
-                </TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {report.sellers.map((seller) => {
-                const { totals, totalItems } = calculateSellerProductTotals(seller, productList);
-                return (
-                  <TableRow key={seller.profileId}>
-                    <TableCell>{seller.sellerName}</TableCell>
-                    {productList.map((productName) => (
-                      <TableCell key={productName} align="center">
-                        {totals[productName] || 0}
-                      </TableCell>
-                    ))}
-                    <TableCell align="center">
-                      <strong>{totalItems}</strong>
-                    </TableCell>
-                    <TableCell align="right">{formatCurrency(seller.totalSales)}</TableCell>
-                  </TableRow>
-                );
-              })}
-              <SellerTotalsRow report={report} productList={productList} />
-            </TableBody>
-          </Table>
-        </TableContainer>
+        <LegacyScreenMatrix table={table} leadingColumns={1} />
       )}
     </ReportSectionFrame>
   );
 };
 
-const SellerTotalsRow: React.FC<{
-  report: UnitReport;
-  productList: string[];
-}> = ({ report, productList }) => {
-  const { grandTotals, grandTotalItems } = calculateGrandTotals(report, productList);
-  return (
-    <TableRow sx={{ bgcolor: 'grey.100' }}>
-      <TableCell>
-        <strong>Total</strong>
-      </TableCell>
-      {productList.map((productName) => (
-        <TableCell key={productName} align="center">
-          <strong>{grandTotals[productName] || 0}</strong>
-        </TableCell>
-      ))}
-      <TableCell align="center">
-        <strong>{grandTotalItems}</strong>
-      </TableCell>
-      <TableCell align="right">
-        <strong>{formatCurrency(report.totalSales)}</strong>
-      </TableCell>
-    </TableRow>
-  );
-};
-
 const OrderDetailsSection: React.FC<{
   table: LegacyReportTable;
-  report: UnitReport;
-  allOrders: SellerOrder[];
-  allProducts: string[];
   onExport: () => void;
-}> = ({ table, report, allOrders, allProducts, onExport }) => {
+}> = ({ table, onExport }) => {
   const budget = measureReportDimensions(legacyReportTableDimensions(table));
   return (
     <ReportSectionFrame title="All Orders" onExport={onExport}>
       {budget.exceeded ? (
         <OversizeNotice caption="All Orders" testId="order-details" message={reportBudgetMessage(budget, 'table')} />
       ) : (
-        <TableContainer sx={{ overflowX: 'auto' }}>
-          <Table size="small">
-            <TableHead>
-              <TableRow sx={{ bgcolor: 'grey.100' }}>
-                <TableCell>
-                  <strong>Scout</strong>
-                </TableCell>
-                <TableCell>
-                  <strong>Customer</strong>
-                </TableCell>
-                {allProducts.map((product) => (
-                  <TableCell key={product} align="center">
-                    <strong>{product}</strong>
-                  </TableCell>
-                ))}
-                <TableCell align="right">
-                  <strong>Total</strong>
-                </TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {allOrders.map((order) => (
-                <TableRow key={order.orderId}>
-                  <TableCell>{order.sellerName}</TableCell>
-                  <TableCell>{order.customerName}</TableCell>
-                  {allProducts.map((product) => {
-                    const totalQuantity = order.lineItems
-                      .filter((line) => line.productName === product)
-                      .reduce((sum, item) => sum + item.quantity, 0);
-                    return (
-                      <TableCell key={product} align="center">
-                        {totalQuantity > 0 ? totalQuantity : '-'}
-                      </TableCell>
-                    );
-                  })}
-                  <TableCell align="right" sx={{ fontWeight: 'bold' }}>
-                    {formatCurrency(order.totalAmount)}
-                  </TableCell>
-                </TableRow>
-              ))}
-              <OrderTotalsRow report={report} allOrders={allOrders} allProducts={allProducts} />
-            </TableBody>
-          </Table>
-        </TableContainer>
+        <LegacyScreenMatrix table={table} leadingColumns={2} />
       )}
     </ReportSectionFrame>
   );
 };
 
-const OrderTotalsRow: React.FC<{
-  report: UnitReport;
-  allOrders: SellerOrder[];
-  allProducts: string[];
-}> = ({ report, allOrders, allProducts }) => {
-  const productTotals = calculateProductTotalsForOrders(allOrders);
-  return (
-    <TableRow sx={{ bgcolor: 'grey.100' }}>
-      <TableCell colSpan={2}>
-        <strong>Total</strong>
-      </TableCell>
-      {allProducts.map((product) => (
-        <TableCell key={product} align="center">
-          <strong>{productTotals[product] || 0}</strong>
-        </TableCell>
-      ))}
-      <TableCell align="right">
-        <strong>{formatCurrency(report.totalSales)}</strong>
-      </TableCell>
-    </TableRow>
-  );
-};
-
-const UnitSummarySection: React.FC<{
-  report: UnitReport;
-  totalItems: number;
-  topSellers: UnitSellerSummary[];
-}> = ({ report, totalItems, topSellers }) => (
+const UnitSummarySection: React.FC<{ summary: LegacyUnitSummary }> = ({ summary }) => (
   <Paper sx={{ p: 3 }}>
     <Stack spacing={3}>
       <Typography variant="h6">Unit Overview</Typography>
@@ -550,33 +335,33 @@ const UnitSummarySection: React.FC<{
           <Typography variant="body2" color="text.secondary">
             Total Sellers
           </Typography>
-          <Typography variant="h4">{report.sellers.length}</Typography>
+          <Typography variant="h4">{summary.sellers.length}</Typography>
         </Box>
         <Box flex={1}>
           <Typography variant="body2" color="text.secondary">
             Total Orders
           </Typography>
-          <Typography variant="h4">{report.totalOrders}</Typography>
+          <Typography variant="h4">{summary.totalOrders}</Typography>
         </Box>
         <Box flex={1}>
           <Typography variant="body2" color="text.secondary">
             Total Items
           </Typography>
-          <Typography variant="h4">{totalItems}</Typography>
+          <Typography variant="h4">{summary.totalItems}</Typography>
         </Box>
         <Box flex={1}>
           <Typography variant="body2" color="text.secondary">
             Total Sales
           </Typography>
           <Typography variant="h4" color="success.main">
-            {formatCurrency(report.totalSales)}
+            {centsLabel(summary.totalSalesCents)}
           </Typography>
         </Box>
         <Box flex={1}>
           <Typography variant="body2" color="text.secondary">
             Avg per Seller
           </Typography>
-          <Typography variant="h4">{formatCurrency(report.sellers.length > 0 ? report.totalSales / report.sellers.length : 0)}</Typography>
+          <Typography variant="h4">{formatCurrency(averageSalesPerSeller(summary))}</Typography>
         </Box>
       </Stack>
 
@@ -595,21 +380,15 @@ const UnitSummarySection: React.FC<{
             </TableRow>
           </TableHead>
           <TableBody>
-            {topSellers.map((seller, idx) => {
-              const sellerItems = seller.orders.reduce((orderSum, order) => {
-                return orderSum + order.lineItems.reduce((itemSum, item) => itemSum + item.quantity, 0);
-              }, 0);
-
-              return (
-                <TableRow key={seller.profileId}>
-                  <TableCell>{idx + 1}</TableCell>
-                  <TableCell>{seller.sellerName}</TableCell>
-                  <TableCell align="right">{sellerItems}</TableCell>
-                  <TableCell align="right">{formatCurrency(seller.totalSales)}</TableCell>
-                  <TableCell align="right">{report.totalSales > 0 ? ((seller.totalSales / report.totalSales) * 100).toFixed(1) : '0.0'}%</TableCell>
-                </TableRow>
-              );
-            })}
+            {legacyTopSellers(summary).map((seller, idx) => (
+              <TableRow key={seller.profileId}>
+                <TableCell>{idx + 1}</TableCell>
+                <TableCell>{seller.sellerName}</TableCell>
+                <TableCell align="right">{sellerItemCount(seller)}</TableCell>
+                <TableCell align="right">{centsLabel(seller.totalSalesCents)}</TableCell>
+                <TableCell align="right">{sellerShareOfTotal(seller, summary).toFixed(1)}%</TableCell>
+              </TableRow>
+            ))}
           </TableBody>
         </Table>
       </TableContainer>
@@ -625,17 +404,11 @@ export const CampaignReportsPage: React.FC = () => {
     setSelectedSharedCampaignCode,
     selectedCampaign,
     canGenerateReport,
-    report,
     loaded,
     loading,
     error,
     reportView,
     setReportView,
-    productList,
-    allOrders,
-    allProducts,
-    totalItems,
-    topSellers,
     handleGenerateReport,
     handleExportSellerReport,
     handleExportOrderDetails,
@@ -668,15 +441,9 @@ export const CampaignReportsPage: React.FC = () => {
         {error ? <Alert severity="error">Error loading report: {error.message}</Alert> : null}
 
         <ReportPanels
-          report={report}
-          loaded={loaded}
+          report={loaded}
           reportView={reportView}
           onChangeView={setReportView}
-          productList={productList}
-          allOrders={allOrders}
-          allProducts={allProducts}
-          totalItems={totalItems}
-          topSellers={topSellers}
           onExportSellerReport={handleExportSellerReport}
           onExportOrderDetails={handleExportOrderDetails}
         />
@@ -706,8 +473,7 @@ const useCampaignReportState = () => {
     canGenerateReport,
   } = useSharedCampaignSelection();
 
-  const { report, loaded, loading, error, refetch } = useUnitReport(selectedCampaign, canGenerateReport);
-  const { productList, allOrders, allProducts, totalItems, topSellers } = useReportDerivatives(report);
+  const { loaded, loading, error, refetch } = useUnitReport(selectedCampaign, canGenerateReport);
 
   const { message, open, key, show, close } = useSnackbar();
 
@@ -715,7 +481,6 @@ const useCampaignReportState = () => {
     canGenerateReport,
     refetch,
     loaded,
-    productList,
     showSnackbar: show,
   });
 
@@ -726,17 +491,11 @@ const useCampaignReportState = () => {
     setSelectedSharedCampaignCode,
     selectedCampaign,
     canGenerateReport,
-    report,
     loaded,
     loading,
     error,
     reportView,
     setReportView,
-    productList,
-    allOrders,
-    allProducts,
-    totalItems,
-    topSellers,
     handleGenerateReport,
     handleExportSellerReport,
     handleExportOrderDetails,
@@ -777,7 +536,6 @@ const useSharedCampaignSelection = () => {
   };
 };
 
-// Helper: Extract unit report variables from campaign
 type LoadedReportState = { scopeKey: string; report?: LegacyUnitReport };
 
 type LegacyUnitReportScope = Parameters<typeof loadLegacyUnitReport>[1];
@@ -844,29 +602,13 @@ const useUnitReport = (selectedCampaign: GqlSharedCampaign | undefined, canGener
   }, [client, scope, scopeKey, canGenerateReport, reloadCount]);
 
   const loaded = loadedState.scopeKey === scopeKey ? loadedState.report : undefined;
-  const report = useMemo(() => (loaded === undefined ? undefined : toUnitReport(loaded)), [loaded]);
   const refetch = useCallback(() => {
     setReloadCount((count) => count + 1);
   }, []);
 
-  return { report, loaded, loading, error, refetch };
+  return { loaded, loading, error, refetch };
 };
 
-const useReportDerivatives = (report: UnitReport | undefined) =>
-  useMemo(() => {
-    const productList = getProductList(report);
-    const allOrders = getAllOrders(report);
-
-    return {
-      productList,
-      allOrders,
-      allProducts: productList,
-      totalItems: calculateTotalItems(report),
-      topSellers: getTopSellers(report),
-    };
-  }, [report]);
-
-// Helper: Create generate report handler
 const createGenerateHandler = (canGenerate: boolean, refetch: () => void) => {
   if (!canGenerate) return;
   refetch();
@@ -875,16 +617,15 @@ const createGenerateHandler = (canGenerate: boolean, refetch: () => void) => {
 /** Write one assembled legacy workbook to the browser as a download. */
 const downloadLegacyTable = async (table: Parameters<typeof writeLegacyWorkbook>[0]) => {
   const bytes = await writeLegacyWorkbook(table);
-  downloadBlob(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), table.fileName);
+  downloadBlob(
+    new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    table.fileName,
+  );
 };
 
 /** Surface a workbook refusal to the user: the budget message for a budget error,
  *  or the generic retry message for anything else. */
-const reportDownloadFailure = (
-  err: unknown,
-  label: string,
-  showSnackbar: (message: string) => void,
-): void => {
+const reportDownloadFailure = (err: unknown, label: string, showSnackbar: (message: string) => void): void => {
   if (err instanceof ReportBudgetError) {
     showSnackbar(err.message);
     return;
@@ -895,13 +636,11 @@ const reportDownloadFailure = (
   showSnackbar('Failed to download Excel file. Please try again.');
 };
 
-// Helper: Create export seller report handler
 const createExportSellerHandler = async (
   loaded: LegacyUnitReport | undefined,
-  productList: string[],
   showSnackbar: (message: string) => void,
 ) => {
-  if (!loaded || !productList.length) return;
+  if (!loaded || !legacyProductNames(loaded.summary).length) return;
   try {
     await downloadLegacyTable(loaded.sellerTable);
   } catch (err) {
@@ -909,11 +648,7 @@ const createExportSellerHandler = async (
   }
 };
 
-// Helper: Create export order details handler
-const createExportOrderHandler = async (
-  loaded: LegacyUnitReport,
-  showSnackbar: (message: string) => void,
-) => {
+const createExportOrderHandler = async (loaded: LegacyUnitReport, showSnackbar: (message: string) => void) => {
   try {
     await downloadLegacyTable(loaded.orderTable);
   } catch (err) {
@@ -925,13 +660,11 @@ const useReportActions = ({
   canGenerateReport,
   refetch,
   loaded,
-  productList,
   showSnackbar,
 }: {
   canGenerateReport: boolean;
   refetch: () => void;
   loaded: LegacyUnitReport | undefined;
-  productList: string[];
   showSnackbar: (message: string) => void;
 }) => {
   const handleGenerateReport = useCallback(
@@ -940,13 +673,13 @@ const useReportActions = ({
   );
 
   const handleExportSellerReport = useCallback(() => {
-    void createExportSellerHandler(loaded, productList, showSnackbar);
-  }, [loaded, productList, showSnackbar]);
+    void createExportSellerHandler(loaded, showSnackbar);
+  }, [loaded, showSnackbar]);
 
   const handleExportOrderDetails = useCallback(() => {
-    if (!loaded || !productList.length || !loaded.orderTable.rows.length) return;
+    if (!loaded || !legacyProductNames(loaded.summary).length || !loaded.orderTable.rows.length) return;
     void createExportOrderHandler(loaded, showSnackbar);
-  }, [loaded, productList, showSnackbar]);
+  }, [loaded, showSnackbar]);
 
   return {
     handleGenerateReport,
@@ -956,49 +689,27 @@ const useReportActions = ({
 };
 
 const ReportPanels: React.FC<{
-  report?: UnitReport;
-  loaded?: LegacyUnitReport;
+  report?: LegacyUnitReport;
   reportView: ReportView;
   onChangeView: (view: ReportView) => void;
-  productList: string[];
-  allOrders: SellerOrder[];
-  allProducts: string[];
-  totalItems: number;
-  topSellers: UnitSellerSummary[];
   onExportSellerReport: () => void;
   onExportOrderDetails: () => void;
-}> = ({
-  report,
-  loaded,
-  reportView,
-  onChangeView,
-  productList,
-  allOrders,
-  allProducts,
-  totalItems,
-  topSellers,
-  onExportSellerReport,
-  onExportOrderDetails,
-}) => {
-  if (!report || !loaded) return null;
+}> = ({ report, reportView, onChangeView, onExportSellerReport, onExportOrderDetails }) => {
+  if (!report) return null;
 
-  const hasSellers = report.sellers.length > 0;
+  const { summary } = report;
+  const hasSellers = summary.sellers.length > 0;
 
   return (
     <>
-      <ReportHeaderCard report={report} hasSellers={hasSellers} />
+      <ReportHeaderCard summary={summary} hasSellers={hasSellers} />
       {hasSellers ? (
         <ReportViewContent
-          report={report}
-          sellerTable={loaded.sellerTable}
-          orderTable={loaded.orderTable}
+          summary={summary}
+          sellerTable={report.sellerTable}
+          orderTable={report.orderTable}
           reportView={reportView}
           onChangeView={onChangeView}
-          productList={productList}
-          allOrders={allOrders}
-          allProducts={allProducts}
-          totalItems={totalItems}
-          topSellers={topSellers}
           onExportSellerReport={onExportSellerReport}
           onExportOrderDetails={onExportOrderDetails}
         />
@@ -1008,18 +719,18 @@ const ReportPanels: React.FC<{
 };
 
 const ReportHeaderCard: React.FC<{
-  report: UnitReport;
+  summary: LegacyUnitSummary;
   hasSellers: boolean;
-}> = ({ report, hasSellers }) => (
+}> = ({ summary, hasSellers }) => (
   <Paper sx={{ p: 3 }}>
     <Stack spacing={2}>
       <Typography variant="h5" sx={{ wordBreak: 'break-word' }}>
-        {report.unitType} {report.unitNumber} - {report.campaignName} {report.campaignYear}
+        {legacyScopeLabel(summary)}
       </Typography>
-      <ReportSummaryChips report={report} />
+      <ReportSummaryChips summary={summary} />
       {!hasSellers && (
         <Alert severity="info">
-          No sales data found for this unit in {report.campaignYear}. Make sure sellers have set their unit type and
+          No sales data found for this unit in {summary.campaignYear}. Make sure sellers have set their unit type and
           number on their profiles.
         </Alert>
       )}
@@ -1028,51 +739,18 @@ const ReportHeaderCard: React.FC<{
 );
 
 const ReportViewContent: React.FC<{
-  report: UnitReport;
+  summary: LegacyUnitSummary;
   sellerTable: LegacyReportTable;
   orderTable: LegacyReportTable;
   reportView: ReportView;
   onChangeView: (view: ReportView) => void;
-  productList: string[];
-  allOrders: SellerOrder[];
-  allProducts: string[];
-  totalItems: number;
-  topSellers: UnitSellerSummary[];
   onExportSellerReport: () => void;
   onExportOrderDetails: () => void;
-}> = ({
-  report,
-  sellerTable,
-  orderTable,
-  reportView,
-  onChangeView,
-  productList,
-  allOrders,
-  allProducts,
-  totalItems,
-  topSellers,
-  onExportSellerReport,
-  onExportOrderDetails,
-}) => {
+}> = ({ summary, sellerTable, orderTable, reportView, onChangeView, onExportSellerReport, onExportOrderDetails }) => {
   const viewContent: Record<ReportView, React.ReactNode> = {
-    summary: (
-      <SellerReportSection
-        table={sellerTable}
-        report={report}
-        productList={productList}
-        onExport={onExportSellerReport}
-      />
-    ),
-    detailed: (
-      <OrderDetailsSection
-        table={orderTable}
-        report={report}
-        allOrders={allOrders}
-        allProducts={allProducts}
-        onExport={onExportOrderDetails}
-      />
-    ),
-    unit: <UnitSummarySection report={report} totalItems={totalItems} topSellers={topSellers} />,
+    summary: <SellerReportSection table={sellerTable} onExport={onExportSellerReport} />,
+    detailed: <OrderDetailsSection table={orderTable} onExport={onExportOrderDetails} />,
+    unit: <UnitSummarySection summary={summary} />,
   };
 
   return (
