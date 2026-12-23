@@ -296,13 +296,14 @@ export function planLineConsumption(enrichedLineItems, custodyRows) {
         }
     }
 
+    const lineItems = [];
     const consumed = [];
     const perProduct = {};
     for (const line of enrichedLineItems) {
         const hold = Object.hasOwn(available, line.productId) ? available[line.productId] : null;
         const take = hold === null ? 0 : Math.min(quantityOrZero(line.quantity), hold.qty);
+        lineItems.push(take > 0 ? { ...line, fulfilledQuantity: take } : { ...line });
         if (take > 0) {
-            line.fulfilledQuantity = take;
             consumed.push({ lineItemId: line.lineItemId, productId: line.productId, quantity: take });
             if (!Object.hasOwn(perProduct, line.productId)) {
                 perProduct[line.productId] = {
@@ -320,7 +321,7 @@ export function planLineConsumption(enrichedLineItems, custodyRows) {
     for (const productId of Object.keys(perProduct)) {
         custody.push(perProduct[productId]);
     }
-    return { consumed: consumed, custody: custody };
+    return { lineItems: lineItems, consumed: consumed, custody: custody };
 }
 
 export function custodyDecrementAction(inventoryTable, unitCampaignId, productId, profileId, entry, occurredAt) {

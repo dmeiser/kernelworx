@@ -481,6 +481,8 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         });
         assert.strictEqual(markers.length, 1);
         assert.strictEqual(markers[0].attributeValues.resultId, order.orderId);
+        assert.strictEqual(JSON.parse(markers[0].attributeValues.resultPayload).lineItems[0].fulfilledQuantity, 5);
+        assert.strictEqual(ctx.stash.orderItem.lineItems[0].fulfilledQuantity, 5);
         assert.strictEqual(markers[0].condition.expression, 'attribute_not_exists(#pk) AND attribute_not_exists(#sk)');
 
         const balanceWrites = itemsByTable(result, INVENTORY_TABLE).filter(function (item) {

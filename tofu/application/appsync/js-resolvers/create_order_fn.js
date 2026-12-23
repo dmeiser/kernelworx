@@ -161,7 +161,7 @@ function custodySaleActions(scope, opts) {
             })
         );
     }
-    return { actions: actions, custodyOffsets: custodyOffsets };
+    return { actions: actions, custodyOffsets: custodyOffsets, lineItems: plan.lineItems };
 }
 
 export function request(ctx) {
@@ -299,6 +299,9 @@ export function request(ctx) {
                 idempotencyKey: idemKey,
                 occurredAt: canonicalMoment(now)
             });
+            if (sale !== null) {
+                orderItem.lineItems = sale.lineItems;
+            }
         }
     }
 
