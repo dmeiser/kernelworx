@@ -570,11 +570,13 @@ def _rule_orders(item: dict[str, Any], tokens: dict[str, set[str]]) -> tuple[str
     flat = _strings(item)
     campaign = _bare(flat.get("campaignId", ""), "CAMPAIGN")
     order = flat.get("orderId", "")
-    if campaign not in tokens["campaign"] and order not in tokens["order"]:
+    explicit_order = order in tokens["order"]
+    if campaign not in tokens["campaign"] and not explicit_order:
         return None
-    profile = _bare(flat.get("profileId", ""), "PROFILE")
-    if profile and profile not in tokens["profile"]:
-        return "keep", f"Order {order} on campaign {campaign} belongs to profile {profile}, not named by this lane"
+    if not explicit_order:
+        profile = _bare(flat.get("profileId", ""), "PROFILE")
+        if profile and profile not in tokens["profile"]:
+            return "keep", f"Order {order} on campaign {campaign} belongs to profile {profile}, not named by this lane"
     return "delete", f"Order row of lane Scout Campaign {campaign} ({order})"
 
 

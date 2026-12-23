@@ -1509,6 +1509,92 @@ def test_a_read_that_fails_for_another_reason_is_not_blamed_on_a_missing_grant(m
     assert "dynamodb:Scan is not granted" not in text
 
 
+def test_an_explicit_order_token_deletes_the_order_without_a_profile_token(mod: ModuleType) -> None:
+    rows = {
+        "kernelworx-unit-campaigns-ue1-dev": [
+            _item(
+                pk=f"SCOUT_CAMPAIGN#{_OTHER_CAMPAIGN}",
+                sk="MEMBERSHIP_GUARD",
+                profileId=f"PROFILE#{_LANE_PROFILE}",
+            ),
+            _item(
+                pk=f"UNIT_CAMPAIGN#{_LANE_UC}",
+                sk=f"MEMBERSHIP#PROFILE#{_LANE_PROFILE}",
+                profileId=f"PROFILE#{_LANE_PROFILE}",
+            ),
+        ],
+        "kernelworx-orders-ue1-dev": [
+            _item(
+                campaignId=f"CAMPAIGN#{_LANE_CAMPAIGN}",
+                orderId=_LANE_ORDER,
+                profileId=f"PROFILE#{_LANE_PROFILE}",
+            ),
+            _item(
+                campaignId=f"CAMPAIGN#{_LANE_CAMPAIGN}",
+                orderId=_OTHER_ORDER,
+                profileId=f"PROFILE#{_LANE_PROFILE}",
+            ),
+        ],
+        "kernelworx-order-fulfillments-ue1-dev": [
+            _item(pk=_LANE_ORDER, sk="FULFILLMENT#2026-11-19T00:00:02Z#f1", campaignId=f"CAMPAIGN#{_LANE_CAMPAIGN}"),
+        ],
+    }
+    d = StubDynamo(rows)
+    tokens, problems = mod.parse_lane_tokens(
+        [
+            f"unit-campaign={_LANE_UC}",
+            f"order={_LANE_ORDER}",
+        ]
+    )
+    assert not problems, problems
+    out = io.StringIO()
+
+    code = mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out)
+    deleted = {(t, tuple(sorted(k.items()))) for t, k in d.deleted}
+
+    assert code == 0, out.getvalue()
+    assert (
+        "kernelworx-orders-ue1-dev",
+        (("campaignId", f"CAMPAIGN#{_LANE_CAMPAIGN}"), ("orderId", _LANE_ORDER)),
+    ) in deleted
+    assert (
+        "kernelworx-order-fulfillments-ue1-dev",
+        (("pk", _LANE_ORDER), ("sk", "FULFILLMENT#2026-11-19T00:00:02Z#f1")),
+    ) in deleted
+    assert (
+        "kernelworx-orders-ue1-dev",
+        (("campaignId", f"CAMPAIGN#{_LANE_CAMPAIGN}"), ("orderId", _OTHER_ORDER)),
+    ) not in deleted
+    assert (
+        "kernelworx-unit-campaigns-ue1-dev",
+        (("pk", f"UNIT_CAMPAIGN#{_LANE_UC}"), ("sk", f"MEMBERSHIP#PROFILE#{_LANE_PROFILE}")),
+    ) not in deleted
+    assert "UNKNOWN" not in out.getvalue()
+
+
+def test_a_campaign_token_without_matching_order_still_requires_profile_token(mod: ModuleType) -> None:
+    rows = {
+        "kernelworx-orders-ue1-dev": [
+            _item(
+                campaignId=f"CAMPAIGN#{_LANE_CAMPAIGN}",
+                orderId=_LANE_ORDER,
+                profileId=f"PROFILE#{_LANE_PROFILE}",
+            ),
+        ],
+    }
+    d = StubDynamo(rows)
+    tokens, problems = mod.parse_lane_tokens([f"campaign={_LANE_CAMPAIGN}"])
+    assert not problems, problems
+    out = io.StringIO()
+
+    code = mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out)
+
+    assert code == 0, out.getvalue()
+    assert d.deleted == []
+    assert "kept   orders" in out.getvalue()
+    assert "not named by this lane" in out.getvalue()
+
+
 def test_the_residue_scan_follows_the_page_token(mod: ModuleType) -> None:
 
     class PagedDynamo(StubDynamo):

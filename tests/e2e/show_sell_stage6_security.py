@@ -2370,9 +2370,6 @@ def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> lis
         ]
     if (ctx.get("order") or {}).get("orderId"):
         tokens.append(f"order={ctx['order']['orderId']}")
-        owner_profile = str(ctx.get("profileId") or (ctx.get("lane") or {}).get("profileId") or "")
-        if owner_profile:
-            tokens.append(f"profile={bare(owner_profile)}")
     if ctx.get("membership2"):
         tokens.append(f"campaign={bare(ctx['membership2']['scoutCampaignId'])}")
     if ctx.get("membershipWave"):
@@ -4676,11 +4673,7 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
             has_retained_order=has_retained_main_order,
         )
     )
-    blake_order_tokens: list[str] = []
-    if ctx.get("blakeOrder"):
-        blake_order_tokens.append(f"order={ctx['blakeOrder']['orderId']}")
-        if blake_profile:
-            blake_order_tokens.append(f"profile={blake_profile.split('#', 1)[-1]}")
+    blake_order_tokens = [f"order={ctx['blakeOrder']['orderId']}"] if ctx.get("blakeOrder") else []
     tokens_for_sweep = (
         sweep_tokens(ctx["lane"], ctx.get("progress") or {})
         + extra_sweep_tokens(ctx, tokens)
