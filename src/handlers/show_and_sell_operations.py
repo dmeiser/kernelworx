@@ -411,7 +411,7 @@ def _require_read_version(row: Mapping[str, Any], expected_version: int, noun: s
         return
     raise AppError(
         ErrorCode.CONFLICT,
-        f"The {noun} changed since you read it. Re-read it and retry with the version the read answered.",
+        f"This {noun} was updated elsewhere. Refresh and try again.",
         details={
             "subcode": "VERSION_MISMATCH",
             "expectedVersion": expected_version,
@@ -2330,7 +2330,7 @@ def _preview_issues(
             {
                 "code": "EVENT_NOT_ENDED",
                 "field": "status",
-                "message": "the event has not reached its endAt yet; finalization waits for the clock",
+                "message": "This Show & Sell cannot be finalized until after its scheduled end time.",
             }
         )
     if whole_pool > 0 and not shares:

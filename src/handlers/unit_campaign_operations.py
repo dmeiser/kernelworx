@@ -829,7 +829,7 @@ def _scout_campaign_read_scope(
         if not accessible:
             raise AppError(
                 ErrorCode.FORBIDDEN,
-                f"a Unit Admin must name the unitCampaignId it is reading {subject} for.",
+                f"Unit Admins must specify a unitCampaignId when reading {subject}.",
                 details={"subcode": "SCOPE_REQUIRED", "campaignId": campaign_id},
             )
         return campaign_id, None, accessible

@@ -609,7 +609,7 @@ def test_sale_m_01_02_a_sale_outside_the_event_and_a_stale_event_version_write_n
     assert_is_error(_create(lines=[], key="sale-empty"), "INVALID_INPUT")
 
     error = assert_is_error(_create(version=7, key="sale-stale-again"), "CONFLICT")
-    assert "changed since you read it" in error["message"]
+    assert error["message"] == "This event was updated elsewhere. Refresh and try again."
     assert _sale_rows(world["show_and_sells"]) == []
     assert _movements(world["inventory"]) == []
     assert _stored_balance(world["inventory"])[inv.VERSION_ATTRIBUTE] == 1

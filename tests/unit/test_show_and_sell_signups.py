@@ -876,7 +876,7 @@ def test_a_finalized_or_cancelled_event_is_closed_over_its_signups(world: Dict[s
     _seed_event(world["show_and_sells"], "SSE#final", status=ssm.STATUS_FINALIZED)
     _seed_signup(world["show_and_sells"], "SSE#final")
     message = _refusal(_cancel("Avery", event_id="SSE#final"), "CONFLICT")
-    assert "Reopen it" in message
+    assert message == "This event is finalized. Reopen it before correcting a signup."
 
     _seed_event(world["show_and_sells"], "SSE#gone", status=ssm.STATUS_CANCELLED)
     _seed_signup(world["show_and_sells"], "SSE#gone")
@@ -1001,7 +1001,10 @@ def test_work_is_confirmed_while_active_ended_or_reopened(world: Dict[str, Any])
 
 def test_a_scheduled_event_has_no_work_to_confirm(world: Dict[str, Any]) -> None:
     _seed_signup(world["show_and_sells"])
-    assert "no shift here" in _refusal(_confirm("Avery"), "CONFLICT")
+    assert (
+        _refusal(_confirm("Avery"), "CONFLICT")
+        == "Work can only be confirmed while the event is active, ended, or reopened. This event is SCHEDULED."
+    )
     assert _stored_signup(world["show_and_sells"])[ssm.ACTUAL_MINUTES_ATTRIBUTE] == 0
 
 

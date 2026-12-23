@@ -1972,7 +1972,7 @@ def require_signup_cancellable(item: Mapping[str, Any], *, admin: bool, now_iso:
     if state == STATUS_FINALIZED:
         raise AppError(
             ErrorCode.CONFLICT,
-            "This event is finalized. Reopen it before correcting a signup, so the approved set is never changed underneath itself.",
+            "This event is finalized. Reopen it before correcting a signup.",
             details={"subcode": "EVENT_STATE", "status": state},
         )
     if not admin and state != STATUS_SCHEDULED:
@@ -1989,8 +1989,7 @@ def require_work_confirmable(item: Mapping[str, Any], *, now_iso: Optional[str] 
     if state not in WORK_CONFIRMABLE_STATUSES:
         raise AppError(
             ErrorCode.CONFLICT,
-            "Work can only be confirmed while the event is active, ended, or reopened. This event is "
-            f"{state}, so there is no shift here that a Kernel could have watched.",
+            f"Work can only be confirmed while the event is active, ended, or reopened. This event is {state}.",
             details={"subcode": "EVENT_STATE", "status": state},
         )
     return state
