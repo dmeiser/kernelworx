@@ -1,5 +1,4 @@
 import { formatCents } from './api-utils';
-import { createWriteIntent, refreshQuery, type WriteIntent } from './units';
 import type {
   GqlFinalizationBaseAllocationFieldsFragment,
   GqlFinalizationPreviewFieldsFragment,
@@ -238,16 +237,4 @@ function assembledCash(numbers: { actual: number | null; adjustment: number }, d
 
 export function approvalIssues(preview: GqlFinalizationPreviewFieldsFragment): string[] {
   return preview.issues.map((issue) => issue.message);
-}
-
-export function finalizationIntent(): WriteIntent {
-  return createWriteIntent();
-}
-
-export async function refreshAfterFinalization(
-  onChanged: () => Promise<unknown>,
-  refetchPreview: () => Promise<unknown>,
-): Promise<void> {
-  await refreshQuery(onChanged);
-  await refreshQuery(refetchPreview);
 }
