@@ -249,13 +249,13 @@ describe('correction plan', () => {
     const obligations = [obligation({ lineItemId: 'LINE#1', fulfilledQty: 2, reservedQty: 0, remainingQty: 1 })];
     const plan = correctionPlan(existing, [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '1', weOweQty: '1' }], CATALOG, obligations);
     expect(plan.error).toBe(
-      'Caramel: 2 units are already fulfilled; a correction cannot take back stock the buyer has (SALE-M-03-02).',
+      'Caramel: 2 units are already fulfilled; a correction cannot take back stock the buyer has.',
     );
 
     const single = [obligation({ lineItemId: 'LINE#1', fulfilledQty: 1, reservedQty: 0, remainingQty: 2 })];
     const singlePlan = correctionPlan(existing, [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '1', weOweQty: '0' }], CATALOG, single);
     expect(singlePlan.error).toBe(
-      'Caramel: 1 unit is already fulfilled; a correction cannot take back stock the buyer has (SALE-M-03-02).',
+      'Caramel: 1 unit is already fulfilled; a correction cannot take back stock the buyer has.',
     );
   });
 
@@ -291,7 +291,7 @@ describe('correction plan', () => {
       obligations,
     );
     expect(plan.error).toBe(
-      'Butter: 1 unit is already fulfilled; a correction cannot cancel a We Owe the buyer holds (SALE-M-03-02).',
+      'Butter: 1 unit is already fulfilled; a correction cannot cancel a We Owe the buyer holds.',
     );
     expect(plan.lines).toEqual([]);
     expect(plan.omitted).toEqual([]);
@@ -304,7 +304,36 @@ describe('correction plan', () => {
       plural,
     );
     expect(pluralPlan.error).toBe(
-      'Butter: 2 units are already fulfilled; a correction cannot cancel a We Owe the buyer holds (SALE-M-03-02).',
+      'Butter: 2 units are already fulfilled; a correction cannot cancel a We Owe the buyer holds.',
+    );
+  });
+
+  it('explains fulfilled We Owe refusals without spec codes', () => {
+    const obligations = [
+      obligation({ lineItemId: 'LINE#1', fulfilledQty: 2, reservedQty: 0, remainingQty: 1 }),
+      obligation({ lineItemId: 'LINE#2', fulfilledQty: 1, reservedQty: 0, remainingQty: 0 }),
+    ];
+    const reduced = correctionPlan(
+      existing,
+      [
+        { lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '1', weOweQty: '1' },
+        { lineItemId: 'LINE#2', productId: 'PROD#butter', immediateQty: '1', weOweQty: '0' },
+      ],
+      CATALOG,
+      obligations,
+    );
+    expect(reduced.error).toBe(
+      'Caramel: 2 units are already fulfilled; a correction cannot take back stock the buyer has.',
+    );
+
+    const omitted = correctionPlan(
+      existing,
+      [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '2', weOweQty: '3' }],
+      CATALOG,
+      obligations,
+    );
+    expect(omitted.error).toBe(
+      'Butter: 1 unit is already fulfilled; a correction cannot cancel a We Owe the buyer holds.',
     );
   });
 });

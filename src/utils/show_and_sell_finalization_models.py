@@ -406,7 +406,7 @@ def cash_reconciliation(
     if discrepancy != 0 and explanation is None:
         _refuse(
             CASH_DISCREPANCY_EXPLANATION_REQUIRED,
-            "a nonzero cash discrepancy must carry an explanation before approval (CASH-04)",
+            "a nonzero cash discrepancy must carry an explanation before approval",
             discrepancyCents=discrepancy,
         )
     if discrepancy == 0 and explanation is not None:
@@ -466,7 +466,7 @@ def _validate_stock_adjustment_link(
     if not informational_variance and movement_id is None and varied:
         _refuse(
             RETURN_VARIANCE_UNADJUSTED,
-            "a return variance changes stock only through a linked stock-only adjustment with a reason (FIN-03)",
+            "a return variance changes stock only through a linked stock-only adjustment with a reason",
             productId=product_id,
             varianceQty=variance,
         )
@@ -477,7 +477,7 @@ def _validate_stock_adjustment_link(
             productId=product_id,
         )
     if movement_id is not None and line_reason is None:
-        raise _invalid(REASON_ATTRIBUTE, "is required with a stock-only adjustment (INV-03)")
+        raise _invalid(REASON_ATTRIBUTE, "is required with a stock-only adjustment")
 
 
 def build_return_line_row(
@@ -574,7 +574,7 @@ def _require_snapshot_sale_shape(sale: Mapping[str, Any]) -> None:
     if snapshot_missing:
         _refuse(
             SNAPSHOT_INPUT_INCOMPLETE,
-            "the payment snapshot must carry its methodCode and displayName; a later rename never reaches this version (PAY-06)",
+            "the payment snapshot must carry its methodCode and displayName; a later rename never reaches this version",
             saleId=sale[SALE_ID_ATTRIBUTE],
             missing=snapshot_missing,
         )
@@ -991,7 +991,7 @@ def validate_credit_set(finalization: Mapping[str, Any], credit_rows: Sequence[M
     if total != pool:
         _refuse(
             CREDIT_POOL_MISMATCH,
-            "approved allocations must equal the whole-event pool exactly (SPLIT-09)",
+            "approved allocations must equal the whole-event pool exactly",
             wholePoolCents=pool,
             allocationTotalCents=total,
         )

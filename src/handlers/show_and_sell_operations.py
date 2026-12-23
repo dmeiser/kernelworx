@@ -2351,7 +2351,7 @@ def _preview_issues(
             {
                 "code": "NO_CONFIRMED_WORK",
                 "field": "work",
-                "message": "the pool has cents but no confirmed participant to award them to (SPLIT-03)",
+                "message": "the pool has cents but no confirmed participant to award them to",
             }
         )
     for profile in sorted(draft):
@@ -2377,7 +2377,7 @@ def _preview_issues(
             {
                 "code": "ROUNDING_CENTS_UNASSIGNED",
                 "field": "roundingDraft",
-                "message": "every leftover cent must be assigned before approval (SPLIT-10)",
+                "message": "every leftover cent must be assigned before approval",
             }
         )
     issues.sort(key=lambda issue: (issue["code"], str(issue.get("profileId") or "")))
@@ -3588,14 +3588,14 @@ def _approved_shares(
     if whole_pool > 0 and not shares:
         raise AppError(
             ErrorCode.INVALID_INPUT,
-            "a pool with cents needs confirmed work before it can be split (SPLIT-03)",
+            "a pool with cents needs confirmed work before it can be split",
             details={"subcode": "NO_CONFIRMED_WORK"},
         )
     fm.validate_rounding_draft(rounding, eligible_profile_ids=list(shares), unassigned=unassigned)
     if sum(rounding.values()) != unassigned:
         raise AppError(
             ErrorCode.INVALID_INPUT,
-            "every unassigned cent must be assigned before approval (SPLIT-10)",
+            "every unassigned cent must be assigned before approval",
             details={
                 "subcode": "ROUNDING_CENTS_UNASSIGNED",
                 "assignedCents": sum(rounding.values()),

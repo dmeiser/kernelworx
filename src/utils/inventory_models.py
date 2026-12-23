@@ -455,7 +455,7 @@ def _movement_deltas(
     if outside:
         raise _invalid(
             MOVEMENT_TYPE_ATTRIBUTE,
-            f"{kind} movements carry no {', '.join(outside)}; §5.8 gives that delta to another type",
+            f"{kind} movements carry no {', '.join(outside)}; another movement type records that change",
         )
     for name, value in deltas.items():
         if abs(value) > MAX_QUANTITY:
@@ -487,7 +487,7 @@ def _movement_links(
     if missing:
         raise _invalid(
             MOVEMENT_TYPE_ATTRIBUTE,
-            f"{kind} movements must name {', '.join(missing)}; §5.8 makes them traceable",
+            f"{kind} movements must name {', '.join(missing)}; these links trace the movement to its source",
         )
     return {
         name: normalize_inventory_id(value, name, MAX_ORDER_ID_LENGTH if name == ORDER_ID_ATTRIBUTE else MAX_ID_LENGTH)
