@@ -83,6 +83,23 @@ describe('create_order_fn request', () => {
     );
   });
 
+  it('rejects lineItems exceeding MAX_ORDER_LINE_ITEMS before building a write plan', () => {
+    const tooMany = Array.from({ length: 101 }, () => ({ productId: 'PROD#1', quantity: 1 }));
+    const ctx = {
+      ...baseCtx,
+      args: {
+        input: {
+          ...baseCtx.args.input,
+          lineItems: tooMany,
+        },
+      },
+    };
+    assert.throws(
+      () => request(ctx),
+      /INVALID_INPUT: Order must have at most 100 line items/
+    );
+  });
+
   it('rejects quantity less than 1', () => {
     const ctx = {
       ...baseCtx,
