@@ -268,6 +268,9 @@ const ScoutWorkspace: React.FC<{
   const profileCanWrite = canWrite(profiles.data, shares.data, profileId);
   const canSignup = scoutCampaignId !== null && profileCanWrite;
 
+  const refreshOpportunities = () => allOpportunities.refresh(() => opportunities.refetch());
+  const refreshCommitments = () => allCommitments.refresh(() => commitments.refetch());
+
   const take = async (event: Opportunity, slotId: string) => {
     if (profileId === '' || scoutCampaignId === null || !profileCanWrite) return;
     setError(null);
@@ -280,8 +283,8 @@ const ScoutWorkspace: React.FC<{
       setError(describeOpportunityFailure(mutationError, 'Could not sign up for this shift.'));
       setPendingInvite(null);
     }
-    await refreshQuery(opportunities.refetch);
-    await refreshQuery(commitments.refetch);
+    await refreshQuery(refreshOpportunities);
+    await refreshQuery(refreshCommitments);
     bumpScoutView(event.showAndSellId);
   };
 
@@ -300,8 +303,8 @@ const ScoutWorkspace: React.FC<{
     } catch (mutationError) {
       setError(describeOpportunityFailure(mutationError, 'Could not cancel signup.'));
     }
-    await refreshQuery(opportunities.refetch);
-    await refreshQuery(commitments.refetch);
+    await refreshQuery(refreshOpportunities);
+    await refreshQuery(refreshCommitments);
     bumpScoutView(showAndSellId);
   };
 

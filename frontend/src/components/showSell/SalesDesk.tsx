@@ -215,8 +215,8 @@ export const SalesDesk: React.FC<{
   };
 
   const refetchDesk = async () => {
-    await sales.refetch();
-    await obligations.refetch();
+    await allSales.refresh(() => sales.refetch());
+    await allObligations.refresh(() => obligations.refetch());
   };
 
   const submitSale = async (body: Record<string, unknown>, onSuccess: () => void) => {

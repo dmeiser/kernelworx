@@ -80,13 +80,26 @@ export const UnitAccessPanel: React.FC<UnitAccessPanelProps> = ({ unit, callerAc
   const caller = bareAccountId(callerAccountId);
   const pendingAccountId = bareAccountId(readPendingAccount(pendingGrant));
 
+  const refreshAdminsConn = completeAdmins.refresh;
+  const refreshInvitesConn = completeInvites.refresh;
+  const refetchAdminsQuery = admins.refetch;
+  const refetchInvitesQuery = invites.refetch;
+  const refreshAdmins = useCallback(
+    () => refreshAdminsConn(() => refetchAdminsQuery()),
+    [refreshAdminsConn, refetchAdminsQuery],
+  );
+  const refreshInvites = useCallback(
+    () => refreshInvitesConn(() => refetchInvitesQuery()),
+    [refreshInvitesConn, refetchInvitesQuery],
+  );
+
   const { handleCreateInvite, handleRevokeInvite, handleRevokeGrant, creatingInvite } = useAccessMutations({
     unitId: unit.unitId,
     unitVersion: unit.version,
     revokeInviteCode,
     pendingGrant,
-    refetchInvites: invites.refetch,
-    refetchAdmins: admins.refetch,
+    refetchInvites: refreshInvites,
+    refetchAdmins: refreshAdmins,
     onUnitChanged,
     setActionError,
     setCreatedCode,

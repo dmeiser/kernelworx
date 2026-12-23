@@ -149,7 +149,9 @@ export const ScoutCustodyPanel: React.FC<{ unitCampaignId: string }> = ({ unitCa
   const groups = useMemo(() => groupByScout(lines), [lines]);
   const totalWithScout = totalHeld(balances.data);
 
-  const writes = useCustodyWrites(unitCampaignId, balances.refetch, positions.refetch);
+  const refreshBalances = () => completeBalances.refresh(() => balances.refetch());
+  const refreshPositions = () => completePositions.refresh(() => positions.refetch());
+  const writes = useCustodyWrites(unitCampaignId, refreshBalances, refreshPositions);
   const [pending, setPending] = useState<PendingAction>(null);
 
   return (

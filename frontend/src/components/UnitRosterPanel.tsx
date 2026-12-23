@@ -92,7 +92,7 @@ export const UnitRosterPanel: React.FC<UnitRosterPanelProps> = ({ unitCampaignId
     } catch (mutationError) {
       setActionError((mutationError as Error).message || 'That Scout could not be removed.');
     }
-    await refreshQuery(roster.refetch);
+    await refreshQuery(() => completeRoster.refresh(() => roster.refetch()));
   };
 
   return (

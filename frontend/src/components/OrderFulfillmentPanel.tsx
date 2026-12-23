@@ -815,7 +815,7 @@ const HistoryDialog: React.FC<{
             onClose={() => setPendingReversal(null)}
             onConfirm={async () => {
               await writes.reverse(order, reversing.fulfillmentId, version as number);
-              await admin.refetch();
+              await completeAdmin.refresh(() => admin.refetch());
             }}
           >
             <Typography variant="body2" data-testid="reversal-copy">
