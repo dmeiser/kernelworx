@@ -27,8 +27,12 @@ const WISE = 'PM#wise';
 
 const QR_KEY = 'payment-qr-codes/units/pack-3149/PM#wise/8f2a4c1e.png';
 const SIGNED_URL = 'https://kernelworx-exports-ue1-dev.s3.amazonaws.com/payment-qr-codes/units/pack-3149?X-Amz-Signature=abc';
+const SIGNED_URL_FRESH = 'https://kernelworx-exports-ue1-dev.s3.amazonaws.com/payment-qr-codes/units/pack-3149?X-Amz-Signature=def';
+const EXPIRED_QR_COPY = 'The QR image link has expired. Close this dialog and open it again.';
 const STALE_COPY = 'This payment method changed while you were working. The list has been reloaded — check it and try again.';
 const RACE_SENTENCE = 'The resource changed underneath this request. Re-read and try again.';
+
+const liveExpiresAt = () => new Date(Date.now() + 5 * 60_000).toISOString();
 
 let keySequence = 0;
 
@@ -97,22 +101,27 @@ function renderPanel(mocks: unknown[]) {
   );
 }
 
-function renderPanelRecording(mocks: unknown[]): string[] {
+function renderPanelWithCache(mocks: unknown[]): { operations: string[]; cache: InMemoryCache } {
   const operations: string[] = [];
   const recordingLink = new ApolloLink((operation, forward) => {
     operations.push(operation.operationName ?? 'anonymous');
     return forward(operation);
   });
+  const cache = new InMemoryCache();
   const client = new ApolloClient({
     link: recordingLink.concat(new MockLink(mocks as never)),
-    cache: new InMemoryCache(),
+    cache,
   });
   render(
     <ApolloProvider client={client}>
       <UnitPaymentMethodsPanel unit={unitFixture()} />
     </ApolloProvider>,
   );
-  return operations;
+  return { operations, cache };
+}
+
+function renderPanelRecording(mocks: unknown[]): string[] {
+  return renderPanelWithCache(mocks).operations;
 }
 
 async function rowControls(paymentMethodId: string) {
@@ -348,7 +357,7 @@ describe('UnitPaymentMethodsPanel', () => {
             unitPaymentMethodQrDownloadUrl: {
               __typename: 'UnitPaymentMethodQrDownload',
               downloadUrl: SIGNED_URL,
-              expiresAt: '2026-02-06T15:05:00Z',
+              expiresAt: liveExpiresAt(),
             },
           },
         },
@@ -362,6 +371,142 @@ describe('UnitPaymentMethodsPanel', () => {
     expect(image).toHaveAttribute('src', SIGNED_URL);
     expect(within(dialog).getByTestId('save-qr-file')).toHaveTextContent('Save image');
     expect(within(dialog).queryByTestId('qr-download-link')).not.toBeInTheDocument();
+  });
+
+  it('re-opening the QR preview bypasses Apollo cache and never stores presigned URLs', async () => {
+    const user = userEvent.setup();
+    const { operations, cache } = renderPanelWithCache([
+      listRead([customMethod({ qrCodeS3Key: QR_KEY })]),
+      {
+        request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
+        result: {
+          data: {
+            unitPaymentMethodQrDownloadUrl: {
+              __typename: 'UnitPaymentMethodQrDownload',
+              downloadUrl: SIGNED_URL,
+              expiresAt: liveExpiresAt(),
+            },
+          },
+        },
+      },
+      {
+        request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
+        result: {
+          data: {
+            unitPaymentMethodQrDownloadUrl: {
+              __typename: 'UnitPaymentMethodQrDownload',
+              downloadUrl: SIGNED_URL_FRESH,
+              expiresAt: liveExpiresAt(),
+            },
+          },
+        },
+      },
+    ]);
+
+    await user.click(await screen.findByTestId(`view-qr-${WISE}`));
+    const firstDialog = await screen.findByRole('dialog');
+    expect(await within(firstDialog).findByAltText('QR code for Wise')).toHaveAttribute('src', SIGNED_URL);
+
+    await user.click(within(firstDialog).getByTestId('close-qr-preview'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(await screen.findByTestId(`view-qr-${WISE}`));
+    const secondDialog = await screen.findByRole('dialog');
+    expect(await within(secondDialog).findByAltText('QR code for Wise')).toHaveAttribute('src', SIGNED_URL_FRESH);
+
+    expect(operations.filter((name) => name === 'UnitPaymentMethodQrDownloadUrl')).toHaveLength(2);
+    const snapshot = JSON.stringify(cache.extract());
+    expect(snapshot).not.toContain('X-Amz-Signature');
+    expect(snapshot).not.toContain('unitPaymentMethodQrDownloadUrl');
+  });
+
+  it('rejects an expired QR download URL without displaying or offering to save it', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      listRead([customMethod({ qrCodeS3Key: QR_KEY })]),
+      {
+        request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
+        result: {
+          data: {
+            unitPaymentMethodQrDownloadUrl: {
+              __typename: 'UnitPaymentMethodQrDownload',
+              downloadUrl: SIGNED_URL,
+              expiresAt: new Date(Date.now() - 60_000).toISOString(),
+            },
+          },
+        },
+      },
+    ]);
+
+    await user.click(await screen.findByTestId(`view-qr-${WISE}`));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(EXPIRED_QR_COPY);
+    expect(within(dialog).queryByRole('img')).not.toBeInTheDocument();
+    expect(within(dialog).queryByTestId('save-qr-file')).not.toBeInTheDocument();
+  });
+
+  it('rejects a QR download URL with an unreadable expiry timestamp', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      listRead([customMethod({ qrCodeS3Key: QR_KEY })]),
+      {
+        request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
+        result: {
+          data: {
+            unitPaymentMethodQrDownloadUrl: {
+              __typename: 'UnitPaymentMethodQrDownload',
+              downloadUrl: SIGNED_URL,
+              expiresAt: 'not-a-timestamp',
+            },
+          },
+        },
+      },
+    ]);
+
+    await user.click(await screen.findByTestId(`view-qr-${WISE}`));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(EXPIRED_QR_COPY);
+    expect(within(dialog).queryByRole('img')).not.toBeInTheDocument();
+    expect(within(dialog).queryByTestId('save-qr-file')).not.toBeInTheDocument();
+  });
+
+  it('refuses to reuse a previewed QR download URL once it has expired before saving', async () => {
+    const fetchSave = vi.fn();
+    vi.stubGlobal('fetch', fetchSave);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-22T12:00:00Z'));
+      const user = userEvent.setup();
+      renderPanel([
+        listRead([customMethod({ qrCodeS3Key: QR_KEY })]),
+        {
+          request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
+          result: {
+            data: {
+              unitPaymentMethodQrDownloadUrl: {
+                __typename: 'UnitPaymentMethodQrDownload',
+                downloadUrl: SIGNED_URL,
+                expiresAt: '2026-12-22T12:05:00Z',
+              },
+            },
+          },
+        },
+      ]);
+
+      await user.click(await screen.findByTestId(`view-qr-${WISE}`));
+      const dialog = await screen.findByRole('dialog');
+      expect(await within(dialog).findByAltText('QR code for Wise')).toHaveAttribute('src', SIGNED_URL);
+
+      vi.setSystemTime(new Date('2026-12-22T12:05:01Z'));
+      await user.click(within(dialog).getByTestId('save-qr-file'));
+
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(EXPIRED_QR_COPY);
+      expect(fetchSave).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('saving the QR image fetches the bytes and hands over a file, without leaving the screen', async () => {
@@ -387,7 +532,7 @@ describe('UnitPaymentMethodsPanel', () => {
             unitPaymentMethodQrDownloadUrl: {
               __typename: 'UnitPaymentMethodQrDownload',
               downloadUrl: SIGNED_URL,
-              expiresAt: '2026-02-06T15:05:00Z',
+              expiresAt: liveExpiresAt(),
             },
           },
         },
@@ -423,7 +568,7 @@ describe('UnitPaymentMethodsPanel', () => {
             unitPaymentMethodQrDownloadUrl: {
               __typename: 'UnitPaymentMethodQrDownload',
               downloadUrl: SIGNED_URL,
-              expiresAt: '2026-02-06T15:05:00Z',
+              expiresAt: liveExpiresAt(),
             },
           },
         },
@@ -457,7 +602,7 @@ describe('UnitPaymentMethodsPanel', () => {
             unitPaymentMethodQrDownloadUrl: {
               __typename: 'UnitPaymentMethodQrDownload',
               downloadUrl: SIGNED_URL,
-              expiresAt: '2026-02-06T15:05:00Z',
+              expiresAt: liveExpiresAt(),
             },
           },
         },

@@ -26,6 +26,7 @@ import {
   REQUEST_UNIT_PAYMENT_METHOD_QR_UPLOAD,
   UPDATE_UNIT_PAYMENT_METHOD,
 } from '../lib/graphql';
+import { linkIsLive } from '../lib/printQr';
 import { downloadBlob } from '../lib/reportExport';
 import { uploadToS3 } from '../lib/s3Upload';
 import { isBuiltInMethod } from '../lib/saleDesk';
@@ -47,6 +48,12 @@ import type {
 } from '../types/graphql-generated';
 
 const MAX_ACTIVE_CUSTOM_METHODS = 50;
+const EXPIRED_QR_MESSAGE = 'The QR image link has expired. Close this dialog and open it again.';
+
+interface PreviewLink {
+  url: string;
+  expiresAt: string;
+}
 
 function isSubmittableName(name: string): boolean {
   const trimmed = name.trim();
@@ -61,10 +68,16 @@ function countActiveCustom(methods: GqlUnitPaymentMethod[]): number {
   return methods.filter((method) => !isBuiltInMethod(method) && method.isActive).length;
 }
 
-function readDownloadUrl(
+function readDownload(
   data?: { unitPaymentMethodQrDownloadUrl?: GqlUnitPaymentMethodQrDownload } | null,
-): string | null {
-  return data?.unitPaymentMethodQrDownloadUrl?.downloadUrl ?? null;
+): GqlUnitPaymentMethodQrDownload | null {
+  return data?.unitPaymentMethodQrDownloadUrl ?? null;
+}
+
+function resolveQrPreview(download: GqlUnitPaymentMethodQrDownload | null): PreviewLink | { error: string } {
+  if (!download || !download.downloadUrl) return { error: qrDownloadFailure(undefined) };
+  if (!linkIsLive(download.expiresAt, new Date())) return { error: EXPIRED_QR_MESSAGE };
+  return { url: download.downloadUrl, expiresAt: download.expiresAt };
 }
 
 function attachmentName(method: GqlUnitPaymentMethod | null): string {
@@ -108,7 +121,7 @@ export const UnitPaymentMethodsPanel: React.FC<UnitPaymentMethodsPanelProps> = (
   const [pending, setPending] = useState<PendingWrite | null>(null);
   const [qrMethod, setQrMethod] = useState<GqlUnitPaymentMethod | null>(null);
   const [preview, setPreview] = useState<GqlUnitPaymentMethod | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewLink, setPreviewLink] = useState<PreviewLink | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -119,7 +132,7 @@ export const UnitPaymentMethodsPanel: React.FC<UnitPaymentMethodsPanelProps> = (
   });
   const [runQrDownload] = useLazyQuery<{
     unitPaymentMethodQrDownloadUrl: GqlUnitPaymentMethodQrDownload;
-  }>(GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD);
+  }>(GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, { fetchPolicy: 'no-cache' });
   const writes = usePaymentMethodWrites({ unitId: unit.unitId, refetch: methods.refetch, setActionError });
 
   const listed = readMethods(methods.data);
@@ -142,16 +155,16 @@ export const UnitPaymentMethodsPanel: React.FC<UnitPaymentMethodsPanelProps> = (
   const openPreview = useCallback(
     async (method: GqlUnitPaymentMethod): Promise<void> => {
       setPreviewError(null);
-      setPreviewUrl(null);
+      setPreviewLink(null);
       setPreviewLoading(true);
       setPreview(method);
       try {
         const result = await runQrDownload({
           variables: { unitId: unit.unitId, paymentMethodId: method.paymentMethodId },
         });
-        const url = readDownloadUrl(result.data);
-        if (!url) setPreviewError(qrDownloadFailure(undefined));
-        else setPreviewUrl(url);
+        const resolved = resolveQrPreview(readDownload(result.data));
+        if ('error' in resolved) setPreviewError(resolved.error);
+        else setPreviewLink(resolved);
       } catch (error) {
         setPreviewError(qrDownloadFailure(error));
       } finally {
@@ -227,12 +240,12 @@ export const UnitPaymentMethodsPanel: React.FC<UnitPaymentMethodsPanelProps> = (
           closeButtonTestId="close-qr-preview"
           onClose={() => {
             setPreview(null);
-            setPreviewUrl(null);
+            setPreviewLink(null);
             setPreviewError(null);
           }}
         >
           <QrPreviewBody
-            url={previewUrl}
+            link={previewLink}
             failure={previewError}
             loading={previewLoading}
             methodName={nameOfMethod(preview)}
@@ -682,17 +695,17 @@ const QrUploadFlow: React.FC<{
 };
 
 const QrPreviewBody: React.FC<{
-  url: string | null;
+  link: PreviewLink | null;
   failure: string | null;
   loading: boolean;
   methodName: string;
   fileName: string;
-}> = ({ url, failure, loading, methodName, fileName }) => {
-  if (url) {
+}> = ({ link, failure, loading, methodName, fileName }) => {
+  if (link) {
     return (
       <>
-        <QrCodeImage qrCodeUrl={url} methodName={methodName} />
-        <SaveQrButton url={url} fileName={fileName} />
+        <QrCodeImage qrCodeUrl={link.url} methodName={methodName} />
+        <SaveQrButton url={link.url} expiresAt={link.expiresAt} fileName={fileName} />
       </>
     );
   }
@@ -700,15 +713,23 @@ const QrPreviewBody: React.FC<{
   return <ErrorNote message={failure ?? 'The QR image could not be opened.'} />;
 };
 
-const SaveQrButton: React.FC<{ url: string; fileName: string }> = ({ url, fileName }) => {
+async function downloadQrImage(url: string, fileName: string): Promise<void> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`storage answered ${response.status}`);
+  downloadBlob(await response.blob(), fileName);
+}
+
+const SaveQrButton: React.FC<{ url: string; expiresAt: string; fileName: string }> = ({ url, expiresAt, fileName }) => {
   const [failure, setFailure] = useState<string | null>(null);
 
   const save = async (): Promise<void> => {
     setFailure(null);
+    if (!linkIsLive(expiresAt, new Date())) {
+      setFailure(EXPIRED_QR_MESSAGE);
+      return;
+    }
     try {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`storage answered ${response.status}`);
-      downloadBlob(await response.blob(), fileName);
+      await downloadQrImage(url, fileName);
     } catch (error) {
       setFailure(`The image could not be saved: ${(error as Error)?.message || 'the request failed'}`);
     }

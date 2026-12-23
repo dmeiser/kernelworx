@@ -100,7 +100,7 @@ function base64Of(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function linkIsLive(expiresAt: string, now: Date): boolean {
+export function linkIsLive(expiresAt: string, now: Date): boolean {
   const expiry = new Date(expiresAt);
   if (Number.isNaN(expiry.getTime())) return false;
   return expiry.getTime() > now.getTime();
