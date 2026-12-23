@@ -330,9 +330,35 @@ def _blocked_line(table: str, exc: BaseException) -> str:
     return f"BLOCKED {table}: {action} is not granted to this identity ({type(exc).__name__}: {message})"
 
 
+def _rule_unit_invite(flat: dict[str, str], tokens: dict[str, set[str]], subs: set[str]) -> tuple[str, str] | None:
+    pk, sk = flat.get("pk", ""), flat.get("sk", "")
+    unit_attr = _bare(flat.get("unitId", ""), "UNIT")
+    masked = _mask_secret(pk)
+    if not sk.startswith("UNIT#"):
+        if unit_attr in tokens["unit"]:
+            return (
+                "unknown",
+                f"row shape {sk!r} on invite {masked} for lane Unit {unit_attr} is not described by any rule",
+            )
+        return None
+    sk_unit = sk[len("UNIT#") :]
+    if sk_unit not in tokens["unit"] and unit_attr not in tokens["unit"]:
+        return None
+    if unit_attr and unit_attr != sk_unit:
+        return "unknown", f"invite row {masked} names Unit {sk_unit} in sk but Unit {unit_attr} in unitId"
+    if _owner_ids(flat.get("createdByAccountId", "")) & subs:
+        return "delete", f"Unit invite {masked} for lane Unit {sk_unit}, created by a fixture identity"
+    return (
+        "keep",
+        f"Unit invite {masked} for lane Unit {sk_unit} carries no createdByAccountId naming a fixture identity",
+    )
+
+
 def _rule_units(item: dict[str, Any], tokens: dict[str, set[str]], subs: set[str]) -> tuple[str, str] | None:
     flat = _strings(item)
     pk, sk = flat.get("pk", ""), flat.get("sk", "")
+    if pk.startswith("INVITE#"):
+        return _rule_unit_invite(flat, tokens, subs)
     if not pk.startswith("UNIT#"):
         return None
     unit = pk[len("UNIT#") :]
@@ -425,6 +451,60 @@ def _rule_scoped_total(
     )
 
 
+def _rule_profile_commitment(flat: dict[str, str], tokens: dict[str, set[str]]) -> tuple[str, str] | None:
+    pk, sk = flat.get("pk", ""), flat.get("sk", "")
+    profile = pk[len("PROFILE#") :]
+    profile_attr = _bare(flat.get("profileId", ""), "PROFILE")
+    entity_type = flat.get("entityType", "")
+    unit_campaign = _bare(flat.get("unitCampaignId", ""), "CAMPAIGN")
+    if not unit_campaign:
+        parts = sk.split("#")
+        unit_campaign = _bare(parts[2], "CAMPAIGN") if len(parts) >= 4 else ""
+    event = _bare(flat.get("showAndSellId", ""), "SHOW_AND_SELL")
+    profile_named = profile in tokens["profile"]
+    uc_match = bool(unit_campaign) and unit_campaign in tokens["unit-campaign"]
+    event_match = bool(event) and event in tokens["show-and-sell"]
+    if not (profile_named or profile_attr in tokens["profile"] or uc_match or event_match):
+        return None
+    if profile_attr and profile_attr != profile:
+        return "unknown", f"commitment row {sk!r} names profile {profile} in pk but profile {profile_attr} in profileId"
+    if entity_type and entity_type != "ScoutCommitment":
+        return "unknown", f"row shape {sk!r} (entityType {entity_type!r}) on profile {profile} is not a ScoutCommitment"
+    target = f"event {event}" if event_match else f"Unit Campaign {unit_campaign}"
+    if not profile_named:
+        return "keep", f"commitment on lane {target} belongs to profile {profile}: that profile is not this lane's"
+    uc_ok = uc_match if tokens["unit-campaign"] else True
+    event_ok = event_match if tokens["show-and-sell"] else True
+    if (uc_match or event_match) and uc_ok and event_ok:
+        return "delete", f"Scout commitment of lane profile {profile} for {target}"
+    return (
+        "unknown",
+        f"commitment {sk!r} of profile {profile} (Unit Campaign {unit_campaign or '?'}, "
+        f"event {event or '?'}) is not uniquely named by this lane's unit-campaign/show-and-sell tokens",
+    )
+
+
+def _rule_profile(flat: dict[str, str], tokens: dict[str, set[str]]) -> tuple[str, str] | None:
+    pk, sk = flat.get("pk", ""), flat.get("sk", "")
+    if sk.startswith("COMMITMENT#"):
+        return _rule_profile_commitment(flat, tokens)
+    profile = pk[len("PROFILE#") :]
+    profile_attr = _bare(flat.get("profileId", ""), "PROFILE")
+    entity_type = flat.get("entityType", "")
+    if profile not in tokens["profile"] and profile_attr not in tokens["profile"]:
+        return None
+    if profile_attr and profile_attr != profile:
+        return "unknown", f"profile row {sk!r} names profile {profile} in pk but profile {profile_attr} in profileId"
+    if sk == "COMMITMENT_GUARD":
+        if entity_type and entity_type != "ScoutCommitmentGuard":
+            return (
+                "unknown",
+                f"row shape {sk!r} (entityType {entity_type!r}) on profile {profile} is not a ScoutCommitmentGuard",
+            )
+        return "delete", f"Scout commitment guard for lane profile {profile}"
+    return "unknown", f"row shape {sk!r} on lane profile {profile} is not described by any rule"
+
+
 def _rule_unit_campaigns(item: dict[str, Any], tokens: dict[str, set[str]], subs: set[str]) -> tuple[str, str] | None:
     flat = _strings(item)
     pk, sk = flat.get("pk", ""), flat.get("sk", "")
@@ -469,6 +549,8 @@ def _rule_unit_campaigns(item: dict[str, Any], tokens: dict[str, set[str]], subs
         if sk == "POINTER" and (code in tokens["join-code"] or unit_campaign in tokens["unit-campaign"]):
             return "delete", f"join-code pointer for lane Unit Campaign {unit_campaign or code}"
         return None
+    if pk.startswith("PROFILE#"):
+        return _rule_profile(flat, tokens)
     if pk.startswith("IDEM#"):
         return _rule_marker(pk, sk, tokens, subs)
     return None

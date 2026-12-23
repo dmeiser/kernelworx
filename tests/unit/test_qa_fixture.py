@@ -1972,3 +1972,261 @@ def test_the_lanes_payment_methods_capacity_counter_and_unit_markers_are_swept(m
     assert "carries no createdByAccountId naming a fixture identity" in text
     assert "names a lane resource but no fixture identity wrote it" in text
     assert "kept   units" in text
+
+
+def _commitment_item(
+    profile: str,
+    unit_campaign: str,
+    event: str,
+    *,
+    slot: str = "slot-1",
+    entity_type: str = "ScoutCommitment",
+    profile_attr: str | None = None,
+    include_uc_attr: bool = True,
+) -> Dict[str, Any]:
+    row = _item(
+        pk=f"PROFILE#{profile}",
+        sk=f"COMMITMENT#2026-12-01T10:00:00Z#{unit_campaign}#{slot}",
+        entityType=entity_type,
+        profileId=profile_attr if profile_attr is not None else profile,
+        showAndSellId=event,
+        slotId=slot,
+    )
+    if include_uc_attr:
+        row["unitCampaignId"] = _s(unit_campaign)
+    return row
+
+
+def test_unit_invite_is_swept_for_lane_unit_and_masks_code(mod: ModuleType) -> None:
+    lane_invite = "ABCD2345EFGH6789"
+    other_owner_invite = "JKLM2345NPQR6789"
+    no_owner_invite = "STUV2345WXYZ6789"
+    sk_only_invite = "BCDE3456FGHI7892"
+    foreign_unit_invite = "ZZZZ9999YYYY8888"
+    rows = {
+        "kernelworx-units-ue1-dev": [
+            _item(
+                pk=f"INVITE#{lane_invite}",
+                sk=f"UNIT#{_LANE_UNIT}",
+                inviteCode=lane_invite,
+                unitId=_LANE_UNIT,
+                createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+            ),
+            _item(
+                pk=f"INVITE#{sk_only_invite}",
+                sk=f"UNIT#{_LANE_UNIT}",
+                createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+            ),
+            _item(
+                pk=f"INVITE#{other_owner_invite}",
+                sk=f"UNIT#{_LANE_UNIT}",
+                inviteCode=other_owner_invite,
+                unitId=_LANE_UNIT,
+                createdByAccountId="ACCOUNT#someone-else",
+            ),
+            _item(
+                pk=f"INVITE#{no_owner_invite}",
+                sk=f"UNIT#{_LANE_UNIT}",
+                inviteCode=no_owner_invite,
+                unitId=_LANE_UNIT,
+            ),
+            _item(
+                pk=f"INVITE#{foreign_unit_invite}",
+                sk=f"UNIT#{_OTHER_UNIT}",
+                inviteCode=foreign_unit_invite,
+                unitId=_OTHER_UNIT,
+                createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+            ),
+        ]
+    }
+    d = StubDynamo(rows)
+    out = io.StringIO()
+    tokens, problems = mod.parse_lane_tokens([f"unit={_LANE_UNIT}"])
+    assert not problems, problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 0
+    text = out.getvalue()
+    deleted = {(t, tuple(sorted(k.items()))) for t, k in d.deleted}
+
+    assert ("kernelworx-units-ue1-dev", (("pk", f"INVITE#{lane_invite}"), ("sk", f"UNIT#{_LANE_UNIT}"))) in deleted
+    assert ("kernelworx-units-ue1-dev", (("pk", f"INVITE#{sk_only_invite}"), ("sk", f"UNIT#{_LANE_UNIT}"))) in deleted
+    survivors = _survivors(d)
+    assert f"kernelworx-units-ue1-dev/INVITE#{other_owner_invite}/UNIT#{_LANE_UNIT}" in survivors
+    assert f"kernelworx-units-ue1-dev/INVITE#{no_owner_invite}/UNIT#{_LANE_UNIT}" in survivors
+    assert f"kernelworx-units-ue1-dev/INVITE#{foreign_unit_invite}/UNIT#{_OTHER_UNIT}" in survivors
+    for code in (lane_invite, sk_only_invite, other_owner_invite, no_owner_invite, foreign_unit_invite):
+        assert code not in text, f"invite code {code} must never appear unmasked in output"
+    assert "*" * 16 in text
+    assert "carries no createdByAccountId naming a fixture identity" in text
+
+
+def test_unit_invite_mismatched_or_unknown_shape_fails_closed(mod: ModuleType) -> None:
+    mismatch_sk = "ABCD2345EFGH6789"
+    mismatch_attr = "JKLM2345NPQR6789"
+    unknown_lane_sk = "STUV2345WXYZ6789"
+    unknown_foreign_sk = "ZZZZ9999YYYY8888"
+    rows = {
+        "kernelworx-units-ue1-dev": [
+            _item(
+                pk=f"INVITE#{mismatch_sk}",
+                sk=f"UNIT#{_LANE_UNIT}",
+                unitId=_OTHER_UNIT,
+                createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+            ),
+            _item(
+                pk=f"INVITE#{mismatch_attr}",
+                sk=f"UNIT#{_OTHER_UNIT}",
+                unitId=_LANE_UNIT,
+                createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+            ),
+            _item(pk=f"INVITE#{unknown_lane_sk}", sk="SOMETHING#ELSE", unitId=_LANE_UNIT),
+            _item(pk=f"INVITE#{unknown_foreign_sk}", sk="SOMETHING#ELSE", unitId=_OTHER_UNIT),
+        ]
+    }
+    d = StubDynamo(rows)
+    out = io.StringIO()
+    tokens, problems = mod.parse_lane_tokens([f"unit={_LANE_UNIT}"])
+    assert not problems, problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 1
+    text = out.getvalue()
+    assert d.deleted == []
+    assert "3 row(s) a lane token names are UNRESOLVED" in text
+    assert "in sk but Unit" in text
+    assert "row shape 'SOMETHING#ELSE' on invite INVITE#**************** for lane Unit" in text
+    for code in (mismatch_sk, mismatch_attr, unknown_lane_sk, unknown_foreign_sk):
+        assert code not in text
+
+
+@pytest.mark.parametrize(
+    ("raw_tokens", "include_uc_attr"),
+    [
+        ([f"profile={_LANE_PROFILE}", f"unit-campaign={_LANE_UC}", f"show-and-sell={_LANE_SS}"], True),
+        ([f"profile={_LANE_PROFILE}", f"unit-campaign={_LANE_UC}"], True),
+        ([f"profile={_LANE_PROFILE}", f"show-and-sell={_LANE_SS}"], True),
+        ([f"profile={_LANE_PROFILE}", f"unit-campaign={_LANE_UC}"], False),
+    ],
+)
+def test_scout_commitment_is_swept_when_profile_and_scope_match(
+    mod: ModuleType, raw_tokens: List[str], include_uc_attr: bool
+) -> None:
+    rows = {
+        "kernelworx-unit-campaigns-ue1-dev": [
+            _commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS, include_uc_attr=include_uc_attr),
+            _commitment_item(_OTHER_PROFILE, _LANE_UC, _LANE_SS, include_uc_attr=include_uc_attr),
+            _commitment_item(_OTHER_PROFILE, _OTHER_UC, _OTHER_SS, include_uc_attr=include_uc_attr),
+        ]
+    }
+    d = StubDynamo(rows)
+    out = io.StringIO()
+    tokens, problems = mod.parse_lane_tokens(raw_tokens)
+    assert not problems, problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 0
+    text = out.getvalue()
+    expected_sk = f"COMMITMENT#2026-12-01T10:00:00Z#{_LANE_UC}#slot-1"
+    assert [k for _t, k in d.deleted] == [{"pk": f"PROFILE#{_LANE_PROFILE}", "sk": expected_sk}]
+    survivors = _survivors(d)
+    assert f"kernelworx-unit-campaigns-ue1-dev/PROFILE#{_OTHER_PROFILE}/{expected_sk}" in survivors
+    assert (
+        f"kernelworx-unit-campaigns-ue1-dev/PROFILE#{_OTHER_PROFILE}/COMMITMENT#2026-12-01T10:00:00Z#{_OTHER_UC}#slot-1"
+        in survivors
+    )
+    assert "that profile is not this lane's" in text
+    assert _OTHER_PROFILE in text
+    assert _OTHER_UC not in text
+
+
+def test_scout_commitment_ambiguous_or_corrupt_rows_fail_closed(mod: ModuleType) -> None:
+    rows = {
+        "kernelworx-unit-campaigns-ue1-dev": [
+            _commitment_item(_LANE_PROFILE, _OTHER_UC, _OTHER_SS, slot="s-other-both"),
+            _commitment_item(_LANE_PROFILE, _LANE_UC, _OTHER_SS, slot="s-other-event"),
+            _commitment_item(_LANE_PROFILE, _OTHER_UC, _LANE_SS, slot="s-other-uc"),
+            _commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS, slot="s-bad-profile", profile_attr=_OTHER_PROFILE),
+            _commitment_item(_OTHER_PROFILE, _LANE_UC, _LANE_SS, slot="s-bad-foreign", profile_attr=_LANE_PROFILE),
+            _commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS, slot="s-bad-type", entity_type="OtherEntity"),
+        ]
+    }
+    d = StubDynamo(rows)
+    out = io.StringIO()
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, _stage4_tokens(mod), out) == 1
+    text = out.getvalue()
+    assert d.deleted == []
+    assert "6 row(s) a lane token names are UNRESOLVED" in text
+    assert "is not uniquely named by this lane's unit-campaign/show-and-sell tokens" in text
+    assert "in pk but profile" in text
+    assert "is not a ScoutCommitment" in text
+
+    profile_only, problems = mod.parse_lane_tokens([f"profile={_LANE_PROFILE}"])
+    assert not problems, problems
+    d_only = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [_commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS)]})
+    out_only = io.StringIO()
+    assert mod.sweep_lane_rows(d_only, {_ADMIN_SUB}, profile_only, out_only) == 1
+    assert d_only.deleted == []
+    assert "1 row(s) a lane token names are UNRESOLVED" in out_only.getvalue()
+
+
+def test_commitment_guard_requires_exact_profile_token_and_fails_closed(mod: ModuleType) -> None:
+    guard_row = _item(
+        pk=f"PROFILE#{_LANE_PROFILE}",
+        sk="COMMITMENT_GUARD",
+        entityType="ScoutCommitmentGuard",
+        profileId=_LANE_PROFILE,
+    )
+    prefixed_guard = _item(
+        pk=f"PROFILE#{_OTHER_PROFILE}",
+        sk="COMMITMENT_GUARD",
+        entityType="ScoutCommitmentGuard",
+        profileId=f"PROFILE#{_OTHER_PROFILE}",
+    )
+
+    no_profile_tokens, problems = mod.parse_lane_tokens([f"unit-campaign={_LANE_UC}", f"show-and-sell={_LANE_SS}"])
+    assert not problems, problems
+    d_no_profile = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, prefixed_guard]})
+    out_no_profile = io.StringIO()
+    assert mod.sweep_lane_rows(d_no_profile, {_ADMIN_SUB}, no_profile_tokens, out_no_profile) == 0
+    assert d_no_profile.deleted == []
+    assert _LANE_PROFILE not in out_no_profile.getvalue()
+
+    profile_tokens, problems = mod.parse_lane_tokens([f"profile={_LANE_PROFILE}"])
+    assert not problems, problems
+    d_lane = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, prefixed_guard]})
+    out_lane = io.StringIO()
+    assert mod.sweep_lane_rows(d_lane, {_ADMIN_SUB}, profile_tokens, out_lane) == 0
+    assert [k for _t, k in d_lane.deleted] == [{"pk": f"PROFILE#{_LANE_PROFILE}", "sk": "COMMITMENT_GUARD"}]
+    assert _OTHER_PROFILE not in out_lane.getvalue()
+
+    other_profile_tokens, problems = mod.parse_lane_tokens([f"profile={_OTHER_PROFILE}"])
+    assert not problems, problems
+    d_prefixed = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [prefixed_guard]})
+    assert mod.sweep_lane_rows(d_prefixed, {_ADMIN_SUB}, other_profile_tokens, io.StringIO()) == 0
+    assert [k for _t, k in d_prefixed.deleted] == [{"pk": f"PROFILE#{_OTHER_PROFILE}", "sk": "COMMITMENT_GUARD"}]
+
+    bad_rows = {
+        "kernelworx-unit-campaigns-ue1-dev": [
+            _item(
+                pk=f"PROFILE#{_LANE_PROFILE}",
+                sk="COMMITMENT_GUARD",
+                entityType="WrongGuard",
+                profileId=_LANE_PROFILE,
+            ),
+            _item(
+                pk=f"PROFILE#{_LANE_PROFILE}",
+                sk="COMMITMENT_GUARD",
+                entityType="ScoutCommitmentGuard",
+                profileId=_OTHER_PROFILE,
+            ),
+            _item(pk=f"PROFILE#{_LANE_PROFILE}", sk="MYSTERY#ROW", profileId=_LANE_PROFILE),
+        ]
+    }
+    d_bad = StubDynamo(bad_rows)
+    out_bad = io.StringIO()
+    assert mod.sweep_lane_rows(d_bad, {_ADMIN_SUB}, profile_tokens, out_bad) == 1
+    assert d_bad.deleted == []
+    text_bad = out_bad.getvalue()
+    assert "3 row(s) a lane token names are UNRESOLVED" in text_bad
+    assert "is not a ScoutCommitmentGuard" in text_bad
+    assert "in pk but profile" in text_bad
+    assert "row shape 'MYSTERY#ROW' on lane profile" in text_bad
