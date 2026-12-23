@@ -74,7 +74,7 @@ def deploy_runs(limit: int = 50) -> list[dict[str, Any]]:
 def deployment_identity(app_url: str) -> dict[str, Any]:
     try:
         runs = deploy_runs()
-    except Exception as exc:  # noqa: BLE001 - the identity is recorded, and its absence is recorded too
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
         return {"ok": False, "refused": f"{type(exc).__name__}: {exc}", "intervening": []}
     if not runs:
         return {"ok": False, "refused": "no Deploy Dev runs are visible", "intervening": []}

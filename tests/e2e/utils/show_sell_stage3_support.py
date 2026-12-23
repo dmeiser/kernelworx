@@ -2234,7 +2234,7 @@ def stage_three_residue_probe(
     def read_rows(document: str, variables: Mapping[str, Any]) -> tuple[str, list[dict[str, Any]]]:
         try:
             body = transport(document, variables)
-        except Exception:  # noqa: BLE001 - a probe that cannot run proves nothing, and must not invent it
+        except show_sell_graphql.GraphQLError, OSError, RuntimeError, ValueError, KeyError, TypeError:
             return "", []
         if summarize(body):
             return "", []

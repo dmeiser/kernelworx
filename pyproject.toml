@@ -37,7 +37,7 @@ dev = [
 # Explicit py314 pin keeps PEP 758 unparenthesized `except A, B:` formatting intentional (ADR-0013).
 target-version = "py314"
 line-length = 120
-lint.extend-select = ["I", "ERA", "TD", "FIX"]
+lint.extend-select = ["I", "ERA", "TD", "FIX", "RUF100"]
 
 [tool.mypy]
 python_version = "3.14"

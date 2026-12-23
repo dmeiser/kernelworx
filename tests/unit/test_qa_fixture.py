@@ -9,15 +9,23 @@ from types import ModuleType
 from typing import Any, Dict, List
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 SCRIPT_REL = Path("scripts") / "qa_fixture.py"
 
 
-class CognitoError(Exception): ...
+class CognitoError(BotoCoreError):
+    fmt = "{message}"
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message=message)
 
 
-class DynamoError(Exception): ...
+class DynamoError(BotoCoreError):
+    fmt = "{message}"
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message=message)
 
 
 class DeleteRejected(DynamoError): ...
@@ -32,7 +40,7 @@ class NotFound(CognitoError):
 
 
 class StubCognito:
-    class exceptions:  # noqa: N801 - mirrors the boto3 client's attribute
+    class exceptions:  # mirrors the boto3 client's attribute
         UsernameExistsException = UsernameExists
         ResourceNotFoundException = NotFound
 
@@ -579,7 +587,11 @@ class DeniedScanDynamo(StubDynamo):
         return super().scan(TableName=TableName, **_)
 
 
-class ScanRejected(RuntimeError): ...
+class ScanRejected(BotoCoreError):
+    fmt = "{message}"
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message=message)
 
 
 _LANE = "stage2-1118140"
@@ -2388,7 +2400,7 @@ def test_commitment_guard_kept_when_other_profile_rows_survive(mod: ModuleType) 
     class FailCommitmentDelete(StubDynamo):
         def delete_item(self, *, TableName: str, Key: Dict[str, Dict[str, str]]) -> None:
             if Key["sk"]["S"].startswith("COMMITMENT#"):
-                raise RuntimeError("boom")
+                raise DeleteRejected("boom")
             super().delete_item(TableName=TableName, Key=Key)
 
     d_fail = FailCommitmentDelete({"kernelworx-unit-campaigns-ue1-dev": [guard_row, lane_commitment]})
@@ -2552,7 +2564,7 @@ def test_commitment_guard_strongly_consistent_recheck_paginates_and_fails_closed
 
     class DeniedQueryDynamo(StubDynamo):
         def query(self, *, TableName: str, **kwargs: Any) -> Dict[str, Any]:
-            raise RuntimeError("AccessDeniedException")
+            raise ScanRejected("AccessDeniedException")
 
     d_denied = DeniedQueryDynamo({"kernelworx-unit-campaigns-ue1-dev": [_guard_row()]})
     assert mod.sweep_lane_rows(d_denied, {_ADMIN_SUB}, tokens, io.StringIO()) == 1

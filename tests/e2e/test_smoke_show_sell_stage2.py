@@ -422,7 +422,7 @@ def _residue_probe(
             if not signed_in:
                 signed_in.append(_token_for(identities["admin"]))
             payload = api.gql_raw(signed_in[0], stage2.STAGE_TWO_DOCUMENTS[document], variables)
-        except Exception:  # noqa: BLE001 - a probe that cannot run proves nothing, and must not invent it
+        except api.GraphQLError, OSError, RuntimeError, ValueError, KeyError, TypeError:
             return "", []
         if api.error_summaries(payload):
             return "", []
@@ -2084,7 +2084,7 @@ def test_show_sell_stage2_journey(
             cleanup.append(_residue_row(str(lane["data_id"]), residue))
         try:
             cleanup.extend(_teardown_lane(lane["data_id"], built, identities))
-        except Exception as exc:  # noqa: BLE001 - a teardown that dies mid-step must still cost the run nothing but its verdict
+        except Exception as exc:  # a teardown that dies mid-step must still cost the run nothing but its verdict
             cleanup.append(
                 stage2.cleanup_row(
                     "§2.8.7 teardown", f"stopped: {type(exc).__name__}: {exc}", result=stage2.CLEANUP_FAILED
@@ -2102,7 +2102,7 @@ def test_show_sell_stage2_journey(
         if canary_before and canary.get("unitCampaignId"):
             try:
                 cleanup.append(_canary_survived(canary_before, _lane_snapshot(canary, identities), canary, identities))
-            except Exception as exc:  # noqa: BLE001 - an unreadable canary is a failed canary
+            except Exception as exc:  # an unreadable canary is a failed canary
                 cleanup.append(
                     stage2.cleanup_row(
                         "§2.8.7 independent lane survived", f"{type(exc).__name__}: {exc}", result=stage2.CLEANUP_FAILED

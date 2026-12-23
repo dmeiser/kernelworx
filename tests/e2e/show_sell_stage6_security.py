@@ -288,13 +288,13 @@ def _codes(payload: Mapping[str, Any]) -> list[str]:
 
 def api_key_from_bundle(app_url: str, timeout: float = 30.0) -> str:
     origin = app_url.rstrip("/")
-    with urllib.request.urlopen(origin + "/", timeout=timeout) as response:  # noqa: S310 - the deployed origin
+    with urllib.request.urlopen(origin + "/", timeout=timeout) as response:
         html = response.read().decode("utf-8", errors="replace")
     import re
 
     sources = re.findall(r'src="(/assets/[^"]+\.js)"', html)
     for path in sources[:40]:
-        with urllib.request.urlopen(origin + path, timeout=timeout) as response:  # noqa: S310
+        with urllib.request.urlopen(origin + path, timeout=timeout) as response:
             body = response.read().decode("utf-8", errors="replace")
         match = re.search(r"da2-[a-z0-9]+", body)
         if match is not None:
@@ -304,14 +304,14 @@ def api_key_from_bundle(app_url: str, timeout: float = 30.0) -> str:
 
 def gql_api_key(api_key: str, document: str, variables: Mapping[str, Any]) -> dict[str, Any]:
     body = json.dumps({"query": document, "variables": dict(variables)}).encode("utf-8")
-    request = urllib.request.Request(  # noqa: S310 - same-origin GraphQL over the deployed app
+    request = urllib.request.Request(  # same-origin GraphQL over the deployed app
         f"{api.base_url()}/graphql",
         data=body,
         headers={"Content-Type": "application/json", "x-api-key": api_key},
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+        with urllib.request.urlopen(request, timeout=60) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return json.loads(exc.read() or b"{}")
@@ -2433,7 +2433,7 @@ def census(tokens: Mapping[str, str]) -> dict[str, Any]:
                         f":s{position.get('soldInPossessionQty')}:c{position.get('councilOnOrderQty')}"
                         f":a{position.get('assignedOpenQty')}:u{position.get('unassignedKernelQty')}"
                     )
-            except Exception as exc:  # noqa: BLE001 - a position read the resolver refuses is a canary line of its own
+            except (api.GraphQLError, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
                 positions.append(f"{campaign_id}:position-read-error:{type(exc).__name__}")
     return {
         "alexUnits": sorted(str(row.get("displayName") or "") for row in units["myUnits"]["items"]),
@@ -2476,7 +2476,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                     f"[stage6-security] crash cleanup {row.get('result')}: {row.get('acceptance')} {row.get('summary')[:120]}"
                 )
             print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
-        except Exception as cleanup_exc:  # noqa: BLE001 - the stop is still the original one
+        except Exception as cleanup_exc:  # the stop is still the original one
             print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
         raise
     rows.append(
@@ -2742,7 +2742,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         )
         qr_s3_status: int | None = None
         try:
-            with urllib.request.urlopen(qr_read["downloadUrl"], timeout=30) as still_there:  # noqa: S310
+            with urllib.request.urlopen(qr_read["downloadUrl"], timeout=30) as still_there:
                 qr_s3_status = int(still_there.status)
         except urllib.error.HTTPError as exc:
             qr_s3_status = int(exc.code)
@@ -3058,7 +3058,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                     f"{row.get('acceptance')} {row.get('summary')[:120]}"
                 )
             print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
-        except Exception as cleanup_exc:  # noqa: BLE001 - the stop is still the original one
+        except Exception as cleanup_exc:  # the stop is still the original one
             print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
         raise
 
@@ -3690,7 +3690,7 @@ def main(argv: list[str] | None = None) -> int:
             continue
         try:
             record = runners[name](args.app, Path(args.evidence), args.keep)
-        except Exception as exc:  # noqa: BLE001 - a lane reports its stop in words
+        except Exception as exc:  # a lane reports its stop in words
             traceback.print_exc()
             print(f"[stage6-security:{name}] STOPPED: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 1
@@ -3861,7 +3861,7 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
             crash_cleanup = authp_teardown(tokens, ctx)
             print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
-        except Exception as cleanup_exc:  # noqa: BLE001
+        except Exception as cleanup_exc:
             print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
         raise
     evidence.mkdir(parents=True, exist_ok=True)
@@ -4787,7 +4787,7 @@ def _race(calls: Sequence[Callable[[], dict[str, Any]]], timeout: float = 90.0) 
         try:
             barrier.wait(timeout=timeout)
             bodies[index] = call()
-        except Exception as exc:  # noqa: BLE001 - a thread's stop belongs in the row
+        except Exception as exc:  # a thread's stop belongs in the row
             errors.append(f"call {index}: {type(exc).__name__}: {exc}")
 
     threads = [threading.Thread(target=fire, args=(i, call), daemon=True) for i, call in enumerate(calls)]
@@ -4990,7 +4990,7 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
             crash_cleanup = race_teardown(tokens, ctx)
             print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
-        except Exception as cleanup_exc:  # noqa: BLE001
+        except Exception as cleanup_exc:
             print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
         raise
     evidence.mkdir(parents=True, exist_ok=True)
@@ -6030,7 +6030,7 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
             crash_cleanup = race_teardown(tokens, ctx)
             print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
-        except Exception as cleanup_exc:  # noqa: BLE001
+        except Exception as cleanup_exc:
             print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
         raise
     evidence.mkdir(parents=True, exist_ok=True)
@@ -6570,7 +6570,7 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             for row in crash_cleanup.get("rows", []):
                 if str(row.get("status")) not in ("ok", "deleted", "cancelled", "removed", "reopened"):
                     print(f"[stage6-security] cleanup row: {json.dumps(row)[:300]}")
-        except Exception as cleanup_exc:  # noqa: BLE001
+        except Exception as cleanup_exc:
             print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
         raise
     evidence.mkdir(parents=True, exist_ok=True)
@@ -8711,7 +8711,7 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
             crash_cleanup = preflight_teardown(tokens, ctx)
             print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
-        except Exception as cleanup_exc:  # noqa: BLE001
+        except Exception as cleanup_exc:
             print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
         raise
     evidence.mkdir(parents=True, exist_ok=True)

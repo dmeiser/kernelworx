@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
+from playwright.sync_api import Browser, BrowserContext, Error, Page, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from tests.e2e.pages.campaign_page import CampaignPage
@@ -145,7 +145,7 @@ class Sessions:
                 - {""}
             )
             echoed = json.dumps(answer.get("data") or {}, separators=(",", ":"))[:240]
-        except Exception:  # noqa: BLE001 - an unreadable response is still a call that happened
+        except Error, ValueError, TypeError, KeyError, AttributeError:
             body, status, codes, echoed = "", 0, [], ""
         operations = re.findall(r"(?:mutation|query)\s+([A-Za-z]+)", body)
         self.calls.append({"operations": operations, "status": status, "codes": codes, "answered": echoed})
@@ -310,7 +310,7 @@ class Journey:
             try:
                 show_sell.goto_units()
                 return show_sell
-            except Exception as exc:  # noqa: BLE001 - the landing page is retried, anything else is reported
+            except (Error, AssertionError) as exc:
                 if attempt == 2:
                     raise
                 self.record("units.screen.retry", persona=persona, reason=str(exc)[:160], url=page.url)
@@ -648,7 +648,7 @@ class Journey:
                 )
             except JourneyError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - the refusal is the product's sentence, quoted
+            except (api.GraphQLError, RuntimeError, OSError, ValueError) as exc:
                 self.record(
                     "custody.overIssuedRefused",
                     profile=entry["profile"],
@@ -1409,7 +1409,7 @@ class Journey:
             return {"quantity": slice6.COUNCIL_ON_ORDER_QTY, "detail": f"adjusted to {row.get('councilOnOrderQty')}"}
         except JourneyError:
             raise
-        except Exception as exc:  # noqa: BLE001 - a refused precondition is a failed run, in the product's words
+        except (api.GraphQLError, RuntimeError, OSError, ValueError) as exc:
             raise JourneyError(
                 f"the Council Needs ladder needs a non-zero councilOnOrderQty to test RPT-09 with; "
                 f"adjustCouncilOnOrder refused it: {exc}"
@@ -2229,7 +2229,7 @@ class Journey:
                     ) from exc
                 refused[name] = str(exc)[:200]
                 continue
-            except Exception as exc:  # noqa: BLE001 - any other failure is a run that learned nothing
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
                 raise JourneyError(
                     f"{name} did not answer the outside identity with a refusal at all: {type(exc).__name__}: {exc}"
                 ) from exc
@@ -2712,7 +2712,7 @@ class Journey:
                     },
                 )
                 revoked += 1
-            except Exception as exc:  # noqa: BLE001 - a refused revoke is reported, never retried blind
+            except (api.GraphQLError, OSError, RuntimeError, ValueError, KeyError) as exc:
                 refused.append(f"{key}: {str(exc)[:120]}")
         return f"revoked={revoked} refused={refused}"
 
@@ -2726,7 +2726,7 @@ class Journey:
             try:
                 api.gql(token, "mutation Delete($id: ID!) { deleteSellerProfile(profileId: $id) }", {"id": profile_id})
                 deleted += 1
-            except Exception:  # noqa: BLE001 - a refused delete is reported, not retried blind
+            except api.GraphQLError, OSError, RuntimeError, ValueError, KeyError:
                 refused += 1
         return f"deleted={deleted} refused={refused}"
 
@@ -2870,7 +2870,7 @@ class Journey:
                 getattr(self, f"step_{step}")()
                 if step == upto:
                     break
-        except Exception as exc:  # noqa: BLE001 - recorded, torn down, then re-raised below
+        except Exception as exc:  # recorded, torn down, then re-raised below
             stopped = exc
         record = self._finish()
         if stopped is not None:
@@ -2885,7 +2885,7 @@ class Journey:
         owed = self._owed_cleanup()
         try:
             cleanup = self.teardown()
-        except Exception as exc:  # noqa: BLE001 - a teardown that dies mid-flight is evidence, not a lost run
+        except Exception as exc:  # a teardown that dies mid-flight is evidence, not a lost run
             cleanup = {
                 "cleanupRows": [],
                 "teardownError": f"{type(exc).__name__}: {str(exc)[:400]}",
@@ -2896,7 +2896,7 @@ class Journey:
         self.deployment = deployment_identity(self.app_url)
         try:
             verification = self._verify_cleanup()
-        except Exception as exc:  # noqa: BLE001 - the record is written so the failure can be read
+        except Exception as exc:  # the record is written so the failure can be read
             verification = {"clean": False, "verifyError": f"{type(exc).__name__}: {str(exc)[:400]}"}
         record = {
             "runId": self.clock.run_id,
@@ -3565,7 +3565,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         record = run_journey(args.app, Path(args.evidence), args.upto, keep=args.keep, manifest=Path(args.manifest))
-    except Exception as exc:  # noqa: BLE001 - a lane reports its stop; a traceback is not the report
+    except Exception as exc:  # a lane reports its stop; a traceback is not the report
         print(f"[stage6] STOPPED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     print(f"[stage6] record: {(Path(args.evidence) / 'journey.json').resolve()} ({len(record['steps'])} steps)")

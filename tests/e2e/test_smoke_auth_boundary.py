@@ -6,7 +6,7 @@ import urllib.parse
 import urllib.request
 
 import pytest
-from playwright.sync_api import Browser, BrowserContext, Page
+from playwright.sync_api import Browser, BrowserContext, Error, Page
 
 from tests.e2e.pages.campaign_page import CampaignPage
 from tests.e2e.pages.dashboard_page import DashboardPage
@@ -40,7 +40,7 @@ def test_owner_profile_id_for_boundary(
 
     try:
         dashboard.wait_for_profiles_loaded()
-    except Exception:  # noqa: BLE001
+    except AssertionError, Error:
         pytest.skip("Owner has no visible profiles; cannot populate boundary test state")
 
     profiles = dashboard.get_profile_names()
