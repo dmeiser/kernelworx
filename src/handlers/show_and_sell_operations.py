@@ -246,6 +246,9 @@ FINALIZATION_CREDITS_FIELD = "showAndSellFinalizationCredits"
 UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD = "unitCampaignCreditAllocations"
 
 
+UNIT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD = "unitCampaignPendingAllocations"
+
+
 SHOW_AND_SELL_SIGNUPS_FIELD = "showAndSellSignups"
 
 
@@ -4397,6 +4400,47 @@ def _unit_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) -> 
     return page
 
 
+def _unit_campaign_pending_rows(unit_campaign_id: str, computed_at: str) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for event_row in show_and_sell_models.list_campaign_events(unit_campaign_id):
+        if str(show_and_sell_models.derive_event_status(event_row)) in (
+            show_and_sell_models.STATUS_FINALIZED,
+            show_and_sell_models.STATUS_CANCELLED,
+        ):
+            continue
+        event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+        preview = _finalization_preview_for_row(event_row, with_returns=False)
+        for share in preview["baseAllocations"]:
+            rows.append(
+                show_and_sell_finalization_models.pending_allocation_payload(
+                    show_and_sell_id=event_id,
+                    unit_campaign_id=unit_campaign_id,
+                    campaign_id=str(share["campaignId"]),
+                    profile_id=str(share["profileId"]),
+                    pending_amount_cents=int(share["amountCents"]),
+                    event_version=int(preview["eventVersion"]),
+                    computed_at=computed_at,
+                )
+            )
+    rows.sort(
+        key=lambda row: (
+            str(row[show_and_sell_finalization_models.SHOW_AND_SELL_ID_ATTRIBUTE]),
+            str(row[show_and_sell_finalization_models.CAMPAIGN_ID_ATTRIBUTE]),
+            str(row[show_and_sell_finalization_models.PROFILE_ID_ATTRIBUTE]),
+        )
+    )
+    return rows
+
+
+def _unit_campaign_pending_allocations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    campaign = _credit_admin_guard(event, caller_id)
+    unit_campaign_id = str(campaign["unitCampaignId"])
+    rows = _unit_campaign_pending_rows(unit_campaign_id, utc_now_iso())
+    return dict(
+        paginate_page(rows, f"{UNIT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD}#{unit_campaign_id}", _page_argument(event))
+    )
+
+
 def _credit_version_number(row: Mapping[str, Any], cache: Dict[str, int]) -> int:
     finalization_id = str(row[show_and_sell_finalization_models.FINALIZATION_ID_ATTRIBUTE])
     if finalization_id not in cache:
@@ -5845,6 +5889,7 @@ _SHOW_AND_SELL_RESOLVERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     FINALIZATION_RETURN_LINES_FIELD: _show_and_sell_finalization_return_lines,
     FINALIZATION_CREDITS_FIELD: _show_and_sell_finalization_credits,
     UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD: _unit_campaign_credit_allocations,
+    UNIT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD: _unit_campaign_pending_allocations,
     SHOW_AND_SELL_SIGNUPS_FIELD: _show_and_sell_signups,
     CREATE_SALE_FIELD: _create_show_and_sell_sale,
     CORRECT_SALE_FIELD: _correct_show_and_sell_sale,
