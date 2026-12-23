@@ -998,8 +998,7 @@ def reconcile_ledger(inventory_table: Any, unit_campaign_id: str) -> None:
         )
         assigned_open = inv.assigned_open_qty(allocations_by_product.get(product, ()))
         assert totals["assigned"] == assigned_open, (
-            f"{product}: movements sum to {totals['assigned']} assigned, "
-            f"open allocations hold {assigned_open}"
+            f"{product}: movements sum to {totals['assigned']} assigned, open allocations hold {assigned_open}"
         )
 
 

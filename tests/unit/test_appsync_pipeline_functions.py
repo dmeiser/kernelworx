@@ -205,7 +205,12 @@ def test_update_order_resolves_joined_catalog_from_originating_unit_campaign() -
     write = "${aws_appsync_function.update_order.function_id}"
 
     assert pipeline.count(originating) == 1
-    assert pipeline.index(scout_catalog) < pipeline.index(originating) < pipeline.index(fetch_catalog) < pipeline.index(write)
+    assert (
+        pipeline.index(scout_catalog)
+        < pipeline.index(originating)
+        < pipeline.index(fetch_catalog)
+        < pipeline.index(write)
+    )
     assert len(pipeline) <= 10, f"updateOrder carries {len(pipeline)} functions"
 
     functions = _function_attrs("functions_orders.tf")
