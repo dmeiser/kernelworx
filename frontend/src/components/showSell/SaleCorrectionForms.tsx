@@ -442,8 +442,7 @@ const CorrectionFormView: React.FC<{
       </Typography>
       <CorrectionSaleSummary sale={sale} timezone={timezone} />
       <Alert severity="info" sx={{ mb: 2 }} data-testid="sale-correction-note">
-        A correction replaces every line. The whole previous revision is archived, and the event’s version is what this
-        write is aimed at.
+        A correction replaces every line. The previous details are retained for audit purposes.
       </Alert>
       {omitted.length > 0 ? <OmittedLinesNotice omitted={omitted} /> : null}
       <SaleLineTable

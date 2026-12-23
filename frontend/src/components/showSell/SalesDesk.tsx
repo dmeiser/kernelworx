@@ -518,7 +518,7 @@ const OverageNotices: React.FC<{ notices: string[] }> = ({ notices }) => {
           Saved, with a warning
         </Typography>
         <Typography color="text.secondary">
-          Stock assigned to this event may exceed what the campaign holds. Nothing was clamped; the write stands.
+          Stock assigned to this event may exceed what the campaign holds. Your sale was saved as entered.
         </Typography>
         <Stack spacing={1}>
           {notices.map((notice) => (

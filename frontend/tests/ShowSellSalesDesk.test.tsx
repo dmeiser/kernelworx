@@ -521,7 +521,10 @@ describe('the entry form', () => {
 
     await user.click(screen.getByTestId('save-sale'));
 
-    expect(await screen.findByTestId('sale-warnings')).toHaveTextContent('Over-assigned.');
+    const warnings = await screen.findByTestId('sale-warnings');
+    expect(warnings).toHaveTextContent('Over-assigned.');
+    expect(warnings).toHaveTextContent('Your sale was saved as entered.');
+    expect(warnings.textContent).not.toMatch(/clamped|write/i);
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   });
 
@@ -2084,6 +2087,10 @@ describe('§4.5.1: the desk and the board on a 390-pixel viewport', () => {
       correct.focus();
       await user.keyboard('{Enter}');
       await screen.findByTestId('sale-correction-form');
+      expect(screen.getByTestId('sale-correction-note')).toHaveTextContent(
+        'The previous details are retained for audit purposes.',
+      );
+      expect(screen.getByTestId('sale-correction-note').textContent).not.toMatch(/revision|version|write|event history/i);
       scrollContainerFor('Sale lines');
 
       await typeInto('correction-reason', 'Recount at the table', user);
