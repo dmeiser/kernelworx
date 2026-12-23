@@ -339,6 +339,7 @@ def seller_display_name(profile_id: str) -> str:
                 "IndexName": "profileId-index",
                 "KeyConditionExpression": "profileId = :profile_id",
                 "ExpressionAttributeValues": {":profile_id": profile_id},
+                "Limit": 1,
             },
             max_items=1,
         )
@@ -348,19 +349,24 @@ def seller_display_name(profile_id: str) -> str:
 
 def roster_display(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[str, Any]]:
     pairs = [{"profileId": str(row["profileId"]), "campaignId": str(row["campaignId"])} for row in rows]
+    campaign_keys = list({(pair["profileId"], pair["campaignId"]): pair for pair in pairs}.values())
     campaigns: Dict[str, Mapping[str, Any]] = {}
 
     def _remember_campaign(item: Dict[str, Any]) -> None:
         campaigns[str(item["profileId"])] = item
 
-    if pairs:
-        batch_get_chunked(tables.campaigns.table_name, pairs, _remember_campaign)
+    if campaign_keys:
+        batch_get_chunked(tables.campaigns.table_name, campaign_keys, _remember_campaign)
+    seller_names = {
+        profile_id: seller_display_name(profile_id) for profile_id in dict.fromkeys(pair["profileId"] for pair in pairs)
+    }
     displays: Dict[str, Dict[str, Any]] = {}
     for pair in pairs:
-        campaign = campaigns.get(pair["profileId"], {})
+        profile_id = pair["profileId"]
+        campaign = campaigns.get(profile_id, {})
         catalog_id = campaign.get("catalogId")
-        displays[pair["profileId"]] = {
-            "scoutName": seller_display_name(pair["profileId"]),
+        displays[profile_id] = {
+            "scoutName": seller_names[profile_id],
             "campaignName": str(campaign.get("campaignName", "")),
             "scoutCampaignCatalogId": None if catalog_id is None else str(catalog_id),
         }

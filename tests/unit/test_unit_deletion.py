@@ -1338,3 +1338,34 @@ def test_delete_all_user_data_refuses_sole_admin_grant_created_before_account_de
         delete_all_user_data(OWNER_SUB, MagicMock())
     assert exc_info.value.error_code == ErrorCode.CONFLICT
     assert "Item" in _table("kernelworx-accounts-ue1-dev").get_item(Key={"accountId": f"ACCOUNT#{OWNER_SUB}"})
+
+
+def test_roster_display_deduplicates_profiles_and_passes_limit_one(unit_tables: Any, monkeypatch: Any) -> None:
+    """roster_display deduplicates profileId lookups and passes Limit=1 on profileId-index queries."""
+    from src.utils import dynamodb
+
+    _seed_profile()
+    _seed_campaign()
+    profiles_table = _table("kernelworx-profiles-v2-ue1-dev")
+    query_calls: list[Dict[str, Any]] = []
+    real_query = profiles_table.query
+
+    def _recording_query(**kwargs: Any) -> Dict[str, Any]:
+        query_calls.append(kwargs)
+        return real_query(**kwargs)
+
+    monkeypatch.setattr(profiles_table, "query", _recording_query)
+    dynamodb.override_table("profiles", profiles_table)
+
+    assert unit_campaign_models.roster_display([]) == {}
+    displays = unit_campaign_models.roster_display(
+        [
+            {"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID},
+            {"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID},
+        ]
+    )
+    assert displays[PROFILE_ID]["scoutName"] == "Scout 559"
+    assert displays[PROFILE_ID]["campaignName"] == "Fall 2026"
+    assert len(query_calls) == 1
+    assert query_calls[0]["IndexName"] == "profileId-index"
+    assert query_calls[0]["Limit"] == 1

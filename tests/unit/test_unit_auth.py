@@ -126,11 +126,16 @@ def test_discovery_revalidates_grants_against_the_base_table(units_table: Any) -
     live_grant = _grant(units_table, CREW_ID, AVERY, created_by=CASEY)
     units_table.delete_item(Key=grant_key(PACK_ID, AVERY))
 
-    calls: list[Dict[str, Any]] = []
+    get_item_calls: list[Dict[str, Any]] = []
+    batch_calls: list[Dict[str, Any]] = []
 
     class _StaleDiscoveryTable:
         def __init__(self, inner: Any) -> None:
             self._inner = inner
+
+        @property
+        def table_name(self) -> str:
+            return str(self._inner.table_name)
 
         def query(self, **kwargs: Any) -> Dict[str, Any]:
             if kwargs.get("IndexName") == "accountId-unitId-index":
@@ -138,17 +143,31 @@ def test_discovery_revalidates_grants_against_the_base_table(units_table: Any) -
             return self._inner.query(**kwargs)
 
         def get_item(self, **kwargs: Any) -> Dict[str, Any]:
-            calls.append(kwargs)
+            get_item_calls.append(kwargs)
             return self._inner.get_item(**kwargs)
 
     from src.utils import dynamodb
 
-    dynamodb.override_table("units", _StaleDiscoveryTable(units_table))
+    real_resource = dynamodb.get_dynamodb_resource()
+    real_batch_get = real_resource.batch_get_item
 
-    assert list_unit_ids_for_account(AVERY) == [CREW_ID]
-    assert {(call["Key"]["pk"], call["Key"]["sk"], call["ConsistentRead"]) for call in calls} == {
-        (grant_key(CREW_ID, AVERY)["pk"], grant_key(CREW_ID, AVERY)["sk"], True),
-        (grant_key(PACK_ID, AVERY)["pk"], grant_key(PACK_ID, AVERY)["sk"], True),
+    def _recording_batch_get(**kwargs: Any) -> Dict[str, Any]:
+        batch_calls.append(kwargs)
+        return real_batch_get(**kwargs)
+
+    dynamodb.override_table("units", _StaleDiscoveryTable(units_table))
+    from unittest.mock import patch
+
+    with patch.object(real_resource, "batch_get_item", side_effect=_recording_batch_get):
+        assert list_unit_ids_for_account(AVERY) == [CREW_ID]
+
+    assert get_item_calls == []
+    assert len(batch_calls) == 1
+    spec = batch_calls[0]["RequestItems"][units_table.table_name]
+    assert spec["ConsistentRead"] is True
+    assert {(key["pk"], key["sk"]) for key in spec["Keys"]} == {
+        (grant_key(CREW_ID, AVERY)["pk"], grant_key(CREW_ID, AVERY)["sk"]),
+        (grant_key(PACK_ID, AVERY)["pk"], grant_key(PACK_ID, AVERY)["sk"]),
     }
 
 

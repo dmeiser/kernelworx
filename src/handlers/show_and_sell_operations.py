@@ -2004,13 +2004,33 @@ def _work_rows(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return rows
 
 
+def _signups_by_key(signup_rows: Sequence[Mapping[str, Any]]) -> Dict[Tuple[str, str], Mapping[str, Any]]:
+    return {
+        (
+            str(signup[show_and_sell_models.SLOT_ID_ATTRIBUTE]),
+            str(signup[show_and_sell_models.PROFILE_ID_ATTRIBUTE]),
+        ): signup
+        for signup in signup_rows
+    }
+
+
 def _work_row_targets(
-    event_row: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]
+    event_row: Mapping[str, Any],
+    rows: Sequence[Mapping[str, Any]],
+    signup_rows: Sequence[Mapping[str, Any]],
 ) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+    slots_by_id = {
+        str(slot[show_and_sell_models.SLOT_ID_ATTRIBUTE]): slot
+        for slot in show_and_sell_models.event_slot_rows(event_id)
+    }
+    signups_by_key = _signups_by_key(signup_rows)
     targets: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
     for row in rows:
-        slot_row = show_and_sell_models.load_slot_or_not_found(event_id, str(row["slotId"]))
+        slot_id = str(row["slotId"])
+        slot_row = slots_by_id.get(slot_id)
+        if slot_row is None:
+            raise AppError(ErrorCode.NOT_FOUND, "Slot not found for this Show & Sell")
         minutes = int(row["actualMinutes"])
         duration = show_and_sell_models.slot_duration_minutes(slot_row)
         if minutes > duration:
@@ -2022,12 +2042,12 @@ def _work_row_targets(
                 ),
                 details={
                     "subcode": "WORK_OVER_DURATION",
-                    "slotId": str(row["slotId"]),
+                    "slotId": slot_id,
                     "actualMinutes": minutes,
                     "slotDurationMinutes": duration,
                 },
             )
-        signup = show_and_sell_models.read_signup(event_id, str(row["slotId"]), str(row["profileId"]))
+        signup = signups_by_key.get((slot_id, str(row["profileId"])))
         if signup is None:
             raise AppError(
                 ErrorCode.NOT_FOUND, "This Scout has no signup for this slot, so there is no work here to confirm."
@@ -2036,13 +2056,19 @@ def _work_row_targets(
     return targets
 
 
-def _work_preview(event_row: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+def _work_preview(
+    event_row: Mapping[str, Any],
+    rows: Sequence[Mapping[str, Any]],
+    signup_rows: Sequence[Mapping[str, Any]],
+) -> Dict[str, Any]:
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     batch = {(str(row["slotId"]), str(row["profileId"])): int(row["actualMinutes"]) for row in rows}
     total_minutes = 0
     confirmed_rows = 0
     scouts: set[str] = set()
-    for signup in show_and_sell_models.active_signups(event_id):
+    for signup in signup_rows:
+        if str(signup.get(show_and_sell_models.STATUS_ATTRIBUTE)) != show_and_sell_models.SIGNUP_ACTIVE:
+            continue
         key_pair = (
             str(signup[show_and_sell_models.SLOT_ID_ATTRIBUTE]),
             str(signup[show_and_sell_models.PROFILE_ID_ATTRIBUTE]),
@@ -2070,8 +2096,12 @@ def _work_preview(event_row: Mapping[str, Any], rows: Sequence[Mapping[str, Any]
     }
 
 
-def _refuse_work_budget(event_row: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> None:
-    preview = _work_preview(event_row, rows)
+def _refuse_work_budget(
+    event_row: Mapping[str, Any],
+    rows: Sequence[Mapping[str, Any]],
+    signup_rows: Sequence[Mapping[str, Any]],
+) -> None:
+    preview = _work_preview(event_row, rows, signup_rows)
     _require_event_finalization_feasible(
         event_row,
         len(show_and_sell_models.event_allocations(event_row)),
@@ -2081,13 +2111,15 @@ def _refuse_work_budget(event_row: Mapping[str, Any], rows: Sequence[Mapping[str
 
 
 def _work_answer(event_id: str, rows: Sequence[Mapping[str, Any]], event_row: Mapping[str, Any]) -> Dict[str, Any]:
+    signup_rows = show_and_sell_models.event_signup_rows(event_id)
+    signups_by_key = _signups_by_key(signup_rows)
     items = []
     for row in rows:
-        signup = show_and_sell_models.read_signup(event_id, str(row["slotId"]), str(row["profileId"]))
+        signup = signups_by_key.get((str(row["slotId"]), str(row["profileId"])))
         if signup is None:  # pragma: no cover - the rows were read back after a commit that wrote them
             raise AppError(ErrorCode.NOT_FOUND, "Show & Sell signup not found")
         items.append(show_and_sell_models.signup_admin_payload(signup))
-    return {"work": items, "preview": _work_preview(event_row, rows)}
+    return {"work": items, "preview": _work_preview(event_row, rows, signup_rows)}
 
 
 def _confirm_show_and_sell_work(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -2118,8 +2150,9 @@ def _confirm_show_and_sell_work(event: Dict[str, Any], caller_id: str) -> Dict[s
 
     show_and_sell_models.require_work_confirmable(event_row)
     _require_read_version(event_row, expected_event_version)
-    targets = _work_row_targets(event_row, rows)
-    _refuse_work_budget(event_row, rows)
+    signup_rows = show_and_sell_models.event_signup_rows(event_id)
+    targets = _work_row_targets(event_row, rows, signup_rows)
+    _refuse_work_budget(event_row, rows, signup_rows)
 
     now_iso = utc_now_iso()
     plan = WritePlan()
@@ -3235,8 +3268,21 @@ def _stage_superseded_version(plan: Any, event_id: str, prior_version: Mapping[s
         plan.add(*fm.supersede_credit_action(credit, updated_at=now_iso))
 
 
+def _obligations_by_sale(obligations: Sequence[Mapping[str, Any]]) -> Dict[str, List[Mapping[str, Any]]]:
+    grouped: Dict[str, List[Mapping[str, Any]]] = {}
+    for row in obligations:
+        sale_id = str(row.get(show_and_sell_sale_models.SALE_ID_ATTRIBUTE) or "")
+        grouped.setdefault(sale_id, []).append(row)
+    for sale_rows in grouped.values():
+        sale_rows.sort(key=lambda row: str(row.get(show_and_sell_sale_models.LINE_ITEM_ID_ATTRIBUTE) or ""))
+    return grouped
+
+
 def _re_finalization_obligations(
-    event_id: str, active_sales: Sequence[Mapping[str, Any]], now_iso: str
+    event_id: str,
+    active_sales: Sequence[Mapping[str, Any]],
+    obligations: Sequence[Mapping[str, Any]],
+    now_iso: str,
 ) -> Tuple[List[Tuple[Dict[str, Any], show_and_sell_sale_models.WeOweTarget]], List[Dict[str, Any]], Dict[str, int]]:
     corrected_lines = {
         str(sale[show_and_sell_sale_models.SALE_ID_ATTRIBUTE]): cast(
@@ -3244,13 +3290,16 @@ def _re_finalization_obligations(
         )
         for sale in active_sales
     }
+    obligations_by_sale = _obligations_by_sale(obligations)
     updates: List[Tuple[Dict[str, Any], show_and_sell_sale_models.WeOweTarget]] = []
     created: List[Dict[str, Any]] = []
     releases: Dict[str, int] = {}
     for sale_row in show_and_sell_sale_models.event_sale_rows(event_id):
         sale_id = str(sale_row[show_and_sell_sale_models.SALE_ID_ATTRIBUTE])
         line_items = corrected_lines.get(sale_id, [])
-        sale_updates, sale_releases = _correction_obligation_plan(sale_row, line_items)
+        sale_updates, sale_releases = _correction_obligation_plan(
+            sale_row, line_items, obligations=obligations_by_sale.get(sale_id, ())
+        )
         updates.extend((row, target) for row, target in sale_updates if target.changed or target.release_qty)
         for product_id, qty in sale_releases.items():
             releases[product_id] = releases.get(product_id, 0) + qty
@@ -3935,7 +3984,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         if str(row.get("entityType")) == show_and_sell_sale_models.WE_OWE_ENTITY_TYPE
     ]
     obligation_updates, new_obligations, reservation_releases = (
-        _re_finalization_obligations(event_id, active_sales, now_iso) if re_finalizing else ([], [], {})
+        _re_finalization_obligations(event_id, active_sales, obligations, now_iso) if re_finalizing else ([], [], {})
     )
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     product_ids = show_and_sell_models.normalize_product_ids(event_row.get(show_and_sell_models.PRODUCT_IDS_ATTRIBUTE))
@@ -4694,7 +4743,10 @@ def _correction_line_items(
 
 
 def _correction_obligation_plan(
-    sale_row: Mapping[str, Any], line_items: Sequence[Mapping[str, Any]]
+    sale_row: Mapping[str, Any],
+    line_items: Sequence[Mapping[str, Any]],
+    *,
+    obligations: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> Tuple[List[Tuple[Dict[str, Any], show_and_sell_sale_models.WeOweTarget]], Dict[str, int]]:
     sale_id = str(sale_row[show_and_sell_sale_models.SALE_ID_ATTRIBUTE])
     event_id = str(sale_row[show_and_sell_sale_models.SHOW_AND_SELL_ID_ATTRIBUTE])
@@ -4706,7 +4758,8 @@ def _correction_obligation_plan(
     }
     updates: List[Tuple[Dict[str, Any], show_and_sell_sale_models.WeOweTarget]] = []
     releases: Dict[str, int] = {}
-    for row in show_and_sell_sale_models.sale_obligations(event_id, sale_id):
+    rows = obligations if obligations is not None else show_and_sell_sale_models.sale_obligations(event_id, sale_id)
+    for row in rows:
         target = show_and_sell_sale_models.we_owe_correction_targets(
             row, corrected_by_line.get(str(row[show_and_sell_sale_models.LINE_ITEM_ID_ATTRIBUTE]), 0)
         )

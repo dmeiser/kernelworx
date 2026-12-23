@@ -2750,3 +2750,61 @@ def test_re_finalize_loads_sections_and_signups_once_and_returns_post_commit_pos
 
     fresh = real_sections(CAMPAIGN, [PRODUCT])
     assert answer["inventoryPositions"] == [_position_payload(CAMPAIGN, PRODUCT, fresh[PRODUCT])]
+
+
+def test_re_finalization_reads_event_we_owe_rows_once_across_multiple_sales(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    _approved_we_owe(world)
+    sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
+    _seed_we_owe_state(world["show_and_sells"], world["inventory"], ENDED_EVENT, sale_id, fulfilled=0, reserved=4)
+    _receive_more(world, quantity=5, key="stock-for-extra-sale")
+    _ok(_reopen(world))
+    _ok(
+        _new_sale(
+            world,
+            lines=[{"productId": PRODUCT, "immediateQty": 1, "weOweQty": 0}],
+            key="extra-sale-for-we-owe-count",
+        )
+    )
+    we_owe_calls = 0
+    real_we_owe_rows = ssm.event_we_owe_rows
+
+    def _counting_we_owe_rows(event_id: str) -> List[Dict[str, Any]]:
+        nonlocal we_owe_calls
+        we_owe_calls += 1
+        return real_we_owe_rows(event_id)
+
+    from src.utils.dynamodb import tables
+
+    monkeypatch.setattr(ssm, "event_we_owe_rows", _counting_we_owe_rows)
+    monkeypatch.setattr(sm, "event_we_owe_rows", _counting_we_owe_rows)
+    monkeypatch.setattr(
+        sm,
+        "sale_obligations",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unexpected per-sale obligation lookup")),
+    )
+    we_owe_queries = 0
+    table = tables.show_and_sells
+    real_query = table.query
+
+    def _counting_query(**kwargs: Any) -> Dict[str, Any]:
+        nonlocal we_owe_queries
+        values = kwargs.get("ExpressionAttributeValues") or {}
+        if str(values.get(":prefix") or "") == f"{ssm.WE_OWE_SK_PREFIX}#":
+            we_owe_queries += 1
+        return real_query(**kwargs)
+
+    monkeypatch.setattr(table, "query", _counting_query)
+    _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=0, reason="extra sale")],
+            cash=_cash(6500),
+            rounding=[_assign(A_SCOUT, 1)],
+            key="approve-we-owe-once",
+        )
+    )
+    # Re-finalization reads event_we_owe_rows once (never once per sale inside _re_finalization_obligations).
+    assert we_owe_calls == 1
+    assert we_owe_queries == 1
