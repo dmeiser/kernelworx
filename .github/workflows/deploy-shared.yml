@@ -276,6 +276,27 @@ jobs:
           # extend it.
           "$GITHUB_WORKSPACE/scripts/appsync-ensure-resolver-order.sh"
 
+      # WORK-733: hashicorp/aws (<=6.71.0) plans "No changes" when the LAST inline
+      # global_secondary_index block is removed (#47490, Optional+Computed set), which
+      # left order_fulfillments/campaignId-createdAt-index live after PR #1122. Drop the
+      # leftover GSI via DynamoDB when still present, wait until AWS reports it gone on
+      # an ACTIVE table, and let the saved plan/apply below refresh and persist the
+      # empty GSI set into OpenTofu state. Idempotent (read-only once absent), and runs
+      # for both dev and prod deploys so prod cannot silently keep the GSI either.
+      - name: Drop legacy order_fulfillments GSI before plan
+        id: drop_order_fulfillments_gsi
+        env:
+          TF_VAR_encryption_passphrase: ${{ secrets.TF_VAR_ENCRYPTION_PASSPHRASE }}
+          TF_VAR_google_client_id: ${{ secrets.TF_VAR_GOOGLE_CLIENT_ID }}
+          TF_VAR_google_client_secret: ${{ secrets.TF_VAR_GOOGLE_CLIENT_SECRET }}
+          TF_VAR_github_token: ${{ github.token }}
+          TF_IN_AUTOMATION: "true"
+        working-directory: ${{ inputs.tofu-directory }}
+        run: |
+          "$GITHUB_WORKSPACE/scripts/dynamodb-drop-gsi.sh" \
+            module.dynamodb.aws_dynamodb_table.order_fulfillments \
+            campaignId-createdAt-index
+
       - name: OpenTofu plan
         env:
           TF_VAR_encryption_passphrase: ${{ secrets.TF_VAR_ENCRYPTION_PASSPHRASE }}
@@ -299,6 +320,24 @@ jobs:
           TF_IN_AUTOMATION: "true"
         working-directory: ${{ inputs.tofu-directory }}
         run: tofu apply -auto-approve tfplan
+
+      # Fails fast before the ~50-minute smoke suite if refresh/apply did not persist
+      # the empty GSI set into state; also logs post-apply proof QA can read from CI.
+      - name: Verify order_fulfillments GSI removal persisted to OpenTofu state
+        env:
+          TF_VAR_encryption_passphrase: ${{ secrets.TF_VAR_ENCRYPTION_PASSPHRASE }}
+          TF_VAR_google_client_id: ${{ secrets.TF_VAR_GOOGLE_CLIENT_ID }}
+          TF_VAR_google_client_secret: ${{ secrets.TF_VAR_GOOGLE_CLIENT_SECRET }}
+          TF_VAR_github_token: ${{ github.token }}
+          TF_IN_AUTOMATION: "true"
+        working-directory: ${{ inputs.tofu-directory }}
+        run: |
+          state_view=$(tofu state show -no-color module.dynamodb.aws_dynamodb_table.order_fulfillments)
+          if grep -F 'campaignId-createdAt-index' <<<"$state_view" >/dev/null; then
+            echo "::error::campaignId-createdAt-index still present in order_fulfillments OpenTofu state after apply" >&2
+            exit 1
+          fi
+          echo "Verified: order_fulfillments OpenTofu state contains no campaignId-createdAt-index GSI."
 
       # One-time migration (#665), continued: the apply above is what
       # disassociates the cache behaviours from the retired custom response

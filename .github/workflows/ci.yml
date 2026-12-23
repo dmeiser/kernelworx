@@ -183,6 +183,7 @@ jobs:
             scripts/create-screenshot-user.sh \
             scripts/create-test-users.sh \
             scripts/delete-screenshot-user.sh \
+            scripts/dynamodb-drop-gsi.sh \
             scripts/ephemeral-env.sh \
             scripts/ephemeral-recover-common.sh \
             scripts/provision-user-totp.sh \
