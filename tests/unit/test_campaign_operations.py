@@ -1421,10 +1421,11 @@ class TestDeleteOrdersForCampaign:
                 lambda_context,
             )
 
-        assert result["deletedCount"] == 2 and result["claimToken"]
+        assert result["__isError"] is True
+        assert result["errorCode"] == "CONFLICT"
         mock_get_order.assert_not_called()
-        assert orders_table.scan()["Items"] == []
-        assert order_fulfillments_table.scan()["Items"] == []
+        assert len(orders_table.scan()["Items"]) == 2
+        assert len(order_fulfillments_table.scan()["Items"]) == 1
 
 
 class TestFulfillmentKeysForOrders:
