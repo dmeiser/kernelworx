@@ -523,6 +523,10 @@ export type GqlCreateCampaignInput = {
   startDate?: InputMaybe<Scalars['AWSDateTime']['input']>;
   /** The state, with unitType, unitNumber, and city, to identify the unit. */
   state?: InputMaybe<Scalars['String']['input']>;
+  /** With unitCampaignJoinId: join code of the Unit Campaign whose catalog the new Scout Campaign will sell; authorizes attaching that catalog. */
+  unitCampaignJoinCode?: InputMaybe<Scalars['String']['input']>;
+  /** With unitCampaignJoinCode: the Unit Campaign's unitCampaignId from unitCampaignJoinContext, checked against its joinCode and catalogId. */
+  unitCampaignJoinId?: InputMaybe<Scalars['ID']['input']>;
   /** The scout unit number (a positive integer), with city and state. */
   unitNumber?: InputMaybe<Scalars['Int']['input']>;
   /** The scout unit type, to scope the campaign to a unit. */
@@ -3918,6 +3922,8 @@ export type GqlUnitCampaignJoinContext = {
   city: Scalars['String']['output'];
   /** The Scout unit state from the Unit record. */
   state: Scalars['String']['output'];
+  /** The ID of the Unit Campaign this join context belongs to, for createCampaign join authorization. */
+  unitCampaignId: Scalars['ID']['output'];
   /** The Scout unit number from the Unit record. */
   unitNumber: Scalars['Int']['output'];
   /** The Scout unit type from the Unit record. */
@@ -6205,6 +6211,7 @@ export type GqlGetUnitCampaignJoinContextQuery = {
   __typename?: 'Query';
   unitCampaignJoinContext: {
     __typename?: 'UnitCampaignJoinContext';
+    unitCampaignId: string;
     catalogId: string;
     unitType: string;
     unitNumber: number;

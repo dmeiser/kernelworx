@@ -337,6 +337,7 @@ const JoinProfileCard: React.FC<{
     draft,
     validateDraft,
     joinCode,
+    unitCampaignJoinId: contextReadyUnitCampaignId(joinContext, contextError),
     onJoined,
     onProfileUsed,
   });
@@ -397,6 +398,10 @@ const JoinProfileCard: React.FC<{
 
 function contextReadyCatalogId(joinContext: JoinContext | null, contextError: unknown): string {
   return joinContext && !contextError ? joinContext.catalogId : '';
+}
+
+function contextReadyUnitCampaignId(joinContext: JoinContext | null, contextError: unknown): string {
+  return joinContext && !contextError ? joinContext.unitCampaignId : '';
 }
 
 function activeProfileForCampaigns(
@@ -1036,13 +1041,21 @@ function readMutationError(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
 }
 
-function buildCreateInput(profileId: string, draft: NewCampaignDraft, idempotencyKey: string): CreateCampaignInput {
+function buildCreateInput(
+  profileId: string,
+  draft: NewCampaignDraft,
+  idempotencyKey: string,
+  joinCode: string,
+  unitCampaignJoinId: string,
+): CreateCampaignInput {
   return {
     ...buildManualCampaignFields(draft),
     profileId,
     startDate: dateToISO(draft.startDate) || undefined,
     endDate: dateToISO(draft.endDate) || undefined,
     idempotencyKey,
+    unitCampaignJoinCode: joinCode,
+    unitCampaignJoinId,
   };
 }
 
@@ -1053,6 +1066,7 @@ function useCreateAndJoin({
   draft,
   validateDraft,
   joinCode,
+  unitCampaignJoinId,
   onJoined,
   onProfileUsed,
 }: {
@@ -1062,6 +1076,7 @@ function useCreateAndJoin({
   draft: NewCampaignDraft;
   validateDraft: () => string | null;
   joinCode: string;
+  unitCampaignJoinId: string;
   onJoined: (notice: JoinedNotice) => void;
   onProfileUsed: () => Promise<unknown>;
 }) {
@@ -1085,7 +1100,7 @@ function useCreateAndJoin({
   const createAndRemember = async (): Promise<string> => {
     const intent = createIntents.current.get(profileId) ?? createWriteIntent();
     createIntents.current.set(profileId, intent);
-    const body = buildCreateInput(profileId, draft, '');
+    const body = buildCreateInput(profileId, draft, '', joinCode, unitCampaignJoinId);
     const input = { ...body, idempotencyKey: intent.keyFor(body) };
     const campaignId = await createNewCampaign(createCampaign, input);
     intent.reset();

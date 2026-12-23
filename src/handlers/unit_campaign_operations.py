@@ -453,6 +453,7 @@ def _join_context(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if unit is None or catalog is None:
         raise AppError(ErrorCode.NOT_FOUND, _JOIN_CODE_UNUSABLE)
     return {
+        "unitCampaignId": str(unit_campaign["unitCampaignId"]),
         "catalogId": str(unit_campaign["catalogId"]),
         "unitType": str(unit["unitType"]),
         "unitNumber": _number(unit["unitNumber"]),
