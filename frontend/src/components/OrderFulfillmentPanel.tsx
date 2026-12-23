@@ -845,8 +845,7 @@ const ParticipantBlock: React.FC<{
   return (
     <Box data-testid="participant-view">
       <Typography variant="body2" color="text.secondary" data-testid="participant-note">
-        This is the participant projection: the same records without the admin account or the inventory movement behind
-        them.
+        Preview of what the Scout's family sees: the same records without the admin account or stock movement details.
       </Typography>
       {rows.map((record) => (
         <Typography key={record.fulfillmentId} variant="body2" data-testid={`participant-row-${record.fulfillmentId}`}>

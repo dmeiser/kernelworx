@@ -357,8 +357,8 @@ describe('EVT-M-03: cancelling an event', () => {
 
     const consequence = screen.getByTestId('cancel-consequence');
     expect(consequence).toHaveTextContent('cancels every Scout signup');
-    expect(consequence).toHaveTextContent('Downloaded calendar invites are snapshots');
-    expect(consequence).toHaveTextContent('not updated');
+    expect(consequence).toHaveTextContent("Downloaded calendar files won't update automatically if the event changes.");
+    expect(consequence).not.toHaveTextContent('snapshots');
     expect(consequence).not.toHaveTextContent('calendar commitment');
   });
 

@@ -526,6 +526,7 @@ describe('the answer that approval carries', () => {
     renderPanel(mocksFor(frozen(CLEAN), [], [finalizeMock(expected)]));
     await screen.findByTestId('cash-actual');
 
+    expect(screen.getByTestId('cash-expected').textContent).toContain('Expected cash from sales: $100.00');
     await typeInto('cash-actual', '9850', user);
     expect(screen.getByTestId('cash-discrepancy').textContent).toContain('-$1.50');
     await user.click(screen.getByTestId('finalize-event'));
@@ -1223,6 +1224,8 @@ describe('the version history', () => {
     await user.click(screen.getByTestId('finalization-history-tab'));
 
     expect(screen.getByTestId('history-prompt').textContent).toContain('Choose a version');
+    expect(screen.getByTestId('history-prompt').textContent).toContain('the cash count');
+    expect(screen.getByTestId('history-prompt').textContent).not.toContain('reconciliation');
     await user.click(screen.getByTestId('history-select-1'));
 
     const record = await screen.findByTestId('version-record-1');
