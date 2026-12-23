@@ -17,6 +17,13 @@ try:  # pragma: no cover
     from utils.ids import ensure_account_id, ensure_profile_id
     from utils.logging import get_logger
     from utils.s3 import purge_s3_prefix
+    from utils.unit_deletion import (
+        assert_profile_deletable,
+        claim_unjoined_campaign_rows,
+        delete_unjoined_campaign_rows,
+        new_deletion_claim_token,
+        release_unjoined_campaign_rows,
+    )
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.boto import get_s3_client
@@ -25,6 +32,13 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.ids import ensure_account_id, ensure_profile_id
     from ..utils.logging import get_logger
     from ..utils.s3 import purge_s3_prefix
+    from ..utils.unit_deletion import (
+        assert_profile_deletable,
+        claim_unjoined_campaign_rows,
+        delete_unjoined_campaign_rows,
+        new_deletion_claim_token,
+        release_unjoined_campaign_rows,
+    )
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.pagination import query_all_items
@@ -91,12 +105,8 @@ def _collect_order_keys(campaigns: List[Dict[str, Any]]) -> List[Dict[str, str]]
 
 
 def _delete_campaigns(profile_id: str, campaigns: List[Dict[str, Any]]) -> int:
-    keys = [
-        {"profileId": profile_id, "campaignId": str(campaign["campaignId"])}
-        for campaign in campaigns
-        if campaign.get("campaignId")
-    ]
-    return batch_delete_keys(tables.campaigns, keys, ["profileId", "campaignId"], logger=logger)
+    """Delete all campaigns for a profile, conditioned on no concurrent Unit join."""
+    return int(delete_unjoined_campaign_rows(profile_id, campaigns))
 
 
 def _delete_shares(profile_id: str, shares: List[Dict[str, Any]]) -> int:
@@ -135,12 +145,84 @@ def _delete_s3_reports(profile_id: str) -> int:
     return deleted_count
 
 
+def _assert_no_new_campaigns(profile_id: str, campaigns: List[Dict[str, Any]]) -> None:
+    """Refuse when a Campaign appeared after the cascade snapshot was taken.
+
+    Snapshot campaigns are already deleted at this point, so any row still
+    present for the Profile was created after the snapshot (and carries no
+    deletion claim): deleting the Profile would orphan it and any ACTIVE
+    membership guard pointing at it.
+    """
+    remaining = query_all_items(
+        tables.campaigns,
+        {
+            "KeyConditionExpression": "profileId = :pid",
+            "ExpressionAttributeValues": {":pid": profile_id},
+            "ConsistentRead": True,
+        },
+    )
+    snapshot_ids = {str(campaign.get("campaignId")) for campaign in campaigns if campaign.get("campaignId")}
+    new_ids = [
+        str(row["campaignId"])
+        for row in remaining
+        if row.get("campaignId") and str(row["campaignId"]) not in snapshot_ids
+    ]
+    if new_ids:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"Cannot delete this profile: Scout Campaign {new_ids[0]} was created "
+            "while deletion was in progress. Retry deletion.",
+        )
+
+
 def _delete_profile(owner_account_id: str, profile_id: str) -> None:
     try:
         tables.profiles.delete_item(Key={"ownerAccountId": owner_account_id, "profileId": profile_id})
     except Exception as e:
         logger.error(f"Error deleting profile metadata: {str(e)}")
         raise AppError(ErrorCode.INTERNAL_ERROR, "Failed to delete profile metadata")
+
+
+def _run_profile_cascade_body(
+    owner_account_id: str,
+    db_profile_id: str,
+    campaigns: List[Dict[str, Any]],
+    shares: List[Dict[str, Any]],
+    invites: List[Dict[str, Any]],
+) -> None:
+    _assert_no_new_campaigns(db_profile_id, campaigns)
+    order_keys = _collect_order_keys(campaigns)
+
+    fulfillments_deleted = 0
+    orders_deleted = 0
+    for key in order_keys:
+        order_deleted, fulfillment_records = delete_order_and_fulfillments(
+            str(key["campaignId"]), str(key["orderId"]), logger=logger
+        )
+        fulfillments_deleted += fulfillment_records
+        if order_deleted:
+            orders_deleted += 1
+    if order_keys:
+        _verify_order_keys_deleted(order_keys)
+
+    reports_deleted = _delete_s3_reports(db_profile_id)
+    campaigns_deleted = _delete_campaigns(db_profile_id, campaigns)
+    for campaign in campaigns:
+        campaign_id = campaign.get("campaignId")
+        if campaign_id:
+            _verify_campaign_deleted(db_profile_id, str(campaign_id))
+
+    shares_deleted = _delete_shares(db_profile_id, shares)
+    invites_deleted = _delete_invites(invites)
+    _assert_no_new_campaigns(db_profile_id, campaigns)
+    _delete_profile(owner_account_id, db_profile_id)
+
+    logger.info(
+        f"Cascade delete complete for profile {db_profile_id}: "
+        f"fulfillments={fulfillments_deleted}, orders={orders_deleted}, campaigns={campaigns_deleted}, "
+        f"shares={shares_deleted}, invites={invites_deleted}, "
+        f"reports={reports_deleted}"
+    )
 
 
 @with_error_handling(error_message="Failed to delete profile")
@@ -185,36 +267,17 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> bool:
         },
     )
 
-    order_keys = _collect_order_keys(campaigns)
+    # Refuse hard deletion while Unit-domain dependencies (ACTIVE roster
+    # membership/guard, commitments, custody, or credit) still name this
+    # Profile, then claim unjoined Campaigns against a concurrent Unit join
+    # before any Order, S3 report, Campaign, or Profile row is removed.
+    assert_profile_deletable(db_profile_id, campaigns)
+    claim_token = new_deletion_claim_token()
+    claim_unjoined_campaign_rows(db_profile_id, campaigns, claim_token=claim_token)
 
-    fulfillments_deleted = 0
-    orders_deleted = 0
-    for key in order_keys:
-        order_deleted, fulfillment_records = delete_order_and_fulfillments(
-            str(key["campaignId"]), str(key["orderId"]), logger=logger
-        )
-        fulfillments_deleted += fulfillment_records
-        if order_deleted:
-            orders_deleted += 1
-    if order_keys:
-        _verify_order_keys_deleted(order_keys)
-
-    reports_deleted = _delete_s3_reports(db_profile_id)
-    campaigns_deleted = _delete_campaigns(db_profile_id, campaigns)
-    for campaign in campaigns:
-        campaign_id = campaign.get("campaignId")
-        if campaign_id:
-            _verify_campaign_deleted(db_profile_id, str(campaign_id))
-
-    shares_deleted = _delete_shares(db_profile_id, shares)
-    invites_deleted = _delete_invites(invites)
-
-    _delete_profile(owner_account_id, db_profile_id)
-
-    logger.info(
-        f"Cascade delete complete for profile {db_profile_id}: "
-        f"fulfillments={fulfillments_deleted}, orders={orders_deleted}, campaigns={campaigns_deleted}, "
-        f"shares={shares_deleted}, invites={invites_deleted}, "
-        f"reports={reports_deleted}"
-    )
+    try:
+        _run_profile_cascade_body(owner_account_id, db_profile_id, campaigns, shares, invites)
+    except Exception:
+        release_unjoined_campaign_rows(db_profile_id, campaigns, claim_token=claim_token)
+        raise
     return True

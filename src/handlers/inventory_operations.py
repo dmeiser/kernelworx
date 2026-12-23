@@ -1450,6 +1450,9 @@ _LINE_STAMP_CHARS = 16
 _LINE_POSITION_ORDER = 1
 
 
+_LINE_POSITION_INDEX = 3
+
+
 _LINE_POSITION_STAMP = 4
 
 
@@ -1627,20 +1630,69 @@ def _participant_order_line_payload(order: Mapping[str, Any], line: Mapping[str,
     return _order_line_scope(order, line)
 
 
-def _unit_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
-    unit_campaign_id = str(campaign["unitCampaignId"])
-    filters = _order_line_filters(event)
-    orders: List[Mapping[str, Any]] = []
-    for campaign_id in _report_scout_campaign_ids(unit_campaign_id, filters["campaignId"]):
-        orders.extend(
-            order
-            for order in order_fulfillment_models.scout_campaign_order_rows(campaign_id)
-            if str(order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") == unit_campaign_id
+def _order_line_boundary(scope: str, page: Optional[Mapping[str, Any]]) -> Optional[List[Any]]:
+    """Decode and validate the five-element line position a cursor carries.
+
+    ``decode_keyset_cursor`` accepts any non-empty list of scalars; indexing a
+    truncated boundary here would fail as an ``IndexError`` rather than the
+    ``INVALID_INPUT`` a malformed cursor gets everywhere else.
+    """
+    boundary = decode_keyset_cursor(scope, parse_page_cursor(page))
+    if boundary is None:
+        return None
+    if (
+        len(boundary) != _LINE_POSITION_WIDTH
+        or not all(isinstance(boundary[i], str) for i in (0, 1, 2, _LINE_POSITION_STAMP))
+        or not isinstance(boundary[_LINE_POSITION_INDEX], int)
+        or isinstance(boundary[_LINE_POSITION_INDEX], bool)
+        or boundary[_LINE_POSITION_INDEX] < 0
+    ):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    return list(boundary)
+
+
+def _order_line_sort_bounds(
+    filters: Mapping[str, Any], boundary: Optional[List[Any]]
+) -> Tuple[Optional[str], Optional[str]]:
+    start_at, end_at = filters["startAt"], filters["endAt"]
+    lower = None if start_at is None else order_fulfillment_models.build_order_sort_key(start_at, "")
+    upper = None if end_at is None else f"{order_fulfillment_models.build_order_sort_key(end_at, '')}\uffff"
+    if boundary is not None:
+        boundary_key = order_fulfillment_models.build_order_sort_key(boundary[0], boundary[1])
+        upper = boundary_key if upper is None else min(upper, boundary_key)
+    return lower, upper
+
+
+def _reject_stale_order_boundary(unit_campaign_id: str, boundary: Optional[List[Any]]) -> None:
+    if boundary is None or not boundary[_LINE_POSITION_STAMP]:
+        return
+    order_id = str(boundary[_LINE_POSITION_ORDER])
+    order = order_fulfillment_models.lookup_order_by_id(order_id)
+    if not order or str(order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") != unit_campaign_id:
+        return
+    if _order_line_stamp(order) != str(boundary[_LINE_POSITION_STAMP]):
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"page.cursor named a line that {order_id} no longer holds; start the report again",
+            details={"subcode": "CURSOR_STALE", "orderId": order_id},
         )
-    rows = _order_line_rows(orders, filters, _admin_order_line_payload)
-    scope = _order_line_cursor_scope(UNIT_CAMPAIGN_ORDER_LINES_FIELD, (unit_campaign_id,), filters)
-    return _page_order_line_rows(rows, scope, event)
+
+
+def _selected_order_line_rows(
+    order: Mapping[str, Any],
+    filters: Mapping[str, Any],
+    boundary: Optional[List[Any]],
+) -> List[Dict[str, Any]]:
+    stamp = _order_line_stamp(order)
+    selected = [
+        _order_line_row(order, line, _admin_order_line_payload, index, stamp)
+        for index, line in enumerate(order_fulfillment_models.order_line_items(order))
+        if _order_line_selected(order, line, filters)
+    ]
+    if boundary is not None:
+        selected = [row for row in selected if list(row["sortKey"]) < boundary]
+    selected.sort(key=lambda row: row["sortKey"], reverse=True)
+    return selected
 
 
 def _report_scout_campaign_ids(unit_campaign_id: str, campaign_id: Optional[str]) -> List[str]:
@@ -1653,6 +1705,62 @@ def _report_scout_campaign_ids(unit_campaign_id: str, campaign_id: Optional[str]
             if (scoped := row.get("campaignId")) is not None
         }
     )
+
+
+def _reject_incomplete_order_index(unit_campaign_id: str, campaign_id: Optional[str]) -> None:
+    for scoped_campaign_id in _report_scout_campaign_ids(unit_campaign_id, campaign_id):
+        if order_fulfillment_models.scout_campaign_has_unindexed_joined_orders(scoped_campaign_id, unit_campaign_id):
+            raise AppError(
+                ErrorCode.CONFLICT,
+                "The reporting index for this Unit Campaign is missing one or more older joined Orders; "
+                "refresh or reindex before running this report",
+                details={"subcode": "ORDER_INDEX_INCOMPLETE", "campaignId": scoped_campaign_id},
+            )
+
+
+def _validate_order_line_walk_start(
+    unit_campaign_id: str,
+    campaign_id: Optional[str],
+    boundary: Optional[List[Any]],
+) -> None:
+    if boundary is None:
+        _reject_incomplete_order_index(unit_campaign_id, campaign_id)
+    else:
+        _reject_stale_order_boundary(unit_campaign_id, boundary)
+
+
+def _unit_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
+    unit_campaign_id = str(campaign["unitCampaignId"])
+    filters = _order_line_filters(event)
+    scope = _order_line_cursor_scope(UNIT_CAMPAIGN_ORDER_LINES_FIELD, (unit_campaign_id,), filters)
+    page_argument = _page_argument(event)
+    limit = parse_page_limit(page_argument)
+    boundary = _order_line_boundary(scope, page_argument)
+    _validate_order_line_walk_start(unit_campaign_id, filters["campaignId"], boundary)
+    lower_key, upper_key = _order_line_sort_bounds(filters, boundary)
+    if lower_key is not None and upper_key is not None and lower_key > upper_key:
+        return {"items": [], "pageInfo": {"endCursor": None, "hasNextPage": False}}
+
+    page_size = limit + 2 if boundary is not None else limit + 1
+    collected: List[Dict[str, Any]] = []
+    orders = order_fulfillment_models.iter_unit_campaign_order_rows(
+        unit_campaign_id,
+        lower_sort_key=lower_key,
+        upper_sort_key=upper_key,
+        campaign_id=filters["campaignId"],
+        profile_id=filters["profileId"],
+        page_size=page_size,
+    )
+    for order in orders:
+        collected.extend(_selected_order_line_rows(order, filters, boundary))
+        if len(collected) >= limit + 1:
+            break
+
+    window = collected[:limit]
+    has_more = len(collected) > limit
+    end_cursor = encode_keyset_cursor(scope, window[-1]["sortKey"]) if has_more and window else None
+    return {"items": [row["fact"] for row in window], "pageInfo": {"endCursor": end_cursor, "hasNextPage": has_more}}
 
 
 def _scout_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:

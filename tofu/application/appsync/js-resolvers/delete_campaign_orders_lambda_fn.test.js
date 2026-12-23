@@ -106,16 +106,17 @@ describe('delete_campaign_orders_lambda_fn response', () => {
     );
   });
 
-  it('returns the Lambda result and stashes the deleted count', () => {
+  it('returns the Lambda result and stashes the deleted count and claim token', () => {
     const ctx = {
       stash: {},
-      result: { deletedCount: 42 },
+      result: { deletedCount: 42, claimToken: 'tok-xyz' },
       error: null,
     };
 
     const result = response(ctx);
 
-    assert.deepStrictEqual(result, { deletedCount: 42 });
+    assert.deepStrictEqual(result, { deletedCount: 42, claimToken: 'tok-xyz' });
     assert.strictEqual(ctx.stash.deletedOrdersCount, 42);
+    assert.strictEqual(ctx.stash.claimToken, 'tok-xyz');
   });
 });

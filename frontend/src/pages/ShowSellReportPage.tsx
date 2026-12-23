@@ -231,6 +231,7 @@ async function readRecord<T>(
     query,
     variables: variables as OperationVariables,
     fetchPolicy: 'no-cache',
+    errorPolicy: 'none',
     context: abortContext(signal),
   });
   if (signal.aborted) throw new Error('The report was cancelled.');
@@ -730,3 +731,9 @@ function modeNote(event: GqlShowAndSellAdmin, finalizationId: string | null, rep
   }
   return 'The shares below are what a finalization would compute. None of them is approved credit.';
 }
+
+/* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
+export {
+  readRecord,
+};
+/* eslint-enable react-refresh/only-export-components */

@@ -80,17 +80,16 @@ export async function readOwnProfiles(
   return drainByToken(
     'Scout profile',
     profilesPageOf(firstPage),
-    async (cursor) =>
-      profilesPageOf(
-        (
-          await client.query({
-            query: LIST_MY_PROFILES,
-            variables: { limit: SCOUT_IDENTITY_PAGE_SIZE, nextToken: cursor },
-            fetchPolicy: 'no-cache',
-            context: abortContext(signal),
-          })
-        ).data,
-      ),
+    async (cursor) => {
+      const answer = await client.query({
+        query: LIST_MY_PROFILES,
+        variables: { limit: SCOUT_IDENTITY_PAGE_SIZE, nextToken: cursor },
+        fetchPolicy: 'no-cache',
+        context: abortContext(signal),
+      });
+      if (answer.error) throw answer.error;
+      return profilesPageOf(answer.data);
+    },
     signal,
   );
 }
@@ -120,12 +119,13 @@ async function campaignPage(
   variables: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const { data } = await client.query({
+  const { data, error } = await client.query({
     query: LIST_CAMPAIGNS_BY_PROFILE,
     variables,
     fetchPolicy: 'no-cache',
     context: abortContext(signal),
   });
+  if (error) throw error;
   return data;
 }
 

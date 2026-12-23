@@ -363,11 +363,12 @@ async function readInvite(
   slotId: string,
   profileId: string,
 ): Promise<NonNullable<GqlGetSignupCalendarDataQuery['showAndSellSignupCalendarData']>> {
-  const { data } = await client.query<GqlGetSignupCalendarDataQuery>({
+  const { data, error } = await client.query<GqlGetSignupCalendarDataQuery>({
     query: GET_SIGNUP_CALENDAR_DATA,
     variables: { showAndSellId, slotId, profileId },
     fetchPolicy: 'network-only',
   });
+  if (error) throw error;
   const invite = data?.showAndSellSignupCalendarData;
   if (!invite) throw new Error('The server answered no calendar data for this place.');
   return invite;
@@ -845,3 +846,9 @@ function hasWriteShare(shareData: GqlListMySharesQuery | undefined, profileId: s
     (share) => share.profileId === profileId && (share.permissions ?? []).includes('WRITE'),
   );
 }
+
+/* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
+export {
+  readInvite,
+};
+/* eslint-enable react-refresh/only-export-components */

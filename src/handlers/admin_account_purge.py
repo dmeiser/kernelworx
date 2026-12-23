@@ -19,6 +19,7 @@ try:  # pragma: no cover
     from utils.ids import ensure_account_id, ensure_profile_id
     from utils.logging import get_logger, mask_email
     from utils.payment_methods import delete_all_user_qr_codes
+    from utils.unit_deletion import assert_account_not_final_unit_admin, reconcile_account_unit_grants
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.boto import get_cognito_client
@@ -29,6 +30,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.ids import ensure_account_id, ensure_profile_id
     from ..utils.logging import get_logger, mask_email
     from ..utils.payment_methods import delete_all_user_qr_codes
+    from ..utils.unit_deletion import assert_account_not_final_unit_admin, reconcile_account_unit_grants
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.handlers import lambda_handler as with_error_handling
@@ -153,7 +155,17 @@ def admin_purge_user_account(event: Dict[str, Any], context: Any) -> bool:
     if not username and not account_exists:
         raise AppError(ErrorCode.NOT_FOUND, f"User not found: {account_id}")
 
+    # The purge runs after the client's per-entity deletes (#521). It verifies
+    # rather than trusts: check both the client-supplied list and the account's
+    # authoritative profile query so an omitted or newly created profile cannot
+    # be orphaned under a deleted account.
     _assert_profiles_deleted(account_id, profile_ids, logger, actor_sub)
+
+    # Final-admin preflight, then revoke co-admin grants immediately: a
+    # CONFLICT aborts before any residue is swept, and a retry after a later
+    # transient sweep failure resumes cleanly (reconcile is then a no-op).
+    assert_account_not_final_unit_admin(account_id)
+    reconcile_account_unit_grants(account_id, logger)
 
     profiles_for_sweep = [{"profileId": profile_id} for profile_id in profile_ids]
     run_deletion_steps(
@@ -209,6 +221,7 @@ def _validate_profile_ids_argument(profile_ids: Any) -> list[str]:
 
 def _assert_profiles_deleted(account_id: str, profile_ids: list[str], logger: Any, actor_sub: str = "") -> None:
     from .admin_operations import _raise_batch_lookup_error
+    from .deletion_cascade import get_user_profiles
 
     db_account_id = ensure_account_id(account_id)
     for raw_profile_id in profile_ids:
@@ -226,3 +239,19 @@ def _assert_profiles_deleted(account_id: str, profile_ids: list[str], logger: An
                 ErrorCode.CONFLICT,
                 "The account's profiles must be deleted before the account can be purged",
             )
+
+    try:
+        remaining = get_user_profiles(db_account_id, consistent_read=True)
+    except ClientError as e:
+        _raise_batch_lookup_error("verify account has no remaining profiles", logger, e, account_id=db_account_id)
+    if remaining:
+        logger.warning(
+            "Purge refused: account still has remaining profiles",
+            account_id=db_account_id,
+            remaining_count=len(remaining),
+            actor_sub=actor_sub,
+        )
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "The account's profiles must be deleted before the account can be purged",
+        )

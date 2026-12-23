@@ -131,8 +131,13 @@ def _assert_everything_deleted() -> None:
 
 
 class TestDeleteAllUserDataProfileSweep:
-    def test_delete_all_user_data_queries_profiles_once(
-        self, dynamodb_table: Any, order_fulfillments_table: Any, recorder: DynamoDbCallRecorder
+    def test_delete_all_user_data_rechecks_profiles_before_account_delete(
+        self,
+        dynamodb_table: Any,
+        order_fulfillments_table: Any,
+        inventory_table: Any,
+        show_and_sells_table: Any,
+        recorder: DynamoDbCallRecorder,
     ) -> None:
         from src.handlers.deletion_cascade import delete_all_user_data
 
@@ -142,14 +147,19 @@ class TestDeleteAllUserDataProfileSweep:
 
         delete_all_user_data(OWNER_SUB)
 
-        assert recorder.count("Query", PROFILES_TABLE) == 1, (
-            "expected exactly one profiles-table sweep for the whole cascade, "
+        assert recorder.count("Query", PROFILES_TABLE) == 2, (
+            "expected the initial sweep and the final consistent recheck, "
             f"got {recorder.count('Query', PROFILES_TABLE)}"
         )
         _assert_everything_deleted()
 
     def test_delete_all_user_data_preserves_catalogs(
-        self, dynamodb_table: Any, order_fulfillments_table: Any, recorder: DynamoDbCallRecorder
+        self,
+        dynamodb_table: Any,
+        order_fulfillments_table: Any,
+        inventory_table: Any,
+        show_and_sells_table: Any,
+        recorder: DynamoDbCallRecorder,
     ) -> None:
         from src.handlers.deletion_cascade import delete_all_user_data
 
@@ -163,7 +173,12 @@ class TestDeleteAllUserDataProfileSweep:
         assert _table(CATALOGS_TABLE).scan()["Count"] == 1
 
     def test_delete_all_user_data_removes_s3_reports_and_qr_codes(
-        self, dynamodb_table: Any, order_fulfillments_table: Any, recorder: DynamoDbCallRecorder
+        self,
+        dynamodb_table: Any,
+        order_fulfillments_table: Any,
+        inventory_table: Any,
+        show_and_sells_table: Any,
+        recorder: DynamoDbCallRecorder,
     ) -> None:
         from src.handlers.deletion_cascade import delete_all_user_data
 

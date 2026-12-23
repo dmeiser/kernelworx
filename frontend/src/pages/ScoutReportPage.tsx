@@ -493,6 +493,7 @@ async function custodyScopeRows(
     query: MY_SCOUT_CUSTODY_SCOPES,
     variables: { profileId },
     fetchPolicy: 'no-cache',
+    errorPolicy: 'none',
     context: abortContext(signal),
   });
   if (signal.aborted) throw new Error('The report was cancelled.');
@@ -509,6 +510,7 @@ async function custodyOf(
     query: MY_SCOUT_CUSTODY,
     variables: pair,
     fetchPolicy: 'no-cache',
+    errorPolicy: 'none',
     context: abortContext(signal),
   });
   if (signal.aborted) throw new Error('The report was cancelled.');
@@ -630,3 +632,10 @@ const ScoutNotes: React.FC<{ report: ScoutReportResult }> = ({ report }) => {
     </Typography>
   );
 };
+
+/* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
+export {
+  custodyScopeRows,
+  custodyOf,
+};
+/* eslint-enable react-refresh/only-export-components */

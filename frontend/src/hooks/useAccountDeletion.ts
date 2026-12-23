@@ -1,7 +1,9 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { useApolloClient } from '@apollo/client/react';
-import { DELETE_SELLER_PROFILE, DELETE_MY_ACCOUNT } from '../lib/graphql';
+import { DELETE_SELLER_PROFILE, DELETE_MY_ACCOUNT, MY_UNITS } from '../lib/graphql';
 import { fetchAllMyProfiles } from '../lib/myProfiles';
+import { UNIT_PAGE_SIZE, drainConnection, unitDisplayName } from '../lib/units';
+import type { GqlUnit } from '../types/graphql-generated';
 
 export type DeletionStep = 'idle' | 'discovering' | 'deleting-profiles' | 'deleting-account' | 'completed' | 'error';
 
@@ -20,6 +22,7 @@ export interface UseAccountDeletionReturn {
   step: DeletionStep;
   profiles: ProfileDeletionItem[];
   error: string | null;
+  accountDeleteFailed: boolean;
   isProcessing: boolean;
   isLoadingProfiles: boolean;
   isDiscovered: boolean;
@@ -76,6 +79,59 @@ async function executeAccountDeletion(client: ReturnType<typeof useApolloClient>
   }
 }
 
+/**
+ * Best-effort client preflight for sole-admin Units before deleting profiles.
+ *
+ * This only stops the common case early: MY_UNITS discovery is GSI-backed and
+ * can lag a just-committed grant, and admin status can change after the
+ * check. The authoritative refusal is server-side in DELETE_MY_ACCOUNT
+ * (strongly consistent final-admin assert before any account-cascade delete).
+ */
+function isSoleAdminUnit(unit: GqlUnit): boolean {
+  if (typeof unit.adminCount !== 'number' || !Number.isFinite(unit.adminCount)) {
+    throw new Error('connection myUnits returned a Unit without adminCount');
+  }
+  return unit.adminCount <= 1;
+}
+
+async function fetchSoleAdminUnits(client: ReturnType<typeof useApolloClient>): Promise<GqlUnit[]> {
+  const soleAdminUnits: GqlUnit[] = [];
+  try {
+    await drainConnection<GqlUnit>(
+      client,
+      {
+        query: MY_UNITS,
+        field: 'myUnits',
+        limit: UNIT_PAGE_SIZE,
+        fetchPolicy: 'network-only',
+        strictPageInfo: true,
+        onPage: (pageItems) => {
+          soleAdminUnits.push(...(pageItems as GqlUnit[]).filter(isSoleAdminUnit));
+        },
+      },
+      undefined,
+    );
+  } catch (err) {
+    if (soleAdminUnits.length > 0) {
+      return soleAdminUnits;
+    }
+    throw err;
+  }
+  return soleAdminUnits;
+}
+
+const MAX_SHOWN_UNIT_NAMES = 3;
+
+function soleAdminError(units: GqlUnit[]): Error {
+  const unique = Array.from(new Map(units.map((u) => [u.unitId, u])).values());
+  const shown = unique.slice(0, MAX_SHOWN_UNIT_NAMES).map(unitDisplayName).join(', ');
+  const extra = unique.length - MAX_SHOWN_UNIT_NAMES;
+  const names = extra > 0 ? `${shown}, and ${extra} more` : shown;
+  return new Error(
+    `You are the last Unit admin of ${names}. Add another Unit admin before deleting your account; no further profiles were deleted.`,
+  );
+}
+
 const COMPLETION_BANNER_DELAY_MS = 500;
 
 export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAccountDeletionReturn {
@@ -83,8 +139,10 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
   const [step, setStep] = useState<DeletionStep>('idle');
   const [profiles, setProfiles] = useState<ProfileDeletionItem[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [accountDeleteFailed, setAccountDeleteFailed] = useState(false);
   const [isLoadingProfiles, setIsLoadingProfiles] = useState(false);
   const [isDiscovered, setIsDiscovered] = useState(false);
+  const inFlightRef = useRef(false);
 
   const updateProfileStatus = useCallback((index: number, patch: Partial<ProfileDeletionItem>) => {
     setProfiles((prev) => {
@@ -115,6 +173,7 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
 
   const finalizeAccountDeletion = useCallback(async () => {
     setStep('deleting-account');
+    setAccountDeleteFailed(false);
     try {
       await executeAccountDeletion(client);
       setStep('completed');
@@ -122,6 +181,7 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
       await options?.onSuccess?.();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to delete account';
+      setAccountDeleteFailed(true);
       setError(msg);
       setStep('error');
     }
@@ -168,49 +228,102 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
     }
   }, [client]);
 
-  const startDeletion = useCallback(async () => {
-    setError(null);
-    let current = profiles;
+  const checkNoSoleAdminUnits = useCallback(async (): Promise<boolean> => {
+    try {
+      const soleAdminUnits = await fetchSoleAdminUnits(client);
+      if (soleAdminUnits.length === 0) {
+        return true;
+      }
+      setError(soleAdminError(soleAdminUnits).message);
+    } catch (err) {
+      const cause = err instanceof Error ? err.message : 'unknown error';
+      setError(`Failed to check Unit admin status: ${cause}`);
+    }
+    setStep('error');
+    return false;
+  }, [client]);
 
-    if (!isDiscovered) {
-      const discovered = await discoverProfiles();
-      if (discovered === null) {
+  const deleteProfilesAfterPreflight = useCallback(
+    async (targetProfiles: ProfileDeletionItem[]) => {
+      setStep('deleting-profiles');
+      if (await checkNoSoleAdminUnits()) {
+        await runProfileDeletionLoop(targetProfiles, 0);
+      }
+    },
+    [checkNoSoleAdminUnits, runProfileDeletionLoop],
+  );
+
+  const startDeletion = useCallback(async () => {
+    if (inFlightRef.current) {
+      return;
+    }
+    inFlightRef.current = true;
+    try {
+      setError(null);
+      setAccountDeleteFailed(false);
+      let current = profiles;
+
+      if (!isDiscovered) {
+        const discovered = await discoverProfiles();
+        if (discovered === null) {
+          return;
+        }
+        current = discovered;
+      }
+
+      await deleteProfilesAfterPreflight(current);
+    } finally {
+      inFlightRef.current = false;
+    }
+  }, [deleteProfilesAfterPreflight, discoverProfiles, isDiscovered, profiles]);
+
+  const resumeWithProfiles = useCallback(
+    async (targetProfiles: ProfileDeletionItem[]) => {
+      if (targetProfiles.some((p) => p.status !== 'completed')) {
+        await deleteProfilesAfterPreflight(targetProfiles);
         return;
       }
-      current = discovered;
-    }
+      setStep('deleting-profiles');
+      if (await checkNoSoleAdminUnits()) {
+        await finalizeAccountDeletion();
+      }
+    },
+    [checkNoSoleAdminUnits, deleteProfilesAfterPreflight, finalizeAccountDeletion],
+  );
 
-    setStep('deleting-profiles');
-    await runProfileDeletionLoop(current, 0);
-  }, [discoverProfiles, isDiscovered, profiles, runProfileDeletionLoop]);
+  const resumeFromCurrent = useCallback(async () => {
+    if (isDiscovered) {
+      await resumeWithProfiles(profiles);
+      return;
+    }
+    const discovered = await discoverProfiles();
+    if (discovered !== null) {
+      await deleteProfilesAfterPreflight(discovered);
+    }
+  }, [deleteProfilesAfterPreflight, discoverProfiles, isDiscovered, profiles, resumeWithProfiles]);
 
   const resumeDeletion = useCallback(async () => {
-    setError(null);
-
-    if (!isDiscovered) {
-      const discovered = await discoverProfiles();
-      if (discovered === null) {
-        return;
-      }
-      setStep('deleting-profiles');
-      await runProfileDeletionLoop(discovered, 0);
+    if (inFlightRef.current) {
       return;
     }
-
-    const firstUnfinished = profiles.findIndex((p) => p.status !== 'completed');
-    if (firstUnfinished !== -1) {
-      setStep('deleting-profiles');
-      await runProfileDeletionLoop(profiles, 0);
-      return;
+    inFlightRef.current = true;
+    try {
+      setError(null);
+      setAccountDeleteFailed(false);
+      await resumeFromCurrent();
+    } finally {
+      inFlightRef.current = false;
     }
-
-    await finalizeAccountDeletion();
-  }, [discoverProfiles, finalizeAccountDeletion, isDiscovered, profiles, runProfileDeletionLoop]);
+  }, [resumeFromCurrent]);
 
   const reset = useCallback(() => {
+    if (inFlightRef.current) {
+      return;
+    }
     setStep('idle');
     setProfiles([]);
     setError(null);
+    setAccountDeleteFailed(false);
     setIsLoadingProfiles(false);
     setIsDiscovered(false);
   }, []);
@@ -221,6 +334,7 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
     step,
     profiles,
     error,
+    accountDeleteFailed,
     isProcessing,
     isLoadingProfiles,
     isDiscovered,

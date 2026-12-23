@@ -14,6 +14,7 @@ try:  # pragma: no cover
     from utils.logging import get_logger
     from utils.mutations import MAX_TRANSACTION_ACTIONS, classify_transaction_error, wire_key, wire_value
     from utils.pagination import query_all_items
+    from utils.unit_deletion import DELETION_CLAIM_TTL_SECONDS, new_deletion_claim_token, release_unjoined_campaign_rows
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils import inventory_models, show_and_sell_finalization_models, show_and_sell_models, unit_campaign_models
     from ..utils.appsync_types import get_caller_id
@@ -24,6 +25,11 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.logging import get_logger
     from ..utils.mutations import MAX_TRANSACTION_ACTIONS, classify_transaction_error, wire_key, wire_value
     from ..utils.pagination import query_all_items
+    from ..utils.unit_deletion import (
+        DELETION_CLAIM_TTL_SECONDS,
+        new_deletion_claim_token,
+        release_unjoined_campaign_rows,
+    )
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.handlers import lambda_handler as with_error_handling
@@ -631,20 +637,32 @@ def _campaign_claim_actions(
     profile_id: str,
     inert_memberships: List[Dict[str, Any]],
     guard: Optional[Dict[str, Any]],
+    claim_token: str,
 ) -> List[Dict[str, Any]]:
     """Build Phase 1 TransactWriteItems: claim deletionPending while preserving membership/guard rows."""
+    now_epoch = int(time.time())
     actions: List[Dict[str, Any]] = [
         {
             "Update": {
                 "TableName": tables.campaigns.table_name,
                 "Key": wire_key({"profileId": profile_id, "campaignId": campaign_id}),
-                "UpdateExpression": "SET #deletionPending = :pending",
-                "ConditionExpression": "attribute_exists(#campaignId)",
+                "UpdateExpression": "SET #deletionPending = :pending, #deletionPendingExpiresAt = :expiresAt",
+                "ConditionExpression": (
+                    "attribute_exists(#campaignId) "
+                    "AND (attribute_not_exists(#deletionPending) "
+                    "OR attribute_not_exists(#deletionPendingExpiresAt) "
+                    "OR #deletionPendingExpiresAt < :nowEpoch)"
+                ),
                 "ExpressionAttributeNames": {
                     "#campaignId": "campaignId",
                     "#deletionPending": "deletionPending",
+                    "#deletionPendingExpiresAt": "deletionPendingExpiresAt",
                 },
-                "ExpressionAttributeValues": {":pending": wire_value(True)},
+                "ExpressionAttributeValues": {
+                    ":pending": wire_value(claim_token),
+                    ":expiresAt": wire_value(now_epoch + DELETION_CLAIM_TTL_SECONDS),
+                    ":nowEpoch": wire_value(now_epoch),
+                },
             }
         }
     ]
@@ -683,7 +701,7 @@ def _execute_unit_transaction(actions: List[Dict[str, Any]], *, oversized_messag
 
 def preflight_campaign_unit_dependencies(
     campaign: Dict[str, Any], campaign_id: str, profile_id: str
-) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], Set[str]]:
+) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], Set[str], str]:
     """Enforce impact doc §7.2 and claim ``deletionPending`` before any Order is deleted.
 
     Phase 1 preserves inert membership and guard rows (``ConditionCheck`` only) so
@@ -713,12 +731,13 @@ def preflight_campaign_unit_dependencies(
     _assert_no_custody_or_totals(campaign_id, profile_id, unit_campaign_ids)
     _assert_no_unit_orders_or_fulfillments(campaign_id)
 
-    claim_actions = _campaign_claim_actions(campaign_id, profile_id, inert_memberships, guard)
+    claim_token = new_deletion_claim_token()
+    claim_actions = _campaign_claim_actions(campaign_id, profile_id, inert_memberships, guard, claim_token)
     _execute_unit_transaction(
         claim_actions,
         oversized_message="This Campaign has too many inert Unit Campaign memberships to claim in one atomic write.",
     )
-    return inert_memberships, guard, unit_campaign_ids
+    return inert_memberships, guard, unit_campaign_ids, claim_token
 
 
 def _cleanup_inert_unit_records(
@@ -767,9 +786,18 @@ def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any
     if not consistent_campaign:
         raise AppError(ErrorCode.NOT_FOUND, f"Campaign {campaign_id_arg} not found")
 
-    inert_memberships, guard, unit_campaign_ids = preflight_campaign_unit_dependencies(
+    inert_memberships, guard, unit_campaign_ids, claim_token = preflight_campaign_unit_dependencies(
         consistent_campaign, db_campaign_id, str(profile_id)
     )
-    deleted_count = delete_orders_for_campaign(db_campaign_id)
-    _cleanup_inert_unit_records(db_campaign_id, str(profile_id), inert_memberships, guard, unit_campaign_ids)
-    return {"deletedCount": deleted_count}
+    try:
+        deleted_count = delete_orders_for_campaign(db_campaign_id)
+        _cleanup_inert_unit_records(db_campaign_id, str(profile_id), inert_memberships, guard, unit_campaign_ids)
+    except Exception:
+        release_unjoined_campaign_rows(
+            str(profile_id),
+            [{"campaignId": db_campaign_id}],
+            claim_token=claim_token,
+            allow_linked=True,
+        )
+        raise
+    return {"deletedCount": deleted_count, "claimToken": claim_token}

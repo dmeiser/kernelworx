@@ -63,7 +63,7 @@ locals {
   role_suffix         = "-${var.region_abbrev}-${var.environment}"
   dynamodb_table_arns = values(var.dynamodb_table_arns)
   dynamodb_index_arns = [for arn in values(var.dynamodb_table_arns) : "${arn}/index/*"]
-  lambda_invoke_arns = flatten([for arn in values(var.lambda_function_arns) : [arn, "${arn}:*"]])
+  lambda_invoke_arns  = flatten([for arn in values(var.lambda_function_arns) : [arn, "${arn}:*"]])
 }
 
 data "aws_iam_policy_document" "lambda_assume_role" {
@@ -100,6 +100,7 @@ data "aws_iam_policy_document" "lambda_dynamodb" {
     resources = [
       var.dynamodb_table_arns["orders"],
       var.dynamodb_table_arns["order_fulfillments"],
+      var.dynamodb_table_arns["units"],
     ]
   }
 }
@@ -356,8 +357,48 @@ data "aws_iam_policy_document" "lambda_profile_sharing_dynamodb" {
 
   statement {
     effect    = "Allow"
+    actions   = ["dynamodb:DeleteItem"]
+    resources = [var.dynamodb_table_arns["campaigns"]]
+  }
+
+  # delete-profile-cascade marks an unjoined Scout Campaign deletionPending
+  # before removing Orders/S3 reports so a concurrent Unit join cannot commit
+  # mid-cascade (ARCH-4). Scoped to campaigns only.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:UpdateItem"]
+    resources = [var.dynamodb_table_arns["campaigns"]]
+  }
+
+  statement {
+    effect    = "Allow"
     actions   = ["dynamodb:BatchWriteItem"]
     resources = local.profile_sharing_batch_write_table_arns
+  }
+
+  # delete-profile-cascade preflights Unit-domain dependencies (roster
+  # membership/join guard, commitments, custody, and credit) before deleting a
+  # Profile (ARCH-4). It reads base tables consistently, never writes them.
+  # Scan is only used on the unit_campaigns and show_and_sells base tables
+  # (consistent membership/credit reads in unit_deletion.py); the units table
+  # is never read by this Lambda and inventory is read via Query/GetItem.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:Scan"]
+    resources = [var.dynamodb_table_arns["unit_campaigns"], var.dynamodb_table_arns["show_and_sells"]]
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(
+      [for k in ["unit_campaigns", "inventory", "show_and_sells"] : var.dynamodb_table_arns[k]],
+      [for k in ["unit_campaigns", "inventory", "show_and_sells"] : "${var.dynamodb_table_arns[k]}/index/*"],
+    )
   }
 }
 
@@ -761,6 +802,7 @@ data "aws_iam_policy_document" "lambda_inventory_dynamodb" {
     ]
     resources = [
       "${var.dynamodb_table_arns["orders"]}/index/unitCampaignId-orderSortKey-index",
+      "${var.dynamodb_table_arns["orders"]}/index/orderId-index",
     ]
   }
 
@@ -857,6 +899,23 @@ data "aws_iam_policy_document" "lambda_show_and_sell_dynamodb" {
     ]
   }
 
+  # Custom Unit payment methods guard each sale with a ConditionCheck on the
+  # payment-method row in tables.units (payment_method_condition_action in
+  # src/utils/sale_payment_models.py), staged inside the sale/correction
+  # TransactWriteItems. DynamoDB authorizes every member action of a
+  # transaction against the target table, so without these grants a sale or
+  # correction using a CUSTOM:<paymentMethodId> method fails with
+  # AccessDeniedException (WORK-658). Scoped to the units base table only:
+  # transactions never target indexes.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [var.dynamodb_table_arns["units"]]
+  }
+
   statement {
     effect  = "Allow"
     actions = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
@@ -927,8 +986,8 @@ data "aws_iam_policy_document" "lambda_public_orders_ses" {
   count = var.ses_order_emails_enabled ? 1 : 0
 
   statement {
-    effect  = "Allow"
-    actions = ["ses:SendTemplatedEmail"]
+    effect    = "Allow"
+    actions   = ["ses:SendTemplatedEmail"]
     resources = concat([var.ses_order_identity_arn], var.ses_order_template_arns)
   }
 }
@@ -991,8 +1050,8 @@ data "aws_iam_policy_document" "appsync_lambda" {
   count = length(local.lambda_invoke_arns) > 0 ? 1 : 0
 
   statement {
-    effect  = "Allow"
-    actions = ["lambda:InvokeFunction"]
+    effect    = "Allow"
+    actions   = ["lambda:InvokeFunction"]
     resources = local.lambda_invoke_arns
   }
 }
