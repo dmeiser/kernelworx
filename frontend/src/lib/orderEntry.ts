@@ -39,11 +39,9 @@ export function calculateTotal(lineItems: readonly LineItemInput[], products: re
 }
 
 export function validateOrderForm(customerName: string, lineItems: LineItemInput[]): ValidationResult {
-  /* v8 ignore start -- Submit button is disabled when customer name is empty; defensive guard */
   if (!customerName.trim()) {
     return { isValid: false, error: 'Customer name is required', validLineItems: [] };
   }
-  /* v8 ignore stop */
 
   const validLineItems = lineItems.filter((item) => item.productId && item.quantity > 0);
   if (validLineItems.length === 0) {
