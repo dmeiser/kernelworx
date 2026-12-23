@@ -1220,4 +1220,138 @@ describe('ShowSellOpportunitiesPage', () => {
     const picker = await screen.findByTestId('profile-picker');
     expect(picker).toHaveTextContent('Avery Scout');
   });
+
+  it('PERF-17: taking a slot refetches only the mutated event’s scout view, not sibling event cards', async () => {
+    const user = userEvent.setup();
+    const grove = opportunityFixture({
+      showAndSellId: SSE_GROVE,
+      locationName: 'Grove Stand',
+      slots: [opportunitySlot('SLOT#grove-1', { label: 'Grove Morning', capacity: 2, openCapacity: 2 })],
+    });
+    const library = opportunityFixture({
+      slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 1, openCapacity: 1 })],
+    });
+    const libraryAfter = opportunityFixture({
+      slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 1, openCapacity: 0 })],
+      mySignups: [participantSignup('SLOT#first', { signupVersion: 1 })],
+    });
+    let groveCalls = 0;
+    let libraryCalls = 0;
+
+    renderPage([
+      profilesQuery([profileFixture()]),
+      sharesQuery([]),
+      joinsQuery(AVERY, [campaignJoin()]),
+      commitmentsQuery(AVERY, []),
+      commitmentsQuery(AVERY, [commitmentFixture(SSE, 'SLOT#first', { signupVersion: 1 })]),
+      // Place grove before library so a global token bump would hit grove before library finishes.
+      opportunitiesQuery([grove, library]),
+      opportunitiesQuery([grove, libraryAfter]),
+      {
+        request: { query: GET_SHOW_AND_SELL_OPPORTUNITY, variables: { showAndSellId: SSE_GROVE, profileId: AVERY } },
+        maxUsageCount: 5,
+        result: () => {
+          groveCalls += 1;
+          return { data: { showAndSellOpportunity: grove } };
+        },
+      },
+      {
+        request: { query: GET_SHOW_AND_SELL_OPPORTUNITY, variables: { showAndSellId: SSE, profileId: AVERY } },
+        maxUsageCount: 5,
+        result: () => {
+          libraryCalls += 1;
+          return { data: { showAndSellOpportunity: libraryCalls === 1 ? library : libraryAfter } };
+        },
+      },
+      signupMock('SLOT#first', CAMP_AVERY, AVERY, participantSignup('SLOT#first', { signupVersion: 1 })),
+    ]);
+
+    await screen.findByTestId(`opportunity-${SSE_GROVE}`);
+    await screen.findByTestId(`opportunity-${SSE}`);
+    await scoutViewReady(SSE_GROVE);
+    await scoutViewReady(SSE);
+    expect(groveCalls).toBe(1);
+    expect(libraryCalls).toBe(1);
+
+    await user.click(await enabledTake('SLOT#first'));
+    expect(
+      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(libraryCalls).toBe(2));
+    await waitFor(() => expect(screen.getByTestId('give-SLOT#first')).toBeEnabled());
+    expect(groveCalls).toBe(1);
+  });
+
+  it('PERF-17: giving a slot back refetches only the mutated event’s scout view, not sibling event cards', async () => {
+    const user = userEvent.setup();
+    const grove = opportunityFixture({
+      showAndSellId: SSE_GROVE,
+      locationName: 'Grove Stand',
+      slots: [opportunitySlot('SLOT#grove-1', { label: 'Grove Morning', capacity: 2, openCapacity: 2 })],
+    });
+    const libraryHeld = opportunityFixture({
+      slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 1, openCapacity: 0 })],
+      mySignups: [participantSignup('SLOT#first', { signupVersion: 4 })],
+    });
+    const libraryAfter = opportunityFixture({
+      slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 1, openCapacity: 1 })],
+      mySignups: [participantSignup('SLOT#first', { status: 'CANCELLED', signupVersion: 5 })],
+    });
+    let groveCalls = 0;
+    let libraryCalls = 0;
+
+    renderPage([
+      profilesQuery([profileFixture()]),
+      sharesQuery([]),
+      joinsQuery(AVERY, [campaignJoin()]),
+      commitmentsQuery(AVERY, [commitmentFixture(SSE, 'SLOT#first', { signupVersion: 4 })]),
+      commitmentsQuery(AVERY, []),
+      opportunitiesQuery([grove, libraryHeld]),
+      opportunitiesQuery([grove, libraryAfter]),
+      {
+        request: { query: GET_SHOW_AND_SELL_OPPORTUNITY, variables: { showAndSellId: SSE_GROVE, profileId: AVERY } },
+        maxUsageCount: 5,
+        result: () => {
+          groveCalls += 1;
+          return { data: { showAndSellOpportunity: grove } };
+        },
+      },
+      {
+        request: { query: GET_SHOW_AND_SELL_OPPORTUNITY, variables: { showAndSellId: SSE, profileId: AVERY } },
+        maxUsageCount: 5,
+        result: () => {
+          libraryCalls += 1;
+          return { data: { showAndSellOpportunity: libraryCalls === 1 ? libraryHeld : libraryAfter } };
+        },
+      },
+      {
+        request: {
+          query: CANCEL_SHOW_AND_SELL_SIGNUP,
+          variables: {
+            input: {
+              showAndSellId: SSE,
+              slotId: 'SLOT#first',
+              profileId: AVERY,
+              version: { expectedVersion: 4 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { cancelShowAndSellSignup: participantSignup('SLOT#first', { status: 'CANCELLED', signupVersion: 5 }) } },
+      },
+    ]);
+
+    await screen.findByTestId(`opportunity-${SSE_GROVE}`);
+    await screen.findByTestId(`opportunity-${SSE}`);
+    await scoutViewReady(SSE_GROVE);
+    await scoutViewReady(SSE);
+    expect(groveCalls).toBe(1);
+    expect(libraryCalls).toBe(1);
+
+    await user.click(await screen.findByTestId('give-SLOT#first'));
+    expect(await screen.findByText('You gave this place back. Anyone else may now take it.')).toBeInTheDocument();
+    await waitFor(() => expect(libraryCalls).toBe(2));
+    await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('You gave this place back'));
+    expect(groveCalls).toBe(1);
+  });
 });

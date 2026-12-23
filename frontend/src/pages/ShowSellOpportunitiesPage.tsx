@@ -244,7 +244,14 @@ const ScoutWorkspace: React.FC<{
   const [pendingInvite, setPendingInvite] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [scoutViewToken, setScoutViewToken] = useState(0);
+  const [scoutViewTokens, setScoutViewTokens] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const bumpScoutView = (showAndSellId: string) => {
+    setScoutViewTokens((tokens) => {
+      const next = new Map(tokens);
+      next.set(showAndSellId, (next.get(showAndSellId) ?? 0) + 1);
+      return next;
+    });
+  };
   const intent = React.useRef(createWriteIntent());
   const [signupScout, { loading: signingUp }] = useMutation(SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT);
   const [cancelSignup] = useMutation(CANCEL_SHOW_AND_SELL_SIGNUP);
@@ -265,7 +272,7 @@ const ScoutWorkspace: React.FC<{
     }
     await refreshQuery(opportunities.refetch);
     await refreshQuery(commitments.refetch);
-    setScoutViewToken((token) => token + 1);
+    bumpScoutView(event.showAndSellId);
   };
 
   const give = async (showAndSellId: string, signup: GqlParticipantSignupFieldsFragment) => {
@@ -285,7 +292,7 @@ const ScoutWorkspace: React.FC<{
     }
     await refreshQuery(opportunities.refetch);
     await refreshQuery(commitments.refetch);
-    setScoutViewToken((token) => token + 1);
+    bumpScoutView(showAndSellId);
   };
 
   const invite = async (showAndSellId: string, slotId: string) => {
@@ -342,7 +349,7 @@ const ScoutWorkspace: React.FC<{
         <OpportunityList
           items={items}
           profileId={profileId}
-          scoutViewToken={scoutViewToken}
+          scoutViewTokens={scoutViewTokens}
           canSignup={canSignup}
           signingUp={signingUp}
           pendingInvite={pendingInvite}
@@ -432,7 +439,7 @@ const SignupNotice: React.FC<{ message: string | null }> = ({ message }) => {
 const OpportunityList: React.FC<{
   items: Opportunity[];
   profileId: string;
-  scoutViewToken: number;
+  scoutViewTokens: ReadonlyMap<string, number>;
   canSignup: boolean;
   signingUp: boolean;
   pendingInvite: string | null;
@@ -443,7 +450,7 @@ const OpportunityList: React.FC<{
 }> = ({
   items,
   profileId,
-  scoutViewToken,
+  scoutViewTokens,
   canSignup,
   signingUp,
   pendingInvite,
@@ -467,7 +474,7 @@ const OpportunityList: React.FC<{
           key={event.showAndSellId}
           event={event}
           profileId={profileId}
-          scoutViewToken={scoutViewToken}
+          scoutViewToken={scoutViewTokens.get(event.showAndSellId) ?? 0}
           canSignup={canSignup}
           signingUp={signingUp}
           inviteKey={pendingInvite}
@@ -544,7 +551,7 @@ const OpportunityCard: React.FC<{
 };
 
 function useScoutViewRefresh(scoutView: { refetch: () => unknown }, token: number): void {
-  const seen = useRef(0);
+  const seen = useRef(token);
   useEffect(() => {
     if (token === seen.current) return;
     seen.current = token;
