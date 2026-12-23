@@ -279,7 +279,13 @@ def assign_show_and_sell_inventory(event: Dict[str, Any], caller_id: str) -> Dic
     else:
         changes = _plan_live_assignments(event_row, targets, sections, event_id)
         product_ids = allocation_models.planned_product_ids(event_row, changes)
-        require_event_finalization_feasible(event_row, len(product_ids), product_ids=product_ids)
+        created_product_ids = [change.product_id for change in changes if change.creates_row]
+        require_event_finalization_feasible(
+            event_row,
+            len(product_ids),
+            product_ids=product_ids,
+            extra_open_product_ids=created_product_ids,
+        )
         _stage_assignment_writes(
             plan,
             event_row,

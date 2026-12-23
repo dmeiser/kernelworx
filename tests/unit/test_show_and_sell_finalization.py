@@ -1620,3 +1620,45 @@ def test_reopened_correction_adding_we_owe_and_buyer_name_uses_corrected_buyer(
     )
     assert corrected["sale"]["buyerName"] == "New Buyer"
     assert seen_extra[-1] == 1
+
+
+def test_assign_inventory_counts_competing_actions_for_newly_created_allocations(world: Dict[str, Any]) -> None:
+    from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
+
+    products = _offer_products(world["catalogs"], 21)
+    existing_products = products[:20]
+    new_product = products[20]
+    _ended_over_products(world, existing_products, boxes=4)
+    _seed_balance(world["inventory"], new_product, physical=4)
+    _seed_event(
+        world["show_and_sells"],
+        LATER_EVENT,
+        start_at=FUTURE_START,
+        end_at=FUTURE_END,
+        product_ids=[new_product],
+        version=1,
+    )
+    _seed_allocation(
+        world["inventory"], LATER_EVENT, new_product, allocated=5, start_at=FUTURE_START, end_at=FUTURE_END
+    )
+
+    event_row = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    # 21 products (84) + overhead (3) + reopen headroom (1) + 1 later reduction (2) + 1 competing event (1) = 91 > 90
+    refused = assert_is_error(
+        dispatch_unit_event(
+            unit_operation_event(
+                ops.ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
+                "Avery",
+                input={
+                    "showAndSellId": ENDED_EVENT,
+                    "items": [{"productId": new_product, "quantity": 1}],
+                    "version": {"expectedVersion": int(event_row["version"])},
+                    "idempotency": {"idempotencyKey": "assign-new-competing"},
+                },
+            ),
+            None,
+        ),
+        "CONFLICT",
+    )
+    assert "91 actions" in refused["message"], refused["message"]
+    assert new_product not in _stored_event(world["show_and_sells"], ENDED_EVENT).get(ssm.PRODUCT_IDS_ATTRIBUTE, [])

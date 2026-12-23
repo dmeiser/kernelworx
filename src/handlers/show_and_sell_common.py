@@ -241,20 +241,28 @@ def _active_competing_products(
     event_row: Mapping[str, Any],
     products: Sequence[str],
     sections: Mapping[str, Mapping[str, Any]],
+    extra_open_product_ids: Sequence[str] = (),
 ) -> List[str]:
     if show_and_sell_models.derive_event_status(event_row) == show_and_sell_models.STATUS_REOPENED:
         return list(products)
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+    planned_open = set(extra_open_product_ids)
     return [
         product_id
         for product_id in products
-        if (allocation := event_allocation_row(sections[product_id]["allocations"], event_id)) is not None
-        and str(allocation.get("status")) == inventory_models.ALLOCATION_OPEN
+        if product_id in planned_open
+        or (
+            (allocation := event_allocation_row(sections[product_id]["allocations"], event_id)) is not None
+            and str(allocation.get("status")) == inventory_models.ALLOCATION_OPEN
+        )
     ]
 
 
 def competing_action_counts(
-    event_row: Mapping[str, Any], product_ids: Optional[Sequence[str]] = None
+    event_row: Mapping[str, Any],
+    product_ids: Optional[Sequence[str]] = None,
+    *,
+    extra_open_product_ids: Sequence[str] = (),
 ) -> Tuple[int, int]:
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     products = (
@@ -265,7 +273,7 @@ def competing_action_counts(
     if not products:
         return 0, 0
     sections = inventory_models.campaign_product_sections(campaign_id, products)
-    active_products = _active_competing_products(event_row, products, sections)
+    active_products = _active_competing_products(event_row, products, sections, extra_open_product_ids)
     if not active_products:
         return 0, 0
     balances: Dict[str, Tuple[Optional[Dict[str, Any]], int]] = {
@@ -281,6 +289,7 @@ def require_event_finalization_feasible(
     product_count: int,
     *,
     product_ids: Optional[Sequence[str]] = None,
+    extra_open_product_ids: Sequence[str] = (),
     sale_delta: int = 0,
     obligation_delta: int = 0,
     confirmed_work_rows: Optional[int] = None,
@@ -293,7 +302,9 @@ def require_event_finalization_feasible(
     default_work_rows, default_scouts = event_work_counts(event_id)
     base_sale_count = event_sale_count(event_id) if sale_count is None else sale_count
     later_reductions, competing_events = (
-        competing_action_counts(event_row, product_ids) if competing_counts is None else competing_counts
+        competing_action_counts(event_row, product_ids, extra_open_product_ids=extra_open_product_ids)
+        if competing_counts is None
+        else competing_counts
     )
     allocation_models.require_finalization_feasible(
         product_count,
