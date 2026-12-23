@@ -128,6 +128,107 @@ describe('get_membership_guard_for_order_fn request: CONSUME_SCOUT_CUSTODY read'
     });
 });
 
+describe('get_membership_guard_for_order_fn request: BatchGetItem key cap', () => {
+    const UNIT_CAMPAIGNS_TABLE = '${unit_campaigns_table_name}';
+    const INVENTORY_TABLE = '${inventory_table_name}';
+    const FULFILLMENTS_TABLE = '${order_fulfillments_table_name}';
+    const UNITS_TABLE = '${units_table_name}';
+
+    function products(count) {
+        const items = [];
+        for (let i = 0; i < count; i++) {
+            items.push({ productId: 'PROD#' + i, quantity: 1 });
+        }
+        return items;
+    }
+
+    function saleCtx(lineItems, profileWriteAuthorized) {
+        return {
+            args: {
+                input: {
+                    profileId: 'PROFILE#p1',
+                    campaignId: 'CAMPAIGN#c1',
+                    fulfillmentMode: 'CONSUME_SCOUT_CUSTODY',
+                    idempotencyKey: 'sale-1',
+                    lineItems
+                }
+            },
+            identity: { claims: { sub: '11111111-1111-4111-8111-111111111111' } },
+            stash: {
+                campaignId: 'CAMPAIGN#c1',
+                profileId: 'PROFILE#p1',
+                campaign: { profileId: 'PROFILE#p1', unitId: 'pack-3149', unitCampaignId: 'uc-pack-3149-fall-2026' },
+                profileWriteAuthorized: profileWriteAuthorized
+            }
+        };
+    }
+
+    function totalBatchKeys(result) {
+        let count = 0;
+        for (const tableName of Object.keys(result.tables)) {
+            count += result.tables[tableName].keys.length;
+        }
+        return count;
+    }
+
+    function assertOperationTooLarge(ctx, expectedTotalKeys) {
+        assert.throws(
+            () => request(ctx),
+            (err) => {
+                assert.match(err.message, /^CONFLICT: /);
+                assert.deepStrictEqual(err.errorInfo, {
+                    errorCode: 'CONFLICT',
+                    details: {
+                        subcode: 'OPERATION_TOO_LARGE',
+                        plannedActions: expectedTotalKeys,
+                        maxActions: 100,
+                        reduction: 'Split the sale into smaller orders with fewer distinct products.'
+                    }
+                });
+                return true;
+            }
+        );
+        assert.strictEqual(ctx.stash.custodySaleRead, undefined);
+    }
+
+    it('allows 100 total keys with the Unit Admin grant key (97 distinct products plus 3 fixed keys)', () => {
+        const result = request(saleCtx(products(97), false));
+        assert.strictEqual(result.operation, 'BatchGetItem');
+        assert.ok(Object.hasOwn(result.tables, UNITS_TABLE));
+        assert.strictEqual(totalBatchKeys(result), 100);
+    });
+
+    it('rejects 101 total keys with the Unit Admin grant key (98 distinct products) before BatchGetItem', () => {
+        assertOperationTooLarge(saleCtx(products(98), false), 101);
+    });
+
+    it('allows 100 total keys without the Unit Admin grant key (98 distinct products plus 2 fixed keys)', () => {
+        const result = request(saleCtx(products(98), true));
+        assert.strictEqual(result.operation, 'BatchGetItem');
+        assert.ok(!Object.hasOwn(result.tables, UNITS_TABLE));
+        assert.deepStrictEqual(Object.keys(result.tables), [UNIT_CAMPAIGNS_TABLE, INVENTORY_TABLE, FULFILLMENTS_TABLE]);
+        assert.strictEqual(totalBatchKeys(result), 100);
+    });
+
+    it('rejects 101 total keys without the Unit Admin grant key (99 distinct products) before BatchGetItem', () => {
+        assertOperationTooLarge(saleCtx(products(99), true), 101);
+    });
+
+    it('counts deduplicated product keys rather than raw line item count', () => {
+        const lineItems = products(97).concat(products(30));
+        const result = request(saleCtx(lineItems, false));
+        assert.strictEqual(result.operation, 'BatchGetItem');
+        assert.strictEqual(totalBatchKeys(result), 100);
+    });
+
+    it('leaves a non-custody order with many line items on the single GetItem', () => {
+        const ctx = saleCtx(products(120), false);
+        ctx.args.input.fulfillmentMode = 'NONE';
+        const result = request(ctx);
+        assert.strictEqual(result.operation, 'GetItem');
+    });
+});
+
 describe('get_membership_guard_for_order_fn response: batched answer', () => {
     const UNIT_CAMPAIGNS_TABLE = '${unit_campaigns_table_name}';
     const INVENTORY_TABLE = '${inventory_table_name}';

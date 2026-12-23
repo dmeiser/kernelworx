@@ -17,6 +17,8 @@ const unitCampaignsTableName = '${unit_campaigns_table_name}';
 const inventoryTableName = '${inventory_table_name}';
 const orderFulfillmentsTableName = '${order_fulfillments_table_name}';
 const unitsTableName = '${units_table_name}';
+// DynamoDB BatchGetItem caps at 100 keys across all requested tables.
+const MAX_BATCH_GET_KEYS = 100;
 
 function guardKey(campaignId) {
     return util.dynamodb.toMapValues({
@@ -65,6 +67,27 @@ export function request(ctx) {
         if (linkedUnitId !== null) {
             tables[unitsTableName] = { keys: [util.dynamodb.toMapValues(unitAdminGrantKey(linkedUnitId, actorId))], consistentRead: true };
         }
+    }
+
+    let totalKeys = 0;
+    for (const tableName of Object.keys(tables)) {
+        totalKeys = totalKeys + tables[tableName].keys.length;
+    }
+    if (totalKeys > MAX_BATCH_GET_KEYS) {
+        util.error(
+            'This custody sale needs ' + totalKeys + ' item reads; the limit is ' + MAX_BATCH_GET_KEYS,
+            'CONFLICT',
+            null,
+            {
+                errorCode: 'CONFLICT',
+                details: {
+                    subcode: 'OPERATION_TOO_LARGE',
+                    plannedActions: totalKeys,
+                    maxActions: MAX_BATCH_GET_KEYS,
+                    reduction: 'Split the sale into smaller orders with fewer distinct products.'
+                }
+            }
+        );
     }
 
     ctx.stash.custodySaleRead = {
