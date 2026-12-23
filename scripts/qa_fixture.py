@@ -474,9 +474,8 @@ def _rule_profile_commitment(flat: dict[str, str], tokens: dict[str, set[str]]) 
     if not profile_named:
         if not tokens["profile"]:
             return (
-                "unknown",
-                f"commitment on lane {target} belongs to profile {profile}: no profile token was given, "
-                "so this sweep cannot tell whether that profile is this lane's",
+                "delete",
+                f"Scout commitment on lane {target} for profile {profile}, named by a lane unit-campaign/show-and-sell token",
             )
         return "keep", f"commitment on lane {target} belongs to profile {profile}: that profile is not this lane's"
     uc_ok = uc_match if tokens["unit-campaign"] else True
@@ -836,7 +835,9 @@ def _scan_lane_rows(
 ) -> list[tuple[dict[str, str], str, str]]:
     key_names = SWEEP_TABLES[label][1]
     hits: list[tuple[dict[str, str], str, str]] = []
+    unclaimed_guards: list[tuple[dict[str, str], str]] = []
     surviving_profile_rows: set[str] = set()
+    deleted_profile_pks: set[str] = set()
     scan_kw: dict[str, Any] = {"TableName": table, "ConsistentRead": False}
     while True:
         page = d.scan(**scan_kw)
@@ -844,21 +845,35 @@ def _scan_lane_rows(
             flat = _strings(item)
             pk, sk = flat.get("pk", ""), flat.get("sk", "")
             found = _lane_rule(label, item, tokens, subs)
-            if label == "unit-campaigns" and pk.startswith("PROFILE#") and sk != "COMMITMENT_GUARD":
+            is_profile_partition = label == "unit-campaigns" and pk.startswith("PROFILE#")
+            if is_profile_partition and sk != "COMMITMENT_GUARD":
                 if found is None or found[0] != "delete":
                     surviving_profile_rows.add(pk)
+                else:
+                    deleted_profile_pks.add(pk)
+            key_vals = {k: flat.get(k, "") for k in key_names}
+            if is_profile_partition and sk == "COMMITMENT_GUARD" and found is None:
+                profile = pk[len("PROFILE#") :]
+                profile_attr = _bare(flat.get("profileId", ""), "PROFILE")
+                entity_type = flat.get("entityType", "")
+                if (not profile_attr or profile_attr == profile) and entity_type in ("", "ScoutCommitmentGuard"):
+                    unclaimed_guards.append((key_vals, f"Scout commitment guard for lane profile {profile}"))
+                continue
             if found is None:
                 continue
             decision, reason = found
-            hits.append(({k: flat.get(k, "") for k in key_names}, decision, reason))
+            hits.append((key_vals, decision, reason))
         if "LastEvaluatedKey" not in page:
             break
         scan_kw["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    for key_vals, reason in unclaimed_guards:
+        if key_vals.get("pk", "") in deleted_profile_pks:
+            hits.append((key_vals, "delete", reason))
     if surviving_profile_rows:
         hits = [
             (
                 key_vals,
-                "unknown",
+                "keep",
                 f"Scout commitment guard for lane profile {key_vals['pk'][len('PROFILE#') :]} cannot be deleted "
                 "while other rows remain on that profile partition",
             )
@@ -871,6 +886,24 @@ def _scan_lane_rows(
             for key_vals, decision, reason in hits
         ]
     return hits
+
+
+def _profile_partition_has_other_rows(d: Any, table: str, pk: str) -> bool:
+    query_kw: dict[str, Any] = {
+        "TableName": table,
+        "KeyConditionExpression": "pk = :pk",
+        "ExpressionAttributeValues": {":pk": {"S": pk}},
+        "ConsistentRead": True,
+    }
+    while True:
+        page = d.query(**query_kw)
+        for item in page.get("Items", []):
+            if _strings(item).get("sk") != "COMMITMENT_GUARD":
+                return True
+        last = page.get("LastEvaluatedKey")
+        if not last:
+            return False
+        query_kw["ExclusiveStartKey"] = last
 
 
 def _catalog_metadata_pks(d: Any, catalog_id: str) -> list[str]:
@@ -1029,6 +1062,16 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
             continue
         table = SWEEP_TABLES[label][0]
         try:
+            if label == "unit-campaigns" and key_doc.get("sk") == "COMMITMENT_GUARD":
+                if _profile_partition_has_other_rows(d, table, key_doc.get("pk", "")):
+                    failures += 1
+                    failed_profile_pks.add(key_doc["pk"])
+                    print(
+                        f"  FAILED row   {label:<18} {key}  "
+                        "kept because a strongly consistent check found other rows on this profile partition",
+                        file=out,
+                    )
+                    continue
             if label == "unit-campaigns" and key_doc.get("sk") == "METADATA":
                 _delete_unit_campaign_metadata(d, key_doc, catalog_rows)
             else:
