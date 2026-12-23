@@ -164,7 +164,9 @@ SIGNUP_CALENDAR_FIELD = "showAndSellSignupCalendarData"
 
 
 def _my_scout_custody(event: Dict[str, Any], caller_id: str) -> List[Dict[str, Any]]:
-    profile_id = str(ensure_profile_id(inventory_models.normalize_inventory_id(_query_argument(event, "profileId"), "profileId")))
+    profile_id = str(
+        ensure_profile_id(inventory_models.normalize_inventory_id(_query_argument(event, "profileId"), "profileId"))
+    )
     campaign: Dict[str, Any] = dict(
         unit_campaign_models.load_unit_campaign_or_not_found(_query_argument(event, "unitCampaignId"))
     )
@@ -186,7 +188,9 @@ def _my_scout_custody(event: Dict[str, Any], caller_id: str) -> List[Dict[str, A
 
 
 def _my_scout_custody_scopes(event: Dict[str, Any], caller_id: str) -> List[Dict[str, Any]]:
-    profile_id = str(ensure_profile_id(inventory_models.normalize_inventory_id(_query_argument(event, "profileId"), "profileId")))
+    profile_id = str(
+        ensure_profile_id(inventory_models.normalize_inventory_id(_query_argument(event, "profileId"), "profileId"))
+    )
     try:
         require_profile_access(caller_id, profile_id, "READ")
     except AppError as refused:

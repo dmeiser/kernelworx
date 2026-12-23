@@ -648,7 +648,7 @@ def test_a_scoped_total_change_between_read_and_write_cannot_lose_a_credit(
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
     world["unit_campaigns"].put_item(
         Item=fm.build_total_row(
-            campaign_id="SC#sale-budget",
+            campaign_id="CAMPAIGN#sale-budget",
             profile_id=A_SCOUT,
             unit_campaign_id=CAMPAIGN,
             approved_amount_cents=125,
@@ -683,7 +683,7 @@ def test_a_total_edited_between_read_and_commit_rolls_back_the_whole_approval(
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
     world["unit_campaigns"].put_item(
         Item=fm.build_total_row(
-            campaign_id="SC#sale-budget",
+            campaign_id="CAMPAIGN#sale-budget",
             profile_id=A_SCOUT,
             unit_campaign_id=CAMPAIGN,
             approved_amount_cents=125,
@@ -874,7 +874,7 @@ def test_an_existing_scoped_total_is_updated_in_the_same_transaction(world: Dict
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
     world["unit_campaigns"].put_item(
         Item=fm.build_total_row(
-            campaign_id="SC#sale-budget",
+            campaign_id="CAMPAIGN#sale-budget",
             profile_id=A_SCOUT,
             unit_campaign_id=CAMPAIGN,
             approved_amount_cents=125,

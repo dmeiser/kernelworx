@@ -353,7 +353,7 @@ def _seed_signup(
         event=dict(event),
         slot_id="slot-budget",
         profile_id=profile_id,
-        campaign_id="SC#sale-budget",
+        campaign_id="CAMPAIGN#sale-budget",
         signed_up_by_account_id=AVERY,
         now_iso=ACTIVE_START,
         status=ssm.SIGNUP_ACTIVE,
