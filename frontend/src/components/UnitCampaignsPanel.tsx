@@ -415,10 +415,10 @@ const EditedAttemptAlert: React.FC<{
       data-testid="campaign-attempt-edited"
       action={
         <Stack direction="row" spacing={1}>
-          <Button size="small" disabled={submitting} onClick={onRestore} data-testid="campaign-restore-attempt">
+          <Button size="small" disabled={submitting} onClick={onRestore} type="button" data-testid="campaign-restore-attempt">
             Restore
           </Button>
-          <Button size="small" disabled={newAttemptDisabled} onClick={onNewAttempt} data-testid="campaign-new-attempt">
+          <Button size="small" disabled={newAttemptDisabled} onClick={onNewAttempt} type="button" data-testid="campaign-new-attempt">
             Create as new
           </Button>
         </Stack>

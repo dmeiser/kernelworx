@@ -630,33 +630,24 @@ const NameFormDialog: React.FC<{
       title={copy.title}
       confirmLabel={copy.confirmLabel}
       onCancel={onCancel}
-      onConfirm={() => void submit()}
+      onConfirm={submit}
       error={shownError(localError, formError)}
       onDismissError={() => {
         setLocalError(null);
         onDismissError();
       }}
     >
-      <Box
-        component="form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-        sx={{ pt: 1 }}
-      >
-        <TextField
-          autoFocus
-          fullWidth
-          label="Method name"
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          helperText="Cash, Check, and Other are reserved. A name must be different from every other method on this Unit, ignoring capitalization."
-          inputProps={{ maxLength: 100, 'aria-label': 'Payment method name' }}
-          data-testid="method-name-field"
-          data-method-id={idOfMethod(rowInDialog(dialog))}
-        />
-      </Box>
+      <TextField
+        autoFocus
+        fullWidth
+        label="Method name"
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        helperText="Cash, Check, and Other are reserved. A name must be different from every other method on this Unit, ignoring capitalization."
+        inputProps={{ maxLength: 100, 'aria-label': 'Payment method name' }}
+        data-testid="method-name-field"
+        data-method-id={idOfMethod(rowInDialog(dialog))}
+      />
     </FormDialog>
   );
 };
