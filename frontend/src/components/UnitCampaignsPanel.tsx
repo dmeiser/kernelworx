@@ -85,14 +85,19 @@ export const UnitCampaignsPanel: React.FC<UnitCampaignsPanelProps> = ({ unit }) 
   });
   const applyToggle = useCampaignToggle();
   const rows = completeCampaigns.items;
-  const refetchCampaigns = campaigns.refetch;
+  const refreshCampaignsConn = completeCampaigns.refresh;
+  const refetchCampaignsQuery = campaigns.refetch;
+  const refreshCampaigns = useCallback(
+    () => refreshCampaignsConn(() => refetchCampaignsQuery()),
+    [refreshCampaignsConn, refetchCampaignsQuery],
+  );
 
   const handleCreated = useCallback(
     (campaign: GqlUnitCampaignAdmin) => {
       setCreatedCampaign(campaign);
-      void refreshQuery(refetchCampaigns);
+      void refreshQuery(refreshCampaigns);
     },
-    [refetchCampaigns],
+    [refreshCampaigns],
   );
 
   return (
@@ -144,7 +149,7 @@ export const UnitCampaignsPanel: React.FC<UnitCampaignsPanelProps> = ({ unit }) 
             const current = pendingToggle;
             setPendingToggle(null);
             setActionError(await applyToggle(current));
-            await refreshQuery(campaigns.refetch);
+            await refreshQuery(refreshCampaigns);
           }}
         />
       </Box>

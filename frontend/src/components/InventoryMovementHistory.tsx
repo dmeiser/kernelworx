@@ -26,6 +26,7 @@ import {
   productLabel,
 } from '../lib/inventory';
 import { ConnectionRestNotice } from './ConnectionRestNotice';
+import { refreshQuery } from '../lib/units';
 import { ErrorNote } from './ErrorAlert';
 import { LoadingState } from './LoadingState';
 import { QueryGate } from './QueryGate';
@@ -73,13 +74,13 @@ export const InventoryMovementHistory: React.FC<{
 
   const variables = filterVariables(unitCampaignId, applied);
   const movements = useQuery<GqlGetInventoryMovementsQuery>(GET_INVENTORY_MOVEMENTS, { variables });
-  useTrailRefresh(movements, refreshToken);
   const complete = useCompleteConnection<GqlInventoryMovementFieldsFragment>(movements.data?.inventoryMovements, {
     query: GET_INVENTORY_MOVEMENTS,
     field: 'inventoryMovements',
     limit: page().limit as number,
     variables,
   });
+  useTrailRefresh(movements, complete.refresh, refreshToken);
   const rows = complete.items;
   const names = new Map(products.map((product) => [product.productId, product.productName]));
 
@@ -115,13 +116,17 @@ export const InventoryMovementHistory: React.FC<{
   );
 };
 
-function useTrailRefresh(movements: { refetch: () => unknown }, refreshToken: number): void {
+function useTrailRefresh(
+  movements: { refetch: () => Promise<unknown> },
+  refresh: (refetchFirstPage: () => Promise<unknown>) => Promise<void>,
+  refreshToken: number,
+): void {
   const seen = useRef(0);
   useEffect(() => {
     if (refreshToken === seen.current) return;
     seen.current = refreshToken;
-    void movements.refetch();
-  }, [movements, refreshToken]);
+    void refreshQuery(() => refresh(() => movements.refetch()));
+  }, [movements, refresh, refreshToken]);
 }
 
 const FilterRow: React.FC<{

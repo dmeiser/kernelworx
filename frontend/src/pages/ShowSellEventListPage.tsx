@@ -156,7 +156,7 @@ const EventListBody: React.FC<{ unit: Unit; campaign: UnitCampaign }> = ({ unit,
         pending={pending}
         context={context}
         onClose={() => setPending(null)}
-        onRefresh={() => eventsQuery.refetch()}
+        onRefresh={() => events.refresh(() => eventsQuery.refetch())}
         onCancelled={setCancelled}
         liveEvent={(target) => events.items.find((item) => item.showAndSellId === target) ?? null}
       />

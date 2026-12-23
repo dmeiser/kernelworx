@@ -1,4 +1,6 @@
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { useMemo } from 'react';
@@ -487,5 +489,97 @@ describe('useCompleteConnection', () => {
     );
     await waitFor(() => expect(screen.getByTestId('identity-tick').textContent).toBe('5'));
     expect(observedItems[observedItems.length - 1]).toBe(emptyItems);
+  });
+
+  it('routes every mutating consumer refresh through complete.refresh(() => query.refetch())', () => {
+    const consumers: readonly { file: string; required: readonly string[]; forbidden: readonly RegExp[] }[] = [
+      {
+        file: 'src/pages/UnitsPage.tsx',
+        required: ['completeUnits.refresh(() => unitList.refetch())'],
+        forbidden: [/onRedeemed=\{unitList\.refetch\}/, /onCreated=\{unitList\.refetch\}/],
+      },
+      {
+        file: 'src/components/UnitAccessPanel.tsx',
+        required: [
+          'refreshAdminsConn(() => refetchAdminsQuery())',
+          'refreshInvitesConn(() => refetchInvitesQuery())',
+        ],
+        forbidden: [/refetchAdmins:\s*admins\.refetch/, /refetchInvites:\s*invites\.refetch/],
+      },
+      {
+        file: 'src/components/UnitCampaignsPanel.tsx',
+        required: ['refreshCampaignsConn(() => refetchCampaignsQuery())'],
+        forbidden: [/refreshQuery\((?:campaigns\.refetch|refetchCampaigns)\)/],
+      },
+      {
+        file: 'src/components/UnitRosterPanel.tsx',
+        required: ['completeRoster.refresh(() => roster.refetch())'],
+        forbidden: [/refreshQuery\(roster\.refetch\)/],
+      },
+      {
+        file: 'src/components/ScoutCustodyPanel.tsx',
+        required: [
+          'completeBalances.refresh(() => balances.refetch())',
+          'completePositions.refresh(() => positions.refetch())',
+        ],
+        forbidden: [/useCustodyWrites\([^)]*(?:balances|positions)\.refetch/],
+      },
+      {
+        file: 'src/components/OrderFulfillmentPanel.tsx',
+        required: ['completeAdmin.refresh(() => admin.refetch())'],
+        forbidden: [/await\s+admin\.refetch\(\)/],
+      },
+      {
+        file: 'src/components/showSell/AllocationEditor.tsx',
+        required: ['campaignAllocations.refresh(() => allocations.refetch())'],
+        forbidden: [/refreshQuery\(\(\) => allocations\.refetch\(\)\)/],
+      },
+      {
+        file: 'src/components/showSell/SignupWorkBoard.tsx',
+        required: ['allSignups.refresh(() => signups.refetch())'],
+        forbidden: [/Promise\.all\(\[signups\.refetch\(\)/],
+      },
+      {
+        file: 'src/components/showSell/SalesDesk.tsx',
+        required: [
+          'allSales.refresh(() => sales.refetch())',
+          'allObligations.refresh(() => obligations.refetch())',
+        ],
+        forbidden: [/await\s+sales\.refetch\(\)/, /await\s+obligations\.refetch\(\)/],
+      },
+      {
+        file: 'src/components/showSell/FinalizationPanel.tsx',
+        required: ['refresh(() => refetch())'],
+        forbidden: [/void\s+refetch\(\)/],
+      },
+      {
+        file: 'src/pages/ShowSellEventListPage.tsx',
+        required: ['events.refresh(() => eventsQuery.refetch())'],
+        forbidden: [/onRefresh=\{\(\) => eventsQuery\.refetch\(\)\}/],
+      },
+      {
+        file: 'src/pages/ShowSellOpportunitiesPage.tsx',
+        required: [
+          'allOpportunities.refresh(() => opportunities.refetch())',
+          'allCommitments.refresh(() => commitments.refetch())',
+        ],
+        forbidden: [/refreshQuery\(opportunities\.refetch\)/, /refreshQuery\(commitments\.refetch\)/],
+      },
+      {
+        file: 'src/components/InventoryMovementHistory.tsx',
+        required: ['refresh(() => movements.refetch())'],
+        forbidden: [/void\s+movements\.refetch\(\)/],
+      },
+    ];
+
+    for (const { file, required, forbidden } of consumers) {
+      const source = readFileSync(resolve(process.cwd(), file), 'utf8');
+      for (const snippet of required) {
+        expect(source, `${file} must route refresh through ${snippet}`).toContain(snippet);
+      }
+      for (const pattern of forbidden) {
+        expect(source, `${file} must not call raw refetch (${pattern})`).not.toMatch(pattern);
+      }
+    }
   });
 });

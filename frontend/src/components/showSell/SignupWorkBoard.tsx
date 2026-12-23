@@ -139,7 +139,7 @@ export const SignupWorkBoard: React.FC<{
       return;
     }
     await refreshQuery(async () => {
-      await Promise.all([signups.refetch(), onChanged()]);
+      await Promise.all([allSignups.refresh(() => signups.refetch()), onChanged()]);
     });
   };
 

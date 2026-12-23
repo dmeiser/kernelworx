@@ -127,7 +127,7 @@ export const AllocationEditor: React.FC<{
       setError(describeShowAndSellFailure(mutationError, 'Could not save the stock assigned to this event.'));
     }
     await refreshQuery(onChanged);
-    await refreshQuery(() => allocations.refetch());
+    await refreshQuery(() => campaignAllocations.refresh(() => allocations.refetch()));
   };
 
   const dirty = hasAllocationChanges(held, mergeDrafts(rows, held, drafts));

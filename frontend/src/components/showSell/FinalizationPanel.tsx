@@ -119,20 +119,21 @@ function usePreview(event: Event, open: boolean) {
 function useVersionHistory(showAndSellId: string, revision: number) {
   const variables = historyVariables(showAndSellId);
   const query = useQuery<GqlListShowAndSellFinalizationsQuery>(LIST_SHOW_AND_SELL_FINALIZATIONS, { variables });
-  const refetch = query.refetch;
-  const seen = React.useRef(revision);
-  React.useEffect(() => {
-    if (seen.current !== revision) {
-      seen.current = revision;
-      void refetch();
-    }
-  }, [revision, refetch]);
   const rest = useCompleteConnection<Version>(query.data?.showAndSellFinalizations, {
     query: LIST_SHOW_AND_SELL_FINALIZATIONS,
     field: 'showAndSellFinalizations',
     limit: SHOW_AND_SELL_PAGE_SIZE,
     variables,
   });
+  const refetch = query.refetch;
+  const refresh = rest.refresh;
+  const seen = React.useRef(revision);
+  React.useEffect(() => {
+    if (seen.current !== revision) {
+      seen.current = revision;
+      void refreshQuery(() => refresh(() => refetch()));
+    }
+  }, [revision, refetch, refresh]);
   return { query, rest };
 }
 
