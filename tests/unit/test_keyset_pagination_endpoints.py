@@ -690,7 +690,8 @@ def test_unfiltered_credit_handlers_use_native_paged_gsi_helpers() -> None:
     assert result["pageInfo"]["hasNextPage"] is True
     assert result["pageInfo"]["endCursor"]
     assert paged.call_args.args == ("camp-1", None)
-    assert paged.call_args.kwargs["allowed_statuses"] == ("APPROVED", "SUSPENDED")
+    assert paged.call_args.kwargs["allowed_statuses"] == sorted(show_and_sell_finalization_models.ALLOCATION_STATUSES)
+    assert paged.call_args.kwargs["authoritative_status"] is True
 
     with (
         patch.object(show_and_sell_finalization_reads, "_credit_admin_guard", return_value={"unitCampaignId": "uc-1"}),
@@ -1183,3 +1184,113 @@ def test_unit_campaign_credit_allocations_preserves_authoritative_status_during_
             is False
         )
         assert [row["profileId"] for row in matched_without_cursors] == ["p1"]
+
+
+def test_scout_campaign_credit_allocations_preserves_authoritative_status_during_gsi_lag() -> None:
+    from src.handlers import participant_data
+    from src.utils.pagination import decode_string_cursor
+
+    query_calls: list[dict[str, object]] = []
+    fake_table = MagicMock(table_name="show-and-sells")
+
+    # p1 transitioned SUSPENDED -> APPROVED on the base table while its GSI entry still carries SUSPENDED.
+    # p3 transitioned SUSPENDED -> SUPERSEDED and must never be returned to participants.
+    gsi_items = [
+        {"showAndSellId": "e1", "finalizationId": "f1", "profileId": "p1", "status": "SUSPENDED"},
+        {"showAndSellId": "e1", "finalizationId": "f1", "profileId": "p3", "status": "SUSPENDED"},
+        {"showAndSellId": "e1", "finalizationId": "f1", "profileId": "p2", "status": "SUSPENDED"},
+    ]
+
+    def fake_query(**kwargs: object) -> dict[str, object]:
+        query_calls.append(dict(kwargs))
+        values = kwargs.get("ExpressionAttributeValues")
+        status_key = values.get(":status") if isinstance(values, dict) else None
+        items = [item for item in gsi_items if item["status"] == status_key]
+        start_key = kwargs.get("ExclusiveStartKey")
+        if isinstance(start_key, dict):
+            target_profile = str(start_key["sk"]).rsplit("#", 1)[-1]
+            idx = next((i for i, item in enumerate(items) if item["profileId"] == target_profile), -1)
+            items = items[idx + 1 :]
+        return {"Items": items}
+
+    base_rows = {
+        "CREDIT#f1#p1": "APPROVED",
+        "CREDIT#f1#p2": "SUSPENDED",
+        "CREDIT#f1#p3": "SUPERSEDED",
+    }
+
+    def fake_batch_get(_table_name: str, keys: list[dict[str, str]], on_item: object, **_kw: object) -> None:
+        assert callable(on_item)
+        for key in keys:
+            on_item(
+                {
+                    "pk": key["pk"],
+                    "sk": key["sk"],
+                    "entityType": show_and_sell_finalization_models.CREDIT_ENTITY_TYPE,
+                    "status": base_rows[key["sk"]],
+                    "showAndSellId": "e1",
+                    "finalizationId": "f1",
+                    "unitCampaignId": "uc-1",
+                    "campaignId": "camp-1",
+                    "profileId": key["sk"].rsplit("#", 1)[-1],
+                    "allocationId": f"alloc-{key['sk']}",
+                    "actualMinutes": 60,
+                    "baseAmountCents": 1000,
+                    "roundingCreditCents": 0,
+                    "amountCents": 1000,
+                    "createdAt": "2026-01-01T00:00:00Z",
+                    "updatedAt": "2026-01-01T00:00:00Z",
+                }
+            )
+
+    fake_table.query.side_effect = fake_query
+    with (
+        patch.object(
+            participant_data, "scout_campaign_read_scope", return_value=("camp-1", "uc-1", {"p1", "p2", "p3"})
+        ),
+        patch.object(participant_data, "_credit_event_version", return_value=1),
+        patch.object(show_and_sell_finalization_models, "tables", MagicMock(show_and_sells=fake_table)),
+        patch.object(show_and_sell_finalization_models, "batch_get_chunked", side_effect=fake_batch_get),
+    ):
+        # creditState=APPROVED still finds p1 despite lagging SUSPENDED GSI entry.
+        filtered = participant_data._scout_campaign_credit_allocations(
+            {
+                "arguments": {
+                    "campaignId": "camp-1",
+                    "unitCampaignId": "uc-1",
+                    "creditState": "APPROVED",
+                    "page": {"limit": 1},
+                }
+            },
+            "acct-1",
+        )
+        assert [row["profileId"] for row in filtered["items"]] == ["p1"]
+        assert filtered["items"][0]["creditState"] == "APPROVED"
+        assert filtered["pageInfo"]["hasNextPage"] is False
+
+        # Unfiltered page 1 returns p1 (base APPROVED), emits GSI cursor status SUSPENDED.
+        page1 = participant_data._scout_campaign_credit_allocations(
+            {"arguments": {"campaignId": "camp-1", "unitCampaignId": "uc-1", "page": {"limit": 1}}}, "acct-1"
+        )
+        assert [row["profileId"] for row in page1["items"]] == ["p1"]
+        assert page1["items"][0]["creditState"] == "APPROVED"
+        assert page1["pageInfo"]["hasNextPage"] is True
+        cursor = page1["pageInfo"]["endCursor"]
+        assert cursor
+        decoded_scope = participant_data.cursor_scope("scoutCampaignCreditAllocations#camp-1#uc-1#")
+        assert decode_string_cursor(decoded_scope, cursor, expected_count=3) == [
+            "SHOW_AND_SELL#e1",
+            "CREDIT#f1#p1",
+            "SUSPENDED",
+        ]
+
+        # Page 2 resumes in SUSPENDED, hides p3 (base SUPERSEDED), and returns p2.
+        query_calls.clear()
+        page2 = participant_data._scout_campaign_credit_allocations(
+            {"arguments": {"campaignId": "camp-1", "unitCampaignId": "uc-1", "page": {"limit": 1, "cursor": cursor}}},
+            "acct-1",
+        )
+        assert [row["profileId"] for row in page2["items"]] == ["p2"]
+        assert page2["items"][0]["creditState"] == "SUSPENDED"
+        assert page2["pageInfo"]["hasNextPage"] is False
+        assert query_calls[0]["ExclusiveStartKey"]["status"] == "SUSPENDED"

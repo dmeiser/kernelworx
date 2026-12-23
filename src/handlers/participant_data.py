@@ -177,26 +177,35 @@ def _scout_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) ->
     page_arg = _uc.page_argument(event)
     limit = parse_page_limit(page_arg)
     boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=3)
+    next_cursor: List[str] = []
+    # Walk all status partitions and filter on the ConsistentRead base row status
+    # so GSI propagation lag never hides or drops a Scout's credit after reopen or
+    # re-finalization; cursor_out carries the GSI entry key so resume never rewinds.
     paged_rows, has_more = show_and_sell_finalization_models.campaign_credit_rows_page(
         campaign_id,
-        status,
+        None,
         limit=limit,
         cursor_pk=boundary[0] if boundary else None,
         cursor_sk=boundary[1] if boundary else None,
         cursor_status=boundary[2] if boundary else None,
-        allowed_statuses=None if status is not None else _PARTICIPANT_CREDIT_STATES,
-        row_filter=lambda row: bool(_credit_rows_in_scope([row], unit_campaign_id, profiles)),
+        allowed_statuses=sorted(show_and_sell_finalization_models.ALLOCATION_STATUSES),
+        row_filter=lambda row: _scout_credit_row_matches(row, unit_campaign_id, profiles, status),
+        authoritative_status=True,
+        cursor_out=next_cursor,
     )
     page = dict(
         keyset_page_response(
             paged_rows,
             has_more=has_more,
             scope=scope,
-            boundary_of=lambda row: [
-                str(row["pk"]),
-                str(row["sk"]),
-                str(row[show_and_sell_finalization_models.STATUS_ATTRIBUTE]),
-            ],
+            boundary_of=lambda row: (
+                next_cursor
+                or [
+                    str(row["pk"]),
+                    str(row["sk"]),
+                    str(row[show_and_sell_finalization_models.STATUS_ATTRIBUTE]),
+                ]
+            ),
         )
     )
     versions: Dict[Tuple[str, str], int] = {}
@@ -441,10 +450,12 @@ def _credit_state_argument(event: Dict[str, Any]) -> Optional[str]:
     return state
 
 
-def _credit_rows_in_scope(
-    rows: List[Dict[str, Any]], unit_campaign_id: Optional[str], profiles: Optional[set[str]]
-) -> List[Dict[str, Any]]:
-    return [row for row in rows if _credit_row_in_scope(row, unit_campaign_id, profiles)]
+def _scout_credit_row_matches(
+    row: Dict[str, Any], unit_campaign_id: Optional[str], profiles: Optional[set[str]], status: Optional[str]
+) -> bool:
+    if not _credit_row_in_scope(row, unit_campaign_id, profiles):
+        return False
+    return status is None or str(row.get(show_and_sell_finalization_models.STATUS_ATTRIBUTE) or "") == status
 
 
 def _credit_row_in_scope(row: Dict[str, Any], unit_campaign_id: Optional[str], profiles: Optional[set[str]]) -> bool:

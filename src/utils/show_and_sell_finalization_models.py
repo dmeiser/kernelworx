@@ -1681,6 +1681,8 @@ def campaign_credit_rows_page(
     cursor_status: Optional[str] = None,
     allowed_statuses: Optional[Sequence[str]] = None,
     row_filter: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    authoritative_status: bool = False,
+    cursor_out: Optional[List[str]] = None,
 ) -> tuple[List[Dict[str, Any]], bool]:
     return _scoped_credit_rows_page(
         CREDIT_CAMPAIGN_INDEX,
@@ -1693,6 +1695,8 @@ def campaign_credit_rows_page(
         cursor_status=cursor_status,
         allowed_statuses=allowed_statuses,
         row_filter=row_filter,
+        authoritative_status=authoritative_status,
+        cursor_out=cursor_out,
     )
 
 
