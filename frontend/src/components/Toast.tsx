@@ -23,7 +23,7 @@ const INITIAL_TOAST_STATE: ToastState = {
 };
 
 const isReloadRequiredError = (err: GraphQLErrorEvent): boolean =>
-  Boolean(err.reloadRequired) || isSchemaValidationError(err.message);
+  Boolean(err.reloadRequired) || isSchemaValidationError(err.message, err.errorCode);
 
 const nextToastState = (prev: ToastState, err: GraphQLErrorEvent): ToastState => {
   if (isReloadRequiredError(err)) {

@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { act } from 'react';
 import userEvent from '@testing-library/user-event';
-import { CombinedGraphQLErrors } from '@apollo/client/errors';
+import { CombinedGraphQLErrors, ServerError } from '@apollo/client/errors';
 import { handleApolloError } from '../src/lib/apollo';
 import { Toast } from '../src/components/Toast';
 
@@ -276,5 +276,34 @@ describe('Toast', () => {
 
     expect(await screen.findByText('After close error')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /reload page/i })).not.toBeInTheDocument();
+  });
+
+  it('shows the reload prompt for an HTTP 400 ServerError carrying an AppSync FieldUndefined body', async () => {
+    render(<Toast />);
+
+    const bodyText = JSON.stringify({
+      errors: [
+        {
+          message:
+            "Validation error of type FieldUndefined: Field 'getUnitReport' in type 'Query' is undefined @ 'getUnitReport'",
+        },
+      ],
+    });
+    const error = new ServerError('Response not successful: Received status code 400', {
+      response: new Response(bodyText, { status: 400, headers: { 'content-type': 'application/json' } }),
+      bodyText,
+    });
+
+    act(() => {
+      handleApolloError({
+        error,
+        operation: { operationName: 'GetUnitReport' },
+      } as never);
+    });
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.className).toContain('MuiAlert-standardWarning');
+    expect(screen.getByText(/app has been updated/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /reload page/i })).toBeInTheDocument();
   });
 });
