@@ -189,7 +189,7 @@ def marker_ttl_epoch(now_epoch: Optional[int] = None) -> int:
 _EXPRESSION_ALIAS_PATTERN = re.compile(r"#[A-Za-z0-9_]+")
 
 
-def wire_value(value: Any) -> dict[str, Any]:
+def _wire_scalar(value: Any) -> Optional[dict[str, Any]]:
     if isinstance(value, bool):
         return {"BOOL": value}
     if isinstance(value, (int, Decimal)):
@@ -198,6 +198,13 @@ def wire_value(value: Any) -> dict[str, Any]:
         return {"N": repr(value)}
     if value is None:
         return {"NULL": True}
+    return None
+
+
+def wire_value(value: Any) -> dict[str, Any]:
+    scalar = _wire_scalar(value)
+    if scalar is not None:
+        return scalar
     if isinstance(value, (set, frozenset)):
         return {"SS": sorted(str(member) for member in value)}
     if isinstance(value, (list, tuple)):
