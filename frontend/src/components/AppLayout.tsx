@@ -400,6 +400,7 @@ type ApolloClient = ReturnType<typeof useApolloClient>;
 
 type JoinRestState = {
   profileId: string;
+  nextToken: string | null;
   campaigns: CampaignJoin[];
   loading: boolean;
   failed: boolean;
@@ -450,8 +451,11 @@ function observerCampaigns(
   profileId: string,
 ): { campaigns: readonly CampaignJoin[] | null; loadingRest: boolean; failedRest: boolean } {
   const firstCampaigns = incomingCampaignsOf(data);
-  if (!nextTokenOf(data)) return { campaigns: firstCampaigns, loadingRest: false, failedRest: false };
-  if (rest.profileId !== profileId) return { campaigns: firstCampaigns, loadingRest: true, failedRest: false };
+  const nextToken = nextTokenOf(data);
+  if (!nextToken) return { campaigns: firstCampaigns, loadingRest: false, failedRest: false };
+  if (rest.profileId !== profileId || rest.nextToken !== nextToken) {
+    return { campaigns: firstCampaigns, loadingRest: true, failedRest: false };
+  }
   return { campaigns: restCampaigns(rest, firstCampaigns), loadingRest: rest.loading, failedRest: rest.failed };
 }
 
@@ -465,18 +469,18 @@ const ProfileJoinObserver: React.FC<{
   });
   const firstCampaigns = React.useMemo(() => incomingCampaignsOf(data) ?? [], [data]);
   const nextToken = data?.listCampaignsByProfile?.nextToken ?? null;
-  const [rest, setRest] = React.useState<JoinRestState>({ profileId, campaigns: [], loading: false, failed: false });
+  const [rest, setRest] = React.useState<JoinRestState>({ profileId, nextToken: null, campaigns: [], loading: false, failed: false });
   React.useEffect(() => {
     if (!nextToken) return undefined;
     const controller = new AbortController();
     let active = true;
-    setRest({ profileId, campaigns: [], loading: true, failed: false });
+    setRest({ profileId, nextToken, campaigns: [], loading: true, failed: false });
     void drainObserverJoins(client, profileId, firstCampaigns, nextToken, controller.signal)
       .then((campaigns) => {
-        if (active) setRest({ profileId, campaigns, loading: false, failed: false });
+        if (active) setRest({ profileId, nextToken, campaigns, loading: false, failed: false });
       })
       .catch(() => {
-        if (active) setRest({ profileId, campaigns: [], loading: false, failed: true });
+        if (active) setRest({ profileId, nextToken, campaigns: [], loading: false, failed: true });
       });
     return () => {
       active = false;
@@ -591,7 +595,7 @@ function singleProfileReportPath(
   unitCampaignId: string | null,
 ): string | null {
   if (needsUnscopedReport(joinable, entry)) return scoutReportPath({ profileId });
-  if (!entry || (entry.loading && !entry.campaigns)) return null;
+  if (!entry || entry.loading) return null;
   return scoutReportPath({ unitCampaignId, profileId });
 }
 
