@@ -89,6 +89,9 @@ describe('UnitAccessPanel', () => {
 
     expect(document.querySelector('.MuiSelect-select')).toBeNull();
     expect(screen.queryByText(/READ|WRITE|view only|read only/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText('All Unit admins have the same access to settings, invites, roster, and campaigns.'),
+    ).toBeInTheDocument();
   });
 
   it('preserves mutation callback identities across unrelated re-renders', async () => {

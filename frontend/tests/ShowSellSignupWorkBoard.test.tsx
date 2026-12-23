@@ -273,7 +273,9 @@ describe('SignupWorkBoard', () => {
     expect(screen.getByTestId(`work-minutes-${workRowKey('SLOT#midday', BLAKE)}`)).toHaveValue('60');
     expect(screen.getByTestId(`signup-scout-${workRowKey('SLOT#first', DANA)}`)).toHaveTextContent(DANA);
 
-    expect(screen.getByTestId('work-preview-empty')).toBeInTheDocument();
+    expect(screen.getByTestId('work-preview-empty')).toHaveTextContent(
+      'Pending work totals appear after worked time is saved. Finalizing the event approves Scout credit.',
+    );
   });
 
   it('SLOT-05 (SS-SM-06 step 9): 75 in the 90-minute slot and 115 in the 120-minute slot are exactly two work rows, with the server’s preview', async () => {
@@ -400,7 +402,9 @@ describe('SignupWorkBoard', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(screen.getByTestId(`signup-row-${workRowKey('SLOT#first', AVERY)}`)).toBeInTheDocument();
     expect(screen.getByTestId('work-saved-count')).toHaveTextContent('1 work row saved.');
-    expect(screen.getByTestId('work-preview-empty')).toBeInTheDocument();
+    expect(screen.getByTestId('work-preview-empty')).toHaveTextContent(
+      'Pending work totals appear after worked time is saved. Finalizing the event approves Scout credit.',
+    );
   });
 
   it('§3.5.4 (QA on dev at 357230d): a saved confirmation shows in the row it changed, not only in the preview', async () => {

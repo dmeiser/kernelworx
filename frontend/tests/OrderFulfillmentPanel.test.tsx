@@ -332,7 +332,9 @@ describe('OrderFulfillmentPanel', () => {
 
     await chooseCampaign(user);
     expect(screen.getByTestId('record-custody-sale')).toBeDisabled();
-    expect(screen.getByTestId('catalog-mismatch-note')).toHaveTextContent('different catalog');
+    expect(screen.getByTestId('catalog-mismatch-note')).toHaveTextContent(
+      "This Scout Campaign uses a different catalog than this campaign's stock, so sales recorded here cannot draw from it. The Scout's campaign must use this campaign's catalog to fulfill from this stock.",
+    );
   });
 
   it('offers the sale when the roster cannot answer the Scout Campaign catalog', async () => {

@@ -90,7 +90,7 @@ const ORDER_NOTE =
   'A door-to-door sale consumes the stock this Scout is holding first. What it cannot consume is not an error: it stays unfulfilled on the line until Kernel stock or a direct Council supply covers it.';
 
 const CATALOG_MISMATCH_NOTE =
-  "This Scout Campaign sells from a different catalog than the stock this campaign holds. An individual sale is priced in the Scout Campaign's own catalog, and product identity belongs to one catalog - nothing maps it into another - so a sale recorded here could not draw on this campaign's stock. The Scout's campaign has to sell from this campaign's catalog.";
+  "This Scout Campaign uses a different catalog than this campaign's stock, so sales recorded here cannot draw from it. The Scout's campaign must use this campaign's catalog to fulfill from this stock.";
 
 export const OrderFulfillmentPanel: React.FC<{ unitCampaignId: string }> = ({ unitCampaignId }) => {
   const roster = useQuery<GqlListUnitCampaignRosterQuery>(LIST_UNIT_CAMPAIGN_ROSTER, {

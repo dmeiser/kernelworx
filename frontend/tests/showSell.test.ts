@@ -148,9 +148,9 @@ describe('interval parsing', () => {
 
   it('refuses an end that is not after the start', () => {
     const same = parseInterval(wall('2026-03-14', '09:00'), wall('2026-03-14', '09:00'), ZONE);
-    expect(same.error).toContain('The end must be after the start');
+    expect(same.error).toBe('The end must be after the start.');
     const backwards = parseInterval(wall('2026-03-14', '12:00'), wall('2026-03-14', '09:00'), ZONE);
-    expect(backwards.error).toContain('The end must be after the start');
+    expect(backwards.error).toBe('The end must be after the start.');
   });
 
   it('accepts an instant the server already stored, so an unedited row can be saved', () => {

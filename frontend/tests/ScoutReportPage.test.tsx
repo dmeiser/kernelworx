@@ -641,6 +641,8 @@ describe('ScoutReportPage', () => {
     ];
     const first = renderAt(ALL_SCOPES_URL, identities);
     const picker = await first.findByTestId('scout-report-picker');
+    expect(within(picker).getByText(/their sales, credit, and stock/)).toBeInTheDocument();
+    expect(within(picker).queryByText(/its sales/i)).not.toBeInTheDocument();
     expect(within(picker).getByText(/Ana Scout/)).toBeInTheDocument();
     expect(within(picker).getByText(/Bo Scout/)).toBeInTheDocument();
     expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
