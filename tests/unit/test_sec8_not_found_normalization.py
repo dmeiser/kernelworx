@@ -245,9 +245,7 @@ def test_my_scout_custody_normalizes_profile_forbidden_to_campaign_not_found(
         ),
     )
     with pytest.raises(AppError) as anon_exc:
-        participant_data._my_scout_custody(
-            _event({"unitCampaignId": "SUC#other", "profileId": "profile-1"}), ""
-        )
+        participant_data._my_scout_custody(_event({"unitCampaignId": "SUC#other", "profileId": "profile-1"}), "")
     assert anon_exc.value.error_code == ErrorCode.UNAUTHORIZED
 
 
@@ -363,9 +361,7 @@ def test_participant_reads_normalize_profile_not_found(monkeypatch: pytest.Monke
         lambda _c, _p, _perm: (_ for _ in ()).throw(AppError(ErrorCode.NOT_FOUND, "Profile bogus not found")),
     )
     with pytest.raises(AppError) as custody_exc:
-        participant_data._my_scout_custody(
-            _event({"unitCampaignId": "SUC#other", "profileId": "bogus"}), "caller-1"
-        )
+        participant_data._my_scout_custody(_event({"unitCampaignId": "SUC#other", "profileId": "bogus"}), "caller-1")
     assert custody_exc.value.error_code == ErrorCode.NOT_FOUND
     assert custody_exc.value.message == "Unit Campaign not found"
 
@@ -407,6 +403,7 @@ def test_opportunities_normalizes_eligible_scope_forbidden(monkeypatch: pytest.M
         "load_unit_campaign_or_not_found",
         lambda _cid: {"unitCampaignId": "SUC#other", "unitId": "unit-other"},
     )
+
     def denied(_caller: str, _cid: str) -> list:
         raise AppError(ErrorCode.FORBIDDEN, "You do not have READ access to profiles x")
 

@@ -105,9 +105,7 @@ class TestFormerRoleWriteAndPresignDenied:
         assert "lambda_account_reporting_s3" not in docs
 
         policies_by_role = _role_policy_names(doc)
-        account_reporting_policies = policies_by_role.get(
-            "${aws_iam_role.lambda_account_reporting_execution.id}", []
-        )
+        account_reporting_policies = policies_by_role.get("${aws_iam_role.lambda_account_reporting_execution.id}", [])
         assert "lambda_account_reporting_s3" not in account_reporting_policies
 
         for label, attrs in resources(doc, "aws_iam_role_policy"):
@@ -120,9 +118,9 @@ class TestFormerRoleWriteAndPresignDenied:
                 for stmt in policy_doc.get("statement", []):
                     stmt_block = block(stmt)
                     actions = stmt_block.get("actions", [])
-                    assert not any(
-                        str(a).startswith("s3:") for a in actions
-                    ), f"former reporting role policy {label} still grants S3 actions: {actions}"
+                    assert not any(str(a).startswith("s3:") for a in actions), (
+                        f"former reporting role policy {label} still grants S3 actions: {actions}"
+                    )
 
     def test_retired_report_policy_has_no_recovery_import(self) -> None:
         recovery = (REPO_ROOT / "scripts" / "ephemeral-recover-common.sh").read_text(encoding="utf-8")
@@ -144,12 +142,12 @@ class TestSharedRoleScopePreserved:
     def test_shared_roles_remain_wired_to_non_report_functions(self) -> None:
         for env_name, env_path in ENV_MAINS.items():
             role_arns = _env_domain_role_arns(env_path)
-            assert (
-                role_arns["list-catalogs-in-use"] == "${module.iam.lambda_account_reporting_execution_role_arn}"
-            ), f"{env_name}: list-catalogs-in-use lost its shared role"
-            assert (
-                role_arns["delete-campaign-orders"] == "${module.iam.lambda_campaign_execution_role_arn}"
-            ), f"{env_name}: delete-campaign-orders lost its shared role"
+            assert role_arns["list-catalogs-in-use"] == "${module.iam.lambda_account_reporting_execution_role_arn}", (
+                f"{env_name}: list-catalogs-in-use lost its shared role"
+            )
+            assert role_arns["delete-campaign-orders"] == "${module.iam.lambda_campaign_execution_role_arn}", (
+                f"{env_name}: delete-campaign-orders lost its shared role"
+            )
 
     def test_account_reporting_dynamodb_and_profile_cleanup_s3_remain_scoped(self) -> None:
         doc = load_hcl(IAM_MODULE)
@@ -176,9 +174,9 @@ class TestQrRegression:
         for env_name, env_path in ENV_MAINS.items():
             role_arns = _env_domain_role_arns(env_path)
             for fn in _QR_FUNCTIONS:
-                assert (
-                    role_arns[fn] == "${module.iam.lambda_payment_execution_role_arn}"
-                ), f"{env_name}: QR function {fn} lost its payment execution role"
+                assert role_arns[fn] == "${module.iam.lambda_payment_execution_role_arn}", (
+                    f"{env_name}: QR function {fn} lost its payment execution role"
+                )
 
     def test_qr_presigned_download_still_works(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mock_s3 = MagicMock()

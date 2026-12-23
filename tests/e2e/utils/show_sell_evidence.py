@@ -33,13 +33,13 @@ _JSON_HEADER_KV = re.compile(
     re.IGNORECASE,
 )
 _HTTP_HEADER_LINE = re.compile(
-    rb'(?im)^((?:proxy-)?authorization\s*:\s*)([^\r\n]+)(?=\r?$)',
+    rb"(?im)^((?:proxy-)?authorization\s*:\s*)([^\r\n]+)(?=\r?$)",
 )
 _ESCAPED_HTTP_HEADER = re.compile(
     rb'(?i)((?:\\r\\n|\\n|")((?:proxy-)?authorization\s*:\s*))([^\\"\r\n]+)',
 )
 _BEARER_TOKEN = re.compile(
-    rb'(?i)\bbearer\s+([A-Za-z0-9._~+/=*-]+)',
+    rb"(?i)\bbearer\s+([A-Za-z0-9._~+/=*-]+)",
 )
 _ALREADY_REDACTED = frozenset({b"", b"REDACTED", b"Bearer REDACTED", b"bearer REDACTED"})
 
@@ -123,7 +123,7 @@ def _strip_screencast_events(blob: bytes) -> tuple[bytes, set[str], int]:
             continue
         try:
             event = json.loads(stripped)
-        except (ValueError, UnicodeDecodeError):
+        except ValueError, UnicodeDecodeError:
             kept_lines.append(line)
             continue
         if isinstance(event, dict) and event.get("type") in _SCREENCAST_EVENT_TYPES:
