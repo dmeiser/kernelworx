@@ -204,12 +204,10 @@ export const SalesDesk: React.FC<{
 
   const products = useMemo(() => productsOf(catalog.data), [catalog.data]);
   const options = useMemo(() => paymentMethodOptions(methods.data?.unitPaymentMethods ?? []), [methods.data]);
-  const [form, setForm] = useState<FormState>(() => emptyForm(event, timezone));
   const [correctionSale, setCorrectionSale] = useState<Sale | null>(null);
   const [voidSale, setVoidSale] = useState<Sale | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notices, setNotices] = useState<string[]>([]);
-  const intent = useRef(createWriteIntent());
   const [createSale, { loading: creating }] = useMutation<GqlCreateShowAndSellSaleMutation>(CREATE_SHOW_AND_SELL_SALE);
 
   const editable = acceptsSaleEntry(event.status);
@@ -218,19 +216,15 @@ export const SalesDesk: React.FC<{
   const openCreate = () => {
     setCorrectionSale(null);
     setVoidSale(null);
-    setForm(emptyForm(event, timezone));
     setError(null);
     setNotices([]);
-    intent.current = createWriteIntent();
   };
 
   const reset = () => {
     setCorrectionSale(null);
     setVoidSale(null);
-    setForm(emptyForm(event, timezone));
     setError(null);
     setNotices([]);
-    intent.current = createWriteIntent();
   };
 
   const retrySales = () => {
@@ -248,46 +242,18 @@ export const SalesDesk: React.FC<{
     await obligations.refetch();
   };
 
-  const submitSale = async (body: Record<string, unknown>) => {
+  const submitSale = async (body: Record<string, unknown>, onSuccess: () => void) => {
     try {
       const result = await createSale({ variables: { input: body } });
       setNotices(noticesOf(result.data?.createShowAndSellSale?.warnings));
-      setForm(emptyForm(event, timezone));
+      onSuccess();
       setError(null);
-      intent.current = createWriteIntent();
       await refreshQuery(onChanged);
       await refetchDesk();
     } catch (mutationError) {
       setError(describeShowAndSellFailure(mutationError, 'Could not save the sale.'));
       if (isStaleVersionError(mutationError)) await refreshQuery(onChanged);
     }
-  };
-
-  const submitCreate = async () => {
-    const saleInstant = zonedWallClockToUtc(form.saleAt, timezone);
-    const plan = salePlan(form.rows.map(rowToDraft), products);
-    const windowError = saleAtWindowError(saleInstant, event);
-    const method = options.find((option) => option.value === form.paymentMethod);
-    const otherDetails = form.otherDetails.trim();
-    const buyerError = weOweLineError(plan.lines, form.buyerName, event.weOweEnabled);
-    const validationError = entryError(plan, windowError, method, otherDetails, buyerError);
-    /* v8 ignore start -- the button is disabled by this same sentence; the write-side check is what
-       keeps a body the screen never approved from being sent if the click ever reaches here */
-    if (validationError !== null) {
-      setError(validationError);
-      return;
-    }
-    /* v8 ignore stop */
-    const body = createBody(
-      plan,
-      event,
-      form,
-      method as PaymentMethodOption,
-      saleInstant as Date,
-      otherDetails,
-      intent.current,
-    );
-    await submitSale(body);
   };
 
   const salesError = describeQueryError(sales.error, 'Could not load sales for this event.');
@@ -333,15 +299,13 @@ export const SalesDesk: React.FC<{
         timezone={timezone}
         products={products}
         options={options}
-        form={form}
-        setForm={setForm}
         loading={creating}
         editable={editable}
         obligations={allObligations.items}
         onChanged={onChanged}
         onRefetch={refetchDesk}
         onClose={reset}
-        onSubmit={() => void submitCreate()}
+        onSubmit={submitSale}
       />
     </Box>
   );
@@ -354,15 +318,13 @@ const DeskPanel: React.FC<{
   timezone: string;
   products: readonly CatalogProduct[];
   options: ReturnType<typeof paymentMethodOptions>;
-  form: FormState;
-  setForm: React.Dispatch<React.SetStateAction<FormState>>;
   loading: boolean;
   editable: boolean;
   obligations: readonly GqlWeOweObligationFieldsFragment[];
   onChanged: () => Promise<unknown>;
   onRefetch: () => Promise<void>;
   onClose: () => void;
-  onSubmit: () => void;
+  onSubmit: (body: Record<string, unknown>, onSuccess: () => void) => Promise<void>;
 }> = ({
   correctionSale,
   voidSale,
@@ -370,8 +332,6 @@ const DeskPanel: React.FC<{
   timezone,
   products,
   options,
-  form,
-  setForm,
   loading,
   editable,
   obligations,
@@ -413,8 +373,6 @@ const DeskPanel: React.FC<{
       timezone={timezone}
       products={products}
       options={options}
-      form={form}
-      setForm={setForm}
       loading={loading}
       editable={editable}
       onSubmit={onSubmit}
@@ -602,14 +560,15 @@ const SaleEntryForm: React.FC<{
   timezone: string;
   products: readonly CatalogProduct[];
   options: ReturnType<typeof paymentMethodOptions>;
-  form: FormState;
-  setForm: React.Dispatch<React.SetStateAction<FormState>>;
   loading: boolean;
   editable: boolean;
-  onSubmit: () => void;
-}> = ({ event, timezone, products, options, form, setForm, loading, editable, onSubmit }) => {
+  onSubmit: (body: Record<string, unknown>, onSuccess: () => void) => Promise<void>;
+}> = ({ event, timezone, products, options, loading, editable, onSubmit }) => {
+  const [form, setForm] = useState<FormState>(() => emptyForm(event, timezone));
+  const intent = useRef(createWriteIntent());
+  const saleInstant = zonedWallClockToUtc(form.saleAt, timezone);
   const plan = salePlan(form.rows.map(rowToDraft), products);
-  const windowError = saleAtWindowError(zonedWallClockToUtc(form.saleAt, timezone), event);
+  const windowError = saleAtWindowError(saleInstant, event);
   const option = options.find((entry) => entry.value === form.paymentMethod);
   const otherDetails = form.otherDetails.trim();
   const buyerError = weOweLineError(plan.lines, form.buyerName, event.weOweEnabled);
@@ -617,6 +576,28 @@ const SaleEntryForm: React.FC<{
   const otherDetailsRequired = option?.isOther === true;
   const disabled = !editable || loading;
   const canSubmit = editable && !loading && error === null;
+
+  const resetForm = () => {
+    setForm(emptyForm(event, timezone));
+    intent.current = createWriteIntent();
+  };
+
+  const handleSubmit = () => {
+    /* v8 ignore start -- the button is disabled by this same sentence; the write-side check is what
+       keeps a body the screen never approved from being sent if the click ever reaches here */
+    if (error !== null) return;
+    /* v8 ignore stop */
+    const body = createBody(
+      plan,
+      event,
+      form,
+      option as PaymentMethodOption,
+      saleInstant as Date,
+      otherDetails,
+      intent.current,
+    );
+    void onSubmit(body, resetForm);
+  };
 
   return (
     <SaleEntryFormView
@@ -631,7 +612,7 @@ const SaleEntryForm: React.FC<{
       error={error}
       otherDetailsRequired={otherDetailsRequired}
       totalCents={plan.totalCents}
-      onSubmit={onSubmit}
+      onSubmit={handleSubmit}
     />
   );
 };
