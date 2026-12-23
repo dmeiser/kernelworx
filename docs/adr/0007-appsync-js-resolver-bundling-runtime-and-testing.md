@@ -18,7 +18,7 @@ AppSync JS resolver sources use local `lib/` imports, run on AWS's restricted `A
 ### 2. 32,768-byte UTF-8 code limit (#956)
 
 - AppSync enforces `1 <= len(utf8_bytes) <= 32768` at `CreateFunction`/`UpdateFunction`/`CreateResolver` (dev deploy `44236797227` failed when `create_order_fn` reached 33,061 bytes).
-- `scripts/build-resolvers.mjs` applies `minifyWhitespace` only when a bundle exceeds `CODE_MINIFY_TRIGGER` (75% of 32,768), and escalates to `minifySyntax` and `minifyIdentifiers` only when the whitespace-stripped bundle exceeds `CODE_FULL_MINIFY_TRIGGER` (85% of 32,768), keeping smaller bundles readable and avoiding global hash churn.
+- `scripts/build-resolvers.mjs` applies `minifyWhitespace` only when a bundle exceeds `CODE_MINIFY_TRIGGER` (75% of 32,768), and escalates to `minifyIdentifiers` (keeping `minifySyntax` off so esbuild does not rewrite statements into unvalidated sequence expressions or `!0`/`!1` forms) only when the whitespace-stripped bundle exceeds `CODE_IDENTIFIER_MINIFY_TRIGGER` (85% of 32,768), keeping smaller bundles readable and avoiding global hash churn.
 - `tests/unit/check_appsync_code_size.test.ts` measures every `code =` attribute via `Buffer.byteLength` (Go `len(string)`, not UTF-16 `String.length`, since `/*!` legal comments preserve multi-byte chars) and substitutes `templatefile()` placeholders with `MAX_TABLE_NAME_BYTES` (255).
 
 ### 3. `APPSYNC_JS 1.0.0` runtime compatibility
@@ -32,7 +32,7 @@ Rejected constructs (refused with `BadRequestException: The code contains one or
 
 Deploy runs `44250080549` (PR #958) and `44263282600` (PR #959) hit an unproven `delete_order` refusal where the only fleet-unique tokens were the word `continue` inside a `RESOURCE_BUSY` string and an inline array/concat `transactItems` payload; treat unmatched tokens as signals until `appsync:EvaluateCode` can confirm. (The QA IAM user lacks `appsync:EvaluateCode`.)
 
-`tests/unit/check_appsync_js_compatibility.test.ts` derives entry files from module `.tf` calls, follows local imports, strips comments/strings, and checks the count matches declared call sites (closing the gap from deploy run `43759285075`).
+`tests/unit/check_appsync_js_compatibility.test.ts` derives entry files from module `.tf` calls, follows local imports, strips comments/strings (leaving a space separator so minified string concatenation cannot fuse into `++`), checks the count matches declared call sites (closing the gap from deploy run `43759285075`), scans every rendered and `templatefile`-expanded bundle against the full banned-construct ruleset, and runs `create_order_fn.test.js` against the bundled, identifier-minified `create_order_fn.js` artifact.
 
 ### 4. `templatefile()` interpolation escaping (#332)
 
