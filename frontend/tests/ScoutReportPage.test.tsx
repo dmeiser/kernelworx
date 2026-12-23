@@ -754,6 +754,35 @@ describe('ScoutReportPage', () => {
     expect(screen.getByRole('link', { name: 'My signups' })).toBeInTheDocument();
   });
 
+  it('URI-encodes the Unit Campaign id in picker and back links through the shared path helpers (DRY-5)', async () => {
+    const trickyUc = 'UNIT CAMP/one?x=1';
+    const encodedUc = encodeURIComponent(trickyUc);
+    const pickerView = renderAt(`/show-sell/campaigns/${encodedUc}/scout-report`, [
+      myProfiles([
+        { profileId: PROFILE, name: 'Ana Scout' },
+        { profileId: SHARED, name: 'Bo Scout' },
+      ]),
+      myShares([]),
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop', unitCampaignId: trickyUc }]),
+      profileCampaigns(SHARED, [{ campaignId: CAMPAIGN, name: 'Camp Shop', unitCampaignId: trickyUc }]),
+    ]);
+    const picker = await pickerView.findByTestId('scout-report-picker');
+    expect(within(picker).getByTestId(`scout-report-choice-${PROFILE}`).closest('a')?.getAttribute('href')).toBe(
+      `/show-sell/campaigns/${encodedUc}/scout-report/${encodeURIComponent(PROFILE)}`,
+    );
+    pickerView.unmount();
+
+    renderAt(`/show-sell/campaigns/${encodedUc}/scout-report/${encodeURIComponent(PROFILE)}`, [
+      ...oneScout({ lines: [line({ unitCampaignId: trickyUc })], credits: [], pending: [] }, trickyUc),
+      custodyRead(PROFILE, trickyUc, []),
+    ]);
+    await screen.findByTestId('scouts-table');
+    expect(screen.getByRole('link', { name: 'My signups' })).toHaveAttribute(
+      'href',
+      `/show-sell/campaigns/${encodedUc}/opportunities`,
+    );
+  });
+
   it('queries custody directly for a campaign-scoped report even when there are no sales, credits, or joined unitCampaignId (PERF-5)', async () => {
     const operations: RecordedOperation[] = [];
     renderAt(
