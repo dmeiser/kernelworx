@@ -1666,6 +1666,21 @@ export const PARTICIPANT_PENDING_ALLOCATION_FRAGMENT = gql`
   }
 `;
 
+export const LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS = gql`
+  ${PARTICIPANT_PENDING_ALLOCATION_FRAGMENT}
+  query ListUnitCampaignPendingAllocations($unitCampaignId: ID!, $page: PageInput) {
+    unitCampaignPendingAllocations(unitCampaignId: $unitCampaignId, page: $page) {
+      items {
+        ...ParticipantPendingAllocationFields
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
 export const LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS = gql`
   ${PARTICIPANT_PENDING_ALLOCATION_FRAGMENT}
   query ListScoutCampaignPendingAllocations($campaignId: ID!, $unitCampaignId: ID, $page: PageInput) {

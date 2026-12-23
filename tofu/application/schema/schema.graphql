@@ -3180,6 +3180,13 @@ type Query {
     """Pagination parameters."""
     page: PageInput
   ): ScoutSalesAllocationConnection!
+  """What each Scout is owed by this Unit Campaign's events that nothing has approved yet: pending amount, the event version it was computed against, and the moment it was computed. Computed from each open event's finalization preview once per cursor walk and served from a short-lived snapshot across its pages, so approving a version retires the pending rows, reopening brings them back, and approved credit stays in `unitCampaignCreditAllocations`. Unit Admin for the campaign's Unit."""
+  unitCampaignPendingAllocations(
+    """The Unit Campaign whose pending credit is being computed."""
+    unitCampaignId: ID!
+    """Pagination parameters."""
+    page: PageInput
+  ): ParticipantPendingAllocationConnection!
   """This Scout Campaign's own credit in the participant projection: amount, minutes, whether it stands, and the event version it was approved against — with no finalization identity, actor, cash, return, or buyer fact on the surface, and no other Scout's rows for a participant caller. Profile READ/Owner/WRITE for the Scout; a Unit Admin must name the `unitCampaignId` it is reading for and receives only that scope. Credit from two Scout Campaigns stays two answers, and the current approved total for one scope is the scoped total record, never a rollup computed here."""
   scoutCampaignCreditAllocations(
     """The Scout Campaign whose credit is being read."""

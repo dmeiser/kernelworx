@@ -28,6 +28,7 @@ import {
   LIST_SHOW_AND_SELL_SIGNUPS,
   LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS,
   LIST_UNIT_CAMPAIGN_ORDER_LINES,
+  LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS,
   LIST_UNIT_CAMPAIGN_ROSTER,
   LIST_WE_OWE_OBLIGATIONS,
   MY_SCOUT_CUSTODY,
@@ -242,17 +243,16 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
     };
     const mocks = [
       read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
-      // Pass 1: credit empty.
+      // Pass 1: credit and pending empty.
       read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', roster)),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', [])),
       read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', [])),
-      // Pending read after finalization: empty.
-      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
-      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignPendingAllocations', [])),
       // Pass 2 verification: new credit row appeared!
       read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', roster)),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', [])),
       read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', [newCredit])),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignPendingAllocations', [])),
     ];
 
     render(
@@ -292,11 +292,11 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', roster)),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', [])),
       read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', [])),
-      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [pending(3, 500)])),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignPendingAllocations', [pending(3, 500)])),
       read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', roster)),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', [])),
       read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', [])),
-      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [pending(4, 700)])),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignPendingAllocations', [pending(4, 700)])),
     ];
 
     render(

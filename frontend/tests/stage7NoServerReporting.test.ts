@@ -52,6 +52,7 @@ const RAW_DATA_READS = new Set([
   'eventInventoryAllocations',
   'unitCampaignOrderLines',
   'unitCampaignCreditAllocations',
+  'unitCampaignPendingAllocations',
   'unitScoutCampaignOrders',
   'scoutCampaignOrderLines',
   'scoutCampaignCreditAllocations',
@@ -259,6 +260,7 @@ const REPORT_RESPONSE_BUILDERS: Record<string, () => FetchResult['data']> = {
   ListEventInventoryAllocations: () => ({ eventInventoryAllocations: emptyConnection('EventInventoryAllocationConnection') }),
   ListUnitCampaignOrderLines: () => ({ unitCampaignOrderLines: emptyConnection('AdminOrderLineFactConnection') }),
   ListUnitCampaignCreditAllocations: () => ({ unitCampaignCreditAllocations: emptyConnection('ScoutSalesAllocationConnection') }),
+  ListUnitCampaignPendingAllocations: () => ({ unitCampaignPendingAllocations: emptyConnection('ParticipantPendingAllocationConnection') }),
   ListWeOweObligations: () => ({
     weOweObligations: emptyConnection('WeOweObligationConnection', [weOweFixture()]),
   }),
@@ -617,7 +619,7 @@ function reportScreenMounts(): ReportScreenMount[] {
         'ListUnitCampaignRoster',
         'ListUnitCampaignOrderLines',
         'ListUnitCampaignCreditAllocations',
-        'ListScoutCampaignPendingAllocations',
+        'ListUnitCampaignPendingAllocations',
       ],
       readyCheck: async () => {
         await screen.findByTestId('sellers-table');

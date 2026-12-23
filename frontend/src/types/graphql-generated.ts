@@ -2444,6 +2444,8 @@ export type GqlQuery = {
   unitCampaignOpportunities: GqlShowAndSellOpportunityConnection;
   /** Every Order line this Unit Campaign holds, one row per line, newest first, with the customer contact, payment detail, and origin scope the Seller Report and Order Details screens show. Raw facts only — no per-seller, per-Scout, or per-campaign total is computed here, because the browser fetches every page and adds them up itself. Orders another Unit took under the same Scout Campaign are not answered here, and neither is an independent sale that carries no Unit scope. Unit Admin for the campaign's Unit. */
   unitCampaignOrderLines: GqlAdminOrderLineFactConnection;
+  /** What each Scout is owed by this Unit Campaign's events that nothing has approved yet: pending amount, the event version it was computed against, and the moment it was computed. Computed from each open event's finalization preview once per cursor walk and served from a short-lived snapshot across its pages, so approving a version retires the pending rows, reopening brings them back, and approved credit stays in `unitCampaignCreditAllocations`. Unit Admin for the campaign's Unit. */
+  unitCampaignPendingAllocations: GqlParticipantPendingAllocationConnection;
   /** A Unit Campaign's roster, including removed history. Unit Admin for the parent Unit. */
   unitCampaignRoster: GqlUnitCampaignMembershipConnection;
   /** A Unit's campaigns. Unit Admin for the parent Unit. */
@@ -2818,6 +2820,12 @@ export type GqlQuery_UnitCampaignOrderLinesArgs = {
   page?: InputMaybe<GqlPageInput>;
   productId?: InputMaybe<Scalars['ID']['input']>;
   profileId?: InputMaybe<Scalars['ID']['input']>;
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitCampaignPendingAllocationsArgs = {
+  page?: InputMaybe<GqlPageInput>;
   unitCampaignId: Scalars['ID']['input'];
 };
 
@@ -6929,6 +6937,29 @@ export type GqlParticipantPendingAllocationFieldsFragment = {
   pendingAmountCents: number;
   eventVersion: number;
   computedAt: string;
+};
+
+export type GqlListUnitCampaignPendingAllocationsQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListUnitCampaignPendingAllocationsQuery = {
+  __typename?: 'Query';
+  unitCampaignPendingAllocations: {
+    __typename?: 'ParticipantPendingAllocationConnection';
+    items: Array<{
+      __typename?: 'ParticipantPendingAllocation';
+      showAndSellId: string;
+      unitCampaignId: string;
+      campaignId: string;
+      profileId: string;
+      pendingAmountCents: number;
+      eventVersion: number;
+      computedAt: string;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
 };
 
 export type GqlListScoutCampaignPendingAllocationsQueryVariables = Exact<{

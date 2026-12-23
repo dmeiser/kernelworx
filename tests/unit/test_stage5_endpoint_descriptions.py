@@ -47,6 +47,7 @@ QUERY_ENDPOINTS = (
     "showAndSellFinalizationReturnLines",
     "showAndSellFinalizationCredits",
     "unitCampaignCreditAllocations",
+    "unitCampaignPendingAllocations",
     "scoutCampaignCreditAllocations",
     "scoutCampaignPendingAllocations",
 )
@@ -534,3 +535,111 @@ def test_the_projection_reads_all_answer_the_same_cents(endpoint_world: Dict[str
     assert int(detail[fm.CASH_ATTRIBUTE][fm.CALCULATED_EXPECTED_CENTS_ATTRIBUTE]) == 10000
     assert int(detail[fm.CASH_ATTRIBUTE][fm.ACTUAL_CASH_CENTS_ATTRIBUTE]) == 10000
     assert account_id(ADMIN) == str(detail[fm.APPROVED_BY_ATTRIBUTE])
+
+
+def test_unit_campaign_pending_allocations_computes_each_event_once_and_authorizes(
+    endpoint_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.handlers import show_and_sell_operations as ops
+
+    lane: FinalizationLane = endpoint_world["lane"]
+    receive_stock(lane, product_a=12)
+
+    open_a = create_past_event(lane, label="open-a", start_step=-480, end_step=-420)
+    assign(open_a, {lane.product_a: 3}, lane=lane, label="open-a-assign")
+    arrange_confirmed_work(
+        open_a, {scout: 60 for scout in TRIO}, lane=lane, label="open-a", start_step=-480, end_step=-420
+    )
+    sell(open_a, [(lane.product_a, 3, 0)], lane=lane, label="open-a-sale", buyer="Alex One", sale_at_step=-450)
+
+    open_b = create_past_event(lane, label="open-b", start_step=-360, end_step=-300)
+    assign(open_b, {lane.product_a: 3}, lane=lane, label="open-b-assign")
+    arrange_confirmed_work(
+        open_b, {scout: 60 for scout in TRIO}, lane=lane, label="open-b", start_step=-360, end_step=-300
+    )
+    sell(open_b, [(lane.product_a, 3, 0)], lane=lane, label="open-b-sale", buyer="Alex Two", sale_at_step=-330)
+
+    finalized = create_past_event(lane, label="done", start_step=-240, end_step=-180)
+    assign(finalized, {lane.product_a: 3}, lane=lane, label="done-assign")
+    arrange_confirmed_work(
+        finalized, {scout: 60 for scout in TRIO}, lane=lane, label="done", start_step=-240, end_step=-180
+    )
+    sell(finalized, [(lane.product_a, 3, 0)], lane=lane, label="done-sale", buyer="Alex Three", sale_at_step=-210)
+    approve(finalized, lane=lane, returns=[(lane.product_a, 0)], actual_cash_cents=6000, rounding=[], label="done-v1")
+
+    cancelled = create_past_event(lane, label="cancelled", start_step=60, end_step=120)
+    _ok(
+        _mutation(
+            "cancelShowAndSell",
+            {
+                "showAndSellId": cancelled,
+                "version": {"expectedVersion": event_version(cancelled)},
+                "reason": "rained out",
+                "idempotency": {"idempotencyKey": "cancel-pending-test"},
+            },
+        )
+    )
+
+    refused_non_admin = _refused(
+        _call("unitCampaignPendingAllocations", SCOUT_A, unitCampaignId=lane.lane_campaign), "NOT_FOUND"
+    )
+    refused_unknown = _refused(
+        _call("unitCampaignPendingAllocations", ADMIN, unitCampaignId="UNITCAMP#missing"), "NOT_FOUND"
+    )
+    assert refused_non_admin["message"] == "Unit Campaign not found"
+    assert refused_unknown["message"] == refused_non_admin["message"]
+
+    preview_calls: List[str] = []
+    original_preview = ops._finalization_preview_for_row
+
+    def tracked_preview(event_row: Dict[str, Any], *, with_returns: bool = True) -> Dict[str, Any]:
+        preview_calls.append(str(event_row[ssm.SHOW_AND_SELL_ID_ATTRIBUTE]))
+        return original_preview(event_row, with_returns=with_returns)
+
+    monkeypatch.setattr(ops, "_finalization_preview_for_row", tracked_preview)
+
+    first_full = _ok(_call("unitCampaignPendingAllocations", ADMIN, unitCampaignId=lane.lane_campaign))
+    rows = _rows(first_full)
+    assert sorted(preview_calls) == sorted([open_a, open_b]), preview_calls
+    assert len(rows) == 6, rows
+    assert {str(row[fm.SHOW_AND_SELL_ID_ATTRIBUTE]) for row in rows} == {open_a, open_b}
+    assert all(str(row[fm.UNIT_CAMPAIGN_ID_ATTRIBUTE]) == lane.lane_campaign for row in rows)
+    assert all(int(row["pendingAmountCents"]) == 2000 for row in rows)
+    assert all(row.get("computedAt") and int(row["eventVersion"]) >= 1 for row in rows)
+    for row in rows:
+        forbidden = [key for key in FORBIDDEN_ON_PARTICIPANT_SURFACE if key in row]
+        assert not forbidden, (forbidden, row)
+
+    sort_keys = [
+        (
+            str(row[fm.SHOW_AND_SELL_ID_ATTRIBUTE]),
+            str(row[fm.CAMPAIGN_ID_ATTRIBUTE]),
+            str(row[fm.PROFILE_ID_ATTRIBUTE]),
+        )
+        for row in rows
+    ]
+    assert sort_keys == sorted(sort_keys)
+
+    paged: List[Dict[str, Any]] = []
+    cursor: Any = None
+    while True:
+        page_arg: Dict[str, Any] = {"limit": 2}
+        if cursor is not None:
+            page_arg["cursor"] = cursor
+        page = _ok(_call("unitCampaignPendingAllocations", ADMIN, unitCampaignId=lane.lane_campaign, page=page_arg))
+        paged.extend(page["items"])
+        if not page["pageInfo"]["hasNextPage"]:
+            break
+        cursor = page["pageInfo"]["endCursor"]
+    assert [
+        (r[fm.SHOW_AND_SELL_ID_ATTRIBUTE], r[fm.CAMPAIGN_ID_ATTRIBUTE], r[fm.PROFILE_ID_ATTRIBUTE]) for r in paged
+    ] == sort_keys
+    assert sorted(preview_calls[2:]) == sorted([open_a, open_b]), preview_calls
+
+    approve(open_a, lane=lane, returns=[(lane.product_a, 0)], actual_cash_cents=6000, rounding=[], label="open-a-v1")
+    after_approve = _rows(_ok(_call("unitCampaignPendingAllocations", ADMIN, unitCampaignId=lane.lane_campaign)))
+    assert {str(row[fm.SHOW_AND_SELL_ID_ATTRIBUTE]) for row in after_approve} == {open_b}
+
+    reopen(open_a, lane=lane, label="open-a-reopen")
+    after_reopen = _rows(_ok(_call("unitCampaignPendingAllocations", ADMIN, unitCampaignId=lane.lane_campaign)))
+    assert {str(row[fm.SHOW_AND_SELL_ID_ATTRIBUTE]) for row in after_reopen} == {open_a, open_b}
