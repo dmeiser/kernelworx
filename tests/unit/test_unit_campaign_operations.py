@@ -503,15 +503,38 @@ def test_any_signed_in_account_sees_only_the_preview_fields(seeded: Dict[str, An
     assert not {"unitId", "unitCampaignId", "catalogId", "joinCode", "version"} & set(result)
 
 
-def test_preview_names_a_unit_with_no_chosen_display_name(seeded: Dict[str, Any], units_table: Any) -> None:
-    units_table.update_item(
-        Key={"pk": f"UNIT#{PACK_3149}", "sk": "METADATA"},
-        UpdateExpression="REMOVE #displayName",
-        ExpressionAttributeNames={"#displayName": "displayName"},
-    )
+@pytest.mark.parametrize(
+    ("update_expression", "expression_values"),
+    [
+        ("REMOVE #displayName", None),
+        ("SET #displayName = :empty", {":empty": ""}),
+    ],
+)
+def test_preview_names_a_unit_with_no_chosen_display_name(
+    seeded: Dict[str, Any],
+    units_table: Any,
+    update_expression: str,
+    expression_values: Dict[str, Any] | None,
+) -> None:
+    update_kwargs: Dict[str, Any] = {
+        "Key": {"pk": f"UNIT#{PACK_3149}", "sk": "METADATA"},
+        "UpdateExpression": update_expression,
+        "ExpressionAttributeNames": {"#displayName": "displayName"},
+    }
+    if expression_values is not None:
+        update_kwargs["ExpressionAttributeValues"] = expression_values
+    units_table.update_item(**update_kwargs)
     unit = unit_models.read_unit(PACK_3149)
+    assert unit is not None
     result = _call(JOIN_PREVIEW_FIELD, "Blake", arguments={"joinCode": FALL_CODE})
-    assert result["unitDisplayName"] == f"{unit['unitType']} {unit['unitNumber']} ({unit['city']}, {unit['state']})"
+    expected = unit_models.generated_display_name(
+        str(unit["unitType"]),
+        int(unit["unitNumber"]),
+        str(unit["city"]),
+        str(unit["state"]),
+    )
+    assert result["unitDisplayName"] == expected
+    assert result["unitDisplayName"] == "Pack 3149 - Aurora, CO"
 
 
 def test_unknown_inactive_and_dangling_codes_answer_alike(seeded: Dict[str, Any], unit_campaigns_table: Any) -> None:
