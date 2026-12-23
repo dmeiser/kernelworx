@@ -62,8 +62,12 @@ describe('create_public_order request', () => {
         assert.deepStrictEqual(totalsUpdate.condition.expressionValues, { ':cap': 500 });
         assert.strictEqual(
             totalsUpdate.condition.expression,
-            'attribute_exists(campaignId) AND (attribute_not_exists(#publicOrderCount) OR #publicOrderCount < :cap)'
+            'attribute_exists(campaignId) AND attribute_not_exists(#deletionPending) AND (attribute_not_exists(#publicOrderCount) OR #publicOrderCount < :cap)'
         );
+        assert.deepStrictEqual(totalsUpdate.condition.expressionNames, {
+            '#publicOrderCount': 'publicOrderCount',
+            '#deletionPending': 'deletionPending',
+        });
 
         const putItem = req.transactItems[1];
         assert.strictEqual(putItem.operation, 'PutItem');

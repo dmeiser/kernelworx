@@ -115,7 +115,8 @@ function campaignTotalsAction(profileId, campaignId, revenue) {
             expressionValues: util.dynamodb.toMapValues({ ':count': 1, ':revenue': revenue })
         },
         condition: {
-            expression: 'attribute_exists(campaignId)'
+            expression: 'attribute_exists(campaignId) AND attribute_not_exists(#deletionPending)',
+            expressionNames: { '#deletionPending': 'deletionPending' }
         }
     };
 }
@@ -316,12 +317,7 @@ export function request(ctx) {
         });
     }
 
-    let totalsAction = null;
-    if (mode === MODE_CONSUME_SCOUT_CUSTODY) {
-        totalsAction = campaignTotalsAction(profileId, campaignId, totalAmount);
-    } else {
-        ctx.stash.totalsDelta = { profileId: profileId, campaignId: campaignId, count: 1, revenue: totalAmount };
-    }
+    const campaignAction = campaignTotalsAction(profileId, campaignId, totalAmount);
 
     const guardPin = membershipGuardCurrencyCheck(unitCampaignsTableName, campaignId, ctx.stash.membershipGuard);
 
@@ -339,10 +335,8 @@ export function request(ctx) {
     if (guardPin !== null) {
         transactItems.push(guardPin);
     }
-    const totalsIndex = totalsAction === null ? -1 : transactItems.length;
-    if (totalsAction !== null) {
-        transactItems.push(totalsAction);
-    }
+    const totalsIndex = transactItems.length;
+    transactItems.push(campaignAction);
     const custodyOffset = transactItems.length;
     if (sale !== null) {
         for (const action of sale.actions) {

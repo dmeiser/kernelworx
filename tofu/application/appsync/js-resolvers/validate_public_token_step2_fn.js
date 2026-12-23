@@ -66,6 +66,11 @@ export function response(ctx) {
         return null;
     }
 
+    if (campaign.deletionPending != null && campaign.deletionPending !== false) {
+        util.error(PUBLIC_ORDER_UNAVAILABLE, 'NOT_FOUND');
+        return null;
+    }
+
     const active = campaignIsActive(campaign);
     if (!active) {
         util.error(PUBLIC_ORDER_UNAVAILABLE, 'NOT_FOUND');

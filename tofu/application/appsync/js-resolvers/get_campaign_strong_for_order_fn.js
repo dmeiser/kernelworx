@@ -43,6 +43,9 @@ export function response(ctx) {
             util.error('Campaign does not belong to the specified profile', 'UNAUTHORIZED');
         }
     }
+    if (campaign.deletionPending != null && campaign.deletionPending !== false) {
+        util.error('Campaign is being deleted', 'CONFLICT');
+    }
     if (campaign.isActive == null) {
         campaign.isActive = true;
     }

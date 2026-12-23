@@ -93,8 +93,8 @@ export function request(ctx) {
                 expressionValues: util.dynamodb.toMapValues({ ':one': 1, ':amount': orderItem.totalAmount })
             },
             condition: {
-                expression: 'attribute_exists(campaignId) AND (attribute_not_exists(#publicOrderCount) OR #publicOrderCount < :cap)',
-                expressionNames: { '#publicOrderCount': 'publicOrderCount' },
+                expression: 'attribute_exists(campaignId) AND attribute_not_exists(#deletionPending) AND (attribute_not_exists(#publicOrderCount) OR #publicOrderCount < :cap)',
+                expressionNames: { '#publicOrderCount': 'publicOrderCount', '#deletionPending': 'deletionPending' },
                 expressionValues: util.dynamodb.toMapValues({ ':cap': PUBLIC_ORDER_CAP })
             }
         },
