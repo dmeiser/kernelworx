@@ -1261,11 +1261,19 @@ def _reverse_fulfillment(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
     if replayed is not None:
         return replayed
 
-    original = order_fulfillment_models.find_fulfillment(order_id, fulfillment_id)
+    wanted = inventory_models.normalize_inventory_id(fulfillment_id, order_fulfillment_models.FULFILLMENT_ID_ATTRIBUTE)
+    rows = order_fulfillment_models.fulfillment_rows(order_id)
+    original = next(
+        (row for row in rows if row.get(order_fulfillment_models.FULFILLMENT_ID_ATTRIBUTE) == wanted),
+        None,
+    )
     if original is None:
         raise AppError(ErrorCode.NOT_FOUND, "this Order has no fulfillment record with that fulfillmentId")
     if str(original[order_fulfillment_models.RECORD_TYPE_ATTRIBUTE]) != order_fulfillment_models.RECORD_TYPE_FULFILL:
         raise AppError(ErrorCode.INVALID_INPUT, "a REVERSAL record cannot itself be reversed")
+    reversal_sk = order_fulfillment_models.reversal_sort_key(wanted)
+    if any(row.get("sk") == reversal_sk for row in rows):
+        raise AppError(ErrorCode.CONFLICT, "This fulfillment record has already been reversed.")
     source = str(original[order_fulfillment_models.SOURCE_ATTRIBUTE])
     quantity = _number(original[order_fulfillment_models.QUANTITY_ATTRIBUTE])
     line_item_id = str(original[order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE])
