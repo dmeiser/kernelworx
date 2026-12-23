@@ -492,6 +492,17 @@ data "aws_iam_policy_document" "lambda_payment_s3" {
     ]
     resources = ["${var.exports_bucket_arn}/payment-qr-codes/*"]
   }
+
+  statement {
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [var.exports_bucket_arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["payment-qr-codes/*"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "lambda_payment_s3" {
