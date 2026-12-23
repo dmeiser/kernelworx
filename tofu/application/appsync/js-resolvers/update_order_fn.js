@@ -1,5 +1,5 @@
 import { util } from '@aws-appsync/utils';
-import { validatePhone, validateAddress } from './lib/validation.js';
+import { validatePhone, validateAddress, validateOrderDate } from './lib/validation.js';
 import { enrichLineItems } from './lib/line_items.js';
 import { fulfillmentVersionGuard, currentFulfillmentVersion, nextFulfillmentVersion } from './lib/fulfillment_version.js';
 import { normalizeIdOrPrefix } from './lib/ids.js';
@@ -40,14 +40,6 @@ function applyStatusUpdate(input, order, updates, exprValues, exprNames, ctx) {
     exprValues[':confirmedAt'] = util.time.nowISO8601();
     exprNames['#confirmedAt'] = 'confirmedAt';
     
-    return true;
-}
-
-function validateOrderDate(orderDate) {
-    if (!orderDate || typeof orderDate !== 'string' || !orderDate.trim()) {
-        util.error('Order date is required', 'INVALID_INPUT');
-        return false;
-    }
     return true;
 }
 
