@@ -1027,7 +1027,7 @@ def _append_movement_filter(
         filters.append("#occurredAt <= :endAt")
 
 
-def _dedupe_movements(rows: Iterable[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+def _deduplicate_movements(rows: Iterable[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     seen: set[str] = set()
     result: List[Dict[str, Any]] = []
     for row in rows:
@@ -1190,7 +1190,7 @@ def list_inventory_movements(
             end_at=end_at,
             consistent=consistent,
         )
-        rows = _dedupe_movements(
+        rows = _deduplicate_movements(
             [*query_all_items(tables.inventory, primary_query), *query_all_items(tables.inventory, legacy_query)]
         )
         return sorted(rows, key=_movement_sort_key)
@@ -1225,7 +1225,7 @@ def list_inventory_movements(
             end_at=end_at,
             consistent=True,
         )
-    rows = _dedupe_movements(query_all_items(tables.inventory, query))
+    rows = _deduplicate_movements(query_all_items(tables.inventory, query))
     return sorted(rows, key=_movement_sort_key)
 
 
@@ -1317,7 +1317,7 @@ def _query_product_movements_page(
         }
     legacy_rows, _ = _drain_movement_page_query(legacy_query, limit + 1)
     return _collect_top_movements(
-        _dedupe_movements([*primary_rows, *legacy_rows]),
+        _deduplicate_movements([*primary_rows, *legacy_rows]),
         limit=limit,
         cursor_boundary=cursor_boundary,
         ordered_by_occurred_at=False,
@@ -1500,11 +1500,10 @@ def _campaign_movements_query(
             {
                 "KeyConditionExpression": "#pk = :pk and begins_with(#sk, :movementPrefix)",
                 "ScanIndexForward": False,
+                "ConsistentRead": True,
             },
             True,
         )
-        if consistent:
-            query["ConsistentRead"] = True
     query["ExpressionAttributeNames"] = names
     query["ExpressionAttributeValues"] = values
     query["FilterExpression"] = " and ".join(filters)

@@ -438,9 +438,7 @@ def test_product_movement_page_uses_bounded_reverse_query_and_cursor(inventory_t
     assert filtered_more is False
 
 
-def test_legacy_movement_rows_dual_read_dedupe_and_raw_cursor_ms_precision(
-    inventory_table: Any, monkeypatch: Any
-) -> None:
+def test_legacy_movement_rows_dual_read_deduplicated_and_raw_cursor_ms(inventory_table: Any, monkeypatch: Any) -> None:
     def _legacy_item(movement_id: str, occurred_at: str, product_id: str = PRODUCT) -> Dict[str, Any]:
         item = _movement(product_id, movement_id, occurred_at)
         item["sk"] = f"{inv.product_movement_prefix(product_id)}{occurred_at}#{movement_id}"
