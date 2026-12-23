@@ -402,7 +402,6 @@ describe('the Order Details', () => {
 });
 
 describe('the legacy workbook budget', () => {
-  /** A summary whose Order Details hold `count` orders: enough rows to exceed the WORK-621 row budget. */
   function overBudgetSummary(count: number): SharedCampaignUnitSummary {
     return summaryOf([
       {

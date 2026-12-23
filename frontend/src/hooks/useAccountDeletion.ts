@@ -79,14 +79,7 @@ async function executeAccountDeletion(client: ReturnType<typeof useApolloClient>
   }
 }
 
-/**
- * Best-effort client preflight for sole-admin Units before deleting profiles.
- *
- * This only stops the common case early: MY_UNITS discovery is GSI-backed and
- * can lag a just-committed grant, and admin status can change after the
- * check. The authoritative refusal is server-side in DELETE_MY_ACCOUNT
- * (strongly consistent final-admin assert before any account-cascade delete).
- */
+// Best-effort GSI-backed preflight; authoritative sole-admin check runs server-side in DELETE_MY_ACCOUNT.
 function isSoleAdminUnit(unit: GqlUnit): boolean {
   if (typeof unit.adminCount !== 'number' || !Number.isFinite(unit.adminCount)) {
     throw new Error('connection myUnits returned a Unit without adminCount');

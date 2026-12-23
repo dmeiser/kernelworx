@@ -260,17 +260,6 @@ export function assembleReport(header: ReportHeader, table: ReportTable): Report
   return { header, table };
 }
 
-/**
- * Interactive browser report budgets.
- *
- * Each rendered MUI TableCell mounts a DOM cell node with styles, attributes, and text,
- * and CSV/print/SheetJS serialize the full report synchronously on the main thread. A
- * 10,000-row × 15-column report mounts 150,000 body cells (plus header/total rows),
- * stalling the tab. 5,000 rows / 100 columns / 50,000 cells (including header and total
- * rows) keeps normal unit and campaign reports comfortably usable while refusing unbounded
- * datasets with narrower-filter guidance instead of silently truncating rows
- * (BROWSER_REPORTING_ARCHITECTURE.md §7).
- */
 export const REPORT_MAX_ROWS = 5_000;
 // Width limit applies to the widest single table (max across tables); the cells limit bounds the total.
 export const REPORT_MAX_COLUMNS = 100;
@@ -370,13 +359,6 @@ function captionCellCount(section: ReportTableSection, surface: ReportBudgetSurf
   return 0;
 }
 
-/**
- * Per-surface row semantics (deliberate): `rows` counts rows the surface actually
- * emits — data rows everywhere, plus serialized header/total rows for csv/workbook.
- * Screen/print render no header or total rows beyond the table footer already in
- * `tableCellCount`, so the same dataset can legitimately report different row
- * counts per surface; the refusal message names the surface via its verb.
- */
 export function measureReportDataset(
   subject: ReportEnvelope | ReportDataset,
   surface: ReportBudgetSurface = 'table',

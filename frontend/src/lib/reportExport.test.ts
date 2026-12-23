@@ -1,13 +1,3 @@
-/**
- * The primitives the browser report writers share.
- *
- * `sanitizeReportValue` is the formula guard: a name a volunteer typed that starts
- * with `=`, `+`, `-`, `@`, a tab or a carriage return must reach a spreadsheet as
- * text, not as a formula the reader's machine runs. `downloadBlob` is the download
- * seam: the object URL is revoked even when the click itself fails, because a blob
- * URL never revoked keeps a customer list addressable for the life of the tab.
- */
-
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi } from 'vitest';
 import {

@@ -1,10 +1,5 @@
-/**
- * Pure validation, input builders, and types for the shared Order-entry form.
- */
-
 import type { OrderFormState, LineItemInput } from '../hooks/useOrderForm';
 
-/** The product fields an Order-entry line prices against. */
 export interface OrderEntryProduct {
   productId: string;
   productName: string;
@@ -50,10 +45,6 @@ export function validateOrderForm(customerName: string, lineItems: LineItemInput
   return { isValid: true, validLineItems };
 }
 
-/**
- * Check whether a phone number looks like a valid US phone.
- * Accepts 10 digits or 11 digits starting with 1, ignoring formatting chars.
- */
 export function isValidPhoneNumber(phone: string): boolean {
   if (!phone.trim()) {
     return true;
@@ -62,7 +53,6 @@ export function isValidPhoneNumber(phone: string): boolean {
   return digits.length === 10 || (digits.length === 11 && digits.startsWith('1'));
 }
 
-/** Prefers "Cash" if available, otherwise uses the first method. */
 export function getDefaultPaymentMethodName(paymentMethods: readonly PaymentMethodOption[]): string {
   const cashMethod = paymentMethods.find((m) => m.name === 'Cash');
   if (cashMethod) return 'Cash';
@@ -118,7 +108,6 @@ export interface OrderEntryTestIds {
 
 const NO_LINE_ID = (): string | undefined => undefined;
 
-/** Fills unset line-id factories once so row renderers stay branch-free. */
 export function resolveOrderEntryTestIds(partial?: Partial<OrderEntryTestIds>): OrderEntryTestIds {
   const ids = partial ?? {};
   return {

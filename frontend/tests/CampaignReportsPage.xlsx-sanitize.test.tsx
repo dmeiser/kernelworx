@@ -1,14 +1,3 @@
-/**
- * CampaignReportsPage report views and workbook sanitization on the browser path
- * (delivery checklist §8.2.6, `WEB-MIG-01`).
- *
- * The page assembles Unit Summary, Seller Report and Order Details from the
- * caller's own reads (`listMyProfiles`/`listMyShares`, `listCampaignsByProfile`,
- * `listOrdersByCampaign`). These tests drive the page over those reads and parse
- * the workbook bytes it hands the browser, so formula neutralization and the
- * totals row are checked on the file itself, and no `getUnitReport` read is made.
- */
-
 import '@testing-library/jest-dom';
 import { describe, test, expect, vi, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -123,7 +112,6 @@ interface FixtureOptions {
   shouldDeferCampaigns?: () => boolean;
 }
 
-/** A real ApolloClient over an ApolloLink that answers from the fixture records. */
 function browserClient(options: FixtureOptions = {}, asked: string[] = []): ApolloClient {
   const answers: Record<string, (v: Record<string, unknown>) => Record<string, unknown>> = {
     ListMySharedCampaigns: () => ({ listMySharedCampaigns: options.sharedCampaigns ?? [TEST_CAMPAIGN] }),
@@ -179,14 +167,6 @@ const defaultOrders = {
   ])],
 };
 
-/**
- * Fixture records that push the assembled report past the WORK-621 budgets.
- * Row fixture: enough orders that Order Details' rows (allOrders + 2) exceed
- * REPORT_MAX_ROWS, so the section renders an OversizeNotice instead of a matrix.
- * Column fixture: one order spanning 120 distinct products, so both Seller
- * Report and Order Details columns (products + 3) exceed REPORT_MAX_COLUMNS and
- * both sections guard.
- */
 const rowBudgetOrders = {
   'CAMPAIGN#a-fall': Array.from({ length: 5_001 }, (_, index) =>
     order(`ORDER#bulk-${String(index)}`, 'PROFILE#profile-a', 'CAMPAIGN#a-fall', `Buyer ${String(index)}`, 10, [
@@ -214,7 +194,6 @@ function renderPage(client: ApolloClient) {
   );
 }
 
-/** Capture the workbook bytes and download name the page hands the browser. */
 function captureWorkbook(): { bytes: () => ArrayBuffer; names: string[] } {
   let buffer = new ArrayBuffer(0);
   class FakeBlob {

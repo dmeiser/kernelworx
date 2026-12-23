@@ -1,20 +1,3 @@
-/**
- * Deprecation and retirement boundary for the legacy report endpoints
- * (delivery checklist §8.2.6, `WEB-MIG-01` / `WEB-MIG-02`).
- *
- * Three separate claims, checked against the artifacts themselves:
- *
- * 1. Repository search: no shipped frontend module or test issues a
- *    `GetUnitReport` or `requestCampaignReport` GraphQL operation.
- * 2. Retirement (§8.3.1): `getUnitReport` and `requestCampaignReport` are absent
- *    from the SDL, their AppSync resolver and Lambda data source are gone, the
- *    generated frontend types carry neither field nor the report types, and a
- *    `-call to either name fails GraphQL validation as an unknown field.
- * 3. No unintended deletion: the unrelated raw-data fields the browser reports
- *    read (`listMyProfiles`, `listMyShares`, `listCampaignsByProfile`,
- *    `listOrdersByCampaign`) and their resolvers remain wired.
- */
-
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';

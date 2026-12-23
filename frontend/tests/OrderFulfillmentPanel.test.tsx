@@ -77,7 +77,6 @@ const PAYMENT_METHODS_QUERY = {
   },
 };
 
-/** A joined Scout. */
 function rosterFixture(...rows: Record<string, unknown>[]) {
   return {
     request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE } } },
@@ -148,7 +147,6 @@ function orderFixture(overrides: Record<string, unknown> = {}) {
   };
 }
 
-/** Allowlisted UnitOrder projection returned by fulfill and reverse mutations. */
 function unitOrderFixture(overrides: Record<string, unknown> = {}) {
   const { paymentMethod: _paymentMethod, totalAmount: _totalAmount, status: _status, createdAt: _createdAt, ...rest } =
     orderFixture(overrides);

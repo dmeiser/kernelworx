@@ -1,20 +1,3 @@
-/**
- * The legacy report parity manifest (delivery checklist §8.2.5).
- *
- * A legacy report is judged by the file and screen a volunteer already has. This
- * manifest is the written-down contract for all five surfaces the migration has to
- * match — Unit Summary, Seller Report, Order Details, campaign CSV, and campaign
- * XLSX — and the constants the writers themselves read. A test compares each
- * surface's actual output against these entries, so changing a header, a sheet
- * name, a zero convention, or a sort rule is one deliberate edit with a test that
- * names what moved.
- *
- * What is deliberately *not* frozen here is the set of product columns: that is
- * data, not contract. Every table orders product columns by name and takes its
- * rows in the order the rules below name.
- */
-
-/** How each surface with per-surface zero cells writes a quantity of zero. */
 export const SHARED_CAMPAIGN_ZERO_CELLS = {
   orderWorkbook: '',
   orderScreen: '-',
@@ -22,10 +5,8 @@ export const SHARED_CAMPAIGN_ZERO_CELLS = {
   campaignScreen: '-',
 } as const;
 
-/** What the campaign screen prints when an order has no phone number. */
 export const SHARED_CAMPAIGN_SCREEN_EMPTY_PHONE = '—';
 
-/** The Seller Report's contract: one row per seller, highest sales first; unsold products print 0 on both surfaces. */
 export const SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST = {
   surface: 'seller-report',
   workbookFirstColumn: 'Scout Name',
@@ -39,7 +20,6 @@ export const SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST = {
   emptyState: 'header-plus-zero-totals-row',
 } as const;
 
-/** The Order Details report's contract: one row per visible order, plus a totals row. */
 export const SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST = {
   surface: 'order-details',
   leadingColumns: ['Scout', 'Customer'],
@@ -56,7 +36,6 @@ export const SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST = {
   emptyState: 'no-order-rows-zero-totals-row',
 } as const;
 
-/** The Unit Summary's contract: the five stat tiles and the top-sellers table. */
 export const SHARED_CAMPAIGN_UNIT_SUMMARY_MANIFEST = {
   surface: 'unit-summary',
   tiles: ['Total Sellers', 'Total Orders', 'Total Items', 'Total Sales', 'Avg per Seller'],
@@ -68,7 +47,6 @@ export const SHARED_CAMPAIGN_UNIT_SUMMARY_MANIFEST = {
   emptyState: 'scope-metadata-with-zero-sellers-orders-sales',
 } as const;
 
-/** The campaign CSV and workbook contract: the columns ReportsPage has always written. */
 export const SHARED_CAMPAIGN_EXPORT_MANIFEST = {
   surface: 'campaign-csv-xlsx',
   leadingColumns: ['Name', 'Phone', 'Address'],
@@ -88,7 +66,6 @@ export const SHARED_CAMPAIGN_EXPORT_MANIFEST = {
   emptyState: 'empty-message-and-no-download-buttons',
 } as const;
 
-/** Every legacy surface this wave migrates, keyed by its manifest entry. */
 export const SHARED_CAMPAIGN_REPORT_MANIFEST = {
   'unit-summary': SHARED_CAMPAIGN_UNIT_SUMMARY_MANIFEST,
   'seller-report': SHARED_CAMPAIGN_SELLER_REPORT_MANIFEST,
@@ -96,7 +73,6 @@ export const SHARED_CAMPAIGN_REPORT_MANIFEST = {
   'campaign-csv-xlsx': SHARED_CAMPAIGN_EXPORT_MANIFEST,
 } as const;
 
-/** Build the legacy download name for a unit summary, exactly as the page built it. */
 export function sharedCampaignSummaryFileName(
   summary: { unitType: string; unitNumber: number; campaignName: string; campaignYear: number },
   suffix: string,

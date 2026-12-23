@@ -1,18 +1,3 @@
-/**
- * The migrated campaign Orders report (delivery checklist §8.2.4).
- *
- * Two claims, and each is checked against the thing the claim is about:
- *
- * 1. The dataset is complete. The table and both files are built from every Order
- *    page `listOrdersByCampaign` answers, and a page that fails ends the load rather
- *    than shortening the report. Checked through the shared loader with a scripted
- *    connection that records every cursor it was asked for.
- * 2. The file is unchanged. The CSV text, the workbook rows, the sheet name and both
- *    download names are compared against the bytes the shipped writers produced for
- *    the same rows (`legacyCampaignExports`), parsed by the same readers every other
- *    parity suite uses.
- */
-
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -58,7 +43,6 @@ import {
 } from '../../tests/reportFixtures/legacyCampaignOrders';
 import { failingConnection, scriptedPages } from '../../tests/reportFixtures/legacyPages';
 
-/** The fixture rows, loaded and normalized the way the page loads them. */
 function loadedOrders(rows: readonly SharedCampaignOrderRow[] = reportsOrders): SharedCampaignOrder[] {
   return rows.map(normalizeSharedCampaignOrder);
 }
@@ -237,13 +221,10 @@ describe('no browser reporting code calls a server report endpoint', () => {
   ];
 
   it('names no `requestCampaignReport` or campaign-report download anywhere in the frontend', () => {
-    // The hand-written frontend, not the generated type file: `src/types` mirrors the
-    // SDL, and the retired field's type is still in the SDL until §8.3 removes it.
+    // Excludes generated types because `src/types` mirrors the SDL.
     const scanned = ['src/lib', 'src/pages', 'src/hooks', 'src/components']
       .flatMap(listTypeScriptFiles)
-      // Shipped code only: these suites name the endpoint in the check that forbids it.
       .filter((file) => !file.endsWith('.test.ts') && !file.endsWith('.test.tsx'));
-    // The scan is only worth running if it actually reads the pages it claims to.
     expect(scanned).toContain('src/pages/ReportsPage.tsx');
     const offenders = scanned
       .filter((file) => /requestCampaignReport|REQUEST_CAMPAIGN_REPORT|requestUnitReportExport|reportUrl/.test(readFileSync(file, 'utf8')));
@@ -255,7 +236,6 @@ describe('no browser reporting code calls a server report endpoint', () => {
   });
 });
 
-/** Every frontend `.ts`/`.tsx` file, repo-relative. */
 function listTypeScriptFiles(dir: string): string[] {
   return readdirSources(dir).filter((file) => /\.tsx?$/.test(file));
 }
@@ -270,7 +250,6 @@ function readdirSources(dir: string): string[] {
   return found;
 }
 
-/** Records every `downloadBlob` hand-off: the download name and the blob type. */
 function captureDownloads(): { names: string[]; types: string[]; restore: () => void } {
   const names: string[] = [];
   const types: Blob[] = [];

@@ -1,18 +1,3 @@
-/**
- * `ReportsPage` on the shared browser engine (delivery checklist §8.2.4, WEB-MIG-02).
- *
- * The page's own contract, checked on the page rather than in the library beside it:
- *
- * - every Order page is read, so the table holds the campaign's orders and not the
- *   first page of them;
- * - a page that fails is said out loud, and nothing is offered for download over a
- *   partial load;
- * - an empty campaign still says so, and still offers no download;
- * - both downloads are named the way the shipped writers named them;
- * - the only read the page makes is `listOrdersByCampaign` — no campaign-report
- *   request, no pre-signed URL, no server-side report anywhere in the browser.
- */
-
 import '@testing-library/jest-dom';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -23,28 +8,18 @@ import { ReportsPage } from '../src/pages/ReportsPage';
 import * as apiUtils from '../src/lib/api-utils';
 import { reportsCampaignUrlId, reportsOrdersByPage } from './reportFixtures/legacyCampaignOrders';
 
-/** One read the page made: the operation it named and the variables it sent. */
 interface Asked {
   operation: string;
   variables: Record<string, unknown>;
 }
 
-/** The operation an Apollo query document names — the query itself, not a fragment. */
 function operationOf(query: { definitions: readonly { operation?: string; name?: { value?: string } }[] }): string {
   const definition = query.definitions.find((entry) => entry.operation === 'query');
   return String(definition?.name?.value ?? '');
 }
 
-/** The authorized campaign answer the pre-publish access recheck reads. */
 const campaignAccessAnswer = () => ({ data: { getCampaign: { campaignId: 'CAMPAIGN#reports-demo', profileId: 'PROFILE#reports-scout' } } });
 
-/**
- * A client that answers `ListOrdersByCampaign` from the fixture's pages.
- *
- * Pages are keyed by the `nextToken` asked for, so a page that stops after the first
- * one shows up here as a cursor that was never asked for — not as a shorter table
- * that nobody notices.
- */
 function pagingClient(asked: Asked[]): unknown {
   return {
     query: async (request: { query: Parameters<typeof operationOf>[0]; variables: Record<string, unknown> }) => {
@@ -62,7 +37,6 @@ function fixturePageAt(nextToken: unknown): { orders: unknown[]; nextToken: stri
   return { orders: reportsOrdersByPage[pageNumber] ?? [], nextToken: next };
 }
 
-/** A client whose first page answers and whose second page is refused. */
 function failingClient(asked: Asked[]): unknown {
   return {
     query: async (request: { query: Parameters<typeof operationOf>[0]; variables: Record<string, unknown> }) => {
@@ -77,7 +51,6 @@ function failingClient(asked: Asked[]): unknown {
   };
 }
 
-/** A client that answers a campaign holding no orders at all. */
 function emptyClient(asked: Asked[]): unknown {
   return {
     query: async (request: { query: Parameters<typeof operationOf>[0]; variables: Record<string, unknown> }) => {
@@ -101,7 +74,6 @@ function renderPage(client: unknown): void {
   );
 }
 
-/** Records every file the page hands the browser, by its download name. */
 function captureDownloads(): string[] {
   const names: string[] = [];
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
@@ -111,7 +83,6 @@ function captureDownloads(): string[] {
   return names;
 }
 
-/** The table's header labels, left to right. */
 async function headerLabels(): Promise<string[]> {
   const cells = await screen.findAllByRole('columnheader');
   return cells.map((cell) => cell.textContent ?? '');

@@ -292,9 +292,7 @@ async function verifyLiveEventUnchanged(
     'showAndSell',
     signal,
   );
-  // Only the version is compared: SCHEDULED/ACTIVE/ENDED are clock-derived in the backend, so a status flip at an
-  // event boundary bumps no version and is not a data change. Stored transitions (FINALIZED/CANCELLED/REOPENED)
-  // increment the version and are caught by assertVersionMatch.
+  // Compare only version: SCHEDULED/ACTIVE/ENDED are clock-derived, whereas stored transitions bump version.
   assertVersionMatch(`event:${event.showAndSellId}`, event.version, rechecked?.version);
 }
 
@@ -529,11 +527,8 @@ const ShowSellReportBody: React.FC<{
     walkKey: walkKeyOfShowSell(finalizationId, selection, showAndSellId, event.version),
     assemble,
   });
-  // A version refusal is usually the gate event snapshot going stale. In live mode, refetch the event first:
-  // if its version moved, the updated `event` prop changes walkKey and the hook re-walks cleanly on its own;
-  // only reload explicitly when the version is unchanged (row-level mismatch). A failed refetch surfaces via
-  // the gate query's error state instead of retrying against the stale snapshot. Historical reports read
-  // frozen rows, so they only need a reload.
+  // On a live version refusal, refetch the event first: a version bump changes walkKey and re-walks via the hook;
+  // reload explicitly only when the version is unchanged, and let a failed refetch surface through the gate query.
   const reloadReport = screen.reload;
   const retryReport = useCallback(
     () => retryShowSellReport(finalizationId, refetchEvent, event.version, reloadReport),

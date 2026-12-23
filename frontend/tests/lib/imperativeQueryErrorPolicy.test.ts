@@ -21,12 +21,8 @@ import type { MyProfile } from '../../src/lib/myProfiles';
 import type { GqlListMyProfilesQuery } from '../../src/types/graphql-generated';
 
 describe('imperative client.query under errorPolicy "all"', () => {
-  // apolloClient.defaultOptions runs every imperative query under errorPolicy 'all',
-  // so a failed query resolves to { data: undefined, error } instead of rejecting.
-  // These helpers must check result.error and throw, or the failure silently
-  // resolves to an empty page / malformed page / deleted-record classification.
-  // The errorPolicy:'none' per-call override makes the query itself reject, so the
-  // helper's promise rejects and the GraphQL error (with its error code) surfaces.
+  // apolloClient.defaultOptions sets errorPolicy 'all', so failed queries resolve to { data: undefined, error }
+  // instead of rejecting; callers must check result.error themselves.
 
   async function assertRejected(
     fn: () => Promise<unknown>,
@@ -199,18 +195,14 @@ describe('imperative client.query under errorPolicy "all"', () => {
     await loadSharedProfilesWithErrorHandling(
       client,
       LIST_MY_SHARES,
-      (_profiles: MyProfile[]) => {
-        /* profiles are not asserted; the error path replaces them */
-      },
+      (_profiles: MyProfile[]) => {},
       (loaded: boolean) => {
         capturedLoaded = loaded;
       },
       (error: Error | null) => {
         capturedError = error;
       },
-      (_loading: boolean) => {
-        /* loading is not asserted */
-      },
+      (_loading: boolean) => {},
     );
 
     const capturedErr = capturedError as any;

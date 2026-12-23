@@ -1,25 +1,3 @@
-/**
- * Stage 8 validation suite (delivery checklist §8.4.1–8.4.4, `WORK-188`).
- *
- * Complements the focused §8.1–§8.3 unit suites by proving the Stage 8 contract
- * end to end over the actual loaders, writers, and page components:
- *
- * - §8.4.1: parsed browser artifacts match the legacy scope counts and totals
- *   across multi-Campaign, multi-Order inputs.
- * - §8.4.2: all five caller classes (owner, READ, non-owner WRITE, revoked,
- *   cross-tenant) produce the exact authorized raw-data and artifact output,
- *   fail closed immediately on revocation, and leak no extra customer or admin
- *   fields even when raw GraphQL responses carry unexpected keys.
- * - §8.4.3: multi-Campaign / multi-Order pagination completes with exact counts
- *   and zero duplicates/missing orders, while a failed page or mid-walk
- *   revocation surfaces a visible alert and triggers zero file generation on
- *   both `CampaignReportsPage` and `ReportsPage`.
- * - §8.4.4: every GraphQL operation issued by both pages during discovery,
- *   report load, view switch, and export is strictly on the raw-data read list,
- *   with zero calls to `getUnitReport`, `requestCampaignReport`, or any new
- *   server reporting endpoint.
- */
-
 import '@testing-library/jest-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
