@@ -501,12 +501,29 @@ describe('ShowSellReportPage', () => {
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
     await user.click(await screen.findByText(/Version 2 — Approved/));
 
-    const versions = await screen.findByTestId('report-source-versions');
-    await waitFor(() =>
-      expect(versions).toHaveTextContent('Assembled from 2 source records: finalization:FINAL#1 v1, finalization:FINAL#2 v2'),
-    );
+    const csvButton = await screen.findByTestId('report-csv');
+    await waitFor(() => expect(csvButton).toBeEnabled());
     expect(screen.getByTestId('sales-table')).toBeInTheDocument();
-    expect(screen.getByTestId('report-csv')).toBeEnabled();
+    expect(screen.queryByTestId('report-source-versions')).toBeNull();
+    expect(screen.getByTestId('report-meta')).toHaveTextContent('Last updated');
+    expect(screen.getByTestId('report-meta')).not.toHaveTextContent('Assembled from');
+
+    const captured: Blob[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((object) => {
+      if (object instanceof Blob) captured.push(object);
+      return 'blob:test-show-sell';
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    try {
+      await user.click(csvButton);
+      await waitFor(() => expect(captured).toHaveLength(1));
+      const csv = new TextDecoder().decode(await captured[0].arrayBuffer());
+      expect(csv).toContain('"Source version","finalization:FINAL#1=1"');
+      expect(csv).toContain('"Source version","finalization:FINAL#2=2"');
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
   }, 60000);
 
   it('refuses a historical report whose version chain is missing a predecessor', async () => {
