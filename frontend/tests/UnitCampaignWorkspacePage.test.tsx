@@ -240,6 +240,12 @@ describe('UnitCampaignWorkspacePage', () => {
       await user.click(await screen.findByTestId('toggle-campaign'));
       await waitFor(() => expect(screen.getAllByRole('dialog').length).toBeGreaterThan(0));
       const dialog = screen.getAllByRole('dialog').at(-1) as HTMLElement;
+      expect(within(dialog).getByText('Close this campaign?')).toBeInTheDocument();
+      expect(
+        within(dialog).getByText(
+          'Closing stops new joins and new participation. Roster history, orders, and obligations stay as they are.',
+        ),
+      ).toBeInTheDocument();
       await user.click(within(dialog).getByRole('button', { name: 'Close campaign' }));
 
       await waitFor(() => expect(screen.getByTestId('campaign-status')).toHaveTextContent('Closed'));
@@ -313,9 +319,26 @@ describe('UnitCampaignWorkspacePage', () => {
     await user.click(await screen.findByTestId('toggle-campaign'));
     await waitFor(() => expect(screen.getAllByRole('dialog').length).toBeGreaterThan(0));
     const dialog = screen.getAllByRole('dialog').at(-1) as HTMLElement;
+    expect(within(dialog).getByText('Open this campaign?')).toBeInTheDocument();
+    expect(
+      within(dialog).getByText('Opening lets Scouts with the join code participate again. Nothing else changes.'),
+    ).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Open campaign' }));
 
     await waitFor(() => expect(screen.getByTestId('campaign-status')).toHaveTextContent('Active'));
+  });
+
+  it('cancelling the toggle dialog leaves the campaign status unchanged', async () => {
+    renderWorkspace([campaignMock(), rosterMock([])]);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId('toggle-campaign'));
+    await waitFor(() => expect(screen.getAllByRole('dialog').length).toBeGreaterThan(0));
+    const dialog = screen.getAllByRole('dialog').at(-1) as HTMLElement;
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByTestId('campaign-status')).toHaveTextContent('Active');
   });
 
   it('a settings save that fails without a reason still says what it could not do', async () => {

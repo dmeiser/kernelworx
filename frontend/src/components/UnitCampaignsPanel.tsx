@@ -25,7 +25,7 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import { CampaignYearField } from './CampaignYearField';
 import { CatalogSelect } from './CatalogSelect';
-import { ConfirmDialog } from './ConfirmDialog';
+import { UnitCampaignToggleDialog } from './UnitCampaignToggleDialog';
 import { FormDialog } from './FormDialog';
 import { ErrorNote } from './ErrorAlert';
 import { LoadingState } from './LoadingState';
@@ -136,12 +136,14 @@ export const UnitCampaignsPanel: React.FC<UnitCampaignsPanelProps> = ({ unit }) 
           onClose={() => setCreateOpen(false)}
           onCreated={handleCreated}
         />
-        <ToggleConfirm
-          pending={pendingToggle}
+        <UnitCampaignToggleDialog
+          nextIsActive={pendingToggle ? !pendingToggle.campaign.isActive : null}
           onCancel={() => setPendingToggle(null)}
-          onConfirm={async (pending) => {
+          onConfirm={async () => {
+            if (!pendingToggle) return;
+            const current = pendingToggle;
             setPendingToggle(null);
-            setActionError(await applyToggle(pending));
+            setActionError(await applyToggle(current));
             await refreshQuery(campaigns.refetch);
           }}
         />
@@ -173,59 +175,6 @@ function useCampaignToggle() {
     },
     [updateCampaign],
   );
-}
-
-const ToggleConfirm: React.FC<{
-  pending: PendingToggle | null;
-  onCancel: () => void;
-  onConfirm: (pending: PendingToggle) => Promise<void>;
-}> = ({ pending, onCancel, onConfirm }) => {
-  const wording = toggleWordings(pending);
-  return (
-    <ConfirmDialog
-      open={wording.open}
-      title={wording.title}
-      confirmLabel={wording.label}
-      confirmColor={wording.color}
-      onClose={onCancel}
-      onConfirm={async () => {
-        if (pending) await onConfirm(pending);
-      }}
-    >
-      <Typography>{wording.body}</Typography>
-    </ConfirmDialog>
-  );
-};
-
-interface ToggleWording {
-  open: boolean;
-  title: string;
-  label: string;
-  color: 'warning' | 'primary';
-  body: string;
-}
-
-function toggleWordings(pending: PendingToggle | null): ToggleWording {
-  const closing = pending !== null && pending.campaign.isActive;
-  if (pending === null) {
-    return { open: false, title: '', label: '', color: 'primary', body: '' };
-  }
-  if (closing) {
-    return {
-      open: true,
-      title: 'Close this campaign?',
-      label: 'Close campaign',
-      color: 'warning',
-      body: 'Closing stops new joins and new participation. Roster history, orders, and obligations stay exactly as they are.',
-    };
-  }
-  return {
-    open: true,
-    title: 'Open this campaign?',
-    label: 'Open campaign',
-    color: 'primary',
-    body: 'Opening lets Scouts with the join code participate again. Nothing else changes.',
-  };
 }
 
 const CampaignTable: React.FC<{

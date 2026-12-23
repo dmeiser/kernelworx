@@ -135,6 +135,11 @@ describe('UnitCampaignsPanel', () => {
 
     const user = userEvent.setup();
     await user.click(await screen.findByTestId(`toggle-${CAMPAIGN_ID}`));
+    expect(
+      await screen.findByText(
+        'Closing stops new joins and new participation. Roster history, orders, and obligations stay as they are.',
+      ),
+    ).toBeInTheDocument();
     await user.click(await screen.findByRole('button', { name: 'Close campaign' }));
 
     await waitFor(() => expect(screen.getByTestId(`campaign-status-${CAMPAIGN_ID}`)).toHaveTextContent('Closed'));

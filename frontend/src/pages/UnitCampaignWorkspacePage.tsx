@@ -19,7 +19,7 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import { GET_UNIT_CAMPAIGN, GET_UNIT_CAMPAIGN_CATALOG, UPDATE_UNIT_CAMPAIGN } from '../lib/graphql';
 import { CampaignCatalogTable } from '../components/CampaignCatalogTable';
-import { ConfirmDialog } from '../components/ConfirmDialog';
+import { UnitCampaignToggleDialog } from '../components/UnitCampaignToggleDialog';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
@@ -318,7 +318,13 @@ const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promis
           </Stack>
         </Stack>
       </CardContent>
-      <ToggleConfirm pending={pendingToggle} onCancel={() => setPendingToggle(null)} onConfirm={applyToggle} />
+      <UnitCampaignToggleDialog
+        nextIsActive={pendingToggle?.isActive ?? null}
+        onCancel={() => setPendingToggle(null)}
+        onConfirm={async () => {
+          if (pendingToggle) await applyToggle(pendingToggle);
+        }}
+      />
     </Card>
   );
 };
@@ -361,56 +367,6 @@ const ActiveToggleButton: React.FC<{ isActive: boolean; onAskToggle: (isActive: 
     {isActive ? 'Close campaign' : 'Open campaign'}
   </Button>
 );
-
-const ToggleConfirm: React.FC<{
-  pending: PendingToggle | null;
-  onCancel: () => void;
-  onConfirm: (pending: PendingToggle) => Promise<void>;
-}> = ({ pending, onCancel, onConfirm }) => {
-  const wording = toggleWordings(pending);
-  return (
-    <ConfirmDialog
-      open={wording.open}
-      title={wording.title}
-      confirmLabel={wording.label}
-      confirmColor={wording.color}
-      onClose={onCancel}
-      onConfirm={async () => {
-        if (pending) await onConfirm(pending);
-      }}
-    >
-      <Typography>{wording.body}</Typography>
-    </ConfirmDialog>
-  );
-};
-
-interface ToggleWording {
-  open: boolean;
-  title: string;
-  label: string;
-  color: 'warning' | 'primary';
-  body: string;
-}
-
-function toggleWordings(pending: PendingToggle | null): ToggleWording {
-  if (!pending) return { open: false, title: '', label: '', color: 'primary', body: '' };
-  if (pending.isActive) {
-    return {
-      open: true,
-      title: 'Open this campaign?',
-      label: 'Open campaign',
-      color: 'primary',
-      body: 'Opening lets Scouts with the join code participate again. Nothing else changes.',
-    };
-  }
-  return {
-    open: true,
-    title: 'Close this campaign?',
-    label: 'Close campaign',
-    color: 'warning',
-    body: 'Closing stops new joins and new participation. Roster history, orders, and obligations stay as they are.',
-  };
-}
 
 const CampaignCatalogCard: React.FC<{ unitCampaignId: string }> = ({ unitCampaignId }) => {
   const catalog = useQuery<GqlGetUnitCampaignCatalogQuery>(GET_UNIT_CAMPAIGN_CATALOG, {
