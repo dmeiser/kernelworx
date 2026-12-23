@@ -78,6 +78,10 @@ class TestProfilesTableSchema:
         schema = create_profiles_table_schema()
         gsi_names = [gsi["IndexName"] for gsi in schema["GlobalSecondaryIndexes"]]
         assert "profileId-index" in gsi_names
+        assert "unitType-unitNumber-index" not in gsi_names
+        declared = {a["AttributeName"] for a in schema["AttributeDefinitions"]}
+        assert "unitType" not in declared
+        assert "unitNumber" not in declared
 
 
 class TestCampaignsTableSchema:
@@ -97,6 +101,9 @@ class TestCampaignsTableSchema:
         gsi_names = [gsi["IndexName"] for gsi in schema["GlobalSecondaryIndexes"]]
         assert "campaignId-index" in gsi_names
         assert "catalogId-index" in gsi_names
+        assert "unitCampaignKey-index" not in gsi_names
+        declared = {a["AttributeName"] for a in schema["AttributeDefinitions"]}
+        assert "unitCampaignKey" not in declared
 
 
 class TestOrdersTableSchema:
@@ -320,21 +327,17 @@ class TestUnitCampaignsTableSchema:
             {"AttributeName": "sk", "KeyType": "RANGE"},
         ]
 
-    def test_has_the_four_contracted_indexes_including_catalog_usage_guard(self):
+    def test_has_the_three_contracted_indexes_including_catalog_usage_guard(self):
         indexes = {
             gsi["IndexName"]: gsi["KeySchema"] for gsi in create_unit_campaigns_table_schema()["GlobalSecondaryIndexes"]
         }
         assert set(indexes) == {
             "unitId-createdAt-index",
             "campaignId-index",
-            "profileId-unitCampaignId-index",
             "catalogId-index",
         }
+        assert "profileId-unitCampaignId-index" not in indexes
         assert indexes["catalogId-index"] == [{"AttributeName": "catalogId", "KeyType": "HASH"}]
-        assert indexes["profileId-unitCampaignId-index"] == [
-            {"AttributeName": "profileId", "KeyType": "HASH"},
-            {"AttributeName": "unitCampaignId", "KeyType": "RANGE"},
-        ]
 
     def test_every_gsi_key_attribute_is_declared(self):
         schema = create_unit_campaigns_table_schema()
@@ -342,6 +345,23 @@ class TestUnitCampaignsTableSchema:
         for gsi in schema["GlobalSecondaryIndexes"]:
             for key in gsi["KeySchema"]:
                 assert key["AttributeName"] in declared, f"{gsi['IndexName']} uses undeclared {key['AttributeName']}"
+
+
+class TestDroppedOrderFulfillmentsAndShowAndSellsIndexes:
+    def test_order_fulfillments_has_no_unused_campaign_created_at_index(self):
+        from tests.unit.table_schemas import create_order_fulfillments_table_schema
+
+        schema = create_order_fulfillments_table_schema()
+        assert "GlobalSecondaryIndexes" not in schema
+        assert {a["AttributeName"] for a in schema["AttributeDefinitions"]} == {"pk", "sk"}
+
+    def test_show_and_sells_drops_unused_sale_id_index(self):
+        from tests.unit.table_schemas import create_show_and_sells_table_schema
+
+        schema = create_show_and_sells_table_schema()
+        gsi_names = {gsi["IndexName"] for gsi in schema["GlobalSecondaryIndexes"]}
+        assert "saleId-index" not in gsi_names
+        assert "saleId" not in {a["AttributeName"] for a in schema["AttributeDefinitions"]}
 
 
 class TestInventoryTableSchema:

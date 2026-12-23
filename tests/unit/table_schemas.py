@@ -76,22 +76,12 @@ def create_profiles_table_schema() -> dict[str, Any]:
         "AttributeDefinitions": [
             {"AttributeName": "ownerAccountId", "AttributeType": "S"},
             {"AttributeName": "profileId", "AttributeType": "S"},
-            {"AttributeName": "unitType", "AttributeType": "S"},
-            {"AttributeName": "unitNumber", "AttributeType": "N"},
         ],
         "GlobalSecondaryIndexes": [
             {
                 "IndexName": "profileId-index",
                 "KeySchema": [
                     {"AttributeName": "profileId", "KeyType": "HASH"},
-                ],
-                "Projection": {"ProjectionType": "ALL"},
-            },
-            {
-                "IndexName": "unitType-unitNumber-index",
-                "KeySchema": [
-                    {"AttributeName": "unitType", "KeyType": "HASH"},
-                    {"AttributeName": "unitNumber", "KeyType": "RANGE"},
                 ],
                 "Projection": {"ProjectionType": "ALL"},
             },
@@ -111,7 +101,6 @@ def create_campaigns_table_schema() -> dict[str, Any]:
             {"AttributeName": "profileId", "AttributeType": "S"},
             {"AttributeName": "campaignId", "AttributeType": "S"},
             {"AttributeName": "catalogId", "AttributeType": "S"},
-            {"AttributeName": "unitCampaignKey", "AttributeType": "S"},
         ],
         "GlobalSecondaryIndexes": [
             {
@@ -125,13 +114,6 @@ def create_campaigns_table_schema() -> dict[str, Any]:
                 "IndexName": "catalogId-index",
                 "KeySchema": [
                     {"AttributeName": "catalogId", "KeyType": "HASH"},
-                ],
-                "Projection": {"ProjectionType": "ALL"},
-            },
-            {
-                "IndexName": "unitCampaignKey-index",
-                "KeySchema": [
-                    {"AttributeName": "unitCampaignKey", "KeyType": "HASH"},
                 ],
                 "Projection": {"ProjectionType": "ALL"},
             },
@@ -324,8 +306,6 @@ def create_unit_campaigns_table_schema() -> dict[str, Any]:
             {"AttributeName": "unitId", "AttributeType": "S"},
             {"AttributeName": "createdAt", "AttributeType": "S"},
             {"AttributeName": "campaignId", "AttributeType": "S"},
-            {"AttributeName": "profileId", "AttributeType": "S"},
-            {"AttributeName": "unitCampaignId", "AttributeType": "S"},
             {"AttributeName": "catalogId", "AttributeType": "S"},
         ],
         "GlobalSecondaryIndexes": [
@@ -341,14 +321,6 @@ def create_unit_campaigns_table_schema() -> dict[str, Any]:
                 "IndexName": "campaignId-index",
                 "KeySchema": [
                     {"AttributeName": "campaignId", "KeyType": "HASH"},
-                ],
-                "Projection": {"ProjectionType": "ALL"},
-            },
-            {
-                "IndexName": "profileId-unitCampaignId-index",
-                "KeySchema": [
-                    {"AttributeName": "profileId", "KeyType": "HASH"},
-                    {"AttributeName": "unitCampaignId", "KeyType": "RANGE"},
                 ],
                 "Projection": {"ProjectionType": "ALL"},
             },
@@ -432,20 +404,8 @@ def create_order_fulfillments_table_schema() -> dict[str, Any]:
         "AttributeDefinitions": [
             {"AttributeName": "pk", "AttributeType": "S"},
             {"AttributeName": "sk", "AttributeType": "S"},
-            {"AttributeName": "campaignId", "AttributeType": "S"},
-            {"AttributeName": "createdAt", "AttributeType": "S"},
         ],
         "BillingMode": "PAY_PER_REQUEST",
-        "GlobalSecondaryIndexes": [
-            {
-                "IndexName": "campaignId-createdAt-index",
-                "KeySchema": [
-                    {"AttributeName": "campaignId", "KeyType": "HASH"},
-                    {"AttributeName": "createdAt", "KeyType": "RANGE"},
-                ],
-                "Projection": {"ProjectionType": "ALL"},
-            },
-        ],
         "TimeToLiveSpecification": {"AttributeName": "expiresAtEpoch", "Enabled": True},
     }
 
@@ -462,7 +422,6 @@ def create_show_and_sells_table_schema() -> dict[str, Any]:
             {"AttributeName": "sk", "AttributeType": "S"},
             {"AttributeName": "unitCampaignId", "AttributeType": "S"},
             {"AttributeName": "startAt", "AttributeType": "S"},
-            {"AttributeName": "saleId", "AttributeType": "S"},
             {"AttributeName": "weOweId", "AttributeType": "S"},
             {"AttributeName": "campaignId", "AttributeType": "S"},
             {"AttributeName": "status", "AttributeType": "S"},
@@ -475,11 +434,6 @@ def create_show_and_sells_table_schema() -> dict[str, Any]:
                     {"AttributeName": "unitCampaignId", "KeyType": "HASH"},
                     {"AttributeName": "startAt", "KeyType": "RANGE"},
                 ],
-                "Projection": {"ProjectionType": "ALL"},
-            },
-            {
-                "IndexName": "saleId-index",
-                "KeySchema": [{"AttributeName": "saleId", "KeyType": "HASH"}],
                 "Projection": {"ProjectionType": "ALL"},
             },
             {
