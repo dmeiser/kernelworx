@@ -418,6 +418,11 @@ describe('ShowSellReportPage', () => {
     expect(screen.getByTestId('summary-cell-state-0')).toHaveTextContent('Pending');
     expect(screen.getByTestId('sales-cell-status-0')).toHaveTextContent('Active');
     expect(screen.getByTestId('report-mode-note')).toHaveTextContent('None of them is approved credit.');
+    expect(document.body.textContent).toContain('Live event totals');
+    expect(document.body.textContent).not.toContain('Current operational facts');
+    expect(document.body.textContent).not.toContain('current operational facts');
+    expect(document.body.textContent).not.toContain('operational picture');
+    expect(document.body.textContent).not.toContain('frozen rows');
   }, 60000);
 
   it('reports a selected version only from the rows that version froze', async () => {
@@ -698,6 +703,7 @@ describe('ShowSellReportPage', () => {
 
     expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Which report to show' })).toHaveTextContent('Version 1');
-    expect(screen.getByTestId('report-mode-note')).toHaveTextContent(/frozen at version 1 \(Approved\)/);
+    expect(screen.getByTestId('report-mode-note')).toHaveTextContent(/finalization version 1 \(Approved\)/);
+    expect(screen.getByTestId('report-mode-note')).not.toHaveTextContent(/frozen/i);
   }, 60000);
 });

@@ -203,17 +203,30 @@ class Walk<T> {
 
   private readablePage(page: ReportConnection<T>): ReadablePage<T> {
     const items = page?.items;
-    if (!Array.isArray(items)) return this.fail('malformed-page', 'A page of this report answered no list of rows.');
+    if (!Array.isArray(items)) {
+      return this.fail(
+        'malformed-page',
+        'The report data could not be read: the server returned an incomplete page. Please reload the report.',
+      );
+    }
     const info = page.pageInfo;
     if (!info || typeof info.hasNextPage !== 'boolean') {
-      return this.fail('malformed-page', 'A page of this report did not say whether more rows follow.');
+      return this.fail(
+        'malformed-page',
+        'The report data could not be read: page details from the server were incomplete. Please reload the report.',
+      );
     }
     return { items, info };
   }
 
   private nextCursor(items: readonly T[], info: NonNullable<ReportConnection<T>['pageInfo']>): string | null {
     if (!info.hasNextPage) return null;
-    if (items.length === 0) this.fail('empty-page', 'A page of this report was empty while more rows remained.');
+    if (items.length === 0) {
+      this.fail(
+        'empty-page',
+        'The report could not be loaded in full because a page came back empty. Please reload the report.',
+      );
+    }
     return this.usableCursor(info.endCursor);
   }
 
@@ -221,9 +234,15 @@ class Walk<T> {
     const result = claimNextCursor(endCursor, this.cursor, this.askedCursors);
     if (!result.ok) {
       if (result.reason === 'no-cursor') {
-        this.fail('no-cursor', 'This report says more rows exist but cannot say where they start.');
+        this.fail(
+          'no-cursor',
+          'The report could not be loaded in full because the next page was missing. Please reload the report.',
+        );
       }
-      this.fail('stalled-cursor', 'This report pointed a page back at one the walk already read.');
+      this.fail(
+        'stalled-cursor',
+        'The report could not be loaded in full because it did not make progress. Please reload the report.',
+      );
     }
     return result.cursor;
   }
@@ -282,7 +301,7 @@ function retryPolicyOf(options: ReportLoaderOptions<unknown>): RetryPolicy {
 async function attemptPage<T>(walk: Walk<T>, fetchPage: ReportPageFetcher<T>): Promise<PageAttempt<T>> {
   try {
     const page = await fetchPage(walk.cursor, walk.limit);
-    if (!page) return { ok: false, error: new Error('the read answered no connection page') };
+    if (!page) return { ok: false, error: new Error('the server returned no response') };
     return { ok: true, page };
   } catch (error) {
     return { ok: false, error };
@@ -301,7 +320,7 @@ async function fetchPageWithRetry<T>(walk: Walk<T>, fetchPage: ReportPageFetcher
     if (!policy.isRetryable(lastError) || round + 1 >= policy.attempts) break;
     await policy.sleep(policy.baseDelayMs * 2 ** round, walk.options.signal);
   }
-  return walk.fail('failed-page', `Loading this report failed: ${getErrorMessage(lastError)}`);
+  return walk.fail('failed-page', `Could not load the report: ${getErrorMessage(lastError)}. Please reload and try again.`);
 }
 
 export async function loadReportDataset<T>(

@@ -246,9 +246,9 @@ describe('SellerReportPage', () => {
       expect(within(lines).getByTestId(`lines-total-${total.key}`)).toHaveTextContent(formatCell(total.kind, total.value));
     }
     expect(screen.getByTestId('report-scope')).toHaveTextContent(CAMPAIGN_ID);
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('credit:ALLOC-1:APPROVED v1');
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('orderLine:ORD-1:ORD-1-1 v0');
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('Assembled from 10 source records');
+    expect(screen.getByTestId('report-generated-at')).toHaveTextContent('Last updated');
+    expect(screen.getByTestId('report-meta')).not.toHaveTextContent('credit:ALLOC-1:APPROVED');
+    expect(screen.getByTestId('report-meta')).not.toHaveTextContent('Assembled from');
     expect(screen.getByTestId('report-csv')).toBeEnabled();
   });
 
@@ -344,12 +344,12 @@ describe('SellerReportPage', () => {
     expect(sellerOf(expected.sellers.rows, IVO, CAMPAIGN_IVO).totalApprovedSalesCents).toBe(5000);
   });
 
-  it('says what the identity check folded, so the report reconciles against a raw export', async () => {
+  it('hides the deduplication notice when every deduplication counter is zero', async () => {
     renderSellers([gateMock(), ...sellerReadMocks()]);
 
     await screen.findByTestId('sellers-table');
-    expect(screen.getByTestId('report-deduplication')).toHaveTextContent('Folded 0 repeated Order line(s)');
-    expect(screen.getByTestId('report-deduplication')).toHaveTextContent('0 Order line(s) carry no stable line id');
+    expect(screen.queryByTestId('report-deduplication')).toBeNull();
+    expect(screen.queryByText(/Folded \d+ repeated/)).toBeNull();
   }, 60000);
 
   it('refuses a connection that answered the same Order line twice, instead of counting it once and moving on', async () => {

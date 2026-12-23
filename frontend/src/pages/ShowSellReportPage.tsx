@@ -539,7 +539,7 @@ const ShowSellReportBody: React.FC<{
   return (
     <ReportScreenView<ShowAndSellReportResult>
       title={`Show & Sell — ${event.locationName}`}
-      subtitle={`${campaignName} — ${selection === CURRENT ? 'the operational picture, from live records' : 'one approved finalization version, from its frozen rows'}`}
+      subtitle={`${campaignName} — ${selection === CURRENT ? 'Live event totals' : 'one approved finalization version'}`}
       backTo={{
         to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${event.unitCampaignId}?tab=show-sell`,
         label: 'Campaign',
@@ -702,7 +702,7 @@ const VersionPicker: React.FC<{
       data-testid="report-finalization-select"
       sx={{ minWidth: 280 }}
     >
-      <MenuItem value={CURRENT}>Current operational facts</MenuItem>
+      <MenuItem value={CURRENT}>Live event totals</MenuItem>
       {versions.map((version) => (
         <MenuItem key={version.finalizationId} value={version.finalizationId}>
           {`Version ${String(version.versionNumber)} — ${finalizationStateLabel(version.status)}, approved ${version.approvedAt}`}
@@ -744,7 +744,7 @@ function walkScopeOf(finalizationId: string | null, unitCampaignId: string, show
 }
 
 function filterLabel(finalizationId: string | null): string {
-  return finalizationId === null ? 'current operational facts' : `finalization ${finalizationId} only`;
+  return finalizationId === null ? 'Live event totals' : `finalization ${finalizationId} only`;
 }
 
 function screenSections(report: ShowAndSellReportResult): readonly ReportScreenSection[] {
@@ -777,7 +777,7 @@ const ReportNote: React.FC<{
 
 function modeNote(event: GqlShowAndSellAdminFieldsFragment, finalizationId: string | null, report: ShowAndSellReportResult): string {
   if (finalizationId !== null) {
-    return `Assembled only from the rows frozen at version ${String(report.summary.versionNumber ?? '')} (${finalizationStateLabel(typeof report.summary.state === 'string' ? report.summary.state : null)}). Live corrections and voids are not part of this report.`;
+    return `Showing the saved report from finalization version ${String(report.summary.versionNumber ?? '')} (${finalizationStateLabel(typeof report.summary.state === 'string' ? report.summary.state : null)}). Later corrections and voids are not part of this report.`;
   }
   if (NO_PENDING_PICTURE.includes(event.status)) {
     return `This event is ${showAndSellStatusLabel(event.status).toLowerCase()}, so no pending share is computed; its approved figures live in a finalization version below.`;

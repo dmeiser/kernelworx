@@ -218,10 +218,21 @@ function screenSections(report: SellerReportResult): readonly ReportScreenSectio
   ];
 }
 
-const DeduplicationNote: React.FC<{ deduplication: DeduplicationReport }> = ({ deduplication }) => (
-  <Typography variant="body2" color="text.secondary" data-testid="report-deduplication">
-    {`Folded ${String(deduplication.duplicateOrderLines)} repeated Order line(s), ${String(deduplication.duplicateCreditRows)} repeated credit row(s), and ${String(
-      deduplication.duplicatePendingRows,
-    )} repeated pending share(s). ${String(deduplication.unidentifiedOrderLines)} Order line(s) carry no stable line id, so they are counted without being folded.`}
-  </Typography>
-);
+const DeduplicationNote: React.FC<{ deduplication: DeduplicationReport }> = ({ deduplication }) => {
+  const duplicates =
+    deduplication.duplicateOrderLines + deduplication.duplicateCreditRows + deduplication.duplicatePendingRows;
+  const entries: readonly (readonly [number, string])[] = [
+    [duplicates, `Set aside ${String(duplicates)} duplicate row(s) when combining records.`],
+    [
+      deduplication.unidentifiedOrderLines,
+      `${String(deduplication.unidentifiedOrderLines)} Order line(s) carry no stable line id and are counted without being combined.`,
+    ],
+  ];
+  const parts = entries.filter(([count]) => count > 0).map(([, text]) => text);
+  if (parts.length === 0) return null;
+  return (
+    <Typography variant="body2" color="text.secondary" data-testid="report-deduplication">
+      {parts.join(' ')}
+    </Typography>
+  );
+};
