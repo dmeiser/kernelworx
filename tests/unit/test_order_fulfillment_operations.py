@@ -747,7 +747,7 @@ def test_inv_m_07_04_a_second_reversal_of_one_fulfillment_conflicts(
     assert len([row for row in _movement_rows(inventory_table) if row["movementType"] == "REVERSAL"]) == 1
 
 
-def test_second_reversal_with_another_unreversed_fulfillment_reports_already_reversed(
+def test_second_reversal_with_remaining_fulfillment_reports_already_reversed(
     world: Dict[str, Any], inventory_table: Any, order_fulfillments_table: Any
 ) -> None:
     _ok(_receipt(quantity=10))
