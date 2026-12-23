@@ -55,8 +55,8 @@ import {
   campaignOrderScreenQuantity,
   campaignOrderScreenTotal,
   campaignOrderTable,
-  downloadCampaignOrderCsv,
-  downloadCampaignOrderWorkbook,
+  downloadCampaignOrderTableCsv,
+  downloadCampaignOrderTableWorkbook,
   type CampaignOrderRowView,
   type CampaignOrderTable,
 } from '../lib/campaignOrderReport';
@@ -235,7 +235,7 @@ const OrderRow: React.FC<{ row: CampaignOrderRowView; productNames: string[] }> 
 
 // Helper component for download buttons. No orders means nothing to download: the
 // buttons stay hidden, exactly as they were before the migration.
-const DownloadButtons: React.FC<{ orders: LegacyOrder[]; campaignId: string }> = ({ orders, campaignId }) => {
+const DownloadButtons: React.FC<{ table: CampaignOrderTable }> = ({ table }) => {
   const {
     message: snackbarMessage,
     open: snackbarOpen,
@@ -244,11 +244,11 @@ const DownloadButtons: React.FC<{ orders: LegacyOrder[]; campaignId: string }> =
     close: closeSnackbar,
   } = useSnackbar();
 
-  if (orders.length === 0) return null;
+  if (table.views.length === 0) return null;
 
   const handleDownloadXLSX = async () => {
     try {
-      await downloadCampaignOrderWorkbook(orders, campaignId);
+      await downloadCampaignOrderTableWorkbook(table);
     } catch (err) {
       if (err instanceof ReportBudgetError) {
         showSnackbar(err.message);
@@ -263,7 +263,7 @@ const DownloadButtons: React.FC<{ orders: LegacyOrder[]; campaignId: string }> =
 
   const handleDownloadCsv = () => {
     try {
-      downloadCampaignOrderCsv(orders, campaignId);
+      downloadCampaignOrderTableCsv(table);
     } catch (err) {
       if (err instanceof ReportBudgetError) {
         showSnackbar(err.message);
@@ -333,10 +333,8 @@ const OrderTableCard: React.FC<{
   isMobile: boolean;
   ordersLoading: boolean;
   ordersError: string | null;
-  orders: LegacyOrder[];
-  campaignId: string;
   table: CampaignOrderTable;
-}> = ({ isMobile, ordersLoading, ordersError, orders, campaignId, table }) => {
+}> = ({ isMobile, ordersLoading, ordersError, table }) => {
   const [aboutExpanded, setAboutExpanded] = React.useState(!isMobile);
 
   React.useEffect(() => {
@@ -358,7 +356,7 @@ const OrderTableCard: React.FC<{
           <Paper sx={{ p: { xs: 1.5, sm: 3 }, mt: 3 }}>
             <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1} mb={2}>
               <Typography variant="h6">All Orders</Typography>
-              <DownloadButtons orders={orders} campaignId={campaignId} />
+              <DownloadButtons table={table} />
             </Stack>
 
             {ordersError ? null : <OrderTableContent loading={ordersLoading} table={table} />}
@@ -431,8 +429,6 @@ export const ReportsPage: React.FC = () => {
         isMobile={isMobile}
         ordersLoading={ordersLoading}
         ordersError={ordersError}
-        orders={orders}
-        campaignId={campaignId}
         table={table}
       />
     </Box>

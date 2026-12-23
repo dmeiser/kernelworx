@@ -379,4 +379,33 @@ describe('one calendar for several selected signups (BROWSER §6.3)', () => {
     expect(description).toContain('Unit: UNIT#pack-3149');
     expect(description).toContain('UTC: Mar 28, 2026, 3:00 PM – Mar 28, 2026, 4:30 PM');
   });
+
+  it('reuses one TextEncoder and folds multi-byte UTF-8 and emoji lines at exact octet boundaries without splitting surrogates', () => {
+    const OriginalTextEncoder = globalThis.TextEncoder;
+    const encoderSpy = vi.fn(function (this: TextEncoder) {
+      return new OriginalTextEncoder();
+    });
+    vi.stubGlobal('TextEncoder', encoderSpy);
+
+    const cases = [
+      'A'.repeat(73 - 'LOCATION:'.length),
+      'A'.repeat(74 - 'LOCATION:'.length),
+      `${'A'.repeat(72 - 'LOCATION:'.length)}é`,
+      `${'A'.repeat(71 - 'LOCATION:'.length)}—`,
+      `${'A'.repeat(70 - 'LOCATION:'.length)}—`,
+      `${'A'.repeat(70 - 'LOCATION:'.length)}🎉tail`,
+      'Café — 🎉 '.repeat(25),
+    ];
+
+    for (const locationName of cases) {
+      const ics = buildInvite({ ...inviteData, locationName }, AT);
+      for (const line of ics.split('\r\n')) {
+        expect(new OriginalTextEncoder().encode(line).length).toBeLessThanOrEqual(75);
+        expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(line)).toBe(false);
+      }
+      expect(property(ics, 'LOCATION')).toBe(locationName);
+    }
+
+    expect(encoderSpy).not.toHaveBeenCalled();
+  });
 });

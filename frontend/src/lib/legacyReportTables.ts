@@ -122,8 +122,9 @@ function isUnsoldQuantity(cell: LegacyCell, surface: LegacyReportSurface): boole
  */
 export function legacyRenderedTable(table: LegacyReportTable, surface: LegacyReportSurface): LegacyRenderedTable {
   const header = surface === 'workbook' ? table.workbookHeader : table.screenHeader;
+  const quantityColumns = new Set(table.quantityColumns);
   const line = (cells: LegacyCell[]): LegacyCell[] =>
-    cells.map((cell, column) => cellForSurface(cell, surface, table.zeroCells, table.quantityColumns.includes(column)));
+    cells.map((cell, column) => cellForSurface(cell, surface, table.zeroCells, quantityColumns.has(column)));
   return {
     sheetName: table.sheetName,
     fileName: table.fileName,

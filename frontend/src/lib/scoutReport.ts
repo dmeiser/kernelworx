@@ -144,7 +144,7 @@ export class ScoutDatasetError extends Error {
   }
 }
 
-const PRIVATE_KEYS: readonly string[] = [
+const PRIVATE_KEYS: ReadonlySet<string> = new Set([
   'finalizationId',
   'allocationId',
   'versionNumber',
@@ -160,7 +160,7 @@ const PRIVATE_KEYS: readonly string[] = [
   'actorId',
   'actorAccountId',
   'reason',
-];
+]);
 
 export const SCOUT_COLUMNS: readonly ReportColumn[] = [
   { key: 'profileId', label: 'Scout', kind: 'id' },
@@ -253,7 +253,7 @@ function hasStableIdentity(line: ScoutOrderLineFact): boolean {
   return line.lineItemId !== null && line.lineItemId !== undefined && line.lineItemId !== '';
 }
 
-function unnamed(value?: string | null): boolean {
+function unnamed(value?: string | null): value is null | undefined {
   return value === null || value === undefined;
 }
 
@@ -287,21 +287,56 @@ function liveGrants(grants: readonly ScoutScopeGrant[], asOf: number): ScoutScop
   return grants.filter((grant) => inForce(grant, asOf));
 }
 
-function grantAnswers(grant: ScoutScopeGrant, unitCampaignId?: string | null): boolean {
-  if (unnamed(grant.unitCampaignId)) return true;
-  return grant.unitCampaignId === unitCampaignId;
+interface ScopeEntry {
+  wildcard: boolean;
+  unitCampaignIds: Set<string>;
+}
+
+type GrantIndex = Map<string, Map<string, ScopeEntry>>;
+type ScopeIndex = Map<string, ScopeEntry>;
+type RosterIndex = Map<string, Map<string, Map<string, RosterFact[]>>>;
+
+function getOrCreate<K, V>(map: Map<K, V>, key: K, create: () => V): V {
+  let value = map.get(key);
+  if (value === undefined) {
+    value = create();
+    map.set(key, value);
+  }
+  return value;
+}
+
+function recordScopeEntry(index: Map<string, ScopeEntry>, campaignId: string, unitCampaignId?: string | null): void {
+  const entry = getOrCreate(index, campaignId, () => ({ wildcard: false, unitCampaignIds: new Set() }));
+  if (unnamed(unitCampaignId)) entry.wildcard = true;
+  else entry.unitCampaignIds.add(unitCampaignId);
+}
+
+function indexGrants(grants: readonly ScoutScopeGrant[]): GrantIndex {
+  const index: GrantIndex = new Map();
+  for (const grant of grants) {
+    const byCampaign = getOrCreate(index, grant.profileId, () => new Map<string, ScopeEntry>());
+    recordScopeEntry(byCampaign, grant.campaignId, grant.unitCampaignId);
+  }
+  return index;
+}
+
+function indexScopes(scopes: readonly ScoutScopeRequest[]): ScopeIndex {
+  const index: ScopeIndex = new Map();
+  for (const scope of scopes) recordScopeEntry(index, scope.campaignId, scope.unitCampaignId);
+  return index;
+}
+
+function entryMatches(entry: ScopeEntry | undefined, unitCampaignId?: string | null): boolean {
+  if (entry === undefined) return false;
+  if (entry.wildcard) return true;
+  return !unnamed(unitCampaignId) && entry.unitCampaignIds.has(unitCampaignId);
 }
 
 function grantFor(
   row: { campaignId: string; profileId: string; unitCampaignId?: string | null },
-  grants: readonly ScoutScopeGrant[],
+  grantIndex: GrantIndex,
 ): boolean {
-  return grants.some(
-    (grant) =>
-      grant.campaignId === row.campaignId &&
-      grant.profileId === row.profileId &&
-      grantAnswers(grant, row.unitCampaignId),
-  );
+  return entryMatches(grantIndex.get(row.profileId)?.get(row.campaignId), row.unitCampaignId);
 }
 
 function assertSubject(row: { profileId: string }, subject: string, label: string, id: string): void {
@@ -314,49 +349,41 @@ function assertSubject(row: { profileId: string }, subject: string, label: strin
 
 function assertRequested(
   scope: ScoutScopeRequest,
-  scopes: readonly ScoutScopeRequest[] | null,
+  scopeIndex: ScopeIndex | null,
   label: string,
   id: string,
 ): void {
-  if (scopes === null) return;
-  const named = scopes.some(
-    (asked) =>
-      asked.campaignId === scope.campaignId &&
-      (unnamed(asked.unitCampaignId) || asked.unitCampaignId === scope.unitCampaignId),
-  );
-  if (named) return;
+  if (scopeIndex === null) return;
+  if (entryMatches(scopeIndex.get(scope.campaignId), scope.unitCampaignId)) return;
   throw new ScoutAccessError(id, `${label} ${id} is outside every scope this report was asked under.`);
 }
 
 function assertAuthorized(
   row: { campaignId: string; profileId: string; unitCampaignId?: string | null },
   input: ScoutReportInput,
-  grants: readonly ScoutScopeGrant[],
-  scopes: readonly ScoutScopeRequest[] | null,
+  grantIndex: GrantIndex,
+  scopeIndex: ScopeIndex | null,
   label: string,
   id: string,
 ): void {
   assertSubject(row, input.profileId, label, id);
-  assertRequested(row, scopes, label, id);
-  if (grantFor(row, grants)) return;
+  assertRequested(row, scopeIndex, label, id);
+  if (grantFor(row, grantIndex)) return;
   throw new ScoutAccessError(
     id,
     `${label} ${id} is not covered by a live grant for Scout ${input.profileId} at ${scopeKey(row.campaignId, row.unitCampaignId)}.`,
   );
 }
 
-function grantCoversAsk(grant: ScoutScopeGrant, scope: ScoutScopeRequest, subject: string): boolean {
-  if (grant.campaignId !== scope.campaignId || grant.profileId !== subject) return false;
-  if (unnamed(scope.unitCampaignId)) return unnamed(grant.unitCampaignId);
-  return grantAnswers(grant, scope.unitCampaignId);
+function scopeAsked(scope: ScoutScopeRequest, grantIndex: GrantIndex, subject: string): boolean {
+  const entry = grantIndex.get(subject)?.get(scope.campaignId);
+  if (entry === undefined) return false;
+  if (unnamed(scope.unitCampaignId)) return entry.wildcard;
+  return entryMatches(entry, scope.unitCampaignId);
 }
 
-function scopeAsked(scope: ScoutScopeRequest, grants: readonly ScoutScopeGrant[], subject: string): boolean {
-  return grants.some((grant) => grantCoversAsk(grant, scope, subject));
-}
-
-function assertScopeGranted(scope: ScoutScopeRequest, grants: readonly ScoutScopeGrant[], subject: string): void {
-  if (scopeAsked(scope, grants, subject)) return;
+function assertScopeGranted(scope: ScoutScopeRequest, grantIndex: GrantIndex, subject: string): void {
+  if (scopeAsked(scope, grantIndex, subject)) return;
   throw new ScoutAccessError(
     scopeKey(scope.campaignId, scope.unitCampaignId),
     `Scout ${subject} holds no live grant covering ${scopeKey(scope.campaignId, scope.unitCampaignId)}.`,
@@ -365,7 +392,7 @@ function assertScopeGranted(scope: ScoutScopeRequest, grants: readonly ScoutScop
 
 function requestedScopes(
   input: ScoutReportInput,
-  grants: readonly ScoutScopeGrant[],
+  grantIndex: GrantIndex,
 ): readonly ScoutScopeRequest[] | null {
   if (input.allScopes === true) return null;
   const named = input.scopes ?? [];
@@ -375,7 +402,7 @@ function requestedScopes(
       `A Scout report for ${input.profileId} is asked under named scopes or under all scopes; neither was given.`,
     );
   }
-  for (const scope of named) assertScopeGranted(scope, grants, input.profileId);
+  for (const scope of named) assertScopeGranted(scope, grantIndex, input.profileId);
   return named;
 }
 
@@ -449,34 +476,31 @@ function groupLabel(group: GroupKey): string {
   return `${group.profileId}@${scopeKey(group.campaignId, group.unitCampaignId)}`;
 }
 
-function rosterFor(roster: readonly RosterFact[], group: GroupKey): RosterFact[] {
+function indexRoster(roster: readonly RosterFact[]): RosterIndex {
+  const index: RosterIndex = new Map();
+  for (const row of roster) {
+    const byCampaign = getOrCreate(index, row.profileId, () => new Map<string, Map<string, RosterFact[]>>());
+    const byUnit = getOrCreate(byCampaign, row.campaignId, () => new Map<string, RosterFact[]>());
+    getOrCreate(byUnit, row.unitCampaignId, () => []).push(row);
+  }
+  return index;
+}
+
+function rosterFor(rosterIndex: RosterIndex, group: GroupKey): readonly RosterFact[] {
   if (group.unitCampaignId === null) return [];
-  return roster.filter(
-    (row) =>
-      row.profileId === group.profileId &&
-      row.campaignId === group.campaignId &&
-      row.unitCampaignId === group.unitCampaignId,
-  );
+  return rosterIndex.get(group.profileId)?.get(group.campaignId)?.get(group.unitCampaignId) ?? [];
 }
 
-function nameAt(
-  roster: readonly RosterFact[],
-  group: GroupKey,
-  fallback: string,
-  pick: (row: RosterFact) => string,
-): string {
-  const current = currentMembership(rosterFor(roster, group));
-  return current === undefined ? fallback : pick(current);
-}
-
-function newScout(roster: readonly RosterFact[], group: GroupKey): ScoutRow {
+function newScout(rosterIndex: RosterIndex, group: GroupKey): ScoutRow {
+  const matching = rosterFor(rosterIndex, group);
+  const current = currentMembership(matching);
   return {
     profileId: group.profileId,
-    scoutName: nameAt(roster, group, group.profileId, (row) => row.scoutName),
+    scoutName: current === undefined ? group.profileId : current.scoutName,
     campaignId: group.campaignId,
-    campaignName: nameAt(roster, group, group.campaignId, (row) => row.campaignName),
+    campaignName: current === undefined ? group.campaignId : current.campaignName,
     unitCampaignId: group.unitCampaignId,
-    membershipState: rosterStateOf(rosterFor(roster, group)),
+    membershipState: rosterStateOf(matching),
     individualSalesCents: 0,
     orderLineCount: 0,
     approvedAllocationCents: 0,
@@ -495,13 +519,14 @@ function scoutRows(
   custody: readonly ScoutCustodyFact[],
   roster: readonly RosterFact[],
 ): ScoutRow[] {
+  const rosterIndex = indexRoster(roster);
   const byGroup = new Map<string, ScoutRow>();
   const touch = (row: { profileId: string; campaignId: string; unitCampaignId?: string | null }): ScoutRow => {
     const group = groupOf(row);
     const key = groupLabel(group);
     const existing = byGroup.get(key);
     if (existing !== undefined) return existing;
-    const created = newScout(roster, group);
+    const created = newScout(rosterIndex, group);
     byGroup.set(key, created);
     return created;
   };
@@ -624,7 +649,7 @@ function compareGroups(
 }
 
 function assertPrivate(key: string, table: string): void {
-  if (!PRIVATE_KEYS.includes(key)) return;
+  if (!PRIVATE_KEYS.has(key)) return;
   throw new ScoutAccessError(
     table,
     `The ${table} table names ${key}, which no participant projection answers and no Scout report may print.`,
@@ -671,17 +696,17 @@ function lineIdentityOf(line: ScoutOrderLineFact): string {
 
 function authorizeAll(
   input: ScoutReportInput,
-  grants: readonly ScoutScopeGrant[],
-  scopes: readonly ScoutScopeRequest[] | null,
+  grantIndex: GrantIndex,
+  scopeIndex: ScopeIndex | null,
 ): void {
   for (const line of input.orderLines)
-    assertAuthorized(line, input, grants, scopes, 'Order line', lineIdentityOf(line));
+    assertAuthorized(line, input, grantIndex, scopeIndex, 'Order line', lineIdentityOf(line));
   for (const credit of input.creditRows)
-    assertAuthorized(credit, input, grants, scopes, 'Credit row', credit.showAndSellId);
+    assertAuthorized(credit, input, grantIndex, scopeIndex, 'Credit row', credit.showAndSellId);
   for (const share of input.pendingAllocations)
-    assertAuthorized(share, input, grants, scopes, 'Pending share', share.showAndSellId);
+    assertAuthorized(share, input, grantIndex, scopeIndex, 'Pending share', share.showAndSellId);
   for (const balance of input.custody)
-    assertAuthorized(balance, input, grants, scopes, 'Custody balance', balance.productId);
+    assertAuthorized(balance, input, grantIndex, scopeIndex, 'Custody balance', balance.productId);
 }
 
 export function assembleScoutReport(
@@ -689,10 +714,11 @@ export function assembleScoutReport(
   header: Omit<ReportHeader, 'report' | 'scope' | 'finalizationId'>,
 ): ScoutReportResult {
   const asOf = instantOf(header.generatedAt, `The report instant ${header.generatedAt}`);
-  const grants = liveGrants(input.grants, asOf);
-  const scopes = requestedScopes(input, grants);
+  const grantIndex = indexGrants(liveGrants(input.grants, asOf));
+  const scopes = requestedScopes(input, grantIndex);
+  const scopeIndex = scopes === null ? null : indexScopes(scopes);
 
-  authorizeAll(input, grants, scopes);
+  authorizeAll(input, grantIndex, scopeIndex);
   assertOnePendingVersion(input.pendingAllocations);
 
   const keyed = dedupeByKey(keyLines(input.orderLines), hasStableIdentity);

@@ -358,6 +358,16 @@ describe('the Order Details', () => {
     expect(rows.some((row) => row.customerName === 'Zed Holt')).toBe(false);
   });
 
+  it('checks quantity columns via a Set instead of calling quantityColumns.includes per cell', () => {
+    const table = legacyOrderDetailsTable(fixtureSummary());
+    const includesSpy = vi.spyOn(table.quantityColumns, 'includes');
+    const workbook = legacyRenderedTable(table, 'workbook');
+    const screen = legacyRenderedTable(table, 'screen');
+    expect(includesSpy).not.toHaveBeenCalled();
+    expect(workbook.rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '', '', '', 2, 24]);
+    expect(screen.rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '-', '-', '-', 2, 24]);
+  });
+
   it('derives the download name from the report scope, as the current file is named', () => {
     const summary = fixtureSummary();
     expect(legacyReportFileName(summary, 'Seller_Report')).toBe('Pack_42_Popcorn Sale_2025_Seller_Report.xlsx');
