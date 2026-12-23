@@ -380,4 +380,112 @@ describe('useCompleteConnection', () => {
       window.removeEventListener('graphql-error', onGraphQLError);
     }
   });
+
+  it('preserves the items array reference across re-renders when firstPage items and rest.items are unchanged', async () => {
+    const first = membershipFixture({ profileId: 'PROFILE#one', scoutName: 'One' });
+    const second = membershipFixture({ profileId: 'PROFILE#two', scoutName: 'Two' });
+    const third = membershipFixture({ profileId: 'PROFILE#three', scoutName: 'Three' });
+    const initialPage = connection([first], 'cursor-1', true);
+    const updatedPage = connection([third], 'cursor-1', true);
+
+    const link = new ApolloLink(() =>
+      new Observable((observer) => {
+        observer.next({
+          data: {
+            unitCampaignRoster: connection([second], null, false),
+          },
+        });
+        observer.complete();
+      }),
+    );
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+
+    const observedItems: unknown[][] = [];
+    function IdentityProbe({
+      firstPage,
+      tick,
+    }: {
+      firstPage: ReturnType<typeof connection> | undefined;
+      tick: number;
+    }) {
+      const read = useMemo(
+        () => ({ query: LIST_UNIT_CAMPAIGN_ROSTER, field: 'unitCampaignRoster', limit: 2, variables: { unitCampaignId: CAMPAIGN_ID } }),
+        [],
+      );
+      const result = useCompleteConnection(firstPage, read);
+      observedItems.push(result.items);
+      return (
+        <div>
+          <span data-testid="identity-tick">{tick}</span>
+          <span data-testid="identity-count">{result.items.length}</span>
+          <span data-testid="identity-loading">{String(result.loadingRest)}</span>
+        </div>
+      );
+    }
+
+    const { rerender } = render(
+      <ApolloProvider client={client}>
+        <IdentityProbe firstPage={initialPage} tick={0} />
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('identity-count').textContent).toBe('2');
+      expect(screen.getByTestId('identity-loading').textContent).toBe('false');
+    });
+    const settledItems = observedItems[observedItems.length - 1];
+    expect(settledItems).toEqual([first, second]);
+
+    // Unrelated parent re-render with unchanged firstPage and rest.items.
+    rerender(
+      <ApolloProvider client={client}>
+        <IdentityProbe firstPage={initialPage} tick={1} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('identity-tick').textContent).toBe('1'));
+    expect(observedItems[observedItems.length - 1]).toBe(settledItems);
+
+    // New firstPage.items produces an updated items array, which stays stable across unrelated re-renders.
+    rerender(
+      <ApolloProvider client={client}>
+        <IdentityProbe firstPage={updatedPage} tick={2} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('identity-tick').textContent).toBe('2');
+      expect(screen.getByTestId('identity-loading').textContent).toBe('false');
+    });
+    const updatedItems = observedItems[observedItems.length - 1];
+    expect(updatedItems).toEqual([third, second]);
+    expect(updatedItems).not.toBe(settledItems);
+
+    rerender(
+      <ApolloProvider client={client}>
+        <IdentityProbe firstPage={updatedPage} tick={3} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('identity-tick').textContent).toBe('3'));
+    expect(observedItems[observedItems.length - 1]).toBe(updatedItems);
+
+    // Undefined firstPage also keeps a stable empty items reference across unrelated re-renders.
+    rerender(
+      <ApolloProvider client={client}>
+        <IdentityProbe firstPage={undefined} tick={4} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('identity-tick').textContent).toBe('4');
+      expect(screen.getByTestId('identity-count').textContent).toBe('0');
+    });
+    const emptyItems = observedItems[observedItems.length - 1];
+    expect(emptyItems).toEqual([]);
+
+    rerender(
+      <ApolloProvider client={client}>
+        <IdentityProbe firstPage={undefined} tick={5} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('identity-tick').textContent).toBe('5'));
+    expect(observedItems[observedItems.length - 1]).toBe(emptyItems);
+  });
 });
