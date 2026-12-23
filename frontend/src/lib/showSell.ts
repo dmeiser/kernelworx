@@ -12,7 +12,6 @@ import type {
   GqlShowAndSellOpportunityFieldsFragment,
   GqlShowAndSellSlotFieldsFragment,
   GqlShowAndSellStatus,
-  GqlSignupStatus,
   GqlSplitMethod,
 } from '../types/graphql-generated';
 
@@ -53,11 +52,6 @@ export const SPLIT_METHOD_LABELS: Record<GqlSplitMethod, string> = {
 export function splitMethodLabel(splitMethod: GqlSplitMethod): string {
   return SPLIT_METHOD_LABELS[splitMethod] ?? splitMethod;
 }
-
-export const SIGNUP_STATUS_LABELS: Record<GqlSignupStatus, string> = {
-  ACTIVE: 'Holding a place',
-  CANCELLED: 'Cancelled',
-};
 
 export function acceptsSignups(status: GqlShowAndSellStatus): boolean {
   return status === 'SCHEDULED';

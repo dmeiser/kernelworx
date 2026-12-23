@@ -13,8 +13,6 @@ export interface CatalogEntry {
 
 export const OTHER_METHOD_CODE = 'OTHER';
 
-export const BUILTIN_METHOD_CODES = ['CASH', 'CHECK', 'OTHER'] as const;
-
 export const OTHER_DETAILS_MAX_CHARS = 250;
 export const BUYER_NAME_MAX_CHARS = 200;
 export const BUYER_PHONE_MAX_CHARS = 40;
@@ -474,11 +472,6 @@ export function closeReasonLabel(reason?: string | null): string {
   if (reason === 'CANCELLED') return 'Cancelled';
   return '';
 }
-
-export const WE_OWE_STATUS_OPTIONS: { value: 'OPEN' | 'CLOSED'; label: string }[] = [
-  { value: 'OPEN', label: 'Open' },
-  { value: 'CLOSED', label: 'Closed' },
-];
 
 export function noticesOf(warnings: readonly { productId: string; message: string }[] | undefined): string[] {
   return (warnings ?? []).map((warning) => `${warning.productId}: ${warning.message}`);
