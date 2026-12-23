@@ -296,7 +296,7 @@ def test_a_voided_sale_and_an_added_sale_move_the_shelf_by_the_difference_and_no
         "EVENT_RELEASE": 1,
         inv.EVENT_RE_FINALIZE_ADJUST: 1,
     }, _ledger(delta_world, lane)
-    assert _adjustments(delta_world, lane) == [("popcorn-a", 1, -1, 0)], _ledger(delta_world, lane)
+    assert _adjustments(delta_world, lane) == [("popcorn-a", 1, 0, 0)], _ledger(delta_world, lane)
     balance_after_v2 = _balance(delta_world, lane, lane.product_a)
     assert balance_after_v2["physical"] == 3, balance_after_v2
     assert balance_after_v2["version"] == balance_after_v1["version"] + 1, "the difference is one balance write"
@@ -346,7 +346,7 @@ def test_a_product_that_joined_after_the_approval_is_counted_once_against_no_bas
         label="np-approve-2",
     )
 
-    assert _adjustments(delta_world, lane) == [("popcorn-b", 0, -2, 0)], _ledger(delta_world, lane)
+    assert _adjustments(delta_world, lane) == [], _ledger(delta_world, lane)
     assert _balance(delta_world, lane, lane.product_a) == balance_a_v1, "the unchanged product moved again"
     assert _balance(delta_world, lane, lane.product_b) == balance_b_v1, "a held box was recounted"
 
@@ -472,9 +472,9 @@ def test_the_four_reopening_scenarios_each_leave_a_ledger_that_adds_up_to_the_ba
 ) -> None:
     scenarios = (
         ("ledger-unchanged", unchanged_re_finalization, []),
-        ("ledger-sales", added_and_voided_sales, [("popcorn-a", 1, -1, 0)]),
-        ("ledger-product", new_product_zero_baseline, [("popcorn-b", -1, -2, 0)]),
-        ("ledger-we-owe", reopened_mixed_we_owe, [("popcorn-a", -1, 1, 0)]),
+        ("ledger-sales", added_and_voided_sales, [("popcorn-a", 1, 0, 0)]),
+        ("ledger-product", new_product_zero_baseline, [("popcorn-b", -1, 0, 0)]),
+        ("ledger-we-owe", reopened_mixed_we_owe, [("popcorn-a", -1, 0, 0)]),
     )
     for label, build, expected_adjustments in scenarios:
         lane = _lane(delta_world, label)

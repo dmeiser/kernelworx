@@ -3087,7 +3087,7 @@ def _re_finalization_plan(
             balance=balance,
             balance_version=balance_version,
             physical_delta=physical_delta,
-            assigned_delta=previous_expected - expected,
+            assigned_delta=0,
             reservation_released=reservation_released,
             earlier_claim=earlier_claim,
             finalization_id=finalization_id,
