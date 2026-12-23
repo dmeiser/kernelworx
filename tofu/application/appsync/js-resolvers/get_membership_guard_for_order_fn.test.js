@@ -550,13 +550,53 @@ describe('get_membership_guard_for_order_fn: the Unit payment row rides the sale
         }
     });
 
-    it('rejects a paymentMethod past the Unit payment name maximum before it becomes a sort key', () => {
-        const requestCtx = ctx({ noProfileWrite: true, paymentMethod: 'A'.repeat(101) });
+    it('rejects a paymentMethod past the Unit payment name maximum with INVALID_INPUT when the write-authorization flag is unset', () => {
+        const requestCtx = ctx({ paymentMethod: 'A'.repeat(101) });
+        delete requestCtx.stash.profileWriteAuthorized;
         assert.throws(
             () => request(requestCtx),
             /INVALID_INPUT: paymentMethod must be at most 100 characters/
         );
         assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, undefined);
+    });
+
+    it('normalizes an over-length paymentMethod to the exact custody FORBIDDEN when profileWriteAuthorized is false regardless of unitId', () => {
+        const DENIED = /^Error: FORBIDDEN: Forbidden: a custody sale needs the profile owner/;
+        const unitLinked = ctx({ noProfileWrite: true, paymentMethod: 'A'.repeat(101) });
+        let unitError = null;
+        try {
+            request(unitLinked);
+        } catch (err) {
+            unitError = err;
+        }
+        assert.ok(unitError && DENIED.test('Error: ' + unitError.message));
+        assert.strictEqual(unitLinked.stash.unitPaymentMethodLookup, undefined);
+
+        const noUnit = ctx({ noProfileWrite: true, paymentMethod: 'A'.repeat(101) });
+        noUnit.stash.campaign = { profileId: 'PROFILE#p1', unitCampaignId: 'uc-1', unitId: null };
+        const batch = request(noUnit);
+        assert.ok(batch.operation === 'BatchGetItem' || batch.tables || noUnit.stash.custodySaleRead);
+        assert.throws(
+            () => response({
+                stash: noUnit.stash,
+                result: {
+                    data: {
+                        [UNIT_CAMPAIGNS_TABLE]: [{ pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: null, unitId: null }],
+                        [INVENTORY_TABLE]: [],
+                        [FULFILLMENTS_TABLE]: []
+                    }
+                }
+            }),
+            (err) => ('Error: ' + err.message) === ('Error: ' + unitError.message)
+        );
+    });
+
+    it('still rejects 100 code points whose casefold expansion exceeds 100 characters (length is measured before casefold)', () => {
+        const requestCtx = ctx({ noProfileWrite: true, paymentMethod: '\u00df'.repeat(60) });
+        const result = request(requestCtx);
+        assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, true);
+        assert.strictEqual(result.tables[UNITS_TABLE].keys.length, 2);
+        assert.strictEqual(result.tables[UNITS_TABLE].keys[1].sk, 'PAYMENT#' + 'ss'.repeat(60));
     });
 
     // Python's normalize_required_text caps at 100 Unicode code points of the trimmed

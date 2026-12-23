@@ -81,7 +81,7 @@ export function request(ctx) {
         const unitKeys = [util.dynamodb.toMapValues(unitAdminGrantKey(linkedUnitId, actorId))];
         // WORK-662: a Unit Admin without profile WRITE must never read the Scout parent's
         // personal account payment methods, so the Unit's own payment row substitutes for them.
-        const normalizedName = unitPaymentMethodToLookUp(input);
+        const normalizedName = unitPaymentMethodToLookUp(input, stash);
         if (normalizedName !== null) {
             unitKeys.push(util.dynamodb.toMapValues({
                 pk: 'UNIT#' + linkedUnitId,
@@ -134,7 +134,7 @@ function guardMarkerKeyFor(actorId, campaignId, idempotencyKey) {
 }
 
 // Builtins have no stored row, so a null return means the caller skips the lookup entirely.
-function unitPaymentMethodToLookUp(input) {
+function unitPaymentMethodToLookUp(input, stash) {
     const paymentMethod = input && input.paymentMethod != null ? input.paymentMethod + '' : '';
     if (paymentMethod === '') {
         return null;
@@ -153,7 +153,8 @@ function unitPaymentMethodToLookUp(input) {
         charCount = charCount + 1;
     }
     if (charCount > UNIT_PAYMENT_NAME_MAX_CHARS) {
-        util.error('paymentMethod must be at most ' + UNIT_PAYMENT_NAME_MAX_CHARS + ' characters', 'INVALID_INPUT');
+        // Runs before authorizeCustodySale: a raw INVALID_INPUT here would leak that the campaign has a unitId.
+        denyCustodySaleOr(stash, 'paymentMethod must be at most ' + UNIT_PAYMENT_NAME_MAX_CHARS + ' characters', 'INVALID_INPUT');
         return null;
     }
     return normalizeUnitPaymentName(trimmed);

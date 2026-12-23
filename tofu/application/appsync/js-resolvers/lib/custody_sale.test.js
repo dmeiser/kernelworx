@@ -376,23 +376,19 @@ describe('normalizeUnitPaymentName', () => {
         assert.strictEqual(normalizeUnitPaymentName('\u0130'), 'i\u0307');
     });
 
-    // Python casefold() maps more characters than JS toLowerCase() covers.
-    // The expansions below catch the divergent single-char mappings so the
-    // normalized name matches the Python-stored sort key exactly (#WORK-662).
     it('expands the divergent casefolds Python produces that JS toLowerCase() misses (#WORK-662)', () => {
-        // ẞ (U+1E9E): Python casefold -> 'ss'; JS toLowerCase -> 'ß', then expansion 'ß'->'ss'.
         assert.strictEqual(normalizeUnitPaymentName('\u1e9e'), 'ss');
-        // ς (final sigma, U+3C2): Python casefold -> 'σ'; JS toLowerCase leaves it, expansion 'ς'->'σ'.
-        assert.strictEqual(normalizeUnitPaymentName('\u03c2'), 'σ');
-        // Greek symbol variants: Python casefold maps each to its lowercase letter.
-        assert.strictEqual(normalizeUnitPaymentName('\u03d0'), 'β'); // ϐ
-        assert.strictEqual(normalizeUnitPaymentName('\u03d1'), 'θ'); // ϑ
-        assert.strictEqual(normalizeUnitPaymentName('\u03d5'), 'φ'); // ϕ
-        assert.strictEqual(normalizeUnitPaymentName('\u03d6'), 'π'); // ϖ
-        assert.strictEqual(normalizeUnitPaymentName('\u03f0'), 'κ'); // ϰ
-        assert.strictEqual(normalizeUnitPaymentName('\u03f1'), 'ρ'); // ϱ
-        assert.strictEqual(normalizeUnitPaymentName('\u03f5'), 'ε'); // ϵ
-        // Ligatures: Python casefold expands each to its component letters.
+        assert.strictEqual(normalizeUnitPaymentName('\u03c2'), '\u03c3');
+        assert.strictEqual(normalizeUnitPaymentName('\u03d0'), '\u03b2');
+        assert.strictEqual(normalizeUnitPaymentName('\u03d1'), '\u03b8');
+        assert.strictEqual(normalizeUnitPaymentName('\u03d5'), '\u03c6');
+        assert.strictEqual(normalizeUnitPaymentName('\u03d6'), '\u03c0');
+        assert.strictEqual(normalizeUnitPaymentName('\u03f0'), '\u03ba');
+        assert.strictEqual(normalizeUnitPaymentName('\u03f1'), '\u03c1');
+        assert.strictEqual(normalizeUnitPaymentName('\u03f5'), '\u03b5');
+        assert.strictEqual(normalizeUnitPaymentName('\u00b5'), '\u03bc');
+        assert.strictEqual(normalizeUnitPaymentName('\u017f'), 's');
+        assert.strictEqual(normalizeUnitPaymentName('\u0053\u0054\u0052\u0041\u1e9e\u0045'), 'strasse');
         assert.strictEqual(normalizeUnitPaymentName('\ufb00'), 'ff');
         assert.strictEqual(normalizeUnitPaymentName('\ufb01'), 'fi');
         assert.strictEqual(normalizeUnitPaymentName('\ufb02'), 'fl');
@@ -402,25 +398,31 @@ describe('normalizeUnitPaymentName', () => {
         assert.strictEqual(normalizeUnitPaymentName('\ufb06'), 'st');
     });
 
-    // Cherokee syllabary: JS toLowerCase() maps Ꭰ..Ꮎ to ꭰ..ꮎ, but Python
-    // casefold() leaves them unchanged. The expansions map the JS-lowercase
-    // form back to the original, so the normalized name matches Python.
-    it('keeps Cherokee unchanged through the JS-lowercase-then-expand round trip (#WORK-662)', () => {
-        assert.strictEqual(normalizeUnitPaymentName('\u13a0'), 'Ꭰ'); // Ꭰ
-        assert.strictEqual(normalizeUnitPaymentName('\u13a1'), 'Ꭱ'); // Ꭱ
-        assert.strictEqual(normalizeUnitPaymentName('\u13a2'), 'Ꭲ'); // Ꭲ
-        assert.strictEqual(normalizeUnitPaymentName('\u13a4'), 'Ꭴ'); // Ꭴ
-        assert.strictEqual(normalizeUnitPaymentName('\u13a6'), 'Ꭶ'); // Ꭶ
-        assert.strictEqual(normalizeUnitPaymentName('\u13a8'), 'Ꭸ'); // Ꭸ
-        assert.strictEqual(normalizeUnitPaymentName('\u13ac'), 'Ꭼ'); // Ꭼ
-        assert.strictEqual(normalizeUnitPaymentName('\u13ae'), 'Ꭾ'); // Ꭾ
-        assert.strictEqual(normalizeUnitPaymentName('\u13b0'), 'Ꮀ'); // Ꮀ
-        assert.strictEqual(normalizeUnitPaymentName('\u13b2'), 'Ꮂ'); // Ꮂ
-        assert.strictEqual(normalizeUnitPaymentName('\u13b4'), 'Ꮄ'); // Ꮄ
-        assert.strictEqual(normalizeUnitPaymentName('\u13b8'), 'Ꮈ'); // Ꮈ
-        assert.strictEqual(normalizeUnitPaymentName('\u13ba'), 'Ꮊ'); // Ꮊ
-        assert.strictEqual(normalizeUnitPaymentName('\u13bc'), 'Ꮌ'); // Ꮌ
-        assert.strictEqual(normalizeUnitPaymentName('\u13be'), 'Ꮎ'); // Ꮎ
+    // Python casefold() maps Cherokee (both cases) to uppercase Cherokee (U+13A0..U+13EF),
+    // whereas JS toLowerCase() produces small Cherokee (U+AB70..) that must map back in full.
+    it('maps every Cherokee lowercase and small-Cherokee letter to uppercase Cherokee like Python casefold', () => {
+        // Ꭰ (U+13A0) through Ᏽ (U+13F5): uppercase casefolds to itself.
+        for (let offset = 0; offset < 80; offset = offset + 1) {
+            const upper = String.fromCodePoint(0x13a0 + offset);
+            const small = String.fromCodePoint(0xab70 + offset);
+            assert.strictEqual(normalizeUnitPaymentName(upper), upper);
+            assert.strictEqual(normalizeUnitPaymentName(small), upper);
+        }
+        for (let offset = 0; offset < 6; offset = offset + 1) {
+            const upper = String.fromCodePoint(0x13f0 + offset);
+            assert.strictEqual(normalizeUnitPaymentName(upper), upper);
+            assert.strictEqual(normalizeUnitPaymentName(String.fromCodePoint(0x13f8 + offset)), upper);
+        }
+        assert.strictEqual(normalizeUnitPaymentName('\u13f8'), '\u13f0');
+        assert.strictEqual(normalizeUnitPaymentName('\u13fd'), '\u13f5');
+        assert.strictEqual(normalizeUnitPaymentName('\uab73'), '\u13a3');
+        assert.strictEqual(normalizeUnitPaymentName(' \u13a3\uab73\u13f4\uabbf '), '\u13a3\u13a3\u13f4\u13ef');
+    });
+
+    it('keeps the complete casefold mapping across a long mixed string', () => {
+        // 60 copies of ß is 120 UTF-16/code points after casefold to ss; input code-point count is 60.
+        assert.strictEqual(normalizeUnitPaymentName('\u00df'.repeat(60)), 'ss'.repeat(60));
+        assert.strictEqual(normalizeUnitPaymentName('\uab70\uabbf\u03c2\u00b5\u017f'), '\u13a0\u13ef\u03c3\u03bc' + 's');
     });
 });
 
