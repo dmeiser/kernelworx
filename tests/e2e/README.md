@@ -195,7 +195,7 @@ ffmpeg -i <in>.webm -c:v libx264 -pix_fmt yuv420p -movflags +faststart <out>.mp4
 
 `test_smoke_show_sell.py` drives the Stage 1 journey from
 `docs/specs/show_sell/SHOW_AND_SELL_SMOKE_TEST_PLAN.md` in a real browser against
-a deployed stack: ungated route access (the routes open for a signed-in account that
+a deployed stack: open route access (the routes open for a signed-in account that
 holds no `show-sell-preview` membership), Unit create, invite and redemption, Unit
 Campaign with its join code, Scout join, roster read and removal, Unit Campaign
 close, the teardown of the second admin grant, and the server-side refusal for an
