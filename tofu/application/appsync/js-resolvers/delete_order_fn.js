@@ -11,6 +11,10 @@ function isNonEmptyValue(value) {
     return value ? true : false;
 }
 
+// Parse decimal strings by grammar instead of Number() so tiny positive values
+// (e.g. '1e-400') cannot underflow to 0; fail closed (return true) on malformed
+// non-empty strings. Keep in sync with _string_quantity_blocks_delete in
+// src/handlers/campaign_operations.py.
 function stringQuantityBlocksDelete(raw) {
     const trimmed = raw.trim();
     if (trimmed.length === 0) {
@@ -28,7 +32,8 @@ function stringQuantityBlocksDelete(raw) {
     let seenMantissaDigit = false;
     let seenNonZeroMantissa = false;
     let seenExpDigit = false;
-    for (const ch of body) {
+    // split('') per lib/line_items.js precedent: string for-of is unverified in APPSYNC_JS.
+    for (const ch of body.split('')) {
         if (phase === 'mantissa') {
             if (ch === '.' && !seenDot) {
                 seenDot = true;
