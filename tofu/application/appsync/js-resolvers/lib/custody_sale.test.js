@@ -332,6 +332,7 @@ describe('saleMovementAction', () => {
         assert.deepStrictEqual(action.key, { pk: 'UNIT_CAMPAIGN#uc-1', sk: 'MOVEMENT#2026-11-17T08:00:00+00:00#m1' });
         const item = action.attributeValues;
         assert.strictEqual(item.movementType, 'INDIVIDUAL_FULFILL');
+        assert.strictEqual(item.campaignProductId, 'uc-1#P1');
         assert.strictEqual(item.withScoutDelta, -3);
         assert.strictEqual(item.kernelPhysicalDelta, 0);
         assert.strictEqual(item.soldPossessionDelta, 0);

@@ -190,19 +190,21 @@ def test_the_history_read_names_no_key_attribute_in_its_filter(inventory_table: 
     inv.list_inventory_movements(CAMPAIGN)
     inv.list_inventory_movements(CAMPAIGN, product_id=PRODUCT, movement_type=inv.RECEIPT)
 
-    assert len(captured) == 2
+    assert len(captured) == 3
     for query in captured:
         assert violating_key_attribute(query, _SCOPES) is None
-        assert query["KeyConditionExpression"].startswith("#pk = :pk")
-    campaign_wide, product_scoped = captured
-    assert campaign_wide["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :prefix)"
-    assert campaign_wide["ExpressionAttributeValues"][":prefix"] == inv.MOVEMENT_SK_PREFIX
+    campaign_wide, product_index, product_legacy = captured
+    assert campaign_wide["IndexName"] == "unitCampaignId-occurredAt-index"
+    assert campaign_wide["KeyConditionExpression"] == "#unitCampaignId = :unitCampaignId"
+    assert campaign_wide["ExpressionAttributeValues"][":unitCampaignId"] == CAMPAIGN
     assert campaign_wide["FilterExpression"] == "#entityType = :movementEntityType"
-    assert product_scoped["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :prefix)"
-    assert product_scoped["ExpressionAttributeValues"][":prefix"] == inv.MOVEMENT_SK_PREFIX
-    assert product_scoped["FilterExpression"] == (
-        "#entityType = :movementEntityType and #productId = :movementProductId and #movementType = :movementType"
+    assert product_index["IndexName"] == "campaignProductId-occurredAt-index"
+    assert product_index["KeyConditionExpression"] == "#campaignProductId = :campaignProductId"
+    assert product_index["ExpressionAttributeValues"][":campaignProductId"] == inv.campaign_product_key(
+        CAMPAIGN, PRODUCT
     )
+    assert product_legacy["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :prefix)"
+    assert product_legacy["ExpressionAttributeValues"][":prefix"] == inv.product_movement_prefix(PRODUCT)
 
 
 def test_a_history_read_answers_only_movement_rows_of_one_campaign(inventory_table: Any) -> None:
@@ -397,15 +399,23 @@ def test_product_movement_page_uses_bounded_reverse_query_and_cursor(inventory_t
     page1, has_more1 = inv.list_inventory_movements_page(CAMPAIGN, product_id=PRODUCT, limit=2, consistent=True)
     assert [r["movementId"] for r in page1] == ["mov-p-4", "mov-p-3"]
     assert has_more1 is True
-    assert captured[-1]["ScanIndexForward"] is False
-    assert captured[-1]["Limit"] == 3
-    assert captured[-1]["ConsistentRead"] is True
+    new_query, legacy_query = captured[-2], captured[-1]
+    assert new_query["ScanIndexForward"] is False
+    assert new_query["Limit"] == 50
+    assert new_query["ConsistentRead"] is True
+    assert legacy_query["ScanIndexForward"] is False
+    assert legacy_query["Limit"] == 3
+    assert legacy_query["ConsistentRead"] is True
 
     cursor = (str(page1[-1]["occurredAt"]), str(page1[-1]["movementId"]))
     page2, has_more2 = inv.list_inventory_movements_page(CAMPAIGN, product_id=PRODUCT, limit=2, cursor_boundary=cursor)
     assert [r["movementId"] for r in page2] == ["mov-p-2", "mov-p-1"]
     assert has_more2 is True
-    assert "ExclusiveStartKey" in captured[-1]
+    assert captured[-2]["IndexName"] == "campaignProductId-occurredAt-index"
+    assert captured[-1]["ExclusiveStartKey"] == {
+        "pk": inv.inventory_pk(CAMPAIGN),
+        "sk": f"{inv.product_movement_prefix(PRODUCT)}{cursor[0]}#{cursor[1]}",
+    }
 
     cursor2 = (str(page2[-1]["occurredAt"]), str(page2[-1]["movementId"]))
     page3, has_more3 = inv.list_inventory_movements_page(CAMPAIGN, product_id=PRODUCT, limit=2, cursor_boundary=cursor2)
@@ -420,11 +430,85 @@ def test_product_movement_page_uses_bounded_reverse_query_and_cursor(inventory_t
         ]
     )
     monkeypatch.setattr(tables.inventory, "query", lambda **_kwargs: next(pages))
-    filtered_rows, filtered_more = inv.list_inventory_movements_page(
-        CAMPAIGN, product_id=PRODUCT, movement_type=inv.RECEIPT, limit=2
+    filtered_rows, filtered_more = inv._drain_movement_page_query(
+        {"KeyConditionExpression": "#pk = :pk", "ExpressionAttributeValues": {":pk": inv.inventory_pk(CAMPAIGN)}},
+        limit=2,
     )
     assert [r["movementId"] for r in filtered_rows] == ["m-late"]
     assert filtered_more is False
+
+
+def test_legacy_movement_rows_dual_read_dedupe_and_raw_cursor_ms_precision(
+    inventory_table: Any, monkeypatch: Any
+) -> None:
+    def _legacy_item(movement_id: str, occurred_at: str, product_id: str = PRODUCT) -> Dict[str, Any]:
+        item = _movement(product_id, movement_id, occurred_at)
+        item["sk"] = f"{inv.product_movement_prefix(product_id)}{occurred_at}#{movement_id}"
+        item.pop(inv.CAMPAIGN_PRODUCT_ID_ATTRIBUTE, None)
+        return item
+
+    def _js_ms_item(movement_id: str, raw_moment: str, product_id: str = PRODUCT) -> Dict[str, Any]:
+        item = _movement(product_id, movement_id, raw_moment)
+        item["occurredAt"] = raw_moment
+        item["sk"] = f"{inv.MOVEMENT_SK_PREFIX}{raw_moment}#{movement_id}"
+        return item
+
+    # Seed new JS-style 3-digit millisecond rows, legacy rows, and one duplicate movementId across both layouts.
+    js_older = "2026-11-17T08:00:00.123+00:00"
+    js_newer = "2026-11-17T08:00:00.456+00:00"
+    tables.inventory.put_item(Item=_js_ms_item("mov-js-1", js_older))
+    tables.inventory.put_item(Item=_js_ms_item("mov-js-2", js_newer))
+    tables.inventory.put_item(Item=_legacy_item("mov-leg-1", "2026-11-17T07:00:00+00:00"))
+    tables.inventory.put_item(Item=_legacy_item("mov-js-1", js_older))
+    tables.inventory.put_item(Item=_legacy_item("mov-other-prod", "2026-11-17T09:00:00+00:00", product_id=SIBLING))
+
+    # Unfiltered reads (index-backed) include BOTH legacy and new rows, deduplicated, and exclude non-movement rows.
+    all_unpaged = inv.list_inventory_movements(CAMPAIGN)
+    assert [r["movementId"] for r in all_unpaged] == ["mov-leg-1", "mov-js-1", "mov-js-2", "mov-other-prod"]
+    all_paged, _ = inv.list_inventory_movements_page(CAMPAIGN, limit=10)
+    assert [r["movementId"] for r in all_paged] == ["mov-other-prod", "mov-js-2", "mov-js-1", "mov-leg-1"]
+
+    # Product-scoped reads dual-read GSI + legacy prefix, deduplicate by movementId, and respect product isolation.
+    prod_unpaged = inv.list_inventory_movements(CAMPAIGN, product_id=PRODUCT)
+    assert [r["movementId"] for r in prod_unpaged] == ["mov-leg-1", "mov-js-1", "mov-js-2"]
+
+    # Consistent limit=1 cursor pagination with raw 3-digit millisecond timestamps advances without repeating rows.
+    captured: List[Dict[str, Any]] = []
+    real_query = tables.inventory.query
+
+    def _capture(**kwargs: Any) -> Dict[str, Any]:
+        captured.append(dict(kwargs))
+        return real_query(**kwargs)
+
+    monkeypatch.setattr(tables.inventory, "query", _capture)
+
+    p1, more1 = inv.list_inventory_movements_page(CAMPAIGN, product_id=PRODUCT, limit=1, consistent=True)
+    assert [r["movementId"] for r in p1] == ["mov-js-2"]
+    assert more1 is True
+
+    c1 = (str(p1[-1]["occurredAt"]), str(p1[-1]["movementId"]))
+    captured.clear()
+    p2, more2 = inv.list_inventory_movements_page(
+        CAMPAIGN, product_id=PRODUCT, limit=1, cursor_boundary=c1, consistent=True
+    )
+    assert [r["movementId"] for r in p2] == ["mov-js-1"]
+    assert more2 is True
+    first_new = next(q for q in captured if q["ExpressionAttributeValues"][":prefix"] == inv.MOVEMENT_SK_PREFIX)
+    first_legacy = next(
+        q for q in captured if q["ExpressionAttributeValues"][":prefix"] == inv.product_movement_prefix(PRODUCT)
+    )
+    assert first_new["ExclusiveStartKey"]["sk"] == f"{inv.MOVEMENT_SK_PREFIX}{js_newer}#mov-js-2"
+    assert first_legacy["ExclusiveStartKey"]["sk"] == f"{inv.product_movement_prefix(PRODUCT)}{js_newer}#mov-js-2"
+
+    c2 = (str(p2[-1]["occurredAt"]), str(p2[-1]["movementId"]))
+    captured.clear()
+    p3, more3 = inv.list_inventory_movements_page(
+        CAMPAIGN, product_id=PRODUCT, limit=1, cursor_boundary=c2, consistent=True
+    )
+    assert [r["movementId"] for r in p3] == ["mov-leg-1"]
+    assert more3 is False
+    first_new_p3 = next(q for q in captured if q["ExpressionAttributeValues"][":prefix"] == inv.MOVEMENT_SK_PREFIX)
+    assert first_new_p3["ExclusiveStartKey"]["sk"] == f"{inv.MOVEMENT_SK_PREFIX}{js_older}#mov-js-1"
 
 
 def test_campaign_movement_page_uses_indexes_and_bounded_heap(inventory_table: Any, monkeypatch: Any) -> None:
@@ -655,12 +739,12 @@ def test_state_reads_never_scan_movements_and_movement_reads_never_scan_state(
     assert records[0][0]["ExpressionAttributeValues"][":prefix"] == "PRODUCT#"
     assert records[0][1] == 3
 
-    # 5. Unfiltered list_inventory_movements scans only movement rows (zero state rows).
+    # 5. Unfiltered list_inventory_movements uses unitCampaignId-occurredAt-index (zero state rows).
     records.clear()
     movements = inv.list_inventory_movements(CAMPAIGN)
     assert len(movements) == movement_count
-    assert records[0][0]["KeyConditionExpression"] == "#pk = :pk and begins_with(#sk, :prefix)"
-    assert records[0][0]["ExpressionAttributeValues"][":prefix"] == "MOVEMENT#"
+    assert records[0][0]["IndexName"] == "unitCampaignId-occurredAt-index"
+    assert records[0][0]["KeyConditionExpression"] == "#unitCampaignId = :unitCampaignId"
     assert records[0][1] == movement_count
 
     # 6. Unfiltered base-table list_inventory_movements_page seeks MOVEMENT# descending and stops early.

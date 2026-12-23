@@ -799,6 +799,11 @@ resource "aws_dynamodb_table" "inventory" {
     type = "S"
   }
 
+  attribute {
+    name = "campaignProductId"
+    type = "S"
+  }
+
   global_secondary_index {
     name            = "showAndSellId-index"
     projection_type = "ALL"
@@ -830,6 +835,21 @@ resource "aws_dynamodb_table" "inventory" {
 
     key_schema {
       attribute_name = "unitCampaignId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "occurredAt"
+      key_type       = "RANGE"
+    }
+  }
+
+  global_secondary_index {
+    name            = "campaignProductId-occurredAt-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "campaignProductId"
       key_type       = "HASH"
     }
 

@@ -324,6 +324,7 @@ export function saleMovementAction(inventoryTable, opts) {
             unitCampaignId: opts.unitCampaignId,
             movementId: opts.movementId,
             productId: opts.productId,
+            campaignProductId: opts.unitCampaignId + '#' + opts.productId,
             movementType: MOVEMENT_INDIVIDUAL_FULFILL,
             occurredAt: moment,
             actorAccountId: opts.actorAccountId,
