@@ -33,7 +33,7 @@ import {
   createWriteIntent,
   isIdentityComplete,
   isIdentitySettled,
-  joinableProfiles,
+  readableProfiles,
   refreshQuery,
   scoutReportPath,
 } from '../lib/units';
@@ -181,7 +181,7 @@ export const ShowSellOpportunitiesPage: React.FC = () => {
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, {});
   const shares = useQuery<GqlListMySharesSummaryQuery>(LIST_MY_SHARES_SUMMARY, {});
   const options = useMemo(
-    () => joinableProfiles(profiles.data?.listMyProfiles.profiles ?? [], shares.data?.listMyShares ?? []),
+    () => readableProfiles(profiles.data?.listMyProfiles.profiles ?? [], shares.data?.listMyShares ?? []),
     [profiles.data, shares.data],
   );
   if (!isIdentitySettled(profiles, shares)) return <LoadingState />;
@@ -256,10 +256,11 @@ const ScoutWorkspace: React.FC<{
   const [signupScout, { loading: signingUp }] = useMutation(SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT);
   const [cancelSignup] = useMutation(CANCEL_SHOW_AND_SELL_SIGNUP);
 
-  const canSignup = scoutCampaignId !== null && canWrite(profiles.data, shares.data, profileId);
+  const profileCanWrite = canWrite(profiles.data, shares.data, profileId);
+  const canSignup = scoutCampaignId !== null && profileCanWrite;
 
   const take = async (event: Opportunity, slotId: string) => {
-    if (profileId === '' || scoutCampaignId === null) return;
+    if (profileId === '' || scoutCampaignId === null || !profileCanWrite) return;
     setError(null);
     const body = { showAndSellId: event.showAndSellId, slotId, campaignId: scoutCampaignId, profileId };
     try {
@@ -276,7 +277,7 @@ const ScoutWorkspace: React.FC<{
   };
 
   const give = async (showAndSellId: string, signup: GqlParticipantSignupFieldsFragment) => {
-    if (profileId === '') return;
+    if (profileId === '' || !profileCanWrite) return;
     setError(null);
     const body = {
       showAndSellId,
@@ -296,7 +297,7 @@ const ScoutWorkspace: React.FC<{
   };
 
   const invite = async (showAndSellId: string, slotId: string) => {
-    if (profileId === '') return;
+    if (profileId === '' || !profileCanWrite) return;
     setError(null);
     try {
       const data = await readInvite(client, showAndSellId, slotId, profileId);
@@ -339,6 +340,7 @@ const ScoutWorkspace: React.FC<{
       <CommitmentPanel
         commitments={activeCommitments(allCommitments.items)}
         timezone={timezoneOf(items)}
+        canWrite={profileCanWrite}
         onInvite={(showAndSellId, slotId) => void invite(showAndSellId, slotId)}
       />
       <QueryGate
@@ -350,6 +352,7 @@ const ScoutWorkspace: React.FC<{
           items={items}
           profileId={profileId}
           scoutViewTokens={scoutViewTokens}
+          canWrite={profileCanWrite}
           canSignup={canSignup}
           signingUp={signingUp}
           pendingInvite={pendingInvite}
@@ -393,7 +396,7 @@ const ProfilePicker: React.FC<{
     onChange={(event) => onPick(event.target.value)}
     disabled={options.length === 0}
     data-testid="profile-picker"
-    helperText="Your own Scouts, and the Scouts shared to you with write access. A read-only share can see an offer but cannot take a place."
+    helperText="Your own Scouts and Scouts shared with you. Read-only shares can view offers and commitments, but cannot take or give back places or download calendar invites."
     sx={{ minWidth: 320 }}
   >
     {options.map((profile) => (
@@ -440,6 +443,7 @@ const OpportunityList: React.FC<{
   items: Opportunity[];
   profileId: string;
   scoutViewTokens: ReadonlyMap<string, number>;
+  canWrite: boolean;
   canSignup: boolean;
   signingUp: boolean;
   pendingInvite: string | null;
@@ -451,6 +455,7 @@ const OpportunityList: React.FC<{
   items,
   profileId,
   scoutViewTokens,
+  canWrite,
   canSignup,
   signingUp,
   pendingInvite,
@@ -475,6 +480,7 @@ const OpportunityList: React.FC<{
           event={event}
           profileId={profileId}
           scoutViewToken={scoutViewTokens.get(event.showAndSellId) ?? 0}
+          canWrite={canWrite}
           canSignup={canSignup}
           signingUp={signingUp}
           inviteKey={pendingInvite}
@@ -492,6 +498,7 @@ const OpportunityCard: React.FC<{
   event: Opportunity;
   profileId: string;
   scoutViewToken: number;
+  canWrite: boolean;
   canSignup: boolean;
   signingUp: boolean;
   inviteKey: string | null;
@@ -499,7 +506,19 @@ const OpportunityCard: React.FC<{
   onTake: (slotId: string) => void;
   onGive: (signup: GqlParticipantSignupFieldsFragment) => void;
   onInvite: (slotId: string) => void;
-}> = ({ event, profileId, scoutViewToken, canSignup, signingUp, inviteKey, commitments, onTake, onGive, onInvite }) => {
+}> = ({
+  event,
+  profileId,
+  scoutViewToken,
+  canWrite,
+  canSignup,
+  signingUp,
+  inviteKey,
+  commitments,
+  onTake,
+  onGive,
+  onInvite,
+}) => {
   const scoutView = useQuery<GqlGetShowAndSellOpportunityQuery>(GET_SHOW_AND_SELL_OPPORTUNITY, {
     variables: { showAndSellId: event.showAndSellId, profileId },
     skip: profileId === '',
@@ -536,6 +555,7 @@ const OpportunityCard: React.FC<{
               signup={view ? signupForSlot(view.mySignups, slot.slotId) : undefined}
               actionsKnown={view !== null}
               collisions={collidingCommitments(slot, otherActivePlaces(commitments, slot.slotId))}
+              canWrite={canWrite}
               canSignup={canSignup}
               signingUp={signingUp}
               inviteRequested={inviteKey === `${event.showAndSellId}:${slot.slotId}`}
@@ -608,6 +628,7 @@ const SlotOfferRow: React.FC<{
   signup?: GqlParticipantSignupFieldsFragment;
   actionsKnown: boolean;
   collisions: readonly unknown[];
+  canWrite: boolean;
   canSignup: boolean;
   signingUp: boolean;
   inviteRequested: boolean;
@@ -620,6 +641,7 @@ const SlotOfferRow: React.FC<{
   signup,
   actionsKnown,
   collisions,
+  canWrite,
   canSignup,
   signingUp,
   inviteRequested,
@@ -653,6 +675,7 @@ const SlotOfferRow: React.FC<{
         signup,
         actionsKnown,
         open,
+        canWrite,
         canSignup,
         signingUp,
         inviteRequested,
@@ -670,6 +693,7 @@ function slotActions(args: {
   signup?: GqlParticipantSignupFieldsFragment;
   actionsKnown: boolean;
   open: boolean;
+  canWrite: boolean;
   canSignup: boolean;
   signingUp: boolean;
   inviteRequested: boolean;
@@ -684,6 +708,7 @@ function slotActions(args: {
         slot={args.slot}
         signup={args.signup}
         event={args.event}
+        canWrite={args.canWrite}
         onGive={args.onGive}
         onInvite={args.onInvite}
       />
@@ -696,22 +721,29 @@ function slotActions(args: {
         blocked={takeBlocked(args.open, args.canSignup, args.signingUp)}
         onTake={args.onTake}
       />
-      <NewPlaceInvite requested={args.inviteRequested} slotId={args.slot.slotId} onInvite={args.onInvite} />
+      <NewPlaceInvite
+        requested={args.inviteRequested}
+        slotId={args.slot.slotId}
+        canWrite={args.canWrite}
+        onInvite={args.onInvite}
+      />
     </>
   );
 }
 
-const NewPlaceInvite: React.FC<{ requested: boolean; slotId: string; onInvite: (slotId: string) => void }> = ({
-  requested,
-  slotId,
-  onInvite,
-}) => {
+const NewPlaceInvite: React.FC<{
+  requested: boolean;
+  slotId: string;
+  canWrite: boolean;
+  onInvite: (slotId: string) => void;
+}> = ({ requested, slotId, canWrite, onInvite }) => {
   if (!requested) return null;
   return (
     <Button
       size="small"
       startIcon={<FileDownloadIcon />}
       onClick={() => onInvite(slotId)}
+      disabled={!canWrite}
       data-testid={`invite-new-${slotId}`}
     >
       Calendar invite
@@ -756,14 +788,16 @@ const HeldPlaceActions: React.FC<{
   slot: OpportunitySlot;
   signup?: GqlParticipantSignupFieldsFragment;
   event: Opportunity;
+  canWrite: boolean;
   onGive: (signup: GqlParticipantSignupFieldsFragment) => void;
   onInvite: (slotId: string) => void;
-}> = ({ slot, signup, event, onGive, onInvite }) => (
+}> = ({ slot, signup, event, canWrite, onGive, onInvite }) => (
   <Stack direction="row" spacing={1}>
     <Button
       size="small"
       startIcon={<FileDownloadIcon />}
       onClick={() => onInvite(slot.slotId)}
+      disabled={!canWrite}
       data-testid={`invite-${slot.slotId}`}
     >
       Calendar invite
@@ -772,7 +806,7 @@ const HeldPlaceActions: React.FC<{
       size="small"
       color="error"
       onClick={() => signup !== undefined && onGive(signup)}
-      disabled={!acceptsSignups(event.status)}
+      disabled={!acceptsSignups(event.status) || !canWrite}
       data-testid={`give-${slot.slotId}`}
     >
       Give this place back
@@ -783,8 +817,9 @@ const HeldPlaceActions: React.FC<{
 const CommitmentPanel: React.FC<{
   commitments: Commitment[];
   timezone: string;
+  canWrite: boolean;
   onInvite: (showAndSellId: string, slotId: string) => void;
-}> = ({ commitments, timezone, onInvite }) => (
+}> = ({ commitments, timezone, canWrite, onInvite }) => (
   <Card variant="outlined" sx={{ mb: 3 }} data-testid="commitment-panel">
     <CardContent>
       <Typography variant="subtitle1" gutterBottom>
@@ -801,6 +836,7 @@ const CommitmentPanel: React.FC<{
               key={`${commitment.showAndSellId}:${commitment.slotId}`}
               commitment={commitment}
               timezone={timezone}
+              canWrite={canWrite}
               onInvite={onInvite}
             />
           ))}
@@ -813,8 +849,9 @@ const CommitmentPanel: React.FC<{
 const CommitmentRow: React.FC<{
   commitment: Commitment;
   timezone: string;
+  canWrite: boolean;
   onInvite: (showAndSellId: string, slotId: string) => void;
-}> = ({ commitment, timezone, onInvite }) => (
+}> = ({ commitment, timezone, canWrite, onInvite }) => (
   <Stack
     direction="row"
     spacing={2}
@@ -828,6 +865,7 @@ const CommitmentRow: React.FC<{
       size="small"
       startIcon={<FileDownloadIcon />}
       onClick={() => onInvite(commitment.showAndSellId, commitment.slotId)}
+      disabled={!canWrite}
       data-testid={`commitment-invite-${commitment.slotId}`}
     >
       Calendar invite

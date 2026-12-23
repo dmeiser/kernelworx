@@ -275,7 +275,7 @@ describe('AppLayout Show & Sell navigation', () => {
     expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
   });
 
-  it('shows the Scout report link for a READ-only shared Scout profile without signups nav', async () => {
+  it('shows the Scout report link for a READ-only shared Scout profile without signups nav when unjoined', async () => {
     renderLayout([
       profilesMock([]),
       sharesMock([
@@ -292,11 +292,52 @@ describe('AppLayout Show & Sell navigation', () => {
           permissions: ['READ'],
         },
       ]),
+      joinsMock('PROFILE#read-only', []),
     ]);
 
     await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
     expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report/PROFILE%23read-only');
     expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
+  });
+
+  it('shows signups nav and scoped report link for a READ-only shared Scout with an active join', async () => {
+    renderLayout([
+      profilesMock([]),
+      sharesMock([
+        {
+          __typename: 'SharedProfile',
+          profileId: 'PROFILE#read-only',
+          ownerAccountId: 'ACCOUNT#other',
+          sellerName: 'Read-only Scout',
+          unitType: 'Pack',
+          unitNumber: 3149,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          isOwner: false,
+          permissions: ['READ'],
+        },
+      ]),
+      joinsMock('PROFILE#read-only', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#read-only',
+          campaignName: 'Read-only 2026',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#pack-3149-fall',
+        },
+      ]),
+    ]);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('nav-scout-signups'));
+    expect(navigate).toHaveBeenCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/opportunities?profile=PROFILE%23read-only',
+    );
+    await user.click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/scout-report/PROFILE%23read-only',
+    );
   });
 
   it('keeps owned-profile navigation working when LIST_MY_SHARES_SUMMARY fails', async () => {

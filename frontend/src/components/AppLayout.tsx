@@ -35,7 +35,7 @@ import { useAuth } from '../contexts/AuthContext';
 import {
   isIdentityComplete,
   isIdentitySettled,
-  joinableProfiles,
+  readableProfiles,
   scoutReportPath,
   scoutSignupsPath,
   SHOW_SELL_BASE,
@@ -584,24 +584,24 @@ function toSignupsNavItems(groups: readonly JoinedGroup[]): ScoutSignupsNavItem[
 
 // Agrees with activeJoinsOf: a failed joins read falls back to the
 // unscoped report for this profile rather than a possibly stale scope.
-function needsUnscopedReport(joinable: boolean, entry: JoinEntry | undefined): boolean {
-  return !joinable || Boolean(entry?.error);
+function needsUnscopedReport(readable: boolean, entry: JoinEntry | undefined): boolean {
+  return !readable || Boolean(entry?.error);
 }
 
 function singleProfileReportPath(
   profileId: string,
-  joinable: boolean,
+  readable: boolean,
   entry: JoinEntry | undefined,
   unitCampaignId: string | null,
 ): string | null {
-  if (needsUnscopedReport(joinable, entry)) return scoutReportPath({ profileId });
+  if (needsUnscopedReport(readable, entry)) return scoutReportPath({ profileId });
   if (!entry || entry.loading) return null;
   return scoutReportPath({ unitCampaignId, profileId });
 }
 
 function resolveScoutReportPath(
   reportProfileIds: readonly string[],
-  joinableProfileIds: readonly string[],
+  readableProfileIds: readonly string[],
   joinsByProfile: Record<string, JoinEntry>,
   groups: readonly JoinedGroup[],
   identityComplete: boolean,
@@ -612,7 +612,7 @@ function resolveScoutReportPath(
   const unitCampaignId = groups.length > 0 ? groups[0].unitCampaignId : null;
   return singleProfileReportPath(
     singleProfileId,
-    joinableProfileIds.includes(singleProfileId),
+    readableProfileIds.includes(singleProfileId),
     joinsByProfile[singleProfileId],
     unitCampaignId,
   );
@@ -650,7 +650,7 @@ function useScoutNavigation(): ScoutNavigation {
   const identityComplete = isIdentityComplete(profiles, shares);
   const { own, shared } = usableIdentityRows(profiles, shares);
   const profileIds = React.useMemo(
-    () => (identitySettled ? joinableProfiles(own, shared).map((p) => p.profileId) : []),
+    () => (identitySettled ? readableProfiles(own, shared).map((p) => p.profileId) : []),
     [identitySettled, own, shared],
   );
   const reportProfileIds = React.useMemo(
