@@ -213,7 +213,7 @@ def _require_balance_floor(existing: Optional[Mapping[str, Any]], delta: int) ->
     if physical + delta < 0:
         raise AppError(
             ErrorCode.INVALID_INPUT,
-            "quantityDelta would leave fewer Kernels in physical stock than this campaign holds",
+            f"Adjustment cannot reduce physical stock below zero (this campaign currently holds {physical} unit(s)).",
         )
     if physical + delta < reserved:
         raise AppError(
