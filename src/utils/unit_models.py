@@ -213,7 +213,9 @@ def build_unit_item(
 
 def build_grant_item(*, unit_id: Any, account_id: Any, created_by_account_id: Any, now_iso: Any) -> Dict[str, Any]:
     identity = normalize_required_text(unit_id, "unitId", MAX_ID_LENGTH)
-    holder = normalize_required_text(account_id, "accountId", MAX_ID_LENGTH)
+    holder = normalize_required_text(account_id, "accountId", MAX_ID_LENGTH).removeprefix("ACCOUNT#").strip()
+    if not holder:
+        raise _invalid("accountId", "is required")
     return {
         "pk": unit_pk(identity),
         "sk": grant_sk(holder),

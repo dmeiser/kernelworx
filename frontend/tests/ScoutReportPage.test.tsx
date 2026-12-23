@@ -1378,7 +1378,5 @@ describe('ScoutReportPage', () => {
     ]);
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
     expect(screen.queryByTestId('scout-report-unknown-subject')).toBeNull();
->>>>>>> f0b44064 (fix: idempotently normalize account, profile, campaign, and catalog IDs (WORK-726))
   });
-});
 });

@@ -1452,7 +1452,5 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(await screen.findByTestId(`opportunity-${SSE}`)).toBeInTheDocument();
     const picker = screen.getByTestId('profile-picker');
     expect(picker).toHaveTextContent('Shared Scout');
->>>>>>> f0b44064 (fix: idempotently normalize account, profile, campaign, and catalog IDs (WORK-726))
   });
-});
 });

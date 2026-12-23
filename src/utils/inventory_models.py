@@ -831,7 +831,7 @@ def _custody_by_profile_index(unit_campaign_id: str, profile_id: str) -> List[Di
                     "#entityType": ENTITY_TYPE_ATTRIBUTE,
                 },
                 "ExpressionAttributeValues": {
-                    ":profileId": normalize_inventory_id(profile_id, PROFILE_ID_ATTRIBUTE),
+                    ":profileId": str(ensure_profile_id(normalize_inventory_id(profile_id, PROFILE_ID_ATTRIBUTE))),
                     ":unitCampaignId": normalize_inventory_id(unit_campaign_id, UNIT_CAMPAIGN_ID_ATTRIBUTE),
                     ":custodyType": CUSTODY_ENTITY_TYPE,
                 },
@@ -869,7 +869,7 @@ def campaign_custody_rows(
         key_condition = "#pk = :pk"
     if profile_id is not None:
         names["#profileId"] = PROFILE_ID_ATTRIBUTE
-        values[":profileId"] = profile_id
+        values[":profileId"] = str(ensure_profile_id(profile_id))
         filters.append("#profileId = :profileId")
     return list(
         query_all_items(
@@ -897,7 +897,7 @@ def scout_custody_scopes(profile_id: str) -> List[Dict[str, Any]]:
                     "#entity_type": ENTITY_TYPE_ATTRIBUTE,
                 },
                 "ExpressionAttributeValues": {
-                    ":profile_id": normalize_inventory_id(profile_id, PROFILE_ID_ATTRIBUTE),
+                    ":profile_id": str(ensure_profile_id(normalize_inventory_id(profile_id, PROFILE_ID_ATTRIBUTE))),
                     ":custody_type": CUSTODY_ENTITY_TYPE,
                 },
                 "FilterExpression": "#entity_type = :custody_type",
@@ -1008,7 +1008,7 @@ def _append_movement_filter(
         filters.append("#showAndSellId = :showAndSellId")
     if profile_id is not None:
         names["#profileId"] = PROFILE_ID_ATTRIBUTE
-        values[":profileId"] = profile_id
+        values[":profileId"] = str(ensure_profile_id(profile_id))
         filters.append("#profileId = :profileId")
     if start_at is not None:
         names["#occurredAt"] = OCCURRED_AT_ATTRIBUTE
@@ -1177,7 +1177,7 @@ def _profile_movements_query(
 ) -> tuple[Dict[str, Any], bool]:
     names["#profileId"] = PROFILE_ID_ATTRIBUTE
     names["#unitCampaignId"] = UNIT_CAMPAIGN_ID_ATTRIBUTE
-    values[":profileId"] = profile_id
+    values[":profileId"] = str(ensure_profile_id(profile_id))
     values[":unitCampaignId"] = unit_campaign_id
     _append_movement_filter(names, values, filters, **kw)
     return (

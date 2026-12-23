@@ -994,3 +994,51 @@ def test_finalize_loads_sections_and_signups_once_and_returns_post_commit_positi
 
     fresh = real_sections(CAMPAIGN, [PRODUCT])
     assert answer["inventoryPositions"] == [_position_payload(CAMPAIGN, PRODUCT, fresh[PRODUCT])]
+
+
+def test_finalize_routes_unassigned_cent_with_bare_rounding_profile_id(world: Dict[str, Any]) -> None:
+    from decimal import Decimal
+
+    from tests.unit.show_sell_fixtures import catalog_item
+    from tests.unit.test_show_and_sell_sales import CATALOG_ID
+
+    odd_product = f"{CATALOG_ID}#prod-odd-bare-rounding"
+    world["catalogs"].put_item(
+        Item=catalog_item(
+            CATALOG_ID,
+            "Odd cent bare rounding catalog",
+            products=[
+                {
+                    "productId": odd_product,
+                    "productName": "Odd cent bare rounding box",
+                    "price": Decimal("5.01"),
+                    "sortOrder": 1,
+                }
+            ],
+        )
+    )
+    _ended(world, boxes=1, product=odd_product)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=B_SCOUT)
+    odd_version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    _ok(
+        _create(
+            event_id=ENDED_EVENT,
+            version=odd_version,
+            sale_at=ENDED_SALE_AT,
+            lines=[_line(odd_product, immediate=1)],
+            key="odd-cent-bare-rounding",
+        )
+    )
+    answer = _ok(
+        _finalize(
+            world,
+            returns=[_return(odd_product)],
+            cash=_cash(501),
+            rounding=[_assign(A_SCOUT.removeprefix("PROFILE#"), 1)],
+            key="approve-bare-rounding",
+        )
+    )
+    credits = {row["profileId"]: row for row in answer["scoutAllocations"]}
+    assert credits[A_SCOUT]["roundingCreditCents"] == 1
+

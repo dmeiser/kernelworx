@@ -2002,9 +2002,7 @@ def _work_rows(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
             raise AppError(ErrorCode.INVALID_INPUT, "each work row must name a slotId, profileId and actualMinutes")
         row = {
             "slotId": show_and_sell_models.normalize_slot_id(entry.get("slotId")),
-            "profileId": show_and_sell_models.normalize_event_id(
-                entry.get("profileId"), show_and_sell_models.PROFILE_ID_ATTRIBUTE
-            ),
+            "profileId": _signup_profile_id(entry),
             "actualMinutes": show_and_sell_models.normalize_actual_minutes(entry.get("actualMinutes")),
         }
         pair = (str(row["slotId"]), str(row["profileId"]))
@@ -2512,6 +2510,7 @@ def _update_rounding_draft(event: Dict[str, Any], caller_id: str) -> Dict[str, A
             ErrorCode.INVALID_INPUT, "assignments is required and must be a list of {profileId, cents} entries"
         )
     draft = show_and_sell_finalization_models.normalize_rounding_assignments([dict(entry) for entry in raw_assignments])
+    draft = {str(ensure_profile_id(profile)): cents for profile, cents in draft.items()}
 
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
     _require_unit_admin_or_not_found(
@@ -2612,9 +2611,8 @@ def _parse_rounding_answer(raw_assignments: Any) -> Dict[str, int]:
         raise AppError(
             ErrorCode.INVALID_INPUT, "roundingAssignments is required and must be a list of {profileId, cents}"
         )
-    return dict(
-        show_and_sell_finalization_models.normalize_rounding_assignments([dict(entry) for entry in raw_assignments])
-    )
+    draft = show_and_sell_finalization_models.normalize_rounding_assignments([dict(entry) for entry in raw_assignments])
+    return {str(ensure_profile_id(profile)): cents for profile, cents in draft.items()}
 
 
 def _finalization_input(
@@ -4397,21 +4395,21 @@ _CREDIT_FILTER_ORDER: Tuple[str, ...] = ("campaignId", "profileId", "status", "s
 def _credit_allocation_filters(event: Dict[str, Any]) -> Dict[str, Any]:
     raw = {name: _optional_argument(event, name) for name in _CREDIT_FILTER_ORDER}
     filters: Dict[str, Any] = {}
-    for name in ("campaignId", "profileId", "showAndSellId"):
+    for name in ("campaignId", "profileId"):
         value = raw[name]
-        filters[name] = (
+        normalized = (
             None
             if value is None
-            else (
-                show_and_sell_models.normalize_event_id(value)
-                if name == "showAndSellId"
-                else inventory_models.normalize_inventory_id(
-                    value,
-                    name,
-                    unit_models.MAX_CAMPAIGN_ID_LENGTH if name == "campaignId" else unit_models.MAX_ID_LENGTH,
-                )
+            else inventory_models.normalize_inventory_id(
+                value,
+                name,
+                unit_models.MAX_CAMPAIGN_ID_LENGTH if name == "campaignId" else unit_models.MAX_ID_LENGTH,
             )
         )
+        filters[name] = ensure_campaign_id(normalized) if name == "campaignId" else ensure_profile_id(normalized)
+    filters["showAndSellId"] = (
+        None if raw["showAndSellId"] is None else show_and_sell_models.normalize_event_id(raw["showAndSellId"])
+    )
     filters["status"] = (
         None
         if raw["status"] is None

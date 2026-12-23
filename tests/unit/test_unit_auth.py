@@ -294,3 +294,13 @@ def test_unit_auth_normalizes_prefixed_account_ids(units_table: Any) -> None:
     assert is_unit_admin(prefixed, PACK_ID) is True
     assert require_unit_admin(prefixed, PACK_ID)["accountId"] == CASEY
     assert list_unit_ids_for_account(prefixed) == [PACK_ID]
+
+
+def test_grant_item_written_with_prefixed_account_id_matches_bare_and_prefixed_lookups(units_table: Any) -> None:
+    _seed_unit(units_table, PACK_ID)
+    item = _grant(units_table, PACK_ID, f"ACCOUNT#{CASEY}")
+    assert item["accountId"] == CASEY
+    assert item["sk"] == f"GRANT#{CASEY}"
+    assert read_grant(PACK_ID, CASEY) is not None
+    assert list_unit_ids_for_account(CASEY) == [PACK_ID]
+    assert list_unit_ids_for_account(f"ACCOUNT#{CASEY}") == [PACK_ID]

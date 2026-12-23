@@ -1507,3 +1507,8 @@ def test_js_minted_long_ids_work_across_fulfill_reverse_and_campaign_handlers(
         ),
         "INVALID_INPUT",
     )
+
+
+def test_unit_scout_campaign_orders_accepts_a_bare_campaign_id(world: Dict[str, Any], orders_table: Any) -> None:
+    bare = DEVON_CAMPAIGN.removeprefix("CAMPAIGN#")
+    assert [order["orderId"] for order in _ok(_orders(campaign_id=bare))["items"]] == [ORDER_ID]

@@ -1471,3 +1471,36 @@ def test_confirm_work_missing_slot_returns_not_found(world: Dict[str, Any]) -> N
         "NOT_FOUND",
     )
     assert "Slot not found" in message
+
+
+def test_confirm_work_with_bare_profile_ids_totals_the_batch_in_preview(world: Dict[str, Any]) -> None:
+    from src.handlers import show_and_sell_operations as uo
+
+    _two_scouts(world)
+    event_row = ssm.load_show_and_sell_or_not_found(EVENT)
+    rows = uo._work_rows(
+        {
+            "work": [
+                {"slotId": "slot-1", "profileId": _profile("Devon").removeprefix("PROFILE#"), "actualMinutes": 75},
+                {"slotId": "slot-2", "profileId": _profile("Emery").removeprefix("PROFILE#"), "actualMinutes": 115},
+            ]
+        }
+    )
+    preview = uo._work_preview(event_row, rows)
+    assert preview["totalConfirmedMinutes"] == 190
+    assert preview["confirmedWorkRows"] == 2
+    assert preview["confirmedParticipants"] == 2
+    answer = _ok(
+        _confirm(
+            "Avery",
+            work=[
+                {"slotId": "slot-1", "profileId": _profile("Devon").removeprefix("PROFILE#"), "actualMinutes": 75},
+                {"slotId": "slot-2", "profileId": _profile("Emery").removeprefix("PROFILE#"), "actualMinutes": 115},
+            ],
+            version=1,
+            key="work-bare-ids",
+        )
+    )
+    assert answer["preview"]["totalConfirmedMinutes"] == 190
+    assert answer["preview"]["confirmedWorkRows"] == 2
+    assert answer["preview"]["confirmedParticipants"] == 2

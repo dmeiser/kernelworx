@@ -475,3 +475,16 @@ def test_invite_slot_index_rejects_out_of_range_values(slot_index: Any) -> None:
             slot_index=slot_index,
         )
     assert excinfo.value.error_code == ErrorCode.INVALID_INPUT
+
+
+def test_build_grant_item_normalizes_account_prefix_into_account_attribute() -> None:
+    item = build_grant_item(
+        unit_id=PACK_ID, account_id=f"ACCOUNT#{AVERY}", created_by_account_id=AVERY, now_iso=CREATED_AT.isoformat()
+    )
+    assert item["accountId"] == AVERY
+    assert item["sk"] == f"GRANT#{AVERY}"
+    with pytest.raises(AppError) as excinfo:
+        build_grant_item(
+            unit_id=PACK_ID, account_id="ACCOUNT#", created_by_account_id=AVERY, now_iso=CREATED_AT.isoformat()
+        )
+    assert excinfo.value.error_code == ErrorCode.INVALID_INPUT

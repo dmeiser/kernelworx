@@ -963,3 +963,26 @@ def test_custody_keys_and_builders_normalize_bare_profile_and_campaign_ids(inven
     assert item["campaignId"] == "CAMPAIGN#devon-fixture"
     _put(inventory_table, item)
     assert inv.read_scout_custody(CAMPAIGN, PRODUCT, bare_scout) is not None
+
+
+def test_custody_and_movement_query_helpers_accept_bare_profile_ids(inventory_table: Any) -> None:
+    bare = SCOUT.removeprefix("PROFILE#")
+    for product, qty in ((PRODUCT, 4), (SIBLING, 2)):
+        _put(
+            inventory_table,
+            inv.build_scout_custody_balance_item(
+                unit_campaign_id=CAMPAIGN,
+                product_id=product,
+                profile_id=bare,
+                campaign_id="devon-fixture",
+                with_scout_qty=qty,
+                now_iso=NOW,
+            ),
+        )
+    _put(inventory_table, _movement(inv.SCOUT_ISSUE, kernel_physical_delta=-4, with_scout_delta=4, profile_id=SCOUT))
+
+    assert len(inv.campaign_custody_rows(CAMPAIGN, profile_id=bare)) == 2
+    assert len(inv.campaign_custody_rows(CAMPAIGN, profile_id=bare, consistent=False)) == 2
+    assert inv.scout_custody_scopes(bare) == inv.scout_custody_scopes(SCOUT)
+    assert len(inv.list_inventory_movements_page(CAMPAIGN, profile_id=bare, limit=10)[0]) == 1
+    assert len(inv.list_inventory_movements_page(CAMPAIGN, profile_id=bare, product_id=PRODUCT, limit=10)[0]) == 1

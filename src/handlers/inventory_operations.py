@@ -516,6 +516,8 @@ def _movement_filters(event: Dict[str, Any]) -> Dict[str, Any]:
     for name in ("productId", "showAndSellId", "profileId"):
         raw = _optional_argument(event, name)
         values[name] = None if raw is None else inventory_models.normalize_inventory_id(raw, name)
+    if values["profileId"] is not None:
+        values["profileId"] = str(ensure_profile_id(values["profileId"]))
     raw_type = _optional_argument(event, "movementType")
     values["movementType"] = None if raw_type is None else inventory_models.normalize_movement_type(raw_type)
     return values
@@ -926,7 +928,11 @@ def _scout_custody_balances(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     unit_campaign_id = str(campaign["unitCampaignId"])
     raw_profile = _optional_argument(event, "profileId")
     raw_product = _optional_argument(event, "productId")
-    profile_id = None if raw_profile is None else inventory_models.normalize_inventory_id(raw_profile, "profileId")
+    profile_id = (
+        None
+        if raw_profile is None
+        else str(ensure_profile_id(inventory_models.normalize_inventory_id(raw_profile, "profileId")))
+    )
     product_id = None if raw_product is None else inventory_models.normalize_inventory_id(raw_product, "productId")
     rows = inventory_models.campaign_custody_rows(unit_campaign_id, profile_id=profile_id, product_id=product_id)
     page = dict(
@@ -1437,8 +1443,12 @@ def _unit_order_payload(order: Mapping[str, Any]) -> Dict[str, Any]:
 def _unit_scout_campaign_orders(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
-    scout_campaign_id = inventory_models.normalize_inventory_id(
-        _query_argument(event, "campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+    scout_campaign_id = str(
+        ensure_campaign_id(
+            inventory_models.normalize_inventory_id(
+                _query_argument(event, "campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+            )
+        )
     )
     rows = [
         row
@@ -1497,13 +1507,14 @@ def _order_line_filters(event: Dict[str, Any]) -> Dict[str, Any]:
     values: Dict[str, Any] = {}
     for name in ("campaignId", "profileId", "productId"):
         raw = _optional_argument(event, name)
-        values[name] = (
+        value = (
             None
             if raw is None
             else inventory_models.normalize_inventory_id(
                 raw, name, unit_models.MAX_CAMPAIGN_ID_LENGTH if name == "campaignId" else unit_models.MAX_ID_LENGTH
             )
         )
+        values[name] = str(ensure_campaign_id(value)) if name == "campaignId" and value is not None else value
     values["fulfilled"] = _optional_boolean(event, "fulfilled")
     values["startAt"], values["endAt"] = inventory_models.normalize_date_range(_optional_argument(event, "dateRange"))
     return values

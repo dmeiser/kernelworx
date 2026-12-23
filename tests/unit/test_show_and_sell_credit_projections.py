@@ -1134,3 +1134,13 @@ def test_single_scout_pending_report_only_previews_participated_events(
 
     # Empty event ID list returns [] without querying DynamoDB.
     assert ssm.load_events_by_ids([]) == []
+
+
+def test_admin_credit_filters_match_bare_and_prefixed_profile_and_campaign_ids(world: Dict[str, Any]) -> None:
+    _seed_credit_history(world)
+    bare_profile_rows = _admin_rows(profileId=A_SCOUT.removeprefix("PROFILE#"))
+    assert bare_profile_rows
+    assert bare_profile_rows == _admin_rows(profileId=A_SCOUT)
+    bare_campaign_rows = _admin_rows(campaignId=SCOUT_CAMPAIGN.removeprefix("CAMPAIGN#"))
+    assert bare_campaign_rows
+    assert bare_campaign_rows == _admin_rows(campaignId=SCOUT_CAMPAIGN)

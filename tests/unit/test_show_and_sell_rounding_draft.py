@@ -312,3 +312,18 @@ def test_replayed_rounding_draft_execute_returns_committed_result(world: Dict[st
         lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
     )
     assert _ok(_draft("Avery", assignments=[], version=version, key="draft-replay")) == sentinel
+
+
+def test_a_draft_with_bare_profile_ids_normalizes_to_eligible_participants(world: Dict[str, Any]) -> None:
+    version = _hundred_dollar_three_way(world)
+
+    answer = _ok(
+        _draft(
+            assignments=[{"profileId": A_SCOUT.removeprefix("PROFILE#"), "cents": 1}],
+            version=version,
+            key="draft-bare-profile",
+        )
+    )
+    by_profile = {row["profileId"]: row for row in answer["baseAllocations"]}
+    assert by_profile[A_SCOUT]["roundingCreditCents"] == 1
+    assert _stored_draft(world["show_and_sells"]) == {A_SCOUT: 1}
