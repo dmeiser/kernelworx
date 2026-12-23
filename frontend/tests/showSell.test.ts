@@ -676,6 +676,40 @@ describe('degenerate answers', () => {
     expect(isSignupConflictError(new GraphQLError('The row already moved', { extensions: { errorCode: 'CONFLICT' } }))).toBe(false);
     expect(isSignupConflictError(undefined)).toBe(false);
   });
+
+  it('caches Intl.DateTimeFormat instances by timeZone and style without caching invalid zones', () => {
+    const OriginalDateTimeFormat = Intl.DateTimeFormat;
+    const spy = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (locales, options) {
+      return new OriginalDateTimeFormat(locales, options);
+    } as typeof Intl.DateTimeFormat);
+    try {
+      const displayZone = 'America/Anchorage';
+      const otherZone = 'Pacific/Honolulu';
+      const instant = '2026-03-14T15:00:00.000Z';
+
+      expect(formatInstant(instant, displayZone)).toContain('7:00 AM');
+      expect(formatInstant(instant, displayZone)).toContain('7:00 AM');
+      expect(formatInstant(instant, displayZone)).toContain('7:00 AM');
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      expect(utcToZonedWallClock(instant, displayZone)).toBe('2026-03-14T07:00');
+      expect(utcToZonedWallClock(instant, displayZone)).toBe('2026-03-14T07:00');
+      expect(zoneOffsetMinutes(new Date(instant), displayZone)).toBe(-480);
+      expect(spy).toHaveBeenCalledTimes(2);
+
+      expect(formatInstant(instant, otherZone)).toContain('5:00 AM');
+      expect(formatInstant(instant, otherZone)).toContain('5:00 AM');
+      expect(spy).toHaveBeenCalledTimes(3);
+
+      expect(formatInstant(instant, 'Mars/Olympus_Mons')).toContain('UTC');
+      expect(utcToZonedWallClock(instant, 'Mars/Olympus_Mons')).toBe('2026-03-14T15:00');
+      const callsAfterInvalid = spy.mock.calls.length;
+      expect(formatInstant(instant, displayZone)).toContain('7:00 AM');
+      expect(spy).toHaveBeenCalledTimes(callsAfterInvalid);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 beforeEach(() => {

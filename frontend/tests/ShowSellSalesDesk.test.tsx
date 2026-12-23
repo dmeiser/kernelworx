@@ -18,6 +18,7 @@ import {
 import { SalesDesk } from '../src/components/showSell/SalesDesk';
 import { SaleCorrectionPanel, SaleVoidPanel } from '../src/components/showSell/SaleCorrectionForms';
 import { WeOwePanel } from '../src/components/showSell/WeOwePanel';
+import * as showSell from '../src/lib/showSell';
 import { SHOW_AND_SELL_PAGE_SIZE } from '../src/lib/showSell';
 import { OTHER_DETAILS_MAX_CHARS, SALE_REASON_MAX_CHARS } from '../src/lib/saleDesk';
 import { clearAndType, chooseOption, findOption, focusByTab, scrollContainerOf, typeInto, withViewport } from './helpers/unitUi';
@@ -1655,6 +1656,34 @@ describe('the sale list after review', () => {
     await waitFor(() =>
       expect(screen.getByTestId('sale-obligations-error')).toHaveTextContent('Obligations still unavailable'),
     );
+  });
+
+  it('does not re-render sale rows when typing in the entry form', async () => {
+    const user = userEvent.setup();
+    const formatSpy = vi.spyOn(showSell, 'formatInstant');
+    try {
+      renderDesk({
+        sales: [
+          saleFixture({ saleId: 'SALE#1' }),
+          saleFixture({ saleId: 'SALE#2' }),
+          saleFixture({ saleId: 'SALE#3' }),
+        ],
+      });
+      await screen.findByTestId('sale-row-SALE#1');
+      await screen.findByTestId('sale-row-SALE#3');
+      expect(formatSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+      // Let remaining initial Apollo queries (catalog/methods/obligations) settle before measuring typing.
+      await chooseOption('sale-payment-method', 'Cash', user);
+      formatSpy.mockClear();
+
+      await typeInto('sale-buyer-name', 'Jordan', user);
+      await typeInto('sale-buyer-phone', '555-0100', user);
+      await typeInto('sale-buyer-email', 'jordan@example.com', user);
+
+      expect(formatSpy).not.toHaveBeenCalled();
+    } finally {
+      formatSpy.mockRestore();
+    }
   });
 });
 

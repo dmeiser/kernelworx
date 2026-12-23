@@ -103,8 +103,24 @@ const ZONE_PARTS: Intl.DateTimeFormatOptions = {
   hour12: false,
 };
 
+type DateTimeFormatterStyle = 'zone-parts' | 'display';
+
+const DATE_TIME_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+
+function getDateTimeFormatter(timeZone: string, style: DateTimeFormatterStyle): Intl.DateTimeFormat {
+  const key = `${style}\0${timeZone}`;
+  const cached = DATE_TIME_FORMATTER_CACHE.get(key);
+  if (cached !== undefined) return cached;
+  const formatter =
+    style === 'zone-parts'
+      ? new Intl.DateTimeFormat('en-CA', { ...ZONE_PARTS, timeZone })
+      : new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone });
+  DATE_TIME_FORMATTER_CACHE.set(key, formatter);
+  return formatter;
+}
+
 function zonePartsOf(instant: Date, timeZone: string): { wallClockUtc: number; hour: number } {
-  const formatter = new Intl.DateTimeFormat('en-CA', { ...ZONE_PARTS, timeZone });
+  const formatter = getDateTimeFormatter(timeZone, 'zone-parts');
   const parts = formatter.formatToParts(instant);
   const value = (type: Intl.DateTimeFormatPartTypes): number =>
     Number(parts.find((part) => part.type === type)?.value ?? '0');
@@ -165,7 +181,7 @@ export function utcToZonedWallClock(instant: string, timeZone: string): string {
   const date = new Date(instant);
   if (Number.isNaN(date.getTime())) return '';
   try {
-    const parts = new Intl.DateTimeFormat('en-CA', { ...ZONE_PARTS, timeZone }).formatToParts(date);
+    const parts = getDateTimeFormatter(timeZone, 'zone-parts').formatToParts(date);
     const value = (type: Intl.DateTimeFormatPartTypes): string =>
       parts.find((part) => part.type === type)?.value ?? '00';
     const hour = value('hour') === '24' ? '00' : value('hour');
@@ -234,11 +250,7 @@ export function durationLabel(minutes: number): string {
 
 export function formatInstant(instant: string, timeZone: string): string {
   try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-      timeZone,
-    });
+    const formatter = getDateTimeFormatter(timeZone, 'display');
     return formatter.format(new Date(instant));
   } catch {
     // Intl can throw in jsdom without full ICU data or invalid timezones.
