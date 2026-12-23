@@ -4728,7 +4728,6 @@ export type GqlListCampaignsByProfileQuery = {
     nextToken?: string | null | undefined;
     campaigns: Array<{
       __typename?: 'Campaign';
-      unitCampaignId?: string | null | undefined;
       campaignId: string;
       profileId: string;
       campaignName: string;
@@ -4746,6 +4745,7 @@ export type GqlListCampaignsByProfileQuery = {
       updatedAt: string;
       totalOrders?: number | null | undefined;
       totalRevenue?: number | null | undefined;
+      unitCampaignId?: string | null | undefined;
     }>;
   };
 };
