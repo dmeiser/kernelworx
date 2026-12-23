@@ -242,7 +242,7 @@ ${entryFooter()}
 
 function qrFigure(method: PrintPaymentMethod): string {
   const qr = method.qr;
-  if (qr === null || qr === undefined || !qr.dataUrl.startsWith('data:')) {
+  if (qr === null || qr === undefined || !/^data:image\/(?:png|jpeg|webp);base64,/i.test(qr.dataUrl)) {
     return '<p class="note">No QR code for this method.</p>';
   }
   return `<figure><img src="${escapeText(qr.dataUrl)}" alt="${escapeText(qr.altText)}" width="120" height="120"><figcaption>Scan this code to pay by ${escapeText(method.displayName)}.</figcaption></figure>`;
