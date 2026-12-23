@@ -413,7 +413,7 @@ Pending or reopened-event allocations are shown separately as pending and are no
 
 ## 13. Reporting
 
-`RPT-00` **Must:** All reporting across KernelWorx happens in the browser. GraphQL provides authorized domain data; the browser performs report assembly, aggregation, rendering, CSV/XLSX generation, printable-document generation, and ICS generation. No report-generation Lambda, S3 report output, pre-signed report-download URL, server-generated printable document, or server-generated ICS file is permitted. Existing server-generated campaign/unit reports migrate to this rule according to `docs/BROWSER_REPORTING_ARCHITECTURE.md`.
+`RPT-00` **Must:** All reporting across KernelWorx happens in the browser. GraphQL provides authorized domain data; the browser performs report assembly, aggregation, rendering, CSV/XLSX generation, printable-document generation, and ICS generation. No report-generation Lambda, S3 report output, pre-signed report-download URL, server-generated printable document, or server-generated ICS file is permitted. Existing server-generated campaign/unit reports migrate to this rule according to `docs/specs/show_sell/BROWSER_REPORTING_ARCHITECTURE.md`.
 
 ### 13.1 Show & Sell and Scout reports
 
