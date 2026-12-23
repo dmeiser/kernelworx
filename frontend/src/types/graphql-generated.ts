@@ -289,6 +289,8 @@ export type GqlCalendarInviteData = {
 /** A fundraising campaign owned by a seller profile, tied to a catalog for a season. */
 export type GqlCampaign = {
   __typename?: 'Campaign';
+  /** The Unit Campaign this Scout Campaign is actively joined to, read from its authoritative MembershipGuard (null when independent or after removal from the roster). */
+  activeUnitCampaignId?: Maybe<Scalars['ID']['output']>;
   /** The campaign's unique ID (with the CAMPAIGN# prefix). */
   campaignId: Scalars['ID']['output'];
   /** The campaign's display name (for example "Fall" or "Spring"). */
@@ -4725,6 +4727,7 @@ export type GqlGetCampaignQuery = {
   getCampaign?:
     | {
         __typename?: 'Campaign';
+        activeUnitCampaignId?: string | null | undefined;
         campaignId: string;
         profileId: string;
         campaignName: string;
