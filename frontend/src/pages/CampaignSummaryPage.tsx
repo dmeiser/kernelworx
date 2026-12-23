@@ -135,7 +135,7 @@ const TopProductItem: React.FC<TopProductItemProps> = ({ productName, stats }) =
 );
 
 function useCampaignSummaryData(dbCampaignId: string | null, dbProfileId: string | null) {
-  const { orders, loading: ordersLoading, error: ordersError } = useCampaignOrders(dbCampaignId);
+  const { orders, loading: ordersLoading, error: ordersError } = useCampaignOrders(dbCampaignId, dbProfileId);
 
   const { data: paymentMethodsData, loading: paymentMethodsLoading } = useQuery<{
     paymentMethodsForProfile: GqlPaymentMethod[];

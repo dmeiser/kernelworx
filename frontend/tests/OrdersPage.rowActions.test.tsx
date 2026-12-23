@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { OrdersPage } from '../src/pages/OrdersPage';
 import { GET_PROFILE, LIST_ORDERS_BY_CAMPAIGN, DELETE_ORDER } from '../src/lib/graphql';
+import { GET_CAMPAIGN_ACCESS } from '../src/lib/legacyCampaignRecheck';
 import { REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
 import type { MockedResponse } from '@apollo/client/testing';
 
@@ -89,6 +90,11 @@ function makeHarness(
           },
         };
       },
+    },
+    {
+      request: { query: GET_CAMPAIGN_ACCESS, variables: { campaignId: DB_CAMPAIGN_ID } },
+      maxUsageCount: 20,
+      result: { data: { getCampaign: { __typename: 'Campaign', campaignId: DB_CAMPAIGN_ID } } },
     },
   ];
 
@@ -243,6 +249,10 @@ describe('OrdersPage row and header actions', () => {
           },
         },
       },
+      {
+        request: { query: GET_CAMPAIGN_ACCESS, variables: { campaignId: DB_CAMPAIGN_ID } },
+        result: { data: { getCampaign: { __typename: 'Campaign', campaignId: DB_CAMPAIGN_ID } } },
+      },
     ];
 
     const ui = render(
@@ -332,6 +342,11 @@ describe('OrdersPage row and header actions', () => {
           };
         },
       },
+      {
+        request: { query: GET_CAMPAIGN_ACCESS, variables: { campaignId: DB_CAMPAIGN_ID } },
+        maxUsageCount: 5,
+        result: { data: { getCampaign: { __typename: 'Campaign', campaignId: DB_CAMPAIGN_ID } } },
+      },
     ];
 
     const ui = render(
@@ -399,6 +414,94 @@ describe('OrdersPage row and header actions', () => {
     expect(chipOf('Fulfilled Buyer')).toHaveTextContent('Fulfilled');
     expect(chipOf('Fulfilled Buyer', 'order-status-chip')).toBeNull();
     expect(chipOf('Empty Buyer')).toBeNull();
+    expect(chipOf('Partial Buyer', 'order-fulfillment-chip-mobile')).toHaveTextContent('Partially fulfilled (2/5)');
+    expect(chipOf('Empty Buyer', 'order-fulfillment-chip-mobile')).toBeNull();
+    ui.unmount();
+  });
+
+  it('paginates large drained order lists in the table while keeping full totals in summary tiles', async () => {
+    const rows = Array.from({ length: 55 }, (_, i) =>
+      order({ orderId: `ORDER#c-1#${i}`, customerName: `Buyer ${String(i + 1).padStart(2, '0')}` }),
+    );
+    const { ui } = makeHarness({ rows });
+
+    await screen.findByText('Buyer 01');
+    expect(screen.getByText('Total Orders').previousSibling).toHaveTextContent('55');
+    expect(screen.queryByText('Buyer 51')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Go to next page' }));
+    await screen.findByText('Buyer 51');
+    expect(screen.queryByText('Buyer 01')).not.toBeInTheDocument();
+    ui.unmount();
+  });
+
+  it('fails closed when access is revoked mid-walk and page 2 returns an empty terminal page', async () => {
+    const mocks: MockedResponse[] = [
+      {
+        request: { query: GET_PROFILE, variables: { profileId: DB_PROFILE_ID } },
+        result: {
+          data: {
+            getProfile: {
+              __typename: 'SellerProfile',
+              profileId: DB_PROFILE_ID,
+              ownerAccountId: 'ACCOUNT#a-1',
+              sellerName: 'Troop 42',
+              createdAt: '2026-01-01T00:00:00Z',
+              updatedAt: '2026-01-01T00:00:00Z',
+              isOwner: true,
+              permissions: [],
+            },
+          },
+        },
+      },
+      {
+        request: {
+          query: LIST_ORDERS_BY_CAMPAIGN,
+          variables: { campaignId: DB_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE },
+        },
+        result: {
+          data: {
+            listOrdersByCampaign: {
+              __typename: 'OrderConnection',
+              orders: [order({})],
+              nextToken: 'tok-page-2',
+            },
+          },
+        },
+      },
+      {
+        request: {
+          query: LIST_ORDERS_BY_CAMPAIGN,
+          variables: { campaignId: DB_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE, nextToken: 'tok-page-2' },
+        },
+        result: {
+          data: {
+            listOrdersByCampaign: {
+              __typename: 'OrderConnection',
+              orders: [],
+              nextToken: null,
+            },
+          },
+        },
+      },
+      {
+        request: { query: GET_CAMPAIGN_ACCESS, variables: { campaignId: DB_CAMPAIGN_ID } },
+        result: { data: { getCampaign: null } },
+      },
+    ];
+
+    const ui = render(
+      <MemoryRouter initialEntries={['/scouts/p-1/campaigns/c-1/orders']}>
+        <MockedProvider mocks={mocks}>
+          <Routes>
+            <Route path="/scouts/:profileId/campaigns/:campaignId/orders" element={<OrdersPage />} />
+          </Routes>
+        </MockedProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/Failed to load orders:/i)).toBeInTheDocument();
+    expect(screen.queryByText('Public Buyer')).not.toBeInTheDocument();
     ui.unmount();
   });
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ApolloClient } from '@apollo/client';
 import { useApolloClient } from '@apollo/client/react';
 import { LIST_ORDERS_BY_CAMPAIGN } from '../lib/graphql';
+import { assertLegacyCampaignsReadable } from '../lib/legacyCampaignRecheck';
 import { legacyConnectionFetcher } from '../lib/legacyConnection';
 import { REPORT_MAX_PAGE_SIZE, loadReportDataset } from '../lib/reportLoader';
 import type { GqlOrder } from '../types';
@@ -30,7 +31,12 @@ const selectOrdersState = (state: OrdersState, campaignId: string) => {
   return { orders: state.orders, loading: state.loading, error: state.error };
 };
 
-function drainCampaignOrders(client: ApolloClient, campaignId: string, signal: AbortSignal): Promise<GqlOrder[]> {
+async function drainCampaignOrders(
+  client: ApolloClient,
+  campaignId: string,
+  profileId: string,
+  signal: AbortSignal,
+): Promise<GqlOrder[]> {
   const fetchPage = legacyConnectionFetcher<GqlOrder>({
     client,
     query: LIST_ORDERS_BY_CAMPAIGN,
@@ -39,26 +45,35 @@ function drainCampaignOrders(client: ApolloClient, campaignId: string, signal: A
     variables: { campaignId },
     signal,
   });
-  return loadReportDataset(fetchPage, {
+  const dataset = await loadReportDataset(fetchPage, {
     limit: REPORT_MAX_PAGE_SIZE,
     signal,
     identity: (order) => order.orderId,
     // Single attempt per page so failed pages surface immediately without silent retries.
     retry: { attempts: 1 },
-  }).then((dataset) => dataset.rows);
+  });
+  // `listOrdersByCampaign` returns an empty terminal page instead of an error when
+  // authorization is revoked mid-walk; recheck via strongly consistent `getCampaign`.
+  await assertLegacyCampaignsReadable(client, [{ campaignId, profileId }], signal);
+  return dataset.rows;
 }
 
 /**
  * Drains every page of `LIST_ORDERS_BY_CAMPAIGN` for a campaign via the shared
- * `legacyConnectionFetcher` + `loadReportDataset` helpers.
+ * `legacyConnectionFetcher` + `loadReportDataset` helpers and verifies read access
+ * before publishing rows.
  */
-export function useCampaignOrders(dbCampaignId: string | null | undefined): {
+export function useCampaignOrders(
+  dbCampaignId: string | null | undefined,
+  dbProfileId?: string | null | undefined,
+): {
   orders: GqlOrder[];
   loading: boolean;
   error: Error | null;
   refetch: () => void;
 } {
   const campaignId = dbCampaignId ?? '';
+  const profileId = dbProfileId ?? '';
   const client = useApolloClient();
   const [refreshCount, setRefreshCount] = useState(0);
   const [state, setState] = useState<OrdersState>(() => emptyState(campaignId, Boolean(campaignId)));
@@ -74,7 +89,7 @@ export function useCampaignOrders(dbCampaignId: string | null | undefined): {
     }
     const controller = new AbortController();
     setState((prev) => (prev.campaignId === campaignId ? prev : emptyState(campaignId, true)));
-    void drainCampaignOrders(client, campaignId, controller.signal)
+    void drainCampaignOrders(client, campaignId, profileId, controller.signal)
       .then((orders) => {
         if (!controller.signal.aborted) {
           setState({ campaignId, orders, loading: false, error: null });
@@ -88,7 +103,7 @@ export function useCampaignOrders(dbCampaignId: string | null | undefined): {
     return () => {
       controller.abort();
     };
-  }, [client, campaignId, refreshCount]);
+  }, [client, campaignId, profileId, refreshCount]);
 
   return { ...selectOrdersState(state, campaignId), refetch };
 }

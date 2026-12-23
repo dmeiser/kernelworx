@@ -13,6 +13,7 @@ import {
   TableCell,
   TableContainer,
   TableHead,
+  TablePagination,
   TableRow,
   IconButton,
   Chip,
@@ -152,6 +153,26 @@ const StatusCell: React.FC<{ order: GqlOrder }> = ({ order }) => (
   </TableCell>
 );
 
+const ItemsCell: React.FC<{ lineItems: GqlLineItem[] }> = ({ lineItems }) => {
+  const fulfillment = getOrderFulfillmentStatus(lineItems);
+  return (
+    <TableCell>
+      <Stack spacing={0.5} alignItems="flex-start">
+        <Typography variant="body2">{getTotalItems(lineItems)}</Typography>
+        {fulfillment && (
+          <Chip
+            label={fulfillment.label}
+            size="small"
+            color={fulfillment.color}
+            sx={{ display: { xs: 'inline-flex', md: 'none' } }}
+            data-testid="order-fulfillment-chip-mobile"
+          />
+        )}
+      </Stack>
+    </TableCell>
+  );
+};
+
 const FulfillmentCell: React.FC<{ lineItems: GqlLineItem[] }> = ({ lineItems }) => {
   const fulfillment = getOrderFulfillmentStatus(lineItems);
   return (
@@ -187,9 +208,7 @@ const OrderRow: React.FC<OrderRowProps> = ({ order, hasWritePermission, onEdit, 
         {order.customerPhone ? formatPhoneNumber(order.customerPhone) : '—'}
       </Typography>
     </TableCell>
-    <TableCell>
-      <Typography variant="body2">{getTotalItems(order.lineItems)}</Typography>
-    </TableCell>
+    <ItemsCell lineItems={order.lineItems} />
     <TableCell>
       <Chip
         label={order.paymentMethod.replace('_', ' ')}
@@ -238,51 +257,79 @@ interface OrdersTableProps {
   onConfirmPayment: (order: GqlOrder) => void;
 }
 
+const DEFAULT_ORDERS_PER_PAGE = 50;
+const ORDERS_PAGE_SIZE_OPTIONS = [25, 50, 100];
+
 const OrdersTable: React.FC<OrdersTableProps> = ({
   orders,
   hasWritePermission,
   onEdit,
   onDelete,
   onConfirmPayment,
-}) => (
-  <TableContainer component={Paper}>
-    <Table
-      size="small"
-      sx={{
-        '& .MuiTableCell-root': {
-          px: { xs: 1, sm: 2 },
-          py: { xs: 0.75, sm: 1.5 },
-        },
-      }}
-    >
-      <TableHead>
-        <TableRow>
-          <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Date</TableCell>
-          <TableCell>Customer</TableCell>
-          <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Phone</TableCell>
-          <TableCell>Items</TableCell>
-          <TableCell>Payment</TableCell>
-          <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Status</TableCell>
-          <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Fulfillment</TableCell>
-          <TableCell align="right">Total</TableCell>
-          {hasWritePermission && <TableCell align="right">Actions</TableCell>}
-        </TableRow>
-      </TableHead>
-      <TableBody>
-        {orders.map((order) => (
-          <OrderRow
-            key={order.orderId}
-            order={order}
-            hasWritePermission={hasWritePermission}
-            onEdit={onEdit}
-            onDelete={onDelete}
-            onConfirmPayment={onConfirmPayment}
-          />
-        ))}
-      </TableBody>
-    </Table>
-  </TableContainer>
-);
+}) => {
+  const [page, setPage] = React.useState(0);
+  const [rowsPerPage, setRowsPerPage] = React.useState(DEFAULT_ORDERS_PER_PAGE);
+
+  const maxPage = Math.max(0, Math.ceil(orders.length / rowsPerPage) - 1);
+  const currentPage = Math.min(page, maxPage);
+  const visibleOrders = orders.slice(currentPage * rowsPerPage, (currentPage + 1) * rowsPerPage);
+
+  return (
+    <Paper>
+      <TableContainer>
+        <Table
+          size="small"
+          sx={{
+            '& .MuiTableCell-root': {
+              px: { xs: 1, sm: 2 },
+              py: { xs: 0.75, sm: 1.5 },
+            },
+          }}
+        >
+          <TableHead>
+            <TableRow>
+              <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Date</TableCell>
+              <TableCell>Customer</TableCell>
+              <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Phone</TableCell>
+              <TableCell>Items</TableCell>
+              <TableCell>Payment</TableCell>
+              <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Status</TableCell>
+              <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Fulfillment</TableCell>
+              <TableCell align="right">Total</TableCell>
+              {hasWritePermission && <TableCell align="right">Actions</TableCell>}
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {visibleOrders.map((order) => (
+              <OrderRow
+                key={order.orderId}
+                order={order}
+                hasWritePermission={hasWritePermission}
+                onEdit={onEdit}
+                onDelete={onDelete}
+                onConfirmPayment={onConfirmPayment}
+              />
+            ))}
+          </TableBody>
+        </Table>
+      </TableContainer>
+      {orders.length > ORDERS_PAGE_SIZE_OPTIONS[0] && (
+        <TablePagination
+          component="div"
+          count={orders.length}
+          page={currentPage}
+          rowsPerPage={rowsPerPage}
+          rowsPerPageOptions={ORDERS_PAGE_SIZE_OPTIONS}
+          onPageChange={(_event, nextPage) => setPage(nextPage)}
+          onRowsPerPageChange={(event) => {
+            setRowsPerPage(Number(event.target.value));
+            setPage(0);
+          }}
+        />
+      )}
+    </Paper>
+  );
+};
 
 const decodeParam = (param: string | undefined): string => {
   return param ? decodeURIComponent(param) : '';
@@ -307,7 +354,7 @@ const useOrdersData = ({ profileId, campaignId }: UseOrdersDataParams) => {
     loading: ordersLoading,
     error: ordersError,
     refetch: refetchOrders,
-  } = useCampaignOrders(dbCampaignId);
+  } = useCampaignOrders(dbCampaignId, dbProfileId);
 
   const [deleteOrder] = useMutation(DELETE_ORDER, {
     onCompleted: () => {

@@ -6,6 +6,7 @@ import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { LIST_ORDERS_BY_CAMPAIGN, GET_PAYMENT_METHODS_FOR_PROFILE } from '../src/lib/graphql';
+import { GET_CAMPAIGN_ACCESS } from '../src/lib/legacyCampaignRecheck';
 import { REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
 import { CampaignSummaryPage } from '../src/pages/CampaignSummaryPage';
 
@@ -138,6 +139,13 @@ function createMocks(orders = mockOrdersData, paymentMethods = mockPaymentMethod
         variables: { campaignId: TEST_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE },
       },
       result: { data: orders },
+    },
+    {
+      request: {
+        query: GET_CAMPAIGN_ACCESS,
+        variables: { campaignId: TEST_CAMPAIGN_ID },
+      },
+      result: { data: { getCampaign: { __typename: 'Campaign', campaignId: TEST_CAMPAIGN_ID } } },
     },
     {
       request: {
@@ -421,6 +429,13 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
         },
         {
           request: {
+            query: GET_CAMPAIGN_ACCESS,
+            variables: { campaignId: TEST_CAMPAIGN_ID },
+          },
+          result: { data: { getCampaign: { __typename: 'Campaign', campaignId: TEST_CAMPAIGN_ID } } },
+        },
+        {
+          request: {
             query: GET_PAYMENT_METHODS_FOR_PROFILE,
             variables: { profileId: TEST_PROFILE_ID },
           },
@@ -477,6 +492,62 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
 
       await waitFor(() => {
         expect(screen.getByText(/Failed to load summary:.*Page two boom/i)).toBeInTheDocument();
+      });
+      expect(screen.queryByText('$70.00')).not.toBeInTheDocument();
+    });
+
+    test('fails closed when access is revoked mid-walk and page 2 returns an empty terminal page', async () => {
+      const mocks: MockedResponse[] = [
+        {
+          request: {
+            query: LIST_ORDERS_BY_CAMPAIGN,
+            variables: { campaignId: TEST_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE },
+          },
+          result: {
+            data: {
+              listOrdersByCampaign: {
+                __typename: 'OrderConnection',
+                orders: mockOrdersData.listOrdersByCampaign.orders.slice(0, 2),
+                nextToken: 'tok-page-2',
+              },
+            },
+          },
+        },
+        {
+          request: {
+            query: LIST_ORDERS_BY_CAMPAIGN,
+            variables: { campaignId: TEST_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE, nextToken: 'tok-page-2' },
+          },
+          result: {
+            data: {
+              listOrdersByCampaign: {
+                __typename: 'OrderConnection',
+                orders: [],
+                nextToken: null,
+              },
+            },
+          },
+        },
+        {
+          request: {
+            query: GET_CAMPAIGN_ACCESS,
+            variables: { campaignId: TEST_CAMPAIGN_ID },
+          },
+          result: { data: { getCampaign: null } },
+        },
+        {
+          request: {
+            query: GET_PAYMENT_METHODS_FOR_PROFILE,
+            variables: { profileId: TEST_PROFILE_ID },
+          },
+          result: { data: mockPaymentMethods },
+        },
+      ];
+
+      renderWithRouter(mocks);
+
+      await waitFor(() => {
+        expect(screen.getByText(/Failed to load summary:/i)).toBeInTheDocument();
       });
       expect(screen.queryByText('$70.00')).not.toBeInTheDocument();
     });
