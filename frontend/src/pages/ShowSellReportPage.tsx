@@ -16,10 +16,23 @@ import {
   LIST_SHOW_AND_SELL_SALES,
   LIST_SHOW_AND_SELL_SIGNUPS,
 } from '../lib/graphql';
-import { abortContext } from '../lib/reportLoader';
+import { abortContext, loadReportDataset, reportPageFetcher } from '../lib/reportLoader';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
-import { reportRead, verifyVersionPicture, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
-import { ReportValidationError, assertVersionMatch, type ReportScope } from '../lib/reportValidation';
+import {
+  reportRead,
+  verifyVersionPicture,
+  type LoadedRead,
+  type ReportRead,
+  type ReportWalkResult,
+} from '../lib/reportScreen';
+import {
+  ReportValidationError,
+  assertVersionMatch,
+  validateFinalizationDataset,
+  type FinalizationRecord,
+  type ReportScope,
+  type SnapshotCollection,
+} from '../lib/reportValidation';
 import type { ReportTable } from '../lib/reportModel';
 import {
   assembleCurrentShowAndSellReport,
@@ -461,7 +474,7 @@ const ShowSellReportBody: React.FC<{
 
   const assemble = useCallback(
     async (walk: ReportWalkResult, generatedAt: string, signal: AbortSignal): Promise<ShowAndSellReportResult> => {
-      const [first, second, third, fourth] = walk.reads.map((read) => read.rows);
+      const [first, second, third] = walk.reads.map((read) => read.rows);
       const header = { filters: [filterLabel(finalizationId)], generatedAt, sourceVersions: walk.versions };
       if (finalizationId === null) {
         const freshEvent = await readRecord<GqlShowAndSellAdmin>(
@@ -498,7 +511,7 @@ const ShowSellReportBody: React.FC<{
           { ...header, sourceVersions: { ...header.sourceVersions, [`event:${showAndSellId}`]: freshEvent.version } },
         );
       }
-      return assembleHistorical(finalizationId, first, second, third, fourth, event, client, signal, header);
+      return assembleHistorical(finalizationId, walk.reads, event, client, signal, header);
     },
     [client, event, finalizationId, reads, showAndSellId],
   );
@@ -556,12 +569,36 @@ const ShowSellReportBody: React.FC<{
   );
 };
 
+function snapshotCollection(read: LoadedRead<unknown>): SnapshotCollection {
+  return {
+    rows: read.rows as { finalizationId: string }[],
+    pages: read.pages,
+    limit: FINALIZATION_PAGE_SIZE,
+    complete: true,
+  };
+}
+
+async function readFinalizationChain(
+  client: ReturnType<typeof useApolloClient>,
+  showAndSellId: string,
+  signal: AbortSignal,
+): Promise<FinalizationRecord[]> {
+  const dataset = await loadReportDataset<GqlShowAndSellFinalizationSummary>(
+    reportPageFetcher<GqlShowAndSellFinalizationSummary>({
+      client,
+      query: LIST_SHOW_AND_SELL_FINALIZATIONS,
+      field: 'showAndSellFinalizations',
+      variables: { showAndSellId },
+      signal,
+    }),
+    { limit: FINALIZATION_PAGE_SIZE, signal },
+  );
+  return dataset.rows;
+}
+
 async function assembleHistorical(
   finalizationId: string,
-  saleRows: readonly unknown[],
-  workRows: readonly unknown[],
-  returnRows: readonly unknown[],
-  creditRows: readonly unknown[],
+  reads: readonly LoadedRead<unknown>[],
   event: GqlShowAndSellAdmin,
   client: ReturnType<typeof useApolloClient>,
   signal: AbortSignal,
@@ -575,16 +612,31 @@ async function assembleHistorical(
     signal,
   );
   if (record === null) throw new Error(`Finalization ${finalizationId} does not exist on this event.`);
+  const chain = await readFinalizationChain(client, event.showAndSellId, signal);
+  const [sales, work, returns, credits] = reads;
+  const finalization = finalizationFact(record);
+  const sourceVersions = validateFinalizationDataset({
+    finalizationId,
+    showAndSellId: event.showAndSellId,
+    finalization,
+    chain,
+    children: {
+      sales: snapshotCollection(sales),
+      work: snapshotCollection(work),
+      returns: snapshotCollection(returns),
+      credits: snapshotCollection(credits),
+    },
+  });
   return assembleHistoricalShowAndSellReport(
     {
       event: eventFact(event),
-      finalization: finalizationFact(record),
-      saleSnapshots: (saleRows as readonly GqlFinalizationSaleSnapshot[]).map(frozenSaleFact),
-      workSnapshots: (workRows as readonly GqlFinalizationWorkSnapshot[]).map(workFact),
-      returnLines: (returnRows as readonly GqlReturnReconciliationLine[]).map(returnFact),
-      creditRows: (creditRows as readonly GqlScoutSalesAllocation[]).map(creditFact),
+      finalization,
+      saleSnapshots: (sales.rows as readonly GqlFinalizationSaleSnapshot[]).map(frozenSaleFact),
+      workSnapshots: (work.rows as readonly GqlFinalizationWorkSnapshot[]).map(workFact),
+      returnLines: (returns.rows as readonly GqlReturnReconciliationLine[]).map(returnFact),
+      creditRows: (credits.rows as readonly GqlScoutSalesAllocation[]).map(creditFact),
     },
-    header,
+    { ...header, sourceVersions: { ...header.sourceVersions, ...sourceVersions } },
   );
 }
 
