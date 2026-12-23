@@ -94,7 +94,7 @@ function previewOf(
         __typename: 'ValidationIssue',
         code: 'ROUNDING_CENTS_UNASSIGNED',
         field: 'roundingDraft',
-        message: 'every leftover cent must be assigned before approval (SPLIT-10)',
+        message: 'every leftover cent must be assigned before approval',
       },
     ],
     ...overrides,
@@ -349,7 +349,7 @@ describe('the pending picture', () => {
     expect(screen.getByTestId('finalization-expected-cash').textContent).toContain('$100.00');
     expect(screen.getByTestId('finalization-participants').textContent).toContain('3 Scouts with confirmed work');
     expect(screen.getByTestId('finalization-issues').textContent).toContain(
-      'every leftover cent must be assigned before approval (SPLIT-10)',
+      'every leftover cent must be assigned before approval',
     );
     expect(screen.getByTestId('finalize-event')).toBeDisabled();
     expect(screen.getByTestId('finalization-state-chip').textContent).toBe('Pending');

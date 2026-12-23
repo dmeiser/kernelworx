@@ -285,7 +285,7 @@ function keptLine(
   const fulfilled = fulfilledQtyOf(draft.lineItemId, obligations);
   if (quantities.weOweQty < fulfilled) {
     return {
-      error: `${original.productNameSnapshot}: ${fulfilled} ${fulfilled === 1 ? 'unit is' : 'units are'} already fulfilled; a correction cannot take back stock the buyer has (SALE-M-03-02).`,
+      error: `${original.productNameSnapshot}: ${fulfilled} ${fulfilled === 1 ? 'unit is' : 'units are'} already fulfilled; a correction cannot take back stock the buyer has.`,
     };
   }
   if (quantities.weOweQty > original.weOweQty) {
@@ -340,7 +340,7 @@ function correctionRefusal(
   for (const line of omitted) {
     const fulfilled = fulfilledQtyOf(line.lineItemId, obligations);
     if (fulfilled > 0) {
-      return `${line.productNameSnapshot}: ${fulfilled} ${fulfilled === 1 ? 'unit is' : 'units are'} already fulfilled; a correction cannot cancel a We Owe the buyer holds (SALE-M-03-02).`;
+      return `${line.productNameSnapshot}: ${fulfilled} ${fulfilled === 1 ? 'unit is' : 'units are'} already fulfilled; a correction cannot cancel a We Owe the buyer holds.`;
     }
   }
   return null;

@@ -1529,7 +1529,7 @@ def we_owe_correction_targets(row: Mapping[str, Any], corrected_line_qty: int) -
     if owed < fulfilled:
         raise _refuse(
             FULFILLED_WE_OWE_PROTECTED,
-            f"This line already has {fulfilled} fulfilled; a correction or void cannot take back stock the buyer has (SALE-M-03-02).",
+            f"This line already has {fulfilled} fulfilled; a correction or void cannot take back stock the buyer has.",
             we_owe_id=str(row[WE_OWE_ID_ATTRIBUTE]),
             fulfilledQty=fulfilled,
             requestedQty=owed,

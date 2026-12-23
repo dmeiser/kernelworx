@@ -1894,7 +1894,7 @@ describe('one obligation, from the desk that writes it to the board that closes 
             },
           },
           error: new GraphQLError(
-            'This line already has 2 fulfilled; a correction or void cannot take back stock the buyer has (SALE-M-03-02).',
+            'This line already has 2 fulfilled; a correction or void cannot take back stock the buyer has.',
             { extensions: { code: 'FULFILLED_WE_OWE_PROTECTED' } },
           ),
         },

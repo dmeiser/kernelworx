@@ -252,10 +252,10 @@ describe('blockers carried through to the button', () => {
           __typename: 'ValidationIssue' as const,
           code: 'ROUNDING_CENTS_UNASSIGNED',
           field: 'roundingDraft',
-          message: 'every leftover cent must be assigned before approval (SPLIT-10)',
+          message: 'every leftover cent must be assigned before approval',
         },
       ],
     } as unknown as GqlFinalizationPreviewFieldsFragment;
-    expect(approvalIssues(preview)).toEqual(['every leftover cent must be assigned before approval (SPLIT-10)']);
+    expect(approvalIssues(preview)).toEqual(['every leftover cent must be assigned before approval']);
   });
 });
