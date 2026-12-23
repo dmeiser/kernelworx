@@ -2230,3 +2230,92 @@ def test_commitment_guard_requires_exact_profile_token_and_fails_closed(mod: Mod
     assert "is not a ScoutCommitmentGuard" in text_bad
     assert "in pk but profile" in text_bad
     assert "row shape 'MYSTERY#ROW' on lane profile" in text_bad
+
+
+def test_commitment_guard_kept_when_other_profile_rows_survive(mod: ModuleType) -> None:
+    guard_row = _item(
+        pk=f"PROFILE#{_LANE_PROFILE}",
+        sk="COMMITMENT_GUARD",
+        entityType="ScoutCommitmentGuard",
+        profileId=_LANE_PROFILE,
+    )
+    lane_commitment = _commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS, slot="s-lane")
+    other_uc_commitment = _commitment_item(_LANE_PROFILE, _OTHER_UC, _OTHER_SS, slot="s-other")
+    mystery_row = _item(pk=f"PROFILE#{_LANE_PROFILE}", sk="MYSTERY#ROW", profileId=_LANE_PROFILE)
+    lane_tokens = _stage4_tokens(mod)
+
+    # All commitments on the profile are deleted -> commitments delete first, then guard deletes.
+    d_clean = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, lane_commitment]})
+    out_clean = io.StringIO()
+    assert mod.sweep_lane_rows(d_clean, {_ADMIN_SUB}, lane_tokens, out_clean) == 0
+    assert [k for _t, k in d_clean.deleted] == [
+        {"pk": f"PROFILE#{_LANE_PROFILE}", "sk": lane_commitment["sk"]["S"]},
+        {"pk": f"PROFILE#{_LANE_PROFILE}", "sk": "COMMITMENT_GUARD"},
+    ]
+
+    # A surviving commitment from another campaign blocks guard deletion, even if the lane commitment deletes.
+    d_mixed = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, lane_commitment, other_uc_commitment]})
+    out_mixed = io.StringIO()
+    assert mod.sweep_lane_rows(d_mixed, {_ADMIN_SUB}, lane_tokens, out_mixed) == 1
+    assert [k for _t, k in d_mixed.deleted] == [{"pk": f"PROFILE#{_LANE_PROFILE}", "sk": lane_commitment["sk"]["S"]}]
+    text_mixed = out_mixed.getvalue()
+    assert "cannot be deleted while other rows remain on that profile partition" in text_mixed
+    assert "2 row(s) a lane token names are UNRESOLVED" in text_mixed
+
+    # Profile-only token with a surviving commitment also blocks guard deletion.
+    profile_only, problems = mod.parse_lane_tokens([f"profile={_LANE_PROFILE}"])
+    assert not problems, problems
+    d_profile_only = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, lane_commitment]})
+    out_profile_only = io.StringIO()
+    assert mod.sweep_lane_rows(d_profile_only, {_ADMIN_SUB}, profile_only, out_profile_only) == 1
+    assert d_profile_only.deleted == []
+    assert "cannot be deleted while other rows remain on that profile partition" in out_profile_only.getvalue()
+
+    # An unresolved non-guard row on the profile partition also blocks guard deletion.
+    d_mystery = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [guard_row, mystery_row]})
+    out_mystery = io.StringIO()
+    assert mod.sweep_lane_rows(d_mystery, {_ADMIN_SUB}, profile_only, out_mystery) == 1
+    assert d_mystery.deleted == []
+    assert "cannot be deleted while other rows remain on that profile partition" in out_mystery.getvalue()
+
+    # If deleting the lane commitment fails, the guard is NOT deleted either.
+    class FailCommitmentDelete(StubDynamo):
+        def delete_item(self, *, TableName: str, Key: Dict[str, Dict[str, str]]) -> None:
+            if Key["sk"]["S"].startswith("COMMITMENT#"):
+                raise RuntimeError("boom")
+            super().delete_item(TableName=TableName, Key=Key)
+
+    d_fail = FailCommitmentDelete({"kernelworx-unit-campaigns-ue1-dev": [guard_row, lane_commitment]})
+    out_fail = io.StringIO()
+    assert mod.sweep_lane_rows(d_fail, {_ADMIN_SUB}, lane_tokens, out_fail) == 1
+    assert d_fail.deleted == []
+    assert "kept because another row on this profile partition failed to delete" in out_fail.getvalue()
+
+
+@pytest.mark.parametrize(
+    "raw_tokens",
+    [
+        [f"unit-campaign={_LANE_UC}"],
+        [f"show-and-sell={_LANE_SS}"],
+        [f"unit-campaign={_LANE_UC}", f"show-and-sell={_LANE_SS}"],
+    ],
+)
+def test_scout_commitment_without_profile_token_fails_closed(mod: ModuleType, raw_tokens: List[str]) -> None:
+    guard_row = _item(
+        pk=f"PROFILE#{_LANE_PROFILE}",
+        sk="COMMITMENT_GUARD",
+        entityType="ScoutCommitmentGuard",
+        profileId=_LANE_PROFILE,
+    )
+    lane_commitment = _commitment_item(_LANE_PROFILE, _LANE_UC, _LANE_SS)
+    d = StubDynamo({"kernelworx-unit-campaigns-ue1-dev": [lane_commitment, guard_row]})
+    out = io.StringIO()
+    tokens, problems = mod.parse_lane_tokens(raw_tokens)
+    assert not problems, problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 1
+    assert d.deleted == []
+    text = out.getvalue()
+    assert "1 row(s) a lane token names are UNRESOLVED" in text
+    assert "no profile token was given" in text
+    assert "kept   unit-campaigns" not in text

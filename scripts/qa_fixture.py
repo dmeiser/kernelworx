@@ -472,6 +472,12 @@ def _rule_profile_commitment(flat: dict[str, str], tokens: dict[str, set[str]]) 
         return "unknown", f"row shape {sk!r} (entityType {entity_type!r}) on profile {profile} is not a ScoutCommitment"
     target = f"event {event}" if event_match else f"Unit Campaign {unit_campaign}"
     if not profile_named:
+        if not tokens["profile"]:
+            return (
+                "unknown",
+                f"commitment on lane {target} belongs to profile {profile}: no profile token was given, "
+                "so this sweep cannot tell whether that profile is this lane's",
+            )
         return "keep", f"commitment on lane {target} belongs to profile {profile}: that profile is not this lane's"
     uc_ok = uc_match if tokens["unit-campaign"] else True
     event_ok = event_match if tokens["show-and-sell"] else True
@@ -830,19 +836,41 @@ def _scan_lane_rows(
 ) -> list[tuple[dict[str, str], str, str]]:
     key_names = SWEEP_TABLES[label][1]
     hits: list[tuple[dict[str, str], str, str]] = []
+    surviving_profile_rows: set[str] = set()
     scan_kw: dict[str, Any] = {"TableName": table, "ConsistentRead": False}
     while True:
         page = d.scan(**scan_kw)
         for item in page.get("Items", []):
+            flat = _strings(item)
+            pk, sk = flat.get("pk", ""), flat.get("sk", "")
             found = _lane_rule(label, item, tokens, subs)
+            if label == "unit-campaigns" and pk.startswith("PROFILE#") and sk != "COMMITMENT_GUARD":
+                if found is None or found[0] != "delete":
+                    surviving_profile_rows.add(pk)
             if found is None:
                 continue
             decision, reason = found
-            flat = _strings(item)
             hits.append(({k: flat.get(k, "") for k in key_names}, decision, reason))
         if "LastEvaluatedKey" not in page:
-            return hits
+            break
         scan_kw["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    if surviving_profile_rows:
+        hits = [
+            (
+                key_vals,
+                "unknown",
+                f"Scout commitment guard for lane profile {key_vals['pk'][len('PROFILE#') :]} cannot be deleted "
+                "while other rows remain on that profile partition",
+            )
+            if (
+                key_vals.get("pk", "") in surviving_profile_rows
+                and key_vals.get("sk", "") == "COMMITMENT_GUARD"
+                and decision == "delete"
+            )
+            else (key_vals, decision, reason)
+            for key_vals, decision, reason in hits
+        ]
+    return hits
 
 
 def _catalog_metadata_pks(d: Any, catalog_id: str) -> list[str]:
@@ -980,11 +1008,25 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
     if not plan:
         print("  row    (no row names these lane tokens in a shape a rule deletes)", file=out)
 
+    plan.sort(key=lambda entry: entry[0] == "unit-campaigns" and entry[2].get("sk") == "COMMITMENT_GUARD")
     failures = 0
     blocked_catalog: list[str] = []
     denied_catalog: list[str] = []
     catalog_rows: dict[str, list[str]] = {}
+    failed_profile_pks: set[str] = set()
     for label, key, key_doc, _reason in plan:
+        if (
+            label == "unit-campaigns"
+            and key_doc.get("sk") == "COMMITMENT_GUARD"
+            and key_doc.get("pk", "") in failed_profile_pks
+        ):
+            failures += 1
+            print(
+                f"  FAILED row   {label:<18} {key}  "
+                "kept because another row on this profile partition failed to delete",
+                file=out,
+            )
+            continue
         table = SWEEP_TABLES[label][0]
         try:
             if label == "unit-campaigns" and key_doc.get("sk") == "METADATA":
@@ -1007,6 +1049,8 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
             )
         except Exception as exc:  # noqa: BLE001 - report each row, keep sweeping the rest
             failures += 1
+            if label == "unit-campaigns" and key_doc.get("pk", "").startswith("PROFILE#"):
+                failed_profile_pks.add(key_doc["pk"])
             print(f"  FAILED row   {label:<18} {key}  {type(exc).__name__}", file=out)
 
     for label, (table, _key_names, _owner_attr) in SWEEP_TABLES.items():
