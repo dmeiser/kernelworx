@@ -139,23 +139,26 @@ _CURSOR_VERSION = 1
 _CURSOR_MAX_LENGTH = 512
 
 
+def _parse_page_limit_int(raw: Any) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, (int, str, Decimal)):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer")
+    if isinstance(raw, Decimal):
+        if not raw.is_finite() or raw != raw.to_integral_value():
+            raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer")
+        return int(raw)
+    try:
+        return int(raw)
+    except ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer") from None
+
+
 def parse_page_limit(page: Optional[Mapping[str, Any]]) -> int:
     if page is None:
         return DEFAULT_PAGE_LIMIT
     raw = page.get("limit")
     if raw is None:
         return DEFAULT_PAGE_LIMIT
-    if isinstance(raw, bool) or not isinstance(raw, (int, str, Decimal)):
-        raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer")
-    if isinstance(raw, Decimal):
-        if not raw.is_finite() or raw != raw.to_integral_value():
-            raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer")
-        limit = int(raw)
-    else:
-        try:
-            limit = int(raw)
-        except ValueError:
-            raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer") from None
+    limit = _parse_page_limit_int(raw)
     if limit < 1 or limit > MAX_PAGE_LIMIT:
         raise AppError(ErrorCode.INVALID_INPUT, f"page.limit must be between 1 and {MAX_PAGE_LIMIT}")
     return limit
