@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, cast
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence, cast
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -186,31 +186,117 @@ def marker_ttl_epoch(now_epoch: Optional[int] = None) -> int:
     return base + MARKER_TTL_SECONDS
 
 
+_EXPRESSION_ALIAS_PATTERN = re.compile(r"#[A-Za-z0-9_]+")
+
+
 def wire_value(value: Any) -> dict[str, Any]:
     if isinstance(value, bool):
         return {"BOOL": value}
     if isinstance(value, (int, Decimal)):
         return {"N": str(value)}
+    if isinstance(value, float):
+        return {"N": repr(value)}
     if value is None:
         return {"NULL": True}
     if isinstance(value, (set, frozenset)):
         return {"SS": sorted(str(member) for member in value)}
+    if isinstance(value, (list, tuple)):
+        return {"L": [wire_value(entry) for entry in value]}
+    if isinstance(value, Mapping):
+        return {"M": {str(name): wire_value(entry) for name, entry in value.items()}}
     return {"S": str(value)}
 
 
-def wire_key(key: Mapping[str, Any]) -> dict[str, Any]:
-    return {name: wire_value(value) for name, value in key.items()}
-
-
-def _flat_wire_item(item: Mapping[str, Any]) -> dict[str, Any]:
+def wire_item(item: Mapping[str, Any]) -> dict[str, Any]:
     return {name: wire_value(value) for name, value in item.items()}
+
+
+def wire_key(key: Mapping[str, Any]) -> dict[str, Any]:
+    return wire_item(key)
+
+
+def _register_expression_aliases(names: dict[str, str], expression: str) -> None:
+    for token in _EXPRESSION_ALIAS_PATTERN.findall(expression):
+        names.setdefault(token, token[1:])
+
+
+def _build_update_expression(
+    sets: Mapping[str, Any],
+    removes: Sequence[str],
+    names: dict[str, str],
+    values: dict[str, Any],
+    *,
+    increment_version: bool,
+    allow_none_as_remove: bool,
+) -> str:
+    set_parts: list[str] = []
+    removed = list(removes)
+    if increment_version:
+        values[":one"] = 1
+        set_parts.append("#version = #version + :one")
+    for attribute, value in sets.items():
+        if allow_none_as_remove and value is None:
+            removed.append(attribute)
+            continue
+        names[f"#{attribute}"] = attribute
+        values[f":{attribute}"] = value
+        set_parts.append(f"#{attribute} = :{attribute}")
+    parts: list[str] = []
+    if set_parts:
+        parts.append("SET " + ", ".join(set_parts))
+    if removed:
+        for attribute in removed:
+            names[f"#{attribute}"] = attribute
+        parts.append("REMOVE " + ", ".join(f"#{attribute}" for attribute in removed))
+    return " ".join(parts)
+
+
+def versioned_update_action(
+    table_name: str,
+    key: Mapping[str, Any],
+    *,
+    expected_version: int,
+    sets: Optional[Mapping[str, Any]] = None,
+    removes: Sequence[str] = (),
+    extra_conditions: Sequence[tuple[str, str, Any]] = (),
+    version_attribute: str = "version",
+    increment_version: bool = False,
+    allow_none_as_remove: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    names: dict[str, str] = {"#version": version_attribute}
+    values: dict[str, Any] = {":expectedVersion": expected_version}
+    update_expression = _build_update_expression(
+        sets or {},
+        removes,
+        names,
+        values,
+        increment_version=increment_version,
+        allow_none_as_remove=allow_none_as_remove,
+    )
+    condition_parts = ["#version = :expectedVersion"]
+    for placeholder, expression, value in extra_conditions:
+        _register_expression_aliases(names, expression)
+        values[placeholder] = value
+        condition_parts.append(expression)
+    return (
+        "Update",
+        {
+            "TableName": table_name,
+            "Key": wire_key(key),
+            "UpdateExpression": update_expression,
+            "ConditionExpression": " AND ".join(condition_parts),
+            "ExpressionAttributeNames": names,
+            "ExpressionAttributeValues": wire_item(values),
+            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+        },
+    )
 
 
 def put_new_item_action(
     table_name: str,
     item: Mapping[str, Any],
     *,
-    encoder: Callable[[Mapping[str, Any]], dict[str, Any]] = _flat_wire_item,
+    encoder: Callable[[Mapping[str, Any]], dict[str, Any]] = wire_item,
 ) -> tuple[str, dict[str, Any]]:
     return (
         "Put",

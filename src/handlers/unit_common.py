@@ -105,6 +105,8 @@ get_logger = import_from_utils("logging", "get_logger")
     normalized_fingerprint,
     put_new_item_action,
     utc_now_iso,
+    versioned_update_action,
+    wire_item,
     wire_key,
     wire_value,
 ) = import_from_utils(
@@ -117,6 +119,8 @@ get_logger = import_from_utils("logging", "get_logger")
     "normalized_fingerprint",
     "put_new_item_action",
     "utc_now_iso",
+    "versioned_update_action",
+    "wire_item",
     "wire_key",
     "wire_value",
 )
@@ -543,6 +547,8 @@ __all__ = [
     "unit_payload",
     "unit_payment_models",
     "utc_now_iso",
+    "versioned_update_action",
+    "wire_item",
     "wire_key",
     "wire_value",
     "with_error_handling",

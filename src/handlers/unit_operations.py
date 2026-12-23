@@ -46,8 +46,8 @@ if TYPE_CHECKING:  # pragma: no cover
         unit_payload,
         unit_payment_models,
         utc_now_iso,
+        versioned_update_action,
         wire_key,
-        wire_value,
     )
 else:  # pragma: no cover
     try:  # pragma: no cover
@@ -93,8 +93,8 @@ else:  # pragma: no cover
             unit_payload,
             unit_payment_models,
             utc_now_iso,
+            versioned_update_action,
             wire_key,
-            wire_value,
         )
     except ModuleNotFoundError:  # pragma: no cover
         from .unit_common import (
@@ -139,8 +139,8 @@ else:  # pragma: no cover
             unit_payload,
             unit_payment_models,
             utc_now_iso,
+            versioned_update_action,
             wire_key,
-            wire_value,
         )
 
 
@@ -318,26 +318,14 @@ def _require_stored_unit(unit_id: str) -> Dict[str, Any]:
 
 
 def _versioned_unit_update(unit_id: str, changes: Mapping[str, Any], *, expected_version: int) -> Dict[str, Any]:
-    names: Dict[str, str] = {"#version": "version", "#updatedAt": "updatedAt"}
-    values: Dict[str, Any] = {
-        ":expectedVersion": {"N": str(expected_version)},
-        ":one": {"N": "1"},
-        ":updatedAt": {"S": utc_now_iso()},
-    }
-    sets: List[str] = ["#version = #version + :one", "#updatedAt = :updatedAt"]
-    for field, value in changes.items():
-        names[f"#{field}"] = field
-        values[f":{field}"] = wire_value(value)
-        sets.append(f"#{field} = :{field}")
-    return {
-        "TableName": tables.units.table_name,
-        "Key": wire_key(unit_models.unit_metadata_key(unit_id)),
-        "UpdateExpression": "SET " + ", ".join(sets),
-        "ExpressionAttributeNames": names,
-        "ExpressionAttributeValues": values,
-        "ConditionExpression": "#version = :expectedVersion",
-        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-    }
+    _, action = versioned_update_action(
+        tables.units.table_name,
+        unit_models.unit_metadata_key(unit_id),
+        expected_version=expected_version,
+        sets={**changes, "updatedAt": utc_now_iso()},
+        increment_version=True,
+    )
+    return cast(Dict[str, Any], action)
 
 
 def _update_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:

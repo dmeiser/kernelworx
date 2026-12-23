@@ -1178,6 +1178,8 @@ def test_the_shared_wire_encoder_is_the_only_wire_translation() -> None:
     assert wire_value("unit-1") == {"S": "unit-1"}
     assert wire_value(7) == {"N": "7"}
     assert wire_value(Decimal("7")) == {"N": "7"}
+    assert wire_value(1.5) == {"N": "1.5"}
     assert wire_value(True) == {"BOOL": True}
     assert wire_value(None) == {"NULL": True}
+    assert wire_value(["a", {"b": 2}]) == {"L": [{"S": "a"}, {"M": {"b": {"N": "2"}}}]}
     assert wire_key({"pk": "UNIT#u", "sk": "METADATA"}) == {"pk": {"S": "UNIT#u"}, "sk": {"S": "METADATA"}}
