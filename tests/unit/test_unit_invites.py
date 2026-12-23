@@ -964,7 +964,9 @@ def _slot_rows(units_table: Any, unit_id: str) -> List[Dict[str, Any]]:
 
 def test_redeem_and_revoke_release_invite_slots_for_new_invites(units_table: Any) -> None:
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
-    created = [_invite_call(CREATE_INVITE_FIELD, AVERY, key=f"fill-{index}") for index in range(MAX_ACTIVE_UNIT_INVITES)]
+    created = [
+        _invite_call(CREATE_INVITE_FIELD, AVERY, key=f"fill-{index}") for index in range(MAX_ACTIVE_UNIT_INVITES)
+    ]
     assert len(_slot_rows(units_table, PACK_ID)) == MAX_ACTIVE_UNIT_INVITES
     assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="full-1"), ErrorCode.CONFLICT)
 
@@ -1039,9 +1041,7 @@ def test_concurrent_invite_creation_stops_at_twenty_and_refuses_overflow(
     assert len(_slot_rows(units_table, PACK_ID)) == MAX_ACTIVE_UNIT_INVITES
 
 
-def test_slot_contention_retries_and_acquires_next_free_slot(
-    units_table: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_slot_contention_retries_and_acquires_next_free_slot(units_table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     real_execute = unit_operations.IdempotentMutationRunner.execute
     contended = False
@@ -1072,9 +1072,7 @@ def test_slot_contention_retries_and_acquires_next_free_slot(
     assert len(_invite_pks(units_table)) == 1
 
 
-def test_slot_contention_exhausted_returns_resource_busy(
-    units_table: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_slot_contention_exhausted_returns_resource_busy(units_table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
 
     def always_contend(self: Any, *args: Any, **kwargs: Any) -> Any:
@@ -1122,9 +1120,7 @@ def test_slot_contention_retries_on_resource_busy_but_not_idempotency_key_race(
     def idem_race(self: Any, *args: Any, **kwargs: Any) -> Any:
         nonlocal calls
         calls += 1
-        raise unit_operations.AppError(
-            ErrorCode.RESOURCE_BUSY, "key race", details={"subcode": "IDEMPOTENCY_KEY_RACE"}
-        )
+        raise unit_operations.AppError(ErrorCode.RESOURCE_BUSY, "key race", details={"subcode": "IDEMPOTENCY_KEY_RACE"})
 
     monkeypatch.setattr(unit_operations.IdempotentMutationRunner, "execute", idem_race)
     error = assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="idem-race"), ErrorCode.RESOURCE_BUSY)

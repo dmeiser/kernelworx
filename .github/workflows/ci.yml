@@ -46,8 +46,10 @@ jobs:
       - name: Sync Python dependencies
         run: uv sync --locked --dev
 
-      - name: Ruff (lint)
-        run: uv run ruff check src/ tests/
+      - name: Ruff (lint and format)
+        run: |
+          uv run ruff check src/ tests/ scripts/
+          uv run ruff format --check src/ tests/ scripts/
 
       - name: Mypy (type check)
         run: uv run mypy src/
@@ -71,7 +73,7 @@ jobs:
         run: |
           echo "## ✅ Backend Quality Checks Passed" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- Ruff (linting)" >> $GITHUB_STEP_SUMMARY
+          echo "- Ruff (linting + format --check)" >> $GITHUB_STEP_SUMMARY
           echo "- Mypy (type checking - strict mode)" >> $GITHUB_STEP_SUMMARY
           echo "- Xenon (complexity gate)" >> $GITHUB_STEP_SUMMARY
           echo "- Pytest (100% coverage required)" >> $GITHUB_STEP_SUMMARY

@@ -1169,9 +1169,7 @@ def test_independent_order_without_unit_campaign_id_does_not_trigger_order_index
     assert all(row["orderId"] != independent["orderId"] for row in page["items"])
 
 
-def test_other_unit_campaign_unindexed_order_does_not_refuse_or_leak(
-    world: Dict[str, Any], orders_table: Any
-) -> None:
+def test_other_unit_campaign_unindexed_order_does_not_refuse_or_leak(world: Dict[str, Any], orders_table: Any) -> None:
     """A joined Order for another Unit Campaign in the same Scout Campaign does not refuse this report."""
     foreign = _order(
         "Devon",

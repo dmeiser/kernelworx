@@ -470,7 +470,9 @@ def test_trace_zip_sanitizes_bearer_headers_and_removes_screencast_frames(tmp_pa
         f"Host: dev.kernelworx.app\r\n"
     )
     raw_jwt_http = f"POST /graphql HTTP/1.1\r\nAuthorization: {raw_jwt}\r\nHost: dev.kernelworx.app\r\n"
-    escaped_raw_jwt = json.dumps({"raw": f"POST /graphql HTTP/1.1\r\nAuthorization: {raw_jwt}\r\nHost: dev.kernelworx.app\r\n"})
+    escaped_raw_jwt = json.dumps(
+        {"raw": f"POST /graphql HTTP/1.1\r\nAuthorization: {raw_jwt}\r\nHost: dev.kernelworx.app\r\n"}
+    )
 
     with zipfile.ZipFile(trace_path, "w") as writer:
         writer.writestr("0-trace.network", network_lines + "\n")

@@ -661,6 +661,13 @@ def test_replayed_execute_returns_committed_result(units_table: Any, monkeypatch
     assert _update(units_table, AVERY, PACK_ID, 1, city="Boulder", key="u-replay") == sentinel
     _seed_unit(units_table, "UNIT#two-admins", admins=[AVERY, "22222222-2222-4222-8222-222222222222"])
     assert (
-        _revoke(units_table, AVERY, "UNIT#two-admins", "22222222-2222-4222-8222-222222222222", expected_version=1, key="r-replay")
+        _revoke(
+            units_table,
+            AVERY,
+            "UNIT#two-admins",
+            "22222222-2222-4222-8222-222222222222",
+            expected_version=1,
+            key="r-replay",
+        )
         == sentinel
     )

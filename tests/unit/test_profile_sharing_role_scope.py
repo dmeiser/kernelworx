@@ -314,7 +314,9 @@ class TestDeleteProfileCascadeScope:
 
         calls = api_calls.dynamodb_calls
         sweep = next(i for i, (op, table) in enumerate(calls) if table == ORDER_FULFILLMENTS_TABLE and op == "Query")
-        tx_delete = next(i for i, (op, table) in enumerate(calls) if table == ORDERS_TABLE and op == "TransactWriteItems")
+        tx_delete = next(
+            i for i, (op, table) in enumerate(calls) if table == ORDERS_TABLE and op == "TransactWriteItems"
+        )
         assert sweep < tx_delete, "the cascade deleted the Order before reading its fulfillment history"
         assert (
             "TransactWriteItems",
