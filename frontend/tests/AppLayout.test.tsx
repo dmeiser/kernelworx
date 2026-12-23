@@ -3,9 +3,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AppLayout } from '../src/components/AppLayout';
-import { BrowserRouter } from 'react-router-dom';
+import { BrowserRouter, MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { Account } from '../src/types/auth';
-import { LIST_MY_SHARED_CAMPAIGNS } from '../src/lib/graphql';
+import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES_SUMMARY } from '../src/lib/graphql';
 
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
@@ -356,7 +356,7 @@ describe('AppLayout', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/home');
   });
 
-  it('queries shared campaigns with cache-first fetch policy', () => {
+  it('queries shared campaigns, profiles, and shares with cache-first fetch policy', () => {
     renderAppLayout();
 
     expect(mockUseQuery).toHaveBeenCalledWith(
@@ -365,5 +365,46 @@ describe('AppLayout', () => {
         fetchPolicy: 'cache-first',
       }),
     );
+    expect(mockUseQuery).toHaveBeenCalledWith(
+      LIST_MY_PROFILES,
+      expect.objectContaining({
+        variables: { limit: 100 },
+        fetchPolicy: 'cache-first',
+      }),
+    );
+    expect(mockUseQuery).toHaveBeenCalledWith(
+      LIST_MY_SHARES_SUMMARY,
+      expect.objectContaining({
+        fetchPolicy: 'cache-first',
+      }),
+    );
+  });
+
+  it('renders the matched Outlet child when mounted without children', () => {
+    isDesktop = true;
+    mockUseAuth.mockReturnValue({
+      account: {
+        accountId: 'ACCOUNT#123',
+        email: 'test@example.com',
+        givenName: 'Test',
+        familyName: 'User',
+        isAdmin: false,
+      } as Account,
+      logout: mockLogout,
+      isAdmin: false,
+    });
+    mockUseQuery.mockReturnValue({ data: { listMySharedCampaigns: [] }, loading: false });
+
+    render(
+      <MemoryRouter initialEntries={['/home']}>
+        <Routes>
+          <Route element={<AppLayout />}>
+            <Route path="/home" element={<div data-testid="outlet-child">Outlet child</div>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getAllByTestId('outlet-child')).toHaveLength(1);
   });
 });

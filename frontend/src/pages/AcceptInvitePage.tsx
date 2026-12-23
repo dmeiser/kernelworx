@@ -63,6 +63,7 @@ export const AcceptInvitePage: React.FC = () => {
   const [redeemInvite, { loading }] = useMutation<{
     redeemProfileInvite: { permissions: string[] };
   }>(REDEEM_PROFILE_INVITE, {
+    refetchQueries: ['ListMySharesSummary'],
     onCompleted: handleSuccess,
     onError: handleError,
   });

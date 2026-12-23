@@ -40,6 +40,7 @@ import { PublicSettingsActions } from '../components/public/PublicSettingsAction
 import { ensureCampaignId, ensureCatalogId, ensureProfileId, toUrlId } from '../lib/ids';
 import { dateToISO } from '../lib/date-utils';
 import { getErrorMessage } from '../lib/api-utils';
+import { notifyScoutCampaignJoinsChanged } from '../lib/units';
 import type { GqlCampaign, GqlCatalog } from '../types';
 const PUBLIC_ORDER_CAP = 500;
 
@@ -357,11 +358,13 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
     refetchQueries: dbProfileId ? [{ query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: dbProfileId } }] : [],
     onCompleted: () => {
       refetch().catch(() => {});
+      notifyScoutCampaignJoinsChanged();
     },
   });
 
   const [deleteCampaign] = useMutation(DELETE_CAMPAIGN, {
     onCompleted: () => {
+      notifyScoutCampaignJoinsChanged();
       void navigate(`/scouts/${toUrlId(profileId)}/campaigns`);
     },
   });

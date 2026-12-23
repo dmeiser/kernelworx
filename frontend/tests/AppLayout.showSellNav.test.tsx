@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { ApolloClient, ApolloLink, InMemoryCache, Observable } from '@apollo/client';
 import { ApolloProvider } from '@apollo/client/react';
 import { MockedProvider } from '@apollo/client/testing/react';
-import { MemoryRouter } from 'react-router-dom';
+import { Link, MemoryRouter } from 'react-router-dom';
 import { AppLayout } from '../src/components/AppLayout';
 import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES_SUMMARY, LIST_SCOUT_CAMPAIGN_JOINS } from '../src/lib/graphql';
 import { REPORT_FOLLOWUP_CONCURRENCY } from '../src/lib/reportLoader';
@@ -1029,5 +1029,79 @@ describe('AppLayout Show & Sell navigation', () => {
     } finally {
       useStateSpy.mockRestore();
     }
+  });
+
+  it('retries a failed joins load on route navigation without re-firing healthy joins', async () => {
+    const user = userEvent.setup();
+    let joinsCalls = 0;
+    const answers: Record<string, Record<string, unknown>> = {
+      ListMySharedCampaigns: { listMySharedCampaigns: [] },
+      ListMySharesSummary: { listMyShares: [] },
+      ListMyProfiles: {
+        listMyProfiles: {
+          __typename: 'ProfileConnection',
+          profiles: [profile('PROFILE#devon', 'Devon Scout')],
+          nextToken: null,
+        },
+      },
+    };
+    const link = new ApolloLink(
+      (operation) =>
+        new Observable<ApolloLink.Result>((observer) => {
+          const name = operation.operationName ?? '';
+          if (name === 'ListScoutCampaignJoins') {
+            joinsCalls += 1;
+            if (joinsCalls === 1) {
+              observer.error(new Error('transient joins failure'));
+              return;
+            }
+            observer.next({
+              data: {
+                listCampaignsByProfile: {
+                  __typename: 'CampaignConnection',
+                  campaigns: [
+                    {
+                      __typename: 'Campaign',
+                      campaignId: 'CAMPAIGN#devon',
+                      campaignName: 'Devon 2026',
+                      campaignYear: 2026,
+                      isActive: true,
+                      unitCampaignId: 'UNITCAMP#pack-3149-fall',
+                    },
+                  ],
+                  nextToken: null,
+                },
+              },
+            });
+            observer.complete();
+            return;
+          }
+          observer.next({ data: answers[name] ?? {} });
+          observer.complete();
+        }),
+    );
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={['/home']}>
+          <AppLayout>
+            <Link to="/settings">To settings</Link>
+            <Link to="/scouts">To scouts</Link>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => expect(joinsCalls).toBe(1));
+    expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
+
+    await user.click(screen.getByText('To settings'));
+    expect(await screen.findByTestId('nav-scout-signups')).toBeInTheDocument();
+    expect(joinsCalls).toBe(2);
+
+    await user.click(screen.getByText('To scouts'));
+    expect(screen.getByTestId('nav-scout-signups')).toBeInTheDocument();
+    expect(joinsCalls).toBe(2);
   });
 });
