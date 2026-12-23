@@ -550,9 +550,9 @@ export const EventCancelDialog: React.FC<{
         <Box sx={{ pt: 1 }}>
           <Alert severity="warning" data-testid="cancel-consequence">
             Cancelling releases every stock allocation this event still holds back to the campaign, and cancels every
-            Scout signup with it. Downloaded calendar invites are snapshots and are not updated. Nothing is deleted: the
-            event keeps its reason and who cancelled it, and sales and obligations stay as history. This cannot be
-            undone.
+            Scout signup with it. Downloaded calendar files won't update automatically if the event changes. Nothing is
+            deleted: the event keeps its reason and who cancelled it, and sales and obligations stay as history. This
+            cannot be undone.
           </Alert>
           <CancelEventWhen event={event} timezone={unit.timezone} />
           <TextField

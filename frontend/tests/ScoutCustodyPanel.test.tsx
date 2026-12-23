@@ -237,7 +237,8 @@ describe('ScoutCustodyPanel', () => {
     expect(screen.getByTestId(`custody-line-${AVERY}-${CARAMEL}`)).toBeInTheDocument();
     expect(screen.getByTestId(`custody-line-qty-${AVERY}-${CARAMEL}`)).toHaveTextContent('4');
     expect(screen.getByTestId(`custody-line-${BETH}-${BUTTER}`)).toBeInTheDocument();
-    expect(screen.getByTestId('custody-line-count')).toHaveTextContent('2 custody lines shown');
+    expect(screen.getByRole('heading', { name: 'Stock with Scouts by product' })).toBeInTheDocument();
+    expect(screen.getByTestId('custody-line-count')).toHaveTextContent('2 product lines shown');
   });
 
   it('names the Scout in the issue picker, because an id is not a choice', async () => {
@@ -464,7 +465,7 @@ describe('ScoutCustodyPanel', () => {
 
     expect(await screen.findByText('No Scout holds stock for this campaign yet.')).toBeInTheDocument();
     expect(screen.getByTestId('custody-total')).toHaveTextContent('0 units are held by 0 Scouts in this campaign.');
-    expect(screen.getByTestId('custody-line-count')).toHaveTextContent('0 custody lines shown');
+    expect(screen.getByTestId('custody-line-count')).toHaveTextContent('0 product lines shown');
   });
 
   it('a batch is named line by line before it is returned, and one click is enough to return it', async () => {

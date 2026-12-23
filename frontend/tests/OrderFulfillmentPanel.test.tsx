@@ -1195,7 +1195,7 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(screen.getByTestId('participant-view-toggle'));
     const view = await screen.findByTestId('participant-view');
     expect(within(view).getByTestId('participant-note')).toHaveTextContent(
-      'without the admin account or the inventory movement',
+      "Preview of what the Scout's family sees: the same records without the admin account or stock movement details.",
     );
     expect(within(view).getByTestId('participant-row-FUL#custody-1')).toHaveTextContent(
       "Fulfilled · Caramel Corn · 1 · Scout's custody",
