@@ -402,10 +402,27 @@ describe('the read the page is standing on', () => {
       listMock([eventFixture()]),
     ]);
 
-    await screen.findByText('This campaign is not part of that Unit, so there is nothing to report on for that pair.');
+    await screen.findByText('This campaign is not part of that Unit.');
+    expect(screen.queryByText(/nothing to report on/i)).toBeNull();
     expect(screen.queryByTestId('new-show-and-sell')).toBeNull();
     expect(screen.queryByTestId('show-sell-landing')).toBeNull();
     expect(screen.queryByTestId('event-row-library')).toBeNull();
+  });
+
+  it('shows neutral load-failure copy instead of report wording on a campaign transport failure', async () => {
+    renderPage([
+      {
+        request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: UC } },
+        error: new TypeError('Failed to fetch'),
+      },
+      unitMock,
+      listMock([]),
+    ]);
+
+    const failure = await screen.findByTestId('unit-campaign-gate-failure');
+    expect(failure.textContent).toContain('This campaign could not be loaded.');
+    expect(failure.textContent).not.toMatch(/nothing to report on/i);
+    expect(screen.queryByTestId('new-show-and-sell')).toBeNull();
   });
 
   it('reads nothing and answers a sentence when the route names no ids', async () => {

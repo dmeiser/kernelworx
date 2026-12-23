@@ -59,7 +59,7 @@ const READ_LIMIT = 8;
 
 const EVENT_SENTENCE = 'This event is not yours, or it no longer exists.';
 const CAMPAIGN_SENTENCE = 'This campaign is not yours, or it no longer exists.';
-const SCOPE_MISMATCH = 'This campaign is not part of that Unit, so there is nothing to report on for that pair.';
+const SCOPE_MISMATCH = 'This campaign is not part of that Unit.';
 
 const ALLOCATION_VARIABLES = {
   unitCampaignId: UC,
@@ -814,16 +814,34 @@ describe('the read the page is standing on', () => {
     expect(screen.queryByTestId('tab-allocations')).toBeNull();
   });
 
-  it('a mismatched URL unitId/unitCampaignId shows a scope error and mounts no write controls', async () => {
+  it('a mismatched URL unitId/unitCampaignId shows a neutral scope error and mounts no write controls', async () => {
     renderPage([campaignRead({ unitId: 'pack-9999' }), eventRead(), unitRead()]);
 
     await screen.findByText(SCOPE_MISMATCH);
+    expect(screen.queryByText(/nothing to report on/i)).toBeNull();
     expect(screen.queryByTestId('event-status')).toBeNull();
     expect(screen.queryByTestId('edit-event')).toBeNull();
     expect(screen.queryByTestId('cancel-event')).toBeNull();
     expect(screen.queryByTestId('tab-allocations')).toBeNull();
     expect(sent.event).toHaveLength(0);
     expect(sent.unit).toHaveLength(0);
+  });
+
+  it('shows neutral load-failure copy instead of report wording on a campaign transport failure', async () => {
+    renderPage([
+      {
+        request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: UC } },
+        error: new TypeError('Failed to fetch'),
+      },
+      eventRead(),
+      unitRead(),
+    ]);
+
+    const failure = await screen.findByTestId('unit-campaign-gate-failure');
+    expect(failure.textContent).toContain('This campaign could not be loaded.');
+    expect(failure.textContent).not.toMatch(/nothing to report on/i);
+    expect(screen.queryByTestId('event-status')).toBeNull();
+    expect(sent.event).toHaveLength(0);
   });
 
   it('a route that names no id reads nothing and answers the same sentence', async () => {
