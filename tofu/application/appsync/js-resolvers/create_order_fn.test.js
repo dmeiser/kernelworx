@@ -115,15 +115,13 @@ describe('create_order_fn request', () => {
     );
   });
 
-  it('stashes the denormalized-totals delta for sync_campaign_totals_fn (#746)', () => {
+  it('updates denormalized campaign totals inside the transaction with no trailing delta (#746)', () => {
     const stash = { ...baseCtx.stash };
-    request({ ...baseCtx, stash });
-    assert.deepStrictEqual(stash.totalsDelta, {
-      profileId: 'PROFILE#p1',
-      campaignId: 'CAMPAIGN#c1',
-      count: 1,
-      revenue: 5.97,
-    });
+    const result = request({ ...baseCtx, stash });
+    assert.strictEqual(stash.totalsDelta, undefined);
+    const counter = result.transactItems.find((item) => item.table === '${campaigns_table_name}');
+    assert.strictEqual(counter.operation, 'UpdateItem');
+    assert.deepStrictEqual(counter.update.expressionValues, { ':count': 1, ':revenue': 5.97 });
   });
 
   const JOINED_STASH = {
@@ -189,10 +187,27 @@ describe('create_order_fn request', () => {
     assert.strictEqual(Object.hasOwn(order, 'orderSortKey'), false);
   });
 
+  it('pins the campaign against deletion in the same transaction as the order PutItem', () => {
+    const result = request(baseCtx);
+    const campaignPin = result.transactItems.find(
+      (item) => item.table === '${campaigns_table_name}'
+    );
+    assert.strictEqual(campaignPin.operation, 'UpdateItem');
+    assert.deepStrictEqual(campaignPin.key, { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1' });
+    assert.strictEqual(
+      campaignPin.condition.expression,
+      'attribute_exists(campaignId) AND attribute_not_exists(#deletionPending)'
+    );
+    assert.deepStrictEqual(campaignPin.condition.expressionNames, {
+      '#deletionPending': 'deletionPending',
+    });
+    assert.ok(result.transactItems.indexOf(campaignPin) > 0);
+  });
+
   it('pins an absent guard row in a transaction when no guard row was read (ARCH-5)', () => {
     const result = request(baseCtx);
     assert.strictEqual(result.operation, 'TransactWriteItems');
-    assert.strictEqual(result.transactItems.length, 2);
+    assert.strictEqual(result.transactItems.length, 3);
     assert.strictEqual(result.transactItems[0].operation, 'PutItem');
     const pin = result.transactItems[1];
     assert.strictEqual(pin.operation, 'ConditionCheck');
@@ -605,12 +620,12 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         assert.throws(() => request(ctx), /INTERNAL_ERROR: The recorded result of this sale could not be read back/);
     });
 
-    it('keeps a NONE-mode order exactly as it was: one PutItem, no marker, no stock write', () => {
+    it('keeps a NONE-mode order on one PutItem with the campaign and guard pins and no stock write', () => {
         const ctx = saleCtx({ input: { fulfillmentMode: null, idempotencyKey: null }, custodyRows: [{ productId: 'PROD#1', withScoutQty: 9, version: 1 }] });
         const result = request(ctx);
         assert.strictEqual(result.operation, 'TransactWriteItems');
         assert.deepStrictEqual(itemsByTable(result, INVENTORY_TABLE), []);
-        assert.strictEqual(result.transactItems.length, 2);
+        assert.strictEqual(result.transactItems.length, 3);
         assert.strictEqual(result.transactItems[0].attributeValues.lineItems[0].fulfilledQuantity, 0);
     });
 
@@ -656,6 +671,13 @@ describe('create_order_fn response: which conditional write cancelled', () => {
 
     it('falls back to the membership-pin message when only the guard condition failed', () => {
         assert.throws(cancelled('[None, ConditionalCheckFailedException, None]', { marker: 2, custody: [3] }), /CONFLICT: The campaign changed while this order was being placed; try again/);
+    });
+
+    it('maps a cancelled non-custody campaign pin to a retryable campaign conflict', () => {
+        assert.throws(
+            cancelled('[None, None, ConditionalCheckFailedException]', { marker: -1, custody: [], totals: 2 }),
+            /CONFLICT: The campaign was removed while this order was being placed; try again/
+        );
     });
 });
 
@@ -704,18 +726,25 @@ describe('create_order_fn request: the campaign counter rides the sale transacti
         assert.strictEqual(counter[0].update.expression, 'ADD #totalOrders :count, #totalRevenue :revenue');
         assert.deepStrictEqual(counter[0].update.expressionValues[':count'], 1);
         assert.deepStrictEqual(counter[0].update.expressionValues[':revenue'], 2);
-        assert.strictEqual(counter[0].condition.expression, 'attribute_exists(campaignId)');
+        assert.strictEqual(counter[0].condition.expression, 'attribute_exists(campaignId) AND attribute_not_exists(#deletionPending)');
+        assert.deepStrictEqual(counter[0].condition.expressionNames, { '#deletionPending': 'deletionPending' });
         assert.strictEqual(ctx.stash.totalsDelta, undefined);
         assert.ok(ctx.stash.orderWriteIndexes.totals >= 0);
     });
 
-    it('leaves an ordinary order on the trailing totals step it used before', () => {
+    it('pins the campaign against deletion inside an ordinary order transaction while keeping the trailing totals step', () => {
         const ctx = saleCtx();
         ctx.args.input.fulfillmentMode = null;
         ctx.args.input.idempotencyKey = null;
         const result = request(ctx);
-        assert.deepStrictEqual(itemsOnTable(result, CAMPAIGNS_TABLE), []);
-        assert.deepStrictEqual(ctx.stash.totalsDelta, { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1', count: 1, revenue: 2 });
+        const campaignChecks = itemsOnTable(result, CAMPAIGNS_TABLE);
+        assert.strictEqual(campaignChecks.length, 1);
+        assert.strictEqual(campaignChecks[0].operation, 'UpdateItem');
+        assert.deepStrictEqual(campaignChecks[0].key, { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1' });
+        assert.strictEqual(campaignChecks[0].condition.expression, 'attribute_exists(campaignId) AND attribute_not_exists(#deletionPending)');
+        assert.deepStrictEqual(campaignChecks[0].condition.expressionNames, { '#deletionPending': 'deletionPending' });
+        assert.strictEqual(ctx.stash.totalsDelta, undefined);
+        assert.strictEqual(ctx.stash.orderWriteIndexes.totals, result.transactItems.indexOf(campaignChecks[0]));
     });
 });
 

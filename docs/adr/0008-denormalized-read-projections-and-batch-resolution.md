@@ -22,8 +22,8 @@ List views (`listMyProfiles`, `listMyShares`, campaigns, shared campaigns) previ
 
 ### 2. Denormalized `campaign.totalOrders` and `totalRevenue` (#746)
 
-- Authenticated order-write pipelines maintain counters via `sync_campaign_totals_fn.js` (`ADD #totalOrders :count, #totalRevenue :revenue`) using `ctx.stash.totalsDelta`:
-  - `create_order_fn`: `+1` / `totalAmount`
+- Authenticated order-write pipelines maintain counters (`ADD #totalOrders :count, #totalRevenue :revenue`):
+  - `create_order_fn`: `+1` / `totalAmount` inside its `TransactWriteItems` (conditioned on campaign existence and `attribute_not_exists(deletionPending)` so an order cannot commit during deletion; trailing `sync_campaign_totals` early-returns)
   - `update_order_fn`: `count: 0`, delta rounded to cents (only when `lineItems` changes and delta is non-zero)
   - `delete_order_fn`: `-1` / `-totalAmount` (omitted on idempotent no-op delete; ordered before `verify_order_delete_propagation`)
 - `publicCreateOrder` already uses **10 pipeline functions** (AppSync's hard cap), so its counter update rides inside `create_public_order`'s `TransactWriteItems` merged with the ARCH-1 existence guard (DynamoDB rejects two operations on the same item in one transaction).

@@ -33,6 +33,23 @@ describe('get_campaign_strong_for_order_fn response', () => {
         assert.throws(() => response({ stash: {}, result: null }), /NOT_FOUND: Campaign not found/);
     });
 
+    it('rejects a campaign with deletionPending set (boolean or claim token) before stashing it', () => {
+        for (const claim of [true, 'tok-123']) {
+            const stash = {};
+            assert.throws(
+                () =>
+                    response({
+                        args: { input: { profileId: 'PROFILE#p1' } },
+                        stash,
+                        result: { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1', catalogId: 'CATALOG#c', deletionPending: claim }
+                    }),
+                /CONFLICT: Campaign is being deleted/
+            );
+            assert.strictEqual(stash.campaign, undefined);
+            assert.strictEqual(stash.campaignId, undefined);
+        }
+    });
+
     it('defaults a missing isActive to true and refuses a campaign with no catalog', () => {
         const stash = {};
         const campaign = response({ stash, result: { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1', catalogId: 'CATALOG#c' } });
