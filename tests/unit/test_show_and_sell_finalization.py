@@ -1041,4 +1041,3 @@ def test_finalize_routes_unassigned_cent_with_bare_rounding_profile_id(world: Di
     )
     credits = {row["profileId"]: row for row in answer["scoutAllocations"]}
     assert credits[A_SCOUT]["roundingCreditCents"] == 1
-

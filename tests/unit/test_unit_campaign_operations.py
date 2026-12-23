@@ -1431,7 +1431,9 @@ def test_create_join_and_remove_accept_bare_catalog_and_campaign_ids(
     seeded: Dict[str, Any], unit_campaigns_table: Any
 ) -> None:
     bare_catalog = DEFAULT_CATALOG.removeprefix("CATALOG#")
-    created = _call(CREATE_UNIT_CAMPAIGN_FIELD, "Avery", input=_create_input(catalog_id=bare_catalog, key="uc-bare-cat"))
+    created = _call(
+        CREATE_UNIT_CAMPAIGN_FIELD, "Avery", input=_create_input(catalog_id=bare_catalog, key="uc-bare-cat")
+    )
     assert created["catalogId"] == DEFAULT_CATALOG
 
     bare_campaign = _CAMPAIGN_OF["Blake"].removeprefix("CAMPAIGN#")
