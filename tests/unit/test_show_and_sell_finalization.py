@@ -1340,7 +1340,7 @@ def test_competing_counts_deduplicate_loads_and_skip_phantom_reductions_when_wel
     world: Dict[str, Any], monkeypatch: Any
 ) -> None:
     from src.handlers import show_and_sell_common as ssc
-    from src.handlers import show_and_sell_slots as sssl
+    from src.handlers import show_and_sell_slots as slots_handler
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
     products = _offer_products(world["catalogs"], 2)
@@ -1378,7 +1378,7 @@ def test_competing_counts_deduplicate_loads_and_skip_phantom_reductions_when_wel
     assert loads.count(LATER_EVENT) == 1
 
     # _refuse_work_budget calls competing_action_counts once (not twice).
-    real_counts = sssl.competing_action_counts
+    real_counts = slots_handler.competing_action_counts
     count_calls = 0
 
     def spy_counts(*args: Any, **kwargs: Any) -> Any:
@@ -1386,8 +1386,8 @@ def test_competing_counts_deduplicate_loads_and_skip_phantom_reductions_when_wel
         count_calls += 1
         return real_counts(*args, **kwargs)
 
-    monkeypatch.setattr(sssl, "competing_action_counts", spy_counts)
-    sssl._refuse_work_budget(event_row, [], ssm.event_signup_rows(ENDED_EVENT))
+    monkeypatch.setattr(slots_handler, "competing_action_counts", spy_counts)
+    slots_handler._refuse_work_budget(event_row, [], ssm.event_signup_rows(ENDED_EVENT))
     assert count_calls == 1
 
 
@@ -1494,7 +1494,7 @@ def test_competing_counts_ignore_non_allocated_products_until_reopened(world: Di
 def test_confirm_work_reuses_competing_and_obligation_counts_for_response(
     world: Dict[str, Any], monkeypatch: Any
 ) -> None:
-    from src.handlers import show_and_sell_slots as sssl
+    from src.handlers import show_and_sell_slots as slots_handler
     from tests.unit.test_show_and_sell_signups import _seed_slot
 
     _ended(world, boxes=4, allocated=4)
@@ -1528,8 +1528,8 @@ def test_confirm_work_reuses_competing_and_obligation_counts_for_response(
 
     competing_calls = 0
     extra_calls = 0
-    real_competing = sssl.competing_action_counts
-    real_extra = sssl.re_finalization_obligation_extra_actions
+    real_competing = slots_handler.competing_action_counts
+    real_extra = slots_handler.re_finalization_obligation_extra_actions
 
     def spy_competing(*args: Any, **kwargs: Any) -> Any:
         nonlocal competing_calls
@@ -1541,8 +1541,8 @@ def test_confirm_work_reuses_competing_and_obligation_counts_for_response(
         extra_calls += 1
         return real_extra(*args, **kwargs)
 
-    monkeypatch.setattr(sssl, "competing_action_counts", spy_competing)
-    monkeypatch.setattr(sssl, "re_finalization_obligation_extra_actions", spy_extra)
+    monkeypatch.setattr(slots_handler, "competing_action_counts", spy_competing)
+    monkeypatch.setattr(slots_handler, "re_finalization_obligation_extra_actions", spy_extra)
     event_row = _stored_event(world["show_and_sells"], ENDED_EVENT)
     _ok(
         dispatch_unit_event(
