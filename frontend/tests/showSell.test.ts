@@ -470,15 +470,15 @@ describe('slot availability', () => {
 
   it('says why a place is not on offer', () => {
     expect(slotAvailabilityLabel(slot, 'SCHEDULED')).toBe('This slot is full');
-    expect(slotAvailabilityLabel({ ...slot, openCapacity: 2 }, 'SCHEDULED')).toBe('2 places left');
-    expect(slotAvailabilityLabel({ ...slot, openCapacity: 1 }, 'SCHEDULED')).toBe('1 place left');
-    expect(slotAvailabilityLabel({ ...slot, openCapacity: 5 }, 'ENDED')).toBe('This event is no longer taking places');
+    expect(slotAvailabilityLabel({ ...slot, openCapacity: 2 }, 'SCHEDULED')).toBe('2 spots left');
+    expect(slotAvailabilityLabel({ ...slot, openCapacity: 1 }, 'SCHEDULED')).toBe('1 spot left');
+    expect(slotAvailabilityLabel({ ...slot, openCapacity: 5 }, 'ENDED')).toBe('This event is no longer accepting signups');
     expect(
       slotAvailabilityLabel({ ...slot, openCapacity: 5 }, 'SCHEDULED', { status: 'ACTIVE' } as never),
     ).toBe('You are signed up for this slot');
     expect(
       slotAvailabilityLabel({ ...slot, openCapacity: 5 }, 'SCHEDULED', { status: 'CANCELLED' } as never),
-    ).toBe('You gave this place back');
+    ).toBe('Signup cancelled');
   });
 
   it('finds the signup this Scout holds for a slot', () => {

@@ -274,10 +274,10 @@ const ScoutWorkspace: React.FC<{
     const body = { showAndSellId: event.showAndSellId, slotId, campaignId: scoutCampaignId, profileId };
     try {
       await signupScout({ variables: { input: withIdempotency(body, intent.current) } });
-      setNotice('You have a place in this slot. Download the calendar invite if you want it on your calendar.');
+      setNotice('You are signed up for this shift. Download the calendar invite if you want it on your calendar.');
       setPendingInvite(`${event.showAndSellId}:${slotId}`);
     } catch (mutationError) {
-      setError(describeOpportunityFailure(mutationError, 'Could not take this place.'));
+      setError(describeOpportunityFailure(mutationError, 'Could not sign up for this shift.'));
       setPendingInvite(null);
     }
     await refreshQuery(opportunities.refetch);
@@ -296,9 +296,9 @@ const ScoutWorkspace: React.FC<{
     };
     try {
       await cancelSignup({ variables: { input: withIdempotency(body, intent.current) } });
-      setNotice('You gave this place back. Anyone else may now take it.');
+      setNotice('Signup cancelled.');
     } catch (mutationError) {
-      setError(describeOpportunityFailure(mutationError, 'Could not give this place back.'));
+      setError(describeOpportunityFailure(mutationError, 'Could not cancel signup.'));
     }
     await refreshQuery(opportunities.refetch);
     await refreshQuery(commitments.refetch);
@@ -315,7 +315,7 @@ const ScoutWorkspace: React.FC<{
         'The invite was downloaded by your browser. It is not stored anywhere, and it will not update itself if the plan changes.',
       );
     } catch (calendarError) {
-      setError(describeOpportunityFailure(calendarError, 'Could not read the calendar data for this place.'));
+      setError(describeOpportunityFailure(calendarError, 'Could not read the calendar data for this shift.'));
     }
   };
 
@@ -323,7 +323,7 @@ const ScoutWorkspace: React.FC<{
     <>
       <PageHeader
         title="Show & Sell signups"
-        subtitle="The events this campaign is offering your Scouts, and the places they hold"
+        subtitle="Show & Sell shifts for your Scouts, and their current signups"
       />
       <Box sx={{ mb: 3, display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
         <ProfilePicker options={options} value={profileId} onPick={onPick} />
@@ -389,7 +389,7 @@ async function readInvite(
   });
   if (error) throw error;
   const invite = data?.showAndSellSignupCalendarData;
-  if (!invite) throw new Error('The server answered no calendar data for this place.');
+  if (!invite) throw new Error('The server answered no calendar data for this shift.');
   return invite;
 }
 
@@ -405,7 +405,7 @@ const ProfilePicker: React.FC<{
     onChange={(event) => onPick(event.target.value)}
     disabled={options.length === 0}
     data-testid="profile-picker"
-    helperText="Your own Scouts and Scouts shared with you. Read-only shares can view offers and commitments, but cannot take or give back places or download calendar invites."
+    helperText="Your own Scouts and Scouts shared with you. Read-only shares can view shifts and signups, but cannot sign up, cancel signups, or download calendar invites."
     sx={{ minWidth: 320 }}
   >
     {options.map((profile) => (
@@ -476,8 +476,8 @@ const OpportunityList: React.FC<{
   if (items.length === 0) {
     return (
       <EmptyState
-        title="Nothing is on offer here right now"
-        message="When this campaign’s Kernels schedule a Show & Sell and open its slots, the events and the places in them appear here."
+        title="No Show & Sell shifts open right now"
+        message="When this campaign’s Kernels schedule a Show & Sell and open its slots, the events and shifts appear here."
       />
     );
   }
@@ -597,13 +597,13 @@ const ScoutViewNotice: React.FC<{ showAndSellId: string; view: Opportunity | nul
   if (loading) {
     return (
       <Typography variant="body2" color="text.secondary" data-testid={`scout-view-loading-${showAndSellId}`}>
-        Checking which places this Scout already holds…
+        Checking which shifts this Scout is signed up for…
       </Typography>
     );
   }
   return (
     <Typography variant="body2" color="text.secondary" data-testid={`scout-view-refused-${showAndSellId}`}>
-      This Scout cannot be offered this Show &amp; Sell, so no places are shown for it.
+      This Scout cannot sign up for this Show &amp; Sell, so signup actions are unavailable.
     </Typography>
   );
 };
@@ -768,7 +768,7 @@ const SlotConflictNote: React.FC<{ slot: OpportunitySlot; collisions: readonly u
   const word = collisions.length === 1 ? 'commitment' : 'commitments';
   return (
     <Typography variant="body2" color="warning.main" data-testid={`slot-conflict-${slot.slotId}`}>
-      This overlaps a place you already hold ({collisions.length} {word}), at this or another Show &amp; Sell.
+      This overlaps a shift you are already signed up for ({collisions.length} {word}), at this or another Show &amp; Sell.
     </Typography>
   );
 };
@@ -789,7 +789,7 @@ const TakePlaceButton: React.FC<{ slotId: string; blocked: boolean; onTake: (slo
     disabled={blocked}
     data-testid={`take-${slotId}`}
   >
-    Take this place
+    Sign up
   </Button>
 );
 
@@ -818,7 +818,7 @@ const HeldPlaceActions: React.FC<{
       disabled={!acceptsSignups(event.status) || !canWrite}
       data-testid={`give-${slot.slotId}`}
     >
-      Give this place back
+      Cancel signup
     </Button>
   </Stack>
 );
@@ -832,11 +832,11 @@ const CommitmentPanel: React.FC<{
   <Card variant="outlined" sx={{ mb: 3 }} data-testid="commitment-panel">
     <CardContent>
       <Typography variant="subtitle1" gutterBottom>
-        Places you hold
+        Your shifts
       </Typography>
       {commitments.length === 0 ? (
         <Typography color="text.secondary" data-testid="no-commitments">
-          No Show & Sell places right now.
+          No Show & Sell shifts right now.
         </Typography>
       ) : (
         <Stack spacing={1}>

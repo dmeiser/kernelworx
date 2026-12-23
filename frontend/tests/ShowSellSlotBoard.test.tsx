@@ -153,6 +153,8 @@ describe('SlotBoard', () => {
     expect(within(screen.getByTestId('slot-row-SLOT#sweep')).getByTestId('slot-label-SLOT#sweep')).toHaveTextContent('—');
     expect(screen.getByRole('button', { name: 'Delete slot SLOT#sweep' })).toBeEnabled();
 
+    expect(screen.getByRole('columnheader', { name: 'Scouts signed up' })).toBeInTheDocument();
+    expect(screen.getByTestId('slot-note')).toHaveTextContent('Scouts may sign up for more than one slot');
     expect(screen.getByTestId('slot-count')).toHaveTextContent('4 of 20 slots used');
     expect(screen.queryByTestId('slot-limit-note')).not.toBeInTheDocument();
   });
@@ -232,6 +234,9 @@ describe('SlotBoard', () => {
     const onChanged = renderBoard(eventFixture([]));
 
     await fillSlotDialog(user, '', '2026-03-28T09:00', '2026-03-28T10:30', '0');
+    expect(
+      screen.getByText('Between 1 and 100. Capacity cannot go below the number of Scouts already signed up.'),
+    ).toBeInTheDocument();
     expect(await screen.findByText(CAPACITY_SENTENCE)).toBeInTheDocument();
 
     await clearAndType('slot-capacity-input', '101', user);
@@ -457,7 +462,7 @@ describe('SlotBoard', () => {
     renderBoard(eventFixture([slotFixture({ activeSignupCount: 1 }), slotFixture({ slotId: 'SLOT#midday', label: 'Midday' })], { status: 'ACTIVE' }));
 
     expect(await screen.findByTestId('slot-locked-note')).toHaveTextContent(
-      'The slot board closes when the event starts. Scouts already signed up keep their places; correct their records on the signup board instead.',
+      'The slot board closes when the event starts. Scouts already signed up keep their spots; correct their records on the signup board instead.',
     );
     expect(screen.getByTestId('add-slot')).toBeDisabled();
     expect(screen.getByTestId('edit-slot-SLOT#first')).toBeDisabled();
