@@ -60,4 +60,14 @@ describe('load_replayed_campaign_fn', () => {
         ctx.result = { ...committed, campaignName: 'Different' };
         assert.throws(() => response(ctx), /INVALID_INPUT: idempotencyKey was already used with different campaign content/);
     });
+
+    it('emits INTERNAL_ERROR when the replayed campaign cannot be loaded', () => {
+        const ctx = { stash: retryStash() };
+        request(ctx);
+        ctx.result = null;
+        assert.throws(
+            () => response(ctx),
+            /^Error: INTERNAL_ERROR: Idempotent create replay could not load the committed campaign$/
+        );
+    });
 });

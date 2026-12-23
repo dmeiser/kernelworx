@@ -516,3 +516,93 @@ def test_create_show_and_sell_orphan_unit_normalized(monkeypatch: pytest.MonkeyP
         show_and_sell_operations._create_show_and_sell({"arguments": {}}, "caller-1")
     assert exc.value.error_code == ErrorCode.NOT_FOUND
     assert exc.value.message == "Unit Campaign not found"
+
+
+@pytest.mark.parametrize(
+    "error_code,message",
+    [
+        (ErrorCode.RESOURCE_BUSY, "table throttled"),
+        (ErrorCode.INTERNAL_ERROR, "storage failure"),
+    ],
+)
+def test_calendar_downstream_loads_reraise_non_not_found_app_errors(
+    monkeypatch: pytest.MonkeyPatch, error_code: ErrorCode, message: str
+) -> None:
+    monkeypatch.setattr(
+        show_and_sell_models,
+        "load_show_and_sell_or_not_found",
+        lambda _eid: {
+            show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE: "SSE#other",
+            show_and_sell_models.UNIT_ID_ATTRIBUTE: "unit-other",
+            show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE: "SUC#other",
+        },
+    )
+    monkeypatch.setattr(unit_auth, "is_unit_admin", lambda _c, _u: True)
+    monkeypatch.setattr(show_and_sell_models, "read_signup", lambda _e, _s, _p: {"slotId": "SLOT#1"})
+    monkeypatch.setattr(
+        show_and_sell_models,
+        "load_slot_or_not_found",
+        lambda _e, _s: (_ for _ in ()).throw(AppError(error_code, message)),
+    )
+    with pytest.raises(AppError) as exc:
+        participant_data._show_and_sell_signup_calendar_data(
+            _event({"showAndSellId": "SSE#other", "slotId": "SLOT#1", "profileId": "profile-1"}), "caller-1"
+        )
+    assert exc.value.error_code == error_code
+    assert exc.value.message == message
+
+
+@pytest.mark.parametrize(
+    "error_code,message",
+    [
+        (ErrorCode.RESOURCE_BUSY, "table throttled"),
+        (ErrorCode.INTERNAL_ERROR, "storage failure"),
+    ],
+)
+def test_create_show_and_sell_unit_load_reraises_non_not_found_app_errors(
+    monkeypatch: pytest.MonkeyPatch, error_code: ErrorCode, message: str
+) -> None:
+    monkeypatch.setattr(show_and_sell_operations, "_require_input", lambda _e: {"unitCampaignId": "SUC#other"})
+    monkeypatch.setattr(show_and_sell_operations, "_idempotency_key", lambda _p: "key-1")
+    monkeypatch.setattr(show_and_sell_operations, "_fingerprint", lambda _p: "fp-1")
+    monkeypatch.setattr(show_and_sell_operations, "_resource_id", lambda _p, _n: "SUC#other")
+    monkeypatch.setattr(
+        unit_campaign_models,
+        "load_unit_campaign_or_not_found",
+        lambda _cid: {"unitCampaignId": "SUC#other", "unitId": "unit-other"},
+    )
+    monkeypatch.setattr(
+        show_and_sell_operations.unit_models,
+        "load_unit_or_not_found",
+        lambda _uid: (_ for _ in ()).throw(AppError(error_code, message)),
+    )
+    with pytest.raises(AppError) as exc:
+        show_and_sell_operations._create_show_and_sell({"arguments": {}}, "caller-1")
+    assert exc.value.error_code == error_code
+    assert exc.value.message == message
+
+
+@pytest.mark.parametrize(
+    "error_code,message",
+    [
+        (ErrorCode.RESOURCE_BUSY, "table throttled"),
+        (ErrorCode.INTERNAL_ERROR, "storage failure"),
+    ],
+)
+def test_we_owe_row_for_admin_campaign_load_reraises_non_not_found_app_errors(
+    monkeypatch: pytest.MonkeyPatch, error_code: ErrorCode, message: str
+) -> None:
+    monkeypatch.setattr(
+        show_and_sell_sale_models,
+        "load_we_owe_by_id_or_not_found",
+        lambda _wid: {show_and_sell_sale_models.UNIT_CAMPAIGN_ID_ATTRIBUTE: "SUC#other"},
+    )
+    monkeypatch.setattr(
+        unit_campaign_models,
+        "load_unit_campaign_or_not_found",
+        lambda _cid: (_ for _ in ()).throw(AppError(error_code, message)),
+    )
+    with pytest.raises(AppError) as exc:
+        show_and_sell_operations._we_owe_row_for_admin("weowe-other", "caller-1")
+    assert exc.value.error_code == error_code
+    assert exc.value.message == message
