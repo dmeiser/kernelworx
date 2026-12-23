@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ApolloClient, InMemoryCache } from '@apollo/client';
+import { ApolloProvider } from '@apollo/client/react';
+import { MockLink } from '@apollo/client/testing';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { GraphQLError, print } from 'graphql';
@@ -18,6 +21,7 @@ import {
   LIST_UNIT_CAMPAIGN_OPPORTUNITIES,
   SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
 } from '../src/lib/graphql';
+import { apolloClient } from '../src/lib/apollo';
 import { SHOW_AND_SELL_PAGE_SIZE } from '../src/lib/showSell';
 import { findOption } from './helpers/unitUi';
 
@@ -692,7 +696,7 @@ describe('ShowSellOpportunitiesPage', () => {
     ]);
 
     expect(await screen.findByText(NO_SHOW_AND_SELL)).toBeInTheDocument();
-    expect(screen.getByTestId('not-on-roster')).toHaveTextContent(
+    expect(await screen.findByTestId('not-on-roster')).toHaveTextContent(
       'This Scout is not on this campaign’s roster, so there is nothing to sign up for here. A Scout joins with the campaign’s join code.',
     );
     expect(screen.queryByTestId(`opportunity-${SSE}`)).not.toBeInTheDocument();
@@ -874,7 +878,7 @@ describe('ShowSellOpportunitiesPage', () => {
     );
     expect(screen.queryByTestId('take-SLOT#first')).toBeNull();
     expect(screen.queryByTestId('give-SLOT#first')).toBeNull();
-    expect(screen.getByTestId('not-on-roster')).toBeInTheDocument();
+    expect(await screen.findByTestId('not-on-roster')).toBeInTheDocument();
   });
 
   it('SEC-16: a READ-only shared Scout can view opportunities and commitments with write and calendar buttons disabled', async () => {
@@ -1452,5 +1456,235 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(await screen.findByTestId(`opportunity-${SSE}`)).toBeInTheDocument();
     const picker = screen.getByTestId('profile-picker');
     expect(picker).toHaveTextContent('Shared Scout');
+  });
+
+  it('FUNC-9: hides not-on-roster while the first page of listCampaignsByProfile is still loading', async () => {
+    renderPage([
+      profilesQuery([profileFixture()]),
+      sharesQuery([]),
+      { ...joinsQuery(AVERY, [campaignJoin()]), delay: Infinity },
+      commitmentsQuery(AVERY, []),
+      opportunitiesQuery([opportunityFixture()]),
+    ]);
+
+    expect(await screen.findByTestId(`opportunity-${SSE}`)).toBeInTheDocument();
+    expect(screen.queryByTestId('not-on-roster')).not.toBeInTheDocument();
+  });
+
+  it('FUNC-9: surfaces first-page listCampaignsByProfile error instead of not-on-roster', async () => {
+    renderPage([
+      profilesQuery([profileFixture()]),
+      sharesQuery([]),
+      {
+        request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: AVERY } },
+        error: new GraphQLError('joins unavailable', { extensions: { code: 'INTERNAL_ERROR' } }),
+      },
+      commitmentsQuery(AVERY, []),
+      opportunitiesQuery([opportunityFixture()]),
+    ]);
+
+    expect(
+      await screen.findByText('Could not load all campaigns for this Scout, so signup eligibility could not be checked.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('not-on-roster')).not.toBeInTheDocument();
+  });
+
+  it('FUNC-9: drains listMyProfiles beyond page 1 so a Scout on page 2 is selectable and can sign up', async () => {
+    const user = userEvent.setup();
+    const PAGE2_SCOUT = 'PROFILE#page-2-scout';
+    const page2Profile = profileFixture({
+      profileId: PAGE2_SCOUT,
+      sellerName: 'Page Two Scout',
+      latestCampaign: { __typename: 'Campaign', campaignId: 'CAMP#page-2-scout', campaignName: 'Page 2 2026', campaignYear: 2026, isActive: true },
+    });
+    const offered = opportunityFixture({
+      slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 1, openCapacity: 1 })],
+    });
+    renderPage([
+      {
+        request: { query: LIST_MY_PROFILES },
+        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [profileFixture()], nextToken: 'prof-tok-2' } } },
+      },
+      {
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100, nextToken: 'prof-tok-2' } },
+        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [page2Profile], nextToken: null } } },
+      },
+      sharesQuery([]),
+      joinsQuery(AVERY, [campaignJoin()]),
+      joinsQuery(PAGE2_SCOUT, [campaignJoin({ campaignId: 'CAMP#page-2-scout', campaignName: 'Page 2 2026' })]),
+      commitmentsQuery(AVERY, []),
+      commitmentsQuery(PAGE2_SCOUT, []),
+      opportunitiesQuery([offered]),
+      opportunitiesQuery([offered]),
+      scoutViewQuery(SSE, PAGE2_SCOUT, offered),
+      signupMock('SLOT#first', 'CAMP#page-2-scout', PAGE2_SCOUT, participantSignup('SLOT#first', { signupVersion: 1 })),
+    ]);
+
+    const picker = await screen.findByTestId('profile-picker');
+    expect(picker).toHaveTextContent('Avery Scout');
+
+    await user.click(await findOption('profile-picker', 'Page Two Scout', user));
+    await scoutViewReady(SSE);
+    await user.click(await enabledTake('SLOT#first'));
+    expect(
+      await screen.findByText('You are signed up for this shift. Download the calendar invite if you want it on your calendar.'),
+    ).toBeInTheDocument();
+  });
+
+  it('FUNC-9: surfaces a failed listMyProfiles continuation page as an identity load error', async () => {
+    renderPage([
+      {
+        request: { query: LIST_MY_PROFILES },
+        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [profileFixture()], nextToken: 'prof-tok-2' } } },
+      },
+      {
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100, nextToken: 'prof-tok-2' } },
+        error: new GraphQLError('profiles page 2 failed', { extensions: { code: 'INTERNAL_ERROR' } }),
+      },
+      sharesQuery([]),
+    ]);
+
+    expect(await screen.findByText('Your Scout profiles could not be read, so signups cannot be shown yet.')).toBeInTheDocument();
+    expect(screen.queryByTestId('profile-picker')).not.toBeInTheDocument();
+  });
+
+  it('FUNC-9: flags a collision with an active commitment at another event sharing the same slotId', async () => {
+    renderPage([
+      profilesQuery([profileFixture()]),
+      sharesQuery([]),
+      joinsQuery(AVERY, [campaignJoin()]),
+      commitmentsQuery(AVERY, [
+        commitmentFixture(SSE_GROVE, 'SLOT#shared', {
+          startAt: '2026-03-28T15:00:00.000Z',
+          endAt: '2026-03-28T16:30:00.000Z',
+        }),
+        commitmentFixture(SSE, 'SLOT#shared', {
+          startAt: '2026-03-28T15:00:00.000Z',
+          endAt: '2026-03-28T16:30:00.000Z',
+        }),
+      ]),
+      opportunitiesQuery([
+        opportunityFixture({
+          slots: [opportunitySlot('SLOT#shared', { label: 'Shared ID Slot' })],
+        }),
+      ]),
+    ]);
+
+    expect(await screen.findByTestId(`opportunity-${SSE}`)).toBeInTheDocument();
+    await scoutViewReady(SSE);
+    expect(screen.getByTestId('slot-conflict-SLOT#shared')).toHaveTextContent(
+      'This overlaps a shift you are already signed up for (1 commitment), at this or another Show & Sell.',
+    );
+  });
+
+  it('FUNC-9 (OCR): keeps cached join eligibility instead of showing an error alert when joins returns error alongside data', async () => {
+    const mocks = withScoutViews([
+      profilesQuery([profileFixture()]),
+      sharesQuery([]),
+      {
+        request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: AVERY } },
+        result: {
+          data: { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [campaignJoin()], nextToken: null } },
+          errors: [new GraphQLError('revalidation failed', { extensions: { code: 'INTERNAL_ERROR' } })],
+        },
+      },
+      commitmentsQuery(AVERY, []),
+      opportunitiesQuery([
+        opportunityFixture({ slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 1, openCapacity: 1 })] }),
+      ]),
+    ] as Mock[]);
+
+    const client = new ApolloClient({
+      link: new MockLink(mocks as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[`/show-sell/${UC_URL()}`]}>
+          <Routes>
+            <Route path="/show-sell/:unitCampaignId" element={<ShowSellOpportunitiesPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await screen.findByTestId(`opportunity-${SSE}`);
+    await scoutViewReady(SSE);
+    expect(await enabledTake('SLOT#first')).toBeEnabled();
+    expect(
+      screen.queryByText('Could not load all campaigns for this Scout, so signup eligibility could not be checked.'),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId('not-on-roster')).not.toBeInTheDocument();
+  });
+
+  it('FUNC-9 (OCR r2): preserves ScoutWorkspace and shows a non-blocking alert when a background listMyProfiles re-drain fails', async () => {
+    const PAGE2_SCOUT = 'PROFILE#page-2-scout';
+    const page2Profile = profileFixture({
+      profileId: PAGE2_SCOUT,
+      sellerName: 'Page Two Scout',
+    });
+    let page2Calls = 0;
+    const mocks = withScoutViews([
+      {
+        request: { query: LIST_MY_PROFILES },
+        maxUsageCount: 5,
+        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [profileFixture()], nextToken: 'prof-tok-2' } } },
+      },
+      {
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100, nextToken: 'prof-tok-2' } },
+        maxUsageCount: 5,
+        result: () => {
+          page2Calls += 1;
+          if (page2Calls === 1) {
+            return { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [page2Profile], nextToken: null } } };
+          }
+          return { errors: [new GraphQLError('profiles refresh failed', { extensions: { code: 'INTERNAL_ERROR' } })] };
+        },
+      },
+      sharesQuery([]),
+      joinsQuery(AVERY, [campaignJoin()]),
+      commitmentsQuery(AVERY, []),
+      opportunitiesQuery([opportunityFixture()]),
+    ] as Mock[]);
+
+    const client = new ApolloClient({
+      link: new MockLink(mocks as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[`/show-sell/${UC_URL()}`]}>
+          <Routes>
+            <Route path="/show-sell/:unitCampaignId" element={<ShowSellOpportunitiesPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('profile-picker')).toBeInTheDocument();
+    expect(await screen.findByTestId(`opportunity-${SSE}`)).toBeInTheDocument();
+    expect(page2Calls).toBe(1);
+
+    // Trigger a background page-1 update so useCompleteMyProfiles re-drains page 2 and fails.
+    client.cache.writeQuery({
+      query: LIST_MY_PROFILES,
+      data: {
+        listMyProfiles: {
+          __typename: 'ProfileConnection',
+          profiles: [profileFixture({ sellerName: 'Avery Updated' })],
+          nextToken: 'prof-tok-2',
+        },
+      },
+    });
+
+    expect(
+      await screen.findByText('Could not refresh all of your Scout profiles, so previously loaded Scouts are shown.'),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('profile-picker')).toBeInTheDocument();
+    expect(screen.getByTestId(`opportunity-${SSE}`)).toBeInTheDocument();
   });
 });

@@ -11,6 +11,7 @@ import {
 } from '../lib/units';
 import { tokenConnectionFetcher } from '../lib/tokenConnection';
 import { loadReportDataset, mapBounded } from '../lib/reportLoader';
+import { useCompleteMyProfiles, type CompleteMyProfilesResult } from './useCompleteMyProfiles';
 import { LIST_MY_PROFILES, LIST_MY_SHARES_SUMMARY, LIST_SCOUT_CAMPAIGN_JOINS } from '../lib/graphql';
 import type {
   GqlListMyProfilesQuery,
@@ -128,12 +129,7 @@ function useJoinsRefreshVersion(client: ApolloClient, profileIdsKey: string): nu
 type OwnProfileRow = GqlListMyProfilesQuery['listMyProfiles']['profiles'][number];
 type SharedProfileRow = GqlListMySharesSummaryQuery['listMyShares'][number];
 
-const EMPTY_OWN_PROFILES: readonly OwnProfileRow[] = [];
 const EMPTY_SHARED_PROFILES: readonly SharedProfileRow[] = [];
-
-function ownProfilesOf(data: GqlListMyProfilesQuery | undefined): readonly OwnProfileRow[] {
-  return data?.listMyProfiles?.profiles ?? EMPTY_OWN_PROFILES;
-}
 
 function sharedProfilesOf(data: GqlListMySharesSummaryQuery | undefined): readonly SharedProfileRow[] {
   return data?.listMyShares ?? EMPTY_SHARED_PROFILES;
@@ -255,13 +251,36 @@ function resolveScoutReportPath(
 // single-profile report fast path, which isIdentityComplete gates to the
 // generic picker route. Cached rows are kept on revalidation errors.
 function usableIdentityRows(
-  profiles: { data?: GqlListMyProfilesQuery },
+  own: readonly OwnProfileRow[],
   shares: { data?: GqlListMySharesSummaryQuery },
 ) {
   return {
-    own: ownProfilesOf(profiles.data),
+    own,
     shared: sharedProfilesOf(shares.data),
   };
+}
+
+function isCompleteIdentity(
+  profiles: { loading: boolean; error?: unknown; data?: unknown },
+  shares: { loading: boolean; error?: unknown; data?: unknown },
+  allProfiles: Pick<CompleteMyProfilesResult, 'loadingRest' | 'failedRest'>,
+): boolean {
+  return isIdentityComplete(profiles, shares) && !allProfiles.loadingRest && !allProfiles.failedRest;
+}
+
+function isReadyForJoins(
+  identitySettled: boolean,
+  allProfiles: Pick<CompleteMyProfilesResult, 'loadingRest' | 'hasCompletePages'>,
+): boolean {
+  return identitySettled && !(allProfiles.loadingRest && !allProfiles.hasCompletePages);
+}
+
+function retryProfileRestIfFailed(
+  allProfiles: Pick<CompleteMyProfilesResult, 'loadingRest' | 'failedRest' | 'retry'>,
+): void {
+  if (!allProfiles.loadingRest && allProfiles.failedRest) {
+    allProfiles.retry();
+  }
 }
 
 function hasErroredJoinEntry(profileIds: readonly string[], joinsByProfile: Record<string, JoinEntry>): boolean {
@@ -286,20 +305,22 @@ export function useScoutNavigation(): ScoutNavigation {
     variables: { limit: 100 },
     fetchPolicy: 'cache-first',
   });
+  const allProfiles = useCompleteMyProfiles(profiles.data);
   const shares = useQuery<GqlListMySharesSummaryQuery>(LIST_MY_SHARES_SUMMARY, {
     fetchPolicy: 'cache-first',
   });
   const identitySettled = isIdentitySettled(profiles, shares);
-  const identityComplete = isIdentityComplete(profiles, shares);
-  const { own, shared } = usableIdentityRows(profiles, shares);
+  const identityComplete = isCompleteIdentity(profiles, shares, allProfiles);
+  const profilesReadyForJoins = isReadyForJoins(identitySettled, allProfiles);
+  const { own, shared } = usableIdentityRows(allProfiles.profiles, shares);
   const profileIds = React.useMemo(
-    () => (identitySettled ? readableProfiles(own, shared).map((p) => p.profileId) : []),
-    [identitySettled, own, shared],
+    () => (profilesReadyForJoins ? readableProfiles(own, shared).map((p) => p.profileId) : []),
+    [profilesReadyForJoins, own, shared],
   );
   const profileIdsKey = JSON.stringify(profileIds);
   const reportProfileIds = React.useMemo(
-    () => (identitySettled ? allReportableProfileIds(own, shared) : []),
-    [identitySettled, own, shared],
+    () => (profilesReadyForJoins ? allReportableProfileIds(own, shared) : []),
+    [profilesReadyForJoins, own, shared],
   );
   const [loadedBatch, setLoadedBatch] = React.useState<{ key: string; joins: Record<string, JoinEntry> }>({
     key: '',
@@ -334,10 +355,11 @@ export function useScoutNavigation(): ScoutNavigation {
     prevPathname.current = pathname;
     retryIfMissing(profiles);
     retryIfMissing(shares);
+    retryProfileRestIfFailed(allProfiles);
     if (!refreshing && hasErroredJoinEntry(profileIds, joinsByProfile)) {
       setRetryVersion((value) => value + 1);
     }
-  }, [pathname, profiles, shares, refreshing, profileIds, joinsByProfile]);
+  }, [pathname, profiles, shares, allProfiles, refreshing, profileIds, joinsByProfile]);
   const groups = React.useMemo(() => collectJoinedGroups(profileIds, joinsByProfile), [profileIds, joinsByProfile]);
   return {
     scoutSignupsItems: identitySettled ? toSignupsNavItems(groups) : [],
