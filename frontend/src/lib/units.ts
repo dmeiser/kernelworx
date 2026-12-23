@@ -193,27 +193,27 @@ const isReadableShare = (permissions?: readonly string[] | null): boolean => {
 
 function collectProfiles<T extends { profileId: string }>(
   owned: readonly T[] | undefined,
-  shared: readonly (ShareWithPermissions & { profileId: string })[] | undefined,
+  shared: readonly (T & ShareWithPermissions)[] | undefined,
   accept: (permissions?: readonly string[] | null) => boolean,
 ): T[] {
   const byId = new Map<string, T>((owned ?? []).map((profile) => [profile.profileId, profile]));
   const claimed = (shared ?? []).filter((share) => accept(share.permissions));
   for (const share of claimed) {
-    if (!byId.has(share.profileId)) byId.set(share.profileId, share as unknown as T);
+    if (!byId.has(share.profileId)) byId.set(share.profileId, share);
   }
   return Array.from(byId.values());
 }
 
 export function joinableProfiles<T extends { profileId: string }>(
   owned: readonly T[] | undefined,
-  shared: readonly (ShareWithPermissions & { profileId: string })[] | undefined,
+  shared: readonly (T & ShareWithPermissions)[] | undefined,
 ): T[] {
   return collectProfiles(owned, shared, isJoinableShare);
 }
 
 export function readableProfiles<T extends { profileId: string }>(
   owned: readonly T[] | undefined,
-  shared: readonly (ShareWithPermissions & { profileId: string })[] | undefined,
+  shared: readonly (T & ShareWithPermissions)[] | undefined,
 ): T[] {
   return collectProfiles(owned, shared, isReadableShare);
 }

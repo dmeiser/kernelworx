@@ -183,6 +183,29 @@ describe('walkReportReads', () => {
     expect(walk.reads[0].rows).toHaveLength(1);
   });
 
+  it('requires row types to extend RowScope and exposes version presence without casts', () => {
+    const versioned = readOf('balances', inventoryBalanceSource);
+    const unversioned = readOf('balances');
+    expect(versioned.hasVersions).toBe(true);
+    expect(unversioned.hasVersions).toBe(false);
+
+    // @ts-expect-error row type has no properties compatible with RowScope
+    const unrelated = reportRead<{ unrelated: number }>({
+      label: 'unrelated',
+      query: BALANCES,
+      field: 'conn',
+    });
+    expect(unrelated.hasVersions).toBe(false);
+
+    // @ts-expect-error unitCampaignId must be string | null | undefined, not number
+    const badScope = reportRead<{ unitCampaignId: number }>({
+      label: 'bad-scope',
+      query: BALANCES,
+      field: 'conn',
+    });
+    expect(badScope.hasVersions).toBe(false);
+  });
+
   it('stops, and says so, when a page fails instead of reporting a short dataset', async () => {
     const pages = new Map<DocumentNode, Readonly<Record<string, unknown>>>([
       [

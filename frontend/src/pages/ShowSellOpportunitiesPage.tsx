@@ -143,7 +143,7 @@ export const ShowSellOpportunitiesPage: React.FC = () => {
   const allProfiles = useCompleteMyProfiles(profiles.data);
   const shares = useQuery<GqlListMySharesSummaryQuery>(LIST_MY_SHARES_SUMMARY, {});
   const options = useMemo(
-    () => readableProfiles(allProfiles.profiles, shares.data?.listMyShares ?? []),
+    () => readableProfiles<Profile>(allProfiles.profiles, shares.data?.listMyShares ?? []),
     [allProfiles.profiles, shares.data],
   );
   if (identityPending(profiles, shares, allProfiles)) return <LoadingState />;

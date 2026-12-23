@@ -34,6 +34,7 @@ import {
   validateFinalizationDataset,
   type FinalizationRecord,
   type ReportScope,
+  type RowScope,
   type SnapshotCollection,
 } from '../lib/reportValidation';
 import type { ReportTable } from '../lib/reportModel';
@@ -207,7 +208,7 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
   }
   const scoped = { showAndSellId, finalizationId };
   return [
-    reportRead<GqlFinalizationSaleSnapshot>({
+    reportRead<GqlFinalizationSaleSnapshot & RowScope>({
       label: 'Frozen sales',
       query: LIST_FINALIZATION_SALE_SNAPSHOTS,
       field: 'showAndSellFinalizationSaleSnapshots',
@@ -221,7 +222,7 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
       variables: scoped,
       identity: (row) => `frozen-work:${row.finalizationId}:${row.slotId}:${row.profileId}`,
     }),
-    reportRead<GqlReturnReconciliationLine>({
+    reportRead<GqlReturnReconciliationLine & RowScope>({
       label: 'Return reconciliation',
       query: LIST_FINALIZATION_RETURN_LINES,
       field: 'showAndSellFinalizationReturnLines',
