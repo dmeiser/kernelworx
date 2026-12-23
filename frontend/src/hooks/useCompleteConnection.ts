@@ -10,17 +10,37 @@ export interface ConnectionLike<T> {
 }
 
 interface RestState<T> {
+  source: ConnectionLike<T> | undefined;
   items: T[];
   loading: boolean;
   failed: boolean;
 }
 
-const noRest = <T>(): RestState<T> => ({ items: [], loading: false, failed: false });
+const EMPTY_ITEMS: readonly never[] = [];
+
+const noRest = <T>(source?: ConnectionLike<T>): RestState<T> => ({
+  source,
+  items: [],
+  loading: false,
+  failed: false,
+});
 
 function continuationOf<T>(firstPage: ConnectionLike<T> | undefined): { cursor: string | null; more: boolean } {
   const info = firstPage?.pageInfo;
   if (!info || !info.hasNextPage) return { cursor: null, more: false };
   return { cursor: info.endCursor ?? null, more: true };
+}
+
+function visibleRest<T>(
+  rest: RestState<T>,
+  firstPage: ConnectionLike<T> | undefined,
+  more: boolean,
+  cursor: string | null,
+): { items: readonly T[]; loadingRest: boolean; failedRest: boolean } {
+  if (rest.source === firstPage) {
+    return { items: rest.items, loadingRest: rest.loading, failedRest: rest.failed };
+  }
+  return { items: EMPTY_ITEMS, loadingRest: Boolean(more && cursor), failedRest: false };
 }
 
 export function useCompleteConnection<T>(
@@ -57,21 +77,21 @@ export function useCompleteConnection<T>(
 
   useEffect(() => {
     if (!more) {
-      setRest(noRest());
+      setRest(noRest(firstPage));
       return;
     }
     if (!cursor) {
-      setRest({ items: [], loading: false, failed: true });
+      setRest({ source: firstPage, items: [], loading: false, failed: true });
       return;
     }
     const controller = new AbortController();
-    setRest({ items: [], loading: true, failed: false });
+    setRest({ source: firstPage, items: [], loading: true, failed: false });
     void drainConnection<T>(client, readRef.current, cursor, controller.signal)
       .then((items) => {
-        if (!controller.signal.aborted) setRest({ items, loading: false, failed: false });
+        if (!controller.signal.aborted) setRest({ source: firstPage, items, loading: false, failed: false });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setRest({ items: [], loading: false, failed: true });
+        if (!controller.signal.aborted) setRest({ source: firstPage, items: [], loading: false, failed: true });
       });
     return () => {
       controller.abort();
@@ -79,9 +99,10 @@ export function useCompleteConnection<T>(
   }, [client, firstPage, cursor, more, attempt]);
 
   const firstItems = firstPage?.items;
+  const visible = visibleRest(rest, firstPage, more, cursor);
   const items = useMemo(
-    () => [...(firstItems ?? []), ...rest.items],
-    [firstItems, rest.items],
+    () => [...(firstItems ?? []), ...visible.items],
+    [firstItems, visible.items],
   );
-  return { items, loadingRest: rest.loading, failedRest: rest.failed, retry, refresh };
+  return { items, loadingRest: visible.loadingRest, failedRest: visible.failedRest, retry, refresh };
 }
