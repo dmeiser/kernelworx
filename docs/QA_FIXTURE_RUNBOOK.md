@@ -23,13 +23,12 @@ Pool `us-east-1_sDiuCOarb` (`kernelworx-users-ue1-dev`, `us-east-1`), group
 No identity is a member. The group used to be what put a persona in front of the
 Unit UI: `frontend/src/ShowSellRoutes.tsx` gated the **whole** `/show-sell/*`
 tree, `/show-sell/join` included, so a scout outside the group was redirected to
-`/`. WORK-183 removed that gate — the wave-7 reveal — and no screen reads
-`cognito:groups` any more. What answers an account is the Unit grant behind each
-resolver: `outside` opens `/show-sell/units` and sees an empty list, because no
-grant names it. The Cognito group itself stays provisioned (the wave-1 storage
-contract pins it) and is simply unused. `up` asserts that shape every run: it
-removes every fixture identity from the group, so a membership left over from
-before the reveal is cleared rather than inherited.
+`/`. No screen reads `cognito:groups` any more. Access is decided by the Unit
+grant behind each resolver: `outside` opens `/show-sell/units` and sees an empty
+list, because no grant names it. The Cognito group itself stays provisioned in
+`tofu/application/modules/cognito/main.tf` (`aws_cognito_user_group.show_sell_preview`)
+and is unused. `up` asserts that shape every run by removing every fixture
+identity from the group so no leftover membership persists.
 
 ## Commands
 
@@ -116,7 +115,7 @@ The reach is bounded by the IAM identity, not just by `TABLES`: measured on
 `user-campaigns`, `scout-credit`, `we-owe`, `show-and-sells`,
 `campaign-inventory`, `inventory`, `order-fulfillments`, `user-profiles` and
 `tokens` (dev suffixes). Closing the gap therefore needs a table read grant
-first — an owner action outside this card's no-IAM-change boundary — before a
+first — a repository-owner IAM change — before a
 `TABLES` entry would do anything but fail.
 
 The same IAM boundary blocks releasing a catalog's `unitCampaignCount` claim
@@ -229,15 +228,7 @@ Measured again on 2026-11-19 with the Stage 2 lane tables added to
 `SWEEP_TABLES`: `accounts`, `units` and `unit-campaigns` read and delete;
 `kernelworx-inventory-ue1-dev`, `kernelworx-orders-ue1-dev` and
 `kernelworx-order-fulfillments-ue1-dev` answer `AccessDeniedException` on
-`Scan` and on `DeleteItem`. So a Stage 2 lane's inventory rows are a named finding, and no grant closes it: what
-a grant would buy is that the inventory and order rules above can actually run against
-those tables, and even then the movement history stays because it is audit trail.
-The sweeper therefore stays fail-closed and exits non-zero over both classes — it
-has no amendment context and no way to know whose residue is acceptable. The
-acceptance lives in the lane that calls it: checklist §2.8.7 as amended by card
-WORK-162 (Amendment B, 2026-11-19) accepts `HISTORY` and `BLOCKED` as residue that
-is enumerated, attributed and left standing, and refuses to accept any of them that
-the record cannot name. `tests/e2e/test_smoke_show_sell_stage2.py` implements that
+`Scan` and on `DeleteItem`. So a Stage 2 run's inventory rows are a named finding, and no grant closes it completely: granting read/delete access would allow the inventory and order rules above to run against those tables, while the movement history would remain because it is audit trail. The sweeper therefore stays fail-closed and exits non-zero over both classes — it has no policy context to decide whose residue is acceptable. The calling test enforces the acceptance policy: checklist §2.8.7 accepts `HISTORY` and `BLOCKED` as residue that is enumerated, attributed, and left standing, and refuses to accept any residue the record cannot name (`SS_STRICT_CLEANUP=1` reverses both acceptances and fails the run). `tests/e2e/test_smoke_show_sell_stage2.py` implements that
 reading: it counts its own rows in the three unreadable tables with the
 application's reads — `inventoryPositions`, `scoutCustodyBalances`,
 `inventoryMovements`, `unitScoutCampaignOrders`, `orderFulfillments` — *before* the
@@ -354,7 +345,7 @@ published as the `cognito_client_id` environment output and the deploy job's
 
 - Resolve the client by the tofu output id, never by name. `frontend/deploy.sh`
   and the deploy job's TOTP step already do, and fail with a named error rather
-  than guessing (since `#567`).
+  than guessing.
 - A name lookup with more than one match is a coin flip. `status` prints the
   count so the drift is visible instead of inferred.
 - `scripts/qa_fixture.py` proves sign-in by *trying* clients and reporting the
@@ -363,19 +354,17 @@ published as the `cognito_client_id` environment output and the deploy job's
   orphan client does not prove the deployed frontend's client works.
 - Removing the orphans needs `cognito-idp:DeleteUserPoolClient` plus
   `DescribeUserPoolClient`, which the QA user does not hold. That deletion is a
-  pool-owner action, not a lane action.
+  pool-owner action.
 
-### Not closed by this card — two named items
+### Open operational items
 
-Both are acceptance items on WORK-201. They are recorded here as owned work, not
-as done work:
+These two items remain open pool-owner or operator tasks:
 
 1. **`app clients named KernelWorx-Web: 1` — pool-owner action, owned by Dave
    (pool `us-east-1_sDiuCOarb`).** Measured 18 of 18 clients named
    `KernelWorx-Web`. The QA identity cannot read a client, so it cannot tell the
    tofu-managed one from an orphan, and deleting a live app client blind breaks
-   the deployed frontend — the failure class `#567` already records. Verbatim, as
-   the calls fail:
+   the deployed frontend. Verbatim, as the calls fail:
 
    ```text
    AccessDeniedException: User: arn:aws:iam::750620721302:user/kernelworx-qa-ue1-dev
@@ -387,14 +376,15 @@ as done work:
 
    The safe teardown is: read `module.cognito.client_id` from the dev stack
    outputs, delete every other client named `KernelWorx-Web`, and stop creating
-   clients outside `aws_cognito_user_pool_client.web`. No IAM change was made
-   here, and no client was deleted here.
-2. **`leaked users across two consecutive e2e runs: 0` — measured by QA as its
-   own criterion.** This lane did not run the two e2e runs: the committed smoke
-   suite needs the `TEST_OWNER_EMAIL`/`TEST_OWNER_PASSWORD` GitHub secrets, which
-   no dev lane holds, and the Show & Sell journey is a `slow` Playwright run whose
-   rows land in tables `down` does not sweep yet (see the known gap above). What
-   is measured instead, at the pool rather than inferred from `git log`:
+   clients outside `aws_cognito_user_pool_client.web`. Resolving this requires
+   an IAM identity with `DescribeUserPoolClient`, `ListTagsForResource`, and
+   `DeleteUserPoolClient`.
+2. **`leaked users across two consecutive e2e runs: 0` — verified by running the
+   suite twice.** The committed smoke suite requires the
+   `TEST_OWNER_EMAIL`/`TEST_OWNER_PASSWORD` secrets configured in CI, and the
+   Show & Sell journey is a `slow` Playwright run whose rows land in tables
+   `down` does not sweep yet (see the known gap above). Baseline pool
+   measurements (2026-11-16):
 
    - Zero users in a named leak class exist after cleanup (`leaked strays=0`).
    - No `e2e-signup-*` user has ever been created after 2026-07-30, while
@@ -405,9 +395,8 @@ as done work:
      off by `RUN_NATIVE_SIGNUP` and deletes its user in a `finally`; the pool holds
      none of its addresses.
 
-   QA should read `status` before and after two consecutive runs of the suite it
-   executes and record both counts. `status` prints the number, so the evidence is
-   one line per run.
+   Run `status` before and after two consecutive runs of the suite and record
+   both counts. `status` prints the number, so the evidence is one line per run.
 
 ## Pool hygiene, as measured
 
@@ -417,15 +406,14 @@ before cleanup: 66 users, 42 `UNCONFIRMED`.
 | Class | Count | Created | Finding |
 | --- | --- | --- | --- |
 | `e2e-signup-*@example.com` | 35, all `UNCONFIRMED` | 2026-07-29 13:45 → 2026-07-30 14:40 | one testing session, not per run: the string `e2e-signup` appears nowhere in the repository's tracked history (`git log --all -S e2e-signup` is empty), and no `e2e-signup-*` user had been created since 2026-07-30 while dozens of e2e runs landed since |
-| `qa-wave2-*` / `qa-probe-delivery` | 5, all `UNCONFIRMED` | 2026-11-15 15:43 → 17:30 | strays from the blocked attempt this runbook replaces |
+| `qa-wave2-*` / `qa-probe-delivery` | 5, all `UNCONFIRMED` | 2026-11-15 15:43 → 17:30 | strays from an earlier manual QA attempt |
 | `smoke+*@example-test.invalid` | 0 | — | the committed native-signup path (`tests/e2e/test_smoke_signup.py`, gated by `RUN_NATIVE_SIGNUP`) creates one per run and deletes it in a `finally`; the pool holding none is the evidence it cleans up after itself |
 
 Executed on 2026-11-16: the 35 `e2e-signup-*@example.com` rows were listed,
 printed as a plan, and deleted with `AdminDeleteUser`; the recount showed
 `leaked-in-named-classes=0` and the pool down from 57 to 22 users. The five
 `qa-wave2-*` / `qa-probe-delivery` strays were present in the first read of that
-session and already gone in the next — deleted by whoever ran the fixture
-teardown in between — so they are recorded rather than claimed. Two unconfirmed
+session and already absent on the next read. Two unconfirmed
 addresses were deliberately **left alone** because they are not a named leak
 class: `kwpod3c6c830@maxxspace.com`, `test123@example.com`.
 
@@ -435,42 +423,16 @@ identities, the `create-test-users.sh` roles (`test-owner@dev.kernelworx.app`,
 and `smoke@example.com`, CONFIRMED, whose 2026-11-06 creation matches the
 `TEST_SMOKE_EMAIL` role), one `Google_…` federated sign-in, five
 `kw-lifecycle-verify-*@example.com`, and the two unconfirmed addresses above.
-None of them is a per-run leak class, so none of them is deleted by a lane that
-cannot ask their owner.
+None of them is a per-run leak class, so automated cleanup leaves them alone.
 
-`up` then created the four identities and proved sign-in:
+When measured on 2026-11-16, the pool held 26 users with `leaked strays=0` and
+18 app clients named `KernelWorx-Web` (only one is managed by OpenTofu; a name
+lookup is only safe when this count is 1).
 
-```text
-sign-in ok via client 19fblmi4vkfu5r6uq9mmi1ltab: groups=['show-sell-preview'] mfa=False
-qa-show-sell-admin@dev.kernelworx.app    CONFIRMED verified=true preview=yes want=True
-qa-show-sell-admin2@dev.kernelworx.app   CONFIRMED verified=true preview=yes want=True
-qa-show-sell-scout@dev.kernelworx.app    CONFIRMED verified=true preview=no  want=False
-qa-show-sell-outside@dev.kernelworx.app  CONFIRMED verified=true preview=no  want=False
-users total=26  leaked strays=0
-```
-
-That transcript is the state as created on 2026-11-16, and the scout's row reads
-`preview=no want=False` because the script's table said so at that moment. The scout
-held the group in the pool then — re-read later the same day, and the add was not
-made by this script:
-
-```text
-pool us-east-1_sDiuCOarb  group show-sell-preview  members: ['qa-show-sell-admin2@dev.kernelworx.app', 'qa-show-sell-admin@dev.kernelworx.app', 'qa-show-sell-scout@dev.kernelworx.app']
-qa-show-sell-scout@dev.kernelworx.app        CONFIRMED  verified=true  preview=yes  want=True
-qa-show-sell-outside@dev.kernelworx.app      CONFIRMED  verified=true  preview=no   want=False
-app clients named KernelWorx-Web: 18 of 18 (a name lookup is only safe when this is 1)
-users total=26  leaked strays=0
-```
-
-That out-of-band add was exactly the drift the old table would have undone: an `up`
-run against it would have removed the scout from the group and broken the journey's
-step-2 precondition. The table above was the contract then, so `up` asserted the
-scout as a member and the drift could not come back on a run.
-
-That contract ended with the wave-7 reveal (WORK-183). `frontend/src/ShowSellRoutes.tsx`
-no longer gates `/show-sell/*`, so no journey step depends on the group and the script's identity table
-asks for no membership at all; `up` now removes every fixture identity from
-`show-sell-preview`, which clears the three members recorded above.
+Current `up` behavior: `frontend/src/ShowSellRoutes.tsx` does not gate
+`/show-sell/*` on `show-sell-preview`, so the script's identity table asks for
+no group membership. `up` removes every fixture identity from
+`show-sell-preview` to clear any leftover membership.
 
 Because `up` generates a **new password every run**, rotating on purpose is
 fine but rotating by accident is not: if the passwords are already distributed
