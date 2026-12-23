@@ -35,7 +35,7 @@ from .show_and_sell_sale_models import (
     sale_line_payload,
 )
 from .unit_campaign_models import SCOUT_CAMPAIGN_PK_PREFIX, UNIT_CAMPAIGN_PK_PREFIX
-from .unit_models import MAX_ID_LENGTH, normalize_optional_text, normalize_required_text
+from .unit_models import MAX_CAMPAIGN_ID_LENGTH, MAX_ID_LENGTH, normalize_optional_text, normalize_required_text
 
 FINALIZATION_ENTITY_TYPE = "ShowAndSellFinalization"
 RETURN_LINE_ENTITY_TYPE = "ShowAndSellFinalizationReturnLine"
@@ -366,7 +366,7 @@ def credit_key(show_and_sell_id: str, finalization_id: str, profile_id: str) -> 
 
 def total_key(unit_campaign_id: str, campaign_id: str) -> Dict[str, str]:
     unit = normalize_sale_key_id(unit_campaign_id, UNIT_CAMPAIGN_ID_ATTRIBUTE)
-    campaign = normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE)
+    campaign = normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH)
     return {
         "pk": f"{UNIT_CAMPAIGN_PK_PREFIX}#{unit}#{SCOUT_CAMPAIGN_PK_PREFIX}#{campaign}",
         "sk": SHOW_AND_SELL_TOTAL_SK,
@@ -653,7 +653,7 @@ def build_work_snapshot_row(
         FINALIZATION_ID_ATTRIBUTE: fid,
         SLOT_ID_ATTRIBUTE: normalize_sale_key_id(slot_id, SLOT_ID_ATTRIBUTE),
         PROFILE_ID_ATTRIBUTE: normalize_required_text(profile_id, PROFILE_ID_ATTRIBUTE, MAX_ID_LENGTH),
-        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE),
+        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH),
         ACTUAL_MINUTES_ATTRIBUTE: minutes,
         SOURCE_SIGNUP_VERSION_ATTRIBUTE: version,
     }
@@ -961,7 +961,7 @@ def build_credit_row(
         FINALIZATION_ID_ATTRIBUTE: fid,
         SHOW_AND_SELL_ID_ATTRIBUTE: finalization[SHOW_AND_SELL_ID_ATTRIBUTE],
         UNIT_CAMPAIGN_ID_ATTRIBUTE: finalization[UNIT_CAMPAIGN_ID_ATTRIBUTE],
-        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE),
+        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH),
         PROFILE_ID_ATTRIBUTE: profile,
         ACTUAL_MINUTES_ATTRIBUTE: minutes,
         BASE_AMOUNT_CENTS_ATTRIBUTE: base,
@@ -1009,7 +1009,7 @@ def build_total_row(
     row: Dict[str, Any] = {
         **total_key(str(unit_campaign_id), str(campaign_id)),
         "entityType": TOTAL_ENTITY_TYPE,
-        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE),
+        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH),
         PROFILE_ID_ATTRIBUTE: normalize_required_text(profile_id, PROFILE_ID_ATTRIBUTE, MAX_ID_LENGTH),
         UNIT_CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(unit_campaign_id, UNIT_CAMPAIGN_ID_ATTRIBUTE),
         APPROVED_AMOUNT_CENTS_ATTRIBUTE: normalize_money_cents(approved_amount_cents, APPROVED_AMOUNT_CENTS_ATTRIBUTE),

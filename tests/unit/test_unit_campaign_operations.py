@@ -1318,9 +1318,7 @@ def test_roster_enriches_and_batch_reads_guards_only_for_visible_page(
     visible_campaign_ids = [item["campaignId"] for item in page["items"]]
 
     profile_index_queries = [
-        params
-        for op, params in calls
-        if op == "Query" and params.get("IndexName") == "profileId-index"
+        params for op, params in calls if op == "Query" and params.get("IndexName") == "profileId-index"
     ]
     assert len(profile_index_queries) == 2
 
@@ -1350,13 +1348,9 @@ def test_roster_enriches_and_batch_reads_guards_only_for_visible_page(
     ]
     assert guard_get_items == []
 
-    expected_batch_campaign_ids = {
-        key["campaignId"] for key in campaign_batch_gets[0]["Keys"]
-    }
+    expected_batch_campaign_ids = {key["campaignId"] for key in campaign_batch_gets[0]["Keys"]}
     assert expected_batch_campaign_ids == set(visible_campaign_ids)
-    expected_batch_profile_ids = {
-        key["profileId"] for key in campaign_batch_gets[0]["Keys"]
-    }
+    expected_batch_profile_ids = {key["profileId"] for key in campaign_batch_gets[0]["Keys"]}
     assert expected_batch_profile_ids == set(visible_profile_ids)
     assert {item["guardVersion"] for item in page["items"]} <= {1, 3}
     assert all(item["scoutName"] for item in page["items"])
@@ -1384,3 +1378,26 @@ def test_replayed_campaign_execute_returns_committed_result(
     _set_campaign_catalog(unit_campaigns_table, CREW_529_SPRING, DEFAULT_CATALOG)
     assert _join("Blake", SPRING_CODE, _CAMPAIGN_OF["Blake"], key="uc-j-replay") == sentinel
     assert _remove("Avery", PACK_3149_FALL, _CAMPAIGN_OF["Devon"], 1, 1, key="uc-r-replay") == sentinel
+
+
+def test_join_unit_campaign_accepts_js_minted_179_char_campaign_id(
+    seeded: Dict[str, Any], campaigns_table: Any
+) -> None:
+    profile_uuid = "u" * 36
+    safe_key = "k" * 128
+    long_campaign_id = f"CAMPAIGN#IDEM-{profile_uuid}-{safe_key}"  # 179 chars
+    campaigns_table.put_item(
+        Item={
+            "profileId": _PROFILE_OF["Blake"],
+            "campaignId": long_campaign_id,
+            "campaignName": "Long Key Campaign",
+            "campaignYear": 2026,
+            "catalogId": DEFAULT_CATALOG,
+            "isActive": True,
+        }
+    )
+    result = _join("Blake", FALL_CODE, long_campaign_id, key="join-long-key")
+    assert result["campaignId"] == long_campaign_id
+    assert result["status"] == "ACTIVE"
+    guard = ucm.read_membership_guard(long_campaign_id)
+    assert guard is not None and ucm.guard_active_unit_campaign_id(guard) == PACK_3149_FALL

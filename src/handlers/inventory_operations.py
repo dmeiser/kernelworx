@@ -680,7 +680,9 @@ def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     payload = _require_input(event)
     campaign = _campaign_for_inventory_write(payload, caller_id)
     unit_campaign_id = str(campaign["unitCampaignId"])
-    campaign_id = inventory_models.normalize_inventory_id(payload.get("campaignId"), "campaignId")
+    campaign_id = inventory_models.normalize_inventory_id(
+        payload.get("campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+    )
     profile_id = inventory_models.normalize_inventory_id(payload.get("profileId"), "profileId")
     product_id = inventory_models.normalize_inventory_id(payload.get("productId"), "productId")
     quantity = inventory_models.normalize_quantity(payload.get("quantity"), "quantity", minimum=1)
@@ -808,7 +810,9 @@ def _return_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     payload = _require_input(event)
     campaign = _campaign_for_inventory_write(payload, caller_id)
     unit_campaign_id = str(campaign["unitCampaignId"])
-    campaign_id = inventory_models.normalize_inventory_id(payload.get("campaignId"), "campaignId")
+    campaign_id = inventory_models.normalize_inventory_id(
+        payload.get("campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+    )
     profile_id = inventory_models.normalize_inventory_id(payload.get("profileId"), "profileId")
     items = inventory_models.normalize_return_items(payload.get("items"))
     occurred_at = inventory_models.normalize_moment(payload.get("occurredAt") or utc_now_iso(), "occurredAt")
@@ -1405,7 +1409,9 @@ def _unit_order_payload(order: Mapping[str, Any]) -> Dict[str, Any]:
 def _unit_scout_campaign_orders(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
-    scout_campaign_id = inventory_models.normalize_inventory_id(_query_argument(event, "campaignId"), "campaignId")
+    scout_campaign_id = inventory_models.normalize_inventory_id(
+        _query_argument(event, "campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+    )
     rows = [
         row
         for row in order_fulfillment_models.scout_campaign_order_rows(scout_campaign_id)
@@ -1467,7 +1473,13 @@ def _order_line_filters(event: Dict[str, Any]) -> Dict[str, Any]:
     values: Dict[str, Any] = {}
     for name in ("campaignId", "profileId", "productId"):
         raw = _optional_argument(event, name)
-        values[name] = None if raw is None else inventory_models.normalize_inventory_id(raw, name)
+        values[name] = (
+            None
+            if raw is None
+            else inventory_models.normalize_inventory_id(
+                raw, name, unit_models.MAX_CAMPAIGN_ID_LENGTH if name == "campaignId" else unit_models.MAX_ID_LENGTH
+            )
+        )
     values["fulfilled"] = _optional_boolean(event, "fulfilled")
     values["startAt"], values["endAt"] = inventory_models.normalize_date_range(_optional_argument(event, "dateRange"))
     return values

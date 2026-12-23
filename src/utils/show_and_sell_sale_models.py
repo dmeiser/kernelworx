@@ -168,8 +168,8 @@ def normalize_fulfillment_id(value: Any, field: str = FULFILLMENT_ID_ATTRIBUTE) 
     return normalize_sale_key_id(value, field)
 
 
-def normalize_sale_key_id(value: Any, field: str) -> str:
-    text = normalize_required_text(value, field, MAX_ID_LENGTH)
+def normalize_sale_key_id(value: Any, field: str, max_length: int = MAX_ID_LENGTH) -> str:
+    text = normalize_required_text(value, field, max_length)
     if "#" in text and (text.startswith("#") or text.endswith("#") or "##" in text):
         raise _invalid(field, "must not contain an empty # segment")
     return text
