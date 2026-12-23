@@ -271,7 +271,7 @@ function historicalReadMocks(finalizationId = 'FINAL#1', detailOverrides: Record
     read(LIST_FINALIZATION_RETURN_LINES, { showAndSellId: EVENT_ID, finalizationId, page: PAGE }, connection('showAndSellFinalizationReturnLines', [withFinalization(finalizationId, returnRow)])),
     read(LIST_FINALIZATION_CREDITS, { showAndSellId: EVENT_ID, finalizationId, page: PAGE }, connection('showAndSellFinalizationCredits', creditRows.map((row) => withFinalization(finalizationId, row)))),
     read(GET_SHOW_AND_SELL_FINALIZATION, { showAndSellId: EVENT_ID, finalizationId }, { showAndSellFinalization: detail }),
-    read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', chainRows ?? [summary])),
+    read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100 } }, connection('showAndSellFinalizations', chainRows ?? [summary])),
   ];
 }
 
@@ -461,7 +461,7 @@ describe('ShowSellReportPage', () => {
     const summaries = [versionSummary('FINAL#2', 2, 'FINAL#1'), versionSummary('FINAL#1', 1)];
     const base = liveReadMocks().map((mock) =>
       mock.request.query === LIST_SHOW_AND_SELL_FINALIZATIONS
-        ? read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', summaries))
+        ? read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100 } }, connection('showAndSellFinalizations', summaries))
         : mock,
     );
     renderReport([
@@ -490,7 +490,7 @@ describe('ShowSellReportPage', () => {
     const summaries = [versionSummary('FINAL#2', 2, 'FINAL#1'), versionSummary('FINAL#1', 1)];
     const base = liveReadMocks().map((mock) =>
       mock.request.query === LIST_SHOW_AND_SELL_FINALIZATIONS
-        ? read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', summaries))
+        ? read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100 } }, connection('showAndSellFinalizations', summaries))
         : mock,
     );
     renderReport([
