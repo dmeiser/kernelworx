@@ -38,7 +38,6 @@ import {
   DELETE_PROFILE_INVITE,
   LIST_INVITES_BY_PROFILE,
   LIST_SHARES_BY_PROFILE,
-  LIST_MY_PROFILES,
   REVOKE_SHARE,
   TRANSFER_PROFILE_OWNERSHIP,
 } from '../lib/graphql';
@@ -409,7 +408,7 @@ export const ScoutManagementPage: React.FC = () => {
   });
 
   const [deleteProfile] = useMutation(DELETE_SELLER_PROFILE, {
-    refetchQueries: [{ query: LIST_MY_PROFILES }],
+    refetchQueries: ['ListMyProfiles'],
     awaitRefetchQueries: true,
     onCompleted: () => {
       setDeleteSuccess(true);
@@ -439,7 +438,7 @@ export const ScoutManagementPage: React.FC = () => {
   });
 
   const [transferOwnership] = useMutation(TRANSFER_PROFILE_OWNERSHIP, {
-    refetchQueries: [{ query: GET_PROFILE, variables: { profileId: dbProfileId } }],
+    refetchQueries: [{ query: GET_PROFILE, variables: { profileId: dbProfileId } }, 'ListMyProfiles'],
     onCompleted: () => {
       void navigate('/scouts');
     },

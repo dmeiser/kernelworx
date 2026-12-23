@@ -24,7 +24,7 @@ import { ConnectionRestNotice } from './ConnectionRestNotice';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { formatDate } from '../lib/api-utils';
 import { campaignLabel, scoutLabel } from '../lib/inventory';
-import { UNIT_PAGE_SIZE, newIdempotencyKey, refreshQuery } from '../lib/units';
+import { UNIT_PAGE_SIZE, newIdempotencyKey, notifyScoutCampaignJoinsChanged, refreshQuery } from '../lib/units';
 import type {
   GqlListUnitCampaignRosterQuery,
   GqlMembershipStatus,
@@ -85,6 +85,7 @@ export const UnitRosterPanel: React.FC<UnitRosterPanelProps> = ({ unitCampaignId
           },
         },
       });
+      notifyScoutCampaignJoinsChanged();
     } catch (mutationError) {
       setActionError((mutationError as Error).message || 'That Scout could not be removed.');
     }
