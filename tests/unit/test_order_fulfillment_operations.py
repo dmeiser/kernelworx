@@ -747,6 +747,24 @@ def test_inv_m_07_04_a_second_reversal_of_one_fulfillment_conflicts(
     assert len([row for row in _movement_rows(inventory_table) if row["movementType"] == "REVERSAL"]) == 1
 
 
+def test_second_reversal_with_another_unreversed_fulfillment_reports_already_reversed(
+    world: Dict[str, Any], inventory_table: Any, order_fulfillments_table: Any
+) -> None:
+    _ok(_receipt(quantity=10))
+    first_id = str(_ok(_fulfill(quantity=2, version=0, key="fulfill-first"))["fulfillment"]["fulfillmentId"])
+    _ok(_fulfill(quantity=2, version=1, key="fulfill-second"))
+    _ok(_reverse(fulfillment_id=first_id, version=2, key="reverse-first"))
+
+    refused = assert_is_error(_reverse(fulfillment_id=first_id, version=3, key="reverse-again"), "CONFLICT")
+
+    assert refused["errorCode"] == "CONFLICT"
+    assert refused["message"] == "This fulfillment record has already been reversed."
+    reversals = [row for row in _fulfillment_rows(order_fulfillments_table) if row["recordType"] == "REVERSAL"]
+    assert len(reversals) == 1
+    assert _balance_row(inventory_table)["kernelPhysicalQty"] == 8
+    assert len([row for row in _movement_rows(inventory_table) if row["movementType"] == "REVERSAL"]) == 1
+
+
 def test_inv_m_07_05_a_reversal_record_cannot_itself_be_reversed(
     world: Dict[str, Any], order_fulfillments_table: Any
 ) -> None:
