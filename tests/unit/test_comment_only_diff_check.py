@@ -93,6 +93,15 @@ def test_why_comment_only_diff_needs_label_and_claim_and_says_so() -> None:
     assert "accepted" in justified.message
 
 
+def test_missing_requirements_are_joined_with_and_never_or() -> None:
+    diff = added("src/items.py", ["    # return the list"])
+    verdict = gate.assess(diff, labels=[], body="")
+    assert not verdict.ok
+    assert "To pass: " in verdict.message
+    assert "; and " in verdict.message, "both requirements are missing, so they must be joined with 'and'"
+    assert "; or " not in verdict.message, "'or' tells the author either requirement alone passes"
+
+
 def test_why_comment_with_a_code_line_passes_without_the_label() -> None:
     diff = added("src/x.py", [f"    {WHY_COMMENT}", '    explicit_auth_flows = ["ALLOW_USER_AUTH"]'])
     verdict = gate.assess(diff, labels=[], body="wires the flow")
@@ -214,6 +223,15 @@ def test_script_accepts_a_code_pr_without_the_label(scratch_repo: tuple[Path, st
     result = _run(repo, base, head)
     assert result.returncode == 0
     assert "not comment-only" in result.stdout
+
+
+def test_script_rejection_names_both_requirements_with_and(scratch_repo: tuple[Path, str]) -> None:
+    repo, base = scratch_repo
+    head = _commit_comment(repo, "add a clarifying comment")
+    result = _run(repo, base, head, labels="", body="")
+    assert result.returncode == 1
+    assert "; and " in result.stdout
+    assert "; or " not in result.stdout
 
 
 def test_script_exits_two_without_pr_shas(tmp_path: Path) -> None:

@@ -126,3 +126,15 @@ def test_backfill_survives_an_account_indexed_by_a_concurrent_sign_in(script: Mo
     assert raced == ["ACCOUNT#legacy-anna"]
     assert updated == 1
     assert _emails_resolvable_through_the_index() == ["anna@example.com", "bob@example.com", "cara@example.com"]
+
+
+def test_help_names_the_attribute_and_never_a_stripped_docstring(
+    script: ModuleType, capsys: pytest.CaptureFixture
+) -> None:
+    assert script.__doc__ is None, "ADR-0001 stripped the module docstring"
+    with pytest.raises(SystemExit) as exit:
+        script.main(["--help"])
+    assert exit.value.code == 0
+    text = capsys.readouterr().out
+    assert "emailSearchKey" in text, "the description must name the attribute being indexed"
+    assert "EMAIL" in text, "the description must name the search key"
