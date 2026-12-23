@@ -544,7 +544,11 @@ describe('UnitPaymentMethodsPanel', () => {
     await user.click(await within(dialog).findByTestId('save-qr-file'));
 
     await waitFor(() => expect(saved).toHaveLength(1));
-    expect(fetchSave).toHaveBeenCalledWith(SIGNED_URL);
+    expect(fetchSave).toHaveBeenCalledWith(SIGNED_URL, {
+      credentials: 'omit',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+    });
     expect(saved[0]).toEqual({ download: '8f2a4c1e.png', href: 'blob:kernelworx/qr-file' });
     expect(objectUrl.mock.calls[0][0]).toBeInstanceOf(Blob);
     expect((objectUrl.mock.calls[0][0] as Blob).size).toBe(bytes.length);
@@ -581,6 +585,38 @@ describe('UnitPaymentMethodsPanel', () => {
 
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('The image could not be saved: storage answered 403');
     expect(within(dialog).getByAltText('QR code for Wise')).toBeInTheDocument();
+  });
+
+  it('refuses to download a QR image from a non-HTTPS URL', async () => {
+    const user = userEvent.setup();
+    const fetchSave = vi.fn();
+    vi.stubGlobal('fetch', fetchSave);
+    const insecureUrl = 'http://kernelworx-exports-ue1-dev.s3.amazonaws.com/payment-qr-codes/qr.png';
+
+    renderPanel([
+      listRead([customMethod({ qrCodeS3Key: QR_KEY })]),
+      {
+        request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
+        result: {
+          data: {
+            unitPaymentMethodQrDownloadUrl: {
+              __typename: 'UnitPaymentMethodQrDownload',
+              downloadUrl: insecureUrl,
+              expiresAt: liveExpiresAt(),
+            },
+          },
+        },
+      },
+    ]);
+
+    await user.click(await screen.findByTestId(`view-qr-${WISE}`));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(await within(dialog).findByTestId('save-qr-file'));
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'The image could not be saved: Download URL must use HTTPS.',
+    );
+    expect(fetchSave).not.toHaveBeenCalled();
   });
 
   it('a download the browser refuses still revokes the object URL holding the QR bytes', async () => {
@@ -695,9 +731,46 @@ describe('UnitPaymentMethodsPanel', () => {
     expect(await screen.findByTestId(`view-qr-${WISE}`)).toBeInTheDocument();
     expect(screen.getByTestId(`qr-${WISE}`)).toHaveTextContent('Replace QR');
     expect(fetchPost.mock.calls[0][0]).toBe('https://kernelworx-exports-ue1-dev.s3.amazonaws.com');
-    const form = (fetchPost.mock.calls[0][1] as RequestInit).body as FormData;
+    const init = fetchPost.mock.calls[0][1] as RequestInit;
+    expect(init.credentials).toBe('omit');
+    expect(init.cache).toBe('no-store');
+    expect(init.referrerPolicy).toBe('no-referrer');
+    const form = init.body as FormData;
     expect([...form.keys()].pop()).toBe('file');
     expect(form.get('key')).toBe(QR_KEY);
+  });
+
+  it('refuses a QR upload target with a non-HTTPS URL before calling fetch or confirm', async () => {
+    const user = userEvent.setup();
+    const fetchPost = vi.fn();
+    vi.stubGlobal('fetch', fetchPost);
+    renderPanel([
+      listRead([customMethod({ version: 3 })]),
+      uploadAsk(`{"key":"${QR_KEY}"}`, undefined, 'test-idem-1', 'http://kernelworx-exports-ue1-dev.s3.amazonaws.com'),
+    ]);
+
+    await user.click(await screen.findByTestId(`qr-${WISE}`));
+    await chooseAndUpload(user);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Upload URL must use HTTPS.');
+    expect(fetchPost).not.toHaveBeenCalled();
+  });
+
+  it('refuses a QR upload target with non-string fields before calling fetch or confirm', async () => {
+    const user = userEvent.setup();
+    const fetchPost = vi.fn();
+    vi.stubGlobal('fetch', fetchPost);
+    renderPanel([listRead([customMethod({ version: 3 })]), uploadAsk(`{"key":"${QR_KEY}","bad":123}`)]);
+
+    await user.click(await screen.findByTestId(`qr-${WISE}`));
+    await chooseAndUpload(user);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Upload fields must be a plain object with string values.',
+    );
+    expect(fetchPost).not.toHaveBeenCalled();
   });
 
   it('declares the SHA-256 of the bytes it posts, which is what the confirm step proves', async () => {
@@ -1230,13 +1303,18 @@ describe('UnitPaymentMethodsPanel', () => {
   });
 });
 
-function uploadAsk(fields: unknown, target: unknown = undefined, idempotencyKey = 'test-idem-1') {
+function uploadAsk(
+  fields: unknown,
+  target: unknown = undefined,
+  idempotencyKey = 'test-idem-1',
+  uploadUrl = 'https://kernelworx-exports-ue1-dev.s3.amazonaws.com',
+) {
   const info =
     target === null
       ? null
       : {
           __typename: 'S3UploadInfo',
-          uploadUrl: 'https://kernelworx-exports-ue1-dev.s3.amazonaws.com',
+          uploadUrl,
           fields,
           s3Key: QR_KEY,
         };
