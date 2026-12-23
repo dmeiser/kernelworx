@@ -303,6 +303,7 @@ def test_a_qr_prefix_refuses_a_segment_that_is_not_one_key_segment() -> None:
 
 
 def test_content_type_and_key_extension_agree() -> None:
+    assert not hasattr(qr_objects, "_QR_EXTENSION_BY_CONTENT_TYPE")
     assert qr_extension_for_content_type("image/png") == "png"
     assert qr_extension_for_content_type("  IMAGE/JPEG ") == "jpg"
     assert qr_extension_for_content_type("image/webp") == "webp"

@@ -19,6 +19,7 @@ get_required_env, tables = import_from_utils("dynamodb", "get_required_env", "ta
 AppError, ErrorCode = import_from_utils("errors", "AppError", "ErrorCode")
 ensure_account_id = import_from_utils("ids", "ensure_account_id")
 get_logger = import_from_utils("logging", "get_logger")
+MAX_QR_BYTES, QR_CONTENT_TYPES = import_from_utils("qr_objects", "MAX_QR_BYTES", "QR_CONTENT_TYPES")
 purge_s3_prefix = import_from_utils("s3", "purge_s3_prefix")
 
 
@@ -44,10 +45,6 @@ def _get_s3_client() -> "S3Client":
 RESERVED_NAMES = {"cash", "check"}
 
 MAX_NAME_LENGTH = 50
-
-MAX_QR_FILE_SIZE = 5 * 1024 * 1024
-
-ALLOWED_QR_MIME_TYPES = {"image/png", "image/jpeg", "image/webp"}
 
 QR_CODE_S3_PREFIX = "payment-qr-codes"
 
@@ -358,10 +355,10 @@ def delete_payment_method(account_id: str, name: str) -> None:
 
 
 def validate_qr_file(file_bytes: bytes, content_type: str) -> None:
-    if len(file_bytes) > MAX_QR_FILE_SIZE:
-        raise AppError(ErrorCode.INVALID_INPUT, f"QR code file must be {MAX_QR_FILE_SIZE // (1024 * 1024)}MB or less")
+    if len(file_bytes) > MAX_QR_BYTES:
+        raise AppError(ErrorCode.INVALID_INPUT, f"QR code file must be {MAX_QR_BYTES // (1024 * 1024)}MB or less")
 
-    if content_type not in ALLOWED_QR_MIME_TYPES:
+    if content_type not in QR_CONTENT_TYPES:
         raise AppError(ErrorCode.INVALID_INPUT, "QR code must be PNG, JPG, or WEBP format")
 
 
