@@ -16,6 +16,7 @@
  */
 
 import { gql, type ApolloClient } from '@apollo/client';
+import { isAuthError, isForbiddenError, isNotFoundError } from './api-utils';
 import { abortContext, mapBounded } from './reportLoader';
 import { SharedCampaignAccessRevokedError, type SharedCampaignRow } from './sharedCampaignReportLoader';
 
@@ -40,6 +41,10 @@ export const GET_PROFILE_ACCESS = gql`
 /** The minimum campaign identity a recheck needs to name a revoked owner. */
 export type RecheckCampaign = Pick<SharedCampaignRow, 'campaignId' | 'profileId'>;
 
+function isRevokedAccessError(error: unknown): boolean {
+  return isAuthError(error) || isForbiddenError(error) || isNotFoundError(error);
+}
+
 async function isCampaignReadable(client: ApolloClient, campaignId: string, signal?: AbortSignal): Promise<boolean> {
   const result = await client.query<{ getCampaign: { campaignId: string } | null }>({
     query: GET_CAMPAIGN_ACCESS,
@@ -47,6 +52,7 @@ async function isCampaignReadable(client: ApolloClient, campaignId: string, sign
     fetchPolicy: 'no-cache',
     context: abortContext(signal),
   });
+  if (result.error && !isRevokedAccessError(result.error)) throw result.error;
   return Boolean(result.data?.getCampaign?.campaignId);
 }
 
@@ -62,7 +68,8 @@ export async function assertSharedCampaignsReadable(
   const byId = new Map(campaigns.map((campaign) => [campaign.campaignId, campaign.profileId || campaign.campaignId]));
   const revoked = await mapBounded(
     [...byId.keys()],
-    async (campaignId) => ((await isCampaignReadable(client, campaignId, signal)) ? [] : [byId.get(campaignId) ?? campaignId]),
+    async (campaignId) =>
+      (await isCampaignReadable(client, campaignId, signal)) ? [] : [byId.get(campaignId) ?? campaignId],
     { signal },
   );
   if (revoked.length > 0) throw new SharedCampaignAccessRevokedError([...new Set(revoked)]);
@@ -92,5 +99,6 @@ async function isProfileReadable(client: ApolloClient, profileId: string, signal
     fetchPolicy: 'no-cache',
     context: abortContext(signal),
   });
+  if (result.error && !isRevokedAccessError(result.error)) throw result.error;
   return Boolean(result.data?.getProfile?.profileId);
 }
