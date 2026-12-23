@@ -1,3 +1,4 @@
+import { formatCents } from './api-utils';
 import { createWriteIntent, refreshQuery, type WriteIntent } from './units';
 import type {
   GqlFinalizationBaseAllocationFieldsFragment,
@@ -21,9 +22,7 @@ export function finalizationStateLabel(status: string | null | undefined): strin
 }
 
 export function centsLabel(cents: number): string {
-  const sign = cents < 0 ? '-' : '';
-  const magnitude = Math.abs(Math.trunc(cents));
-  return `${sign}$${Math.floor(magnitude / 100)}.${String(magnitude % 100).padStart(2, '0')}`;
+  return formatCents(cents);
 }
 
 export interface IntegerParse {

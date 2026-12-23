@@ -23,13 +23,7 @@ export const SALE_REASON_MAX_CHARS = 500;
 
 export const SPLIT_PAYMENT_TOOLTIP = 'For split payments, select Other and enter each payment method and amount.';
 
-export function formatCents(cents: number): string {
-  const sign = cents < 0 ? '-' : '';
-  const abs = Math.abs(cents);
-  const dollars = Math.floor(abs / 100);
-  const remainder = abs % 100;
-  return `${sign}$${dollars.toLocaleString('en-US')}.${String(remainder).padStart(2, '0')}`;
-}
+export { formatCents } from './api-utils';
 
 export interface PaymentMethodOption {
   value: string;

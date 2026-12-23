@@ -60,11 +60,14 @@ function cashDraft(overrides: Partial<CashDraft> = {}): CashDraft {
 }
 
 describe('cents labels', () => {
-  it('prints whole cents without floating point', () => {
+  it('prints whole cents with thousands separators', () => {
     expect(centsLabel(0)).toBe('$0.00');
     expect(centsLabel(10001)).toBe('$100.01');
     expect(centsLabel(-1)).toBe('-$0.01');
     expect(centsLabel(3333)).toBe('$33.33');
+    expect(centsLabel(123456)).toBe('$1,234.56');
+    expect(centsLabel(-123456)).toBe('-$1,234.56');
+    expect(centsLabel(123456.9)).toBe('$1,234.56');
   });
 });
 

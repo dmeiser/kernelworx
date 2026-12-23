@@ -330,6 +330,11 @@ export function formatCurrency(amount: number | null | undefined, currency = 'US
   return currencyFormatterFor(currency).format(amount);
 }
 
+export function formatCents(cents: number): string {
+  const truncated = Math.trunc(cents);
+  return formatCurrency(truncated === 0 ? 0 : truncated / 100);
+}
+
 export function formatPhoneNumber(phone: string | undefined): string {
   if (!phone) {
     return '—';
