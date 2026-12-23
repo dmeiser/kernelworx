@@ -141,13 +141,13 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       read(GET_UNIT_CAMPAIGN_CATALOG, { unitCampaignId: CAMPAIGN_ID }, { unitCampaignCatalog: catalogViewFixture() }),
       read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100 } }, connection('unitCampaignRoster', [])),
       // Pass 1: balance v1 (30 physical) before transfer, custody v2 (10 with scout) after transfer.
-      read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: ['PROD#cheese', 'PROD#caramel'], page: PAGE }, connection('inventoryPositions', [balance(1, 30)])),
+      read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: PAGE }, connection('inventoryPositions', [balance(1, 30)])),
       read(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('scoutCustodyBalances', [custody(2, 10)])),
       read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('eventInventoryAllocations', [])),
       read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('weOweObligations', [])),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('unitCampaignOrderLines', [])),
       // Pass 2 verification: balance is now v2 (20 physical).
-      read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: ['PROD#cheese', 'PROD#caramel'], page: PAGE }, connection('inventoryPositions', [balance(2, 20)])),
+      read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: PAGE }, connection('inventoryPositions', [balance(2, 20)])),
       read(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('scoutCustodyBalances', [custody(2, 10)])),
       read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('eventInventoryAllocations', [])),
       read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('weOweObligations', [])),

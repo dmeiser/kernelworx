@@ -69,6 +69,7 @@ function assertScopeKey(rows: readonly RowScope[], key: keyof ReportScope, wante
 export interface VersionSource<T> {
   sourceId: (row: T) => string;
   version: (row: T) => number;
+  include?: (row: T) => boolean;
 }
 
 export function collectVersions<T>(
@@ -78,6 +79,7 @@ export function collectVersions<T>(
 ): Record<string, number> {
   const seen: Record<string, number> = {};
   for (const row of rows) {
+    if (source.include !== undefined && !source.include(row)) continue;
     const id = source.sourceId(row);
     const version = source.version(row);
     assertNoRace(seen, id, version);

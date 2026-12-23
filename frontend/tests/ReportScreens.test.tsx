@@ -146,16 +146,31 @@ function readError(query: unknown, variables: Record<string, unknown>) {
   return { request: { query, variables }, error: new Error('the network went away') };
 }
 
-const CATALOG_PRODUCT_IDS = ['PROD#cheese', 'PROD#caramel'];
+const zeroPosition = (productId: string) => ({
+  __typename: 'InventoryPosition',
+  unitCampaignId: CAMPAIGN_ID,
+  productId,
+  kernelPhysicalQty: 0,
+  soldInPossessionQty: 0,
+  councilOnOrderQty: 0,
+  version: 0,
+  createdAt: null,
+  updatedAt: null,
+  sellableKernelQty: 0,
+  assignedOpenQty: 0,
+  unassignedKernelQty: 0,
+  assignmentOverageQty: 0,
+  withScoutQty: 0,
+  totalUnitOwnedUndeliveredQty: 0,
+});
 
 function inventoryReadMocks(
   overrides: { balances?: unknown[]; balancesCursor?: string | null; orderLine?: unknown[]; productIds?: readonly string[] } = {},
 ) {
   const balances = overrides.balances ?? [balance('PROD#cheese', 30, 4, 3)];
   const balancesNext = overrides.balancesCursor === undefined ? null : overrides.balancesCursor;
-  const productIds = overrides.productIds ?? CATALOG_PRODUCT_IDS;
   const pass = () => [
-    read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds, page: PAGE }, connection('inventoryPositions', balances, balancesNext)),
+    read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: overrides.productIds, page: PAGE }, connection('inventoryPositions', balances, balancesNext)),
     read(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('scoutCustodyBalances', [custody('PROD#cheese', 'PROFILE-devon', 10, 2)])),
     read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('eventInventoryAllocations', [allocation('PROD#cheese', 'SS-1', 8, 2)])),
     read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('weOweObligations', [obligation('OWE-1', 'PROD#cheese', { originalQty: 5, fulfilledQty: 1, cancelledQty: 0, reservedQty: 1 })])),
@@ -209,8 +224,8 @@ describe('InventoryReportPage', () => {
     renderInventory([
       ...contextMocks(),
       ...inventoryReadMocks({ balances: [balances[0]], balancesCursor: 'bal-2' }),
-      read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: CATALOG_PRODUCT_IDS, page: { ...PAGE, cursor: 'bal-2' } }, connection('inventoryPositions', [balances[1]])),
-      read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: CATALOG_PRODUCT_IDS, page: { ...PAGE, cursor: 'bal-2' } }, connection('inventoryPositions', [balances[1]])),
+      read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: { ...PAGE, cursor: 'bal-2' } }, connection('inventoryPositions', [balances[1]])),
+      read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: { ...PAGE, cursor: 'bal-2' } }, connection('inventoryPositions', [balances[1]])),
     ]);
 
     const table = await screen.findByTestId('inventory-table');
@@ -432,79 +447,102 @@ describe('InventoryReportPage', () => {
     expect(screen.getByTestId('report-filters')).toHaveTextContent('product PROD#caramel');
   }, 60000);
 
-  it('chunks catalog productIds into 15-product reads without shifting other report read slots', async () => {
-    const wideProducts = Array.from({ length: 16 }, (_, index) => ({
-      __typename: 'Product',
-      productId: `PROD#p${index}`,
-      productName: `Product ${String(index).padStart(2, '0')}`,
-      description: null,
-      price: 10,
-      sortOrder: index + 1,
-    }));
-    const firstChunk = wideProducts.slice(0, 15).map((product) => product.productId);
-    const secondChunk = wideProducts.slice(15).map((product) => product.productId);
+  it('preserves non-catalog stock balances in all-products mode, including balance-only products', async () => {
     const pass = () => [
       read(
         GET_INVENTORY_POSITIONS,
-        { unitCampaignId: CAMPAIGN_ID, productIds: firstChunk, page: PAGE },
-        connection('inventoryPositions', firstChunk.map((pid, idx) => balance(pid, 1, 0, idx + 1))),
+        { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: PAGE },
+        connection('inventoryPositions', [
+          balance('PROD#cheese', 10, 0, 1),
+          balance('PROD#retired', 7, 3, 2),
+          balance('PROD#retired-only', 5, 2, 4),
+        ]),
       ),
       read(
-        GET_INVENTORY_POSITIONS,
-        { unitCampaignId: CAMPAIGN_ID, productIds: secondChunk, page: PAGE },
-        connection('inventoryPositions', [balance('PROD#p15', 5, 0, 16)]),
+        GET_SCOUT_CUSTODY_BALANCES,
+        { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE },
+        connection('scoutCustodyBalances', [custody('PROD#retired', 'PROFILE-devon', 4, 1)]),
       ),
-      read(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('scoutCustodyBalances', [custody('PROD#p15', 'PROFILE-devon', 2, 1)])),
       read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('eventInventoryAllocations', [])),
       read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('weOweObligations', [])),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('unitCampaignOrderLines', [])),
     ];
-    renderInventory([
-      read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
-      read(GET_UNIT, { unitId: UNIT_ID }, { unit: unitFixture({ unitId: UNIT_ID, councilNeedBasis: 'AFTER_ASSIGNMENTS' }) }),
-      read(GET_UNIT_CAMPAIGN_CATALOG, { unitCampaignId: CAMPAIGN_ID }, { unitCampaignCatalog: catalogViewFixture({ products: wideProducts }) }),
-      read(
-        LIST_UNIT_CAMPAIGN_ROSTER,
-        { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100 } },
-        connection('unitCampaignRoster', [membershipFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID, profileId: 'PROFILE-devon', scoutName: 'Devon Scout' })]),
-      ),
-      ...pass(),
-      ...pass(),
-    ]);
+    renderInventory([...contextMocks(), ...pass(), ...pass()]);
 
     const table = await screen.findByTestId('inventory-table');
-    expect(within(table).getAllByTestId(/^inventory-row-\d+/)).toHaveLength(16);
-    expect(within(table).getByTestId('inventory-total-kernelPhysicalQty')).toHaveTextContent('20');
-    expect(within(table).getByTestId('inventory-cell-productId-15')).toHaveTextContent('PROD#p15');
-    expect(within(table).getByTestId('inventory-cell-kernelPhysicalQty-15')).toHaveTextContent('5');
-    expect(within(table).getByTestId('inventory-total-withScoutQty')).toHaveTextContent('2');
+    expect(within(table).getAllByTestId(/^inventory-row-\d+/)).toHaveLength(3);
+    expect(within(table).getByTestId('inventory-total-kernelPhysicalQty')).toHaveTextContent('22');
+    expect(within(table).getByTestId('inventory-total-councilOnOrderQty')).toHaveTextContent('5');
+    expect(within(table).getByTestId('inventory-total-withScoutQty')).toHaveTextContent('4');
+    expect(table).toHaveTextContent('PROD#retired');
+    expect(table).toHaveTextContent('PROD#retired-only');
     expect(screen.getByTestId('custody-table')).toHaveTextContent('Devon Scout');
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('Assembled from 17 source records:');
   }, 60000);
 
-  it('skips GET_INVENTORY_POSITIONS when the campaign catalog is empty', async () => {
-    const pass = () => [
+  it('excludes synthetic version-0 placeholder balances from rows and source versions', async () => {
+    const allProductsPass = () => [
+      read(
+        GET_INVENTORY_POSITIONS,
+        { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: PAGE },
+        connection('inventoryPositions', [zeroPosition('PROD#cheese'), zeroPosition('PROD#caramel')]),
+      ),
       read(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('scoutCustodyBalances', [])),
       read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('eventInventoryAllocations', [])),
       read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('weOweObligations', [])),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('unitCampaignOrderLines', [])),
     ];
-    renderInventory([
-      read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
-      read(GET_UNIT, { unitId: UNIT_ID }, { unit: unitFixture({ unitId: UNIT_ID, councilNeedBasis: 'AFTER_ASSIGNMENTS' }) }),
-      read(GET_UNIT_CAMPAIGN_CATALOG, { unitCampaignId: CAMPAIGN_ID }, { unitCampaignCatalog: catalogViewFixture({ products: [] }) }),
+    const filteredPass = () => [
       read(
-        LIST_UNIT_CAMPAIGN_ROSTER,
-        { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100 } },
-        connection('unitCampaignRoster', []),
+        GET_INVENTORY_POSITIONS,
+        { unitCampaignId: CAMPAIGN_ID, productIds: ['PROD#caramel'], page: PAGE },
+        connection('inventoryPositions', [zeroPosition('PROD#caramel')]),
       ),
-      ...pass(),
-      ...pass(),
-    ]);
+      read(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('scoutCustodyBalances', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('eventInventoryAllocations', [])),
+      read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('weOweObligations', [])),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('unitCampaignOrderLines', [])),
+    ];
+    renderInventory([...contextMocks(), ...allProductsPass(), ...allProductsPass(), ...filteredPass(), ...filteredPass()]);
 
     const table = await screen.findByTestId('inventory-table');
     expect(within(table).queryAllByTestId(/^inventory-row-\d+/)).toHaveLength(0);
+    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('Assembled from 0 source records');
+    expect(screen.getByTestId('report-source-versions')).not.toHaveTextContent('v0');
     expect(screen.getByTestId('report-csv')).toBeEnabled();
+
+    await chooseOptionByName('Product', 'Caramel', userEvent.setup());
+    const filteredTable = await screen.findByTestId('inventory-table');
+    expect(within(filteredTable).queryAllByTestId(/^inventory-row-\d+/)).toHaveLength(0);
+    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('Assembled from 0 source records');
+    expect(screen.getByTestId('report-source-versions')).not.toHaveTextContent('v0');
+  }, 60000);
+
+  it('omits spurious v0 balance records when a product has custody without a stored balance', async () => {
+    const pass = () => [
+      read(
+        GET_INVENTORY_POSITIONS,
+        { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: PAGE },
+        connection('inventoryPositions', [{ ...zeroPosition('PROD#cheese'), withScoutQty: 3 }]),
+      ),
+      read(
+        GET_SCOUT_CUSTODY_BALANCES,
+        { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE },
+        connection('scoutCustodyBalances', [custody('PROD#cheese', 'PROFILE-devon', 3, 2)]),
+      ),
+      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('eventInventoryAllocations', [])),
+      read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('weOweObligations', [])),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('unitCampaignOrderLines', [])),
+    ];
+    renderInventory([...contextMocks(), ...pass(), ...pass()]);
+
+    const table = await screen.findByTestId('inventory-table');
+    expect(within(table).getAllByTestId(/^inventory-row-\d+/)).toHaveLength(1);
+    expect(within(table).getByTestId('inventory-total-kernelPhysicalQty')).toHaveTextContent('0');
+    expect(within(table).getByTestId('inventory-total-withScoutQty')).toHaveTextContent('3');
+    expect(screen.getByTestId('report-source-versions')).toHaveTextContent(
+      `Assembled from 1 source record: custody:${CAMPAIGN_ID}:PROD#cheese:PROFILE-devon v2`,
+    );
+    expect(screen.getByTestId('report-source-versions')).not.toHaveTextContent('balance:');
   }, 60000);
 });
 
