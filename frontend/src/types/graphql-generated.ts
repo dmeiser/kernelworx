@@ -114,7 +114,7 @@ export type GqlAdjustInventoryInput = {
   unitCampaignId: Scalars['ID']['input'];
 };
 
-/** One Order line in the full administrative projection (§2.5.1): everything the Unit Admin's Seller Report and Order Details screen shows about that line — Order and Campaign identity, the Scout who sold it, the customer contact the Scout recorded, the product as the Order captured it, both quantities, the money in whole cents, the payment the buyer used, the Order's business moment, and the immutable origin scope the sale was taken under. No per-seller or per-campaign total is here: the browser adds those up over every page (DATA-Q-01). */
+/** One Order line in the full administrative projection: everything the Unit Admin's Seller Report and Order Details screen shows about that line — Order and Campaign identity, the Scout who sold it, the customer contact the Scout recorded, the product as the Order captured it, both quantities, the money in whole cents, the payment the buyer used, the Order's business moment, and the immutable origin scope the sale was taken under. No per-seller or per-campaign total is here: the browser adds those up over every page. */
 export type GqlAdminOrderLineFact = {
   __typename?: 'AdminOrderLineFact';
   /** The Scout Campaign the Order was placed under. */
@@ -125,11 +125,11 @@ export type GqlAdminOrderLineFact = {
   customerName: Scalars['String']['output'];
   /** The customer's phone, when the Order carries one. */
   customerPhone?: Maybe<Scalars['String']['output']>;
-  /** Units already fulfilled against this line. A row written before Wave 3 carries none, and is answered as 0. */
+  /** Units already fulfilled against this line. Defaults to 0 when unset. */
   fulfilledQuantity: Scalars['Int']['output'];
-  /** Serialization version for fulfilling and reversing this Order's lines (§5.19). Rows written before Wave 3 carry no value, which reads as 0. */
+  /** Serialization version for fulfilling and reversing this Order's lines. Defaults to 0 when unset. */
   fulfillmentVersion: Scalars['Int']['output'];
-  /** The stable line identity (§5.19). A row written before stable line ids carries none. */
+  /** The stable line identity. Empty when no stable line identity is recorded. */
   lineItemId?: Maybe<Scalars['ID']['output']>;
   /** The Order's business moment. */
   orderDate: Scalars['AWSDateTime']['output'];
@@ -151,9 +151,9 @@ export type GqlAdminOrderLineFact = {
   quantity: Scalars['Int']['output'];
   /** quantity times pricePerUnitCents, in whole cents. */
   subtotalCents: Scalars['Int']['output'];
-  /** The Unit Campaign the sale was taken under, captured immutably at Order creation (API-FIX-05); null for a row written before that capture. */
+  /** The Unit Campaign the sale was taken under, captured immutably at Order creation; null when no origin scope was captured. */
   unitCampaignId?: Maybe<Scalars['ID']['output']>;
-  /** The Unit the sale was taken under, captured immutably at Order creation (API-FIX-05); null for a row written before that capture. */
+  /** The Unit the sale was taken under, captured immutably at Order creation; null when no origin scope was captured. */
   unitId?: Maybe<Scalars['ID']['output']>;
 };
 
@@ -198,7 +198,7 @@ export type GqlAdminUserConnection = {
   users: Array<GqlAdminUser>;
 };
 
-/** One event's reservation of one product's stock (data model §5.11). OPEN counts as assigned against the campaign balance; CANCELLED is an event cancellation and RELEASED is finalization, and both are terminal. */
+/** One event's reservation of one product's stock. OPEN counts as assigned against the campaign balance; CANCELLED is an event cancellation and RELEASED is finalization, and both are terminal. */
 export type GqlAllocationStatus =
   /** Released by a pre-start event cancellation. */
   | 'CANCELLED'
@@ -207,7 +207,7 @@ export type GqlAllocationStatus =
   /** Released by finalization. */
   | 'RELEASED';
 
-/** One product's stock target for one event (checklist §3.2.1). A target, not a delta: the request says how many the event should hold, and the resolver works out what that changes. */
+/** One product's stock target for one event. A target, not a delta: the request says how many the event should hold, and the resolver works out what that changes. */
 export type GqlAllocationTargetInput = {
   /** The catalog product being assigned; it must be a product of this campaign's catalog. */
   productId: Scalars['ID']['input'];
@@ -215,7 +215,7 @@ export type GqlAllocationTargetInput = {
   quantity: Scalars['Int']['input'];
 };
 
-/** A save that was allowed and said: the campaign holds less than its open allocations promise. Reported, never clamped, and never a refusal — a campaign may hold a morning and an afternoon event against the same four units (spec ALLOC-03). */
+/** A save that was allowed and said: the campaign holds less than its open allocations promise. Reported, never clamped, and never a refusal — a campaign may hold a morning and an afternoon event against the same four units. */
 export type GqlAllocationWarning = {
   __typename?: 'AllocationWarning';
   /** What every open allocation of this campaign holds for that product, this write included. */
@@ -232,7 +232,7 @@ export type GqlAllocationWarning = {
   productId: Scalars['ID']['output'];
 };
 
-/** Input for assignShowAndSellInventory. A batch is one atomic save: at most one target per product, no product-wide cap, and the batch is refused before any write when its computed plan could no longer be finalized (§8.10). */
+/** Input for assignShowAndSellInventory. A batch is one atomic save: at most one target per product, no product-wide cap, and the batch is refused before any write when its computed plan could no longer be finalized. */
 export type GqlAssignShowAndSellInventoryInput = {
   /** Idempotency for the mutation. */
   idempotency: GqlIdempotencyInput;
@@ -244,7 +244,7 @@ export type GqlAssignShowAndSellInventoryInput = {
   version: GqlVersionedInput;
 };
 
-/** What one assignment save did: the event's allocations, each product's position, and any over-assignment it is warning about (§6.2). */
+/** What one assignment save did: the event's allocations, each product's position, and any over-assignment it is warning about. */
 export type GqlAssignShowAndSellInventoryPayload = {
   __typename?: 'AssignShowAndSellInventoryPayload';
   /** This event's allocation rows after the write, for the products the event lists. */
@@ -430,7 +430,7 @@ export type GqlConfirmShowAndSellWorkInput = {
   work: Array<GqlConfirmShowAndSellWorkLineInput>;
 };
 
-/** One Scout's confirmed work in one slot (checklist §3.4.3). `actualMinutes = 0` un-confirms; 1 through the slot's duration confirms. */
+/** One Scout's confirmed work in one slot. `actualMinutes = 0` un-confirms; 1 through the slot's duration confirms. */
 export type GqlConfirmShowAndSellWorkLineInput = {
   /** Minutes actually worked; 0 un-confirms the row. */
   actualMinutes: Scalars['Int']['input'];
@@ -463,7 +463,7 @@ export type GqlConfirmUnitPaymentMethodQrUploadInput = {
   version: GqlVersionedInput;
 };
 
-/** Input for correctShowAndSellSale (§4.3.1). The corrected lines are whole quantities, and the whole previous revision is archived before any of them is written. */
+/** Input for correctShowAndSellSale. The corrected lines are whole quantities, and the whole previous revision is archived before any of them is written. */
 export type GqlCorrectShowAndSellSaleInput = {
   buyerEmail?: InputMaybe<Scalars['String']['input']>;
   /** Replaces the buyer name; omit to keep the one on file. Required whenever the corrected sale still owes something. */
@@ -549,9 +549,9 @@ export type GqlCreateOrderInput = {
   customerName: Scalars['String']['input'];
   /** The customer's phone number. */
   customerPhone?: InputMaybe<Scalars['String']['input']>;
-  /** How this order draws on Scout custody. Absent means NONE: an ordinary order that consumes no custody and writes no fulfillment record. CONSUME_SCOUT_CUSTODY is a door-to-door sale, and insufficient custody never blocks it (§10.1). */
+  /** How this order draws on Scout custody. Absent means NONE: an ordinary order that consumes no custody and writes no fulfillment record. CONSUME_SCOUT_CUSTODY is a door-to-door sale, and insufficient custody never blocks it. */
   fulfillmentMode?: InputMaybe<GqlOrderFulfillmentMode>;
-  /** 1-128 character key that makes a retried request one request. Required when fulfillmentMode is CONSUME_SCOUT_CUSTODY, because that is the only mode that moves stock; a NONE order accepts the field and records nothing for it, because it has no stock effect to replay (§10.1). */
+  /** 1-128 character key that makes a retried request one request. Required when fulfillmentMode is CONSUME_SCOUT_CUSTODY, because that is the only mode that moves stock; a NONE order accepts the field and records nothing for it, because it has no stock effect to replay. */
   idempotencyKey?: InputMaybe<Scalars['String']['input']>;
   /** The products and quantities to order; prices are looked up from the campaign's catalog. */
   lineItems: Array<GqlLineItemInput>;
@@ -627,7 +627,7 @@ export type GqlCreateShowAndSellInput = {
   weOweEnabled?: InputMaybe<Scalars['Boolean']['input']>;
 };
 
-/** Input for createShowAndSellSale (§4.2.2). */
+/** Input for createShowAndSellSale. */
 export type GqlCreateShowAndSellSaleInput = {
   buyerEmail?: InputMaybe<Scalars['String']['input']>;
   buyerName?: InputMaybe<Scalars['String']['input']>;
@@ -733,7 +733,7 @@ export type GqlDeactivateUnitPaymentMethodInput = {
   version: GqlVersionedInput;
 };
 
-/** Input for deleteShowAndSellSlot. Allowed only while the slot holds nobody, so a deletion can never silently drop a participant (checklist §3.3.3). */
+/** Input for deleteShowAndSellSlot. Allowed only while the slot holds nobody, so a deletion can never silently drop a participant. */
 export type GqlDeleteShowAndSellSlotInput = {
   /** Idempotency for the mutation. */
   idempotency: GqlIdempotencyInput;
@@ -757,7 +757,7 @@ export type GqlDeleteUnitPaymentMethodQrCodeInput = {
   version: GqlVersionedInput;
 };
 
-/** A page of raw allocation facts for one Unit Campaign (data query §6.2, DATA-Q-03). It carries rows and never a total: assigned, unassigned, and overage totals are the browser's arithmetic, over every page it fetched. */
+/** A page of raw allocation facts for one Unit Campaign. It carries rows and never a total: assigned, unassigned, and overage totals are the browser's arithmetic, over every page it fetched. */
 export type GqlEventInventoryAllocationConnection = {
   __typename?: 'EventInventoryAllocationConnection';
   /** The allocation rows on this page, ordered by product then event. */
@@ -766,14 +766,14 @@ export type GqlEventInventoryAllocationConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** One eligible participant's computed share of the whole-event pool: the confirmed minutes used for this calculation, the round-down base share, the Kernel's draft rounding cents, and their sum. Computed — never approved credit (SPLIT-06). */
+/** One eligible participant's computed share of the whole-event pool: the confirmed minutes used for this calculation, the round-down base share, the Kernel's draft rounding cents, and their sum. Computed — never approved credit. */
 export type GqlFinalizationBaseAllocation = {
   __typename?: 'FinalizationBaseAllocation';
   /** Confirmed minutes across every slot of this event, summed per Scout. */
   actualMinutes: Scalars['Int']['output'];
   /** Base plus draft rounding — the pending amount, approved only by finalization. */
   amountCents: Scalars['Int']['output'];
-  /** The round-down base share of the whole-event pool (SPLIT-10). */
+  /** The round-down base share of the whole-event pool. */
   baseAmountCents: Scalars['Int']['output'];
   /** The Scout Campaign this credit belongs to. */
   campaignId: Scalars['ID']['output'];
@@ -783,7 +783,7 @@ export type GqlFinalizationBaseAllocation = {
   roundingCreditCents: Scalars['Int']['output'];
 };
 
-/** The Kernel's counted cash and the explanations behind it (CASH-01..04). */
+/** The Kernel's counted cash and the explanations behind it. */
 export type GqlFinalizationCashInput = {
   /** Cash physically counted. */
   actualCashCents: Scalars['Int']['input'];
@@ -795,7 +795,7 @@ export type GqlFinalizationCashInput = {
   manualAdjustmentReason?: InputMaybe<Scalars['String']['input']>;
 };
 
-/** Expected cash from the payment snapshots alone: only a snapshot whose methodCode is CASH counts, and no display name or Other note is parsed for cash content (CASH-01). The manual adjustment and the counted amount belong to approval (CASH-02, CASH-03). */
+/** Expected cash from the payment snapshots alone: only a snapshot whose methodCode is CASH counts, and no display name or Other note is parsed for cash content. The manual adjustment and the counted amount belong to approval. */
 export type GqlFinalizationCashPreview = {
   __typename?: 'FinalizationCashPreview';
   /** Sum of active sales whose snapshotted payment method is Cash. */
@@ -807,17 +807,17 @@ export type GqlFinalizationPreview = {
   __typename?: 'FinalizationPreview';
   /** One row per eligible confirmed participant, ordered by profileId. */
   baseAllocations: Array<GqlFinalizationBaseAllocation>;
-  /** Expected cash from the payment snapshots alone (CASH-01). */
+  /** Expected cash from the payment snapshots alone. */
   cashPreview: GqlFinalizationCashPreview;
   /** The event version this picture was computed against; what an approval will condition on. */
   eventVersion: Scalars['Int']['output'];
   /** Why approval would currently be refused, empty when it would not. */
   issues: Array<GqlValidationIssue>;
-  /** Expected return per product this version will settle a count for. A reopened product whose sales outgrew the target the Kernel saved is named in `issues` instead, until the target or the sale is corrected (§5.11). */
+  /** Expected return per product this version will settle a count for. A reopened product whose sales outgrew the target the Kernel saved is named in `issues` instead, until the target or the sale is corrected. */
   returnLines: Array<GqlFinalizationReturnPreviewLine>;
-  /** The cents the round-down left unassigned — before any draft, and the ceiling a rounding draft is bounded by (SPLIT-10, §7.2). */
+  /** The cents the round-down left unassigned — before any draft, and the ceiling a rounding draft is bounded by. */
   unassignedCents: Scalars['Int']['output'];
-  /** One whole-event sales pool from active sales, We Owe totals included (SPLIT-02, SPLIT-05). */
+  /** One whole-event sales pool from active sales, We Owe totals included. */
   wholePoolCents: Scalars['Int']['output'];
 };
 
@@ -836,7 +836,7 @@ export type GqlFinalizationResult = {
   warnings: Array<GqlAllocationWarning>;
 };
 
-/** One product's expected return before approval (FIN-02): what the event holds, what it sold, and what should come back. The Kernel confirms or corrects the actual count at approval; a variance never touches sales, cash, or credit on its own (FIN-04). */
+/** One product's expected return before approval: what the event holds, what it sold, and what should come back. The Kernel confirms or corrects the actual count at approval; a variance never touches sales, cash, or credit on its own. */
 export type GqlFinalizationReturnPreviewLine = {
   __typename?: 'FinalizationReturnPreviewLine';
   /** Quantity the event holds assigned. */
@@ -849,7 +849,7 @@ export type GqlFinalizationReturnPreviewLine = {
   soldQty: Scalars['Int']['output'];
 };
 
-/** One sale frozen as a finalization recorded it (§5.16): the immutable sale, payment and buyer facts the approval saw, reproduced by later reports even after corrections and voids moved the live sale. */
+/** One sale frozen as a finalization recorded it: the immutable sale, payment and buyer facts the approval saw, reproduced by later reports even after corrections and voids moved the live sale. */
 export type GqlFinalizationSaleSnapshot = {
   __typename?: 'FinalizationSaleSnapshot';
   /** Buyer email as recorded. */
@@ -864,7 +864,7 @@ export type GqlFinalizationSaleSnapshot = {
   finalizationId: Scalars['ID']['output'];
   /** The line items with their price and product snapshots. */
   lineItems: Array<GqlShowAndSellSaleLine>;
-  /** The payment snapshot as snapshotted (PAY-06). */
+  /** The payment snapshot as snapshotted. */
   paymentMethodSnapshot: GqlSalePaymentSnapshot;
   /** The sale revision copied. */
   revision: Scalars['Int']['output'];
@@ -883,7 +883,7 @@ export type GqlFinalizationSaleSnapshotConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** One participant's confirmed work for one slot, frozen at approval (§5.16) — minutes as the version saw them, immune to later corrections. */
+/** One participant's confirmed work for one slot, frozen at approval — minutes as the version saw them, immune to later corrections. */
 export type GqlFinalizationWorkSnapshot = {
   __typename?: 'FinalizationWorkSnapshot';
   /** Confirmed minutes copied at approval. */
@@ -929,7 +929,7 @@ export type GqlFulfillIndividualOrderLineInput = {
   expectedFulfillmentVersion: Scalars['Int']['input'];
   /** Idempotency for the mutation. */
   idempotency: GqlIdempotencyInput;
-  /** The stable line identity (§5.19). A pre-Wave-3 line carries no identity, so nothing can name it. */
+  /** The stable line identity. A line without a recorded stable identity cannot be named by id. */
   lineItemId: Scalars['ID']['input'];
   /** The Order whose line is fulfilled. Its own immutable Unit scope decides whose admin may act. */
   orderId: Scalars['ID']['input'];
@@ -946,11 +946,11 @@ export type GqlFulfillIndividualOrderLinePayload = {
   fulfillment: GqlOrderFulfillment;
   /** The product's stock position, present only for a KERNEL_STOCK fulfillment. */
   inventoryPosition?: Maybe<GqlInventoryPosition>;
-  /** The Order after the fulfillment as the allowlisted `UnitOrder` projection (§10.3), with the line's fulfilledQuantity and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields. */
+  /** The Order after the fulfillment as the allowlisted `UnitOrder` projection, with the line's fulfilledQuantity and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields. */
   order: GqlUnitOrder;
 };
 
-/** Input for fulfillWeOwe (§4.4.3). */
+/** Input for fulfillWeOwe. */
 export type GqlFulfillWeOweInput = {
   /** Idempotency for the mutation. */
   idempotency: GqlIdempotencyInput;
@@ -964,7 +964,7 @@ export type GqlFulfillWeOweInput = {
   weOweId: Scalars['ID']['input'];
 };
 
-/** What one fulfillment wrote: the obligation after the write, the append-only record, and the product's position (present only when KERNEL_STOCK moved stock, §7.2). */
+/** What one fulfillment wrote: the obligation after the write, the append-only record, and the product's position (present only when KERNEL_STOCK moved stock). */
 export type GqlFulfillWeOwePayload = {
   __typename?: 'FulfillWeOwePayload';
   /** The append-only record this fulfillment wrote. */
@@ -981,7 +981,7 @@ export type GqlIdempotencyInput = {
   idempotencyKey: Scalars['String']['input'];
 };
 
-/** Append-only audit record of one inventory change (spec §5.8). Never edited: a correction is a new movement linked to the original. */
+/** Append-only audit record of one inventory change. Never edited: a correction is a new movement linked to the original. */
 export type GqlInventoryMovement = {
   __typename?: 'InventoryMovement';
   /** The account that performed the action. */
@@ -1037,7 +1037,7 @@ export type GqlInventoryMovementConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** How one product's stock or custody moved. Closed set (spec §5.8); a movement row is append-only and corrections are new linked movements. */
+/** How one product's stock or custody moved. Closed set; a movement row is append-only and corrections are new linked movements. */
 export type GqlInventoryMovementType =
   /** Manual signed change to the separate Council-on-order balance. */
   | 'COUNCIL_ON_ORDER_ADJUST'
@@ -1076,7 +1076,7 @@ export type GqlInventoryMovementType =
   /** Stock reserved for a We Owe obligation. */
   | 'WE_OWE_RESERVE';
 
-/** One product's stock position: the §5.7 balance row plus the §7 quantities derived from the open event allocations and custody rows. A product with no balance row yet answers as zeros at version 0. */
+/** One product's stock position: the stored balance plus the quantities derived from open event allocations and custody. A product with no balance row yet answers as zeros at version 0. */
 export type GqlInventoryPosition = {
   __typename?: 'InventoryPosition';
   /** Units still owed by open event allocations. */
@@ -1158,9 +1158,9 @@ export type GqlJoinUnitCampaignInput = {
 /** A single product line within an order. */
 export type GqlLineItem = {
   __typename?: 'LineItem';
-  /** How much of this line has been fulfilled, from Kernel stock, Scout custody, or an external Council. It never exceeds quantity; rows written before Wave 3 carry no value, which reads as 0. */
+  /** How much of this line has been fulfilled, from Kernel stock, Scout custody, or an external Council. It never exceeds quantity and defaults to 0 when unset. */
   fulfilledQuantity?: Maybe<Scalars['Int']['output']>;
-  /** Stable identity of this line inside its Order. Wave 3 mints it when the Order is written and never rewrites it, so a fulfillment can name the line it belongs to even after a later edit re-orders the list (§5.19). Rows written before Wave 3 carry none. */
+  /** Stable identity of this line inside its Order. Assigned when the Order is written and never rewritten, so a fulfillment can name the line it belongs to even after a later edit re-orders the list. Empty when the line has no recorded stable identity. */
   lineItemId?: Maybe<Scalars['ID']['output']>;
   /** The product's unit price captured from the catalog at order time. */
   pricePerUnit: Scalars['Float']['output'];
@@ -1176,7 +1176,7 @@ export type GqlLineItem = {
 
 /** Input for a product line within an order; the price is looked up from the catalog. */
 export type GqlLineItemInput = {
-  /** On an update, the `lineItemId` of the stored line this row stands for, so the edit changes that line without re-minting its identity (§5.19). A value that names no stored line is refused. Omitted, the row is matched by product - only sound when at most one line carries that product on both sides; otherwise the row must name its `lineItemId`. A line whose `fulfilledQuantity` is greater than zero may not be omitted, may not change product, and may not be reduced below what it has already fulfilled. Lines with no fulfillment history follow the previous rules unchanged. */
+  /** On an update, the `lineItemId` of the stored line this row stands for, so the edit changes that line without re-minting its identity. A value that names no stored line is refused. Omitted, the row is matched by product - only sound when at most one line carries that product on both sides; otherwise the row must name its `lineItemId`. A line whose `fulfilledQuantity` is greater than zero may not be omitted, may not change product, and may not be reduced below what it has already fulfilled. Lines with no fulfillment history follow the previous rules unchanged. */
   lineItemId?: InputMaybe<Scalars['ID']['input']>;
   /** The ID of the product to order. */
   productId: Scalars['ID']['input'];
@@ -1280,11 +1280,11 @@ export type GqlMutation = {
   deleteShowAndSellSlot: Scalars['Boolean']['output'];
   /** Remove a Unit payment method's QR image and reference. Unit Admin; sale history is unchanged. */
   deleteUnitPaymentMethodQrCode: GqlUnitPaymentMethod;
-  /** Approve an ended event in one atomic write: freeze the sale/work/return inputs, publish Scout credit and scoped totals, release this event's remaining allocation, reconcile returned stock, reduce later open allocations by earlier-event priority, and move the event to FINALIZED with approved/latest pointers. Every return, every leftover cent, the counted cash and its explanations, and the read event version are required; a stale source fails the whole plan. A return line whose variance changes stock is a stock-only adjustment (FIN-03): it carries the required reason and names the movement that moved the stock. The same mutation approves a REOPENED event (§5.3.3): the version the reopen suspended and its Scout credits are superseded, the new version's allocation targets are written from the corrected sale set AND from any allocation target the drafts saved for a product the event already held, and stock and later allocations move by the net difference against that version's return baseline only — never by a second full reallocation. Stock that difference frees includes a We Owe reservation the drafts cancelled, and a later event is served from that larger pool. A positive net difference for a product this Unit has no stock row for creates that row. That same approval writes the We Owe reconciliation the drafts deferred (§5.3.4): corrected, cancelled and closed quantities, the reservation no longer owed released against the corrected remainder, and a supplemental obligation for any added quantity — a fulfilled quantity is never rewritten. Unit Admin for the event's Unit. */
+  /** Approve an ended event in one atomic write: freeze the sale/work/return inputs, publish Scout credit and scoped totals, release this event's remaining allocation, reconcile returned stock, reduce later open allocations by earlier-event priority, and move the event to FINALIZED with approved/latest pointers. Every return, every leftover cent, the counted cash and its explanations, and the read event version are required; a stale source fails the whole plan. A return line whose variance changes stock is a stock-only adjustment: it carries the required reason and names the movement that moved the stock. The same mutation approves a REOPENED event: the version the reopen suspended and its Scout credits are superseded, the new version's allocation targets are written from the corrected sale set AND from any allocation target the drafts saved for a product the event already held, and stock and later allocations move by the net difference against that version's return baseline only — never by a second full reallocation. Stock that difference frees includes a We Owe reservation the drafts cancelled, and a later event is served from that larger pool. A positive net difference for a product this Unit has no stock row for creates that row. That same approval writes the We Owe reconciliation the drafts deferred: corrected, cancelled and closed quantities, the reservation no longer owed released against the corrected remainder, and a supplemental obligation for any added quantity — a fulfilled quantity is never rewritten. Unit Admin for the event's Unit. */
   finalizeShowAndSell: GqlFinalizationResult;
-  /** Fulfill part or all of one individual Order line from Kernel stock or an external Council supply. Unit Admin for the Order's immutable originating Unit. Kernel stock is taken only for KERNEL_STOCK, and never more than the line still owes (§5.19). */
+  /** Fulfill part or all of one individual Order line from Kernel stock or an external Council supply. Unit Admin for the Order's immutable originating Unit. Kernel stock is taken only for KERNEL_STOCK, and never more than the line still owes. */
   fulfillIndividualOrderLine: GqlFulfillIndividualOrderLinePayload;
-  /** Record that part of a We Owe obligation was delivered, from one stock source. `KERNEL_STOCK` may only reach the reserved quantity and moves Kernel physical on hand and sold product in our possession together; `EXTERNAL_COUNCIL` may only reach the uncovered quantity and moves no Unit stock (`OWE-07`). Partial fulfillment is allowed, and the obligation closes only when nothing is owed and nothing is held (`OWE-09`). Unit Admin only. */
+  /** Record that part of a We Owe obligation was delivered, from one stock source. `KERNEL_STOCK` may only reach the reserved quantity and moves Kernel physical on hand and sold product in our possession together; `EXTERNAL_COUNCIL` may only reach the uncovered quantity and moves no Unit stock. Partial fulfillment is allowed, and the obligation closes only when nothing is owed and nothing is held. Unit Admin only. */
   fulfillWeOwe: GqlFulfillWeOwePayload;
   /** Issue unassigned Kernel stock to an ACTIVE Scout on this campaign's roster. Unit Admin for the parent Unit; Kernel stock down, With Scout up, total unit-owned stock unchanged, and no Order, sale, credit, or We Owe effect. */
   issueStockToScout: GqlIssueStockToScoutPayload;
@@ -1300,7 +1300,7 @@ export type GqlMutation = {
   redeemUnitInvite: GqlUnitAccessGrant;
   /** Remove a Scout from a Unit Campaign roster (sets REMOVED). Unit Admin for the parent Unit. */
   removeUnitCampaignMembership: GqlUnitCampaignMembership;
-  /** Reopen a finalized event so it can be corrected and approved again (§5.3.1): suspend the standing version and its Scout credit, subtract that credit from the Unit-Campaign-scoped totals, clear the approved pointer while retaining the latest/history pointer, and move the event to REOPENED with an incremented version. The reason is required and stays on the suspended version forever. No stock, allocation, sale, signup, work, or We Owe row moves — corrections take effect only at re-finalization. Unit Admin for the event's Unit. */
+  /** Reopen a finalized event so it can be corrected and approved again: suspend the standing version and its Scout credit, subtract that credit from the Unit-Campaign-scoped totals, clear the approved pointer while retaining the latest/history pointer, and move the event to REOPENED with an incremented version. The reason is required and stays on the suspended version forever. No stock, allocation, sale, signup, work, or We Owe row moves — corrections take effect only at re-finalization. Unit Admin for the event's Unit. */
   reopenShowAndSell: GqlReopenShowAndSellResult;
   /** Get pre-signed S3 credentials to upload a QR code for one of the caller's payment methods. */
   requestPaymentMethodQRCodeUpload: GqlS3UploadInfo;
@@ -1316,11 +1316,11 @@ export type GqlMutation = {
   revokeUnitAccessGrant: GqlUnit;
   /** Revoke an unused unit invite. Unit Admin for that Unit. */
   revokeUnitInvite: Scalars['Boolean']['output'];
-  /** Set how much of a We Owe obligation Kernel stock is currently held against. Reserving leaves sellable/unassigned stock without moving anything physically (`OWE-04`); the target may be zero, which releases the whole reservation, and it may never exceed what the obligation still owes or what the campaign has unassigned. Unit Admin only. */
+  /** Set how much of a We Owe obligation Kernel stock is currently held against. Reserving leaves sellable/unassigned stock without moving anything physically; the target may be zero, which releases the whole reservation, and it may never exceed what the obligation still owes or what the campaign has unassigned. Unit Admin only. */
   setWeOweReservation: GqlSetWeOweReservationPayload;
   /** Share a profile the caller owns directly with another account by email. Returns the created share. */
   shareProfileDirect: GqlShare;
-  /** Take a Scout's place in one slot of a scheduled event. The whole aggregate commits at once — signup, cross-campaign commitment projection, slot counter, the Scout's commitment guard, and the event version — so the row the next overlap check reads is never behind the signup it should block. Unit Admin of the event's Unit, or Owner/WRITE for that Scout; the Scout must hold ACTIVE membership of the event's Unit Campaign. A duplicate in the slot, a full slot, or a time that overlaps any commitment the Scout already holds — including at another Show & Sell — is refused and writes nothing (SLOT-02, SLOT-04). */
+  /** Take a Scout's place in one slot of a scheduled event. The whole aggregate commits at once — signup, cross-campaign commitment projection, slot counter, the Scout's commitment guard, and the event version — so the row the next overlap check reads is never behind the signup it should block. Unit Admin of the event's Unit, or Owner/WRITE for that Scout; the Scout must hold ACTIVE membership of the event's Unit Campaign. A duplicate in the slot, a full slot, or a time that overlaps any commitment the Scout already holds — including at another Show & Sell — is refused and writes nothing. */
   signupScoutForShowAndSellSlot: GqlParticipantSignup;
   /** Transfer a profile's ownership to an account that already has a share (the caller must be the owner or an admin). Returns the updated profile. */
   transferProfileOwnership: GqlSellerProfile;
@@ -1782,9 +1782,9 @@ export type GqlOrder = {
   customerName: Scalars['String']['output'];
   /** The customer's phone number, if provided. */
   customerPhone?: Maybe<Scalars['String']['output']>;
-  /** Serialization version for fulfillment and reversal of this order's lines (§5.19). Every fulfillment and every reversal increments it, including an external-Council change that touches no inventory version. Rows written before Wave 3 carry no value, which reads as 0. */
+  /** Serialization version for fulfillment and reversal of this order's lines. Every fulfillment and every reversal increments it, including an external-Council change that touches no inventory version. Defaults to 0 when unset. */
   fulfillmentVersion?: Maybe<Scalars['Int']['output']>;
-  /** The fulfillment and reversal history of this order's lines, in the participant-safe projection: no actor account, no inventory movement id, no other administrative audit (§10.2). Paginated so a participant can reach her own whole history herself - no admin-only surface is needed to see what was omitted. A Unit Admin reads the full audit through `orderFulfillments`. */
+  /** The fulfillment and reversal history of this order's lines, in the participant-safe projection: no actor account, no inventory movement id, no other administrative audit. Paginated so a participant can reach her own whole history herself - no admin-only surface is needed to see what was omitted. A Unit Admin reads the full audit through `orderFulfillments`. */
   fulfillments: GqlParticipantOrderFulfillmentConnection;
   /** The ordered products and quantities, with prices captured from the catalog at order time. */
   lineItems: Array<GqlLineItem>;
@@ -1798,13 +1798,13 @@ export type GqlOrder = {
   paymentMethod: Scalars['String']['output'];
   /** The ID of the profile the order belongs to. */
   profileId: Scalars['ID']['output'];
-  /** The order's payment-verification state. Absent on pre-feature rows; the public path always writes NEW. */
+  /** The order's payment-verification state. Absent when payment verification was never recorded; the public path always writes NEW. */
   status?: Maybe<GqlOrderStatus>;
   /** The order's total amount (the sum of the line-item subtotals). */
   totalAmount: Scalars['Float']['output'];
-  /** The Unit Campaign the campaign was joined to when this order was created; null for an independent campaign. Captured immutably at order creation (API-FIX-05). */
+  /** The Unit Campaign the campaign was joined to when this order was created; null for an independent campaign. Captured immutably at order creation. */
   unitCampaignId?: Maybe<Scalars['ID']['output']>;
-  /** The Unit the campaign was joined to when this order was created; null for an independent campaign. Captured immutably at order creation (API-FIX-05). */
+  /** The Unit the campaign was joined to when this order was created; null for an independent campaign. Captured immutably at order creation. */
   unitId?: Maybe<Scalars['ID']['output']>;
   /** When the order was last updated. */
   updatedAt: Scalars['AWSDateTime']['output'];
@@ -1824,7 +1824,7 @@ export type GqlOrderConnection = {
   orders: Array<GqlOrder>;
 };
 
-/** One append-only fulfillment or reversal record for an Order's lines (§5.19). This is the full administrative audit - actor account and inventory movement id included - reachable only through the Unit-Admin `orderFulfillments` query, never through `Order.fulfillments` (§10.2). */
+/** One append-only fulfillment or reversal record for an Order's lines. This is the full administrative audit - actor account and inventory movement id included - reachable only through the Unit-Admin `orderFulfillments` query, never through `Order.fulfillments`. */
 export type GqlOrderFulfillment = {
   __typename?: 'OrderFulfillment';
   /** The account that recorded the fulfillment or reversal. Administrative audit: never on the participant projection. */
@@ -1837,7 +1837,7 @@ export type GqlOrderFulfillment = {
   fulfillmentId: Scalars['ID']['output'];
   /** Inventory movement this record moved stock or custody for; required for KERNEL_STOCK and SCOUT_CUSTODY sources, null for EXTERNAL_COUNCIL. */
   inventoryMovementId?: Maybe<Scalars['ID']['output']>;
-  /** The fulfilled line inside the Order (§5.19). */
+  /** The fulfilled line inside the Order. */
   lineItemId: Scalars['ID']['output'];
   /** The Order this record belongs to. */
   orderId: Scalars['ID']['output'];
@@ -1868,21 +1868,21 @@ export type GqlOrderFulfillmentConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** How a new individual Order draws on Scout custody at creation (§10.1). Absent means NONE, which is every order written before Wave 3. */
+/** How a new individual Order draws on Scout custody at creation. Absent means NONE. */
 export type GqlOrderFulfillmentMode =
-  /** A door-to-door sale: consume min(orderedQty, availableWithScoutQty) per line out of the Scout's custody, never blocking for insufficient custody and never decrementing Kernel stock (§10.2). */
+  /** A door-to-door sale: consume min(orderedQty, availableWithScoutQty) per line out of the Scout's custody, never blocking for insufficient custody and never decrementing Kernel stock. */
   | 'CONSUME_SCOUT_CUSTODY'
   /** An ordinary order: no custody is consumed and no fulfillment record is written. */
   | 'NONE';
 
-/** Direction of an OrderFulfillment record: a fulfillment or its reversal (§5.19). Quantity is always positive; this field carries the direction. */
+/** Direction of an OrderFulfillment record: a fulfillment or its reversal. Quantity is always positive; this field carries the direction. */
 export type GqlOrderFulfillmentRecordType =
   /** Positive fulfillment of an Order line. */
   | 'FULFILL'
   /** Reversal of an earlier fulfillment: restores demand and only the original stock source. */
   | 'REVERSAL';
 
-/** Where the stock consumed by an Order line fulfillment came from (§5.19). */
+/** Where the stock consumed by an Order line fulfillment came from. */
 export type GqlOrderFulfillmentSource =
   /** Council demand consumed without moving Unit stock. */
   | 'EXTERNAL_COUNCIL'
@@ -1915,7 +1915,7 @@ export type GqlPageInput = {
   limit?: InputMaybe<Scalars['Int']['input']>;
 };
 
-/** One commitment as the Scout who holds it sees it: the interval it blocks, the event it belongs to, and the signup version its cancellation conditions on. It carries no actor, no account, and no other Unit's bookkeeping — a cross-Unit commitment list must not disclose which Unit owns the other one (INV-Q-06). Confirmed work minutes are deliberately absent: they belong to the signup, and a Scout reads them on `ParticipantSignup`. */
+/** One commitment as the Scout who holds it sees it: the interval it blocks, the event it belongs to, and the signup version its cancellation conditions on. It carries no actor, no account, and no other Unit's bookkeeping — a cross-Unit commitment list must not disclose which Unit owns the other one. Confirmed work minutes are deliberately absent: they belong to the signup, and a Scout reads them on `ParticipantSignup`. */
 export type GqlParticipantCommitment = {
   __typename?: 'ParticipantCommitment';
   /** The interval's end. */
@@ -1941,7 +1941,7 @@ export type GqlParticipantCommitmentConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** The participant-safe projection of an OrderFulfillment (§10.2): the custody/quantity history of the caller's own Order lines, with no actor account, no inventory movement id, and no other administrative audit. The full audit is served only by the Unit-Admin `orderFulfillments` query. */
+/** The participant-safe projection of an OrderFulfillment: the custody/quantity history of the caller's own Order lines, with no actor account, no inventory movement id, and no other administrative audit. The full audit is served only by the Unit-Admin `orderFulfillments` query. */
 export type GqlParticipantOrderFulfillment = {
   __typename?: 'ParticipantOrderFulfillment';
   /** When the record was written. */
@@ -1962,7 +1962,7 @@ export type GqlParticipantOrderFulfillment = {
   source: GqlOrderFulfillmentSource;
 };
 
-/** A page of one Order's participant-safe fulfillment history (§10.2). Newest records first, each page oldest-first within itself; `pageInfo.endCursor` is null once the history is exhausted, so a participant pages through the whole of it without any administrative surface. */
+/** A page of one Order's participant-safe fulfillment history. Newest records first, each page oldest-first within itself; `pageInfo.endCursor` is null once the history is exhausted, so a participant pages through the whole of it without any administrative surface. */
 export type GqlParticipantOrderFulfillmentConnection = {
   __typename?: 'ParticipantOrderFulfillmentConnection';
   /** The records on this page, oldest first within the page. */
@@ -1971,16 +1971,16 @@ export type GqlParticipantOrderFulfillmentConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** One Order line in the projection the Scout who sold it may read (§2.5.2): the sale's own facts — what was ordered, at what price, how much of it was fulfilled, the Order total and date, and the scope it was taken under. There is deliberately no customer name, phone, address, payment method, actor, or administrative audit field anywhere on this type, and no aggregate summary: a Scout answering "what did I sell" is not handed the buyer's contact detail or the Unit's books (DATA-Q-04, §10.2). */
+/** One Order line in the projection the Scout who sold it may read: the sale's own facts — what was ordered, at what price, how much of it was fulfilled, the Order total and date, and the scope it was taken under. There is deliberately no customer name, phone, address, payment method, actor, or administrative audit field anywhere on this type, and no aggregate summary: a Scout answering "what did I sell" is not handed the buyer's contact detail or the Unit's books. */
 export type GqlParticipantOrderLineFact = {
   __typename?: 'ParticipantOrderLineFact';
   /** The Scout Campaign the Order was placed under. */
   campaignId: Scalars['ID']['output'];
-  /** Units already fulfilled against this line. A row written before Wave 3 carries none, and is answered as 0. */
+  /** Units already fulfilled against this line. Defaults to 0 when unset. */
   fulfilledQuantity: Scalars['Int']['output'];
-  /** Serialization version for fulfilling and reversing this Order's lines (§5.19). Rows written before Wave 3 carry no value, which reads as 0. */
+  /** Serialization version for fulfilling and reversing this Order's lines. Defaults to 0 when unset. */
   fulfillmentVersion: Scalars['Int']['output'];
-  /** The stable line identity (§5.19). A row written before stable line ids carries none. */
+  /** The stable line identity. Empty when no stable line identity is recorded. */
   lineItemId?: Maybe<Scalars['ID']['output']>;
   /** The Order's business moment. */
   orderDate: Scalars['AWSDateTime']['output'];
@@ -2000,9 +2000,9 @@ export type GqlParticipantOrderLineFact = {
   quantity: Scalars['Int']['output'];
   /** quantity times pricePerUnitCents, in whole cents. */
   subtotalCents: Scalars['Int']['output'];
-  /** The Unit Campaign the sale was taken under, captured immutably at Order creation; null for a row written before that capture. */
+  /** The Unit Campaign the sale was taken under, captured immutably at Order creation; null when no origin scope was captured. */
   unitCampaignId?: Maybe<Scalars['ID']['output']>;
-  /** The Unit the sale was taken under, captured immutably at Order creation; null for a row written before that capture. */
+  /** The Unit the sale was taken under, captured immutably at Order creation; null when no origin scope was captured. */
   unitId?: Maybe<Scalars['ID']['output']>;
 };
 
@@ -2015,7 +2015,7 @@ export type GqlParticipantOrderLineFactConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** One Scout's pending credit on an event nothing has approved (§5.4.4). Three facts and the identity they belong to: the pool, the expected cash, the returns, the blockers to approval, and every other Scout's share stay behind the admin preview, so a pending figure on a participant screen cannot be used to reconstruct them. */
+/** One Scout's pending credit on an event nothing has approved. Three facts and the identity they belong to: the pool, the expected cash, the returns, the blockers to approval, and every other Scout's share stay behind the admin preview, so a pending figure on a participant screen cannot be used to reconstruct them. */
 export type GqlParticipantPendingAllocation = {
   __typename?: 'ParticipantPendingAllocation';
   /** The Scout Campaign that would be credited. */
@@ -2041,7 +2041,7 @@ export type GqlParticipantPendingAllocationConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** One Scout's own credit, in the projection a participant may see (§5.4.3): the amount, the minutes it was measured against, whether it still stands, and the event version it was approved against. There is deliberately no finalization identity, actor, cash, return, or buyer field anywhere on this type, and no way to name the version the row came from — answering what a Scout earned does not hand them the Unit's bookkeeping or another Scout's allocation (DATA-Q-04). */
+/** One Scout's own credit, in the projection a participant may see: the amount, the minutes it was measured against, whether it still stands, and the event version it was approved against. There is deliberately no finalization identity, actor, cash, return, or buyer field anywhere on this type, and no way to name the version the row came from — answering what a Scout earned does not hand them the Unit's bookkeeping or another Scout's allocation. */
 export type GqlParticipantSalesCredit = {
   __typename?: 'ParticipantSalesCredit';
   /** Confirmed minutes as the approval used them. */
@@ -2147,7 +2147,7 @@ export type GqlProductQuantityInput = {
   quantity: Scalars['Int']['input'];
 };
 
-/** One product's confirmed physical return at first finalization (FIN-02..04). Every OPEN allocation of the event must be answered; a variance needs a reason because it is a stock-only adjustment. */
+/** One product's confirmed physical return at first finalization. Every OPEN allocation of the event must be answered; a variance needs a reason because it is a stock-only adjustment. */
 export type GqlProductReturnInput = {
   /** The quantity actually handed back (0-1,000,000). */
   actualQty: Scalars['Int']['input'];
@@ -2232,7 +2232,7 @@ export type GqlPublicOrderReceipt = {
   confirmationEmailSent: Scalars['Boolean']['output'];
   /** The order's full ID (ORDER#...#... form), for display and support. */
   orderId: Scalars['ID']['output'];
-  /** The buyer's receipt link as a site-relative path (/r/<campaignId>/<orderSuffix>/<receiptToken>): a resolver has no site origin, so the success screen resolves it against its own origin. The emailed copy is composed absolutely in the email slice. */
+  /** The buyer's receipt link as a site-relative path (/r/<campaignId>/<orderSuffix>/<receiptToken>): a resolver has no site origin, so the success screen resolves it against its own origin. The emailed copy is composed with an absolute origin. */
   receiptUrl?: Maybe<Scalars['String']['output']>;
   /** The order's total amount. */
   totalAmount: Scalars['Float']['output'];
@@ -2316,7 +2316,7 @@ export type GqlQuery = {
   adminListUsers: GqlAdminUserConnection;
   /** Search users by email, name, or accountId (admin only). */
   adminSearchUser: Array<GqlAdminUser>;
-  /** One Unit Campaign's allocation rows, product then event: the interval each was decided on, and allocated/sold/released/remaining quantities with the row's version. Raw facts only — no assigned/unassigned/overage total is computed here, because the browser fetches every page and adds them up itself (DATA-Q-03). Unit Admin for the campaign's Unit. */
+  /** One Unit Campaign's allocation rows, product then event: the interval each was decided on, and allocated/sold/released/remaining quantities with the row's version. Raw facts only — no assigned/unassigned/overage total is computed here, because the browser fetches every page and adds them up itself. Unit Admin for the campaign's Unit. */
   eventInventoryAllocations: GqlEventInventoryAllocationConnection;
   /** Find active shared campaigns that exactly match the given unit and season (unitType, unitNumber, city, state, campaignName, and campaignYear). Inactive shared campaigns are excluded. */
   findSharedCampaigns: Array<GqlSharedCampaign>;
@@ -2360,7 +2360,7 @@ export type GqlQuery = {
   listSharesByProfile: Array<GqlShare>;
   /** The payment methods available to the caller: the caller's stored custom methods plus the built-in "Cash" and "Check" methods, sorted by name. */
   myPaymentMethods: Array<GqlPaymentMethod>;
-  /** One Scout's commitments across every Unit Campaign, soonest first, with no actor or account field. Profile READ/Owner/WRITE for that Scout; a Unit Admin must supply an authorized `unitId` and then sees only that Unit's commitments, so the endpoint is never a window onto another Unit's schedule (INV-Q-06). */
+  /** One Scout's commitments across every Unit Campaign, soonest first, with no actor or account field. Profile READ/Owner/WRITE for that Scout; a Unit Admin must supply an authorized `unitId` and then sees only that Unit's commitments, so the endpoint is never a window onto another Unit's schedule. */
   myScoutCommitments: GqlParticipantCommitmentConnection;
   /** One Scout's own custody in one Unit Campaign. Profile Owner/WRITE/READ for that Scout, or Unit Admin for the parent Unit; never another Scout's rows. */
   myScoutCustody: Array<GqlScoutCustodyBalance>;
@@ -2368,7 +2368,7 @@ export type GqlQuery = {
   myScoutCustodyScopes: Array<GqlScoutCustodyScope>;
   /** The Units on which the caller holds a Unit Admin grant. No cross-Unit data. */
   myUnits: GqlUnitConnection;
-  /** One Order's full fulfillment and reversal audit, oldest first, including who recorded each record and which inventory movement moved the stock. Unit Admin for the Order's immutable originating Unit; a participant reads the audit-free `Order.fulfillments` instead (§10.2). */
+  /** One Order's full fulfillment and reversal audit, oldest first, including who recorded each record and which inventory movement moved the stock. Unit Admin for the Order's immutable originating Unit; a participant reads the audit-free `Order.fulfillments` instead. */
   orderFulfillments: GqlOrderFulfillmentConnection;
   /** The payment methods stored for a profile's owner. The caller must have access to the profile; READ-only callers see the method names but not their QR codes (qrCodeUrl is null). */
   paymentMethodsForProfile: Array<GqlPaymentMethod>;
@@ -2376,11 +2376,11 @@ export type GqlQuery = {
   publicGetOrderOffer: GqlPublicOrderOffer;
   /** Fetch the buyer's receipt for a public order. Served to an API-key caller; the receipt token in the URL is the authorization. An unknown campaign/suffix, an absent or mismatched token, and a token that does not match the order all return the same NOT_FOUND. */
   publicGetOrderReceipt: GqlPublicOrderReceiptLookup;
-  /** This Scout Campaign's own credit in the participant projection: amount, minutes, whether it stands, and the event version it was approved against — with no finalization identity, actor, cash, return, or buyer fact on the surface, and no other Scout's rows for a participant caller. Profile READ/Owner/WRITE for the Scout; a Unit Admin must name the `unitCampaignId` it is reading for and receives only that scope. Credit from two Scout Campaigns stays two answers, and the current approved total for one scope is the scoped total record, never a rollup computed here (§5.18). */
+  /** This Scout Campaign's own credit in the participant projection: amount, minutes, whether it stands, and the event version it was approved against — with no finalization identity, actor, cash, return, or buyer fact on the surface, and no other Scout's rows for a participant caller. Profile READ/Owner/WRITE for the Scout; a Unit Admin must name the `unitCampaignId` it is reading for and receives only that scope. Credit from two Scout Campaigns stays two answers, and the current approved total for one scope is the scoped total record, never a rollup computed here. */
   scoutCampaignCreditAllocations: GqlParticipantSalesCreditConnection;
-  /** One Scout Campaign's Order lines in the participant projection: the sale's own facts, with no customer name, phone, address, payment method, actor, or administrative audit field, and no server-computed summary (DATA-Q-04). Profile READ/Owner/WRITE for the selling Scout answers only their own rows; a Unit Admin must supply an authorized `unitCampaignId` and receives only that scope, so the endpoint is never a window onto another Unit's sales or a buyer's contact detail (AUTH-P). */
+  /** One Scout Campaign's Order lines in the participant projection: the sale's own facts, with no customer name, phone, address, payment method, actor, or administrative audit field, and no server-computed summary. Profile READ/Owner/WRITE for the selling Scout answers only their own rows; a Unit Admin must supply an authorized `unitCampaignId` and receives only that scope, so the endpoint is never a window onto another Unit's sales or a buyer's contact detail. */
   scoutCampaignOrderLines: GqlParticipantOrderLineFactConnection;
-  /** What the visible Scout is owed by events nothing has approved yet: pending amount, the event version it was computed against, and the moment it was computed — nothing else. Computed from the finalization preview on every call and stored nowhere, so approving a version retires the pending rows, reopening brings them back, and the approved credit itself is untouched in the other read (DATA-Q-04A, §5.17). Same scope rules as `scoutCampaignCreditAllocations`; the event's pool, cash, returns, and other Scouts' shares never cross. */
+  /** What the visible Scout is owed by events nothing has approved yet: pending amount, the event version it was computed against, and the moment it was computed — nothing else. Computed from the finalization preview on every call and stored nowhere, so approving a version retires the pending rows, reopening brings them back, and the approved credit itself is untouched in the other read. Same scope rules as `scoutCampaignCreditAllocations`; the event's pool, cash, returns, and other Scouts' shares never cross. */
   scoutCampaignPendingAllocations: GqlParticipantPendingAllocationConnection;
   /** What a Unit Campaign has out with its Scouts, per Scout and in aggregate. Unit Admin for the parent Unit. */
   scoutCustodyBalances: GqlScoutCustodyBalanceConnection;
@@ -2388,23 +2388,23 @@ export type GqlQuery = {
   showAndSell: GqlShowAndSellAdmin;
   /** One finalization version's full record — pool, split, cash reconciliation, status, actor audit, and the version it replaced — or null when that id does not exist on this event. The heavy collections come from the paginated child reads below, so this detail never hides a size limit. Unit Admin for the event's Unit. */
   showAndSellFinalization?: Maybe<GqlShowAndSellFinalization>;
-  /** One version's Scout credit: base share, Kernel rounding cents, total, minutes and the version-derived status — approved, suspended, or superseded exactly as the version stands, never re-derived from live rows. Refused for a finalization id that names nothing. Pagination per PAGE-01; the cursor is scoped to event and version. Unit Admin for the event's Unit. */
+  /** One version's Scout credit: base share, Kernel rounding cents, total, minutes and the version-derived status — approved, suspended, or superseded exactly as the version stands, never re-derived from live rows. Refused for a finalization id that names nothing. The cursor is scoped to event and version. Unit Admin for the event's Unit. */
   showAndSellFinalizationCredits: GqlScoutSalesAllocationConnection;
-  /** The whole pending finalization picture for one event, computed on every call and approved by none of them: one whole-event pool from active sales (a We Owe sale's total is already inside it), EQUAL or TIME_WORKED base shares from eligible confirmed work with the round-down residue reported as unassigned cents, the Kernel's rounding draft riding onto the participant rows, expected returns from the event's open allocations, expected cash classified by the snapshotted method code alone, and the named blockers that would stop approval. Nothing is persisted: no finalization, credit, total, or movement row, and the event version does not move (SPLIT-06, EVT-Q-06-02). A FINALIZED event refuses — its credit is approved and final, and that answer is read from the finalization rows, not recomputed beside them; a cancelled event has no pool to split. Unit Admin for the event's Unit. */
+  /** The whole pending finalization picture for one event, computed on every call and approved by none of them: one whole-event pool from active sales (a We Owe sale's total is already inside it), EQUAL or TIME_WORKED base shares from eligible confirmed work with the round-down residue reported as unassigned cents, the Kernel's rounding draft riding onto the participant rows, expected returns from the event's open allocations, expected cash classified by the snapshotted method code alone, and the named blockers that would stop approval. Nothing is persisted: no finalization, credit, total, or movement row, and the event version does not move. A FINALIZED event refuses — its credit is approved and final, and that answer is read from the finalization rows, not recomputed beside them; a cancelled event has no pool to split. Unit Admin for the event's Unit. */
   showAndSellFinalizationPreview: GqlFinalizationPreview;
-  /** One version's return reconciliation per product: what was assigned, what was expected back, what came back, the variance, the net stock effect, and any linked stock-only adjustment with its reason. Refused for a finalization id that names nothing. Pagination per PAGE-01; the cursor is scoped to event and version. Unit Admin for the event's Unit. */
+  /** One version's return reconciliation per product: what was assigned, what was expected back, what came back, the variance, the net stock effect, and any linked stock-only adjustment with its reason. Refused for a finalization id that names nothing. The cursor is scoped to event and version. Unit Admin for the event's Unit. */
   showAndSellFinalizationReturnLines: GqlReturnReconciliationLineConnection;
-  /** One version's frozen sales: buyer, lines, totals and payment snapshots exactly as the approval recorded them, after later corrections and voids moved the live rows. Refused for a finalization id that names nothing, so an empty page always means "this version held no such row". Pagination per PAGE-01; the cursor is scoped to event and version. Unit Admin for the event's Unit. */
+  /** One version's frozen sales: buyer, lines, totals and payment snapshots exactly as the approval recorded them, after later corrections and voids moved the live rows. Refused for a finalization id that names nothing, so an empty page always means "this version held no such row". The cursor is scoped to event and version. Unit Admin for the event's Unit. */
   showAndSellFinalizationSaleSnapshots: GqlFinalizationSaleSnapshotConnection;
-  /** One version's frozen per-slot work: participant, slot, campaign, confirmed minutes and the signup version copied — the minutes as the approval saw them, immune to later corrections. Refused for a finalization id that names nothing. Pagination per PAGE-01; the cursor is scoped to event and version. Unit Admin for the event's Unit. */
+  /** One version's frozen per-slot work: participant, slot, campaign, confirmed minutes and the signup version copied — the minutes as the approval saw them, immune to later corrections. Refused for a finalization id that names nothing. The cursor is scoped to event and version. Unit Admin for the event's Unit. */
   showAndSellFinalizationWorkSnapshots: GqlFinalizationWorkSnapshotConnection;
-  /** One event's finalization history, oldest version first: every APPROVED, SUSPENDED and SUPERSEDED version with its number, approval time, and the version it replaced. Versions are appended, never replaced, which is what lets a historical report name the version it was assembled from. An event never finalized answers an empty page. Pagination per PAGE-01; the cursor is scoped to the event. Unit Admin for the event's Unit. */
+  /** One event's finalization history, oldest version first: every APPROVED, SUSPENDED and SUPERSEDED version with its number, approval time, and the version it replaced. Versions are appended, never replaced, which is what lets a historical report name the version it was assembled from. An event never finalized answers an empty page. The cursor is scoped to the event. Unit Admin for the event's Unit. */
   showAndSellFinalizations: GqlShowAndSellFinalizationSummaryConnection;
   /** One event's participant view for one Scout: the slots and that Scout's commitments. Profile Owner/WRITE or READ for that Scout, or a Unit Admin for the event's Unit. An unjoined Scout, another Unit's event, or a Scout the caller cannot read returns `NOT_FOUND`, and no administrative field is present. */
   showAndSellOpportunity: GqlShowAndSellOpportunity;
   /** An event's sales, raw and paginated: every buyer, line and payment detail an administrative screen needs, with the sale revision an optimistic-concurrency write conditions on. Unit Admin for the event's Unit; contains buyer/payment snapshots, never a participant projection. */
   showAndSellSales: GqlShowAndSellSaleConnection;
-  /** The authorized facts one browser needs to generate a slot's calendar invite itself: identity, location, IANA timezone, and UTC times. Data only — no server generates, stores, or emails a file, and the READ-only collaborator's read surface stops short of it (CAL-01, AUTH-P-02). Unit Admin, or Profile Owner/WRITE for that exact Scout. */
+  /** The authorized facts one browser needs to generate a slot's calendar invite itself: identity, location, IANA timezone, and UTC times. Data only — no server generates, stores, or emails a file, and the READ-only collaborator's read surface stops short of it. Unit Admin, or Profile Owner/WRITE for that exact Scout. */
   showAndSellSignupCalendarData: GqlCalendarInviteData;
   /** An event's signups with the full actor and confirmation audit: who placed each, who confirmed the work, and the version each cancellation or confirmation conditions on. Unit Admin for the event's Unit. */
   showAndSellSignups: GqlShowAndSellSignupConnection;
@@ -2418,7 +2418,7 @@ export type GqlQuery = {
   unitCampaign?: Maybe<GqlUnitCampaignAdmin>;
   /** The campaign's catalog and product inputs for browser sales sheets. Unit Admin for the parent Unit. */
   unitCampaignCatalog?: Maybe<GqlUnitCampaignCatalog>;
-  /** Every credit row this Unit Campaign's finalizations approved, raw and paginated: finalization, event, Scout, base share, Kernel rounding, total, minutes, status, and the version chain each row belongs to. No seller summary and no per-Scout total is computed here — the browser composes those over exactly these rows, so a report and this screen cannot drift apart by deriving the same number twice (DATA-Q-02). A Scout's not-yet-approved share is never mixed in: pending comes from `showAndSellFinalizationPreview`, never from an approved history (SPLIT-06). Filters are optional and each is part of the cursor scope. Unit Admin for the campaign's Unit. */
+  /** Every credit row this Unit Campaign's finalizations approved, raw and paginated: finalization, event, Scout, base share, Kernel rounding, total, minutes, status, and the version chain each row belongs to. No seller summary and no per-Scout total is computed here — the browser composes those over exactly these rows, so a report and this screen cannot drift apart by deriving the same number twice. A Scout's not-yet-approved share is never mixed in: pending comes from `showAndSellFinalizationPreview`, never from an approved history. Filters are optional and each is part of the cursor scope. Unit Admin for the campaign's Unit. */
   unitCampaignCreditAllocations: GqlScoutSalesAllocationConnection;
   /** The exact catalog and authoritative Unit defaults a caller holding Owner or WRITE on profileId needs to create a Scout Campaign that joins this code. Not a bare-code preview. */
   unitCampaignJoinContext: GqlUnitCampaignJoinContext;
@@ -2426,7 +2426,7 @@ export type GqlQuery = {
   unitCampaignJoinInfo?: Maybe<GqlUnitCampaignJoinPreview>;
   /** The events one Unit Campaign is offering to the caller's own Scouts, soonest first, with the slots, the room left in them, and each Scout's signups. Profile Owner/WRITE or READ for a joined Scout; a Scout removed from the roster keeps visibility of what they already took part in and gains no new opportunity. No stock, sale, buyer, cash, or actor field is on this surface, and a Unit Admin uses `showAndSells` instead. */
   unitCampaignOpportunities: GqlShowAndSellOpportunityConnection;
-  /** Every Order line this Unit Campaign holds, one row per line, newest first, with the customer contact, payment detail, and origin scope the Seller Report and Order Details screens show. Raw facts only — no per-seller, per-Scout, or per-campaign total is computed here, because the browser fetches every page and adds them up itself (DATA-Q-01). Orders another Unit took under the same Scout Campaign are not answered here, and neither is an independent sale that carries no Unit scope. Unit Admin for the campaign's Unit. */
+  /** Every Order line this Unit Campaign holds, one row per line, newest first, with the customer contact, payment detail, and origin scope the Seller Report and Order Details screens show. Raw facts only — no per-seller, per-Scout, or per-campaign total is computed here, because the browser fetches every page and adds them up itself. Orders another Unit took under the same Scout Campaign are not answered here, and neither is an independent sale that carries no Unit scope. Unit Admin for the campaign's Unit. */
   unitCampaignOrderLines: GqlAdminOrderLineFactConnection;
   /** A Unit Campaign's roster, including removed history. Unit Admin for the parent Unit. */
   unitCampaignRoster: GqlUnitCampaignMembershipConnection;
@@ -2440,9 +2440,9 @@ export type GqlQuery = {
   unitPaymentMethods: Array<GqlUnitPaymentMethod>;
   /** The individual Orders one Scout Campaign holds for this Unit Campaign, newest first, in the projection a fulfillment write needs: origin scope, the stable line identity, each line's fulfilled quantity, and the version the next fulfillment conditions on. Unit Admin for the Unit Campaign, which is the Order's immutable origin; Orders another Unit took under the same Scout Campaign are not answered here, and no customer contact detail is. */
   unitScoutCampaignOrders: GqlUnitOrderConnection;
-  /** One We Owe obligation with its full fulfillment history: the quantities each source covered, the inventory movement a kernel fulfillment consumed, and the versions a follow-up write conditions on. `NOT_FOUND` for another Unit's obligation or an unknown id (OWE-Q-01). Unit Admin only (AUTH-U). */
+  /** One We Owe obligation with its full fulfillment history: the quantities each source covered, the inventory movement a kernel fulfillment consumed, and the versions a follow-up write conditions on. `NOT_FOUND` for another Unit's obligation or an unknown id. Unit Admin only. */
   weOweObligation: GqlWeOweObligationDetail;
-  /** One Unit Campaign's We Owe obligations, open obligations first then newest first: filter by event, product, or state. Only OPEN and CLOSED are filterable, because the specification exposes no due date, aging, or assignee concept (OWE-10) — a caller filtering by any of those is asking for a state machine that does not exist. Buyer-name filters match the snapshot the obligation carries, exactly or by prefix. Unit Admin only (AUTH-U, OWE-Q-01). */
+  /** One Unit Campaign's We Owe obligations, open obligations first then newest first: filter by event, product, or state. Only OPEN and CLOSED are filterable, because obligations have no due date, aging, or assignee, so those cannot be filtered on. Buyer-name filters match the snapshot the obligation carries, exactly or by prefix. Unit Admin only. */
   weOweObligations: GqlWeOweObligationConnection;
 };
 
@@ -2914,7 +2914,7 @@ export type GqlReopenShowAndSellInput = {
   version: GqlVersionedInput;
 };
 
-/** The reopened event, the version it suspended, and that version's now-suspended Scout credits. Returned stock, sales, work and obligations are untouched (REOPEN-02). */
+/** The reopened event, the version it suspended, and that version's now-suspended Scout credits. Returned stock, sales, work and obligations are untouched. */
 export type GqlReopenShowAndSellResult = {
   __typename?: 'ReopenShowAndSellResult';
   /** The event as it now stands: REOPENED with its approved pointer cleared and its history pointer retained. */
@@ -2939,7 +2939,7 @@ export type GqlRequestUnitPaymentMethodQrUploadInput = {
   unitId: Scalars['ID']['input'];
 };
 
-/** One product's return reconciliation on a finalization version (§5.16): expected from the assignment and sales, actual as the Kernel confirmed, and the derived variance and net stock effect — with the stock-only adjustment linked whenever the variance changed stock (FIN-03). */
+/** One product's return reconciliation on a finalization version: expected from the assignment and sales, actual as the Kernel confirmed, and the derived variance and net stock effect — with the stock-only adjustment linked whenever the variance changed stock. */
 export type GqlReturnReconciliationLine = {
   __typename?: 'ReturnReconciliationLine';
   /** What actually came back, confirmed at approval. */
@@ -3011,7 +3011,7 @@ export type GqlReverseIndividualOrderFulfillmentPayload = {
   __typename?: 'ReverseIndividualOrderFulfillmentPayload';
   /** The product's stock position, present only when the reversed source was KERNEL_STOCK. */
   inventoryPosition?: Maybe<GqlInventoryPosition>;
-  /** The Order after the reversal as the allowlisted `UnitOrder` projection (§10.3), with the line's fulfilledQuantity back down and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields. */
+  /** The Order after the reversal as the allowlisted `UnitOrder` projection, with the line's fulfilledQuantity back down and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields. */
   order: GqlUnitOrder;
   /** The append-only REVERSAL record this request wrote, linked to the fulfillment it undoes. */
   reversal: GqlOrderFulfillment;
@@ -3066,7 +3066,7 @@ export type GqlS3UploadInfo = {
   uploadUrl: Scalars['String']['output'];
 };
 
-/** How one sale was paid, snapshotted at entry (§5.14). Exactly one method per sale: a split is recorded as Other with an explanation, because two methods on one sale would leave the cash drawer with no single answer. */
+/** How one sale was paid, snapshotted at entry. Exactly one method per sale: a split is recorded as Other with an explanation, because two methods on one sale would leave the cash drawer with no single answer. */
 export type GqlSalePaymentSnapshot = {
   __typename?: 'SalePaymentSnapshot';
   /** The method's display name as this Unit named it at entry; a later rename does not reach this sale. */
@@ -3077,7 +3077,7 @@ export type GqlSalePaymentSnapshot = {
   otherDetails?: Maybe<Scalars['String']['output']>;
 };
 
-/** One Scout's custody of one product in one Unit Campaign: unsold unit-owned stock issued for individual sales. Stock with a Scout is not sellable Kernel stock until it is returned or consumed by a sale; it still counts in total unit-owned stock (spec CUST-01). */
+/** One Scout's custody of one product in one Unit Campaign: unsold unit-owned stock issued for individual sales. Stock with a Scout is not sellable Kernel stock until it is returned or consumed by a sale; it still counts in total unit-owned stock. */
 export type GqlScoutCustodyBalance = {
   __typename?: 'ScoutCustodyBalance';
   /** The Scout Campaign used for this Scout's individual sales. */
@@ -3120,7 +3120,7 @@ export type GqlScoutCustodyScope = {
   unitCampaignId: Scalars['ID']['output'];
 };
 
-/** One Scout's credit under one finalization version (§5.17). The status is the version's: an approved version's credit is APPROVED, and a reopen suspends it as a unit — never a third, torn state. ``amountCents`` is always base plus rounding; the row carries its scope so a report never joins back to the version to know which Unit Campaign owns it. */
+/** One Scout's credit under one finalization version. The status is the version's: an approved version's credit is APPROVED, and a reopen suspends it as a unit — never a third, torn state. ``amountCents`` is always base plus rounding; the row carries its scope so a report never joins back to the version to know which Unit Campaign owns it. */
 export type GqlScoutSalesAllocation = {
   __typename?: 'ScoutSalesAllocation';
   /** Confirmed minutes as the approval copied them. */
@@ -3149,7 +3149,7 @@ export type GqlScoutSalesAllocation = {
   unitCampaignId: Scalars['ID']['output'];
   /** When the credit last moved with its version. */
   updatedAt: Scalars['AWSDateTime']['output'];
-  /** Which approval of this event produced the version: 1, 2, 3 ... (§5.4.2). A credit row names its version by id; the number a report sorts and prints lives on the version itself. */
+  /** Which approval of this event produced the version: 1, 2, 3 ... A credit row names its version by id; the number a report sorts and prints lives on the version itself. */
   versionNumber: Scalars['Int']['output'];
 };
 
@@ -3194,7 +3194,7 @@ export type GqlSellerProfileConnection = {
   profiles: Array<GqlSellerProfile>;
 };
 
-/** Input for setWeOweReservation (§4.4.2). */
+/** Input for setWeOweReservation. */
 export type GqlSetWeOweReservationInput = {
   /** Idempotency for the mutation. */
   idempotency: GqlIdempotencyInput;
@@ -3206,7 +3206,7 @@ export type GqlSetWeOweReservationInput = {
   weOweId: Scalars['ID']['input'];
 };
 
-/** What one reservation write did: the obligation as it stands and the product's stock position (§7.2). */
+/** What one reservation write did: the obligation as it stands and the product's stock position. */
 export type GqlSetWeOweReservationPayload = {
   __typename?: 'SetWeOweReservationPayload';
   /** The product's position after the write: physical stock unchanged, sold-in-possession moved. */
@@ -3412,18 +3412,18 @@ export type GqlShowAndSellAllocation = {
   version: Scalars['Int']['output'];
 };
 
-/** The CASH-03 record as approved: every number derived from the two the Kernel typed, each nonzero difference carrying its explanation (CASH-02, CASH-04). */
+/** The cash reconciliation as approved: every number derived from the two the Kernel typed, each nonzero difference carrying its explanation. */
 export type GqlShowAndSellCashReconciliation = {
   __typename?: 'ShowAndSellCashReconciliation';
   /** The amount counted at the table. */
   actualCashCents: Scalars['Int']['output'];
   /** calculatedExpectedCents plus manualAdjustmentCents. */
   adjustedExpectedCents: Scalars['Int']['output'];
-  /** Expected cash decided by the payment snapshots alone (CASH-01). */
+  /** Expected cash decided by the payment snapshots alone. */
   calculatedExpectedCents: Scalars['Int']['output'];
   /** actualCashCents minus adjustedExpectedCents. */
   discrepancyCents: Scalars['Int']['output'];
-  /** Required exactly when the discrepancy is nonzero (CASH-04). */
+  /** Required exactly when the discrepancy is nonzero. */
   discrepancyExplanation?: Maybe<Scalars['String']['output']>;
   /** The Kernel's signed adjustment to that expectation. */
   manualAdjustmentCents: Scalars['Int']['output'];
@@ -3431,7 +3431,7 @@ export type GqlShowAndSellCashReconciliation = {
   manualAdjustmentReason?: Maybe<Scalars['String']['output']>;
 };
 
-/** One line of a correction: the same three numbers, plus the stable line id when the line already exists. A line that names no id is supplemental, and a line the correction leaves out is voided (§8.6.1). */
+/** One line of a correction: the same three numbers, plus the stable line id when the line already exists. A line that names no id is supplemental, and a line the correction leaves out is voided. */
 export type GqlShowAndSellCorrectionLineInput = {
   /** The line's whole immediate quantity after the correction, never an amount to add. */
   immediateQty: Scalars['Int']['input'];
@@ -3442,7 +3442,7 @@ export type GqlShowAndSellCorrectionLineInput = {
   weOweQty: Scalars['Int']['input'];
 };
 
-/** One finalization version's full record (§5.16). The audit fields answer their questions only once the version reached that state; the collections of rows the version froze come from the child reads, not from here. */
+/** One finalization version's full record. The audit fields answer their questions only once the version reached that state; the collections of rows the version froze come from the child reads, not from here. */
 export type GqlShowAndSellFinalization = {
   __typename?: 'ShowAndSellFinalization';
   /** When it was approved. */
@@ -3499,7 +3499,7 @@ export type GqlShowAndSellFinalizationSummaryConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** One event as a Scout sees it: where and when it runs, whether We Owe is offered, how the pool splits, the slots with room left, and this Scout's own signups. It carries no inventory, sale, buyer, cash, finalization, actor, or tenancy field (API contract SEC-04), and it hands the browser no stock number to do arithmetic against. */
+/** One event as a Scout sees it: where and when it runs, whether We Owe is offered, how the pool splits, the slots with room left, and this Scout's own signups. It carries no inventory, sale, buyer, cash, finalization, actor, or tenancy field, and it hands the browser no stock number to do arithmetic against. */
 export type GqlShowAndSellOpportunity = {
   __typename?: 'ShowAndSellOpportunity';
   /** Optional address. */
@@ -3537,7 +3537,7 @@ export type GqlShowAndSellOpportunityConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** One slot a Scout can choose: when it runs, what it is called, how many places it has, and how many are left. `openCapacity` is computed server-side so the browser cannot do its own arithmetic against a capacity it hopes for (SEC-05). */
+/** One slot a Scout can choose: when it runs, what it is called, how many places it has, and how many are left. `openCapacity` is computed server-side so the browser cannot do its own arithmetic against a capacity it hopes for. */
 export type GqlShowAndSellOpportunitySlot = {
   __typename?: 'ShowAndSellOpportunitySlot';
   /** Maximum active signups (1-100). */
@@ -3554,7 +3554,7 @@ export type GqlShowAndSellOpportunitySlot = {
   startAt: Scalars['AWSDateTime']['output'];
 };
 
-/** One pooled sale of a Show & Sell event, at its current revision (§5.14). Administrative only: buyer contact detail is never part of a participant-safe projection (SEC-04). */
+/** One pooled sale of a Show & Sell event, at its current revision. Administrative only: buyer contact detail is never part of a participant-safe projection. */
 export type GqlShowAndSellSale = {
   __typename?: 'ShowAndSellSale';
   buyerEmail?: Maybe<Scalars['String']['output']>;
@@ -3564,7 +3564,7 @@ export type GqlShowAndSellSale = {
   createdAt?: Maybe<Scalars['AWSDateTime']['output']>;
   /** The account that entered the sale. */
   enteredByAccountId: Scalars['ID']['output'];
-  /** What this sale adds to the cash drawer: its total exactly when `methodCode` is `CASH`, and nothing otherwise — never inferred from a display name or an Other note (AC-31). */
+  /** What this sale adds to the cash drawer: its total exactly when `methodCode` is `CASH`, and nothing otherwise — never inferred from a display name or an Other note. */
   expectedCashCents: Scalars['Int']['output'];
   lineItems: Array<GqlShowAndSellSaleLine>;
   paymentMethodSnapshot: GqlSalePaymentSnapshot;
@@ -3585,7 +3585,7 @@ export type GqlShowAndSellSale = {
   voidedByAccountId?: Maybe<Scalars['ID']['output']>;
 };
 
-/** A page of one event's sales, raw (checklist §4.5.2). */
+/** A page of one event's sales, raw. */
 export type GqlShowAndSellSaleConnection = {
   __typename?: 'ShowAndSellSaleConnection';
   /** The sale rows on this page, by sale time then sale id. */
@@ -3594,7 +3594,7 @@ export type GqlShowAndSellSaleConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** One line of a pooled sale, with the product's identity and price as this campaign's catalog carried them at the moment of the sale (§5.14). A later rename or price change never reaches a sale that already happened. */
+/** One line of a pooled sale, with the product's identity and price as this campaign's catalog carried them at the moment of the sale. A later rename or price change never reaches a sale that already happened. */
 export type GqlShowAndSellSaleLine = {
   __typename?: 'ShowAndSellSaleLine';
   /** Items handed to the buyer at the table; this is the quantity that consumes the event's stock. */
@@ -3613,7 +3613,7 @@ export type GqlShowAndSellSaleLine = {
   weOweQty: Scalars['Int']['output'];
 };
 
-/** One line as entered: the product and how much of it goes now versus on We Owe. Product name, unit price, subtotal and total are computed by the server from this campaign's catalog, so they are not inputs and cannot be offered (§7.1). */
+/** One line as entered: the product and how much of it goes now versus on We Owe. Product name, unit price, subtotal and total are computed by the server from this campaign's catalog, so they are not inputs and cannot be offered. */
 export type GqlShowAndSellSaleLineInput = {
   /** Items handed over at the table (>= 0); this is what consumes the event's stock. */
   immediateQty: Scalars['Int']['input'];
@@ -3623,12 +3623,12 @@ export type GqlShowAndSellSaleLineInput = {
   weOweQty: Scalars['Int']['input'];
 };
 
-/** What one sale write did. Every quantity is read back from the rows the write committed, so the answer is the same one a later read gives (§8.9). */
+/** What one sale write did. Every quantity is read back from the rows the write committed, so the answer is the same one a later read gives. */
 export type GqlShowAndSellSalePayload = {
   __typename?: 'ShowAndSellSalePayload';
   /** The event's allocation rows for the products this sale touched; empty while the event is reopened, where no stock moved. */
   allocations: Array<GqlShowAndSellAllocation>;
-  /** True when the event was reopened and only the draft sale was written: the stock effect belongs to re-finalization (§8.6). */
+  /** True when the event was reopened and only the draft sale was written: the stock effect belongs to re-finalization. */
   draftOnly: Scalars['Boolean']['output'];
   /** The event's version after this write, which is what makes an approved finalization stale. */
   eventVersion: Scalars['Int']['output'];
@@ -3636,7 +3636,7 @@ export type GqlShowAndSellSalePayload = {
   inventoryPositions: Array<GqlInventoryPosition>;
   /** This sale's We Owe obligations after the write, including any an obligation-target correction closed. */
   obligations: Array<GqlWeOweObligation>;
-  /** The whole revision this write replaced, exactly as it stood: the lines, total, buyer fields, payment snapshot and status the correction or void archived, plus who corrected them, when, and why. Null on a create, which had no previous revision — §7.1's correction answer includes the prior revision. */
+  /** The whole revision this write replaced, exactly as it stood: the lines, total, buyer fields, payment snapshot and status the correction or void archived, plus who corrected them, when, and why. Null on a create, which had no previous revision — the prior revision is included on a correction. */
   priorRevision?: Maybe<GqlShowAndSellSaleRevision>;
   /** The sale as this write left it, at its new revision. */
   sale: GqlShowAndSellSale;
@@ -3644,7 +3644,7 @@ export type GqlShowAndSellSalePayload = {
   warnings: Array<GqlAllocationWarning>;
 };
 
-/** One whole previous revision of a sale, kept immutable by the correction that replaced it (§5.14, §8.6.1). It carries the line items, total, buyer fields, payment snapshot and sale time as they stood, plus who corrected them, when, and why. */
+/** One whole previous revision of a sale, kept immutable by the correction that replaced it. It carries the line items, total, buyer fields, payment snapshot and sale time as they stood, plus who corrected them, when, and why. */
 export type GqlShowAndSellSaleRevision = {
   __typename?: 'ShowAndSellSaleRevision';
   buyerEmail?: Maybe<Scalars['String']['output']>;
@@ -3666,7 +3666,7 @@ export type GqlShowAndSellSaleRevision = {
   totalCents: Scalars['Int']['output'];
 };
 
-/** One Scout's signup for one slot, with its audit trail (data model §5.13). The actor fields are why this type is administrative: a Scout sees `ParticipantSignup` instead. */
+/** One Scout's signup for one slot, with its audit trail. The actor fields are why this type is administrative: a Scout sees `ParticipantSignup` instead. */
 export type GqlShowAndSellSignup = {
   __typename?: 'ShowAndSellSignup';
   /** Confirmed work minutes; 0 until a Kernel confirms the work, and setting it back to 0 un-confirms it. */
@@ -3697,7 +3697,7 @@ export type GqlShowAndSellSignup = {
   version: Scalars['Int']['output'];
 };
 
-/** A page of an event's signups with their work and audit (checklist §3.4.4). */
+/** A page of an event's signups with their work and audit. */
 export type GqlShowAndSellSignupConnection = {
   __typename?: 'ShowAndSellSignupConnection';
   /** The signup rows on this page, by slot then Scout. */
@@ -3706,7 +3706,7 @@ export type GqlShowAndSellSignupConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** One working slot of an event (data model §5.12): an arbitrary interval inside the event's immutable interval, a capacity, and the counter every signup write maintains transactionally. */
+/** One working slot of an event: an arbitrary interval inside the event's immutable interval, a capacity, and the counter every signup write maintains transactionally. */
 export type GqlShowAndSellSlot = {
   __typename?: 'ShowAndSellSlot';
   /** Active signups now holding a place in this slot. */
@@ -3731,7 +3731,7 @@ export type GqlShowAndSellSlot = {
   version: Scalars['Int']['output'];
 };
 
-/** Where a Show & Sell event stands: the three calendar states read from the immutable interval, and the three a workflow records (data model §9.1). There is no rescheduled state, and an ended event is not a finalized one (spec SSE-04). */
+/** Where a Show & Sell event stands: the three calendar states read from the immutable interval, and the three a workflow records. There is no rescheduled state, and an ended event is not a finalized one. */
 export type GqlShowAndSellStatus =
   /** Between startAt and endAt. */
   | 'ACTIVE'
@@ -3746,7 +3746,7 @@ export type GqlShowAndSellStatus =
   /** Before its startAt; cancellable by a Unit Admin. */
   | 'SCHEDULED';
 
-/** The pending work picture after a confirmation batch, computed and never approved: the minutes Kernels have confirmed and the minimum finalization write set that picture implies (§8.10). Approving credit is finalization's job, not this read's. */
+/** The pending work picture after a confirmation batch, computed and never approved: the minutes Kernels have confirmed and the minimum finalization write set that picture implies. Approving credit is finalization's job, not this read's. */
 export type GqlShowAndSellWorkPreview = {
   __typename?: 'ShowAndSellWorkPreview';
   /** Distinct Scouts behind those rows. */
@@ -3761,7 +3761,7 @@ export type GqlShowAndSellWorkPreview = {
   totalConfirmedMinutes: Scalars['Int']['output'];
 };
 
-/** Input for signupScoutForShowAndSellSlot. The Scout's identity arrives as the pair the roster keys on — the joined Scout Campaign and the SellerProfile — and both are consistency checks against the roster row, never the basis of access (§3.1 SEC-01). */
+/** Input for signupScoutForShowAndSellSlot. The Scout's identity arrives as the pair the roster keys on — the joined Scout Campaign and the SellerProfile — and both are consistency checks against the roster row, never the basis of access. */
 export type GqlSignupShowAndSellSlotInput = {
   /** The Scout Campaign whose roster membership carries the signup; it must be the Campaign joined to the event's Unit Campaign. */
   campaignId: Scalars['ID']['input'];
@@ -3775,7 +3775,7 @@ export type GqlSignupShowAndSellSlotInput = {
   slotId: Scalars['ID']['input'];
 };
 
-/** A Scout's signup for one slot: ACTIVE holds a place and counts against capacity, CANCELLED is history that is never deleted (data model §9.3, spec SSE-05). */
+/** A Scout's signup for one slot: ACTIVE holds a place and counts against capacity, CANCELLED is history that is never deleted. */
 export type GqlSignupStatus =
   /** Holding a place in the slot. */
   | 'ACTIVE'
@@ -3946,13 +3946,7 @@ export type GqlUnitCampaignMembership = {
   campaignId: Scalars['ID']['output'];
   /** The joined Scout Campaign's display name, read at read time; empty when its row cannot be read. */
   campaignName: Scalars['String']['output'];
-  /**
-   * The Scout Campaign's membership-guard version that `removeUnitCampaignMembership`
-   * must match. Returned here because removal moves two rows and both versions come
-   * from the caller: a roster row the admin can act on answers its guard version, so
-   * the client is never asked to supply a number no query gave it. Null on a REMOVED
-   * row — its slot is already free and no removal starts from that row.
-   */
+  /** The Scout Campaign's membership-guard version that `removeUnitCampaignMembership` must match. Returned here because removal moves two rows and both versions come from the caller: a roster row the admin can act on answers its guard version, so the client is never asked to supply a number no query gave it. Null on a REMOVED row — its slot is already free and no removal starts from that row. */
   guardVersion?: Maybe<Scalars['Int']['output']>;
   /** When the Scout joined. */
   joinedAt: Scalars['AWSDateTime']['output'];
@@ -3964,19 +3958,9 @@ export type GqlUnitCampaignMembership = {
   removedAt?: Maybe<Scalars['AWSDateTime']['output']>;
   /** The Unit Admin who removed the Scout, or null when not removed. */
   removedByAccountId?: Maybe<Scalars['ID']['output']>;
-  /**
-   * The catalog the joined Scout Campaign sells from, or null when its row cannot be read. An
-   * individual Order is priced in this catalog while this Unit Campaign's stock is keyed to
-   * this campaign's own catalog, and product identity is catalog-scoped (`UNIT-06`, `CYCLE-01`),
-   * so a door-to-door sale that consumes this campaign's stock is only possible when the two
-   * catalogs are the same one.
-   */
+  /** The catalog the joined Scout Campaign sells from, or null when its row cannot be read. An individual Order is priced in this catalog while this Unit Campaign's stock is keyed to this campaign's own catalog, and product identity is catalog-scoped, so a door-to-door sale that consumes this campaign's stock is only possible when the two catalogs are the same one. */
   scoutCampaignCatalogId?: Maybe<Scalars['ID']['output']>;
-  /**
-   * The Scout's display name, read from the profile row at read time. A roster is acted on by
-   * a person, so an id alone cannot tell two Scouts apart; the empty string means the profile
-   * row cannot be read, which is when the caller shows the id it already has.
-   */
+  /** The Scout's display name, read from the profile row at read time. A roster is acted on by a person, so an id alone cannot tell two Scouts apart; the empty string means the profile row cannot be read, which is when the caller shows the id it already has. */
   scoutName: Scalars['String']['output'];
   /** ACTIVE allows new signups; REMOVED blocks them. */
   status: GqlMembershipStatus;
@@ -4030,14 +4014,14 @@ export type GqlUnitInviteConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** One individual Order in the projection a Unit Admin fulfills (§2.4, §5.19): the Order, the immutable Unit scope it was taken under, and each line's stable identity with its fulfilled quantity. Deliberately not the legacy `Order` shape - customer contact details are not part of administering stock, and this projection carries none of them. */
+/** One individual Order in the projection a Unit Admin fulfills: the Order, the immutable Unit scope it was taken under, and each line's stable identity with its fulfilled quantity. Deliberately not the legacy `Order` shape - customer contact details are not part of administering stock, and this projection carries none of them. */
 export type GqlUnitOrder = {
   __typename?: 'UnitOrder';
   /** The Scout Campaign the Order was placed under. */
   campaignId: Scalars['ID']['output'];
   /** The customer name the Scout recorded on the Order. */
   customerName: Scalars['String']['output'];
-  /** Serialization version for fulfilling and reversing this Order's lines (§5.19). Rows written before Wave 3 carry no value, which reads as 0. */
+  /** Serialization version for fulfilling and reversing this Order's lines. Defaults to 0 when unset. */
   fulfillmentVersion?: Maybe<Scalars['Int']['output']>;
   /** The Order's lines, each with the identity a fulfillment names. */
   lineItems: Array<GqlUnitOrderLine>;
@@ -4049,7 +4033,7 @@ export type GqlUnitOrder = {
   profileId: Scalars['ID']['output'];
   /** The Unit Campaign that is this Order's immutable origin. */
   unitCampaignId: Scalars['ID']['output'];
-  /** The Unit that owns the stock: the origin captured at sale time (API-FIX-05). */
+  /** The Unit that owns the stock: the origin captured at sale time. */
   unitId: Scalars['ID']['output'];
 };
 
@@ -4065,9 +4049,9 @@ export type GqlUnitOrderConnection = {
 /** One line of a Unit-scope Order: what was ordered, the stable id a fulfillment names, and how much of it is already fulfilled. */
 export type GqlUnitOrderLine = {
   __typename?: 'UnitOrderLine';
-  /** Units already fulfilled on this line. A row written before Wave 3 carries none, and is answered as 0. */
+  /** Units already fulfilled on this line. Defaults to 0 when unset. */
   fulfilledQuantity: Scalars['Int']['output'];
-  /** The stable line identity (§5.19). A row written before stable line ids carries none, and such a line cannot be fulfilled by name. */
+  /** The stable line identity. Absent when no stable line identity is recorded; such a line cannot be fulfilled by name. */
   lineItemId?: Maybe<Scalars['ID']['output']>;
   /** The product this line names. */
   productId: Scalars['ID']['output'];
@@ -4302,7 +4286,7 @@ export type GqlUpdateUnitPaymentMethodInput = {
   version: GqlVersionedInput;
 };
 
-/** Input for upsertShowAndSellSlot. A create names no slot and no slot version; an edit names both. Slot writes are allowed only while the event is scheduled (checklist §3.3.2). */
+/** Input for upsertShowAndSellSlot. A create names no slot and no slot version; an edit names both. Slot writes are allowed only while the event is scheduled. */
 export type GqlUpsertShowAndSellSlotInput = {
   /** Maximum active signups for this slot (1-100); never below the signups the slot already holds. */
   capacity: Scalars['Int']['input'];
@@ -4345,7 +4329,7 @@ export type GqlVersionedInput = {
   expectedVersion: Scalars['Int']['input'];
 };
 
-/** Input for voidShowAndSellSale (§4.3.2). A void is whole-sale only: correcting one line is a correction, and a voided sale is history that a new sale replaces. */
+/** Input for voidShowAndSellSale. A void is whole-sale only: correcting one line is a correction, and a voided sale is history that a new sale replaces. */
 export type GqlVoidShowAndSellSaleInput = {
   /** Idempotency for the mutation. */
   idempotency: GqlIdempotencyInput;
@@ -4361,14 +4345,14 @@ export type GqlVoidShowAndSellSaleInput = {
   version: GqlVersionedInput;
 };
 
-/** Why a We Owe obligation closed (§5.15): an audit detail on a CLOSED row, never a report-status category. */
+/** Why a We Owe obligation closed: an audit detail on a CLOSED row, never a report-status category. */
 export type GqlWeOweCloseReason =
   /** A sale correction or void took the remaining quantity back. */
   | 'CANCELLED'
   /** The buyer received the whole owed quantity. */
   | 'FULFILLED';
 
-/** Append-only audit record of one We Owe fulfillment (§5.15). Never edited: a mistake is corrected by a later fulfillment, never by rewriting this one. The record carries no obligation-state field — the obligation row is the aggregate it belongs to. */
+/** Append-only audit record of one We Owe fulfillment. Never edited: a mistake is corrected by a later fulfillment, never by rewriting this one. The record carries no obligation-state field — the obligation row is the aggregate it belongs to. */
 export type GqlWeOweFulfillment = {
   __typename?: 'WeOweFulfillment';
   /** The Unit Admin who recorded the fulfillment. */
@@ -4377,7 +4361,7 @@ export type GqlWeOweFulfillment = {
   createdAt: Scalars['AWSDateTime']['output'];
   /** The fulfillment's stable identity, minted by the server at write time. */
   fulfillmentId: Scalars['ID']['output'];
-  /** The inventory movement that moved the stock, required for KERNEL_STOCK and absent for EXTERNAL_COUNCIL — the same pairing the data model requires (§5.15). */
+  /** The inventory movement that moved the stock, required for KERNEL_STOCK and absent for EXTERNAL_COUNCIL — matching the stock source. */
   inventoryMovementId?: Maybe<Scalars['ID']['output']>;
   /** The quantity fulfilled; positive on every record, never negative. */
   quantity: Scalars['Int']['output'];
@@ -4387,14 +4371,14 @@ export type GqlWeOweFulfillment = {
   weOweId: Scalars['ID']['output'];
 };
 
-/** Which stock source a We Owe fulfillment draws on. KERNEL_STOCK moves physical stock and sold-in-possession together; EXTERNAL_COUNCIL closes the supplied quantity and changes no Unit stock (§5.15, §10). */
+/** Which stock source a We Owe fulfillment draws on. KERNEL_STOCK moves physical stock and sold-in-possession together; EXTERNAL_COUNCIL closes the supplied quantity and changes no Unit stock. */
 export type GqlWeOweFulfillmentSource =
   /** Stock a Council supplied without moving any Unit stock. */
   | 'EXTERNAL_COUNCIL'
   /** Physical stock the Unit holds against the obligation (reserved). */
   | 'KERNEL_STOCK';
 
-/** One We Owe obligation a sale created (§5.15). The buyer is a name, not an Account: nothing here identifies or contacts a user of the system, and there is deliberately no due date, assignee, or aging field — a Unit prioritizes what it owes by looking at the list. */
+/** One We Owe obligation a sale created. The buyer is a name, not an Account: nothing here identifies or contacts a user of the system, and there is deliberately no due date, assignee, or aging field — a Unit prioritizes what it owes by looking at the list. */
 export type GqlWeOweObligation = {
   __typename?: 'WeOweObligation';
   buyerName: Scalars['String']['output'];
@@ -4429,7 +4413,7 @@ export type GqlWeOweObligation = {
   weOweId: Scalars['ID']['output'];
 };
 
-/** A page of We Owe obligations (§7.2). No due date, no aging, no assignee — the Unit prioritizes by looking at the list. */
+/** A page of We Owe obligations. No due date, no aging, no assignee — the Unit prioritizes by looking at the list. */
 export type GqlWeOweObligationConnection = {
   __typename?: 'WeOweObligationConnection';
   /** The obligations on this page: open obligations first, then newest first within each state. */
@@ -4438,7 +4422,7 @@ export type GqlWeOweObligationConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** The direct We Owe read: one obligation and its full append-only fulfillment history, oldest first (§7.2). */
+/** The direct We Owe read: one obligation and its full append-only fulfillment history, oldest first. */
 export type GqlWeOweObligationDetail = {
   __typename?: 'WeOweObligationDetail';
   /** Every fulfillment this obligation has ever had, oldest first. */
@@ -4447,7 +4431,7 @@ export type GqlWeOweObligationDetail = {
   obligation: GqlWeOweObligation;
 };
 
-/** The two report states a We Owe obligation has (data model §4 vocabulary, OWE-06). There is no third state: a reason an obligation closed is audit detail on the CLOSED row, never another category a report has to bucket. */
+/** The two report states a We Owe obligation has. There is no third state: a reason an obligation closed is audit detail on the CLOSED row, never another category a report has to bucket. */
 export type GqlWeOweStatus =
   /** Nothing is owed and nothing is reserved. */
   | 'CLOSED'
