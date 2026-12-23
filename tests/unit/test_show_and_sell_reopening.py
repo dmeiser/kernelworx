@@ -2775,7 +2775,27 @@ def test_re_finalization_reads_event_we_owe_rows_once_across_multiple_sales(
         we_owe_calls += 1
         return real_we_owe_rows(event_id)
 
+    from src.utils.dynamodb import tables
+
     monkeypatch.setattr(ssm, "event_we_owe_rows", _counting_we_owe_rows)
+    monkeypatch.setattr(sm, "event_we_owe_rows", _counting_we_owe_rows)
+    monkeypatch.setattr(
+        sm,
+        "sale_obligations",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unexpected per-sale obligation lookup")),
+    )
+    we_owe_queries = 0
+    table = tables.show_and_sells
+    real_query = table.query
+
+    def _counting_query(**kwargs: Any) -> Dict[str, Any]:
+        nonlocal we_owe_queries
+        values = kwargs.get("ExpressionAttributeValues") or {}
+        if str(values.get(":prefix") or "") == f"{ssm.WE_OWE_SK_PREFIX}#":
+            we_owe_queries += 1
+        return real_query(**kwargs)
+
+    monkeypatch.setattr(table, "query", _counting_query)
     _ok(
         _finalize(
             world,
@@ -2785,6 +2805,6 @@ def test_re_finalization_reads_event_we_owe_rows_once_across_multiple_sales(
             key="approve-we-owe-once",
         )
     )
-    # Re-finalization reads event_we_owe_rows once (plus the post-commit sale/event budget preview reads,
-    # never once per sale inside _re_finalization_obligations).
+    # Re-finalization reads event_we_owe_rows once (never once per sale inside _re_finalization_obligations).
     assert we_owe_calls == 1
+    assert we_owe_queries == 1
