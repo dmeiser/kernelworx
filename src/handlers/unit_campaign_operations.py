@@ -415,7 +415,14 @@ def _display_name(unit: Mapping[str, Any]) -> str:
     stored = unit.get("displayName")
     if stored:
         return str(stored)
-    return f"{unit['unitType']} {unit['unitNumber']} ({unit['city']}, {unit['state']})"
+    return str(
+        unit_models.generated_display_name(
+            str(unit["unitType"]),
+            _number(unit["unitNumber"]),
+            str(unit["city"]),
+            str(unit["state"]),
+        )
+    )
 
 
 def _join_preview_payload(unit_campaign: Mapping[str, Any]) -> Dict[str, Any]:
