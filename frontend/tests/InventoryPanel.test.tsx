@@ -1,4 +1,5 @@
 
+import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApolloClient, ApolloLink, InMemoryCache, Observable } from '@apollo/client';
 import { waitFor } from '@testing-library/react';
@@ -764,13 +765,15 @@ describe('InventoryPanel', () => {
     };
 
     render(
-      <ApolloProvider client={client}>
-        <InventoryMovementHistory
-          unitCampaignId={UC}
-          products={[{ productId: CARAMEL, productName: 'Caramel Corn' }]}
-          refreshToken={0}
-        />
-      </ApolloProvider>,
+      <StrictMode>
+        <ApolloProvider client={client}>
+          <InventoryMovementHistory
+            unitCampaignId={UC}
+            products={[{ productId: CARAMEL, productName: 'Caramel Corn' }]}
+            refreshToken={0}
+          />
+        </ApolloProvider>
+      </StrictMode>,
     );
 
     expect(await screen.findByTestId('movement-row-MOVE#page-1')).toBeInTheDocument();
@@ -781,6 +784,8 @@ describe('InventoryPanel', () => {
     await user.click(screen.getByTestId('movement-load-more'));
     expect(await screen.findByTestId('movement-row-MOVE#page-2')).toBeInTheDocument();
     expect(screen.getByTestId('movement-row-MOVE#page-1')).toBeInTheDocument();
+    expect(screen.queryByText(/cursor did not advance/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId('movement-load-more')).toBeEnabled();
     expect(screen.getByTestId('movement-count')).toHaveTextContent('2 movements shown (more available)');
     expect(seenCursors).toEqual([undefined, 'cursor-2']);
     expect(querySpy.mock.calls[0]?.[0]?.fetchPolicy).toBe('no-cache');
@@ -1097,6 +1102,76 @@ describe('InventoryPanel', () => {
     expect(await screen.findByTestId('movement-row-MOVE#filtered-1')).toBeInTheDocument();
     expect(screen.queryByTestId('movement-row-MOVE#unfiltered-2')).not.toBeInTheDocument();
     expect(screen.queryByTestId('movement-load-more')).not.toBeInTheDocument();
+  });
+
+  it('never flashes stale continuation rows from a previous filter when switching back to a cached filter', async () => {
+    const user = userEvent.setup();
+    const first = movementFixture({ movementId: 'MOVE#cache-a-1' });
+    const second = movementFixture({ movementId: 'MOVE#cache-a-2' });
+    const filtered = movementFixture({ movementId: 'MOVE#cache-b-1', productId: CARAMEL });
+
+    const link = new ApolloLink((operation) => {
+      const vars = operation.variables as { productId?: string; page?: { cursor?: string } };
+      const data =
+        vars.productId === CARAMEL
+          ? { items: [filtered], endCursor: null, hasNextPage: false }
+          : vars.page?.cursor
+            ? { items: [second], endCursor: null, hasNextPage: false }
+            : { items: [first], endCursor: 'cursor-2', hasNextPage: true };
+      return new Observable((observer) => {
+        observer.next({
+          data: {
+            inventoryMovements: {
+              __typename: 'InventoryMovementConnection',
+              items: data.items,
+              pageInfo: { __typename: 'PageInfo', endCursor: data.endCursor, hasNextPage: data.hasNextPage },
+            },
+          },
+        });
+        observer.complete();
+      });
+    });
+
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+    const { container } = render(
+      <ApolloProvider client={client}>
+        <InventoryMovementHistory
+          unitCampaignId={UC}
+          products={[{ productId: CARAMEL, productName: 'Caramel Corn' }]}
+          refreshToken={0}
+        />
+      </ApolloProvider>,
+    );
+
+    // Prime the cache for the Caramel Corn filter, then return to unfiltered and load page 2.
+    expect(await screen.findByTestId('movement-row-MOVE#cache-a-1')).toBeInTheDocument();
+    await chooseOption('movement-filter-product', 'Caramel Corn', user);
+    await user.click(screen.getByTestId('movement-filter-apply'));
+    expect(await screen.findByTestId('movement-row-MOVE#cache-b-1')).toBeInTheDocument();
+
+    await chooseOption('movement-filter-product', 'Every product', user);
+    await user.click(screen.getByTestId('movement-filter-apply'));
+    expect(await screen.findByTestId('movement-row-MOVE#cache-a-1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('movement-load-more'));
+    expect(await screen.findByTestId('movement-row-MOVE#cache-a-2')).toBeInTheDocument();
+
+    // Observe every DOM commit while switching back to the cached Caramel Corn filter.
+    let sawStaleAndNewTogether = false;
+    const observer = new MutationObserver(() => {
+      const hasNew = container.querySelector('[data-testid="movement-row-MOVE#cache-b-1"]') !== null;
+      const hasStale = container.querySelector('[data-testid="movement-row-MOVE#cache-a-2"]') !== null;
+      if (hasNew && hasStale) sawStaleAndNewTogether = true;
+    });
+    observer.observe(container, { childList: true, subtree: true });
+    try {
+      await chooseOption('movement-filter-product', 'Caramel Corn', user);
+      await user.click(screen.getByTestId('movement-filter-apply'));
+      expect(await screen.findByTestId('movement-row-MOVE#cache-b-1')).toBeInTheDocument();
+    } finally {
+      observer.disconnect();
+    }
+    expect(sawStaleAndNewTogether).toBe(false);
+    expect(screen.queryByTestId('movement-row-MOVE#cache-a-2')).not.toBeInTheDocument();
   });
 
   it('aborts an in-flight Load more request when filters change or the component unmounts', async () => {

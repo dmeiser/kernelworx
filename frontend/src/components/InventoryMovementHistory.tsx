@@ -65,41 +65,53 @@ function filterVariables(unitCampaignId: string, filters: MovementFilters) {
 
 type MovementConnection = NonNullable<GqlGetInventoryMovementsQuery['inventoryMovements']>;
 
-interface LoadedMoreState {
-  items: GqlInventoryMovementFieldsFragment[];
+type MovementVariables = ReturnType<typeof filterVariables>;
+
+interface PageOutcome {
   nextCursor: string | null;
   hasMore: boolean;
-  loading: boolean;
   error: string | null;
 }
 
-const EMPTY_MORE_STATE: LoadedMoreState = {
-  items: [],
-  nextCursor: null,
-  hasMore: false,
-  loading: false,
-  error: null,
-};
+interface LoadedMoreState extends PageOutcome {
+  firstPage: MovementConnection | undefined;
+  variables: MovementVariables;
+  items: GqlInventoryMovementFieldsFragment[];
+  loading: boolean;
+}
+
+const NO_CURSOR_ERROR = 'Could not load more movements because the server returned no next cursor.';
+const STALLED_CURSOR_ERROR = 'Could not load more movements because the next page cursor did not advance.';
 
 function nonEmptyCursor(value: string | null | undefined): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-function initialLoadMoreState(firstPage: MovementConnection | undefined): LoadedMoreState {
+function initialLoadMoreState(
+  firstPage: MovementConnection | undefined,
+  variables: MovementVariables,
+): LoadedMoreState {
+  const base: LoadedMoreState = {
+    firstPage,
+    variables,
+    items: [],
+    nextCursor: null,
+    hasMore: false,
+    loading: false,
+    error: null,
+  };
   const info = firstPage?.pageInfo;
-  if (!info?.hasNextPage) return EMPTY_MORE_STATE;
+  if (!info?.hasNextPage) return base;
   const cursor = nonEmptyCursor(info.endCursor);
-  if (!cursor) {
-    return { ...EMPTY_MORE_STATE, error: 'Could not load more movements because the server returned no next cursor.' };
-  }
-  return { ...EMPTY_MORE_STATE, nextCursor: cursor, hasMore: true };
+  if (!cursor) return { ...base, error: NO_CURSOR_ERROR };
+  return { ...base, nextCursor: cursor, hasMore: true };
 }
 
 function nextPageOutcome(
   connection: MovementConnection,
   activeCursor: string,
   seenCursors: Set<string>,
-): { nextCursor: string | null; hasMore: boolean; error: string | null } {
+): PageOutcome {
   const info = connection.pageInfo;
   if (!info?.hasNextPage) return { nextCursor: null, hasMore: false, error: null };
   const next = claimNextCursor(info.endCursor, activeCursor, seenCursors);
@@ -107,16 +119,13 @@ function nextPageOutcome(
   return {
     nextCursor: null,
     hasMore: false,
-    error:
-      next.reason === 'no-cursor'
-        ? 'Could not load more movements because the server returned no next cursor.'
-        : 'Could not load more movements because the next page cursor did not advance.',
+    error: next.reason === 'no-cursor' ? NO_CURSOR_ERROR : STALLED_CURSOR_ERROR,
   };
 }
 
 async function fetchMovementPage(
   client: ReturnType<typeof useApolloClient>,
-  variables: ReturnType<typeof filterVariables>,
+  variables: MovementVariables,
   cursor: string,
   signal: AbortSignal,
 ): Promise<MovementConnection> {
@@ -135,11 +144,9 @@ async function fetchMovementPage(
 function applyLoadedPage(
   prev: LoadedMoreState,
   connection: MovementConnection,
-  cursor: string,
-  seenCursors: Set<string>,
+  outcome: PageOutcome,
 ): LoadedMoreState {
-  const outcome = nextPageOutcome(connection, cursor, seenCursors);
-  return { items: [...prev.items, ...(connection.items ?? [])], loading: false, ...outcome };
+  return { ...prev, items: [...prev.items, ...(connection.items ?? [])], loading: false, ...outcome };
 }
 
 function applyLoadMoreFailure(prev: LoadedMoreState, err: unknown): LoadedMoreState {
@@ -150,22 +157,25 @@ function applyLoadMoreFailure(prev: LoadedMoreState, err: unknown): LoadedMoreSt
   };
 }
 
-function useMovementPages(
-  firstPage: MovementConnection | undefined,
-  variables: ReturnType<typeof filterVariables>,
-) {
+function useMovementPages(firstPage: MovementConnection | undefined, variables: MovementVariables) {
   const client = useApolloClient();
-  const [more, setMore] = useState<LoadedMoreState>(() => initialLoadMoreState(firstPage));
+  const [more, setMore] = useState<LoadedMoreState>(() => initialLoadMoreState(firstPage, variables));
   const seenCursorsRef = useRef<Set<string>>(new Set());
   const abortRef = useRef<AbortController | null>(null);
+
+  const matchesSource = more.firstPage === firstPage && more.variables === variables;
+  const activeMore = useMemo(
+    () => (matchesSource ? more : initialLoadMoreState(firstPage, variables)),
+    [matchesSource, more, firstPage, variables],
+  );
 
   const reset = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
-    const initial = initialLoadMoreState(firstPage);
+    const initial = initialLoadMoreState(firstPage, variables);
     seenCursorsRef.current = initial.nextCursor ? new Set([initial.nextCursor]) : new Set();
     setMore(initial);
-  }, [firstPage]);
+  }, [firstPage, variables]);
 
   useEffect(() => {
     reset();
@@ -173,7 +183,7 @@ function useMovementPages(
       abortRef.current?.abort();
       abortRef.current = null;
     };
-  }, [reset, variables]);
+  }, [reset]);
 
   const runLoadMore = useCallback(
     async (cursor: string) => {
@@ -183,7 +193,8 @@ function useMovementPages(
       try {
         const connection = await fetchMovementPage(client, variables, cursor, controller.signal);
         if (!controller.signal.aborted) {
-          setMore((prev) => applyLoadedPage(prev, connection, cursor, seenCursorsRef.current));
+          const outcome = nextPageOutcome(connection, cursor, seenCursorsRef.current);
+          setMore((prev) => applyLoadedPage(prev, connection, outcome));
         }
       } catch (err) {
         if (!controller.signal.aborted) setMore((prev) => applyLoadMoreFailure(prev, err));
@@ -195,13 +206,13 @@ function useMovementPages(
   );
 
   const loadMore = useCallback(async () => {
-    if (!more.hasMore || !more.nextCursor || abortRef.current) return;
-    await runLoadMore(more.nextCursor);
-  }, [more.hasMore, more.nextCursor, runLoadMore]);
+    if (!activeMore.hasMore || !activeMore.nextCursor || abortRef.current) return;
+    await runLoadMore(activeMore.nextCursor);
+  }, [activeMore.hasMore, activeMore.nextCursor, runLoadMore]);
 
   const firstItems = firstPage?.items;
-  const rows = useMemo(() => [...(firstItems ?? []), ...more.items], [firstItems, more.items]);
-  return { rows, more, loadMore, reset };
+  const rows = useMemo(() => [...(firstItems ?? []), ...activeMore.items], [firstItems, activeMore.items]);
+  return { rows, more: activeMore, loadMore, reset };
 }
 
 export const InventoryMovementHistory: React.FC<{
