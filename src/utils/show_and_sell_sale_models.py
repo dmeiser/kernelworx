@@ -43,7 +43,13 @@ from .show_and_sell_models import (
     show_and_sell_pk,
     we_owe_fulfillment_rows,
 )
-from .unit_models import MAX_ID_LENGTH, normalize_optional_text, normalize_required_text
+from .unit_models import (
+    MAX_ID_LENGTH,
+    invalid_input,
+    normalize_key_id,
+    normalize_optional_text,
+    normalize_required_text,
+)
 
 SALE_ENTITY_TYPE = "ShowAndSellSale"
 SALE_REVISION_ENTITY_TYPE = "ShowAndSellSaleRevision"
@@ -139,10 +145,6 @@ SALE_STATE_LIVE = "LIVE"
 SALE_STATE_DRAFT = "DRAFT"
 
 
-def _invalid(field: str, rule: str) -> AppError:
-    return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
-
-
 def _refuse(code: str, message: str, **details: Any) -> NoReturn:
     raise AppError(ErrorCode.CONFLICT, message, details={"subcode": code, **details})
 
@@ -168,10 +170,7 @@ def normalize_fulfillment_id(value: Any, field: str = FULFILLMENT_ID_ATTRIBUTE) 
 
 
 def normalize_sale_key_id(value: Any, field: str, max_length: int = MAX_ID_LENGTH) -> str:
-    text = normalize_required_text(value, field, max_length)
-    if "#" in text and (text.startswith("#") or text.endswith("#") or "##" in text):
-        raise _invalid(field, "must not contain an empty # segment")
-    return text
+    return normalize_key_id(value, field, max_length)
 
 
 def normalize_sale_id(value: Any, field: str = SALE_ID_ATTRIBUTE) -> str:
@@ -212,25 +211,25 @@ def normalize_sale_reason(value: Any, field: str = REASON_ATTRIBUTE) -> str:
 
 def normalize_sale_status(value: Any, field: str = STATUS_ATTRIBUTE) -> str:
     if not isinstance(value, str) or value not in SALE_STATUSES:
-        raise _invalid(field, f"must be one of {', '.join(sorted(SALE_STATUSES))}")
+        raise invalid_input(field, f"must be one of {', '.join(sorted(SALE_STATUSES))}")
     return value
 
 
 def normalize_we_owe_status(value: Any, field: str = STATUS_ATTRIBUTE) -> str:
     if not isinstance(value, str) or value not in {WE_OWE_STATUS_OPEN, WE_OWE_STATUS_CLOSED}:
-        raise _invalid(field, f"must be one of {WE_OWE_STATUS_OPEN}, {WE_OWE_STATUS_CLOSED}")
+        raise invalid_input(field, f"must be one of {WE_OWE_STATUS_OPEN}, {WE_OWE_STATUS_CLOSED}")
     return value
 
 
 def normalize_we_owe_close_reason(value: Any, field: str = CLOSE_REASON_ATTRIBUTE) -> str:
     if not isinstance(value, str) or value not in WE_OWE_CLOSE_REASONS:
-        raise _invalid(field, f"must be one of {', '.join(sorted(WE_OWE_CLOSE_REASONS))}")
+        raise invalid_input(field, f"must be one of {', '.join(sorted(WE_OWE_CLOSE_REASONS))}")
     return value
 
 
 def normalize_we_owe_source(value: Any, field: str = FULFILLMENT_SOURCE_ATTRIBUTE) -> str:
     if not isinstance(value, str) or value not in WE_OWE_SOURCES:
-        raise _invalid(field, f"must be one of {', '.join(sorted(WE_OWE_SOURCES))}")
+        raise invalid_input(field, f"must be one of {', '.join(sorted(WE_OWE_SOURCES))}")
     return value
 
 
@@ -250,28 +249,32 @@ def normalize_money_cents(value: Any, field: str) -> int:
     return inventory_models.normalize_quantity(value, field, maximum=MAX_MONEY_CENTS)
 
 
+def dollars_to_cents(value: Any) -> int:
+    return int((Decimal(str(value or 0)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 def unit_price_cents(price: Any) -> int:
     # Capped here, mirroring the JS unitPriceCents, so safety never depends
     # on every caller remembering normalize_money_cents downstream. The
     # finite/sign checks stay outside the try so broadening its except
     # can never misreport a negative price as "must be a number".
     if isinstance(price, bool) or not isinstance(price, (int, float, Decimal, str)):
-        raise _invalid("price", "must be a number")
+        raise invalid_input("price", "must be a number")
     try:
         decimal_price = Decimal(str(price))
     except InvalidOperation, ValueError, ArithmeticError:
-        raise _invalid("price", "must be a number") from None
+        raise invalid_input("price", "must be a number") from None
     if not decimal_price.is_finite():
-        raise _invalid("price", "must be a number")
+        raise invalid_input("price", "must be a number")
     if decimal_price < 0:
-        raise _invalid("price", "must not be negative")
+        raise invalid_input("price", "must not be negative")
     try:
-        amount = (decimal_price * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        amount = dollars_to_cents(decimal_price)
     except InvalidOperation, ValueError, ArithmeticError:
-        raise _invalid("price", "must be a number") from None
+        raise invalid_input("price", "must be a number") from None
     if amount > MAX_MONEY_CENTS:
-        raise _invalid("price", f"must not exceed {MAX_MONEY_CENTS} cents")
-    return int(amount)
+        raise invalid_input("price", f"must not exceed {MAX_MONEY_CENTS} cents")
+    return amount
 
 
 def sale_sk(sale_id: str) -> str:
@@ -462,7 +465,7 @@ def _line_quantities(raw: Mapping[str, Any], index: int) -> Tuple[int, int]:
     immediate = normalize_quantity(raw.get(IMMEDIATE_QTY_ATTRIBUTE), f"lineItems[{index}].{IMMEDIATE_QTY_ATTRIBUTE}")
     we_owe = normalize_quantity(raw.get(WE_OWE_QTY_ATTRIBUTE), f"lineItems[{index}].{WE_OWE_QTY_ATTRIBUTE}")
     if immediate + we_owe < 1:
-        raise _invalid(
+        raise invalid_input(
             f"lineItems[{index}]",
             "must ask for at least one item: immediateQty + weOweQty must be greater than zero",
         )
@@ -479,14 +482,14 @@ def normalize_correction_lines(value: Any) -> List[Dict[str, Any]]:
 
 def _normalize_lines(value: Any, *, allow_line_ids: bool) -> List[Dict[str, Any]]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or not value:
-        raise _invalid("lineItems", "must be a non-empty list of sale lines")
+        raise invalid_input("lineItems", "must be a non-empty list of sale lines")
     if len(value) > MAX_LINE_ITEMS:
-        raise _invalid("lineItems", f"must contain at most {MAX_LINE_ITEMS} items")
+        raise invalid_input("lineItems", f"must contain at most {MAX_LINE_ITEMS} items")
     lines: List[Dict[str, Any]] = []
     seen: set[str] = set()
     for index, raw in enumerate(value):
         if not isinstance(raw, Mapping):
-            raise _invalid(f"lineItems[{index}]", "must be an object")
+            raise invalid_input(f"lineItems[{index}]", "must be an object")
         immediate, we_owe = _line_quantities(raw, index)
         line = {
             PRODUCT_ID_ATTRIBUTE: inventory_models.normalize_inventory_id(
@@ -723,7 +726,7 @@ def build_show_and_sell_sale_item(
 ) -> Dict[str, Any]:
     buyer = normalize_buyer_name(buyer_name)
     if require_buyer_name and buyer is None and buyer_name_required(line_items):
-        raise _invalid(
+        raise invalid_input(
             BUYER_NAME_ATTRIBUTE,
             "is required because at least one line creates We Owe; a We Owe obligation has no Account, only a buyer name",
         )
@@ -753,7 +756,7 @@ def build_show_and_sell_sale_item(
         item[name] = value
     violations = sale_invariant_violations(item)
     if violations:
-        raise _invalid("lineItems", f"would break the sale invariants: {'; '.join(violations)}")
+        raise invalid_input("lineItems", f"would break the sale invariants: {'; '.join(violations)}")
     return item
 
 
@@ -788,7 +791,7 @@ def build_sale_revision_item(
     show_and_sell_id = str(sale_row[SHOW_AND_SELL_ID_ATTRIBUTE])
     revision = int(sale_row[REVISION_ATTRIBUTE])
     if revision < 1:
-        raise _invalid(REVISION_ATTRIBUTE, "must be a positive integer before a revision can be archived")
+        raise invalid_input(REVISION_ATTRIBUTE, "must be a positive integer before a revision can be archived")
     item: Dict[str, Any] = {
         "pk": show_and_sell_pk(show_and_sell_id),
         "sk": sale_revision_sk(sale_id, revision),
@@ -838,7 +841,7 @@ def build_we_owe_item(
         else normalize_quantity(quantity, ORIGINAL_QTY_ATTRIBUTE)
     )
     if owed < 1:
-        raise _invalid(WE_OWE_QTY_ATTRIBUTE, "must be greater than zero to create a We Owe obligation")
+        raise invalid_input(WE_OWE_QTY_ATTRIBUTE, "must be greater than zero to create a We Owe obligation")
     price = int(line_item[UNIT_PRICE_CENTS_SNAPSHOT_ATTRIBUTE])
     obligation_id = normalize_we_owe_id(we_owe_id or new_we_owe_id())
     return {
@@ -1529,7 +1532,7 @@ def we_owe_correction_targets(row: Mapping[str, Any], corrected_line_qty: int) -
             requestedQty=owed,
         )
     if owed > original:
-        raise _invalid(
+        raise invalid_input(
             WE_OWE_QTY_ATTRIBUTE,
             f"an existing line's We Owe quantity cannot exceed the {original} it was entered with; add a new line for more",
         )
@@ -1736,7 +1739,7 @@ def we_owe_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _whole(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
-        raise _invalid("quantity", "must be a whole number")
+        raise invalid_input("quantity", "must be a whole number")
     return int(value)
 
 

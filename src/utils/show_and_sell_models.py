@@ -30,7 +30,9 @@ from .unit_models import (
     MAX_CAMPAIGN_ID_LENGTH,
     MAX_ID_LENGTH,
     METADATA_SK,
+    invalid_input,
     normalize_enum,
+    normalize_key_id,
     normalize_optional_text,
     normalize_required_text,
 )
@@ -270,10 +272,6 @@ MAX_SLOTS_PER_EVENT = 20
 MAX_SLOT_LABEL_LENGTH = 100
 
 
-def _invalid(field: str, rule: str) -> AppError:
-    return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
-
-
 def new_show_and_sell_id() -> str:
     return str(uuid.uuid4())
 
@@ -283,10 +281,7 @@ def new_slot_id() -> str:
 
 
 def normalize_event_id(value: Any, field: str = SHOW_AND_SELL_ID_ATTRIBUTE, max_length: int = MAX_ID_LENGTH) -> str:
-    text = normalize_required_text(value, field, max_length)
-    if "#" in text and (text.startswith("#") or text.endswith("#") or "##" in text):
-        raise _invalid(field, "must not contain an empty # segment")
-    return text
+    return normalize_key_id(value, field, max_length)
 
 
 def normalize_location_name(value: Any, field: str = LOCATION_NAME_ATTRIBUTE) -> str:
@@ -305,7 +300,7 @@ def normalize_interval(start_at: Any, end_at: Any) -> Tuple[str, str]:
     start = normalize_moment(start_at, START_AT_ATTRIBUTE)
     end = normalize_moment(end_at, END_AT_ATTRIBUTE)
     if end <= start:
-        raise _invalid(END_AT_ATTRIBUTE, "must be after startAt")
+        raise invalid_input(END_AT_ATTRIBUTE, "must be after startAt")
     return (start, end)
 
 
@@ -322,14 +317,14 @@ def normalize_we_owe_enabled(value: Any) -> bool:
     if value is None:
         return False
     if not isinstance(value, bool):
-        raise _invalid(WE_OWE_ENABLED_ATTRIBUTE, "must be a boolean")
+        raise invalid_input(WE_OWE_ENABLED_ATTRIBUTE, "must be a boolean")
     return value
 
 
 def normalize_event_status(value: Any, field: str = STATUS_ATTRIBUTE) -> str:
     text = normalize_required_text(value, field, 32).upper()
     if text not in EVENT_STATUSES:
-        raise _invalid(field, f"must be one of {', '.join(sorted(EVENT_STATUSES))}")
+        raise invalid_input(field, f"must be one of {', '.join(sorted(EVENT_STATUSES))}")
     return text
 
 
@@ -337,7 +332,7 @@ def normalize_product_ids(value: Any, field: str = PRODUCT_IDS_ATTRIBUTE) -> Lis
     if value is None:
         return []
     if not isinstance(value, (list, tuple, set)):
-        raise _invalid(field, "must be a list of product ids")
+        raise invalid_input(field, "must be a list of product ids")
     seen: List[str] = []
     for entry in value:
         product_id = normalize_event_id(entry, f"{field}[]")
@@ -364,19 +359,19 @@ def normalize_label(value: Any, field: str = LABEL_ATTRIBUTE) -> Optional[str]:
 
 def normalize_capacity(value: Any, field: str = CAPACITY_ATTRIBUTE) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
-        raise _invalid(field, "must be an integer")
+        raise invalid_input(field, "must be an integer")
     number = int(value)
     if number < MIN_SLOT_CAPACITY or number > MAX_SLOT_CAPACITY:
-        raise _invalid(field, f"must be between {MIN_SLOT_CAPACITY} and {MAX_SLOT_CAPACITY}")
+        raise invalid_input(field, f"must be between {MIN_SLOT_CAPACITY} and {MAX_SLOT_CAPACITY}")
     return number
 
 
 def normalize_active_count(value: Any, field: str = ACTIVE_SIGNUP_COUNT_ATTRIBUTE) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
-        raise _invalid(field, "must be an integer")
+        raise invalid_input(field, "must be an integer")
     number = int(value)
     if number < 0:
-        raise _invalid(field, "must not be negative")
+        raise invalid_input(field, "must not be negative")
     return number
 
 
@@ -453,16 +448,16 @@ def build_show_and_sell_item(
         item[ADDRESS_ATTRIBUTE] = normalize_address(address)
     violations = event_invariant_violations(item)
     if violations:
-        raise _invalid(SHOW_AND_SELL_ID_ATTRIBUTE, f"would break the event invariants: {'; '.join(violations)}")
+        raise invalid_input(SHOW_AND_SELL_ID_ATTRIBUTE, f"would break the event invariants: {'; '.join(violations)}")
     return item
 
 
 def normalize_required_version(value: Any, field: str = VERSION_ATTRIBUTE) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
-        raise _invalid(field, "must be an integer")
+        raise invalid_input(field, "must be an integer")
     number = int(value)
     if number < 1:
-        raise _invalid(field, "must be a positive integer")
+        raise invalid_input(field, "must be a positive integer")
     return number
 
 
@@ -516,7 +511,7 @@ def event_invariant_violations(item: Mapping[str, Any]) -> List[str]:
 def writable_changes(changes: Mapping[str, Any]) -> Dict[str, Any]:
     refused = sorted(key for key in changes if key not in WRITABLE_FIELDS)
     if refused:
-        raise _invalid(
+        raise invalid_input(
             refused[0],
             f"cannot be changed after the event is created; only {', '.join(sorted(WRITABLE_FIELDS))} are writable",
         )
@@ -1132,7 +1127,7 @@ def require_signup_transition(current: Any, target: Any) -> None:
     from_status = str(current or "")
     to_status = str(target or "")
     if from_status not in SIGNUP_TRANSITIONS or to_status not in SIGNUP_TRANSITIONS[from_status]:
-        raise _invalid(STATUS_ATTRIBUTE, f"cannot move a signup or commitment from {from_status} to {to_status}")
+        raise invalid_input(STATUS_ATTRIBUTE, f"cannot move a signup or commitment from {from_status} to {to_status}")
 
 
 def commitment_pk(profile_id: str) -> str:
@@ -1272,7 +1267,7 @@ def build_show_and_sell_slot_item(
     }
     violations = slot_invariant_violations(item, event)
     if violations:
-        raise _invalid(SLOT_ID_ATTRIBUTE, f"would break the slot invariants: {'; '.join(violations)}")
+        raise invalid_input(SLOT_ID_ATTRIBUTE, f"would break the slot invariants: {'; '.join(violations)}")
     return item
 
 
@@ -1336,7 +1331,7 @@ def slot_invariant_violations(item: Mapping[str, Any], event: Optional[Mapping[s
 def normalize_signup_status(value: Any, field: str = STATUS_ATTRIBUTE) -> str:
     text = normalize_required_text(value, field, 32).upper()
     if text not in {SIGNUP_ACTIVE, SIGNUP_CANCELLED}:
-        raise _invalid(field, f"must be one of {SIGNUP_ACTIVE}, {SIGNUP_CANCELLED}")
+        raise invalid_input(field, f"must be one of {SIGNUP_ACTIVE}, {SIGNUP_CANCELLED}")
     return text
 
 
@@ -1385,7 +1380,7 @@ def build_show_and_sell_signup_item(
     }
     violations = signup_invariant_violations(item)
     if violations:
-        raise _invalid(SLOT_ID_ATTRIBUTE, f"would break the signup invariants: {'; '.join(violations)}")
+        raise invalid_input(SLOT_ID_ATTRIBUTE, f"would break the signup invariants: {'; '.join(violations)}")
     return item
 
 
@@ -1871,7 +1866,7 @@ def slot_signup_count_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     if new_count < 0:
-        raise _invalid(ACTIVE_SIGNUP_COUNT_ATTRIBUTE, "cannot fall below zero")
+        raise invalid_input(ACTIVE_SIGNUP_COUNT_ATTRIBUTE, "cannot fall below zero")
     return versioned_update_action(
         tables.show_and_sells.table_name,
         slot_key(show_and_sell_id, slot_id),

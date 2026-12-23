@@ -14,7 +14,13 @@ from .errors import AppError, ErrorCode
 from .ids import ensure_account_id
 from .mutations import put_new_item_action, versioned_update_action, wire_key, wire_value
 from .pagination import query_all_items
-from .unit_models import MAX_CAMPAIGN_ID_LENGTH, MAX_ID_LENGTH, METADATA_SK, normalize_required_text
+from .unit_models import (
+    MAX_CAMPAIGN_ID_LENGTH,
+    MAX_ID_LENGTH,
+    METADATA_SK,
+    invalid_input,
+    normalize_required_text,
+)
 
 UNIT_CAMPAIGN_PK_PREFIX = "UNIT_CAMPAIGN"
 MEMBERSHIP_SK_PREFIX = "MEMBERSHIP"
@@ -78,16 +84,12 @@ def guard_key(campaign_id: str) -> Dict[str, str]:
     return {"pk": f"{SCOUT_CAMPAIGN_PK_PREFIX}#{campaign_id}", "sk": MEMBERSHIP_GUARD_SK}
 
 
-def _invalid(field: str, rule: str) -> AppError:
-    return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
-
-
 def normalize_campaign_year(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
-        raise _invalid("campaignYear", "must be an integer year")
+        raise invalid_input("campaignYear", "must be an integer year")
     year = int(value)
     if year < MIN_CAMPAIGN_YEAR or year > MAX_CAMPAIGN_YEAR:
-        raise _invalid("campaignYear", f"must be between {MIN_CAMPAIGN_YEAR} and {MAX_CAMPAIGN_YEAR}")
+        raise invalid_input("campaignYear", f"must be between {MIN_CAMPAIGN_YEAR} and {MAX_CAMPAIGN_YEAR}")
     return year
 
 
@@ -105,13 +107,13 @@ def is_valid_join_code(value: Any) -> bool:
 
 def normalize_join_code(value: Any) -> str:
     if not is_valid_join_code(value):
-        raise _invalid("joinCode", f"must be {JOIN_CODE_LENGTH} characters from A-Z and 0-9")
+        raise invalid_input("joinCode", f"must be {JOIN_CODE_LENGTH} characters from A-Z and 0-9")
     return str(value)
 
 
 def normalize_membership_status(value: Any) -> str:
     if not isinstance(value, str) or value not in MEMBERSHIP_STATUSES:
-        raise _invalid("status", "must be ACTIVE or REMOVED")
+        raise invalid_input("status", "must be ACTIVE or REMOVED")
     return value
 
 
@@ -196,7 +198,7 @@ def build_membership_guard_item(
         membership_version if isinstance(membership_version, int) and not isinstance(membership_version, bool) else 0
     )
     if version < 1:
-        raise _invalid("membershipVersion", "must be a positive integer")
+        raise invalid_input("membershipVersion", "must be a positive integer")
     item: Dict[str, Any] = {
         "pk": guard_key(normalize_campaign_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH))["pk"],
         "sk": MEMBERSHIP_GUARD_SK,
@@ -418,7 +420,7 @@ def guard_active_unit_campaign_id(guard: Optional[Dict[str, Any]]) -> Optional[s
 
 def reject_immutable_campaign_changes(changes: Any) -> None:
     if not isinstance(changes, dict):
-        raise _invalid("changes", "must be an object of field names to values")
+        raise invalid_input("changes", "must be an object of field names to values")
     offenders = sorted(IMMUTABLE_CAMPAIGN_FIELDS.intersection(changes))
     if offenders:
         raise AppError(

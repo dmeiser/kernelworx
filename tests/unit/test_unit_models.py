@@ -21,6 +21,7 @@ from src.utils.unit_models import (
     find_units_with_metadata,
     generated_display_name,
     grant_key,
+    invalid_input,
     invite_is_active,
     invite_pk,
     is_valid_invite_code,
@@ -29,6 +30,7 @@ from src.utils.unit_models import (
     new_invite_code,
     new_unit_id,
     normalize_enum,
+    normalize_key_id,
     normalize_optional_text,
     normalize_required_text,
     normalize_timezone,
@@ -434,6 +436,31 @@ def test_invite_key_is_unique_per_code(units_table: Any) -> None:
             ExpressionAttributeNames={"#pk": "pk"},
         )
     assert excinfo.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
+
+
+def test_invalid_input_builder_sets_code_and_message() -> None:
+    error = invalid_input("productId", "is required")
+    assert error.error_code == ErrorCode.INVALID_INPUT
+    assert error.message == "productId is required"
+
+
+@pytest.mark.parametrize("bad", ["#lead", "trail#", "mid##seg", "", "   ", None])
+def test_normalize_key_id_rejects_empty_hash_segments(bad: Any) -> None:
+    with pytest.raises(AppError) as excinfo:
+        normalize_key_id(bad, "productId")
+    assert excinfo.value.error_code == ErrorCode.INVALID_INPUT
+
+
+def test_normalize_key_id_allows_non_empty_hash_segments() -> None:
+    assert normalize_key_id("org#item-1", "productId") == "org#item-1"
+    assert normalize_key_id("  plain-id  ", "productId") == "plain-id"
+
+
+def test_normalize_enum_without_default_rejects_none() -> None:
+    with pytest.raises(AppError) as excinfo:
+        normalize_enum(None, "status", SPLIT_METHODS)
+    assert excinfo.value.error_code == ErrorCode.INVALID_INPUT
+    assert excinfo.value.message == "status must be one of EQUAL, TIME_WORKED"
 
 
 @pytest.mark.parametrize("slot_index", [-1, 20, True, 1.5, "1"])
