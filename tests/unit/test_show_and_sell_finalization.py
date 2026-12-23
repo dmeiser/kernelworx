@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import pytest
 
 from src.handlers import show_and_sell_finalization as uo
+from src.handlers import show_and_sell_operations as ops
 from src.handlers import unit_common
 from src.handlers.show_and_sell_operations import (
     FINALIZE_SHOW_AND_SELL_FIELD,
@@ -748,9 +749,11 @@ def test_the_preflight_prices_a_sale_at_the_snapshot_it_leaves_behind() -> None:
     from src.utils import allocation_models as am
 
     assert am.minimum_finalization_action_count(0) == 4
-    assert am.minimum_finalization_action_count(0, sale_count=1) == 5
-    assert am.minimum_finalization_action_count(0, confirmed_work_rows=1) == 5
+    assert am.minimum_finalization_action_count(0, sale_count=1) == 4
+    assert am.minimum_finalization_action_count(0, confirmed_work_rows=1) == 4
     assert am.minimum_finalization_action_count(0, we_owe_count=1) == 5
+    assert am.minimum_finalization_action_count(0, later_reduction_count=1) == 6
+    assert am.minimum_finalization_action_count(0, competing_event_count=1) == 5
 
 
 def test_a_ninety_action_approval_commits_and_a_ninety_first_refuses(world: Dict[str, Any], monkeypatch: Any) -> None:
@@ -769,9 +772,11 @@ def test_a_ninety_action_approval_commits_and_a_ninety_first_refuses(world: Dict
     monkeypatch.setattr(uo, "WritePlan", RecordingPlan)
     answers = [_return(product_id, actual=2) for product_id in products]
     answer = _ok(_finalize(world, returns=answers, cash=_cash()))
-    assert plans[0].action_count == 90
+    assert plans[0].action_count == 89
     assert answer["warnings"] == []
     assert int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE]) == 2
+    fid = str(answer["finalization"]["finalizationId"])
+    assert len(fm.finalization_work_snapshot_rows(ENDED_EVENT, fid)) == 1
 
 
 def test_a_ninety_first_action_approval_is_refused_before_any_write(world: Dict[str, Any], monkeypatch: Any) -> None:
@@ -1049,3 +1054,569 @@ def test_parse_rounding_answer_rejects_duplicate_bare_and_prefixed_profile_ids()
     with pytest.raises(uo.AppError) as caught:
         uo._parse_rounding_answer([_assign(bare, 1), _assign(A_SCOUT, 0)])
     assert caught.value.details.get("subcode") == fm.DUPLICATE_ROUNDING_PARTICIPANT
+
+
+def test_finalization_pre_writes_many_sale_and_work_snapshots_outside_the_transaction(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    from src.utils.mutations import MutationOutcome
+
+    _ended(world, boxes=100, allocated=100)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=30, profile_id=B_SCOUT)
+    sale_template = _ok(_sell(world, boxes=1, key="template-sale"))["sale"]
+    base_row = sm.load_sale_or_not_found(ENDED_EVENT, str(sale_template["saleId"]))
+    for index in range(95):
+        sale_id = f"sale-bulk-{index:03d}"
+        row = dict(base_row)
+        row["sk"] = sm.sale_sk(sale_id)
+        row[sm.SALE_ID_ATTRIBUTE] = sale_id
+        world["show_and_sells"].put_item(Item=row)
+    event_row = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    event_row["version"] = 2
+    world["show_and_sells"].put_item(Item=event_row)
+
+    from src.handlers import unit_common as uc
+
+    staged_plans: List[Any] = []
+    real_execute = uc.IdempotentMutationRunner.execute
+
+    def capture(self: Any, keys: Any, plan: Any, **kwargs: Any) -> MutationOutcome:
+        staged_plans.append(plan)
+        return real_execute(self, keys, plan, **kwargs)
+
+    monkeypatch.setattr(uc.IdempotentMutationRunner, "execute", capture)
+    answer = _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=4, reason="bulk test")],
+            cash=_cash(96 * 500),
+            version=2,
+            key="bulk-fin",
+        )
+    )
+    fid = str(answer["finalization"]["finalizationId"])
+    assert len(staged_plans) == 1
+    assert staged_plans[0].action_count == 10
+    staged_sks = [
+        str(next(iter(entry.values())).get("Item", {}).get("sk", {}).get("S") or "")
+        for entry in staged_plans[0].transact_items()
+    ]
+    assert not any("#SALE#" in sk or "#WORK#" in sk for sk in staged_sks)
+    assert len(fm.finalization_sale_snapshot_rows(ENDED_EVENT, fid)) == 96
+    assert len(fm.finalization_work_snapshot_rows(ENDED_EVENT, fid)) == 2
+
+
+def test_preflight_counts_competing_later_event_reduction_actions(world: Dict[str, Any]) -> None:
+    from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
+
+    products = _offer_products(world["catalogs"], 20)
+    _ended_over_products(world, products, boxes=4)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
+    _seed_event(
+        world["show_and_sells"],
+        LATER_EVENT,
+        start_at=FUTURE_START,
+        end_at=FUTURE_END,
+        product_ids=[products[0], products[1]],
+        version=1,
+    )
+    for product_id in (products[0], products[1]):
+        _seed_allocation(
+            world["inventory"], LATER_EVENT, product_id, allocated=5, start_at=FUTURE_START, end_at=FUTURE_END
+        )
+
+    # 20 products (80) + overhead (3) + 1 scout (2) + reopen headroom (2) + 2 later allocs (4) + 1 event (1) = 92 > 90
+    refused = assert_is_error(
+        _create(
+            event_id=ENDED_EVENT,
+            version=int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE]),
+            sale_at=ENDED_SALE_AT,
+            lines=[_line(products[0], immediate=1, we_owe=0)],
+            key="blocked-by-later",
+        ),
+        "CONFLICT",
+    )
+    assert "92 actions" in refused["message"], refused["message"]
+    assert _rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE) == []
+
+
+def test_snapshot_pre_write_failure_and_replay_cleanup_paths(world: Dict[str, Any], monkeypatch: Any) -> None:
+    from botocore.exceptions import ClientError
+
+    from src.handlers import unit_common as uc
+    from src.utils.errors import AppError, ErrorCode
+    from src.utils.mutations import MutationOutcome
+
+    _ended(world, boxes=4, allocated=4)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
+    _sell(world, boxes=1, key="cleanup-sale")
+
+    # 1. Pre-write failure cleans up previously written snapshots and logs cleanup warning without masking error.
+    client = uc.get_dynamodb_client()
+    real_put = client.put_item
+    real_delete = uc.tables.show_and_sells.delete_item
+    put_calls = {"n": 0}
+
+    def fail_second_snapshot(*args: Any, **kwargs: Any) -> Any:
+        put_calls["n"] += 1
+        if put_calls["n"] == 2:
+            raise ClientError(
+                {"Error": {"Code": "ConditionalCheckFailedException", "Message": "exists"}},
+                "PutItem",
+            )
+        return real_put(*args, **kwargs)
+
+    def fail_delete(*args: Any, **kwargs: Any) -> Any:
+        raise ClientError(
+            {"Error": {"Code": "InternalServerError", "Message": "delete failed"}},
+            "DeleteItem",
+        )
+
+    monkeypatch.setattr(client, "put_item", fail_second_snapshot)
+    monkeypatch.setattr(uc.tables.show_and_sells, "delete_item", fail_delete)
+    error = assert_is_error(_finalize(world, returns=[_return(actual=3)], cash=_cash(500), key="snap-fail"), "CONFLICT")
+    assert error["errorCode"] == "CONFLICT"
+    leftover_sales = _rows(world["show_and_sells"], fm.SALE_SNAPSHOT_ENTITY_TYPE)
+    leftover_work = _rows(world["show_and_sells"], fm.WORK_SNAPSHOT_ENTITY_TYPE)
+    assert len(leftover_sales) == 1
+    assert leftover_work == []
+
+    # 1b. Serialization TypeError on the 2nd snapshot cleans up the 1st snapshot and returns INTERNAL_ERROR.
+    put_calls["n"] = 0
+
+    def fail_second_type_error(*args: Any, **kwargs: Any) -> Any:
+        put_calls["n"] += 1
+        if put_calls["n"] == 2:
+            raise TypeError("Unsupported type")
+        return real_put(*args, **kwargs)
+
+    monkeypatch.setattr(client, "put_item", fail_second_type_error)
+    monkeypatch.setattr(uc.tables.show_and_sells, "delete_item", real_delete)
+    error = assert_is_error(
+        _finalize(world, returns=[_return(actual=3)], cash=_cash(500), key="snap-type-err"), "INTERNAL_ERROR"
+    )
+    assert error["errorCode"] == "INTERNAL_ERROR"
+    assert _rows(world["show_and_sells"], fm.SALE_SNAPSHOT_ENTITY_TYPE) == leftover_sales
+    assert _rows(world["show_and_sells"], fm.WORK_SNAPSHOT_ENTITY_TYPE) == []
+
+    # 2. Definitive INVALID_INPUT raised by runner.execute cleans up pre-written snapshots.
+    monkeypatch.setattr(client, "put_item", real_put)
+    monkeypatch.setattr(uc.tables.show_and_sells, "delete_item", real_delete)
+
+    def raise_invalid(self: Any, *args: Any, **kwargs: Any) -> Any:
+        raise AppError(ErrorCode.INVALID_INPUT, "fingerprint mismatch")
+
+    monkeypatch.setattr(uc.IdempotentMutationRunner, "execute", raise_invalid)
+    error = assert_is_error(
+        _finalize(world, returns=[_return(actual=3)], cash=_cash(500), key="inv-fail"), "INVALID_INPUT"
+    )
+    assert error["errorCode"] == "INVALID_INPUT"
+    assert _rows(world["show_and_sells"], fm.SALE_SNAPSHOT_ENTITY_TYPE) == leftover_sales
+    assert _rows(world["show_and_sells"], fm.WORK_SNAPSHOT_ENTITY_TYPE) == []
+
+    # 3. Racing replay (outcome.replayed=True) cleans up unused snapshots under the losing finalizationId.
+    winner_answer = {
+        "event": _stored_event(world["show_and_sells"], ENDED_EVENT),
+        "finalization": {"finalizationId": "winner-fid"},
+        "scoutAllocations": [],
+        "inventoryPositions": [],
+        "warnings": [],
+    }
+
+    def fake_replay(self: Any, *args: Any, **kwargs: Any) -> MutationOutcome:
+        return MutationOutcome(replayed=True, result=winner_answer)
+
+    monkeypatch.setattr(uc.IdempotentMutationRunner, "execute", fake_replay)
+    replayed = _ok(_finalize(world, returns=[_return(actual=3)], cash=_cash(500), key="race-replay"))
+    assert replayed["finalization"]["finalizationId"] == "winner-fid"
+    assert _rows(world["show_and_sells"], fm.SALE_SNAPSHOT_ENTITY_TYPE) == leftover_sales
+    assert _rows(world["show_and_sells"], fm.WORK_SNAPSHOT_ENTITY_TYPE) == []
+
+
+def test_post_commit_marker_and_payload_errors_preserve_committed_snapshots(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    from src.handlers import unit_common as uc
+    from src.utils.errors import AppError, ErrorCode
+
+    _ended(world, boxes=4, allocated=4)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
+    _sell(world, boxes=1, key="post-commit-sale")
+
+    real_complete = uc.IdempotentMutationRunner.complete_marker
+
+    def fail_complete(*args: Any, **kwargs: Any) -> None:
+        raise AppError(ErrorCode.RESOURCE_BUSY, "throttled after commit")
+
+    monkeypatch.setattr(uc.IdempotentMutationRunner, "complete_marker", fail_complete)
+    real_dumps = uc.json.dumps
+
+    def fail_dumps(value: Any, *args: Any, **kwargs: Any) -> str:
+        if isinstance(value, dict) and "finalization" in value:
+            raise ValueError("cannot serialize")
+        return real_dumps(value, *args, **kwargs)
+
+    monkeypatch.setattr(uc.json, "dumps", fail_dumps)
+    answer = _ok(_finalize(world, returns=[_return(actual=3)], cash=_cash(500), key="post-commit-fin"))
+    fid = str(answer["finalization"]["finalizationId"])
+    assert len(fm.finalization_sale_snapshot_rows(ENDED_EVENT, fid)) == 1
+    assert len(fm.finalization_work_snapshot_rows(ENDED_EVENT, fid)) == 1
+    assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.APPROVED_FINALIZATION_ID_ATTRIBUTE] == fid
+    monkeypatch.setattr(uc.json, "dumps", real_dumps)
+    monkeypatch.setattr(uc.IdempotentMutationRunner, "complete_marker", real_complete)
+
+    # Also verify fail-safe preservation when load_marker fails or sees this attempt's resultId.
+    real_execute = uc.IdempotentMutationRunner.execute
+    real_load = uc.IdempotentMutationRunner.load_marker
+
+    after_commit = {"flag": False}
+
+    def raise_after_commit(self: Any, keys: Any, plan: Any, **kwargs: Any) -> Any:
+        real_execute(self, keys, plan, **kwargs)
+        after_commit["flag"] = True
+        raise AppError(ErrorCode.RESOURCE_BUSY, "transport dropped after commit")
+
+    def fail_load_marker(self: Any, keys: Any) -> Any:
+        if after_commit["flag"]:
+            raise AppError(ErrorCode.RESOURCE_BUSY, "marker read unavailable")
+        return real_load(self, keys)
+
+    _ok(
+        dispatch_unit_event(
+            unit_operation_event(
+                ops.REOPEN_SHOW_AND_SELL_FIELD,
+                "Avery",
+                input={
+                    "showAndSellId": ENDED_EVENT,
+                    "reason": "test post-commit error",
+                    "version": {"expectedVersion": int(_stored_event(world["show_and_sells"], ENDED_EVENT)["version"])},
+                    "idempotency": {"idempotencyKey": "reopen-post-commit"},
+                },
+            ),
+            None,
+        )
+    )
+    monkeypatch.setattr(uc.IdempotentMutationRunner, "execute", raise_after_commit)
+    monkeypatch.setattr(uc.IdempotentMutationRunner, "load_marker", fail_load_marker)
+    err = assert_is_error(
+        _finalize(world, returns=[_return(actual=3)], cash=_cash(500), key="drop-after-commit-1"),
+        "RESOURCE_BUSY",
+    )
+    assert err["errorCode"] == "RESOURCE_BUSY"
+    assert len(_rows(world["show_and_sells"], fm.SALE_SNAPSHOT_ENTITY_TYPE)) == 2
+    assert len(_rows(world["show_and_sells"], fm.WORK_SNAPSHOT_ENTITY_TYPE)) == 2
+
+    # When load_marker returns this attempt's resultId, snapshots are preserved; retry replays cleanly.
+    monkeypatch.setattr(uc.IdempotentMutationRunner, "execute", real_execute)
+    monkeypatch.setattr(uc.IdempotentMutationRunner, "load_marker", real_load)
+    _ok(
+        dispatch_unit_event(
+            unit_operation_event(
+                ops.REOPEN_SHOW_AND_SELL_FIELD,
+                "Avery",
+                input={
+                    "showAndSellId": ENDED_EVENT,
+                    "reason": "test marker match",
+                    "version": {"expectedVersion": int(_stored_event(world["show_and_sells"], ENDED_EVENT)["version"])},
+                    "idempotency": {"idempotencyKey": "reopen-marker-match"},
+                },
+            ),
+            None,
+        )
+    )
+    monkeypatch.setattr(uc.IdempotentMutationRunner, "execute", raise_after_commit)
+    err2 = assert_is_error(
+        _finalize(world, returns=[_return(actual=3)], cash=_cash(500), key="drop-after-commit-2"),
+        "RESOURCE_BUSY",
+    )
+    assert err2["errorCode"] == "RESOURCE_BUSY"
+    latest_fid = str(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.APPROVED_FINALIZATION_ID_ATTRIBUTE])
+    assert len(fm.finalization_sale_snapshot_rows(ENDED_EVENT, latest_fid)) == 1
+    assert len(fm.finalization_work_snapshot_rows(ENDED_EVENT, latest_fid)) == 1
+
+
+def test_competing_counts_deduplicate_loads_and_skip_phantom_reductions_when_well_stocked(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    from src.handlers import show_and_sell_common as ssc
+    from src.handlers import show_and_sell_slots as sssl
+    from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
+
+    products = _offer_products(world["catalogs"], 2)
+    _ended_over_products(world, products, boxes=100)
+    for product_id in products:
+        own_alloc = _allocation(world, ENDED_EVENT, product_id)
+        own_alloc[inv.ALLOCATED_QTY] = 80
+        own_alloc[inv.REMAINING_QTY] = 80
+        world["inventory"].put_item(Item=own_alloc)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=0, profile_id=A_SCOUT)
+    _seed_event(
+        world["show_and_sells"],
+        LATER_EVENT,
+        start_at=FUTURE_START,
+        end_at=FUTURE_END,
+        product_ids=products,
+        version=1,
+    )
+    for product_id in products:
+        _seed_allocation(
+            world["inventory"], LATER_EVENT, product_id, allocated=40, start_at=FUTURE_START, end_at=FUTURE_END
+        )
+
+    real_load = ssm.load_show_and_sell_or_not_found
+    loads: List[str] = []
+
+    def spy_load(event_id: str) -> Any:
+        loads.append(event_id)
+        return real_load(event_id)
+
+    monkeypatch.setattr(ssm, "load_show_and_sell_or_not_found", spy_load)
+    event_row = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    reducible, competing = ssc.competing_action_counts(event_row)
+    assert (reducible, competing) == (0, 1)
+    assert loads.count(LATER_EVENT) == 1
+
+    # _refuse_work_budget calls competing_action_counts once (not twice).
+    real_counts = sssl.competing_action_counts
+    count_calls = 0
+
+    def spy_counts(*args: Any, **kwargs: Any) -> Any:
+        nonlocal count_calls
+        count_calls += 1
+        return real_counts(*args, **kwargs)
+
+    monkeypatch.setattr(sssl, "competing_action_counts", spy_counts)
+    sssl._refuse_work_budget(event_row, [], ssm.event_signup_rows(ENDED_EVENT))
+    assert count_calls == 1
+
+
+def test_re_finalization_preflight_counts_we_owe_release_actions(world: Dict[str, Any], monkeypatch: Any) -> None:
+    from src.handlers import show_and_sell_sales as sss
+    from src.handlers import unit_common as uc
+
+    _ended(world, boxes=4, allocated=4)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
+    sale = _ok(_sell(world, boxes=1, we_owe=2, buyerName="Buyer Ree", key="reopen-owe-sale"))["sale"]
+    sale_id = str(sale["saleId"])
+    _ok(_finalize(world, returns=[_return(actual=1, reason="one box sold")], cash=_cash(1500), key="reopen-owe-fin"))
+    _ok(
+        dispatch_unit_event(
+            unit_operation_event(
+                ops.REOPEN_SHOW_AND_SELL_FIELD,
+                "Avery",
+                input={
+                    "showAndSellId": ENDED_EVENT,
+                    "reason": "reduce we owe qty",
+                    "version": {"expectedVersion": int(_stored_event(world["show_and_sells"], ENDED_EVENT)["version"])},
+                    "idempotency": {"idempotencyKey": "reopen-owe"},
+                },
+            ),
+            None,
+        )
+    )
+    event_row = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    # No changes yet -> 0 extra obligation actions.
+    assert sss.re_finalization_obligation_extra_actions(event_row) == 0
+
+    # Reducing weOwe from 2 to 1 on a reopened event stages 1 release movement -> counted via corrected_sale.
+    seen_extra: List[int] = []
+    real_req = uc.allocation_models.require_finalization_feasible
+
+    def spy_req(*args: Any, **kwargs: Any) -> Any:
+        seen_extra.append(int(kwargs.get("re_finalization_obligation_actions") or 0))
+        return real_req(*args, **kwargs)
+
+    monkeypatch.setattr(uc.allocation_models, "require_finalization_feasible", spy_req)
+    _ok(
+        dispatch_unit_event(
+            unit_operation_event(
+                ops.CORRECT_SALE_FIELD,
+                "Avery",
+                input={
+                    "showAndSellId": ENDED_EVENT,
+                    "saleId": sale_id,
+                    "reason": "one fewer box owed",
+                    "lineItems": [_line(PRODUCT, immediate=1, we_owe=1)],
+                    "saleVersion": {"expectedVersion": 1},
+                    "version": {"expectedVersion": int(event_row["version"])},
+                    "idempotency": {"idempotencyKey": "correct-owe"},
+                },
+            ),
+            None,
+        )
+    )
+    assert seen_extra[-1] == 1
+
+    # With a reserved We Owe obligation, reducing it to 1 adds a release movement alongside the supplemental obligation.
+    obligation = _rows(world["show_and_sells"], sm.WE_OWE_ENTITY_TYPE)[0]
+    obligation[sm.RESERVED_QTY_ATTRIBUTE] = 2
+    obligation[sm.UNCOVERED_QTY_ATTRIBUTE] = 0
+    world["show_and_sells"].put_item(Item=obligation)
+    event_row = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    assert sss.re_finalization_obligation_extra_actions(event_row) == 2
+
+
+def test_competing_counts_ignore_non_allocated_products_until_reopened(world: Dict[str, Any]) -> None:
+    from src.handlers import show_and_sell_common as ssc
+    from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
+
+    products = _offer_products(world["catalogs"], 2)
+    _seed_event(
+        world["show_and_sells"],
+        ENDED_EVENT,
+        start_at=ENDED_START,
+        end_at=ENDED_END,
+        product_ids=[products[1]],
+        version=1,
+    )
+    _seed_balance(world["inventory"], products[1], physical=1)
+    _seed_event(
+        world["show_and_sells"],
+        LATER_EVENT,
+        start_at=FUTURE_START,
+        end_at=FUTURE_END,
+        product_ids=[products[1]],
+        version=1,
+    )
+    _seed_allocation(
+        world["inventory"], LATER_EVENT, products[1], allocated=2, start_at=FUTURE_START, end_at=FUTURE_END
+    )
+
+    event_row = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    assert ssc.competing_action_counts(event_row) == (0, 0)
+
+    reopened = dict(event_row)
+    reopened[ssm.STATUS_ATTRIBUTE] = ssm.STATUS_REOPENED
+    assert ssc.competing_action_counts(reopened) == (1, 1)
+
+
+def test_confirm_work_reuses_competing_and_obligation_counts_for_response(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    from src.handlers import show_and_sell_slots as sssl
+    from tests.unit.test_show_and_sell_signups import _seed_slot
+
+    _ended(world, boxes=4, allocated=4)
+    _seed_slot(
+        world["show_and_sells"],
+        event_id=ENDED_EVENT,
+        slot_id="slot-budget",
+        start_at=ENDED_START,
+        end_at=ENDED_END,
+        capacity=2,
+        active=1,
+    )
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
+    _sell(world, boxes=1, key="reuse-sale")
+    _ok(_finalize(world, returns=[_return(actual=3)], cash=_cash(500), key="reuse-fin"))
+    _ok(
+        dispatch_unit_event(
+            unit_operation_event(
+                ops.REOPEN_SHOW_AND_SELL_FIELD,
+                "Avery",
+                input={
+                    "showAndSellId": ENDED_EVENT,
+                    "reason": "test reuse counts",
+                    "version": {"expectedVersion": int(_stored_event(world["show_and_sells"], ENDED_EVENT)["version"])},
+                    "idempotency": {"idempotencyKey": "reopen-reuse"},
+                },
+            ),
+            None,
+        )
+    )
+
+    competing_calls = 0
+    extra_calls = 0
+    real_competing = sssl.competing_action_counts
+    real_extra = sssl.re_finalization_obligation_extra_actions
+
+    def spy_competing(*args: Any, **kwargs: Any) -> Any:
+        nonlocal competing_calls
+        competing_calls += 1
+        return real_competing(*args, **kwargs)
+
+    def spy_extra(*args: Any, **kwargs: Any) -> Any:
+        nonlocal extra_calls
+        extra_calls += 1
+        return real_extra(*args, **kwargs)
+
+    monkeypatch.setattr(sssl, "competing_action_counts", spy_competing)
+    monkeypatch.setattr(sssl, "re_finalization_obligation_extra_actions", spy_extra)
+    event_row = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    _ok(
+        dispatch_unit_event(
+            unit_operation_event(
+                ops.CONFIRM_WORK_FIELD,
+                "Avery",
+                input={
+                    "showAndSellId": ENDED_EVENT,
+                    "work": [{"slotId": "slot-budget", "profileId": A_SCOUT, "actualMinutes": 45}],
+                    "version": {"expectedVersion": int(event_row["version"])},
+                    "idempotency": {"idempotencyKey": "confirm-reuse"},
+                },
+            ),
+            None,
+        )
+    )
+    assert competing_calls == 1
+    assert extra_calls == 1
+
+
+def test_reopened_correction_adding_we_owe_and_buyer_name_uses_corrected_buyer(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    from src.handlers import unit_common as uc
+
+    _ended(world, boxes=4, allocated=4)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
+    sale = _ok(_sell(world, boxes=1, we_owe=0, key="no-buyer-sale"))["sale"]
+    sale_id = str(sale["saleId"])
+    assert sale["buyerName"] is None
+    _ok(_finalize(world, returns=[_return(actual=3)], cash=_cash(500), key="no-buyer-fin"))
+    _ok(
+        dispatch_unit_event(
+            unit_operation_event(
+                ops.REOPEN_SHOW_AND_SELL_FIELD,
+                "Avery",
+                input={
+                    "showAndSellId": ENDED_EVENT,
+                    "reason": "add we owe line with buyer name",
+                    "version": {"expectedVersion": int(_stored_event(world["show_and_sells"], ENDED_EVENT)["version"])},
+                    "idempotency": {"idempotencyKey": "reopen-add-buyer"},
+                },
+            ),
+            None,
+        )
+    )
+
+    seen_extra: List[int] = []
+    real_req = uc.allocation_models.require_finalization_feasible
+
+    def spy_req(*args: Any, **kwargs: Any) -> Any:
+        seen_extra.append(int(kwargs.get("re_finalization_obligation_actions") or 0))
+        return real_req(*args, **kwargs)
+
+    monkeypatch.setattr(uc.allocation_models, "require_finalization_feasible", spy_req)
+    event_row = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    corrected = _ok(
+        dispatch_unit_event(
+            unit_operation_event(
+                ops.CORRECT_SALE_FIELD,
+                "Avery",
+                input={
+                    "showAndSellId": ENDED_EVENT,
+                    "saleId": sale_id,
+                    "reason": "customer asked for an extra We Owe box",
+                    "buyerName": "New Buyer",
+                    "lineItems": [_line(PRODUCT, immediate=1, we_owe=1)],
+                    "saleVersion": {"expectedVersion": 1},
+                    "version": {"expectedVersion": int(event_row["version"])},
+                    "idempotency": {"idempotencyKey": "correct-add-buyer"},
+                },
+            ),
+            None,
+        )
+    )
+    assert corrected["sale"]["buyerName"] == "New Buyer"
+    assert seen_extra[-1] == 1

@@ -9,6 +9,7 @@ from .show_and_sell_common import (
     require_read_version,
     section_balance,
 )
+from .show_and_sell_sales import re_finalization_obligation_extra_actions
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.allocation_models import AllocationChange, AllocationTarget, ConcurrentConflict
@@ -258,7 +259,12 @@ def assign_show_and_sell_inventory(event: Dict[str, Any], caller_id: str) -> Dic
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=event_id)
     if reopened:
         product_ids = allocation_models.draft_product_ids(event_row, targets)
-        require_event_finalization_feasible(event_row, len(product_ids))
+        require_event_finalization_feasible(
+            event_row,
+            len(product_ids),
+            product_ids=product_ids,
+            re_finalization_obligation_actions=re_finalization_obligation_extra_actions(event_row),
+        )
         plan.add(
             *show_and_sell_models.assignment_draft_action(
                 show_and_sell_id=event_id,
@@ -273,7 +279,7 @@ def assign_show_and_sell_inventory(event: Dict[str, Any], caller_id: str) -> Dic
     else:
         changes = _plan_live_assignments(event_row, targets, sections, event_id)
         product_ids = allocation_models.planned_product_ids(event_row, changes)
-        require_event_finalization_feasible(event_row, len(product_ids))
+        require_event_finalization_feasible(event_row, len(product_ids), product_ids=product_ids)
         _stage_assignment_writes(
             plan,
             event_row,

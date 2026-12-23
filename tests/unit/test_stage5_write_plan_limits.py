@@ -43,7 +43,7 @@ from tests.unit.test_stage4_race_matrix import OneReadTwoPlans
 
 CATALOG_PRODUCTS = 22
 
-WIDE_PRODUCTS = 19
+WIDE_PRODUCTS = 20
 WIDE_SCOUTS = 2
 WIDE_SALES = 2
 
@@ -149,9 +149,11 @@ def _receive(budget_world: Dict[str, Any], lane: FinalizationLane, index: int, q
     assert not (isinstance(answer, dict) and answer.get("__isError")), answer
 
 
-def _wide_event(budget_world: Dict[str, Any], label: str, *, products: int, sales: int) -> Dict[str, Any]:
+def _wide_event(
+    budget_world: Dict[str, Any], label: str, *, products: int, sales: int, we_owe: bool = False
+) -> Dict[str, Any]:
     lane = _wide_lane(budget_world, label)
-    event_id = create_past_event(lane, label=label)
+    event_id = create_past_event(lane, label=label, we_owe=we_owe)
     arrange_confirmed_work(event_id, {SCOUT_A: 60, SCOUT_B: 60}, lane=lane, label=label)
     for index in range(1, products + 1):
         _receive(budget_world, lane, index)
@@ -336,12 +338,10 @@ def test_the_widest_admitted_event_approves_in_one_transaction_under_the_budget(
         "balance": WIDE_PRODUCTS,
         "returnLine": WIDE_PRODUCTS,
         "movement": WIDE_PRODUCTS,
-        "saleSnapshot": WIDE_SALES,
-        "workSnapshot": WIDE_SCOUTS,
         "credit": WIDE_SCOUTS,
         "campaignTotal": WIDE_SCOUTS,
     }, _composition(plan)
-    staged = 3 + 4 * WIDE_PRODUCTS + WIDE_SALES + WIDE_SCOUTS + 2 * WIDE_SCOUTS
+    staged = 3 + 4 * WIDE_PRODUCTS + 2 * WIDE_SCOUTS
     assert len(plan) == staged == FUNDAMENTAL_PLAN, len(plan)
     assert staged <= MAX_TRANSACTION_ACTIONS, staged
 
@@ -357,6 +357,8 @@ def test_the_widest_admitted_event_approves_in_one_transaction_under_the_budget(
     finalization_id = state["approvedFinalizationId"]
     assert finalization_id == state["latestFinalizationId"] != ""
     assert len(fm.finalization_return_line_rows(event_id, finalization_id)) == WIDE_PRODUCTS
+    assert len(fm.finalization_sale_snapshot_rows(event_id, finalization_id)) == WIDE_SALES
+    assert len(fm.finalization_work_snapshot_rows(event_id, finalization_id)) == WIDE_SCOUTS
     credits = fm.finalization_credit_rows(event_id, finalization_id)
     assert len(credits) == WIDE_SCOUTS
     assert sum(int(row[fm.AMOUNT_CENTS_ATTRIBUTE]) for row in credits) == 2 * 2500
@@ -416,7 +418,7 @@ def test_the_budgets_headroom_is_the_reopen_an_event_is_always_one_mutation_away
 def test_a_source_mutation_that_would_strand_the_event_refuses_and_writes_nothing(
     budget_world: Dict[str, Any],
 ) -> None:
-    shape = _wide_event(budget_world, "budget-refuse", products=WIDE_PRODUCTS, sales=WIDE_SALES)
+    shape = _wide_event(budget_world, "budget-refuse", products=WIDE_PRODUCTS, sales=WIDE_SALES, we_owe=True)
     lane, event_id = shape["lane"], shape["event"]
 
     _turn(
@@ -425,7 +427,7 @@ def test_a_source_mutation_that_would_strand_the_event_refuses_and_writes_nothin
             "unitCampaignId": lane.lane_campaign,
             "productId": _product_id(lane, WIDE_PRODUCTS + 1),
             "quantity": 1,
-            "idempotency": {"idempotencyKey": lane.key("receive-20")},
+            "idempotency": {"idempotencyKey": lane.key("receive-21")},
         },
     )
 
@@ -437,7 +439,7 @@ def test_a_source_mutation_that_would_strand_the_event_refuses_and_writes_nothin
             "showAndSellId": event_id,
             "items": [{"productId": _product_id(lane, WIDE_PRODUCTS + 1), "quantity": 1}],
             "version": {"expectedVersion": event_version(event_id)},
-            "idempotency": {"idempotencyKey": lane.key("assign-20")},
+            "idempotency": {"idempotencyKey": lane.key("assign-21")},
         },
     )
     assert isinstance(refused_assign, dict) and refused_assign.get("__isError"), refused_assign
@@ -452,7 +454,8 @@ def test_a_source_mutation_that_would_strand_the_event_refuses_and_writes_nothin
         {
             "showAndSellId": event_id,
             "saleAt": lane.moment(-65),
-            "lineItems": [{"productId": _product_id(lane, WIDE_PRODUCTS), "immediateQty": 1, "weOweQty": 0}],
+            "lineItems": [{"productId": _product_id(lane, WIDE_PRODUCTS), "immediateQty": 0, "weOweQty": 1}],
+            "buyerName": "Buyer Cy",
             "paymentMethodCode": "CASH",
             "version": {"expectedVersion": event_version(event_id)},
             "idempotency": {"idempotencyKey": lane.key("sale-3")},

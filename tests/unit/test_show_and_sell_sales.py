@@ -675,9 +675,10 @@ def test_sale_m_01_02_confirmed_work_shrinks_the_finalization_budget_a_sale_may_
 def test_work_confirmation_after_sales_is_budget_checked(world: Dict[str, Any]) -> None:
     from tests.unit.test_show_and_sell_signups import _seed_slot
 
-    _offer_products(world["catalogs"], 1)
+    products = _offer_products(world["catalogs"], 20)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
-    _seed_stock(world, physical=90, allocated=90)
+    for product_id in products:
+        _seed_stock(world, product_id=product_id, physical=5, allocated=5)
     _seed_slot(
         world["show_and_sells"],
         event_id=ACTIVE_EVENT,
@@ -685,13 +686,14 @@ def test_work_confirmation_after_sales_is_budget_checked(world: Dict[str, Any]) 
         start_at=ACTIVE_START,
         end_at=ACTIVE_END,
         capacity=8,
-        active=1,
+        active=3,
     )
-    signup = _seed_signup(world["show_and_sells"], ACTIVE_EVENT, minutes=0)
-    profile_id = str(signup[ssm.PROFILE_ID_ATTRIBUTE])
+    first_signup = _seed_signup(world["show_and_sells"], ACTIVE_EVENT, minutes=60, profile_id="PROFILE#budget-a")
+    second_signup = _seed_signup(world["show_and_sells"], ACTIVE_EVENT, minutes=60, profile_id="PROFILE#budget-b")
+    third_signup = _seed_signup(world["show_and_sells"], ACTIVE_EVENT, minutes=0, profile_id="PROFILE#budget-c")
+    profile_id = str(third_signup[ssm.PROFILE_ID_ATTRIBUTE])
 
-    for index in range(81):
-        _ok(_create(lines=[_line(PRODUCT)], version=index + 1, key=f"sale-before-work-{index}"))
+    _ok(_create(lines=[_line(product_id) for product_id in products], version=1, key="sale-before-work"))
     stored_event = _stored_event(world["show_and_sells"])
     event_version = int(stored_event[ssm.VERSION_ATTRIBUTE])
 
@@ -707,9 +709,11 @@ def test_work_confirmation_after_sales_is_budget_checked(world: Dict[str, Any]) 
     )
     error = assert_is_error(refused, "CONFLICT")
     assert "93 actions" in error["message"], error["message"]
-    assert ssm.read_signup(ACTIVE_EVENT, "slot-budget", profile_id) == signup, "the signup was untouched"
+    assert ssm.read_signup(ACTIVE_EVENT, "slot-budget", profile_id) == third_signup, "the signup was untouched"
+    assert ssm.read_signup(ACTIVE_EVENT, "slot-budget", str(first_signup[ssm.PROFILE_ID_ATTRIBUTE])) == first_signup
+    assert ssm.read_signup(ACTIVE_EVENT, "slot-budget", str(second_signup[ssm.PROFILE_ID_ATTRIBUTE])) == second_signup
     assert _stored_event(world["show_and_sells"]) == stored_event, "the event version was untouched"
-    assert len(_sale_rows(world["show_and_sells"])) == 81, "the refusal added no work write"
+    assert len(_sale_rows(world["show_and_sells"])) == 1, "the refusal added no work write"
 
 
 def test_sale_m_01_02_a_line_batch_over_the_action_budget_is_refused_and_splits_into_two_sales(

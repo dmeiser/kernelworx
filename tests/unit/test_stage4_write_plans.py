@@ -372,7 +372,7 @@ def test_a_sale_whose_new_we_owe_rows_cross_the_budget_is_refused_before_any_wri
     _seed_event(world["show_and_sells"], ACTIVE_EVENT, product_ids=products)
     _shelf(world, products)
 
-    for index in range(5):
+    for index in range(10):
         plan.reset()
         _ok(
             _create(
@@ -388,16 +388,16 @@ def test_a_sale_whose_new_we_owe_rows_cross_the_budget_is_refused_before_any_wri
         _create(
             lines=_lines(products[:1], immediate=0, we_owe=1),
             buyerName="Buyer Bee",
-            version=6,
+            version=11,
             key="owe-over-budget",
         ),
         "CONFLICT",
     )
-    assert "92 actions" in refused["message"], refused["message"]
+    assert "91 actions" in refused["message"], refused["message"]
     assert plan.transactions == []
     assert plan.solo == []
-    assert len(_sale_rows(world["show_and_sells"])) == 5
-    assert len(_obligation_rows(world["show_and_sells"])) == 5
+    assert len(_sale_rows(world["show_and_sells"])) == 10
+    assert len(_obligation_rows(world["show_and_sells"])) == 10
 
 
 def test_a_large_order_splits_into_two_sales_that_are_each_atomic(world: Dict[str, Any], plan: PlanRecorder) -> None:

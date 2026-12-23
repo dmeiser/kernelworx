@@ -176,19 +176,125 @@ def re_approval_credit_count(event_row: Mapping[str, Any]) -> Optional[int]:
     )
 
 
+def competing_allocations(
+    event_row: Mapping[str, Any],
+    balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
+    sections: Mapping[str, Mapping[str, Any]],
+) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, int]]:
+    event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+    own_start = str(event_row[show_and_sell_models.START_AT_ATTRIBUTE])
+    later: List[Dict[str, Any]] = []
+    event_rows: Dict[str, Dict[str, Any]] = {}
+    earlier: Dict[str, int] = {}
+    for product_id, (_, version) in balances.items():
+        for row in sections[product_id]["allocations"]:
+            if (
+                str(row.get("status")) != inventory_models.ALLOCATION_OPEN
+                or str(row.get(show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE)) == event_id
+            ):
+                continue
+            other_id = str(row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+            if other_id not in event_rows:
+                event_rows[other_id] = dict(show_and_sell_models.load_show_and_sell_or_not_found(other_id))
+            other = event_rows[other_id]
+            if str(show_and_sell_models.derive_event_status(other)) in (
+                show_and_sell_models.STATUS_FINALIZED,
+                show_and_sell_models.STATUS_CANCELLED,
+            ):
+                continue
+            if str(other[show_and_sell_models.START_AT_ATTRIBUTE]) < own_start:
+                earlier[product_id] = earlier.get(product_id, 0) + int(row[inventory_models.REMAINING_QTY])
+            else:
+                later.append({"allocation": row, "productId": product_id, "eventRow": other, "version": version})
+    return later, event_rows, earlier
+
+
+def _planned_reduction_count(
+    later: Sequence[Mapping[str, Any]],
+    earlier: Mapping[str, int],
+    sections: Mapping[str, Mapping[str, Any]],
+) -> int:
+    remaining = {
+        product_id: max(0, inventory_models.sellable_kernel_qty(section_balance(section)) - earlier.get(product_id, 0))
+        for product_id, section in sections.items()
+    }
+    later_sorted = sorted(
+        later,
+        key=lambda entry: (
+            str(entry["eventRow"][show_and_sell_models.START_AT_ATTRIBUTE]),
+            str(entry["eventRow"][show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE]),
+            str(entry["productId"]),
+        ),
+    )
+    count = 0
+    for entry in later_sorted:
+        product_id = str(entry["productId"])
+        requested = int(entry["allocation"][inventory_models.REMAINING_QTY])
+        target = min(requested, remaining[product_id])
+        remaining[product_id] -= target
+        if requested > target:
+            count += 1
+    return count
+
+
+def _active_competing_products(
+    event_row: Mapping[str, Any],
+    products: Sequence[str],
+    sections: Mapping[str, Mapping[str, Any]],
+) -> List[str]:
+    if show_and_sell_models.derive_event_status(event_row) == show_and_sell_models.STATUS_REOPENED:
+        return list(products)
+    event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+    return [
+        product_id
+        for product_id in products
+        if (allocation := event_allocation_row(sections[product_id]["allocations"], event_id)) is not None
+        and str(allocation.get("status")) == inventory_models.ALLOCATION_OPEN
+    ]
+
+
+def competing_action_counts(
+    event_row: Mapping[str, Any], product_ids: Optional[Sequence[str]] = None
+) -> Tuple[int, int]:
+    campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
+    products = (
+        show_and_sell_models.normalize_product_ids(event_row.get(show_and_sell_models.PRODUCT_IDS_ATTRIBUTE))
+        if product_ids is None
+        else list(dict.fromkeys(str(product_id) for product_id in product_ids))
+    )
+    if not products:
+        return 0, 0
+    sections = inventory_models.campaign_product_sections(campaign_id, products)
+    active_products = _active_competing_products(event_row, products, sections)
+    if not active_products:
+        return 0, 0
+    balances: Dict[str, Tuple[Optional[Dict[str, Any]], int]] = {
+        product_id: (None, 1) for product_id in active_products
+    }
+    later, event_rows, earlier = competing_allocations(event_row, balances, sections)
+    reducible = _planned_reduction_count(later, earlier, sections)
+    return reducible, len(event_rows)
+
+
 def require_event_finalization_feasible(
     event_row: Mapping[str, Any],
     product_count: int,
     *,
+    product_ids: Optional[Sequence[str]] = None,
     sale_delta: int = 0,
     obligation_delta: int = 0,
     confirmed_work_rows: Optional[int] = None,
     participating_scouts: Optional[int] = None,
     sale_count: Optional[int] = None,
+    competing_counts: Optional[Tuple[int, int]] = None,
+    re_finalization_obligation_actions: int = 0,
 ) -> None:
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     default_work_rows, default_scouts = event_work_counts(event_id)
     base_sale_count = event_sale_count(event_id) if sale_count is None else sale_count
+    later_reductions, competing_events = (
+        competing_action_counts(event_row, product_ids) if competing_counts is None else competing_counts
+    )
     allocation_models.require_finalization_feasible(
         product_count,
         MAX_TRANSACTION_ACTIONS,
@@ -196,5 +302,8 @@ def require_event_finalization_feasible(
         participating_scouts=default_scouts if participating_scouts is None else participating_scouts,
         sale_count=base_sale_count + sale_delta,
         we_owe_count=event_obligation_count(event_id) + obligation_delta,
+        later_reduction_count=later_reductions,
+        competing_event_count=competing_events,
+        re_finalization_obligation_actions=re_finalization_obligation_actions,
         re_approval_credit_count=re_approval_credit_count(event_row),
     )
