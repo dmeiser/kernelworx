@@ -1,4 +1,4 @@
-import { util } from '@aws-appsync/utils';
+import { util, runtime } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
 // FUNC-6 (§1.4.3, data model §5.5): an Order sold while its Scout Campaign was
@@ -26,10 +26,7 @@ function originatingUnitCampaignId(ctx) {
 
 export function request(ctx) {
     if (ctx.stash.skipCatalog || originatingUnitCampaignId(ctx) === null) {
-        return {
-            operation: 'GetItem',
-            key: util.dynamodb.toMapValues({ pk: 'UNIT_CAMPAIGN#NOOP', sk: 'METADATA' })
-        };
+        return runtime.earlyReturn(ctx.prev && ctx.prev.result !== undefined ? ctx.prev.result : null);
     }
 
     return {

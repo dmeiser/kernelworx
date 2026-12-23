@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import { runtime } from '@aws-appsync/utils';
 import { request, response } from './order_fulfillments_field_resolver.js';
 
 describe('order_fulfillments_field_resolver request', () => {
@@ -88,6 +89,108 @@ describe('order_fulfillments_field_resolver request', () => {
             () => request({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#c#u#' + '9'.repeat(16) } } }),
             /INVALID_INPUT: page\.cursor is not a valid cursor/,
         );
+    });
+
+    it('uses runtime.earlyReturn with an empty page when fulfillmentVersion is 0 and all fulfilledQuantity are 0', (t) => {
+        const earlyReturnSpy = t.mock.method(runtime, 'earlyReturn');
+        const result = request({
+            source: {
+                orderId: 'ORDER#camp-1#uuid-1',
+                fulfillmentVersion: 0,
+                lineItems: [
+                    { lineItemId: 'line-1', productId: 'PROD#1', quantity: 2, fulfilledQuantity: 0 },
+                    { lineItemId: 'line-2', productId: 'PROD#2', quantity: 1, fulfilledQuantity: 0 },
+                ],
+            },
+            args: { page: { limit: 10 } },
+        });
+        assert.strictEqual(earlyReturnSpy.mock.callCount(), 1);
+        assert.strictEqual(result.operation, undefined);
+        assert.deepStrictEqual(result, {
+            items: [],
+            pageInfo: { endCursor: null, hasNextPage: false },
+        });
+    });
+
+    it('still validates page.limit and page.cursor before early-returning a zero-fulfillment order', (t) => {
+        const earlyReturnSpy = t.mock.method(runtime, 'earlyReturn');
+        const source = {
+            orderId: 'ORDER#c#u',
+            fulfillmentVersion: 0,
+            lineItems: [{ lineItemId: 'line-1', productId: 'PROD#1', quantity: 1, fulfilledQuantity: 0 }],
+        };
+        assert.throws(
+            () => request({ source, args: { page: { limit: 0 } } }),
+            /INVALID_INPUT: page\.limit must be between 1 and 100/,
+        );
+        assert.throws(
+            () => request({ source, args: { page: { limit: 101 } } }),
+            /INVALID_INPUT: page\.limit must be between 1 and 100/,
+        );
+        assert.throws(
+            () => request({ source, args: { page: { cursor: 'Order.fulfillments#ORDER#other#1' } } }),
+            /INVALID_INPUT: page\.cursor was issued for a different request/,
+        );
+        assert.strictEqual(earlyReturnSpy.mock.callCount(), 0);
+    });
+
+    it('queries DynamoDB when a valid page.cursor is supplied on a zero-fulfillment order', (t) => {
+        const earlyReturnSpy = t.mock.method(runtime, 'earlyReturn');
+        const result = request({
+            source: {
+                orderId: 'ORDER#c#u',
+                fulfillmentVersion: 0,
+                lineItems: [{ lineItemId: 'line-1', productId: 'PROD#1', quantity: 1, fulfilledQuantity: 0 }],
+            },
+            args: { page: { cursor: 'Order.fulfillments#ORDER#c#u#5' } },
+        });
+        assert.strictEqual(earlyReturnSpy.mock.callCount(), 0);
+        assert.strictEqual(result.operation, 'Query');
+    });
+
+    it('queries DynamoDB when fulfillmentVersion is positive even if all fulfilledQuantity returned to 0', (t) => {
+        const earlyReturnSpy = t.mock.method(runtime, 'earlyReturn');
+        const result = request({
+            source: {
+                orderId: 'ORDER#c#u',
+                fulfillmentVersion: 2,
+                lineItems: [{ lineItemId: 'line-1', productId: 'PROD#1', quantity: 1, fulfilledQuantity: 0 }],
+            },
+        });
+        assert.strictEqual(earlyReturnSpy.mock.callCount(), 0);
+        assert.strictEqual(result.operation, 'Query');
+    });
+
+    it('queries DynamoDB when fulfillmentVersion is 0 but a line has fulfilledQuantity > 0 (custody sale)', (t) => {
+        const earlyReturnSpy = t.mock.method(runtime, 'earlyReturn');
+        const result = request({
+            source: {
+                orderId: 'ORDER#c#u',
+                fulfillmentVersion: 0,
+                lineItems: [{ lineItemId: 'line-1', productId: 'PROD#1', quantity: 2, fulfilledQuantity: 1 }],
+            },
+        });
+        assert.strictEqual(earlyReturnSpy.mock.callCount(), 0);
+        assert.strictEqual(result.operation, 'Query');
+    });
+
+    it('queries DynamoDB when fulfillmentVersion, lineItems, or fulfilledQuantity are absent or unprojected', (t) => {
+        const earlyReturnSpy = t.mock.method(runtime, 'earlyReturn');
+        const cases = [
+            { orderId: 'ORDER#c#u', lineItems: [{ lineItemId: 'line-1', fulfilledQuantity: 0 }] },
+            { orderId: 'ORDER#c#u', fulfillmentVersion: null, lineItems: [{ lineItemId: 'line-1', fulfilledQuantity: 0 }] },
+            { orderId: 'ORDER#c#u', fulfillmentVersion: '0', lineItems: [{ lineItemId: 'line-1', fulfilledQuantity: 0 }] },
+            { orderId: 'ORDER#c#u', fulfillmentVersion: 0 },
+            { orderId: 'ORDER#c#u', fulfillmentVersion: 0, lineItems: null },
+            { orderId: 'ORDER#c#u', fulfillmentVersion: 0, lineItems: [null] },
+            { orderId: 'ORDER#c#u', fulfillmentVersion: 0, lineItems: [{ lineItemId: 'line-1' }] },
+            { orderId: 'ORDER#c#u', fulfillmentVersion: 0, lineItems: [{ lineItemId: 'line-1', fulfilledQuantity: null }] },
+        ];
+        for (const source of cases) {
+            const result = request({ source });
+            assert.strictEqual(result.operation, 'Query');
+        }
+        assert.strictEqual(earlyReturnSpy.mock.callCount(), 0);
     });
 });
 
