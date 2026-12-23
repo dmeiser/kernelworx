@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { buildOrderSortKey, normalizeOrderInstantIso, MIN_ORDER_INSTANT_ISO } from './order_sort_key.js';
+import { util } from '@aws-appsync/utils';
 import { request as createOrder } from '../create_order_fn.js';
 import { request as createPublicOrder } from '../create_public_order_fn.js';
 import { request as updateOrder } from '../update_order_fn.js';
@@ -45,6 +46,39 @@ describe('normalizeOrderInstantIso', () => {
     it('rejects non-digit or out-of-width offset seconds rather than coercing them', () => {
         for (const bad of ['2026-12-09T13:30:00+05:30:ab', '2026-12-09T13:30:00+05:30:1a', '2026-12-09T13:30:00+05:30: 1', '2026-12-09T13:30:00-05:30:1']) {
             assert.strictEqual(normalizeOrderInstantIso(bad), MIN_ORDER_INSTANT_ISO);
+        }
+    });
+
+    it('emits dotted six-digit fractional seconds for whole-second timestamps without .000', () => {
+        assert.strictEqual(normalizeOrderInstantIso('2026-12-21T10:00:00Z'), '2026-12-21T10:00:00.000000Z');
+        assert.strictEqual(normalizeOrderInstantIso('2026-12-21T10:00:00.000Z'), '2026-12-21T10:00:00.000000Z');
+        assert.strictEqual(normalizeOrderInstantIso('2026-12-21T10:00:00.000500Z'), '2026-12-21T10:00:00.000500Z');
+
+        const keys = [
+            normalizeOrderInstantIso('2026-12-21T10:00:00.000Z'),
+            normalizeOrderInstantIso('2026-12-21T10:00:00.001Z'),
+            normalizeOrderInstantIso('2026-12-21T10:00:00.100Z'),
+            normalizeOrderInstantIso('2026-12-21T10:00:00.120Z'),
+            normalizeOrderInstantIso('2026-12-21T10:00:00.500Z'),
+        ];
+        assert.deepStrictEqual(keys.slice().sort().reverse(), [
+            '2026-12-21T10:00:00.500000Z',
+            '2026-12-21T10:00:00.120000Z',
+            '2026-12-21T10:00:00.100000Z',
+            '2026-12-21T10:00:00.001000Z',
+            '2026-12-21T10:00:00.000000Z',
+        ]);
+    });
+
+    it('pads short fractional milliseconds from epochMilliSecondsToISO8601 to three digits', () => {
+        const original = util.time.epochMilliSecondsToISO8601;
+        try {
+            util.time.epochMilliSecondsToISO8601 = () => '2026-12-21T10:00:00.1Z';
+            assert.strictEqual(normalizeOrderInstantIso('2026-12-21T10:00:00.100456Z'), '2026-12-21T10:00:00.100456Z');
+            util.time.epochMilliSecondsToISO8601 = () => '2026-12-21T10:00:00.12Z';
+            assert.strictEqual(normalizeOrderInstantIso('2026-12-21T10:00:00.120789Z'), '2026-12-21T10:00:00.120789Z');
+        } finally {
+            util.time.epochMilliSecondsToISO8601 = original;
         }
     });
 });
