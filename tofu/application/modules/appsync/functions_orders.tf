@@ -103,10 +103,7 @@ resource "aws_appsync_function" "delete_order" {
     runtime_version = "1.0.0"
   }
 
-  code = templatefile("${local.js_resolvers_dir}/delete_order_fn.js", {
-    orders_table_name             = var.dynamodb_table_names.orders
-    order_fulfillments_table_name = var.dynamodb_table_names.order_fulfillments
-  })
+  code = file("${local.js_resolvers_dir}/delete_order_fn.js")
 }
 
 resource "aws_appsync_function" "verify_order_delete_propagation" {

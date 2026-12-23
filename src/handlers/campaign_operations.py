@@ -1,5 +1,7 @@
+import math
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, NoReturn, Optional, Set, Tuple, cast
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, Dict, List, NoReturn, Optional, Set, Tuple
 
 import botocore.exceptions
 
@@ -8,12 +10,6 @@ try:  # pragma: no cover
     from utils.appsync_types import get_caller_id
     from utils.auth import require_profile_access
     from utils.dynamodb import batch_get_chunked, get_dynamodb_client, get_required_env, tables
-    from utils.dynamodb_errors import (
-        RETRYABLE_TX_CANCEL_CODES,
-        TOP_LEVEL_TX_CONTENTION_CODES,
-        TRANSIENT_ERROR_CODES,
-        cancellation_codes,
-    )
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_campaign_id
     from utils.logging import get_logger
@@ -25,12 +21,6 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.auth import require_profile_access
     from ..utils.dynamodb import batch_get_chunked, get_dynamodb_client, get_required_env, tables
-    from ..utils.dynamodb_errors import (
-        RETRYABLE_TX_CANCEL_CODES,
-        TOP_LEVEL_TX_CONTENTION_CODES,
-        TRANSIENT_ERROR_CODES,
-        cancellation_codes,
-    )
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_campaign_id
     from ..utils.logging import get_logger
@@ -215,76 +205,82 @@ def _query_order_fulfillment_keys_bounded(order_id: str) -> List[Dict[str, str]]
     return keys
 
 
-def _handle_order_delete_tx_error(
-    error: botocore.exceptions.ClientError,
-    campaign_id: str,
-    order_id: str,
-    observed_version: int,
-    orders_table_name: str,
-    log: Any,
-) -> NoReturn:
-    code = error.response.get("Error", {}).get("Code", "")
-    if code in TOP_LEVEL_TX_CONTENTION_CODES or code in RETRYABLE_TX_CANCEL_CODES or code in TRANSIENT_ERROR_CODES:
-        raise AppError(ErrorCode.RESOURCE_BUSY, "Temporarily unable to delete data. Please retry.") from error
-    if code in ("TransactionCanceledException", "ConditionalCheckFailedException"):
-        codes = cancellation_codes(error, missing_code="")
-        if any(reason in RETRYABLE_TX_CANCEL_CODES for reason in codes):
-            raise AppError(ErrorCode.RESOURCE_BUSY, "Temporarily unable to delete data. Please retry.") from error
-        if code == "TransactionCanceledException" and "ConditionalCheckFailed" not in codes:
-            log.warning(
-                "Order delete transaction cancelled without version-pin failure",
-                campaign_id=campaign_id,
-                order_id=order_id,
-                observed_version=observed_version,
-                cancellation_reasons=codes,
-            )
-            _raise_delete_error(orders_table_name, error, log)
-        log.warning(
-            "Order changed while its delete was in flight; the order and its history stay for the retry",
-            campaign_id=campaign_id,
-            order_id=order_id,
-            observed_version=observed_version,
-            cancellation_reasons=codes,
-        )
+def _is_non_empty_field(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    return bool(value)
+
+
+_DECIMAL_DIGITS = frozenset("0123456789")
+
+
+def _parse_exponent(exp_part: str) -> bool:
+    if not exp_part:
+        return False
+    digits = exp_part[1:] if exp_part[0] in ("+", "-") else exp_part
+    return bool(digits) and all(ch in _DECIMAL_DIGITS for ch in digits)
+
+
+def _parse_mantissa(mantissa: str) -> Optional[bool]:
+    if not mantissa or mantissa.count(".") > 1:
+        return None
+    digits = mantissa.replace(".", "", 1)
+    if not digits or not all(ch in _DECIMAL_DIGITS for ch in digits):
+        return None
+    return any(ch != "0" for ch in digits)
+
+
+def _string_quantity_blocks_delete(raw: str) -> bool:
+    """Match delete_order_fn.js stringQuantityBlocksDelete; fail closed on invalid strings."""
+    trimmed = raw.strip()
+    if not trimmed:
+        return False
+    negative = trimmed.startswith("-")
+    body = trimmed[1:] if negative or trimmed.startswith("+") else trimmed
+    lower = body.lower()
+    if not lower or lower.count("e") > 1:
+        return True
+    mantissa, sep, exp_part = lower.partition("e")
+    if sep and not _parse_exponent(exp_part):
+        return True
+    has_non_zero = _parse_mantissa(mantissa)
+    if has_non_zero is None:
+        return True
+    return not negative and has_non_zero
+
+
+def _quantity_blocks_delete(raw: Any) -> bool:
+    if raw is None or isinstance(raw, bool):
+        return False
+    if isinstance(raw, str):
+        return _string_quantity_blocks_delete(raw)
+    if isinstance(raw, float):
+        return not math.isfinite(raw) or raw > 0
+    if isinstance(raw, Decimal):
+        return not raw.is_finite() or raw > 0
+    return isinstance(raw, int) and raw > 0
+
+
+def _has_fulfilled_line_items(order: Dict[str, Any]) -> bool:
+    line_items = order.get("lineItems")
+    if not isinstance(line_items, list):
+        return False
+    return any(isinstance(line, dict) and _quantity_blocks_delete(line.get("fulfilledQuantity")) for line in line_items)
+
+
+def _assert_order_deletable(order: Dict[str, Any], order_id: str) -> None:
+    if _is_non_empty_field(order.get("unitId")) or _is_non_empty_field(order.get("unitCampaignId")):
         raise AppError(
             ErrorCode.CONFLICT,
-            f"Order {order_id} was fulfilled while its delete was in flight; "
-            "nothing was deleted for it, re-read and retry",
-            details={"subcode": "VERSION_MISMATCH"},
-        ) from error
-    _raise_delete_error(orders_table_name, error, log)
-
-
-def _delete_order_with_fulfillments_tx(
-    campaign_id: str,
-    order_id: str,
-    observed_version: int,
-    fulfillment_keys: List[Dict[str, str]],
-    log: Any,
-) -> None:
-    orders_table_name = _table_name(tables.orders, "ORDERS_TABLE_NAME")
-    fulfillments_table_name = _table_name(tables.order_fulfillments, "ORDER_FULFILLMENTS_TABLE_NAME")
-    condition = _fulfillment_version_delete_condition(observed_version)
-
-    transact_items: List[Dict[str, Any]] = [
-        {"Delete": {"TableName": fulfillments_table_name, "Key": wire_key(child)}} for child in fulfillment_keys
-    ]
-    transact_items.append(
-        {
-            "Delete": {
-                "TableName": orders_table_name,
-                "Key": wire_key({"campaignId": campaign_id, "orderId": order_id}),
-                "ConditionExpression": condition["ConditionExpression"],
-                "ExpressionAttributeNames": condition["ExpressionAttributeNames"],
-                "ExpressionAttributeValues": wire_key(condition["ExpressionAttributeValues"]),
-            }
-        }
-    )
-
-    try:
-        get_dynamodb_client().transact_write_items(TransactItems=cast(Any, transact_items))
-    except botocore.exceptions.ClientError as error:
-        _handle_order_delete_tx_error(error, campaign_id, order_id, observed_version, orders_table_name, log)
+            f"Order {order_id} is linked to a Unit or Unit Campaign and cannot be hard-deleted; nothing was deleted",
+        )
+    if _has_fulfilled_line_items(order):
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"Order {order_id} has fulfilled line items and cannot be hard-deleted; nothing was deleted",
+        )
 
 
 def _fulfillment_version_delete_condition(expected_version: int) -> Dict[str, Any]:
@@ -362,14 +358,17 @@ def delete_order_and_fulfillments(
     if resolved_order is None:
         return False, 0
 
+    _assert_order_deletable(resolved_order, order_id)
     fulfillment_keys = _query_order_fulfillment_keys_bounded(order_id)
+    if fulfillment_keys:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"Order {order_id} has fulfillment history and cannot be hard-deleted; nothing was deleted",
+        )
+
     observed_version = _order_fulfillment_version(resolved_order)
     try:
-        if not fulfillment_keys:
-            _delete_order_pinned(campaign_id, order_id, observed_version, log)
-            return True, 0
-
-        _delete_order_with_fulfillments_tx(campaign_id, order_id, observed_version, fulfillment_keys, log)
+        _delete_order_pinned(campaign_id, order_id, observed_version, log)
     except AppError as exc:
         if (
             order is not None
@@ -378,8 +377,7 @@ def delete_order_and_fulfillments(
         ):
             return False, 0
         raise
-    log.info("Deleted order and fulfillment history atomically", order_id=order_id, count=len(fulfillment_keys))
-    return True, len(fulfillment_keys)
+    return True, 0
 
 
 def delete_order_rows(orders: List[Dict[str, Any]], *, logger: Any = None) -> Tuple[int, int]:

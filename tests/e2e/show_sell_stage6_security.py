@@ -2368,6 +2368,8 @@ def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> lis
             f"unit-campaign={bare(ctx['outsider']['unitCampaignId'])}",
             f"show-and-sell={bare(ctx['outsider']['showAndSellId'])}",
         ]
+    if (ctx.get("order") or {}).get("orderId"):
+        tokens.append(f"order={ctx['order']['orderId']}")
     if ctx.get("membership2"):
         tokens.append(f"campaign={bare(ctx['membership2']['scoutCampaignId'])}")
     if ctx.get("membershipWave"):
@@ -3211,6 +3213,96 @@ def _wave_place_released(casey_token: str, wave_event: str, profile_id: str) -> 
     return "released: the commitment read answers no standing place for that board"
 
 
+def _assert_delete_order_refused(token: str, order_id: str) -> str:
+    raw = api.gql_raw(token, DOCUMENTS["deleteOrder"], {"orderId": order_id})
+    codes = [str(item.get("code") or "") for item in api.error_summaries(raw)]
+    assert "CONFLICT" in codes, f"expected deleteOrder to refuse {order_id} with CONFLICT, got {raw!r}"
+    assert (raw.get("data") or {}).get("deleteOrder") is not True, (
+        f"deleteOrder unexpectedly deleted {order_id}: {raw!r}"
+    )
+    return "refused with CONFLICT (rows retained for table sweep)"
+
+
+def _assert_delete_campaign_refused(token: str, campaign_id: str) -> str:
+    raw = api.gql_raw(token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"], {"campaignId": campaign_id})
+    errors = list(api.error_summaries(raw))
+    codes = [str(item.get("code") or "") for item in errors]
+    assert "CONFLICT" in codes, f"expected deleteCampaign to refuse {campaign_id} with CONFLICT, got {raw!r}"
+    messages = " ".join(str(item.get("message") or "") for item in errors)
+    assert "unit-linked order" in messages.lower(), (
+        f"expected deleteCampaign refusal for {campaign_id} to cite the Unit-linked Order, got {raw!r}"
+    )
+    assert (raw.get("data") or {}).get("deleteCampaign") is not True, (
+        f"deleteCampaign unexpectedly deleted {campaign_id}: {raw!r}"
+    )
+    return "refused with CONFLICT citing Unit-linked Order (rows retained for table sweep)"
+
+
+def _run_lane_teardown_deferring_campaign_delete(
+    lane3: Any,
+    admin_token: str,
+    scout_token: str,
+    lane: Mapping[str, Any],
+    progress: Mapping[str, Any],
+    *,
+    has_retained_order: bool,
+) -> list[dict[str, str]]:
+    """Run lane3.teardown without deleting the Scout Campaign while its Unit-linked Order stands."""
+    if not has_retained_order or not lane.get("scoutCampaignId"):
+        return list(lane3.teardown(admin_token, scout_token, lane, progress))
+    rows = list(lane3.teardown(admin_token, scout_token, {**lane, "scoutCampaignId": ""}, progress))
+    rows.append(
+        stage3.run_cleanup_step(
+            "§3.7.7 remove the lane's roster join",
+            lambda: lane3._remove_join(admin_token, str(lane["dataId"]), lane),
+        )
+    )
+    return rows
+
+
+def _return_scout_custody(
+    admin_token: str,
+    unit_campaign_id: str,
+    scout_campaign_id: str,
+    scout_profile_id: str,
+    idempotency_key: str,
+) -> str:
+    rows = list(
+        (
+            api.gql(
+                admin_token,
+                stage2.STAGE_TWO_DOCUMENTS["scoutCustodyBalances"],
+                {"unitCampaignId": unit_campaign_id},
+            ).get("scoutCustodyBalances")
+            or {}
+        ).get("items")
+        or []
+    )
+    items = [
+        {"productId": str(row["productId"]), "quantity": int(row["withScoutQty"])}
+        for row in rows
+        if str(row.get("profileId") or "") == scout_profile_id
+        and str(row.get("campaignId") or "") == scout_campaign_id
+        and int(row.get("withScoutQty") or 0) > 0
+    ]
+    if not items:
+        return "no remaining custody for this Scout Campaign"
+    api.gql(
+        admin_token,
+        stage2.STAGE_TWO_DOCUMENTS["returnStockFromScout"],
+        {
+            "input": stage2.return_input(
+                unit_campaign_id,
+                scout_campaign_id,
+                scout_profile_id,
+                items,
+                idempotency_key=idempotency_key,
+            )
+        },
+    )
+    return f"returned {sum(item['quantity'] for item in items)} unit(s) across {len(items)} custody row(s)"
+
+
 def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
     from tests.e2e import show_sell_stage3_lane as lane3
 
@@ -3218,7 +3310,15 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
     lane = ctx["lane"]
     progress = ctx.get("progress") or {}
     data_id = str(ctx["dataId"])
-    cleanup_rows = lane3.teardown(tokens["alex"], tokens["morgan"], lane, progress)
+    has_retained_order = bool(ctx.get("orderCreated") or (ctx.get("order") or {}).get("orderId"))
+    cleanup_rows = _run_lane_teardown_deferring_campaign_delete(
+        lane3,
+        tokens["alex"],
+        tokens["morgan"],
+        lane,
+        progress,
+        has_retained_order=has_retained_order,
+    )
     wave = progress.get("wave") or {}
     if wave:
         wave_event = str(wave["showAndSellId"])
@@ -3454,15 +3554,8 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
     if ctx.get("orderCreated"):
         cleanup_rows.append(
             stage3.run_cleanup_step(
-                "6.3 delete the lane's Order",
-                lambda: (
-                    api.gql(
-                        tokens["morgan"],
-                        DOCUMENTS["deleteOrder"],
-                        {"orderId": str(ctx["order"]["orderId"])},
-                    )
-                    and "deleted"
-                ),
+                "6.3 verify deleteOrder refuses the lane's Order",
+                lambda: _assert_delete_order_refused(tokens["morgan"], str(ctx["order"]["orderId"])),
             )
         )
     if ctx.get("paymentMethodId"):
@@ -3516,6 +3609,13 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
     tokens_for_sweep = sweep_tokens(lane, progress) + extra_sweep_tokens(ctx, tokens)
     code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
     classes = lane3.classify_sweep(lines)
+    if has_retained_order and lane.get("scoutCampaignId"):
+        cleanup_rows.append(
+            stage3.run_cleanup_step(
+                "§3.7.7 delete the lane's Scout Campaign after order sweep",
+                lambda: lane3._remove_scout_campaign(tokens["morgan"], lane),
+            )
+        )
     if wave and wave_membership.get("profileId"):
         cleanup_rows.append(
             stage3.run_cleanup_step(
@@ -4481,10 +4581,20 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
     if ctx.get("blakeOrder"):
         cleanup.append(
             stage3.run_cleanup_step(
-                "6.3.2 delete the collaborator Order",
-                lambda: (
-                    api.gql(tokens["morgan"], DOCUMENTS["deleteOrder"], {"orderId": str(ctx["blakeOrder"]["orderId"])})
-                    and "deleted"
+                "6.3.2 verify deleteOrder refuses the collaborator Order",
+                lambda: _assert_delete_order_refused(tokens["morgan"], str(ctx["blakeOrder"]["orderId"])),
+            )
+        )
+    if blake and blake_profile and ctx.get("unitCampaignId"):
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "6.3.2 return the collaborator's remaining custody",
+                lambda: _return_scout_custody(
+                    tokens["alex"],
+                    str(ctx["unitCampaignId"]),
+                    blake,
+                    blake_profile,
+                    stage3.idempotency_key_for("returnStockFromScout", data_id, "return-blake"),
                 ),
             )
         )
@@ -4531,9 +4641,61 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
             )
         )
     if blake:
+        if ctx.get("blakeOrder"):
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.3.2 verify deleteCampaign refuses the second Scout Campaign while collaborator Order stands",
+                    lambda: _assert_delete_campaign_refused(tokens["morgan"], blake),
+                )
+            )
+        else:
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.3.2 delete the second Scout Campaign",
+                    lambda: (
+                        api.gql(
+                            tokens["morgan"],
+                            stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"],
+                            {"campaignId": blake},
+                        )
+                        and "deleted"
+                    ),
+                )
+            )
+    has_retained_main_order = bool(ctx.get("orderCreated") or (ctx.get("order") or {}).get("orderId"))
+    cleanup.extend(
+        _run_lane_teardown_deferring_campaign_delete(
+            lane3,
+            tokens["alex"],
+            tokens["morgan"],
+            ctx["lane"],
+            ctx.get("progress") or {},
+            has_retained_order=has_retained_main_order,
+        )
+    )
+    blake_order_tokens = [f"order={ctx['blakeOrder']['orderId']}"] if ctx.get("blakeOrder") else []
+    tokens_for_sweep = (
+        sweep_tokens(ctx["lane"], ctx.get("progress") or {})
+        + extra_sweep_tokens(ctx, tokens)
+        + blake_order_tokens
+        + [
+            f"idem={stage3.idempotency_key_for(op, data_id, step)}"
+            for op, step in (
+                ("issueStockToScout", "issue-blake"),
+                ("returnStockFromScout", "return-blake"),
+                ("signupScoutForShowAndSellSlot", "signup-blake"),
+                ("cancelShowAndSellSignup", "cancel-blake"),
+                ("createOrder", "sale-blake"),
+            )
+        ]
+        + [f"campaign={blake.split('#', 1)[-1]}"]
+    )
+    code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
+    classes = lane3.classify_sweep(lines)
+    if blake and ctx.get("blakeOrder"):
         cleanup.append(
             stage3.run_cleanup_step(
-                "6.3.2 delete the second Scout Campaign",
+                "6.3.2 delete the second Scout Campaign after collaborator Order sweep",
                 lambda: (
                     api.gql(
                         tokens["morgan"],
@@ -4544,23 +4706,13 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
                 ),
             )
         )
-    cleanup.extend(lane3.teardown(tokens["alex"], tokens["morgan"], ctx["lane"], ctx.get("progress") or {}))
-    tokens_for_sweep = (
-        sweep_tokens(ctx["lane"], ctx.get("progress") or {})
-        + extra_sweep_tokens(ctx, tokens)
-        + [
-            f"idem={stage3.idempotency_key_for(op, data_id, step)}"
-            for op, step in (
-                ("issueStockToScout", "issue-blake"),
-                ("signupScoutForShowAndSellSlot", "signup-blake"),
-                ("cancelShowAndSellSignup", "cancel-blake"),
-                ("createOrder", "sale-blake"),
+    if has_retained_main_order and ctx["lane"].get("scoutCampaignId"):
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "§3.7.7 delete the lane's Scout Campaign after order sweep",
+                lambda: lane3._remove_scout_campaign(tokens["morgan"], ctx["lane"]),
             )
-        ]
-        + [f"campaign={blake.split('#', 1)[-1]}"]
-    )
-    code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
-    classes = lane3.classify_sweep(lines)
+        )
     return {
         "exitCode": code,
         "rows": cleanup,
