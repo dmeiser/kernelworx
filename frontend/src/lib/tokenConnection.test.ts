@@ -28,7 +28,7 @@ describe('a legacy connection in the walker shape', () => {
       tokenConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read }),
     );
     expect(dataset.rows.map((row) => row.campaignId)).toEqual(['CAMPAIGN#a', 'CAMPAIGN#b']);
-    expect(asked[1]).toMatchObject({ nextToken: 't2', limit: 50 });
+    expect(asked[1]).toMatchObject({ nextToken: 't2', limit: 100 });
     expect(asked[0]).not.toHaveProperty('nextToken');
   });
 

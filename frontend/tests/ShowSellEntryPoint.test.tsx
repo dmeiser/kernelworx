@@ -149,7 +149,7 @@ function mocks() {
       result: { data: connection('ShowAndSellFinalizationSummaryConnection', 'showAndSellFinalizations', []) },
     },
     {
-      request: { query: LIST_SHOW_AND_SELL_FINALIZATIONS, variables: { showAndSellId: EVENT_ID, page: { limit: 50 } } },
+      request: { query: LIST_SHOW_AND_SELL_FINALIZATIONS, variables: { showAndSellId: EVENT_ID, page: { limit: 100 } } },
       result: { data: connection('ShowAndSellFinalizationSummaryConnection', 'showAndSellFinalizations', []) },
     },
     {

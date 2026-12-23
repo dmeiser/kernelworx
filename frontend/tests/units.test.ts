@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLError } from 'graphql';
 import {
+  UNIT_PAGE_SIZE,
   bareAccountId,
   createWriteIntent,
   drainConnection,
@@ -15,6 +16,12 @@ import {
   unitDisplayName,
 } from '../src/lib/units';
 import { unitFixture } from './helpers/unitFixtures';
+
+describe('UNIT_PAGE_SIZE', () => {
+  it('requests the backend maximum page size of 100 for full-dataset drains', () => {
+    expect(UNIT_PAGE_SIZE).toBe(100);
+  });
+});
 
 describe('idempotency keys', () => {
   afterEach(() => vi.unstubAllGlobals());

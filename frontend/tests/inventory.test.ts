@@ -197,7 +197,8 @@ describe('movement wording', () => {
 });
 
 describe('page', () => {
-  it('asks for the page size every Show & Sell list uses', () => {
+  it('asks for the maximum page size every Show & Sell drain uses', () => {
+    expect(INVENTORY_PAGE_SIZE).toBe(100);
     expect(page()).toEqual({ limit: INVENTORY_PAGE_SIZE });
     expect(page(25)).toEqual({ limit: 25 });
   });

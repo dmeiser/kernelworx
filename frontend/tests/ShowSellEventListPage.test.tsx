@@ -139,7 +139,7 @@ const listMock = (events: unknown[], status?: string) => ({
       unitCampaignId: UC,
       status,
       dateRange: undefined,
-      page: { limit: 50 },
+      page: { limit: 100 },
     },
   },
   result: {

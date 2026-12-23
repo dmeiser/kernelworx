@@ -17,7 +17,7 @@ export const MAX_QUANTITY = 1_000_000;
 
 export const MAX_MOVEMENT_RANGE_DAYS = 366;
 
-export const INVENTORY_PAGE_SIZE = 50;
+export const INVENTORY_PAGE_SIZE = 100;
 
 interface QuantityRules {
   signed?: boolean;

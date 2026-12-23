@@ -9,7 +9,7 @@ import type {
   GqlSplitMethod,
 } from '../types/graphql-generated';
 
-export const SHOW_AND_SELL_PAGE_SIZE = 50;
+export const SHOW_AND_SELL_PAGE_SIZE = 100;
 
 export const MAX_SLOTS_PER_EVENT = 20;
 
