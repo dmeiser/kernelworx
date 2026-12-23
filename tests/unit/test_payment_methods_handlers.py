@@ -454,6 +454,35 @@ class TestConfirmQRUpload:
         assert result["errorCode"] == ErrorCode.NOT_FOUND
         assert "upload not found" in result["message"].lower()
 
+    @pytest.mark.parametrize("error_code", ["404", "NoSuchKey", "NotFound"])
+    def test_confirm_upload_missing_s3_error_codes_return_not_found(
+        self,
+        dynamodb_tables: Dict[str, Any],
+        sample_account: Dict[str, Any],
+        sample_account_id: str,
+        error_code: str,
+    ) -> None:
+        create_payment_method(sample_account_id, "Venmo")
+        s3_key = f"payment-qr-codes/{sample_account_id}/missing.png"
+        mock_s3 = MagicMock()
+        mock_s3.head_object.side_effect = ClientError(
+            {"Error": {"Code": error_code, "Message": "Not found"}},
+            "HeadObject",
+        )
+
+        with patch("src.utils.qr_objects.get_s3_client", return_value=mock_s3):
+            result = confirm_qr_upload(
+                {
+                    "identity": {"sub": sample_account_id},
+                    "arguments": {"paymentMethodName": "Venmo", "s3Key": s3_key},
+                },
+                None,
+            )
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.NOT_FOUND
+        assert "upload not found" in result["message"].lower()
+
     def test_confirm_upload_rejects_non_image_bytes_and_purges_object(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:

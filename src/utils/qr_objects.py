@@ -41,13 +41,8 @@ def content_type_for_qr_key(s3_key: str) -> str:
     raise AppError(ErrorCode.INVALID_INPUT, "QR image key has an unknown extension")
 
 
-_QR_EXTENSION_BY_CONTENT_TYPE: Dict[str, str] = {
-    content_type: extension for content_type, extension in QR_CONTENT_TYPES.items()
-}
-
-
 def qr_key_extension(s3_key: str) -> str:
-    return _QR_EXTENSION_BY_CONTENT_TYPE[content_type_for_qr_key(s3_key)]
+    return QR_CONTENT_TYPES[content_type_for_qr_key(s3_key)]
 
 
 def _is_png(body: bytes) -> bool:
@@ -75,20 +70,23 @@ def qr_object_bytes(s3_client: S3Client, bucket: str, s3_key: str) -> bytes:
     return bytes(s3_client.get_object(Bucket=bucket, Key=s3_key)["Body"].read())
 
 
-def validate_uploaded_qr_object(bucket: str, s3_key: str, expected_digest: str) -> bytes:
-    log = get_logger(__name__)
-    s3_client = get_s3_client()
+def _head_uploaded_qr_object(s3_client: S3Client, bucket: str, s3_key: str, log: Any, *, probe_denied: bool) -> int:
     try:
         head = s3_client.head_object(Bucket=bucket, Key=s3_key)
     except ClientError as exc:
         code = str(exc.response.get("Error", {}).get("Code", ""))
         if code in _MISSING_OBJECT_CODES:
             raise AppError(ErrorCode.NOT_FOUND, "Upload not found. Please upload the file first.") from exc
-        if code in _DENIED_OBJECT_CODES:
+        if probe_denied and code in _DENIED_OBJECT_CODES:
             raise _refused_read(s3_client, bucket, s3_key, exc, log) from exc
         raise
+    return int(head.get("ContentLength", 0) or 0)
 
-    content_length = int(head.get("ContentLength", 0) or 0)
+
+def validate_uploaded_qr_object(bucket: str, s3_key: str, expected_digest: str) -> bytes:
+    log = get_logger(__name__)
+    s3_client = get_s3_client()
+    content_length = _head_uploaded_qr_object(s3_client, bucket, s3_key, log, probe_denied=True)
     if content_length > MAX_QR_BYTES:
         _purge_rejected(s3_client, bucket, s3_key, log, content_length)
         raise AppError(ErrorCode.INVALID_INPUT, f"QR image is larger than {MAX_QR_BYTES // (1024 * 1024)} MB")
@@ -100,6 +98,19 @@ def validate_uploaded_qr_object(bucket: str, s3_key: str, expected_digest: str) 
         _purge_rejected(s3_client, bucket, s3_key, log, content_length)
         raise AppError(ErrorCode.INVALID_INPUT, "Uploaded file does not match the upload request")
     return body
+
+
+def validate_uploaded_qr_image(bucket: str, s3_key: str) -> None:
+    log = get_logger(__name__)
+    s3_client = get_s3_client()
+    content_length = _head_uploaded_qr_object(s3_client, bucket, s3_key, log, probe_denied=False)
+    if content_length == 0:
+        _purge_rejected(s3_client, bucket, s3_key, log, content_length)
+        raise AppError(ErrorCode.INVALID_INPUT, "Uploaded file is not a valid image")
+    header = bytes(s3_client.get_object(Bucket=bucket, Key=s3_key, Range="bytes=0-11")["Body"].read())
+    if not image_magic_matches_key(header, s3_key):
+        _purge_rejected(s3_client, bucket, s3_key, log, content_length)
+        raise AppError(ErrorCode.INVALID_INPUT, "Uploaded file is not a valid image")
 
 
 def _refused_read(s3_client: S3Client, bucket: str, s3_key: str, refused: ClientError, log: Any) -> AppError:
