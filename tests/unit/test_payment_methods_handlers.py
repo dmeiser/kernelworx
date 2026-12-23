@@ -906,7 +906,7 @@ class TestExceptionHandling:
 
         with patch("boto3.client") as mock_client:
             mock_s3 = MagicMock()
-            error_response = {"Error": {"Code": "403", "Message": "Forbidden"}}
+            error_response = {"Error": {"Code": "InternalError", "Message": "Internal S3 error"}}
             mock_s3.head_object.side_effect = ClientError(error_response, "HeadObject")
             mock_client.return_value = mock_s3
 
@@ -918,6 +918,47 @@ class TestExceptionHandling:
             result = confirm_qr_upload(event, None)
             assert result["__isError"] is True
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
+
+    @pytest.mark.parametrize(
+        "head_code,listing,expected",
+        [
+            ("403", "DENIED", ErrorCode.FORBIDDEN),
+            ("403", "MATCH", ErrorCode.FORBIDDEN),
+            ("403", None, ErrorCode.NOT_FOUND),
+            ("AccessDenied", None, ErrorCode.NOT_FOUND),
+        ],
+    )
+    def test_confirm_qr_upload_denied_head_uses_refused_read_probe(
+        self, sample_account_id: str, head_code: str, listing: str | None, expected: ErrorCode
+    ) -> None:
+        s3_key = f"payment-qr-codes/{sample_account_id}/venmo.png"
+        mock_s3 = MagicMock()
+        mock_s3.head_object.side_effect = ClientError(
+            {"Error": {"Code": head_code, "Message": "Forbidden"}},
+            "HeadObject",
+        )
+        if listing == "DENIED":
+            mock_s3.list_objects_v2.side_effect = ClientError(
+                {"Error": {"Code": "AccessDenied", "Message": "Access Denied"}},
+                "ListObjectsV2",
+            )
+        elif listing == "MATCH":
+            mock_s3.list_objects_v2.return_value = {"Contents": [{"Key": s3_key}]}
+        else:
+            mock_s3.list_objects_v2.return_value = {}
+
+        with patch("src.utils.qr_objects.get_s3_client", return_value=mock_s3):
+            result = confirm_qr_upload(
+                {
+                    "identity": {"sub": sample_account_id},
+                    "arguments": {"paymentMethodName": "Venmo", "s3Key": s3_key},
+                },
+                None,
+            )
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == expected
+        mock_s3.list_objects_v2.assert_called_once_with(Bucket="test-exports-bucket", Prefix=s3_key, MaxKeys=1)
 
     def test_delete_qr_account_deleted_after_s3_delete(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str

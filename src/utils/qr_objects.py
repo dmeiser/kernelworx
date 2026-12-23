@@ -70,14 +70,14 @@ def qr_object_bytes(s3_client: S3Client, bucket: str, s3_key: str) -> bytes:
     return bytes(s3_client.get_object(Bucket=bucket, Key=s3_key)["Body"].read())
 
 
-def _head_uploaded_qr_object(s3_client: S3Client, bucket: str, s3_key: str, log: Any, *, probe_denied: bool) -> int:
+def _head_uploaded_qr_object(s3_client: S3Client, bucket: str, s3_key: str, log: Any) -> int:
     try:
         head = s3_client.head_object(Bucket=bucket, Key=s3_key)
     except ClientError as exc:
         code = str(exc.response.get("Error", {}).get("Code", ""))
         if code in _MISSING_OBJECT_CODES:
             raise AppError(ErrorCode.NOT_FOUND, "Upload not found. Please upload the file first.") from exc
-        if probe_denied and code in _DENIED_OBJECT_CODES:
+        if code in _DENIED_OBJECT_CODES:
             raise _refused_read(s3_client, bucket, s3_key, exc, log) from exc
         raise
     return int(head.get("ContentLength", 0) or 0)
@@ -86,7 +86,7 @@ def _head_uploaded_qr_object(s3_client: S3Client, bucket: str, s3_key: str, log:
 def validate_uploaded_qr_object(bucket: str, s3_key: str, expected_digest: str) -> bytes:
     log = get_logger(__name__)
     s3_client = get_s3_client()
-    content_length = _head_uploaded_qr_object(s3_client, bucket, s3_key, log, probe_denied=True)
+    content_length = _head_uploaded_qr_object(s3_client, bucket, s3_key, log)
     if content_length > MAX_QR_BYTES:
         _purge_rejected(s3_client, bucket, s3_key, log, content_length)
         raise AppError(ErrorCode.INVALID_INPUT, f"QR image is larger than {MAX_QR_BYTES // (1024 * 1024)} MB")
@@ -103,7 +103,7 @@ def validate_uploaded_qr_object(bucket: str, s3_key: str, expected_digest: str) 
 def validate_uploaded_qr_image(bucket: str, s3_key: str) -> None:
     log = get_logger(__name__)
     s3_client = get_s3_client()
-    content_length = _head_uploaded_qr_object(s3_client, bucket, s3_key, log, probe_denied=False)
+    content_length = _head_uploaded_qr_object(s3_client, bucket, s3_key, log)
     if content_length == 0:
         _purge_rejected(s3_client, bucket, s3_key, log, content_length)
         raise AppError(ErrorCode.INVALID_INPUT, "Uploaded file is not a valid image")
