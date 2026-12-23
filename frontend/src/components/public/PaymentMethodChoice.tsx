@@ -21,6 +21,8 @@ const QrImageBlock: React.FC<QrImageBlockProps> = ({ methodName, qrCodeUrl, onQr
 
   return (
     <Box sx={{ pl: 3 }}>
+      {/* crossOrigin avoids tainted-canvas getImageData errors in qrDecode;
+          referrerPolicy prevents leaking /o/<profileId>/<token> in Referer to S3 logs under same-origin. */}
       <Box
         ref={imageRef}
         component="img"
@@ -33,6 +35,7 @@ const QrImageBlock: React.FC<QrImageBlockProps> = ({ methodName, qrCodeUrl, onQr
         sx={{ maxWidth: 220, maxHeight: 220, display: 'block', mb: 1 }}
       />
       {decodedLink ? (
+        // noreferrer prevents leaking the capability URL in Referer on click.
         <Link
           href={decodedLink}
           target="_blank"

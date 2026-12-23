@@ -43,6 +43,8 @@ AWS Terraform provider `~> 6.56` omits `factor_configuration` from `aws_cognito_
 
 `frontend/src/lib/mfaStatus.ts` (`getMfaEnabledFromCognito`) calls Cognito `GetUser` directly and checks raw `UserMFASettingList` / `PreferredMfaSetting`. Do **not** gate on `aws-amplify` `fetchMFAPreference().preferred`: the pinned 6.x release drops `WEB_AUTHN_MFA`, falsely showing forced TOTP setup. `fetchMFAPreference` is fallback-only.
 
+`frontend/src/lib/passkeyMfa.ts` (`enablePasskeyMfa`) calls Cognito `SetUserMFAPreference` via raw `fetch` with the signed-in user's access token because pinned `aws-amplify` 6.x `updateMFAPreference` omits `WebAuthnMfaSettings`. It must read `fetchMFAPreference()` and re-send currently enabled methods (`Enabled: true`) alongside `WebAuthnMfaSettings`, because Cognito rejects WebAuthn-only calls with `"WebAuthn MFA requires enabling an additional MFA setting."`.
+
 ### 6. `ListUsers` filter formatting (#560)
 
 Every Cognito `ListUsers` `Filter` expression must come from `cognito_user_filter(field, value, *, email_shape=...)` in `src/utils/cognito_filters.py` (`field` in `sub` | `email` | `email_prefix`; `email_shape="loose"` for admin input, `"strict"` for provider-asserted `pre_signup` input, #426). Never hand-write `Filter=f'sub = "{value}"'`. `sub` intentionally skips shape validation so unknown users yield `NOT_FOUND` rather than `INVALID_INPUT`.
