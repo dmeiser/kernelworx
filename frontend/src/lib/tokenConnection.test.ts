@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { tokenAnswerOf, tokenConnectionFetcher } from './tokenConnection';
-import { loadReportDataset } from './reportLoader';
+import {
+  drainTokenConnection,
+  tokenAnswerOf,
+  tokenConnectionFetcher,
+  TokenPageLimitError,
+} from './tokenConnection';
+import { loadReportDataset, ReportLoadError } from './reportLoader';
 
 function fakeClient(responses: Record<string, unknown>[]) {
   const asked: Record<string, unknown>[] = [];
@@ -159,5 +164,120 @@ describe('a legacy connection in the walker shape', () => {
       tokenConnectionFetcher({ client, query: {} as never, ...read, variables: { profileId: 'PROFILE#ada' } }),
     );
     expect(asked.every((variables) => variables.profileId === 'PROFILE#ada')).toBe(true);
+  });
+
+  it('rejects an empty nextToken on an empty page via claimNextCursor', async () => {
+    const { client, asked } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [], nextToken: '' } },
+    ]);
+    const fetch = tokenConnectionFetcher({ client, query: {} as never, ...read });
+    await expect(fetch(null, 50)).rejects.toThrow('answered an empty nextToken');
+    expect(asked).toHaveLength(1);
+  });
+});
+
+describe('drainTokenConnection', () => {
+  it('drains pages from an initialPage without re-fetching page 1', async () => {
+    const { client, asked } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#b' }], nextToken: null } },
+    ]);
+    const rows = await drainTokenConnection<{ campaignId: string }>(
+      { client, query: {} as never, ...read, variables: { profileId: 'PROFILE#ada' } },
+      {
+        limit: 100,
+        initialPage: { rows: [{ campaignId: 'CAMPAIGN#a' }], nextToken: 't2' },
+      },
+    );
+    expect(rows.map((row) => row.campaignId)).toEqual(['CAMPAIGN#a', 'CAMPAIGN#b']);
+    expect(asked).toEqual([{ profileId: 'PROFILE#ada', limit: 100, nextToken: 't2' }]);
+  });
+
+  it('includes nextToken: null on page 1 when includeInitialNullToken is set', async () => {
+    const withNull = fakeClient([
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: null } },
+    ]);
+    await drainTokenConnection(
+      { client: withNull.client, query: {} as never, ...read, variables: { profileId: 'PROFILE#ada' } },
+      { limit: 100, includeInitialNullToken: true },
+    );
+    expect(withNull.asked).toEqual([{ profileId: 'PROFILE#ada', limit: 100, nextToken: null }]);
+
+    const omitted = fakeClient([
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: null } },
+    ]);
+    await drainTokenConnection(
+      { client: omitted.client, query: {} as never, ...read, variables: { profileId: 'PROFILE#ada' } },
+      { limit: 100 },
+    );
+    expect(omitted.asked).toEqual([{ profileId: 'PROFILE#ada', limit: 100 }]);
+  });
+
+  it('rejects an empty nextToken as ReportLoadError(no-cursor)', async () => {
+    const { client } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: '' } },
+    ]);
+    await expect(
+      drainTokenConnection({ client, query: {} as never, ...read }, { limit: 100 }),
+    ).rejects.toMatchObject({ name: 'ReportLoadError', failure: 'no-cursor' });
+  });
+
+  it('rejects stalled and multi-step cyclic cursors as ReportLoadError(stalled-cursor)', async () => {
+    const { client, asked } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: 't2' } },
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#b' }], nextToken: 't3' } },
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#c' }], nextToken: 't2' } },
+    ]);
+    await expect(
+      drainTokenConnection({ client, query: {} as never, ...read }, { limit: 100 }),
+    ).rejects.toMatchObject({ name: 'ReportLoadError', failure: 'stalled-cursor' });
+    expect(asked).toHaveLength(3);
+  });
+
+  it('allows finishing on maxPages and rejects before issuing page maxPages + 1', async () => {
+    const exact = fakeClient([
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: 't2' } },
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#b' }], nextToken: null } },
+    ]);
+    const rows = await drainTokenConnection<{ campaignId: string }>(
+      { client: exact.client, query: {} as never, ...read },
+      { limit: 100, maxPages: 2 },
+    );
+    expect(rows).toHaveLength(2);
+    expect(exact.asked).toHaveLength(2);
+
+    const over = fakeClient([
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: 't2' } },
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#b' }], nextToken: 't3' } },
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#c' }], nextToken: null } },
+    ]);
+    await expect(
+      drainTokenConnection({ client: over.client, query: {} as never, ...read }, { limit: 100, maxPages: 2 }),
+    ).rejects.toBeInstanceOf(TokenPageLimitError);
+    expect(over.asked).toHaveLength(2);
+  });
+
+  it('wraps structural errors as malformed-page and propagates query errors raw', async () => {
+    const malformed = fakeClient([{}]);
+    await expect(
+      drainTokenConnection({ client: malformed.client, query: {} as never, ...read }, { limit: 100 }),
+    ).rejects.toMatchObject({ name: 'ReportLoadError', failure: 'malformed-page' });
+
+    const queryError = new Error('transient network failure');
+    const failedClient = { query: async () => ({ error: queryError }) } as never;
+    await expect(
+      drainTokenConnection({ client: failedClient, query: {} as never, ...read }, { limit: 100 }),
+    ).rejects.toBe(queryError);
+  });
+
+  it('aborts before issuing a request when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { client, asked } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: null } },
+    ]);
+    await expect(
+      drainTokenConnection({ client, query: {} as never, ...read, signal: controller.signal }, { limit: 100 }),
+    ).rejects.toSatisfy((error) => error instanceof ReportLoadError && error.failure === 'aborted');
+    expect(asked).toHaveLength(0);
   });
 });

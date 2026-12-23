@@ -29,8 +29,6 @@ import {
 import { isForbiddenError } from '../lib/api-utils';
 import { buildInvite, downloadInvite, inviteFileName } from '../lib/reportIcs';
 import { ensureProfileId } from '../lib/ids';
-import { tokenConnectionFetcher } from '../lib/tokenConnection';
-import { loadReportDataset } from '../lib/reportLoader';
 import {
   createWriteIntent,
   isIdentityComplete,
@@ -46,6 +44,7 @@ import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
 import { QueryGate } from '../components/QueryGate';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
+import { useCompleteScoutCampaignJoins, type ScoutCampaignJoin } from '../hooks/useCompleteScoutCampaignJoins';
 import type {
   GqlGetShowAndSellOpportunityQuery,
   GqlListMyProfilesQuery,
@@ -61,9 +60,7 @@ import type {
 type Opportunity = GqlShowAndSellOpportunityFieldsFragment;
 type OpportunitySlot = Opportunity['slots'][number];
 type Commitment = GqlParticipantCommitmentFieldsFragment;
-type ScoutCampaignJoin = GqlListScoutCampaignJoinsQuery['listCampaignsByProfile']['campaigns'][number];
 type Profile = { profileId: string; sellerName?: string | null };
-type ApolloClient = ReturnType<typeof useApolloClient>;
 
 const OPPORTUNITY_VARIABLES = (unitCampaignId: string, includePast: boolean) => ({
   unitCampaignId,
@@ -93,86 +90,6 @@ function chosenOf(options: readonly Profile[], requested: string | null): string
 function scoutCampaignOf(campaigns: readonly ScoutCampaignJoin[], unitCampaignId: string): string | null {
   const joined = campaigns.find((campaign) => campaign.unitCampaignId === unitCampaignId && campaign.isActive);
   return joined?.campaignId ?? null;
-}
-
-type JoinRestState = {
-  profileId: string;
-  campaigns: ScoutCampaignJoin[];
-  loading: boolean;
-  failed: boolean;
-};
-
-function drainScoutCampaignJoins(
-  client: ApolloClient,
-  profileId: string,
-  firstCampaigns: ScoutCampaignJoin[],
-  nextToken: string,
-  signal: AbortSignal,
-): Promise<ScoutCampaignJoin[]> {
-  const fetchPage = tokenConnectionFetcher<ScoutCampaignJoin>({
-    client,
-    query: LIST_SCOUT_CAMPAIGN_JOINS,
-    rootField: 'listCampaignsByProfile',
-    rowsField: 'campaigns',
-    variables: { profileId },
-    signal,
-  });
-  return loadReportDataset(fetchPage, {
-    limit: SHOW_AND_SELL_PAGE_SIZE,
-    signal,
-    identity: (row) => row.campaignId,
-    // Single attempt per page to match drainConnection and avoid silent hangs on failed continuations.
-    retry: { attempts: 1 },
-    resume: { cursor: nextToken, pages: 1, rows: firstCampaigns },
-  }).then((dataset) => dataset.rows);
-}
-
-function joinConnectionResult(
-  rest: JoinRestState,
-  firstCampaigns: ScoutCampaignJoin[],
-  profileId: string,
-  nextToken: string | null,
-): { campaigns: ScoutCampaignJoin[]; loadingRest: boolean; failedRest: boolean } {
-  if (!nextToken) return { campaigns: firstCampaigns, loadingRest: false, failedRest: false };
-  if (rest.profileId !== profileId) return { campaigns: firstCampaigns, loadingRest: true, failedRest: false };
-  return {
-    campaigns: rest.campaigns.length > 0 ? rest.campaigns : firstCampaigns,
-    loadingRest: rest.loading,
-    failedRest: rest.failed,
-  };
-}
-
-function useCompleteScoutCampaignJoins(
-  firstPage: GqlListScoutCampaignJoinsQuery['listCampaignsByProfile'] | undefined,
-  profileId: string,
-): { campaigns: ScoutCampaignJoin[]; loadingRest: boolean; failedRest: boolean } {
-  const client = useApolloClient();
-  const [rest, setRest] = useState<JoinRestState>({ profileId, campaigns: [], loading: false, failed: false });
-  const firstCampaigns = useMemo(() => firstPage?.campaigns ?? [], [firstPage]);
-  const nextToken = firstPage?.nextToken ?? null;
-
-  useEffect(() => {
-    if (!profileId || !nextToken) {
-      setRest({ profileId, campaigns: [], loading: false, failed: false });
-      return;
-    }
-    const controller = new AbortController();
-    let active = true;
-    setRest({ profileId, campaigns: [], loading: true, failed: false });
-    void drainScoutCampaignJoins(client, profileId, firstCampaigns, nextToken, controller.signal)
-      .then((campaigns) => {
-        if (active) setRest({ profileId, campaigns, loading: false, failed: false });
-      })
-      .catch(() => {
-        if (active) setRest({ profileId, campaigns: [], loading: false, failed: true });
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [client, firstCampaigns, nextToken, profileId]);
-
-  return joinConnectionResult(rest, firstCampaigns, profileId, nextToken);
 }
 
 function timezoneOf(items: readonly Opportunity[]): string {
@@ -225,7 +142,7 @@ const ScoutWorkspace: React.FC<{
     variables: { profileId },
     skip: profileId === '',
   });
-  const allJoins = useCompleteScoutCampaignJoins(joins.data?.listCampaignsByProfile, profileId);
+  const allJoins = useCompleteScoutCampaignJoins(joins.data?.listCampaignsByProfile, profileId, SHOW_AND_SELL_PAGE_SIZE);
   const opportunities = useQuery<GqlListUnitCampaignOpportunitiesQuery>(LIST_UNIT_CAMPAIGN_OPPORTUNITIES, {
     variables: OPPORTUNITY_VARIABLES(unitCampaignId, false),
   });

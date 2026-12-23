@@ -249,6 +249,7 @@ export interface ConnectionRead {
   variables?: Record<string, unknown>;
   fetchPolicy?: ConnectionFetchPolicy;
   strictPageInfo?: boolean;
+  maxPages?: number;
   onPage?: (items: unknown[]) => void;
 }
 
@@ -342,6 +343,12 @@ async function readCheckedPage<T>(
   return page;
 }
 
+function checkPageLimit(read: ConnectionRead, pages: number): void {
+  if (read.maxPages !== undefined && pages >= read.maxPages) {
+    throw new Error(`connection ${read.field} did not finish within the page limit`);
+  }
+}
+
 export async function drainConnection<T>(
   client: ApolloClient,
   read: ConnectionRead,
@@ -352,9 +359,12 @@ export async function drainConnection<T>(
   const items: T[] = [];
   const seenCursors = new Set<string>();
   let current = initialCursorOf(cursor, read, seenCursors);
+  let pages = 0;
   let more = true;
   while (more) {
+    checkPageLimit(read, pages);
     const page = await readCheckedPage<T>(client, read, current, signal);
+    pages += 1;
     const pageItems = page.items ?? [];
     items.push(...pageItems);
     read.onPage?.(pageItems);
