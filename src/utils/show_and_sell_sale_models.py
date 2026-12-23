@@ -20,7 +20,7 @@ from .inventory_models import (
     SOLD_QTY,
     VERSION_ATTRIBUTE,
 )
-from .mutations import wire_key
+from .mutations import put_new_item_action, wire_key
 from .pagination import query_all_items
 from .sale_payment_models import expected_cash_cents
 from .show_and_sell_models import (
@@ -1005,16 +1005,7 @@ def we_owe_fulfillment_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def put_we_owe_fulfillment_action(item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.show_and_sells.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.show_and_sells.table_name, item, encoder=wire_item)
 
 
 def load_we_owe_fulfillment_or_internal(show_and_sell_id: str, we_owe_id: str, fulfillment_id: str) -> Dict[str, Any]:
@@ -1697,42 +1688,15 @@ def sale_event_action(
 
 
 def put_sale_action(item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.show_and_sells.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.show_and_sells.table_name, item, encoder=wire_item)
 
 
 def put_sale_revision_action(item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.show_and_sells.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.show_and_sells.table_name, item, encoder=wire_item)
 
 
 def put_we_owe_action(item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.show_and_sells.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.show_and_sells.table_name, item, encoder=wire_item)
 
 
 def sale_revision_update_action(

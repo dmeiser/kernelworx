@@ -103,6 +103,7 @@ get_logger = import_from_utils("logging", "get_logger")
     WritePlan,
     marker_keys,
     normalized_fingerprint,
+    put_new_item_action,
     utc_now_iso,
     wire_key,
     wire_value,
@@ -114,6 +115,7 @@ get_logger = import_from_utils("logging", "get_logger")
     "WritePlan",
     "marker_keys",
     "normalized_fingerprint",
+    "put_new_item_action",
     "utc_now_iso",
     "wire_key",
     "wire_value",
@@ -250,15 +252,19 @@ def _duplicate_gate(metadata_key: str, confirmed: Any, *, exclude_unit_id: Optio
     )
 
 
-def _marker(*, caller_id: str, operation: str, scope: str, idempotency_key: str) -> Any:
+def table_marker(table_key: str, *, caller_id: str, operation: str, scope: str, idempotency_key: str) -> Any:
     return marker_keys(
-        table_key="units",
-        table_name=tables.units.table_name,
+        table_key=table_key,
+        table_name=getattr(tables, table_key).table_name,
         actor_id=caller_id,
         operation=operation,
         scope=scope,
         idempotency_key=idempotency_key,
     )
+
+
+def _marker(*, caller_id: str, operation: str, scope: str, idempotency_key: str) -> Any:
+    return table_marker("units", caller_id=caller_id, operation=operation, scope=scope, idempotency_key=idempotency_key)
 
 
 def _once(builder: Callable[[], Dict[str, Any]]) -> Callable[[], Dict[str, Any]]:
@@ -311,13 +317,8 @@ def _unit_from_input(payload: Mapping[str, Any], *, unit_id: str, caller_id: str
 
 
 def _put_action(item: Mapping[str, Any]) -> Dict[str, Any]:
-    return {
-        "TableName": tables.units.table_name,
-        "Item": {name: wire_value(value) for name, value in item.items()},
-        "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-        "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-    }
+    _, action = put_new_item_action(tables.units.table_name, item)
+    return cast(Dict[str, Any], action)
 
 
 def _loaded_or_internal(row: Optional[Mapping[str, Any]], what: str) -> Dict[str, Any]:
@@ -525,6 +526,7 @@ __all__ = [
     "paginate_page",
     "parse_page_cursor",
     "parse_page_limit",
+    "put_new_item_action",
     "qr_objects",
     "require_profile_access",
     "route_unit_event",
@@ -532,6 +534,7 @@ __all__ = [
     "show_and_sell_finalization_models",
     "show_and_sell_models",
     "show_and_sell_sale_models",
+    "table_marker",
     "tables",
     "timezone",
     "unit_auth",
