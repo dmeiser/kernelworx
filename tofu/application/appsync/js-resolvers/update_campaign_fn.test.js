@@ -702,6 +702,115 @@ describe('update_campaign_fn request', () => {
     assert.ok(capturedError);
     assert.match(capturedError.message, /unitNumber must be a positive integer/i);
   });
+
+  it('rejects invalid unitType outside VALID_UNIT_TYPES', () => {
+    for (const unitType of ['Den', 'troop', ' Troop ', '']) {
+      const ctx = {
+        stash: {
+          campaign: {
+            profileId: 'PROFILE#scout',
+            campaignId: 'CAMPAIGN#c1',
+            campaignName: 'Fall',
+            campaignYear: 2024,
+          },
+        },
+        args: {
+          input: {
+            unitType,
+            unitNumber: 158,
+            city: 'Springfield',
+            state: 'IL',
+          },
+        },
+      };
+
+      assert.throws(
+        () => request(ctx),
+        /INVALID_INPUT: unitType must be one of: Club, Crew, Pack, Post, Ship, Troop/
+      );
+    }
+  });
+
+  it('accepts Club unitType when updating unit fields on a Club campaign', () => {
+    const ctx = {
+      stash: {
+        campaign: {
+          profileId: 'PROFILE#scout',
+          campaignId: 'CAMPAIGN#c1',
+          campaignName: 'Fall',
+          campaignYear: 2024,
+          unitType: 'Club',
+          unitNumber: 3,
+          city: 'Springfield',
+          state: 'IL',
+        },
+      },
+      args: {
+        input: {
+          unitType: 'Club',
+          city: 'Shelbyville',
+        },
+      },
+    };
+
+    const result = request(ctx);
+    const updates = Array.isArray(result) ? result : [result];
+    const serialized = JSON.stringify(updates);
+    assert.ok(serialized.includes('Club#3#Shelbyville#IL#Fall#2024'));
+  });
+
+  it('rejects whitespace-only unit fields when campaign has no unitType', () => {
+    for (const extra of [{ city: '   ' }, { state: '   ' }]) {
+      const ctx = {
+        stash: {
+          campaign: {
+            profileId: 'PROFILE#scout',
+            campaignId: 'CAMPAIGN#c1',
+            campaignName: 'Fall',
+            campaignYear: 2024,
+          },
+        },
+        args: {
+          input: {
+            ...extra,
+          },
+        },
+      };
+
+      assert.throws(
+        () => request(ctx),
+        /INVALID_INPUT: unitType is required when unit fields are present/
+      );
+    }
+  });
+
+  it('rejects non-number and non-finite unitNumber values', () => {
+    for (const unitNumber of ['42', NaN, Infinity]) {
+      const ctx = {
+        stash: {
+          campaign: {
+            profileId: 'PROFILE#scout',
+            campaignId: 'CAMPAIGN#c1',
+            campaignName: 'Fall',
+            campaignYear: 2024,
+          },
+        },
+        args: {
+          input: {
+            unitType: 'Pack',
+            unitNumber,
+            city: 'Springfield',
+            state: 'IL',
+          },
+        },
+      };
+
+      assert.throws(
+        () => request(ctx),
+        /INVALID_INPUT: unitNumber must be a positive integer/
+      );
+    }
+  });
 });
 
 describe('update_campaign_fn catalog write atomicity (ARCH-3)', () => {
