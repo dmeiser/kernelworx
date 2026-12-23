@@ -2,7 +2,7 @@ import { getErrorCode, getErrorMessage, getErrorSubcode } from './api-utils';
 import { claimNextCursor } from './paginationCursor';
 import type { GqlUnit } from '../types/graphql-generated';
 
-export const UNIT_PAGE_SIZE = 50;
+export const UNIT_PAGE_SIZE = 100;
 
 type UnitLabelFields = Pick<GqlUnit, 'unitType' | 'unitNumber' | 'city' | 'state'> & { displayName?: string | null };
 

@@ -184,7 +184,7 @@ function liveReadMocks(event = eventRow) {
     ),
     read(
       LIST_SHOW_AND_SELL_FINALIZATIONS,
-      { showAndSellId: EVENT_ID, page: { limit: 50 } },
+      { showAndSellId: EVENT_ID, page: { limit: 100 } },
       connection('showAndSellFinalizations', [
         { __typename: 'ShowAndSellFinalizationSummary', finalizationId: 'FINAL#1', versionNumber: 1, status: 'APPROVED', approvedAt: '2026-03-08T15:00:00Z', previousFinalizationId: null },
       ]),
@@ -543,8 +543,8 @@ describe('ShowSellReportPage', () => {
     const newer = { __typename: 'ShowAndSellFinalizationSummary', finalizationId: 'FINAL#2', versionNumber: 2, status: 'APPROVED', approvedAt: '2026-03-09T15:00:00Z', previousFinalizationId: 'FINAL#1' };
     renderReport([
       ...base,
-      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [older], 'final-2')),
-      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50, cursor: 'final-2' } }, connection('showAndSellFinalizations', [newer])),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100 } }, connection('showAndSellFinalizations', [older], 'final-2')),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100, cursor: 'final-2' } }, connection('showAndSellFinalizations', [newer])),
     ]);
 
     await screen.findByTestId('report-finalization-select');
@@ -591,13 +591,13 @@ describe('ShowSellReportPage', () => {
     const base = liveReadMocks().filter((mock) => (mock as { request: { query: unknown } }).request.query !== LIST_SHOW_AND_SELL_FINALIZATIONS);
     renderReport([
       ...base,
-      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [older], 'final-2')),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100 } }, connection('showAndSellFinalizations', [older], 'final-2')),
       {
-        request: { query: LIST_SHOW_AND_SELL_FINALIZATIONS, variables: { showAndSellId: EVENT_ID, page: { limit: 50, cursor: 'final-2' } } },
+        request: { query: LIST_SHOW_AND_SELL_FINALIZATIONS, variables: { showAndSellId: EVENT_ID, page: { limit: 100, cursor: 'final-2' } } },
         error: new Error('The version history dropped mid-list.'),
       },
-      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50, cursor: 'final-2' } }, connection('showAndSellFinalizations', [newer])),
-      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [older], 'final-2')),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100, cursor: 'final-2' } }, connection('showAndSellFinalizations', [newer])),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100 } }, connection('showAndSellFinalizations', [older], 'final-2')),
     ]);
 
     await screen.findByTestId('sales-table');

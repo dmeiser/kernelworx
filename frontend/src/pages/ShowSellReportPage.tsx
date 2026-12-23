@@ -230,7 +230,7 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
   ];
 }
 
-const FINALIZATION_PAGE_SIZE = 50;
+const FINALIZATION_PAGE_SIZE = 100;
 
 async function readRecord<T>(
   client: ReturnType<typeof useApolloClient>,

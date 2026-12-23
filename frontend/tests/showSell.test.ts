@@ -79,7 +79,7 @@ function withBrowserZone<T>(zone: string, run: () => T): T {
 
 describe('Show & Sell state gates', () => {
   it('names every state in words an operator already uses', () => {
-    expect(SHOW_AND_SELL_PAGE_SIZE).toBe(50);
+    expect(SHOW_AND_SELL_PAGE_SIZE).toBe(100);
     expect(acceptsSignups('SCHEDULED')).toBe(true);
     expect(acceptsSignups('ACTIVE')).toBe(false);
     expect(acceptsSlotEdits('SCHEDULED')).toBe(true);

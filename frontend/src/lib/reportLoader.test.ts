@@ -77,7 +77,7 @@ describe('loadReportDataset follows the whole connection', () => {
     expect(asked).toEqual([null, 'cursor-1', 'cursor-2']);
   });
 
-  it('asks for the default page of 50 when the caller does not choose', async () => {
+  it('asks for the maximum page of 100 by default when the caller does not choose', async () => {
     const limits: number[] = [];
     const fetch: ReportPageFetcher<Row> = async (_cursor, limit) => {
       limits.push(limit);
@@ -87,7 +87,7 @@ describe('loadReportDataset follows the whole connection', () => {
     const dataset = await loadReportDataset(fetch);
 
     expect(dataset.limit).toBe(REPORT_DEFAULT_PAGE_SIZE);
-    expect(limits).toEqual([50]);
+    expect(limits).toEqual([100]);
   });
 
   it('honours any page size up to the API maximum', async () => {
