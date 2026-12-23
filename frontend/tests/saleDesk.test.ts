@@ -5,6 +5,7 @@ import {
   BUYER_NAME_MAX_CHARS,
   BUYER_PHONE_MAX_CHARS,
   OTHER_DETAILS_MAX_CHARS,
+  SALE_REASON_MAX_CHARS,
   SPLIT_PAYMENT_TOOLTIP,
   acceptsSaleEntry,
   closeReasonLabel,
@@ -18,6 +19,7 @@ import {
   isDraftOnly,
   isOtherMethodOption,
   noticesOf,
+  otherDetailsError,
   paymentMethodCode,
   paymentMethodCodeOf,
   paymentMethodOptions,
@@ -25,6 +27,7 @@ import {
   reservationTargetOf,
   saleAtWindowError,
   salePlan,
+  saleReasonError,
   validateSaleLine,
   weOweLineError,
   weOweStatusLabel,
@@ -150,6 +153,27 @@ describe('payment method options', () => {
     expect(BUYER_NAME_MAX_CHARS).toBe(200);
     expect(BUYER_PHONE_MAX_CHARS).toBe(40);
     expect(BUYER_EMAIL_MAX_CHARS).toBe(254);
+    expect(SALE_REASON_MAX_CHARS).toBe(500);
+  });
+
+  it('validates Other-method details with one shared rule for entry and correction', () => {
+    expect(otherDetailsError(false, '')).toBeNull();
+    expect(otherDetailsError(false, 'x'.repeat(OTHER_DETAILS_MAX_CHARS + 1))).toBeNull();
+    expect(otherDetailsError(true, '')).toBe('Say what makes this payment an Other one.');
+    expect(otherDetailsError(true, '   ')).toBe('Say what makes this payment an Other one.');
+    expect(otherDetailsError(true, '  ' + 'x'.repeat(OTHER_DETAILS_MAX_CHARS) + '  ')).toBeNull();
+    expect(otherDetailsError(true, 'x'.repeat(OTHER_DETAILS_MAX_CHARS + 1))).toBe(
+      `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`,
+    );
+  });
+
+  it('validates correction and void reasons against SALE_REASON_MAX_CHARS', () => {
+    expect(saleReasonError('', 'corrected')).toBe('Say why the sale is being corrected.');
+    expect(saleReasonError('   ', 'voided')).toBe('Say why the sale is being voided.');
+    expect(saleReasonError('  ' + 'r'.repeat(SALE_REASON_MAX_CHARS) + '  ', 'corrected')).toBeNull();
+    expect(saleReasonError('r'.repeat(SALE_REASON_MAX_CHARS + 1), 'voided')).toBe(
+      `The reason may not exceed ${SALE_REASON_MAX_CHARS} characters.`,
+    );
   });
 
   it('names the code a selection carries, or refuses an unknown one', () => {

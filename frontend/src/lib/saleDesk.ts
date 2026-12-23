@@ -64,6 +64,25 @@ export function isOtherMethodOption(options: readonly PaymentMethodOption[], val
   return options.some((option) => option.value === value && option.isOther === true);
 }
 
+export function otherDetailsError(otherSelected: boolean, otherDetails: string): string | null {
+  if (!otherSelected) return null;
+  const trimmed = otherDetails.trim();
+  if (trimmed === '') return 'Say what makes this payment an Other one.';
+  if (trimmed.length > OTHER_DETAILS_MAX_CHARS) {
+    return `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`;
+  }
+  return null;
+}
+
+export function saleReasonError(reason: string, act: string): string | null {
+  const trimmed = reason.trim();
+  if (trimmed === '') return `Say why the sale is being ${act}.`;
+  if (trimmed.length > SALE_REASON_MAX_CHARS) {
+    return `The reason may not exceed ${SALE_REASON_MAX_CHARS} characters.`;
+  }
+  return null;
+}
+
 export function acceptsSaleEntry(status: GqlShowAndSellStatus): boolean {
   return status === 'ACTIVE' || status === 'ENDED' || status === 'REOPENED';
 }
