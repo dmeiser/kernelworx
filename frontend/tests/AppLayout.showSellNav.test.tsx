@@ -1,4 +1,5 @@
 
+import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -938,5 +939,95 @@ describe('AppLayout Show & Sell navigation', () => {
       '/show-sell/campaigns/UNITCAMP%23pack-1/scout-report/PROFILE%231',
     );
     expect(harness.started).toEqual(['PROFILE#1']);
+  });
+
+  it('keeps the multi-profile report picker link visible while joins load and refresh', async () => {
+    const profileIds = ['PROFILE#1', 'PROFILE#2'];
+    const harness = deferredJoinsHarness(profileIds);
+
+    render(
+      <ApolloProvider client={harness.client}>
+        <MemoryRouter initialEntries={['/home']}>
+          <AppLayout>
+            <p>Page</p>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
+
+    for (const id of profileIds) {
+      await waitFor(() => expect(harness.pending.has(id)).toBe(true));
+      harness.pending.get(id)!.resolve([]);
+    }
+    expect(screen.getByTestId('nav-scout-report')).toBeInTheDocument();
+
+    act(() => {
+      notifyScoutCampaignJoinsChanged();
+    });
+    await waitFor(() => {
+      expect(harness.pending.has('PROFILE#1') || harness.pending.has('PROFILE#2')).toBe(true);
+    });
+    expect(screen.getByTestId('nav-scout-report')).toBeInTheDocument();
+  });
+
+  it('keeps an unreadable single-profile report link without readable joins', async () => {
+    renderLayout([
+      profilesMock([]),
+      sharesMock([
+        {
+          __typename: 'SharedProfile',
+          profileId: 'PROFILE#no-access',
+          ownerAccountId: 'ACCOUNT#other',
+          sellerName: 'No Access Scout',
+          unitType: 'Pack',
+          unitNumber: 3149,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          isOwner: false,
+          permissions: [],
+        },
+      ]),
+    ]);
+
+    await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report/PROFILE%23no-access');
+    expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
+  });
+
+  function isEmptyBatchInitial(initial: unknown): boolean {
+    if (!initial || typeof initial !== 'object') return false;
+    return 'key' in initial && 'joins' in initial && (initial as { key: string }).key === '';
+  }
+
+  it('bails out of the empty-batch state update when joins are already empty', async () => {
+    const batchUpdates: boolean[] = [];
+    const originalUseState = React.useState;
+    const applyAction = (prev: unknown, action: unknown): unknown =>
+      typeof action === 'function' ? (action as (p: unknown) => unknown)(prev) : action;
+    const useStateSpy = vi.spyOn(React, 'useState').mockImplementation(((initial: unknown) => {
+      const pair = originalUseState(initial as never);
+      if (!isEmptyBatchInitial(initial)) return pair;
+      const setState = pair[1] as React.Dispatch<unknown>;
+      return [
+        pair[0],
+        (action: unknown) => {
+          setState((prev: unknown) => {
+            const next = applyAction(prev, action);
+            batchUpdates.push(next === prev);
+            return next;
+          });
+        },
+      ];
+    }) as unknown as typeof React.useState);
+    try {
+      renderLayout([profilesMock([]), sharesMock()]);
+      expect(await screen.findByTestId('nav-units')).toBeInTheDocument();
+      await waitFor(() => expect(batchUpdates).toEqual([true]));
+    } finally {
+      useStateSpy.mockRestore();
+    }
   });
 });

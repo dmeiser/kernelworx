@@ -1,6 +1,6 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { useQuery } from '@apollo/client/react';
+import { useApolloClient, useQuery } from '@apollo/client/react';
 import {
   AppBar,
   Box,
@@ -562,9 +562,10 @@ function singleProfileReportPath(
   readable: boolean,
   entry: JoinEntry | undefined,
   unitCampaignId: string | null,
+  refreshing: boolean,
 ): string | null {
   if (needsUnscopedReport(readable, entry)) return scoutReportPath({ profileId });
-  if (!entry) return null;
+  if (refreshing || !entry) return null;
   return scoutReportPath({ unitCampaignId, profileId });
 }
 
@@ -574,6 +575,7 @@ function resolveScoutReportPath(
   joinsByProfile: Record<string, JoinEntry>,
   groups: readonly JoinedGroup[],
   identityComplete: boolean,
+  refreshing: boolean,
 ): string | null {
   if (reportProfileIds.length === 0) return null;
   if (reportProfileIds.length > 1 || !identityComplete) return scoutReportPath();
@@ -584,6 +586,7 @@ function resolveScoutReportPath(
     readableProfileIds.includes(singleProfileId),
     joinsByProfile[singleProfileId],
     unitCampaignId,
+    refreshing,
   );
 }
 
@@ -627,7 +630,7 @@ function useScoutNavigation(): ScoutNavigation {
   React.useEffect(() => {
     const ids = JSON.parse(profileIdsKey) as string[];
     if (ids.length === 0) {
-      setLoadedBatch((prev) => (prev.key === batchKey ? prev : { key: batchKey, joins: {} }));
+      setLoadedBatch((prev) => (Object.keys(prev.joins).length === 0 ? prev : { key: batchKey, joins: {} }));
       return undefined;
     }
     const controller = new AbortController();
@@ -647,10 +650,9 @@ function useScoutNavigation(): ScoutNavigation {
   const groups = React.useMemo(() => collectJoinedGroups(profileIds, joinsByProfile), [profileIds, joinsByProfile]);
   return {
     scoutSignupsItems: identitySettled ? toSignupsNavItems(groups) : [],
-    scoutReportPath:
-      identitySettled && !refreshing
-        ? resolveScoutReportPath(reportProfileIds, profileIds, joinsByProfile, groups, identityComplete)
-        : null,
+    scoutReportPath: identitySettled
+      ? resolveScoutReportPath(reportProfileIds, profileIds, joinsByProfile, groups, identityComplete, refreshing)
+      : null,
   };
 }
 
