@@ -3,7 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from src.handlers import inventory_operations, show_and_sell_operations, unit_campaign_operations, unit_common
+from src.handlers import inventory_operations, show_and_sell_finalization, unit_campaign_operations, unit_common
 from src.utils import (
     inventory_models,
     order_fulfillment_models,
@@ -83,7 +83,7 @@ def test_flat_encoded_put_builders_delegate_to_put_new_item_action() -> None:
     item = {"pk": "P#1", "sk": "S#1", "count": 1}
     encoded = {"pk": {"S": "P#1"}, "sk": {"S": "S#1"}, "count": {"N": "1"}}
 
-    assert unit_common._put_action(item) == _expected_action(tables.units.table_name, encoded)
+    assert unit_common.put_action(item) == _expected_action(tables.units.table_name, encoded)
     assert inventory_models.put_inventory_balance_action(item) == (
         "Put",
         _expected_action(tables.inventory.table_name, encoded),
@@ -112,7 +112,7 @@ def test_show_and_sell_put_builders_preserve_recursive_encoding() -> None:
 
     cases = [
         (
-            show_and_sell_operations._put_new_row(tables.show_and_sells.table_name, nested),
+            show_and_sell_finalization._put_new_row(tables.show_and_sells.table_name, nested),
             tables.show_and_sells.table_name,
         ),
         (show_and_sell_models.put_show_and_sell_action(nested), tables.show_and_sells.table_name),
@@ -134,7 +134,7 @@ def test_show_and_sell_put_builders_preserve_recursive_encoding() -> None:
 def test_table_marker_and_wrappers_match_table_registry() -> None:
     cases = [
         (
-            unit_common._marker(caller_id="ACCOUNT#a", operation="op", scope="s", idempotency_key="k1"),
+            unit_common.marker(caller_id="ACCOUNT#a", operation="op", scope="s", idempotency_key="k1"),
             "units",
             tables.units.table_name,
         ),
@@ -146,9 +146,7 @@ def test_table_marker_and_wrappers_match_table_registry() -> None:
             tables.unit_campaigns.table_name,
         ),
         (
-            unit_campaign_operations._inventory_marker(
-                caller_id="ACCOUNT#a", operation="op", scope="s", idempotency_key="k1"
-            ),
+            unit_common.inventory_marker(caller_id="ACCOUNT#a", operation="op", scope="s", idempotency_key="k1"),
             "inventory",
             tables.inventory.table_name,
         ),
@@ -160,9 +158,7 @@ def test_table_marker_and_wrappers_match_table_registry() -> None:
             tables.order_fulfillments.table_name,
         ),
         (
-            inventory_operations._show_and_sell_marker(
-                caller_id="ACCOUNT#a", operation="op", scope="s", idempotency_key="k1"
-            ),
+            unit_common.show_and_sell_marker(caller_id="ACCOUNT#a", operation="op", scope="s", idempotency_key="k1"),
             "show_and_sells",
             tables.show_and_sells.table_name,
         ),

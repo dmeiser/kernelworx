@@ -1332,7 +1332,7 @@ def test_js_minted_long_ids_work_across_fulfill_reverse_and_campaign_handlers(
     orders_table: Any,
     order_fulfillments_table: Any,
 ) -> None:
-    from src.handlers import show_and_sell_operations, unit_campaign_operations
+    from src.handlers import show_and_sell_finalization_reads, show_and_sell_slots, unit_common
     from src.utils import unit_campaign_models as ucm
     from src.utils.errors import AppError, ErrorCode
 
@@ -1365,24 +1365,24 @@ def test_js_minted_long_ids_work_across_fulfill_reverse_and_campaign_handlers(
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
 
     # _credit_allocation_filters accepts 179-char campaignId and keeps profileId/showAndSellId at 100.
-    credit_filters = show_and_sell_operations._credit_allocation_filters(
+    credit_filters = show_and_sell_finalization_reads._credit_allocation_filters(
         {"arguments": {"campaignId": long_campaign_id}}
     )
     assert credit_filters["campaignId"] == long_campaign_id
     for field, bad_value in (("campaignId", too_long_campaign_id), ("profileId", too_long_other_id)):
         with pytest.raises(AppError) as exc:
-            show_and_sell_operations._credit_allocation_filters({"arguments": {field: bad_value}})
+            show_and_sell_finalization_reads._credit_allocation_filters({"arguments": {field: bad_value}})
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
 
-    # _scout_campaign_read_scope accepts 179-char campaignId and rejects 181 chars.
-    scope_campaign_id, scope_uc_id, _ = unit_campaign_operations._scout_campaign_read_scope(
+    # scout_campaign_read_scope accepts 179-char campaignId and rejects 181 chars.
+    scope_campaign_id, scope_uc_id, _ = unit_common.scout_campaign_read_scope(
         {"arguments": {"unitCampaignId": CAMPAIGN, "campaignId": long_campaign_id}},
         account_id("Avery"),
     )
     assert scope_campaign_id == long_campaign_id
     assert scope_uc_id == CAMPAIGN
     with pytest.raises(AppError) as exc:
-        unit_campaign_operations._scout_campaign_read_scope(
+        unit_common.scout_campaign_read_scope(
             {"arguments": {"unitCampaignId": CAMPAIGN, "campaignId": too_long_campaign_id}},
             account_id("Avery"),
         )
@@ -1399,14 +1399,14 @@ def test_js_minted_long_ids_work_across_fulfill_reverse_and_campaign_handlers(
             now_iso="2026-11-01T00:00:00+00:00",
         )
     )
-    signup_member = show_and_sell_operations._signup_scout_identity(
+    signup_member = show_and_sell_slots._signup_scout_identity(
         {"profileId": DEVON_PROFILE, "campaignId": long_campaign_id},
         {"unitCampaignId": CAMPAIGN, "unitId": PACK_3149},
         account_id("Avery"),
     )
     assert signup_member["campaignId"] == long_campaign_id
     with pytest.raises(AppError) as exc:
-        show_and_sell_operations._signup_scout_identity(
+        show_and_sell_slots._signup_scout_identity(
             {"profileId": DEVON_PROFILE, "campaignId": too_long_campaign_id},
             {"unitCampaignId": CAMPAIGN, "unitId": PACK_3149},
             account_id("Avery"),

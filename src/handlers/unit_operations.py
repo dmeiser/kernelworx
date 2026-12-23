@@ -3,160 +3,58 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, cast
 
-if TYPE_CHECKING:  # pragma: no cover
-    from .unit_common import (
-        BOOTSTRAP_SCOPE,
-        AppError,
-        BotoCoreError,
-        ClientError,
-        ErrorCode,
-        IdempotentMutationRunner,
-        WritePlan,
-        _create_payload,
-        _duplicate_gate,
-        _expected_version,
-        _fingerprint,
-        _idempotency_key,
-        _loaded_or_internal,
-        _marker,
-        _number,
-        _once,
-        _page_argument,
-        _put_action,
-        _query_argument,
-        _refuse_unless_committed,
-        _replay,
-        _require_active_admin,
-        _require_input,
-        _resource_id,
-        _unit_from_input,
-        _update_fingerprint,
-        batch_get_chunked,
-        ensure_account_id,
-        get_dynamodb_client,
-        get_logger,
-        get_required_env,
-        grant_payload,
-        paginate_page,
-        qr_objects,
-        route_unit_event,
-        tables,
-        unit_auth,
-        unit_models,
-        unit_payload,
-        unit_payment_models,
-        utc_now_iso,
-        versioned_update_action,
-        wire_key,
-    )
-else:  # pragma: no cover
-    try:  # pragma: no cover
-        from handlers.unit_common import (
-            BOOTSTRAP_SCOPE,
-            AppError,
-            BotoCoreError,
-            ClientError,
-            ErrorCode,
-            IdempotentMutationRunner,
-            WritePlan,
-            _create_payload,
-            _duplicate_gate,
-            _expected_version,
-            _fingerprint,
-            _idempotency_key,
-            _loaded_or_internal,
-            _marker,
-            _number,
-            _once,
-            _page_argument,
-            _put_action,
-            _query_argument,
-            _refuse_unless_committed,
-            _replay,
-            _require_active_admin,
-            _require_input,
-            _resource_id,
-            _unit_from_input,
-            _update_fingerprint,
-            batch_get_chunked,
-            ensure_account_id,
-            get_dynamodb_client,
-            get_logger,
-            get_required_env,
-            grant_payload,
-            paginate_page,
-            qr_objects,
-            route_unit_event,
-            tables,
-            unit_auth,
-            unit_models,
-            unit_payload,
-            unit_payment_models,
-            utc_now_iso,
-            versioned_update_action,
-            wire_key,
-        )
-    except ModuleNotFoundError:  # pragma: no cover
-        from .unit_common import (
-            BOOTSTRAP_SCOPE,
-            AppError,
-            BotoCoreError,
-            ClientError,
-            ErrorCode,
-            IdempotentMutationRunner,
-            WritePlan,
-            _create_payload,
-            _duplicate_gate,
-            _expected_version,
-            _fingerprint,
-            _idempotency_key,
-            _loaded_or_internal,
-            _marker,
-            _number,
-            _once,
-            _page_argument,
-            _put_action,
-            _query_argument,
-            _refuse_unless_committed,
-            _replay,
-            _require_active_admin,
-            _require_input,
-            _resource_id,
-            _unit_from_input,
-            _update_fingerprint,
-            batch_get_chunked,
-            ensure_account_id,
-            get_dynamodb_client,
-            get_logger,
-            get_required_env,
-            grant_payload,
-            paginate_page,
-            qr_objects,
-            route_unit_event,
-            tables,
-            unit_auth,
-            unit_models,
-            unit_payload,
-            unit_payment_models,
-            utc_now_iso,
-            versioned_update_action,
-            wire_key,
-        )
-
+from . import unit_common as _uc
 
 if TYPE_CHECKING:  # pragma: no cover
-    from ..utils.dynamodb_errors import is_condition_check_failed_at, is_transient_client_error
-    from ..utils.errors import AppError as AppErrorType
-    from ..utils.handlers import lambda_handler as with_error_handling
+    from ..utils.mutations import WritePlan
+    from .unit_common import AppErrorType
 else:  # pragma: no cover
-    try:
-        from utils.handlers import lambda_handler as with_error_handling
-    except ModuleNotFoundError:
-        from ..utils.handlers import lambda_handler as with_error_handling
-    try:
-        from utils.dynamodb_errors import is_condition_check_failed_at, is_transient_client_error
-    except ModuleNotFoundError:
-        from ..utils.dynamodb_errors import is_condition_check_failed_at, is_transient_client_error
+    AppErrorType = _uc.AppError
+    WritePlan = _uc.WritePlan
+
+is_condition_check_failed_at, is_transient_client_error = _uc.import_from_utils(
+    "dynamodb_errors", "is_condition_check_failed_at", "is_transient_client_error"
+)
+with_error_handling = _uc.with_error_handling
+BOOTSTRAP_SCOPE = _uc.BOOTSTRAP_SCOPE
+AppError = _uc.AppError
+BotoCoreError = _uc.BotoCoreError
+ClientError = _uc.ClientError
+ErrorCode = _uc.ErrorCode
+IdempotentMutationRunner = _uc.IdempotentMutationRunner
+batch_get_chunked = _uc.batch_get_chunked
+create_payload = _uc.create_payload
+duplicate_gate = _uc.duplicate_gate
+ensure_account_id = _uc.ensure_account_id
+get_dynamodb_client = _uc.get_dynamodb_client
+get_logger = _uc.get_logger
+get_required_env = _uc.get_required_env
+grant_payload = _uc.grant_payload
+idempotency_key = _uc.idempotency_key
+loaded_or_internal = _uc.loaded_or_internal
+marker = _uc.marker
+number = _uc.number
+once = _uc.once
+paginate_page = _uc.paginate_page
+put_action = _uc.put_action
+qr_objects = _uc.qr_objects
+query_argument = _uc.query_argument
+refuse_unless_committed = _uc.refuse_unless_committed
+replay = _uc.replay
+require_active_admin = _uc.require_active_admin
+require_input = _uc.require_input
+resource_id = _uc.resource_id
+route_unit_event = _uc.route_unit_event
+tables = _uc.tables
+unit_auth = _uc.unit_auth
+unit_from_input = _uc.unit_from_input
+unit_models = _uc.unit_models
+unit_payload = _uc.unit_payload
+unit_payment_models = _uc.unit_payment_models
+update_fingerprint = _uc.update_fingerprint
+utc_now_iso = _uc.utc_now_iso
+versioned_update_action = _uc.versioned_update_action
+wire_key = _uc.wire_key
 
 CREATE_UNIT_FIELD = "createUnit"
 
@@ -247,40 +145,40 @@ _NORMALIZERS: Dict[str, Callable[[Any], Any]] = {
 
 def _create_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
     runner = IdempotentMutationRunner()
 
-    keys = _marker(caller_id=caller_id, operation=CREATE_UNIT_FIELD, scope=BOOTSTRAP_SCOPE, idempotency_key=key)
-    replayed = _replay(runner, keys, fingerprint, CREATE_UNIT_FIELD, lambda stored: _create_payload(str(stored)))
+    keys = marker(caller_id=caller_id, operation=CREATE_UNIT_FIELD, scope=BOOTSTRAP_SCOPE, idempotency_key=key)
+    replayed = replay(runner, keys, fingerprint, CREATE_UNIT_FIELD, lambda stored: create_payload(str(stored)))
     if replayed is not None:
         return replayed
 
     unit_id = str(unit_models.new_unit_id())
     now_iso = utc_now_iso()
-    unit_item = _unit_from_input(payload, unit_id=unit_id, caller_id=caller_id, now_iso=now_iso)
-    _duplicate_gate(str(unit_item["metadataKey"]), payload.get("duplicateConfirmed"))
+    unit_item = unit_from_input(payload, unit_id=unit_id, caller_id=caller_id, now_iso=now_iso)
+    duplicate_gate(str(unit_item["metadataKey"]), payload.get("duplicateConfirmed"))
 
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=unit_id)
-    plan.add("Put", _put_action(unit_item))
+    plan.add("Put", put_action(unit_item))
     plan.add(
         "Put",
-        _put_action(
+        put_action(
             unit_models.build_grant_item(
                 unit_id=unit_id, account_id=caller_id, created_by_account_id=caller_id, now_iso=now_iso
             )
         ),
     )
-    build_result = _once(lambda: _create_payload(unit_id))
+    build_result = once(lambda: create_payload(unit_id))
     outcome = runner.execute(
         keys,
         plan,
         operation=CREATE_UNIT_FIELD,
         fingerprint=fingerprint,
         result_id=unit_id,
-        load_result=lambda stored: _create_payload(str(stored)),
+        load_result=lambda stored: create_payload(str(stored)),
         result_payload=build_result,
         skip_replay=True,
     )
@@ -314,7 +212,7 @@ _GEOGRAPHY: frozenset[str] = frozenset(_METADATA_FIELDS)
 
 
 def _require_stored_unit(unit_id: str) -> Dict[str, Any]:
-    return _loaded_or_internal(unit_models.read_unit(unit_id), "updated Unit could not be loaded")
+    return loaded_or_internal(unit_models.read_unit(unit_id), "updated Unit could not be loaded")
 
 
 def _versioned_unit_update(unit_id: str, changes: Mapping[str, Any], *, expected_version: int) -> Dict[str, Any]:
@@ -330,16 +228,16 @@ def _versioned_unit_update(unit_id: str, changes: Mapping[str, Any], *, expected
 
 def _update_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
-    unit_id = _resource_id(payload, "unitId")
-    expected_version = _expected_version(payload)
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
+    unit_id = resource_id(payload, "unitId")
+    expected_version = _uc.expected_version(payload)
     runner = IdempotentMutationRunner()
 
-    keys = _marker(caller_id=caller_id, operation=UPDATE_UNIT_FIELD, scope=unit_id, idempotency_key=key)
+    keys = marker(caller_id=caller_id, operation=UPDATE_UNIT_FIELD, scope=unit_id, idempotency_key=key)
     unit_auth.require_unit_admin(caller_id, unit_id)
-    replayed = _replay(
+    replayed = replay(
         runner, keys, fingerprint, UPDATE_UNIT_FIELD, lambda stored: unit_payload(_require_stored_unit(str(stored)))
     )
     if replayed is not None:
@@ -349,12 +247,12 @@ def _update_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     changes = _changed_fields(payload)
     _refresh_metadata_key(current, changes)
     if "metadataKey" in changes:
-        _duplicate_gate(str(changes["metadataKey"]), payload.get("duplicateConfirmed"), exclude_unit_id=unit_id)
+        duplicate_gate(str(changes["metadataKey"]), payload.get("duplicateConfirmed"), exclude_unit_id=unit_id)
 
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=unit_id)
     plan.add("Update", _versioned_unit_update(unit_id, changes, expected_version=expected_version))
-    build_result = _once(lambda: unit_payload(_require_stored_unit(unit_id)))
+    build_result = once(lambda: unit_payload(_require_stored_unit(unit_id)))
     outcome = runner.execute(
         keys,
         plan,
@@ -391,19 +289,19 @@ def _grant_count_update(unit_id: str, *, expected_version: int) -> Dict[str, Any
 
 def _revoke_grant(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
-    unit_id = _resource_id(payload, "unitId")
-    target_account_id = _resource_id(payload, "accountId").removeprefix("ACCOUNT#").strip()
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
+    unit_id = resource_id(payload, "unitId")
+    target_account_id = resource_id(payload, "accountId").removeprefix("ACCOUNT#").strip()
     if not target_account_id:
         raise AppError(ErrorCode.INVALID_INPUT, "accountId is required")
-    expected_version = _expected_version(payload)
+    expected_version = _uc.expected_version(payload)
     runner = IdempotentMutationRunner()
 
-    keys = _marker(caller_id=caller_id, operation=REVOKE_GRANT_FIELD, scope=unit_id, idempotency_key=key)
+    keys = marker(caller_id=caller_id, operation=REVOKE_GRANT_FIELD, scope=unit_id, idempotency_key=key)
     unit_auth.require_unit_admin(caller_id, unit_id)
-    replayed = _replay(
+    replayed = replay(
         runner, keys, fingerprint, REVOKE_GRANT_FIELD, lambda stored: unit_payload(_require_stored_unit(str(stored)))
     )
     if replayed is not None:
@@ -412,7 +310,7 @@ def _revoke_grant(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     unit = unit_models.load_unit_or_not_found(unit_id)
     if unit_auth.read_grant(unit_id, target_account_id) is None:
         raise AppError(ErrorCode.NOT_FOUND, "Unit access grant not found")
-    if _number(unit.get("adminCount")) <= 1:
+    if number(unit.get("adminCount")) <= 1:
         raise AppError(ErrorCode.CONFLICT, "This is the last Unit admin; grant another admin before revoking one.")
 
     plan = WritePlan()
@@ -428,7 +326,7 @@ def _revoke_grant(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         },
     )
     plan.add("Update", _grant_count_update(unit_id, expected_version=expected_version))
-    build_result = _once(lambda: unit_payload(_require_stored_unit(unit_id)))
+    build_result = once(lambda: unit_payload(_require_stored_unit(unit_id)))
     outcome = runner.execute(
         keys,
         plan,
@@ -509,7 +407,7 @@ def _find_free_invite_slot(unit_id: str, now_epoch: int) -> Optional[int]:
 
 
 def _put_invite_slot_action(slot_item: Mapping[str, Any], *, now_epoch: int) -> Dict[str, Any]:
-    action = _put_action(slot_item)
+    action = put_action(slot_item)
     action["ConditionExpression"] = "attribute_not_exists(#pk) OR #expiresAtEpoch < :nowEpoch"
     action["ExpressionAttributeNames"] = {"#pk": "pk", "#expiresAtEpoch": "expiresAtEpoch"}
     action["ExpressionAttributeValues"] = {":nowEpoch": {"N": str(now_epoch)}}
@@ -528,26 +426,26 @@ def _retryable_slot_contention(exc: "AppErrorType") -> bool:
 
 def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
-    unit_id = _resource_id(payload, "unitId")
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
+    unit_id = resource_id(payload, "unitId")
     runner = IdempotentMutationRunner()
 
-    keys = _marker(caller_id=caller_id, operation=CREATE_INVITE_FIELD, scope=unit_id, idempotency_key=key)
-    _require_active_admin(caller_id, unit_id)
-    replayed = _replay(runner, keys, fingerprint, CREATE_INVITE_FIELD, lambda stored: _loaded_invite(str(stored)))
+    keys = marker(caller_id=caller_id, operation=CREATE_INVITE_FIELD, scope=unit_id, idempotency_key=key)
+    require_active_admin(caller_id, unit_id)
+    replayed = replay(runner, keys, fingerprint, CREATE_INVITE_FIELD, lambda stored: _loaded_invite(str(stored)))
     if replayed is not None:
         return replayed
 
     invite_code = unit_models.new_invite_code()
-    build_result = _once(lambda: _loaded_invite(invite_code))
+    build_result = once(lambda: _loaded_invite(invite_code))
     for _ in range(MAX_ACTIVE_UNIT_INVITES):
         now = datetime.now(timezone.utc)
         now_epoch = int(now.timestamp())
         slot_index = _find_free_invite_slot(unit_id, now_epoch)
         if slot_index is None:
-            replayed = _replay(
+            replayed = replay(
                 runner, keys, fingerprint, CREATE_INVITE_FIELD, lambda stored: _loaded_invite(str(stored))
             )
             if replayed is not None:
@@ -572,7 +470,7 @@ def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=invite_code)
         plan.add("ConditionCheck", _admin_grant_check(unit_id, caller_id))
         plan.add("Put", _put_invite_slot_action(slot_item, now_epoch=now_epoch))
-        plan.add("Put", _put_action(item))
+        plan.add("Put", put_action(item))
         try:
             outcome = runner.execute(
                 keys,
@@ -598,7 +496,7 @@ def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
 
 def _loaded_invite(invite_code: str) -> Dict[str, Any]:
-    return invite_payload(_loaded_or_internal(unit_models.read_invite(invite_code), "unit invite could not be loaded"))
+    return invite_payload(loaded_or_internal(unit_models.read_invite(invite_code), "unit invite could not be loaded"))
 
 
 def _current_redemption_window() -> tuple[str, int]:
@@ -714,7 +612,7 @@ _WINDOW_CHECK_ACTION_INDEX = 1
 
 
 def _condition_check_rejected(exc: "AppErrorType", action_index: int) -> bool:
-    return is_condition_check_failed_at(exc, action_index)
+    return bool(is_condition_check_failed_at(exc, action_index))
 
 
 def _window_condition_rejected(exc: "AppErrorType") -> bool:
@@ -739,7 +637,7 @@ def _attempt_counter_failure(exc: ClientError) -> "AppErrorType":
 
 
 def _redeemed_payload(unit_id: str, account_id: str) -> Dict[str, Any]:
-    grant = _loaded_or_internal(
+    grant = loaded_or_internal(
         unit_auth.read_grant(unit_id, account_id), "redeemed Unit access grant could not be loaded"
     )
     return grant_payload(grant)
@@ -747,9 +645,9 @@ def _redeemed_payload(unit_id: str, account_id: str) -> Dict[str, Any]:
 
 def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
     invite_code = str(payload.get("inviteCode") or "")
     runner = IdempotentMutationRunner()
 
@@ -757,8 +655,8 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         _record_failed_redemption(caller_id)
         raise AppError(ErrorCode.NOT_FOUND, "Invite not found")
 
-    keys = _marker(caller_id=caller_id, operation=REDEEM_INVITE_FIELD, scope=invite_code, idempotency_key=key)
-    replayed = _replay(
+    keys = marker(caller_id=caller_id, operation=REDEEM_INVITE_FIELD, scope=invite_code, idempotency_key=key)
+    replayed = replay(
         runner,
         keys,
         fingerprint,
@@ -786,9 +684,9 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
             created_by_account_id=str(invite["createdByAccountId"]),
             now_iso=utc_now_iso(),
         )
-        plan.add("Put", _put_action(grant))
+        plan.add("Put", put_action(grant))
         plan.add("Update", _grant_count_increment(unit_id))
-    build_result = _once(lambda: _redeemed_payload(unit_id, caller_id))
+    build_result = once(lambda: _redeemed_payload(unit_id, caller_id))
     try:
         outcome = runner.execute(
             keys,
@@ -877,16 +775,16 @@ def _grant_count_increment(unit_id: str) -> Dict[str, Any]:
 
 def _revoke_invite(event: Dict[str, Any], caller_id: str) -> bool:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
-    unit_id = _resource_id(payload, "unitId")
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
+    unit_id = resource_id(payload, "unitId")
     invite_code = str(payload.get("inviteCode") or "")
     runner = IdempotentMutationRunner()
 
-    keys = _marker(caller_id=caller_id, operation=REVOKE_INVITE_FIELD, scope=unit_id, idempotency_key=key)
-    _require_active_admin(caller_id, unit_id)
-    replayed = _replay(runner, keys, fingerprint, REVOKE_INVITE_FIELD, lambda stored: True)
+    keys = marker(caller_id=caller_id, operation=REVOKE_INVITE_FIELD, scope=unit_id, idempotency_key=key)
+    require_active_admin(caller_id, unit_id)
+    replayed = replay(runner, keys, fingerprint, REVOKE_INVITE_FIELD, lambda stored: True)
     if replayed is not None:
         return True
 
@@ -914,23 +812,23 @@ def _revoke_invite(event: Dict[str, Any], caller_id: str) -> bool:
 
 
 def _list_invites(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    unit_id = _query_argument(event, "unitId")
-    _require_active_admin(caller_id, unit_id)
+    unit_id = query_argument(event, "unitId")
+    require_active_admin(caller_id, unit_id)
     items = [invite_payload(invite) for invite in unit_models.list_active_invites(unit_id)]
-    return dict(paginate_page(items, f"{UNIT_INVITES_FIELD}#{unit_id}", _page_argument(event)))
+    return dict(paginate_page(items, f"{UNIT_INVITES_FIELD}#{unit_id}", _uc.page_argument(event)))
 
 
 def _my_units(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     unit_ids = unit_auth.list_unit_ids_for_account(caller_id)
-    page = paginate_page(unit_ids, f"{MY_UNITS_FIELD}#{caller_id}", _page_argument(event))
+    page = paginate_page(unit_ids, f"{MY_UNITS_FIELD}#{caller_id}", _uc.page_argument(event))
     units = unit_models.read_units(page["items"])
     items = [unit_payload(units[unit_id]) for unit_id in page["items"] if unit_id in units]
     return {"items": items, "pageInfo": page["pageInfo"]}
 
 
 def _get_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    unit_id = _query_argument(event, "unitId")
-    unit = _require_active_admin(caller_id, unit_id)
+    unit_id = query_argument(event, "unitId")
+    unit = require_active_admin(caller_id, unit_id)
     return unit_payload(unit)
 
 
@@ -953,10 +851,10 @@ def _account_name(account: Optional[Mapping[str, Any]]) -> Optional[str]:
 
 
 def _list_admins(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    unit_id = _query_argument(event, "unitId")
-    _require_active_admin(caller_id, unit_id)
+    unit_id = query_argument(event, "unitId")
+    require_active_admin(caller_id, unit_id)
     grants = unit_auth.list_unit_grants(unit_id)
-    page = paginate_page(grants, f"{UNIT_ADMINS_FIELD}#{unit_id}", _page_argument(event))
+    page = paginate_page(grants, f"{UNIT_ADMINS_FIELD}#{unit_id}", _uc.page_argument(event))
     visible_grants = page["items"]
     directory = _account_directory([str(grant["accountId"]) for grant in visible_grants])
     items = []
@@ -971,9 +869,7 @@ def _list_admins(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
 def _loaded_payment_method(unit_id: str, payment_method_id: str) -> Dict[str, Any]:
     row = unit_payment_models.find_payment_by_id(unit_id, payment_method_id)
-    return dict(
-        unit_payment_models.payment_payload(_loaded_or_internal(row, "Unit payment method could not be loaded"))
-    )
+    return dict(unit_payment_models.payment_payload(loaded_or_internal(row, "Unit payment method could not be loaded")))
 
 
 def _payment_loader(unit_id: str) -> Callable[[str], Dict[str, Any]]:
@@ -1014,8 +910,8 @@ def _payment_method_collection_payload(unit_id: str, *, include_inactive: bool) 
 
 
 def _list_payment_methods(event: Dict[str, Any], caller_id: str) -> List[Dict[str, Any]]:
-    unit_id = _query_argument(event, "unitId")
-    _require_active_admin(caller_id, unit_id)
+    unit_id = query_argument(event, "unitId")
+    require_active_admin(caller_id, unit_id)
     arguments = event.get("arguments")
     include_inactive = bool(arguments.get("includeInactive")) if isinstance(arguments, Mapping) else False
     return _payment_method_collection_payload(unit_id, include_inactive=include_inactive)
@@ -1023,19 +919,19 @@ def _list_payment_methods(event: Dict[str, Any], caller_id: str) -> List[Dict[st
 
 def _create_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
-    unit_id = _resource_id(payload, "unitId")
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
+    unit_id = resource_id(payload, "unitId")
     runner = IdempotentMutationRunner()
 
-    keys = _marker(caller_id=caller_id, operation=CREATE_PAYMENT_METHOD_FIELD, scope=unit_id, idempotency_key=key)
-    _require_active_admin(caller_id, unit_id)
+    keys = marker(caller_id=caller_id, operation=CREATE_PAYMENT_METHOD_FIELD, scope=unit_id, idempotency_key=key)
+    require_active_admin(caller_id, unit_id)
     load_payment = _payment_loader(unit_id)
-    replayed = _replay(runner, keys, fingerprint, CREATE_PAYMENT_METHOD_FIELD, load_payment)
+    replayed = replay(runner, keys, fingerprint, CREATE_PAYMENT_METHOD_FIELD, load_payment)
     if replayed is not None:
         return replayed
-    refuse = _refuse_unless_committed(runner, keys, fingerprint, CREATE_PAYMENT_METHOD_FIELD, load_payment)
+    refuse = refuse_unless_committed(runner, keys, fingerprint, CREATE_PAYMENT_METHOD_FIELD, load_payment)
 
     display_name = unit_payment_models.normalize_payment_display_name(payload.get("displayName"))
     normalized = unit_payment_models.normalize_payment_name(display_name)
@@ -1073,8 +969,8 @@ def _create_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, A
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=payment_method_id)
     _stage_capacity_change(plan, unit_id, delta=1, counted_active=active_count, caller_id=caller_id)
-    plan.add("Put", _put_action(item))
-    build_result = _once(lambda: _loaded_payment_method(unit_id, payment_method_id))
+    plan.add("Put", put_action(item))
+    build_result = once(lambda: _loaded_payment_method(unit_id, payment_method_id))
     outcome = runner.execute(
         keys,
         plan,
@@ -1112,7 +1008,7 @@ def _stage_capacity_change(plan: Any, unit_id: str, *, delta: int, counted_activ
 
 
 def _capacity_seed_action(unit_id: str, *, active_count: int, caller_id: str) -> Dict[str, Any]:
-    return _put_action(
+    return put_action(
         {
             **unit_payment_models.payment_capacity_key(unit_id),
             "activeCount": active_count,
@@ -1181,22 +1077,22 @@ def _rename_update_action(
 
 def _update_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _update_fingerprint(payload)
-    unit_id = _resource_id(payload, "unitId")
-    payment_method_id = _resource_id(payload, "paymentMethodId")
-    expected_version = _expected_version(payload)
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = update_fingerprint(payload)
+    unit_id = resource_id(payload, "unitId")
+    payment_method_id = resource_id(payload, "paymentMethodId")
+    expected_version = _uc.expected_version(payload)
     runner = IdempotentMutationRunner()
 
-    keys = _marker(caller_id=caller_id, operation=UPDATE_PAYMENT_METHOD_FIELD, scope=unit_id, idempotency_key=key)
-    _require_active_admin(caller_id, unit_id)
+    keys = marker(caller_id=caller_id, operation=UPDATE_PAYMENT_METHOD_FIELD, scope=unit_id, idempotency_key=key)
+    require_active_admin(caller_id, unit_id)
     load_payment = _payment_loader(unit_id)
-    replayed = _replay(runner, keys, fingerprint, UPDATE_PAYMENT_METHOD_FIELD, load_payment)
+    replayed = replay(runner, keys, fingerprint, UPDATE_PAYMENT_METHOD_FIELD, load_payment)
     if replayed is not None:
         _drain_payment_qr_ledger(unit_id, payment_method_id)
         return replayed
-    refuse = _refuse_unless_committed(runner, keys, fingerprint, UPDATE_PAYMENT_METHOD_FIELD, load_payment)
+    refuse = refuse_unless_committed(runner, keys, fingerprint, UPDATE_PAYMENT_METHOD_FIELD, load_payment)
 
     display_name = unit_payment_models.normalize_payment_display_name(payload.get("displayName"))
     normalized = unit_payment_models.normalize_payment_name(display_name)
@@ -1247,7 +1143,7 @@ def _update_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, A
             updated_by_account_id=caller_id,
         )
         condition = _version_and_owner_condition(payment_method_id, expected_version)
-        plan.add("Put", _put_action(renamed_item))
+        plan.add("Put", put_action(renamed_item))
         plan.add(
             "Delete",
             {
@@ -1257,7 +1153,7 @@ def _update_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, A
                 "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
             },
         )
-    build_result = _once(lambda: _loaded_payment_method(unit_id, payment_method_id))
+    build_result = once(lambda: _loaded_payment_method(unit_id, payment_method_id))
     outcome = runner.execute(
         keys,
         plan,
@@ -1285,22 +1181,22 @@ def _update_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, A
 
 def _deactivate_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _update_fingerprint(payload)
-    unit_id = _resource_id(payload, "unitId")
-    payment_method_id = _resource_id(payload, "paymentMethodId")
-    expected_version = _expected_version(payload)
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = update_fingerprint(payload)
+    unit_id = resource_id(payload, "unitId")
+    payment_method_id = resource_id(payload, "paymentMethodId")
+    expected_version = _uc.expected_version(payload)
     runner = IdempotentMutationRunner()
 
-    keys = _marker(caller_id=caller_id, operation=DEACTIVATE_PAYMENT_METHOD_FIELD, scope=unit_id, idempotency_key=key)
-    _require_active_admin(caller_id, unit_id)
+    keys = marker(caller_id=caller_id, operation=DEACTIVATE_PAYMENT_METHOD_FIELD, scope=unit_id, idempotency_key=key)
+    require_active_admin(caller_id, unit_id)
     load_payment = _payment_loader(unit_id)
-    replayed = _replay(runner, keys, fingerprint, DEACTIVATE_PAYMENT_METHOD_FIELD, load_payment)
+    replayed = replay(runner, keys, fingerprint, DEACTIVATE_PAYMENT_METHOD_FIELD, load_payment)
     if replayed is not None:
         _drain_payment_qr_ledger(unit_id, payment_method_id)
         return replayed
-    refuse = _refuse_unless_committed(runner, keys, fingerprint, DEACTIVATE_PAYMENT_METHOD_FIELD, load_payment)
+    refuse = refuse_unless_committed(runner, keys, fingerprint, DEACTIVATE_PAYMENT_METHOD_FIELD, load_payment)
 
     _refuse_builtin_mutation(payment_method_id, "deactivated")
     rows = unit_payment_models.list_payment_rows(unit_id)
@@ -1349,7 +1245,7 @@ def _deactivate_payment_method(event: Dict[str, Any], caller_id: str) -> Dict[st
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         },
     )
-    build_result = _once(lambda: _loaded_payment_method(unit_id, payment_method_id))
+    build_result = once(lambda: _loaded_payment_method(unit_id, payment_method_id))
     outcome = runner.execute(
         keys,
         plan,
@@ -1407,18 +1303,18 @@ def _signed_once(signed: Dict[str, Any]) -> Callable[[str], Dict[str, Any]]:
 
 def _request_unit_payment_qr_upload(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
-    unit_id = _resource_id(payload, "unitId")
-    payment_method_id = _resource_id(payload, "paymentMethodId")
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
+    unit_id = resource_id(payload, "unitId")
+    payment_method_id = resource_id(payload, "paymentMethodId")
     runner = IdempotentMutationRunner()
 
-    keys = _marker(caller_id=caller_id, operation=REQUEST_PAYMENT_QR_FIELD, scope=unit_id, idempotency_key=key)
-    _require_active_admin(caller_id, unit_id)
+    keys = marker(caller_id=caller_id, operation=REQUEST_PAYMENT_QR_FIELD, scope=unit_id, idempotency_key=key)
+    require_active_admin(caller_id, unit_id)
     signed: Dict[str, Any] = {}
     sign = _signed_once(signed)
-    replayed = _replay(runner, keys, fingerprint, REQUEST_PAYMENT_QR_FIELD, lambda stored: sign(str(stored)))
+    replayed = replay(runner, keys, fingerprint, REQUEST_PAYMENT_QR_FIELD, lambda stored: sign(str(stored)))
     if replayed is not None:
         return replayed
 
@@ -1591,26 +1487,26 @@ def _publish_confirmed_qr(
 
 def _confirm_unit_payment_qr_upload(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _update_fingerprint(payload)
-    unit_id = _resource_id(payload, "unitId")
-    payment_method_id = _resource_id(payload, "paymentMethodId")
-    s3_key = _resource_id(payload, "s3Key")
-    expected_version = _expected_version(payload)
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = update_fingerprint(payload)
+    unit_id = resource_id(payload, "unitId")
+    payment_method_id = resource_id(payload, "paymentMethodId")
+    s3_key = resource_id(payload, "s3Key")
+    expected_version = _uc.expected_version(payload)
     runner = IdempotentMutationRunner()
 
-    keys = _marker(caller_id=caller_id, operation=CONFIRM_PAYMENT_QR_FIELD, scope=unit_id, idempotency_key=key)
-    _require_active_admin(caller_id, unit_id)
+    keys = marker(caller_id=caller_id, operation=CONFIRM_PAYMENT_QR_FIELD, scope=unit_id, idempotency_key=key)
+    require_active_admin(caller_id, unit_id)
     load_payment = _payment_loader(unit_id)
-    replayed = _replay(runner, keys, fingerprint, CONFIRM_PAYMENT_QR_FIELD, load_payment)
+    replayed = replay(runner, keys, fingerprint, CONFIRM_PAYMENT_QR_FIELD, load_payment)
     if replayed is not None:
         _drain_payment_qr_ledger(unit_id, payment_method_id)
         return replayed
 
     _refuse_builtin_mutation(payment_method_id, "given a QR image")
     row = _require_payment_method_row(unit_id, payment_method_id)
-    refuse = _refuse_unless_committed(runner, keys, fingerprint, CONFIRM_PAYMENT_QR_FIELD, load_payment)
+    refuse = refuse_unless_committed(runner, keys, fingerprint, CONFIRM_PAYMENT_QR_FIELD, load_payment)
     try:
         attachment_key, retired = _publish_confirmed_qr(unit_id, payment_method_id, s3_key, row)
     except AppError as refused:
@@ -1630,7 +1526,7 @@ def _confirm_unit_payment_qr_upload(event: Dict[str, Any], caller_id: str) -> Di
             retired=retired,
         ),
     )
-    build_result = _once(lambda: _loaded_payment_method(unit_id, payment_method_id))
+    build_result = once(lambda: _loaded_payment_method(unit_id, payment_method_id))
     try:
         outcome = runner.execute(
             keys,
@@ -1665,22 +1561,22 @@ def _confirm_unit_payment_qr_upload(event: Dict[str, Any], caller_id: str) -> Di
 
 def _delete_unit_payment_qr_code(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _update_fingerprint(payload)
-    unit_id = _resource_id(payload, "unitId")
-    payment_method_id = _resource_id(payload, "paymentMethodId")
-    expected_version = _expected_version(payload)
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = update_fingerprint(payload)
+    unit_id = resource_id(payload, "unitId")
+    payment_method_id = resource_id(payload, "paymentMethodId")
+    expected_version = _uc.expected_version(payload)
     runner = IdempotentMutationRunner()
 
-    keys = _marker(caller_id=caller_id, operation=DELETE_PAYMENT_QR_FIELD, scope=unit_id, idempotency_key=key)
-    _require_active_admin(caller_id, unit_id)
+    keys = marker(caller_id=caller_id, operation=DELETE_PAYMENT_QR_FIELD, scope=unit_id, idempotency_key=key)
+    require_active_admin(caller_id, unit_id)
     load_payment = _payment_loader(unit_id)
-    replayed = _replay(runner, keys, fingerprint, DELETE_PAYMENT_QR_FIELD, load_payment)
+    replayed = replay(runner, keys, fingerprint, DELETE_PAYMENT_QR_FIELD, load_payment)
     if replayed is not None:
         _drain_payment_qr_ledger(unit_id, payment_method_id)
         return replayed
-    refuse = _refuse_unless_committed(runner, keys, fingerprint, DELETE_PAYMENT_QR_FIELD, load_payment)
+    refuse = refuse_unless_committed(runner, keys, fingerprint, DELETE_PAYMENT_QR_FIELD, load_payment)
 
     _refuse_builtin_mutation(payment_method_id, "have a QR image removed")
     row = _require_payment_method_row(unit_id, payment_method_id)
@@ -1697,7 +1593,7 @@ def _delete_unit_payment_qr_code(event: Dict[str, Any], caller_id: str) -> Dict[
             row, caller_id=caller_id, expected_version=expected_version, qr_code_s3_key=None, retired=retired
         ),
     )
-    build_result = _once(lambda: _loaded_payment_method(unit_id, payment_method_id))
+    build_result = once(lambda: _loaded_payment_method(unit_id, payment_method_id))
     outcome = runner.execute(
         keys,
         plan,
@@ -1725,9 +1621,9 @@ def _delete_unit_payment_qr_code(event: Dict[str, Any], caller_id: str) -> Dict[
 
 
 def _unit_payment_qr_download_url(event: Dict[str, Any], caller_id: str) -> Dict[str, str]:
-    unit_id = _query_argument(event, "unitId")
-    payment_method_id = _query_argument(event, "paymentMethodId")
-    _require_active_admin(caller_id, unit_id)
+    unit_id = query_argument(event, "unitId")
+    payment_method_id = query_argument(event, "paymentMethodId")
+    require_active_admin(caller_id, unit_id)
     row = _require_payment_method_row(unit_id, payment_method_id)
     stored = _stored_qr_key(row)
     if stored is None or not unit_payment_models.unit_qr_attachment_key_is_mine(stored, unit_id, payment_method_id):

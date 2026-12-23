@@ -1681,7 +1681,7 @@ def test_expected_revision_rejects_bools_floats_fractional_decimals_and_non_nume
 ) -> None:
     from decimal import Decimal
 
-    from src.handlers.show_and_sell_operations import _expected_revision
+    from src.handlers.show_and_sell_sales import _expected_revision
     from src.utils.errors import AppError, ErrorCode
 
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)

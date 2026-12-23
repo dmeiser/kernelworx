@@ -530,15 +530,15 @@ def test_a_non_integer_expected_version_is_rejected(units_table: Any) -> None:
 
     import pytest
 
-    from src.handlers.unit_common import _read_expected_version
+    from src.handlers.unit_common import read_expected_version
     from src.utils.errors import AppError
 
     for bad_decimal in (Decimal("1.9"), Decimal("NaN"), Decimal("Infinity")):
         with pytest.raises(AppError) as raised:
-            _read_expected_version({"version": {"expectedVersion": bad_decimal}}, "version")
+            read_expected_version({"version": {"expectedVersion": bad_decimal}}, "version")
         assert raised.value.error_code == ErrorCode.INVALID_INPUT
         assert raised.value.message == "version.expectedVersion must be an integer"
-    assert _read_expected_version({"version": {"expectedVersion": Decimal("2.0")}}, "version") == 2
+    assert read_expected_version({"version": {"expectedVersion": Decimal("2.0")}}, "version") == 2
 
 
 def test_a_replay_answers_from_the_marker_not_from_the_rows_it_consumed(units_table: Any, monkeypatch: Any) -> None:
