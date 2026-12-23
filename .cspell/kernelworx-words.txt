@@ -71,6 +71,8 @@ campaignYear
 cancelable
 caplog
 capsys
+casefold
+casefolds
 catalogId
 Catalogs
 cfield
@@ -85,6 +87,7 @@ clickjacking
 cloudconvert
 clsx
 cmdline
+CASEFOLD
 COarb
 codegen
 Cognito
@@ -161,6 +164,7 @@ exportable
 falsey
 faststart
 favicons
+ffee
 fieldset
 fileName
 fileobj
@@ -456,6 +460,8 @@ secondaryText
 segoe
 Seller
 sendgrid
+strasse
+Straße
 serialise
 serialised
 serialises
