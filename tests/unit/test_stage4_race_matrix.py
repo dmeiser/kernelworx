@@ -258,7 +258,7 @@ def test_two_sales_of_the_last_box_from_one_read_commit_exactly_once(
     assert _allocation(world) == {"allocated": 1, "sold": 1, "released": 0, "version": 2}
     assert _stored_event(world["show_and_sells"])[ssm.VERSION_ATTRIBUTE] == 2
     assert len(_markers(world, CREATE_SALE_FIELD)) == 1, "the cancelled attempt left no marker behind"
-    assert [row["status"] for row in _markers(world, CREATE_SALE_FIELD)] == ["IN_FLIGHT"]
+    assert [row["status"] for row in _markers(world, CREATE_SALE_FIELD)] == ["COMPLETED"]
 
 
 def test_the_race_that_cancelled_is_refused_by_the_desk_on_the_next_attempt(
