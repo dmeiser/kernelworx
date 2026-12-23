@@ -273,14 +273,17 @@ describe('We Owe rules', () => {
     expect(reservationTargetOf('4', obligation({ reservedQty: 2, remainingQty: 3 }))).toBeNull();
   });
 
-  it('plans a release, a new hold and the zero release', () => {
+  it('plans a release, a new hold, an unchanged blank target, and the zero release', () => {
     const held = obligation({ reservedQty: 2, remainingQty: 3 });
+    expect(reservationPlan('', held)).toEqual({ target: 2, error: null, current: 2, isRelease: false });
+    expect(reservationPlan('   ', held)).toEqual({ target: 2, error: null, current: 2, isRelease: false });
     expect(reservationPlan('1', held).isRelease).toBe(true);
     expect(reservationPlan('0', held).isRelease).toBe(true);
     expect(reservationPlan('3', held).isRelease).toBe(false);
     const empty = obligation({ reservedQty: 0, remainingQty: 3 });
     expect(reservationPlan('0', empty).isRelease).toBe(false);
     expect(reservationPlan('abc', empty).error).toContain('whole number');
+    expect(reservationPlan('-1', empty).error).toContain('whole number');
     expect(reservationPlan('4', empty).error).toContain('owes 3 more');
   });
 

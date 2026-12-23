@@ -364,13 +364,22 @@ export function correctionPlan(
   return { lines: built.lines, omitted, error: null };
 }
 
-export function reservationTargetOf(raw: string, obligation: GqlWeOweObligationFieldsFragment): number | null {
+type ParsedReservationTarget = { target: number } | { error: string };
+
+function parseReservationTarget(raw: string, obligation: GqlWeOweObligationFieldsFragment): ParsedReservationTarget {
   const text = raw.trim();
-  if (text === '') return obligation.reservedQty;
-  if (!WHOLE_NUMBER.test(text)) return null;
+  if (text === '') return { target: obligation.reservedQty };
+  if (!WHOLE_NUMBER.test(text)) return { error: 'Enter a whole number of Kernels.' };
   const target = Number(text);
-  if (target < 0 || target > obligation.remainingQty) return null;
-  return target;
+  if (target > obligation.remainingQty) {
+    return { error: `This obligation owes ${obligation.remainingQty} more; a reservation may not exceed that.` };
+  }
+  return { target };
+}
+
+export function reservationTargetOf(raw: string, obligation: GqlWeOweObligationFieldsFragment): number | null {
+  const parsed = parseReservationTarget(raw, obligation);
+  return 'target' in parsed ? parsed.target : null;
 }
 
 export interface ReservationPlan {
@@ -380,28 +389,13 @@ export interface ReservationPlan {
   isRelease: boolean;
 }
 
-function reservationErrorOf(raw: string, obligation: GqlWeOweObligationFieldsFragment): string | null {
-  const text = raw.trim();
-  if (text === '') return null;
-  if (!WHOLE_NUMBER.test(text)) return 'Enter a whole number of Kernels.';
-  if (Number(text) > obligation.remainingQty) {
-    return `This obligation owes ${obligation.remainingQty} more; a reservation may not exceed that.`;
-  }
-  return null;
-}
-
 export function reservationPlan(raw: string, obligation: GqlWeOweObligationFieldsFragment): ReservationPlan {
   const current = obligation.reservedQty;
-  const error = reservationErrorOf(raw, obligation);
-  if (error !== null) {
-    return { target: null, error, current, isRelease: false };
+  const parsed = parseReservationTarget(raw, obligation);
+  if ('error' in parsed) {
+    return { target: null, error: parsed.error, current, isRelease: false };
   }
-  const target = reservationTargetOf(raw, obligation);
-  /* v8 ignore next 3 -- reservationErrorOf above has already refused everything this second read calls bad; the null target is the belt on the braces */
-  if (target === null) {
-    return { target: null, error: 'Enter a whole number of Kernels.', current, isRelease: false };
-  }
-  return { target, error: null, current, isRelease: target < current };
+  return { target: parsed.target, error: null, current, isRelease: parsed.target < current };
 }
 
 export interface FulfillmentPlan {
