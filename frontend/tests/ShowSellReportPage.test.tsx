@@ -254,13 +254,24 @@ const creditRows = [
   { __typename: 'ScoutSalesAllocation', allocationId: 'ALLOC-2', finalizationId: 'FINAL#1', profileId: IVO, campaignId: 'CAMPAIGN#pack', actualMinutes: 30, baseAmountCents: 1200, roundingCreditCents: 0, amountCents: 1200, status: 'SUSPENDED' },
 ];
 
-function historicalReadMocks(overrides: { saleRows?: readonly unknown[] } = {}) {
+function versionSummary(finalizationId: string, versionNumber: number, previousFinalizationId: string | null = null) {
+  return { __typename: 'ShowAndSellFinalizationSummary', finalizationId, versionNumber, status: 'APPROVED', approvedAt: '2026-03-08T15:00:00Z', previousFinalizationId };
+}
+
+function withFinalization<T extends { finalizationId: string }>(finalizationId: string, row: T): T {
+  return { ...row, finalizationId };
+}
+
+function historicalReadMocks(finalizationId = 'FINAL#1', detailOverrides: Record<string, unknown> = {}, chainRows?: readonly unknown[]) {
+  const detail = { ...finalizationRow, finalizationId, ...detailOverrides };
+  const summary = versionSummary(finalizationId, Number(detail.versionNumber), (detail.previousFinalizationId as string | null) ?? null);
   return [
-    read(LIST_FINALIZATION_SALE_SNAPSHOTS, { showAndSellId: EVENT_ID, finalizationId: 'FINAL#1', page: PAGE }, connection('showAndSellFinalizationSaleSnapshots', overrides.saleRows ?? [frozenSaleRow])),
-    read(LIST_FINALIZATION_WORK_SNAPSHOTS, { showAndSellId: EVENT_ID, finalizationId: 'FINAL#1', page: PAGE }, connection('showAndSellFinalizationWorkSnapshots', [frozenWorkRow])),
-    read(LIST_FINALIZATION_RETURN_LINES, { showAndSellId: EVENT_ID, finalizationId: 'FINAL#1', page: PAGE }, connection('showAndSellFinalizationReturnLines', [returnRow])),
-    read(LIST_FINALIZATION_CREDITS, { showAndSellId: EVENT_ID, finalizationId: 'FINAL#1', page: PAGE }, connection('showAndSellFinalizationCredits', creditRows)),
-    read(GET_SHOW_AND_SELL_FINALIZATION, { showAndSellId: EVENT_ID, finalizationId: 'FINAL#1' }, { showAndSellFinalization: finalizationRow }),
+    read(LIST_FINALIZATION_SALE_SNAPSHOTS, { showAndSellId: EVENT_ID, finalizationId, page: PAGE }, connection('showAndSellFinalizationSaleSnapshots', [withFinalization(finalizationId, frozenSaleRow)])),
+    read(LIST_FINALIZATION_WORK_SNAPSHOTS, { showAndSellId: EVENT_ID, finalizationId, page: PAGE }, connection('showAndSellFinalizationWorkSnapshots', [withFinalization(finalizationId, frozenWorkRow)])),
+    read(LIST_FINALIZATION_RETURN_LINES, { showAndSellId: EVENT_ID, finalizationId, page: PAGE }, connection('showAndSellFinalizationReturnLines', [withFinalization(finalizationId, returnRow)])),
+    read(LIST_FINALIZATION_CREDITS, { showAndSellId: EVENT_ID, finalizationId, page: PAGE }, connection('showAndSellFinalizationCredits', creditRows.map((row) => withFinalization(finalizationId, row)))),
+    read(GET_SHOW_AND_SELL_FINALIZATION, { showAndSellId: EVENT_ID, finalizationId }, { showAndSellFinalization: detail }),
+    read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', chainRows ?? [summary])),
   ];
 }
 
@@ -429,7 +440,12 @@ describe('ShowSellReportPage', () => {
 
   it('refuses a frozen row that belongs to a different version, rather than mixing two', async () => {
     const foreign = { ...frozenSaleRow, finalizationId: 'FINAL#0' };
-    renderReport([...liveReadMocks(), ...historicalReadMocks({ saleRows: [foreign] })]);
+    const historical = historicalReadMocks().map((mock) =>
+      mock.request.query === LIST_FINALIZATION_SALE_SNAPSHOTS
+        ? read(LIST_FINALIZATION_SALE_SNAPSHOTS, { showAndSellId: EVENT_ID, finalizationId: 'FINAL#1', page: PAGE }, connection('showAndSellFinalizationSaleSnapshots', [foreign]))
+        : mock,
+    );
+    renderReport([...liveReadMocks(), ...historical]);
 
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
@@ -437,7 +453,80 @@ describe('ShowSellReportPage', () => {
     await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
 
     const waiting = await screen.findByTestId('report-waiting');
-    await waitFor(() => expect(within(waiting).getByText(/frozen at FINAL#0/i)).toBeInTheDocument());
+    await waitFor(() => expect(within(waiting).getByText(/A sales row belongs to version FINAL#0, not FINAL#1/)).toBeInTheDocument());
+    expect(screen.getByTestId('report-csv')).toBeDisabled();
+  }, 60000);
+
+  it('populates sourceVersions from the validated version chain on a historical report', async () => {
+    const summaries = [versionSummary('FINAL#2', 2, 'FINAL#1'), versionSummary('FINAL#1', 1)];
+    const base = liveReadMocks().map((mock) =>
+      mock.request.query === LIST_SHOW_AND_SELL_FINALIZATIONS
+        ? read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', summaries))
+        : mock,
+    );
+    renderReport([
+      ...base,
+      ...historicalReadMocks(
+        'FINAL#2',
+        { versionNumber: 2, previousFinalizationId: 'FINAL#1' },
+        summaries,
+      ),
+    ]);
+
+    await screen.findByTestId('sales-table');
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
+    await user.click(await screen.findByText(/Version 2 — APPROVED/));
+
+    const versions = await screen.findByTestId('report-source-versions');
+    await waitFor(() =>
+      expect(versions).toHaveTextContent('Assembled from 2 source records: finalization:FINAL#1 v1, finalization:FINAL#2 v2'),
+    );
+    expect(screen.getByTestId('sales-table')).toBeInTheDocument();
+    expect(screen.getByTestId('report-csv')).toBeEnabled();
+  }, 60000);
+
+  it('refuses a historical report whose version chain is missing a predecessor', async () => {
+    const summaries = [versionSummary('FINAL#2', 2, 'FINAL#1'), versionSummary('FINAL#1', 1)];
+    const base = liveReadMocks().map((mock) =>
+      mock.request.query === LIST_SHOW_AND_SELL_FINALIZATIONS
+        ? read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', summaries))
+        : mock,
+    );
+    renderReport([
+      ...base,
+      ...historicalReadMocks(
+        'FINAL#2',
+        { versionNumber: 2, previousFinalizationId: 'FINAL#1' },
+        [versionSummary('FINAL#2', 2, 'FINAL#1')],
+      ),
+    ]);
+
+    await screen.findByTestId('sales-table');
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
+    await user.click(await screen.findByText(/Version 2 — APPROVED/));
+
+    const waiting = await screen.findByTestId('report-waiting');
+    await waitFor(() => expect(within(waiting).getByText(/Version FINAL#2 replaced FINAL#1, which this report never read/)).toBeInTheDocument());
+    expect(screen.queryByTestId('sales-table')).toBeNull();
+    expect(screen.getByTestId('report-csv')).toBeDisabled();
+  }, 60000);
+
+  it('refuses a historical report when the chain head version disagrees with the detail read', async () => {
+    renderReport([
+      ...liveReadMocks(),
+      ...historicalReadMocks('FINAL#1', { versionNumber: 2 }, [versionSummary('FINAL#1', 1, null)]),
+    ]);
+
+    await screen.findByTestId('sales-table');
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
+    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+
+    const waiting = await screen.findByTestId('report-waiting');
+    await waitFor(() => expect(within(waiting).getByText(/but the detail read answers version 2/)).toBeInTheDocument());
+    expect(screen.queryByTestId('sales-table')).toBeNull();
     expect(screen.getByTestId('report-csv')).toBeDisabled();
   }, 60000);
 
