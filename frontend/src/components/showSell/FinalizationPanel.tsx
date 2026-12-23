@@ -36,7 +36,7 @@ import {
   type CashDraft,
   type ReturnDraft,
 } from '../../lib/finalization';
-import { SHOW_AND_SELL_PAGE_SIZE, formatInstant } from '../../lib/showSell';
+import { SHOW_AND_SELL_PAGE_SIZE, formatInstant, splitMethodLabel } from '../../lib/showSell';
 import { createWriteIntent, isOversizedWriteError, isStaleVersionError, refreshQuery } from '../../lib/units';
 import { ConnectionRestNotice } from '../ConnectionRestNotice';
 import { ErrorAlert, ErrorNote } from '../ErrorAlert';
@@ -1162,7 +1162,10 @@ const VersionRecord: React.FC<{ version: VersionDetail; timezone: string }> = ({
         </Stack>
         <Stack spacing={0.5}>
           <Typography data-testid={`version-pool-${version.versionNumber}`}>
-            Pool {centsLabel(version.wholePoolCents)} split by {version.splitMethod}
+            Pool {centsLabel(version.wholePoolCents)} ·{' '}
+            {version.splitMethod === 'EQUAL' || version.splitMethod === 'TIME_WORKED'
+              ? splitMethodLabel(version.splitMethod)
+              : version.splitMethod}
           </Typography>
           <VersionCash version={version} />
           <VersionActor version={version} timezone={timezone} />

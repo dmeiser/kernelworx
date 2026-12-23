@@ -405,7 +405,7 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
 
     it('requires a key, because this is the one order mode that moves stock', () => {
         const ctx = saleCtx({ input: { idempotencyKey: null }, custodyRows: [{ productId: 'PROD#1', withScoutQty: 9, version: 1 }] });
-        assert.throws(() => request(ctx), /INVALID_INPUT: idempotencyKey is required when fulfillmentMode = CONSUME_SCOUT_CUSTODY/);
+        assert.throws(() => request(ctx), /INVALID_INPUT: A request key is required when consuming stock with the Scout/);
     });
 
     it('refuses a custody sale with no session, because the marker is keyed by the caller', () => {
@@ -564,7 +564,7 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         const changed = saleCtx({ input: { lineItems: [{ productId: 'PROD#1', quantity: 6 }] }, custodyRows: [] });
         changed.stash.catalog = { products: [{ productId: 'PROD#2', productName: 'Caramel', price: 0.1 }] };
         changed.stash.idempotencyMarker = ctx.stash.idempotencyMarker;
-        assert.throws(() => request(changed), /INVALID_INPUT: That idempotencyKey was already used for a different order/);
+        assert.throws(() => request(changed), /INVALID_INPUT: That request key was already used for a different order/);
     });
 
     it('answers a retry from the completed marker and writes nothing (ORD-API-02-03)', () => {
@@ -631,12 +631,12 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
 
     it('treats a marker still in flight as a race rather than a second sale', () => {
         const ctx = saleCtx({ marker: { status: 'IN_FLIGHT', fingerprint: 'fp' } });
-        assert.throws(() => request(ctx), /RESOURCE_BUSY: This sale is still being processed for that idempotencyKey/);
+        assert.throws(() => request(ctx), /RESOURCE_BUSY: This sale is still being processed for that request key/);
     });
 
     it('refuses the same key carrying a different order', () => {
         const ctx = saleCtx({ marker: { status: 'COMPLETED', fingerprint: 'some-other-order', resultPayload: '{}' } });
-        assert.throws(() => request(ctx), /INVALID_INPUT: That idempotencyKey was already used for a different order/);
+        assert.throws(() => request(ctx), /INVALID_INPUT: That request key was already used for a different order/);
     });
 
     it('calls a completed marker whose payload cannot be read an internal fault, not a caller error', () => {
@@ -680,7 +680,7 @@ describe('create_order_fn response: which conditional write cancelled', () => {
     }
 
     it('maps a cancelled marker insert to a retryable race', () => {
-        assert.throws(cancelled('[None, None, ConditionalCheckFailedException, None]', { marker: 2, custody: [3] }), /RESOURCE_BUSY: This sale is already being processed for that idempotencyKey/);
+        assert.throws(cancelled('[None, None, ConditionalCheckFailedException, None]', { marker: 2, custody: [3] }), /RESOURCE_BUSY: This sale is already being processed for that request key/);
     });
 
     it('maps a cancelled custody decrement to a retryable conflict that says what moved', () => {

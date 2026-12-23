@@ -1237,7 +1237,8 @@ describe('the version history', () => {
     await user.click(screen.getByTestId('history-select-1'));
 
     const record = await screen.findByTestId('version-record-1');
-    expect(record.textContent).toContain('Pool $100.00 split by TIME_WORKED');
+    expect(record.textContent).toContain('Pool $100.00 · Split by worked time');
+    expect(record.textContent).not.toContain('TIME_WORKED');
     expect(record.textContent).toContain(
       'Expected $100.00 · adjustment $0.00 to $100.00 · counted $100.00 · difference $0.00',
     );

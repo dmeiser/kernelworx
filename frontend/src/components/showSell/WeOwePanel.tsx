@@ -712,7 +712,7 @@ const OpenObligation: React.FC<{
     />
     {sources.length === 0 ? <NoSourceNote obligation={obligation} /> : null}
     <Tooltip
-      title="KERNEL_STOCK may only reach what is reserved; EXTERNAL_COUNCIL may only reach what is not covered. A covered portion must be released first."
+      title="Unit stock may only reach what is reserved; direct from Council may only reach what is not covered. A covered portion must be released first."
       describeChild
     >
       <IconButton

@@ -227,6 +227,12 @@ describe('the obligation rows', () => {
     expect(screen.getByTestId('we-owe-closed-WEOWE#2')).toHaveTextContent('history');
     expect(screen.queryByTestId('we-owe-save-reservation-WEOWE#2')).not.toBeInTheDocument();
     expect(screen.queryByTestId('we-owe-fulfill-WEOWE#2')).not.toBeInTheDocument();
+
+    await userEvent.setup().hover(screen.getByTestId('we-owe-help-WEOWE#1'));
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent('Unit stock may only reach what is reserved');
+    expect(tooltip).toHaveTextContent('direct from Council');
+    expect(tooltip).not.toHaveTextContent(/KERNEL_STOCK|EXTERNAL_COUNCIL/);
   });
 
   it('says so when there is nothing, and asks the server for the filtered view', async () => {

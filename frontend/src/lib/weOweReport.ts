@@ -18,6 +18,7 @@ import {
   type ReportTotal,
 } from './reportModel';
 import type { ReportHeader } from './reportModel';
+import { closeReasonLabel, weOweStatusLabel } from './saleDesk';
 
 export interface WeOweObligationFact {
   weOweId: string;
@@ -114,8 +115,18 @@ export const WE_OWE_COLUMNS: readonly ReportColumn[] = [
   { key: 'uncoveredQty', label: 'Uncovered', kind: 'qty' },
   { key: 'kernelFulfilledQty', label: 'Fulfilled from Kernel stock', kind: 'qty' },
   { key: 'externalFulfilledQty', label: 'Fulfilled externally', kind: 'qty' },
-  { key: 'status', label: 'State', kind: 'text' },
-  { key: 'closeReason', label: 'Closed by', kind: 'text' },
+  {
+    key: 'status',
+    label: 'State',
+    kind: 'text',
+    format: (value) => (value === 'OPEN' || value === 'CLOSED' ? weOweStatusLabel(value) : String(value ?? '')),
+  },
+  {
+    key: 'closeReason',
+    label: 'Closed by',
+    kind: 'text',
+    format: (value) => (value === 'FULFILLED' || value === 'CANCELLED' ? closeReasonLabel(value) : String(value ?? '')),
+  },
   { key: 'valueCents', label: 'Value', kind: 'cents' },
 ];
 

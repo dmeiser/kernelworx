@@ -37,6 +37,7 @@ import { dateToISO } from '../lib/date-utils';
 import { ensureProfileId } from '../lib/ids';
 import { drainTokenConnection, TokenPageLimitError } from '../lib/tokenConnection';
 import { isRetryableReportError, ReportLoadError } from '../lib/reportLoader';
+import { rosterStateLabel } from '../lib/sellerReport';
 import {
   createWriteIntent,
   joinableProfiles,
@@ -1281,7 +1282,7 @@ const JoinedNoticeLinks: React.FC<{ notice: JoinedNotice }> = ({ notice }) => {
 /** ACTIVE is the state a fresh join lands in; anything else is named as it is. */
 function joinedMessage(notice: JoinedNotice): string {
   if (notice.status === 'ACTIVE') return `Joined ${notice.campaignName}. Your Unit admin can now add you to events.`;
-  return `Your membership in ${notice.campaignName} is ${notice.status}.`;
+  return `Your membership in ${notice.campaignName} is ${rosterStateLabel(notice.status).toLowerCase()}.`;
 }
 
 function readMembership(result: { data?: GqlJoinUnitCampaignMutation | null }): {

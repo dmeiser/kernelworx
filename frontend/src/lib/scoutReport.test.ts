@@ -5,8 +5,11 @@ import type { RosterFact } from './sellerReport';
 import {
   ScoutAccessError,
   ScoutDatasetError,
+  SCOUT_COLUMNS,
+  SCOUT_CREDIT_COLUMNS,
   assembleScoutReport,
   assertParticipantPrivacy,
+  scoutAccessLabel,
   scoutCreditKey,
   scoutPendingKey,
   scoutLineKey,
@@ -710,5 +713,30 @@ describe('indexed lookups during assembly (PERF-7)', () => {
       rosterFilterSpy.mockRestore();
       includesSpy.mockRestore();
     }
+  });
+});
+
+function columnFormatter(columns: readonly ReportColumn[], key: string) {
+  const format = columns.find((column) => column.key === key)?.format;
+  if (!format) throw new Error(`missing formatter for ${key}`);
+  return format;
+}
+
+describe('display labels for scout access and report states', () => {
+  it('formats access, roster state, and credit state for display', () => {
+    expect(scoutAccessLabel('OWNER')).toBe('Owner');
+    expect(scoutAccessLabel('READ')).toBe('Read-only');
+    expect(scoutAccessLabel('WRITE')).toBe('Can edit');
+    expect(scoutAccessLabel('UNIT_ADMIN')).toBe('Unit Admin');
+    expect(scoutAccessLabel('OTHER' as never)).toBe('OTHER');
+    const rosterFmt = columnFormatter(SCOUT_COLUMNS, 'membershipState');
+    expect([rosterFmt('ACTIVE'), rosterFmt('UNKNOWN'), rosterFmt(null)]).toEqual(['Active', 'Unknown', '']);
+    const creditFmt = columnFormatter(SCOUT_CREDIT_COLUMNS, 'creditState');
+    expect([creditFmt('APPROVED'), creditFmt('SUSPENDED'), creditFmt(''), creditFmt(null)]).toEqual([
+      'Approved',
+      'Suspended',
+      '',
+      '',
+    ]);
   });
 });

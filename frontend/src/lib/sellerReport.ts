@@ -131,12 +131,27 @@ export class SellerDatasetError extends Error {
   }
 }
 
+export const ROSTER_STATE_LABELS: Record<string, string> = {
+  ACTIVE: 'Active',
+  REMOVED: 'Removed',
+  UNKNOWN: 'Unknown',
+};
+
+export function rosterStateLabel(status: string): string {
+  return ROSTER_STATE_LABELS[status] ?? status;
+}
+
 export const SELLER_COLUMNS: readonly ReportColumn[] = [
   { key: 'profileId', label: 'Scout', kind: 'id' },
   { key: 'scoutName', label: 'Scout name', kind: 'text' },
   { key: 'campaignId', label: 'Scout Campaign', kind: 'id' },
   { key: 'campaignName', label: 'Scout Campaign name', kind: 'text' },
-  { key: 'membershipState', label: 'Roster state', kind: 'text' },
+  {
+    key: 'membershipState',
+    label: 'Roster state',
+    kind: 'text',
+    format: (value) => rosterStateLabel(String(value ?? '')),
+  },
   { key: 'individualSalesCents', label: 'Individual sales', kind: 'cents' },
   { key: 'orderLineCount', label: 'Order lines', kind: 'qty' },
   { key: 'approvedAllocationCents', label: 'Approved Show & Sell credit', kind: 'cents' },

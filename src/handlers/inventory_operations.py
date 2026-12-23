@@ -947,7 +947,7 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if source == order_fulfillment_models.SOURCE_SCOUT_CUSTODY:
         raise AppError(
             ErrorCode.INVALID_INPUT,
-            "SCOUT_CUSTODY is consumed by the sale itself; a fulfillment takes KERNEL_STOCK or EXTERNAL_COUNCIL",
+            "Stock with Scouts is consumed by the sale itself; a fulfillment takes Unit stock or direct from Council",
         )
 
     key = idempotency_key(payload)

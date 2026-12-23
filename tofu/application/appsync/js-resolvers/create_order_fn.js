@@ -75,11 +75,11 @@ function replayAnswer(ctx, fingerprint) {
         return JSON.parse(decision.marker.resultPayload);
     }
     if (decision.kind === 'IN_FLIGHT') {
-        util.error('This sale is still being processed for that idempotencyKey', 'RESOURCE_BUSY');
+        util.error('This sale is still being processed for that request key', 'RESOURCE_BUSY');
         return null;
     }
     if (decision.kind === 'FINGERPRINT') {
-        util.error('That idempotencyKey was already used for a different order', 'INVALID_INPUT');
+        util.error('That request key was already used for a different order', 'INVALID_INPUT');
         return null;
     }
     util.error('The recorded result of this sale could not be read back', 'INTERNAL_ERROR');
@@ -359,7 +359,7 @@ export function response(ctx) {
             const indexes = cancelledTransactIndexes(ctx.error);
             const written = (ctx.stash && ctx.stash.orderWriteIndexes) || { marker: -1, custody: [], totals: -1 };
             if (written.marker >= 0 && indexes.indexOf(written.marker) !== -1) {
-                util.error('This sale is already being processed for that idempotencyKey', 'RESOURCE_BUSY');
+                util.error('This sale is already being processed for that request key', 'RESOURCE_BUSY');
                 return null;
             }
             if (written.totals >= 0 && indexes.indexOf(written.totals) !== -1) {

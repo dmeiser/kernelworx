@@ -499,7 +499,7 @@ function sourceCapacityOf(source: GqlWeOweFulfillmentSource, obligation: GqlWeOw
 
 function overSourceError(source: GqlWeOweFulfillmentSource, obligation: GqlWeOweObligationFieldsFragment): string {
   if (source === 'KERNEL_STOCK') {
-    return `Only ${obligation.reservedQty} ${obligation.reservedQty === 1 ? 'unit is' : 'units are'} reserved for this obligation; release the reservation first or record the rest as EXTERNAL_COUNCIL.`;
+    return `Only ${obligation.reservedQty} ${obligation.reservedQty === 1 ? 'unit is' : 'units are'} reserved for this obligation; release the reservation first or record the rest as direct from Council.`;
   }
   return `Only ${obligation.uncoveredQty} is uncovered; release the reservation on the covered portion before a Council supplies it.`;
 }
@@ -556,6 +556,15 @@ export function fulfillmentSources(obligation: GqlWeOweObligationFieldsFragment)
   if (obligation.reservedQty > 0) sources.push('KERNEL_STOCK');
   if (obligation.uncoveredQty > 0) sources.push('EXTERNAL_COUNCIL');
   return sources;
+}
+
+export const SALE_STATUS_LABELS: Record<string, string> = {
+  ACTIVE: 'Active',
+  VOIDED: 'Voided',
+};
+
+export function saleStatusLabel(status: string): string {
+  return SALE_STATUS_LABELS[status] ?? status;
 }
 
 export function weOweStatusLabel(status: GqlWeOweObligationFieldsFragment['status']): string {

@@ -13,6 +13,7 @@ import {
   remainingQuantity,
   filterRows,
   formatCell,
+  formatColumnCell,
   formatReportScope,
   qtyTotal,
   rowSheetCells,
@@ -221,6 +222,15 @@ describe('screen/CSV/XLSX/print parity (§7.2.1)', () => {
     expect(xlsx[0][columns.findIndex((column) => column.key === 'actualDemandQty')]).toBe(4);
     expect(screen[0][columns.findIndex((column) => column.key === 'physicalStockNeed')]).toBe('2');
     expect(totalTextCells(columns, totals)).toHaveLength(columns.length);
+  });
+
+  it('applies optional column display formatters across text and sheet cells', () => {
+    const columns: readonly ReportColumn[] = [
+      { key: 'state', label: 'State', kind: 'text', format: (value) => (value === 'OPEN' ? 'Open' : String(value ?? '')) },
+    ];
+    expect(formatColumnCell(columns[0], 'OPEN')).toBe('Open');
+    expect(rowTextCells(columns, { state: 'OPEN' })).toEqual(['Open']);
+    expect(rowSheetCells(columns, { state: 'OPEN' })).toEqual(['Open']);
   });
 });
 

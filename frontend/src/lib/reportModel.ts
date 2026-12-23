@@ -11,6 +11,7 @@ export interface ReportColumn {
   key: string;
   label: string;
   kind: ReportCellKind;
+  format?: (value: ReportCellValue) => string;
 }
 
 export interface ReportTotal {
@@ -186,6 +187,11 @@ export function formatCell(kind: ReportCellKind, value: ReportCellValue): string
   return String(value);
 }
 
+export function formatColumnCell(column: Pick<ReportColumn, 'kind' | 'format'>, value: ReportCellValue): string {
+  if (column.format) return column.format(value);
+  return formatCell(column.kind, value);
+}
+
 export function sheetCellValue(kind: ReportCellKind, value: ReportCellValue): string | number {
   if (value === null) return '';
   if (kind === 'cents') return assertWholeCents(Number(value), 'A money cell');
@@ -194,11 +200,15 @@ export function sheetCellValue(kind: ReportCellKind, value: ReportCellValue): st
 }
 
 export function rowTextCells(columns: readonly ReportColumn[], row: ReportRowData): string[] {
-  return columns.map((column) => formatCell(column.kind, row[column.key] ?? null));
+  return columns.map((column) => formatColumnCell(column, row[column.key] ?? null));
 }
 
 export function rowSheetCells(columns: readonly ReportColumn[], row: ReportRowData): (string | number)[] {
-  return columns.map((column) => sheetCellValue(column.kind, row[column.key] ?? null));
+  return columns.map((column) => {
+    const value = row[column.key] ?? null;
+    if (column.format) return column.format(value);
+    return sheetCellValue(column.kind, value);
+  });
 }
 
 export function totalTextCells(columns: readonly ReportColumn[], totals: readonly ReportTotal[]): string[] {

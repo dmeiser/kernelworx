@@ -303,7 +303,7 @@ describe('SellerReportPage', () => {
     const devonRows = expected.sellers.rows.filter((row) => row.profileId === DEVON);
     expect(devonRows.map((row) => row.campaignId).sort()).toEqual([CAMPAIGN_DEVON, 'CAMPAIGN#other'].sort());
     expect(within(table).getAllByTestId(/^sellers-row-\d+/)).toHaveLength(expected.sellers.rows.length);
-    expect(within(table).getAllByText('UNKNOWN')).toHaveLength(1);
+    expect(within(table).getAllByText('Unknown')).toHaveLength(1);
     expect(within(table).getAllByText(DEVON).length).toBeGreaterThanOrEqual(2);
   }, 60000);
   it('refuses, rather than attributes, an Order line whose origin is another campaign', async () => {

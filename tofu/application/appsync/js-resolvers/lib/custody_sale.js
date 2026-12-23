@@ -28,7 +28,7 @@ export function parseFulfillmentMode(input) {
         return MODE_NONE;
     }
     if (mode !== MODE_NONE && mode !== MODE_CONSUME_SCOUT_CUSTODY) {
-        util.error('Unknown fulfillmentMode: ' + mode, 'INVALID_INPUT');
+        util.error('Unknown fulfillment mode: ' + mode, 'INVALID_INPUT');
         return MODE_NONE;
     }
     return mode;
@@ -41,11 +41,11 @@ export function idempotencyKeyFor(mode, input) {
     const raw = input && input.idempotencyKey != null ? input.idempotencyKey + '' : '';
     const key = raw.trim();
     if (key === '') {
-        util.error('idempotencyKey is required when fulfillmentMode = CONSUME_SCOUT_CUSTODY', 'INVALID_INPUT');
+        util.error('A request key is required when consuming stock with the Scout', 'INVALID_INPUT');
         return null;
     }
     if (key.length > IDEMPOTENCY_KEY_MAX_CHARS || !isKeySafe(key)) {
-        util.error('idempotencyKey must be 1-128 characters of A-Z a-z 0-9 # : _ - .', 'INVALID_INPUT');
+        util.error('Request key must be 1-128 characters of A-Z a-z 0-9 # : _ - .', 'INVALID_INPUT');
         return null;
     }
     return key;

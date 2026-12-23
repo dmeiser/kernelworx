@@ -542,7 +542,8 @@ describe('the entry form', () => {
 
   it('refuses entry for a FINALIZED event', async () => {
     renderDesk({ event: eventFixture({ status: 'FINALIZED' }) });
-    expect(await screen.findByTestId('sale-locked-note')).toHaveTextContent('FINALIZED');
+    expect(await screen.findByTestId('sale-locked-note')).toHaveTextContent('this event is finalized');
+    expect(screen.getByTestId('sale-locked-note')).not.toHaveTextContent(/ACTIVE|ENDED|REOPENED|FINALIZED/);
     expect(screen.getByTestId('save-sale')).toBeDisabled();
   });
 });
@@ -1269,7 +1270,8 @@ describe('the void form', () => {
     });
 
     const row = await screen.findByTestId('sale-row-SALE#1');
-    expect(row).toHaveTextContent('VOIDED');
+    expect(row).toHaveTextContent('Voided');
+    expect(row).not.toHaveTextContent('VOIDED');
     expect(screen.getByTestId('correct-sale-SALE#1')).toBeDisabled();
     expect(screen.getByTestId('void-sale-SALE#1')).toBeDisabled();
   });
@@ -1920,7 +1922,8 @@ describe('one obligation, from the desk that writes it to the board that closes 
     await user.click(screen.getByTestId('save-void'));
 
     expect(await screen.findByTestId('sale-void-error')).toHaveTextContent('cannot take back stock the buyer has');
-    expect(screen.getByTestId('sale-row-SALE#1')).toHaveTextContent('ACTIVE');
+    expect(screen.getByTestId('sale-row-SALE#1')).toHaveTextContent('Active');
+    expect(screen.getByTestId('sale-row-SALE#1')).not.toHaveTextContent('ACTIVE');
     refused.view.unmount();
 
     const owedAgain = obligationFixture({

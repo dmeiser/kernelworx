@@ -1,6 +1,7 @@
 import {
   assertReportWithinBudget,
   formatCell,
+  formatColumnCell,
   formatReportScope,
   type ReportEnvelope,
   type ReportHeader,
@@ -32,7 +33,7 @@ function tableHtml(section: ReportPrintSection, index: number): string {
   const body = section.table.rows
     .map(
       (row) =>
-        `<tr>${section.table.columns.map((column) => `<td>${escapeHtml(formatCell(column.kind, row[column.key] ?? null))}</td>`).join('')}</tr>`,
+        `<tr>${section.table.columns.map((column) => `<td>${escapeHtml(formatColumnCell(column, row[column.key] ?? null))}</td>`).join('')}</tr>`,
     )
     .join('');
   const totals = new Map(section.table.totals.map((total) => [total.key, total]));

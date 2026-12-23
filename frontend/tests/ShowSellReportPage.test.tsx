@@ -421,7 +421,7 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    await user.click(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z'));
 
     const expected = assembleHistoricalShowAndSellReport(historicalAssemblerInput(), { filters: [], generatedAt: 'unused', sourceVersions: {} });
     await expectParity(expected.sales, 'sales');
@@ -439,7 +439,7 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    await user.click(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z'));
 
     const shares = await screen.findByTestId('shares-table');
     expect(within(shares).getAllByText('APPROVED')).toHaveLength(1);
@@ -460,7 +460,7 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    await user.click(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z'));
 
     const waiting = await screen.findByTestId('report-waiting');
     await waitFor(() => expect(within(waiting).getByText(/A sales row belongs to version FINAL#0, not FINAL#1/)).toBeInTheDocument());
@@ -544,7 +544,7 @@ describe('ShowSellReportPage', () => {
     renderReport(liveReadMocks({ ...eventRow, status: 'FINALIZED' }));
 
     expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
-    expect(screen.getByTestId('report-mode-note')).toHaveTextContent('This event is FINALIZED, so no pending share is computed');
+    expect(screen.getByTestId('report-mode-note')).toHaveTextContent('This event is finalized, so no pending share is computed');
   }, 60000);
 
   it('offers a finalization version past the first page of the event’s history', async () => {
@@ -560,8 +560,8 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('report-finalization-select');
     await userEvent.setup().click(screen.getByRole('combobox', { name: 'Which report to show' }));
 
-    expect(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z')).toBeInTheDocument();
-    expect(await screen.findByText('Version 2 — APPROVED, approved 2026-03-09T15:00:00Z')).toBeInTheDocument();
+    expect(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z')).toBeInTheDocument();
+    expect(await screen.findByText('Version 2 — Approved, approved 2026-03-09T15:00:00Z')).toBeInTheDocument();
 
     expect(screen.queryByTestId('report-finalizations-incomplete')).toBeNull();
   }, 60000);
@@ -617,7 +617,7 @@ describe('ShowSellReportPage', () => {
 
     await user.click(screen.getByTestId('report-finalizations-retry'));
 
-    expect(await screen.findByText('Version 2 — APPROVED, approved 2026-03-09T15:00:00Z')).toBeInTheDocument();
+    expect(await screen.findByText('Version 2 — Approved, approved 2026-03-09T15:00:00Z')).toBeInTheDocument();
     expect(screen.queryByTestId('report-finalizations-incomplete')).toBeNull();
   }, 60000);
 
@@ -632,7 +632,7 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    await user.click(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z'));
 
     const waiting = await screen.findByTestId('report-waiting');
     await waitFor(() => expect(within(waiting).getByText(/FINAL#1 does not exist on this event/)).toBeInTheDocument());
@@ -680,7 +680,7 @@ describe('ShowSellReportPage', () => {
     expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    await user.click(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z'));
     expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Which report to show' })).toHaveTextContent('Version 1');
 

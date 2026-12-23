@@ -35,6 +35,7 @@ import {
 import { discoverScopes, SCOUT_IDENTITY_PAGE_SIZE, type ScoutScope } from '../lib/scoutScopes';
 import {
   assembleScoutReport,
+  scoutAccessLabel,
   type ScoutCreditFact,
   type ScoutCustodyFact,
   type ScoutOrderLineFact,
@@ -269,7 +270,7 @@ const ScoutPicker: React.FC<{
 function labelOf(scopes: readonly ScoutScope[], profileId: string): string {
   const scope = scopes.find((candidate) => candidate.profileId === profileId);
   if (scope === undefined) return profileId;
-  return `${scope.scoutName} — ${scope.campaignName ?? scope.campaignId} (${scope.access})`;
+  return `${scope.scoutName} — ${scope.campaignName ?? scope.campaignId} (${scoutAccessLabel(scope.access)})`;
 }
 
 const ScoutReportBody: React.FC<{

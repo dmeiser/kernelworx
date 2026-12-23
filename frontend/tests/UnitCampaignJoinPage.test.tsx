@@ -1053,7 +1053,7 @@ describe('UnitCampaignJoinPage', () => {
     await waitForCampaignPickerReady();
     await user.click(await screen.findByTestId('submit-join'));
 
-    expect(await screen.findByTestId('join-success')).toHaveTextContent('Your membership in Fall Popcorn is REMOVED.');
+    expect(await screen.findByTestId('join-success')).toHaveTextContent('Your membership in Fall Popcorn is removed.');
     expect(screen.queryByTestId('join-success-signups')).not.toBeInTheDocument();
     expect(screen.queryByTestId('join-success-report')).not.toBeInTheDocument();
   });
