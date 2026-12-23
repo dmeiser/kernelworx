@@ -145,7 +145,7 @@ describe('OrdersPage payment confirmation', () => {
     await waitFor(() => expect(state.confirmCalls).toBe(1));
 
     await waitFor(() => expect(screen.getByTestId('order-status-chip')).toHaveTextContent('Payment confirmed'));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     ui.unmount();
   });
 
