@@ -4,10 +4,6 @@ import {
   Box,
   Button,
   Card,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   Stack,
   Switch,
   Table,
@@ -30,6 +26,9 @@ import {
   REQUEST_UNIT_PAYMENT_METHOD_QR_UPLOAD,
   UPDATE_UNIT_PAYMENT_METHOD,
 } from '../lib/graphql';
+import { downloadBlob } from '../lib/reportExport';
+import { uploadToS3 } from '../lib/s3Upload';
+import { isBuiltInMethod } from '../lib/saleDesk';
 import { isPaymentMethodTakenError, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ErrorNote } from './ErrorAlert';
@@ -38,6 +37,7 @@ import { LoadingState } from './LoadingState';
 import { QueryGate } from './QueryGate';
 import { QRUploadDialog } from './QRUploadDialog';
 import { QrCodeImage } from './QrCodeImage';
+import { QrPreviewModal } from './QrPreviewModal';
 import type {
   GqlListUnitPaymentMethodsQuery,
   GqlS3UploadInfo,
@@ -47,10 +47,6 @@ import type {
 } from '../types/graphql-generated';
 
 const MAX_ACTIVE_CUSTOM_METHODS = 50;
-
-function isComputedMethod(method: GqlUnitPaymentMethod): boolean {
-  return method.createdAt == null;
-}
 
 function isSubmittableName(name: string): boolean {
   const trimmed = name.trim();
@@ -62,7 +58,7 @@ function readMethods(data?: GqlListUnitPaymentMethodsQuery | null): GqlUnitPayme
 }
 
 function countActiveCustom(methods: GqlUnitPaymentMethod[]): number {
-  return methods.filter((method) => !isComputedMethod(method) && method.isActive).length;
+  return methods.filter((method) => !isBuiltInMethod(method) && method.isActive).length;
 }
 
 function readDownloadUrl(
@@ -223,19 +219,26 @@ export const UnitPaymentMethodsPanel: React.FC<UnitPaymentMethodsPanelProps> = (
 
         <QrUploadFlow method={liveRow(qrMethod, listed)} onUpload={writes.uploadQr} onClose={() => setQrMethod(null)} />
 
-        <QrPreviewDialog
+        <QrPreviewModal
           open={preview !== null}
           methodName={nameOfMethod(preview)}
-          fileName={attachmentName(preview)}
-          url={previewUrl}
-          failure={previewError}
-          loading={previewLoading}
+          title={`QR code for ${nameOfMethod(preview)}`}
+          maxWidth="sm"
+          closeButtonTestId="close-qr-preview"
           onClose={() => {
             setPreview(null);
             setPreviewUrl(null);
             setPreviewError(null);
           }}
-        />
+        >
+          <QrPreviewBody
+            url={previewUrl}
+            failure={previewError}
+            loading={previewLoading}
+            methodName={nameOfMethod(preview)}
+            fileName={attachmentName(preview)}
+          />
+        </QrPreviewModal>
 
         {pending ? (
           <PendingWriteDialog
@@ -310,7 +313,7 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
       const requested = await requestQr({ variables: { input: await uploadRequestInput(unitId, method, file) } });
       const target = requested.data?.requestUnitPaymentMethodQrUpload;
       if (!target) throw new Error('The upload target could not be prepared.');
-      await postToS3(target.uploadUrl, target.fields, file);
+      await uploadToS3(target.uploadUrl, target.fields, file, 'The image could not be sent to storage.');
       try {
         await confirmQr({ variables: { input: confirmInput(unitId, method, target.s3Key) } });
       } catch (error) {
@@ -384,17 +387,6 @@ function confirmInput(unitId: string, method: GqlUnitPaymentMethod, s3Key: strin
     version: { expectedVersion: method.version },
     idempotency: { idempotencyKey: newIdempotencyKey() },
   };
-}
-
-async function postToS3(uploadUrl: string, fields: string | Record<string, unknown>, file: File): Promise<void> {
-  const parsed = typeof fields === 'string' ? JSON.parse(fields) : fields;
-  const formData = new FormData();
-  Object.entries(parsed as Record<string, string>).forEach(([key, value]) => {
-    formData.append(key, value);
-  });
-  formData.append('file', file);
-  const response = await fetch(uploadUrl, { method: 'POST', body: formData });
-  if (!response.ok) throw new Error('The image could not be sent to storage.');
 }
 
 function isStaleWrite(error: unknown): boolean {
@@ -513,7 +505,7 @@ const MethodRow: React.FC<{
 const MethodLabel: React.FC<{ method: GqlUnitPaymentMethod }> = ({ method }) => (
   <Stack direction="row" spacing={1} alignItems="center">
     <Typography>{method.displayName}</Typography>
-    {isComputedMethod(method) ? (
+    {isBuiltInMethod(method) ? (
       <Typography variant="caption" color="text.secondary" data-testid={`computed-${method.paymentMethodId}`}>
         always available
       </Typography>
@@ -550,7 +542,7 @@ const MethodControls: React.FC<{
   onRemoveQr: (method: GqlUnitPaymentMethod) => void;
   onDeactivate: (method: GqlUnitPaymentMethod) => void;
 }> = ({ method, onRename, onQr, onRemoveQr, onDeactivate }) => {
-  const computed = isComputedMethod(method);
+  const computed = isBuiltInMethod(method);
   const id = method.paymentMethodId;
   return (
     <TableCell align="right">
@@ -584,7 +576,7 @@ function QrRemovalControl(
   method: GqlUnitPaymentMethod,
   onRemoveQr: (method: GqlUnitPaymentMethod) => void,
 ): React.ReactElement | null {
-  if (isComputedMethod(method) || !method.qrCodeS3Key) return null;
+  if (isBuiltInMethod(method) || !method.qrCodeS3Key) return null;
   return (
     <Button size="small" onClick={() => onRemoveQr(method)} data-testid={`remove-qr-${method.paymentMethodId}`}>
       Remove QR
@@ -689,28 +681,6 @@ const QrUploadFlow: React.FC<{
   );
 };
 
-const QrPreviewDialog: React.FC<{
-  open: boolean;
-  methodName: string;
-  fileName: string;
-  url: string | null;
-  failure: string | null;
-  loading: boolean;
-  onClose: () => void;
-}> = ({ open, methodName, fileName, url, failure, loading, onClose }) => (
-  <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
-    <DialogTitle>QR code for {methodName}</DialogTitle>
-    <DialogContent>
-      <QrPreviewBody url={url} failure={failure} loading={loading} methodName={methodName} fileName={fileName} />
-    </DialogContent>
-    <DialogActions>
-      <Button onClick={onClose} data-testid="close-qr-preview">
-        Close
-      </Button>
-    </DialogActions>
-  </Dialog>
-);
-
 const QrPreviewBody: React.FC<{
   url: string | null;
   failure: string | null;
@@ -738,17 +708,7 @@ const SaveQrButton: React.FC<{ url: string; fileName: string }> = ({ url, fileNa
     try {
       const response = await fetch(url);
       if (!response.ok) throw new Error(`storage answered ${response.status}`);
-      const objectUrl = URL.createObjectURL(await response.blob());
-      const anchor = document.createElement('a');
-      try {
-        anchor.href = objectUrl;
-        anchor.download = fileName;
-        document.body.appendChild(anchor);
-        anchor.click();
-      } finally {
-        anchor.remove();
-        URL.revokeObjectURL(objectUrl);
-      }
+      downloadBlob(await response.blob(), fileName);
     } catch (error) {
       setFailure(`The image could not be saved: ${(error as Error)?.message || 'the request failed'}`);
     }
