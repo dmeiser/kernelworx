@@ -7,8 +7,6 @@ import {
   Card,
   CardContent,
   Divider,
-  MenuItem,
-  Select,
   Stack,
   Table,
   TableBody,
@@ -33,17 +31,12 @@ import {
   defaultSaleAt,
   formatCents,
   isDraftOnly,
-  isOtherMethodOption,
   noticesOf,
+  otherDetailsError,
   paymentMethodOptions,
   saleAtWindowError,
   salePlan,
   weOweLineError,
-  BUYER_EMAIL_MAX_CHARS,
-  BUYER_NAME_MAX_CHARS,
-  BUYER_PHONE_MAX_CHARS,
-  OTHER_DETAILS_MAX_CHARS,
-  SPLIT_PAYMENT_TOOLTIP,
   type PaymentMethodOption,
   type SalePlan,
 } from '../../lib/saleDesk';
@@ -59,7 +52,9 @@ import { ConnectionRestNotice } from '../ConnectionRestNotice';
 import { ErrorNote } from '../ErrorAlert';
 import { LoadingState } from '../LoadingState';
 import { useCompleteConnection } from '../../hooks/useCompleteConnection';
+import { SaleBuyerFields } from './SaleBuyerFields';
 import { SaleLineTable } from './SaleLineEditor';
+import { SalePaymentFields } from './SalePaymentFields';
 import { emptyLineRow, type CatalogProduct, type LineRowDraft } from './saleLines';
 import { SaleCorrectionPanel, SaleVoidPanel } from './SaleCorrectionForms';
 import type {
@@ -96,29 +91,18 @@ function trimmedOrUndefined(value: string): string | undefined {
   return value.trim() || undefined;
 }
 
-function otherDetailsAfterMethod(options: readonly PaymentMethodOption[], value: string, current: string): string {
-  return isOtherMethodOption(options, value) ? current : '';
-}
-
 function methodError(option: PaymentMethodOption | undefined): string | null {
   return option === undefined ? 'Choose a payment method the Unit still offers.' : null;
-}
-
-function otherDetailsError(option: PaymentMethodOption | undefined, otherDetails: string): string | null {
-  if (otherDetails.length > OTHER_DETAILS_MAX_CHARS)
-    return `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`;
-  if (option?.isOther === true && otherDetails === '') return 'Say what makes this payment an Other one.';
-  return null;
 }
 
 function entryError(
   plan: SalePlan,
   windowError: string | null,
   option: PaymentMethodOption | undefined,
-  otherDetails: string,
+  detailsError: string | null,
   buyerError: string | null,
 ): string | null {
-  return plan.error ?? windowError ?? methodError(option) ?? otherDetailsError(option, otherDetails) ?? buyerError;
+  return plan.error ?? windowError ?? methodError(option) ?? detailsError ?? buyerError;
 }
 
 function createBody(
@@ -213,13 +197,6 @@ export const SalesDesk: React.FC<{
   const editable = acceptsSaleEntry(event.status);
   const draftOnly = isDraftOnly(event.status);
 
-  const openCreate = () => {
-    setCorrectionSale(null);
-    setVoidSale(null);
-    setError(null);
-    setNotices([]);
-  };
-
   const reset = () => {
     setCorrectionSale(null);
     setVoidSale(null);
@@ -274,11 +251,11 @@ export const SalesDesk: React.FC<{
         editable={editable}
         onRetry={retrySales}
         onCorrect={(sale) => {
-          openCreate();
+          reset();
           setCorrectionSale(sale);
         }}
         onVoid={(sale) => {
-          openCreate();
+          reset();
           setVoidSale(sale);
         }}
       />
@@ -571,9 +548,10 @@ const SaleEntryForm: React.FC<{
   const windowError = saleAtWindowError(saleInstant, event);
   const option = options.find((entry) => entry.value === form.paymentMethod);
   const otherDetails = form.otherDetails.trim();
-  const buyerError = weOweLineError(plan.lines, form.buyerName, event.weOweEnabled);
-  const error = entryError(plan, windowError, option, otherDetails, buyerError);
   const otherDetailsRequired = option?.isOther === true;
+  const otherDetailsErr = otherDetailsError(otherDetailsRequired, otherDetails);
+  const buyerError = weOweLineError(plan.lines, form.buyerName, event.weOweEnabled);
+  const error = entryError(plan, windowError, option, otherDetailsErr, buyerError);
   const disabled = !editable || loading;
   const canSubmit = editable && !loading && error === null;
 
@@ -676,91 +654,31 @@ const SaleEntryFormView: React.FC<{
           disabled={disabled}
           inputProps={{ 'aria-label': 'When the sale happened', 'data-testid': 'sale-at' }}
         />
-        <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 220 }}>
-          <Select
-            size="small"
-            label="Payment method"
-            value={form.paymentMethod}
-            displayEmpty
-            onChange={(change) =>
-              setForm((current) => ({
-                ...current,
-                paymentMethod: change.target.value,
-                otherDetails: otherDetailsAfterMethod(options, change.target.value, current.otherDetails),
-              }))
-            }
-            disabled={disabled}
-            data-testid="sale-payment-method"
-            inputProps={{ 'aria-label': 'Payment method' }}
-            sx={{ minWidth: 220, flex: 1 }}
-          >
-            <MenuItem value="">Choose a payment method</MenuItem>
-            {options.map((entry) => (
-              <MenuItem key={entry.value} value={entry.value} data-testid={`payment-method-${entry.value}`}>
-                {entry.label}
-              </MenuItem>
-            ))}
-          </Select>
-          <Tooltip title={SPLIT_PAYMENT_TOOLTIP} describeChild>
-            <IconButton
-              size="small"
-              aria-label="How split payments are recorded"
-              data-testid="sale-payment-help"
-              disabled={disabled}
-            >
-              <HelpOutlineIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
-        </Stack>
-        {otherDetailsRequired ? (
-          <TextField
-            label="Other details (required)"
-            value={form.otherDetails}
-            onChange={(change) => setForm((current) => ({ ...current, otherDetails: change.target.value }))}
-            disabled={disabled}
-            inputProps={{
-              'aria-label': 'Other payment details',
-              'data-testid': 'sale-other-details',
-              maxLength: OTHER_DETAILS_MAX_CHARS,
-            }}
-            sx={{ minWidth: 220 }}
-          />
-        ) : null}
-      </Stack>
-      <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
-        <TextField
-          label="Buyer name"
-          value={form.buyerName}
-          onChange={(change) => setForm((current) => ({ ...current, buyerName: change.target.value }))}
+        <SalePaymentFields
+          idPrefix="sale"
+          optionTestIdPrefix="payment-method"
+          options={options}
+          method={form.paymentMethod}
+          onMethodChange={(paymentMethod, otherDetails) =>
+            setForm((current) => ({ ...current, paymentMethod, otherDetails }))
+          }
+          otherSelected={otherDetailsRequired}
+          otherDetails={form.otherDetails}
+          onOtherDetailsChange={(otherDetails) => setForm((current) => ({ ...current, otherDetails }))}
+          otherDetailsLabel="Other details (required)"
           disabled={disabled}
-          inputProps={{ 'aria-label': 'Buyer name', 'data-testid': 'sale-buyer-name', maxLength: BUYER_NAME_MAX_CHARS }}
-          sx={{ minWidth: 200 }}
-        />
-        <TextField
-          label="Buyer phone"
-          value={form.buyerPhone}
-          onChange={(change) => setForm((current) => ({ ...current, buyerPhone: change.target.value }))}
-          disabled={disabled}
-          inputProps={{
-            'aria-label': 'Buyer phone',
-            'data-testid': 'sale-buyer-phone',
-            maxLength: BUYER_PHONE_MAX_CHARS,
-          }}
-          sx={{ minWidth: 160 }}
-        />
-        <TextField
-          label="Buyer email"
-          value={form.buyerEmail}
-          onChange={(change) => setForm((current) => ({ ...current, buyerEmail: change.target.value }))}
-          disabled={disabled}
-          inputProps={{
-            'aria-label': 'Buyer email',
-            'data-testid': 'sale-buyer-email',
-            maxLength: BUYER_EMAIL_MAX_CHARS,
-          }}
-          sx={{ minWidth: 200 }}
         />
       </Stack>
+      <SaleBuyerFields
+        idPrefix="sale"
+        buyerName={form.buyerName}
+        onBuyerNameChange={(buyerName) => setForm((current) => ({ ...current, buyerName }))}
+        buyerPhone={form.buyerPhone}
+        onBuyerPhoneChange={(buyerPhone) => setForm((current) => ({ ...current, buyerPhone }))}
+        buyerEmail={form.buyerEmail}
+        onBuyerEmailChange={(buyerEmail) => setForm((current) => ({ ...current, buyerEmail }))}
+        disabled={disabled}
+      />
       <Typography variant="body2" color="text.secondary" data-testid="sale-draft-total" sx={{ mt: 2 }}>
         Draft total: {formatCents(totalCents)} — the server prices the lines from the catalog; this is what the typed
         quantities add up to
