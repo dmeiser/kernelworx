@@ -242,7 +242,9 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           fullWidth
           value={item.productId}
           onChange={(e) => onProductChange(e.target.value)}
-          disabled={loading}
+          // A fulfilled line may not change product (the mutation server rejects
+          // it), so lock the Select the same way the remove button is locked.
+          disabled={loading || isLineFulfilled(item)}
           size="small"
           data-testid={testIds.lineProduct(index)}
         >

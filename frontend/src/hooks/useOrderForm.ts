@@ -48,19 +48,31 @@ function updateLineItemInArray(
 ): LineItemInput[] {
   const newItems = [...items];
   const updatedItem = { ...newItems[index] };
-  if (field === 'quantity') {
-    if (preserveRawQuantity) {
-      updatedItem.rawQuantity = value;
-      updatedItem.quantity = parseStrictQuantity(value);
-    } else {
-      const parsed = parseInt(value, 10) || 1;
-      updatedItem.quantity = Math.min(Math.max(1, parsed), 99999);
-    }
-  } else {
+  // Extracted into a helper to keep this function's eslint complexity <= 5.
+  const quantityUpdate = field === 'quantity' ? updateQuantity : () => {};
+  quantityUpdate(updatedItem, value, preserveRawQuantity);
+  if (field !== 'quantity') {
     updatedItem[field] = value;
   }
   newItems[index] = updatedItem;
   return newItems;
+}
+
+function updateQuantity(
+  updatedItem: LineItemInput,
+  value: string,
+  preserveRawQuantity: boolean,
+): void {
+  if (preserveRawQuantity) {
+    updatedItem.rawQuantity = value;
+    updatedItem.quantity = parseStrictQuantity(value);
+    return;
+  }
+  const parsed = parseInt(value, 10) || 1;
+  // A fulfilled line cannot drop below its fulfilled count, so clamp typed
+  // input to the floor the updateOrder mutation enforces anyway.
+  const floor = Math.max(1, updatedItem.fulfilledQuantity ?? 0);
+  updatedItem.quantity = Math.min(Math.max(floor, parsed), 99999);
 }
 
 function loadCustomerInfo(

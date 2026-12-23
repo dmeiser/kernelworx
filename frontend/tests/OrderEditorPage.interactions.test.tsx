@@ -161,6 +161,14 @@ const mockExistingOrder = {
         subtotal: 20,
       },
     ],
+    // The edit screen now prices against Order.catalog, so the mock carries the
+    // originating catalog; without it the gate would send the page to load-error.
+    catalog: {
+      __typename: 'Catalog',
+      catalogId: 'CAT~origin',
+      catalogName: 'Origin Catalog',
+      products: [PRODUCT_A],
+    },
     totalAmount: 20,
     createdAt: '2025-10-01T00:00:00Z',
     updatedAt: '2025-10-01T00:00:00Z',

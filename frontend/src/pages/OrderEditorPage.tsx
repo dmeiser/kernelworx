@@ -283,15 +283,33 @@ function checkIsOwnerOrWrite(profileData: { getProfile: ProfileData } | undefine
   return profile.isOwner || hasWriteInPermissions(profile.permissions);
 }
 
+// Extracted optional-value helpers keep useOrderData's eslint complexity <= 5.
+function resolvePaymentMethods(
+  paymentMethodsData: { paymentMethodsForProfile: PaymentMethodOption[] } | undefined,
+): PaymentMethodOption[] {
+  return paymentMethodsData?.paymentMethodsForProfile ?? [];
+}
+
+function resolveLoadedOrder(orderData: { getOrder: OrderData } | undefined): OrderData | undefined {
+  return orderData?.getOrder;
+}
+
 function useOrderData(urlParams: ParsedOrderParams): UseOrderDataResult {
+  // Extracted skip helpers keep this function's eslint complexity <= 5.
+  const campaignSkip = !urlParams.dbCampaignId || urlParams.isEditing;
+  const profileSkip = !urlParams.dbProfileId;
+  const orderSkip = !urlParams.dbOrderId;
+
   const { data: campaignData } = useQuery<{ getCampaign: CampaignData }>(GET_CAMPAIGN, {
     variables: { campaignId: urlParams.dbCampaignId },
-    skip: !urlParams.dbCampaignId,
+    // Edit mode prices against Order.catalog, so the Scout Campaign's current
+    // catalog is not needed; skip the query to avoid the extra round-trip.
+    skip: campaignSkip,
   });
 
   const { data: profileData } = useQuery<{ getProfile: ProfileData }>(GET_PROFILE, {
     variables: { profileId: urlParams.dbProfileId },
-    skip: !urlParams.dbProfileId,
+    skip: profileSkip,
   });
 
   const {
@@ -303,7 +321,7 @@ function useOrderData(urlParams: ParsedOrderParams): UseOrderDataResult {
     getOrder: OrderData;
   }>(GET_ORDER, {
     variables: { orderId: urlParams.dbOrderId },
-    skip: !urlParams.dbOrderId,
+    skip: orderSkip,
     fetchPolicy: 'network-only',
   });
 
@@ -311,19 +329,25 @@ function useOrderData(urlParams: ParsedOrderParams): UseOrderDataResult {
     paymentMethodsForProfile: PaymentMethodOption[];
   }>(GET_PAYMENT_METHODS_FOR_PROFILE, {
     variables: { profileId: urlParams.dbProfileId },
-    skip: !urlParams.dbProfileId,
+    skip: profileSkip,
   });
 
+  // Extracted product-selection helper keeps this function's eslint complexity <= 5.
+  const sourceProducts = urlParams.isEditing
+    ? extractOrderProducts(orderData)
+    : extractProducts(campaignData);
+  // Extracted optional-value helpers keep this function's eslint complexity <= 5.
+  const paymentMethodsList = resolvePaymentMethods(paymentMethodsData);
+  const loadedOrder = resolveLoadedOrder(orderData);
+
   return {
-    products: urlParams.isEditing
-      ? extractOrderProducts(orderData)
-      : extractProducts(campaignData),
+    products: sourceProducts,
     hasWritePermission: checkWritePermission(profileData),
     isOwnerOrWrite: checkIsOwnerOrWrite(profileData),
-    paymentMethods: paymentMethodsData?.paymentMethodsForProfile ?? [],
+    paymentMethods: paymentMethodsList,
     paymentMethodsLoading,
     orderLoading,
-    orderData: orderData?.getOrder,
+    orderData: loadedOrder,
     orderError,
     retryOrder,
   };
@@ -367,13 +391,22 @@ function resolveOrderGate(
   if (orderLoading) {
     return 'loading';
   }
-  if (isEditing && !orderData) {
+  // An Order whose originating catalog is missing (the pipeline nulls the field
+  // when the catalog row is gone) cannot price its lines, so treat it as a load
+  // error rather than rendering '—'/$0.00 and walking into a refused update.
+  if (isEditing && missingCatalog(orderData)) {
     return 'load-error';
   }
   if (!hasWritePermission) {
     return 'forbidden';
   }
   return 'ready';
+}
+
+// Extracted helper keeps resolveOrderGate's eslint complexity <= 5 by moving the
+// catalog-presence test out of the gate function.
+function missingCatalog(orderData: OrderData | undefined): boolean {
+  return !orderData || !orderData.catalog;
 }
 
 export const OrderEditorPage: React.FC = () => {

@@ -4535,6 +4535,10 @@ export type GqlOrderFieldsFragment = {
     lineItemId?: string | null | undefined;
     fulfilledQuantity?: number | null | undefined;
   }>;
+};
+
+export type GqlOrderCatalogFieldsFragment = {
+  __typename?: 'Order';
   catalog?:
     | {
         __typename?: 'Catalog';
@@ -4817,13 +4821,6 @@ export type GqlListOrdersByCampaignQuery = {
         lineItemId?: string | null | undefined;
         fulfilledQuantity?: number | null | undefined;
       }>;
-      catalog?:
-        | {
-            __typename?: 'Catalog';
-            products: Array<{ __typename?: 'Product'; productId: string; productName: string; price: number }>;
-          }
-        | null
-        | undefined;
     }>;
   };
 };
@@ -5147,13 +5144,6 @@ export type GqlCreateOrderMutation = {
       lineItemId?: string | null | undefined;
       fulfilledQuantity?: number | null | undefined;
     }>;
-    catalog?:
-      | {
-          __typename?: 'Catalog';
-          products: Array<{ __typename?: 'Product'; productId: string; productName: string; price: number }>;
-        }
-      | null
-      | undefined;
   };
 };
 
@@ -5197,13 +5187,6 @@ export type GqlUpdateOrderMutation = {
       lineItemId?: string | null | undefined;
       fulfilledQuantity?: number | null | undefined;
     }>;
-    catalog?:
-      | {
-          __typename?: 'Catalog';
-          products: Array<{ __typename?: 'Product'; productId: string; productName: string; price: number }>;
-        }
-      | null
-      | undefined;
   };
 };
 
