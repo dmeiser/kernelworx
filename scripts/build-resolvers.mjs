@@ -15,6 +15,12 @@ export const bundleOptions = {
 
 export const minifiedBundleOptions = { ...bundleOptions, minifyWhitespace: true };
 
+export const fullMinifiedBundleOptions = {
+    ...minifiedBundleOptions,
+    minifySyntax: true,
+    minifyIdentifiers: true,
+};
+
 /**
  * The range AppSync accepts for one function or resolver `code` string, counted in bytes:
  * the AWS provider validates the attribute with `validation.StringLenBetween(1, 32768)`, so
@@ -23,6 +29,8 @@ export const minifiedBundleOptions = { ...bundleOptions, minifyWhitespace: true 
 export const APPSYNC_CODE_MAX = 32768;
 
 export const CODE_MINIFY_TRIGGER = Math.floor(APPSYNC_CODE_MAX * 0.75);
+
+export const CODE_FULL_MINIFY_TRIGGER = Math.floor(APPSYNC_CODE_MAX * 0.85);
 
 export function codeByteLength(code) {
     return Buffer.byteLength(code, 'utf8');
@@ -54,10 +62,15 @@ export async function renderArtifact(esbuild, entryPoint) {
     const plain = await esbuild.build({ ...bundleOptions, entryPoints: [entryPoint], write: false });
     const code = plain.outputFiles[0].text;
     if (codeByteLength(code) <= CODE_MINIFY_TRIGGER) {
-        return { code, minified: false };
+        return { code, minified: false, fullMinified: false };
     }
     const stripped = await esbuild.build({ ...minifiedBundleOptions, entryPoints: [entryPoint], write: false });
-    return { code: stripped.outputFiles[0].text, minified: true };
+    const strippedCode = stripped.outputFiles[0].text;
+    if (codeByteLength(strippedCode) <= CODE_FULL_MINIFY_TRIGGER) {
+        return { code: strippedCode, minified: true, fullMinified: false };
+    }
+    const full = await esbuild.build({ ...fullMinifiedBundleOptions, entryPoints: [entryPoint], write: false });
+    return { code: full.outputFiles[0].text, minified: true, fullMinified: true };
 }
 
 async function loadEsbuild() {
@@ -88,19 +101,30 @@ async function build() {
     await mkdir(outDir, { recursive: true });
 
     const stripped = [];
+    const fullyMinified = [];
     for (const entryPoint of entryPoints) {
-        const { code, minified } = await renderArtifact(esbuild, entryPoint);
-        if (minified) {
+        const { code, minified, fullMinified } = await renderArtifact(esbuild, entryPoint);
+        if (fullMinified) {
+            fullyMinified.push(basename(entryPoint));
+        } else if (minified) {
             stripped.push(basename(entryPoint));
         }
         await writeFile(join(outDir, basename(entryPoint)), code);
     }
 
-    if (stripped.length > 0) {
-        console.log(
-            `Resolvers bundled successfully (whitespace and comments stripped above ` +
-                `${CODE_MINIFY_TRIGGER} bytes: ${stripped.join(', ')})`
-        );
+    if (stripped.length > 0 || fullyMinified.length > 0) {
+        const notes = [];
+        if (stripped.length > 0) {
+            notes.push(
+                `whitespace and comments stripped above ${CODE_MINIFY_TRIGGER} bytes: ${stripped.join(', ')}`
+            );
+        }
+        if (fullyMinified.length > 0) {
+            notes.push(
+                `syntax and identifiers minified above ${CODE_FULL_MINIFY_TRIGGER} bytes: ${fullyMinified.join(', ')}`
+            );
+        }
+        console.log(`Resolvers bundled successfully (${notes.join('; ')})`);
         return;
     }
     console.log('Resolvers bundled successfully');

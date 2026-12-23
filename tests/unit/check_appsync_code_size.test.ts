@@ -6,10 +6,14 @@ import { tmpdir } from 'node:os';
 import * as esbuild from 'esbuild';
 import {
     APPSYNC_CODE_MAX,
+    CODE_FULL_MINIFY_TRIGGER,
     CODE_MINIFY_TRIGGER,
     MAX_TABLE_NAME_BYTES,
+    bundleOptions,
     codeByteLength,
+    fullMinifiedBundleOptions,
     measureArtifactBytes,
+    minifiedBundleOptions,
     renderArtifact,
 } from '../../scripts/build-resolvers.mjs';
 
@@ -100,7 +104,7 @@ function measureArtifact(artifact: CodeArtifact, code: string) {
     return measureArtifactBytes(code, { kind: artifact.kind, placeholders: artifact.placeholders });
 }
 
-async function render(name: string): Promise<{ code: string; minified: boolean }> {
+async function render(name: string): Promise<{ code: string; minified: boolean; fullMinified: boolean }> {
     return renderArtifact(esbuild, join(SOURCE_DIR, name));
 }
 
@@ -142,7 +146,8 @@ describe('AppSync 32768-byte code limit (deploy run 44236797227)', () => {
                         .slice(0, 5)
                         .map((m) => `  ${m.name}: ${m.bytes} bytes as deployed, ${m.templateBytes} as rendered (${m.kind})`)
                         .join('\n') +
-                    `\nThe build strips whitespace and comments above ${CODE_MINIFY_TRIGGER} rendered bytes, so the room ` +
+                    `\nThe build strips whitespace and comments above ${CODE_MINIFY_TRIGGER} rendered bytes, and minifies ` +
+                    `syntax and identifiers above ${CODE_FULL_MINIFY_TRIGGER} stripped bytes, so the room ` +
                     'left for templatefile() substitution is the difference. Move the step work into a pipeline function ' +
                     'that still has room, or split it across the steps that do — a resolver hard-caps at 10 functions and ' +
                     'a JS function gets exactly one datastore call, so the cap that bounds the steps bounds the fix too.',
@@ -153,6 +158,19 @@ describe('AppSync 32768-byte code limit (deploy run 44236797227)', () => {
 
     it('holds every templatefile() placeholder to the documented DynamoDB name bound', () => {
         expect(MAX_TABLE_NAME_BYTES, 'DynamoDB table names are documented at 3-255 characters').toBe(255);
+    });
+
+    it('keeps create_order_fn.js comfortably below the full-minify threshold with placeholders intact', async () => {
+        const artifact = codeArtifacts().find((a) => a.name === 'create_order_fn.js');
+        expect(artifact, 'create_order_fn.js must be declared in the AppSync module').toBeDefined();
+
+        const { code } = await render('create_order_fn.js');
+        const size = measureArtifact(artifact as CodeArtifact, code);
+        expect(size.undeclared).toEqual([]);
+        expect(size.bytes).toBeLessThanOrEqual(CODE_FULL_MINIFY_TRIGGER);
+        for (const placeholder of (artifact as CodeArtifact).placeholders) {
+            expect(code).toContain('${' + placeholder + '}');
+        }
     });
 });
 
@@ -188,7 +206,55 @@ describe('the size boundary is the provider boundary, not JavaScript’s', () =>
 
             const built = await renderArtifact(esbuild, entry);
             expect(built.minified, 'a byte-sized artifact under the character count must still be stripped').toBe(true);
+            expect(built.fullMinified).toBe(false);
             expect(codeByteLength(built.code)).toBeLessThan(codeByteLength(plainCode));
+        } finally {
+            rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
+    it('escalates to syntax and identifier minification only above CODE_FULL_MINIFY_TRIGGER', async () => {
+        const scratch = join(tmpdir(), `appsync-code-size-full-${process.pid}-${Date.now()}`);
+        mkdirSync(scratch, { recursive: true });
+        try {
+            const buildFixture = (count: number) => {
+                const lines = Array.from({ length: count }, (_, i) => {
+                    const name = `veryLongLocalIdentifierNameForResolverStep_${i}`;
+                    return `  const ${name} = inputValue === null ? false : true; total = total + (${name} ? ${i} : 0);`;
+                });
+                return `export function request(inputValue) {\n  let total = 0;\n${lines.join('\n')}\n  return total;\n}\n`;
+            };
+
+            const midEntry = join(scratch, 'mid_size_fn.js');
+            writeFileSync(midEntry, buildFixture(175));
+            const midPlain = (await esbuild.build({ ...bundleOptions, entryPoints: [midEntry], write: false }))
+                .outputFiles[0].text;
+            const midStripped = (
+                await esbuild.build({ ...minifiedBundleOptions, entryPoints: [midEntry], write: false })
+            ).outputFiles[0].text;
+            expect(codeByteLength(midPlain)).toBeGreaterThan(CODE_MINIFY_TRIGGER);
+            expect(codeByteLength(midStripped)).toBeLessThanOrEqual(CODE_FULL_MINIFY_TRIGGER);
+
+            const midBuilt = await renderArtifact(esbuild, midEntry);
+            expect(midBuilt.minified).toBe(true);
+            expect(midBuilt.fullMinified).toBe(false);
+            expect(midBuilt.code).toBe(midStripped);
+
+            const largeEntry = join(scratch, 'large_size_fn.js');
+            writeFileSync(largeEntry, buildFixture(195));
+            const largeStripped = (
+                await esbuild.build({ ...minifiedBundleOptions, entryPoints: [largeEntry], write: false })
+            ).outputFiles[0].text;
+            const largeFull = (
+                await esbuild.build({ ...fullMinifiedBundleOptions, entryPoints: [largeEntry], write: false })
+            ).outputFiles[0].text;
+            expect(codeByteLength(largeStripped)).toBeGreaterThan(CODE_FULL_MINIFY_TRIGGER);
+
+            const largeBuilt = await renderArtifact(esbuild, largeEntry);
+            expect(largeBuilt.minified).toBe(true);
+            expect(largeBuilt.fullMinified).toBe(true);
+            expect(largeBuilt.code).toBe(largeFull);
+            expect(codeByteLength(largeBuilt.code)).toBeLessThan(codeByteLength(largeStripped));
         } finally {
             rmSync(scratch, { recursive: true, force: true });
         }

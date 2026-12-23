@@ -18,7 +18,7 @@ AppSync JS resolver sources use local `lib/` imports, run on AWS's restricted `A
 ### 2. 32,768-byte UTF-8 code limit (#956)
 
 - AppSync enforces `1 <= len(utf8_bytes) <= 32768` at `CreateFunction`/`UpdateFunction`/`CreateResolver` (dev deploy `44236797227` failed when `create_order_fn` reached 33,061 bytes).
-- `scripts/build-resolvers.mjs` applies `minifyWhitespace` only when a bundle exceeds `CODE_MINIFY_TRIGGER` (75% of 32,768), keeping identifiers readable and avoiding global hash churn. Full `--minify` stays a reserve lever.
+- `scripts/build-resolvers.mjs` applies `minifyWhitespace` only when a bundle exceeds `CODE_MINIFY_TRIGGER` (75% of 32,768), and escalates to `minifySyntax` and `minifyIdentifiers` only when the whitespace-stripped bundle exceeds `CODE_FULL_MINIFY_TRIGGER` (85% of 32,768), keeping smaller bundles readable and avoiding global hash churn.
 - `tests/unit/check_appsync_code_size.test.ts` measures every `code =` attribute via `Buffer.byteLength` (Go `len(string)`, not UTF-16 `String.length`, since `/*!` legal comments preserve multi-byte chars) and substitutes `templatefile()` placeholders with `MAX_TABLE_NAME_BYTES` (255).
 
 ### 3. `APPSYNC_JS 1.0.0` runtime compatibility
