@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   discoverScopes,
+  readOwnProfiles,
   readProfileCampaigns,
   scopesForIdentity,
   scoutIdentities,
@@ -160,6 +161,50 @@ describe('readProfileCampaigns', () => {
     await expect(readProfileCampaigns(client, identity.profileId, abort.signal)).rejects.toMatchObject({
       failure: 'aborted',
     });
+  });
+
+  it('rejects an empty nextToken cursor via shared claimNextCursor validation', async () => {
+    const client = {
+      query: async () => ({
+        data: {
+          listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#one', campaignName: 'One' }], nextToken: '' },
+        },
+      }),
+    } as never;
+
+    await expect(readProfileCampaigns(client, identity.profileId)).rejects.toMatchObject({
+      failure: 'no-cursor',
+    });
+  });
+
+  it('drains own-profile continuation pages and rejects an empty first-page cursor', async () => {
+    const client = {
+      query: async () => ({
+        data: {
+          listMyProfiles: {
+            profiles: [{ profileId: 'PROFILE#two', sellerName: 'Two', isOwner: true, permissions: [], latestCampaign: null }],
+            nextToken: null,
+          },
+        },
+      }),
+    } as never;
+
+    const profiles = await readOwnProfiles(client, {
+      listMyProfiles: {
+        profiles: [{ profileId: 'PROFILE#one', sellerName: 'One', isOwner: true, permissions: [], latestCampaign: null }],
+        nextToken: 'p2',
+      },
+    } as never);
+    expect(profiles.map((profile) => profile.profileId)).toEqual(['PROFILE#one', 'PROFILE#two']);
+
+    await expect(
+      readOwnProfiles(client, {
+        listMyProfiles: {
+          profiles: [{ profileId: 'PROFILE#one', sellerName: 'One', isOwner: true, permissions: [], latestCampaign: null }],
+          nextToken: '',
+        },
+      } as never),
+    ).rejects.toMatchObject({ failure: 'no-cursor' });
   });
 });
 

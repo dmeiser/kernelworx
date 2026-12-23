@@ -344,4 +344,44 @@ describe('naming', () => {
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(cursors).toEqual(['cursor-1']);
   });
+
+  it('enforces maxPages when finishing on maxPages passes and continuing past it rejects', async () => {
+    let calls = 0;
+    const exact = {
+      query: async () => {
+        calls += 1;
+        return {
+          data: {
+            myUnits: {
+              items: [calls],
+              pageInfo: calls === 2 ? { endCursor: null, hasNextPage: false } : { endCursor: `c${calls}`, hasNextPage: true },
+            },
+          },
+        };
+      },
+    };
+    await expect(
+      drainConnection(exact as never, { query: {} as never, field: 'myUnits', limit: 50, maxPages: 2 }, null),
+    ).resolves.toEqual([1, 2]);
+    expect(calls).toBe(2);
+
+    calls = 0;
+    const endless = {
+      query: async () => {
+        calls += 1;
+        return {
+          data: {
+            myUnits: {
+              items: [calls],
+              pageInfo: { endCursor: `c${calls}`, hasNextPage: true },
+            },
+          },
+        };
+      },
+    };
+    await expect(
+      drainConnection(endless as never, { query: {} as never, field: 'myUnits', limit: 50, maxPages: 2 }, null),
+    ).rejects.toThrow('did not finish within the page limit');
+    expect(calls).toBe(2);
+  });
 });

@@ -1,6 +1,6 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { useApolloClient, useQuery } from '@apollo/client/react';
+import { useQuery } from '@apollo/client/react';
 import {
   AppBar,
   Box,
@@ -40,8 +40,7 @@ import {
   scoutSignupsPath,
   SHOW_SELL_BASE,
 } from '../lib/units';
-import { tokenConnectionFetcher } from '../lib/tokenConnection';
-import { loadReportDataset } from '../lib/reportLoader';
+import { useCompleteScoutCampaignJoins } from '../hooks/useCompleteScoutCampaignJoins';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
 import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES_SUMMARY, LIST_SCOUT_CAMPAIGN_JOINS } from '../lib/graphql';
@@ -392,108 +391,23 @@ interface ScoutNavigation {
   scoutReportPath: string | null;
 }
 
-function incomingCampaignsOf(data: GqlListScoutCampaignJoinsQuery | undefined): readonly CampaignJoin[] | null {
-  return data?.listCampaignsByProfile?.campaigns ?? null;
-}
-
-type ApolloClient = ReturnType<typeof useApolloClient>;
-
-type JoinRestState = {
-  profileId: string;
-  nextToken: string | null;
-  campaigns: CampaignJoin[];
-  loading: boolean;
-  failed: boolean;
-};
-
-// Drains listCampaignsByProfile.nextToken pages (same pattern as
-// ShowSellOpportunitiesPage.useCompleteScoutCampaignJoins) so a join on
-// page 2+ still yields sidebar navigation.
-function drainObserverJoins(
-  client: ApolloClient,
-  profileId: string,
-  firstCampaigns: readonly CampaignJoin[],
-  nextToken: string,
-  signal: AbortSignal,
-): Promise<CampaignJoin[]> {
-  const fetchPage = tokenConnectionFetcher<CampaignJoin>({
-    client,
-    query: LIST_SCOUT_CAMPAIGN_JOINS,
-    rootField: 'listCampaignsByProfile',
-    rowsField: 'campaigns',
-    variables: { profileId },
-    signal,
-  });
-  return loadReportDataset(fetchPage, {
-    limit: 100,
-    signal,
-    identity: (row) => row.campaignId,
-    retry: { attempts: 1 },
-    resume: { cursor: nextToken, pages: 1, rows: [...firstCampaigns] },
-  }).then((dataset) => dataset.rows);
-}
-
 // Stale-on-error policy: while a joins refetch/drain is loading, the
 // first-page (or already-drained) campaigns stay visible, but a failed
 // joins read (entry.error) is excluded from navigation by activeJoinsOf,
 // so failures are never masked as active joins.
-function nextTokenOf(data: GqlListScoutCampaignJoinsQuery | undefined): string | null {
-  return data?.listCampaignsByProfile?.nextToken ?? null;
-}
-
-function restCampaigns(rest: JoinRestState, first: readonly CampaignJoin[] | null): readonly CampaignJoin[] | null {
-  return rest.campaigns.length > 0 ? rest.campaigns : first;
-}
-
-function observerCampaigns(
-  data: GqlListScoutCampaignJoinsQuery | undefined,
-  rest: JoinRestState,
-  profileId: string,
-): { campaigns: readonly CampaignJoin[] | null; loadingRest: boolean; failedRest: boolean } {
-  const firstCampaigns = incomingCampaignsOf(data);
-  const nextToken = nextTokenOf(data);
-  if (!nextToken) return { campaigns: firstCampaigns, loadingRest: false, failedRest: false };
-  if (rest.profileId !== profileId || rest.nextToken !== nextToken) {
-    return { campaigns: firstCampaigns, loadingRest: true, failedRest: false };
-  }
-  return { campaigns: restCampaigns(rest, firstCampaigns), loadingRest: rest.loading, failedRest: rest.failed };
-}
-
 const ProfileJoinObserver: React.FC<{
   profileId: string;
   onResolved: (profileId: string, campaigns: readonly CampaignJoin[] | null, loading: boolean, error: boolean) => void;
 }> = ({ profileId, onResolved }) => {
-  const client = useApolloClient();
   const { data, loading, error } = useQuery<GqlListScoutCampaignJoinsQuery>(LIST_SCOUT_CAMPAIGN_JOINS, {
     variables: { profileId, limit: 100 },
   });
-  const firstCampaigns = React.useMemo(() => incomingCampaignsOf(data) ?? [], [data]);
-  const nextToken = data?.listCampaignsByProfile?.nextToken ?? null;
-  const [rest, setRest] = React.useState<JoinRestState>({ profileId, nextToken: null, campaigns: [], loading: false, failed: false });
+  const hasPage = data?.listCampaignsByProfile?.campaigns !== undefined;
+  const resolved = useCompleteScoutCampaignJoins(data?.listCampaignsByProfile, profileId, 100);
   React.useEffect(() => {
-    if (!nextToken) return undefined;
-    const controller = new AbortController();
-    let active = true;
-    setRest({ profileId, nextToken, campaigns: [], loading: true, failed: false });
-    void drainObserverJoins(client, profileId, firstCampaigns, nextToken, controller.signal)
-      .then((campaigns) => {
-        if (active) setRest({ profileId, nextToken, campaigns, loading: false, failed: false });
-      })
-      .catch(() => {
-        if (active) setRest({ profileId, nextToken, campaigns: [], loading: false, failed: true });
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [client, firstCampaigns, nextToken, profileId]);
-  const resolved = React.useMemo(
-    () => observerCampaigns(data, rest, profileId),
-    [data, rest, profileId],
-  );
-  React.useEffect(() => {
-    onResolved(profileId, resolved.campaigns, loading || resolved.loadingRest, Boolean(error) || resolved.failedRest);
-  }, [profileId, resolved, loading, error, onResolved]);
+    const campaigns = hasPage || resolved.campaigns.length > 0 ? resolved.campaigns : null;
+    onResolved(profileId, campaigns, loading || resolved.loadingRest, Boolean(error) || resolved.failedRest);
+  }, [profileId, hasPage, resolved, loading, error, onResolved]);
   return null;
 };
 

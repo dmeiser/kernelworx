@@ -359,7 +359,7 @@ describe('fetchUnitScoutCampaignOrders', () => {
 
   it('refuses an answer that carries no Order payload', async () => {
     await expect(fetchUnitScoutCampaignOrders(fakeClient([{}]), UNIT_CAMPAIGN, 'CAMPAIGN#devon')).rejects.toThrow(
-      'answered no payload',
+      'returned no unitScoutCampaignOrders payload',
     );
   });
 
