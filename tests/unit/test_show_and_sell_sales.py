@@ -1674,3 +1674,50 @@ def test_replayed_sale_execute_returns_committed_result(world: Dict[str, Any], m
     assert _ok(_create(version=2, key="sale-c-replay")) == sentinel
     assert _ok(_correct(sale_id=sale_id, lines=[_line(immediate=1)], version=2, key="sale-u-replay")) == sentinel
     assert _ok(_void(sale_id=sale_id, version=2, key="sale-v-replay")) == sentinel
+
+
+def test_expected_revision_rejects_bools_floats_fractional_decimals_and_non_numeric_strings(
+    world: Dict[str, Any],
+) -> None:
+    from decimal import Decimal
+
+    from src.handlers.show_and_sell_operations import _expected_revision
+    from src.utils.errors import AppError, ErrorCode
+
+    _seed_event(world["show_and_sells"], ACTIVE_EVENT)
+    _seed_stock(world)
+    created = _sold_sale(world)
+    sale_id = created["sale"]["saleId"]
+
+    for bad in (
+        True,
+        False,
+        1.9,
+        1.0,
+        Decimal("1.9"),
+        Decimal("NaN"),
+        Decimal("Infinity"),
+        "abc",
+        "1.9",
+        {"nested": 1},
+    ):
+        try:
+            _expected_revision({"saleVersion": {"expectedVersion": bad}})
+        except AppError as exc:
+            assert exc.error_code == ErrorCode.INVALID_INPUT
+            assert exc.message == "saleVersion.expectedVersion must be an integer"
+        else:
+            raise AssertionError(f"expected INVALID_INPUT for {bad!r}")
+
+    # Decimal inputs are rejected earlier by _fingerprint in the handler path,
+    # so exercise JSON/GraphQL-representable values through _void.
+    for idx, bad in enumerate((True, False, 1.9, 1.0, "abc", "1.9", {"nested": 1})):
+        err = assert_is_error(
+            _void(sale_id=sale_id, revision=bad, version=2, key=f"void-bad-{idx}"),
+            "INVALID_INPUT",
+        )
+        assert err["message"] == "saleVersion.expectedVersion must be an integer"
+
+    assert _expected_revision({"saleVersion": {"expectedVersion": 1}}) == 1
+    assert _expected_revision({"saleVersion": {"expectedVersion": "1"}}) == 1
+    assert _expected_revision({"saleVersion": {"expectedVersion": Decimal("1.0")}}) == 1
