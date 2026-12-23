@@ -17,7 +17,7 @@ import { SHOW_SELL_BASE } from '../lib/units';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
-import { ReportAccessGate } from '../components/ReportAccessGate';
+import { UnitCampaignAccessGate } from '../components/UnitCampaignAccessGate';
 import { AllocationEditor } from '../components/showSell/AllocationEditor';
 import { SlotBoard } from '../components/showSell/SlotBoard';
 import { SignupWorkBoard } from '../components/showSell/SignupWorkBoard';
@@ -75,9 +75,9 @@ function contextOf(unit: Unit | null, unitCampaignId: string, timezone: string):
 export const ShowSellEventDetailPage: React.FC = () => {
   const { unitId, unitCampaignId, showAndSellId } = useRouteIds();
   return (
-    <ReportAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
+    <UnitCampaignAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
       {(campaign) => <EventDetailContent campaign={campaign} showAndSellId={showAndSellId} />}
-    </ReportAccessGate>
+    </UnitCampaignAccessGate>
   );
 };
 

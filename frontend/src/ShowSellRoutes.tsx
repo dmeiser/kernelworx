@@ -1,21 +1,6 @@
-import React, { Suspense } from 'react';
+import React from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
-import { Box, CircularProgress } from '@mui/material';
-
-function lazyRoute(factory: () => Promise<{ default: React.ComponentType }>): React.FC {
-  const Component = React.lazy(factory);
-  return () => (
-    <Suspense
-      fallback={
-        <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '50vh' }}>
-          <CircularProgress />
-        </Box>
-      }
-    >
-      <Component />
-    </Suspense>
-  );
-}
+import { lazyRoute } from './components/lazyRoute';
 
 const UnitsPage = lazyRoute(() => import('./pages/UnitsPage').then((m) => ({ default: m.UnitsPage })));
 const UnitWorkspacePage = lazyRoute(() =>
