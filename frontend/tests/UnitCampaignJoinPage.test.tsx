@@ -17,6 +17,7 @@ import {
 } from '../src/lib/graphql';
 import { joinPreviewFixture, membershipFixture, scoutProfileFixture } from './helpers/unitFixtures';
 import { chooseOption, typeInto } from './helpers/unitUi';
+import { SCOUT_CAMPAIGN_JOINS_CHANGED_EVENT } from '../src/lib/units';
 
 const JOIN_CODE = 'JOIN1234CODE5678';
 const PROFILES_PAGE = { limit: 100, nextToken: undefined };
@@ -1779,25 +1780,31 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
       profilesQuery([noCampaign, secondScout]),
     ]);
     const user = userEvent.setup();
+    const onJoinsChanged = vi.fn();
+    window.addEventListener(SCOUT_CAMPAIGN_JOINS_CHANGED_EVENT, onJoinsChanged);
+    try {
+      await enterCode(user);
+      await chooseOption('join-profile', 'No Campaign Scout · no campaign yet', user);
+      await waitFor(() => expect(screen.getByTestId('submit-join')).toBeEnabled());
+      await user.click(screen.getByTestId('submit-join'));
+      expect(await screen.findByText('Lost create response for A')).toBeInTheDocument();
 
-    await enterCode(user);
-    await chooseOption('join-profile', 'No Campaign Scout · no campaign yet', user);
-    await waitFor(() => expect(screen.getByTestId('submit-join')).toBeEnabled());
-    await user.click(screen.getByTestId('submit-join'));
-    expect(await screen.findByText('Lost create response for A')).toBeInTheDocument();
+      await chooseOption('join-profile', 'Second Scout · no campaign yet', user);
+      await waitFor(() => expect(screen.getByLabelText('Unit Number')).toHaveValue(77));
+      await waitFor(() => expect(screen.getByTestId('submit-join')).toBeEnabled());
+      await user.click(screen.getByTestId('submit-join'));
+      expect(await screen.findByText('Lost create response for B')).toBeInTheDocument();
 
-    await chooseOption('join-profile', 'Second Scout · no campaign yet', user);
-    await waitFor(() => expect(screen.getByLabelText('Unit Number')).toHaveValue(77));
-    await waitFor(() => expect(screen.getByTestId('submit-join')).toBeEnabled());
-    await user.click(screen.getByTestId('submit-join'));
-    expect(await screen.findByText('Lost create response for B')).toBeInTheDocument();
+      await chooseOption('join-profile', 'No Campaign Scout · no campaign yet', user);
+      await waitFor(() => expect(screen.getByLabelText('Unit Number')).toHaveValue(3149));
+      expect(screen.getByTestId('join-create-catalog')).toHaveTextContent('Popcorn 2026');
+      await waitFor(() => expect(screen.getByTestId('submit-join')).toBeEnabled());
+      await user.click(screen.getByTestId('submit-join'));
 
-    await chooseOption('join-profile', 'No Campaign Scout · no campaign yet', user);
-    await waitFor(() => expect(screen.getByLabelText('Unit Number')).toHaveValue(3149));
-    expect(screen.getByTestId('join-create-catalog')).toHaveTextContent('Popcorn 2026');
-    await waitFor(() => expect(screen.getByTestId('submit-join')).toBeEnabled());
-    await user.click(screen.getByTestId('submit-join'));
-
-    expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+      expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+      expect(onJoinsChanged).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(SCOUT_CAMPAIGN_JOINS_CHANGED_EVENT, onJoinsChanged);
+    }
   });
 });

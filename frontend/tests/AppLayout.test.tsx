@@ -22,10 +22,12 @@ vi.mock('../src/contexts/AuthContext', () => ({
 }));
 
 const mockUseQuery = vi.fn();
+const mockApolloClient = { query: vi.fn() };
 vi.mock('@apollo/client/react', async () => {
   const actual = await vi.importActual('@apollo/client/react');
   return {
     ...actual,
+    useApolloClient: () => mockApolloClient,
     useQuery: (...args: unknown[]) => mockUseQuery(...args),
   };
 });

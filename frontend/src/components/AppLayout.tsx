@@ -1,6 +1,6 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { useQuery } from '@apollo/client/react';
+import { useApolloClient, useQuery } from '@apollo/client/react';
 import {
   AppBar,
   Box,
@@ -36,11 +36,13 @@ import {
   isIdentityComplete,
   isIdentitySettled,
   readableProfiles,
+  SCOUT_CAMPAIGN_JOINS_CHANGED_EVENT,
   scoutReportPath,
   scoutSignupsPath,
   SHOW_SELL_BASE,
 } from '../lib/units';
-import { useCompleteScoutCampaignJoins } from '../hooks/useCompleteScoutCampaignJoins';
+import { tokenConnectionFetcher } from '../lib/tokenConnection';
+import { loadReportDataset, mapBounded } from '../lib/reportLoader';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
 import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES_SUMMARY, LIST_SCOUT_CAMPAIGN_JOINS } from '../lib/graphql';
@@ -345,27 +347,22 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
   }, [account]);
 
   return (
-    <>
-      {scoutNav.profileIds.map((profileId) => (
-        <ProfileJoinObserver key={profileId} profileId={profileId} onResolved={scoutNav.onJoinResolved} />
-      ))}
-      <AppLayoutView
-        isDesktop={isDesktop}
-        displayName={displayName}
-        onLogout={() => {
-          void logout();
-        }}
-        onNavigate={handleNavigation}
-        isActive={isActive}
-        toggleMobileDrawer={toggleMobileDrawer}
-        mobileDrawerOpen={mobileDrawerOpen}
-        hasSharedCampaigns={hasSharedCampaigns}
-        scoutSignupsItems={scoutNav.scoutSignupsItems}
-        scoutReportPath={scoutNav.scoutReportPath}
-        isAdmin={Boolean(isAdmin)}
-        children={children}
-      />
-    </>
+    <AppLayoutView
+      isDesktop={isDesktop}
+      displayName={displayName}
+      onLogout={() => {
+        void logout();
+      }}
+      onNavigate={handleNavigation}
+      isActive={isActive}
+      toggleMobileDrawer={toggleMobileDrawer}
+      mobileDrawerOpen={mobileDrawerOpen}
+      hasSharedCampaigns={hasSharedCampaigns}
+      scoutSignupsItems={scoutNav.scoutSignupsItems}
+      scoutReportPath={scoutNav.scoutReportPath}
+      isAdmin={Boolean(isAdmin)}
+      children={children}
+    />
   );
 };
 
@@ -373,7 +370,6 @@ type CampaignJoin = GqlListScoutCampaignJoinsQuery['listCampaignsByProfile']['ca
 
 interface JoinEntry {
   campaigns: readonly CampaignJoin[] | null;
-  loading: boolean;
   error: boolean;
 }
 
@@ -385,31 +381,90 @@ interface JoinedGroup {
 }
 
 interface ScoutNavigation {
-  profileIds: readonly string[];
-  onJoinResolved: (profileId: string, campaigns: readonly CampaignJoin[] | null, loading: boolean, error: boolean) => void;
   scoutSignupsItems: readonly ScoutSignupsNavItem[];
   scoutReportPath: string | null;
 }
 
-// Stale-on-error policy: while a joins refetch/drain is loading, the
-// first-page (or already-drained) campaigns stay visible, but a failed
-// joins read (entry.error) is excluded from navigation by activeJoinsOf,
-// so failures are never masked as active joins.
-const ProfileJoinObserver: React.FC<{
-  profileId: string;
-  onResolved: (profileId: string, campaigns: readonly CampaignJoin[] | null, loading: boolean, error: boolean) => void;
-}> = ({ profileId, onResolved }) => {
-  const { data, loading, error } = useQuery<GqlListScoutCampaignJoinsQuery>(LIST_SCOUT_CAMPAIGN_JOINS, {
-    variables: { profileId, limit: 100 },
+type ApolloClient = ReturnType<typeof useApolloClient>;
+
+// Fetches and drains all listCampaignsByProfile.nextToken pages for one
+// profile. Failures are isolated per profile (unless aborted) because
+// mapBounded stops remaining lanes on the first thrown error.
+async function fetchProfileJoins(
+  client: ApolloClient,
+  profileId: string,
+  signal: AbortSignal,
+): Promise<readonly [string, JoinEntry][]> {
+  const fetchPage = tokenConnectionFetcher<CampaignJoin>({
+    client,
+    query: LIST_SCOUT_CAMPAIGN_JOINS,
+    rootField: 'listCampaignsByProfile',
+    rowsField: 'campaigns',
+    variables: { profileId },
+    signal,
   });
-  const hasPage = data?.listCampaignsByProfile?.campaigns !== undefined;
-  const resolved = useCompleteScoutCampaignJoins(data?.listCampaignsByProfile, profileId, 100);
+  try {
+    const dataset = await loadReportDataset(fetchPage, {
+      limit: 100,
+      signal,
+      identity: (row) => row.campaignId,
+      retry: { attempts: 1 },
+    });
+    return [[profileId, { campaigns: dataset.rows, error: false }]];
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return [[profileId, { campaigns: null, error: true }]];
+  }
+}
+
+function loadAllProfileJoins(
+  client: ApolloClient,
+  profileIds: readonly string[],
+  signal: AbortSignal,
+): Promise<Record<string, JoinEntry>> {
+  return mapBounded(
+    profileIds,
+    (profileId) => fetchProfileJoins(client, profileId, signal),
+    { signal },
+  ).then((entries) => Object.fromEntries(entries));
+}
+
+function watchJoinCaches(client: ApolloClient, ids: readonly string[], onChange: () => void): (() => void)[] {
+  return ids.map((profileId) =>
+    client.cache.watch({
+      query: LIST_SCOUT_CAMPAIGN_JOINS,
+      variables: { profileId },
+      optimistic: false,
+      callback: onChange,
+    }),
+  );
+}
+
+function useJoinsRefreshVersion(client: ApolloClient, profileIdsKey: string): number {
+  const [refreshVersion, setRefreshVersion] = React.useState(0);
   React.useEffect(() => {
-    const campaigns = hasPage || resolved.campaigns.length > 0 ? resolved.campaigns : null;
-    onResolved(profileId, campaigns, loading || resolved.loadingRest, Boolean(error) || resolved.failedRest);
-  }, [profileId, hasPage, resolved, loading, error, onResolved]);
-  return null;
-};
+    const ids = JSON.parse(profileIdsKey) as string[];
+    if (ids.length === 0) return undefined;
+    let active = true;
+    let scheduled = false;
+    const scheduleRefresh = () => {
+      if (scheduled) return;
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        if (active) setRefreshVersion((version) => version + 1);
+      });
+    };
+    const unsubscribes = watchJoinCaches(client, ids, scheduleRefresh);
+    window.addEventListener(SCOUT_CAMPAIGN_JOINS_CHANGED_EVENT, scheduleRefresh);
+    return () => {
+      active = false;
+      window.removeEventListener(SCOUT_CAMPAIGN_JOINS_CHANGED_EVENT, scheduleRefresh);
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    };
+  }, [client, profileIdsKey]);
+  return refreshVersion;
+}
 
 type OwnProfileRow = GqlListMyProfilesQuery['listMyProfiles']['profiles'][number];
 type SharedProfileRow = GqlListMySharesSummaryQuery['listMyShares'][number];
@@ -507,9 +562,10 @@ function singleProfileReportPath(
   readable: boolean,
   entry: JoinEntry | undefined,
   unitCampaignId: string | null,
+  refreshing: boolean,
 ): string | null {
   if (needsUnscopedReport(readable, entry)) return scoutReportPath({ profileId });
-  if (!entry || entry.loading) return null;
+  if (refreshing || !entry) return null;
   return scoutReportPath({ unitCampaignId, profileId });
 }
 
@@ -519,6 +575,7 @@ function resolveScoutReportPath(
   joinsByProfile: Record<string, JoinEntry>,
   groups: readonly JoinedGroup[],
   identityComplete: boolean,
+  refreshing: boolean,
 ): string | null {
   if (reportProfileIds.length === 0) return null;
   if (reportProfileIds.length > 1 || !identityComplete) return scoutReportPath();
@@ -529,17 +586,8 @@ function resolveScoutReportPath(
     readableProfileIds.includes(singleProfileId),
     joinsByProfile[singleProfileId],
     unitCampaignId,
+    refreshing,
   );
-}
-
-function isSameJoinEntry(
-  existing: JoinEntry | undefined,
-  campaigns: readonly CampaignJoin[] | null,
-  loading: boolean,
-  error: boolean,
-): boolean {
-  if (!existing) return false;
-  return existing.campaigns === campaigns && existing.loading === loading && existing.error === error;
 }
 
 // Best-effort partial navigation is intentional: when one identity source
@@ -558,6 +606,7 @@ function usableIdentityRows(
 }
 
 function useScoutNavigation(): ScoutNavigation {
+  const client = useApolloClient();
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, { variables: { limit: 100 } });
   const shares = useQuery<GqlListMySharesSummaryQuery>(LIST_MY_SHARES_SUMMARY);
   const identitySettled = isIdentitySettled(profiles, shares);
@@ -567,27 +616,42 @@ function useScoutNavigation(): ScoutNavigation {
     () => (identitySettled ? readableProfiles(own, shared).map((p) => p.profileId) : []),
     [identitySettled, own, shared],
   );
+  const profileIdsKey = JSON.stringify(profileIds);
   const reportProfileIds = React.useMemo(
     () => (identitySettled ? allReportableProfileIds(own, shared) : []),
     [identitySettled, own, shared],
   );
-  const [joinsByProfile, setJoinsByProfile] = React.useState<Record<string, JoinEntry>>({});
-  const onJoinResolved = React.useCallback(
-    (profileId: string, campaigns: readonly CampaignJoin[] | null, loading: boolean, error: boolean) => {
-      setJoinsByProfile((prev) => {
-        if (isSameJoinEntry(prev[profileId], campaigns, loading, error)) return prev;
-        return { ...prev, [profileId]: { campaigns, loading, error } };
-      });
-    },
-    [],
-  );
+  const [loadedBatch, setLoadedBatch] = React.useState<{ key: string; joins: Record<string, JoinEntry> }>({
+    key: '',
+    joins: {},
+  });
+  const refreshVersion = useJoinsRefreshVersion(client, profileIdsKey);
+  const batchKey = JSON.stringify([profileIds, refreshVersion]);
+  React.useEffect(() => {
+    const ids = JSON.parse(profileIdsKey) as string[];
+    if (ids.length === 0) {
+      setLoadedBatch((prev) => (Object.keys(prev.joins).length === 0 ? prev : { key: batchKey, joins: {} }));
+      return undefined;
+    }
+    const controller = new AbortController();
+    let active = true;
+    void loadAllProfileJoins(client, ids, controller.signal)
+      .then((nextJoins) => {
+        if (active) setLoadedBatch({ key: batchKey, joins: nextJoins });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [client, profileIdsKey, batchKey]);
+  const refreshing = profileIds.length > 0 && loadedBatch.key !== batchKey;
+  const joinsByProfile = loadedBatch.joins;
   const groups = React.useMemo(() => collectJoinedGroups(profileIds, joinsByProfile), [profileIds, joinsByProfile]);
   return {
-    profileIds,
-    onJoinResolved,
     scoutSignupsItems: identitySettled ? toSignupsNavItems(groups) : [],
     scoutReportPath: identitySettled
-      ? resolveScoutReportPath(reportProfileIds, profileIds, joinsByProfile, groups, identityComplete)
+      ? resolveScoutReportPath(reportProfileIds, profileIds, joinsByProfile, groups, identityComplete, refreshing)
       : null,
   };
 }

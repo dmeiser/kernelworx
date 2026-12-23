@@ -373,3 +373,11 @@ export async function drainConnection<T>(
   }
   return items;
 }
+
+export const SCOUT_CAMPAIGN_JOINS_CHANGED_EVENT = 'scout-campaign-joins-changed';
+
+export function notifyScoutCampaignJoinsChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(SCOUT_CAMPAIGN_JOINS_CHANGED_EVENT));
+  }
+}

@@ -41,6 +41,7 @@ import {
   createWriteIntent,
   joinableProfiles,
   newIdempotencyKey,
+  notifyScoutCampaignJoinsChanged,
   refreshQuery,
   scoutReportPath,
   scoutSignupsPath,
@@ -1067,6 +1068,7 @@ function useCreateAndJoin({
   const joinKeysByBody = useRef(new Map<string, string>());
   const [joinCampaign, { loading: joining }] = useMutation<GqlJoinUnitCampaignMutation>(JOIN_UNIT_CAMPAIGN, {
     refetchQueries: ['ListScoutCampaignJoins'],
+    onCompleted: notifyScoutCampaignJoinsChanged,
   });
   const [createCampaign, { loading: creating }] = useMutation<{ createCampaign: { campaignId: string } }>(CREATE_CAMPAIGN);
 
