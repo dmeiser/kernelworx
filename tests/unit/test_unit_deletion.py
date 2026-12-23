@@ -1299,7 +1299,7 @@ def test_delete_profile_cascade_refuses_new_campaign_before_deleting_orders(unit
     _seed_profile()
     _seed_campaign()
     with (
-        patch("src.handlers.delete_profile_cascade.delete_order_and_fulfillments") as mock_del,
+        patch("src.handlers.delete_profile_cascade.delete_order_rows") as mock_del,
         pytest.raises(AppError) as exc_info,
     ):
         _run_profile_cascade_body(f"ACCOUNT#{OWNER_SUB}", PROFILE_ID, [], [], [])

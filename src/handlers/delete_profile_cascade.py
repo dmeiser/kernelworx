@@ -6,7 +6,7 @@ from .campaign_operations import (
     _verify_campaign_deleted,
     _verify_order_keys_deleted,
     batch_delete_keys,
-    delete_order_and_fulfillments,
+    delete_order_rows,
 )
 
 try:  # pragma: no cover
@@ -79,8 +79,8 @@ def _get_profile_owner_id(profile_id: str, owner_account_id: str) -> str:
     raise AppError(ErrorCode.NOT_FOUND, f"Profile {profile_id} not found")
 
 
-def _collect_order_keys(campaigns: List[Dict[str, Any]]) -> List[Dict[str, str]]:
-    order_keys: List[Dict[str, str]] = []
+def _collect_order_keys(campaigns: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    order_keys: List[Dict[str, Any]] = []
     for campaign in campaigns:
         campaign_id = campaign.get("campaignId")
         if not campaign_id:
@@ -91,16 +91,15 @@ def _collect_order_keys(campaigns: List[Dict[str, Any]]) -> List[Dict[str, str]]
             {
                 "KeyConditionExpression": "campaignId = :cid",
                 "ExpressionAttributeValues": {":cid": campaign_id},
-                "ProjectionExpression": "campaignId, orderId",
+                "ProjectionExpression": "campaignId, orderId, fulfillmentVersion, unitCampaignId, unitId",
+                "ConsistentRead": True,
             },
         )
         for order in orders:
-            order_keys.append(
-                {
-                    "campaignId": str(order["campaignId"]),
-                    "orderId": str(order["orderId"]),
-                }
-            )
+            row = dict(order)
+            row["campaignId"] = str(order["campaignId"])
+            row["orderId"] = str(order["orderId"])
+            order_keys.append(row)
     return order_keys
 
 
@@ -193,15 +192,7 @@ def _run_profile_cascade_body(
     _assert_no_new_campaigns(db_profile_id, campaigns)
     order_keys = _collect_order_keys(campaigns)
 
-    fulfillments_deleted = 0
-    orders_deleted = 0
-    for key in order_keys:
-        order_deleted, fulfillment_records = delete_order_and_fulfillments(
-            str(key["campaignId"]), str(key["orderId"]), logger=logger
-        )
-        fulfillments_deleted += fulfillment_records
-        if order_deleted:
-            orders_deleted += 1
+    orders_deleted, fulfillments_deleted = delete_order_rows(order_keys, logger=logger)
     if order_keys:
         _verify_order_keys_deleted(order_keys)
 

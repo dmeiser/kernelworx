@@ -249,12 +249,19 @@ data "aws_iam_policy_document" "lambda_campaign_dynamodb" {
     effect = "Allow"
     actions = [
       "dynamodb:DeleteItem",
+      "dynamodb:BatchWriteItem",
       "dynamodb:TransactWriteItems",
     ]
-    resources = [
-      var.dynamodb_table_arns["orders"],
-      var.dynamodb_table_arns["order_fulfillments"],
+    resources = [var.dynamodb_table_arns["orders"]]
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:DeleteItem",
+      "dynamodb:TransactWriteItems",
     ]
+    resources = [var.dynamodb_table_arns["order_fulfillments"]]
   }
 
   # §7.2 (FUNC-2): claim deletionPending on the Campaign row and remove any
@@ -294,7 +301,7 @@ locals {
   profile_sharing_index_arns = [for arn in local.profile_sharing_table_arns : "${arn}/index/*"]
 
   profile_sharing_batch_write_table_arns = [
-    for k in ["shares", "invites", "campaigns"] : var.dynamodb_table_arns[k]
+    for k in ["shares", "invites", "campaigns", "orders"] : var.dynamodb_table_arns[k]
   ]
 }
 
