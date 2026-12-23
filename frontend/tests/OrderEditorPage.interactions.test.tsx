@@ -1858,6 +1858,93 @@ describe('OrderEditorPage - Edit Order', () => {
     expect(removeButtons[0]).toBeDisabled();
     expect(removeButtons[1]).not.toBeDisabled();
   }, 20000);
+
+  test('locks the product Select for a fulfilled line and leaves it enabled for an unfulfilled line', async () => {
+    const fulfilledOrder = {
+      getOrder: {
+        ...mockExistingOrder.getOrder,
+        lineItems: [
+          { __typename: 'LineItem', productId: 'PROD~A', productName: 'Caramel Corn', quantity: 5, pricePerUnit: 10, subtotal: 50, lineItemId: 'LINE#1', fulfilledQuantity: 2 },
+          { __typename: 'LineItem', productId: 'PROD~B', productName: 'Butter Popcorn', quantity: 3, pricePerUnit: 20, subtotal: 60, lineItemId: 'LINE#2', fulfilledQuantity: 0 },
+        ],
+        totalAmount: 110,
+      },
+    };
+    const mocks: MockedResponse[] = [
+      { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: mockCampaign } },
+      { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+      { request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockPaymentMethods } },
+      { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: { data: fulfilledOrder } },
+    ];
+    renderEditOrder(mocks);
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /edit order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    // The product Select (role=combobox) for the fulfilled line is locked;
+    // the unfulfilled line's Select stays enabled.
+    // The first combobox is the state Autocomplete; the product Selects follow.
+    const productSelects = screen.getAllByRole('combobox').slice(1);
+    expect(productSelects[0]).toBeDisabled();
+    expect(productSelects[1]).not.toBeDisabled();
+  }, 20000);
+
+  test('rejects a fulfilled line whose typed quantity falls below the fulfilled floor', async () => {
+    const fulfilledOrder = {
+      getOrder: {
+        ...mockExistingOrder.getOrder,
+        lineItems: [
+          { __typename: 'LineItem', productId: 'PROD~A', productName: 'Caramel Corn', quantity: 5, pricePerUnit: 10, subtotal: 50, lineItemId: 'LINE#1', fulfilledQuantity: 2 },
+        ],
+        totalAmount: 50,
+      },
+    };
+    let updateInput: Record<string, unknown> | undefined;
+    const updateMock: MockedResponse = {
+      request: {
+        query: UPDATE_ORDER,
+        variables: (vars: Record<string, unknown>) => {
+          updateInput = vars.input as Record<string, unknown>;
+          return true;
+        },
+      },
+      result: { data: { updateOrder: { ...fulfilledOrder.getOrder } } },
+    };
+    const mocks: MockedResponse[] = [
+      { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: mockCampaign } },
+      { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+      { request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockPaymentMethods } },
+      { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: { data: fulfilledOrder } },
+      updateMock,
+    ];
+    renderEditOrder(mocks);
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /edit order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    // Type a below-floor quantity (1 < fulfilledQuantity 2) into the only line,
+    // then submit. validateOrderForm filters it out, so the mutation never fires.
+    const quantityInput = screen.getAllByRole('spinbutton')[0];
+    fireEvent.change(quantityInput, { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: /update order/i }));
+
+    await waitFor(
+      () => {
+        expect(updateInput).toBeUndefined();
+      },
+      { timeout: 5000 },
+    );
+    // The form shows a validation error rather than submitting.
+    expect(screen.queryByText(/At least one product/i)).toBeInTheDocument();
+  }, 25000);
 });
 
 describe('OrderEditorPage - QR Code', () => {

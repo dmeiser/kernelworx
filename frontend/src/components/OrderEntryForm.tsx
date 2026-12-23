@@ -263,7 +263,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           disabled={loading}
           size="small"
           sx={{ width: 80 }}
-          inputProps={{ min: quantityFloor(item), max: 99999, step: 1 }}
+          inputProps={{ min: quantityFloor(item), max: 1_000_000, step: 1 }}
           data-testid={testIds.lineQuantity(index)}
         />
       </TableCell>

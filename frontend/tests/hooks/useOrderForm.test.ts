@@ -120,10 +120,10 @@ describe('useOrderForm', () => {
       expect(result.current.lineItems[0].quantity).toBe(1);
     });
 
-    test('updateLineItem clamps quantity to maximum 99999', () => {
+    test('updateLineItem preserves typed input without clamping (floor/ceiling enforced at validation)', () => {
       const { result } = renderHook(() => useOrderForm());
       act(() => result.current.updateLineItem(0, 'quantity', '100000'));
-      expect(result.current.lineItems[0].quantity).toBe(99999);
+      expect(result.current.lineItems[0].quantity).toBe(100000);
     });
 
     test('updateLineItem defaults quantity to 1 on non-numeric input', () => {

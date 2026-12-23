@@ -68,11 +68,10 @@ function updateQuantity(
     updatedItem.quantity = parseStrictQuantity(value);
     return;
   }
+  // Preserve the in-progress typed input; the fulfilled floor and the mutation
+  // ceiling (1,000,000) are enforced at validation, not rewritten per keystroke.
   const parsed = parseInt(value, 10) || 1;
-  // A fulfilled line cannot drop below its fulfilled count, so clamp typed
-  // input to the floor the updateOrder mutation enforces anyway.
-  const floor = Math.max(1, updatedItem.fulfilledQuantity ?? 0);
-  updatedItem.quantity = Math.min(Math.max(floor, parsed), 99999);
+  updatedItem.quantity = parsed;
 }
 
 function loadCustomerInfo(

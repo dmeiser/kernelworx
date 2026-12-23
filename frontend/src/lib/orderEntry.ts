@@ -45,7 +45,11 @@ export function validateOrderForm(customerName: string, lineItems: LineItemInput
   }
   /* v8 ignore stop */
 
-  const validLineItems = lineItems.filter((item) => item.productId && item.quantity > 0);
+  // Enforce the fulfilled floor and the mutation ceiling (1,000,000) at
+  // validation rather than rewriting each keystroke in onChange.
+  const validLineItems = lineItems.filter(
+    (item) => item.productId && item.quantity > 0 && item.quantity >= (item.fulfilledQuantity ?? 0) && item.quantity <= 1_000_000,
+  );
   if (validLineItems.length === 0) {
     return { isValid: false, error: 'At least one product is required', validLineItems: [] };
   }

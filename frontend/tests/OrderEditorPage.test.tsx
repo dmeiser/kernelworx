@@ -24,6 +24,7 @@ import {
   trimOrNull,
   buildAddressInput,
   resolveOrderEntryTestIds,
+  validateOrderForm,
 } from '../src/lib/orderEntry';
 import { LoadingState } from '../src/components/LoadingState';
 
@@ -390,5 +391,40 @@ describe('resolveOrderEntryTestIds', () => {
     expect(ids.lineProduct(0)).toBeUndefined();
     expect(ids.lineQuantity(0)).toBeUndefined();
     expect(ids.removeLine(0)).toBeUndefined();
+  });
+});
+
+describe('validateOrderForm', () => {
+  test('rejects a line whose quantity is below its fulfilledQuantity floor', () => {
+    // Only the below-floor line — no other valid line to carry the form.
+    const lineItems = [{ productId: 'PROD~A', quantity: 1, fulfilledQuantity: 2 }];
+    const result = validateOrderForm('Jane Smith', lineItems);
+    expect(result.isValid).toBe(false);
+    expect(result.error).toContain('At least one product');
+    expect(result.validLineItems).toHaveLength(0);
+  });
+
+  test('accepts a line whose quantity is at or above its fulfilledQuantity floor', () => {
+    const lineItems = [
+      { productId: 'PROD~A', quantity: 5, fulfilledQuantity: 2 },
+      { productId: 'PROD~B', quantity: 3 },
+    ];
+    const result = validateOrderForm('Jane Smith', lineItems);
+    expect(result.isValid).toBe(true);
+    expect(result.validLineItems).toHaveLength(2);
+  });
+
+  test('rejects a quantity above the mutation ceiling (1,000,000)', () => {
+    const lineItems = [{ productId: 'PROD~A', quantity: 1_500_000 }];
+    const result = validateOrderForm('Jane Smith', lineItems);
+    expect(result.isValid).toBe(false);
+    expect(result.validLineItems).toHaveLength(0);
+  });
+
+  test('accepts a quantity at the mutation ceiling (1,000,000)', () => {
+    const lineItems = [{ productId: 'PROD~A', quantity: 1_000_000 }];
+    const result = validateOrderForm('Jane Smith', lineItems);
+    expect(result.isValid).toBe(true);
+    expect(result.validLineItems).toHaveLength(1);
   });
 });
