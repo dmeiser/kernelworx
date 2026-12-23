@@ -366,6 +366,12 @@ describe('ShowSellOpportunitiesPage', () => {
     ]);
 
     expect(await screen.findByText('Show & Sell signups')).toBeInTheDocument();
+    expect(screen.getByText('Show & Sell shifts for your Scouts, and their current signups')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Your own Scouts and Scouts shared with you. Read-only shares can view shifts and signups, but cannot sign up, cancel signups, or download calendar invites.',
+      ),
+    ).toBeInTheDocument();
     const library = await screen.findByTestId(`opportunity-${SSE}`);
     await scoutViewReady(SSE);
     expect(within(library).getByTestId(`opportunity-location-${SSE}`)).toHaveTextContent('Library on Main');
@@ -373,10 +379,11 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(within(library).getByTestId('opportunity-address')).toHaveTextContent('200 Main St');
 
     expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('This slot is full');
-    expect(screen.getByTestId('slot-availability-SLOT#midday')).toHaveTextContent('1 place left');
-    expect(screen.getByTestId('slot-availability-SLOT#booth')).toHaveTextContent('2 places left');
+    expect(screen.getByTestId('slot-availability-SLOT#midday')).toHaveTextContent('1 spot left');
+    expect(screen.getByTestId('slot-availability-SLOT#booth')).toHaveTextContent('2 spots left');
     expect(screen.getByTestId('take-SLOT#first')).toBeDisabled();
     expect(screen.getByTestId('take-SLOT#midday')).toBeEnabled();
+    expect(screen.getByTestId('take-SLOT#midday')).toHaveTextContent('Sign up');
 
     const grove = screen.getByTestId('opportunity-SSE#grove');
     expect(within(grove).getByTestId('no-slots-offered')).toHaveTextContent(
@@ -385,7 +392,8 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(within(grove).queryByTestId('opportunity-we-owe')).not.toBeInTheDocument();
     expect(screen.getAllByTestId('opportunity-address')).toHaveLength(1);
 
-    expect(screen.getByTestId('commitment-panel')).toHaveTextContent('No Show & Sell places right now.');
+    expect(screen.getByTestId('commitment-panel')).toHaveTextContent('Your shifts');
+    expect(screen.getByTestId('commitment-panel')).toHaveTextContent('No Show & Sell shifts right now.');
   });
 
   it('SLOT-04 (SS-SM-06 step 5): Full Booth against Avery’s two existing places is refused with the collision named', async () => {
@@ -419,12 +427,13 @@ describe('ShowSellOpportunitiesPage', () => {
     await scoutViewReady(SSE);
     const booth = screen.getByTestId('slot-offer-SLOT#booth');
     expect(within(booth).getByTestId('slot-conflict-SLOT#booth')).toHaveTextContent(
-      'This overlaps a place you already hold (2 commitments), at this or another Show & Sell.',
+      'This overlaps a shift you are already signed up for (2 commitments), at this or another Show & Sell.',
     );
     const first = screen.getByTestId('slot-offer-SLOT#first');
     expect(within(first).getByTestId('slot-conflict-SLOT#first')).toHaveTextContent('1 commitment');
 
     expect(screen.getByTestId('give-SLOT#first')).toBeDisabled();
+    expect(screen.getByTestId('give-SLOT#first')).toHaveTextContent('Cancel signup');
 
     await user.click(screen.getByTestId('commitment-invite-SLOT#grove-am'));
     await waitFor(() => expect(download.anchors).toHaveLength(1));
@@ -494,8 +503,8 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await scoutViewReady(SSE);
     await user.click(await screen.findByTestId('give-SLOT#first'));
-    expect(await screen.findByText('You gave this place back. Anyone else may now take it.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('You gave this place back'));
+    expect(await screen.findByText('Signup cancelled.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('Signup cancelled'));
   });
 
   it('VER-01: a give-back the server refuses says why, keeps the place, and re-reads what it showed', async () => {
@@ -558,7 +567,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await user.click(await enabledTake('SLOT#first'));
     expect(
-      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+      await screen.findByText('You are signed up for this shift. Download the calendar invite if you want it on your calendar.'),
     ).toBeInTheDocument();
 
     await user.click(await screen.findByTestId('invite-new-SLOT#first'));
@@ -639,7 +648,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     const first = await screen.findByTestId('slot-offer-SLOT#first');
     await scoutViewReady(SSE);
-    expect(within(first).getByTestId('slot-availability-SLOT#first')).toHaveTextContent('You gave this place back');
+    expect(within(first).getByTestId('slot-availability-SLOT#first')).toHaveTextContent('Signup cancelled');
     expect(within(first).getByTestId('take-SLOT#first')).toBeDisabled();
 
     const library = screen.getByTestId(`opportunity-${SSE}`);
@@ -665,7 +674,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await user.click(await enabledTake('SLOT#first'));
     expect(
-      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+      await screen.findByText('You are signed up for this shift. Download the calendar invite if you want it on your calendar.'),
     ).toBeInTheDocument();
     await screen.findByTestId('invite-new-SLOT#first');
   });
@@ -718,7 +727,7 @@ describe('ShowSellOpportunitiesPage', () => {
     await user.click(option);
     await user.click(await enabledTake('SLOT#first'));
     expect(
-      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+      await screen.findByText('You are signed up for this shift. Download the calendar invite if you want it on your calendar.'),
     ).toBeInTheDocument();
     await screen.findByTestId('invite-new-SLOT#first');
   });
@@ -738,7 +747,7 @@ describe('ShowSellOpportunitiesPage', () => {
     ]);
 
     await user.click(await screen.findByTestId('invite-SLOT#first'));
-    expect(await screen.findByText('The server answered no calendar data for this place.')).toBeInTheDocument();
+    expect(await screen.findByText('The server answered no calendar data for this shift.')).toBeInTheDocument();
     expect(download.anchors).toHaveLength(0);
     vi.unstubAllGlobals();
   });
@@ -767,7 +776,7 @@ describe('ShowSellOpportunitiesPage', () => {
       opportunitiesQuery([]),
     ]);
 
-    await screen.findByText('Nothing is on offer here right now');
+    await screen.findByText('No Show & Sell shifts open right now');
     expect(screen.queryByTestId(`opportunity-${SSE}`)).toBeNull();
   });
 
@@ -823,7 +832,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await screen.findByTestId('slot-offer-SLOT#first');
     await scoutViewReady(SSE);
-    expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('1 place left');
+    expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('1 spot left');
     expect(await screen.findByTestId('take-SLOT#first')).toBeEnabled();
     expect(screen.queryByTestId('give-SLOT#first')).toBeNull();
 
@@ -833,8 +842,8 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(screen.queryByTestId('take-SLOT#first')).toBeNull();
 
     await user.click(screen.getByTestId('give-SLOT#first'));
-    expect(await screen.findByText('You gave this place back. Anyone else may now take it.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('You gave this place back'));
+    expect(await screen.findByText('Signup cancelled.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('Signup cancelled'));
   });
 
   it('§3.5.3: a Scout the campaign cannot be offered to gets a closed row, not another Scout’s actions', async () => {
@@ -861,7 +870,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await user.click(await findOption('profile-picker', 'Sibling Scout', user));
     expect(await screen.findByTestId(`scout-view-refused-${SSE}`)).toHaveTextContent(
-      'This Scout cannot be offered this Show & Sell, so no places are shown for it.',
+      'This Scout cannot sign up for this Show & Sell, so signup actions are unavailable.',
     );
     expect(screen.queryByTestId('take-SLOT#first')).toBeNull();
     expect(screen.queryByTestId('give-SLOT#first')).toBeNull();
@@ -892,7 +901,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     const first = await screen.findByTestId('slot-offer-SLOT#first');
     await scoutViewReady(SSE);
-    expect(within(first).getByTestId('slot-availability-SLOT#first')).toHaveTextContent('1 place left');
+    expect(within(first).getByTestId('slot-availability-SLOT#first')).toHaveTextContent('1 spot left');
     expect(await within(first).findByTestId('take-SLOT#first')).toBeEnabled();
     expect(screen.queryByTestId('give-SLOT#first')).toBeNull();
     expect(screen.queryByTestId('invite-new-SLOT#first')).toBeNull();
@@ -957,7 +966,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await scoutViewReady(SSE);
     const take = await enabledTake('SLOT#booth');
-    expect(screen.getByTestId('slot-conflict-SLOT#booth')).toHaveTextContent('This overlaps a place you already hold (1 commitment)');
+    expect(screen.getByTestId('slot-conflict-SLOT#booth')).toHaveTextContent('This overlaps a shift you are already signed up for (1 commitment)');
 
     await user.click(take);
 
@@ -1044,7 +1053,7 @@ describe('ShowSellOpportunitiesPage', () => {
     await scoutViewReady(SSE_GROVE);
     await user.click(await enabledTake('SLOT#grove-1'));
     expect(
-      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+      await screen.findByText('You are signed up for this shift. Download the calendar invite if you want it on your calendar.'),
     ).toBeInTheDocument();
   });
 
@@ -1130,7 +1139,7 @@ describe('ShowSellOpportunitiesPage', () => {
     await scoutViewReady(SSE);
     await user.click(await enabledTake('SLOT#first'));
     expect(
-      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+      await screen.findByText('You are signed up for this shift. Download the calendar invite if you want it on your calendar.'),
     ).toBeInTheDocument();
     expect(screen.queryByTestId('not-on-roster')).not.toBeInTheDocument();
   });
@@ -1318,7 +1327,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await user.click(await enabledTake('SLOT#first'));
     expect(
-      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+      await screen.findByText('You are signed up for this shift. Download the calendar invite if you want it on your calendar.'),
     ).toBeInTheDocument();
     await waitFor(() => expect(libraryCalls).toBe(2));
     await waitFor(() => expect(screen.getByTestId('give-SLOT#first')).toBeEnabled());
@@ -1392,9 +1401,9 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(libraryCalls).toBe(1);
 
     await user.click(await screen.findByTestId('give-SLOT#first'));
-    expect(await screen.findByText('You gave this place back. Anyone else may now take it.')).toBeInTheDocument();
+    expect(await screen.findByText('Signup cancelled.')).toBeInTheDocument();
     await waitFor(() => expect(libraryCalls).toBe(2));
-    await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('You gave this place back'));
+    await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('Signup cancelled'));
     expect(groveCalls).toBe(1);
   });
 

@@ -534,19 +534,19 @@ export function slotAvailabilityLabel(
 ): string {
   const place = participantPlaceLabel(signup);
   if (place !== null) return place;
-  if (!acceptsSignups(status)) return 'This event is no longer taking places';
+  if (!acceptsSignups(status)) return 'This event is no longer accepting signups';
   return placesLabel(openPlaces(slot));
 }
 
 function participantPlaceLabel(signup?: GqlParticipantSignupFieldsFragment): string | null {
   if (signup?.status === 'ACTIVE') return 'You are signed up for this slot';
-  if (signup?.status === 'CANCELLED') return 'You gave this place back';
+  if (signup?.status === 'CANCELLED') return 'Signup cancelled';
   return null;
 }
 
 function placesLabel(open: number): string {
   if (open === 0) return 'This slot is full';
-  return `${open} ${open === 1 ? 'place' : 'places'} left`;
+  return `${open} ${open === 1 ? 'spot' : 'spots'} left`;
 }
 
 export function intervalsOverlap(

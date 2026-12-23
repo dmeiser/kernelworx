@@ -126,12 +126,12 @@ export const SlotBoard: React.FC<{
   return (
     <Box sx={{ pt: 2 }}>
       <Alert severity="info" sx={{ mb: 2 }} data-testid="slot-note">
-        A slot is any length of time inside the event, with its own capacity. Scouts may hold places in more than one
+        A slot is any length of time inside the event, with its own capacity. Scouts may sign up for more than one
         slot as long as the times do not overlap — at this event or any other Show &amp; Sell.
       </Alert>
       {editable ? null : (
         <Alert severity="warning" sx={{ mb: 2 }} data-testid="slot-locked-note">
-          The slot board closes when the event starts. Scouts already signed up keep their places; correct their records
+          The slot board closes when the event starts. Scouts already signed up keep their spots; correct their records
           on the signup board instead.
         </Alert>
       )}
@@ -194,7 +194,7 @@ const SlotTable: React.FC<{
           <TableCell>When</TableCell>
           <TableCell>Length</TableCell>
           <TableCell>Capacity</TableCell>
-          <TableCell>Scouts holding a place</TableCell>
+          <TableCell>Scouts signed up</TableCell>
           <TableCell aria-label="Actions" />
         </TableRow>
       </TableHead>
@@ -385,7 +385,7 @@ const SlotFormFields: React.FC<{
           label="Max Scouts"
           value={draft.capacity}
           onChange={(input) => onChange({ capacity: input.target.value })}
-          helperText="Between 1 and 100. A capacity cannot go below the places the slot already holds."
+          helperText="Between 1 and 100. Capacity cannot go below the number of Scouts already signed up."
           inputMode="numeric"
           disabled={loading}
           inputProps={{ 'data-testid': 'slot-capacity-input' }}
