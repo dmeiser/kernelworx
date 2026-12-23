@@ -279,6 +279,18 @@ describe('accessible layout', () => {
     expect(printed.frames[0].getAttribute('aria-hidden')).toBe('true');
     expect(printed.frames[0].getAttribute('title')).toBe('Print document');
   });
+
+  it('sandboxes the print frame without allow-scripts or allow-forms', async () => {
+    const printed = await framesFor(() => printDocument(salesSheet()));
+    expect(printed.frames[0].getAttribute('sandbox')).toBe('allow-same-origin allow-modals');
+  });
+
+  it('sets a standalone CSP allowing only inline styles and data: images on event print sheets', () => {
+    for (const html of [salesSheet(), paymentSheet()]) {
+      const meta = parse(html).querySelector('head meta[http-equiv="Content-Security-Policy"]');
+      expect(meta?.getAttribute('content')).toBe("default-src 'none'; img-src data:; style-src 'unsafe-inline'");
+    }
+  });
 });
 
 describe('native print', () => {
