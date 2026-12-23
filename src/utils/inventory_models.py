@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, cast
 
 from .dynamodb import tables
+from .ids import ensure_campaign_id, ensure_profile_id
 from .mutations import put_new_item_action, wire_key, wire_value
 from .pagination import _call_with_retry, query_all_items, query_all_items_iter
 from .unit_models import (
@@ -367,7 +368,7 @@ def allocation_sk(product_id: str, show_and_sell_id: str) -> str:
 
 def custody_sk(product_id: str, profile_id: str) -> str:
     product = normalize_inventory_id(product_id, "productId")
-    profile = normalize_inventory_id(profile_id, "profileId")
+    profile = str(ensure_profile_id(normalize_inventory_id(profile_id, "profileId")))
     return f"{PRODUCT_SK_PREFIX}#{product}#{CUSTODY_SK_MARKER}#{profile}"
 
 
@@ -614,14 +615,20 @@ def build_scout_custody_balance_item(
     now_iso: Any,
     version: Any = 1,
 ) -> Dict[str, Any]:
+    profile = str(ensure_profile_id(normalize_inventory_id(profile_id, "profileId")))
+    campaign = normalize_inventory_id(
+        ensure_campaign_id(normalize_inventory_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH)),
+        "campaignId",
+        MAX_CAMPAIGN_ID_LENGTH,
+    )
     item: Dict[str, Any] = {
         "pk": inventory_pk(str(unit_campaign_id)),
-        "sk": custody_sk(str(product_id), str(profile_id)),
+        "sk": custody_sk(str(product_id), profile),
         ENTITY_TYPE_ATTRIBUTE: CUSTODY_ENTITY_TYPE,
         UNIT_CAMPAIGN_ID_ATTRIBUTE: normalize_inventory_id(unit_campaign_id, "unitCampaignId"),
         PRODUCT_ID_ATTRIBUTE: normalize_inventory_id(product_id, "productId"),
-        PROFILE_ID_ATTRIBUTE: normalize_inventory_id(profile_id, "profileId"),
-        CAMPAIGN_ID_ATTRIBUTE: normalize_inventory_id(campaign_id, "campaignId", MAX_CAMPAIGN_ID_LENGTH),
+        PROFILE_ID_ATTRIBUTE: profile,
+        CAMPAIGN_ID_ATTRIBUTE: campaign,
         WITH_SCOUT_QTY: normalize_quantity(with_scout_qty, WITH_SCOUT_QTY),
         VERSION_ATTRIBUTE: normalize_quantity(version, VERSION_ATTRIBUTE, minimum=1),
         CREATED_AT_ATTRIBUTE: normalize_moment(now_iso, CREATED_AT_ATTRIBUTE),
@@ -824,7 +831,7 @@ def _custody_by_profile_index(unit_campaign_id: str, profile_id: str) -> List[Di
                     "#entityType": ENTITY_TYPE_ATTRIBUTE,
                 },
                 "ExpressionAttributeValues": {
-                    ":profileId": normalize_inventory_id(profile_id, PROFILE_ID_ATTRIBUTE),
+                    ":profileId": str(ensure_profile_id(normalize_inventory_id(profile_id, PROFILE_ID_ATTRIBUTE))),
                     ":unitCampaignId": normalize_inventory_id(unit_campaign_id, UNIT_CAMPAIGN_ID_ATTRIBUTE),
                     ":custodyType": CUSTODY_ENTITY_TYPE,
                 },
@@ -862,7 +869,7 @@ def campaign_custody_rows(
         key_condition = "#pk = :pk"
     if profile_id is not None:
         names["#profileId"] = PROFILE_ID_ATTRIBUTE
-        values[":profileId"] = profile_id
+        values[":profileId"] = str(ensure_profile_id(profile_id))
         filters.append("#profileId = :profileId")
     return list(
         query_all_items(
@@ -890,7 +897,7 @@ def scout_custody_scopes(profile_id: str) -> List[Dict[str, Any]]:
                     "#entity_type": ENTITY_TYPE_ATTRIBUTE,
                 },
                 "ExpressionAttributeValues": {
-                    ":profile_id": normalize_inventory_id(profile_id, PROFILE_ID_ATTRIBUTE),
+                    ":profile_id": str(ensure_profile_id(normalize_inventory_id(profile_id, PROFILE_ID_ATTRIBUTE))),
                     ":custody_type": CUSTODY_ENTITY_TYPE,
                 },
                 "FilterExpression": "#entity_type = :custody_type",
@@ -1001,7 +1008,7 @@ def _append_movement_filter(
         filters.append("#showAndSellId = :showAndSellId")
     if profile_id is not None:
         names["#profileId"] = PROFILE_ID_ATTRIBUTE
-        values[":profileId"] = profile_id
+        values[":profileId"] = str(ensure_profile_id(profile_id))
         filters.append("#profileId = :profileId")
     if start_at is not None:
         names["#occurredAt"] = OCCURRED_AT_ATTRIBUTE
@@ -1170,7 +1177,7 @@ def _profile_movements_query(
 ) -> tuple[Dict[str, Any], bool]:
     names["#profileId"] = PROFILE_ID_ATTRIBUTE
     names["#unitCampaignId"] = UNIT_CAMPAIGN_ID_ATTRIBUTE
-    values[":profileId"] = profile_id
+    values[":profileId"] = str(ensure_profile_id(profile_id))
     values[":unitCampaignId"] = unit_campaign_id
     _append_movement_filter(names, values, filters, **kw)
     return (

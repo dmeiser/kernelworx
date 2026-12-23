@@ -31,6 +31,7 @@ if TYPE_CHECKING:  # pragma: no cover
         _page_argument,
         _query_argument,
         check_profile_access,
+        ensure_profile_id,
         get_logger,
         inventory_models,
         paginate_page,
@@ -73,6 +74,7 @@ else:  # pragma: no cover
             _page_argument,
             _query_argument,
             check_profile_access,
+            ensure_profile_id,
             get_logger,
             inventory_models,
             paginate_page,
@@ -114,6 +116,7 @@ else:  # pragma: no cover
             _page_argument,
             _query_argument,
             check_profile_access,
+            ensure_profile_id,
             get_logger,
             inventory_models,
             paginate_page,
@@ -161,7 +164,9 @@ SIGNUP_CALENDAR_FIELD = "showAndSellSignupCalendarData"
 
 
 def _my_scout_custody(event: Dict[str, Any], caller_id: str) -> List[Dict[str, Any]]:
-    profile_id = inventory_models.normalize_inventory_id(_query_argument(event, "profileId"), "profileId")
+    profile_id = str(
+        ensure_profile_id(inventory_models.normalize_inventory_id(_query_argument(event, "profileId"), "profileId"))
+    )
     campaign: Dict[str, Any] = dict(
         unit_campaign_models.load_unit_campaign_or_not_found(_query_argument(event, "unitCampaignId"))
     )
@@ -183,7 +188,9 @@ def _my_scout_custody(event: Dict[str, Any], caller_id: str) -> List[Dict[str, A
 
 
 def _my_scout_custody_scopes(event: Dict[str, Any], caller_id: str) -> List[Dict[str, Any]]:
-    profile_id = inventory_models.normalize_inventory_id(_query_argument(event, "profileId"), "profileId")
+    profile_id = str(
+        ensure_profile_id(inventory_models.normalize_inventory_id(_query_argument(event, "profileId"), "profileId"))
+    )
     try:
         require_profile_access(caller_id, profile_id, "READ")
     except AppError as refused:
@@ -234,7 +241,7 @@ def _unit_campaign_opportunities(event: Dict[str, Any], caller_id: str) -> Dict[
 
 def _show_and_sell_opportunity(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     event_row = show_and_sell_models.load_show_and_sell_or_not_found(_query_argument(event, SHOW_AND_SELL_ID_ARGUMENT))
-    profile_id = _query_argument(event, "profileId")
+    profile_id = str(ensure_profile_id(_query_argument(event, "profileId")))
     unit_campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
 
     membership = unit_campaign_models.read_membership(unit_campaign_id, profile_id)
@@ -314,8 +321,12 @@ def _scout_campaign_pending_allocations(event: Dict[str, Any], caller_id: str) -
 
 
 def _my_scout_commitments(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    profile_id = show_and_sell_models.normalize_event_id(
-        _query_argument(event, "profileId"), show_and_sell_models.PROFILE_ID_ATTRIBUTE
+    profile_id = str(
+        ensure_profile_id(
+            show_and_sell_models.normalize_event_id(
+                _query_argument(event, "profileId"), show_and_sell_models.PROFILE_ID_ATTRIBUTE
+            )
+        )
     )
     unit_id = _optional_argument(event, "unitId")
     campaign_ids = _commitment_read_scope(caller_id, profile_id, unit_id)
@@ -336,8 +347,12 @@ def _show_and_sell_signup_calendar_data(event: Dict[str, Any], caller_id: str) -
     log = get_logger(__name__)
     event_id = _query_argument(event, SHOW_AND_SELL_ID_ARGUMENT)
     slot_id = show_and_sell_models.normalize_slot_id(_query_argument(event, "slotId"))
-    profile_id = show_and_sell_models.normalize_event_id(
-        _query_argument(event, "profileId"), show_and_sell_models.PROFILE_ID_ATTRIBUTE
+    profile_id = str(
+        ensure_profile_id(
+            show_and_sell_models.normalize_event_id(
+                _query_argument(event, "profileId"), show_and_sell_models.PROFILE_ID_ATTRIBUTE
+            )
+        )
     )
     if not caller_id:
         raise AppError(ErrorCode.UNAUTHORIZED, "A signed-in account is required")

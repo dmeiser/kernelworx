@@ -63,6 +63,7 @@ def list_unit_grants(unit_id: str) -> List[Dict[str, Any]]:
 
 
 def list_unit_ids_for_account(account_id: str) -> List[str]:
+    account_id = account_id.removeprefix("ACCOUNT#")
     items = query_all_items(
         tables.units,
         {

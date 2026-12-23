@@ -28,6 +28,7 @@ import {
 } from '../lib/showSell';
 import { isForbiddenError } from '../lib/api-utils';
 import { buildInvite, downloadInvite, inviteFileName } from '../lib/reportIcs';
+import { ensureProfileId } from '../lib/ids';
 import { tokenConnectionFetcher } from '../lib/tokenConnection';
 import { loadReportDataset } from '../lib/reportLoader';
 import {
@@ -79,8 +80,10 @@ function describeOpportunityFailure(error: unknown, fallback: string): string {
 }
 
 function matchedOption(options: readonly Profile[], requested: string | null): string | null {
-  if (!requested) return null;
-  return options.some((option) => option.profileId === requested) ? requested : null;
+  const trimmed = requested?.trim();
+  if (!trimmed) return null;
+  const normalized = ensureProfileId(trimmed);
+  return options.find((option) => ensureProfileId(option.profileId) === normalized)?.profileId ?? null;
 }
 
 function chosenOf(options: readonly Profile[], requested: string | null): string {

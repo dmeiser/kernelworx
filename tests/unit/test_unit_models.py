@@ -86,6 +86,7 @@ def test_key_layout_matches_the_documented_shapes() -> None:
     assert unit_pk(PACK_ID) == f"UNIT#{PACK_ID}"
     assert unit_metadata_key(PACK_ID) == {"pk": f"UNIT#{PACK_ID}", "sk": "METADATA"}
     assert grant_key(PACK_ID, AVERY) == {"pk": f"UNIT#{PACK_ID}", "sk": f"GRANT#{AVERY}"}
+    assert grant_key(PACK_ID, f"ACCOUNT#{AVERY}") == {"pk": f"UNIT#{PACK_ID}", "sk": f"GRANT#{AVERY}"}
     assert invite_pk(CODE_ACTIVE) == f"INVITE#{CODE_ACTIVE}"
 
 
@@ -472,5 +473,18 @@ def test_invite_slot_index_rejects_out_of_range_values(slot_index: Any) -> None:
             created_by_account_id=AVERY,
             created_at=CREATED_AT,
             slot_index=slot_index,
+        )
+    assert excinfo.value.error_code == ErrorCode.INVALID_INPUT
+
+
+def test_build_grant_item_normalizes_account_prefix_into_account_attribute() -> None:
+    item = build_grant_item(
+        unit_id=PACK_ID, account_id=f"ACCOUNT#{AVERY}", created_by_account_id=AVERY, now_iso=CREATED_AT.isoformat()
+    )
+    assert item["accountId"] == AVERY
+    assert item["sk"] == f"GRANT#{AVERY}"
+    with pytest.raises(AppError) as excinfo:
+        build_grant_item(
+            unit_id=PACK_ID, account_id="ACCOUNT#", created_by_account_id=AVERY, now_iso=CREATED_AT.isoformat()
         )
     assert excinfo.value.error_code == ErrorCode.INVALID_INPUT

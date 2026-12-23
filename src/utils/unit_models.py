@@ -55,7 +55,7 @@ def unit_metadata_key(unit_id: str) -> Dict[str, str]:
 
 
 def grant_sk(account_id: str) -> str:
-    return f"{GRANT_SK_PREFIX}#{account_id}"
+    return f"{GRANT_SK_PREFIX}#{account_id.removeprefix('ACCOUNT#')}"
 
 
 def grant_key(unit_id: str, account_id: str) -> Dict[str, str]:
@@ -213,7 +213,9 @@ def build_unit_item(
 
 def build_grant_item(*, unit_id: Any, account_id: Any, created_by_account_id: Any, now_iso: Any) -> Dict[str, Any]:
     identity = normalize_required_text(unit_id, "unitId", MAX_ID_LENGTH)
-    holder = normalize_required_text(account_id, "accountId", MAX_ID_LENGTH)
+    holder = normalize_required_text(account_id, "accountId", MAX_ID_LENGTH).removeprefix("ACCOUNT#").strip()
+    if not holder:
+        raise invalid_input("accountId", "is required")
     return {
         "pk": unit_pk(identity),
         "sk": grant_sk(holder),

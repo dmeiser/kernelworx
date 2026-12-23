@@ -47,6 +47,7 @@ import { useReportScreen } from '../hooks/useReportScreen';
 import { ReportScreenView, type ReportScreenSection } from '../components/ReportScreenView';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { getErrorMessage } from '../lib/api-utils';
+import { ensureProfileId } from '../lib/ids';
 import { scoutReportPath, scoutSignupsPath } from '../lib/units';
 import type {
   GqlListMyProfilesQuery,
@@ -63,7 +64,7 @@ import type {
 export const ScoutReportPage: React.FC = () => {
   const params = useParams<{ unitCampaignId: string; profileId: string }>();
   const unitCampaignId = params.unitCampaignId || null;
-  const profileId = params.profileId || null;
+  const profileId = ensureProfileId(params.profileId?.trim() || null);
   return <ScoutScopeGate unitCampaignId={unitCampaignId} profileId={profileId} />;
 };
 

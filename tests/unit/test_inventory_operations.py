@@ -1746,3 +1746,27 @@ def test_replayed_inventory_execute_returns_committed_result(
     assert _ok(_receipt(quantity=1, key="inv-r-replay")) == sentinel
     assert _ok(_issue(quantity=1, key="inv-i-replay")) == sentinel
     assert _ok(_return(key="inv-t-replay")) == sentinel
+
+
+def test_movement_filters_match_bare_and_prefixed_profile_ids(world: Dict[str, Any], inventory_table: Any) -> None:
+    _seed_movements(inventory_table)
+    bare = PROFILE.removeprefix("PROFILE#")
+    expected = _ok(_movements(profileId=PROFILE))["items"]
+    assert expected
+    assert _ok(_movements(profileId=bare))["items"] == expected
+    assert (
+        _ok(_movements(productId=OTHER_CATALOG_PRODUCT, profileId=bare))["items"]
+        == _ok(_movements(productId=OTHER_CATALOG_PRODUCT, profileId=PROFILE))["items"]
+    )
+
+
+def test_scout_custody_balances_match_bare_profile_id_with_and_without_product(
+    world: Dict[str, Any], inventory_table: Any
+) -> None:
+    row = _seed_custody(inventory_table, with_scout_qty=5)
+    bare = DEVON_PROFILE.removeprefix("PROFILE#")
+    answer = _ok(_custody_reads(profileId=bare))
+    assert answer["totalWithScoutQty"] == 5
+    assert [item["profileId"] for item in answer["items"]] == [row["profileId"]]
+    scoped = _ok(_custody_reads(profileId=bare, productId=PRODUCT))
+    assert scoped["totalWithScoutQty"] == 5

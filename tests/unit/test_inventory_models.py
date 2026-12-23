@@ -943,3 +943,46 @@ def test_a_campaign_custody_read_sees_only_custody_rows_and_the_filter_it_asked_
     assert inv.campaign_custody_rows(CAMPAIGN, profile_id=SCOUT, product_id=SIBLING)[0]["withScoutQty"] == 2
     assert inv.campaign_custody_rows(CAMPAIGN, profile_id="PROFILE#prof-nobody") == []
     assert inv.campaign_custody_rows("uc-nothing-here") == []
+
+
+def test_custody_keys_and_builders_normalize_bare_profile_and_campaign_ids(inventory_table: Any) -> None:
+    bare_scout = SCOUT.removeprefix("PROFILE#")
+    assert inv.custody_sk(PRODUCT, bare_scout) == inv.custody_sk(PRODUCT, SCOUT)
+    assert inv.custody_key(CAMPAIGN, PRODUCT, bare_scout) == inv.custody_key(CAMPAIGN, PRODUCT, SCOUT)
+
+    item = inv.build_scout_custody_balance_item(
+        unit_campaign_id=CAMPAIGN,
+        product_id=PRODUCT,
+        profile_id=bare_scout,
+        campaign_id="devon-fixture",
+        with_scout_qty=2,
+        now_iso=NOW,
+    )
+    assert item["sk"] == inv.custody_sk(PRODUCT, SCOUT)
+    assert item["profileId"] == SCOUT
+    assert item["campaignId"] == "CAMPAIGN#devon-fixture"
+    _put(inventory_table, item)
+    assert inv.read_scout_custody(CAMPAIGN, PRODUCT, bare_scout) is not None
+
+
+def test_custody_and_movement_query_helpers_accept_bare_profile_ids(inventory_table: Any) -> None:
+    bare = SCOUT.removeprefix("PROFILE#")
+    for product, qty in ((PRODUCT, 4), (SIBLING, 2)):
+        _put(
+            inventory_table,
+            inv.build_scout_custody_balance_item(
+                unit_campaign_id=CAMPAIGN,
+                product_id=product,
+                profile_id=bare,
+                campaign_id="devon-fixture",
+                with_scout_qty=qty,
+                now_iso=NOW,
+            ),
+        )
+    _put(inventory_table, _movement(inv.SCOUT_ISSUE, kernel_physical_delta=-4, with_scout_delta=4, profile_id=SCOUT))
+
+    assert len(inv.campaign_custody_rows(CAMPAIGN, profile_id=bare)) == 2
+    assert len(inv.campaign_custody_rows(CAMPAIGN, profile_id=bare, consistent=False)) == 2
+    assert inv.scout_custody_scopes(bare) == inv.scout_custody_scopes(SCOUT)
+    assert len(inv.list_inventory_movements_page(CAMPAIGN, profile_id=bare, limit=10)[0]) == 1
+    assert len(inv.list_inventory_movements_page(CAMPAIGN, profile_id=bare, product_id=PRODUCT, limit=10)[0]) == 1

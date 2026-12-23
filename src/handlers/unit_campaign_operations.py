@@ -26,6 +26,7 @@ if TYPE_CHECKING:  # pragma: no cover
         _require_unit_admin_or_not_found,
         _resource_id,
         batch_check_profile_access,
+        ensure_campaign_id,
         ensure_catalog_id,
         get_logger,
         inventory_models,
@@ -65,6 +66,7 @@ else:  # pragma: no cover
             _require_unit_admin_or_not_found,
             _resource_id,
             batch_check_profile_access,
+            ensure_campaign_id,
             ensure_catalog_id,
             get_logger,
             inventory_models,
@@ -103,6 +105,7 @@ else:  # pragma: no cover
             _require_unit_admin_or_not_found,
             _resource_id,
             batch_check_profile_access,
+            ensure_campaign_id,
             ensure_catalog_id,
             get_logger,
             inventory_models,
@@ -233,7 +236,7 @@ def _create_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     key = _idempotency_key(payload)
     fingerprint = _fingerprint(payload)
     unit_id = _resource_id(payload, "unitId")
-    catalog_id = _resource_id(payload, "catalogId")
+    catalog_id = str(ensure_catalog_id(_resource_id(payload, "catalogId")))
     runner = IdempotentMutationRunner()
 
     keys = _campaign_marker(
@@ -562,7 +565,7 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     key = _idempotency_key(payload)
     fingerprint = _fingerprint(payload)
     join_code = unit_campaign_models.normalize_join_code(_resource_id(payload, "joinCode"))
-    campaign_id = _resource_id(payload, "campaignId")
+    campaign_id = str(ensure_campaign_id(_resource_id(payload, "campaignId")))
     runner = IdempotentMutationRunner()
 
     keys = _campaign_marker(
@@ -638,7 +641,7 @@ def _remove_membership(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     key = _idempotency_key(payload)
     fingerprint = _fingerprint(payload)
     unit_campaign_id = _resource_id(payload, "unitCampaignId")
-    campaign_id = _resource_id(payload, "campaignId")
+    campaign_id = str(ensure_campaign_id(_resource_id(payload, "campaignId")))
     membership_version = _positive_int(payload, "expectedMembershipVersion")
     guard_version = _positive_int(payload, "expectedGuardVersion")
     runner = IdempotentMutationRunner()
@@ -787,7 +790,13 @@ def _scout_campaign_read_scope(
     allow_campaign_owner: bool = False,
 ) -> Tuple[str, Optional[str], Optional[set[str]]]:
     campaign_id = inventory_models.normalize_inventory_id(
-        _query_argument(event, "campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+        ensure_campaign_id(
+            inventory_models.normalize_inventory_id(
+                _query_argument(event, "campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+            )
+        ),
+        "campaignId",
+        unit_models.MAX_CAMPAIGN_ID_LENGTH,
     )
     raw_unit_campaign = _optional_argument(event, "unitCampaignId")
     unit_campaign_id = (
@@ -838,10 +847,11 @@ def _campaign_roster_access(
 
 
 def _scout_campaign_owner_profile_ids(campaign_id: str) -> List[str]:
+    canonical_campaign_id = str(ensure_campaign_id(campaign_id))
     response = tables.campaigns.query(
         IndexName="campaignId-index",
         KeyConditionExpression="campaignId = :campaignId",
-        ExpressionAttributeValues={":campaignId": campaign_id},
+        ExpressionAttributeValues={":campaignId": canonical_campaign_id},
         Limit=1,
     )
     items = response.get("Items", [])

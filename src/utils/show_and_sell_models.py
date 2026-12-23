@@ -8,7 +8,7 @@ from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Se
 from . import inventory_models
 from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
-from .ids import ensure_profile_id
+from .ids import ensure_campaign_id, ensure_profile_id
 from .inventory_models import (
     ALLOCATED_QTY,
     ALLOCATION_CANCELLED,
@@ -396,7 +396,7 @@ def slot_key(show_and_sell_id: str, slot_id: str) -> Dict[str, str]:
 
 
 def signup_sk(slot_id: str, profile_id: str) -> str:
-    return f"{SIGNUP_SK_PREFIX}#{slot_id}#{profile_id}"
+    return f"{SIGNUP_SK_PREFIX}#{slot_id}#{ensure_profile_id(profile_id)}"
 
 
 def build_show_and_sell_item(
@@ -1351,18 +1351,24 @@ def build_show_and_sell_signup_item(
 ) -> Dict[str, Any]:
     event_id = normalize_event_id(event.get(SHOW_AND_SELL_ID_ATTRIBUTE))
     sid = normalize_slot_id(slot_id)
+    profile = str(ensure_profile_id(normalize_event_id(profile_id, PROFILE_ID_ATTRIBUTE)))
+    campaign = normalize_event_id(
+        ensure_campaign_id(normalize_event_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH)),
+        CAMPAIGN_ID_ATTRIBUTE,
+        MAX_CAMPAIGN_ID_LENGTH,
+    )
     stamp = normalize_moment(now_iso, UPDATED_AT_ATTRIBUTE)
     item: Dict[str, Any] = {
         "pk": show_and_sell_pk(event_id),
-        "sk": signup_sk(sid, normalize_event_id(profile_id, PROFILE_ID_ATTRIBUTE)),
+        "sk": signup_sk(sid, profile),
         "entityType": ENTITY_TYPE_SIGNUP,
         SHOW_AND_SELL_ID_ATTRIBUTE: event_id,
         SLOT_ID_ATTRIBUTE: sid,
-        PROFILE_ID_ATTRIBUTE: normalize_event_id(profile_id, PROFILE_ID_ATTRIBUTE),
+        PROFILE_ID_ATTRIBUTE: profile,
         UNIT_CAMPAIGN_ID_ATTRIBUTE: normalize_event_id(
             event.get(UNIT_CAMPAIGN_ID_ATTRIBUTE), UNIT_CAMPAIGN_ID_ATTRIBUTE
         ),
-        CAMPAIGN_ID_ATTRIBUTE: normalize_event_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH),
+        CAMPAIGN_ID_ATTRIBUTE: campaign,
         STATUS_ATTRIBUTE: normalize_signup_status(status),
         ACTUAL_MINUTES_ATTRIBUTE: normalize_actual_minutes(actual_minutes),
         SIGNED_UP_BY_ATTRIBUTE: normalize_event_id(signed_up_by_account_id, SIGNED_UP_BY_ATTRIBUTE),
@@ -1413,7 +1419,7 @@ def build_scout_commitment_item(
     start, end = normalize_interval(start_at, end_at)
     stamp = normalize_moment(now_iso, UPDATED_AT_ATTRIBUTE)
     sid = normalize_slot_id(slot_id)
-    profile = normalize_event_id(profile_id, PROFILE_ID_ATTRIBUTE)
+    profile = str(ensure_profile_id(normalize_event_id(profile_id, PROFILE_ID_ATTRIBUTE)))
     item: Dict[str, Any] = {
         "pk": commitment_pk(profile),
         "sk": commitment_sk(start, normalize_event_id(unit_campaign_id, UNIT_CAMPAIGN_ID_ATTRIBUTE), sid),
