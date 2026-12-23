@@ -316,7 +316,9 @@ describe('a walk that stopped short of the end never writes (§7.5.2)', () => {
   it('a page that promises more rows and names no cursor is a failure, not a dataset', async () => {
     render(<Harness client={truncatingClient([balanceRow(3)])} />);
     const shown = await phaseShown();
-    expect(shown, 'the screen refuses rather than reporting a prefix').toMatch(/more rows exist/i);
+    expect(shown, 'the screen refuses rather than reporting a prefix').toMatch(
+      /could not be loaded in full because the next page was missing/i,
+    );
     await expectShutAndSilent();
     expect(screen.queryByTestId('inventory-table'), 'no table over a prefix').toBeNull();
   });
