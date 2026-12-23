@@ -10,12 +10,20 @@ export interface ConnectionLike<T> {
 }
 
 interface RestState<T> {
+  source: ConnectionLike<T> | undefined;
   items: T[];
   loading: boolean;
   failed: boolean;
 }
 
-const noRest = <T>(): RestState<T> => ({ items: [], loading: false, failed: false });
+const EMPTY_ITEMS: readonly never[] = [];
+
+const noRest = <T>(source?: ConnectionLike<T>): RestState<T> => ({
+  source,
+  items: [],
+  loading: false,
+  failed: false,
+});
 
 function continuationOf<T>(firstPage: ConnectionLike<T> | undefined): { cursor: string | null; more: boolean } {
   const info = firstPage?.pageInfo;
@@ -57,21 +65,21 @@ export function useCompleteConnection<T>(
 
   useEffect(() => {
     if (!more) {
-      setRest(noRest());
+      setRest(noRest(firstPage));
       return;
     }
     if (!cursor) {
-      setRest({ items: [], loading: false, failed: true });
+      setRest({ source: firstPage, items: [], loading: false, failed: true });
       return;
     }
     const controller = new AbortController();
-    setRest({ items: [], loading: true, failed: false });
+    setRest({ source: firstPage, items: [], loading: true, failed: false });
     void drainConnection<T>(client, readRef.current, cursor, controller.signal)
       .then((items) => {
-        if (!controller.signal.aborted) setRest({ items, loading: false, failed: false });
+        if (!controller.signal.aborted) setRest({ source: firstPage, items, loading: false, failed: false });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setRest({ items: [], loading: false, failed: true });
+        if (!controller.signal.aborted) setRest({ source: firstPage, items: [], loading: false, failed: true });
       });
     return () => {
       controller.abort();
@@ -79,9 +87,10 @@ export function useCompleteConnection<T>(
   }, [client, firstPage, cursor, more, attempt]);
 
   const firstItems = firstPage?.items;
+  const restItems = rest.source === firstPage ? rest.items : EMPTY_ITEMS;
   const items = useMemo(
-    () => [...(firstItems ?? []), ...rest.items],
-    [firstItems, rest.items],
+    () => [...(firstItems ?? []), ...restItems],
+    [firstItems, restItems],
   );
   return { items, loadingRest: rest.loading, failedRest: rest.failed, retry, refresh };
 }

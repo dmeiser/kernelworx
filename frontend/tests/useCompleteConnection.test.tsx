@@ -582,4 +582,128 @@ describe('useCompleteConnection', () => {
       }
     }
   });
+
+  it('ignores stale continuation items synchronously when firstPage changes after a completed drain', async () => {
+    const a1 = membershipFixture({ profileId: 'PROFILE#a-1', scoutName: 'A1' });
+    const a2 = membershipFixture({ profileId: 'PROFILE#a-2', scoutName: 'A2' });
+    const b1 = membershipFixture({ profileId: 'PROFILE#b-1', scoutName: 'B1' });
+    const c1 = membershipFixture({ profileId: 'PROFILE#c-1', scoutName: 'C1' });
+    const c2 = membershipFixture({ profileId: 'PROFILE#c-2', scoutName: 'C2' });
+
+    const pageA = connection([a1], 'cursor-a', true);
+    const pageB = connection([b1], null, false);
+    const pageC = connection([c1], 'cursor-c', true);
+
+    const link = new ApolloLink((operation) => {
+      const cursor = (operation.variables as { page?: { cursor?: string } }).page?.cursor;
+      const item = cursor === 'cursor-c' ? c2 : a2;
+      return new Observable((observer) => {
+        observer.next({ data: { unitCampaignRoster: connection([item], null, false) } });
+        observer.complete();
+      });
+    });
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+
+    const renders: { page: string; items: unknown[] }[] = [];
+    const itemsFor = (from: number, label: string) =>
+      renders
+        .slice(from)
+        .filter((entry) => entry.page === label)
+        .map((entry) => entry.items);
+
+    function SwitchProbe({
+      label,
+      firstPage,
+    }: {
+      label: string;
+      firstPage: ReturnType<typeof connection> | undefined;
+    }) {
+      const read = useMemo(
+        () => ({ query: LIST_UNIT_CAMPAIGN_ROSTER, field: 'unitCampaignRoster', limit: 2, variables: { unitCampaignId: CAMPAIGN_ID, status: label } }),
+        [label],
+      );
+      const result = useCompleteConnection(firstPage, read);
+      renders.push({ page: label, items: result.items });
+      return (
+        <div>
+          <span data-testid="switch-page">{label}</span>
+          <span data-testid="switch-count">{result.items.length}</span>
+          <span data-testid="switch-loading">{String(result.loadingRest)}</span>
+        </div>
+      );
+    }
+
+    const { rerender } = render(
+      <ApolloProvider client={client}>
+        <SwitchProbe label="A" firstPage={pageA} />
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('switch-count').textContent).toBe('2');
+      expect(screen.getByTestId('switch-loading').textContent).toBe('false');
+    });
+    expect(itemsFor(0, 'A').at(-1)).toEqual([a1, a2]);
+
+    // Switch to a cached page without continuation; stale A2 must never appear synchronously.
+    const beforeB = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <SwitchProbe label="B" firstPage={pageB} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('switch-page').textContent).toBe('B');
+      expect(screen.getByTestId('switch-count').textContent).toBe('1');
+    });
+    const itemsForB = itemsFor(beforeB, 'B');
+    expect(itemsForB.length).toBeGreaterThan(0);
+    expect(itemsForB[0]).toEqual([b1]);
+    expect(itemsForB.every((items) => !items.includes(a2))).toBe(true);
+
+    // Switch from a drained page A to a cached page C that has its own continuation.
+    const beforeBackToA = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <SwitchProbe label="A" firstPage={pageA} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(itemsFor(beforeBackToA, 'A').at(-1)).toEqual([a1, a2]);
+      expect(screen.getByTestId('switch-loading').textContent).toBe('false');
+    });
+
+    const beforeC = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <SwitchProbe label="C" firstPage={pageC} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('switch-page').textContent).toBe('C');
+      expect(screen.getByTestId('switch-count').textContent).toBe('2');
+      expect(screen.getByTestId('switch-loading').textContent).toBe('false');
+    });
+    const itemsForC = itemsFor(beforeC, 'C');
+    expect(itemsForC.length).toBeGreaterThan(0);
+    expect(itemsForC[0]).toEqual([c1]);
+    expect(itemsForC.every((items) => !items.includes(a2))).toBe(true);
+    expect(itemsForC.at(-1)).toEqual([c1, c2]);
+
+    // Switch from drained page C to undefined; stale C2 must never appear synchronously.
+    const beforeUndefined = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <SwitchProbe label="U" firstPage={undefined} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('switch-page').textContent).toBe('U');
+      expect(screen.getByTestId('switch-count').textContent).toBe('0');
+    });
+    const itemsForU = itemsFor(beforeUndefined, 'U');
+    expect(itemsForU.length).toBeGreaterThan(0);
+    expect(itemsForU[0]).toEqual([]);
+    expect(itemsForU.every((items) => !items.includes(c2))).toBe(true);
+  });
 });
