@@ -279,7 +279,7 @@ const EventFormFields: React.FC<{
 }> = ({ form, unit, timesEditable, disabled, onChange }) => (
   <>
     <TextField
-      label="Where is it"
+      label="Location name"
       value={form.locationName}
       onChange={(event) => onChange({ locationName: event.target.value })}
       helperText="Required, short: the name a Scout reads, such as “Kroger on Monroe”."
@@ -557,7 +557,7 @@ export const EventCancelDialog: React.FC<{
           <CancelEventWhen event={event} timezone={unit.timezone} />
           <TextField
             sx={{ mt: 2 }}
-            label="Why is it being cancelled"
+            label="Cancellation reason"
             value={reason}
             onChange={(event) => setReason(event.target.value)}
             error={reasonError !== null}

@@ -483,12 +483,12 @@ const CorrectionFormView: React.FC<{
         disabled={loading}
       />
       <TextField
-        label="Why the correction"
+        label="Reason for correction"
         value={reason}
         onChange={(change) => setReason(change.target.value)}
         disabled={loading}
         inputProps={{
-          'aria-label': 'Why the correction',
+          'aria-label': 'Reason for correction',
           'data-testid': 'correction-reason',
           maxLength: SALE_REASON_MAX_CHARS,
         }}
@@ -640,11 +640,11 @@ const SaleVoidPanelForm: React.FC<SaleVoidPanelProps> = ({
           {sale.lineItems.length === 1 ? 'line' : 'lines'} · revision {sale.revision}
         </Typography>
         <TextField
-          label="Why the void"
+          label="Reason for voiding"
           value={reason}
           onChange={(change) => setReason(change.target.value)}
           disabled={loading}
-          inputProps={{ 'aria-label': 'Why the void', 'data-testid': 'void-reason', maxLength: SALE_REASON_MAX_CHARS }}
+          inputProps={{ 'aria-label': 'Reason for voiding', 'data-testid': 'void-reason', maxLength: SALE_REASON_MAX_CHARS }}
           sx={{ mt: 1, width: '100%' }}
         />
         {error ? <ErrorNote message={error} data-testid="sale-void-error" /> : null}

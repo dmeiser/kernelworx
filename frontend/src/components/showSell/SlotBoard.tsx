@@ -382,7 +382,7 @@ const SlotFormFields: React.FC<{
           />
         </Stack>
         <TextField
-          label="How many Scouts can hold a place"
+          label="Max Scouts"
           value={draft.capacity}
           onChange={(input) => onChange({ capacity: input.target.value })}
           helperText="Between 1 and 100. A capacity cannot go below the places the slot already holds."

@@ -65,7 +65,7 @@ export function isOtherMethodOption(options: readonly PaymentMethodOption[], val
 export function otherDetailsError(otherSelected: boolean, otherDetails: string): string | null {
   if (!otherSelected) return null;
   const trimmed = otherDetails.trim();
-  if (trimmed === '') return 'Say what makes this payment an Other one.';
+  if (trimmed === '') return 'Describe how the buyer paid';
   if (trimmed.length > OTHER_DETAILS_MAX_CHARS) {
     return `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`;
   }
