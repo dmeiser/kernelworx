@@ -3268,6 +3268,16 @@ def _stage_superseded_version(plan: Any, event_id: str, prior_version: Mapping[s
         plan.add(*fm.supersede_credit_action(credit, updated_at=now_iso))
 
 
+def _obligations_by_sale(obligations: Sequence[Mapping[str, Any]]) -> Dict[str, List[Mapping[str, Any]]]:
+    grouped: Dict[str, List[Mapping[str, Any]]] = {}
+    for row in obligations:
+        sale_id = str(row.get(show_and_sell_sale_models.SALE_ID_ATTRIBUTE) or "")
+        grouped.setdefault(sale_id, []).append(row)
+    for sale_rows in grouped.values():
+        sale_rows.sort(key=lambda row: str(row.get(show_and_sell_sale_models.LINE_ITEM_ID_ATTRIBUTE) or ""))
+    return grouped
+
+
 def _re_finalization_obligations(
     event_id: str,
     active_sales: Sequence[Mapping[str, Any]],
@@ -3280,12 +3290,7 @@ def _re_finalization_obligations(
         )
         for sale in active_sales
     }
-    obligations_by_sale: Dict[str, List[Mapping[str, Any]]] = {}
-    for row in obligations:
-        sale_id = str(row.get(show_and_sell_sale_models.SALE_ID_ATTRIBUTE) or "")
-        obligations_by_sale.setdefault(sale_id, []).append(row)
-    for sale_rows in obligations_by_sale.values():
-        sale_rows.sort(key=lambda row: str(row.get(show_and_sell_sale_models.LINE_ITEM_ID_ATTRIBUTE) or ""))
+    obligations_by_sale = _obligations_by_sale(obligations)
     updates: List[Tuple[Dict[str, Any], show_and_sell_sale_models.WeOweTarget]] = []
     created: List[Dict[str, Any]] = []
     releases: Dict[str, int] = {}
