@@ -8,7 +8,32 @@ function isNonEmptyValue(value) {
     if (typeof value === 'string') {
         return value.trim().length > 0;
     }
-    return Boolean(value);
+    return value ? true : false;
+}
+
+function isPositiveStringNumber(raw) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed.startsWith('-')) {
+        return false;
+    }
+    const start = trimmed.startsWith('+') ? 1 : 0;
+    const digits = '0123456789';
+    let seenDot = false;
+    let seenNonZero = false;
+    for (const ch of trimmed.substring(start)) {
+        if (ch === '.' && !seenDot) {
+            seenDot = true;
+        } else {
+            const d = digits.indexOf(ch);
+            if (d === -1) {
+                return false;
+            }
+            if (d > 0) {
+                seenNonZero = true;
+            }
+        }
+    }
+    return seenNonZero;
 }
 
 function hasFulfilledLineItems(order) {
@@ -16,15 +41,14 @@ function hasFulfilledLineItems(order) {
         return false;
     }
     for (const line of order.lineItems) {
-        if (!line || typeof line !== 'object') {
-            continue;
-        }
-        const qty = line.fulfilledQuantity;
-        if (typeof qty === 'number' && qty > 0) {
-            return true;
-        }
-        if (typeof qty === 'string' && qty.trim().length > 0 && Number(qty) > 0) {
-            return true;
+        if (line && typeof line === 'object') {
+            const qty = line.fulfilledQuantity;
+            if (typeof qty === 'number' && qty > 0) {
+                return true;
+            }
+            if (typeof qty === 'string' && isPositiveStringNumber(qty)) {
+                return true;
+            }
         }
     }
     return false;

@@ -161,6 +161,8 @@ describe('delete_order_fn request: refuses Unit-linked and fulfilled orders', ()
         for (const lineItems of [
             [{ productId: 'PROD#1', quantity: 2, fulfilledQuantity: 1 }],
             [{ productId: 'PROD#1', quantity: 2, fulfilledQuantity: '2' }],
+            [{ productId: 'PROD#1', quantity: 2, fulfilledQuantity: '0.5' }],
+            [{ productId: 'PROD#1', quantity: 2, fulfilledQuantity: '+1' }],
             [{ productId: 'PROD#1', quantity: 2, fulfilledQuantity: 0 }, { productId: 'PROD#2', quantity: 1, fulfilledQuantity: 1 }]
         ]) {
             const ctx = ctxFor({
@@ -176,10 +178,20 @@ describe('delete_order_fn request: refuses Unit-linked and fulfilled orders', ()
         }
     });
 
-    it('allows deletion when line items are malformed or have fulfilledQuantity === 0', () => {
+    it('allows deletion when line items are malformed or have non-positive fulfilledQuantity', () => {
         const ctx = ctxFor({
             order: Object.assign({}, ORDER, {
-                lineItems: [null, { productId: 'PROD#1', quantity: 2, fulfilledQuantity: 0 }, { productId: 'PROD#2', quantity: 1 }]
+                lineItems: [
+                    null,
+                    { productId: 'PROD#1', quantity: 2, fulfilledQuantity: 0 },
+                    { productId: 'PROD#2', quantity: 1 },
+                    { productId: 'PROD#3', quantity: 1, fulfilledQuantity: '0' },
+                    { productId: 'PROD#4', quantity: 1, fulfilledQuantity: '0.0' },
+                    { productId: 'PROD#5', quantity: 1, fulfilledQuantity: '-1' },
+                    { productId: 'PROD#6', quantity: 1, fulfilledQuantity: '   ' },
+                    { productId: 'PROD#7', quantity: 1, fulfilledQuantity: 'abc' },
+                    { productId: 'PROD#8', quantity: 1, fulfilledQuantity: '1.2.3' }
+                ]
             }),
             fulfillmentKeys: [],
             fulfillmentSweepIncomplete: false
