@@ -481,28 +481,30 @@ async function reloadAfter(onChanged: () => Promise<unknown>, refetchPreview: ()
   await refreshQuery(refetchPreview);
 }
 
-const WriteNotice: React.FC<{ notice: WriteNotice; eventVersion: number; pictureVersion?: number }> = ({
-  notice,
-  eventVersion,
-  pictureVersion,
-}) => {
+const WriteNotice: React.FC<{
+  notice: WriteNotice;
+  eventVersion: number;
+  pictureVersion?: number;
+  context?: 'approval' | 'reopen';
+}> = ({ notice, eventVersion, pictureVersion, context = 'approval' }) => {
   if (notice === 'oversized') return <OversizedWriteNotice />;
-  if (notice !== null) return <StaleWriteNotice />;
+  if (notice !== null) return <StaleWriteNotice context={context} />;
   return <PictureStaleNotice pictureVersion={pictureVersion} eventVersion={eventVersion} />;
 };
 
-const StaleWriteNotice: React.FC = () => (
+const StaleWriteNotice: React.FC<{ context: 'approval' | 'reopen' }> = ({ context }) => (
   <Alert severity="warning" data-testid="finalization-stale-note">
-    This event was updated by someone else while this screen was open. Nothing was saved, and your returns, rounding,
-    and cash entries have been cleared. The latest figures are loaded below — please re-enter your answers and try
-    again.
+    {context === 'reopen'
+      ? 'This event was updated by someone else while this screen was open. Nothing was saved, and the reopen reason you entered has been cleared. Review the updated event details and re-enter your reason to try again.'
+      : 'This event was updated by someone else while this screen was open. Nothing was saved, and your returns, rounding, and cash entries have been cleared. The latest figures are loaded below — please re-enter your answers and try again.'}
   </Alert>
 );
 
 const OversizedWriteNotice: React.FC = () => (
   <Alert severity="error" data-testid="finalization-oversized-note">
-    This event has too many items to finalize all at once, so nothing was saved. Refreshing the page will not help —
-    reduce the number of items on the event (release unused stock or remove extra sales) before approving.
+    This event is too large to save all at once, so nothing was saved. Refreshing the page will not help — try
+    reducing its size (such as removing unused stock allocations, correcting or voiding unneeded sales or We Owe
+    obligations, or clearing unneeded signups and confirmed work) and try again.
   </Alert>
 );
 
@@ -524,8 +526,8 @@ const PictureStaleNotice: React.FC<{ pictureVersion: number | undefined; eventVe
   if (pictureVersion === undefined || pictureVersion >= eventVersion) return null;
   return (
     <Alert severity="warning" data-testid="finalization-picture-stale-note">
-      These figures are out of date because the event has changed since they loaded. Refresh the preview before
-      approving so your approval matches the latest numbers.
+      These figures are out of date because the event has changed since they loaded. Reload this page to load the
+      latest figures before approving. Any unsaved entries on this form will be cleared.
     </Alert>
   );
 };
@@ -921,7 +923,7 @@ const ReopenFinalization: React.FC<{
           Approved credit is suspended and every version is kept; sales, work, obligations and returned stock are
           untouched. A reopened event is corrected and approved again as a new version.
         </Typography>
-        <WriteNotice notice={notice} eventVersion={event.version} />
+        <WriteNotice notice={notice} eventVersion={event.version} context="reopen" />
         <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap alignItems="center">
           <TextField
             size="small"

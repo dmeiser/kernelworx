@@ -627,8 +627,9 @@ describe('the version the screen writes against', () => {
     renderPanel(mocksFor(frozen(CLEAN), []), eventOf({ version: 9 }));
 
     const pictureStale = await screen.findByTestId('finalization-picture-stale-note');
-    expect(pictureStale.textContent).toContain('These figures are out of date because the event has changed');
-    expect(pictureStale.textContent).not.toMatch(/version/i);
+    expect(pictureStale.textContent).toContain('Reload this page to load the latest figures before approving.');
+    expect(pictureStale.textContent).toContain('Any unsaved entries on this form will be cleared.');
+    expect(pictureStale.textContent).not.toMatch(/version|refresh the preview/i);
     expect(screen.getByTestId('finalize-event')).toBeDisabled();
   });
 
@@ -688,8 +689,10 @@ describe('the version the screen writes against', () => {
     await user.click(screen.getByTestId('save-rounding-draft'));
 
     const oversizedNote = await screen.findByTestId('finalization-oversized-note');
-    expect(oversizedNote.textContent).toContain('too many items to finalize all at once, so nothing was saved');
-    expect(oversizedNote.textContent).not.toMatch(/atomic transaction|write|written/i);
+    expect(oversizedNote.textContent).toContain('too large to save all at once, so nothing was saved');
+    expect(oversizedNote.textContent).toContain('stock allocations');
+    expect(oversizedNote.textContent).toContain('signups and confirmed work');
+    expect(oversizedNote.textContent).not.toMatch(/atomic transaction|write|written|before approving/i);
     expect(screen.queryByTestId('finalization-stale-note')).toBeNull();
     expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe(typed);
   });
@@ -928,7 +931,8 @@ describe('the screen stays mounted through the write', () => {
 
     const staleNote = await screen.findByTestId('finalization-stale-note');
     expect(staleNote.textContent).toContain('Nothing was saved');
-    expect(staleNote.textContent).not.toMatch(/version|written/i);
+    expect(staleNote.textContent).toContain('the reopen reason you entered has been cleared');
+    expect(staleNote.textContent).not.toMatch(/version|written|returns, rounding/i);
     await waitFor(() => expect(sent.reopen).toHaveLength(0));
     expect(screen.getByTestId('history-state-1').textContent).toBe('Approved');
     expect(screen.queryByTestId('reopen-done')).toBeNull();

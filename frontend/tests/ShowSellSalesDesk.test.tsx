@@ -2088,9 +2088,9 @@ describe('§4.5.1: the desk and the board on a 390-pixel viewport', () => {
       await user.keyboard('{Enter}');
       await screen.findByTestId('sale-correction-form');
       expect(screen.getByTestId('sale-correction-note')).toHaveTextContent(
-        'The previous sale is kept in the event history for reference.',
+        'The previous details are retained for audit purposes.',
       );
-      expect(screen.getByTestId('sale-correction-note').textContent).not.toMatch(/revision|version|write/i);
+      expect(screen.getByTestId('sale-correction-note').textContent).not.toMatch(/revision|version|write|event history/i);
       scrollContainerFor('Sale lines');
 
       await typeInto('correction-reason', 'Recount at the table', user);
