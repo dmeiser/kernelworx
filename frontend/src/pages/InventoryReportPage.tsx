@@ -31,6 +31,7 @@ import {
   type OrderLineDemandFact,
   type WeOweQuantityFact,
 } from '../lib/inventoryReport';
+import { positionProductChunks } from '../lib/inventory';
 import { orderLineIdentity, reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
 import { useReportScreen } from '../hooks/useReportScreen';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
@@ -57,19 +58,31 @@ import type {
 
 const ROSTER_PAGE_SIZE = 100;
 
-function inventoryReads(unitCampaignId: string, productId: string): ReportRead[] {
+type InventoryReadKind = 'balances' | 'custody' | 'allocations' | 'obligations' | 'orderLines';
+
+function inventoryReads(
+  unitCampaignId: string,
+  productId: string,
+  catalogProductIds: readonly string[],
+): ReportRead<InventoryReadKind>[] {
   const product = productId === '' ? undefined : productId;
   const byProduct = { unitCampaignId, productId: product };
-  return [
-    reportRead<GqlInventoryPosition>({
+  const balanceChunks = product === undefined ? positionProductChunks(catalogProductIds) : [[product]];
+  const balanceReads = balanceChunks.map((productIds) =>
+    reportRead<GqlInventoryPosition, InventoryReadKind>({
+      kind: 'balances',
       label: 'Stock balances',
       query: GET_INVENTORY_POSITIONS,
       field: 'inventoryPositions',
-      variables: { unitCampaignId, productIds: product === undefined ? undefined : [product] },
+      variables: { unitCampaignId, productIds },
       identity: (row) => `balance:${row.unitCampaignId}:${row.productId}`,
       versions: inventoryBalanceSource,
     }),
-    reportRead<GqlScoutCustodyBalance>({
+  );
+  return [
+    ...balanceReads,
+    reportRead<GqlScoutCustodyBalance, InventoryReadKind>({
+      kind: 'custody',
       label: 'Scout custody',
       query: GET_SCOUT_CUSTODY_BALANCES,
       field: 'scoutCustodyBalances',
@@ -77,7 +90,8 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       identity: (row) => `custody:${row.unitCampaignId}:${row.productId}:${row.profileId}`,
       versions: custodyBalanceSource,
     }),
-    reportRead<GqlShowAndSellAllocation>({
+    reportRead<GqlShowAndSellAllocation, InventoryReadKind>({
+      kind: 'allocations',
       label: 'Event allocations',
       query: LIST_EVENT_INVENTORY_ALLOCATIONS,
       field: 'eventInventoryAllocations',
@@ -85,7 +99,8 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       identity: (row) => `allocation:${row.unitCampaignId}:${row.productId}:${row.showAndSellId}`,
       versions: inventoryAllocationSource,
     }),
-    reportRead<GqlWeOweObligation>({
+    reportRead<GqlWeOweObligation, InventoryReadKind>({
+      kind: 'obligations',
       label: 'We Owe obligations',
       query: LIST_WE_OWE_OBLIGATIONS,
       field: 'weOweObligations',
@@ -93,7 +108,8 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       identity: (row) => `obligation:${row.weOweId}`,
       versions: obligationSource,
     }),
-    reportRead<GqlAdminOrderLineFact>({
+    reportRead<GqlAdminOrderLineFact, InventoryReadKind>({
+      kind: 'orderLines',
       label: 'Order lines',
       query: LIST_UNIT_CAMPAIGN_ORDER_LINES,
       field: 'unitCampaignOrderLines',
@@ -102,6 +118,10 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       versions: orderLineSource,
     }),
   ];
+}
+
+function rowsOf<T>(walk: ReportWalkResult, kind: InventoryReadKind): T[] {
+  return walk.reads.filter((read) => read.kind === kind).flatMap((read) => read.rows as T[]);
 }
 
 function lineOrigin(row: GqlAdminOrderLineFact): string {
@@ -119,22 +139,26 @@ function inventoryInput(
     basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS';
   },
 ) {
-  const [balances, custody, allocations, obligations, orderLines] = walk.reads.map((read) => read.rows);
+  const balances = rowsOf<GqlInventoryPosition>(walk, 'balances');
+  const custody = rowsOf<GqlScoutCustodyBalance>(walk, 'custody');
+  const allocations = rowsOf<GqlShowAndSellAllocation>(walk, 'allocations');
+  const obligations = rowsOf<GqlWeOweObligation>(walk, 'obligations');
+  const orderLines = rowsOf<GqlAdminOrderLineFact>(walk, 'orderLines');
   return {
     unitCampaignId,
-    balances: (balances as readonly GqlInventoryPosition[]).map((row): InventoryBalanceFact => ({
+    balances: balances.map((row): InventoryBalanceFact => ({
       unitCampaignId: row.unitCampaignId,
       productId: row.productId,
       kernelPhysicalQty: row.kernelPhysicalQty,
       councilOnOrderQty: row.councilOnOrderQty,
     })),
-    custody: (custody as readonly GqlScoutCustodyBalance[]).map((row): CustodyFact => ({
+    custody: custody.map((row): CustodyFact => ({
       unitCampaignId: row.unitCampaignId,
       productId: row.productId,
       profileId: row.profileId,
       withScoutQty: row.withScoutQty,
     })),
-    allocations: (allocations as readonly GqlShowAndSellAllocation[]).map((row): EventAllocationFact => ({
+    allocations: allocations.map((row): EventAllocationFact => ({
       unitCampaignId: row.unitCampaignId,
       productId: row.productId,
       showAndSellId: row.showAndSellId,
@@ -144,7 +168,7 @@ function inventoryInput(
       releasedQty: row.releasedQty,
       remainingQty: row.remainingQty,
     })),
-    obligations: (obligations as readonly GqlWeOweObligation[]).map((row): WeOweQuantityFact => ({
+    obligations: obligations.map((row): WeOweQuantityFact => ({
       unitCampaignId: row.unitCampaignId,
       productId: row.productId,
       status: row.status,
@@ -154,7 +178,7 @@ function inventoryInput(
       reservedQty: row.reservedQty,
       remainingQty: row.remainingQty,
     })),
-    orderLines: (orderLines as readonly GqlAdminOrderLineFact[]).map((row): OrderLineDemandFact => ({
+    orderLines: orderLines.map((row): OrderLineDemandFact => ({
       unitCampaignId: lineOrigin(row),
       productId: row.productId,
       quantity: row.quantity,
@@ -269,8 +293,12 @@ const InventoryReportBody: React.FC<{
   const client = useApolloClient();
   const [productId, setProductId] = useState('');
   const { names, products, ready, namesFailure, retry } = useCampaignNames(unitCampaignId, basis);
+  const catalogProductIds = useMemo(() => products.map((product) => product.productId), [products]);
 
-  const reads = useMemo(() => inventoryReads(unitCampaignId, productId), [unitCampaignId, productId]);
+  const reads = useMemo(
+    () => inventoryReads(unitCampaignId, productId, catalogProductIds),
+    [unitCampaignId, productId, catalogProductIds],
+  );
   const assemble = useCallback(
     (walk: ReportWalkResult, generatedAt: string): InventoryReportResult =>
       assembleInventoryReport(inventoryInput(walk, unitCampaignId, names), {
@@ -285,7 +313,7 @@ const InventoryReportBody: React.FC<{
     client,
     scope: { unitCampaignId },
     reads,
-    walkKey: `${unitCampaignId}|${productId}|${basis}`,
+    walkKey: `${unitCampaignId}|${productId}|${basis}|${catalogProductIds.join('\0')}`,
     enabled: ready,
     verifyConsistency: true,
     assemble,
