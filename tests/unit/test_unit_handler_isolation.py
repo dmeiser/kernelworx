@@ -213,11 +213,19 @@ def test_credit_allocations_cursor_scope_rejects_hash_boundary_collision(monkeyp
     )
     monkeypatch.setattr(
         fm,
-        "unit_campaign_credit_rows",
-        lambda *_a, **_kw: [
-            {"campaignId": "CAMPAIGN#A#PROFILE", "profileId": "PROFILE#B"},
-            {"campaignId": "CAMPAIGN#A#PROFILE", "profileId": "PROFILE#B"},
-        ],
+        "unit_campaign_credit_rows_page",
+        lambda *_a, **_kw: (
+            [
+                {
+                    "pk": "PK#1",
+                    "sk": "SK#1",
+                    fm.STATUS_ATTRIBUTE: fm.ALLOCATION_STATUS_APPROVED,
+                    "campaignId": "CAMPAIGN#A#PROFILE",
+                    "profileId": "PROFILE#B",
+                }
+            ],
+            True,
+        ),
     )
     monkeypatch.setattr(fm, "finalization_credit_payload", lambda row, ver: {**row, "versionNumber": ver})
     monkeypatch.setattr(show_and_sell_finalization_reads, "_credit_version_number", lambda _row, _cache: 1)
@@ -237,11 +245,19 @@ def test_credit_allocations_cursor_scope_rejects_hash_boundary_collision(monkeyp
     assert cursor
     monkeypatch.setattr(
         fm,
-        "unit_campaign_credit_rows",
-        lambda *_a, **_kw: [
-            {"campaignId": "CAMPAIGN#A", "profileId": "PROFILE#PROFILE#B"},
-            {"campaignId": "CAMPAIGN#A", "profileId": "PROFILE#PROFILE#B"},
-        ],
+        "unit_campaign_credit_rows_page",
+        lambda *_a, **_kw: (
+            [
+                {
+                    "pk": "PK#1",
+                    "sk": "SK#1",
+                    fm.STATUS_ATTRIBUTE: fm.ALLOCATION_STATUS_APPROVED,
+                    "campaignId": "CAMPAIGN#A",
+                    "profileId": "PROFILE#PROFILE#B",
+                }
+            ],
+            True,
+        ),
     )
     with pytest.raises(AppError, match="different request"):
         show_and_sell_finalization_reads.unit_campaign_credit_allocations(
@@ -285,8 +301,8 @@ def test_we_owe_obligations_long_buyer_filters_produce_valid_cursor(monkeypatch:
         lambda _event, _caller, _arg: {"unitCampaignId": "UC#1"},
     )
     rows = [
-        {sm.BUYER_NAME_ATTRIBUTE: long_name, "id": "1"},
-        {sm.BUYER_NAME_ATTRIBUTE: long_name, "id": "2"},
+        {sm.WE_OWE_ID_ATTRIBUTE: "WO#2", sm.BUYER_NAME_ATTRIBUTE: long_name, "id": "1"},
+        {sm.WE_OWE_ID_ATTRIBUTE: "WO#1", sm.BUYER_NAME_ATTRIBUTE: long_name, "id": "2"},
     ]
     monkeypatch.setattr(sm, "campaign_we_owe_rows", lambda *_a, **_kw: rows)
     monkeypatch.setattr(sm, "we_owe_payload", lambda row: row)

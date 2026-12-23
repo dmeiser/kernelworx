@@ -19,7 +19,12 @@ ensure_profile_id = _uc.ensure_profile_id
 finalization_preview_for_row = _preview.finalization_preview_for_row
 get_logger = _uc.get_logger
 inventory_models = _uc.inventory_models
-paginate_page = _uc.paginate_page
+cursor_scope = _uc.cursor_scope
+decode_string_cursor = _uc.decode_string_cursor
+keyset_page_response = _uc.keyset_page_response
+paginate_keyset_page = _uc.paginate_keyset_page
+parse_page_cursor = _uc.parse_page_cursor
+parse_page_limit = _uc.parse_page_limit
 require_profile_access = _uc.require_profile_access
 route_unit_event = _uc.route_unit_event
 scout_campaign_read_scope = _uc.scout_campaign_read_scope
@@ -113,16 +118,25 @@ def _unit_campaign_opportunities(event: Dict[str, Any], caller_id: str) -> Dict[
         raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found")
 
     active_ids, former_ids = _roster_membership_split(eligible)
+    all_ids = list(active_ids) + list(former_ids)
     unit = unit_models.load_unit_or_not_found(str(campaign["unitId"]))
-    candidates = _visible_opportunities(
+    scope = cursor_scope(f"{UNIT_CAMPAIGN_OPPORTUNITIES_FIELD}#{unit_campaign_id}#{caller_id}#{int(include_past)}")
+    page_arg = _uc.page_argument(event)
+    limit = parse_page_limit(page_arg)
+    boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=2)
+    next_cursor: List[str] = []
+    candidates, has_more = show_and_sell_models.list_campaign_events_page(
         unit_campaign_id,
-        active_ids=active_ids,
-        former_ids=former_ids,
-        include_past=include_past,
+        limit=limit,
+        cursor_start_at=boundary[0] if boundary else None,
+        cursor_pk=boundary[1] if boundary else None,
+        select=lambda row: _select_opportunity(
+            row, all_ids=all_ids, active_ids=active_ids, former_ids=former_ids, include_past=include_past
+        ),
+        cursor_out=next_cursor,
     )
-    scope = f"{UNIT_CAMPAIGN_OPPORTUNITIES_FIELD}#{unit_campaign_id}#{caller_id}#{int(include_past)}"
     timezone_name = str(unit.get("timezone") or "")
-    page = dict(paginate_page(candidates, scope, _uc.page_argument(event)))
+    page = dict(keyset_page_response(candidates, has_more=has_more, scope=scope, boundary_of=lambda _row: next_cursor))
     page["items"] = [
         _opportunity_answer(event_row, timezone_name=timezone_name, signups=signups)
         for event_row, signups in page["items"]
@@ -158,15 +172,40 @@ def _show_and_sell_opportunity(event: Dict[str, Any], caller_id: str) -> Dict[st
 def _scout_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     campaign_id, unit_campaign_id, profiles = scout_campaign_read_scope(event, caller_id)
     status = _credit_state_argument(event)
-    rows = _credit_rows_in_scope(
-        show_and_sell_finalization_models.campaign_credit_rows(campaign_id, status=status), unit_campaign_id, profiles
-    )
     token = f"{unit_campaign_id or ''}#{status or ''}"
+    scope = cursor_scope(f"{SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD}#{campaign_id}#{token}")
+    page_arg = _uc.page_argument(event)
+    limit = parse_page_limit(page_arg)
+    boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=3)
+    next_cursor: List[str] = []
+    # Walk all status partitions and filter on the ConsistentRead base row status
+    # so GSI propagation lag never hides or drops a Scout's credit after reopen or
+    # re-finalization; cursor_out carries the GSI entry key so resume never rewinds.
+    paged_rows, has_more = show_and_sell_finalization_models.campaign_credit_rows_page(
+        campaign_id,
+        None,
+        limit=limit,
+        cursor_pk=boundary[0] if boundary else None,
+        cursor_sk=boundary[1] if boundary else None,
+        cursor_status=boundary[2] if boundary else None,
+        allowed_statuses=sorted(show_and_sell_finalization_models.ALLOCATION_STATUSES),
+        row_filter=lambda row: _scout_credit_row_matches(row, unit_campaign_id, profiles, status),
+        authoritative_status=True,
+        cursor_out=next_cursor,
+    )
     page = dict(
-        paginate_page(
-            rows,
-            f"{SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD}#{campaign_id}#{token}",
-            _uc.page_argument(event),
+        keyset_page_response(
+            paged_rows,
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda row: (
+                next_cursor
+                or [
+                    str(row["pk"]),
+                    str(row["sk"]),
+                    str(row[show_and_sell_finalization_models.STATUS_ATTRIBUTE]),
+                ]
+            ),
         )
     )
     versions: Dict[Tuple[str, str], int] = {}
@@ -178,6 +217,9 @@ def _scout_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) ->
 
 
 def _scout_campaign_pending_allocations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    # Uses keyset pagination over computed preview rows: pending allocations are
+    # derived dynamically from memberships and finalization_preview_for_row with
+    # no backing DynamoDB items or index without schema changes.
     campaign_id, unit_campaign_id, profiles = scout_campaign_read_scope(event, caller_id)
     computed_at = utc_now_iso()
     scopes = (
@@ -201,11 +243,18 @@ def _scout_campaign_pending_allocations(event: Dict[str, Any], caller_id: str) -
             str(row[show_and_sell_finalization_models.PROFILE_ID_ATTRIBUTE]),
         )
     )
+    scope = cursor_scope(f"{SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD}#{campaign_id}#{unit_campaign_id or ''}")
     page = dict(
-        paginate_page(
+        paginate_keyset_page(
             rows,
-            f"{SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD}#{campaign_id}#{unit_campaign_id or ''}",
-            _uc.page_argument(event),
+            key_of=lambda row: [
+                str(row[show_and_sell_finalization_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]),
+                str(row[show_and_sell_finalization_models.SHOW_AND_SELL_ID_ATTRIBUTE]),
+                str(row[show_and_sell_finalization_models.PROFILE_ID_ATTRIBUTE]),
+            ],
+            scope=scope,
+            page=_uc.page_argument(event),
+            descending=False,
         )
     )
     return page
@@ -222,16 +271,29 @@ def _my_scout_commitments(event: Dict[str, Any], caller_id: str) -> Dict[str, An
     unit_id = optional_argument(event, "unitId")
     campaign_ids = _commitment_read_scope(caller_id, profile_id, unit_id)
     include_cancelled = bool(optional_boolean(event, "includeCancelled"))
-    return dict(
-        paginate_page(
-            [
-                show_and_sell_models.participant_commitment_payload(row)
-                for row in _visible_commitments(profile_id, campaign_ids, include_cancelled)
-            ],
-            f"{MY_COMMITMENTS_FIELD}#{profile_id}#{unit_id or 'ALL'}#{'ALL' if include_cancelled else 'ACTIVE'}",
-            _uc.page_argument(event),
+    page_arg = _uc.page_argument(event)
+    limit = parse_page_limit(page_arg)
+    scope = cursor_scope(
+        f"{MY_COMMITMENTS_FIELD}#{profile_id}#{unit_id or 'ALL'}#{'ALL' if include_cancelled else 'ACTIVE'}"
+    )
+    boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=1)
+    rows, has_more = show_and_sell_models.commitment_rows_page(
+        profile_id,
+        campaign_ids=campaign_ids,
+        include_cancelled=include_cancelled,
+        limit=limit,
+        start_sk=boundary[0] if boundary else None,
+    )
+    page = dict(
+        keyset_page_response(
+            rows,
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda row: [str(row["sk"])],
         )
     )
+    page["items"] = [show_and_sell_models.participant_commitment_payload(row) for row in page["items"]]
+    return page
 
 
 def _show_and_sell_signup_calendar_data(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -333,27 +395,24 @@ def _roster_membership_split(eligible: Sequence[Mapping[str, Any]]) -> Tuple[Lis
     return active, former
 
 
-def _visible_opportunities(
-    unit_campaign_id: str,
+def _select_opportunity(
+    event_row: Dict[str, Any],
     *,
+    all_ids: Sequence[str],
     active_ids: Sequence[str],
     former_ids: Sequence[str],
     include_past: bool,
-) -> List[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
-    all_ids = list(active_ids) + list(former_ids)
-    candidates: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
-    for event_row in show_and_sell_models.list_campaign_events(unit_campaign_id):
-        state = show_and_sell_models.derive_event_status(event_row)
-        if state == show_and_sell_models.STATUS_CANCELLED:
-            continue
-        if not include_past and state not in show_and_sell_models.OPEN_STATUSES:
-            continue
-        event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
-        signups = _signup_rows_for(event_id, all_ids)
-        if not active_ids and not any(str(row.get("profileId") or "") in former_ids for row in signups):
-            continue
-        candidates.append((dict(event_row), signups))
-    return candidates
+) -> Optional[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
+    state = show_and_sell_models.derive_event_status(event_row)
+    if state == show_and_sell_models.STATUS_CANCELLED:
+        return None
+    if not include_past and state not in show_and_sell_models.OPEN_STATUSES:
+        return None
+    event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+    signups = _signup_rows_for(event_id, all_ids)
+    if not active_ids and not any(str(row.get("profileId") or "") in former_ids for row in signups):
+        return None
+    return (dict(event_row), signups)
 
 
 _PARTICIPANT_CREDIT_STATES: Tuple[str, ...] = (
@@ -391,10 +450,12 @@ def _credit_state_argument(event: Dict[str, Any]) -> Optional[str]:
     return state
 
 
-def _credit_rows_in_scope(
-    rows: List[Dict[str, Any]], unit_campaign_id: Optional[str], profiles: Optional[set[str]]
-) -> List[Dict[str, Any]]:
-    return [row for row in rows if _credit_row_in_scope(row, unit_campaign_id, profiles)]
+def _scout_credit_row_matches(
+    row: Dict[str, Any], unit_campaign_id: Optional[str], profiles: Optional[set[str]], status: Optional[str]
+) -> bool:
+    if not _credit_row_in_scope(row, unit_campaign_id, profiles):
+        return False
+    return status is None or str(row.get(show_and_sell_finalization_models.STATUS_ATTRIBUTE) or "") == status
 
 
 def _credit_row_in_scope(row: Dict[str, Any], unit_campaign_id: Optional[str], profiles: Optional[set[str]]) -> bool:
@@ -484,29 +545,6 @@ def _commitment_read_scope(caller_id: str, profile_id: str, unit_id: Any) -> Opt
         str(campaign[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
         for campaign in unit_campaign_models.list_unit_campaigns(str(unit_id))
     }
-
-
-def _visible_commitments(
-    profile_id: str, campaign_ids: Optional[set[str]], include_cancelled: bool
-) -> List[Dict[str, Any]]:
-    rows = [
-        row
-        for row in show_and_sell_models.commitment_rows(profile_id)
-        if (
-            include_cancelled
-            or str(row.get(show_and_sell_models.STATUS_ATTRIBUTE) or "") == show_and_sell_models.SIGNUP_ACTIVE
-        )
-        and (
-            campaign_ids is None or str(row.get(show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") in campaign_ids
-        )
-    ]
-    rows.sort(
-        key=lambda row: (
-            str(row.get(show_and_sell_models.START_AT_ATTRIBUTE) or ""),
-            str(row.get(show_and_sell_models.SLOT_ID_ATTRIBUTE) or ""),
-        )
-    )
-    return rows
 
 
 _PARTICIPANT_DATA_RESOLVERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {

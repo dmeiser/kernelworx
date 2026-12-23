@@ -7,12 +7,17 @@ from botocore.exceptions import ClientError
 
 from src.utils.errors import AppError
 from src.utils.pagination import (
+    cursor_scope,
+    decode_keyset_cursor,
     decode_page_cursor,
+    decode_string_cursor,
     encode_keyset_cursor,
+    keyset_page_response,
     paginate_keyset_page,
     parse_page_limit,
     query_all_items,
     query_all_items_iter,
+    query_keyset_page,
 )
 
 
@@ -404,6 +409,158 @@ class TestKeysetPagination:
         assert [row["id"] for row in page["items"]] == ["c", "b"]
         assert page["pageInfo"] == {"endCursor": None, "hasNextPage": False}
 
+    def test_pages_an_ascending_list_without_offset_drift_on_concurrent_delete_or_insert(self) -> None:
+        rows = self._rows("a", "b", "c", "d")
+        first = paginate_keyset_page(rows, key_of=self._key, scope="s", page={"limit": 2}, descending=False)
+        assert [row["id"] for row in first["items"]] == ["a", "b"]
+        assert first["pageInfo"]["hasNextPage"] is True
+
+        # Concurrent delete ahead of cursor AND insert ahead of cursor must not skip or duplicate "c"/"d".
+        mutated = self._rows("0", "b", "c", "d")
+        second = paginate_keyset_page(
+            mutated,
+            key_of=self._key,
+            scope="s",
+            page={"limit": 2, "cursor": first["pageInfo"]["endCursor"]},
+            descending=False,
+        )
+        assert [row["id"] for row in second["items"]] == ["c", "d"]
+        assert second["pageInfo"] == {"endCursor": None, "hasNextPage": False}
+
+    def test_rejects_mismatched_boundary_arity_or_type(self) -> None:
+        rows = self._rows("a", "b")
+        for bad_boundary in ([1], ["a", "b"]):
+            bad = encode_keyset_cursor("s", bad_boundary)
+            with pytest.raises(AppError) as raised:
+                paginate_keyset_page(rows, key_of=self._key, scope="s", page={"cursor": bad}, descending=False)
+            assert raised.value.error_code == "INVALID_INPUT"
+
+    def test_custom_after_predicate_supports_mixed_sort_directions(self) -> None:
+        rows = [(0, "2026-12-02", "w2"), (0, "2026-12-01", "w1"), (1, "2026-12-03", "w3")]
+
+        def after(candidate: Any, boundary: Any) -> bool:
+            if candidate[0] != boundary[0]:
+                return bool(candidate[0] > boundary[0])
+            return bool((candidate[1], candidate[2]) < (boundary[1], boundary[2]))
+
+        first = paginate_keyset_page(rows, key_of=lambda r: list(r), scope="wo", page={"limit": 1}, after=after)
+        assert first["items"] == [(0, "2026-12-02", "w2")]
+        second = paginate_keyset_page(
+            rows,
+            key_of=lambda r: list(r),
+            scope="wo",
+            page={"limit": 2, "cursor": first["pageInfo"]["endCursor"]},
+            after=after,
+        )
+        assert second["items"] == [(0, "2026-12-01", "w1"), (1, "2026-12-03", "w3")]
+        assert second["pageInfo"] == {"endCursor": None, "hasNextPage": False}
+
+    def test_cursor_scope_digest_is_fixed_length_and_deterministic(self) -> None:
+        digest = cursor_scope("x" * 2000)
+        assert len(digest) == 24
+        assert digest == cursor_scope("x" * 2000)
+        assert digest != cursor_scope("y" * 2000)
+
+    def test_decode_string_cursor_validates_arity_and_non_empty_strings(self) -> None:
+        assert decode_string_cursor("s", None) is None
+        good = encode_keyset_cursor("s", ["a", "b"])
+        assert decode_string_cursor("s", good, expected_count=2) == ["a", "b"]
+        for bad in (
+            encode_keyset_cursor("s", ["a"]),
+            encode_keyset_cursor("s", ["", "b"]),
+            encode_keyset_cursor("s", [1, "b"]),
+        ):
+            with pytest.raises(AppError) as raised:
+                decode_string_cursor("s", bad, expected_count=2)
+            assert raised.value.error_code == "INVALID_INPUT"
+
+    def test_keyset_page_response_omits_cursor_when_done_or_empty(self) -> None:
+        assert keyset_page_response([], has_more=True, scope="s", boundary_of=lambda r: [r]) == {
+            "items": [],
+            "pageInfo": {"endCursor": None, "hasNextPage": True},
+        }
+        assert keyset_page_response([{"k": "a"}], has_more=False, scope="s", boundary_of=lambda r: [r["k"]]) == {
+            "items": [{"k": "a"}],
+            "pageInfo": {"endCursor": None, "hasNextPage": False},
+        }
+        assert decode_keyset_cursor("s", None) is None
+
+
+class TestQueryKeysetPage:
+    def test_unfiltered_query_passes_limit_plus_one_and_uses_exclusive_start_key(self) -> None:
+        calls: List[dict[str, Any]] = []
+        table = MagicMock()
+
+        def fake_query(**kwargs: Any) -> dict[str, Any]:
+            calls.append(dict(kwargs))
+            if "ExclusiveStartKey" not in kwargs:
+                return {
+                    "Items": [{"pk": "P", "sk": "S1"}, {"pk": "P", "sk": "S2"}, {"pk": "P", "sk": "S3"}],
+                    "LastEvaluatedKey": {"pk": "P", "sk": "S3"},
+                }
+            return {"Items": [{"pk": "P", "sk": "S4"}]}
+
+        table.query.side_effect = fake_query
+
+        page1, has_more1 = query_keyset_page(table, {"KeyConditionExpression": "pk = :pk"}, limit=2)
+        assert [row["sk"] for row in page1] == ["S1", "S2"]
+        assert has_more1 is True
+        assert calls[0]["Limit"] == 3
+        assert "ExclusiveStartKey" not in calls[0]
+
+        page2, has_more2 = query_keyset_page(
+            table,
+            {"KeyConditionExpression": "pk = :pk"},
+            limit=2,
+            start_key={"pk": "P", "sk": "S2"},
+        )
+        assert [row["sk"] for row in page2] == ["S4"]
+        assert has_more2 is False
+        assert calls[1]["ExclusiveStartKey"] == {"pk": "P", "sk": "S2"}
+        assert calls[1]["Limit"] == 3
+
+    def test_filtered_query_loops_across_chunks_with_bounded_limit(self) -> None:
+        calls: List[dict[str, Any]] = []
+        table = MagicMock()
+
+        def fake_query(**kwargs: Any) -> dict[str, Any]:
+            calls.append(dict(kwargs))
+            if "ExclusiveStartKey" not in kwargs:
+                return {
+                    "Items": [{"sk": "S1", "keep": False}, {"sk": "S2", "keep": True}],
+                    "LastEvaluatedKey": {"pk": "P", "sk": "S2"},
+                }
+            return {
+                "Items": [{"sk": "S3", "keep": True}, {"sk": "S4", "keep": True}],
+                "LastEvaluatedKey": {"pk": "P", "sk": "S4"},
+            }
+
+        table.query.side_effect = fake_query
+
+        page, has_more = query_keyset_page(
+            table,
+            {"KeyConditionExpression": "pk = :pk"},
+            limit=2,
+            row_filter=lambda row: bool(row.get("keep")),
+        )
+        assert [row["sk"] for row in page] == ["S2", "S3"]
+        assert has_more is True
+        assert calls[0]["Limit"] == 12
+        assert calls[1]["Limit"] == 8
+        assert calls[1]["ExclusiveStartKey"] == {"pk": "P", "sk": "S2"}
+
+    def test_filtered_query_stops_at_end_of_partition_when_fewer_than_limit_match(self) -> None:
+        table = MagicMock()
+        table.query.return_value = {"Items": [{"sk": "S1", "keep": False}, {"sk": "S2", "keep": True}]}
+        page, has_more = query_keyset_page(
+            table,
+            {"KeyConditionExpression": "pk = :pk"},
+            limit=2,
+            row_filter=lambda row: bool(row.get("keep")),
+        )
+        assert [row["sk"] for row in page] == ["S2"]
+        assert has_more is False
+
 
 class TestStrictIntegerParsing:
     @pytest.mark.parametrize(
@@ -431,8 +588,15 @@ class TestStrictIntegerParsing:
         assert raised.value.message == "page.cursor is not a valid cursor"
 
     def test_decode_page_cursor_accepts_non_negative_int_offsets(self) -> None:
+        import base64
+
+        assert decode_page_cursor("s", None) == 0
         assert decode_page_cursor("s", _keyset_token({"v": 1, "s": "s", "o": 0})) == 0
         assert decode_page_cursor("s", _keyset_token({"v": 1, "s": "s", "o": 5})) == 5
+        with pytest.raises(AppError, match="not a valid cursor"):
+            decode_page_cursor("s", base64.urlsafe_b64encode(b"not-json").decode("utf-8"))
+        with pytest.raises(AppError, match="different request"):
+            decode_page_cursor("s", _keyset_token({"v": 1, "s": "other", "o": 1}))
 
 
 def _keyset_token(payload: Any) -> str:

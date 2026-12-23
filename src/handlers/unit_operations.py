@@ -35,7 +35,11 @@ loaded_or_internal = _uc.loaded_or_internal
 marker = _uc.marker
 number = _uc.number
 once = _uc.once
-paginate_page = _uc.paginate_page
+cursor_scope = _uc.cursor_scope
+decode_string_cursor = _uc.decode_string_cursor
+keyset_page_response = _uc.keyset_page_response
+parse_page_cursor = _uc.parse_page_cursor
+parse_page_limit = _uc.parse_page_limit
 put_action = _uc.put_action
 qr_objects = _uc.qr_objects
 query_argument = _uc.query_argument
@@ -814,16 +818,49 @@ def _revoke_invite(event: Dict[str, Any], caller_id: str) -> bool:
 def _list_invites(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     unit_id = query_argument(event, "unitId")
     require_active_admin(caller_id, unit_id)
-    items = [invite_payload(invite) for invite in unit_models.list_active_invites(unit_id)]
-    return dict(paginate_page(items, f"{UNIT_INVITES_FIELD}#{unit_id}", _uc.page_argument(event)))
+    page = _uc.page_argument(event)
+    limit = parse_page_limit(page)
+    scope = cursor_scope(f"{UNIT_INVITES_FIELD}#{unit_id}")
+    boundary = decode_string_cursor(scope, parse_page_cursor(page), expected_count=2)
+    invites, has_more = unit_models.list_active_invites_page(
+        unit_id,
+        limit=limit,
+        start_created_at=boundary[0] if boundary else None,
+        start_pk=boundary[1] if boundary else None,
+    )
+    result = dict(
+        keyset_page_response(
+            invites,
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda invite: [str(invite["createdAt"]), str(invite["pk"])],
+        )
+    )
+    result["items"] = [invite_payload(invite) for invite in result["items"]]
+    return result
 
 
 def _my_units(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    unit_ids = unit_auth.list_unit_ids_for_account(caller_id)
-    page = paginate_page(unit_ids, f"{MY_UNITS_FIELD}#{caller_id}", _uc.page_argument(event))
-    units = unit_models.read_units(page["items"])
-    items = [unit_payload(units[unit_id]) for unit_id in page["items"] if unit_id in units]
-    return {"items": items, "pageInfo": page["pageInfo"]}
+    page = _uc.page_argument(event)
+    limit = parse_page_limit(page)
+    scope = cursor_scope(f"{MY_UNITS_FIELD}#{caller_id}")
+    boundary = decode_string_cursor(scope, parse_page_cursor(page), expected_count=1)
+    unit_ids, has_more = unit_auth.list_unit_ids_for_account_page(
+        caller_id,
+        limit=limit,
+        start_unit_id=boundary[0] if boundary else None,
+    )
+    result = dict(
+        keyset_page_response(
+            unit_ids,
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda unit_id: [str(unit_id)],
+        )
+    )
+    units = unit_models.read_units(result["items"])
+    result["items"] = [unit_payload(units[unit_id]) for unit_id in result["items"] if unit_id in units]
+    return result
 
 
 def _get_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -853,18 +890,33 @@ def _account_name(account: Optional[Mapping[str, Any]]) -> Optional[str]:
 def _list_admins(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     unit_id = query_argument(event, "unitId")
     require_active_admin(caller_id, unit_id)
-    grants = unit_auth.list_unit_grants(unit_id)
-    page = paginate_page(grants, f"{UNIT_ADMINS_FIELD}#{unit_id}", _uc.page_argument(event))
-    visible_grants = page["items"]
-    directory = _account_directory([str(grant["accountId"]) for grant in visible_grants])
+    page = _uc.page_argument(event)
+    limit = parse_page_limit(page)
+    scope = cursor_scope(f"{UNIT_ADMINS_FIELD}#{unit_id}")
+    boundary = decode_string_cursor(scope, parse_page_cursor(page), expected_count=1)
+    grants, has_more = unit_auth.list_unit_grants_page(
+        unit_id,
+        limit=limit,
+        start_sk=boundary[0] if boundary else None,
+    )
+    result = dict(
+        keyset_page_response(
+            grants,
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda grant: [str(grant["sk"])],
+        )
+    )
+    directory = _account_directory([str(grant["accountId"]) for grant in result["items"]])
     items = []
-    for grant in visible_grants:
+    for grant in result["items"]:
         account = directory.get(str(grant["accountId"]))
         admin = grant_payload(grant)
         admin["email"] = account.get("email") if account is not None else None
         admin["name"] = _account_name(account)
         items.append(admin)
-    return {"items": items, "pageInfo": page["pageInfo"]}
+    result["items"] = items
+    return result
 
 
 def _loaded_payment_method(unit_id: str, payment_method_id: str) -> Dict[str, Any]:

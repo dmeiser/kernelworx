@@ -27,8 +27,10 @@ once = _uc.once
 optional_argument = _uc.optional_argument
 optional_boolean = _uc.optional_boolean
 order_fulfillment_models = _uc.order_fulfillment_models
+cursor_scope = _uc.cursor_scope
+decode_string_cursor = _uc.decode_string_cursor
+keyset_page_response = _uc.keyset_page_response
 paginate_keyset_page = _uc.paginate_keyset_page
-paginate_page = _uc.paginate_page
 parse_page_cursor = _uc.parse_page_cursor
 parse_page_limit = _uc.parse_page_limit
 position_payload = _uc.position_payload
@@ -358,13 +360,36 @@ def _inventory_positions(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
     campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
     product_ids = inventory_models.normalize_product_ids(optional_argument(event, "productIds"))
-    sections = inventory_models.campaign_product_sections(unit_campaign_id, product_ids or None)
+    scope = cursor_scope(
+        f"{INVENTORY_POSITIONS_FIELD}#{unit_campaign_id}#{','.join(product_ids) if product_ids else 'ALL'}"
+    )
+    page_arg = _uc.page_argument(event)
     if product_ids:
-        positions = [position_payload(unit_campaign_id, pid, sections[pid]) for pid in product_ids]
-    else:
-        positions = [position_payload(unit_campaign_id, pid, bucket) for pid, bucket in sections.items()]
-    scope = f"{INVENTORY_POSITIONS_FIELD}#{unit_campaign_id}#{','.join(product_ids) if product_ids else 'ALL'}"
-    return dict(paginate_page(positions, scope, _uc.page_argument(event)))
+        pid_page = paginate_keyset_page(
+            list(enumerate(product_ids)),
+            key_of=lambda pair: [pair[0], pair[1]],
+            scope=scope,
+            page=page_arg,
+            descending=False,
+        )
+        page_pids = [pid for _, pid in pid_page["items"]]
+        sections = inventory_models.campaign_product_sections(unit_campaign_id, page_pids) if page_pids else {}
+        pid_page["items"] = [position_payload(unit_campaign_id, pid, sections[pid]) for pid in page_pids]
+        return dict(pid_page)
+    # Uses keyset pagination over campaign_product_sections: product balance,
+    # allocation, and custody items share PK=UNIT_CAMPAIGN#<id> with SK=PRODUCT#<id>...
+    # and no product-summary item or GSI exists without schema changes.
+    sections = inventory_models.campaign_product_sections(unit_campaign_id, None)
+    positions = [position_payload(unit_campaign_id, pid, bucket) for pid, bucket in sorted(sections.items())]
+    return dict(
+        paginate_keyset_page(
+            positions,
+            key_of=lambda item: [str(item["productId"])],
+            scope=scope,
+            page=page_arg,
+            descending=False,
+        )
+    )
 
 
 def _movement_filters(event: Dict[str, Any]) -> Dict[str, Any]:
@@ -767,7 +792,14 @@ def _return_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     return build_result()
 
 
+def _custody_key(item: Mapping[str, Any]) -> List[str]:
+    return [str(item.get("productId") or ""), str(item.get("profileId") or "")]
+
+
 def _scout_custody_balances(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    # Uses keyset pagination over campaign_custody_rows: the response contract
+    # requires totalWithScoutQty summed over all matching rows, and DynamoDB sk
+    # order diverges from [productId, profileId] when IDs contain '#' or '!'.
     campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
     raw_profile = optional_argument(event, "profileId")
@@ -779,11 +811,16 @@ def _scout_custody_balances(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     )
     product_id = None if raw_product is None else inventory_models.normalize_inventory_id(raw_product, "productId")
     rows = inventory_models.campaign_custody_rows(unit_campaign_id, profile_id=profile_id, product_id=product_id)
+    items = [custody_payload(row) for row in rows]
+    items.sort(key=_custody_key)
+    scope = cursor_scope(f"{SCOUT_CUSTODY_FIELD}#{unit_campaign_id}#{profile_id or 'ALL'}#{product_id or 'ALL'}")
     page = dict(
-        paginate_page(
-            [custody_payload(row) for row in rows],
-            f"{SCOUT_CUSTODY_FIELD}#{unit_campaign_id}#{profile_id or 'ALL'}#{product_id or 'ALL'}",
-            _uc.page_argument(event),
+        paginate_keyset_page(
+            items,
+            key_of=_custody_key,
+            scope=scope,
+            page=_uc.page_argument(event),
+            descending=False,
         )
     )
     page["totalWithScoutQty"] = sum(number(row.get(inventory_models.WITH_SCOUT_QTY, 0)) for row in rows)
@@ -1225,6 +1262,9 @@ def _reverse_fulfillment(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
 
 
 def _order_fulfillments(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    # Uses keyset pagination over fulfillment_rows: fulfillmentId is a random
+    # UUID and the contract requires (createdAt, fulfillmentId) ascending with
+    # no createdAt GSI on the order partition without schema changes.
     order_id = query_argument(event, "orderId")
     order = _order_for_fulfillment(order_id, caller_id, hide_missing_unit=True)
     stored_order_id = str(order[order_fulfillment_models.ORDER_ID_ATTRIBUTE])
@@ -1236,7 +1276,16 @@ def _order_fulfillments(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]
         )
     )
     items = [order_fulfillment_models.fulfillment_payload(row) for row in rows]
-    return dict(paginate_page(items, f"{ORDER_FULFILLMENTS_FIELD}#{stored_order_id}", _uc.page_argument(event)))
+    scope = cursor_scope(f"{ORDER_FULFILLMENTS_FIELD}#{stored_order_id}")
+    return dict(
+        paginate_keyset_page(
+            items,
+            key_of=lambda item: [str(item.get("createdAt") or ""), str(item.get("fulfillmentId") or "")],
+            scope=scope,
+            page=_uc.page_argument(event),
+            descending=False,
+        )
+    )
 
 
 ORDER_CUSTOMER_NAME_ATTRIBUTE = "customerName"
@@ -1284,16 +1333,56 @@ def _unit_order_payload(order: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _unit_scout_campaign_orders(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
-    unit_campaign_id = str(campaign["unitCampaignId"])
-    scout_campaign_id = str(
-        ensure_campaign_id(
-            inventory_models.normalize_inventory_id(
-                query_argument(event, "campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
-            )
+def _unit_order_key(order: Mapping[str, Any]) -> List[str]:
+    return [
+        _order_sort_instant(order["orderDate"]).astimezone(timezone.utc).isoformat(),
+        str(order["orderId"]),
+    ]
+
+
+def _unit_scout_orders_from_index(
+    unit_campaign_id: str,
+    scout_campaign_id: str,
+    *,
+    scope: str,
+    page_arg: Optional[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    limit = parse_page_limit(page_arg)
+    boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=2)
+    upper_key = None if boundary is None else order_fulfillment_models.build_order_sort_key(boundary[0], boundary[1])
+    collected: List[Dict[str, Any]] = []
+    for row in order_fulfillment_models.iter_unit_campaign_order_rows(
+        unit_campaign_id,
+        upper_sort_key=upper_key,
+        campaign_id=scout_campaign_id,
+        page_size=limit + 1,
+    ):
+        order = _unit_order_payload(row)
+        if boundary is not None and _unit_order_key(order) >= boundary:
+            continue
+        collected.append(order)
+        if len(collected) > limit:
+            break
+    return dict(
+        keyset_page_response(
+            collected[:limit],
+            has_more=len(collected) > limit,
+            scope=scope,
+            boundary_of=_unit_order_key,
         )
     )
+
+
+def _unit_scout_orders_legacy(
+    unit_campaign_id: str,
+    scout_campaign_id: str,
+    *,
+    scope: str,
+    page_arg: Optional[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    # Legacy fallback entered only when page 1 detects joined orders missing
+    # orderSortKey (pinned by the #LEGACY cursor scope); indexed campaigns use
+    # iter_unit_campaign_order_rows over unitCampaignId-orderSortKey-index.
     rows = [
         row
         for row in order_fulfillment_models.scout_campaign_order_rows(scout_campaign_id)
@@ -1304,8 +1393,44 @@ def _unit_scout_campaign_orders(event: Dict[str, Any], caller_id: str) -> Dict[s
         key=lambda order: (_order_sort_instant(order["orderDate"]), order["orderId"]),
         reverse=True,
     )
-    scope = f"{UNIT_SCOUT_ORDERS_FIELD}#{unit_campaign_id}#{scout_campaign_id}"
-    return dict(paginate_page(orders, scope, _uc.page_argument(event)))
+    return dict(paginate_keyset_page(orders, key_of=_unit_order_key, scope=scope, page=page_arg, descending=True))
+
+
+def _decode_unit_scout_order_scope(indexed_scope: str, legacy_scope: str, raw_cursor: str) -> bool:
+    try:
+        decode_string_cursor(indexed_scope, raw_cursor, expected_count=2)
+        return True
+    except AppError:
+        decode_string_cursor(legacy_scope, raw_cursor, expected_count=2)
+        return False
+
+
+def _unit_scout_campaign_orders(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
+    unit_campaign_id = str(campaign["unitCampaignId"])
+    scout_campaign_id = str(
+        ensure_campaign_id(
+            inventory_models.normalize_inventory_id(
+                query_argument(event, "campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+            )
+        )
+    )
+    base_scope = f"{UNIT_SCOUT_ORDERS_FIELD}#{unit_campaign_id}#{scout_campaign_id}"
+    indexed_scope = cursor_scope(f"{base_scope}#INDEXED")
+    legacy_scope = cursor_scope(f"{base_scope}#LEGACY")
+    page_arg = _uc.page_argument(event)
+    raw_cursor = parse_page_cursor(page_arg)
+    if raw_cursor is None:
+        if order_fulfillment_models.scout_campaign_has_unindexed_joined_orders(scout_campaign_id, unit_campaign_id):
+            return _unit_scout_orders_legacy(unit_campaign_id, scout_campaign_id, scope=legacy_scope, page_arg=page_arg)
+        return _unit_scout_orders_from_index(
+            unit_campaign_id, scout_campaign_id, scope=indexed_scope, page_arg=page_arg
+        )
+    if _decode_unit_scout_order_scope(indexed_scope, legacy_scope, raw_cursor):
+        return _unit_scout_orders_from_index(
+            unit_campaign_id, scout_campaign_id, scope=indexed_scope, page_arg=page_arg
+        )
+    return _unit_scout_orders_legacy(unit_campaign_id, scout_campaign_id, scope=legacy_scope, page_arg=page_arg)
 
 
 ORDER_CUSTOMER_PHONE_ATTRIBUTE = "customerPhone"

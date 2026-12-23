@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeGuard
+from typing import AbstractSet, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeGuard
 
 from botocore.exceptions import ClientError
 
@@ -27,7 +27,7 @@ from .inventory_models import (
     normalize_moment as normalize_moment,
 )
 from .mutations import put_new_item_action, versioned_update_action, wire_item, wire_key
-from .pagination import query_all_items
+from .pagination import _call_with_retry, query_all_items, query_keyset_page
 from .unit_models import (
     MAX_CAMPAIGN_ID_LENGTH,
     MAX_ID_LENGTH,
@@ -649,6 +649,139 @@ def load_events_by_ids(show_and_sell_ids: Iterable[str]) -> List[Dict[str, Any]]
     return events
 
 
+def _start_at_condition(
+    names: Dict[str, str],
+    values: Dict[str, Any],
+    start_at: Optional[str],
+    end_at: Optional[str],
+) -> str:
+    condition = "#unitCampaignId = :unitCampaignId"
+    if start_at is not None and end_at is not None:
+        names["#startAt"] = START_AT_ATTRIBUTE
+        values[":startAt"] = start_at
+        values[":endAt"] = end_at
+        return f"{condition} AND #startAt BETWEEN :startAt AND :endAt"
+    if start_at is not None:
+        names["#startAt"] = START_AT_ATTRIBUTE
+        values[":startAt"] = start_at
+        return f"{condition} AND #startAt >= :startAt"
+    if end_at is not None:
+        names["#startAt"] = START_AT_ATTRIBUTE
+        values[":endAt"] = end_at
+        return f"{condition} AND #startAt <= :endAt"
+    return condition
+
+
+def _event_page_start_key(
+    unit_campaign_id: str, cursor_start_at: Optional[str], cursor_pk: Optional[str]
+) -> Optional[Dict[str, str]]:
+    if cursor_start_at is None or cursor_pk is None:
+        return None
+    if not cursor_pk.startswith(f"{SHOW_AND_SELL_PK_PREFIX}#"):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    return {
+        "unitCampaignId": unit_campaign_id,
+        "startAt": cursor_start_at,
+        "pk": cursor_pk,
+        "sk": METADATA_SK,
+    }
+
+
+def _event_gsi_cursor(event_row: Mapping[str, Any], gsi_item: Mapping[str, Any]) -> List[str]:
+    gsi_start = gsi_item.get(START_AT_ATTRIBUTE)
+    gsi_pk = gsi_item.get("pk")
+    return [
+        str(gsi_start if gsi_start is not None else event_row.get(START_AT_ATTRIBUTE) or ""),
+        str(gsi_pk if gsi_pk is not None else event_row.get("pk") or ""),
+    ]
+
+
+def _ordered_event_entries(items: Sequence[Mapping[str, Any]], seen: set[str]) -> List[Tuple[str, Mapping[str, Any]]]:
+    entries: List[Tuple[str, Mapping[str, Any]]] = []
+    for row in items:
+        event_id = str(row.get(SHOW_AND_SELL_ID_ATTRIBUTE) or "")
+        if not event_id or event_id in seen:
+            continue
+        seen.add(event_id)
+        entries.append((event_id, row))
+    return entries
+
+
+def _collect_event_chunk(
+    items: Sequence[Mapping[str, Any]],
+    matched: List[Any],
+    matched_cursors: List[List[str]],
+    seen: set[str],
+    limit: int,
+    select: Optional[Callable[[Dict[str, Any]], Optional[Any]]],
+) -> bool:
+    offset = 0
+    while offset < len(items):
+        batch_size = min(100, max(limit + 1 - len(matched), 25))
+        entries = _ordered_event_entries(items[offset : offset + batch_size], seen)
+        offset += batch_size
+        if not entries:
+            continue
+        fetched = {
+            str(row[SHOW_AND_SELL_ID_ATTRIBUTE]): row
+            for row in load_events_by_ids([event_id for event_id, _ in entries])
+        }
+        # Preserve GSI physical order and record the GSI entry key so tied startAt
+        # rows and lagging-index reschedules cannot cause ExclusiveStartKey omissions.
+        for event_id, gsi_item in entries:
+            event_row = fetched.get(event_id)
+            if event_row is None:
+                continue
+            selected = event_row if select is None else select(event_row)
+            if selected is not None:
+                matched.append(selected)
+                matched_cursors.append(_event_gsi_cursor(event_row, gsi_item))
+                if len(matched) > limit:
+                    return True
+    return False
+
+
+def list_campaign_events_page(
+    unit_campaign_id: str,
+    *,
+    limit: int,
+    start_at: Optional[str] = None,
+    end_at: Optional[str] = None,
+    cursor_start_at: Optional[str] = None,
+    cursor_pk: Optional[str] = None,
+    select: Optional[Callable[[Dict[str, Any]], Optional[Any]]] = None,
+    cursor_out: Optional[List[str]] = None,
+) -> tuple[List[Any], bool]:
+    names: Dict[str, str] = {"#unitCampaignId": UNIT_CAMPAIGN_ID_ATTRIBUTE, "#entityType": "entityType"}
+    values: Dict[str, Any] = {":unitCampaignId": unit_campaign_id, ":eventType": ENTITY_TYPE_EVENT}
+    kwargs: Dict[str, Any] = {
+        "IndexName": "unitCampaignId-startAt-index",
+        "KeyConditionExpression": _start_at_condition(names, values, start_at, end_at),
+        "FilterExpression": "#entityType = :eventType",
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
+    }
+    start_key = _event_page_start_key(unit_campaign_id, cursor_start_at, cursor_pk)
+    if start_key is not None:
+        kwargs["ExclusiveStartKey"] = start_key
+    matched: List[Any] = []
+    matched_cursors: List[List[str]] = []
+    seen: set[str] = set()
+    method = getattr(tables.show_and_sells, "query")
+    while True:
+        remaining = limit + 1 - len(matched)
+        kwargs["Limit"] = max(remaining * 4, 100)
+        response = _call_with_retry(method, kwargs, "query")
+        if _collect_event_chunk(response.get("Items", []), matched, matched_cursors, seen, limit, select):
+            if cursor_out is not None and limit > 0:
+                cursor_out[:] = matched_cursors[limit - 1]
+            return matched[:limit], True
+        last_evaluated_key = response.get("LastEvaluatedKey")
+        if last_evaluated_key is None:
+            return matched, False
+        kwargs["ExclusiveStartKey"] = last_evaluated_key
+
+
 def list_campaign_events(unit_campaign_id: str) -> List[Dict[str, Any]]:
     found = query_all_items(
         tables.show_and_sells,
@@ -779,8 +912,75 @@ def event_slot_rows(show_and_sell_id: str) -> List[Dict[str, Any]]:
     return _partition_rows(show_and_sell_id, SLOT_SK_PREFIX)
 
 
+def query_partition_prefix_rows_page(
+    table: Any,
+    pk: str,
+    sk_prefix: str,
+    *,
+    limit: int,
+    start_sk: Optional[str] = None,
+    filter_expression: Optional[str] = None,
+    expression_attribute_names: Optional[Dict[str, str]] = None,
+    expression_attribute_values: Optional[Dict[str, Any]] = None,
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    start_key: Optional[Dict[str, str]] = None
+    if start_sk is not None:
+        if not start_sk.startswith(sk_prefix):
+            raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+        start_key = {"pk": pk, "sk": start_sk}
+    names: Dict[str, str] = {"#pk": "pk", "#sk": "sk"}
+    values: Dict[str, Any] = {":pk": pk, ":prefix": sk_prefix}
+    if expression_attribute_names:
+        names.update(expression_attribute_names)
+    if expression_attribute_values:
+        values.update(expression_attribute_values)
+    query_kwargs: Dict[str, Any] = {
+        "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
+        "ConsistentRead": True,
+    }
+    if filter_expression is not None:
+        query_kwargs["FilterExpression"] = filter_expression
+    return query_keyset_page(
+        table,
+        query_kwargs,
+        limit=limit,
+        start_key=start_key,
+        row_filter=row_filter,
+    )
+
+
 def event_signup_rows(show_and_sell_id: str) -> List[Dict[str, Any]]:
     return _partition_rows(show_and_sell_id, SIGNUP_SK_PREFIX)
+
+
+def event_signup_rows_page(
+    show_and_sell_id: str,
+    *,
+    status: Optional[str] = None,
+    limit: int,
+    start_sk: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    if status is not None:
+        return query_partition_prefix_rows_page(
+            tables.show_and_sells,
+            show_and_sell_pk(show_and_sell_id),
+            f"{SIGNUP_SK_PREFIX}#",
+            limit=limit,
+            start_sk=start_sk,
+            filter_expression="#status = :status",
+            expression_attribute_names={"#status": STATUS_ATTRIBUTE},
+            expression_attribute_values={":status": status},
+        )
+    return query_partition_prefix_rows_page(
+        tables.show_and_sells,
+        show_and_sell_pk(show_and_sell_id),
+        f"{SIGNUP_SK_PREFIX}#",
+        limit=limit,
+        start_sk=start_sk,
+    )
 
 
 def event_we_owe_rows(show_and_sell_id: str) -> List[Dict[str, Any]]:
@@ -796,6 +996,39 @@ def we_owe_fulfillment_rows(show_and_sell_id: str, we_owe_id: str) -> List[Dict[
         tables.show_and_sells,
         show_and_sell_pk(show_and_sell_id),
         f"{WE_OWE_SK_PREFIX}#{we_owe_id}{WE_OWE_FULFILLMENT_SK_MARKER}",
+    )
+
+
+def commitment_rows_page(
+    profile_id: str,
+    *,
+    limit: int,
+    start_sk: Optional[str] = None,
+    include_cancelled: bool = False,
+    campaign_ids: Optional[AbstractSet[str]] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    row_filter = (
+        None if campaign_ids is None else (lambda row: str(row.get(UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") in campaign_ids)
+    )
+    if not include_cancelled:
+        return query_partition_prefix_rows_page(
+            tables.unit_campaigns,
+            commitment_pk(profile_id),
+            f"{COMMITMENT_SK_PREFIX}#",
+            limit=limit,
+            start_sk=start_sk,
+            filter_expression="#status = :status",
+            expression_attribute_names={"#status": STATUS_ATTRIBUTE},
+            expression_attribute_values={":status": SIGNUP_ACTIVE},
+            row_filter=row_filter,
+        )
+    return query_partition_prefix_rows_page(
+        tables.unit_campaigns,
+        commitment_pk(profile_id),
+        f"{COMMITMENT_SK_PREFIX}#",
+        limit=limit,
+        start_sk=start_sk,
+        row_filter=row_filter,
     )
 
 

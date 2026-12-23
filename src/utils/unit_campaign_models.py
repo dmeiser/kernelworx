@@ -13,7 +13,7 @@ from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
 from .ids import ensure_account_id, ensure_campaign_id, ensure_catalog_id, ensure_profile_id
 from .mutations import put_new_item_action, versioned_update_action, wire_key, wire_value
-from .pagination import query_all_items
+from .pagination import query_all_items, query_keyset_page
 from .unit_models import (
     MAX_CAMPAIGN_ID_LENGTH,
     MAX_ID_LENGTH,
@@ -256,6 +256,41 @@ def list_unit_campaigns(unit_id: str) -> List[Dict[str, Any]]:
     )
 
 
+def list_unit_campaigns_page(
+    unit_id: str,
+    *,
+    is_active: Optional[bool] = None,
+    limit: int,
+    start_created_at: Optional[str] = None,
+    start_pk: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    start_key: Optional[Dict[str, str]] = None
+    if start_created_at is not None and start_pk is not None:
+        if not start_pk.startswith(f"{UNIT_CAMPAIGN_PK_PREFIX}#"):
+            raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+        start_key = {
+            "unitId": unit_id,
+            "createdAt": start_created_at,
+            "pk": start_pk,
+            "sk": METADATA_SK,
+        }
+    row_filter = None if is_active is None else (lambda item: bool(item.get("isActive")) == is_active)
+    return query_keyset_page(
+        tables.unit_campaigns,
+        {
+            "IndexName": "unitId-createdAt-index",
+            "KeyConditionExpression": "unitId = :unit_id",
+            "FilterExpression": "#sk = :metadata",
+            "ExpressionAttributeNames": {"#sk": "sk"},
+            "ExpressionAttributeValues": {":unit_id": unit_id, ":metadata": METADATA_SK},
+            "ScanIndexForward": False,
+        },
+        limit=limit,
+        start_key=start_key,
+        row_filter=row_filter,
+    )
+
+
 def find_unit_campaigns_using_catalog(catalog_id: str) -> List[Dict[str, Any]]:
     return list(
         query_all_items(
@@ -305,9 +340,9 @@ def read_membership(unit_campaign_id: str, profile_id: str) -> Optional[Dict[str
     return dict(item) if isinstance(item, dict) else None
 
 
-def list_memberships(
+def _membership_query_kwargs(
     unit_campaign_id: str, *, status: Optional[str] = None, consistent_read: bool = False
-) -> List[Dict[str, Any]]:
+) -> Dict[str, Any]:
     query_kwargs: Dict[str, Any] = {
         "KeyConditionExpression": "pk = :pk AND begins_with(sk, :prefix)",
         "ExpressionAttributeValues": {":pk": unit_campaign_pk(unit_campaign_id), ":prefix": f"{MEMBERSHIP_SK_PREFIX}#"},
@@ -317,7 +352,39 @@ def list_memberships(
         query_kwargs["FilterExpression"] = "#status = :status"
         query_kwargs["ExpressionAttributeNames"] = {"#status": "status"}
         query_kwargs["ExpressionAttributeValues"][":status"] = normalize_membership_status(status)
-    return list(query_all_items(tables.unit_campaigns, query_kwargs))
+    return query_kwargs
+
+
+def list_memberships(
+    unit_campaign_id: str, *, status: Optional[str] = None, consistent_read: bool = False
+) -> List[Dict[str, Any]]:
+    return list(
+        query_all_items(
+            tables.unit_campaigns,
+            _membership_query_kwargs(unit_campaign_id, status=status, consistent_read=consistent_read),
+        )
+    )
+
+
+def list_memberships_page(
+    unit_campaign_id: str,
+    *,
+    status: Optional[str] = None,
+    consistent_read: bool = False,
+    limit: int,
+    start_sk: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    start_key: Optional[Dict[str, str]] = None
+    if start_sk is not None:
+        if not start_sk.startswith(f"{MEMBERSHIP_SK_PREFIX}#"):
+            raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+        start_key = {"pk": unit_campaign_pk(unit_campaign_id), "sk": start_sk}
+    return query_keyset_page(
+        tables.unit_campaigns,
+        _membership_query_kwargs(unit_campaign_id, status=status, consistent_read=consistent_read),
+        limit=limit,
+        start_key=start_key,
+    )
 
 
 def list_memberships_for_campaign(campaign_id: str) -> List[Dict[str, Any]]:

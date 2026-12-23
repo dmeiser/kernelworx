@@ -27,7 +27,11 @@ resource_id = _uc.resource_id
 update_fingerprint = _uc.update_fingerprint
 get_logger = _uc.get_logger
 inventory_models = _uc.inventory_models
-paginate_page = _uc.paginate_page
+cursor_scope = _uc.cursor_scope
+decode_string_cursor = _uc.decode_string_cursor
+keyset_page_response = _uc.keyset_page_response
+parse_page_cursor = _uc.parse_page_cursor
+parse_page_limit = _uc.parse_page_limit
 show_and_sell_marker = _uc.show_and_sell_marker
 show_and_sell_models = _uc.show_and_sell_models
 unit_campaign_models = _uc.unit_campaign_models
@@ -690,11 +694,29 @@ def show_and_sells(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
     filters = _event_list_filters(event)
-    rows = [
-        row for row in show_and_sell_models.list_campaign_events(unit_campaign_id) if _event_in_window(row, filters)
-    ]
-    rows = [row for row in rows if _event_has_state(row, filters["status"])]
     token = "#".join("" if filters[name] is None else str(filters[name]) for name in ("status", "startAt", "endAt"))
-    page = dict(paginate_page(rows, f"{SHOW_AND_SELLS_FIELD}#{unit_campaign_id}#{token}", _uc.page_argument(event)))
+    scope = cursor_scope(f"{SHOW_AND_SELLS_FIELD}#{unit_campaign_id}#{token}")
+    page_arg = _uc.page_argument(event)
+    limit = parse_page_limit(page_arg)
+    boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=2)
+    next_cursor: List[str] = []
+    rows, has_more = show_and_sell_models.list_campaign_events_page(
+        unit_campaign_id,
+        limit=limit,
+        start_at=filters["startAt"],
+        end_at=filters["endAt"],
+        cursor_start_at=boundary[0] if boundary else None,
+        cursor_pk=boundary[1] if boundary else None,
+        select=lambda row: row if _event_in_window(row, filters) and _event_has_state(row, filters["status"]) else None,
+        cursor_out=next_cursor,
+    )
+    page = dict(
+        keyset_page_response(
+            rows,
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda _row: next_cursor,
+        )
+    )
     page["items"] = _hydrate_event_page(event, page["items"])
     return page
