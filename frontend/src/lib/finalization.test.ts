@@ -100,8 +100,14 @@ describe('whole-number entry', () => {
   });
 
   it('bounds a signed figure in both directions, and past the last safe integer', () => {
+    expect(MAX_CASH_CENTS).toBe(100_000_000);
     expect(parseSignedNumber('-500', 'Manual cash adjustment', MAX_CASH_CENTS).value).toBe(-500);
-    expect(parseSignedNumber('-10000001', 'Manual cash adjustment', MAX_CASH_CENTS).error).toMatch(/must be between/);
+    expect(parseSignedNumber(String(-MAX_CASH_CENTS), 'Manual cash adjustment', MAX_CASH_CENTS).value).toBe(
+      -MAX_CASH_CENTS,
+    );
+    expect(parseSignedNumber(String(-(MAX_CASH_CENTS + 1)), 'Manual cash adjustment', MAX_CASH_CENTS).error).toMatch(
+      /must be between/,
+    );
     expect(parseSignedNumber('99999999999999999999', 'Manual cash adjustment', MAX_CASH_CENTS).error).toMatch(
       /must be between/,
     );
@@ -236,6 +242,8 @@ describe('the cash count', () => {
 
   it('refuses a non-integer count, and one past the input ceiling', () => {
     expect(cashPlan(12000, cashDraft({ actual: '120.5' })).error).toMatch(/whole number/);
+    expect(cashPlan(15_000_000, cashDraft({ actual: '15000000' })).error).toBeNull();
+    expect(cashPlan(MAX_CASH_CENTS, cashDraft({ actual: String(MAX_CASH_CENTS) })).error).toBeNull();
     expect(cashPlan(12000, cashDraft({ actual: String(MAX_CASH_CENTS + 1) })).error).toMatch(/cannot be more than/);
   });
 

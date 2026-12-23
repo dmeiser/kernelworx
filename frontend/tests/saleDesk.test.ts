@@ -1,9 +1,13 @@
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   BUYER_EMAIL_MAX_CHARS,
   BUYER_NAME_MAX_CHARS,
   BUYER_PHONE_MAX_CHARS,
+  MAX_MONEY_CENTS,
+  MAX_PRODUCT_NAME_LENGTH,
   OTHER_DETAILS_MAX_CHARS,
   SALE_REASON_MAX_CHARS,
   SPLIT_PAYMENT_TOOLTIP,
@@ -28,6 +32,7 @@ import {
   saleAtWindowError,
   salePlan,
   saleReasonError,
+  unitPriceCents,
   validateSaleLine,
   weOweLineError,
   weOweStatusLabel,
@@ -211,6 +216,46 @@ describe('sale lines', () => {
 
   it('refuses an empty batch rather than sending zero lines', () => {
     expect(salePlan([], CATALOG).error).toContain('at least one line');
+  });
+
+  it('caps each line quantity at the 1,000,000 backend maximum on sale and correction lines', () => {
+    expect(validateSaleLine({ productId: 'PROD#caramel', immediateQty: '1000001', weOweQty: '' }, CATALOG)).toEqual({
+      error: expect.stringContaining('1,000,000'),
+    });
+    expect(
+      validateSaleLine({ productId: 'PROD#caramel', immediateQty: '3000000000', weOweQty: '1' }, CATALOG),
+    ).toEqual({ error: expect.stringContaining('1,000,000') });
+    expect(validateSaleLine({ productId: 'PROD#caramel', immediateQty: '', weOweQty: '1000001' }, CATALOG)).toEqual({
+      error: expect.stringContaining('1,000,000'),
+    });
+    const dimeCatalog = [{ productId: 'PROD#dime', productName: 'Dime', price: 0.1 }];
+    expect(validateSaleLine({ productId: 'PROD#dime', immediateQty: '1000000', weOweQty: '' }, dimeCatalog)).toEqual({
+      line: { productId: 'PROD#dime', immediateQty: 1000000, weOweQty: 0, subtotalCents: 10_000_000 },
+    });
+
+    const plan = correctionPlan([], [{ productId: 'PROD#butter', immediateQty: '1000001', weOweQty: '' }], CATALOG);
+    expect(plan.error).toEqual(expect.stringContaining('1,000,000'));
+  });
+
+  it('caps line subtotals and summed sale totals at MAX_MONEY_CENTS', () => {
+    expect(validateSaleLine({ productId: 'PROD#caramel', immediateQty: '100001', weOweQty: '' }, CATALOG)).toEqual({
+      error: expect.any(String),
+    });
+    const exact = validateSaleLine({ productId: 'PROD#caramel', immediateQty: '100000', weOweQty: '' }, CATALOG);
+    expect(exact).toEqual({
+      line: { productId: 'PROD#caramel', immediateQty: 100000, weOweQty: 0, subtotalCents: MAX_MONEY_CENTS },
+    });
+
+    const pricey = [{ productId: 'PROD#big', productName: 'Big', price: 600_000 }];
+    const summed = salePlan(
+      [
+        { productId: 'PROD#big', immediateQty: '1', weOweQty: '' },
+        { productId: 'PROD#big', immediateQty: '1', weOweQty: '' },
+      ],
+      pricey,
+    );
+    expect(summed.error).toEqual(expect.any(String));
+    expect(summed.lines).toEqual([]);
   });
 
   it('requires the buyer name only for lines that owe', () => {
@@ -496,5 +541,45 @@ describe('a correction line, on its own', () => {
     const plan = correctionPlan(existing, [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '2', weOweQty: '0' }], CATALOG, obligations);
     expect(plan.error).toBeNull();
     expect(plan.lines).toEqual([{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: 2, weOweQty: 0 }]);
+  });
+});
+
+describe('unitPriceCents ROUND_HALF_UP parity', () => {
+  const vectorsPath = resolve(process.cwd(), '..', 'tests', 'unit', 'fixtures', 'price_to_cents_vectors.json');
+  const vectors = JSON.parse(readFileSync(vectorsPath, 'utf8')) as {
+    price: number;
+    expectedCents: number;
+    note: string;
+  }[];
+
+  it('exposes the canonical backend money and product-name bounds', () => {
+    expect(MAX_MONEY_CENTS).toBe(100_000_000);
+    expect(MAX_PRODUCT_NAME_LENGTH).toBe(100);
+  });
+
+  it('matches every shared Python/JS ROUND_HALF_UP vector', () => {
+    for (const vector of vectors) {
+      expect(unitPriceCents(vector.price), `${vector.price} (${vector.note})`).toBe(vector.expectedCents);
+    }
+  });
+
+  it('rejects non-finite, negative, and over-bound prices', () => {
+    for (const bad of [NaN, Infinity, -Infinity, -0.004, -1, 1000000.005, 1000000.01, 1e21, 1e308]) {
+      expect(unitPriceCents(bad), String(bad)).toBeNull();
+    }
+  });
+
+  it('prices sale lines by rounding unit price to cents first', () => {
+    const halfCentCatalog = [{ productId: 'PROD#half', productName: 'Half Cent', price: 1.005 }];
+    // IEEE-754 Math.round(1 * 1.005 * 100) === 100; ROUND_HALF_UP unit cents gives 101.
+    expect(salePlan([{ productId: 'PROD#half', immediateQty: '1', weOweQty: '' }], halfCentCatalog).totalCents).toBe(101);
+    // Math.round(3 * 1.005 * 100) === 302; 3 * 101 === 303.
+    expect(salePlan([{ productId: 'PROD#half', immediateQty: '2', weOweQty: '1' }], halfCentCatalog).totalCents).toBe(303);
+    expect(
+      validateSaleLine(
+        { productId: 'PROD#over', immediateQty: '1', weOweQty: '' },
+        [{ productId: 'PROD#over', productName: 'Too Expensive', price: 1000000.005 }],
+      ),
+    ).toEqual({ error: 'Too Expensive has a price outside the allowed range.' });
   });
 });

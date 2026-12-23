@@ -96,6 +96,7 @@ function callMethod(target: unknown, name: string, args: unknown[]): unknown {
       return target.substring(Number(args[0]), Number(args[1]));
     }
     if (name === 'length') return target.length;
+    if (name === 'trim') return target.trim();
     if (name === 'replace') return target.replace(String(args[0]), String(args[1]));
   }
   if (Array.isArray(target)) {

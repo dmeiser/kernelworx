@@ -145,6 +145,18 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
         expect(() => render(input)).not.toThrow();
       });
 
+      test('accepts 100-char trimmed productName and boundary prices rounding to MAX_MONEY_CENTS', () => {
+        for (const [productName, price] of [
+          ['a'.repeat(100), 999999.995],
+          [`  ${'b'.repeat(100)}  `, 1000000],
+          ['Boundary', 1000000.004],
+        ] as const) {
+          const input = validInput();
+          input.products = [{ productName, price, sortOrder: 1 }];
+          expect(() => render(input)).not.toThrow();
+        }
+      });
+
       if (operation === 'UpdateItem') {
         test('preserves an existing productId and generates one when absent', () => {
           const input = validInput();
@@ -383,6 +395,27 @@ describe('catalog request VTL templates — input validation behavior', () => {
         input.products = [{ productName: 'Bad Item', price: 'not-a-number', sortOrder: 1 }];
       },
       message: 'Valid product price is required',
+    },
+    {
+      name: 'productName over 100 characters',
+      mutate: (input) => {
+        input.products = [{ productName: 'a'.repeat(101), price: 10.0, sortOrder: 1 }];
+      },
+      message: 'Product name must not exceed 100 characters',
+    },
+    {
+      name: 'price rounding above MAX_MONEY_CENTS (1000000.005)',
+      mutate: (input) => {
+        input.products = [{ productName: 'Too Expensive', price: 1000000.005, sortOrder: 1 }];
+      },
+      message: 'Product price must be a non-negative finite number within 100000000 cents',
+    },
+    {
+      name: 'price above $1M (1000001)',
+      mutate: (input) => {
+        input.products = [{ productName: 'Too Expensive', price: 1000001, sortOrder: 1 }];
+      },
+      message: 'Product price must be a non-negative finite number within 100000000 cents',
     },
     {
       name: 'null price',

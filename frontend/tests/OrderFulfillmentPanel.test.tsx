@@ -683,7 +683,7 @@ describe('OrderFulfillmentPanel', () => {
         target: { value: badQty },
       });
       await user.click(screen.getByTestId('form-dialog-confirm'));
-      expect(await screen.findByText('Enter a whole number quantity between 1 and 99,999.')).toBeInTheDocument();
+      expect(await screen.findByText('Enter a whole number quantity between 1 and 1,000,000.')).toBeInTheDocument();
     }
     fireEvent.change(within(screen.getByTestId('sale-quantity-0')).getByRole('spinbutton'), { target: { value: '2' } });
     expect(screen.getByText('Total: $12.00')).toBeInTheDocument();

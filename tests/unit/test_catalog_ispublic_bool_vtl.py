@@ -152,6 +152,11 @@ def _call_method(node: Any, member: str, args: List[Any]) -> Any:
             return len(node)
         if member == "isEmpty":
             return len(node) == 0
+    if isinstance(node, str):
+        if member == "trim":
+            return node.strip()
+        if member == "length":
+            return len(node)
     return getattr(node, member)(*args)
 
 
