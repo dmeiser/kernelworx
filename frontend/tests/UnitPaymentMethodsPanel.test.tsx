@@ -2,6 +2,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ApolloClient, ApolloLink, InMemoryCache } from '@apollo/client';
+import { ApolloProvider } from '@apollo/client/react';
+import { MockLink } from '@apollo/client/testing';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { GraphQLError } from 'graphql';
 import {
@@ -92,6 +95,24 @@ function renderPanel(mocks: unknown[]) {
       <UnitPaymentMethodsPanel unit={unitFixture()} />
     </MockedProvider>,
   );
+}
+
+function renderPanelRecording(mocks: unknown[]): string[] {
+  const operations: string[] = [];
+  const recordingLink = new ApolloLink((operation, forward) => {
+    operations.push(operation.operationName ?? 'anonymous');
+    return forward(operation);
+  });
+  const client = new ApolloClient({
+    link: recordingLink.concat(new MockLink(mocks as never)),
+    cache: new InMemoryCache(),
+  });
+  render(
+    <ApolloProvider client={client}>
+      <UnitPaymentMethodsPanel unit={unitFixture()} />
+    </ApolloProvider>,
+  );
+  return operations;
 }
 
 async function rowControls(paymentMethodId: string) {
@@ -858,9 +879,9 @@ describe('UnitPaymentMethodsPanel', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('a second confirm click or Enter during a pending name save fires no duplicate write', async () => {
+  it('a second confirm click, Enter, or programmatic submit during a pending name save fires no duplicate write', async () => {
     const user = userEvent.setup();
-    renderPanel([
+    const operations = renderPanelRecording([
       listRead([]),
       {
         request: {
@@ -880,10 +901,54 @@ describe('UnitPaymentMethodsPanel', () => {
 
     const working = await screen.findByRole('button', { name: /Working/i });
     expect(working).toBeDisabled();
+    const form = screen.getByRole('dialog').querySelector('form');
+    if (!form) throw new Error('Expected NameFormDialog to render inside a <form>');
 
     fireEvent.click(working);
+    fireEvent.submit(form);
     await user.keyboard('{Enter}');
 
+    expect(operations.filter((name) => name === 'CreateUnitPaymentMethod')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /Working/i })).toBeDisabled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('a second Enter, click, or programmatic submit during a pending rename fires no duplicate write', async () => {
+    const user = userEvent.setup();
+    const operations = renderPanelRecording([
+      listRead([customMethod({ version: 2 })]),
+      {
+        request: {
+          query: UPDATE_UNIT_PAYMENT_METHOD,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              paymentMethodId: WISE,
+              displayName: 'Wise Pay',
+              version: { expectedVersion: 2 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { updateUnitPaymentMethod: customMethod({ displayName: 'Wise Pay', version: 3 }) } },
+        delay: Infinity,
+      },
+    ]);
+
+    await user.click(await screen.findByTestId(`rename-${WISE}`));
+    await clearAndType('method-name-field', 'Wise Pay', user);
+    await user.keyboard('{Enter}');
+
+    const working = await screen.findByRole('button', { name: /Working/i });
+    expect(working).toBeDisabled();
+    const form = screen.getByRole('dialog').querySelector('form');
+    if (!form) throw new Error('Expected NameFormDialog to render inside a <form>');
+
+    fireEvent.click(working);
+    fireEvent.submit(form);
+    await user.keyboard('{Enter}');
+
+    expect(operations.filter((name) => name === 'UpdateUnitPaymentMethod')).toHaveLength(1);
     expect(screen.getByRole('button', { name: /Working/i })).toBeDisabled();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
