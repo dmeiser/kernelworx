@@ -1,9 +1,13 @@
 
+import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ApolloClient, InMemoryCache } from '@apollo/client';
+import { ApolloProvider } from '@apollo/client/react';
+import { MockLink } from '@apollo/client/testing';
 import { MockedProvider } from '@apollo/client/testing/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { UnitCampaignWorkspacePage } from '../src/pages/UnitCampaignWorkspacePage';
 import {
   GET_UNIT_CAMPAIGN,
@@ -15,6 +19,7 @@ import { UNIT_PAGE_SIZE } from '../src/lib/units';
 import { campaignFixture, catalogViewFixture, membershipFixture } from './helpers/unitFixtures';
 import { scrollContainerOf, withViewport } from './helpers/unitUi';
 
+const UNIT_ID = 'UNIT#pack-3149';
 const CAMPAIGN_ID = 'UNITCAMP#pack-3149-fall';
 
 let keySequence = 0;
@@ -46,12 +51,12 @@ const LocationProbe: React.FC = () => {
   return <output data-testid="location">{location.pathname + location.search}</output>;
 };
 
-function renderWorkspace(mocks: unknown[], search = '') {
+function renderWorkspace(mocks: unknown[], search = '', unitId = UNIT_ID) {
   return render(
     <MockedProvider mocks={mocks as never}>
-      <MemoryRouter initialEntries={[`/campaigns/${encodeURIComponent(CAMPAIGN_ID)}${search}`]}>
+      <MemoryRouter initialEntries={[`/units/${encodeURIComponent(unitId)}/campaigns/${encodeURIComponent(CAMPAIGN_ID)}${search}`]}>
         <Routes>
-          <Route path="/campaigns/:unitCampaignId" element={<UnitCampaignWorkspacePage />} />
+          <Route path="/units/:unitId/campaigns/:unitCampaignId" element={<UnitCampaignWorkspacePage />} />
         </Routes>
         <LocationProbe />
       </MemoryRouter>
@@ -120,7 +125,9 @@ describe('UnitCampaignWorkspacePage', () => {
 
     expect(await screen.findByTestId('report-link-inventory')).toBeInTheDocument();
     expect(screen.getByTestId('tab-reports')).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('location')).toHaveTextContent(`/campaigns/${encodeURIComponent(CAMPAIGN_ID)}?tab=reports`);
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      `/units/${encodeURIComponent(UNIT_ID)}/campaigns/${encodeURIComponent(CAMPAIGN_ID)}?tab=reports`,
+    );
 
     first.unmount();
     renderWorkspace([campaignMock(), rosterMock([membershipFixture()])], '?tab=reports');
@@ -132,11 +139,15 @@ describe('UnitCampaignWorkspacePage', () => {
     const user = userEvent.setup();
 
     await user.click(await screen.findByTestId('tab-show-sell'));
-    expect(screen.getByTestId('location')).toHaveTextContent(`/campaigns/${encodeURIComponent(CAMPAIGN_ID)}?tab=show-sell`);
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      `/units/${encodeURIComponent(UNIT_ID)}/campaigns/${encodeURIComponent(CAMPAIGN_ID)}?tab=show-sell`,
+    );
     expect(screen.getByTestId('show-sell-entry')).toBeInTheDocument();
 
     await user.click(screen.getByTestId('tab-roster'));
-    expect(screen.getByTestId('location')).toHaveTextContent(`/campaigns/${encodeURIComponent(CAMPAIGN_ID)}`);
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      `/units/${encodeURIComponent(UNIT_ID)}/campaigns/${encodeURIComponent(CAMPAIGN_ID)}`,
+    );
   });
 
   it('shows the campaign, its status, and that its catalog cannot change', async () => {
@@ -431,5 +442,152 @@ describe('UnitCampaignWorkspacePage', () => {
 
     await waitFor(() => expect(screen.getByText('Winter Popcorn')).toBeInTheDocument());
     expect(screen.queryByText('Could not save the campaign settings.')).not.toBeInTheDocument();
+  });
+
+  it('refuses to render campaign data when the :unitId route param does not match campaign.unitId', async () => {
+    renderWorkspace([campaignMock()], '', 'UNIT#other-unit');
+
+    expect(await screen.findByText('This campaign is not part of that Unit.')).toBeInTheDocument();
+    expect(screen.queryByTestId('join-code')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('campaign-status')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('save-campaign')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('toggle-campaign')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tablist', { name: 'Campaign sections' })).not.toBeInTheDocument();
+  });
+
+  it('refuses to render campaign data when the route omits :unitId', async () => {
+    render(
+      <MockedProvider mocks={[campaignMock()] as never}>
+        <MemoryRouter initialEntries={[`/campaigns/${encodeURIComponent(CAMPAIGN_ID)}`]}>
+          <Routes>
+            <Route path="/campaigns/:unitCampaignId" element={<UnitCampaignWorkspacePage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    expect(await screen.findByText('This campaign is not part of that Unit.')).toBeInTheDocument();
+    expect(screen.queryByTestId('join-code')).not.toBeInTheDocument();
+  });
+
+  it('evicts unitCampaign and its joinCode from Apollo cache on unmount', async () => {
+    const client = new ApolloClient({
+      link: new MockLink([campaignMock(), rosterMock([])] as never),
+      cache: new InMemoryCache(),
+    });
+    const rendered = render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[`/units/${encodeURIComponent(UNIT_ID)}/campaigns/${encodeURIComponent(CAMPAIGN_ID)}`]}>
+          <Routes>
+            <Route path="/units/:unitId/campaigns/:unitCampaignId" element={<UnitCampaignWorkspacePage />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('join-code')).toHaveTextContent('JOIN1234CODE5678');
+    expect(JSON.stringify(client.cache.extract())).toContain('JOIN1234CODE5678');
+
+    rendered.unmount();
+
+    await waitFor(() => {
+      const snapshot = client.cache.extract() as Record<string, unknown>;
+      const rootQuery = (snapshot.ROOT_QUERY ?? {}) as Record<string, unknown>;
+      expect(Object.keys(rootQuery).some((key) => key === 'unitCampaign' || key.startsWith('unitCampaign('))).toBe(false);
+      expect(JSON.stringify(snapshot)).not.toContain('JOIN1234CODE5678');
+    });
+  });
+
+  it('keeps the cached campaign through StrictMode double-mount', async () => {
+    const client = new ApolloClient({
+      link: new MockLink([campaignMock(), rosterMock([])] as never),
+      cache: new InMemoryCache(),
+    });
+    await client.query({ query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: CAMPAIGN_ID } });
+
+    render(
+      <StrictMode>
+        <ApolloProvider client={client}>
+          <MemoryRouter initialEntries={[`/units/${encodeURIComponent(UNIT_ID)}/campaigns/${encodeURIComponent(CAMPAIGN_ID)}`]}>
+            <Routes>
+              <Route path="/units/:unitId/campaigns/:unitCampaignId" element={<UnitCampaignWorkspacePage />} />
+            </Routes>
+          </MemoryRouter>
+        </ApolloProvider>
+      </StrictMode>,
+    );
+
+    expect(await screen.findByTestId('join-code')).toHaveTextContent('JOIN1234CODE5678');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(JSON.stringify(client.cache.extract())).toContain('JOIN1234CODE5678');
+  });
+
+  it('evicts the previous campaign joinCode when switching to another :unitCampaignId', async () => {
+    const otherCampaignId = 'UNITCAMP#pack-3149-spring';
+    const otherJoinCode = 'SPRING99CODE8877';
+    const otherCampaign = campaignFixture({
+      unitCampaignId: otherCampaignId,
+      campaignName: 'Spring Popcorn',
+      joinCode: otherJoinCode,
+    });
+    const client = new ApolloClient({
+      link: new MockLink([
+        campaignMock(),
+        rosterMock([]),
+        {
+          request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: otherCampaignId } },
+          result: { data: { unitCampaign: otherCampaign } },
+        },
+        {
+          request: {
+            query: LIST_UNIT_CAMPAIGN_ROSTER,
+            variables: { unitCampaignId: otherCampaignId, status: undefined, page: { limit: UNIT_PAGE_SIZE } },
+          },
+          result: {
+            data: {
+              unitCampaignRoster: {
+                __typename: 'UnitCampaignMembershipConnection',
+                items: [],
+                pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+              },
+            },
+          },
+        },
+      ] as never),
+      cache: new InMemoryCache(),
+    });
+    const SwitchButton: React.FC = () => {
+      const navigate = useNavigate();
+      return (
+        <button
+          type="button"
+          onClick={() => void navigate(`/units/${encodeURIComponent(UNIT_ID)}/campaigns/${encodeURIComponent(otherCampaignId)}`)}
+        >
+          Switch campaign
+        </button>
+      );
+    };
+    const user = userEvent.setup();
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[`/units/${encodeURIComponent(UNIT_ID)}/campaigns/${encodeURIComponent(CAMPAIGN_ID)}`]}>
+          <SwitchButton />
+          <Routes>
+            <Route path="/units/:unitId/campaigns/:unitCampaignId" element={<UnitCampaignWorkspacePage />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('join-code')).toHaveTextContent('JOIN1234CODE5678');
+
+    await user.click(screen.getByRole('button', { name: 'Switch campaign' }));
+
+    expect(await screen.findByTestId('join-code')).toHaveTextContent(otherJoinCode);
+    await waitFor(() => {
+      const snapshot = JSON.stringify(client.cache.extract());
+      expect(snapshot).not.toContain('JOIN1234CODE5678');
+      expect(snapshot).toContain(otherJoinCode);
+    });
   });
 });
