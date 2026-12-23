@@ -312,7 +312,7 @@ async function readPositionPage(
   const { data, error } = await client.query<GqlGetInventoryPositionsQuery>({
     query: GET_INVENTORY_POSITIONS,
     variables: { unitCampaignId, productIds, page: cursor ? { limit, cursor } : { limit } },
-    fetchPolicy: 'network-only',
+    fetchPolicy: 'no-cache',
   });
   if (error) throw error;
   const connection = data?.inventoryPositions;
@@ -348,7 +348,7 @@ async function readOrderPage(
   const { data, error } = await client.query<GqlListUnitScoutCampaignOrdersQuery>({
     query: LIST_UNIT_SCOUT_CAMPAIGN_ORDERS,
     variables: { unitCampaignId, campaignId, page: cursor ? { limit, cursor } : { limit } },
-    fetchPolicy: 'network-only',
+    fetchPolicy: 'no-cache',
   });
   if (error) throw error;
   const connection = data?.unitScoutCampaignOrders;

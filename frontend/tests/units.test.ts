@@ -144,7 +144,7 @@ describe('naming', () => {
     expect(joinableProfiles(undefined, undefined)).toEqual([]);
   });
 
-  it('reads every continuation page with the policy its caller asked for, defaulting to network-only', async () => {
+  it('reads every continuation page with the policy its caller asked for, defaulting to no-cache', async () => {
     const policies: unknown[] = [];
     const client = {
       query: async (options: { fetchPolicy?: unknown; variables: { page: { cursor: string } } }) => {
@@ -161,10 +161,10 @@ describe('naming', () => {
       },
     };
 
-    await drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50, fetchPolicy: 'no-cache' }, 'cursor-1');
+    await drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50, fetchPolicy: 'network-only' }, 'cursor-1');
     await drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1');
 
-    expect(policies).toEqual(['no-cache', 'no-cache', 'network-only', 'network-only']);
+    expect(policies).toEqual(['network-only', 'network-only', 'no-cache', 'no-cache']);
   });
 
   it('treats a share with no permission list as not joinable', () => {

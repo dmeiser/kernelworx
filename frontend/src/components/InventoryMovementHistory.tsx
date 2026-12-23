@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { useQuery } from '@apollo/client/react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useApolloClient, useQuery } from '@apollo/client/react';
 import {
   Box,
   Button,
@@ -17,6 +17,7 @@ import {
 } from '@mui/material';
 import { GET_INVENTORY_MOVEMENTS } from '../lib/graphql';
 import {
+  INVENTORY_PAGE_SIZE,
   MOVEMENT_TYPE_LABELS,
   describeInventoryFailure,
   movementDeltas,
@@ -25,12 +26,11 @@ import {
   parseDateRange,
   productLabel,
 } from '../lib/inventory';
-import { ConnectionRestNotice } from './ConnectionRestNotice';
+import { claimNextCursor } from '../lib/paginationCursor';
 import { refreshQuery } from '../lib/units';
 import { ErrorNote } from './ErrorAlert';
 import { LoadingState } from './LoadingState';
 import { QueryGate } from './QueryGate';
-import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import type {
   GqlGetInventoryMovementsQuery,
   GqlInventoryMovementFieldsFragment,
@@ -63,6 +63,147 @@ function filterVariables(unitCampaignId: string, filters: MovementFilters) {
   };
 }
 
+type MovementConnection = NonNullable<GqlGetInventoryMovementsQuery['inventoryMovements']>;
+
+interface LoadedMoreState {
+  items: GqlInventoryMovementFieldsFragment[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  loading: boolean;
+  error: string | null;
+}
+
+const EMPTY_MORE_STATE: LoadedMoreState = {
+  items: [],
+  nextCursor: null,
+  hasMore: false,
+  loading: false,
+  error: null,
+};
+
+function nonEmptyCursor(value: string | null | undefined): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function initialLoadMoreState(firstPage: MovementConnection | undefined): LoadedMoreState {
+  const info = firstPage?.pageInfo;
+  if (!info?.hasNextPage) return EMPTY_MORE_STATE;
+  const cursor = nonEmptyCursor(info.endCursor);
+  if (!cursor) {
+    return { ...EMPTY_MORE_STATE, error: 'Could not load more movements because the server returned no next cursor.' };
+  }
+  return { ...EMPTY_MORE_STATE, nextCursor: cursor, hasMore: true };
+}
+
+function nextPageOutcome(
+  connection: MovementConnection,
+  activeCursor: string,
+  seenCursors: Set<string>,
+): { nextCursor: string | null; hasMore: boolean; error: string | null } {
+  const info = connection.pageInfo;
+  if (!info?.hasNextPage) return { nextCursor: null, hasMore: false, error: null };
+  const next = claimNextCursor(info.endCursor, activeCursor, seenCursors);
+  if (next.ok) return { nextCursor: next.cursor, hasMore: true, error: null };
+  return {
+    nextCursor: null,
+    hasMore: false,
+    error:
+      next.reason === 'no-cursor'
+        ? 'Could not load more movements because the server returned no next cursor.'
+        : 'Could not load more movements because the next page cursor did not advance.',
+  };
+}
+
+async function fetchMovementPage(
+  client: ReturnType<typeof useApolloClient>,
+  variables: ReturnType<typeof filterVariables>,
+  cursor: string,
+  signal: AbortSignal,
+): Promise<MovementConnection> {
+  const { data, error } = await client.query<GqlGetInventoryMovementsQuery>({
+    query: GET_INVENTORY_MOVEMENTS,
+    variables: { ...variables, page: { limit: INVENTORY_PAGE_SIZE, cursor } },
+    fetchPolicy: 'no-cache',
+    context: { fetchOptions: { signal } },
+  });
+  if (error) throw error;
+  const connection = data?.inventoryMovements;
+  if (!connection) throw new Error('Could not load more movements.');
+  return connection;
+}
+
+function applyLoadedPage(
+  prev: LoadedMoreState,
+  connection: MovementConnection,
+  cursor: string,
+  seenCursors: Set<string>,
+): LoadedMoreState {
+  const outcome = nextPageOutcome(connection, cursor, seenCursors);
+  return { items: [...prev.items, ...(connection.items ?? [])], loading: false, ...outcome };
+}
+
+function applyLoadMoreFailure(prev: LoadedMoreState, err: unknown): LoadedMoreState {
+  return {
+    ...prev,
+    loading: false,
+    error: describeInventoryFailure(err, 'Could not load more movements.'),
+  };
+}
+
+function useMovementPages(
+  firstPage: MovementConnection | undefined,
+  variables: ReturnType<typeof filterVariables>,
+) {
+  const client = useApolloClient();
+  const [more, setMore] = useState<LoadedMoreState>(() => initialLoadMoreState(firstPage));
+  const seenCursorsRef = useRef<Set<string>>(new Set());
+  const abortRef = useRef<AbortController | null>(null);
+
+  const reset = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    const initial = initialLoadMoreState(firstPage);
+    seenCursorsRef.current = initial.nextCursor ? new Set([initial.nextCursor]) : new Set();
+    setMore(initial);
+  }, [firstPage]);
+
+  useEffect(() => {
+    reset();
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [reset, variables]);
+
+  const runLoadMore = useCallback(
+    async (cursor: string) => {
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setMore((prev) => ({ ...prev, loading: true, error: null }));
+      try {
+        const connection = await fetchMovementPage(client, variables, cursor, controller.signal);
+        if (!controller.signal.aborted) {
+          setMore((prev) => applyLoadedPage(prev, connection, cursor, seenCursorsRef.current));
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) setMore((prev) => applyLoadMoreFailure(prev, err));
+      } finally {
+        if (abortRef.current === controller) abortRef.current = null;
+      }
+    },
+    [client, variables],
+  );
+
+  const loadMore = useCallback(async () => {
+    if (!more.hasMore || !more.nextCursor || abortRef.current) return;
+    await runLoadMore(more.nextCursor);
+  }, [more.hasMore, more.nextCursor, runLoadMore]);
+
+  const firstItems = firstPage?.items;
+  const rows = useMemo(() => [...(firstItems ?? []), ...more.items], [firstItems, more.items]);
+  return { rows, more, loadMore, reset };
+}
+
 export const InventoryMovementHistory: React.FC<{
   unitCampaignId: string;
   products: readonly CatalogProduct[];
@@ -72,16 +213,10 @@ export const InventoryMovementHistory: React.FC<{
   const [applied, setApplied] = useState<MovementFilters>(EMPTY_FILTERS);
   const [filterError, setFilterError] = useState<string | null>(null);
 
-  const variables = filterVariables(unitCampaignId, applied);
+  const variables = useMemo(() => filterVariables(unitCampaignId, applied), [unitCampaignId, applied]);
   const movements = useQuery<GqlGetInventoryMovementsQuery>(GET_INVENTORY_MOVEMENTS, { variables });
-  const complete = useCompleteConnection<GqlInventoryMovementFieldsFragment>(movements.data?.inventoryMovements, {
-    query: GET_INVENTORY_MOVEMENTS,
-    field: 'inventoryMovements',
-    limit: page().limit as number,
-    variables,
-  });
-  useTrailRefresh(movements, complete.refresh, refreshToken);
-  const rows = complete.items;
+  const { rows, more, loadMore, reset } = useMovementPages(movements.data?.inventoryMovements, variables);
+  useTrailRefresh(movements, refreshToken, reset);
   const names = new Map(products.map((product) => [product.productId, product.productName]));
 
   const apply = () => {
@@ -108,26 +243,44 @@ export const InventoryMovementHistory: React.FC<{
             <ErrorNote message={describeInventoryFailure(movements.error, 'Could not load the movement history.')} />
           }
         >
-          <MovementTable rows={rows} names={names} />
-          <ConnectionRestNotice loading={complete.loadingRest} failed={complete.failedRest} />
+          <MovementTable rows={rows} names={names} hasMore={more.hasMore} />
+          <LoadMoreFooter
+            hasMore={more.hasMore}
+            loading={more.loading}
+            error={more.error}
+            onLoadMore={() => void loadMore()}
+          />
         </QueryGate>
       </CardContent>
     </Card>
   );
 };
 
-function useTrailRefresh(
-  movements: { refetch: () => Promise<unknown> },
-  refresh: (refetchFirstPage: () => Promise<unknown>) => Promise<void>,
-  refreshToken: number,
-): void {
+function useTrailRefresh(movements: { refetch: () => Promise<unknown> }, refreshToken: number, reset: () => void): void {
   const seen = useRef(0);
   useEffect(() => {
     if (refreshToken === seen.current) return;
     seen.current = refreshToken;
-    void refreshQuery(() => refresh(() => movements.refetch()));
-  }, [movements, refresh, refreshToken]);
+    reset();
+    void refreshQuery(() => movements.refetch());
+  }, [movements, refreshToken, reset]);
 }
+
+const LoadMoreFooter: React.FC<{
+  hasMore: boolean;
+  loading: boolean;
+  error: string | null;
+  onLoadMore: () => void;
+}> = ({ hasMore, loading, error, onLoadMore }) => (
+  <Box sx={{ mt: 1 }}>
+    {hasMore ? (
+      <Button variant="outlined" size="small" onClick={onLoadMore} disabled={loading} data-testid="movement-load-more">
+        {loading ? 'Loading…' : 'Load more'}
+      </Button>
+    ) : null}
+    <ErrorNote message={error} />
+  </Box>
+);
 
 const FilterRow: React.FC<{
   draft: MovementFilters;
@@ -200,10 +353,11 @@ const FilterRow: React.FC<{
   </Box>
 );
 
-const MovementTable: React.FC<{ rows: GqlInventoryMovementFieldsFragment[]; names: ReadonlyMap<string, string> }> = ({
-  rows,
-  names,
-}) => (
+const MovementTable: React.FC<{
+  rows: GqlInventoryMovementFieldsFragment[];
+  names: ReadonlyMap<string, string>;
+  hasMore: boolean;
+}> = ({ rows, names, hasMore }) => (
   <Box sx={{ overflowX: 'auto' }}>
     <Table size="small">
       <TableHead>
@@ -225,7 +379,7 @@ const MovementTable: React.FC<{ rows: GqlInventoryMovementFieldsFragment[]; name
       </TableBody>
     </Table>
     <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }} data-testid="movement-count">
-      {`${rows.length} ${rows.length === 1 ? 'movement' : 'movements'}`}
+      {`${rows.length} ${rows.length === 1 ? 'movement' : 'movements'}${hasMore ? ' shown (more available)' : ''}`}
     </Typography>
   </Box>
 );

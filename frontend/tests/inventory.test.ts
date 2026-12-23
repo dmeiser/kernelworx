@@ -300,7 +300,7 @@ describe('fetchUnitScoutCampaignOrders', () => {
       limit: INVENTORY_PAGE_SIZE,
       cursor: 'C2',
     });
-    expect(first.fetchPolicy).toBe('network-only');
+    expect(first.fetchPolicy).toBe('no-cache');
   });
 
   it('refuses a list that never ends, rather than returning a prefix', async () => {
@@ -493,5 +493,7 @@ describe('the position board reads every catalog product', () => {
     expect(variables[0].productIds).toEqual(ids.slice(0, MAX_POSITION_PRODUCT_IDS));
     expect(variables[1].productIds).toEqual(ids.slice(MAX_POSITION_PRODUCT_IDS));
     expect((seen[0] as { query: unknown }).query).toBe(GET_INVENTORY_POSITIONS);
+    expect((seen[0] as { fetchPolicy: string }).fetchPolicy).toBe('no-cache');
+    expect((seen[1] as { fetchPolicy: string }).fetchPolicy).toBe('no-cache');
   });
 });
