@@ -72,6 +72,7 @@ cancelable
 caplog
 capsys
 casefold
+casefolding
 casefolds
 catalogId
 Catalogs

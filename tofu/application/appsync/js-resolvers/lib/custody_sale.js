@@ -113,7 +113,7 @@ export function unitAdminGrantKey(unitId, accountId) {
 
 // Mirrors src/utils/unit_payment_models.py: the write path stores payment names
 // with str.casefold(), which JS lacks. toLowerCase() first maps 'ẞ' (U+1E9E) to
-// 'ß', then the multi-character expansions catch both forms; split/jjoin is used
+// 'ß', then the multi-character expansions catch both forms; split/join is used
 // because APPSYNC_JS rejects regexes (ADR-0007). Python casefold() also maps
 // 'ς'→'σ', Greek symbol variants (ϐ→β, ϑ→θ, ϕ→φ, ϖ→π, ϰ→κ, ϱ→ρ, ϵ→ε), and
 // Cherokee syllabary letters; those single-char mappings are listed below.
