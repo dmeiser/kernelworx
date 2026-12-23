@@ -33,7 +33,7 @@
  * cents the load holds exactly once, at the row boundary.
  */
 
-import { assertReportDimensionsWithinBudget } from './reportModel';
+import { assertReportDimensionsWithinBudget, type ReportDimensions } from './reportModel';
 import { sanitizeReportValue } from './reportExport';
 import { keyedTotals } from './legacyReportLoader';
 import {
@@ -347,6 +347,20 @@ export function legacyOrderTableItemCount(summary: LegacyUnitSummary): number {
 }
 
 /**
+ * The row, column, and cell footprint of one assembled legacy table: the header
+ * row, every data row, and the totals row at full width.
+ *
+ * Both the screen budget check and `writeLegacyWorkbook` read this directly from
+ * `LegacyReportTable` so the UI and export guards share one definition and never
+ * allocate a rendered copy via `legacyRenderedTable` just to refuse it.
+ */
+export function legacyReportTableDimensions(facts: LegacyReportTable): ReportDimensions {
+  const columns = facts.workbookHeader.length;
+  const rows = facts.rows.length + 2;
+  return { tableCount: 1, rows, columns, cells: rows * columns };
+}
+
+/**
  * The workbook bytes for one legacy table, in the layout the file has always had
  * — which means the workbook rendering of the table, neutralized text and all.
  *
@@ -355,12 +369,10 @@ export function legacyOrderTableItemCount(summary: LegacyUnitSummary): number {
  * never exports.
  */
 export async function writeLegacyWorkbook(facts: LegacyReportTable): Promise<Uint8Array<ArrayBuffer>> {
+  // Measure before rendering: legacyRenderedTable duplicates every cell, which is
+  // the exact allocation cost this budget exists to avoid on an over-budget dataset.
+  assertReportDimensionsWithinBudget(legacyReportTableDimensions(facts), 'workbook');
   const table = legacyRenderedTable(facts, 'workbook');
-  // The sheet XLSX.write emits carries the header row, every data row, and the totals row
-  // at full width, so the budget counts the rows and cells the workbook file holds.
-  const columns = table.header.length;
-  const rows = table.rows.length + 2;
-  assertReportDimensionsWithinBudget({ tableCount: 1, rows, columns, cells: rows * columns }, 'workbook');
   const XLSX = await import('xlsx');
   const workbook = XLSX.utils.book_new();
   const sheet = XLSX.utils.aoa_to_sheet([table.header, ...table.rows, table.totalsRow]);

@@ -508,9 +508,10 @@ describe('CampaignReportsPage browser reports and workbook sanitization', () => 
 
     await generate(user);
     await user.click(screen.getByRole('button', { name: /Order Details/i }));
-    // The guard renders an OversizeNotice instead of the matrix; no table testId.
+    // The guard renders an OversizeNotice instead of the matrix.
     expect(await screen.findByTestId('order-details-oversize')).toBeInTheDocument();
-    expect(screen.queryByTestId('order-details-table')).not.toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.queryByText('Buyer 0')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Export to Excel/i }));
     // writeLegacyWorkbook refuses with ReportBudgetError; handler shows the export budget message.
@@ -528,10 +529,11 @@ describe('CampaignReportsPage browser reports and workbook sanitization', () => 
     await generate(user);
     await user.click(screen.getByRole('button', { name: /Seller Report/i }));
     expect(await screen.findByTestId('seller-report-oversize')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.queryByText(MALICIOUS_SELLER_NAME)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Order Details/i }));
     expect(await screen.findByTestId('order-details-oversize')).toBeInTheDocument();
-    // Neither matrix is rendered, so no table cells exist.
-    expect(screen.queryByTestId(/seller-report-cell/)).not.toBeInTheDocument();
-    expect(screen.queryByTestId(/order-details-cell/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.queryByText('Wide Buyer')).not.toBeInTheDocument();
   });
 });

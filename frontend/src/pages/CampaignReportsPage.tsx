@@ -35,7 +35,11 @@ import { LIST_MY_SHARED_CAMPAIGNS } from '../lib/graphql';
 import { formatCurrency } from '../lib/api-utils';
 import { downloadBlob } from '../lib/reportExport';
 import { legacyDollars } from '../lib/legacyUnitSummary';
-import { writeLegacyWorkbook } from '../lib/legacyReportTables';
+import {
+  legacyReportTableDimensions,
+  writeLegacyWorkbook,
+  type LegacyReportTable,
+} from '../lib/legacyReportTables';
 import { measureReportDimensions, reportBudgetMessage, ReportBudgetError } from '../lib/reportModel';
 import { OversizeNotice } from '../components/ReportTable';
 import {
@@ -340,95 +344,85 @@ const ReportViewSelector: React.FC<{
   </Stack>
 );
 
+const ReportSectionFrame: React.FC<{
+  title: string;
+  onExport: () => void;
+  children: React.ReactNode;
+}> = ({ title, onExport, children }) => (
+  <Paper sx={{ p: { xs: 1.5, sm: 3 } }}>
+    <Box
+      sx={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        mb: 2,
+      }}
+    >
+      <Typography variant="h6">{title}</Typography>
+      <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={onExport}>
+        Export to Excel
+      </Button>
+    </Box>
+    {children}
+  </Paper>
+);
+
 const SellerReportSection: React.FC<{
+  table: LegacyReportTable;
   report: UnitReport;
   productList: string[];
   onExport: () => void;
-}> = ({ report, productList, onExport }) => {
-  const budget = measureReportDimensions({
-    tableCount: 1,
-    rows: report.sellers.length + 2,
-    columns: productList.length + 3,
-    cells: (report.sellers.length + 2) * (productList.length + 3),
-  });
-  if (budget.exceeded) {
-    return (
-      <Paper sx={{ p: { xs: 1.5, sm: 3 } }}>
-        <Box
-          sx={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            mb: 2,
-          }}
-        >
-          <Typography variant="h6">Seller Report</Typography>
-          <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={onExport}>
-            Export to Excel
-          </Button>
-        </Box>
-        <OversizeNotice caption="Seller Report" testId="seller-report" message={reportBudgetMessage(budget, 'table')} />
-      </Paper>
-    );
-  }
+}> = ({ table, report, productList, onExport }) => {
+  const budget = measureReportDimensions(legacyReportTableDimensions(table));
   return (
-    <Paper sx={{ p: { xs: 1.5, sm: 3 } }}>
-      <Box
-        sx={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          mb: 2,
-        }}
-      >
-        <Typography variant="h6">Seller Report</Typography>
-        <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={onExport}>
-          Export to Excel
-        </Button>
-      </Box>
-      <TableContainer sx={{ overflowX: 'auto' }}>
-        <Table size="small">
-          <TableHead>
-            <TableRow sx={{ bgcolor: 'grey.100' }}>
-              <TableCell>
-                <strong>Scout</strong>
-              </TableCell>
-              {productList.map((productName) => (
-                <TableCell key={productName} align="center">
-                  <strong>{productName}</strong>
+    <ReportSectionFrame title="Seller Report" onExport={onExport}>
+      {budget.exceeded ? (
+        <OversizeNotice caption="Seller Report" testId="seller-report" message={reportBudgetMessage(budget, 'table')} />
+      ) : (
+        <TableContainer sx={{ overflowX: 'auto' }}>
+          <Table size="small">
+            <TableHead>
+              <TableRow sx={{ bgcolor: 'grey.100' }}>
+                <TableCell>
+                  <strong>Scout</strong>
                 </TableCell>
-              ))}
-              <TableCell align="center">
-                <strong>Total Items</strong>
-              </TableCell>
-              <TableCell align="right">
-                <strong>Total Sales</strong>
-              </TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {report.sellers.map((seller) => {
-              const { totals, totalItems } = calculateSellerProductTotals(seller, productList);
-              return (
-                <TableRow key={seller.profileId}>
-                  <TableCell>{seller.sellerName}</TableCell>
-                  {productList.map((productName) => (
-                    <TableCell key={productName} align="center">
-                      {totals[productName] || 0}
-                    </TableCell>
-                  ))}
-                  <TableCell align="center">
-                    <strong>{totalItems}</strong>
+                {productList.map((productName) => (
+                  <TableCell key={productName} align="center">
+                    <strong>{productName}</strong>
                   </TableCell>
-                  <TableCell align="right">{formatCurrency(seller.totalSales)}</TableCell>
-                </TableRow>
-              );
-            })}
-            <SellerTotalsRow report={report} productList={productList} />
-          </TableBody>
-        </Table>
-      </TableContainer>
-    </Paper>
+                ))}
+                <TableCell align="center">
+                  <strong>Total Items</strong>
+                </TableCell>
+                <TableCell align="right">
+                  <strong>Total Sales</strong>
+                </TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {report.sellers.map((seller) => {
+                const { totals, totalItems } = calculateSellerProductTotals(seller, productList);
+                return (
+                  <TableRow key={seller.profileId}>
+                    <TableCell>{seller.sellerName}</TableCell>
+                    {productList.map((productName) => (
+                      <TableCell key={productName} align="center">
+                        {totals[productName] || 0}
+                      </TableCell>
+                    ))}
+                    <TableCell align="center">
+                      <strong>{totalItems}</strong>
+                    </TableCell>
+                    <TableCell align="right">{formatCurrency(seller.totalSales)}</TableCell>
+                  </TableRow>
+                );
+              })}
+              <SellerTotalsRow report={report} productList={productList} />
+            </TableBody>
+          </Table>
+        </TableContainer>
+      )}
+    </ReportSectionFrame>
   );
 };
 
@@ -458,97 +452,64 @@ const SellerTotalsRow: React.FC<{
 };
 
 const OrderDetailsSection: React.FC<{
+  table: LegacyReportTable;
   report: UnitReport;
   allOrders: SellerOrder[];
   allProducts: string[];
   onExport: () => void;
-}> = ({ report, allOrders, allProducts, onExport }) => {
-  const budget = measureReportDimensions({
-    tableCount: 1,
-    rows: allOrders.length + 2,
-    columns: allProducts.length + 3,
-    cells: (allOrders.length + 2) * (allProducts.length + 3),
-  });
-  if (budget.exceeded) {
-    return (
-      <Paper sx={{ p: { xs: 1.5, sm: 3 } }}>
-        <Box
-          sx={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            mb: 2,
-          }}
-        >
-          <Typography variant="h6">All Orders</Typography>
-          <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={onExport}>
-            Export to Excel
-          </Button>
-        </Box>
-        <OversizeNotice caption="All Orders" testId="order-details" message={reportBudgetMessage(budget, 'table')} />
-      </Paper>
-    );
-  }
+}> = ({ table, report, allOrders, allProducts, onExport }) => {
+  const budget = measureReportDimensions(legacyReportTableDimensions(table));
   return (
-    <Paper sx={{ p: { xs: 1.5, sm: 3 } }}>
-      <Box
-        sx={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          mb: 2,
-        }}
-      >
-        <Typography variant="h6">All Orders</Typography>
-        <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={onExport}>
-          Export to Excel
-        </Button>
-      </Box>
-      <TableContainer sx={{ overflowX: 'auto' }}>
-        <Table size="small">
-          <TableHead>
-            <TableRow sx={{ bgcolor: 'grey.100' }}>
-              <TableCell>
-                <strong>Scout</strong>
-              </TableCell>
-              <TableCell>
-                <strong>Customer</strong>
-              </TableCell>
-              {allProducts.map((product) => (
-                <TableCell key={product} align="center">
-                  <strong>{product}</strong>
+    <ReportSectionFrame title="All Orders" onExport={onExport}>
+      {budget.exceeded ? (
+        <OversizeNotice caption="All Orders" testId="order-details" message={reportBudgetMessage(budget, 'table')} />
+      ) : (
+        <TableContainer sx={{ overflowX: 'auto' }}>
+          <Table size="small">
+            <TableHead>
+              <TableRow sx={{ bgcolor: 'grey.100' }}>
+                <TableCell>
+                  <strong>Scout</strong>
                 </TableCell>
-              ))}
-              <TableCell align="right">
-                <strong>Total</strong>
-              </TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {allOrders.map((order) => (
-              <TableRow key={order.orderId}>
-                <TableCell>{order.sellerName}</TableCell>
-                <TableCell>{order.customerName}</TableCell>
-                {allProducts.map((product) => {
-                  const totalQuantity = order.lineItems
-                    .filter((line) => line.productName === product)
-                    .reduce((sum, item) => sum + item.quantity, 0);
-                  return (
-                    <TableCell key={product} align="center">
-                      {totalQuantity > 0 ? totalQuantity : '-'}
-                    </TableCell>
-                  );
-                })}
-                <TableCell align="right" sx={{ fontWeight: 'bold' }}>
-                  {formatCurrency(order.totalAmount)}
+                <TableCell>
+                  <strong>Customer</strong>
+                </TableCell>
+                {allProducts.map((product) => (
+                  <TableCell key={product} align="center">
+                    <strong>{product}</strong>
+                  </TableCell>
+                ))}
+                <TableCell align="right">
+                  <strong>Total</strong>
                 </TableCell>
               </TableRow>
-            ))}
-            <OrderTotalsRow report={report} allOrders={allOrders} allProducts={allProducts} />
-          </TableBody>
-        </Table>
-      </TableContainer>
-    </Paper>
+            </TableHead>
+            <TableBody>
+              {allOrders.map((order) => (
+                <TableRow key={order.orderId}>
+                  <TableCell>{order.sellerName}</TableCell>
+                  <TableCell>{order.customerName}</TableCell>
+                  {allProducts.map((product) => {
+                    const totalQuantity = order.lineItems
+                      .filter((line) => line.productName === product)
+                      .reduce((sum, item) => sum + item.quantity, 0);
+                    return (
+                      <TableCell key={product} align="center">
+                        {totalQuantity > 0 ? totalQuantity : '-'}
+                      </TableCell>
+                    );
+                  })}
+                  <TableCell align="right" sx={{ fontWeight: 'bold' }}>
+                    {formatCurrency(order.totalAmount)}
+                  </TableCell>
+                </TableRow>
+              ))}
+              <OrderTotalsRow report={report} allOrders={allOrders} allProducts={allProducts} />
+            </TableBody>
+          </Table>
+        </TableContainer>
+      )}
+    </ReportSectionFrame>
   );
 };
 
@@ -665,6 +626,7 @@ export const CampaignReportsPage: React.FC = () => {
     selectedCampaign,
     canGenerateReport,
     report,
+    loaded,
     loading,
     error,
     reportView,
@@ -707,6 +669,7 @@ export const CampaignReportsPage: React.FC = () => {
 
         <ReportPanels
           report={report}
+          loaded={loaded}
           reportView={reportView}
           onChangeView={setReportView}
           productList={productList}
@@ -764,6 +727,7 @@ const useCampaignReportState = () => {
     selectedCampaign,
     canGenerateReport,
     report,
+    loaded,
     loading,
     error,
     reportView,
@@ -993,6 +957,7 @@ const useReportActions = ({
 
 const ReportPanels: React.FC<{
   report?: UnitReport;
+  loaded?: LegacyUnitReport;
   reportView: ReportView;
   onChangeView: (view: ReportView) => void;
   productList: string[];
@@ -1004,6 +969,7 @@ const ReportPanels: React.FC<{
   onExportOrderDetails: () => void;
 }> = ({
   report,
+  loaded,
   reportView,
   onChangeView,
   productList,
@@ -1014,7 +980,7 @@ const ReportPanels: React.FC<{
   onExportSellerReport,
   onExportOrderDetails,
 }) => {
-  if (!report) return null;
+  if (!report || !loaded) return null;
 
   const hasSellers = report.sellers.length > 0;
 
@@ -1024,6 +990,8 @@ const ReportPanels: React.FC<{
       {hasSellers ? (
         <ReportViewContent
           report={report}
+          sellerTable={loaded.sellerTable}
+          orderTable={loaded.orderTable}
           reportView={reportView}
           onChangeView={onChangeView}
           productList={productList}
@@ -1061,6 +1029,8 @@ const ReportHeaderCard: React.FC<{
 
 const ReportViewContent: React.FC<{
   report: UnitReport;
+  sellerTable: LegacyReportTable;
+  orderTable: LegacyReportTable;
   reportView: ReportView;
   onChangeView: (view: ReportView) => void;
   productList: string[];
@@ -1072,6 +1042,8 @@ const ReportViewContent: React.FC<{
   onExportOrderDetails: () => void;
 }> = ({
   report,
+  sellerTable,
+  orderTable,
   reportView,
   onChangeView,
   productList,
@@ -1083,9 +1055,17 @@ const ReportViewContent: React.FC<{
   onExportOrderDetails,
 }) => {
   const viewContent: Record<ReportView, React.ReactNode> = {
-    summary: <SellerReportSection report={report} productList={productList} onExport={onExportSellerReport} />,
+    summary: (
+      <SellerReportSection
+        table={sellerTable}
+        report={report}
+        productList={productList}
+        onExport={onExportSellerReport}
+      />
+    ),
     detailed: (
       <OrderDetailsSection
+        table={orderTable}
         report={report}
         allOrders={allOrders}
         allProducts={allProducts}
