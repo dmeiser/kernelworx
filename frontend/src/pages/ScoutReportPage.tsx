@@ -43,7 +43,7 @@ import { useReportScreen } from '../hooks/useReportScreen';
 import { ReportScreenView, type ReportScreenSection } from '../components/ReportScreenView';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { getErrorMessage } from '../lib/api-utils';
-import { SHOW_SELL_BASE } from '../lib/units';
+import { scoutReportPath, scoutSignupsPath } from '../lib/units';
 import type {
   GqlListMyProfilesQuery,
   GqlListMySharesQuery,
@@ -250,7 +250,7 @@ const ScoutPicker: React.FC<{
       <Button
         key={subject}
         component={Link}
-        to={reportPath(unitCampaignId, subject)}
+        to={scoutReportPath({ unitCampaignId, profileId: subject })}
         variant="outlined"
         sx={{ minHeight: 44, justifyContent: 'flex-start' }}
         data-testid={`scout-report-choice-${subject}`}
@@ -260,11 +260,6 @@ const ScoutPicker: React.FC<{
     ))}
   </Stack>
 );
-
-function reportPath(unitCampaignId: string | null, profileId: string): string {
-  const scope = unitCampaignId === null ? 'scout/report' : `campaigns/${unitCampaignId}/scout-report`;
-  return `${SHOW_SELL_BASE}/${scope}/${encodeURIComponent(profileId)}`;
-}
 
 function labelOf(scopes: readonly ScoutScope[], profileId: string): string {
   const scope = scopes.find((candidate) => candidate.profileId === profileId);
@@ -605,8 +600,10 @@ function filterLabels(unitCampaignId: string | null, profileId: string): string[
 }
 
 function backToOf(unitCampaignId: string | null): { to: string; label: string } {
-  if (unitCampaignId === null) return { to: `${SHOW_SELL_BASE}/scout/report`, label: 'My Scout reports' };
-  return { to: `${SHOW_SELL_BASE}/campaigns/${unitCampaignId}/opportunities`, label: 'My signups' };
+  const signups = scoutSignupsPath({ unitCampaignId });
+  return signups === null
+    ? { to: scoutReportPath(), label: 'My Scout reports' }
+    : { to: signups, label: 'My signups' };
 }
 
 function screenSections(report: ScoutReportResult): readonly ReportScreenSection[] {
