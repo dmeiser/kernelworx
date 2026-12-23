@@ -5,16 +5,14 @@ import { Box, Grid, Paper, Typography, Stack } from '@mui/material';
 import { ShoppingCart, AttachMoney, People } from '@mui/icons-material';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
-import { LIST_ORDERS_BY_CAMPAIGN, GET_PAYMENT_METHODS_FOR_PROFILE } from '../lib/graphql';
+import { GET_PAYMENT_METHODS_FOR_PROFILE } from '../lib/graphql';
+import { useCampaignOrders } from '../hooks/useCampaignOrders';
 import { ensureCampaignId, ensureProfileId } from '../lib/ids';
 import { formatCurrency } from '../lib/api-utils';
 import type { GqlOrder } from '../types';
 import type { GqlPaymentMethod } from '../types/graphql-generated';
 
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
-
-const getOrders = (data: { listOrdersByCampaign: { orders: GqlOrder[] } } | undefined): GqlOrder[] =>
-  data?.listOrdersByCampaign.orders || [];
 
 const getActiveMethodNames = (methods: GqlPaymentMethod[]): Set<string> =>
   new Set(methods.map((m) => m.name.toLowerCase()));
@@ -137,14 +135,7 @@ const TopProductItem: React.FC<TopProductItemProps> = ({ productName, stats }) =
 );
 
 function useCampaignSummaryData(dbCampaignId: string | null, dbProfileId: string | null) {
-  const {
-    data: ordersData,
-    loading: ordersLoading,
-    error: ordersError,
-  } = useQuery<{ listOrdersByCampaign: { orders: GqlOrder[] } }>(LIST_ORDERS_BY_CAMPAIGN, {
-    variables: { campaignId: dbCampaignId },
-    skip: !dbCampaignId,
-  });
+  const { orders, loading: ordersLoading, error: ordersError } = useCampaignOrders(dbCampaignId, dbProfileId);
 
   const { data: paymentMethodsData, loading: paymentMethodsLoading } = useQuery<{
     paymentMethodsForProfile: GqlPaymentMethod[];
@@ -153,7 +144,6 @@ function useCampaignSummaryData(dbCampaignId: string | null, dbProfileId: string
     skip: !dbProfileId,
   });
 
-  const orders = getOrders(ordersData);
   const paymentMethods = paymentMethodsData?.paymentMethodsForProfile ?? [];
   const activeMethodNames = getActiveMethodNames(paymentMethods);
 
