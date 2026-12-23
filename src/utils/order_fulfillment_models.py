@@ -448,22 +448,6 @@ def iter_unit_campaign_order_rows(
     yield from query_all_items_iter(tables.orders, query_kwargs)
 
 
-def wire_line_item_value(value: Any) -> Dict[str, Any]:
-    if isinstance(value, bool):
-        return {"BOOL": value}
-    if isinstance(value, (int, Decimal)):
-        return {"N": str(value)}
-    if isinstance(value, float):
-        return {"N": repr(value)}
-    if value is None:
-        return {"NULL": True}
-    return {"S": str(value)}
-
-
-def wire_line_items(lines: List[Mapping[str, Any]]) -> Dict[str, Any]:
-    return {"L": [{"M": {name: wire_line_item_value(value) for name, value in line.items()}} for line in lines]}
-
-
 def order_fulfillment_update_action(
     *, order: Mapping[str, Any], line_items: List[Mapping[str, Any]], expected_version: int, occurred_at: str
 ) -> tuple[str, Dict[str, Any]]:
@@ -482,7 +466,7 @@ def order_fulfillment_update_action(
     names["#" + FULFILLMENT_VERSION_ATTRIBUTE] = FULFILLMENT_VERSION_ATTRIBUTE
     names["#updatedAt"] = "updatedAt"
     values = dict(condition["ExpressionAttributeValues"])
-    values[":lineItems"] = wire_line_items(line_items)
+    values[":lineItems"] = wire_value(line_items)
     values[":nextFulfillmentVersion"] = wire_value(expected_version + 1)
     values[":updatedAt"] = wire_value(normalize_moment(occurred_at, "updatedAt"))
     update_expression = (

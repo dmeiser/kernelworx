@@ -1036,17 +1036,31 @@ def test_the_planner_refuses_a_cancelled_allocation_and_a_product_with_no_shelf(
 
 
 def test_a_null_set_becomes_a_remove_because_dynamodb_cannot_bind_a_null() -> None:
+    from src.utils.mutations import _build_update_expression
+
     names: Dict[str, str] = {}
     values: Dict[str, Any] = {}
-    expression = sm._sets_expression(
-        {sm.STATUS_ATTRIBUTE: sm.WE_OWE_STATUS_OPEN, sm.CLOSE_REASON_ATTRIBUTE: None}, [], names, values
+    expression = _build_update_expression(
+        {sm.STATUS_ATTRIBUTE: sm.WE_OWE_STATUS_OPEN, sm.CLOSE_REASON_ATTRIBUTE: None},
+        [],
+        names,
+        values,
+        increment_version=False,
+        allow_none_as_remove=True,
     )
     assert expression == f"SET #{sm.STATUS_ATTRIBUTE} = :{sm.STATUS_ATTRIBUTE} REMOVE #{sm.CLOSE_REASON_ATTRIBUTE}"
     assert values[f":{sm.STATUS_ATTRIBUTE}"] == sm.WE_OWE_STATUS_OPEN
     assert f":{sm.CLOSE_REASON_ATTRIBUTE}" not in values
     cleared_names: Dict[str, str] = {}
     cleared_values: Dict[str, Any] = {}
-    cleared = sm._sets_expression({sm.CLOSE_REASON_ATTRIBUTE: None}, [], cleared_names, cleared_values)
+    cleared = _build_update_expression(
+        {sm.CLOSE_REASON_ATTRIBUTE: None},
+        [],
+        cleared_names,
+        cleared_values,
+        increment_version=False,
+        allow_none_as_remove=True,
+    )
     assert cleared == f"REMOVE #{sm.CLOSE_REASON_ATTRIBUTE}"
 
 

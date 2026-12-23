@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -25,7 +24,7 @@ from .inventory_models import (
 from .inventory_models import (
     normalize_moment as normalize_moment,
 )
-from .mutations import put_new_item_action, wire_key, wire_value
+from .mutations import put_new_item_action, versioned_update_action, wire_item, wire_key
 from .pagination import query_all_items
 from .unit_models import (
     MAX_CAMPAIGN_ID_LENGTH,
@@ -793,77 +792,6 @@ def put_show_and_sell_action(item: Mapping[str, Any]) -> Tuple[str, Dict[str, An
     return put_new_item_action(tables.show_and_sells.table_name, item, encoder=wire_item)
 
 
-def wire_values(values: Mapping[str, Any]) -> Dict[str, Any]:
-    return {name: wire_value(value) for name, value in values.items()}
-
-
-def wire_item_value(value: Any) -> Dict[str, Any]:
-    if isinstance(value, bool):
-        return {"BOOL": value}
-    if isinstance(value, (int, Decimal)):
-        return {"N": str(value)}
-    if value is None:
-        return {"NULL": True}
-    if isinstance(value, (list, tuple)):
-        return {"L": [wire_item_value(entry) for entry in value]}
-    if isinstance(value, Mapping):
-        return {"M": {str(name): wire_item_value(entry) for name, entry in value.items()}}
-    return {"S": str(value)}
-
-
-def wire_item(item: Mapping[str, Any]) -> Dict[str, Any]:
-    return {name: wire_item_value(value) for name, value in item.items()}
-
-
-_ALIAS_PATTERN = re.compile(r"#[A-Za-z0-9_]+")
-
-
-def _register_aliases(names: Dict[str, str], expression: str) -> None:
-    for token in _ALIAS_PATTERN.findall(expression):
-        names.setdefault(token, token[1:])
-
-
-def _conditioned_update(
-    key: Mapping[str, str],
-    table_name: str,
-    *,
-    expected_version: int,
-    sets: Mapping[str, Any],
-    extra_conditions: Sequence[Tuple[str, str, Any]] = (),
-    version_attribute: str = VERSION_ATTRIBUTE,
-    removes: Sequence[str] = (),
-) -> Tuple[str, Dict[str, Any]]:
-    names: Dict[str, str] = {"#version": VERSION_ATTRIBUTE}
-    values: Dict[str, Any] = {":expectedVersion": expected_version}
-    set_parts: List[str] = []
-    for attribute, value in sets.items():
-        names[f"#{attribute}"] = attribute
-        values[f":{attribute}"] = value
-        set_parts.append(f"#{attribute} = :{attribute}")
-    update_expression = "SET " + ", ".join(set_parts)
-    if removes:
-        for attribute in removes:
-            names[f"#{attribute}"] = attribute
-        update_expression += " REMOVE " + ", ".join(f"#{attribute}" for attribute in removes)
-    condition_parts: List[str] = ["#version = :expectedVersion"]
-    for placeholder, expression, value in extra_conditions:
-        _register_aliases(names, expression)
-        values[placeholder] = value
-        condition_parts.append(expression)
-    return (
-        "Update",
-        {
-            "TableName": table_name,
-            "Key": wire_key(key),
-            "UpdateExpression": update_expression,
-            "ConditionExpression": " AND ".join(condition_parts),
-            "ExpressionAttributeNames": names,
-            "ExpressionAttributeValues": {name: wire_value(value) for name, value in values.items()},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
-
-
 def update_event_settings_action(
     *,
     show_and_sell_id: str,
@@ -878,9 +806,9 @@ def update_event_settings_action(
         UPDATED_BY_ATTRIBUTE: updated_by_account_id,
         UPDATED_AT_ATTRIBUTE: updated_at,
     }
-    return _conditioned_update(
-        event_metadata_key(show_and_sell_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
         sets=sets,
     )
@@ -893,9 +821,9 @@ def reopen_event_action(
     updated_by_account_id: str,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        event_metadata_key(show_and_sell_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
         sets={
             STATUS_ATTRIBUTE: STATUS_REOPENED,
@@ -917,20 +845,22 @@ def update_rounding_draft_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     if not draft:
-        return _assignment_event_update(
-            show_and_sell_id,
-            expected_version,
-            {
+        return versioned_update_action(
+            tables.show_and_sells.table_name,
+            event_metadata_key(show_and_sell_id),
+            expected_version=expected_version,
+            sets={
                 VERSION_ATTRIBUTE: expected_version + 1,
                 UPDATED_BY_ATTRIBUTE: updated_by_account_id,
                 UPDATED_AT_ATTRIBUTE: updated_at,
             },
             removes=(ROUNDING_DRAFT_ATTRIBUTE,),
         )
-    return _assignment_event_update(
-        show_and_sell_id,
-        expected_version,
-        {
+    return versioned_update_action(
+        tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
+        expected_version=expected_version,
+        sets={
             ROUNDING_DRAFT_ATTRIBUTE: dict(draft),
             VERSION_ATTRIBUTE: expected_version + 1,
             UPDATED_BY_ATTRIBUTE: updated_by_account_id,
@@ -956,9 +886,9 @@ def cancel_event_action(
         CANCELLED_AT_ATTRIBUTE: cancelled_at,
         CANCELLATION_REASON_ATTRIBUTE: reason,
     }
-    return _conditioned_update(
-        event_metadata_key(show_and_sell_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
         sets=sets,
         extra_conditions=((":stateCondition", "#status = :stateCondition", STATUS_SCHEDULED),),
@@ -972,9 +902,9 @@ def cancel_allocation_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     require_allocation_transition(allocation.get(STATUS_ATTRIBUTE), ALLOCATION_CANCELLED)
-    return _conditioned_update(
-        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
+    return versioned_update_action(
         tables.inventory.table_name,
+        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
         expected_version=normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1)),
         sets={
             VERSION_ATTRIBUTE: normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1)) + 1,
@@ -994,9 +924,9 @@ def release_allocation_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     require_allocation_transition(allocation.get(STATUS_ATTRIBUTE), ALLOCATION_RELEASED)
-    return _conditioned_update(
-        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
+    return versioned_update_action(
         tables.inventory.table_name,
+        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
         expected_version=normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1)),
         sets={
             VERSION_ATTRIBUTE: normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1)) + 1,
@@ -1018,9 +948,9 @@ def re_finalize_allocation_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     current_version = normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1))
-    return _conditioned_update(
-        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
+    return versioned_update_action(
         tables.inventory.table_name,
+        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
         expected_version=current_version,
         sets={
             ALLOCATED_QTY: allocated_qty,
@@ -1069,9 +999,9 @@ def assignment_allocation_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     current_version = normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1))
-    return _conditioned_update(
-        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
+    return versioned_update_action(
         tables.inventory.table_name,
+        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
         expected_version=current_version,
         sets={
             ALLOCATED_QTY: allocated_qty,
@@ -1109,38 +1039,6 @@ def event_assignment_movement_action(
     return inventory_models.put_inventory_movement_action(item)
 
 
-def _assignment_event_update(
-    show_and_sell_id: str,
-    expected_version: int,
-    sets: Mapping[str, Any],
-    removes: Sequence[str] = (),
-) -> Tuple[str, Dict[str, Any]]:
-    values: Dict[str, Any] = {":expectedVersion": expected_version}
-    names: Dict[str, str] = {"#version": VERSION_ATTRIBUTE}
-    set_parts: List[str] = []
-    for attribute, value in sets.items():
-        names[f"#{attribute}"] = attribute
-        values[f":{attribute}"] = value
-        set_parts.append(f"#{attribute} = :{attribute}")
-    update_expression = "SET " + ", ".join(set_parts)
-    if removes:
-        for attribute in removes:
-            names[f"#{attribute}"] = attribute
-        update_expression += " REMOVE " + ", ".join(f"#{attribute}" for attribute in removes)
-    return (
-        "Update",
-        {
-            "TableName": tables.show_and_sells.table_name,
-            "Key": wire_key(event_metadata_key(show_and_sell_id)),
-            "UpdateExpression": update_expression,
-            "ConditionExpression": "#version = :expectedVersion",
-            "ExpressionAttributeNames": names,
-            "ExpressionAttributeValues": {name: wire_item_value(value) for name, value in values.items()},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
-
-
 def assignment_event_action(
     *,
     show_and_sell_id: str,
@@ -1149,10 +1047,11 @@ def assignment_event_action(
     updated_by_account_id: str,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _assignment_event_update(
-        show_and_sell_id,
-        expected_version,
-        {
+    return versioned_update_action(
+        tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
+        expected_version=expected_version,
+        sets={
             PRODUCT_IDS_ATTRIBUTE: list(product_ids),
             VERSION_ATTRIBUTE: expected_version + 1,
             UPDATED_BY_ATTRIBUTE: updated_by_account_id,
@@ -1170,10 +1069,11 @@ def assignment_draft_action(
     updated_by_account_id: str,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _assignment_event_update(
-        show_and_sell_id,
-        expected_version,
-        {
+    return versioned_update_action(
+        tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
+        expected_version=expected_version,
+        sets={
             PRODUCT_IDS_ATTRIBUTE: list(product_ids),
             ALLOCATION_DRAFT_ATTRIBUTE: dict(draft),
             VERSION_ATTRIBUTE: expected_version + 1,
@@ -1194,9 +1094,9 @@ def zero_slot_counter_action(
     expected_version: int,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        slot_key(show_and_sell_id, slot_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        slot_key(show_and_sell_id, slot_id),
         expected_version=expected_version,
         sets={
             ACTIVE_SIGNUP_COUNT_ATTRIBUTE: 0,
@@ -1215,9 +1115,9 @@ def cancel_signup_action(
     new_version: int,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        {"pk": show_and_sell_pk(show_and_sell_id), "sk": signup_sk(slot_id, profile_id)},
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        {"pk": show_and_sell_pk(show_and_sell_id), "sk": signup_sk(slot_id, profile_id)},
         expected_version=expected_version,
         sets={
             STATUS_ATTRIBUTE: SIGNUP_CANCELLED,
@@ -1258,9 +1158,9 @@ def cancel_commitment_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     require_signup_transition(commitment.get(STATUS_ATTRIBUTE), SIGNUP_CANCELLED)
-    return _conditioned_update(
-        {"pk": str(commitment["pk"]), "sk": str(commitment["sk"])},
+    return versioned_update_action(
         tables.unit_campaigns.table_name,
+        {"pk": str(commitment["pk"]), "sk": str(commitment["sk"])},
         expected_version=normalize_required_version(commitment.get(VERSION_ATTRIBUTE, 1)),
         sets={
             STATUS_ATTRIBUTE: SIGNUP_CANCELLED,
@@ -1282,7 +1182,7 @@ def move_commitment_action(
             "Key": wire_key({"pk": str(commitment["pk"]), "sk": str(commitment["sk"])}),
             "ConditionExpression": "attribute_exists(#pk) AND #version = :expectedVersion",
             "ExpressionAttributeNames": {"#pk": "pk", "#version": VERSION_ATTRIBUTE},
-            "ExpressionAttributeValues": wire_values(
+            "ExpressionAttributeValues": wire_item(
                 {":expectedVersion": normalize_required_version(commitment.get(VERSION_ATTRIBUTE, 1))}
             ),
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
@@ -1322,7 +1222,7 @@ def bump_commitment_guard_action(
                 "#updatedAt": UPDATED_AT_ATTRIBUTE,
                 "#pk": "pk",
             },
-            "ExpressionAttributeValues": wire_values(values),
+            "ExpressionAttributeValues": wire_item(values),
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         },
     )
@@ -1574,9 +1474,9 @@ def update_slot_action(
     capacity: int,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        slot_key(show_and_sell_id, slot_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        slot_key(show_and_sell_id, slot_id),
         expected_version=expected_version,
         sets={
             LABEL_ATTRIBUTE: label,
@@ -1609,7 +1509,7 @@ def delete_slot_action(
                 "#version": VERSION_ATTRIBUTE,
                 "#activeSignupCount": ACTIVE_SIGNUP_COUNT_ATTRIBUTE,
             },
-            "ExpressionAttributeValues": wire_values({":expectedVersion": expected_version, ":zeroCondition": 0}),
+            "ExpressionAttributeValues": wire_item({":expectedVersion": expected_version, ":zeroCondition": 0}),
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         },
     )
@@ -1622,9 +1522,9 @@ def bump_event_version_action(
     updated_by_account_id: str,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        event_metadata_key(show_and_sell_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
         sets={
             VERSION_ATTRIBUTE: expected_version + 1,
@@ -1972,9 +1872,9 @@ def slot_signup_count_action(
 ) -> Tuple[str, Dict[str, Any]]:
     if new_count < 0:
         raise _invalid(ACTIVE_SIGNUP_COUNT_ATTRIBUTE, "cannot fall below zero")
-    return _conditioned_update(
-        slot_key(show_and_sell_id, slot_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        slot_key(show_and_sell_id, slot_id),
         expected_version=expected_version,
         sets={
             ACTIVE_SIGNUP_COUNT_ATTRIBUTE: new_count,
@@ -1992,9 +1892,9 @@ def put_commitment_guard_action(*, item: Mapping[str, Any]) -> Tuple[str, Dict[s
 def signup_event_version_action(
     *, show_and_sell_id: str, expected_version: int, updated_at: str
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        event_metadata_key(show_and_sell_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
         sets={VERSION_ATTRIBUTE: expected_version + 1, UPDATED_AT_ATTRIBUTE: updated_at},
         extra_conditions=((":stateCondition", "#status = :stateCondition", STATUS_SCHEDULED),),
@@ -2004,9 +1904,9 @@ def signup_event_version_action(
 def signup_correction_event_version_action(
     *, show_and_sell_id: str, expected_version: int, updated_at: str
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        event_metadata_key(show_and_sell_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
         sets={VERSION_ATTRIBUTE: expected_version + 1, UPDATED_AT_ATTRIBUTE: updated_at},
         extra_conditions=(
@@ -2038,9 +1938,9 @@ def confirm_signup_work_action(
         sets[CONFIRMED_AT_ATTRIBUTE] = normalize_moment(updated_at, CONFIRMED_AT_ATTRIBUTE)
     else:
         removes = [CONFIRMED_BY_ATTRIBUTE, CONFIRMED_AT_ATTRIBUTE]
-    return _conditioned_update(
-        {"pk": show_and_sell_pk(show_and_sell_id), "sk": signup_sk(slot_id, profile_id)},
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        {"pk": show_and_sell_pk(show_and_sell_id), "sk": signup_sk(slot_id, profile_id)},
         expected_version=expected_version,
         sets=sets,
         extra_conditions=condition_parts,

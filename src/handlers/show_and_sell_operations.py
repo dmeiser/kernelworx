@@ -2597,9 +2597,7 @@ def _version_check(
 
 
 def _put_new_row(table_name: str, row: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return cast(
-        Tuple[str, Dict[str, Any]], put_new_item_action(table_name, row, encoder=show_and_sell_models.wire_item)
-    )
+    return cast(Tuple[str, Dict[str, Any]], put_new_item_action(table_name, row))
 
 
 def _finalization_event_action(

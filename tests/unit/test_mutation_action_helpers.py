@@ -12,7 +12,13 @@ from src.utils import (
     unit_campaign_models,
 )
 from src.utils.dynamodb import tables
-from src.utils.mutations import NEW_ITEM_PUT_CONDITION, put_new_item_action
+from src.utils.mutations import (
+    NEW_ITEM_PUT_CONDITION,
+    put_new_item_action,
+    versioned_update_action,
+    wire_item,
+    wire_value,
+)
 
 
 def _expected_action(table_name: str, encoded_item: dict[str, Any]) -> dict[str, Any]:
@@ -25,8 +31,18 @@ def _expected_action(table_name: str, encoded_item: dict[str, Any]) -> dict[str,
     }
 
 
-def test_put_new_item_action_uses_flat_encoder_by_default() -> None:
-    item = {"pk": "UNIT#1", "sk": "META", "count": 3, "active": True, "price": Decimal("12.50"), "note": None}
+def test_put_new_item_action_uses_recursive_encoder_by_default() -> None:
+    item = {
+        "pk": "UNIT#1",
+        "sk": "META",
+        "count": 3,
+        "price": 19.99,
+        "active": True,
+        "unitPrice": Decimal("12.50"),
+        "note": None,
+        "tags": frozenset({"b", "a"}),
+        "lines": [{"qty": 2, "meta": {"ok": True}}],
+    }
 
     kind, action = put_new_item_action("my-table", item)
 
@@ -37,17 +53,20 @@ def test_put_new_item_action_uses_flat_encoder_by_default() -> None:
             "pk": {"S": "UNIT#1"},
             "sk": {"S": "META"},
             "count": {"N": "3"},
+            "price": {"N": "19.99"},
             "active": {"BOOL": True},
-            "price": {"N": "12.50"},
+            "unitPrice": {"N": "12.50"},
             "note": {"NULL": True},
+            "tags": {"SS": ["a", "b"]},
+            "lines": {"L": [{"M": {"qty": {"N": "2"}, "meta": {"M": {"ok": {"BOOL": True}}}}}]},
         },
     )
 
 
-def test_put_new_item_action_accepts_custom_recursive_encoder() -> None:
+def test_put_new_item_action_accepts_custom_encoder() -> None:
     item = {"pk": "SHOW_AND_SELL#1", "sk": "SALE#1", "lines": [{"qty": 2, "meta": {"ok": True}}]}
 
-    kind, action = put_new_item_action("show-table", item, encoder=show_and_sell_models.wire_item)
+    kind, action = put_new_item_action("show-table", item, encoder=wire_item)
 
     assert kind == "Put"
     assert action == _expected_action(
@@ -89,7 +108,7 @@ def test_flat_encoded_put_builders_delegate_to_put_new_item_action() -> None:
 
 def test_show_and_sell_put_builders_preserve_recursive_encoding() -> None:
     nested = {"pk": "P#1", "sk": "S#1", "lines": [{"qty": 2}], "nested": {"flag": False}}
-    encoded = show_and_sell_models.wire_item(nested)
+    encoded = wire_item(nested)
 
     cases = [
         (
@@ -156,3 +175,74 @@ def test_table_marker_and_wrappers_match_table_registry() -> None:
         assert keys == direct
         assert keys.table_key == expected_table_key
         assert keys.table_name == expected_table_name
+
+
+def test_wire_value_recursively_encodes_float_sequences_sets_and_mappings() -> None:
+    assert wire_value(19.99) == {"N": "19.99"}
+    assert wire_value(0.0001) == {"N": "0.0001"}
+    assert wire_value([1, 2.5, {"ok": True}]) == {"L": [{"N": "1"}, {"N": "2.5"}, {"M": {"ok": {"BOOL": True}}}]}
+    assert wire_value(("a", None)) == {"L": [{"S": "a"}, {"NULL": True}]}
+    assert wire_value({"z", "a"}) == {"SS": ["a", "z"]}
+    assert wire_value({1: Decimal("3.25")}) == {"M": {"1": {"N": "3.25"}}}
+
+
+def test_versioned_update_action_honors_custom_version_attribute_and_recursive_values() -> None:
+    kind, action = versioned_update_action(
+        "events-table",
+        {"pk": "SSE#1", "sk": "SALE#1"},
+        expected_version=3,
+        version_attribute="revision",
+        sets={"payload": {"rate": 0.5, "items": [1, 2]}, "buyerEmail": None},
+        removes=("legacyFlag",),
+        extra_conditions=((":active", "#status = :active", "ACTIVE"),),
+        increment_version=True,
+        allow_none_as_remove=True,
+    )
+
+    assert kind == "Update"
+    assert action == {
+        "TableName": "events-table",
+        "Key": {"pk": {"S": "SSE#1"}, "sk": {"S": "SALE#1"}},
+        "UpdateExpression": "SET #version = #version + :one, #payload = :payload REMOVE #legacyFlag, #buyerEmail",
+        "ConditionExpression": "#version = :expectedVersion AND #status = :active",
+        "ExpressionAttributeNames": {
+            "#version": "revision",
+            "#payload": "payload",
+            "#legacyFlag": "legacyFlag",
+            "#buyerEmail": "buyerEmail",
+            "#status": "status",
+        },
+        "ExpressionAttributeValues": {
+            ":expectedVersion": {"N": "3"},
+            ":one": {"N": "1"},
+            ":payload": {"M": {"rate": {"N": "0.5"}, "items": {"L": [{"N": "1"}, {"N": "2"}]}}},
+            ":active": {"S": "ACTIVE"},
+        },
+        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+    }
+
+
+def test_versioned_update_action_remove_only_has_no_set_clause() -> None:
+    kind, action = versioned_update_action(
+        "events-table",
+        {"pk": "SSE#1", "sk": "META"},
+        expected_version=1,
+        sets={"oldField": None},
+        allow_none_as_remove=True,
+    )
+
+    assert kind == "Update"
+    assert action["UpdateExpression"] == "REMOVE #oldField"
+    assert action["ExpressionAttributeNames"] == {"#version": "version", "#oldField": "oldField"}
+    assert action["ExpressionAttributeValues"] == {":expectedVersion": {"N": "1"}}
+
+
+def test_duplicate_wire_serializers_and_update_builders_are_removed() -> None:
+    from src.handlers import campaign_operations
+
+    for name in ("wire_line_item_value", "wire_line_items"):
+        assert not hasattr(order_fulfillment_models, name)
+    for name in ("wire_values", "wire_item_value", "_conditioned_update", "_assignment_event_update"):
+        assert not hasattr(show_and_sell_models, name)
+    assert not hasattr(show_and_sell_sale_models, "_versioned_update")
+    assert not hasattr(campaign_operations, "_serialize_map")

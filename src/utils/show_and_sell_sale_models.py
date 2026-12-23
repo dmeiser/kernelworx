@@ -20,7 +20,7 @@ from .inventory_models import (
     SOLD_QTY,
     VERSION_ATTRIBUTE,
 )
-from .mutations import put_new_item_action, wire_key
+from .mutations import put_new_item_action, versioned_update_action, wire_item
 from .pagination import query_all_items
 from .sale_payment_models import expected_cash_cents
 from .show_and_sell_models import (
@@ -42,8 +42,6 @@ from .show_and_sell_models import (
     query_partition_prefix_rows,
     show_and_sell_pk,
     we_owe_fulfillment_rows,
-    wire_item,
-    wire_item_value,
 )
 from .unit_models import MAX_ID_LENGTH, normalize_optional_text, normalize_required_text
 
@@ -1257,9 +1255,9 @@ def sale_immediate_movement_action(
 def sale_allocation_action(
     change: SaleStockChange, allocation: Mapping[str, Any], updated_at: str
 ) -> Tuple[str, Dict[str, Any]]:
-    return _versioned_update(
-        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
+    return versioned_update_action(
         tables.inventory.table_name,
+        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
         expected_version=change.allocation_version,
         sets={
             SOLD_QTY: change.new_sold_qty,
@@ -1268,7 +1266,7 @@ def sale_allocation_action(
             UPDATED_AT_ATTRIBUTE: updated_at,
         },
         version_attribute=VERSION_ATTRIBUTE,
-        extra_conditions=((":guardSold", f"#{ALLOCATED_QTY} >= :guardSold", change.new_sold_qty, (ALLOCATED_QTY,)),),
+        extra_conditions=((":guardSold", f"#{ALLOCATED_QTY} >= :guardSold", change.new_sold_qty),),
     )
 
 
@@ -1579,80 +1577,13 @@ def we_owe_update_action(
     else:
         sets[CLOSE_REASON_ATTRIBUTE] = normalize_we_owe_close_reason(target.close_reason)
         sets[CLOSED_AT_ATTRIBUTE] = updated_at
-    return _versioned_update(
-        we_owe_key(str(row[SHOW_AND_SELL_ID_ATTRIBUTE]), target.we_owe_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        we_owe_key(str(row[SHOW_AND_SELL_ID_ATTRIBUTE]), target.we_owe_id),
         expected_version=expected_version,
         sets=sets,
         removes=removes,
         version_attribute=VERSION_ATTRIBUTE,
-    )
-
-
-def _sets_expression(
-    sets: Mapping[str, Any],
-    removes: Sequence[str],
-    names: Dict[str, str],
-    values: Dict[str, Any],
-) -> str:
-    set_parts: List[str] = []
-    removed: List[str] = list(removes)
-    for attribute, value in sets.items():
-        if value is None:
-            removed.append(attribute)
-            continue
-        names[f"#{attribute}"] = attribute
-        values[f":{attribute}"] = value
-        set_parts.append(f"#{attribute} = :{attribute}")
-    parts: List[str] = []
-    if set_parts:
-        parts.append("SET " + ", ".join(set_parts))
-    if removed:
-        for attribute in removed:
-            names[f"#{attribute}"] = attribute
-        parts.append("REMOVE " + ", ".join(f"#{attribute}" for attribute in removed))
-    return " ".join(parts)
-
-
-def _extra_condition_parts(
-    extra_conditions: Sequence[Tuple[str, str, Any, Sequence[str]]],
-    names: Dict[str, str],
-    values: Dict[str, Any],
-) -> List[str]:
-    condition_parts = ["#version = :expectedVersion"]
-    for placeholder, fragment, value, attribute_names in extra_conditions:
-        values[placeholder] = value
-        for attribute in attribute_names:
-            names[f"#{attribute}"] = attribute
-        condition_parts.append(fragment)
-    return condition_parts
-
-
-def _versioned_update(
-    key: Mapping[str, str],
-    table_name: str,
-    *,
-    expected_version: int,
-    sets: Mapping[str, Any],
-    version_attribute: str,
-    removes: Sequence[str] = (),
-    extra_conditions: Sequence[Tuple[str, str, Any, Sequence[str]]] = (),
-) -> Tuple[str, Dict[str, Any]]:
-    names: Dict[str, str] = {"#version": version_attribute}
-    values: Dict[str, Any] = {":expectedVersion": expected_version}
-    update_expression = _sets_expression(sets, list(removes), names, values)
-    condition_parts = _extra_condition_parts(extra_conditions, names, values)
-    return (
-        "Update",
-        {
-            "TableName": table_name,
-            "Key": wire_key(key),
-            "UpdateExpression": update_expression,
-            "ConditionExpression": " AND ".join(condition_parts),
-            "ExpressionAttributeNames": names,
-            "ExpressionAttributeValues": {name: wire_item_value(value) for name, value in values.items()},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
     )
 
 
@@ -1664,9 +1595,9 @@ def sale_event_action(
     updated_by_account_id: str,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _versioned_update(
-        event_metadata_key(show_and_sell_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
         sets={
             PRODUCT_IDS_ATTRIBUTE: list(product_ids),
@@ -1674,14 +1605,12 @@ def sale_event_action(
             VERSION_ATTRIBUTE: expected_version + 1,
             UPDATED_AT_ATTRIBUTE: show_and_sell_models.normalize_moment(updated_at, UPDATED_AT_ATTRIBUTE),
         },
-        removes=[],
         version_attribute=VERSION_ATTRIBUTE,
         extra_conditions=(
             (
                 ":saleStateScheduled",
                 "#status = :saleStateScheduled",
                 show_and_sell_models.STATUS_SCHEDULED,
-                (STATUS_ATTRIBUTE,),
             ),
         ),
     )
@@ -1709,13 +1638,13 @@ def sale_revision_update_action(
 ) -> Tuple[str, Dict[str, Any]]:
     values: Dict[str, Any] = dict(sets)
     values[UPDATED_AT_ATTRIBUTE] = updated_at
-    return _versioned_update(
-        sale_key(show_and_sell_id, sale_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        sale_key(show_and_sell_id, sale_id),
         expected_version=expected_revision,
         sets=values,
-        removes=[],
         version_attribute=REVISION_ATTRIBUTE,
+        allow_none_as_remove=True,
     )
 
 

@@ -12,7 +12,7 @@ from boto3.dynamodb.conditions import Key
 from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
 from .ids import ensure_account_id
-from .mutations import put_new_item_action, wire_key, wire_value
+from .mutations import put_new_item_action, versioned_update_action, wire_key, wire_value
 from .pagination import query_all_items
 from .unit_models import MAX_CAMPAIGN_ID_LENGTH, MAX_ID_LENGTH, METADATA_SK, normalize_required_text
 
@@ -521,65 +521,35 @@ def put_membership_action(membership: Dict[str, Any]) -> Action:
 
 
 def reactivate_membership_action(membership: Dict[str, Any], *, expected_version: int) -> Action:
-    return (
-        "Update",
-        {
-            "TableName": tables.unit_campaigns.table_name,
-            "Key": wire_key(membership_key(str(membership["unitCampaignId"]), str(membership["profileId"]))),
-            "UpdateExpression": (
-                "SET #status = :status, #joinedAt = :joinedAt, #joinedBy = :joinedBy, "
-                "#version = #version + :one REMOVE #removedAt, #removedBy"
-            ),
-            "ExpressionAttributeNames": {
-                "#status": "status",
-                "#joinedAt": "joinedAt",
-                "#joinedBy": "joinedByAccountId",
-                "#version": "version",
-                "#removedAt": "removedAt",
-                "#removedBy": "removedByAccountId",
-            },
-            "ExpressionAttributeValues": {
-                ":status": wire_value(MEMBERSHIP_STATUS_ACTIVE),
-                ":joinedAt": wire_value(membership["joinedAt"]),
-                ":joinedBy": wire_value(membership["joinedByAccountId"]),
-                ":version": wire_value(expected_version),
-                ":one": wire_value(1),
-                ":removed": wire_value(MEMBERSHIP_STATUS_REMOVED),
-            },
-            "ConditionExpression": "#version = :version AND #status = :removed",
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+    return versioned_update_action(
+        tables.unit_campaigns.table_name,
+        membership_key(str(membership["unitCampaignId"]), str(membership["profileId"])),
+        expected_version=expected_version,
+        sets={
+            "status": MEMBERSHIP_STATUS_ACTIVE,
+            "joinedAt": membership["joinedAt"],
+            "joinedByAccountId": membership["joinedByAccountId"],
         },
+        removes=("removedAt", "removedByAccountId"),
+        extra_conditions=((":removed", "#status = :removed", MEMBERSHIP_STATUS_REMOVED),),
+        increment_version=True,
     )
 
 
 def remove_membership_action(
     *, unit_campaign_id: str, profile_id: str, expected_version: int, removed_by_account_id: str, now_iso: str
 ) -> Action:
-    return (
-        "Update",
-        {
-            "TableName": tables.unit_campaigns.table_name,
-            "Key": wire_key(membership_key(unit_campaign_id, profile_id)),
-            "UpdateExpression": (
-                "SET #status = :removed, #removedAt = :removedAt, #removedBy = :removedBy, #version = #version + :one"
-            ),
-            "ExpressionAttributeNames": {
-                "#status": "status",
-                "#removedAt": "removedAt",
-                "#removedBy": "removedByAccountId",
-                "#version": "version",
-            },
-            "ExpressionAttributeValues": {
-                ":removed": wire_value(MEMBERSHIP_STATUS_REMOVED),
-                ":removedAt": wire_value(now_iso),
-                ":removedBy": wire_value(removed_by_account_id),
-                ":version": wire_value(expected_version),
-                ":one": wire_value(1),
-                ":active": wire_value(MEMBERSHIP_STATUS_ACTIVE),
-            },
-            "ConditionExpression": "#version = :version AND #status = :active",
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+    return versioned_update_action(
+        tables.unit_campaigns.table_name,
+        membership_key(unit_campaign_id, profile_id),
+        expected_version=expected_version,
+        sets={
+            "status": MEMBERSHIP_STATUS_REMOVED,
+            "removedAt": now_iso,
+            "removedByAccountId": removed_by_account_id,
         },
+        extra_conditions=((":active", "#status = :active", MEMBERSHIP_STATUS_ACTIVE),),
+        increment_version=True,
     )
 
 

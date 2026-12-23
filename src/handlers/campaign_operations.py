@@ -2,7 +2,6 @@ import time
 from typing import TYPE_CHECKING, Any, Dict, List, NoReturn, Optional, Set, Tuple, cast
 
 import botocore.exceptions
-from boto3.dynamodb.types import TypeSerializer
 
 try:  # pragma: no cover
     from utils import inventory_models, show_and_sell_finalization_models, show_and_sell_models, unit_campaign_models
@@ -175,11 +174,6 @@ ORDER_FULFILLMENT_VERSION_ATTRIBUTE = "fulfillmentVersion"
 # DynamoDB TransactWriteItems caps at 100 actions; 1 slot is reserved for the Order Delete.
 MAX_ORDER_DELETE_TRANSACTION_ACTIONS = 100
 MAX_ORDER_DELETE_FULFILLMENTS = MAX_ORDER_DELETE_TRANSACTION_ACTIONS - 1
-_type_serializer = TypeSerializer()
-
-
-def _serialize_map(values: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: _type_serializer.serialize(v) for k, v in values.items()}
 
 
 def _order_delete_too_large_error(order_id: str) -> AppError:
@@ -272,16 +266,16 @@ def _delete_order_with_fulfillments_tx(
     condition = _fulfillment_version_delete_condition(observed_version)
 
     transact_items: List[Dict[str, Any]] = [
-        {"Delete": {"TableName": fulfillments_table_name, "Key": _serialize_map(child)}} for child in fulfillment_keys
+        {"Delete": {"TableName": fulfillments_table_name, "Key": wire_key(child)}} for child in fulfillment_keys
     ]
     transact_items.append(
         {
             "Delete": {
                 "TableName": orders_table_name,
-                "Key": _serialize_map({"campaignId": campaign_id, "orderId": order_id}),
+                "Key": wire_key({"campaignId": campaign_id, "orderId": order_id}),
                 "ConditionExpression": condition["ConditionExpression"],
                 "ExpressionAttributeNames": condition["ExpressionAttributeNames"],
-                "ExpressionAttributeValues": _serialize_map(condition["ExpressionAttributeValues"]),
+                "ExpressionAttributeValues": wire_key(condition["ExpressionAttributeValues"]),
             }
         }
     )

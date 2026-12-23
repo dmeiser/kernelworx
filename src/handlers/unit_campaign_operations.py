@@ -38,8 +38,7 @@ if TYPE_CHECKING:  # pragma: no cover
         unit_campaign_models,
         unit_models,
         utc_now_iso,
-        wire_key,
-        wire_value,
+        versioned_update_action,
     )
 else:  # pragma: no cover
     try:  # pragma: no cover
@@ -78,8 +77,7 @@ else:  # pragma: no cover
             unit_campaign_models,
             unit_models,
             utc_now_iso,
-            wire_key,
-            wire_value,
+            versioned_update_action,
         )
     except ModuleNotFoundError:  # pragma: no cover
         from .unit_common import (
@@ -117,8 +115,7 @@ else:  # pragma: no cover
             unit_campaign_models,
             unit_models,
             utc_now_iso,
-            wire_key,
-            wire_value,
+            versioned_update_action,
         )
 
 
@@ -326,27 +323,14 @@ def _campaign_changes(payload: Mapping[str, Any]) -> Dict[str, Any]:
 def _versioned_campaign_update(
     unit_campaign_id: str, changes: Mapping[str, Any], *, expected_version: int, caller_id: str
 ) -> Dict[str, Any]:
-    names: Dict[str, str] = {"#version": "version", "#updatedAt": "updatedAt", "#updatedBy": "updatedByAccountId"}
-    values: Dict[str, Any] = {
-        ":expectedVersion": wire_value(expected_version),
-        ":one": wire_value(1),
-        ":updatedAt": wire_value(utc_now_iso()),
-        ":updatedBy": wire_value(caller_id),
-    }
-    sets: List[str] = ["#version = #version + :one", "#updatedAt = :updatedAt", "#updatedBy = :updatedBy"]
-    for field, value in changes.items():
-        names[f"#{field}"] = field
-        values[f":{field}"] = wire_value(value)
-        sets.append(f"#{field} = :{field}")
-    return {
-        "TableName": tables.unit_campaigns.table_name,
-        "Key": wire_key(unit_campaign_models.unit_campaign_metadata_key(unit_campaign_id)),
-        "UpdateExpression": "SET " + ", ".join(sets),
-        "ExpressionAttributeNames": names,
-        "ExpressionAttributeValues": values,
-        "ConditionExpression": "#version = :expectedVersion",
-        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-    }
+    _, action = versioned_update_action(
+        tables.unit_campaigns.table_name,
+        unit_campaign_models.unit_campaign_metadata_key(unit_campaign_id),
+        expected_version=expected_version,
+        sets={**changes, "updatedAt": utc_now_iso(), "updatedByAccountId": caller_id},
+        increment_version=True,
+    )
+    return cast(Dict[str, Any], action)
 
 
 def _update_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
