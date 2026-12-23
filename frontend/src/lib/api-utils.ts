@@ -7,7 +7,7 @@ export interface ApolloLikeError extends Error {
   networkError?: Error | null;
 }
 
-function graphqlErrorsOf(error: ApolloLikeError): ReadonlyArray<GraphQLFormattedError> {
+export function graphqlErrorsOf(error: ApolloLikeError): ReadonlyArray<GraphQLFormattedError> {
   if (Array.isArray(error.errors) && error.errors.length > 0) {
     return error.errors;
   }
