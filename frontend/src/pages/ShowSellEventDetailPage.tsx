@@ -12,6 +12,7 @@ import {
   minutesBetween,
   showAndSellStatusLabel,
   splitMethodLabel,
+  statusChipColor,
 } from '../lib/showSell';
 import { SHOW_SELL_BASE } from '../lib/units';
 import { ErrorAlert } from '../components/ErrorAlert';
@@ -35,7 +36,6 @@ import type {
   GqlGetShowAndSellQuery,
   GqlGetUnitQuery,
   GqlShowAndSellAdminFieldsFragment,
-  GqlShowAndSellStatus,
   GqlUnitCampaignAdmin,
 } from '../types/graphql-generated';
 
@@ -252,12 +252,6 @@ const EventHeader: React.FC<{
     </>
   );
 };
-
-function statusChipColor(status: GqlShowAndSellStatus): 'default' | 'success' | 'info' {
-  if (status === 'CANCELLED') return 'default';
-  if (status === 'ACTIVE') return 'success';
-  return 'info';
-}
 
 const EventAddress: React.FC<{ event: Event }> = ({ event }) => {
   if (!event.address) return null;

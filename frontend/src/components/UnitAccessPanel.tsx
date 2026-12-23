@@ -24,12 +24,14 @@ import {
   REVOKE_UNIT_INVITE,
 } from '../lib/graphql';
 import { ConfirmDialog } from './ConfirmDialog';
-import { ErrorAlert } from './ErrorAlert';
+import { ErrorAlert, ErrorNote } from './ErrorAlert';
 import { LoadingState } from './LoadingState';
 import { QueryGate } from './QueryGate';
 import { ConnectionRestNotice } from './ConnectionRestNotice';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
-import { UNIT_PAGE_SIZE, bareAccountId, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
+import { formatDate } from '../lib/api-utils';
+import { stripPrefix } from '../lib/ids';
+import { UNIT_PAGE_SIZE, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
 import type {
   GqlListUnitAdminsQuery,
   GqlListUnitInvitesQuery,
@@ -77,8 +79,8 @@ export const UnitAccessPanel: React.FC<UnitAccessPanelProps> = ({ unit, callerAc
 
   const grantList = completeAdmins.items;
   const inviteList = completeInvites.items;
-  const caller = bareAccountId(callerAccountId);
-  const pendingAccountId = bareAccountId(readPendingAccount(pendingGrant));
+  const caller = stripPrefix(callerAccountId);
+  const pendingAccountId = stripPrefix(readPendingAccount(pendingGrant));
 
   const { handleCreateInvite, handleRevokeInvite, handleRevokeGrant, creatingInvite } = useAccessMutations({
     unitId: unit.unitId,
@@ -264,11 +266,6 @@ function describeGrantFailure(mutationError: unknown): string {
   return (mutationError as Error).message || 'That admin could not be removed.';
 }
 
-const ErrorNote: React.FC<{ message: string | null }> = ({ message }) => {
-  if (!message) return null;
-  return <ErrorAlert message={message} />;
-};
-
 const AdminSection: React.FC<{
   grants: GqlUnitAccessGrant[];
   callerAccountId: string;
@@ -296,7 +293,7 @@ const AdminSection: React.FC<{
             <AdminRow
               key={grant.accountId}
               grant={grant}
-              isSelf={bareAccountId(grant.accountId) === callerAccountId}
+              isSelf={stripPrefix(grant.accountId) === callerAccountId}
               removeBlocked={lastAdmin}
               onRequestRevoke={onRequestRevoke}
             />
@@ -433,7 +430,7 @@ const InviteRow: React.FC<{ invite: GqlUnitInvite; onRequestRevoke: (code: strin
   <TableRow data-testid={`invite-row-${invite.inviteCode}`}>
     <TableCell>{invite.inviteCode}</TableCell>
     <TableCell>{invite.createdByAccountId}</TableCell>
-    <TableCell>{formatDate(invite.expiresAt)}</TableCell>
+    <TableCell>{formatDate(invite.expiresAt) || invite.expiresAt}</TableCell>
     <TableCell align="right">
       <Button
         size="small"
@@ -465,10 +462,4 @@ const NewInviteCode: React.FC<{ code: string | null }> = ({ code }) => {
 
 function copyText(value: string): Promise<void> | undefined {
   return navigator.clipboard?.writeText(value);
-}
-
-function formatDate(value: string): string {
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleDateString();
 }

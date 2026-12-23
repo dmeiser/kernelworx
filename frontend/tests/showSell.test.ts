@@ -40,6 +40,7 @@ import {
   parseSlotLabel,
   parseWorkMinutes,
   productQuantityOf,
+  readSignupCalendarData,
   reportWriteFailure,
   signupForSlot,
   showAndSellStatusLabel,
@@ -49,6 +50,7 @@ import {
   slotNameOf,
   sortBy,
   sortSlots,
+  statusChipColor,
   trimmedOrNull,
   warningSentence,
   withIdempotency,
@@ -609,6 +611,72 @@ describe('failure copy', () => {
     const stale = new GraphQLError('expectedVersion 4 does not match 7', { extensions: { errorCode: 'CONFLICT' } });
     expect(isSignupConflictError(stale)).toBe(false);
     expect(isSignupConflictError(undefined)).toBe(false);
+  });
+});
+
+describe('statusChipColor', () => {
+  it('maps Show & Sell statuses to chip colors', () => {
+    expect(statusChipColor('CANCELLED')).toBe('default');
+    expect(statusChipColor('ACTIVE')).toBe('success');
+    expect(statusChipColor('SCHEDULED')).toBe('info');
+    expect(statusChipColor('ENDED')).toBe('info');
+    expect(statusChipColor('FINALIZED')).toBe('info');
+    expect(statusChipColor('REOPENED')).toBe('info');
+  });
+});
+
+describe('readSignupCalendarData', () => {
+  it('returns calendar data when present and uses the caller fallback message when absent', async () => {
+    const payload = { showAndSellId: 'SHOW#1', slotId: 'SLOT#1' };
+    const presentClient = {
+      query: vi.fn().mockResolvedValue({ data: { showAndSellSignupCalendarData: payload } }),
+    };
+
+    const result = await readSignupCalendarData(presentClient as never, {
+      showAndSellId: 'SHOW#1',
+      slotId: 'SLOT#1',
+      profileId: 'PROFILE#1',
+    });
+    expect(result).toEqual(payload);
+    expect(presentClient.query).toHaveBeenCalledWith(
+      expect.objectContaining({
+        variables: { showAndSellId: 'SHOW#1', slotId: 'SLOT#1', profileId: 'PROFILE#1' },
+        fetchPolicy: 'network-only',
+      }),
+    );
+
+    const emptyClient = {
+      query: vi.fn().mockResolvedValue({ data: { showAndSellSignupCalendarData: null } }),
+    };
+    await expect(
+      readSignupCalendarData(
+        emptyClient as never,
+        { showAndSellId: 'SHOW#1', slotId: 'SLOT#1', profileId: 'PROFILE#1' },
+        'The server answered no calendar data for this place.',
+      ),
+    ).rejects.toThrow('The server answered no calendar data for this place.');
+    await expect(
+      readSignupCalendarData(emptyClient as never, {
+        showAndSellId: 'SHOW#1',
+        slotId: 'SLOT#1',
+        profileId: 'PROFILE#1',
+      }),
+    ).rejects.toThrow('The server answered no calendar data for this signup.');
+  });
+
+  it('throws the GraphQL error returned by client.query', async () => {
+    const error = new GraphQLError('denied', { extensions: { errorCode: 'FORBIDDEN' } });
+    const failingClient = {
+      query: vi.fn().mockResolvedValue({ data: undefined, error }),
+    };
+
+    await expect(
+      readSignupCalendarData(failingClient as never, {
+        showAndSellId: 'SHOW#1',
+        slotId: 'SLOT#1',
+        profileId: 'PROFILE#1',
+      }),
+    ).rejects.toBe(error);
   });
 });
 

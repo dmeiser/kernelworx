@@ -16,6 +16,7 @@ import {
   Typography,
 } from '@mui/material';
 import { GET_INVENTORY_MOVEMENTS } from '../lib/graphql';
+import { formatMoment } from '../lib/api-utils';
 import {
   MOVEMENT_TYPE_LABELS,
   describeInventoryFailure,
@@ -241,12 +242,6 @@ const MovementRow: React.FC<{ movement: GqlInventoryMovementFieldsFragment; name
     <TableCell data-testid={`movement-actor-${movement.movementId}`}>{movement.actorAccountId}</TableCell>
   </TableRow>
 );
-
-function formatMoment(occurredAt: string): string {
-  const parsed = new Date(occurredAt);
-  if (Number.isNaN(parsed.getTime())) return occurredAt;
-  return `${parsed.toLocaleDateString()} ${parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-}
 
 const NoMovementsRow: React.FC = () => (
   <TableRow>

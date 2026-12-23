@@ -6,7 +6,6 @@ import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import {
   CANCEL_SHOW_AND_SELL_SIGNUP,
   GET_SHOW_AND_SELL_OPPORTUNITY,
-  GET_SIGNUP_CALENDAR_DATA,
   LIST_MY_PROFILES,
   LIST_MY_SCOUT_COMMITMENTS,
   LIST_MY_SHARES_SUMMARY,
@@ -21,6 +20,7 @@ import {
   describeShowAndSellFailure,
   intervalLabel,
   openPlaces,
+  readSignupCalendarData,
   showAndSellStatusLabel,
   signupForSlot,
   slotAvailabilityLabel,
@@ -47,7 +47,6 @@ import { QueryGate } from '../components/QueryGate';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import type {
   GqlGetShowAndSellOpportunityQuery,
-  GqlGetSignupCalendarDataQuery,
   GqlListMyProfilesQuery,
   GqlListMyScoutCommitmentsQuery,
   GqlListMySharesSummaryQuery,
@@ -309,7 +308,11 @@ const ScoutWorkspace: React.FC<{
     if (profileId === '' || !profileCanWrite) return;
     setError(null);
     try {
-      const data = await readInvite(client, showAndSellId, slotId, profileId);
+      const data = await readSignupCalendarData(
+        client,
+        { showAndSellId, slotId, profileId },
+        'The server answered no calendar data for this shift.',
+      );
       downloadInvite(inviteFileName(data), buildInvite(data));
       setNotice(
         'The invite was downloaded by your browser. It is not stored anywhere, and it will not update itself if the plan changes.',
@@ -375,23 +378,6 @@ const ScoutWorkspace: React.FC<{
     </>
   );
 };
-
-async function readInvite(
-  client: ApolloClient,
-  showAndSellId: string,
-  slotId: string,
-  profileId: string,
-): Promise<NonNullable<GqlGetSignupCalendarDataQuery['showAndSellSignupCalendarData']>> {
-  const { data, error } = await client.query<GqlGetSignupCalendarDataQuery>({
-    query: GET_SIGNUP_CALENDAR_DATA,
-    variables: { showAndSellId, slotId, profileId },
-    fetchPolicy: 'network-only',
-  });
-  if (error) throw error;
-  const invite = data?.showAndSellSignupCalendarData;
-  if (!invite) throw new Error('The server answered no calendar data for this shift.');
-  return invite;
-}
 
 const ProfilePicker: React.FC<{
   options: readonly Profile[];
@@ -900,9 +886,3 @@ function hasWriteShare(shareData: GqlListMySharesSummaryQuery | undefined, profi
     (share) => share.profileId === profileId && (share.permissions ?? []).includes('WRITE'),
   );
 }
-
-/* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
-export {
-  readInvite,
-};
-/* eslint-enable react-refresh/only-export-components */

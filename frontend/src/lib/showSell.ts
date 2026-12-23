@@ -1,6 +1,9 @@
+import type { ApolloClient } from '@apollo/client';
+import { GET_SIGNUP_CALENDAR_DATA } from './graphql';
 import { describeWriteFailure, graphQLErrorCode, isStaleVersionError, refreshQuery, type WriteIntent } from './units';
 import type {
   GqlAllocationWarning,
+  GqlGetSignupCalendarDataQuery,
   GqlParticipantSignupFieldsFragment,
   GqlShowAndSellAllocationFieldsFragment,
   GqlShowAndSellOpportunityFieldsFragment,
@@ -36,6 +39,28 @@ export const SHOW_AND_SELL_STATUS_LABELS: Record<GqlShowAndSellStatus, string> =
 
 export function showAndSellStatusLabel(status: GqlShowAndSellStatus): string {
   return SHOW_AND_SELL_STATUS_LABELS[status] ?? status;
+}
+
+export function statusChipColor(status: GqlShowAndSellStatus): 'default' | 'success' | 'info' {
+  if (status === 'CANCELLED') return 'default';
+  if (status === 'ACTIVE') return 'success';
+  return 'info';
+}
+
+export async function readSignupCalendarData(
+  client: ApolloClient,
+  variables: { showAndSellId: string; slotId: string; profileId: string },
+  emptyMessage = 'The server answered no calendar data for this signup.',
+): Promise<NonNullable<GqlGetSignupCalendarDataQuery['showAndSellSignupCalendarData']>> {
+  const { data, error } = await client.query<GqlGetSignupCalendarDataQuery>({
+    query: GET_SIGNUP_CALENDAR_DATA,
+    variables,
+    fetchPolicy: 'network-only',
+  });
+  if (error) throw error;
+  const invite = data?.showAndSellSignupCalendarData;
+  if (!invite) throw new Error(emptyMessage);
+  return invite;
 }
 
 export const SPLIT_METHOD_LABELS: Record<GqlSplitMethod, string> = {

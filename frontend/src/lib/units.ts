@@ -147,10 +147,6 @@ export function isIdentityComplete(profiles: IdentityQueryResult, shares: Identi
   return !(profiles.error && !profiles.data) && !(shares.error && !shares.data);
 }
 
-export function bareAccountId(accountId: string): string {
-  return accountId.replace(/^ACCOUNT#/, '');
-}
-
 export function unitCampaignStatusLabel(isActive: boolean): string {
   return isActive ? 'Active' : 'Closed';
 }

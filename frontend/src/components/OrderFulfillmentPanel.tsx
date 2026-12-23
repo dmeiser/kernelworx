@@ -45,7 +45,7 @@ import {
 } from '../lib/inventory';
 import type { ParticipantFulfillmentRow, UnitOrderRow } from '../lib/inventory';
 import { dateToISO, formatDisplayDate } from '../lib/date-utils';
-import { UNIT_PAGE_SIZE, createWriteIntent } from '../lib/units';
+import { UNIT_PAGE_SIZE, createWriteIntent, refreshQuery } from '../lib/units';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ErrorAlert } from './ErrorAlert';
 import { FormDialog } from './FormDialog';
@@ -462,11 +462,11 @@ function useFulfillmentWrites(refreshOrders: () => Promise<void>) {
         : { ...body, idempotency: { idempotencyKey: intent.current.keyFor(body) } };
       await mutation({ variables: { input } });
     } catch (failure) {
-      await refreshQuietly(refreshOrders);
+      await refreshQuery(refreshOrders);
       throw new Error(describeInventoryFailure(failure, fallback), { cause: failure });
     }
     intent.current.reset();
-    await refreshQuietly(refreshOrders);
+    await refreshQuery(refreshOrders);
   };
 
   return {
@@ -497,14 +497,6 @@ function useFulfillmentWrites(refreshOrders: () => Promise<void>) {
         'The fulfillment could not be reversed.',
       ),
   };
-}
-
-async function refreshQuietly(refresh: () => Promise<void>): Promise<void> {
-  try {
-    await refresh();
-  } catch {
-    // intentionally ignored
-  }
 }
 
 interface SaleDraft {

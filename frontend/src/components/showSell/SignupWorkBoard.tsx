@@ -18,7 +18,6 @@ import {
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import {
   CONFIRM_SHOW_AND_SELL_WORK,
-  GET_SIGNUP_CALENDAR_DATA,
   LIST_SHOW_AND_SELL_SIGNUPS,
   LIST_UNIT_CAMPAIGN_ROSTER,
 } from '../../lib/graphql';
@@ -28,6 +27,7 @@ import {
   changedWorkLines,
   describeShowAndSellFailure,
   durationBySlot,
+  readSignupCalendarData,
   reportWriteFailure,
   slotNameOf,
   sortBy,
@@ -45,7 +45,6 @@ import { QueryGate } from '../QueryGate';
 import { useCompleteConnection } from '../../hooks/useCompleteConnection';
 import type {
   GqlConfirmShowAndSellWorkMutation,
-  GqlGetSignupCalendarDataQuery,
   GqlListShowAndSellSignupsQuery,
   GqlListUnitCampaignRosterQuery,
   GqlShowAndSellAdminFieldsFragment,
@@ -146,7 +145,11 @@ export const SignupWorkBoard: React.FC<{
   const download = async (signup: Signup) => {
     setError(null);
     try {
-      const invite = await readCalendarData(client, signup);
+      const invite = await readSignupCalendarData(
+        client,
+        { showAndSellId: signup.showAndSellId, slotId: signup.slotId, profileId: signup.profileId },
+        'The server answered no calendar data for this signup.',
+      );
       downloadInvite(inviteFileName(invite), buildInvite(invite));
     } catch (calendarError) {
       setError(describeShowAndSellFailure(calendarError, 'Could not read the calendar data for this signup.'));
@@ -217,21 +220,6 @@ function shownRows(rows: readonly Signup[], answered: ReadonlyMap<string, Signup
     const written = answered.get(workRowKey(signup.slotId, signup.profileId));
     return written !== undefined && written.version >= signup.version ? written : signup;
   });
-}
-
-async function readCalendarData(
-  client: ReturnType<typeof useApolloClient>,
-  signup: Signup,
-): Promise<NonNullable<GqlGetSignupCalendarDataQuery['showAndSellSignupCalendarData']>> {
-  const { data, error } = await client.query<GqlGetSignupCalendarDataQuery>({
-    query: GET_SIGNUP_CALENDAR_DATA,
-    variables: { showAndSellId: signup.showAndSellId, slotId: signup.slotId, profileId: signup.profileId },
-    fetchPolicy: 'network-only',
-  });
-  if (error) throw error;
-  const invite = data?.showAndSellSignupCalendarData;
-  if (!invite) throw new Error('The server answered no calendar data for this signup.');
-  return invite;
 }
 
 const WorkSaveButton: React.FC<{ writable: boolean; loading: boolean; onSave: () => void }> = ({
@@ -380,9 +368,3 @@ const WorkPreviewAbsent: React.FC = () => (
     </CardContent>
   </Card>
 );
-
-/* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
-export {
-  readCalendarData,
-};
-/* eslint-enable react-refresh/only-export-components */

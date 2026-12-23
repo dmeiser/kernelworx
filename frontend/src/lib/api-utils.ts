@@ -308,6 +308,12 @@ export function formatDate(dateString: string | null | undefined, format: 'short
   }
 }
 
+export function formatMoment(occurredAt: string): string {
+  const parsed = new Date(occurredAt);
+  if (Number.isNaN(parsed.getTime())) return occurredAt;
+  return `${parsed.toLocaleDateString()} ${parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+}
+
 const currencyFormatters = new Map<string, Intl.NumberFormat>();
 
 function currencyFormatterFor(currency: string): Intl.NumberFormat {
