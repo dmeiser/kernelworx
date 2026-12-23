@@ -31,6 +31,18 @@ function continuationOf<T>(firstPage: ConnectionLike<T> | undefined): { cursor: 
   return { cursor: info.endCursor ?? null, more: true };
 }
 
+function visibleRest<T>(
+  rest: RestState<T>,
+  firstPage: ConnectionLike<T> | undefined,
+  more: boolean,
+  cursor: string | null,
+): { items: readonly T[]; loadingRest: boolean; failedRest: boolean } {
+  if (rest.source === firstPage) {
+    return { items: rest.items, loadingRest: rest.loading, failedRest: rest.failed };
+  }
+  return { items: EMPTY_ITEMS, loadingRest: Boolean(more && cursor), failedRest: false };
+}
+
 export function useCompleteConnection<T>(
   firstPage: ConnectionLike<T> | undefined,
   read: ConnectionQuery,
@@ -87,10 +99,10 @@ export function useCompleteConnection<T>(
   }, [client, firstPage, cursor, more, attempt]);
 
   const firstItems = firstPage?.items;
-  const restItems = rest.source === firstPage ? rest.items : EMPTY_ITEMS;
+  const visible = visibleRest(rest, firstPage, more, cursor);
   const items = useMemo(
-    () => [...(firstItems ?? []), ...restItems],
-    [firstItems, restItems],
+    () => [...(firstItems ?? []), ...visible.items],
+    [firstItems, visible.items],
   );
-  return { items, loadingRest: rest.loading, failedRest: rest.failed, retry, refresh };
+  return { items, loadingRest: visible.loadingRest, failedRest: visible.failedRest, retry, refresh };
 }

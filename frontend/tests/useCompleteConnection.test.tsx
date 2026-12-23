@@ -706,4 +706,152 @@ describe('useCompleteConnection', () => {
     expect(itemsForU[0]).toEqual([]);
     expect(itemsForU.every((items) => !items.includes(c2))).toBe(true);
   });
+
+  it('gates loadingRest and failedRest synchronously when firstPage changes', async () => {
+    const a1 = membershipFixture({ profileId: 'PROFILE#a-1', scoutName: 'A1' });
+    const a2 = membershipFixture({ profileId: 'PROFILE#a-2', scoutName: 'A2' });
+    const b1 = membershipFixture({ profileId: 'PROFILE#b-1', scoutName: 'B1' });
+    const c1 = membershipFixture({ profileId: 'PROFILE#c-1', scoutName: 'C1' });
+    const c2 = membershipFixture({ profileId: 'PROFILE#c-2', scoutName: 'C2' });
+    const d1 = membershipFixture({ profileId: 'PROFILE#d-1', scoutName: 'D1' });
+    const f1 = membershipFixture({ profileId: 'PROFILE#f-1', scoutName: 'F1' });
+
+    const pageA = connection([a1], 'cursor-a', true);
+    const pageB = connection([b1], null, false);
+    const pageC = connection([c1], 'cursor-c', true);
+    const pageNoCursor = connection([d1], null, true);
+    const pageFail = connection([f1], 'cursor-fail', true);
+
+    const link = new ApolloLink((operation) => {
+      const cursor = (operation.variables as { page?: { cursor?: string } }).page?.cursor;
+      return new Observable((observer) => {
+        if (cursor === 'cursor-fail') {
+          observer.error(new GraphQLError('continuation failed'));
+          return;
+        }
+        const item = cursor === 'cursor-c' ? c2 : a2;
+        observer.next({ data: { unitCampaignRoster: connection([item], null, false) } });
+        observer.complete();
+      });
+    });
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+
+    type Snapshot = { page: string; items: unknown[]; loadingRest: boolean; failedRest: boolean };
+    const renders: Snapshot[] = [];
+    const rendersFor = (from: number, label: string) =>
+      renders.slice(from).filter((entry) => entry.page === label);
+
+    function FlagProbe({
+      label,
+      firstPage,
+    }: {
+      label: string;
+      firstPage: ReturnType<typeof connection> | undefined;
+    }) {
+      const read = useMemo(
+        () => ({ query: LIST_UNIT_CAMPAIGN_ROSTER, field: 'unitCampaignRoster', limit: 2, variables: { unitCampaignId: CAMPAIGN_ID, status: label } }),
+        [label],
+      );
+      const result = useCompleteConnection(firstPage, read);
+      renders.push({
+        page: label,
+        items: result.items,
+        loadingRest: result.loadingRest,
+        failedRest: result.failedRest,
+      });
+      return (
+        <div>
+          <span data-testid="flag-page">{label}</span>
+          <span data-testid="flag-count">{result.items.length}</span>
+          <span data-testid="flag-loading">{String(result.loadingRest)}</span>
+          <span data-testid="flag-failed">{String(result.failedRest)}</span>
+        </div>
+      );
+    }
+
+    const { rerender } = render(
+      <ApolloProvider client={client}>
+        <FlagProbe label="A" firstPage={pageA} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('flag-count').textContent).toBe('2');
+      expect(screen.getByTestId('flag-loading').textContent).toBe('false');
+    });
+
+    // Drained A -> cached C (hasNextPage with cursor): loadingRest must start true synchronously.
+    const beforeC = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <FlagProbe label="C" firstPage={pageC} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('flag-page').textContent).toBe('C');
+      expect(screen.getByTestId('flag-count').textContent).toBe('2');
+      expect(screen.getByTestId('flag-loading').textContent).toBe('false');
+    });
+    expect(rendersFor(beforeC, 'C')[0]).toEqual({
+      page: 'C',
+      items: [c1],
+      loadingRest: true,
+      failedRest: false,
+    });
+
+    // Fail on F, then switch to complete B: stale failedRest must not flash true.
+    rerender(
+      <ApolloProvider client={client}>
+        <FlagProbe label="F" firstPage={pageFail} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('flag-page').textContent).toBe('F');
+      expect(screen.getByTestId('flag-failed').textContent).toBe('true');
+    });
+
+    const beforeB = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <FlagProbe label="B" firstPage={pageB} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('flag-page').textContent).toBe('B');
+      expect(screen.getByTestId('flag-failed').textContent).toBe('false');
+    });
+    expect(rendersFor(beforeB, 'B')[0]).toEqual({
+      page: 'B',
+      items: [b1],
+      loadingRest: false,
+      failedRest: false,
+    });
+
+    // Fail on F again, then switch to cursorless page: loadingRest and failedRest both start false.
+    rerender(
+      <ApolloProvider client={client}>
+        <FlagProbe label="F" firstPage={pageFail} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('flag-page').textContent).toBe('F');
+      expect(screen.getByTestId('flag-failed').textContent).toBe('true');
+    });
+
+    const beforeNoCursor = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <FlagProbe label="D" firstPage={pageNoCursor} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('flag-page').textContent).toBe('D');
+      expect(screen.getByTestId('flag-failed').textContent).toBe('true');
+    });
+    expect(rendersFor(beforeNoCursor, 'D')[0]).toEqual({
+      page: 'D',
+      items: [d1],
+      loadingRest: false,
+      failedRest: false,
+    });
+  });
 });
