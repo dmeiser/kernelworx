@@ -172,9 +172,9 @@ export function movementDeltas(
   >,
 ): string {
   const parts: string[] = [];
-  pushDelta(parts, 'Kernel', movement.kernelPhysicalDelta);
+  pushDelta(parts, 'Unit stock', movement.kernelPhysicalDelta);
   pushDelta(parts, 'We Owe held', movement.soldPossessionDelta);
-  pushDelta(parts, 'With Scout', movement.withScoutDelta);
+  pushDelta(parts, 'Stock with Scouts', movement.withScoutDelta);
   pushDelta(parts, 'Assigned', movement.assignedDelta);
   pushDelta(parts, 'Council on order', movement.councilOnOrderDelta);
   return parts.length === 0 ? '—' : parts.join(' · ');
@@ -232,8 +232,8 @@ export function canReverse(
 }
 
 export const FULFILLMENT_SOURCE_LABELS: Record<string, string> = {
-  KERNEL_STOCK: 'Kernel stock',
-  SCOUT_CUSTODY: "Scout's custody",
+  KERNEL_STOCK: 'Unit stock',
+  SCOUT_CUSTODY: 'Stock with Scouts',
   EXTERNAL_COUNCIL: 'Direct from Council',
 };
 
@@ -242,7 +242,7 @@ export function fulfillmentSourceLabel(source: string): string {
 }
 
 export function fulfillmentStockNote(record: Pick<GqlOrderFulfillment, 'source'>): string {
-  return record.source === 'EXTERNAL_COUNCIL' ? 'No Kernel stock changed' : 'Kernel stock moved';
+  return record.source === 'EXTERNAL_COUNCIL' ? 'No Unit stock changed' : 'Unit stock moved';
 }
 
 const MAX_PAGES_PER_WALK = 50;

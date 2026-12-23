@@ -153,7 +153,7 @@ describe('the artifacts leave the browser with no network to ask (§7.5.4)', () 
     expect(cut.calls, 'a report built from loaded data asks for nothing').toBe(0);
     expect(captured.map((file) => file.fileName)).toEqual([csvFileName(dataset.header), xlsxFileName(dataset.header), calendarFileName(invites)]);
     const csv = await readBlob(captured[0].blob);
-    expect(csv).toContain('Kernel physical on hand');
+    expect(csv).toContain('Unit stock physical on hand');
     expect(await readBlob(captured[2].blob)).toContain('BEGIN:VCALENDAR');
     expect(URL.createObjectURL).toHaveBeenCalledTimes(3);
     expect(URL.revokeObjectURL).toHaveBeenCalledTimes(3);

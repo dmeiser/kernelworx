@@ -696,7 +696,7 @@ function screenSections(report: ScoutReportResult): readonly ReportScreenSection
     { testId: 'orderLines', caption: 'Order lines', table: report.orderLines },
     { testId: 'credit', caption: 'Approved and suspended credit', table: report.credit },
     { testId: 'pending', caption: 'Pending shares', table: report.pending },
-    { testId: 'custody', caption: 'Stock with Scout', table: report.custody },
+    { testId: 'custody', caption: 'Stock with Scouts', table: report.custody },
   ];
 }
 

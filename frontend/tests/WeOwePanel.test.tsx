@@ -521,7 +521,7 @@ describe('fulfillment', () => {
     ]);
 
     await screen.findByTestId('we-owe-card-WEOWE#1');
-    expect(screen.getByTestId('we-owe-source-WEOWE#1')).toHaveTextContent('Kernel stock (reserved)');
+    expect(screen.getByTestId('we-owe-source-WEOWE#1')).toHaveTextContent('Unit stock (reserved)');
 
     await typeInto('we-owe-fulfill-qty-WEOWE#1', '2', user);
     await user.click(screen.getByTestId('we-owe-fulfill-WEOWE#1'));

@@ -1654,7 +1654,8 @@ def test_stock_is_not_issued_onto_custody_held_under_another_scout_campaign(
     _seed_custody(inventory_table, scout_campaign=_scout_campaign("Avery"), with_scout_qty=2)
     before = {row["sk"]: dict(row) for row in _rows(inventory_table)}
 
-    assert_is_error(_issue(quantity=1, key="issue-1"), "CONFLICT")
+    refused = assert_is_error(_issue(quantity=1, key="issue-1"), "CONFLICT")
+    assert "Stock with Scouts" in refused["message"]
     assert {row["sk"]: dict(row) for row in _rows(inventory_table)} == before
 
 

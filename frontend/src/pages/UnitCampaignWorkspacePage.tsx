@@ -119,7 +119,7 @@ const CampaignWorkspaceBody: React.FC<{
         >
           <Tab label="Roster" value="roster" data-testid="tab-roster" />
           <Tab label="Catalog" value="catalog" data-testid="tab-catalog" />
-          <Tab label="Stock" value="inventory" data-testid="tab-inventory" />
+          <Tab label="Unit stock" value="inventory" data-testid="tab-inventory" />
           <Tab label="Stock with Scouts" value="custody" data-testid="tab-custody" />
           <Tab label="Order fulfillment" value="orders" data-testid="tab-orders" />
           <Tab label="Show &amp; Sells" value="show-sell" data-testid="tab-show-sell" />

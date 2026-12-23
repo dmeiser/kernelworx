@@ -216,13 +216,13 @@ const PositionTable: React.FC<{ rows: InventoryPositionRow[]; names: ProductName
           <TableHead>
             <TableRow>
               <TableCell>Product</TableCell>
-              <TableCell align="right">Kernel on hand</TableCell>
+              <TableCell align="right">Unit stock on hand</TableCell>
               <TableCell align="right">We Owe held</TableCell>
               <TableCell align="right">Sellable</TableCell>
               <TableCell align="right">Assigned to events</TableCell>
               <TableCell align="right">Unassigned</TableCell>
               <TableCell align="right">Assignment overage</TableCell>
-              <TableCell align="right">With Scout</TableCell>
+              <TableCell align="right">Stock with Scouts</TableCell>
               <TableCell align="right">Total unit-owned</TableCell>
               <TableCell align="right">Council on order</TableCell>
               <TableCell align="right">Version</TableCell>
@@ -312,7 +312,7 @@ function actionWordings(action: StockAction): ActionWordings {
   }
   if (action === 'adjust') {
     return {
-      title: 'Adjust Kernel stock',
+      title: 'Adjust Unit stock',
       confirm: 'Adjust stock',
       quantityLabel: 'Change (use a minus to reduce)',
       helper: `A whole number between -${MAX_QUANTITY} and ${MAX_QUANTITY}, never zero. The result cannot take stock below zero or below what We Owe already holds.`,

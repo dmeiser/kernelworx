@@ -113,7 +113,7 @@ export const WE_OWE_COLUMNS: readonly ReportColumn[] = [
   { key: 'reservedQty', label: 'Reserved', kind: 'qty' },
   { key: 'coveredQty', label: 'Covered', kind: 'qty' },
   { key: 'uncoveredQty', label: 'Uncovered', kind: 'qty' },
-  { key: 'kernelFulfilledQty', label: 'Fulfilled from Kernel stock', kind: 'qty' },
+  { key: 'kernelFulfilledQty', label: 'Fulfilled from Unit stock', kind: 'qty' },
   { key: 'externalFulfilledQty', label: 'Fulfilled externally', kind: 'qty' },
   {
     key: 'status',

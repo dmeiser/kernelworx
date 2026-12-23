@@ -438,7 +438,10 @@ describe('InventoryPanel', () => {
     const user = userEvent.setup();
     renderPanel([catalogQuery, positionsQuery([caramel()]), movementsQuery([])]);
 
+    expect(await screen.findByRole('columnheader', { name: 'Unit stock on hand' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Stock with Scouts' })).toBeInTheDocument();
     await openAction('adjust-stock', user);
+    expect(screen.getByRole('dialog', { name: 'Adjust Unit stock' })).toBeInTheDocument();
     await fillStock(CARAMEL, '-2', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
 
@@ -607,7 +610,9 @@ describe('InventoryPanel', () => {
 
     await chooseOption('movement-filter-scout', 'Devon Scout', user);
     await user.click(screen.getByTestId('movement-filter-apply'));
-    expect(await screen.findByTestId('movement-delta-MOVE#issue-1')).toHaveTextContent('-4 Kernel · +4 With Scout');
+    expect(await screen.findByTestId('movement-delta-MOVE#issue-1')).toHaveTextContent(
+      '-4 Unit stock · +4 Stock with Scouts',
+    );
     expect(screen.getByTestId('movement-row-MOVE#issue-1')).toHaveTextContent('Devon Scout');
     expect(screen.getByTestId('movement-row-MOVE#issue-1')).not.toHaveTextContent('PROFILE#devon');
 
@@ -795,7 +800,7 @@ describe('InventoryPanel', () => {
 
     expect(await screen.findByTestId('movement-reason-MOVE#adjust-1')).toHaveTextContent('bin miscount');
     expect(screen.getByTestId('movement-reason-MOVE#sale-1')).toHaveTextContent('—');
-    expect(screen.getByTestId('movement-delta-MOVE#sale-1')).toHaveTextContent('-1 Kernel');
+    expect(screen.getByTestId('movement-delta-MOVE#sale-1')).toHaveTextContent('-1 Unit stock');
     expect(screen.getByTestId('movement-when-MOVE#odd-1')).toHaveTextContent('when the snowplow came');
   });
 

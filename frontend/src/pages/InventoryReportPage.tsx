@@ -97,7 +97,7 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead<I
     }),
     reportRead<GqlScoutCustodyBalance, InventoryReadKind>({
       kind: 'custody',
-      label: 'Scout custody',
+      label: 'Stock with Scouts',
       query: GET_SCOUT_CUSTODY_BALANCES,
       watermarkQuery: GET_SCOUT_CUSTODY_BALANCE_WATERMARKS,
       field: 'scoutCustodyBalances',
