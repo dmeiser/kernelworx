@@ -1346,6 +1346,8 @@ def list_inventory_movements_page(
     cursor_boundary: Optional[tuple[str, str]] = None,
     consistent: bool = False,
 ) -> tuple[List[Dict[str, Any]], bool]:
+    if start_at is not None and cursor_boundary is not None and cursor_boundary[0] < start_at:
+        return [], False
     if product_id is not None:
         return _query_product_movements_page(
             unit_campaign_id,
