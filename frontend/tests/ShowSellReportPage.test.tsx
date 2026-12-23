@@ -11,6 +11,7 @@ import {
   GET_SHOW_AND_SELL_FINALIZATION,
   GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
   GET_UNIT_CAMPAIGN,
+  LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS,
   LIST_EVENT_INVENTORY_ALLOCATIONS,
   LIST_UNIT_CAMPAIGN_ROSTER,
   LIST_FINALIZATION_CREDITS,
@@ -18,7 +19,9 @@ import {
   LIST_FINALIZATION_SALE_SNAPSHOTS,
   LIST_FINALIZATION_WORK_SNAPSHOTS,
   LIST_SHOW_AND_SELL_FINALIZATIONS,
+  LIST_SHOW_AND_SELL_SALE_WATERMARKS,
   LIST_SHOW_AND_SELL_SALES,
+  LIST_SHOW_AND_SELL_SIGNUP_WATERMARKS,
   LIST_SHOW_AND_SELL_SIGNUPS,
 } from '../src/lib/graphql';
 import {
@@ -28,13 +31,14 @@ import {
   type HistoricalShowAndSellInput,
 } from '../src/lib/showSellReport';
 import { formatCell, type ReportTable } from '../src/lib/reportModel';
-import { REPORT_DEFAULT_PAGE_SIZE } from '../src/lib/reportLoader';
+import { REPORT_DEFAULT_PAGE_SIZE, REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
 import { campaignFixture, membershipFixture } from './helpers/unitFixtures';
 
 const UNIT_ID = 'UNIT-3149';
 const CAMPAIGN_ID = 'UNITCAMP-fall';
 const EVENT_ID = 'SS-fall';
 const PAGE = { limit: REPORT_DEFAULT_PAGE_SIZE };
+const WATERMARK_PAGE = { limit: REPORT_MAX_PAGE_SIZE };
 
 configure({ asyncUtilTimeout: 15000 });
 
@@ -156,13 +160,19 @@ function liveReadMocks(event = eventRow) {
     read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', liveSignups)),
     read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [allocationRow])),
   ];
+  const verifyReads = () => [
+    read(LIST_SHOW_AND_SELL_SALE_WATERMARKS, { showAndSellId: EVENT_ID, status: undefined, page: WATERMARK_PAGE }, connection('showAndSellSales', [liveSales[0]], 'sales-2')),
+    read(LIST_SHOW_AND_SELL_SALE_WATERMARKS, { showAndSellId: EVENT_ID, status: undefined, page: { ...WATERMARK_PAGE, cursor: 'sales-2' } }, connection('showAndSellSales', [liveSales[1], saleRow('SALE-3', 2000, 'VOIDED', 3)])),
+    read(LIST_SHOW_AND_SELL_SIGNUP_WATERMARKS, { showAndSellId: EVENT_ID, status: undefined, page: WATERMARK_PAGE }, connection('showAndSellSignups', liveSignups)),
+    read(LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: WATERMARK_PAGE }, connection('eventInventoryAllocations', [allocationRow])),
+  ];
   return [
     read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
     read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
     read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
     read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
     ...walkReads(),
-    ...walkReads(),
+    ...verifyReads(),
     read(
       GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
       { showAndSellId: EVENT_ID },

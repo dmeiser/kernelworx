@@ -255,13 +255,32 @@ const REPORT_RESPONSE_BUILDERS: Record<string, () => FetchResult['data']> = {
       }),
     ]),
   }),
+  ListUnitCampaignRosterWatermarks: () => ({
+    unitCampaignRoster: emptyConnection('UnitCampaignMembershipConnection', [
+      membershipFixture({
+        unitId: REPORT_UNIT_ID,
+        unitCampaignId: REPORT_CAMPAIGN_ID,
+        profileId: REPORT_PROFILE_ID,
+        campaignId: REPORT_SCOUT_CAMPAIGN_ID,
+      }),
+    ]),
+  }),
   GetInventoryPositions: () => ({ inventoryPositions: emptyConnection('InventoryPositionConnection') }),
+  GetInventoryPositionWatermarks: () => ({ inventoryPositions: emptyConnection('InventoryPositionConnection') }),
   GetScoutCustodyBalances: () => ({ scoutCustodyBalances: emptyConnection('ScoutCustodyBalanceConnection') }),
+  GetScoutCustodyBalanceWatermarks: () => ({ scoutCustodyBalances: emptyConnection('ScoutCustodyBalanceConnection') }),
   ListEventInventoryAllocations: () => ({ eventInventoryAllocations: emptyConnection('EventInventoryAllocationConnection') }),
+  ListEventInventoryAllocationWatermarks: () => ({ eventInventoryAllocations: emptyConnection('EventInventoryAllocationConnection') }),
   ListUnitCampaignOrderLines: () => ({ unitCampaignOrderLines: emptyConnection('AdminOrderLineFactConnection') }),
+  ListUnitCampaignOrderLineWatermarks: () => ({ unitCampaignOrderLines: emptyConnection('AdminOrderLineFactConnection') }),
   ListUnitCampaignCreditAllocations: () => ({ unitCampaignCreditAllocations: emptyConnection('ScoutSalesAllocationConnection') }),
+  ListUnitCampaignCreditAllocationWatermarks: () => ({ unitCampaignCreditAllocations: emptyConnection('ScoutSalesAllocationConnection') }),
   ListUnitCampaignPendingAllocations: () => ({ unitCampaignPendingAllocations: emptyConnection('ParticipantPendingAllocationConnection') }),
+  ListUnitCampaignPendingAllocationWatermarks: () => ({ unitCampaignPendingAllocations: emptyConnection('ParticipantPendingAllocationConnection') }),
   ListWeOweObligations: () => ({
+    weOweObligations: emptyConnection('WeOweObligationConnection', [weOweFixture()]),
+  }),
+  ListWeOweObligationWatermarks: () => ({
     weOweObligations: emptyConnection('WeOweObligationConnection', [weOweFixture()]),
   }),
   GetWeOweObligation: () => ({
@@ -341,7 +360,28 @@ const REPORT_RESPONSE_BUILDERS: Record<string, () => FetchResult['data']> = {
     showAndSellFinalizationCredits: emptyConnection('ScoutSalesAllocationConnection'),
   }),
   ListShowAndSellSales: () => ({ showAndSellSales: emptyConnection('ShowAndSellSaleConnection') }),
+  ListShowAndSellSaleWatermarks: () => ({ showAndSellSales: emptyConnection('ShowAndSellSaleConnection') }),
   ListShowAndSellSignups: () => ({
+    showAndSellSignups: emptyConnection('ShowAndSellSignupConnection', [
+      {
+        __typename: 'ShowAndSellSignup',
+        showAndSellId: REPORT_EVENT_ID,
+        slotId: REPORT_SLOT_ID,
+        profileId: REPORT_PROFILE_ID,
+        unitCampaignId: REPORT_CAMPAIGN_ID,
+        campaignId: REPORT_SCOUT_CAMPAIGN_ID,
+        status: 'ACTIVE',
+        actualMinutes: null,
+        signedUpByAccountId: 'account#devon',
+        confirmedByAccountId: null,
+        confirmedAt: null,
+        version: 1,
+        createdAt: '2026-03-02T15:00:00Z',
+        updatedAt: '2026-03-02T15:00:00Z',
+      },
+    ]),
+  }),
+  ListShowAndSellSignupWatermarks: () => ({
     showAndSellSignups: emptyConnection('ShowAndSellSignupConnection', [
       {
         __typename: 'ShowAndSellSignup',
@@ -458,10 +498,17 @@ const REPORT_RESPONSE_BUILDERS: Record<string, () => FetchResult['data']> = {
   }),
   MyScoutCustody: () => ({ myScoutCustody: [] }),
   ListScoutCampaignOrderLines: () => ({ scoutCampaignOrderLines: emptyConnection('ParticipantOrderLineFactConnection') }),
+  ListScoutCampaignOrderLineWatermarks: () => ({ scoutCampaignOrderLines: emptyConnection('ParticipantOrderLineFactConnection') }),
   ListScoutCampaignCreditAllocations: () => ({
     scoutCampaignCreditAllocations: emptyConnection('ParticipantSalesCreditConnection'),
   }),
+  ListScoutCampaignCreditAllocationWatermarks: () => ({
+    scoutCampaignCreditAllocations: emptyConnection('ParticipantSalesCreditConnection'),
+  }),
   ListScoutCampaignPendingAllocations: () => ({
+    scoutCampaignPendingAllocations: emptyConnection('ParticipantPendingAllocationConnection'),
+  }),
+  ListScoutCampaignPendingAllocationWatermarks: () => ({
     scoutCampaignPendingAllocations: emptyConnection('ParticipantPendingAllocationConnection'),
   }),
 };

@@ -8,7 +8,9 @@ import { SellerReportPage } from '../src/pages/SellerReportPage';
 import { ShowSellReportPage } from '../src/pages/ShowSellReportPage';
 import { WeOweReportPage } from '../src/pages/WeOweReportPage';
 import {
+  GET_INVENTORY_POSITION_WATERMARKS,
   GET_INVENTORY_POSITIONS,
+  GET_SCOUT_CUSTODY_BALANCE_WATERMARKS,
   GET_SCOUT_CUSTODY_BALANCES,
   GET_SHOW_AND_SELL,
   GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
@@ -17,24 +19,35 @@ import {
   GET_UNIT_CAMPAIGN_CATALOG,
   GET_WE_OWE_OBLIGATION,
   LIST_CAMPAIGNS_BY_PROFILE,
+  LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS,
   LIST_EVENT_INVENTORY_ALLOCATIONS,
   LIST_MY_PROFILES,
   LIST_MY_SHARES,
+  LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS,
   LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS,
+  LIST_SCOUT_CAMPAIGN_ORDER_LINE_WATERMARKS,
   LIST_SCOUT_CAMPAIGN_ORDER_LINES,
+  LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
   LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
   LIST_SHOW_AND_SELL_FINALIZATIONS,
+  LIST_SHOW_AND_SELL_SALE_WATERMARKS,
   LIST_SHOW_AND_SELL_SALES,
+  LIST_SHOW_AND_SELL_SIGNUP_WATERMARKS,
   LIST_SHOW_AND_SELL_SIGNUPS,
+  LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS,
   LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS,
+  LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS,
   LIST_UNIT_CAMPAIGN_ORDER_LINES,
+  LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
   LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS,
   LIST_UNIT_CAMPAIGN_ROSTER,
+  LIST_UNIT_CAMPAIGN_ROSTER_WATERMARKS,
+  LIST_WE_OWE_OBLIGATION_WATERMARKS,
   LIST_WE_OWE_OBLIGATIONS,
   MY_SCOUT_CUSTODY,
   MY_SCOUT_CUSTODY_SCOPES,
 } from '../src/lib/graphql';
-import { REPORT_DEFAULT_PAGE_SIZE } from '../src/lib/reportLoader';
+import { REPORT_DEFAULT_PAGE_SIZE, REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
 import { reportRead, verifyVersionPicture } from '../src/lib/reportScreen';
 import {
   ReportValidationError,
@@ -52,6 +65,7 @@ const SCOUT_CAMPAIGN_ID = 'CAMPAIGN#devon';
 const PROFILE_ID = 'PROFILE#devon';
 const EVENT_ID = 'SS-fall';
 const PAGE = { limit: REPORT_DEFAULT_PAGE_SIZE };
+const WATERMARK_PAGE = { limit: REPORT_MAX_PAGE_SIZE };
 
 configure({ asyncUtilTimeout: 10000 });
 
@@ -148,11 +162,11 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('weOweObligations', [])),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('unitCampaignOrderLines', [])),
       // Pass 2 verification: balance is now v2 (20 physical).
-      read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: PAGE }, connection('inventoryPositions', [balance(2, 20)])),
-      read(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('scoutCustodyBalances', [custody(2, 10)])),
-      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('eventInventoryAllocations', [])),
-      read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('weOweObligations', [])),
-      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('unitCampaignOrderLines', [])),
+      read(GET_INVENTORY_POSITION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: WATERMARK_PAGE }, connection('inventoryPositions', [balance(2, 20)])),
+      read(GET_SCOUT_CUSTODY_BALANCE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: WATERMARK_PAGE }, connection('scoutCustodyBalances', [custody(2, 10)])),
+      read(LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: WATERMARK_PAGE }, connection('eventInventoryAllocations', [])),
+      read(LIST_WE_OWE_OBLIGATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: WATERMARK_PAGE }, connection('weOweObligations', [])),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: WATERMARK_PAGE }, connection('unitCampaignOrderLines', [])),
     ];
 
     render(
@@ -199,9 +213,9 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', [])),
       read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
       // Pass 2 verification: finalized event now appears in credit!
-      read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', [])),
-      read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', [creditRow])),
-      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
+      read(LIST_SCOUT_CAMPAIGN_ORDER_LINE_WATERMARKS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, productId: undefined, fulfilled: undefined, page: WATERMARK_PAGE }, connection('scoutCampaignOrderLines', [])),
+      read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: WATERMARK_PAGE }, connection('scoutCampaignCreditAllocations', [creditRow])),
+      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('scoutCampaignPendingAllocations', [])),
     ];
 
     render(
@@ -249,10 +263,10 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', [])),
       read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignPendingAllocations', [])),
       // Pass 2 verification: new credit row appeared!
-      read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', roster)),
-      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', [])),
-      read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', [newCredit])),
-      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignPendingAllocations', [])),
+      read(LIST_UNIT_CAMPAIGN_ROSTER_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: WATERMARK_PAGE }, connection('unitCampaignRoster', roster)),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignOrderLines', [])),
+      read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignCreditAllocations', [newCredit])),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignPendingAllocations', [])),
     ];
 
     render(
@@ -293,10 +307,10 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', [])),
       read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', [])),
       read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignPendingAllocations', [pending(3, 500)])),
-      read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', roster)),
-      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', [])),
-      read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', [])),
-      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignPendingAllocations', [pending(4, 700)])),
+      read(LIST_UNIT_CAMPAIGN_ROSTER_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: WATERMARK_PAGE }, connection('unitCampaignRoster', roster)),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignOrderLines', [])),
+      read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignCreditAllocations', [])),
+      read(LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('unitCampaignPendingAllocations', [pending(4, 700)])),
     ];
 
     render(
@@ -338,9 +352,9 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', [])),
       read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
       read(MY_SCOUT_CUSTODY, { profileId: PROFILE_ID, unitCampaignId: CAMPAIGN_ID }, { myScoutCustody: [custody(1, 5)] }),
-      read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', [])),
-      read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', [])),
-      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
+      read(LIST_SCOUT_CAMPAIGN_ORDER_LINE_WATERMARKS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, productId: undefined, fulfilled: undefined, page: WATERMARK_PAGE }, connection('scoutCampaignOrderLines', [])),
+      read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: WATERMARK_PAGE }, connection('scoutCampaignCreditAllocations', [])),
+      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('scoutCampaignPendingAllocations', [])),
       read(MY_SCOUT_CUSTODY, { profileId: PROFILE_ID, unitCampaignId: CAMPAIGN_ID }, { myScoutCustody: [custody(2, 8)] }),
     ];
 
@@ -394,7 +408,7 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       read(GET_UNIT_CAMPAIGN_CATALOG, { unitCampaignId: CAMPAIGN_ID }, { unitCampaignCatalog: catalogViewFixture() }),
       read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('weOweObligations', [obligation('OWE-1', 1)])),
       read(GET_WE_OWE_OBLIGATION, { weOweId: 'OWE-1' }, { weOweObligation: { __typename: 'WeOweObligationDetail', obligation: obligation('OWE-1', 1), fulfillments: [] } }),
-      read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('weOweObligations', [obligation('OWE-1', 1), obligation('OWE-2', 1)])),
+      read(LIST_WE_OWE_OBLIGATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('weOweObligations', [obligation('OWE-1', 1), obligation('OWE-2', 1)])),
     ];
 
     render(
@@ -559,9 +573,9 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', [])),
       read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [])),
       read(GET_SHOW_AND_SELL_FINALIZATION_PREVIEW, { showAndSellId: EVENT_ID }, { showAndSellFinalizationPreview: { __typename: 'FinalizationPreview', wholePoolCents: 0, unassignedCents: 0, eventVersion: 4, baseAllocations: [], returnLines: [], cashPreview: { __typename: 'FinalizationCashPreview', calculatedExpectedCents: 0 }, issues: [] } }),
-      read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSales', [])),
-      read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', [])),
-      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [])),
+      read(LIST_SHOW_AND_SELL_SALE_WATERMARKS, { showAndSellId: EVENT_ID, status: undefined, page: WATERMARK_PAGE }, connection('showAndSellSales', [])),
+      read(LIST_SHOW_AND_SELL_SIGNUP_WATERMARKS, { showAndSellId: EVENT_ID, status: undefined, page: WATERMARK_PAGE }, connection('showAndSellSignups', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: WATERMARK_PAGE }, connection('eventInventoryAllocations', [])),
       read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow(5, 'FINALIZED') }),
     ];
 
@@ -675,9 +689,9 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', [])),
       read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [])),
       read(GET_SHOW_AND_SELL_FINALIZATION_PREVIEW, { showAndSellId: EVENT_ID }, { showAndSellFinalizationPreview: { __typename: 'FinalizationPreview', wholePoolCents: 0, unassignedCents: 0, eventVersion: 4, baseAllocations: [], returnLines: [], cashPreview: { __typename: 'FinalizationCashPreview', calculatedExpectedCents: 0 }, issues: [] } }),
-      read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSales', [])),
-      read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', [])),
-      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [])),
+      read(LIST_SHOW_AND_SELL_SALE_WATERMARKS, { showAndSellId: EVENT_ID, status: undefined, page: WATERMARK_PAGE }, connection('showAndSellSales', [])),
+      read(LIST_SHOW_AND_SELL_SIGNUP_WATERMARKS, { showAndSellId: EVENT_ID, status: undefined, page: WATERMARK_PAGE }, connection('showAndSellSignups', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: WATERMARK_PAGE }, connection('eventInventoryAllocations', [])),
       read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow('ACTIVE') }),
     ];
 
@@ -723,15 +737,17 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       { ...read(MY_SCOUT_CUSTODY, { profileId: PROFILE_ID, unitCampaignId: CAMPAIGN_ID }, { myScoutCustody: [] }), maxUsageCount: Number.POSITIVE_INFINITY },
       ...emptyPass(),
       // Verification pass: the finalized credit appeared between the walk and verification -> refused.
-      read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', [])),
-      read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', [creditRow])),
-      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
+      read(LIST_SCOUT_CAMPAIGN_ORDER_LINE_WATERMARKS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, productId: undefined, fulfilled: undefined, page: WATERMARK_PAGE }, connection('scoutCampaignOrderLines', [])),
+      read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: WATERMARK_PAGE }, connection('scoutCampaignCreditAllocations', [creditRow])),
+      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('scoutCampaignPendingAllocations', [])),
       // Retry re-reads both identity reads and re-discovers the scopes.
       profiles,
       shares,
       campaigns,
       ...emptyPass(),
-      ...emptyPass(),
+      read(LIST_SCOUT_CAMPAIGN_ORDER_LINE_WATERMARKS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, productId: undefined, fulfilled: undefined, page: WATERMARK_PAGE }, connection('scoutCampaignOrderLines', [])),
+      read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: WATERMARK_PAGE }, connection('scoutCampaignCreditAllocations', [])),
+      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: WATERMARK_PAGE }, connection('scoutCampaignPendingAllocations', [])),
     ];
 
     render(
@@ -794,7 +810,9 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       ...emptyWalk(),
       read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow(5) }),
       read(GET_SHOW_AND_SELL_FINALIZATION_PREVIEW, { showAndSellId: EVENT_ID }, { showAndSellFinalizationPreview: { __typename: 'FinalizationPreview', wholePoolCents: 0, unassignedCents: 0, eventVersion: 5, baseAllocations: [], returnLines: [], cashPreview: { __typename: 'FinalizationCashPreview', calculatedExpectedCents: 0 }, issues: [] } }),
-      ...emptyWalk(),
+      read(LIST_SHOW_AND_SELL_SALE_WATERMARKS, { showAndSellId: EVENT_ID, status: undefined, page: WATERMARK_PAGE }, connection('showAndSellSales', [])),
+      read(LIST_SHOW_AND_SELL_SIGNUP_WATERMARKS, { showAndSellId: EVENT_ID, status: undefined, page: WATERMARK_PAGE }, connection('showAndSellSignups', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: WATERMARK_PAGE }, connection('eventInventoryAllocations', [])),
       read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow(5) }),
     ];
 

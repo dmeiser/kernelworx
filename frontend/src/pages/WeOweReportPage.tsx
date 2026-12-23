@@ -1,7 +1,12 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import { MenuItem, TextField } from '@mui/material';
-import { GET_UNIT_CAMPAIGN_CATALOG, GET_WE_OWE_OBLIGATION, LIST_WE_OWE_OBLIGATIONS } from '../lib/graphql';
+import {
+  GET_UNIT_CAMPAIGN_CATALOG,
+  GET_WE_OWE_OBLIGATION,
+  LIST_WE_OWE_OBLIGATION_WATERMARKS,
+  LIST_WE_OWE_OBLIGATIONS,
+} from '../lib/graphql';
 import { abortContext, mapBounded } from '../lib/reportLoader';
 import { assertVersionMatch, obligationSource } from '../lib/reportValidation';
 import { reportRead, verifyVersionPicture, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
@@ -41,6 +46,7 @@ function weOweReads(unitCampaignId: string): ReportRead[] {
     reportRead<GqlWeOweObligation>({
       label: 'We Owe obligations',
       query: LIST_WE_OWE_OBLIGATIONS,
+      watermarkQuery: LIST_WE_OWE_OBLIGATION_WATERMARKS,
       field: 'weOweObligations',
       variables: { unitCampaignId },
       identity: (row) => `obligation:${row.weOweId}`,
