@@ -242,6 +242,27 @@ describe('correction plan', () => {
     expect(plan.error).toBeNull();
     expect(plan.lines).toEqual([{ productId: 'PROD#butter', immediateQty: 1, weOweQty: 1 }]);
   });
+
+  it('refuses an empty correction rather than sending zero lines', () => {
+    const plan = correctionPlan(existing, [], CATALOG);
+    expect(plan.error).toContain('at least one line');
+    expect(plan.lines).toEqual([]);
+    expect(plan.omitted).toEqual([]);
+  });
+
+  it('refuses to omit a line whose We Owe the buyer already holds', () => {
+    const obligations = [obligation({ lineItemId: 'LINE#2', fulfilledQty: 1, reservedQty: 0, remainingQty: 0 })];
+    const plan = correctionPlan(
+      existing,
+      [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '2', weOweQty: '3' }],
+      CATALOG,
+      obligations,
+    );
+    expect(plan.error).toContain('Butter');
+    expect(plan.error).toContain('already fulfilled');
+    expect(plan.lines).toEqual([]);
+    expect(plan.omitted).toEqual([]);
+  });
 });
 
 describe('We Owe rules', () => {
