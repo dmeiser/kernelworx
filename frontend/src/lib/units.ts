@@ -276,7 +276,7 @@ async function readConnectionPage<T>(
   const { data, error } = await client.query<Record<string, Partial<ConnectionPage<T>> | undefined>>({
     query: read.query,
     variables: { ...(read.variables ?? {}), page: pageInput(read.limit, cursor) },
-    fetchPolicy: read.fetchPolicy ?? 'network-only',
+    fetchPolicy: read.fetchPolicy ?? 'no-cache',
     ...queryAbortContext(signal),
   });
   if (error) throw error;

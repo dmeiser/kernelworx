@@ -1,10 +1,14 @@
 
+import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApolloClient, ApolloLink, InMemoryCache, Observable } from '@apollo/client';
 import { waitFor } from '@testing-library/react';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ApolloProvider } from '@apollo/client/react';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { GraphQLError } from 'graphql';
+import { InventoryMovementHistory } from '../src/components/InventoryMovementHistory';
 import { InventoryPanel } from '../src/components/InventoryPanel';
 import {
   ADJUST_COUNCIL_ON_ORDER,
@@ -724,5 +728,508 @@ describe('InventoryPanel', () => {
 
     expect(await screen.findByTestId('position-count')).toHaveTextContent('16 products in this campaign');
     expect(await screen.findByTestId('position-row-PROD#p15')).toBeInTheDocument();
+  });
+
+  it('loads only page one of movement history on mount and paginates with Load more without caching continuation pages', async () => {
+    const user = userEvent.setup();
+    const seenCursors: Array<string | undefined> = [];
+    const pages = new Map<string | undefined, { items: unknown[]; endCursor: string | null; hasNextPage: boolean }>([
+      [undefined, { items: [movementFixture({ movementId: 'MOVE#page-1', reason: 'first page' })], endCursor: 'cursor-2', hasNextPage: true }],
+      ['cursor-2', { items: [movementFixture({ movementId: 'MOVE#page-2', reason: 'second page' })], endCursor: 'cursor-3', hasNextPage: true }],
+      ['cursor-3', { items: [movementFixture({ movementId: 'MOVE#page-3', reason: 'third page' })], endCursor: null, hasNextPage: false }],
+    ]);
+
+    const link = new ApolloLink((operation) => {
+      const cursor = (operation.variables as { page?: { cursor?: string } }).page?.cursor;
+      seenCursors.push(cursor);
+      const reply = pages.get(cursor)!;
+      return new Observable((observer) => {
+        observer.next({
+          data: {
+            inventoryMovements: {
+              __typename: 'InventoryMovementConnection',
+              items: reply.items,
+              pageInfo: { __typename: 'PageInfo', endCursor: reply.endCursor, hasNextPage: reply.hasNextPage },
+            },
+          },
+        });
+        observer.complete();
+      });
+    });
+
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+    const querySpy = vi.spyOn(client, 'query');
+    const cursorKeys = () => {
+      const root = (client.cache.extract() as { ROOT_QUERY?: Record<string, unknown> }).ROOT_QUERY ?? {};
+      return Object.keys(root).filter((key) => key.includes('cursor'));
+    };
+
+    render(
+      <StrictMode>
+        <ApolloProvider client={client}>
+          <InventoryMovementHistory
+            unitCampaignId={UC}
+            products={[{ productId: CARAMEL, productName: 'Caramel Corn' }]}
+            refreshToken={0}
+          />
+        </ApolloProvider>
+      </StrictMode>,
+    );
+
+    expect(await screen.findByTestId('movement-row-MOVE#page-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('movement-row-MOVE#page-2')).not.toBeInTheDocument();
+    expect(screen.getByTestId('movement-count')).toHaveTextContent('1 movement shown (more available)');
+    expect(seenCursors).toEqual([undefined]);
+
+    await user.click(screen.getByTestId('movement-load-more'));
+    expect(await screen.findByTestId('movement-row-MOVE#page-2')).toBeInTheDocument();
+    expect(screen.getByTestId('movement-row-MOVE#page-1')).toBeInTheDocument();
+    expect(screen.queryByText(/cursor did not advance/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId('movement-load-more')).toBeEnabled();
+    expect(screen.getByTestId('movement-count')).toHaveTextContent('2 movements shown (more available)');
+    expect(seenCursors).toEqual([undefined, 'cursor-2']);
+    expect(querySpy.mock.calls[0]?.[0]?.fetchPolicy).toBe('no-cache');
+    expect(JSON.stringify(client.cache.extract())).not.toContain('MOVE#page-2');
+    expect(cursorKeys()).toEqual([]);
+
+    await user.click(screen.getByTestId('movement-load-more'));
+    expect(await screen.findByTestId('movement-row-MOVE#page-3')).toBeInTheDocument();
+    expect(screen.getByTestId('movement-count')).toHaveTextContent('3 movements');
+    expect(screen.queryByTestId('movement-load-more')).not.toBeInTheDocument();
+    expect(querySpy.mock.calls[1]?.[0]?.fetchPolicy).toBe('no-cache');
+    expect(JSON.stringify(client.cache.extract())).not.toContain('MOVE#page-3');
+    expect(cursorKeys()).toEqual([]);
+  });
+
+  it('keeps loaded movements and lets the admin retry when Load more fails', async () => {
+    const user = userEvent.setup();
+    const first = movementFixture({ movementId: 'MOVE#keep-1' });
+    const second = movementFixture({ movementId: 'MOVE#retry-2' });
+    let cursorAttempts = 0;
+
+    const link = new ApolloLink((operation) => {
+      const cursor = (operation.variables as { page?: { cursor?: string } }).page?.cursor;
+      return new Observable((observer) => {
+        if (!cursor) {
+          observer.next({
+            data: {
+              inventoryMovements: {
+                __typename: 'InventoryMovementConnection',
+                items: [first],
+                pageInfo: { __typename: 'PageInfo', endCursor: 'cursor-2', hasNextPage: true },
+              },
+            },
+          });
+          observer.complete();
+          return;
+        }
+        cursorAttempts += 1;
+        if (cursorAttempts === 1) {
+          observer.next({ errors: [new GraphQLError('temporarily unavailable')] });
+          observer.complete();
+          return;
+        }
+        observer.next({
+          data: {
+            inventoryMovements: {
+              __typename: 'InventoryMovementConnection',
+              items: [second],
+              pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+            },
+          },
+        });
+        observer.complete();
+      });
+    });
+
+    const client = new ApolloClient({
+      link,
+      cache: new InMemoryCache(),
+      defaultOptions: { query: { errorPolicy: 'all' } } as unknown as NonNullable<
+        ConstructorParameters<typeof ApolloClient>[0]['defaultOptions']
+      >,
+    });
+    render(
+      <ApolloProvider client={client}>
+        <InventoryMovementHistory
+          unitCampaignId={UC}
+          products={[{ productId: CARAMEL, productName: 'Caramel Corn' }]}
+          refreshToken={0}
+        />
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('movement-row-MOVE#keep-1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('movement-load-more'));
+
+    expect(await screen.findByText('temporarily unavailable')).toBeInTheDocument();
+    expect(screen.getByTestId('movement-row-MOVE#keep-1')).toBeInTheDocument();
+    expect(screen.getByTestId('movement-load-more')).toBeEnabled();
+
+    await user.click(screen.getByTestId('movement-load-more'));
+    expect(await screen.findByTestId('movement-row-MOVE#retry-2')).toBeInTheDocument();
+    expect(screen.queryByTestId('movement-load-more')).not.toBeInTheDocument();
+    expect(cursorAttempts).toBe(2);
+  });
+
+  it('stops pagination with an error when the server omits or repeats the continuation cursor', async () => {
+    const user = userEvent.setup();
+    const first = movementFixture({ movementId: 'MOVE#loop-1' });
+    const second = movementFixture({ movementId: 'MOVE#loop-2' });
+
+    const link = new ApolloLink((operation) => {
+      const cursor = (operation.variables as { page?: { cursor?: string } }).page?.cursor;
+      return new Observable((observer) => {
+        if (!cursor) {
+          observer.next({
+            data: {
+              inventoryMovements: {
+                __typename: 'InventoryMovementConnection',
+                items: [first],
+                pageInfo: { __typename: 'PageInfo', endCursor: 'cursor-loop', hasNextPage: true },
+              },
+            },
+          });
+        } else {
+          observer.next({
+            data: {
+              inventoryMovements: {
+                __typename: 'InventoryMovementConnection',
+                items: [second],
+                pageInfo: { __typename: 'PageInfo', endCursor: 'cursor-loop', hasNextPage: true },
+              },
+            },
+          });
+        }
+        observer.complete();
+      });
+    });
+
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+    render(
+      <ApolloProvider client={client}>
+        <InventoryMovementHistory
+          unitCampaignId={UC}
+          products={[{ productId: CARAMEL, productName: 'Caramel Corn' }]}
+          refreshToken={0}
+        />
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('movement-row-MOVE#loop-1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('movement-load-more'));
+
+    expect(await screen.findByText(/cursor did not advance/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('movement-load-more')).not.toBeInTheDocument();
+  });
+
+  it('reports missing cursors on page one or continuation pages and handles empty continuation payloads', async () => {
+    const user = userEvent.setup();
+    const first = movementFixture({ movementId: 'MOVE#missing-1' });
+
+    const missingFirstLink = new ApolloLink(() =>
+      new Observable((observer) => {
+        observer.next({
+          data: {
+            inventoryMovements: {
+              __typename: 'InventoryMovementConnection',
+              items: [first],
+              pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: true },
+            },
+          },
+        });
+        observer.complete();
+      }),
+    );
+    const missingFirstClient = new ApolloClient({ link: missingFirstLink, cache: new InMemoryCache() });
+    const firstView = render(
+      <ApolloProvider client={missingFirstClient}>
+        <InventoryMovementHistory
+          unitCampaignId={UC}
+          products={[{ productId: CARAMEL, productName: 'Caramel Corn' }]}
+          refreshToken={0}
+        />
+      </ApolloProvider>,
+    );
+    expect(await screen.findByText(/returned no next cursor/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('movement-load-more')).not.toBeInTheDocument();
+    firstView.unmount();
+
+    const missingNextLink = new ApolloLink((operation) => {
+      const cursor = (operation.variables as { page?: { cursor?: string } }).page?.cursor;
+      return new Observable((observer) => {
+        observer.next({
+          data: {
+            inventoryMovements: {
+              __typename: 'InventoryMovementConnection',
+              items: cursor ? undefined : [first],
+              pageInfo: { __typename: 'PageInfo', endCursor: cursor ? null : 'cursor-2', hasNextPage: true },
+            },
+          },
+        });
+        observer.complete();
+      });
+    });
+    const missingNextClient = new ApolloClient({ link: missingNextLink, cache: new InMemoryCache() });
+    const nextView = render(
+      <ApolloProvider client={missingNextClient}>
+        <InventoryMovementHistory
+          unitCampaignId={UC}
+          products={[{ productId: CARAMEL, productName: 'Caramel Corn' }]}
+          refreshToken={0}
+        />
+      </ApolloProvider>,
+    );
+    expect(await screen.findByTestId('movement-row-MOVE#missing-1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('movement-load-more'));
+    expect(await screen.findByText(/returned no next cursor/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('movement-load-more')).not.toBeInTheDocument();
+    nextView.unmount();
+
+    const emptyPayloadLink = new ApolloLink((operation) => {
+      const cursor = (operation.variables as { page?: { cursor?: string } }).page?.cursor;
+      return new Observable((observer) => {
+        observer.next({
+          data: {
+            inventoryMovements: cursor
+              ? null
+              : {
+                  __typename: 'InventoryMovementConnection',
+                  items: [first],
+                  pageInfo: { __typename: 'PageInfo', endCursor: 'cursor-2', hasNextPage: true },
+                },
+          },
+        });
+        observer.complete();
+      });
+    });
+    const emptyPayloadClient = new ApolloClient({ link: emptyPayloadLink, cache: new InMemoryCache() });
+    render(
+      <ApolloProvider client={emptyPayloadClient}>
+        <InventoryMovementHistory
+          unitCampaignId={UC}
+          products={[{ productId: CARAMEL, productName: 'Caramel Corn' }]}
+          refreshToken={0}
+        />
+      </ApolloProvider>,
+    );
+    expect(await screen.findByTestId('movement-row-MOVE#missing-1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('movement-load-more'));
+    expect(await screen.findByText('Could not load more movements.')).toBeInTheDocument();
+    expect(screen.getByTestId('movement-load-more')).toBeEnabled();
+  });
+
+  it('resets loaded continuation pages when filters are applied or refreshed', async () => {
+    const user = userEvent.setup();
+    const first = movementFixture({ movementId: 'MOVE#unfiltered-1' });
+    const second = movementFixture({ movementId: 'MOVE#unfiltered-2' });
+    const filtered = movementFixture({ movementId: 'MOVE#filtered-1', productId: CARAMEL });
+
+    const link = new ApolloLink((operation) => {
+      const vars = operation.variables as { productId?: string; page?: { cursor?: string } };
+      return new Observable((observer) => {
+        if (vars.productId === CARAMEL) {
+          observer.next({
+            data: {
+              inventoryMovements: {
+                __typename: 'InventoryMovementConnection',
+                items: [filtered],
+                pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+              },
+            },
+          });
+        } else if (!vars.page?.cursor) {
+          observer.next({
+            data: {
+              inventoryMovements: {
+                __typename: 'InventoryMovementConnection',
+                items: [first],
+                pageInfo: { __typename: 'PageInfo', endCursor: 'cursor-2', hasNextPage: true },
+              },
+            },
+          });
+        } else {
+          observer.next({
+            data: {
+              inventoryMovements: {
+                __typename: 'InventoryMovementConnection',
+                items: [second],
+                pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+              },
+            },
+          });
+        }
+        observer.complete();
+      });
+    });
+
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+    const { rerender } = render(
+      <ApolloProvider client={client}>
+        <InventoryMovementHistory
+          unitCampaignId={UC}
+          products={[{ productId: CARAMEL, productName: 'Caramel Corn' }]}
+          refreshToken={0}
+        />
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('movement-row-MOVE#unfiltered-1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('movement-load-more'));
+    expect(await screen.findByTestId('movement-row-MOVE#unfiltered-2')).toBeInTheDocument();
+
+    // Refresh resets continuation rows back to page 1.
+    rerender(
+      <ApolloProvider client={client}>
+        <InventoryMovementHistory
+          unitCampaignId={UC}
+          products={[{ productId: CARAMEL, productName: 'Caramel Corn' }]}
+          refreshToken={1}
+        />
+      </ApolloProvider>,
+    );
+    await waitFor(() => expect(screen.queryByTestId('movement-row-MOVE#unfiltered-2')).not.toBeInTheDocument());
+    expect(screen.getByTestId('movement-row-MOVE#unfiltered-1')).toBeInTheDocument();
+    expect(screen.getByTestId('movement-load-more')).toBeInTheDocument();
+
+    // Load page 2 again, then apply filter to verify reset.
+    await user.click(screen.getByTestId('movement-load-more'));
+    expect(await screen.findByTestId('movement-row-MOVE#unfiltered-2')).toBeInTheDocument();
+
+    await chooseOption('movement-filter-product', 'Caramel Corn', user);
+    await user.click(screen.getByTestId('movement-filter-apply'));
+
+    expect(await screen.findByTestId('movement-row-MOVE#filtered-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('movement-row-MOVE#unfiltered-2')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('movement-load-more')).not.toBeInTheDocument();
+  });
+
+  it('never flashes stale continuation rows from a previous filter when switching back to a cached filter', async () => {
+    const user = userEvent.setup();
+    const first = movementFixture({ movementId: 'MOVE#cache-a-1' });
+    const second = movementFixture({ movementId: 'MOVE#cache-a-2' });
+    const filtered = movementFixture({ movementId: 'MOVE#cache-b-1', productId: CARAMEL });
+
+    const link = new ApolloLink((operation) => {
+      const vars = operation.variables as { productId?: string; page?: { cursor?: string } };
+      const data =
+        vars.productId === CARAMEL
+          ? { items: [filtered], endCursor: null, hasNextPage: false }
+          : vars.page?.cursor
+            ? { items: [second], endCursor: null, hasNextPage: false }
+            : { items: [first], endCursor: 'cursor-2', hasNextPage: true };
+      return new Observable((observer) => {
+        observer.next({
+          data: {
+            inventoryMovements: {
+              __typename: 'InventoryMovementConnection',
+              items: data.items,
+              pageInfo: { __typename: 'PageInfo', endCursor: data.endCursor, hasNextPage: data.hasNextPage },
+            },
+          },
+        });
+        observer.complete();
+      });
+    });
+
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+    const { container } = render(
+      <ApolloProvider client={client}>
+        <InventoryMovementHistory
+          unitCampaignId={UC}
+          products={[{ productId: CARAMEL, productName: 'Caramel Corn' }]}
+          refreshToken={0}
+        />
+      </ApolloProvider>,
+    );
+
+    // Prime the cache for the Caramel Corn filter, then return to unfiltered and load page 2.
+    expect(await screen.findByTestId('movement-row-MOVE#cache-a-1')).toBeInTheDocument();
+    await chooseOption('movement-filter-product', 'Caramel Corn', user);
+    await user.click(screen.getByTestId('movement-filter-apply'));
+    expect(await screen.findByTestId('movement-row-MOVE#cache-b-1')).toBeInTheDocument();
+
+    await chooseOption('movement-filter-product', 'Every product', user);
+    await user.click(screen.getByTestId('movement-filter-apply'));
+    expect(await screen.findByTestId('movement-row-MOVE#cache-a-1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('movement-load-more'));
+    expect(await screen.findByTestId('movement-row-MOVE#cache-a-2')).toBeInTheDocument();
+
+    // Observe every DOM commit while switching back to the cached Caramel Corn filter.
+    let sawStaleAndNewTogether = false;
+    const observer = new MutationObserver(() => {
+      const hasNew = container.querySelector('[data-testid="movement-row-MOVE#cache-b-1"]') !== null;
+      const hasStale = container.querySelector('[data-testid="movement-row-MOVE#cache-a-2"]') !== null;
+      if (hasNew && hasStale) sawStaleAndNewTogether = true;
+    });
+    observer.observe(container, { childList: true, subtree: true });
+    try {
+      await chooseOption('movement-filter-product', 'Caramel Corn', user);
+      await user.click(screen.getByTestId('movement-filter-apply'));
+      expect(await screen.findByTestId('movement-row-MOVE#cache-b-1')).toBeInTheDocument();
+    } finally {
+      observer.disconnect();
+    }
+    expect(sawStaleAndNewTogether).toBe(false);
+    expect(screen.queryByTestId('movement-row-MOVE#cache-a-2')).not.toBeInTheDocument();
+  });
+
+  it('aborts an in-flight Load more request when filters change or the component unmounts', async () => {
+    const user = userEvent.setup();
+    const first = movementFixture({ movementId: 'MOVE#abort-1' });
+    let capturedSignal: AbortSignal | undefined;
+    let resolvePage2: ((data: unknown) => void) | undefined;
+
+    const link = new ApolloLink((operation) => {
+      const cursor = (operation.variables as { page?: { cursor?: string } }).page?.cursor;
+      if (!cursor) {
+        return new Observable((observer) => {
+          observer.next({
+            data: {
+              inventoryMovements: {
+                __typename: 'InventoryMovementConnection',
+                items: [first],
+                pageInfo: { __typename: 'PageInfo', endCursor: 'cursor-2', hasNextPage: true },
+              },
+            },
+          });
+          observer.complete();
+        });
+      }
+      capturedSignal = (operation.getContext().fetchOptions as { signal?: AbortSignal } | undefined)?.signal;
+      return new Observable((observer) => {
+        resolvePage2 = (data) => {
+          observer.next({ data: data as Record<string, unknown> });
+          observer.complete();
+        };
+      });
+    });
+
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+    const { unmount } = render(
+      <ApolloProvider client={client}>
+        <InventoryMovementHistory
+          unitCampaignId={UC}
+          products={[{ productId: CARAMEL, productName: 'Caramel Corn' }]}
+          refreshToken={0}
+        />
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('movement-row-MOVE#abort-1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('movement-load-more'));
+    await waitFor(() => expect(capturedSignal).toBeInstanceOf(AbortSignal));
+    expect(capturedSignal?.aborted).toBe(false);
+
+    unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+    resolvePage2?.({
+      inventoryMovements: {
+        __typename: 'InventoryMovementConnection',
+        items: [movementFixture({ movementId: 'MOVE#late-2' })],
+        pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+      },
+    });
+    await Promise.resolve();
   });
 });

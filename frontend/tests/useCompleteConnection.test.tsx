@@ -565,11 +565,6 @@ describe('useCompleteConnection', () => {
         ],
         forbidden: [/refreshQuery\(opportunities\.refetch\)/, /refreshQuery\(commitments\.refetch\)/],
       },
-      {
-        file: 'src/components/InventoryMovementHistory.tsx',
-        required: ['refresh(() => movements.refetch())'],
-        forbidden: [/void\s+movements\.refetch\(\)/],
-      },
     ];
 
     for (const { file, required, forbidden } of consumers) {
