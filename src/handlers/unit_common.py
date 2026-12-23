@@ -168,9 +168,13 @@ def _read_expected_version(payload: Mapping[str, Any], field: str) -> Optional[i
     value = version_input["expectedVersion"]
     if isinstance(value, bool) or not isinstance(value, (int, str, Decimal)):
         raise AppError(ErrorCode.INVALID_INPUT, f"{field}.expectedVersion must be an integer")
+    if isinstance(value, Decimal):
+        if not value.is_finite() or value != value.to_integral_value():
+            raise AppError(ErrorCode.INVALID_INPUT, f"{field}.expectedVersion must be an integer")
+        return int(value)
     try:
         return int(value)
-    except ValueError, ArithmeticError:
+    except ValueError:
         raise AppError(ErrorCode.INVALID_INPUT, f"{field}.expectedVersion must be an integer") from None
 
 

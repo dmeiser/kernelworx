@@ -4907,10 +4907,10 @@ def _load_sale_answer(stored: str) -> Dict[str, Any]:
 
 
 def _expected_revision(payload: Mapping[str, Any]) -> int:
-    nested = payload.get("saleVersion")
-    if not isinstance(nested, Mapping) or nested.get("expectedVersion") is None:
+    value = _read_expected_version(payload, "saleVersion")
+    if value is None:
         raise AppError(ErrorCode.INVALID_INPUT, "saleVersion.expectedVersion is required")
-    return int(nested["expectedVersion"])
+    return value
 
 
 def _load_live_sale(event_id: str, sale_id: str, expected_revision: int) -> Dict[str, Any]:

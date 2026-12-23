@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, Dict, List
 
 from src.handlers.unit_operations import (
@@ -498,7 +499,18 @@ def test_settings_only_update_skips_the_geography_work(units_table: Any) -> None
 
 def test_a_non_integer_expected_version_is_rejected(units_table: Any) -> None:
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
-    for bad in (True, "abc", 1.5, None, {"nested": 1}):
+    for bad in (
+        True,
+        False,
+        "abc",
+        1.5,
+        1.0,
+        Decimal("1.9"),
+        Decimal("NaN"),
+        Decimal("Infinity"),
+        None,
+        {"nested": 1},
+    ):
         payload = handle_unit_operation(
             unit_operation_event(
                 UPDATE_UNIT_FIELD,
@@ -515,6 +527,18 @@ def test_a_non_integer_expected_version_is_rejected(units_table: Any) -> None:
         assert_is_error(payload, ErrorCode.INVALID_INPUT)
     stored = [row for row in _rows(units_table) if row["sk"] == "METADATA"][0]
     assert stored["version"] == 1 and stored["city"] == "Aurora"
+
+    import pytest
+
+    from src.handlers.unit_common import _read_expected_version
+    from src.utils.errors import AppError
+
+    for bad_decimal in (Decimal("1.9"), Decimal("NaN"), Decimal("Infinity")):
+        with pytest.raises(AppError) as raised:
+            _read_expected_version({"version": {"expectedVersion": bad_decimal}}, "version")
+        assert raised.value.error_code == ErrorCode.INVALID_INPUT
+        assert raised.value.message == "version.expectedVersion must be an integer"
+    assert _read_expected_version({"version": {"expectedVersion": Decimal("2.0")}}, "version") == 2
 
 
 def test_a_replay_answers_from_the_marker_not_from_the_rows_it_consumed(units_table: Any, monkeypatch: Any) -> None:

@@ -1,6 +1,7 @@
 import base64
 import json
 import time
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from botocore.exceptions import ClientError
@@ -138,16 +139,26 @@ _CURSOR_VERSION = 1
 _CURSOR_MAX_LENGTH = 512
 
 
+def _parse_page_limit_int(raw: Any) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, (int, str, Decimal)):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer")
+    if isinstance(raw, Decimal):
+        if not raw.is_finite() or raw != raw.to_integral_value():
+            raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer")
+        return int(raw)
+    try:
+        return int(raw)
+    except ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer") from None
+
+
 def parse_page_limit(page: Optional[Mapping[str, Any]]) -> int:
     if page is None:
         return DEFAULT_PAGE_LIMIT
     raw = page.get("limit")
     if raw is None:
         return DEFAULT_PAGE_LIMIT
-    try:
-        limit = int(raw)
-    except TypeError, ValueError:
-        raise AppError(ErrorCode.INVALID_INPUT, "page.limit must be an integer") from None
+    limit = _parse_page_limit_int(raw)
     if limit < 1 or limit > MAX_PAGE_LIMIT:
         raise AppError(ErrorCode.INVALID_INPUT, f"page.limit must be between 1 and {MAX_PAGE_LIMIT}")
     return limit
@@ -178,7 +189,7 @@ def decode_page_cursor(scope: str, cursor: Optional[str]) -> int:
     if not isinstance(payload, dict) or payload.get("v") != _CURSOR_VERSION or payload.get("s") != scope:
         raise AppError(ErrorCode.INVALID_INPUT, "page.cursor was issued for a different request")
     offset = payload.get("o")
-    if not isinstance(offset, int) or offset < 0:
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
     return offset
 
