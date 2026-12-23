@@ -15,7 +15,8 @@ import {
   type VersionSource,
 } from './reportValidation';
 
-export interface ReportReadSpec<T> {
+export interface ReportReadSpec<T, K extends string = string> {
+  kind?: K;
   label: string;
   query: DocumentNode;
   field: string;
@@ -26,14 +27,15 @@ export interface ReportReadSpec<T> {
   scope?: ReportScopeRule<T>;
 }
 
-export interface LoadedRead<T> {
+export interface LoadedRead<T, K extends string = string> {
+  kind?: K;
   label: string;
   rows: T[];
   pages: number;
 }
 
-export function reportRead<T>(spec: ReportReadSpec<T>): ReportRead {
-  return spec as unknown as ReportRead;
+export function reportRead<T, K extends string = string>(spec: ReportReadSpec<T, K>): ReportRead<K> {
+  return spec as unknown as ReportRead<K>;
 }
 
 export function orderLineIdentity<
@@ -53,7 +55,8 @@ export function orderLineIdentity<
   };
 }
 
-export interface ReportRead {
+export interface ReportRead<K extends string = string> {
+  readonly kind?: K;
   label: string;
   query: DocumentNode;
   field: string;
@@ -73,16 +76,16 @@ export interface ReportWalkOptions {
   verifyConsistency?: boolean;
 }
 
-export interface ReportWalkResult {
-  reads: LoadedRead<unknown>[];
+export interface ReportWalkResult<K extends string = string> {
+  reads: LoadedRead<unknown, K>[];
   versions: Record<string, number>;
 }
 
-async function walkOne<T extends RowScope>(
+async function walkOne<T extends RowScope, K extends string = string>(
   client: ApolloClient,
-  read: ReportReadSpec<T>,
+  read: ReportReadSpec<T, K>,
   options: ReportWalkOptions,
-): Promise<LoadedRead<T> & { versions: Record<string, number> }> {
+): Promise<LoadedRead<T, K> & { versions: Record<string, number> }> {
   const dataset = await loadReportDataset<T>(
     reportPageFetcher<T>({
       client,
@@ -104,7 +107,13 @@ async function walkOne<T extends RowScope>(
     versions: read.versions,
     startedWith: options.startedWith,
   });
-  return { label: read.label, rows: validated.rows, pages: validated.pages, versions: validated.versions };
+  return {
+    ...(read.kind === undefined ? {} : { kind: read.kind }),
+    label: read.label,
+    rows: validated.rows,
+    pages: validated.pages,
+    versions: validated.versions,
+  };
 }
 
 export async function verifyVersionPicture(
@@ -143,16 +152,21 @@ export async function verifyVersionPicture(
   assertVersionPictureUnchanged(expectedVersions, actualVersions);
 }
 
-export async function walkReportReads(
+export async function walkReportReads<K extends string = string>(
   client: ApolloClient,
-  reads: readonly ReportRead[],
+  reads: readonly ReportRead<K>[],
   options: ReportWalkOptions,
-): Promise<ReportWalkResult> {
-  const loaded: LoadedRead<unknown>[] = [];
+): Promise<ReportWalkResult<K>> {
+  const loaded: LoadedRead<unknown, K>[] = [];
   const pictures: Record<string, number>[] = [];
   for (const read of reads) {
-    const done = await walkOne(client, read as unknown as ReportReadSpec<RowScope>, options);
-    loaded.push({ label: done.label, rows: done.rows, pages: done.pages });
+    const done = await walkOne(client, read as unknown as ReportReadSpec<RowScope, K>, options);
+    loaded.push({
+      ...(done.kind === undefined ? {} : { kind: done.kind }),
+      label: done.label,
+      rows: done.rows,
+      pages: done.pages,
+    });
     pictures.push(done.versions);
   }
   const versions = mergeVersionPictures(pictures);

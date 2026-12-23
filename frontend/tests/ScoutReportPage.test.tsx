@@ -7,7 +7,7 @@ import { MockLink } from '@apollo/client/testing';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { print } from 'graphql';
-import { ScoutReportPage } from '../src/pages/ScoutReportPage';
+import { groupRows, readsFor, ScoutReportPage } from '../src/pages/ScoutReportPage';
 import { dedupeScopes } from '../src/lib/scoutScopes';
 import {
   LIST_CAMPAIGNS_BY_PROFILE,
@@ -1314,5 +1314,58 @@ describe('ScoutReportPage', () => {
     renderAt(ALL_SCOPES_URL, [...oneScout({ lines: [line()], credits: [], pending: [] }), custodyRead(PROFILE, UC_ONE, [custody()])]);
     expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
     await screen.findByTestId('scouts-table');
+  });
+
+  it('tags Scout report reads with explicit kind discriminants', () => {
+    const reads = readsFor(
+      [{ campaignId: CAMPAIGN, campaignName: 'Camp Shop', profileId: PROFILE, scoutName: 'Ana Scout', access: 'OWNER', unitCampaignId: null }],
+      UC_ONE,
+    );
+    expect(reads.map((item) => item.kind)).toEqual(['orderLines', 'credits', 'pending']);
+  });
+
+  it('demultiplexes reordered and non-multiple-of-3 reads by kind instead of index % 3', () => {
+    const sampleLine = line({ lineItemId: null, unitCampaignId: null });
+    const sampleCredit = credit();
+    const samplePending = pending();
+
+    const grouped = groupRows([
+      { kind: 'pending', label: 'Pending — A', rows: [samplePending], pages: 1 },
+      { kind: 'orderLines', label: 'Order lines — A', rows: [sampleLine], pages: 1 },
+      { kind: 'credits', label: 'Credit — A', rows: [sampleCredit], pages: 1 },
+      { kind: 'pending', label: 'Pending — B', rows: [pending({ showAndSellId: 'EVENT-3' })], pages: 1 },
+    ]);
+
+    expect(grouped.lines).toHaveLength(1);
+    expect(grouped.lines[0].orderId).toBe('ORDER-1');
+    expect(grouped.lines[0].lineItemId).toBeNull();
+    expect(grouped.lines[0].unitCampaignId).toBeNull();
+    expect(grouped.credits).toHaveLength(1);
+    expect(grouped.credits[0].showAndSellId).toBe('EVENT-1');
+    expect(grouped.pending.map((row) => row.showAndSellId)).toEqual(['EVENT-2', 'EVENT-3']);
+  });
+
+  it('rejects reads with missing or unknown kinds and rows with invalid shapes', () => {
+    expect(() => groupRows([{ label: 'Untagged', rows: [], pages: 1 }])).toThrow(
+      /Unexpected Scout report read kind "undefined"/,
+    );
+    expect(() => groupRows([{ kind: 'unknown', label: 'Odd', rows: [], pages: 1 }])).toThrow(
+      /Unexpected Scout report read kind "unknown"/,
+    );
+    expect(() => groupRows([{ kind: 'orderLines', label: 'Order lines', rows: [null], pages: 1 }])).toThrow(
+      /expected an object/,
+    );
+    expect(() => groupRows([{ kind: 'orderLines', label: 'Order lines', rows: [{ ...line(), orderId: 42 }], pages: 1 }])).toThrow(
+      /expected string "orderId"/,
+    );
+    expect(() => groupRows([{ kind: 'orderLines', label: 'Order lines', rows: [{ ...line(), lineItemId: 42 }], pages: 1 }])).toThrow(
+      /expected string or null "lineItemId"/,
+    );
+    expect(() => groupRows([{ kind: 'credits', label: 'Credit', rows: [{ ...credit(), amountCents: '400' }], pages: 1 }])).toThrow(
+      /expected number "amountCents"/,
+    );
+    expect(() => groupRows([{ kind: 'pending', label: 'Pending', rows: [{ ...pending(), showAndSellId: null }], pages: 1 }])).toThrow(
+      /expected string "showAndSellId"/,
+    );
   });
 });
