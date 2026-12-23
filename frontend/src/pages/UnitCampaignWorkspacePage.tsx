@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { useMutation, useQuery } from '@apollo/client/react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   Alert,
@@ -56,14 +56,33 @@ function readCampaign(data: GqlGetUnitCampaignQuery | undefined): Campaign | nul
 }
 
 export const UnitCampaignWorkspacePage: React.FC = () => {
-  const { unitCampaignId = '' } = useParams();
+  const { unitId = '', unitCampaignId = '' } = useParams();
+  return <UnitCampaignWorkspace key={unitCampaignId} unitId={unitId} unitCampaignId={unitCampaignId} />;
+};
+
+const UnitCampaignWorkspace: React.FC<{ unitId: string; unitCampaignId: string }> = ({ unitId, unitCampaignId }) => {
   const [tab, setTab] = useUrlTab(CAMPAIGN_TABS, 'roster');
   const campaignQuery = useQuery<GqlGetUnitCampaignQuery>(GET_UNIT_CAMPAIGN, { variables: { unitCampaignId } });
+  const client = useApolloClient();
+  const pendingEviction = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  // Defer eviction so StrictMode's throwaway mount/unmount cancels it; keying by
+  // unitCampaignId ensures switching campaigns still evicts the campaign we left.
+  useEffect(() => {
+    if (pendingEviction.current !== undefined) clearTimeout(pendingEviction.current);
+    return () => {
+      pendingEviction.current = setTimeout(() => {
+        client.cache.evict({ id: 'ROOT_QUERY', fieldName: 'unitCampaign', args: { unitCampaignId } });
+        client.cache.gc();
+      }, 0);
+    };
+  }, [client, unitCampaignId]);
 
   if (campaignQuery.loading && !campaignQuery.data) return <LoadingState />;
   return (
     <CampaignWorkspaceBody
       campaign={readCampaign(campaignQuery.data)}
+      unitId={unitId}
       unitCampaignId={unitCampaignId}
       tab={tab}
       onTabChange={setTab}
@@ -74,12 +93,16 @@ export const UnitCampaignWorkspacePage: React.FC = () => {
 
 const CampaignWorkspaceBody: React.FC<{
   campaign: Campaign | null;
+  unitId: string;
   unitCampaignId: string;
   tab: CampaignTab;
   onTabChange: (tab: CampaignTab) => void;
   onCampaignChanged: () => Promise<unknown>;
-}> = ({ campaign, unitCampaignId, tab, onTabChange, onCampaignChanged }) => {
+}> = ({ campaign, unitId, unitCampaignId, tab, onTabChange, onCampaignChanged }) => {
   if (!campaign) return <ErrorAlert message="This campaign is not yours, or it no longer exists." />;
+  if (campaign.unitId !== unitId) {
+    return <ErrorAlert message="This campaign is not part of that Unit." />;
+  }
   return (
     <>
       <CampaignHeader campaign={campaign} />
