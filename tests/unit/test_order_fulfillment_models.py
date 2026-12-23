@@ -294,6 +294,7 @@ def test_the_order_update_action_refuses_a_version_its_snapshot_does_not_carry()
     with pytest.raises(AppError) as caught:
         ofm.order_fulfillment_update_action(order=legacy_row, line_items=moved, expected_version=1, occurred_at=NOW)
     assert caught.value.error_code == ErrorCode.CONFLICT
+    assert caught.value.details == {"subcode": "VERSION_MISMATCH"}
 
     _, update = ofm.order_fulfillment_update_action(
         order=legacy_row, line_items=moved, expected_version=0, occurred_at=NOW
