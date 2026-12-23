@@ -28,6 +28,173 @@ describe('batch_get_catalogs_fn request', () => {
         ]);
     });
 
+    it('skips the DynamoDB call when catalog is not selected in selectionSetGraphQL', () => {
+        const connection = {
+            campaigns: [{ campaignId: 'C1', catalogId: 'CAT-A' }],
+            nextToken: 'token-1',
+        };
+        const ctx = {
+            info: {
+                selectionSetGraphQL: '{ campaigns(limit: 10) { campaignId, catalogId # catalog { catalogName }\n } nextToken }',
+                selectionSetList: ['campaigns', 'campaigns/campaignId', 'campaigns/catalogId', 'nextToken'],
+            },
+            prev: { result: connection },
+        };
+
+        const result = request(ctx);
+
+        assert.strictEqual(result.operation, undefined);
+        assert.deepStrictEqual(result, connection);
+    });
+
+    it('skips the DynamoDB call when aliased campaigns omit catalog in selectionSetGraphQL', () => {
+        const connection = {
+            campaigns: [{ campaignId: 'C1', catalogId: 'CAT-A' }],
+            nextToken: null,
+        };
+        const ctx = {
+            info: {
+                selectionSetGraphQL: '{ cs: campaigns { cid: campaignId, catId: catalogId } }',
+                selectionSetList: ['cs', 'cs/cid', 'cs/catId'],
+            },
+            prev: { result: connection },
+        };
+
+        const result = request(ctx);
+
+        assert.strictEqual(result.operation, undefined);
+        assert.deepStrictEqual(result, connection);
+    });
+
+    it('issues BatchGetItem when catalog is aliased or inside an aliased campaigns selection', () => {
+        const ctx = {
+            info: {
+                selectionSetGraphQL: '{ cs: campaigns { campaignId catalogInfo: catalog { name: catalogName } } nextToken }',
+                selectionSetList: ['cs', 'cs/campaignId', 'cs/catalogInfo', 'cs/catalogInfo/name', 'nextToken'],
+            },
+            prev: {
+                result: {
+                    campaigns: [{ campaignId: 'C1', catalogId: 'CAT-A' }],
+                    nextToken: null,
+                },
+            },
+        };
+
+        const result = request(ctx);
+
+        assert.strictEqual(result.operation, 'BatchGetItem');
+        assert.deepStrictEqual(result.tables[TABLE].keys, [{ catalogId: 'CAT-A' }]);
+    });
+
+    it('issues BatchGetItem when aliased catalog is selected via an inline fragment or wrapped root field', () => {
+        const inlineCtx = {
+            info: {
+                selectionSetGraphQL: '{ campaigns { ... on Campaign { cat: catalog { catalogName } } } }',
+            },
+            prev: {
+                result: {
+                    campaigns: [{ campaignId: 'C1', catalogId: 'CAT-A' }],
+                    nextToken: null,
+                },
+            },
+        };
+        const inlineResult = request(inlineCtx);
+        assert.strictEqual(inlineResult.operation, 'BatchGetItem');
+        assert.deepStrictEqual(inlineResult.tables[TABLE].keys, [{ catalogId: 'CAT-A' }]);
+
+        const wrappedCtx = {
+            info: {
+                fieldName: 'listCampaignsByProfile',
+                selectionSetGraphQL: '{ listCampaignsByProfile(profileId: "p1") { cs: campaigns { cat: catalog { catalogName } } } }',
+            },
+            prev: {
+                result: {
+                    campaigns: [{ campaignId: 'C1', catalogId: 'CAT-A' }],
+                    nextToken: null,
+                },
+            },
+        };
+        const wrappedResult = request(wrappedCtx);
+        assert.strictEqual(wrappedResult.operation, 'BatchGetItem');
+        assert.deepStrictEqual(wrappedResult.tables[TABLE].keys, [{ catalogId: 'CAT-A' }]);
+    });
+
+    it('ignores catalog mentions inside strings, block strings, and comments', () => {
+        const connection = {
+            campaigns: [{ campaignId: 'C1', catalogId: 'CAT-A' }],
+            nextToken: null,
+        };
+        const ctx = {
+            info: {
+                selectionSetGraphQL: '{ campaigns(note: "catalog { catalogName }", desc: """\\"""catalog""") { campaignId # catalog\n } }',
+            },
+            prev: { result: connection },
+        };
+
+        const result = request(ctx);
+
+        assert.strictEqual(result.operation, undefined);
+        assert.deepStrictEqual(result, connection);
+    });
+
+    it('falls back to BatchGetItem when a named fragment spread could select catalog', () => {
+        const ctx = {
+            info: {
+                selectionSetGraphQL: '{ campaigns { ...CampaignFields } nextToken }',
+                selectionSetList: ['campaigns', 'campaigns/campaignId', 'campaigns/myCat'],
+            },
+            prev: {
+                result: {
+                    campaigns: [{ campaignId: 'C1', catalogId: 'CAT-A' }],
+                    nextToken: null,
+                },
+            },
+        };
+
+        const result = request(ctx);
+
+        assert.strictEqual(result.operation, 'BatchGetItem');
+        assert.deepStrictEqual(result.tables[TABLE].keys, [{ catalogId: 'CAT-A' }]);
+    });
+
+    it('falls back to BatchGetItem when selectionSetGraphQL is malformed', () => {
+        const ctx = {
+            info: {
+                selectionSetGraphQL: '{ campaigns { campaignId }',
+            },
+            prev: {
+                result: {
+                    campaigns: [{ campaignId: 'C1', catalogId: 'CAT-A' }],
+                    nextToken: null,
+                },
+            },
+        };
+
+        const result = request(ctx);
+
+        assert.strictEqual(result.operation, 'BatchGetItem');
+        assert.deepStrictEqual(result.tables[TABLE].keys, [{ catalogId: 'CAT-A' }]);
+    });
+
+    it('falls back to BatchGetItem when selectionSetGraphQL is absent even if selectionSetList has aliases', () => {
+        const ctx = {
+            info: {
+                selectionSetList: ['cs/cat'],
+            },
+            prev: {
+                result: {
+                    campaigns: [{ campaignId: 'C1', catalogId: 'CAT-A' }],
+                    nextToken: null,
+                },
+            },
+        };
+
+        const result = request(ctx);
+
+        assert.strictEqual(result.operation, 'BatchGetItem');
+        assert.deepStrictEqual(result.tables[TABLE].keys, [{ catalogId: 'CAT-A' }]);
+    });
+
     it('skips the DynamoDB call when the page has no catalogIds', () => {
         const connection = { campaigns: [{ campaignId: 'C1' }, { campaignId: 'C2' }], nextToken: null };
         const ctx = { prev: { result: connection } };

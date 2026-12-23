@@ -1999,6 +1999,10 @@ type ShowAndSellAdmin {
   allocations: [ShowAndSellAllocation!]!
   """This event's working slots, soonest first."""
   slots: [ShowAndSellSlot!]!
+  """Number of this event's stock allocations currently in the OPEN state."""
+  openAllocationCount: Int!
+  """Number of working slots on this event."""
+  slotCount: Int!
   """The approved credit version, or null while credit is pending or the event is reopened."""
   approvedFinalizationId: ID
   """The most recent finalization version, for history."""

@@ -1566,14 +1566,6 @@ export const ADMIN_ORDER_LINE_FACT_FRAGMENT = gql`
     profileId
     unitId
     unitCampaignId
-    customerName
-    customerPhone
-    customerAddress {
-      street
-      city
-      state
-      zipCode
-    }
     productId
     productName
     lineItemId
@@ -2154,7 +2146,6 @@ export const GET_SHOW_AND_SELL = gql`
 `;
 
 export const LIST_SHOW_AND_SELLS = gql`
-  ${SHOW_AND_SELL_ADMIN_FRAGMENT}
   query ListShowAndSells(
     $unitCampaignId: ID!
     $status: ShowAndSellStatus
@@ -2163,7 +2154,19 @@ export const LIST_SHOW_AND_SELLS = gql`
   ) {
     showAndSells(unitCampaignId: $unitCampaignId, status: $status, dateRange: $dateRange, page: $page) {
       items {
-        ...ShowAndSellAdminFields
+        showAndSellId
+        unitId
+        unitCampaignId
+        locationName
+        address
+        startAt
+        endAt
+        status
+        splitMethod
+        weOweEnabled
+        openAllocationCount
+        slotCount
+        version
       }
       pageInfo {
         endCursor

@@ -37,10 +37,91 @@ def event_admin_guard(event: Dict[str, Any], caller_id: str, name: str = SHOW_AN
     return stored
 
 
-def event_detail(event_row: Mapping[str, Any]) -> Dict[str, Any]:
+def count_open_allocations(rows: Sequence[Mapping[str, Any]]) -> int:
+    return sum(
+        1
+        for row in rows
+        if str(row.get(show_and_sell_models.STATUS_ATTRIBUTE) or "") == show_and_sell_models.ALLOCATION_OPEN
+    )
+
+
+def stored_slot_count(event_row: Mapping[str, Any]) -> Optional[int]:
+    raw = event_row.get(show_and_sell_models.SLOT_COUNT_ATTRIBUTE)
+    if isinstance(raw, bool) or raw is None:
+        return None
+    return max(0, int(raw))
+
+
+def resolved_slot_count(event_row: Mapping[str, Any], event_id: str) -> int:
+    stored = stored_slot_count(event_row)
+    return int(show_and_sell_models.count_event_slots(event_id)) if stored is None else stored
+
+
+def _missing_open_allocation_count(event_payload: Mapping[str, Any]) -> int:
+    if isinstance(event_payload.get("allocations"), list):
+        return count_open_allocations(event_payload["allocations"])
+    event_id = event_payload.get(show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE)
+    if isinstance(event_id, str) and event_id:
+        event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
+        return count_open_allocations(show_and_sell_models.event_allocations(event_row))
+    return 0
+
+
+def _missing_slot_count(event_payload: Mapping[str, Any]) -> int:
+    if isinstance(event_payload.get("slots"), list):
+        return len(event_payload["slots"])
+    event_id = event_payload.get(show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE)
+    if isinstance(event_id, str) and event_id:
+        return int(show_and_sell_models.count_event_slots(event_id))
+    return 0
+
+
+def backfill_event_counts(event_payload: Dict[str, Any]) -> Dict[str, Any]:
+    if "openAllocationCount" in event_payload and "slotCount" in event_payload:
+        return event_payload
+    patched = dict(event_payload)
+    if "openAllocationCount" not in patched:
+        patched["openAllocationCount"] = _missing_open_allocation_count(patched)
+    if "slotCount" not in patched:
+        patched["slotCount"] = _missing_slot_count(patched)
+    return patched
+
+
+def backfill_event_payload_counts(answer: Dict[str, Any]) -> Dict[str, Any]:
+    event = answer.get("event")
+    if not isinstance(event, dict):
+        return answer
+    return {**answer, "event": backfill_event_counts(event)}
+
+
+def event_detail(
+    event_row: Mapping[str, Any],
+    *,
+    include_allocations: bool = True,
+    include_slots: bool = True,
+    include_open_allocation_count: bool = True,
+    include_slot_count: bool = True,
+    allocation_rows: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> Dict[str, Any]:
+    event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     payload: Dict[str, Any] = dict(show_and_sell_models.event_admin_payload(event_row))
-    payload["allocations"] = event_allocations_payload(event_row)
-    payload["slots"] = event_slots_payload(str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE]))
+    if include_allocations:
+        raw_allocations = (
+            show_and_sell_models.event_allocations(event_row) if allocation_rows is None else allocation_rows
+        )
+        payload["allocations"] = [show_and_sell_models.allocation_payload(row) for row in raw_allocations]
+        payload["openAllocationCount"] = count_open_allocations(raw_allocations)
+    else:
+        payload["allocations"] = []
+        payload["openAllocationCount"] = (
+            count_open_allocations(allocation_rows or ()) if include_open_allocation_count else 0
+        )
+    if include_slots:
+        payload["slots"] = event_slots_payload(event_id)
+        payload["slotCount"] = len(payload["slots"])
+    else:
+        payload["slots"] = []
+        payload["slotCount"] = resolved_slot_count(event_row, event_id) if include_slot_count else 0
     return payload
 
 

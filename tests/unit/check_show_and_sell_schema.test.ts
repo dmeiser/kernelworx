@@ -813,6 +813,7 @@ const SS31_TYPE_FIELDS: Record<string, string[]> = {
   ShowAndSellAdmin: [
     "showAndSellId", "unitId", "unitCampaignId", "locationName", "address", "startAt", "endAt",
     "status", "splitMethod", "weOweEnabled", "productIds", "allocations", "slots",
+    "openAllocationCount", "slotCount",
     "approvedFinalizationId", "latestFinalizationId", "version", "createdAt", "updatedAt",
     "createdByAccountId", "updatedByAccountId", "cancelledByAccountId", "cancelledAt",
     "cancellationReason",
