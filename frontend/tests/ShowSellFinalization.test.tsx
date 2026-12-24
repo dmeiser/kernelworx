@@ -15,6 +15,7 @@ import {
   UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT,
 } from '../src/lib/graphql';
 import { FinalizationPanel } from '../src/components/showSell/FinalizationPanel';
+import { savedPictureOf, write } from '../src/components/showSell/finalizationModel';
 import { SHOW_AND_SELL_PAGE_SIZE } from '../src/lib/showSell';
 import { UNIT_PAGE_SIZE } from '../src/lib/units';
 import { clearField, focusByTab, scrollContainerOf, typeInto, withViewport } from './helpers/unitUi';
@@ -1692,5 +1693,214 @@ describe('the split oracles, printed as the Kernel computed them', () => {
       screen.getByTestId(`rounding-total-${profileId}`).textContent,
     );
     expect(totals).toEqual(['$100.00', '$100.00', '$100.00', '$100.00']);
+  });
+});
+
+describe('finalizationModel', () => {
+  it('clears a prior error before setting a stale or oversized write notice', async () => {
+    const setError = vi.fn();
+    const setNotice = vi.fn();
+
+    const staleOutcome = await write(
+      async () => {
+        throw new GraphQLError('version conflict', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        });
+      },
+      setError,
+      setNotice,
+      'fallback',
+    );
+    expect(staleOutcome).toBe('stale');
+    expect(setError).toHaveBeenCalledWith(null);
+    expect(setNotice).toHaveBeenCalledWith('stale');
+
+    setError.mockClear();
+    setNotice.mockClear();
+
+    const oversizedOutcome = await write(
+      async () => {
+        throw new GraphQLError('too large', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'OPERATION_TOO_LARGE' } },
+        });
+      },
+      setError,
+      setNotice,
+      'fallback',
+    );
+    expect(oversizedOutcome).toBe('oversized');
+    expect(setError).toHaveBeenCalledWith(null);
+    expect(setNotice).toHaveBeenCalledWith('oversized');
+  });
+
+  it('returns null from savedPictureOf when the mutation payload is missing instead of zeroing figures', () => {
+    expect(savedPictureOf(undefined)).toBeNull();
+    expect(savedPictureOf({})).toBeNull();
+    expect(savedPictureOf({ data: { updateShowAndSellRoundingDraft: null } })).toBeNull();
+
+    const preview = previewOf({ wholePoolCents: 12345 });
+    expect(savedPictureOf({ data: { updateShowAndSellRoundingDraft: preview } })).toBe(preview);
+  });
+
+  it('blocks saving a rounding draft when the displayed picture is older than the event', async () => {
+    const user = userEvent.setup();
+    renderPanel(mocksFor(frozen(previewOf()), []), eventOf({ version: 9 }));
+
+    await screen.findByTestId('finalization-picture-stale-note');
+    await user.click(screen.getByTestId('save-rounding-draft'));
+
+    expect(await screen.findByText(/These figures are out of date\./i)).toBeInTheDocument();
+    expect(sent.rounding).toHaveLength(0);
+  });
+
+  it('surfaces an error and keeps the idempotency key when rounding save returns null data', async () => {
+    const user = userEvent.setup();
+    const nullSave = {
+      request: {
+        query: UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT,
+        variables: {
+          input: {
+            showAndSellId: SSE,
+            assignments: [{ profileId: BRIDGE, cents: 1 }],
+            version: { expectedVersion: 7 },
+            idempotency: { idempotencyKey: 'test-idem-1' },
+          },
+        },
+      },
+      result: (variables: Record<string, unknown>) => {
+        sent.rounding.push(variables);
+        return { data: { updateShowAndSellRoundingDraft: null } };
+      },
+    };
+    renderPanel([
+      previewMock(frozen(previewOf())),
+      historyMock([]),
+      nullSave,
+      previewMock(frozen(previewOf())),
+      draftSaved(7, 'test-idem-1', 1),
+    ] as unknown as never[]);
+    await screen.findByTestId('finalization-preview');
+
+    await typeInto(`rounding-cents-${BRIDGE}`, '1', user);
+    await user.click(screen.getByTestId('save-rounding-draft'));
+
+    expect(await screen.findByText('Could not save the rounding draft.')).toBeInTheDocument();
+    expect(sent.rounding).toHaveLength(1);
+    const keyOf = (entry: Record<string, unknown>) =>
+      ((entry.input as Record<string, unknown>).idempotency as Record<string, unknown>).idempotencyKey;
+    expect(keyOf(sent.rounding[0])).toBe('test-idem-1');
+
+    // Retry reuses the same idempotency key because the null payload was treated as failed.
+    await user.click(screen.getByTestId('save-rounding-draft'));
+    await waitFor(() => expect(sent.rounding).toHaveLength(2));
+    expect(keyOf(sent.rounding[1])).toBe('test-idem-1');
+  });
+
+  it('keeps drafts and hides MovedPictureNotice when a save response repeats the same version', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      previewMock(frozen(previewOf())),
+      historyMock([]),
+      draftSaved(7, 'test-idem-1', 1, 7),
+      previewMock(frozen(previewOf())),
+    ] as unknown as never[]);
+    await screen.findByTestId('finalization-preview');
+
+    await typeInto(`rounding-cents-${BRIDGE}`, '1', user);
+    await user.click(screen.getByTestId('save-rounding-draft'));
+
+    await waitFor(() => expect(sent.rounding).toHaveLength(1));
+    expect(screen.queryByTestId('finalization-picture-moved')).toBeNull();
+    expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe('01');
+  });
+
+  it('suppresses MovedPictureNotice after a stale write reloads a newer version', async () => {
+    const user = userEvent.setup();
+    const conflict = new GraphQLError('version condition failed', {
+      extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+    });
+    renderPanel(
+      [
+        previewMock(frozen(previewOf())),
+        historyMock([]),
+        draftFailure(7, 'test-idem-1', conflict),
+        previewMock(frozen(previewOf({ eventVersion: 8, unassignedCents: 2 }))),
+      ],
+      eventOf({ version: 7 }),
+    );
+    await screen.findByTestId('finalization-preview');
+
+    await typeInto(`rounding-cents-${BRIDGE}`, '1', user);
+    await user.click(screen.getByTestId('save-rounding-draft'));
+
+    expect(await screen.findByTestId('finalization-stale-note')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('rounding-remaining')).toHaveTextContent('2 cents to place'));
+    expect(screen.queryByTestId('finalization-picture-moved')).toBeNull();
+  });
+
+  it('disables ApproveButton while a rounding save is in flight and after approval succeeds', async () => {
+    const user = userEvent.setup();
+    let resolveSave!: () => void;
+    const delayedSave = {
+      request: {
+        query: UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT,
+        variables: {
+          input: {
+            showAndSellId: SSE,
+            assignments: [{ profileId: BRIDGE, cents: 1 }],
+            version: { expectedVersion: 7 },
+            idempotency: { idempotencyKey: 'test-idem-1' },
+          },
+        },
+      },
+      delay: 400,
+      result: (variables: Record<string, unknown>) => {
+        sent.rounding.push(variables);
+        resolveSave?.();
+        return { data: { updateShowAndSellRoundingDraft: { ...CLEAN, eventVersion: 8 } } };
+      },
+    };
+    const saveDone = new Promise<void>((resolve) => {
+      resolveSave = resolve;
+    });
+    const cleanAtEight = { ...CLEAN, eventVersion: 8 };
+    renderPanel(
+      [
+        previewMock(frozen(CLEAN)),
+        historyMock([]),
+        delayedSave,
+        previewMock(frozen(cleanAtEight)),
+        finalizeAt(8, {
+          returns: [],
+          cash: { actualCashCents: 10000 },
+          roundingAssignments: [{ profileId: BRIDGE, cents: 1 }],
+          key: 'test-idem-2',
+        }),
+        previewMock(frozen(cleanAtEight)),
+      ] as unknown as never[],
+      eventOf({ version: 7 }),
+    );
+    await screen.findByTestId('finalization-preview');
+    await typeInto('cash-actual', '100.00', user);
+    expect(screen.getByTestId('finalize-event')).toBeEnabled();
+
+    await user.click(screen.getByTestId('save-rounding-draft'));
+    await waitFor(() => expect(screen.getByTestId('finalize-event')).toBeDisabled());
+    await saveDone;
+    await waitFor(() => expect(screen.getByTestId('finalize-event')).toBeEnabled());
+
+    await user.click(screen.getByTestId('finalize-event'));
+    expect(await screen.findByTestId('approved-notice')).toBeInTheDocument();
+    expect(screen.getByTestId('finalize-event')).toBeDisabled();
+    expect(screen.getByTestId('save-rounding-draft')).toBeDisabled();
+    expect(screen.getByTestId('save-rounding-draft')).toHaveTextContent('Save rounding draft');
+    expect(screen.getByTestId(`rounding-cents-${BRIDGE}`)).toBeDisabled();
+
+    // Dismissing the success banner hides the alert without unlocking repeat writes.
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByTestId('approved-notice')).toBeNull();
+    expect(screen.getByTestId('finalize-event')).toBeDisabled();
+    expect(screen.getByTestId('save-rounding-draft')).toBeDisabled();
+    expect(screen.getByTestId(`rounding-cents-${BRIDGE}`)).toBeDisabled();
   });
 });

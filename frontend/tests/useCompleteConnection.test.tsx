@@ -524,7 +524,7 @@ describe('useCompleteConnection', () => {
         forbidden: [/useCustodyWrites\([^)]*(?:balances|positions)\.refetch/],
       },
       {
-        file: 'src/components/OrderFulfillmentPanel.tsx',
+        file: 'src/components/FulfillmentDialogs.tsx',
         required: ['completeAdmin.refresh(() => admin.refetch())'],
         forbidden: [/await\s+admin\.refetch\(\)/],
       },
@@ -547,7 +547,7 @@ describe('useCompleteConnection', () => {
         forbidden: [/await\s+sales\.refetch\(\)/, /await\s+obligations\.refetch\(\)/],
       },
       {
-        file: 'src/components/showSell/FinalizationPanel.tsx',
+        file: 'src/components/showSell/useFinalizationQueries.ts',
         required: ['refresh(() => refetch())'],
         forbidden: [/void\s+refetch\(\)/],
       },
