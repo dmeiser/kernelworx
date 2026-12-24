@@ -288,8 +288,8 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
   const renameIntents = React.useRef(new Map<string, WriteIntent>());
   const deactivateIntents = React.useRef(new Map<string, WriteIntent>());
   const removeQrIntents = React.useRef(new Map<string, WriteIntent>());
-  const requestQrIntent = React.useRef(createWriteIntent());
-  const confirmQrIntent = React.useRef(createWriteIntent());
+  const requestQrIntents = React.useRef(new Map<string, WriteIntent>());
+  const confirmQrIntents = React.useRef(new Map<string, WriteIntent>());
 
   const failed = useCallback(
     async (error: unknown, fallback: string): Promise<string> => {
@@ -347,19 +347,26 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
 
   const uploadQr = useCallback(
     async (method: GqlUnitPaymentMethod, file: File): Promise<void> => {
-      const requestInput = await uploadRequestInput(unitId, method, file, requestQrIntent.current);
+      const methodId = method.paymentMethodId;
+      const requestIntent = getIntent(requestQrIntents.current, methodId);
+      const confirmIntent = getIntent(confirmQrIntents.current, methodId);
+      const requestInput = await uploadRequestInput(unitId, method, file, requestIntent);
       const requested = await requestQr({ variables: { input: requestInput } });
       const target = requested.data?.requestUnitPaymentMethodQrUpload;
       if (!target) throw new Error('The upload target could not be prepared.');
-      await postQrFile(target, file, requestQrIntent.current);
+      await postQrFile(target, file, requestIntent);
       try {
-        await confirmQr({ variables: { input: confirmInput(unitId, method, target.s3Key, confirmQrIntent.current) } });
-        confirmQrIntent.current.reset();
-        requestQrIntent.current.reset();
+        await confirmQr({ variables: { input: confirmInput(unitId, method, target.s3Key, confirmIntent) } });
+        confirmIntent.reset();
+        requestIntent.reset();
+        confirmQrIntents.current.delete(methodId);
+        requestQrIntents.current.delete(methodId);
       } catch (error) {
         if (isStaleWrite(error)) {
-          requestQrIntent.current.reset();
-          confirmQrIntent.current.reset();
+          requestIntent.reset();
+          confirmIntent.reset();
+          confirmQrIntents.current.delete(methodId);
+          requestQrIntents.current.delete(methodId);
           await refreshQuery(refetch);
         }
         throw error;
