@@ -438,7 +438,7 @@ def _provision_single_user(
                 {"Name": "name", "Value": account.display_name},
             ],
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if not _is_username_exists_error(exc):
             raise LaneProvisioningError(f"failed to create lane user {account.username!r}: {exc}") from exc
 

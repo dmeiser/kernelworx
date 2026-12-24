@@ -206,7 +206,7 @@ def _safe_close_object(obj: Any) -> None:
     if callable(close_fn):
         try:
             close_fn()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
 
@@ -287,14 +287,14 @@ class LaneWorkerResources:
             if callable(close_fn):
                 try:
                     close_fn()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     errors.append(f"context[{persona}]: {type(exc).__name__}: {exc}")
         if self._owns_browser and self._browser is not None:
             browser_close = getattr(self._browser, "close", None)
             if callable(browser_close):
                 try:
                     browser_close()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     errors.append(f"browser: {type(exc).__name__}: {exc}")
         self.closed = True
         if errors:
@@ -389,7 +389,7 @@ class _LeaseHeartbeat:
         while not self._stop.wait(self._interval):
             try:
                 self._lease_manager.renew(self._lease.lane_id, self._lease.owner_token)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 with self._lock:
                     self._error = exc
                 self._stop.set()
@@ -626,7 +626,7 @@ class LaneScheduler:
                     if resources.request_guard.violations:
                         raise resources.request_guard.violations[0]
                     ok = True
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     error_text = self._append_error(error_text, f"{type(exc).__name__}: {exc}")
                 finally:
                     heartbeat.stop()
@@ -648,7 +648,7 @@ class LaneScheduler:
                         if self._cleanup_fn is not None:
                             try:
                                 cleanup_ok = bool(self._cleanup_fn(resources)) and cleanup_ok
-                            except Exception as exc:  # noqa: BLE001
+                            except Exception as exc:
                                 cleanup_ok = False
                                 error_text = self._append_error(error_text, f"CleanupError: {exc}")
                             else:
@@ -656,7 +656,7 @@ class LaneScheduler:
                                     error_text = f"CleanupFailed: cleanup_fn returned False for lane {lease.lane_id}"
                         try:
                             resources.close()
-                        except Exception as exc:  # noqa: BLE001
+                        except Exception as exc:
                             cleanup_ok = False
                             error_text = self._append_error(error_text, f"ResourceCloseError: {exc}")
 
@@ -677,7 +677,7 @@ class LaneScheduler:
                             failure_reason=error_text if not cleanup_ok else "",
                         )
                         quarantined = record.state.value == "QUARANTINED"
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         cleanup_ok = False
                         quarantined = True
                         error_text = self._append_error(error_text, f"ReleaseError: {type(exc).__name__}: {exc}")
@@ -760,7 +760,7 @@ class LaneScheduler:
                             max_active=max_active,
                             counter_lock=counter_lock,
                         )
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         with results_lock:
                             worker_errors[idx] = exc
                     else:
