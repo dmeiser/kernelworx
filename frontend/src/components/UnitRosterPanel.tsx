@@ -79,8 +79,8 @@ export const UnitRosterPanel: React.FC<UnitRosterPanelProps> = ({ unitCampaignId
           input: {
             unitCampaignId: membership.unitCampaignId,
             campaignId: membership.campaignId,
-            expectedMembershipVersion: membership.version,
-            expectedGuardVersion: membership.guardVersion,
+            membershipVersion: { expectedVersion: membership.version },
+            guardVersion: { expectedVersion: membership.guardVersion },
             idempotency: { idempotencyKey },
           },
         },

@@ -3,6 +3,7 @@ import type {
   GqlAdminOrderLineFact,
   GqlAllocationStatus,
   GqlCalendarInviteData,
+  GqlParticipantCreditState,
   GqlParticipantOrderLineFact,
   GqlParticipantPendingAllocation,
   GqlParticipantSalesCredit,
@@ -138,7 +139,9 @@ export function adminCreditRows(): GqlScoutSalesAllocation[] {
   }));
 }
 
-export function participantCreditRows(creditState = 'APPROVED'): GqlParticipantSalesCredit[] {
+export function participantCreditRows(
+  creditState: GqlParticipantCreditState = 'APPROVED',
+): GqlParticipantSalesCredit[] {
   return adminCreditRows().map((row) => ({
     __typename: 'ParticipantSalesCredit' as const,
     showAndSellId: row.showAndSellId,

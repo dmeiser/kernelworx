@@ -841,8 +841,8 @@ def _remove(
         input={
             "unitCampaignId": unit_campaign_id,
             "campaignId": campaign_id,
-            "expectedMembershipVersion": membership_version,
-            "expectedGuardVersion": guard_version,
+            "membershipVersion": {"expectedVersion": membership_version},
+            "guardVersion": {"expectedVersion": guard_version},
             "idempotency": _idem(key),
         },
     )
@@ -895,26 +895,27 @@ def test_either_version_being_stale_loses_the_whole_write(seeded: Dict[str, Any]
 
 
 def test_removal_requires_the_versions_the_caller_read(seeded: Dict[str, Any]) -> None:
-    for omitted in ("expectedMembershipVersion", "expectedGuardVersion"):
+    for omitted in ("membershipVersion", "guardVersion"):
         body = {
             "unitCampaignId": PACK_3149_FALL,
             "campaignId": _CAMPAIGN_OF["Devon"],
-            "expectedMembershipVersion": 1,
-            "expectedGuardVersion": 1,
+            "membershipVersion": {"expectedVersion": 1},
+            "guardVersion": {"expectedVersion": 1},
             "idempotency": _idem(),
         }
         body.pop(omitted)
         assert_is_error(_call(REMOVE_MEMBERSHIP_FIELD, "Avery", input=body), ErrorCode.INVALID_INPUT)
     for field, value in (
-        ("expectedMembershipVersion", 0),
-        ("expectedMembershipVersion", True),
-        ("expectedGuardVersion", "one"),
+        ("membershipVersion", 0),
+        ("membershipVersion", {"expectedVersion": 0}),
+        ("membershipVersion", {"expectedVersion": True}),
+        ("guardVersion", {"expectedVersion": "one"}),
     ):
         body = {
             "unitCampaignId": PACK_3149_FALL,
             "campaignId": _CAMPAIGN_OF["Devon"],
-            "expectedMembershipVersion": 1,
-            "expectedGuardVersion": 1,
+            "membershipVersion": {"expectedVersion": 1},
+            "guardVersion": {"expectedVersion": 1},
             "idempotency": _idem(),
         }
         body[field] = value

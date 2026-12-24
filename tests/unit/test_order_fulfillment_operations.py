@@ -90,7 +90,7 @@ def _fulfill(
             "lineItemId": line_item_id,
             "quantity": quantity,
             "source": source,
-            "expectedFulfillmentVersion": version,
+            "fulfillmentVersion": {"expectedVersion": version},
             **_idem(key),
         },
     )
@@ -110,7 +110,7 @@ def _reverse(
         mutation={
             "orderId": order_id,
             "fulfillmentId": fulfillment_id,
-            "expectedFulfillmentVersion": version,
+            "fulfillmentVersion": {"expectedVersion": version},
             **_idem(key),
         },
     )

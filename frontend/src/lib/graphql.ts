@@ -1630,7 +1630,7 @@ export const LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS = gql`
     $unitCampaignId: ID!
     $campaignId: ID
     $profileId: ID
-    $status: String
+    $status: AllocationCreditStatus
     $showAndSellId: ID
     $page: PageInput
   ) {
@@ -1779,7 +1779,7 @@ export const LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS = gql`
   query ListScoutCampaignCreditAllocations(
     $campaignId: ID!
     $unitCampaignId: ID
-    $creditState: String
+    $creditState: ParticipantCreditState
     $page: PageInput
   ) {
     scoutCampaignCreditAllocations(
@@ -2581,7 +2581,7 @@ export const WE_OWE_OBLIGATION_FRAGMENT = gql`
 /** One event's sales, raw and paginated (§4.5.2). */
 export const LIST_SHOW_AND_SELL_SALES = gql`
   ${SHOW_AND_SELL_SALE_FRAGMENT}
-  query ListShowAndSellSales($showAndSellId: ID!, $status: String, $page: PageInput) {
+  query ListShowAndSellSales($showAndSellId: ID!, $status: SaleStatus, $page: PageInput) {
     showAndSellSales(showAndSellId: $showAndSellId, status: $status, page: $page) {
       items {
         ...ShowAndSellSaleFields
@@ -3249,7 +3249,7 @@ export const LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS = gql`
     $unitCampaignId: ID!
     $campaignId: ID
     $profileId: ID
-    $status: String
+    $status: AllocationCreditStatus
     $showAndSellId: ID
     $page: PageInput
   ) {
@@ -3311,7 +3311,7 @@ export const LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS = gql`
   query ListScoutCampaignCreditAllocationWatermarks(
     $campaignId: ID!
     $unitCampaignId: ID
-    $creditState: String
+    $creditState: ParticipantCreditState
     $page: PageInput
   ) {
     scoutCampaignCreditAllocations(
@@ -3373,7 +3373,7 @@ export const LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS = gql`
 `;
 
 export const LIST_SHOW_AND_SELL_SALE_WATERMARKS = gql`
-  query ListShowAndSellSaleWatermarks($showAndSellId: ID!, $status: String, $page: PageInput) {
+  query ListShowAndSellSaleWatermarks($showAndSellId: ID!, $status: SaleStatus, $page: PageInput) {
     showAndSellSales(showAndSellId: $showAndSellId, status: $status, page: $page) {
       items {
         unitCampaignId

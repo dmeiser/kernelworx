@@ -19,6 +19,7 @@ import type {
   GqlFinalizationBaseAllocationFieldsFragment,
   GqlFinalizationPreviewFieldsFragment,
   GqlFinalizationReturnLineFieldsFragment,
+  GqlFinalizationStatus,
   GqlShowAndSellAdminFieldsFragment,
   GqlShowAndSellFinalizationFieldsFragment,
   GqlShowAndSellFinalizationSummaryFieldsFragment,
@@ -129,7 +130,7 @@ function eventOf(overrides: Partial<GqlShowAndSellAdminFieldsFragment> = {}): Gq
 
 function summaryOf(
   versionNumber: number,
-  status: string,
+  status: GqlFinalizationStatus,
   overrides: Partial<GqlShowAndSellFinalizationSummaryFieldsFragment> = {},
 ): GqlShowAndSellFinalizationSummaryFieldsFragment {
   return {

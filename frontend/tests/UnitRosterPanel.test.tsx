@@ -92,8 +92,8 @@ describe('UnitRosterPanel', () => {
             input: {
               unitCampaignId: CAMPAIGN_ID,
               campaignId: 'CAMPAIGN#devon',
-              expectedMembershipVersion: 1,
-              expectedGuardVersion: 1,
+              membershipVersion: { expectedVersion: 1 },
+              guardVersion: { expectedVersion: 1 },
               idempotency: { idempotencyKey: 'test-idem-1' },
             },
           },
@@ -171,8 +171,8 @@ describe('UnitRosterPanel', () => {
             input: {
               unitCampaignId: CAMPAIGN_ID,
               campaignId: 'CAMPAIGN#devon',
-              expectedMembershipVersion: 1,
-              expectedGuardVersion: 1,
+              membershipVersion: { expectedVersion: 1 },
+              guardVersion: { expectedVersion: 1 },
               idempotency: { idempotencyKey: 'test-idem-1' },
             },
           },
@@ -248,8 +248,8 @@ describe('UnitRosterPanel', () => {
             input: {
               unitCampaignId: CAMPAIGN_ID,
               campaignId: 'CAMPAIGN#devon',
-              expectedMembershipVersion: 1,
-              expectedGuardVersion: 1,
+              membershipVersion: { expectedVersion: 1 },
+              guardVersion: { expectedVersion: 1 },
               idempotency: { idempotencyKey: 'test-idem-1' },
             },
           },
@@ -409,8 +409,8 @@ describe('UnitRosterPanel', () => {
             input: {
               unitCampaignId: CAMPAIGN_ID,
               campaignId: 'CAMPAIGN#blake',
-              expectedMembershipVersion: 1,
-              expectedGuardVersion: 1,
+              membershipVersion: { expectedVersion: 1 },
+              guardVersion: { expectedVersion: 1 },
               idempotency: { idempotencyKey: 'test-idem-1' },
             },
           },

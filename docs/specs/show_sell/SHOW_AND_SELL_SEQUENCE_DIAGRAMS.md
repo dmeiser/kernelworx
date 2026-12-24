@@ -287,7 +287,7 @@ sequenceDiagram
     participant API as fulfillment resolver
     participant DB as Orders + inventory tables
 
-    Kernel->>API: orderId, lineItemId, quantity, source, expectedFulfillmentVersion, idempotencyKey
+    Kernel->>API: orderId, lineItemId, quantity, source, fulfillmentVersion: { expectedVersion }, idempotency: { idempotencyKey }
     API->>API: Verify Unit Admin for the Order's immutable originating Unit
     API->>DB: Read marker — consistent read of Order/line and relevant balance or custody
     DB-->>API: Current unfulfilled quantity and versions
@@ -307,7 +307,7 @@ sequenceDiagram
         end
     end
 
-    Kernel->>API: reverse with orderId, fulfillmentId, expectedFulfillmentVersion, idempotencyKey
+    Kernel->>API: reverse with orderId, fulfillmentId, fulfillmentVersion: { expectedVersion }, idempotency: { idempotencyKey }
     API->>DB: TransactWrite: insert marker — condition Order version and original source balance/custody version — put unique REVERSAL#originalFulfillmentId — restore original demand and only original stock source with version updates
     DB-->>API: Reversal committed once
     API-->>Kernel: order, reversal, optional inventoryPosition

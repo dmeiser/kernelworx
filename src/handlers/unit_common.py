@@ -211,6 +211,15 @@ def expected_version(payload: Mapping[str, Any]) -> int:
     return value
 
 
+def require_expected_version(payload: Mapping[str, Any], field: str, *, minimum: int = 1) -> int:
+    value = read_expected_version(payload, field)
+    if value is None:
+        raise AppError(ErrorCode.INVALID_INPUT, f"{field}.expectedVersion is required")
+    if value < minimum:
+        raise AppError(ErrorCode.INVALID_INPUT, f"{field}.expectedVersion must not be below {minimum}")
+    return value
+
+
 def fingerprint(payload: Mapping[str, Any]) -> str:
     return str(normalized_fingerprint(payload, drop_none=True))
 
@@ -381,21 +390,6 @@ def query_argument(event: Dict[str, Any], name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise AppError(ErrorCode.INVALID_INPUT, f"{name} is required")
     return value.strip()
-
-
-def positive_int(payload: Mapping[str, Any], field: str, *, minimum: int = 1) -> int:
-    value = payload.get(field)
-    if value is None:
-        raise AppError(ErrorCode.INVALID_INPUT, f"{field} is required")
-    if isinstance(value, bool) or not isinstance(value, (int, str, Decimal)):
-        raise AppError(ErrorCode.INVALID_INPUT, f"{field} must be an integer")
-    try:
-        number = int(value)
-    except ValueError, ArithmeticError:
-        raise AppError(ErrorCode.INVALID_INPUT, f"{field} must be an integer") from None
-    if number < minimum:
-        raise AppError(ErrorCode.INVALID_INPUT, f"{field} must not be below {minimum}")
-    return number
 
 
 def require_unit_admin_or_not_found(caller_id: str, unit_id: str, message: str) -> Dict[str, Any]:
@@ -651,7 +645,6 @@ __all__ = [
     "optional_argument",
     "optional_boolean",
     "page_argument",
-    "positive_int",
     "put_action",
     "query_argument",
     "read_expected_version",
@@ -660,6 +653,7 @@ __all__ = [
     "require_active_admin",
     "require_catalog_product",
     "require_catalog_products",
+    "require_expected_version",
     "require_input",
     "require_unit_admin_or_not_found",
     "resource_id",

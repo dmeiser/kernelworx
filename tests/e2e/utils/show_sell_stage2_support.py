@@ -170,7 +170,7 @@ def fulfill_input(
         "lineItemId": line_item_id,
         "quantity": quantity,
         "source": source,
-        "expectedFulfillmentVersion": version,
+        "fulfillmentVersion": {"expectedVersion": version},
         "idempotency": _idempotency(idempotency_key),
     }
 
@@ -179,7 +179,7 @@ def reverse_input(order_id: str, fulfillment_id: str, version: int, *, idempoten
     return {
         "orderId": order_id,
         "fulfillmentId": fulfillment_id,
-        "expectedFulfillmentVersion": version,
+        "fulfillmentVersion": {"expectedVersion": version},
         "idempotency": _idempotency(idempotency_key),
     }
 
@@ -195,8 +195,8 @@ def remove_membership_input(
     return {
         "unitCampaignId": unit_campaign_id,
         "campaignId": campaign_id,
-        "expectedMembershipVersion": membership_version,
-        "expectedGuardVersion": guard_version,
+        "membershipVersion": {"expectedVersion": membership_version},
+        "guardVersion": {"expectedVersion": guard_version},
         "idempotency": _idempotency(idempotency_key),
     }
 

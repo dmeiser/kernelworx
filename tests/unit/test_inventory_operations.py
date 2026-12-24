@@ -1525,8 +1525,8 @@ def test_inv_q_05_07_custody_scopes_survive_remove_and_rejoin_with_no_orders(
             mutation={
                 "unitCampaignId": CAMPAIGN,
                 "campaignId": _scout_campaign("Devon"),
-                "expectedMembershipVersion": 1,
-                "expectedGuardVersion": 1,
+                "membershipVersion": {"expectedVersion": 1},
+                "guardVersion": {"expectedVersion": 1},
                 **_idem("scope-remove-a"),
             },
         )

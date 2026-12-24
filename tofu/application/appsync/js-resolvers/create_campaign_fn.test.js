@@ -471,6 +471,68 @@ describe('create_campaign_fn request', () => {
         assert.strictEqual(result.attributeValues.sharedCampaignCode, 'SHARED-123');
         assert.strictEqual(result.attributeValues.unitCampaignKey, 'Crew#77#Peoria#IL#Shared Fall Fundraiser#2026');
     });
+
+    it('normalizes bare AWSDate values from shared campaign to AWSDateTime', () => {
+        const sharedCampaign = {
+            sharedCampaignCode: 'SHARED-DATE',
+            campaignName: 'Fall 2026',
+            campaignYear: 2026,
+            catalogId: 'CATALOG#shared-cat-1',
+            startDate: '2026-01-15',
+            endDate: '2026-02-20',
+        };
+
+        const ctx = {
+            args: {
+                input: {
+                    profileId: 'PROFILE#my-profile',
+                    sharedCampaignCode: 'SHARED-DATE',
+                },
+            },
+            stash: {
+                sharedCampaign,
+            },
+        };
+
+        const result = request(ctx);
+        assert.strictEqual(result.attributeValues.startDate, '2026-01-15T00:00:00.000Z');
+        assert.strictEqual(result.attributeValues.endDate, '2026-02-20T00:00:00.000Z');
+    });
+
+    it('normalizes a bare AWSDate input value to AWSDateTime', () => {
+        const ctx = {
+            args: {
+                input: {
+                    ...baseInput,
+                    startDate: '2026-01-15',
+                    endDate: '2026-01-15T12:00:00.000Z',
+                },
+            },
+            stash: {},
+        };
+
+        const result = request(ctx);
+        assert.strictEqual(result.attributeValues.startDate, '2026-01-15T00:00:00.000Z');
+        assert.strictEqual(result.attributeValues.endDate, '2026-01-15T12:00:00.000Z');
+    });
+
+    it('rejects non-string endDate when startDate is absent', () => {
+        const ctx = {
+            args: {
+                input: {
+                    ...baseInput,
+                    startDate: '',
+                    endDate: 12345,
+                },
+            },
+            stash: {},
+        };
+
+        assert.throws(
+            () => request(ctx),
+            /INVALID_INPUT: Invalid date format for startDate or endDate/
+        );
+    });
 });
 
 describe('create_campaign_fn keyed idempotency', () => {
