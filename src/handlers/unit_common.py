@@ -370,8 +370,8 @@ def create_payload(unit_id: str) -> Dict[str, Any]:
 
 
 def require_active_admin(caller_id: str, unit_id: str) -> Dict[str, Any]:
-    unit_auth.require_unit_admin(caller_id, unit_id)
-    return dict(unit_models.load_unit_or_not_found(unit_id))
+    unit, _ = unit_auth.require_unit_admin_with_unit(caller_id, unit_id)
+    return dict(unit)
 
 
 def page_argument(event: Dict[str, Any]) -> Optional[Mapping[str, Any]]:
