@@ -97,6 +97,8 @@ const useCampaignOrders = (dbCampaignId: string | null, profileId: string): Orde
     }
     const controller = new AbortController();
     setState(loadingState);
+    // walkCampaignOrders resolves failures (including aborts) into state; ignore results from aborted
+    // walks so a superseded campaign cannot overwrite the current campaign's state.
     void walkCampaignOrders(client, dbCampaignId, profileId, controller.signal).then((next) => {
       if (!controller.signal.aborted) setState(next);
     });
@@ -117,8 +119,8 @@ async function walkCampaignOrders(
       signal,
       identity: (row) => String(row.orderId),
     });
-    // A revoked share returns an empty terminal page; recheck via getCampaign after the walk
-    // and before returning rows so a mid-walk revocation cannot publish earlier pages.
+    // A revoked share returns an empty terminal page; recheck getCampaign's strongly consistent share check after
+    // the walk so a mid-walk revocation cannot publish earlier pages.
     await assertSharedCampaignsReadable(client, [{ campaignId, profileId }], signal);
     return { loading: false, error: null, orders: dataset.rows.map(normalizeSharedCampaignOrder) };
   } catch (error) {
@@ -342,6 +344,7 @@ export const ReportsPage: React.FC = () => {
 
   const { loading: ordersLoading, error: ordersError, orders } = useCampaignOrders(dbCampaignId, profileId);
   // One assembly for the table, the CSV and the workbook, so the three cannot disagree.
+  // Legacy download names use the unprefixed URL campaignId, not the prefixed dbCampaignId used for data reads.
   const table = useMemo(() => campaignOrderTable(orders, campaignId), [orders, campaignId]);
 
   return (

@@ -88,8 +88,8 @@ export async function loadSharedCampaignUnitReport(
     (campaignId) => sharedCampaignOrderFetcher(client, campaignId, signal),
     { signal, onProgress: trackPhase(), revalidateAccess },
   );
-  // listMyShares is GSI-backed and listCampaignsByProfile returns empty on denial; getCampaign covers Scouts with
-  // an in-scope campaign, so only uncovered Scouts still need a strongly consistent getProfile probe before publishing.
+  // listMyShares is GSI-backed and listCampaignsByProfile returns empty on denial; getCampaign's share GetItem is
+  // strongly consistent and covers Scouts with an in-scope campaign, so only uncovered Scouts need getProfile probes.
   const coveredProfileIds = new Set(campaignDataset.inScope.map((campaign) => campaign.profileId));
   const uncoveredProfileIds = discovery.scouts
     .filter((scout) => scout.canRead && !coveredProfileIds.has(scout.profileId))

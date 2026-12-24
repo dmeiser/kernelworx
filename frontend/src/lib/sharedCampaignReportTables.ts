@@ -48,6 +48,7 @@ export function sharedCampaignReportFileName(summary: SharedCampaignUnitSummary,
   return sharedCampaignSummaryFileName(summary, suffix);
 }
 
+// Deliberate asymmetry: the workbook blanks only exact zero, the screen dashes any non-positive cell; negatives are not rejected upstream.
 function isUnsoldQuantity(cell: SharedCampaignReportCell, surface: SharedCampaignReportSurface): boolean {
   if (typeof cell !== 'number') return false;
   return surface === 'screen' ? cell <= 0 : cell === 0;
