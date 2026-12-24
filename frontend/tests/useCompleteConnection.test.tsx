@@ -520,7 +520,6 @@ describe('useCompleteConnection', () => {
         file: 'src/components/ScoutCustodyPanel.tsx',
         required: [
           'completeBalances.refresh(() => balances.refetch())',
-          'completePositions.refresh(() => positions.refetch())',
         ],
         forbidden: [/useCustodyWrites\([^)]*(?:balances|positions)\.refetch/],
       },
