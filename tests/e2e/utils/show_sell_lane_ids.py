@@ -120,8 +120,9 @@ def parse_data_id(data_id: str) -> ParsedDataId:
 def belongs_to_data_id(name: str, data_id: str) -> bool:
     if not name or not data_id:
         return False
-    # Allow "<City>-<DATA_ID>" (e.g., Denver-<DATA_ID>) while blocking glued prefixes or "-extra" suffixes.
-    pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(data_id)}(?![A-Za-z0-9-])")
+    # Allow "<City>-<DATA_ID>" (e.g., Denver-<DATA_ID>) while blocking glued prefixes or
+    # "-extra"/"_extra" suffixes: "_" glues like "-" and is not a match boundary.
+    pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(data_id)}(?![A-Za-z0-9_-])")
     return pattern.search(name) is not None
 
 

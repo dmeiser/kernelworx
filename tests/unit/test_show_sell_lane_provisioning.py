@@ -175,6 +175,77 @@ class TestNoGlobalAdmin:
         with pytest.raises(LaneProvisioningError, match="must never carry global ADMIN"):
             assert_no_global_admin(cognito, "us-east-1_Pool123", ["ss-lane-01-alex@example.com"])
 
+    def test_assert_no_global_admin_follows_pagination_to_later_pages(self) -> None:
+        def paging_client(pages: list[dict[str, Any]]) -> Any:
+            class PagingCognito:
+                def __init__(self) -> None:
+                    self.calls = 0
+
+                def admin_list_groups_for_user(self, **kwargs: Any) -> dict[str, Any]:
+                    response = pages[self.calls]
+                    self.calls += 1
+                    return response
+
+            return PagingCognito()
+
+        with pytest.raises(LaneProvisioningError, match="must never carry global ADMIN"):
+            assert_no_global_admin(
+                paging_client(
+                    [
+                        {"Groups": [{"GroupName": "show-sell-preview"}], "NextToken": "page-2"},
+                        {"Groups": [{"GroupName": "ADMIN"}]},
+                    ]
+                ),
+                "us-east-1_Pool123",
+                ["ss-lane-01-alex@example.com"],
+            )
+
+        # No ADMIN on any page: the walk completes without raising.
+        assert_no_global_admin(
+            paging_client(
+                [
+                    {"Groups": [{"GroupName": "show-sell-preview"}], "NextToken": "page-2"},
+                    {"Groups": []},
+                ]
+            ),
+            "us-east-1_Pool123",
+            ["ss-lane-01-alex@example.com"],
+        )
+
+    def test_provision_lane_pool_validates_all_credentials_before_creating_any_user(self) -> None:
+        specs = build_lane_specs(lane_count=2, pool_mode=PoolMode.PERSISTENT_DEV)
+        credentials = {
+            account.username: generate_strong_password()
+            for lane in specs.values()
+            for account in lane.accounts.values()
+        }
+        del credentials[specs["L02"].accounts["taylor"].username]
+        created: list[str] = []
+
+        class CountingCognito:
+            def admin_create_user(self, **kwargs: Any) -> dict[str, Any]:
+                created.append(str(kwargs.get("Username", "")))
+                return {}
+
+            def admin_set_user_password(self, **kwargs: Any) -> dict[str, Any]:
+                return {}
+
+            def admin_update_user_attributes(self, **kwargs: Any) -> dict[str, Any]:
+                return {}
+
+            def admin_list_groups_for_user(self, **kwargs: Any) -> dict[str, Any]:
+                return {"Groups": []}
+
+        with pytest.raises(LaneProvisioningError, match="missing secret credential"):
+            provision_lane_pool(
+                cognito_client=CountingCognito(),
+                user_pool_id="us-east-1_Pool123",
+                credentials=credentials,
+                lane_count=2,
+                pool_mode=PoolMode.PERSISTENT_DEV,
+            )
+        assert created == []
+
     def test_provisioning_fails_if_any_lane_persona_is_in_admin_group(self) -> None:
         credentials = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=1)
         cognito = _FakeCognitoClient(groups={"ss-lane-01-casey@example.com": ["show-sell-preview", "ADMIN"]})
@@ -406,6 +477,11 @@ class TestSecretScanAndCredentialHandling:
             scan_for_secrets({"meta": {"idToken": "fake-token-value"}}, [])
         scan_for_secrets({"meta": {"password": "***", "displayName": "Alex Kernel L01"}}, [secret])
 
+    def test_scan_for_secrets_flags_embedded_secret_key_names(self) -> None:
+        for key in ("temporaryPassword", "clientSecret", "bearerToken", "authorization", "user_password"):
+            with pytest.raises(SecretLeakError, match="secret key"):
+                scan_for_secrets({"meta": {key: "opaque-value"}}, [])
+
     def test_load_credentials_from_env_and_secrets_file_mode_check(self, tmp_path: Path) -> None:
         specs = build_lane_specs(lane_count=1, pool_mode=PoolMode.PERSISTENT_DEV)
         env = {f"SS_LANE_L01_{persona.upper()}_PASSWORD": generate_strong_password() for persona in LANE_PERSONAS}
@@ -423,3 +499,10 @@ class TestSecretScanAndCredentialHandling:
 
         os.chmod(secrets_file, 0o600)
         assert load_credentials_from_secrets_file(secrets_file) == loaded
+
+    def test_load_credentials_from_secrets_file_rejects_whitespace_passwords(self, tmp_path: Path) -> None:
+        secrets_file = tmp_path / "lane-secrets.json"
+        secrets_file.write_text(json.dumps({"ss-lane-01-alex@example.com": "   "}), encoding="utf-8")
+        os.chmod(secrets_file, 0o600)
+        with pytest.raises(LaneProvisioningError, match="invalid credential entry"):
+            load_credentials_from_secrets_file(secrets_file)

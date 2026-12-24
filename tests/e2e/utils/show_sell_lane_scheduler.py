@@ -6,6 +6,7 @@ import queue
 import re
 import threading
 import time
+import urllib.parse
 import weakref
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -54,7 +55,9 @@ T = TypeVar("T")
 _EMBEDDED_DATA_ID_PATTERN = re.compile(
     r"(?<![A-Za-z0-9])(\d{10}-[0-9a-f]{6}-[A-Z0-9]+(?:-[A-Z0-9]+)*-L\d{2,}-[0-9a-f]{8})(?![A-Za-z0-9])"
 )
-_EMBEDDED_LANE_TOKEN_PATTERN = re.compile(r"(?<![A-Za-z0-9])L\d{2,}(?![A-Za-z0-9])")
+# "_" and "." are glue characters inside opaque tokens (e.g. base64url JWT segments), so a
+# lane token embedded in one must not be extracted as a lane reference.
+_EMBEDDED_LANE_TOKEN_PATTERN = re.compile(r"(?<![A-Za-z0-9_.])L\d{2,}(?![A-Za-z0-9_.])")
 
 
 class CrossLaneRequestError(RuntimeError): ...
@@ -124,6 +127,7 @@ class CrossLaneRequestGuard:
         self.data_id = data_id
         self.allowed_emails = allowed_emails
         self.all_pool_emails = all_pool_emails
+        self._allowed_emails_lower = frozenset(email.lower() for email in allowed_emails)
         self.checked_requests: list[str] = []
         self.violations: list[CrossLaneRequestError] = []
         self._lock = threading.Lock()
@@ -138,8 +142,11 @@ class CrossLaneRequestGuard:
                         f"lane {self.lane_id} attempted request carrying foreign DATA_ID {token!r} "
                         f"(expected {self.data_id!r})"
                     )
+            decoded = urllib.parse.unquote(payload_text)
             for email in self.all_pool_emails:
-                if email not in self.allowed_emails and email in payload_text:
+                if email.lower() not in self._allowed_emails_lower and (
+                    email.lower() in payload_text.lower() or email.lower() in decoded.lower()
+                ):
                     raise CrossLaneRequestError(
                         f"lane {self.lane_id} attempted request referencing foreign lane identity {email!r}"
                     )
@@ -260,8 +267,9 @@ class LaneWorkerResources:
         try:
             self._identity_registry.register(ctx, page, owner)
             registered = True
+            # The context-level listener fires for every request from every page in the context;
+            # attaching to the page as well would check each request twice.
             _attach_browser_request_guard(ctx, self.request_guard)
-            _attach_browser_request_guard(page, self.request_guard)
         except Exception as exc:
             if registered:
                 self._identity_registry.unregister(ctx, page)
