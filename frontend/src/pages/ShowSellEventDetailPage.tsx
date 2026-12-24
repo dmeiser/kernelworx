@@ -86,9 +86,18 @@ export const ShowSellEventDetailPage: React.FC = () => {
     context: { suppressErrorToast: true },
   });
 
+  const retryGate = () => {
+    access.retry();
+    refetchIfErrored(eventQuery);
+    refetchIfErrored(unitQuery);
+  };
+  const retryUnit = () => {
+    void unitQuery.refetch().catch(() => undefined);
+  };
+
   if (access.gate.kind !== 'ready') {
     return (
-      <UnitCampaignGateView gate={access.gate} copy={access.copy} onRetry={access.retry}>
+      <UnitCampaignGateView gate={access.gate} copy={access.copy} onRetry={retryGate}>
         {() => null}
       </UnitCampaignGateView>
     );
@@ -101,19 +110,43 @@ export const ShowSellEventDetailPage: React.FC = () => {
   if (!eventBelongsToCampaign(event, campaign)) {
     return <ErrorAlert message="This event is not yours, or it no longer exists." />;
   }
+  const unit = unitOf(unitQuery.data);
   const onChanged = async () => {
     await eventQuery.refetch();
   };
   return (
-    <EventDetailBody
-      key={`${campaign.unitCampaignId}:${showAndSellId}`}
-      event={event}
-      unit={unitOf(unitQuery.data)}
-      unitCampaignId={campaign.unitCampaignId}
-      onChanged={onChanged}
-    />
+    <>
+      {unitLoadFailed(unitQuery, unit) ? <UnitLoadNotice onRetry={retryUnit} /> : null}
+      <EventDetailBody
+        key={`${campaign.unitCampaignId}:${showAndSellId}`}
+        event={event}
+        unit={unit}
+        unitCampaignId={campaign.unitCampaignId}
+        onChanged={onChanged}
+      />
+    </>
   );
 };
+
+function refetchIfErrored(query: { error?: Error; refetch: () => Promise<unknown> }): void {
+  if (query.error !== undefined) void query.refetch().catch(() => undefined);
+}
+
+function unitLoadFailed(unitQuery: { error?: Error }, unit: Unit | null): boolean {
+  return unitQuery.error !== undefined && unit === null;
+}
+
+const UnitLoadNotice: React.FC<{ onRetry: () => void }> = ({ onRetry }) => (
+  <Stack spacing={1.5} sx={{ mb: 3 }} data-testid="event-unit-load-error">
+    <ErrorAlert
+      sx={{}}
+      message="Unit details could not be loaded. Times are shown in UTC and default settings fall back to equal split."
+    />
+    <Button onClick={onRetry} data-testid="event-unit-retry" sx={{ minHeight: 44, alignSelf: 'flex-start' }}>
+      Load Unit details again
+    </Button>
+  </Stack>
+);
 
 function isDetailLoading(eventQuery: { loading: boolean; data?: unknown }, unitQuery: { loading: boolean; data?: unknown }): boolean {
   return (eventQuery.loading && !eventQuery.data) || (unitQuery.loading && !unitQuery.data);

@@ -237,10 +237,10 @@ function unitRead() {
   };
 }
 
-function unitRefusal() {
+function unitRefusal(maxUsageCount = READ_LIMIT) {
   return {
     request: { query: GET_UNIT, variables: { unitId: UNIT } },
-    maxUsageCount: READ_LIMIT,
+    maxUsageCount,
     error: new GraphQLError('not yours', { extensions: { errorCode: 'FORBIDDEN' } }),
   };
 }
@@ -561,12 +561,29 @@ describe('EVT-M-01: the header is the read, stated in the Unit’s own zone', ()
     expect(screen.getByTestId('event-settings').textContent).toContain('We Owe off');
   });
 
-  it('EVT-M-01: a Unit read that fails still names the event, with its times read in UTC', async () => {
-    renderPage([campaignRead(), eventRead(), unitRefusal(), catalogRead(), allocationsRead()]);
+  it('EVT-M-01: a Unit read that fails still names the event, with its times read in UTC, and offers a retry', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      campaignRead(),
+      eventRead(),
+      unitRefusal(1),
+      unitRead(),
+      catalogRead(),
+      allocationsRead(),
+    ]);
 
     const interval = await screen.findByTestId('event-interval');
     expect(interval.textContent).toContain('3:00 PM');
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Library on Main');
+    const unitError = screen.getByTestId('event-unit-load-error');
+    expect(unitError).toHaveTextContent('Times are shown in UTC');
+
+    await user.click(screen.getByTestId('event-unit-retry'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('event-interval').textContent).toContain('9:00 AM');
+    });
+    expect(screen.queryByTestId('event-unit-load-error')).toBeNull();
   });
 
   it('the back link returns to the campaign’s event list', async () => {
@@ -988,6 +1005,71 @@ describe('the read the page is standing on', () => {
     expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('School Gym');
     expect(screen.getByTestId('tab-allocations')).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByTestId('edit-event-title')).toBeNull();
+  });
+
+  it('refetches failed event and unit queries when retrying a failed campaign gate', async () => {
+    const user = userEvent.setup();
+    const calls = { campaign: 0, event: 0, unit: 0 };
+    const countingLink = new ApolloLink((operation, forward) => {
+      if (operation.operationName === 'GetUnitCampaign') calls.campaign += 1;
+      if (operation.operationName === 'GetShowAndSell') calls.event += 1;
+      if (operation.operationName === 'GetUnit') calls.unit += 1;
+      return forward(operation);
+    });
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: countingLink.concat(
+        new MockLink([
+          {
+            request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: UC } },
+            maxUsageCount: 1,
+            error: new TypeError('Failed to fetch'),
+          },
+          {
+            request: { query: GET_SHOW_AND_SELL, variables: { showAndSellId: SSE } },
+            maxUsageCount: 1,
+            error: new TypeError('Failed to fetch'),
+          },
+          {
+            request: { query: GET_UNIT, variables: { unitId: UNIT } },
+            maxUsageCount: 1,
+            error: new TypeError('Failed to fetch'),
+          },
+          campaignRead(),
+          eventRead(),
+          unitRead(),
+          catalogRead(),
+          allocationsRead(),
+        ] as never),
+      ),
+    });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[DETAIL_ROUTE]}>
+          <Routes>
+            <Route path={DETAIL_PATH} element={<ShowSellEventDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    const failure = await screen.findByTestId('unit-campaign-gate-failure');
+    expect(failure.textContent).toContain('This campaign could not be loaded.');
+    await waitFor(() => {
+      expect(calls.campaign).toBe(1);
+      expect(calls.event).toBe(1);
+      expect(calls.unit).toBe(1);
+    });
+
+    await user.click(screen.getByTestId('unit-campaign-gate-retry'));
+
+    expect(await screen.findByTestId('event-status')).toHaveTextContent('Scheduled');
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Library on Main');
+    expect(screen.getByTestId('event-interval').textContent).toContain('9:00 AM');
+    expect(screen.queryByText(EVENT_SENTENCE)).toBeNull();
+    expect(screen.queryByTestId('event-unit-load-error')).toBeNull();
+    expect(calls).toEqual({ campaign: 2, event: 2, unit: 2 });
   });
 
   it('a route that names no id reads nothing and answers the same sentence', async () => {
