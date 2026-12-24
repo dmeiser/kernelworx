@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import {
   Box,
@@ -32,6 +32,7 @@ import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { formatDate } from '../lib/api-utils';
 import { stripPrefix } from '../lib/ids';
 import { UNIT_PAGE_SIZE, createWriteIntent, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
+import type { WriteIntent } from '../lib/units';
 import type {
   GqlListUnitAdminsQuery,
   GqlListUnitInvitesQuery,
@@ -98,6 +99,7 @@ export const UnitAccessPanel: React.FC<UnitAccessPanelProps> = ({ unit, callerAc
   const { handleCreateInvite, handleRevokeInvite, handleRevokeGrant, creatingInvite } = useAccessMutations({
     unitId: unit.unitId,
     unitVersion: unit.version,
+    invites: inviteList,
     revokeInviteCode,
     pendingGrant,
     refetchInvites: refreshInvites,
@@ -172,6 +174,7 @@ export const UnitAccessPanel: React.FC<UnitAccessPanelProps> = ({ unit, callerAc
 interface AccessMutationArgs {
   unitId: string;
   unitVersion: number;
+  invites: readonly GqlUnitInvite[];
   revokeInviteCode: string | null;
   pendingGrant: PendingGrantRevocation | null;
   refetchInvites: () => Promise<unknown>;
@@ -188,6 +191,7 @@ function useAccessMutations(args: AccessMutationArgs) {
   const {
     unitId,
     unitVersion,
+    invites,
     revokeInviteCode,
     pendingGrant,
     refetchInvites,
@@ -203,10 +207,25 @@ function useAccessMutations(args: AccessMutationArgs) {
   const [revokeInvite] = useMutation(REVOKE_UNIT_INVITE);
   const [revokeGrant] = useMutation(REVOKE_UNIT_ACCESS_GRANT);
   const createInviteIntent = React.useRef(createWriteIntent());
-  const revokeInviteIntent = React.useRef(createWriteIntent());
+  const createBaselineCodes = React.useRef<Set<string> | null>(null);
+  const inviteCodesRef = React.useRef<string[]>([]);
+  const revokeInviteIntents = React.useRef(new Map<string, WriteIntent>());
+
+  useEffect(() => {
+    const codes = invites.map((invite) => invite.inviteCode);
+    inviteCodesRef.current = codes;
+    const baseline = createBaselineCodes.current;
+    if (baseline && codes.some((code) => !baseline.has(code))) {
+      createInviteIntent.current.reset();
+      createBaselineCodes.current = null;
+    }
+  }, [invites]);
 
   const handleCreateInvite = useCallback(async () => {
     setInviteError(null);
+    if (!createBaselineCodes.current) {
+      createBaselineCodes.current = new Set(inviteCodesRef.current);
+    }
     try {
       const result = await createInvite({
         variables: {
@@ -217,6 +236,7 @@ function useAccessMutations(args: AccessMutationArgs) {
         },
       });
       createInviteIntent.current.reset();
+      createBaselineCodes.current = null;
       setCreatedCode(readInviteCode(result));
     } catch (mutationError) {
       setInviteError((mutationError as Error).message || 'Could not create an invite.');
@@ -227,17 +247,20 @@ function useAccessMutations(args: AccessMutationArgs) {
   const handleRevokeInvite = useCallback(async () => {
     setRevokeInviteCode(null);
     if (!revokeInviteCode) return;
+    const intent = revokeInviteIntents.current.get(revokeInviteCode) ?? createWriteIntent();
+    revokeInviteIntents.current.set(revokeInviteCode, intent);
     try {
       await revokeInvite({
         variables: {
           input: {
             unitId,
             inviteCode: revokeInviteCode,
-            idempotency: { idempotencyKey: revokeInviteIntent.current.keyFor({ unitId, inviteCode: revokeInviteCode }) },
+            idempotency: { idempotencyKey: intent.keyFor({ unitId, inviteCode: revokeInviteCode }) },
           },
         },
       });
-      revokeInviteIntent.current.reset();
+      intent.reset();
+      revokeInviteIntents.current.delete(revokeInviteCode);
     } catch (mutationError) {
       setActionError((mutationError as Error).message || 'That invite could not be revoked.');
     }

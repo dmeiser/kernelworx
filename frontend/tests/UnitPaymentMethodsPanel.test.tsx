@@ -398,6 +398,110 @@ describe('UnitPaymentMethodsPanel', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
+  it('ARCH-4: a failed S3 upload resets requestQrIntent so retry asks for a fresh upload target', async () => {
+    const user = userEvent.setup();
+    const fetchPost = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce({ ok: true });
+    vi.stubGlobal('fetch', fetchPost);
+    renderPanel([
+      listRead([customMethod({ version: 3 })]),
+      uploadAsk(`{"key":"${QR_KEY}"}`, undefined, 'test-idem-1'),
+      uploadAsk(`{"key":"${QR_KEY}"}`, undefined, 'test-idem-2'),
+      {
+        request: {
+          query: CONFIRM_UNIT_PAYMENT_METHOD_QR_UPLOAD,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              paymentMethodId: WISE,
+              s3Key: QR_KEY,
+              version: { expectedVersion: 3 },
+              idempotency: { idempotencyKey: 'test-idem-3' },
+            },
+          },
+        },
+        result: { data: { confirmUnitPaymentMethodQrUpload: customMethod({ qrCodeS3Key: QR_KEY, version: 4 }) } },
+      },
+      listRead([customMethod({ qrCodeS3Key: QR_KEY, version: 4 })]),
+    ]);
+
+    await user.click(await screen.findByTestId(`qr-${WISE}`));
+    await chooseAndUpload(user);
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('The image could not be sent to storage.');
+
+    await chooseAndUpload(user);
+    await waitFor(() => expect(screen.getByTestId(`qr-state-${WISE}`)).toHaveTextContent('View QR'));
+    expect(fetchPost).toHaveBeenCalledTimes(2);
+  });
+
+  it('ARCH-4: retiring a second method does not evict a pending deactivate replay key', async () => {
+    const user = userEvent.setup();
+    const venmo = customMethod({ paymentMethodId: 'PM#venmo', displayName: 'Venmo', version: 2 });
+    renderPanel([
+      listRead([customMethod({ version: 2 }), venmo]),
+      {
+        request: {
+          query: DEACTIVATE_UNIT_PAYMENT_METHOD,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              paymentMethodId: WISE,
+              version: { expectedVersion: 2 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        error: new Error('network dropped'),
+      },
+      listRead([customMethod({ version: 2 }), venmo]),
+      {
+        request: {
+          query: DEACTIVATE_UNIT_PAYMENT_METHOD,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              paymentMethodId: 'PM#venmo',
+              version: { expectedVersion: 2 },
+              idempotency: { idempotencyKey: 'test-idem-2' },
+            },
+          },
+        },
+        result: { data: { deactivateUnitPaymentMethod: customMethod({ paymentMethodId: 'PM#venmo', displayName: 'Venmo', isActive: false, version: 3 }) } },
+      },
+      listRead([customMethod({ version: 2 })]),
+      {
+        request: {
+          query: DEACTIVATE_UNIT_PAYMENT_METHOD,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              paymentMethodId: WISE,
+              version: { expectedVersion: 2 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { deactivateUnitPaymentMethod: customMethod({ isActive: false, version: 3 }) } },
+      },
+      listRead([]),
+    ]);
+
+    await user.click(await screen.findByTestId(`deactivate-${WISE}`));
+    await user.click(screen.getByRole('button', { name: 'Retire method' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('network dropped');
+
+    await user.click(screen.getByTestId('deactivate-PM#venmo'));
+    await user.click(screen.getByRole('button', { name: 'Retire method' }));
+    await waitFor(() => expect(screen.queryByTestId('method-row-PM#venmo')).not.toBeInTheDocument());
+
+    await user.click(screen.getByTestId(`deactivate-${WISE}`));
+    await user.click(screen.getByRole('button', { name: 'Retire method' }));
+    await waitFor(() => expect(screen.queryByTestId(`method-row-${WISE}`)).not.toBeInTheDocument());
+  });
+
   it('a reserved name is refused with the three names that are spoken for', async () => {
     const user = userEvent.setup();
     renderPanel([

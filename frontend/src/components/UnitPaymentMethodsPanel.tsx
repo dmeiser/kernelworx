@@ -285,9 +285,9 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
   const [confirmQr] = useMutation(CONFIRM_UNIT_PAYMENT_METHOD_QR_UPLOAD);
   const [deleteQr] = useMutation(DELETE_UNIT_PAYMENT_METHOD_QR_CODE);
   const createIntent = React.useRef(createWriteIntent());
-  const renameIntent = React.useRef(createWriteIntent());
-  const deactivateIntent = React.useRef(createWriteIntent());
-  const removeQrIntent = React.useRef(createWriteIntent());
+  const renameIntents = React.useRef(new Map<string, WriteIntent>());
+  const deactivateIntents = React.useRef(new Map<string, WriteIntent>());
+  const removeQrIntents = React.useRef(new Map<string, WriteIntent>());
   const requestQrIntent = React.useRef(createWriteIntent());
   const confirmQrIntent = React.useRef(createWriteIntent());
 
@@ -309,10 +309,13 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
           await createMethod({ variables: { input: createInput(targetUnitId, displayName, createIntent.current) } });
           createIntent.current.reset();
         } else {
+          const methodId = dialog.method.paymentMethodId;
+          const intent = getIntent(renameIntents.current, methodId);
           await renameMethod({
-            variables: { input: renameInput(dialog, targetUnitId, displayName, renameIntent.current) },
+            variables: { input: renameInput(dialog, targetUnitId, displayName, intent) },
           });
-          renameIntent.current.reset();
+          intent.reset();
+          renameIntents.current.delete(methodId);
         }
       } catch (error) {
         return failed(error, 'That payment method could not be saved.');
@@ -325,12 +328,15 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
 
   const runPending = useCallback(
     async (write: PendingWrite): Promise<void> => {
-      const intent = write.kind === 'deactivate' ? deactivateIntent.current : removeQrIntent.current;
+      const map = write.kind === 'deactivate' ? deactivateIntents.current : removeQrIntents.current;
+      const methodId = write.method.paymentMethodId;
+      const intent = getIntent(map, methodId);
       const input = versionedInput(unitId, write, intent);
       try {
         if (write.kind === 'deactivate') await deactivateMethod({ variables: { input } });
         else await deleteQr({ variables: { input } });
         intent.reset();
+        map.delete(methodId);
       } catch (error) {
         setActionError(await failed(error, 'That change could not be made.'));
       }
@@ -345,7 +351,7 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
       const requested = await requestQr({ variables: { input: requestInput } });
       const target = requested.data?.requestUnitPaymentMethodQrUpload;
       if (!target) throw new Error('The upload target could not be prepared.');
-      await uploadToS3(target.uploadUrl, target.fields, file, 'The image could not be sent to storage.');
+      await postQrFile(target, file, requestQrIntent.current);
       try {
         await confirmQr({ variables: { input: confirmInput(unitId, method, target.s3Key, confirmQrIntent.current) } });
         confirmQrIntent.current.reset();
@@ -364,6 +370,23 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
   );
 
   return { submitName, runPending, uploadQr };
+}
+
+async function postQrFile(target: GqlS3UploadInfo, file: File, requestIntent: WriteIntent): Promise<void> {
+  try {
+    await uploadToS3(target.uploadUrl, target.fields, file, 'The image could not be sent to storage.');
+  } catch (error) {
+    requestIntent.reset();
+    throw error;
+  }
+}
+
+function getIntent(map: Map<string, WriteIntent>, key: string): WriteIntent {
+  const existing = map.get(key);
+  if (existing) return existing;
+  const created = createWriteIntent();
+  map.set(key, created);
+  return created;
 }
 
 const STALE_MESSAGE =
