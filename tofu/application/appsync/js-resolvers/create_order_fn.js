@@ -4,7 +4,7 @@ import { normalizeId } from './lib/ids.js';
 import { enrichLineItems, checkLineItemCount } from './lib/line_items.js';
 import { buildOrderKey } from './lib/order_keys.js';
 import { buildOrderSortKey } from './lib/order_sort_key.js';
-import { orderOrigin, membershipGuardCurrencyCheck, cancelledTransactIndexes } from './lib/order_origin.js';
+import { orderOrigin, membershipGuardCurrencyCheck, cancelledTransactIndexes, isRetryableTransactError } from './lib/order_origin.js';
 import {
     MODE_CONSUME_SCOUT_CUSTODY,
     MAX_SALE_TRANSACT_ACTIONS,
@@ -355,6 +355,10 @@ export function request(ctx) {
 
 export function response(ctx) {
     if (ctx.error) {
+        if (isRetryableTransactError(ctx.error)) {
+            util.error('Order temporarily unavailable; please retry', 'RESOURCE_BUSY');
+            return null;
+        }
         if (ctx.error.type === 'DynamoDB:TransactionCanceledException') {
             const indexes = cancelledTransactIndexes(ctx.error);
             const written = (ctx.stash && ctx.stash.orderWriteIndexes) || { marker: -1, custody: [], totals: -1 };

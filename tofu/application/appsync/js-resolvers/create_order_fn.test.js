@@ -328,6 +328,20 @@ describe('create_order_fn response', () => {
       /DynamoDB: Failed/
     );
   });
+
+  it('maps a retryable TransactionConflict cancellation to RESOURCE_BUSY instead of a business refusal (FUNC-6)', () => {
+    assert.throws(
+      () => response({ error: { type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled, reasons [None, TransactionConflict]' } }),
+      /RESOURCE_BUSY: Order temporarily unavailable/
+    );
+  });
+
+  it('maps a retryable throttling cancellation to RESOURCE_BUSY instead of CONFLICT (FUNC-6)', () => {
+    assert.throws(
+      () => response({ error: { type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled, reasons [None, ThrottlingError]' } }),
+      /RESOURCE_BUSY: Order temporarily unavailable/
+    );
+  });
 });
 
 describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
