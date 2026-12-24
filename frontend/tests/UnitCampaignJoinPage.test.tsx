@@ -1807,4 +1807,249 @@ describe('UnitCampaignJoinPage create-and-join (WORK-572)', () => {
       window.removeEventListener(SCOUT_CAMPAIGN_JOINS_CHANGED_EVENT, onJoinsChanged);
     }
   });
+
+  it('FUNC-9: drains listMyProfiles beyond page 1 so a Scout on page 2 can be chosen to join', async () => {
+    const joined = membershipFixture({ campaignId: 'CAMPAIGN#emery', profileId: 'PROFILE#emery', status: 'ACTIVE' });
+    renderPage([
+      {
+        request: { query: LIST_MY_PROFILES, variables: PROFILES_PAGE },
+        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [devon], nextToken: 'prof-tok-2' } } },
+      },
+      {
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100, nextToken: 'prof-tok-2' } },
+        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [emery], nextToken: null } } },
+      },
+      joinInfoQuery,
+      campaignsQuery('PROFILE#emery', [emeryCampaign]),
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#emery', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        result: { data: { joinUnitCampaign: joined } },
+      },
+      profilesQuery([devon, emery]),
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Emery Scout · Emery 2026', user);
+    await waitForCampaignPickerReady();
+    await user.click(await screen.findByTestId('submit-join'));
+
+    expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+  });
+
+  it('FUNC-9: warns when listMyProfiles page 2 fails while keeping page 1 profiles selectable', async () => {
+    renderPage([
+      {
+        request: { query: LIST_MY_PROFILES, variables: PROFILES_PAGE },
+        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [devon], nextToken: 'prof-tok-2' } } },
+      },
+      {
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100, nextToken: 'prof-tok-2' } },
+        error: new Error('profiles page 2 failed'),
+      },
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+
+    expect(
+      await screen.findByText('Could not load all of your Scout profiles, so some Scouts may not appear here.'),
+    ).toBeInTheDocument();
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    expect(screen.getByTestId('submit-join')).toBeEnabled();
+  });
+
+  it('FUNC-9: warns on an empty-string listMyProfiles cursor while keeping page 1 profiles selectable', async () => {
+    renderPage([
+      {
+        request: { query: LIST_MY_PROFILES, variables: PROFILES_PAGE },
+        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [devon], nextToken: '' } } },
+      },
+      joinInfoQuery,
+      campaignsQuery('PROFILE#devon', [devonCampaign]),
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+
+    expect(
+      await screen.findByText('Could not load all of your Scout profiles, so some Scouts may not appear here.'),
+    ).toBeInTheDocument();
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await waitForCampaignPickerReady();
+    expect(screen.getByTestId('submit-join')).toBeEnabled();
+  });
+
+  it('FUNC-9 (OCR): hides the profile picker behind a loading state while initial listMyProfiles page 2 is still loading', async () => {
+    renderPage([
+      {
+        request: { query: LIST_MY_PROFILES, variables: PROFILES_PAGE },
+        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [], nextToken: 'prof-tok-2' } } },
+      },
+      {
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100, nextToken: 'prof-tok-2' } },
+        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [devon], nextToken: null } } },
+        delay: Infinity,
+      },
+      joinInfoQuery,
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+
+    expect(await screen.findByTestId('join-preview')).toBeInTheDocument();
+    expect(screen.queryByTestId('join-profile')).not.toBeInTheDocument();
+    expect(screen.queryByText(/No Scout profiles/i)).not.toBeInTheDocument();
+  });
+
+  it('FUNC-9 (OCR): re-drains listMyProfiles page 2 after onProfileUsed even when page 1 is unchanged', async () => {
+    let page2Calls = 0;
+    const page2ProfileWithCreated = {
+      ...noCampaign,
+      latestCampaign: {
+        __typename: 'Campaign',
+        campaignId: 'CAMPAIGN#created-no-campaign',
+        campaignName: 'Fall Popcorn',
+        campaignYear: 2026,
+        isActive: true,
+      },
+    };
+    const page1Mock = {
+      request: { query: LIST_MY_PROFILES, variables: PROFILES_PAGE },
+      maxUsageCount: 5,
+      result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [devon], nextToken: 'prof-tok-2' } } },
+    };
+    const page2Mock = {
+      request: { query: LIST_MY_PROFILES, variables: { limit: 100, nextToken: 'prof-tok-2' } },
+      maxUsageCount: 5,
+      result: () => {
+        page2Calls += 1;
+        return {
+          data: {
+            listMyProfiles: {
+              __typename: 'ProfileConnection',
+              profiles: [page2Calls === 1 ? noCampaign : page2ProfileWithCreated],
+              nextToken: null,
+            },
+          },
+        };
+      },
+    };
+    renderPage([
+      page1Mock,
+      page2Mock,
+      joinInfoQuery,
+      joinContextQuery(),
+      { request: { query: CREATE_CAMPAIGN, variables: createVariables }, result: { data: { createCampaign: createdCampaign } } },
+      {
+        request: { query: JOIN_UNIT_CAMPAIGN, variables: joinVariables },
+        error: new GraphQLError('Join temporarily unavailable.', { extensions: { code: 'UNAVAILABLE' } }),
+      },
+      campaignsQuery('PROFILE#no-campaign', [
+        scoutCampaignFixture({
+          campaignId: 'CAMPAIGN#created-no-campaign',
+          campaignName: 'Fall Popcorn',
+          campaignYear: 2026,
+          createdAt: '2026-06-01T15:00:00Z',
+        }),
+      ]),
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'No Campaign Scout · no campaign yet', user);
+    await waitFor(() => expect(screen.getByTestId('submit-join')).toBeEnabled());
+    await user.click(screen.getByTestId('submit-join'));
+
+    expect(await screen.findByText('Join temporarily unavailable.')).toBeInTheDocument();
+    await waitFor(() => expect(page2Calls).toBe(2));
+    expect(await screen.findByText('No Campaign Scout · Fall Popcorn')).toBeInTheDocument();
+    expect(screen.queryByTestId('join-create-campaign')).not.toBeInTheDocument();
+    expect(screen.getByTestId('submit-join')).toHaveTextContent('Join campaign');
+  });
+
+  it('FUNC-9 (OCR r2): shows loading state during initial first-page LIST_MY_PROFILES load and error alert on failure', async () => {
+    renderPage([
+      {
+        request: { query: LIST_MY_PROFILES, variables: PROFILES_PAGE },
+        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [devon], nextToken: null } } },
+        delay: Infinity,
+      },
+      joinInfoQuery,
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+
+    expect(await screen.findByTestId('join-preview')).toBeInTheDocument();
+    expect(screen.queryByTestId('join-profile')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('join-profile-empty')).not.toBeInTheDocument();
+  });
+
+  it('FUNC-9 (OCR r2): shows an error alert instead of empty picker when first-page LIST_MY_PROFILES fails', async () => {
+    renderPage([
+      {
+        request: { query: LIST_MY_PROFILES, variables: PROFILES_PAGE },
+        error: new Error('profiles service down'),
+      },
+      joinInfoQuery,
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+
+    expect(
+      await screen.findByText('Your Scout profiles could not be read, so some Scouts may not appear here.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('join-profile-empty')).not.toBeInTheDocument();
+  });
+
+  it('FUNC-9 (OCR r2): keeps JoinProfileCard mounted across onProfileUsed re-drain after initial page-2 failure', async () => {
+    renderPage([
+      {
+        request: { query: LIST_MY_PROFILES, variables: PROFILES_PAGE },
+        maxUsageCount: 5,
+        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [noCampaign], nextToken: 'prof-tok-2' } } },
+      },
+      {
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100, nextToken: 'prof-tok-2' } },
+        error: new Error('initial page 2 failure'),
+      },
+      {
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100, nextToken: 'prof-tok-2' } },
+        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [], nextToken: null } } },
+        delay: Infinity,
+      },
+      joinInfoQuery,
+      joinContextQuery(),
+      { request: { query: CREATE_CAMPAIGN, variables: createVariables }, result: { data: { createCampaign: createdCampaign } } },
+      {
+        request: { query: JOIN_UNIT_CAMPAIGN, variables: joinVariables },
+        error: new GraphQLError('Join temporarily unavailable.', { extensions: { code: 'UNAVAILABLE' } }),
+      },
+    ]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    expect(
+      await screen.findByText('Could not load all of your Scout profiles, so some Scouts may not appear here.'),
+    ).toBeInTheDocument();
+    await chooseOption('join-profile', 'No Campaign Scout · no campaign yet', user);
+    await waitFor(() => expect(screen.getByTestId('submit-join')).toBeEnabled());
+    await user.click(screen.getByTestId('submit-join'));
+
+    // While the post-failure page-2 re-drain is still pending, JoinProfileCard must stay mounted
+    // (preserving the error banner and local state) instead of being replaced by LoadingState.
+    expect(await screen.findByText('Join temporarily unavailable.')).toBeInTheDocument();
+    expect(await screen.findByTestId('connection-rest-loading')).toBeInTheDocument();
+    expect(screen.getByTestId('join-profile')).toBeInTheDocument();
+  });
 });

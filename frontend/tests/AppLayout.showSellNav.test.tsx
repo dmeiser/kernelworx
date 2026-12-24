@@ -1104,4 +1104,399 @@ describe('AppLayout Show & Sell navigation', () => {
     expect(screen.getByTestId('nav-scout-signups')).toBeInTheDocument();
     expect(joinsCalls).toBe(2);
   });
+
+  it('FUNC-9: drains listMyProfiles page 2 so a Scout on page 2 yields nav links and multi-Scout report routing', async () => {
+    renderLayout([
+      {
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100 } },
+        result: {
+          data: {
+            listMyProfiles: {
+              __typename: 'ProfileConnection',
+              profiles: [profile('PROFILE#devon', 'Devon Scout')],
+              nextToken: 'PROFILES_PAGE_2',
+            },
+          },
+        },
+      },
+      {
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100, nextToken: 'PROFILES_PAGE_2' } },
+        result: {
+          data: {
+            listMyProfiles: {
+              __typename: 'ProfileConnection',
+              profiles: [profile('PROFILE#emery', 'Emery Scout')],
+              nextToken: null,
+            },
+          },
+        },
+      },
+      sharesMock(),
+      joinsMock('PROFILE#devon', []),
+      joinsMock('PROFILE#emery', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#emery',
+          campaignName: 'Emery 2026',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#troop-page-2',
+        },
+      ]),
+    ]);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('nav-scout-signups'));
+    expect(navigate).toHaveBeenCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23troop-page-2/opportunities?profile=PROFILE%23emery',
+    );
+    await user.click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
+  });
+
+  it('FUNC-9: falls back to the unscoped report link when listMyProfiles page 2 fails', async () => {
+    renderLayout([
+      {
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100 } },
+        result: {
+          data: {
+            listMyProfiles: {
+              __typename: 'ProfileConnection',
+              profiles: [profile('PROFILE#devon', 'Devon Scout')],
+              nextToken: 'PROFILES_PAGE_2',
+            },
+          },
+        },
+      },
+      {
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100, nextToken: 'PROFILES_PAGE_2' } },
+        error: new Error('profiles page 2 failed'),
+      },
+      sharesMock(),
+      joinsMock('PROFILE#devon', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#devon',
+          campaignName: 'Devon 2026',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#pack-3149-fall',
+        },
+      ]),
+    ]);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
+  });
+
+  it('FUNC-9 (OCR): keeps sidebar links and does not restart join drains while listMyProfiles re-drains', async () => {
+    let profilePage2Calls = 0;
+    let joinsCalls = 0;
+    let resolveReDrain: ((profiles: unknown[]) => void) | undefined;
+
+    function emit(observer: { next: (value: ApolloLink.Result) => void; complete: () => void }, data: unknown) {
+      queueMicrotask(() => {
+        observer.next({ data } as ApolloLink.Result);
+        observer.complete();
+      });
+    }
+
+    function handleProfiles(variables: Record<string, unknown>) {
+      if (!variables.nextToken) {
+        return new Observable<ApolloLink.Result>((observer) =>
+          emit(observer, {
+            listMyProfiles: {
+              __typename: 'ProfileConnection',
+              profiles: [profile('PROFILE#devon', 'Devon Scout')],
+              nextToken: 'PROFILES_PAGE_2',
+            },
+          }),
+        );
+      }
+      profilePage2Calls += 1;
+      if (profilePage2Calls === 1) {
+        return new Observable<ApolloLink.Result>((observer) =>
+          emit(observer, {
+            listMyProfiles: {
+              __typename: 'ProfileConnection',
+              profiles: [profile('PROFILE#emery', 'Emery Scout')],
+              nextToken: null,
+            },
+          }),
+        );
+      }
+      return new Observable<ApolloLink.Result>((observer) => {
+        resolveReDrain = (profiles) => {
+          observer.next({
+            data: { listMyProfiles: { __typename: 'ProfileConnection', profiles, nextToken: null } },
+          } as ApolloLink.Result);
+          observer.complete();
+        };
+      });
+    }
+
+    function handleJoins(variables: Record<string, unknown>) {
+      joinsCalls += 1;
+      const isEmery = variables.profileId === 'PROFILE#emery';
+      const campaigns = isEmery
+        ? [
+            {
+              __typename: 'Campaign',
+              campaignId: 'CAMPAIGN#emery',
+              campaignName: 'Emery 2026',
+              campaignYear: 2026,
+              isActive: true,
+              unitCampaignId: 'UNITCAMP#troop-page-2',
+            },
+          ]
+        : [];
+      return new Observable<ApolloLink.Result>((observer) =>
+        emit(observer, {
+          listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns, nextToken: null },
+        }),
+      );
+    }
+
+    const handlers: Record<string, (variables: Record<string, unknown>) => Observable<ApolloLink.Result>> = {
+      ListMySharedCampaigns: () => new Observable((observer) => emit(observer, { listMySharedCampaigns: [] })),
+      ListMySharesSummary: () => new Observable((observer) => emit(observer, { listMyShares: [] })),
+      ListMyProfiles: handleProfiles,
+      ListScoutCampaignJoins: handleJoins,
+    };
+
+    const link = new ApolloLink((operation) => {
+      const handler = handlers[operation.operationName ?? ''];
+      if (!handler) throw new Error(`Unexpected operation: ${operation.operationName}`);
+      return handler(operation.variables);
+    });
+
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={['/home']}>
+          <AppLayout>
+            <p>Page</p>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    const signupsLink = await screen.findByTestId('nav-scout-signups');
+    expect(profilePage2Calls).toBe(1);
+
+    // Trigger a page-1 cache update (new object reference, same nextToken) so
+    // useCompleteMyProfiles starts a background re-drain of page 2.
+    act(() => {
+      client.cache.writeQuery({
+        query: LIST_MY_PROFILES,
+        variables: { limit: 100 },
+        data: {
+          listMyProfiles: {
+            __typename: 'ProfileConnection',
+            profiles: [profile('PROFILE#devon', 'Devon Updated')],
+            nextToken: 'PROFILES_PAGE_2',
+          },
+        },
+      });
+    });
+
+    await waitFor(() => expect(profilePage2Calls).toBe(2));
+    // Sidebar link must stay mounted (same DOM node) throughout the re-drain,
+    // never resetting profileIds to [] or dropping page-2 Scouts.
+    expect(screen.getByTestId('nav-scout-signups')).toBe(signupsLink);
+
+    act(() => {
+      resolveReDrain?.([profile('PROFILE#emery', 'Emery Scout')]);
+    });
+
+    await waitFor(() => expect(screen.getByTestId('nav-scout-signups')).toBe(signupsLink));
+    expect(joinsCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it('FUNC-9 (OCR r2): waits for initial listMyProfiles page 2 before dispatching join fetches', async () => {
+    const joinsByProfile: string[] = [];
+    let resolvePage2: (() => void) | undefined;
+
+    function emit(observer: { next: (value: ApolloLink.Result) => void; complete: () => void }, data: unknown) {
+      queueMicrotask(() => {
+        observer.next({ data } as ApolloLink.Result);
+        observer.complete();
+      });
+    }
+
+    const handleProfiles = (variables: Record<string, unknown>) => {
+      if (!variables.nextToken) {
+        return new Observable<ApolloLink.Result>((observer) =>
+          emit(observer, {
+            listMyProfiles: {
+              __typename: 'ProfileConnection',
+              profiles: [profile('PROFILE#devon', 'Devon Scout')],
+              nextToken: 'PROFILES_PAGE_2',
+            },
+          }),
+        );
+      }
+      return new Observable<ApolloLink.Result>((observer) => {
+        resolvePage2 = () => {
+          observer.next({
+            data: {
+              listMyProfiles: {
+                __typename: 'ProfileConnection',
+                profiles: [profile('PROFILE#emery', 'Emery Scout')],
+                nextToken: null,
+              },
+            },
+          } as ApolloLink.Result);
+          observer.complete();
+        };
+      });
+    };
+
+    const handleJoins = (variables: Record<string, unknown>) => {
+      joinsByProfile.push(String(variables.profileId));
+      const campaigns =
+        variables.profileId === 'PROFILE#emery'
+          ? [
+              {
+                __typename: 'Campaign',
+                campaignId: 'CAMPAIGN#emery',
+                campaignName: 'Emery 2026',
+                campaignYear: 2026,
+                isActive: true,
+                unitCampaignId: 'UNITCAMP#troop-page-2',
+              },
+            ]
+          : [];
+      return new Observable<ApolloLink.Result>((observer) =>
+        emit(observer, {
+          listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns, nextToken: null },
+        }),
+      );
+    };
+
+    const handlers: Record<string, (variables: Record<string, unknown>) => Observable<ApolloLink.Result>> = {
+      ListMySharedCampaigns: () => new Observable((observer) => emit(observer, { listMySharedCampaigns: [] })),
+      ListMySharesSummary: () => new Observable((observer) => emit(observer, { listMyShares: [] })),
+      ListMyProfiles: handleProfiles,
+      ListScoutCampaignJoins: handleJoins,
+    };
+
+    const client = new ApolloClient({
+      link: new ApolloLink((operation) => handlers[operation.operationName ?? ''](operation.variables)),
+      cache: new InMemoryCache(),
+    });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={['/home']}>
+          <AppLayout>
+            <p>Page</p>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => expect(resolvePage2).toBeDefined());
+    expect(joinsByProfile).toEqual([]);
+
+    act(() => {
+      resolvePage2?.();
+    });
+
+    expect(await screen.findByTestId('nav-scout-signups')).toBeInTheDocument();
+    expect(joinsByProfile.sort()).toEqual(['PROFILE#devon', 'PROFILE#emery']);
+  });
+
+  it('FUNC-9 (OCR r2): retries a failed listMyProfiles continuation drain on route navigation', async () => {
+    let page2Calls = 0;
+
+    function emit(observer: { next: (value: ApolloLink.Result) => void; complete: () => void }, data: unknown) {
+      queueMicrotask(() => {
+        observer.next({ data } as ApolloLink.Result);
+        observer.complete();
+      });
+    }
+
+    const handleProfiles = (variables: Record<string, unknown>) => {
+      if (!variables.nextToken) {
+        return new Observable<ApolloLink.Result>((observer) =>
+          emit(observer, {
+            listMyProfiles: {
+              __typename: 'ProfileConnection',
+              profiles: [profile('PROFILE#devon', 'Devon Scout')],
+              nextToken: 'PROFILES_PAGE_2',
+            },
+          }),
+        );
+      }
+      page2Calls += 1;
+      if (page2Calls === 1) {
+        return new Observable<ApolloLink.Result>((observer) => {
+          queueMicrotask(() => observer.error(new Error('transient page 2 failure')));
+        });
+      }
+      return new Observable<ApolloLink.Result>((observer) =>
+        emit(observer, {
+          listMyProfiles: {
+            __typename: 'ProfileConnection',
+            profiles: [profile('PROFILE#emery', 'Emery Scout')],
+            nextToken: null,
+          },
+        }),
+      );
+    };
+
+    const handleJoins = (variables: Record<string, unknown>) => {
+      const campaigns =
+        variables.profileId === 'PROFILE#emery'
+          ? [
+              {
+                __typename: 'Campaign',
+                campaignId: 'CAMPAIGN#emery',
+                campaignName: 'Emery 2026',
+                campaignYear: 2026,
+                isActive: true,
+                unitCampaignId: 'UNITCAMP#troop-page-2',
+              },
+            ]
+          : [];
+      return new Observable<ApolloLink.Result>((observer) =>
+        emit(observer, {
+          listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns, nextToken: null },
+        }),
+      );
+    };
+
+    const handlers: Record<string, (variables: Record<string, unknown>) => Observable<ApolloLink.Result>> = {
+      ListMySharedCampaigns: () => new Observable((observer) => emit(observer, { listMySharedCampaigns: [] })),
+      ListMySharesSummary: () => new Observable((observer) => emit(observer, { listMyShares: [] })),
+      ListMyProfiles: handleProfiles,
+      ListScoutCampaignJoins: handleJoins,
+    };
+
+    const client = new ApolloClient({
+      link: new ApolloLink((operation) => handlers[operation.operationName ?? ''](operation.variables)),
+      cache: new InMemoryCache(),
+    });
+    const user = userEvent.setup();
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={['/home']}>
+          <AppLayout>
+            <Link to="/settings">Go settings</Link>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => expect(page2Calls).toBe(1));
+    expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
+
+    await user.click(screen.getByText('Go settings'));
+    expect(await screen.findByTestId('nav-scout-signups')).toBeInTheDocument();
+    expect(page2Calls).toBe(2);
+  });
 });

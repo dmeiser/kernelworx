@@ -45,6 +45,7 @@ import { PageHeader } from '../components/PageHeader';
 import { QueryGate } from '../components/QueryGate';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { useCompleteScoutCampaignJoins, type ScoutCampaignJoin } from '../hooks/useCompleteScoutCampaignJoins';
+import { useCompleteMyProfiles } from '../hooks/useCompleteMyProfiles';
 import type {
   GqlGetShowAndSellOpportunityQuery,
   GqlListMyProfilesQuery,
@@ -100,30 +101,78 @@ function activeCommitments(commitments: readonly Commitment[]): Commitment[] {
   return commitments.filter((commitment) => commitment.status === 'ACTIVE');
 }
 
-function otherActivePlaces(commitments: readonly Commitment[], slotId: string): Commitment[] {
-  return activeCommitments(commitments).filter((commitment) => commitment.slotId !== slotId);
+function otherActivePlaces(
+  commitments: readonly Commitment[],
+  showAndSellId: string,
+  slotId: string,
+): Commitment[] {
+  return activeCommitments(commitments).filter(
+    (commitment) => !(commitment.showAndSellId === showAndSellId && commitment.slotId === slotId),
+  );
+}
+
+function identityPending(
+  profiles: { loading: boolean; data?: unknown },
+  shares: { loading: boolean; data?: unknown },
+  allProfiles: { loadingRest: boolean; hasCompletePages: boolean },
+): boolean {
+  return !isIdentitySettled(profiles, shares) || (allProfiles.loadingRest && !allProfiles.hasCompletePages);
+}
+
+function identityFailed(
+  profiles: { loading: boolean; error?: unknown; data?: unknown },
+  shares: { loading: boolean; error?: unknown; data?: unknown },
+  allProfiles: { failedRest: boolean; hasCompletePages: boolean },
+): boolean {
+  return !isIdentityComplete(profiles, shares) || (allProfiles.failedRest && !allProfiles.hasCompletePages);
+}
+
+function joinNoticeFlags(
+  joins: { loading: boolean; error?: unknown; data?: unknown },
+  allJoins: { loadingRest: boolean; failedRest: boolean },
+): { loading: boolean; failed: boolean } {
+  return {
+    loading: joins.loading || allJoins.loadingRest,
+    failed: (Boolean(joins.error) && !joins.data) || allJoins.failedRest,
+  };
 }
 
 export const ShowSellOpportunitiesPage: React.FC = () => {
   const { unitCampaignId = '' } = useParams();
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, {});
+  const allProfiles = useCompleteMyProfiles(profiles.data);
   const shares = useQuery<GqlListMySharesSummaryQuery>(LIST_MY_SHARES_SUMMARY, {});
   const options = useMemo(
-    () => readableProfiles(profiles.data?.listMyProfiles.profiles ?? [], shares.data?.listMyShares ?? []),
-    [profiles.data, shares.data],
+    () => readableProfiles(allProfiles.profiles, shares.data?.listMyShares ?? []),
+    [allProfiles.profiles, shares.data],
   );
-  if (!isIdentitySettled(profiles, shares)) return <LoadingState />;
-  if (!isIdentityComplete(profiles, shares))
+  if (identityPending(profiles, shares, allProfiles)) return <LoadingState />;
+  if (identityFailed(profiles, shares, allProfiles))
     return <ErrorAlert message="Your Scout profiles could not be read, so signups cannot be shown yet." />;
-  return <ScoutWorkspace options={options} unitCampaignId={unitCampaignId} profiles={profiles} shares={shares} />;
+  return (
+    <>
+      {allProfiles.failedRest && (
+        <ErrorAlert
+          sx={{ mb: 2 }}
+          message="Could not refresh all of your Scout profiles, so previously loaded Scouts are shown."
+        />
+      )}
+      <ScoutWorkspace
+        options={options}
+        unitCampaignId={unitCampaignId}
+        ownProfiles={allProfiles.profiles}
+        shares={shares}
+      />
+    </>
+  );
 };
 
 const ScoutWorkspace: React.FC<{
   options: readonly Profile[];
   unitCampaignId: string;
-  profiles: { data?: GqlListMyProfilesQuery };
+  ownProfiles: readonly Profile[];
   shares: { data?: GqlListMySharesSummaryQuery };
-}> = ({ options, unitCampaignId, profiles, shares }) => {
+}> = ({ options, unitCampaignId, ownProfiles, shares }) => {
   const client = useApolloClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const profileId = chosenOf(options, searchParams.get('profile'));
@@ -184,7 +233,7 @@ const ScoutWorkspace: React.FC<{
   const [signupScout, { loading: signingUp }] = useMutation(SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT);
   const [cancelSignup] = useMutation(CANCEL_SHOW_AND_SELL_SIGNUP);
 
-  const profileCanWrite = canWrite(profiles.data, shares.data, profileId);
+  const profileCanWrite = canWrite(ownProfiles, shares.data, profileId);
   const canSignup = scoutCampaignId !== null && profileCanWrite;
 
   const refreshOpportunities = () => allOpportunities.refresh(() => opportunities.refetch());
@@ -265,8 +314,7 @@ const ScoutWorkspace: React.FC<{
         </Button>
       </Box>
       <ScoutJoinsNotice
-        failed={allJoins.failedRest}
-        loading={allJoins.loadingRest}
+        {...joinNoticeFlags(joins, allJoins)}
         scoutCampaignId={scoutCampaignId}
         profileId={profileId}
       />
@@ -472,7 +520,7 @@ const OpportunityCard: React.FC<{
               event={shown}
               signup={view ? signupForSlot(view.mySignups, slot.slotId) : undefined}
               actionsKnown={view !== null}
-              collisions={collidingCommitments(slot, otherActivePlaces(commitments, slot.slotId))}
+              collisions={collidingCommitments(slot, otherActivePlaces(commitments, event.showAndSellId, slot.slotId))}
               canWrite={canWrite}
               canSignup={canSignup}
               signingUp={signingUp}
@@ -792,16 +840,16 @@ const CommitmentRow: React.FC<{
 );
 
 function canWrite(
-  profileData: GqlListMyProfilesQuery | undefined,
+  ownProfiles: readonly Profile[],
   shareData: GqlListMySharesSummaryQuery | undefined,
   profileId: string,
 ): boolean {
   if (profileId === '') return false;
-  return ownsProfile(profileData, profileId) || hasWriteShare(shareData, profileId);
+  return ownsProfile(ownProfiles, profileId) || hasWriteShare(shareData, profileId);
 }
 
-function ownsProfile(profileData: GqlListMyProfilesQuery | undefined, profileId: string): boolean {
-  return (profileData?.listMyProfiles.profiles ?? []).some((profile) => profile.profileId === profileId);
+function ownsProfile(ownProfiles: readonly Profile[], profileId: string): boolean {
+  return ownProfiles.some((profile) => profile.profileId === profileId);
 }
 
 function hasWriteShare(shareData: GqlListMySharesSummaryQuery | undefined, profileId: string): boolean {

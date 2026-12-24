@@ -26,11 +26,14 @@ import {
   LIST_MY_PROFILES,
   LIST_MY_SHARES,
 } from '../lib/graphql';
+import { ConnectionRestNotice } from '../components/ConnectionRestNotice';
 import { JoinProfilePicker } from '../components/JoinProfilePicker';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
+import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
 import { DateRangeSection, ManualCampaignFields } from '../components/CampaignFormSections';
 import type { CatalogOption } from '../components/CatalogSection';
+import { useCompleteMyProfiles, type CompleteMyProfilesResult } from '../hooks/useCompleteMyProfiles';
 import { useCreateCampaignValidation } from '../hooks/useCreateCampaignValidation';
 import { buildManualCampaignFields, type CreateCampaignInput } from '../hooks/useCreateCampaignSubmit';
 import { dateToISO } from '../lib/date-utils';
@@ -106,10 +109,6 @@ function readPreview(data: GqlGetUnitCampaignJoinInfoQuery | undefined): JoinPre
   return data?.unitCampaignJoinInfo ?? null;
 }
 
-function readProfiles(data: GqlListMyProfilesQuery | undefined): ScoutProfile[] {
-  return data?.listMyProfiles.profiles ?? [];
-}
-
 function readLookupError(error: unknown): string | null {
   if (!error) return null;
   return (error as Error).message || 'That code does not match an open campaign.';
@@ -127,6 +126,7 @@ export const UnitCampaignJoinPage: React.FC = () => {
   // afterwards must not re-point the preview at whatever the new text names.
   const [lookupJoinInfo, lookup] = useLazyQuery<GqlGetUnitCampaignJoinInfoQuery>(GET_UNIT_CAMPAIGN_JOIN_INFO);
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, { variables: { limit: 100 } });
+  const allProfiles = useCompleteMyProfiles(profiles.data);
   // A profile shared with WRITE joins on the holder's behalf, so the picker's list is
   // both sources; a failed shares read simply leaves the owned profiles.
   const shares = useQuery<GqlListMySharesQuery>(LIST_MY_SHARES);
@@ -163,16 +163,90 @@ export const UnitCampaignJoinPage: React.FC = () => {
 
       <JoinPreviewCard preview={preview} />
       {preview && (
-        <JoinProfileCard
+        <JoinProfileSection
           preview={preview}
           joined={joined}
-          profiles={joinableProfiles(readProfiles(profiles.data), shares.data?.listMyShares)}
+          profilesQuery={profiles}
+          allProfiles={allProfiles}
+          shares={shares.data?.listMyShares}
           joinCode={lookedUpCode}
           onJoined={setJoined}
-          onProfileUsed={() => Promise.all([profiles.refetch(), shares.refetch()])}
+          onProfileUsed={() => Promise.all([allProfiles.refresh(profiles.refetch), shares.refetch()])}
         />
       )}
       <JoinedNoticeAlert notice={joined} />
+    </>
+  );
+};
+
+function isWaitingForInitialProfiles(
+  profilesQuery: { loading: boolean; data?: unknown },
+  allProfiles: Pick<CompleteMyProfilesResult, 'loadingRest' | 'hasCompletePages'>,
+): boolean {
+  return (profilesQuery.loading && !profilesQuery.data) || (allProfiles.loadingRest && !allProfiles.hasCompletePages);
+}
+
+const ProfileLoadAlerts: React.FC<{
+  firstPageFailed: boolean;
+  restFailed: boolean;
+  restLoading: boolean;
+}> = ({ firstPageFailed, restFailed, restLoading }) => (
+  <>
+    {firstPageFailed && (
+      <ErrorAlert
+        sx={{ mb: 2 }}
+        message="Your Scout profiles could not be read, so some Scouts may not appear here."
+      />
+    )}
+    {restFailed && (
+      <ErrorAlert
+        sx={{ mb: 2 }}
+        message="Could not load all of your Scout profiles, so some Scouts may not appear here."
+      />
+    )}
+    {restLoading && <ConnectionRestNotice loading failed={false} />}
+  </>
+);
+
+function shouldShowProfileCard(firstPageFailed: boolean, profileCount: number): boolean {
+  return !firstPageFailed || profileCount > 0;
+}
+
+const JoinProfileSection: React.FC<{
+  preview: JoinPreview;
+  joined: JoinedNotice | null;
+  profilesQuery: { loading: boolean; error?: unknown; data?: unknown };
+  allProfiles: CompleteMyProfilesResult;
+  shares: GqlListMySharesQuery['listMyShares'] | undefined;
+  joinCode: string;
+  onJoined: (notice: JoinedNotice) => void;
+  onProfileUsed: () => Promise<unknown>;
+}> = ({ preview, joined, profilesQuery, allProfiles, shares, joinCode, onJoined, onProfileUsed }) => {
+  const waiting = isWaitingForInitialProfiles(profilesQuery, allProfiles);
+  const [hasMountedCard, setHasMountedCard] = useState(false);
+  useEffect(() => {
+    if (!waiting) setHasMountedCard(true);
+  }, [waiting]);
+  if (waiting && !hasMountedCard) return <LoadingState minHeight="120px" />;
+  const firstPageFailed = Boolean(profilesQuery.error) && !profilesQuery.data;
+  const profiles = joinableProfiles(allProfiles.profiles, shares);
+  return (
+    <>
+      <ProfileLoadAlerts
+        firstPageFailed={firstPageFailed}
+        restFailed={allProfiles.failedRest}
+        restLoading={allProfiles.loadingRest}
+      />
+      {shouldShowProfileCard(firstPageFailed, profiles.length) && (
+        <JoinProfileCard
+          preview={preview}
+          joined={joined}
+          profiles={profiles}
+          joinCode={joinCode}
+          onJoined={onJoined}
+          onProfileUsed={onProfileUsed}
+        />
+      )}
     </>
   );
 };
