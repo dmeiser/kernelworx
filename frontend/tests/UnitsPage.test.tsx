@@ -149,8 +149,11 @@ describe('UnitsPage', () => {
     expect(await screen.findByTestId('unit-name-UNIT#pack-3149')).toHaveTextContent('Pack 3149 (Springfield, IL)');
     expect(screen.getByTestId('unit-name-UNIT#crew-529')).toHaveTextContent('Adventure Crew');
     expect(screen.getByTestId('unit-summary-UNIT#pack-3149')).toHaveTextContent(
-      'Pack 3149 · Springfield, IL · 2 admins',
+      'Pack 3149 · Springfield, IL · 2 Unit Admins',
     );
+    expect(
+      screen.getByText('A Unit Admin can invite you. Paste the 16-character code to become a Unit Admin of that Unit.'),
+    ).toBeInTheDocument();
   });
 
   it('opens the Unit workspace from the list', async () => {
@@ -296,10 +299,12 @@ describe('UnitsPage', () => {
     expect(screen.getByTestId('unit-city')).toBeInTheDocument();
   });
 
-  it('counts a sole admin in the singular', async () => {
+  it('counts a sole Unit Admin in the singular', async () => {
     renderPage([listMock({ ...unitsResult, myUnits: { ...unitsResult.myUnits, items: [unitFixture({ adminCount: 1 })] } })]);
 
-    expect((await screen.findByTestId('unit-summary-UNIT#pack-3149')).textContent).toContain('1 admin');
+    const summary = (await screen.findByTestId('unit-summary-UNIT#pack-3149')).textContent ?? '';
+    expect(summary).toContain('1 Unit Admin');
+    expect(summary).not.toContain('1 Unit Admins');
   });
 
   it('states a refused invite redemption that carries no reason', async () => {

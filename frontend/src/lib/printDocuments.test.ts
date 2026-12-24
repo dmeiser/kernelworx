@@ -173,7 +173,12 @@ describe('We Owe indicator, payment names, and the Other area (PRINT-01)', () =>
   });
 
   it('says the paper sheet is not a sale (PRINT-04)', () => {
-    expect(parse(salesSheet()).body.textContent).toContain('The paper sheet is not a sale by itself.');
+    const text = parse(salesSheet()).body.textContent ?? '';
+    expect(text).toContain('The paper sheet is not a sale by itself.');
+    expect(text).toContain('Entered by a Unit Admin');
+    expect(text).toContain('Unit Admin who took this sheet:');
+    expect(text).not.toContain('Entered by a Kernel');
+    expect(text).not.toContain('Kernel who took this sheet:');
   });
 });
 
@@ -574,14 +579,16 @@ describe('the payment/help sheet (PRINT-02)', () => {
   it('carries the Other/split explanation and the printed-time warning about stale codes', () => {
     const text = parse(buildPaymentHelpHtml(EVENT, METHODS, { generatedAt: GENERATED })).body.textContent ?? '';
     expect(text).toContain(SPLIT_PAYMENT_TOOLTIP);
-    expect(text).toContain('a Kernel records it under Other');
+    expect(text).toContain('a Unit Admin records it under Other');
+    expect(text).not.toContain('a Kernel records it under Other');
     expect(text).toContain('A code that no longer scans means the Unit changed it afterwards.');
     expect(text).toContain('2026-11-13T21:04:00.000Z');
   });
 
   it('still prints a way to pay when the Unit lists no methods', () => {
     const text = parse(buildPaymentHelpHtml(EVENT, [], { generatedAt: GENERATED })).body.textContent ?? '';
-    expect(text).toContain('This Unit has no payment methods listed.');
+    expect(text).toContain('This Unit has no payment methods listed. Pay by cash or check and ask a Unit Admin.');
+    expect(text).not.toContain('ask a Kernel');
   });
 });
 

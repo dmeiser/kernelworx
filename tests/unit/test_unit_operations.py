@@ -413,7 +413,8 @@ def test_revoking_the_final_grant_conflicts(units_table: Any) -> None:
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
 
     denied = _revoke(units_table, AVERY, PACK_ID, AVERY, 1)
-    assert_is_error(denied, ErrorCode.CONFLICT)
+    error = assert_is_error(denied, ErrorCode.CONFLICT)
+    assert error["message"] == "This is the last Unit Admin; grant another Unit Admin before revoking one."
     rows = _rows(units_table)
     assert (f"UNIT#{PACK_ID}", f"GRANT#{AVERY}") in {(row["pk"], row["sk"]) for row in rows}
     assert [row for row in rows if row["sk"] == "METADATA"][0]["adminCount"] == 1

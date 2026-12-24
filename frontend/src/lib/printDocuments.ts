@@ -204,8 +204,8 @@ function totalsTable(products: readonly PrintCatalogProduct[]): string {
 }
 
 function entryFooter(): string {
-  return `<h2>Entered by a Kernel</h2>
-<p class="note">Kernel who took this sheet: <span class="box" aria-hidden="true"></span></p>
+  return `<h2>Entered by a Unit Admin</h2>
+<p class="note">Unit Admin who took this sheet: <span class="box" aria-hidden="true"></span></p>
 <div class="rules"></div>
 <p class="note">Date entered:</p>
 <div class="rules"></div>
@@ -252,7 +252,7 @@ export function buildPaymentHelpHtml(
     .join('');
   const list =
     methods.length === 0
-      ? '<p class="note">This Unit has no payment methods listed. Pay by cash or check and ask a Kernel.</p>'
+      ? '<p class="note">This Unit has no payment methods listed. Pay by cash or check and ask a Unit Admin.</p>'
       : `<ul class="methods">${items}</ul>`;
   return `${documentHead(`Payment help — ${event.locationName}`)}
 <body>
@@ -261,7 +261,7 @@ ${identification(event, generatedAt)}
 <h2>Ways to pay at this event</h2>
 ${list}
 <h2>Other and split payments</h2>
-<p class="note">If a payment is not one of the names above, a Kernel records it under Other and writes in what it was.</p>
+<p class="note">If a payment is not one of the names above, a Unit Admin records it under Other and writes in what it was.</p>
 <p class="note">${escapeHtml(SPLIT_PAYMENT_TOOLTIP)}</p>
 <p class="note">The QR codes on this page are the ones this Unit had when the page was printed. A code that no longer scans means the Unit changed it afterwards.</p>
 </body>

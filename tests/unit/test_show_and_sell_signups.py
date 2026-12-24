@@ -851,7 +851,8 @@ def test_a_scout_cannot_release_a_place_after_the_event_started(world: Dict[str,
     _seed_commitment(world["unit_campaigns"], "SSE#running")
     _seed_guard(world["unit_campaigns"])
     message = _refusal(_cancel("Taylor", event_id="SSE#running"), "CONFLICT")
-    assert "only its Kernel" in message
+    assert "only a Unit Admin" in message
+    assert "Kernel" not in message
     assert _stored_signup(world["show_and_sells"], "SSE#running")[ssm.STATUS_ATTRIBUTE] == ssm.SIGNUP_ACTIVE
     assert _guard_version(world["unit_campaigns"]) == 3, "a refusal moved nothing"
 
