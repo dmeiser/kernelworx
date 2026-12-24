@@ -639,7 +639,7 @@ def test_tracing_disables_unmasked_screencast_screenshots() -> None:
     for path in (
         E2E_DIR / "test_smoke_show_sell.py",
         E2E_DIR / "test_smoke_show_sell_inventory.py",
-        E2E_DIR / "show_sell_journey.py",
+        E2E_DIR / "show_sell_journey_walk.py",
     ):
         tree = _tree(path)
         calls = [

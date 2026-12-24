@@ -602,7 +602,7 @@ for the two finalization ids the run retains, and
 `notes(("sale-locked-note", "slot-locked-note", ...))` for a refusal the UI states
 in words.
 
-The walk itself is `show_sell_journey.py`. It is a lane, not a pytest spec, so it
+The walk itself is `show_sell_journey.py`, a thin facade over `show_sell_journey_walk.py` (the `Sessions`/`Journey` engine) and `show_sell_journey_core.py` (the shared constants, report schema and evidence helpers). It is a lane, not a pytest spec, so it
 is run as a module —
 
 ```
