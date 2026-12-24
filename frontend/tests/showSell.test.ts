@@ -590,6 +590,15 @@ describe('failure copy', () => {
     expect(describeShowAndSellFailure(coded('INVALID_INPUT', ''), 'fallback')).toContain('refused what was entered');
     expect(describeShowAndSellFailure(coded('SOMETHING_NEW'), 'fallback')).toBe('server said');
     expect(describeShowAndSellFailure(new Error('plain'), 'fallback')).toBe('plain');
+    expect(
+      describeShowAndSellFailure(
+        {
+          message: 'Response not successful',
+          errors: [{ message: 'nested graphql message', extensions: { errorCode: 'SOMETHING_NEW' } }],
+        },
+        'fallback',
+      ),
+    ).toBe('nested graphql message');
     expect(describeShowAndSellFailure(undefined, 'fallback')).toBe('fallback');
   });
 
@@ -608,6 +617,15 @@ describe('failure copy', () => {
       extensions: { errorCode: 'CONFLICT' },
     });
     expect(isSignupConflictError(overlap)).toBe(true);
+    const apolloOverlap = {
+      errors: [{ message: 'This slot overlaps a place this Scout already holds', extensions: { errorCode: 'CONFLICT' } }],
+    };
+    expect(isSignupConflictError(apolloOverlap)).toBe(true);
+    const apolloDiffWrapper = {
+      message: 'Response not successful',
+      errors: [{ message: 'This slot overlaps a place this Scout already holds', extensions: { errorCode: 'CONFLICT' } }],
+    };
+    expect(isSignupConflictError(apolloDiffWrapper)).toBe(true);
     const stale = new GraphQLError('expectedVersion 4 does not match 7', { extensions: { errorCode: 'CONFLICT' } });
     expect(isSignupConflictError(stale)).toBe(false);
     expect(isSignupConflictError(undefined)).toBe(false);

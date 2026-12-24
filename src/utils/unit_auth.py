@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from boto3.dynamodb.conditions import Key
 
@@ -27,11 +27,12 @@ def is_unit_admin(account_id: str, unit_id: str) -> bool:
     return read_grant(unit_id, account_id) is not None
 
 
-def require_unit_admin(account_id: Optional[str], unit_id: str) -> Dict[str, Any]:
+def require_unit_admin_with_unit(account_id: Optional[str], unit_id: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     if not account_id:
         logger.warning("Unit authorization denied", reason="missing_account", unit_id=unit_id)
         raise AppError(ErrorCode.UNAUTHORIZED, "A signed-in account is required")
-    if read_unit(unit_id) is None:
+    unit = read_unit(unit_id)
+    if unit is None:
         logger.warning(
             "Unit authorization denied",
             reason="unit_not_found",
@@ -48,6 +49,11 @@ def require_unit_admin(account_id: Optional[str], unit_id: str) -> Dict[str, Any
             unit_id=unit_id,
         )
         raise AppError(ErrorCode.NOT_FOUND, _NOT_FOUND)
+    return unit, grant
+
+
+def require_unit_admin(account_id: Optional[str], unit_id: str) -> Dict[str, Any]:
+    _, grant = require_unit_admin_with_unit(account_id, unit_id)
     return grant
 
 

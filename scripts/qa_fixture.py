@@ -14,6 +14,7 @@ import tempfile
 from typing import Any, Callable, Iterable, TextIO
 
 import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 
 REGION = "us-east-1"
 POOL = "us-east-1_sDiuCOarb"
@@ -216,7 +217,7 @@ def sign_in_proof(c: Any, values: dict[str, str], out: TextIO) -> bool:
                 AuthFlow="USER_PASSWORD_AUTH",
                 AuthParameters={"USERNAME": admin, "PASSWORD": pw},
             )
-        except Exception:  # noqa: BLE001 - flow not enabled on this client; try the next
+        except BotoCoreError, ClientError:
             continue
         result = r.get("AuthenticationResult")
         if not result:
@@ -798,7 +799,7 @@ def apply_down(
                 f"kept as residue ({CATALOGS_TABLE} denied {action}; catalog claim not released)",
                 file=out,
             )
-        except Exception as exc:  # noqa: BLE001 - report and keep sweeping; never abort mid-table
+        except (BotoCoreError, ClientError, ValueError) as exc:
             row_failures += 1
             print(f"  FAILED row   {label:<14} {key}  {type(exc).__name__}", file=out)
     if row_failures:
@@ -813,17 +814,17 @@ def apply_down(
     for mail in present:
         try:
             c.admin_user_global_sign_out(UserPoolId=POOL, Username=mail)
-        except Exception:  # noqa: BLE001 - never signed in
+        except BotoCoreError, ClientError:
             pass
         try:
             if mail in mem:
                 c.admin_remove_user_from_group(UserPoolId=POOL, Username=mail, GroupName=GROUP)
-        except Exception:  # noqa: BLE001 - the user delete does not depend on the group edge
+        except BotoCoreError, ClientError:
             pass
         try:
             c.admin_delete_user(UserPoolId=POOL, Username=mail)
             print(f"  deleted user {mail}", file=out)
-        except Exception as exc:  # noqa: BLE001 - report the survivor instead of losing the rest
+        except (BotoCoreError, ClientError) as exc:
             user_failures += 1
             print(f"  FAILED user  {mail}  {type(exc).__name__}", file=out)
     _remove_secrets(secrets_file, out)
@@ -1010,7 +1011,7 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
     for label, (table, _key_names, _owner_attr) in SWEEP_TABLES.items():
         try:
             found = _scan_lane_rows(d, label, table, tokens, wanted)
-        except Exception as exc:  # noqa: BLE001 - a denied scan is reported, never treated as empty
+        except (BotoCoreError, ClientError) as exc:
             blocked.append(_blocked_line(table, exc))
             denied.append(f"{table}: {_denied_action(exc)}")
             continue
@@ -1093,7 +1094,7 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
                 f"kept as residue ({CATALOGS_TABLE} denied {action}; catalog claim not released)",
                 file=out,
             )
-        except Exception as exc:  # noqa: BLE001 - report each row, keep sweeping the rest
+        except (BotoCoreError, ClientError, ValueError) as exc:
             failures += 1
             if label == "unit-campaigns" and key_doc.get("pk", "").startswith("PROFILE#"):
                 failed_profile_pks.add(key_doc["pk"])
@@ -1104,7 +1105,7 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
             continue
         try:
             still = _scan_lane_rows(d, label, table, tokens, wanted)
-        except Exception as exc:  # noqa: BLE001 - the read-back failing is itself a finding
+        except (BotoCoreError, ClientError) as exc:
             failures += 1
             print(f"  FAILED scan  {table}  {type(exc).__name__}", file=out)
             continue

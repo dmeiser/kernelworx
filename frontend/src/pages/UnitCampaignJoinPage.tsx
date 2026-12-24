@@ -1,17 +1,3 @@
-/**
- * The Scout-side join screen (Show & Sell §1.6.3).
- *
- * A join code is the only credential a participant needs, and it buys exactly the
- * preview the server projects: Unit name, campaign name and year, catalog name, and
- * whether the campaign is open. Nothing about the roster, the inventory, or another
- * Scout appears here because nothing about them is answerable to a code.
- *
- * Joining is an act of the Scout, not an appointment by a Unit Admin: the profile is
- * chosen from the caller's own Scout profiles and the server re-checks Owner or WRITE
- * on it. A code that is unknown, expired, or points at a closed campaign answers
- * identically, so this screen cannot be walked to enumerate Units.
- */
-
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useApolloClient, useLazyQuery, useMutation, useQuery } from '@apollo/client/react';
@@ -26,11 +12,14 @@ import {
   LIST_MY_PROFILES,
   LIST_MY_SHARES,
 } from '../lib/graphql';
+import { ConnectionRestNotice } from '../components/ConnectionRestNotice';
 import { JoinProfilePicker } from '../components/JoinProfilePicker';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
+import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
 import { DateRangeSection, ManualCampaignFields } from '../components/CampaignFormSections';
 import type { CatalogOption } from '../components/CatalogSection';
+import { useCompleteMyProfiles, type CompleteMyProfilesResult } from '../hooks/useCompleteMyProfiles';
 import { useCreateCampaignValidation } from '../hooks/useCreateCampaignValidation';
 import { buildManualCampaignFields, type CreateCampaignInput } from '../hooks/useCreateCampaignSubmit';
 import { dateToISO } from '../lib/date-utils';
@@ -106,10 +95,6 @@ function readPreview(data: GqlGetUnitCampaignJoinInfoQuery | undefined): JoinPre
   return data?.unitCampaignJoinInfo ?? null;
 }
 
-function readProfiles(data: GqlListMyProfilesQuery | undefined): ScoutProfile[] {
-  return data?.listMyProfiles.profiles ?? [];
-}
-
 function readLookupError(error: unknown): string | null {
   if (!error) return null;
   return (error as Error).message || 'That code does not match an open campaign.';
@@ -121,12 +106,9 @@ export const UnitCampaignJoinPage: React.FC = () => {
   const [localMessage, setLocalMessage] = useState<string | null>(null);
   const [joined, setJoined] = useState<JoinedNotice | null>(null);
 
-  // Apollo v4 answers a lazy query through its result object rather than through
-  // completion callbacks, so the preview and the server's refusal are read from that
-  // result. The code that was looked up is held separately: editing the field
-  // afterwards must not re-point the preview at whatever the new text names.
   const [lookupJoinInfo, lookup] = useLazyQuery<GqlGetUnitCampaignJoinInfoQuery>(GET_UNIT_CAMPAIGN_JOIN_INFO);
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, { variables: { limit: 100 } });
+  const allProfiles = useCompleteMyProfiles(profiles.data);
   // A profile shared with WRITE joins on the holder's behalf, so the picker's list is
   // both sources; a failed shares read simply leaves the owned profiles.
   const shares = useQuery<GqlListMySharesQuery>(LIST_MY_SHARES);
@@ -163,16 +145,90 @@ export const UnitCampaignJoinPage: React.FC = () => {
 
       <JoinPreviewCard preview={preview} />
       {preview && (
-        <JoinProfileCard
+        <JoinProfileSection
           preview={preview}
           joined={joined}
-          profiles={joinableProfiles(readProfiles(profiles.data), shares.data?.listMyShares)}
+          profilesQuery={profiles}
+          allProfiles={allProfiles}
+          shares={shares.data?.listMyShares}
           joinCode={lookedUpCode}
           onJoined={setJoined}
-          onProfileUsed={() => Promise.all([profiles.refetch(), shares.refetch()])}
+          onProfileUsed={() => Promise.all([allProfiles.refresh(profiles.refetch), shares.refetch()])}
         />
       )}
       <JoinedNoticeAlert notice={joined} />
+    </>
+  );
+};
+
+function isWaitingForInitialProfiles(
+  profilesQuery: { loading: boolean; data?: unknown },
+  allProfiles: Pick<CompleteMyProfilesResult, 'loadingRest' | 'hasCompletePages'>,
+): boolean {
+  return (profilesQuery.loading && !profilesQuery.data) || (allProfiles.loadingRest && !allProfiles.hasCompletePages);
+}
+
+const ProfileLoadAlerts: React.FC<{
+  firstPageFailed: boolean;
+  restFailed: boolean;
+  restLoading: boolean;
+}> = ({ firstPageFailed, restFailed, restLoading }) => (
+  <>
+    {firstPageFailed && (
+      <ErrorAlert
+        sx={{ mb: 2 }}
+        message="Your Scout profiles could not be read, so some Scouts may not appear here."
+      />
+    )}
+    {restFailed && (
+      <ErrorAlert
+        sx={{ mb: 2 }}
+        message="Could not load all of your Scout profiles, so some Scouts may not appear here."
+      />
+    )}
+    {restLoading && <ConnectionRestNotice loading failed={false} />}
+  </>
+);
+
+function shouldShowProfileCard(firstPageFailed: boolean, profileCount: number): boolean {
+  return !firstPageFailed || profileCount > 0;
+}
+
+const JoinProfileSection: React.FC<{
+  preview: JoinPreview;
+  joined: JoinedNotice | null;
+  profilesQuery: { loading: boolean; error?: unknown; data?: unknown };
+  allProfiles: CompleteMyProfilesResult;
+  shares: GqlListMySharesQuery['listMyShares'] | undefined;
+  joinCode: string;
+  onJoined: (notice: JoinedNotice) => void;
+  onProfileUsed: () => Promise<unknown>;
+}> = ({ preview, joined, profilesQuery, allProfiles, shares, joinCode, onJoined, onProfileUsed }) => {
+  const waiting = isWaitingForInitialProfiles(profilesQuery, allProfiles);
+  const [hasMountedCard, setHasMountedCard] = useState(false);
+  useEffect(() => {
+    if (!waiting) setHasMountedCard(true);
+  }, [waiting]);
+  if (waiting && !hasMountedCard) return <LoadingState minHeight="120px" />;
+  const firstPageFailed = Boolean(profilesQuery.error) && !profilesQuery.data;
+  const profiles = joinableProfiles(allProfiles.profiles, shares);
+  return (
+    <>
+      <ProfileLoadAlerts
+        firstPageFailed={firstPageFailed}
+        restFailed={allProfiles.failedRest}
+        restLoading={allProfiles.loadingRest}
+      />
+      {shouldShowProfileCard(firstPageFailed, profiles.length) && (
+        <JoinProfileCard
+          preview={preview}
+          joined={joined}
+          profiles={profiles}
+          joinCode={joinCode}
+          onJoined={onJoined}
+          onProfileUsed={onProfileUsed}
+        />
+      )}
     </>
   );
 };
@@ -204,11 +260,6 @@ const JoinLookupCard: React.FC<{
   </Card>
 );
 
-/**
- * A message typed by the caller and a refusal from the server are different facts;
- * only one is shown, because "enter the code" above "that code is not known" reads
- * as though both happened.
- */
 const JoinLookupMessages: React.FC<{ localMessage: string | null; serverError: string | null }> = ({
   localMessage,
   serverError,
@@ -235,11 +286,6 @@ const JoinPreviewCard: React.FC<{ preview: JoinPreview | null }> = ({ preview })
   );
 };
 
-/**
- * Joining is a mutation of the Scout's own campaign, so it is issued here rather
- * than in the page: the page keeps the preview, and this card keeps the profile
- * choice and whatever the server said about the attempt.
- */
 type JoinContext = NonNullable<GqlGetUnitCampaignJoinContextQuery['unitCampaignJoinContext']>;
 
 function useJoinContextDraft(
@@ -345,9 +391,6 @@ const JoinProfileCard: React.FC<{
     onProfileUsed,
   });
 
-  // The card exists only once a code has resolved to an open campaign, and only
-  // until the join lands; both are stated before the write so the write can assume
-  // the campaign it is naming.
   if (joined) return null;
 
   return (
@@ -1058,13 +1101,9 @@ function useCreateAndJoin({
   onProfileUsed: () => Promise<unknown>;
 }) {
   const [error, setError] = useState<string | null>(null);
-  // A campaign created by this card before its join failed is remembered per
-  // profile, so a retry joins that campaign even if the profile refetch has not
-  // landed yet rather than creating a duplicate.
+  // Remember a created campaign per profile so retrying a failed join reuses it before refetch lands.
   const [createdByProfile, setCreatedByProfile] = useState<Record<string, string>>({});
-  // One WriteIntent per profile, so a retry after a lost response replays the
-  // original write even if the user switched to another profile in between,
-  // while an edited draft for that profile mints a fresh key.
+  // One WriteIntent per profile so switching profiles mid-retry still replays the original write.
   const createIntents = useRef(new Map<string, ReturnType<typeof createWriteIntent>>());
   const joinKeysByBody = useRef(new Map<string, string>());
   const [joinCampaign, { loading: joining }] = useMutation<GqlJoinUnitCampaignMutation>(JOIN_UNIT_CAMPAIGN, {
@@ -1279,7 +1318,6 @@ const JoinedNoticeLinks: React.FC<{ notice: JoinedNotice }> = ({ notice }) => {
   );
 };
 
-/** ACTIVE is the state a fresh join lands in; anything else is named as it is. */
 function joinedMessage(notice: JoinedNotice): string {
   if (notice.status === 'ACTIVE') return `Joined ${notice.campaignName}. Your Unit admin can now add you to events.`;
   return `Your membership in ${notice.campaignName} is ${rosterStateLabel(notice.status).toLowerCase()}.`;

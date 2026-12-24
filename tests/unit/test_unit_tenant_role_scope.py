@@ -212,7 +212,7 @@ def _pairs_for(operation: str, params: Dict[str, Any]) -> List[Tuple[str, str]]:
 def assert_within_role_scope(recorder: DynamoDbCallRecorder | List[Tuple[str, str]]) -> None:
     calls = getattr(recorder, "calls", recorder)
     assert calls, "expected the handler to issue DynamoDB calls"
-    assert len(FIELD_TO_POLICY) == 83
+    assert len(FIELD_TO_POLICY) == 84
     by_policy = recorder.calls_by_policy if isinstance(recorder, DynamoDbCallRecorder) else {_ACTIVE_POLICY: calls}
     for policy_name, policy_calls in by_policy.items():
         grants = role_grants(policy_name)

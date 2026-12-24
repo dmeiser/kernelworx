@@ -126,7 +126,7 @@ def sign_in(email: str, password: str, app_client_id: str, pool_region: str) -> 
         "ClientId": app_client_id,
         "AuthParameters": {"USERNAME": email, "PASSWORD": password},
     }
-    request = urllib.request.Request(  # noqa: S310 - the host is the fixed Cognito endpoint
+    request = urllib.request.Request(  # the host is the fixed Cognito endpoint
         endpoint,
         data=json.dumps(payload).encode("utf-8"),
         headers={
@@ -136,7 +136,7 @@ def sign_in(email: str, password: str, app_client_id: str, pool_region: str) -> 
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
+        with urllib.request.urlopen(request, timeout=30) as response:
             body = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = _cognito_error(exc.read())
@@ -170,14 +170,14 @@ def error_summaries(payload: dict[str, Any]) -> list[dict[str, str]]:
 
 def gql_raw(token: str, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
     body = {"query": query, "variables": variables or {}}
-    request = urllib.request.Request(  # noqa: S310 - same-origin GraphQL over the deployed app
+    request = urllib.request.Request(  # same-origin GraphQL over the deployed app
         f"{base_url()}/graphql",
         data=json.dumps(body).encode("utf-8"),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+        with urllib.request.urlopen(request, timeout=60) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return json.loads(exc.read().decode("utf-8") or "{}")

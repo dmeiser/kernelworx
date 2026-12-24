@@ -448,6 +448,37 @@ describe('loadReportDataset survives a transient page and stops on a refusal', (
     expect(failure.message).toContain('connection closed');
   });
 
+  it('extracts the nested Apollo v4 GraphQL message instead of the wrapper or object tag', async () => {
+    const withoutTopLevel = await failureOf(() =>
+      loadReportDataset(
+        async () => {
+          throw {
+            errors: [{ message: 'Catalog read rejected', extensions: { code: 'FORBIDDEN' } }],
+          };
+        },
+        { retry: { attempts: 1 } },
+      ),
+    );
+
+    expect(withoutTopLevel.failure).toBe('failed-page');
+    expect(withoutTopLevel.message).toContain('Catalog read rejected');
+
+    const withDifferentWrapper = await failureOf(() =>
+      loadReportDataset(
+        async () => {
+          throw {
+            message: 'Response not successful',
+            errors: [{ message: 'Rate limited upstream', extensions: { code: 'INTERNAL_ERROR' } }],
+          };
+        },
+        { retry: { attempts: 1 } },
+      ),
+    );
+
+    expect(withDifferentWrapper.failure).toBe('failed-page');
+    expect(withDifferentWrapper.message).toContain('Rate limited upstream');
+  });
+
   it('honours a retry policy that allows more attempts', async () => {
     let calls = 0;
     const fetch: ReportPageFetcher<Row> = async () => {

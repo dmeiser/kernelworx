@@ -294,9 +294,7 @@ async function verifyLiveEventUnchanged(
     'showAndSell',
     signal,
   );
-  // Only the version is compared: SCHEDULED/ACTIVE/ENDED are clock-derived in the backend, so a status flip at an
-  // event boundary bumps no version and is not a data change. Stored transitions (FINALIZED/CANCELLED/REOPENED)
-  // increment the version and are caught by assertVersionMatch.
+  // Compare only version: SCHEDULED/ACTIVE/ENDED are clock-derived, whereas stored transitions bump version.
   assertVersionMatch(`event:${event.showAndSellId}`, event.version, rechecked?.version);
 }
 
@@ -365,7 +363,6 @@ const EventGate: React.FC<{ unitId: string; unitCampaignId: string; showAndSellI
       event={data?.showAndSell ?? null}
       unitId={unitId}
       unitCampaignId={unitCampaignId}
-      showAndSellId={showAndSellId}
       campaignName={campaignName}
       refetchEvent={refetchEvent}
     />
@@ -378,7 +375,6 @@ interface EventGateBodyProps {
   event: GqlShowAndSellAdminFieldsFragment | null;
   unitId: string;
   unitCampaignId: string;
-  showAndSellId: string;
   campaignName: string;
   refetchEvent: () => Promise<{ data?: GqlGetShowAndSellQuery }>;
 }
@@ -389,11 +385,10 @@ const EventGateBody: React.FC<EventGateBodyProps> = ({
   event,
   unitId,
   unitCampaignId,
-  showAndSellId,
   campaignName,
   refetchEvent,
 }) => {
-  const gate = gateStateOf(loading, error, event, unitCampaignId, showAndSellId);
+  const gate = gateStateOf(loading, error, event, unitCampaignId, campaignName);
   if (gate.kind === 'loading') return <EventLoading />;
   if (gate.kind === 'refused') return <ErrorAlert message={gate.message} />;
   return (
@@ -412,11 +407,11 @@ function gateStateOf(
   error: Error | undefined,
   event: GqlShowAndSellAdminFieldsFragment | null,
   unitCampaignId: string,
-  showAndSellId: string,
+  campaignName: string,
 ): { kind: 'loading' } | { kind: 'refused'; message: string } | { kind: 'ready'; event: GqlShowAndSellAdminFieldsFragment } {
   if (loading && event === null) return { kind: 'loading' };
   if (event === null) return { kind: 'refused', message: 'This event is not readable.' };
-  const refusal = eventRefusal(error, event, unitCampaignId, showAndSellId);
+  const refusal = eventRefusal(error, event, unitCampaignId, campaignName);
   if (refusal !== null) return { kind: 'refused', message: refusal };
   return { kind: 'ready', event };
 }
@@ -432,12 +427,12 @@ function eventRefusal(
   error: Error | undefined,
   event: GqlShowAndSellAdminFieldsFragment | null,
   unitCampaignId: string,
-  showAndSellId: string,
+  campaignName: string,
 ): string | null {
   if (error !== undefined) return `This event is not readable. ${error.message}`;
   if (event === null) return 'This event is not readable. No Show & Sell event answers that address.';
   if (event.unitCampaignId !== unitCampaignId) {
-    return `This event belongs to another campaign. Show & Sell ${showAndSellId} is held by ${event.unitCampaignId}, not ${unitCampaignId}.`;
+    return `This event belongs to another campaign. Show & Sell “${event.locationName}” does not belong to ${campaignName}.`;
   }
   return null;
 }
@@ -531,11 +526,8 @@ const ShowSellReportBody: React.FC<{
     walkKey: walkKeyOfShowSell(finalizationId, selection, showAndSellId, event.version),
     assemble,
   });
-  // A version refusal is usually the gate event snapshot going stale. In live mode, refetch the event first:
-  // if its version moved, the updated `event` prop changes walkKey and the hook re-walks cleanly on its own;
-  // only reload explicitly when the version is unchanged (row-level mismatch). A failed refetch surfaces via
-  // the gate query's error state instead of retrying against the stale snapshot. Historical reports read
-  // frozen rows, so they only need a reload.
+  // On a live version refusal, refetch the event first: a version bump changes walkKey and re-walks via the hook;
+  // reload explicitly only when the version is unchanged, and let a failed refetch surface through the gate query.
   const reloadReport = screen.reload;
   const retryReport = useCallback(
     () => retryShowSellReport(finalizationId, refetchEvent, event.version, reloadReport),

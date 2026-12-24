@@ -241,14 +241,13 @@ def _update_unit(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     runner = IdempotentMutationRunner()
 
     keys = marker(caller_id=caller_id, operation=UPDATE_UNIT_FIELD, scope=unit_id, idempotency_key=key)
-    unit_auth.require_unit_admin(caller_id, unit_id)
+    current, _ = unit_auth.require_unit_admin_with_unit(caller_id, unit_id)
     replayed = replay(
         runner, keys, fingerprint, UPDATE_UNIT_FIELD, lambda stored: unit_payload(_require_stored_unit(str(stored)))
     )
     if replayed is not None:
         return replayed
 
-    current = unit_models.load_unit_or_not_found(unit_id)
     changes = _changed_fields(payload)
     _refresh_metadata_key(current, changes)
     if "metadataKey" in changes:
@@ -305,14 +304,13 @@ def _revoke_grant(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     runner = IdempotentMutationRunner()
 
     keys = marker(caller_id=caller_id, operation=REVOKE_GRANT_FIELD, scope=unit_id, idempotency_key=key)
-    unit_auth.require_unit_admin(caller_id, unit_id)
+    unit, _ = unit_auth.require_unit_admin_with_unit(caller_id, unit_id)
     replayed = replay(
         runner, keys, fingerprint, REVOKE_GRANT_FIELD, lambda stored: unit_payload(_require_stored_unit(str(stored)))
     )
     if replayed is not None:
         return replayed
 
-    unit = unit_models.load_unit_or_not_found(unit_id)
     if unit_auth.read_grant(unit_id, target_account_id) is None:
         raise AppError(ErrorCode.NOT_FOUND, "Unit access grant not found")
     if number(unit.get("adminCount")) <= 1:

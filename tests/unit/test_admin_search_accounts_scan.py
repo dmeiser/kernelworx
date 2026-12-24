@@ -40,7 +40,7 @@ class _FakeCognito:
     def __init__(self, users: List[Dict[str, Any]]) -> None:
         self._users = users
 
-    def list_users(self, UserPoolId: str, Filter: str, Limit: int) -> Dict[str, Any]:  # noqa: N803
+    def list_users(self, UserPoolId: str, Filter: str, Limit: int) -> Dict[str, Any]:
         field, _, value = Filter.partition("=")
         field = field.strip()
         value = value.strip().strip('"')

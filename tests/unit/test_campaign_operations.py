@@ -1588,6 +1588,8 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.CONFLICT
+        assert "Pack Fall" in result["message"]
+        assert self._UNIT_CAMPAIGN_ID not in result["message"]
         self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
 
     def test_inert_membership_with_outstanding_custody_refuses_delete(
@@ -1779,6 +1781,8 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.CONFLICT
+        assert "Pack Fall" in result["message"]
+        assert self._UNIT_CAMPAIGN_ID not in result["message"]
         self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
 
     def test_legacy_unit_campaign_link_discovers_membership_when_gsi_lags(
@@ -1919,6 +1923,8 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.CONFLICT
+        assert "Storefront" in result["message"]
+        assert event_id not in result["message"]
         self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
 
     def test_unrelated_legacy_link_commitment_signup_and_work_do_not_block(
@@ -2518,6 +2524,8 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.CONFLICT
+        assert "Storefront" in result["message"]
+        assert event_id not in result["message"]
         self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
 
     def test_zero_custody_allows_inert_cleanup_and_total_refuses_delete(
@@ -2557,4 +2565,6 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.CONFLICT
+        assert "Pack Fall" in result["message"]
+        assert self._UNIT_CAMPAIGN_ID not in result["message"]
         self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)

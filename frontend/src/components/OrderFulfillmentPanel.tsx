@@ -536,18 +536,6 @@ function custodySaleInput(campaign: ScoutCampaign, orderDraft: SaleDraft) {
   };
 }
 
-/**
- * The door-to-door sale: an individual Order marked `CONSUME_SCOUT_CUSTODY`.
- *
- * It renders the same shared Order-entry form as the Scout's Order editor — full
- * customer details, product lines, structured payment methods with QR preview, and
- * notes — plus the sale's order date and custody mode note. A Unit Admin without a
- * Profile share cannot read `paymentMethodsForProfile` (FORBIDDEN), so a failed read
- * falls back to entering the method name directly while keeping the rest of the form.
- *
- * The screen adds no custody sufficiency rule of its own — the sale is valid whatever
- * the Scout is holding, and the shortfall is what the fulfillment rows below cover.
- */
 const SaleDialog: React.FC<{
   campaign: ScoutCampaign;
   products: readonly CatalogProduct[];
@@ -669,7 +657,6 @@ const SaleDialog: React.FC<{
   );
 };
 
-/** Who the sale was to, and how it was paid for: the Order cannot be written without it. */
 function saleHeaderError(formState: OrderFormState): string | null {
   if (!formState.customerName.trim()) return 'Enter the customer name.';
   if (!isValidPhoneNumber(formState.customerPhone)) return PHONE_ERROR_MESSAGE;
@@ -677,7 +664,6 @@ function saleHeaderError(formState: OrderFormState): string | null {
   return null;
 }
 
-/** The Order's own moment, and the lines it is made of. */
 function saleDraftError(formState: OrderFormState, orderDate: string, validation: ValidationResult): string | null {
   if (!orderDate.trim()) return 'Enter the order date.';
   if (Number.isNaN(new Date(`${orderDate}T00:00:00Z`).getTime())) return 'Enter the order date as YYYY-MM-DD.';

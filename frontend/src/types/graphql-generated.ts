@@ -1008,6 +1008,8 @@ export type GqlInventoryMovement = {
   __typename?: 'InventoryMovement';
   /** The account that performed the action. */
   actorAccountId: Scalars['ID']['output'];
+  /** The acting account's display name (or email fallback), read at read time; null when unreadable. */
+  actorDisplayName?: Maybe<Scalars['String']['output']>;
   /** Explanation of an allocation change; allocations stay authoritative; 0 when not applicable. */
   assignedDelta: Scalars['Int']['output'];
   /** Signed change to the separate Council-on-order balance; 0 when not applicable. */
@@ -2475,6 +2477,8 @@ export type GqlQuery = {
   unitCampaignPendingAllocations: GqlParticipantPendingAllocationConnection;
   /** A Unit Campaign's roster, including removed history. Unit Admin for the parent Unit. */
   unitCampaignRoster: GqlUnitCampaignMembershipConnection;
+  /** The Unit Campaign's display name for a caller with Unit Admin on its Unit, or Profile READ access to `profileId` that is linked to this Unit Campaign (membership, custody, or an eligible Scout); NOT_FOUND otherwise. */
+  unitCampaignScopeName: Scalars['String']['output'];
   /** A Unit's campaigns. Unit Admin for the parent Unit. */
   unitCampaigns: GqlUnitCampaignConnection;
   /** The unit's active, unused invites; the code is returned only for them. Unit Admin. */
@@ -2860,6 +2864,12 @@ export type GqlQuery_UnitCampaignPendingAllocationsArgs = {
 export type GqlQuery_UnitCampaignRosterArgs = {
   page?: InputMaybe<GqlPageInput>;
   status?: InputMaybe<GqlMembershipStatus>;
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitCampaignScopeNameArgs = {
+  profileId: Scalars['ID']['input'];
   unitCampaignId: Scalars['ID']['input'];
 };
 
@@ -3931,6 +3941,8 @@ export type GqlUnitCampaignAdmin = {
   campaignYear: Scalars['Int']['output'];
   /** The existing catalog used by this campaign (immutable after creation). */
   catalogId: Scalars['ID']['output'];
+  /** The catalog's display name, read from the catalog row at read time; null when unreadable. */
+  catalogName?: Maybe<Scalars['String']['output']>;
   /** When the campaign was created. */
   createdAt: Scalars['AWSDateTime']['output'];
   /** The Unit Admin who created the campaign. */
@@ -6005,6 +6017,7 @@ export type GqlUnitCampaignFieldsFragment = {
   campaignName: string;
   campaignYear: number;
   catalogId: string;
+  catalogName?: string | null | undefined;
   joinCode: string;
   isActive: boolean;
   version: number;
@@ -6150,6 +6163,7 @@ export type GqlListUnitCampaignsQuery = {
       campaignName: string;
       campaignYear: number;
       catalogId: string;
+      catalogName?: string | null | undefined;
       joinCode: string;
       isActive: boolean;
       version: number;
@@ -6176,6 +6190,7 @@ export type GqlGetUnitCampaignQuery = {
         campaignName: string;
         campaignYear: number;
         catalogId: string;
+        catalogName?: string | null | undefined;
         joinCode: string;
         isActive: boolean;
         version: number;
@@ -6187,6 +6202,13 @@ export type GqlGetUnitCampaignQuery = {
     | null
     | undefined;
 };
+
+export type GqlGetUnitCampaignScopeNameQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  profileId: Scalars['ID']['input'];
+}>;
+
+export type GqlGetUnitCampaignScopeNameQuery = { __typename?: 'Query'; unitCampaignScopeName: string };
 
 export type GqlGetUnitCampaignCatalogQueryVariables = Exact<{
   unitCampaignId: Scalars['ID']['input'];
@@ -6569,6 +6591,7 @@ export type GqlCreateUnitCampaignMutation = {
     campaignName: string;
     campaignYear: number;
     catalogId: string;
+    catalogName?: string | null | undefined;
     joinCode: string;
     isActive: boolean;
     version: number;
@@ -6592,6 +6615,7 @@ export type GqlUpdateUnitCampaignMutation = {
     campaignName: string;
     campaignYear: number;
     catalogId: string;
+    catalogName?: string | null | undefined;
     joinCode: string;
     isActive: boolean;
     version: number;
@@ -6687,6 +6711,7 @@ export type GqlInventoryMovementFieldsFragment = {
   fulfillmentId?: string | null | undefined;
   reason?: string | null | undefined;
   actorAccountId: string;
+  actorDisplayName?: string | null | undefined;
   occurredAt: string;
   idempotencyKey: string;
   inventoryVersion?: number | null | undefined;
@@ -6805,6 +6830,7 @@ export type GqlGetInventoryMovementsQuery = {
       fulfillmentId?: string | null | undefined;
       reason?: string | null | undefined;
       actorAccountId: string;
+      actorDisplayName?: string | null | undefined;
       occurredAt: string;
       idempotencyKey: string;
       inventoryVersion?: number | null | undefined;

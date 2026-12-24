@@ -16,9 +16,11 @@ import {
   GET_INVENTORY_MOVEMENTS,
   GET_INVENTORY_POSITIONS,
   GET_UNIT_CAMPAIGN_CATALOG,
+  LIST_UNIT_CAMPAIGN_ROSTER,
   RECORD_INVENTORY_RECEIPT,
 } from '../src/lib/graphql';
 import { INVENTORY_PAGE_SIZE, MAX_QUANTITY, STOCK_ONLY_NOTE } from '../src/lib/inventory';
+import { UNIT_PAGE_SIZE } from '../src/lib/units';
 import { chooseOption, clearAndType, clearField, typeInto } from './helpers/unitUi';
 
 const UC = 'UNITCAMP#pack-3149-fall';
@@ -140,10 +142,46 @@ function movementFixture(overrides: Record<string, unknown> = {}) {
     fulfillmentId: null,
     reason: null,
     actorAccountId: 'ACCOUNT#avery',
+    actorDisplayName: 'Avery Kernel',
     occurredAt: '2026-02-01T15:00:00Z',
     idempotencyKey: 'receipt-1',
     inventoryVersion: 1,
     ...overrides,
+  };
+}
+
+function rosterQuery(
+  items: unknown[] = [
+    {
+      __typename: 'UnitCampaignMembership',
+      unitCampaignId: UC,
+      unitId: 'UNIT#pack-3149',
+      campaignId: 'CAMPAIGN#devon',
+      profileId: 'PROFILE#devon',
+      scoutName: 'Devon Scout',
+      campaignName: 'Devon Fall',
+      scoutCampaignCatalogId: 'CATALOG#fall',
+      status: 'ACTIVE',
+      joinedByAccountId: 'ACCOUNT#devon',
+      joinedAt: '2026-01-10T15:00:00Z',
+      removedByAccountId: null,
+      removedAt: null,
+      version: 1,
+      guardVersion: 1,
+    },
+  ],
+) {
+  return {
+    request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE } } },
+    result: {
+      data: {
+        unitCampaignRoster: {
+          __typename: 'UnitCampaignMembershipConnection',
+          items,
+          pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+        },
+      },
+    },
   };
 }
 
@@ -162,9 +200,9 @@ function movementsQuery(items: unknown[], variables: Record<string, unknown> = M
   };
 }
 
-function renderPanel(mocks: unknown[]) {
+function renderPanel(mocks: unknown[], roster: unknown = rosterQuery()) {
   render(
-    <MockedProvider mocks={mocks as never}>
+    <MockedProvider mocks={[roster, ...mocks] as never}>
       <InventoryPanel unitCampaignId={UC} />
     </MockedProvider>,
   );
@@ -567,14 +605,170 @@ describe('InventoryPanel', () => {
     await user.click(screen.getByTestId('movement-filter-apply'));
     expect(await screen.findByTestId('movement-type-MOVE#issue-1')).toHaveTextContent('Issued to Scout');
 
-    await typeInto('movement-filter-scout', 'PROFILE#devon', user);
+    await chooseOption('movement-filter-scout', 'Devon Scout', user);
     await user.click(screen.getByTestId('movement-filter-apply'));
     expect(await screen.findByTestId('movement-delta-MOVE#issue-1')).toHaveTextContent('-4 Kernel · +4 With Scout');
+    expect(screen.getByTestId('movement-row-MOVE#issue-1')).toHaveTextContent('Devon Scout');
+    expect(screen.getByTestId('movement-row-MOVE#issue-1')).not.toHaveTextContent('PROFILE#devon');
 
     await typeInto('movement-filter-from', '2026-02-01', user);
     await typeInto('movement-filter-to', '2026-02-09', user);
     await user.click(screen.getByTestId('movement-filter-apply'));
-    expect(await screen.findByTestId('movement-actor-MOVE#issue-1')).toHaveTextContent('ACCOUNT#avery');
+    expect(await screen.findByTestId('movement-actor-MOVE#issue-1')).toHaveTextContent('Avery Kernel');
+    expect(screen.getByTestId('movement-actor-MOVE#issue-1')).not.toHaveTextContent('ACCOUNT#avery');
+  });
+
+  it('renders non-key placeholders when Scout or actor display names cannot be resolved', async () => {
+    const user = userEvent.setup();
+    const unnamed = movementFixture({
+      movementId: 'MOVE#unknown-names',
+      profileId: 'PROFILE#blank-name',
+      actorDisplayName: null,
+      reason: null,
+    });
+    const roster = rosterQuery([
+      {
+        __typename: 'UnitCampaignMembership',
+        unitCampaignId: UC,
+        unitId: 'UNIT#pack-3149',
+        campaignId: 'CAMPAIGN#blank',
+        profileId: 'PROFILE#blank-name',
+        scoutName: '',
+        campaignName: 'Blank Fall',
+        scoutCampaignCatalogId: 'CATALOG#fall',
+        status: 'ACTIVE',
+        joinedByAccountId: 'ACCOUNT#devon',
+        joinedAt: '2026-01-10T15:00:00Z',
+        removedByAccountId: null,
+        removedAt: null,
+        version: 1,
+        guardVersion: 1,
+      },
+    ]);
+    renderPanel(
+      [catalogQuery, positionsQuery([caramel()]), movementsQuery([unnamed])],
+      roster,
+    );
+
+    const row = await screen.findByTestId('movement-row-MOVE#unknown-names');
+    expect(row).toHaveTextContent('Unknown Scout');
+    expect(row).not.toHaveTextContent('PROFILE#blank-name');
+    expect(screen.getByTestId('movement-actor-MOVE#unknown-names')).toHaveTextContent('Unknown account');
+    expect(screen.getByTestId('movement-actor-MOVE#unknown-names')).not.toHaveTextContent('ACCOUNT#avery');
+
+    await chooseOption('movement-filter-scout', 'Unknown Scout', user);
+  });
+
+  it('surfaces a roster query failure near the Scout filter', async () => {
+    renderPanel(
+      [catalogQuery, positionsQuery([caramel()]), movementsQuery([])],
+      {
+        request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE } } },
+        error: new GraphQLError('roster offline'),
+      },
+    );
+
+    const note = await screen.findByTestId('movement-roster-error');
+    expect(note).toHaveTextContent(/roster|Scout|load/i);
+  });
+
+  it('indicates roster pages still loading and disables the Scout select until names are ready', async () => {
+    const firstPage = {
+      request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE } } },
+      result: {
+        data: {
+          unitCampaignRoster: {
+            __typename: 'UnitCampaignMembershipConnection',
+            items: rosterQuery().result.data.unitCampaignRoster.items,
+            pageInfo: { __typename: 'PageInfo', endCursor: 'roster-cursor-2', hasNextPage: true },
+          },
+        },
+      },
+    };
+    const secondPage = {
+      request: {
+        query: LIST_UNIT_CAMPAIGN_ROSTER,
+        variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE, cursor: 'roster-cursor-2' } },
+      },
+      delay: 150,
+      result: {
+        data: {
+          unitCampaignRoster: {
+            __typename: 'UnitCampaignMembershipConnection',
+            items: [],
+            pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+          },
+        },
+      },
+    };
+    renderPanel([catalogQuery, positionsQuery([caramel()]), movementsQuery([]), secondPage], firstPage);
+
+    expect(await screen.findByTestId('connection-rest-loading')).toBeInTheDocument();
+    expect(screen.getByText('Loading Scouts…')).toBeInTheDocument();
+    expect(screen.getByTestId('movement-filter-scout').querySelector('input')).toBeDisabled();
+    await waitFor(() => expect(screen.queryByText('Loading Scouts…')).toBeNull());
+    expect(screen.queryByTestId('connection-rest-loading')).toBeNull();
+  });
+
+  it('surfaces a failed roster rest page and retries it without leaking raw IDs', async () => {
+    const user = userEvent.setup();
+    const firstPage = {
+      request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE } } },
+      result: {
+        data: {
+          unitCampaignRoster: {
+            __typename: 'UnitCampaignMembershipConnection',
+            items: rosterQuery().result.data.unitCampaignRoster.items,
+            pageInfo: { __typename: 'PageInfo', endCursor: 'roster-cursor-2', hasNextPage: true },
+          },
+        },
+      },
+    };
+    const page2Request = {
+      query: LIST_UNIT_CAMPAIGN_ROSTER,
+      variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE, cursor: 'roster-cursor-2' } },
+    };
+    const riverItem = {
+      __typename: 'UnitCampaignMembership',
+      unitCampaignId: UC,
+      unitId: 'UNIT#pack-3149',
+      campaignId: 'CAMPAIGN#river',
+      profileId: 'PROFILE#river',
+      scoutName: 'River Scout',
+      campaignName: 'River Fall',
+      scoutCampaignCatalogId: 'CATALOG#fall',
+      status: 'ACTIVE',
+      joinedByAccountId: 'ACCOUNT#devon',
+      joinedAt: '2026-01-10T15:00:00Z',
+      removedByAccountId: null,
+      removedAt: null,
+      version: 1,
+      guardVersion: 1,
+    };
+    const failedSecondPage = { request: page2Request, error: new GraphQLError('page two offline') };
+    const retriedSecondPage = {
+      request: page2Request,
+      result: {
+        data: {
+          unitCampaignRoster: {
+            __typename: 'UnitCampaignMembershipConnection',
+            items: [riverItem],
+            pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+          },
+        },
+      },
+    };
+    renderPanel(
+      [catalogQuery, positionsQuery([caramel()]), movementsQuery([]), failedSecondPage, retriedSecondPage],
+      firstPage,
+    );
+
+    const retryButton = await screen.findByTestId('movement-roster-retry');
+    expect(screen.getByText(/The rest of this list could not be loaded/)).toBeInTheDocument();
+    await user.click(retryButton);
+
+    await waitFor(() => expect(screen.queryByTestId('movement-roster-retry')).toBeNull());
+    await chooseOption('movement-filter-scout', 'River Scout', user);
   });
 
   it('refuses a movement window it would not be answered', async () => {
@@ -743,7 +937,7 @@ describe('InventoryPanel', () => {
 
     const link = new ApolloLink((operation) => {
       const cursor = (operation.variables as { page?: { cursor?: string } }).page?.cursor;
-      seenCursors.push(cursor);
+      if (operation.operationName !== 'ListUnitCampaignRoster') seenCursors.push(cursor);
       const reply = pages.get(cursor)!;
       return new Observable((observer) => {
         observer.next({

@@ -26,6 +26,7 @@ import {
   inventoryBalanceSource,
   obligationSource,
   orderLineSource,
+  type VersionSource,
 } from '../lib/reportValidation';
 import {
   assembleInventoryReport,
@@ -62,20 +63,40 @@ import type {
 
 const ROSTER_PAGE_SIZE = 100;
 
-function inventoryReads(unitCampaignId: string, productId: string): ReportRead[] {
+type InventoryReadKind = 'balances' | 'custody' | 'allocations' | 'obligations' | 'orderLines';
+
+function isStoredBalance(row: GqlInventoryPosition): boolean {
+  return row.version > 0;
+}
+
+const storedBalanceSource: VersionSource<GqlInventoryPosition> = {
+  ...inventoryBalanceSource,
+  include: isStoredBalance,
+};
+
+function inventoryReads(unitCampaignId: string, productId: string): ReportRead<InventoryReadKind>[] {
   const product = productId === '' ? undefined : productId;
   const byProduct = { unitCampaignId, productId: product };
+  // WORK-789 scope reconciliation: productIds is intentionally undefined in
+  // all-products mode. The campaign catalog is not the product universe
+  // (updateCatalog has no in-use guard), so filtering to catalog IDs would
+  // silently drop stored balances for removed-catalog products. WORK-732
+  // re-keyed InventoryMovement under MOVEMENT#, bounding this unfiltered read
+  // to state rows; it never scans movement history.
+  const productIds = product === undefined ? undefined : [product];
   return [
-    reportRead<GqlInventoryPosition>({
+    reportRead<GqlInventoryPosition, InventoryReadKind>({
+      kind: 'balances',
       label: 'Stock balances',
       query: GET_INVENTORY_POSITIONS,
       watermarkQuery: GET_INVENTORY_POSITION_WATERMARKS,
       field: 'inventoryPositions',
-      variables: { unitCampaignId, productIds: product === undefined ? undefined : [product] },
+      variables: { unitCampaignId, productIds },
       identity: (row) => `balance:${row.unitCampaignId}:${row.productId}`,
-      versions: inventoryBalanceSource,
+      versions: storedBalanceSource,
     }),
-    reportRead<GqlScoutCustodyBalance>({
+    reportRead<GqlScoutCustodyBalance, InventoryReadKind>({
+      kind: 'custody',
       label: 'Scout custody',
       query: GET_SCOUT_CUSTODY_BALANCES,
       watermarkQuery: GET_SCOUT_CUSTODY_BALANCE_WATERMARKS,
@@ -84,7 +105,8 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       identity: (row) => `custody:${row.unitCampaignId}:${row.productId}:${row.profileId}`,
       versions: custodyBalanceSource,
     }),
-    reportRead<GqlShowAndSellAllocation>({
+    reportRead<GqlShowAndSellAllocation, InventoryReadKind>({
+      kind: 'allocations',
       label: 'Event allocations',
       query: LIST_EVENT_INVENTORY_ALLOCATIONS,
       watermarkQuery: LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS,
@@ -93,7 +115,8 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       identity: (row) => `allocation:${row.unitCampaignId}:${row.productId}:${row.showAndSellId}`,
       versions: inventoryAllocationSource,
     }),
-    reportRead<GqlWeOweObligation>({
+    reportRead<GqlWeOweObligation, InventoryReadKind>({
+      kind: 'obligations',
       label: 'We Owe obligations',
       query: LIST_WE_OWE_OBLIGATIONS,
       watermarkQuery: LIST_WE_OWE_OBLIGATION_WATERMARKS,
@@ -102,7 +125,8 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       identity: (row) => `obligation:${row.weOweId}`,
       versions: obligationSource,
     }),
-    reportRead<GqlAdminOrderLineFact>({
+    reportRead<GqlAdminOrderLineFact, InventoryReadKind>({
+      kind: 'orderLines',
       label: 'Order lines',
       query: LIST_UNIT_CAMPAIGN_ORDER_LINES,
       watermarkQuery: LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS,
@@ -112,6 +136,10 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       versions: orderLineSource,
     }),
   ];
+}
+
+function rowsOf<T>(walk: ReportWalkResult, kind: InventoryReadKind): T[] {
+  return walk.reads.filter((read) => read.kind === kind).flatMap((read) => read.rows as T[]);
 }
 
 function lineOrigin(row: GqlAdminOrderLineFact): string {
@@ -136,21 +164,25 @@ interface RawInventoryWalk {
 }
 
 function extractInventoryRows(walk: ReportWalkResult): RawInventoryRows {
-  const [balances, custody, allocations, obligations, orderLines] = walk.reads.map((read) => read.rows);
+  const balances = rowsOf<GqlInventoryPosition>(walk, 'balances').filter(isStoredBalance);
+  const custody = rowsOf<GqlScoutCustodyBalance>(walk, 'custody');
+  const allocations = rowsOf<GqlShowAndSellAllocation>(walk, 'allocations');
+  const obligations = rowsOf<GqlWeOweObligation>(walk, 'obligations');
+  const orderLines = rowsOf<GqlAdminOrderLineFact>(walk, 'orderLines');
   return {
-    balances: (balances as readonly GqlInventoryPosition[]).map((row): InventoryBalanceFact => ({
+    balances: balances.map((row): InventoryBalanceFact => ({
       unitCampaignId: row.unitCampaignId,
       productId: row.productId,
       kernelPhysicalQty: row.kernelPhysicalQty,
       councilOnOrderQty: row.councilOnOrderQty,
     })),
-    custody: (custody as readonly GqlScoutCustodyBalance[]).map((row): CustodyFact => ({
+    custody: custody.map((row): CustodyFact => ({
       unitCampaignId: row.unitCampaignId,
       productId: row.productId,
       profileId: row.profileId,
       withScoutQty: row.withScoutQty,
     })),
-    allocations: (allocations as readonly GqlShowAndSellAllocation[]).map((row): EventAllocationFact => ({
+    allocations: allocations.map((row): EventAllocationFact => ({
       unitCampaignId: row.unitCampaignId,
       productId: row.productId,
       showAndSellId: row.showAndSellId,
@@ -160,7 +192,7 @@ function extractInventoryRows(walk: ReportWalkResult): RawInventoryRows {
       releasedQty: row.releasedQty,
       remainingQty: row.remainingQty,
     })),
-    obligations: (obligations as readonly GqlWeOweObligation[]).map((row): WeOweQuantityFact => ({
+    obligations: obligations.map((row): WeOweQuantityFact => ({
       unitCampaignId: row.unitCampaignId,
       productId: row.productId,
       status: row.status,
@@ -170,7 +202,7 @@ function extractInventoryRows(walk: ReportWalkResult): RawInventoryRows {
       reservedQty: row.reservedQty,
       remainingQty: row.remainingQty,
     })),
-    orderLines: (orderLines as readonly GqlAdminOrderLineFact[]).map((row): OrderLineDemandFact => ({
+    orderLines: orderLines.map((row): OrderLineDemandFact => ({
       unitCampaignId: lineOrigin(row),
       productId: row.productId,
       quantity: row.quantity,

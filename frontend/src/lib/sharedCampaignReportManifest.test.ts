@@ -1,15 +1,3 @@
-/**
- * Semantic parity against the legacy manifest (delivery checklist §8.2.5).
- *
- * §8.2.4 proved the campaign files are byte-for-byte what the shipped writers
- * produced. This suite holds all five migrated surfaces to the written manifest —
- * Unit Summary, Seller Report, Order Details, campaign CSV, and campaign XLSX —
- * over the same records the endpoint answers for (`legacyAnswer`). Where the
- * endpoint answers totals and ordering, the browser summary is compared to the
- * endpoint's own recorded answer; where a surface writes a file, the check parses
- * the generated workbook rather than trusting the table it came from.
- */
-
 import { describe, it, expect } from 'vitest';
 import {
   SHARED_CAMPAIGN_EXPORT_MANIFEST,
@@ -62,7 +50,6 @@ const inScope = Object.values(legacyCampaignsByProfile)
   .flat()
   .filter((campaign) => campaignMatchesScope(campaign, legacyScope));
 
-/** The fixture unit assembled from its raw Campaign and Order pages. */
 async function fixtureSummary(): Promise<SharedCampaignUnitSummary> {
   const loaded = await loadSharedCampaignOrders(
     inScope,

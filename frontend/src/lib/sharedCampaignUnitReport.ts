@@ -1,20 +1,3 @@
-/**
- * The browser unit report: what `getUnitReport` answered, assembled from the
- * caller's own authorized reads (delivery checklist §8.2.6, `WEB-MIG-01`).
- *
- * `CampaignReportsPage` used to call `getUnitReport`, and the server walked
- * `listMyProfiles` / `listMyShares`, then every Campaign page of each Scout, then
- * every Order page of each Campaign in scope. The browser now walks the exact
- * same path through the shared loader: discovery (`sharedCampaignScoutDiscovery`), scoped
- * Campaigns (`loadSharedCampaigns`), their Orders (`loadSharedCampaignOrders`), and one
- * assembly (`assembleSharedCampaignUnitSummary`), with a re-read of who the caller can
- * still see before the rows are published.
- *
- * Nothing is added to the API: the caller sees the same Scouts, Campaigns and
- * Orders the resolvers already authorize, and a revoked or cross-tenant Scout
- * contributes nothing because its Campaign read is never granted.
- */
-
 import type { ApolloClient } from '@apollo/client';
 import {
   loadSharedCampaigns,
@@ -33,14 +16,12 @@ import {
 } from './sharedCampaignReportTables';
 import type { ReportProgress } from './reportLoader';
 
-/** What the page renders and exports from: the assembled facts and both workbooks. */
 export interface SharedCampaignUnitReport {
   summary: SharedCampaignUnitSummary;
   sellerTable: SharedCampaignReportTable;
   orderTable: SharedCampaignReportTable;
 }
 
-/** The unit a shared campaign selects, as its fields read on `GqlSharedCampaign`. */
 export function sharedCampaignScopeOfCampaign(campaign: {
   unitType: string;
   unitNumber: number;
@@ -61,14 +42,6 @@ export function sharedCampaignScopeOfCampaign(campaign: {
   };
 }
 
-/**
- * Load every readable Scout, every Campaign of each, and every Order of every
- * Campaign in the unit's scope, then assemble the report.
- *
- * Any failed page, an incomplete row, or a revocation mid-walk throws; no partial
- * summary is returned. The caller's signal cancels both the walk and the HTTP
- * requests it has not yet answered.
- */
 export async function loadSharedCampaignUnitReport(
   client: ApolloClient,
   scope: SharedCampaignUnitScope,
@@ -115,10 +88,8 @@ export async function loadSharedCampaignUnitReport(
     (campaignId) => sharedCampaignOrderFetcher(client, campaignId, signal),
     { signal, onProgress: trackPhase(), revalidateAccess },
   );
-  // listMyShares reads an eventually consistent GSI, and listCampaignsByProfile
-  // answers an empty page on denial. getCampaign already executes the same
-  // strongly consistent share GetItem as getProfile, so only Scouts without an
-  // in-scope campaign still need a getProfile probe before publishing.
+  // listMyShares is GSI-backed and listCampaignsByProfile returns empty on denial; getCampaign's share GetItem is
+  // strongly consistent and covers Scouts with an in-scope campaign, so only uncovered Scouts need getProfile probes.
   const coveredProfileIds = new Set(campaignDataset.inScope.map((campaign) => campaign.profileId));
   const uncoveredProfileIds = discovery.scouts
     .filter((scout) => scout.canRead && !coveredProfileIds.has(scout.profileId))

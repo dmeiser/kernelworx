@@ -9,6 +9,8 @@ from . import unit_common as _uc
 with_error_handling = _uc.with_error_handling
 AppError = _uc.AppError
 ErrorCode = _uc.ErrorCode
+batch_get_chunked = _uc.batch_get_chunked
+ensure_account_id = _uc.ensure_account_id
 IdempotentMutationRunner = _uc.IdempotentMutationRunner
 WritePlan = _uc.WritePlan
 campaign_admin_guard = _uc.campaign_admin_guard
@@ -177,7 +179,34 @@ def _written_position(unit_campaign_id: str, product_id: str) -> Dict[str, Any]:
     return position_payload(unit_campaign_id, product_id)
 
 
-def _movement_payload(movement: Mapping[str, Any]) -> Dict[str, Any]:
+def _account_display_name(account: Mapping[str, Any]) -> Optional[str]:
+    parts = [str(part).strip() for part in (account.get("givenName"), account.get("familyName")) if part]
+    full_name = " ".join(part for part in parts if part)
+    if full_name:
+        return full_name
+    email = str(account.get("email") or "").strip()
+    return email or None
+
+
+def _account_display_names(account_ids: List[str]) -> Dict[str, str]:
+    normalized = sorted({ensured for raw in account_ids if (ensured := ensure_account_id(raw))})
+    if not normalized:
+        return {}
+    names: Dict[str, str] = {}
+
+    def _remember(item: Dict[str, Any]) -> None:
+        raw_id = str(item.get("accountId") or "")
+        display = _account_display_name(item)
+        if raw_id and display:
+            names[raw_id] = display
+            names[raw_id.split("#", 1)[-1]] = display
+
+    keys = [{"accountId": account_id} for account_id in normalized]
+    batch_get_chunked(tables.accounts.table_name, keys, on_item=_remember)
+    return names
+
+
+def _movement_payload(movement: Mapping[str, Any], *, actor_display_name: Optional[str] = None) -> Dict[str, Any]:
     version = movement.get(inventory_models.INVENTORY_VERSION_ATTRIBUTE)
     return {
         "movementId": str(movement[inventory_models.MOVEMENT_ID_ATTRIBUTE]),
@@ -198,6 +227,7 @@ def _movement_payload(movement: Mapping[str, Any]) -> Dict[str, Any]:
         "finalizationId": movement.get(inventory_models.FINALIZATION_ID_ATTRIBUTE),
         "reason": movement.get(inventory_models.REASON_ATTRIBUTE),
         "actorAccountId": str(movement[inventory_models.ACTOR_ACCOUNT_ID_ATTRIBUTE]),
+        "actorDisplayName": actor_display_name,
         "occurredAt": str(movement[inventory_models.OCCURRED_AT_ATTRIBUTE]),
         "inventoryVersion": None if version is None else number(version),
         "idempotencyKey": str(movement[inventory_models.IDEMPOTENCY_KEY_ATTRIBUTE]),
@@ -433,7 +463,21 @@ def _inventory_movements(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
         limit=limit,
         cursor_boundary=cursor_boundary,
     )
-    items = [_movement_payload(row) for row in rows]
+    actor_names = _account_display_names(
+        [
+            str(row[inventory_models.ACTOR_ACCOUNT_ID_ATTRIBUTE])
+            for row in rows
+            if row.get(inventory_models.ACTOR_ACCOUNT_ID_ATTRIBUTE)
+        ]
+    )
+    items = [
+        _movement_payload(
+            row,
+            actor_display_name=actor_names.get(str(row[inventory_models.ACTOR_ACCOUNT_ID_ATTRIBUTE]))
+            or actor_names.get(str(row[inventory_models.ACTOR_ACCOUNT_ID_ATTRIBUTE]).split("#", 1)[-1]),
+        )
+        for row in rows
+    ]
     end_cursor = (
         encode_keyset_cursor(scope, [items[-1]["occurredAt"], items[-1]["movementId"]]) if has_more and items else None
     )
@@ -1502,16 +1546,31 @@ def _order_line_cursor_scope(field: str, scope_parts: Sequence[str], filters: Ma
     return "#".join((field, *scope_parts, digest))
 
 
-def _order_in_date_window(order: Mapping[str, Any], filters: Mapping[str, Any]) -> bool:
+def _order_instant_and_iso(order: Mapping[str, Any]) -> Tuple[datetime, str]:
+    moment = _order_sort_instant(_text(order, ORDER_DATE_ATTRIBUTE, ORDER_CREATED_AT_ATTRIBUTE))
+    return moment, moment.astimezone(timezone.utc).isoformat()
+
+
+def _parse_date_window(filters: Mapping[str, Any]) -> Tuple[Optional[datetime], Optional[datetime]]:
     start_at, end_at = filters["startAt"], filters["endAt"]
-    if start_at is None and end_at is None:
+    return (
+        None if start_at is None else unit_models.parse_timestamp(start_at),
+        None if end_at is None else unit_models.parse_timestamp(end_at),
+    )
+
+
+def _order_in_date_window(moment: datetime, start_bound: Optional[datetime], end_bound: Optional[datetime]) -> bool:
+    if start_bound is None and end_bound is None:
         return True
-    moment = _order_sort_instant(str(order.get(ORDER_DATE_ATTRIBUTE) or order.get(ORDER_CREATED_AT_ATTRIBUTE) or ""))
     if moment == datetime.min.replace(tzinfo=timezone.utc):
         return False
-    if start_at is not None and moment < unit_models.parse_timestamp(start_at):
+    if start_bound is not None and moment < start_bound:
         return False
-    return not (end_at is not None and moment > unit_models.parse_timestamp(end_at))
+    return not (end_bound is not None and moment > end_bound)
+
+
+def _needs_order_line_stamp(lines: Sequence[Mapping[str, Any]]) -> bool:
+    return any(not _text(line, order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE) for line in lines)
 
 
 def _text(row: Mapping[str, Any], *attributes: str) -> str:
@@ -1523,8 +1582,6 @@ def _text(row: Mapping[str, Any], *attributes: str) -> str:
 
 
 def _order_line_selected(order: Mapping[str, Any], line: Mapping[str, Any], filters: Mapping[str, Any]) -> bool:
-    if not _order_in_date_window(order, filters):
-        return False
     wanted = filters["profileId"]
     if wanted is not None and _text(order, order_fulfillment_models.PROFILE_ID_ATTRIBUTE) != str(wanted):
         return False
@@ -1542,12 +1599,19 @@ def _order_line_rows(
     filters: Mapping[str, Any],
     project: Callable[[Mapping[str, Any], Mapping[str, Any]], Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
+    start_bound, end_bound = _parse_date_window(filters)
     rows: List[Dict[str, Any]] = []
     for order in orders:
-        stamp = _order_line_stamp(order)
-        for index, line in enumerate(order_fulfillment_models.order_line_items(order)):
+        lines = order_fulfillment_models.order_line_items(order)
+        if not lines:
+            continue
+        order_moment, order_instant_iso = _order_instant_and_iso(order)
+        if not _order_in_date_window(order_moment, start_bound, end_bound):
+            continue
+        stamp = _order_line_stamp(order) if _needs_order_line_stamp(lines) else ""
+        for index, line in enumerate(lines):
             if _order_line_selected(order, line, filters):
-                rows.append(_order_line_row(order, line, project, index, stamp))
+                rows.append(_order_line_row(order, line, project, index, stamp, order_instant_iso=order_instant_iso))
     return rows
 
 
@@ -1557,21 +1621,30 @@ def _order_line_row(
     project: Callable[..., Dict[str, Any]],
     line_position: int,
     stamp: str,
+    *,
+    order_instant_iso: str,
 ) -> Dict[str, Any]:
     return {
-        "sortKey": _order_line_position(order, line, line_position, stamp),
+        "sortKey": _order_line_position(order, line, line_position, stamp, order_instant_iso=order_instant_iso),
         "stamp": stamp,
         "fact": project(order, line),
     }
 
 
 def _order_line_position(
-    order: Mapping[str, Any], line: Mapping[str, Any], line_position: int, stamp: str
+    order: Mapping[str, Any],
+    line: Mapping[str, Any],
+    line_position: int,
+    stamp: str,
+    *,
+    order_instant_iso: Optional[str] = None,
 ) -> Tuple[str, str, str, int, str]:
-    order_date = _text(order, ORDER_DATE_ATTRIBUTE, ORDER_CREATED_AT_ATTRIBUTE)
+    if order_instant_iso is None:
+        order_date = _text(order, ORDER_DATE_ATTRIBUTE, ORDER_CREATED_AT_ATTRIBUTE)
+        order_instant_iso = _order_sort_instant(order_date).astimezone(timezone.utc).isoformat()
     line_id = _text(line, order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE)
     return (
-        _order_sort_instant(order_date).astimezone(timezone.utc).isoformat(),
+        order_instant_iso,
         str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or ""),
         line_id,
         0 if line_id else line_position,
@@ -1702,11 +1775,20 @@ def _selected_order_line_rows(
     order: Mapping[str, Any],
     filters: Mapping[str, Any],
     boundary: Optional[List[Any]],
+    *,
+    start_bound: Optional[datetime],
+    end_bound: Optional[datetime],
 ) -> List[Dict[str, Any]]:
-    stamp = _order_line_stamp(order)
+    lines = order_fulfillment_models.order_line_items(order)
+    if not lines:
+        return []
+    order_moment, order_instant_iso = _order_instant_and_iso(order)
+    if not _order_in_date_window(order_moment, start_bound, end_bound):
+        return []
+    stamp = _order_line_stamp(order) if _needs_order_line_stamp(lines) else ""
     selected = [
-        _order_line_row(order, line, _admin_order_line_payload, index, stamp)
-        for index, line in enumerate(order_fulfillment_models.order_line_items(order))
+        _order_line_row(order, line, _admin_order_line_payload, index, stamp, order_instant_iso=order_instant_iso)
+        for index, line in enumerate(lines)
         if _order_line_selected(order, line, filters)
     ]
     if boundary is not None:
@@ -1772,8 +1854,11 @@ def _unit_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[st
         profile_id=filters["profileId"],
         page_size=page_size,
     )
+    start_bound, end_bound = _parse_date_window(filters)
     for order in orders:
-        collected.extend(_selected_order_line_rows(order, filters, boundary))
+        collected.extend(
+            _selected_order_line_rows(order, filters, boundary, start_bound=start_bound, end_bound=end_bound)
+        )
         if len(collected) >= limit + 1:
             break
 

@@ -224,7 +224,8 @@ export const SalesDesk: React.FC<{
   const submitSale = async (body: Record<string, unknown>, onSuccess: () => void) => {
     try {
       const result = await createSale({ variables: { input: body } });
-      setNotices(noticesOf(result.data?.createShowAndSellSale?.warnings));
+      const productNames = new Map(products.map((product) => [product.productId, product.productName]));
+      setNotices(noticesOf(result.data?.createShowAndSellSale?.warnings, productNames));
       onSuccess();
       setError(null);
       await refreshQuery(onChanged);

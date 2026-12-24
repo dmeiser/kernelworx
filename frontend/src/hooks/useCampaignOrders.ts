@@ -58,11 +58,6 @@ async function drainCampaignOrders(
   return dataset.rows;
 }
 
-/**
- * Drains every page of `LIST_ORDERS_BY_CAMPAIGN` for a campaign via the shared
- * `tokenConnectionFetcher` + `loadReportDataset` helpers and verifies read access
- * before publishing rows.
- */
 export function useCampaignOrders(
   dbCampaignId: string | null | undefined,
   dbProfileId?: string | null | undefined,

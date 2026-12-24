@@ -1,34 +1,9 @@
-/**
- * The campaign Orders-report fixture (delivery checklist §8.2.4, §8.2.5).
- *
- * `ReportsPage` answers one campaign's orders as a screen table, a CSV, and a
- * workbook. The parity question there is not arithmetic — it is every formatting
- * and layout rule the shipped page and writer already have, including the ones that
- * look accidental: what an absent phone looks like in each surface, which cells a
- * zero quantity leaves, how a name that starts with `=` reaches a spreadsheet, and
- * what the columns are when a product appears on only one order.
- *
- * So the rows carry the cases, one per rule, and the recorded legacy answer beside
- * them (in `legacyCampaignExports`) is what the shipped writer actually produced for
- * them — captured by running
- * the shipped writer, never hand-written. Everything here is synthetic: `CAMPAIGN#`,
- * `ORDER#`, `PROFILE#` identifiers and the 555 exchange.
- */
-
 import type { SharedCampaignOrderRow } from '../../src/lib/sharedCampaignReportLoader';
 
-/** The campaign these orders belong to, and the id the URL carries for it. */
 export const reportsCampaignId = 'CAMPAIGN#reports-demo';
 
-/** The same campaign id without its prefix, which is how the URL carries it. */
 export const reportsCampaignUrlId = reportsCampaignId.replace('CAMPAIGN#', '');
 
-/**
- * The campaign's orders, in the page-sized groups `listOrdersByCampaign` answers.
- *
- * Two pages on purpose: the shipped page read one page and stopped, so a fixture
- * that fits a single page cannot show the migration fixed anything.
- */
 export const reportsOrdersByPage: SharedCampaignOrderRow[][] = [
   [
     {
@@ -52,9 +27,6 @@ export const reportsOrdersByPage: SharedCampaignOrderRow[][] = [
       orderId: 'ORDER#reports-2',
       profileId: 'PROFILE#reports-scout',
       campaignId: reportsCampaignId,
-      // A name that is a spreadsheet formula trigger, and no phone and no address at
-      // all: the file writes both as empty cells, the screen writes a dash for the
-      // phone and one for the address.
       customerName: '=HYPERLINK("http://evil.example","Omar")',
       customerPhone: null,
       customerAddress: null,
@@ -108,5 +80,4 @@ export const reportsOrdersByPage: SharedCampaignOrderRow[][] = [
   ],
 ];
 
-/** Every order of the fixture campaign, in read order. */
 export const reportsOrders: SharedCampaignOrderRow[] = reportsOrdersByPage.flat();

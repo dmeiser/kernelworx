@@ -1204,6 +1204,8 @@ type UnitCampaignAdmin {
   campaignYear: Int!
   """The existing catalog used by this campaign (immutable after creation)."""
   catalogId: ID!
+  """The catalog's display name, read from the catalog row at read time; null when unreadable."""
+  catalogName: String
   """The reusable campaign-join credential."""
   joinCode: String!
   """Deactivation has no inventory or obligation side effects."""
@@ -1579,6 +1581,8 @@ type InventoryMovement {
   reason: String
   """The account that performed the action."""
   actorAccountId: ID!
+  """The acting account's display name (or email fallback), read at read time; null when unreadable."""
+  actorDisplayName: String
   """Business moment of the change."""
   occurredAt: AWSDateTime!
   """The InventoryBalance version this movement produced, or null for a movement that changed no balance."""
@@ -2972,6 +2976,13 @@ type Query {
     """The Unit Campaign ID."""
     unitCampaignId: ID!
   ): UnitCampaignAdmin
+  """The Unit Campaign's display name for a caller with Unit Admin on its Unit, or Profile READ access to `profileId` that is linked to this Unit Campaign (membership, custody, or an eligible Scout); NOT_FOUND otherwise."""
+  unitCampaignScopeName(
+    """The Unit Campaign ID."""
+    unitCampaignId: ID!
+    """The Scout profile the caller can read."""
+    profileId: ID!
+  ): String!
   """The campaign's catalog and product inputs for browser sales sheets. Unit Admin for the parent Unit."""
   unitCampaignCatalog(
     """The Unit Campaign ID."""

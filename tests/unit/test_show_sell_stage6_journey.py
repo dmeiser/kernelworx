@@ -34,7 +34,7 @@ def test_the_idempotency_key_is_the_slices_own_shape(tmp_path: Path) -> None:
 
 def test_a_datetimes_local_value_carries_the_units_wall_clock_not_the_runners(tmp_path: Path) -> None:
     assert journey._datetime_local("2026-12-10T07:40:17Z") == "2026-12-10T00:40"
-    assert journey._datetime_local("2026-06-10T07:40:17Z") == "2026-06-10T01:40"  # noqa: SLF001
+    assert journey._datetime_local("2026-06-10T07:40:17Z") == "2026-06-10T01:40"
 
 
 def test_the_probe_and_the_browser_are_aimed_at_one_origin(monkeypatch: Any, tmp_path: Path) -> None:
@@ -61,7 +61,7 @@ def test_a_stopped_walk_names_only_the_rows_it_was_answered(tmp_path: Path) -> N
     walk.bind(str(walk.plan["unitCampaign"]["joinCodeRef"]), "JOIN-ONE")
     for scout, spec in walk.plan["profiles"].items():
         walk.bind(str(spec["ref"]), f"PROFILE-{scout}")
-    tokens = walk._sweep_tokens()  # noqa: SLF001
+    tokens = walk._sweep_tokens()
     assert "unit=UNIT-ONE" in tokens
     assert "unit-campaign=UC-ONE" in tokens
     assert not [token for token in tokens if token.startswith("order=")], "a sale was never written"
@@ -224,7 +224,7 @@ class TestCanaryLaneSweep:
         clock = None  # type: ignore[assignment]
         keep = False
 
-        class sessions:  # noqa: N801 - a two-line stand-in for the persona token holder
+        class sessions:  # a two-line stand-in for the persona token holder
             @staticmethod
             def token(persona: str) -> str:
                 return f"token-{persona}"
@@ -308,7 +308,7 @@ class TestCanaryLane:
     class _Stub:
         plan = {"canaryUnit": {"ref": "unit.canary", "creator": "riley", "displayName": "Canary Troop 7151 ss6-x"}}
 
-        class sessions:  # noqa: N801 - a two-line stand-in for the persona token holder
+        class sessions:  # a two-line stand-in for the persona token holder
             @staticmethod
             def token(persona: str) -> str:
                 return f"token-{persona}"

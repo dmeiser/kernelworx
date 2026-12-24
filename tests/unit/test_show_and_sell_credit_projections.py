@@ -264,6 +264,7 @@ def test_a_reopened_shortage_is_a_blocker_for_the_admin_and_no_sentence_for_the_
     blockers = [issue for issue in picture["issues"] if issue["code"] == "RETURN_TARGET_BELOW_SALES"]
     assert [(issue["field"], issue["productId"]) for issue in blockers] == [("returnLines", PRODUCT)], picture["issues"]
     assert "sell 12" in blockers[0]["message"] and "holds 11" in blockers[0]["message"], blockers[0]["message"]
+    assert "Caramel 1" in blockers[0]["message"] and PRODUCT not in blockers[0]["message"]
 
     assert picture["wholePoolCents"] == 6000
     assert [row["profileId"] for row in picture["baseAllocations"]] == [A_SCOUT, B_SCOUT]
@@ -274,6 +275,7 @@ def test_a_reopened_shortage_is_a_blocker_for_the_admin_and_no_sentence_for_the_
         _finalize(world, returns=[_return(actual=1)], cash=_cash(6000), key="approve-shortage-2"), "CONFLICT"
     )
     assert "sell 12" in refused["message"] and "holds 11" in refused["message"], refused["message"]
+    assert "Caramel 1" in refused["message"] and PRODUCT not in refused["message"]
 
     rows = _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
     assert [row["profileId"] for row in rows] == [A_SCOUT, B_SCOUT], "the pending page still answers"

@@ -1,4 +1,4 @@
-import { util } from '@aws-appsync/utils';
+import { util, runtime } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
 const FIELD_NAME = 'Order.fulfillments';
@@ -16,6 +16,17 @@ export function request(ctx) {
     // intentionally unbounded and pagination windows in response(), so the returned values are unused here.
     pageLimit(page);
     pageOffset(pk, page);
+
+    const hasCursor = page !== null && page.cursor !== null && page.cursor !== undefined;
+    if (!hasCursor && hasNoFulfillments(ctx.source)) {
+        return runtime.earlyReturn({
+            items: [],
+            pageInfo: {
+                endCursor: null,
+                hasNextPage: false,
+            },
+        });
+    }
 
     const queryRequest = {
         operation: 'Query',
@@ -149,6 +160,22 @@ function chronological(items) {
         }
     }
     return ordered;
+}
+
+function hasNoFulfillments(source) {
+    if (!source || source.fulfillmentVersion !== 0) {
+        return false;
+    }
+    const lines = source.lineItems;
+    if (!Array.isArray(lines)) {
+        return false;
+    }
+    for (const line of lines) {
+        if (!line || line.fulfilledQuantity !== 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function toParticipantRow(item) {

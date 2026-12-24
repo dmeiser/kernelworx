@@ -59,7 +59,18 @@ export function getErrorMessage(
     return error;
   }
 
-  return defaultMessage;
+  return structuredCarrierMessage(error) ?? defaultMessage;
+}
+
+function structuredCarrierMessage(error: unknown): string | undefined {
+  if (error === null || typeof error !== 'object') {
+    return undefined;
+  }
+  const carrier = error as StructuredGraphQLError;
+  if (!isStructuredErrorCandidate(carrier)) {
+    return undefined;
+  }
+  return firstNonEmptyString([carrier.message]);
 }
 
 export function isApolloLikeError(error: unknown): error is ApolloLikeError {

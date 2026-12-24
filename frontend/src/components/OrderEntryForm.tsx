@@ -1,11 +1,3 @@
-/**
- * Shared Order-entry form sections.
- *
- * Extracted from `OrderEditorPage` so the established editor and the Show & Sell
- * door-to-door custody sale (`OrderFulfillmentPanel`) render the same customer
- * details, product lines, structured payment-method dropdown, QR preview, and notes.
- */
-
 import React, { useState } from 'react';
 import {
   Alert,
@@ -412,13 +404,11 @@ export interface OrderEntryFieldsProps {
   products: readonly OrderEntryProduct[];
   paymentMethods: readonly PaymentMethodOption[];
   paymentMethodsLoading?: boolean;
-  /** True when the caller is not authorized to list the profile's payment methods. */
   paymentMethodsUnavailable?: boolean;
   canViewQR: boolean;
   testIds?: Partial<OrderEntryTestIds>;
 }
 
-/** The shared Order-entry sections: customer, products, and payment/notes. */
 export const OrderEntryFields: React.FC<OrderEntryFieldsProps> = ({
   formState,
   products,

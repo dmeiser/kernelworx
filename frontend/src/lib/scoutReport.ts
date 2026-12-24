@@ -15,6 +15,7 @@ import {
 } from './reportModel';
 import { finalizationStateLabel } from './finalization';
 import { currentMembership, rosterStateLabel, rosterStateOf, type RosterFact } from './sellerReport';
+import type { ScoutScope } from './scoutScopes';
 
 export type ScoutAccess = 'OWNER' | 'READ' | 'WRITE' | 'UNIT_ADMIN';
 
@@ -862,4 +863,27 @@ export function assembleScoutReport(
       unattributedOrderLines: keyed.unique.filter((entry) => unnamed(entry.row.unitCampaignId)).length,
     },
   };
+}
+
+export function scoutScopeLabelOf(scopes: readonly ScoutScope[], profileId: string): string {
+  const scoutName = scopes.find((scope) => scope.profileId === profileId)?.scoutName.trim() ?? '';
+  return scoutName !== '' ? scoutName : 'Unknown Scout';
+}
+
+export function scopeLabelOf(unitCampaignName: string | null, unitCampaignId: string | null): string {
+  if (unitCampaignId === null) return 'every Scout Campaign this account can report on';
+  const name = unitCampaignName?.trim() ?? '';
+  return name !== '' ? `Unit Campaign ${name}` : 'this Unit Campaign';
+}
+
+export function filterLabels(
+  scopes: readonly ScoutScope[],
+  unitCampaignId: string | null,
+  profileId: string,
+  unitCampaignName: string | null = null,
+): string[] {
+  const scout = scoutScopeLabelOf(scopes, profileId);
+  return unitCampaignId === null
+    ? [`Scout ${scout}`, 'all scopes this account holds']
+    : [`Scout ${scout}`, scopeLabelOf(unitCampaignName, unitCampaignId)];
 }

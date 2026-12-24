@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { GraphQLError } from 'graphql';
 import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import {
+  describeWriteFailure,
   isDuplicateUnitError,
   isIdentityComplete,
   isIdentitySettled,
@@ -264,6 +265,19 @@ describe('telling the two CONFLICTs apart', () => {
 
   it('answers an error that carries a code and no sentence at all', () => {
     expect(isOversizedWriteError({ extensions: { code: 'CONFLICT' } })).toBe(false);
+  });
+
+  it('extracts nested Apollo v4 GraphQL messages in describeWriteFailure', () => {
+    const withoutTopLevel = {
+      errors: [{ message: 'Nested failure detail', extensions: { code: 'SOMETHING_NEW' } }],
+    };
+    expect(describeWriteFailure(withoutTopLevel, 'fallback', {}, [])).toBe('Nested failure detail');
+
+    const withDifferentWrapper = {
+      message: 'Response not successful',
+      errors: [{ message: 'Nested failure detail', extensions: { code: 'SOMETHING_NEW' } }],
+    };
+    expect(describeWriteFailure(withDifferentWrapper, 'fallback', {}, [])).toBe('Nested failure detail');
   });
 });
 

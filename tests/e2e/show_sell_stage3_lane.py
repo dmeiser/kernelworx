@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import functools
+import http.client
 import importlib.util
 import json
 import re
@@ -12,6 +13,8 @@ import traceback
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+from botocore.exceptions import BotoCoreError, ClientError
 
 from tests.e2e.utils import show_sell_graphql as api
 from tests.e2e.utils import show_sell_stage2_support as stage2
@@ -111,7 +114,7 @@ def cancellable_locations(current: str, prior: Sequence[str], protected: Sequenc
 
 
 def new_data_id(prefix: str = "w168lane") -> str:
-    stamp = dt.datetime.now(dt.timezone.utc).strftime("%m%d%H%M%S")  # noqa: DTZ005 - a label, not a claim about the clock
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%m%d%H%M%S")  # a label, not a claim about the clock
     return f"{prefix}-{stamp}-{secrets.token_hex(2)}"
 
 
@@ -776,7 +779,7 @@ def residue_census(lane_ids: Sequence[str], own_ids: Sequence[str]) -> tuple[lis
     for _label, (table, _keys, _owner) in tool.SWEEP_TABLES.items():
         try:
             shapes, hits, scanned = _scan_for_ids(client, table, wanted, tool)
-        except Exception as exc:  # noqa: BLE001 - a denied scan is reported, never read as empty
+        except (BotoCoreError, ClientError, RuntimeError) as exc:
             detail[table] = {"blocked": f"{type(exc).__name__}: {str(exc)[:200]}"}
             rows.append(
                 stage3.cleanup_row(
@@ -1297,7 +1300,7 @@ def _read_item(client: Any, tool: Any, table: str, key: Mapping[str, str]) -> tu
             Key={name: {"S": value} for name, value in key.items()},
             ConsistentRead=True,
         )
-    except Exception as exc:  # noqa: BLE001 - a refused read is a finding, not a crash
+    except (BotoCoreError, ClientError, RuntimeError) as exc:
         return {}, _refusal(table, exc)
     item = page.get("Item")
     return (tool._strings(item), "") if item else ({}, "")
@@ -1341,7 +1344,7 @@ def _profile_row(client: Any, tool: Any, table: str, profile_key: str) -> dict[s
             KeyConditionExpression="profileId = :profile_id",
             ExpressionAttributeValues={":profile_id": {"S": profile_key}},
         )
-    except Exception as exc:  # noqa: BLE001 - a refused attribution read refuses the attribution
+    except (BotoCoreError, ClientError, RuntimeError) as exc:
         evidence["profileError"] = _refusal(table, exc)
         return evidence
     located = [tool._strings(item) for item in page.get("Items", [])]
@@ -1633,7 +1636,7 @@ def verify_guards(
         rows, detail = verify_guard_residue(campaign_ids, labels)
         record["guardResidue"] = detail
         cleanup.extend(rows)
-    except Exception as exc:  # noqa: BLE001 - the record has to survive a failing pass to report one
+    except Exception as exc:  # the record has to survive a failing pass to report one
         record["error"] = f"{type(exc).__name__}: {exc}"
         cleanup.append(
             stage3.cleanup_row(
@@ -1724,10 +1727,10 @@ def run(out_dir: Path, data_id: str = "", prior: Sequence[str] = ()) -> dict[str
             record["canaryResidueCensus"] = stage3.stage_three_residue_census(
                 transport, [canary["unitCampaignId"]], [canary["scoutCampaignId"]]
             )
-        except Exception as exc:  # noqa: BLE001 - a half-finished lane still owes its cleanup and its record
+        except Exception as exc:  # a half-finished lane still owes its cleanup and its record
             record["error"] = f"{type(exc).__name__}: {exc}"
             record["errorTrace"] = traceback.format_exc().splitlines()[-8:]
-        except BaseException as exc:  # noqa: BLE001 - an interrupted run still owes its record what it knew
+        except BaseException as exc:  # an interrupted run still owes its record what it knew
             record["error"] = (
                 f"{type(exc).__name__}: {exc} — this run was interrupted; its teardown, sweeps and record still ran"
             )
@@ -1752,7 +1755,7 @@ def run(out_dir: Path, data_id: str = "", prior: Sequence[str] = ()) -> dict[str
                 ],
             )
             cleanup += retained_rows
-        except Exception as exc:  # noqa: BLE001 - a census that cannot run is reported, never passed off as absent
+        except Exception as exc:  # a census that cannot run is reported, never passed off as absent
             record["censusError"] = f"{type(exc).__name__}: {exc}"
         write_record(out_dir, lane_id, record, cleanup)
     return record
@@ -1768,14 +1771,14 @@ def _canary_compare(admin: str, canary: Mapping[str, Any]) -> tuple[dict[str, An
         )
     try:
         return canary_snapshot(admin, canary), ""
-    except Exception as exc:  # noqa: BLE001 - a failed proof belongs in the record, not in a traceback
+    except Exception as exc:  # a failed proof belongs in the record, not in a traceback
         return {}, f"{type(exc).__name__}: {exc}"
 
 
 def _cleanup_pass(label: str, step: Callable[[], Sequence[Row]], cleanup: list[Row]) -> bool:
     try:
         result = step()
-    except Exception as exc:  # noqa: BLE001 - a refused pass is reported as one, and the rest still runs
+    except Exception as exc:  # a refused pass is reported as one, and the rest still runs
         cleanup.append(
             stage3.cleanup_row(
                 label,
@@ -1860,7 +1863,7 @@ def run_cleanup_steps(
             try:
                 answered_before = _unit_answers(admin, str(canary["unitId"]))
                 control_error = ""
-            except Exception as exc:  # noqa: BLE001 - a failed control read is reported, and the sweep follows
+            except Exception as exc:  # a failed control read is reported, and the sweep follows
                 answered_before, control_error = False, f"{type(exc).__name__}: {exc}"
                 record["canary"]["controlReadError"] = control_error
             record["canary"]["unitAnsweredBeforeSweep"] = answered_before
@@ -1894,7 +1897,15 @@ def run_cleanup_steps(
         event_id = str(written.get("showAndSellId") or "")
         try:
             rows, standing = retained_commitment_rows(scout, [event_id])
-        except Exception as exc:  # noqa: BLE001 - a failed read leaves the standing unproven, and says so
+        except (
+            api.GraphQLError,
+            http.client.HTTPException,
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ) as exc:
             rows, standing = [], 0
             cleanup.append(
                 stage3.cleanup_row(
@@ -1915,7 +1926,7 @@ def run_cleanup_steps(
                     stage2.CLEANUP_BLOCKED,
                 )
             )
-    except Exception as exc:  # noqa: BLE001 - the record has to survive a failing step to report one
+    except Exception as exc:  # the record has to survive a failing step to report one
         record["sweepError"] = (
             f"{type(exc).__name__}: {exc} — a step outside the guarded teardown and sweep passes failed, so the "
             "passes it did not reach are named by the rows above rather than by this record"
@@ -1955,12 +1966,28 @@ def _gone(
         reads["unitCampaigns"] = f"answers {len(items)} Unit Campaign row(s) for Unit {canary['unitId']}"
         if items:
             return {"removed": False, "readError": "its Unit still answers its Unit Campaign rows", "reads": reads}
-    except Exception as exc:  # noqa: BLE001 - a Campaign read that cannot answer is a fact, not an absence
+    except (
+        api.GraphQLError,
+        http.client.HTTPException,
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ) as exc:
         campaign_error = f"{type(exc).__name__}: {exc.args[0] if exc.args else exc}"
         reads["unitCampaigns"] = f"answered {campaign_error!r} for Unit {canary['unitId']}"
     try:
         listed = _unit_answers(admin, str(canary["unitId"]))
-    except Exception as exc:  # noqa: BLE001 - a read that cannot answer is a failed read-back, not an absence
+    except (
+        api.GraphQLError,
+        http.client.HTTPException,
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ) as exc:
         error = f"{type(exc).__name__}: {exc.args[0] if exc.args else exc}"
         reads["myUnits"] = f"answered {error!r}"
         return {

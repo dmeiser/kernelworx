@@ -1,16 +1,3 @@
-/**
- * ReportsPage - one campaign's orders, loaded completely in the browser
- * (delivery checklist §8.2.4).
- *
- * The page used to read one page of `listOrdersByCampaign` and hand that page to the
- * CSV/XLSX writers, so a campaign holding more orders than one page answered a
- * shorter table and shorter files than it holds — with nothing on the screen saying
- * so. The dataset now comes from the shared report loader, which walks every page or
- * fails visibly, and the table, the CSV and the workbook are three renderings of the
- * one assembly in `campaignOrderReport`, so the file keeps the columns, formatting,
- * sheet name and download name it always had.
- */
-
 import React, { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useApolloClient } from '@apollo/client/react';
@@ -63,14 +50,11 @@ import {
 import type { ApolloClient } from '@apollo/client';
 import { useSnackbar } from '../hooks/useSnackbar';
 
-// Helper to format city/state/zip into a single string
 const formatCityStateZip = (address: SharedCampaignAddress | null): string =>
   [address?.city, address?.state, address?.zipCode].filter(Boolean).join(' ');
 
-// Helper to check if address has displayable content
 const hasAddressContent = (street: boolean, cityStateZip: string): boolean => street || Boolean(cityStateZip);
 
-// Helper component to render customer address
 const CustomerAddressCell: React.FC<{
   address: SharedCampaignAddress | null;
 }> = ({ address }) => {
@@ -89,10 +73,8 @@ const CustomerAddressCell: React.FC<{
   );
 };
 
-// Helper to safely decode URL component
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
 
-/** What the campaign's orders loaded to: rows, or the reason there are none. */
 interface OrderLoadState {
   loading: boolean;
   error: string | null;
@@ -101,17 +83,9 @@ interface OrderLoadState {
 
 const loadingState: OrderLoadState = { loading: true, error: null, orders: [] };
 
-/** Why the table is empty, in the words the load itself gave. */
 const loadFailureMessage = (error: unknown): string =>
   error instanceof Error && error.message ? error.message : 'The orders for this campaign could not be loaded.';
 
-/**
- * Every Order page of one campaign, through the shared loader.
- *
- * The walk's cancellation is the effect's: leaving the page, or the campaign id
- * changing, stops the pages that have not been asked for yet rather than letting a
- * stale answer overwrite the new one.
- */
 const useCampaignOrders = (dbCampaignId: string | null, profileId: string): OrderLoadState => {
   const client = useApolloClient();
   const [state, setState] = useState<OrderLoadState>(loadingState);
@@ -123,6 +97,8 @@ const useCampaignOrders = (dbCampaignId: string | null, profileId: string): Orde
     }
     const controller = new AbortController();
     setState(loadingState);
+    // walkCampaignOrders resolves failures (including aborts) into state; ignore results from aborted
+    // walks so a superseded campaign cannot overwrite the current campaign's state.
     void walkCampaignOrders(client, dbCampaignId, profileId, controller.signal).then((next) => {
       if (!controller.signal.aborted) setState(next);
     });
@@ -132,7 +108,6 @@ const useCampaignOrders = (dbCampaignId: string | null, profileId: string): Orde
   return state;
 };
 
-/** Walk the campaign's Orders connection, and normalize each row the report reads. */
 async function walkCampaignOrders(
   client: ApolloClient,
   campaignId: string,
@@ -144,9 +119,8 @@ async function walkCampaignOrders(
       signal,
       identity: (row) => String(row.orderId),
     });
-    // A revoked share makes the deployed order resolver answer an empty terminal
-    // page, so confirm access through getCampaign's consistent share check before
-    // publishing the rows.
+    // A revoked share returns an empty terminal page; recheck getCampaign's strongly consistent share check after
+    // the walk so a mid-walk revocation cannot publish earlier pages.
     await assertSharedCampaignsReadable(client, [{ campaignId, profileId }], signal);
     return { loading: false, error: null, orders: dataset.rows.map(normalizeSharedCampaignOrder) };
   } catch (error) {
@@ -154,7 +128,6 @@ async function walkCampaignOrders(
   }
 }
 
-// Helper component for order table content
 const OrderTableContent: React.FC<{
   loading: boolean;
   table: CampaignOrderTable;
@@ -208,13 +181,11 @@ const OrderTableContent: React.FC<{
   );
 };
 
-/** Which columns are numeric: the product columns and the total are centered or right-aligned. */
 const headerAlign = (index: number, columnCount: number): 'left' | 'center' | 'right' => {
   if (index === columnCount - 1) return 'right';
   return index >= CAMPAIGN_ORDER_LEADING.length ? 'center' : 'left';
 };
 
-// Helper component for single order row
 const OrderRow: React.FC<{ row: CampaignOrderRowView; productNames: string[] }> = ({ row, productNames }) => (
   <TableRow>
     <TableCell>{row.customerName}</TableCell>
@@ -233,8 +204,6 @@ const OrderRow: React.FC<{ row: CampaignOrderRowView; productNames: string[] }> 
   </TableRow>
 );
 
-// Helper component for download buttons. No orders means nothing to download: the
-// buttons stay hidden, exactly as they were before the migration.
 const DownloadButtons: React.FC<{ table: CampaignOrderTable }> = ({ table }) => {
   const {
     message: snackbarMessage,
@@ -308,7 +277,6 @@ const DownloadButtons: React.FC<{ table: CampaignOrderTable }> = ({ table }) => 
   );
 };
 
-// Helper component for mobile warning
 const MobileWarning: React.FC<{ show: boolean }> = ({ show }) => {
   if (!show) return null;
   return (
@@ -328,7 +296,6 @@ const MobileWarning: React.FC<{ show: boolean }> = ({ show }) => {
   );
 };
 
-/** The collapsible complete-order table; hidden entirely while the load error is shown. */
 const OrderTableCard: React.FC<{
   isMobile: boolean;
   ordersLoading: boolean;
@@ -377,6 +344,7 @@ export const ReportsPage: React.FC = () => {
 
   const { loading: ordersLoading, error: ordersError, orders } = useCampaignOrders(dbCampaignId, profileId);
   // One assembly for the table, the CSV and the workbook, so the three cannot disagree.
+  // Legacy download names use the unprefixed URL campaignId, not the prefixed dbCampaignId used for data reads.
   const table = useMemo(() => campaignOrderTable(orders, campaignId), [orders, campaignId]);
 
   return (
@@ -385,7 +353,6 @@ export const ReportsPage: React.FC = () => {
         Reports & Exports
       </Typography>
 
-      {/* Report Info - Always Visible */}
       <Paper
         sx={{
           p: { xs: 1, sm: 3 },
@@ -422,7 +389,6 @@ export const ReportsPage: React.FC = () => {
         </Alert>
       ) : null}
 
-      {/* Mobile Warning */}
       <MobileWarning show={isMobile} />
 
       <OrderTableCard

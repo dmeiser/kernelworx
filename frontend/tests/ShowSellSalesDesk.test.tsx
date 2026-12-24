@@ -521,10 +521,12 @@ describe('the entry form', () => {
 
     await user.click(screen.getByTestId('save-sale'));
 
-    const warnings = await screen.findByTestId('sale-warnings');
-    expect(warnings).toHaveTextContent('Over-assigned.');
-    expect(warnings).toHaveTextContent('Your sale was saved as entered.');
-    expect(warnings.textContent).not.toMatch(/clamped|write/i);
+    const banner = await screen.findByTestId('sale-warnings');
+    expect(banner).toHaveTextContent('Over-assigned.');
+    expect(banner).toHaveTextContent('Your sale was saved as entered.');
+    expect(banner.textContent).not.toMatch(/clamped|write/i);
+    expect(banner).toHaveTextContent('Caramel: Over-assigned.');
+    expect(banner).not.toHaveTextContent(CARAMEL);
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   });
 
@@ -916,8 +918,43 @@ describe('the correction form', () => {
     await typeInto('correction-reason', 'All taken at the table', user);
     await user.click(screen.getByTestId('save-correction'));
 
-    expect(await screen.findByTestId('correction-warnings')).toHaveTextContent('Over-assigned by 7.');
+    const banner = await screen.findByTestId('correction-warnings');
+    expect(banner).toHaveTextContent('Over-assigned by 7.');
+    expect(banner).toHaveTextContent('Caramel: Over-assigned by 7.');
+    expect(banner).not.toHaveTextContent(CARAMEL);
     expect(screen.getAllByTestId('correction-warning')).toHaveLength(1);
+  });
+
+  it('labels correction warnings for catalog-dropped products from the stored line snapshot', async () => {
+    const user = userEvent.setup();
+    const retiredId = 'PROD#retired';
+    const mutation = correctionMock(
+      {
+        showAndSellId: SSE,
+        saleId: 'SALE#1',
+        saleVersion: { expectedVersion: 2 },
+        version: { expectedVersion: 7 },
+        lineItems: [{ lineItemId: 'LINE#1', productId: retiredId, immediateQty: 9, weOweQty: 0 }],
+        reason: 'All taken at the table',
+        idempotency: { idempotencyKey: 'test-idem-1' },
+      },
+      { warnings: [{ __typename: 'AllocationWarning', productId: retiredId, currentStockQty: 2, assignedQty: 9, overageQty: 7, message: `${retiredId}: 7 more Kernels are assigned` }] },
+    );
+    const sale = saleFixture({
+      lineItems: [saleLineFixture({ lineItemId: 'LINE#1', productId: retiredId, productNameSnapshot: 'Old Caramel' })],
+    });
+    renderDesk({ sales: [sale], mutationMocks: [mutation] });
+    await screen.findByTestId('sale-row-SALE#1');
+
+    await user.click(screen.getByTestId('correct-sale-SALE#1'));
+    await clearAndType('correction-line-immediate-0', '9', user);
+    await clearAndType('correction-line-weowe-0', '0', user);
+    await typeInto('correction-reason', 'All taken at the table', user);
+    await user.click(screen.getByTestId('save-correction'));
+
+    const banner = await screen.findByTestId('correction-warnings');
+    expect(banner).toHaveTextContent('Old Caramel: 7 more Kernels are assigned');
+    expect(banner).not.toHaveTextContent(retiredId);
   });
 
   it('shows the stale sentence and re-reads the board when a correction is refused with CONFLICT', async () => {

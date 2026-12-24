@@ -33,7 +33,6 @@ export function decodeDimensions(width: number, height: number): { width: number
   };
 }
 
-/** Decode the image pixels at the scaled size; the canvas read can throw on a tainted canvas. */
 function decodePixels(
   context: CanvasRenderingContext2D,
   element: HTMLImageElement,

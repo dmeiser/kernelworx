@@ -43,19 +43,44 @@ export function parseWholeNumber(raw: string, label: string, maximum: number): I
   return { value, error: null };
 }
 
-export function parseSignedNumber(raw: string, label: string, maximum: number): IntegerParse {
-  const text = raw.trim();
-  if (!/^-?\d+$/.test(text)) {
-    return { value: null, error: `${label} must be a whole number of cents, with an optional minus sign.` };
+function dollarParts(raw: string): { negative: boolean; dollars: string; fraction: string | undefined } | null {
+  const match = /^(-)?\$?(\d*)(?:\.(\d{1,2}))?$/.exec(raw);
+  if (match === null) return null;
+  if (match[2] === '' && match[3] === undefined) return null;
+  return { negative: match[1] === '-', dollars: match[2], fraction: match[3] };
+}
+
+function dollarsToCents(parts: { negative: boolean; dollars: string; fraction: string | undefined }): number {
+  const magnitude = Number(parts.dollars || '0') * 100 + Number((parts.fraction ?? '').padEnd(2, '0'));
+  return parts.negative ? -magnitude : magnitude;
+}
+
+function dollarValidation(cents: number, maximumCents: number, allowNegative: boolean, label: string): string | null {
+  if (!allowNegative && cents < 0) {
+    return `${label} must be a non-negative dollar amount, like 125.50.`;
   }
-  const value = Number(text);
-  if (!Number.isSafeInteger(value) || Math.abs(value) > maximum) {
-    return {
-      value: null,
-      error: `${label} must be between -${maximum.toLocaleString('en-US')} and ${maximum.toLocaleString('en-US')}.`,
-    };
+  if (!Number.isSafeInteger(cents) || Math.abs(cents) > maximumCents) {
+    return `${label} must be between ${centsLabel(-maximumCents)} and ${centsLabel(maximumCents)}.`;
   }
-  return { value, error: null };
+  return null;
+}
+
+export function parseDollarAmount(
+  raw: string,
+  label: string,
+  maximumCents: number,
+  allowNegative = true,
+): IntegerParse {
+  const parts = dollarParts(raw.trim());
+  if (parts === null) {
+    return { value: null, error: `${label} must be a dollar amount, like 125.50.` };
+  }
+  const cents = dollarsToCents(parts);
+  const error = dollarValidation(cents, maximumCents, allowNegative, label);
+  if (error !== null) {
+    return { value: null, error };
+  }
+  return { value: cents, error: null };
 }
 
 export interface ReturnDraft {
@@ -74,10 +99,11 @@ export interface ReturnAnswer {
 export function returnPlan(
   lines: readonly GqlFinalizationReturnLineFieldsFragment[],
   drafts: ReadonlyMap<string, ReturnDraft>,
+  productNames?: ReadonlyMap<string, string>,
 ): ReturnAnswer {
   const returns: ReturnAnswer['returns'] = [];
   for (const line of lines) {
-    const draft = drafts.get(line.productId) ?? emptyReturnOf(line);
+    const draft = namedReturnDraft(line, drafts, productNames);
     const answer = returnAnswerForLine(line, draft);
     if (!answer.ok) return { returns: [], error: answer.error };
     returns.push(answer.entry);
@@ -85,8 +111,23 @@ export function returnPlan(
   return { returns, error: null };
 }
 
-export function emptyReturnOf(line: GqlFinalizationReturnLineFieldsFragment): ReturnDraft {
-  return { productId: line.productId, name: line.productId, expectedQty: line.expectedQty, actual: '', reason: '' };
+function namedReturnDraft(
+  line: GqlFinalizationReturnLineFieldsFragment,
+  drafts: ReadonlyMap<string, ReturnDraft>,
+  productNames?: ReadonlyMap<string, string>,
+): ReturnDraft {
+  const name = productNames?.get(line.productId)?.trim() || 'this product';
+  return { ...(drafts.get(line.productId) ?? emptyReturnOf(line, name)), name };
+}
+
+export function emptyReturnOf(line: GqlFinalizationReturnLineFieldsFragment, productName?: string): ReturnDraft {
+  return {
+    productId: line.productId,
+    name: productName?.trim() || 'this product',
+    expectedQty: line.expectedQty,
+    actual: '',
+    reason: '',
+  };
 }
 
 type LineAnswer = { ok: true; entry: ReturnEntry } | { ok: false; error: string };
@@ -140,8 +181,9 @@ export function roundingPlan(
   shares: readonly GqlFinalizationBaseAllocationFieldsFragment[],
   unassignedCents: number,
   drafts: ReadonlyMap<string, string>,
+  scoutNames?: ReadonlyMap<string, string>,
 ): RoundingAnswer {
-  const rows = roundingRows(shares, unassignedCents, drafts);
+  const rows = roundingRows(shares, unassignedCents, drafts, scoutNames);
   const applied = rows.rows.reduce((total, row) => total + row.cents, 0);
   if (rows.error !== null) {
     return { assignments: [], remainingCents: unassignedCents - applied, error: rows.error };
@@ -160,15 +202,22 @@ function roundingRows(
   shares: readonly GqlFinalizationBaseAllocationFieldsFragment[],
   unassignedCents: number,
   drafts: ReadonlyMap<string, string>,
+  scoutNames?: ReadonlyMap<string, string>,
 ): { rows: { profileId: string; cents: number }[]; error: string | null } {
   const rows: { profileId: string; cents: number }[] = [];
   for (const share of shares) {
     const raw = drafts.get(share.profileId) ?? String(share.roundingCreditCents);
-    const parsed = parseWholeNumber(raw, `Rounding cents for Scout ${share.profileId}`, unassignedCents);
+    const label = roundingLabelFor(share.profileId, scoutNames);
+    const parsed = parseWholeNumber(raw, label, unassignedCents);
     if (parsed.value === null) return { rows: [], error: parsed.error };
     if (parsed.value > 0) rows.push({ profileId: share.profileId, cents: parsed.value });
   }
   return { rows, error: null };
+}
+
+function roundingLabelFor(profileId: string, scoutNames?: ReadonlyMap<string, string>): string {
+  const name = scoutNames?.get(profileId)?.trim();
+  return name ? `Rounding cents for Scout ${name}` : 'Rounding cents for this Scout';
 }
 
 export interface CashDraft {
@@ -204,10 +253,10 @@ export function cashPlan(expectedCents: number, draft: CashDraft): CashAnswer {
 }
 
 function cashNumbers(draft: CashDraft): { actual: number | null; adjustment: number; error: string | null } {
-  const actual = parseWholeNumber(draft.actual, 'Cash counted', MAX_CASH_CENTS);
+  const actual = parseDollarAmount(draft.actual, 'Cash counted', MAX_CASH_CENTS, false);
   if (actual.value === null) return { actual: null, adjustment: 0, error: actual.error };
   const adjustmentRaw = draft.adjustment.trim() === '' ? '0' : draft.adjustment.trim();
-  const adjustment = parseSignedNumber(adjustmentRaw, 'Manual cash adjustment', MAX_CASH_CENTS);
+  const adjustment = parseDollarAmount(adjustmentRaw, 'Cash adjustment', MAX_CASH_CENTS);
   if (adjustment.value === null) return { actual: actual.value, adjustment: 0, error: adjustment.error };
   return { actual: actual.value, adjustment: adjustment.value, error: null };
 }

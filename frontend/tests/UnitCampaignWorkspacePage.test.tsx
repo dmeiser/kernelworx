@@ -156,9 +156,17 @@ describe('UnitCampaignWorkspacePage', () => {
 
       expect(await screen.findByText('Fall Popcorn')).toBeInTheDocument();
       expect(screen.getByTestId('campaign-status')).toHaveTextContent('Active');
-      expect(screen.getByTestId('catalog-id')).toHaveTextContent('CATALOG#popcorn-2026');
+      expect(screen.getByTestId('catalog-id')).toHaveTextContent('Popcorn 2026');
+      expect(screen.getByTestId('catalog-id')).not.toHaveTextContent('CATALOG#popcorn-2026');
       expect(screen.getByTestId('catalog-immutable-note')).toHaveTextContent('cannot change after creation');
     });
+
+  it('shows a human placeholder instead of the raw catalog id when catalogName is unreadable', async () => {
+    renderWorkspace([campaignMock(campaignFixture({ catalogName: null })), rosterMock([membershipFixture()])]);
+
+    expect(await screen.findByTestId('catalog-id')).toHaveTextContent('Catalog unavailable');
+    expect(screen.getByTestId('catalog-id')).not.toHaveTextContent('CATALOG#');
+  });
 
   it('the join code is shown to its own admin, and can be hidden and copied', async () => {
     renderWorkspace([campaignMock(), rosterMock([])]);
@@ -203,7 +211,7 @@ describe('UnitCampaignWorkspacePage', () => {
       await user.type(name, 'Winter Popcorn');
       await user.click(screen.getByTestId('save-campaign'));
 
-      await waitFor(() => expect(screen.getByTestId('catalog-id')).toHaveTextContent('CATALOG#popcorn-2026'));
+      await waitFor(() => expect(screen.getByTestId('catalog-id')).toHaveTextContent('Popcorn 2026'));
       expect(await screen.findByText('Winter Popcorn')).toBeInTheDocument();
     });
 

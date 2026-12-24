@@ -8,12 +8,15 @@ import {
   FINALIZE_SHOW_AND_SELL,
   GET_SHOW_AND_SELL_FINALIZATION,
   GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
+  GET_UNIT_CAMPAIGN_CATALOG,
   LIST_SHOW_AND_SELL_FINALIZATIONS,
+  LIST_UNIT_CAMPAIGN_ROSTER,
   REOPEN_SHOW_AND_SELL,
   UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT,
 } from '../src/lib/graphql';
 import { FinalizationPanel } from '../src/components/showSell/FinalizationPanel';
 import { SHOW_AND_SELL_PAGE_SIZE } from '../src/lib/showSell';
+import { UNIT_PAGE_SIZE } from '../src/lib/units';
 import { clearField, focusByTab, scrollContainerOf, typeInto, withViewport } from './helpers/unitUi';
 import type {
   GqlFinalizationBaseAllocationFieldsFragment,
@@ -317,10 +320,105 @@ function reopenMock(reason: string, suspended: GqlShowAndSellFinalizationFieldsF
   };
 }
 
-function renderPanel(mocks: unknown[], event: GqlShowAndSellAdminFieldsFragment = eventOf()) {
+function displayNameMocks() {
+  return [
+    {
+      request: { query: GET_UNIT_CAMPAIGN_CATALOG, variables: { unitCampaignId: UC } },
+      result: {
+        data: {
+          unitCampaignCatalog: {
+            __typename: 'UnitCampaignCatalog',
+            catalogId: 'CATALOG#fall',
+            catalogName: 'Fall Catalog',
+            products: [
+              {
+                __typename: 'CatalogProduct',
+                productId: CARAMEL,
+                productName: 'Caramel Corn',
+                description: null,
+                price: 6,
+                sortOrder: 1,
+              },
+            ],
+          },
+        },
+      },
+    },
+    {
+      request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE } } },
+      result: {
+        data: {
+          unitCampaignRoster: {
+            __typename: 'UnitCampaignMembershipConnection',
+            items: [
+              {
+                __typename: 'UnitCampaignMembership',
+                unitCampaignId: UC,
+                unitId: UNIT,
+                campaignId: 'CAMPAIGN#avery',
+                profileId: AVERY,
+                scoutName: 'Avery Scout',
+                campaignName: 'Avery Fall',
+                scoutCampaignCatalogId: 'CATALOG#fall',
+                status: 'ACTIVE',
+                joinedByAccountId: 'ACCOUNT#avery',
+                joinedAt: '2026-01-10T15:00:00Z',
+                removedByAccountId: null,
+                removedAt: null,
+                version: 1,
+                guardVersion: 1,
+              },
+              {
+                __typename: 'UnitCampaignMembership',
+                unitCampaignId: UC,
+                unitId: UNIT,
+                campaignId: 'CAMPAIGN#bridge',
+                profileId: BRIDGE,
+                scoutName: 'Bridge Scout',
+                campaignName: 'Bridge Fall',
+                scoutCampaignCatalogId: 'CATALOG#fall',
+                status: 'ACTIVE',
+                joinedByAccountId: 'ACCOUNT#bridge',
+                joinedAt: '2026-01-10T15:00:00Z',
+                removedByAccountId: null,
+                removedAt: null,
+                version: 1,
+                guardVersion: 1,
+              },
+              {
+                __typename: 'UnitCampaignMembership',
+                unitCampaignId: UC,
+                unitId: UNIT,
+                campaignId: 'CAMPAIGN#chen',
+                profileId: CHEN,
+                scoutName: 'Chen Scout',
+                campaignName: 'Chen Fall',
+                scoutCampaignCatalogId: 'CATALOG#fall',
+                status: 'ACTIVE',
+                joinedByAccountId: 'ACCOUNT#chen',
+                joinedAt: '2026-01-10T15:00:00Z',
+                removedByAccountId: null,
+                removedAt: null,
+                version: 1,
+                guardVersion: 1,
+              },
+            ],
+            pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+          },
+        },
+      },
+    },
+  ];
+}
+
+function renderPanel(
+  mocks: unknown[],
+  event: GqlShowAndSellAdminFieldsFragment = eventOf(),
+  displayMocks: unknown[] = displayNameMocks(),
+) {
   const onChanged = vi.fn(async () => undefined);
   render(
-    <MockedProvider mocks={mocks as never[]}>
+    <MockedProvider mocks={[...displayMocks, ...mocks] as never[]}>
       <FinalizationPanel event={event} timezone={ZONE} onChanged={onChanged} />
     </MockedProvider>,
   );
@@ -354,6 +452,106 @@ describe('the pending picture', () => {
     );
     expect(screen.getByTestId('finalize-event')).toBeDisabled();
     expect(screen.getByTestId('finalization-state-chip').textContent).toBe('Pending');
+    await waitFor(() => expect(screen.getByTestId(`rounding-scout-${AVERY}`)).toHaveTextContent('Avery Scout'));
+    expect(screen.getByTestId(`rounding-scout-${AVERY}`)).not.toHaveTextContent(AVERY);
+    expect(screen.getByTestId(`rounding-cents-${AVERY}`).getAttribute('aria-label')).toBe(
+      'Rounding cents for Scout Avery Scout',
+    );
+  });
+
+  it('surfaces catalog and roster errors with retries and never falls back to raw IDs in cells or aria-labels', async () => {
+    const user = userEvent.setup();
+    const catalogRequest = { query: GET_UNIT_CAMPAIGN_CATALOG, variables: { unitCampaignId: UC } };
+    const rosterRequest = {
+      query: LIST_UNIT_CAMPAIGN_ROSTER,
+      variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE } },
+    };
+    const preview = previewOf({
+      unassignedCents: 1,
+      issues: [],
+      baseAllocations: [shareOf(AVERY, 1), shareOf(BRIDGE), shareOf(CHEN)],
+      returnLines: [returnLineOf(CARAMEL, 4)],
+    });
+    const failingDisplay = [
+      { request: catalogRequest, error: new GraphQLError('catalog missing') },
+      { request: rosterRequest, error: new GraphQLError('roster missing') },
+      ...displayNameMocks(),
+    ];
+    renderPanel(mocksFor(frozen(preview), []), eventOf(), failingDisplay);
+
+    expect(await screen.findByTestId('finalization-catalog-error')).toBeInTheDocument();
+    expect(await screen.findByTestId('finalization-roster-error')).toBeInTheDocument();
+
+    const scoutCell = screen.getByTestId(`rounding-scout-${AVERY}`);
+    expect(scoutCell).toHaveTextContent('Unknown Scout');
+    expect(scoutCell).not.toHaveTextContent(AVERY);
+    expect(screen.getByTestId(`rounding-cents-${AVERY}`).getAttribute('aria-label')).not.toContain(AVERY);
+
+    const productCell = await screen.findByTestId(`return-product-${CARAMEL}`);
+    expect(productCell).toHaveTextContent('Unknown product');
+    expect(productCell).not.toHaveTextContent(CARAMEL);
+
+    await user.click(screen.getByTestId('finalization-catalog-retry'));
+    await user.click(screen.getByTestId('finalization-roster-retry'));
+
+    await waitFor(() => expect(screen.queryByTestId('finalization-catalog-error')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('finalization-roster-error')).toBeNull());
+    await waitFor(() => expect(screen.getByTestId(`rounding-scout-${AVERY}`)).toHaveTextContent('Avery Scout'));
+    await waitFor(() => expect(screen.getByTestId(`return-product-${CARAMEL}`)).toHaveTextContent('Caramel Corn'));
+  });
+
+  it('indicates lookup loading until roster names settle', async () => {
+    const rosterMock = displayNameMocks()[1] as { delay?: number };
+    const slowRoster = { ...rosterMock, delay: 150 };
+    const preview = previewOf({ unassignedCents: 1, issues: [] });
+    renderPanel(mocksFor(frozen(preview), []), eventOf(), [displayNameMocks()[0], slowRoster]);
+
+    expect(await screen.findByTestId('finalization-names-loading')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId('finalization-names-loading')).toBeNull());
+  });
+
+  it('surfaces a failed roster rest page and retries it', async () => {
+    const user = userEvent.setup();
+    const baseRoster = (displayNameMocks()[1] as { result: { data: { unitCampaignRoster: { items: unknown[] } } } }).result.data.unitCampaignRoster;
+    const page1 = {
+      request: {
+        query: LIST_UNIT_CAMPAIGN_ROSTER,
+        variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE } },
+      },
+      result: {
+        data: {
+          unitCampaignRoster: {
+            ...baseRoster,
+            pageInfo: { __typename: 'PageInfo', endCursor: 'rc2', hasNextPage: true },
+          },
+        },
+      },
+    };
+    const page2Request = {
+      query: LIST_UNIT_CAMPAIGN_ROSTER,
+      variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE, cursor: 'rc2' } },
+    };
+    const preview = previewOf({ unassignedCents: 1, issues: [] });
+    renderPanel(mocksFor(frozen(preview), []), eventOf(), [
+      displayNameMocks()[0],
+      page1,
+      { request: page2Request, error: new GraphQLError('page 2 offline') },
+      {
+        request: page2Request,
+        result: {
+          data: {
+            unitCampaignRoster: {
+              ...baseRoster,
+              pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+            },
+          },
+        },
+      },
+    ]);
+
+    expect(await screen.findByTestId('finalization-roster-rest-error')).toBeInTheDocument();
+    await user.click(screen.getByTestId('finalization-roster-rest-retry'));
+    await waitFor(() => expect(screen.queryByTestId('finalization-roster-rest-error')).toBeNull());
   });
 
   it('counts one Scout in the singular, because a one-Scout event is a real event', async () => {
@@ -425,7 +623,8 @@ describe('the leftover cent, at $100.00 across three Scouts', () => {
     await typeInto(`rounding-cents-${BRIDGE}`, '0.5', user);
     await user.click(screen.getByTestId('save-rounding-draft'));
 
-    expect(await screen.findByText(/whole number/)).toBeTruthy();
+    const roundingNote = await screen.findByText(/Rounding cents for Scout Bridge Scout.*whole number/);
+    expect(roundingNote.textContent).not.toContain(BRIDGE);
     expect(sent.rounding).toHaveLength(0);
   });
 });
@@ -443,17 +642,22 @@ describe('the answer that approval carries', () => {
     await screen.findByTestId('return-card');
 
     expect(screen.getByTestId(`return-expected-${CARAMEL}`).textContent).toBe('4');
+    await waitFor(() => expect(screen.getByTestId(`return-product-${CARAMEL}`)).toHaveTextContent('Caramel Corn'));
+    expect(screen.getByTestId(`return-product-${CARAMEL}`)).not.toHaveTextContent(CARAMEL);
     expect(screen.getByTestId(`return-actual-${CARAMEL}`)).toHaveAttribute(
       'aria-label',
-      `Units actually returned for ${CARAMEL}`,
+      'Units actually returned for Caramel Corn',
+    );
+    expect(screen.getByTestId(`return-reason-${CARAMEL}`)).toHaveAttribute(
+      'aria-label',
+      'Why the returned count differs for Caramel Corn',
     );
     await user.click(screen.getByTestId('finalize-event'));
 
-    expect(
-      await screen.findByText(
-        `Units returned for ${CARAMEL} is missing. Enter the number actually handed back, including zero.`,
-      ),
-    ).toBeTruthy();
+    const missingNote = await screen.findByText(
+      'Units returned for Caramel Corn is missing. Enter the number actually handed back, including zero.',
+    );
+    expect(missingNote.textContent).not.toContain(CARAMEL);
     expect(sent.finalize).toHaveLength(0);
   });
 
@@ -473,13 +677,13 @@ describe('the answer that approval carries', () => {
     };
     renderPanel(mocksFor(frozen(preview), [], [finalizeMock(expected)]));
     await screen.findByTestId('return-card');
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
 
     await typeInto(`return-actual-${CARAMEL}`, '3', user);
     await user.click(screen.getByTestId('finalize-event'));
     expect(
       await screen.findByText(
-        `Units returned for ${CARAMEL} differs from the expected 4. Say why so the stock-only adjustment is explained.`,
+        'Units returned for Caramel Corn differs from the expected 4. Say why so the stock-only adjustment is explained.',
       ),
     ).toBeTruthy();
 
@@ -507,13 +711,13 @@ describe('the answer that approval carries', () => {
     renderPanel(mocksFor(frozen(preview), []));
     await screen.findByTestId('cash-actual');
 
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
     await typeInto(`return-actual-${CARAMEL}`, '4.5', user);
     await user.click(screen.getByTestId('finalize-event'));
 
     expect(await screen.findByText(/whole number/)).toBeTruthy();
     expect(sent.finalize).toHaveLength(0);
-    expect((screen.getByTestId('cash-actual') as HTMLInputElement).value).toBe('10000');
+    expect((screen.getByTestId('cash-actual') as HTMLInputElement).value).toBe('100.00');
   });
 
   it('requires an explanation for cash that does not match, and records the difference beside it', async () => {
@@ -528,7 +732,7 @@ describe('the answer that approval carries', () => {
     await screen.findByTestId('cash-actual');
 
     expect(screen.getByTestId('cash-expected').textContent).toContain('Expected cash from sales: $100.00');
-    await typeInto('cash-actual', '9850', user);
+    await typeInto('cash-actual', '98.50', user);
     expect(screen.getByTestId('cash-discrepancy').textContent).toContain('-$1.50');
     await user.click(screen.getByTestId('finalize-event'));
     expect(await screen.findByText(/differs from the expected \$100\.00/)).toBeTruthy();
@@ -549,12 +753,43 @@ describe('the answer that approval carries', () => {
     renderPanel(mocksFor(frozen(CLEAN), []));
     await screen.findByTestId('cash-adjustment');
 
-    await typeInto('cash-actual', '10000', user);
-    await typeInto('cash-adjustment', '-500', user);
+    await typeInto('cash-actual', '100.00', user);
+    await typeInto('cash-adjustment', '-5.00', user);
     await user.click(screen.getByTestId('finalize-event'));
 
     expect(await screen.findByText(/needs a reason/)).toBeTruthy();
     expect(sent.finalize).toHaveLength(0);
+  });
+
+  it('shows a visible label on each cash field and records dollars typed as dollars', async () => {
+    const user = userEvent.setup();
+    const expected = {
+      returns: [],
+      cash: { actualCashCents: 12550, discrepancyExplanation: 'Counted one cash sale twice' },
+      roundingAssignments: [{ profileId: BRIDGE, cents: 1 }],
+      key: 'test-idem-1',
+    };
+    renderPanel(mocksFor(frozen(CLEAN), [], [finalizeMock(expected)]));
+    await screen.findByTestId('cash-actual');
+
+    expect(screen.getByLabelText('Cash counted ($)')).toBeTruthy();
+    expect(screen.getByLabelText('Cash adjustment ($)')).toBeTruthy();
+    expect(screen.getByLabelText('Reason for adjustment')).toBeTruthy();
+    expect(screen.getByLabelText('Explanation for difference')).toBeTruthy();
+    expect(screen.getByTestId('cash-actual')).toHaveAttribute('inputmode', 'decimal');
+    expect(screen.getByTestId('cash-adjustment')).toHaveAttribute('inputmode', 'decimal');
+    expect(screen.getByTestId('cash-adjustment-reason')).not.toHaveAttribute('inputmode');
+    expect(screen.getByTestId('cash-explanation')).not.toHaveAttribute('inputmode');
+
+    await typeInto('cash-actual', '125.50', user);
+    await typeInto('cash-explanation', 'Counted one cash sale twice', user);
+    await user.click(screen.getByTestId('finalize-event'));
+    await waitFor(() => expect(sent.finalize).toHaveLength(1));
+    expect(sent.finalize[0]).toEqual({
+      input: expect.objectContaining({
+        cash: { actualCashCents: 12550, discrepancyExplanation: 'Counted one cash sale twice' },
+      }),
+    });
   });
 });
 
@@ -573,7 +808,7 @@ describe('a picture that moved under the screen', () => {
     renderPanel(mocksFor(frozen(CLEAN), [], [finalizeFailure(expected, conflict)]));
     await screen.findByTestId('cash-actual');
 
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
     await user.click(screen.getByTestId('finalize-event'));
 
     const staleNote = await screen.findByTestId('finalization-stale-note');
@@ -596,7 +831,7 @@ describe('the version the screen writes against', () => {
     renderPanel(mocksFor(frozen(atNine), [], [finalizeAt(9, expected)]) as unknown as never[], eventOf({ version: 7 }));
     await screen.findByTestId('finalization-preview');
 
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
     await user.click(screen.getByTestId('finalize-event'));
 
     await waitFor(() => expect(sent.finalize).toHaveLength(1));
@@ -617,12 +852,12 @@ describe('the version the screen writes against', () => {
     renderPanel(mocksFor(frozen(CLEAN), [], [finalizeFailure(expected, conflict)]));
     await screen.findByTestId('cash-actual');
 
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
     await user.click(screen.getByTestId('finalize-event'));
 
     expect(await screen.findByText('Adjusted expected cash would go below zero.')).toBeInTheDocument();
     expect(screen.queryByTestId('finalization-stale-note')).toBeNull();
-    expect((screen.getByTestId('cash-actual') as HTMLInputElement).value).toBe('10000');
+    expect((screen.getByTestId('cash-actual') as HTMLInputElement).value).toBe('100.00');
   });
 
   it('refuses approval while the picture is older than the event it describes', async () => {
@@ -803,7 +1038,7 @@ describe('a reopened event counts every product of the new version', () => {
     await screen.findByTestId('return-card');
 
     expect(screen.getByTestId(`return-actual-${joined}`)).toBeTruthy();
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
     await typeInto(`return-actual-${CARAMEL}`, '2', user);
     await typeInto(`return-actual-${joined}`, '0', user);
     await user.click(screen.getByTestId('finalize-event'));
@@ -837,7 +1072,7 @@ describe('the screen stays mounted through the write', () => {
     await screen.findByTestId('history-empty');
     await user.click(screen.getByTestId('finalization-approval-section'));
 
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
     await user.click(screen.getByTestId('finalize-event'));
 
     await waitFor(() => expect(sent.finalize).toHaveLength(1));
@@ -1295,7 +1530,7 @@ describe('a phone at the sales desk', () => {
       await waitFor(() => expect(sent.rounding).toHaveLength(1));
       await waitFor(() => expect(screen.getByTestId('finalize-event')).toBeEnabled());
 
-      await typeInto('cash-actual', '10000', user);
+      await typeInto('cash-actual', '100.00', user);
       await focusByTab(screen.getByTestId('finalize-event'), user);
       await user.keyboard('{Enter}');
       await waitFor(() => expect(sent.finalize).toHaveLength(1));

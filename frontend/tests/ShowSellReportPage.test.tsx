@@ -675,10 +675,12 @@ describe('ShowSellReportPage', () => {
     expect(screen.getByTestId('report-csv')).toBeDisabled();
   }, 60000);
 
-  it('refuses an event that belongs to another campaign, and says which one holds it', async () => {
+  it('refuses an event that belongs to another campaign using display names without raw IDs', async () => {
     renderReport(liveReadMocks({ ...eventRow, unitCampaignId: 'UNITCAMP-someone-else' }));
 
-    expect(await screen.findByText(/is held by UNITCAMP-someone-else/)).toBeInTheDocument();
+    const alert = await screen.findByText(/Show & Sell “Firehouse” does not belong to/);
+    expect(alert.textContent).not.toContain('UNITCAMP-someone-else');
+    expect(alert.textContent).not.toContain(EVENT_ID);
     expect(screen.queryByTestId('sales-table')).toBeNull();
   }, 60000);
 

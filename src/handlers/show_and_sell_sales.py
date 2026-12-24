@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, 
 from . import unit_common as _uc
 from .show_and_sell_common import (
     active_event_sales,
+    campaign_product_names,
     event_allocation_row,
     require_event_finalization_feasible,
     require_read_version,
@@ -218,15 +219,13 @@ def supplemental_obligations(
             continue
         if str(line[show_and_sell_sale_models.LINE_ITEM_ID_ATTRIBUTE]) in owed_lines:
             continue
-        if buyer is None:  # pragma: no cover - _require_sale_buyer ran before this plan was built
-            raise AppError(ErrorCode.INTERNAL_ERROR, "a supplemental We Owe line requires a buyer name")
         created.append(
             show_and_sell_sale_models.build_we_owe_item(
                 show_and_sell_id=str(sale_row[show_and_sell_sale_models.SHOW_AND_SELL_ID_ATTRIBUTE]),
                 unit_campaign_id=str(sale_row[show_and_sell_sale_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]),
                 sale_id=str(sale_row[show_and_sell_sale_models.SALE_ID_ATTRIBUTE]),
                 line_item=line,
-                buyer_name=buyer,
+                buyer_name=cast(str, buyer),
                 now_iso=now_iso,
             )
         )
@@ -568,6 +567,7 @@ def _sale_touched_products(
 
 def _sale_stock_answer(answer: Dict[str, Any], campaign_id: str, event_id: str, product_ids: Sequence[str]) -> None:
     sections = sale_sections(campaign_id, product_ids)
+    product_names = campaign_product_names(campaign_id)
     for product_id in product_ids:
         section = sections[product_id]
         answer["allocations"].extend(
@@ -580,6 +580,7 @@ def _sale_stock_answer(answer: Dict[str, Any], campaign_id: str, event_id: str, 
             product_id=product_id,
             sellable_qty=inventory_models.sellable_kernel_qty(section_balance(section)),
             allocations=section["allocations"],
+            product_name=product_names.get(product_id),
         )
         if warning is not None:
             answer["warnings"].append(warning)
@@ -716,8 +717,6 @@ def create_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[str
         for line in line_items:
             if int(line[show_and_sell_sale_models.WE_OWE_QTY_ATTRIBUTE]) < 1:
                 continue
-            if buyer is None:  # pragma: no cover - _require_sale_buyer ran before this plan was built
-                raise AppError(ErrorCode.INTERNAL_ERROR, "a We Owe line requires a buyer name")
             plan.add(
                 *show_and_sell_sale_models.put_we_owe_action(
                     show_and_sell_sale_models.build_we_owe_item(
@@ -725,7 +724,7 @@ def create_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[str
                         unit_campaign_id=campaign_id,
                         sale_id=sale_id,
                         line_item=line,
-                        buyer_name=buyer,
+                        buyer_name=cast(str, buyer),
                         now_iso=now_iso,
                     )
                 )

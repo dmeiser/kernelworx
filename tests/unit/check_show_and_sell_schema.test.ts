@@ -82,7 +82,7 @@ const TYPE_FIELDS: Record<string, string[]> = {
   UnitAccessGrant: ["unitId", "accountId", "email", "name", "role", "createdByAccountId", "createdAt"],
   UnitInvite: ["inviteCode", "unitId", "createdByAccountId", "createdAt", "expiresAt"],
   UnitCampaignAdmin: [
-    "unitCampaignId", "unitId", "campaignName", "campaignYear", "catalogId", "joinCode",
+    "unitCampaignId", "unitId", "campaignName", "campaignYear", "catalogId", "catalogName", "joinCode",
     "isActive", "version", "createdAt", "updatedAt", "createdByAccountId", "updatedByAccountId",
   ],
   UnitCampaignJoinPreview: ["unitDisplayName", "campaignName", "campaignYear", "catalogName", "isActive"],
@@ -373,6 +373,7 @@ const SS2_TYPE_FIELDS: Record<string, string[]> = {
     "finalizationId",
     "reason",
     "actorAccountId",
+    "actorDisplayName",
     "occurredAt",
     "inventoryVersion",
     "idempotencyKey",

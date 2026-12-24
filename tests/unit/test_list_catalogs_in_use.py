@@ -7,6 +7,75 @@ import pytest
 from moto import mock_aws
 
 
+class TestHandlePagination:
+    @pytest.mark.asyncio
+    async def test_does_not_mutate_caller_query_params_across_pages(self) -> None:
+        from src.handlers.list_catalogs_in_use import _handle_pagination
+
+        mock_table = AsyncMock()
+        mock_table.query.side_effect = [
+            {
+                "Items": [{"profileId": "PROFILE#prof1"}],
+                "LastEvaluatedKey": {"pk": "key1"},
+            },
+            {
+                "Items": [{"profileId": "PROFILE#prof2"}],
+                "LastEvaluatedKey": {"pk": "key2"},
+            },
+            {
+                "Items": [{"profileId": "PROFILE#prof3"}],
+            },
+        ]
+
+        query_params: Dict[str, Any] = {
+            "KeyConditionExpression": "ownerAccountId = :ownerAccountId",
+            "ExpressionAttributeValues": {":ownerAccountId": "ACCOUNT#test-user"},
+            "ProjectionExpression": "profileId",
+        }
+        original_params = dict(query_params)
+
+        result = await _handle_pagination(mock_table, query_params, "profileId")
+
+        assert result == ["PROFILE#prof1", "PROFILE#prof2", "PROFILE#prof3"]
+        assert query_params == original_params
+        assert "ExclusiveStartKey" not in query_params
+        assert [call.kwargs.get("ExclusiveStartKey") for call in mock_table.query.await_args_list] == [
+            None,
+            {"pk": "key1"},
+            {"pk": "key2"},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_preserves_caller_initial_exclusive_start_key(self) -> None:
+        from src.handlers.list_catalogs_in_use import _handle_pagination
+
+        mock_table = AsyncMock()
+        mock_table.query.side_effect = [
+            {
+                "Items": [{"profileId": "PROFILE#prof2"}],
+                "LastEvaluatedKey": {"pk": "key2"},
+            },
+            {
+                "Items": [{"profileId": "PROFILE#prof3"}],
+            },
+        ]
+
+        query_params: Dict[str, Any] = {
+            "KeyConditionExpression": "ownerAccountId = :ownerAccountId",
+            "ExpressionAttributeValues": {":ownerAccountId": "ACCOUNT#test-user"},
+            "ExclusiveStartKey": {"pk": "key1"},
+        }
+
+        result = await _handle_pagination(mock_table, query_params, "profileId")
+
+        assert result == ["PROFILE#prof2", "PROFILE#prof3"]
+        assert query_params["ExclusiveStartKey"] == {"pk": "key1"}
+        assert [call.kwargs.get("ExclusiveStartKey") for call in mock_table.query.await_args_list] == [
+            {"pk": "key1"},
+            {"pk": "key2"},
+        ]
+
+
 class TestAsyncGetOwnedProfileIds:
     @pytest.mark.asyncio
     async def test_returns_profile_ids_from_owned_profiles(self) -> None:

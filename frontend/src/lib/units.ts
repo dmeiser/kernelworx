@@ -19,21 +19,13 @@ export function newIdempotencyKey(): string {
   return `idem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-export function graphQLErrorCode(error: unknown): string | undefined {
-  return getErrorCode(error);
-}
-
-function errorSentence(error: unknown): string {
-  return getErrorMessage(error, '') || String((error as { message?: string } | undefined)?.message ?? '');
-}
-
 export function isDuplicateUnitError(error: unknown): boolean {
   // getErrorSubcode only returns pair-authorized (code, subcode) matches, so a
   // DUPLICATE_UNIT_METADATA here already implies an INVALID_INPUT candidate.
   if (getErrorSubcode(error) === 'DUPLICATE_UNIT_METADATA') {
     return true;
   }
-  return graphQLErrorCode(error) === 'INVALID_INPUT' && /already exists/i.test(errorSentence(error));
+  return getErrorCode(error) === 'INVALID_INPUT' && /already exists/i.test(getErrorMessage(error, ''));
 }
 
 const STALE_VERSION_SUBCODES: ReadonlyArray<string> = [
@@ -51,7 +43,7 @@ export function isOversizedWriteError(error: unknown): boolean {
   // The subcode stands alone: getErrorSubcode already pair-authorizes it per candidate.
   return (
     getErrorSubcode(error) === 'OPERATION_TOO_LARGE' ||
-    (graphQLErrorCode(error) === 'CONFLICT' && TOO_LARGE_SENTENCE.test(errorSentence(error)))
+    (getErrorCode(error) === 'CONFLICT' && TOO_LARGE_SENTENCE.test(getErrorMessage(error, '')))
   );
 }
 
@@ -60,7 +52,7 @@ const TOO_LARGE_SENTENCE = /too large for one atomic write/i;
 export function isPaymentMethodTakenError(error: unknown): boolean {
   return (
     TAKEN_SUBCODES.includes(getErrorSubcode(error) ?? '') ||
-    (graphQLErrorCode(error) === 'CONFLICT' && TAKEN_SENTENCE.test(errorSentence(error)))
+    (getErrorCode(error) === 'CONFLICT' && TAKEN_SENTENCE.test(getErrorMessage(error, '')))
   );
 }
 
@@ -86,13 +78,13 @@ function codedConflictCopy(error: unknown, copy: Record<string, string>): string
 }
 
 function preservedFailureMessage(error: unknown, messageCodes: ReadonlyArray<string>): string | undefined {
-  const code = graphQLErrorCode(error);
-  const message = errorSentence(error);
+  const code = getErrorCode(error);
+  const message = getErrorMessage(error, '');
   return messageCodes.includes(code ?? '') && isBuyerFacingMessage(message) ? message.trim() : undefined;
 }
 
 function codedFailureCopy(error: unknown, copy: Record<string, string>): string | undefined {
-  const code = graphQLErrorCode(error);
+  const code = getErrorCode(error);
   return code ? copy[code] : undefined;
 }
 
@@ -106,12 +98,8 @@ export function describeWriteFailure(
     codedConflictCopy(error, copy) ??
     preservedFailureMessage(error, messageCodes) ??
     codedFailureCopy(error, copy) ??
-    failureMessageOf(error, fallback)
+    getErrorMessage(error, fallback)
   );
-}
-
-function failureMessageOf(error: unknown, fallback: string): string {
-  return String((error as { message?: string } | undefined)?.message ?? '') || fallback;
 }
 
 export const SHOW_SELL_BASE = '/show-sell';

@@ -220,7 +220,7 @@ def ensure_owner_profile(browser: Browser, pytestconfig: pytest.Config) -> Gener
 
         try:
             dashboard.wait_for_profiles_loaded(timeout=10_000)
-        except Exception:  # noqa: BLE001 – no profiles yet; handled below
+        except Error, AssertionError:
             pass
 
         names = dashboard.get_owned_profile_names()
@@ -377,7 +377,7 @@ def ensure_readonly_share(browser: Browser, pytestconfig: pytest.Config) -> Gene
                 share_page2.goto(profile_id_for_teardown)
                 if share_page2.has_shared_access(readonly_email):
                     share_page2.revoke_access(readonly_email)
-            except Exception:  # noqa: BLE001
+            except Error, AssertionError:
                 pass
         _close_recording("ensure_readonly_share_readonly", readonly_context, readonly_page_)
         _close_recording("ensure_readonly_share_owner", owner_context, owner_page_)
@@ -425,7 +425,7 @@ def readonly_page(page: Page, request: pytest.FixtureRequest) -> Generator[Page,
 def global_setup() -> Generator[None, None, None]:
     try:
         _run_typescript_cleanup()
-    except Exception as exc:  # noqa: BLE001
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
         _handle_cleanup_error(
             "E2E pre-suite TypeScript cleanup failed (AWS credentials or Node.js runtime may be unavailable)",
             exc,
@@ -435,7 +435,7 @@ def global_setup() -> Generator[None, None, None]:
     if user_pool_id:
         try:
             _cleanup_unconfirmed_smoke_users(user_pool_id)
-        except Exception as exc:  # noqa: BLE001
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
             _handle_cleanup_error(
                 "E2E pre-suite signup cleanup failed (AWS credentials may be unavailable)",
                 exc,
@@ -450,7 +450,7 @@ def global_cleanup() -> Generator[None, None, None]:
 
     try:
         _run_typescript_cleanup()
-    except Exception as exc:  # noqa: BLE001
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
         _handle_cleanup_error(
             "E2E post-suite TypeScript cleanup failed (AWS credentials or Node.js runtime may be unavailable)",
             exc,
@@ -460,7 +460,7 @@ def global_cleanup() -> Generator[None, None, None]:
     if user_pool_id:
         try:
             _cleanup_unconfirmed_smoke_users(user_pool_id)
-        except Exception as exc:  # noqa: BLE001
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
             _handle_cleanup_error(
                 "E2E post-suite signup cleanup failed (AWS credentials may be unavailable)",
                 exc,

@@ -458,6 +458,23 @@ def test_the_warning_names_the_product_the_stock_the_assigned_total_and_the_over
         assert fact in warning["message"], "the screen states the numbers, not only a sentence"
 
 
+def test_the_warning_prefers_the_human_product_name_when_given() -> None:
+    warning = am.sequential_warning(
+        product_id=PRODUCT,
+        product_name="Caramel Corn",
+        sellable_qty=4,
+        allocations=[
+            _allocation(MORNING_EVENT, allocated=3),
+            _allocation(AFTERNOON_EVENT, allocated=3, start_at=AFTERNOON_START, end_at=AFTERNOON_END),
+        ],
+    )
+
+    assert warning is not None
+    assert warning["productId"] == PRODUCT
+    assert warning["message"].startswith("Caramel Corn: ")
+    assert PRODUCT not in warning["message"]
+
+
 def test_no_warning_when_the_stock_covers_every_assignment() -> None:
     assert (
         am.sequential_warning(product_id=PRODUCT, sellable_qty=6, allocations=[_allocation(MORNING_EVENT, allocated=3)])

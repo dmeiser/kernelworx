@@ -176,12 +176,6 @@ interface Captured {
 
 let captured: Captured[] = [];
 
-/**
- * Reads a captured Blob through the browser's own reader.
- *
- * jsdom's `Blob` carries no `text()`; a `FileReader` is what a page actually uses,
- * so the suite reads the artifact the way the page that received it would.
- */
 function readBlob(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

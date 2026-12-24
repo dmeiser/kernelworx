@@ -5,6 +5,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from botocore.exceptions import BotoCoreError, ClientError
+
 from src.utils import show_and_sell_models, unit_campaign_models
 from tests.e2e.utils import show_sell_graphql
 from tests.e2e.utils import show_sell_stage2_support as stage_two
@@ -656,7 +658,7 @@ def run_race_barrier(
             answers[index] = transport(field, variables)
         except threading.BrokenBarrierError:
             errors[index] = "the barrier broke: another thread never arrived"
-        except Exception as exc:  # noqa: BLE001 - a transport that raises is part of the verdict
+        except Exception as exc:  # a transport that raises is part of the verdict
             errors[index] = f"{type(exc).__name__}: {exc}"
 
     threads = [
@@ -812,7 +814,7 @@ def apply_state_fixture(
     def action() -> str:
         try:
             before = client.get_item(TableName=table, Key=key, ConsistentRead=True)
-        except Exception as exc:  # noqa: BLE001 - the reason it failed decides the verdict
+        except (BotoCoreError, ClientError, RuntimeError) as exc:
             if is_access_denied(exc):
                 raise stage_two.CleanupBlocked(f"dynamodb:GetItem on {table}: {exc}") from exc
             raise
@@ -841,13 +843,13 @@ def apply_state_fixture(
                 ConditionExpression="#version = :expected",
                 ExpressionAttributeValues=_condition_values(changes, int(read_version)),
             )
-        except Exception as exc:  # noqa: BLE001
+        except (BotoCoreError, ClientError, RuntimeError) as exc:
             if is_access_denied(exc):
                 raise stage_two.CleanupBlocked(f"dynamodb:UpdateItem on {table}: {exc}") from exc
             raise
         try:
             after = client.get_item(TableName=table, Key=key, ConsistentRead=True)
-        except Exception as exc:  # noqa: BLE001
+        except (BotoCoreError, ClientError, RuntimeError) as exc:
             if is_access_denied(exc):
                 raise stage_two.CleanupBlocked(f"dynamodb:GetItem (read-back) on {table}: {exc}") from exc
             raise
@@ -1139,13 +1141,13 @@ def _delete_step(client: Any, lane: str, planned: Mapping[str, Any]) -> Callable
         wire = wire_key(key)
         try:
             client.delete_item(TableName=table, Key=wire)
-        except Exception as exc:  # noqa: BLE001 - the reason decides the verdict
+        except (BotoCoreError, ClientError, RuntimeError) as exc:
             if is_access_denied(exc):
                 raise stage_two.CleanupBlocked(f"dynamodb:DeleteItem on {table}: {exc}") from exc
             raise
         try:
             after = client.get_item(TableName=table, Key=wire, ConsistentRead=True)
-        except Exception as exc:  # noqa: BLE001
+        except (BotoCoreError, ClientError, RuntimeError) as exc:
             if is_access_denied(exc):
                 raise stage_two.CleanupBlocked(f"dynamodb:GetItem on {table}: {exc}") from exc
             raise
@@ -1169,7 +1171,7 @@ def _canary_step(client: Any, lane: str, canary: Mapping[str, Any]) -> Callable[
         wire = wire_key(key)
         try:
             found = client.get_item(TableName=table, Key=wire, ConsistentRead=True)
-        except Exception as exc:  # noqa: BLE001
+        except (BotoCoreError, ClientError, RuntimeError) as exc:
             if is_access_denied(exc):
                 raise stage_two.CleanupBlocked(f"dynamodb:GetItem on {table}: {exc}") from exc
             raise

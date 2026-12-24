@@ -180,6 +180,14 @@ describe('getErrorMessage', () => {
     const error = createApolloError('Fallback message', []);
     expect(getErrorMessage(error)).toBe('Fallback message');
   });
+
+  it('should extract message from a bare structured GraphQL error carrier', () => {
+    expect(getErrorMessage({ message: 'Carrier failure', extensions: { code: 'CONFLICT' } }, 'fallback')).toBe(
+      'Carrier failure',
+    );
+    expect(getErrorMessage({ message: '', extensions: { code: 'CONFLICT' } }, 'fallback')).toBe('fallback');
+    expect(getErrorMessage({ message: 'Unstructured' }, 'fallback')).toBe('fallback');
+  });
 });
 
 describe('getErrorCode', () => {

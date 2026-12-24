@@ -1,6 +1,6 @@
 import pathlib
 
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Error, Locator, Page, expect
 
 from .base_page import BasePage
 
@@ -133,5 +133,5 @@ class PaymentPage(BasePage):
         try:
             expect(self._view_qr_button(method_type).first).to_be_visible(timeout=10_000)
             return True
-        except Exception:  # noqa: BLE001
+        except AssertionError, Error:
             return False

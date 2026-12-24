@@ -338,7 +338,7 @@ def _ci_rollup(pr_number: int | None) -> tuple[list[dict[str, Any]], str | None]
             check=False,
             timeout=90,
         )
-    except Exception as exc:  # noqa: BLE001 - the refusal is evidence, not a crash
+    except (OSError, subprocess.SubprocessError) as exc:
         return [], f"{type(exc).__name__}: {exc}"
     if done.returncode != 0:
         return [], (done.stderr or done.stdout).strip()[:300]

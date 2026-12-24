@@ -24,7 +24,6 @@ const CLOSE_WORDING: ToggleWording = {
 };
 
 export interface UnitCampaignToggleDialogProps {
-  /** Target active state when open (`true` = open campaign, `false` = close campaign), or `null` when closed. */
   nextIsActive: boolean | null;
   onCancel: () => void;
   onConfirm: () => Promise<void>;

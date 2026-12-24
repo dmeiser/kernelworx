@@ -159,6 +159,7 @@ def test_create_writes_the_campaign_and_its_pointer_together(seeded: Dict[str, A
         "campaignName",
         "campaignYear",
         "catalogId",
+        "catalogName",
         "joinCode",
         "isActive",
         "version",
@@ -988,11 +989,22 @@ def test_campaigns_are_newest_first_and_filterable(seeded: Dict[str, Any]) -> No
     assert [item["unitCampaignId"] for item in everything["items"]] == [PACK_3149_FALL, PACK_3149_OLD]
     assert everything["pageInfo"] == {"endCursor": None, "hasNextPage": False}
     assert all("joinCode" in item for item in everything["items"])
-
+    assert all(item["catalogName"] for item in everything["items"])
+    assert all(not str(item["catalogName"]).startswith("CATALOG#") for item in everything["items"])
     active = _call(UNIT_CAMPAIGNS_FIELD, "Avery", arguments={"unitId": PACK_3149, "isActive": True})
     assert [item["unitCampaignId"] for item in active["items"]] == [PACK_3149_FALL]
     inactive = _call(UNIT_CAMPAIGNS_FIELD, "Avery", arguments={"unitId": PACK_3149, "isActive": False})
     assert [item["unitCampaignId"] for item in inactive["items"]] == [PACK_3149_OLD]
+
+
+def test_catalog_name_helpers_handle_missing_or_blank_catalog_names(seeded: Dict[str, Any]) -> None:
+    from src.handlers.unit_campaign_operations import _catalog_names_by_id, _read_catalog_name
+    from src.utils.dynamodb import tables
+
+    assert _read_catalog_name("CATALOG#does-not-exist") is None
+    tables.catalogs.put_item(Item={"catalogId": "CATALOG#blank-name", "catalogName": "   "})
+    assert _read_catalog_name("CATALOG#blank-name") is None
+    assert _catalog_names_by_id([{"catalogId": "CATALOG#blank-name"}]) == {}
 
 
 def test_campaign_listing_is_denied_and_never_crosses_units(seeded: Dict[str, Any]) -> None:

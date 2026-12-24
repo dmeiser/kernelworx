@@ -1068,9 +1068,10 @@ def _work_answer(
     signups_by_key = _signups_by_key(signup_rows)
     items = []
     for row in rows:
-        signup = signups_by_key.get((str(row["slotId"]), str(row["profileId"])))
-        if signup is None:  # pragma: no cover - the rows were read back after a commit that wrote them
-            raise AppError(ErrorCode.NOT_FOUND, "Show & Sell signup not found")
+        signup = _uc.loaded_or_internal(
+            signups_by_key.get((str(row["slotId"]), str(row["profileId"]))),
+            "the confirmed Show & Sell signup could not be loaded",
+        )
         items.append(show_and_sell_models.signup_admin_payload(signup))
     return {
         "work": items,

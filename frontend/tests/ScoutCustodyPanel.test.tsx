@@ -129,9 +129,11 @@ function rosterQuery(items: unknown[]) {
   };
 }
 
-function positionsQuery(items: unknown[]) {
+const CATALOG_PRODUCT_IDS = [CARAMEL, BUTTER];
+
+function positionsQuery(items: unknown[], productIds: readonly string[] = CATALOG_PRODUCT_IDS) {
   return {
-    request: { query: GET_INVENTORY_POSITIONS, variables: { unitCampaignId: UC, page: page() } },
+    request: { query: GET_INVENTORY_POSITIONS, variables: { unitCampaignId: UC, productIds, page: page() } },
     result: {
       data: {
         inventoryPositions: {
@@ -793,5 +795,68 @@ describe('ScoutCustodyPanel', () => {
 
     expect(await screen.findByText('Could not load the stock held by Scouts.')).toBeInTheDocument();
     expect(screen.queryByText('No Scout holds stock for this campaign yet.')).not.toBeInTheDocument();
+  });
+
+  it('chunks catalog productIds into 15-product GET_INVENTORY_POSITIONS reads', async () => {
+    const user = userEvent.setup();
+    const wideProducts = Array.from({ length: 16 }, (_, index) => ({
+      __typename: 'CatalogProduct',
+      productId: `PROD#p${index}`,
+      productName: `Product ${index}`,
+      description: null,
+      price: 6,
+      sortOrder: index + 1,
+    }));
+    const firstChunk = wideProducts.slice(0, 15).map((product) => product.productId);
+    const secondChunk = wideProducts.slice(15).map((product) => product.productId);
+    renderPanel([
+      {
+        request: { query: GET_UNIT_CAMPAIGN_CATALOG, variables: { unitCampaignId: UC } },
+        result: {
+          data: {
+            unitCampaignCatalog: {
+              __typename: 'UnitCampaignCatalog',
+              catalogId: 'CATALOG#wide',
+              catalogName: 'Wide catalog',
+              products: wideProducts,
+            },
+          },
+        },
+      },
+      balancesQuery([], 0),
+      rosterQuery([rosterRow()]),
+      positionsQuery(
+        firstChunk.map((productId) => positionFixture({ productId, unassignedKernelQty: 3 })),
+        firstChunk,
+      ),
+      positionsQuery([positionFixture({ productId: 'PROD#p15', unassignedKernelQty: 7 })], secondChunk),
+    ]);
+
+    await openIssue(user);
+    await chooseOption('custody-product', 'Product 15', user);
+    expect(await screen.findByText('7 unassigned units of this product.')).toBeInTheDocument();
+  });
+
+  it('skips GET_INVENTORY_POSITIONS when the campaign catalog is empty', async () => {
+    renderPanel([
+      {
+        request: { query: GET_UNIT_CAMPAIGN_CATALOG, variables: { unitCampaignId: UC } },
+        result: {
+          data: {
+            unitCampaignCatalog: {
+              __typename: 'UnitCampaignCatalog',
+              catalogId: 'CATALOG#empty',
+              catalogName: 'Empty catalog',
+              products: [],
+            },
+          },
+        },
+      },
+      balancesQuery([], 0),
+      rosterQuery([rosterRow()]),
+    ]);
+
+    expect(await screen.findByTestId('custody-total')).toHaveTextContent('0 units are held by 0 Scouts in this campaign.');
+    expect(screen.getByTestId('issue-stock')).toBeDisabled();
   });
 });

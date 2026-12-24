@@ -27,6 +27,7 @@ export function getCognitoIdpEndpoint(): string {
   return `https://cognito-idp.${region}.amazonaws.com/`;
 }
 
+// Cognito rejects WebAuthn-only SetUserMFAPreference calls; re-send enabled methods with Enabled: true.
 function buildMfaPreferenceBody(
   accessToken: string,
   enabled: ('SMS' | 'TOTP' | 'EMAIL')[] | undefined,
@@ -47,6 +48,7 @@ export async function enablePasskeyMfa(): Promise<void> {
   }
   const { enabled } = await fetchMFAPreference();
   const body = buildMfaPreferenceBody(accessToken.toString(), enabled);
+  // aws-amplify 6.x updateMFAPreference omits WebAuthnMfaSettings, so call SetUserMFAPreference via fetch.
   const response = await fetch(getCognitoIdpEndpoint(), {
     method: 'POST',
     headers: {
