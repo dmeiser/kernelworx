@@ -174,7 +174,7 @@ describe('order_fulfillments_field_resolver request', () => {
         assert.strictEqual(result.operation, 'Query');
     });
 
-    it('queries DynamoDB when fulfillmentVersion, lineItems, or fulfilledQuantity are absent or unprojected', (t) => {
+    it('queries DynamoDB when fulfillmentVersion, lineItems, or fulfilledQuantity are absent or not projected', (t) => {
         const earlyReturnSpy = t.mock.method(runtime, 'earlyReturn');
         const cases = [
             { orderId: 'ORDER#c#u', lineItems: [{ lineItemId: 'line-1', fulfilledQuantity: 0 }] },
