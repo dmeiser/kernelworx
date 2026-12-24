@@ -66,6 +66,9 @@ _SECRET_KEY_NAMES: frozenset[str] = frozenset({"password", "secret", "id_token",
 # Names that merely embed a secret word (temporaryPassword, clientSecret, bearerToken,
 # user_password) or carry an authorization header leak secrets just like the exact names above.
 _SECRET_KEY_SUFFIXES: tuple[str, ...] = ("password", "secret", "token", "authorization")
+# Pagination cursors are not credentials, and boolean flags (rotateToken: False/True) carry no
+# capability either: neither may be flagged as a leaked secret.
+_NON_SECRET_KEY_NAMES: frozenset[str] = frozenset({"next_token", "pagination_token"})
 _CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
 
 
@@ -378,7 +381,12 @@ def _scan_node(node: Any, secret_values: tuple[str, ...], path: str) -> None:
         for key, value in node.items():
             normalized_key = _CAMEL_BOUNDARY.sub(r"\1_\2", str(key)).lower()
             is_secret_key = normalized_key in _SECRET_KEY_NAMES or normalized_key.endswith(_SECRET_KEY_SUFFIXES)
-            if is_secret_key and value not in (None, "", "***"):
+            if (
+                is_secret_key
+                and normalized_key not in _NON_SECRET_KEY_NAMES
+                and not isinstance(value, bool)
+                and value not in (None, "", "***")
+            ):
                 raise SecretLeakError(f"secret key {key!r} exposed at {path}.{key}")
             _scan_node(value, secret_values, f"{path}.{key}")
         return

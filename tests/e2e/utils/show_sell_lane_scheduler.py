@@ -55,9 +55,11 @@ T = TypeVar("T")
 _EMBEDDED_DATA_ID_PATTERN = re.compile(
     r"(?<![A-Za-z0-9])(\d{10}-[0-9a-f]{6}-[A-Z0-9]+(?:-[A-Z0-9]+)*-L\d{2,}-[0-9a-f]{8})(?![A-Za-z0-9])"
 )
-# "_" and "." are glue characters inside opaque tokens (e.g. base64url JWT segments), so a
-# lane token embedded in one must not be extracted as a lane reference.
-_EMBEDDED_LANE_TOKEN_PATTERN = re.compile(r"(?<![A-Za-z0-9_.])L\d{2,}(?![A-Za-z0-9_.])")
+# "_", "." and "-" are glue characters inside opaque tokens (RFC 4648 base64url JWT segments),
+# so a lane token embedded in one must not be extracted as a lane reference. Fully foreign
+# DATA_IDs are caught first by _EMBEDDED_DATA_ID_PATTERN; structured references such as
+# "lane=L02", "/lanes/L02", "X-Lane=L02" or "#L02" still match.
+_EMBEDDED_LANE_TOKEN_PATTERN = re.compile(r"(?<![A-Za-z0-9_.-])L\d{2,}(?![A-Za-z0-9_.-])")
 
 
 class CrossLaneRequestError(RuntimeError): ...

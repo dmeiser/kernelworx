@@ -352,8 +352,9 @@ class TestNoSharedPageAndCrossLaneGuard:
 
     def test_guard_allows_opaque_auth_tokens_with_lane_shape(self) -> None:
         guard = self._pool_guard(_make_pool(2), generate_run_id(1_735_420_800))
-        # base64url JWT segments glue with "_" and "."; the embedded L02 is not a lane reference.
+        # base64url JWT segments glue with "_", "." and "-"; the embedded L02 is not a lane reference.
         guard.check('https://api.example/graphql {"Authorization": "Bearer eyJ.foo_L02_bar.sig"} {}')
+        guard.check('https://api.example/graphql {"Authorization": "Bearer eyJ.foo-L02-bar.sig"} {}')
         # A genuine lane reference is still caught.
         with pytest.raises(CrossLaneRequestError, match="foreign lane token"):
             guard.check("header X-Lane=L02")

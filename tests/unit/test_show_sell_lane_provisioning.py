@@ -482,6 +482,20 @@ class TestSecretScanAndCredentialHandling:
             with pytest.raises(SecretLeakError, match="secret key"):
                 scan_for_secrets({"meta": {key: "opaque-value"}}, [])
 
+    def test_scan_for_secrets_flags_auth_token_key_names(self) -> None:
+        for key in ("token", "shareToken", "receiptToken", "idToken", "accessToken", "refreshToken"):
+            with pytest.raises(SecretLeakError, match="secret key"):
+                scan_for_secrets({"meta": {key: "opaque-value"}}, [])
+
+    def test_scan_for_secrets_allows_pagination_cursors_and_boolean_flags(self) -> None:
+        # Pagination cursors are not credentials, whatever their value.
+        scan_for_secrets({"pagination": {"nextToken": "page-2"}}, [])
+        scan_for_secrets({"pagination": {"NextToken": "page-3"}}, [])
+        scan_for_secrets({"pagination": {"pagination_token": "page-4"}}, [])
+        # Boolean flags carry no capability either.
+        scan_for_secrets({"flags": {"rotateToken": False}}, [])
+        scan_for_secrets({"flags": {"rotateToken": True}}, [])
+
     def test_load_credentials_from_env_and_secrets_file_mode_check(self, tmp_path: Path) -> None:
         specs = build_lane_specs(lane_count=1, pool_mode=PoolMode.PERSISTENT_DEV)
         env = {f"SS_LANE_L01_{persona.upper()}_PASSWORD": generate_strong_password() for persona in LANE_PERSONAS}
