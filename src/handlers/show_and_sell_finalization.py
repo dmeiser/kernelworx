@@ -972,9 +972,10 @@ def _finalization_answer(
     fm = show_and_sell_finalization_models
     if committed is None:
         event_row = dict(show_and_sell_models.load_show_and_sell_or_not_found(event_id))
-        row = fm.read_finalization(event_id, finalization_id)
-        if row is None:  # pragma: no cover - the marker only exists after the row committed
-            raise AppError(ErrorCode.INTERNAL_ERROR, "the approved finalization is missing after its commit")
+        row = _uc.loaded_or_internal(
+            fm.read_finalization(event_id, finalization_id),
+            "the approved finalization is missing after its commit",
+        )
         credits = fm.finalization_credit_rows(event_id, finalization_id)
         warnings = [dict(entry) for entry in row.get(fm.WARNINGS_ATTRIBUTE) or []]
         product_ids = show_and_sell_models.normalize_product_ids(
