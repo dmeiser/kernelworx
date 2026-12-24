@@ -195,7 +195,11 @@ def test_selected_order_line_rows_skips_stamp_and_parses_order_date_once(monkeyp
 
     assert (
         inventory_operations._selected_order_line_rows(
-            _order("ORDER#empty", "2026-11-10T12:00:00Z", []), filters, None, start_bound=start_bound, end_bound=end_bound
+            _order("ORDER#empty", "2026-11-10T12:00:00Z", []),
+            filters,
+            None,
+            start_bound=start_bound,
+            end_bound=end_bound,
         )
         == []
     )
