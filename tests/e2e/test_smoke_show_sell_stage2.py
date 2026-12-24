@@ -1891,7 +1891,7 @@ def test_show_sell_stage2_journey(
                 "withScoutDelta": FIRST_ISSUE_QTY,
             },
             {
-                "movementType": "INDIVIDUAL_FULFILL",
+                "movementType": "SCOUT_SALE_CONSUME",
                 "productId": product_id,
                 "withScoutDelta": -FIRST_SALE_QTY,
                 "kernelPhysicalDelta": 0,
@@ -1899,7 +1899,7 @@ def test_show_sell_stage2_journey(
                 "orderId": first_order_id,
             },
             {
-                "movementType": "INDIVIDUAL_FULFILL",
+                "movementType": "SCOUT_SALE_CONSUME",
                 "productId": product_id,
                 "withScoutDelta": -(FIRST_ISSUE_QTY - FIRST_SALE_QTY),
                 "kernelPhysicalDelta": 0,
@@ -1919,7 +1919,7 @@ def test_show_sell_stage2_journey(
                 "withScoutDelta": -RETURN_QTY,
             },
             {
-                "movementType": "INDIVIDUAL_FULFILL",
+                "movementType": "SCOUT_SALE_CONSUME",
                 "productId": product_id,
                 "withScoutDelta": -1,
                 "kernelPhysicalDelta": 0,

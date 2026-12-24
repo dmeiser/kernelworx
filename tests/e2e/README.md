@@ -440,9 +440,9 @@ lane uses the managed catalog the stack already carries — on dev, `E2E Test Ca
 **Line identities belong to the write.** `createOrder` mints each line's `lineItemId` (§5.19) and
 dev answers the sale with one; every fulfillment, reversal and screen row keys on that value, so the
 lane reads it out of the answer instead of naming its own. The same is true of the door-to-door
-sale's place in the trail: the custody it consumed is traced by an `INDIVIDUAL_FULFILL` movement
-naming the Order and its `SCOUT_CUSTODY` fulfillment, because the `SCOUT_SALE_CONSUME` type requires
-a Show & Sell event `saleId` the door-to-door path does not have.
+sale's place in the trail: the custody it consumed is traced by a `SCOUT_SALE_CONSUME` movement
+naming the Order, its `SCOUT_CUSTODY` fulfillment and the Scout, and moving only `withScoutDelta`
+out of custody.
 
 **Cleanup is a gate, not a log.** Every step runs in the `finally` and reports a verdict, the evidence is
 written first, and only then does `assert_cleanup_clean` turn an unmet step into a failed run. A mutation the
