@@ -669,7 +669,7 @@ function useUnitCampaignName(
   const read = useQuery<GqlGetUnitCampaignScopeNameQuery>(GET_UNIT_CAMPAIGN_SCOPE_NAME, {
     variables: { unitCampaignId, profileId },
     skip: unitCampaignId === null,
-    fetchPolicy: 'cache-first',
+    fetchPolicy: 'no-cache',
   });
   const name = (read.data?.unitCampaignScopeName ?? '').trim() || null;
   return { name, loading: unitCampaignId !== null && read.loading };
