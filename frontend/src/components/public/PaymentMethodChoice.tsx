@@ -22,7 +22,7 @@ const QrImageBlock: React.FC<QrImageBlockProps> = ({ methodName, qrCodeUrl, onQr
   return (
     <Box sx={{ pl: 3 }}>
       {/* crossOrigin avoids tainted-canvas getImageData failures in qrDecode;
-          referrerPolicy adds defense-in-depth so Referer never exposes /o/<profileId>/<token> to S3 logs. */}
+          referrerPolicy adds defense-in-depth so Referer never exposes /o/<campaignId>/<token> to S3 logs. */}
       <Box
         ref={imageRef}
         component="img"
