@@ -2132,7 +2132,7 @@ def require_signup_cancellable(item: Mapping[str, Any], *, admin: bool, now_iso:
     if not admin and state != STATUS_SCHEDULED:
         raise AppError(
             ErrorCode.CONFLICT,
-            "This event has already started, so only its Kernel can correct a signup record.",
+            "This event has already started, so only a Unit Admin can correct a signup record.",
             details={"subcode": "SIGNUP_WINDOW_CLOSED", "status": state},
         )
     return state
