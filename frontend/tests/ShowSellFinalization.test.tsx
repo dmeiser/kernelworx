@@ -411,10 +411,14 @@ function displayNameMocks() {
   ];
 }
 
-function renderPanel(mocks: unknown[], event: GqlShowAndSellAdminFieldsFragment = eventOf()) {
+function renderPanel(
+  mocks: unknown[],
+  event: GqlShowAndSellAdminFieldsFragment = eventOf(),
+  displayMocks: unknown[] = displayNameMocks(),
+) {
   const onChanged = vi.fn(async () => undefined);
   render(
-    <MockedProvider mocks={[...displayNameMocks(), ...mocks] as never[]}>
+    <MockedProvider mocks={[...displayMocks, ...mocks] as never[]}>
       <FinalizationPanel event={event} timezone={ZONE} onChanged={onChanged} />
     </MockedProvider>,
   );
@@ -453,6 +457,101 @@ describe('the pending picture', () => {
     expect(screen.getByTestId(`rounding-cents-${AVERY}`).getAttribute('aria-label')).toBe(
       'Rounding cents for Scout Avery Scout',
     );
+  });
+
+  it('surfaces catalog and roster errors with retries and never falls back to raw IDs in cells or aria-labels', async () => {
+    const user = userEvent.setup();
+    const catalogRequest = { query: GET_UNIT_CAMPAIGN_CATALOG, variables: { unitCampaignId: UC } };
+    const rosterRequest = {
+      query: LIST_UNIT_CAMPAIGN_ROSTER,
+      variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE } },
+    };
+    const preview = previewOf({
+      unassignedCents: 1,
+      issues: [],
+      baseAllocations: [shareOf(AVERY, 1), shareOf(BRIDGE), shareOf(CHEN)],
+      returnLines: [returnLineOf(CARAMEL, 4)],
+    });
+    const failingDisplay = [
+      { request: catalogRequest, error: new GraphQLError('catalog missing') },
+      { request: rosterRequest, error: new GraphQLError('roster missing') },
+      ...displayNameMocks(),
+    ];
+    renderPanel(mocksFor(frozen(preview), []), eventOf(), failingDisplay);
+
+    expect(await screen.findByTestId('finalization-catalog-error')).toBeInTheDocument();
+    expect(await screen.findByTestId('finalization-roster-error')).toBeInTheDocument();
+
+    const scoutCell = screen.getByTestId(`rounding-scout-${AVERY}`);
+    expect(scoutCell).toHaveTextContent('Unknown Scout');
+    expect(scoutCell).not.toHaveTextContent(AVERY);
+    expect(screen.getByTestId(`rounding-cents-${AVERY}`).getAttribute('aria-label')).not.toContain(AVERY);
+
+    const productCell = await screen.findByTestId(`return-product-${CARAMEL}`);
+    expect(productCell).toHaveTextContent('Unknown product');
+    expect(productCell).not.toHaveTextContent(CARAMEL);
+
+    await user.click(screen.getByTestId('finalization-catalog-retry'));
+    await user.click(screen.getByTestId('finalization-roster-retry'));
+
+    await waitFor(() => expect(screen.queryByTestId('finalization-catalog-error')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('finalization-roster-error')).toBeNull());
+    await waitFor(() => expect(screen.getByTestId(`rounding-scout-${AVERY}`)).toHaveTextContent('Avery Scout'));
+    await waitFor(() => expect(screen.getByTestId(`return-product-${CARAMEL}`)).toHaveTextContent('Caramel Corn'));
+  });
+
+  it('indicates lookup loading until roster names settle', async () => {
+    const rosterMock = displayNameMocks()[1] as { delay?: number };
+    const slowRoster = { ...rosterMock, delay: 150 };
+    const preview = previewOf({ unassignedCents: 1, issues: [] });
+    renderPanel(mocksFor(frozen(preview), []), eventOf(), [displayNameMocks()[0], slowRoster]);
+
+    expect(await screen.findByTestId('finalization-names-loading')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId('finalization-names-loading')).toBeNull());
+  });
+
+  it('surfaces a failed roster rest page and retries it', async () => {
+    const user = userEvent.setup();
+    const baseRoster = (displayNameMocks()[1] as { result: { data: { unitCampaignRoster: { items: unknown[] } } } }).result.data.unitCampaignRoster;
+    const page1 = {
+      request: {
+        query: LIST_UNIT_CAMPAIGN_ROSTER,
+        variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE } },
+      },
+      result: {
+        data: {
+          unitCampaignRoster: {
+            ...baseRoster,
+            pageInfo: { __typename: 'PageInfo', endCursor: 'rc2', hasNextPage: true },
+          },
+        },
+      },
+    };
+    const page2Request = {
+      query: LIST_UNIT_CAMPAIGN_ROSTER,
+      variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE, cursor: 'rc2' } },
+    };
+    const preview = previewOf({ unassignedCents: 1, issues: [] });
+    renderPanel(mocksFor(frozen(preview), []), eventOf(), [
+      displayNameMocks()[0],
+      page1,
+      { request: page2Request, error: new GraphQLError('page 2 offline') },
+      {
+        request: page2Request,
+        result: {
+          data: {
+            unitCampaignRoster: {
+              ...baseRoster,
+              pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+            },
+          },
+        },
+      },
+    ]);
+
+    expect(await screen.findByTestId('finalization-roster-rest-error')).toBeInTheDocument();
+    await user.click(screen.getByTestId('finalization-roster-rest-retry'));
+    await waitFor(() => expect(screen.queryByTestId('finalization-roster-rest-error')).toBeNull());
   });
 
   it('counts one Scout in the singular, because a one-Scout event is a real event', async () => {

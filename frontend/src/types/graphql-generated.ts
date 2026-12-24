@@ -2477,6 +2477,8 @@ export type GqlQuery = {
   unitCampaignPendingAllocations: GqlParticipantPendingAllocationConnection;
   /** A Unit Campaign's roster, including removed history. Unit Admin for the parent Unit. */
   unitCampaignRoster: GqlUnitCampaignMembershipConnection;
+  /** The Unit Campaign's display name for a caller with Unit Admin on its Unit or Profile READ access to `profileId`; NOT_FOUND otherwise. */
+  unitCampaignScopeName: Scalars['String']['output'];
   /** A Unit's campaigns. Unit Admin for the parent Unit. */
   unitCampaigns: GqlUnitCampaignConnection;
   /** The unit's active, unused invites; the code is returned only for them. Unit Admin. */
@@ -2862,6 +2864,12 @@ export type GqlQuery_UnitCampaignPendingAllocationsArgs = {
 export type GqlQuery_UnitCampaignRosterArgs = {
   page?: InputMaybe<GqlPageInput>;
   status?: InputMaybe<GqlMembershipStatus>;
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitCampaignScopeNameArgs = {
+  profileId: Scalars['ID']['input'];
   unitCampaignId: Scalars['ID']['input'];
 };
 
@@ -3599,8 +3607,6 @@ export type GqlShowAndSellOpportunityConnection = {
   items: Array<GqlShowAndSellOpportunity>;
   /** Cursor state for this page. */
   pageInfo: GqlPageInfo;
-  /** The Unit Campaign's display name, so participant pages can label the scope without admin reads. */
-  unitCampaignName: Scalars['String']['output'];
 };
 
 /** One slot a Scout can choose: when it runs, what it is called, how many places it has, and how many are left. `openCapacity` is computed server-side so the browser cannot do its own arithmetic against a capacity it hopes for. */
@@ -6199,12 +6205,10 @@ export type GqlGetUnitCampaignQuery = {
 
 export type GqlGetUnitCampaignScopeNameQueryVariables = Exact<{
   unitCampaignId: Scalars['ID']['input'];
+  profileId: Scalars['ID']['input'];
 }>;
 
-export type GqlGetUnitCampaignScopeNameQuery = {
-  __typename?: 'Query';
-  unitCampaignOpportunities: { __typename?: 'ShowAndSellOpportunityConnection'; unitCampaignName: string };
-};
+export type GqlGetUnitCampaignScopeNameQuery = { __typename?: 'Query'; unitCampaignScopeName: string };
 
 export type GqlGetUnitCampaignCatalogQueryVariables = Exact<{
   unitCampaignId: Scalars['ID']['input'];

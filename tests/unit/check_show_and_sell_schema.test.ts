@@ -832,7 +832,7 @@ const SS31_TYPE_FIELDS: Record<string, string[]> = {
   ],
   ShowAndSellOpportunitySlot: ["slotId", "label", "startAt", "endAt", "capacity", "openCapacity"],
   ParticipantSignup: ["showAndSellId", "slotId", "startAt", "endAt", "status", "actualMinutes", "signupVersion"],
-  ShowAndSellOpportunityConnection: ["items", "pageInfo", "unitCampaignName"],
+  ShowAndSellOpportunityConnection: ["items", "pageInfo"],
   CancelShowAndSellPayload: ["event", "releasedAllocations", "cancelledSignups"],
   ShowAndSellAllocation: [
     "unitCampaignId", "productId", "showAndSellId", "startAt", "endAt", "status", "allocatedQty",

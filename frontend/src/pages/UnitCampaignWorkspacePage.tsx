@@ -332,7 +332,7 @@ const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promis
               data-testid="campaign-year"
             />
           </Stack>
-          <CatalogIsFixedNote catalogLabel={campaign.catalogName || campaign.catalogId} />
+          <CatalogIsFixedNote catalogLabel={campaign.catalogName || 'Catalog unavailable'} />
           <ErrorNote message={error} />
           <Stack direction="row" spacing={2}>
             <SaveSettingsButton loading={loading} disabled={!draft.canSave} onSave={save} />

@@ -1099,10 +1099,8 @@ export const GET_UNIT_CAMPAIGN = gql`
 `;
 
 export const GET_UNIT_CAMPAIGN_SCOPE_NAME = gql`
-  query GetUnitCampaignScopeName($unitCampaignId: ID!) {
-    unitCampaignOpportunities(unitCampaignId: $unitCampaignId, includePast: true, page: { limit: 1 }) {
-      unitCampaignName
-    }
+  query GetUnitCampaignScopeName($unitCampaignId: ID!, $profileId: ID!) {
+    unitCampaignScopeName(unitCampaignId: $unitCampaignId, profileId: $profileId)
   }
 `;
 

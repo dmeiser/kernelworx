@@ -297,22 +297,14 @@ function renderAt(
 ) {
   const match = /\/campaigns\/([^/]+)\/scout-report/.exec(entry);
   const scopeNameMocks = match
-    ? [
-        {
-          request: {
-            query: GET_UNIT_CAMPAIGN_SCOPE_NAME,
-            variables: { unitCampaignId: decodeURIComponent(match[1]) },
-          },
-          result: {
-            data: {
-              unitCampaignOpportunities: {
-                __typename: 'ShowAndSellOpportunityConnection',
-                unitCampaignName,
-              },
-            },
-          },
+    ? [PROFILE, SHARED].map((subject) => ({
+        request: {
+          query: GET_UNIT_CAMPAIGN_SCOPE_NAME,
+          variables: { unitCampaignId: decodeURIComponent(match[1]), profileId: subject },
         },
-      ]
+        result: { data: { unitCampaignScopeName: unitCampaignName } },
+        maxUsageCount: Number.POSITIVE_INFINITY,
+      }))
     : [];
   const allMocks = [
     ...mocks,
@@ -804,6 +796,11 @@ describe('ScoutReportPage', () => {
     expect(screen.getByText(/One Scout: Ana Scout —/).textContent).not.toContain('this Unit Campaign');
     expect(screen.getByText(/One Scout: Ana Scout —/).textContent).not.toContain(PROFILE);
     expect(screen.getByText(/One Scout: Ana Scout —/).textContent).not.toContain(UC_ONE);
+    await waitFor(() =>
+      expect(screen.getByTestId('report-filters').textContent).toContain('Unit Campaign Pack 3149 Fall Popcorn'),
+    );
+    expect(screen.getByTestId('report-filters').textContent).not.toContain('this Unit Campaign');
+    expect(screen.getByTestId('report-filters').textContent).not.toContain('Camp Shop');
     expect(screen.getByRole('link', { name: 'My signups' })).toBeInTheDocument();
   });
 
@@ -1137,6 +1134,51 @@ describe('ScoutReportPage', () => {
     expectNoReportOrDownloads();
   }, 60000);
 
+  it('waits for the Unit Campaign name lookup before walking so header filters get the resolved name', async () => {
+    const operations: RecordedOperation[] = [];
+    const rows = { lines: [line()], credits: [credit()], pending: [pending()] };
+    const delayedScopeName = {
+      request: {
+        query: GET_UNIT_CAMPAIGN_SCOPE_NAME,
+        variables: { unitCampaignId: UC_ONE, profileId: PROFILE },
+      },
+      delay: 120,
+      result: { data: { unitCampaignScopeName: 'Pack 3149 Fall Popcorn' } },
+    };
+    renderAt(
+      `/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`,
+      [delayedScopeName, ...oneScout(rows, UC_ONE), custodyRead(PROFILE, UC_ONE, [custody()])],
+      operations,
+    );
+
+    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(0);
+    await screen.findByTestId('scouts-table');
+
+    expect(screen.getByText('One Scout: Ana Scout — Unit Campaign Pack 3149 Fall Popcorn')).toBeInTheDocument();
+    expect(screen.getByTestId('report-filters').textContent).toContain('Unit Campaign Pack 3149 Fall Popcorn');
+    expect(screen.getByTestId('report-filters').textContent).not.toContain('this Unit Campaign');
+  });
+
+  it('proceeds with a non-key fallback when the scope name lookup is refused', async () => {
+    const rows = { lines: [line()], credits: [credit()], pending: [pending()] };
+    const refusedScopeName = {
+      request: {
+        query: GET_UNIT_CAMPAIGN_SCOPE_NAME,
+        variables: { unitCampaignId: UC_ONE, profileId: PROFILE },
+      },
+      error: new Error('denied'),
+    };
+    renderAt(
+      `/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`,
+      [refusedScopeName, ...oneScout(rows, UC_ONE), custodyRead(PROFILE, UC_ONE, [custody()])],
+    );
+
+    await screen.findByTestId('scouts-table');
+    expect(screen.getByText(/One Scout: Ana Scout —/).textContent).toBe('One Scout: Ana Scout — this Unit Campaign');
+    expect(screen.getByTestId('report-filters').textContent).toContain('this Unit Campaign');
+    expect(screen.getByText(/One Scout: Ana Scout —/).textContent).not.toContain(UC_ONE);
+  });
+
   it('labels Unit Campaign scope and export filters with the Unit Campaign name, never a Scout Campaign name or doubled fallback', () => {
     const scopes = [
       {
@@ -1158,7 +1200,8 @@ describe('ScoutReportPage', () => {
     expect(scopeLabelOf('   ', UC_ONE)).toBe('this Unit Campaign');
     expect(scopeLabelOf('Pack 3149', null)).toBe('every Scout Campaign this account can report on');
     expect(scoutScopeLabelOf(scopes, PROFILE)).toBe('Ana Scout');
-    expect(scoutScopeLabelOf(scopes, 'PROFILE#missing')).toBe('PROFILE#missing');
+    expect(scoutScopeLabelOf(scopes, 'PROFILE#missing')).toBe('Unknown Scout');
+    expect(scoutScopeLabelOf([{ ...scopes[0], scoutName: '   ' }], PROFILE)).toBe('Unknown Scout');
   });
 
   it('keeps the stronger access when both identity reads answer the same scope', () => {

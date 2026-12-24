@@ -161,6 +161,13 @@ describe('UnitCampaignWorkspacePage', () => {
       expect(screen.getByTestId('catalog-immutable-note')).toHaveTextContent('cannot change after creation');
     });
 
+  it('shows a human placeholder instead of the raw catalog id when catalogName is unreadable', async () => {
+    renderWorkspace([campaignMock(campaignFixture({ catalogName: null })), rosterMock([membershipFixture()])]);
+
+    expect(await screen.findByTestId('catalog-id')).toHaveTextContent('Catalog unavailable');
+    expect(screen.getByTestId('catalog-id')).not.toHaveTextContent('CATALOG#');
+  });
+
   it('the join code is shown to its own admin, and can be hidden and copied', async () => {
     renderWorkspace([campaignMock(), rosterMock([])]);
     const user = userEvent.setup();

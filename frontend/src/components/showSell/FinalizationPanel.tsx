@@ -38,7 +38,6 @@ import {
   type CashDraft,
   type ReturnDraft,
 } from '../../lib/finalization';
-import { productLabel, scoutLabel } from '../../lib/inventory';
 import { SHOW_AND_SELL_PAGE_SIZE, formatInstant, splitMethodLabel } from '../../lib/showSell';
 import { UNIT_PAGE_SIZE, createWriteIntent, isOversizedWriteError, isStaleVersionError, refreshQuery } from '../../lib/units';
 import { ConnectionRestNotice } from '../ConnectionRestNotice';
@@ -374,6 +373,15 @@ const ApprovalForm: React.FC<{
       <IssueList issues={plans.blockers} />
       <WriteNotice notice={notice} eventVersion={event.version} pictureVersion={picture.eventVersion} />
       <MovedPictureNotice version={pictureMoved} />
+      <LookupStatusNotes
+        loading={anyTrue(catalog.loading, roster.loading, completeRoster.loadingRest)}
+        catalogFailed={catalog.error !== undefined}
+        rosterFailed={roster.error !== undefined}
+        restFailed={completeRoster.failedRest}
+        onRetryCatalog={() => void catalog.refetch()}
+        onRetryRoster={() => void roster.refetch()}
+        onRetryRest={completeRoster.retry}
+      />
       <RoundingTable
         shares={picture.baseAllocations}
         scoutNames={scoutNames}
@@ -406,6 +414,52 @@ const ApprovalForm: React.FC<{
     </Stack>
   );
 };
+
+function anyTrue(...flags: boolean[]): boolean {
+  return flags.some(Boolean);
+}
+
+const LookupStatusNotes: React.FC<{
+  loading: boolean;
+  catalogFailed: boolean;
+  rosterFailed: boolean;
+  restFailed: boolean;
+  onRetryCatalog: () => void;
+  onRetryRoster: () => void;
+  onRetryRest: () => void;
+}> = ({ loading, catalogFailed, rosterFailed, restFailed, onRetryCatalog, onRetryRoster, onRetryRest }) => (
+  <>
+    {loading ? (
+      <Typography variant="body2" color="text.secondary" data-testid="finalization-names-loading">
+        Loading Scout and product names…
+      </Typography>
+    ) : null}
+    {catalogFailed ? (
+      <Box data-testid="finalization-catalog-error">
+        <ErrorNote message="Could not load the product catalog, so product names may be incomplete." />
+        <Button size="small" onClick={onRetryCatalog} data-testid="finalization-catalog-retry">
+          Retry catalog
+        </Button>
+      </Box>
+    ) : null}
+    {rosterFailed ? (
+      <Box data-testid="finalization-roster-error">
+        <ErrorNote message="Could not load the Scout roster, so Scout names may be incomplete." />
+        <Button size="small" onClick={onRetryRoster} data-testid="finalization-roster-retry">
+          Retry Scout roster
+        </Button>
+      </Box>
+    ) : null}
+    {restFailed ? (
+      <Box data-testid="finalization-roster-rest-error">
+        <ErrorNote message="Some Scout roster pages could not be loaded, so some Scout names may be incomplete." />
+        <Button size="small" onClick={onRetryRest} data-testid="finalization-roster-rest-retry">
+          Retry remaining Scouts
+        </Button>
+      </Box>
+    ) : null}
+  </>
+);
 
 function useApprovalPlans(
   preview: Preview,
@@ -672,7 +726,7 @@ const RoundingTable: React.FC<{
                 <RoundingRow
                   key={share.profileId}
                   share={share}
-                  scoutName={scoutLabel({ profileId: share.profileId, scoutName: scoutNames.get(share.profileId) })}
+                  scoutName={scoutNames.get(share.profileId) || 'Unknown Scout'}
                   value={drafts.get(share.profileId) ?? String(share.roundingCreditCents)}
                   saving={saving}
                   onDraft={onDraft}
@@ -768,7 +822,7 @@ const ReturnTable: React.FC<{
                 <ReturnRow
                   key={line.productId}
                   line={line}
-                  productName={productLabel(productNames, line.productId)}
+                  productName={productNames.get(line.productId) || 'Unknown product'}
                   draft={drafts.get(line.productId) ?? emptyReturnOf(line, productNames.get(line.productId))}
                   onDraft={onDraft}
                 />

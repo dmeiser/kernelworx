@@ -1080,8 +1080,7 @@ def test_evt_q_02_01_a_joined_scout_reads_only_participant_safe_fields(world: Di
     for caller in ("Devon", "Taylor"):
         answer = _ok(_opportunities(caller=caller))
         assert [item["showAndSellId"] for item in answer["items"]] == [event_id]
-        assert set(answer) == {"items", "pageInfo", "unitCampaignName"}
-        assert answer["unitCampaignName"] == "Pack 3149 Fall Show & Sell"
+        assert set(answer) == {"items", "pageInfo"}
         only = answer["items"][0]
         assert set(only) == {
             "showAndSellId",
@@ -1100,6 +1099,22 @@ def test_evt_q_02_01_a_joined_scout_reads_only_participant_safe_fields(world: Di
         assert only["timezone"] == "America/Denver"
         assert only["slots"][0]["openCapacity"] == 3
         assert [signup["slotId"] for signup in only["mySignups"]] == ["slot-1"]
+
+
+def test_unit_campaign_scope_name_authorizes_unit_admin_or_profile_read(world: Dict[str, Any]) -> None:
+    field = "unitCampaignScopeName"
+    assert _ok(_call(field, "Avery", arguments={"unitCampaignId": CAMPAIGN, "profileId": _profile("Devon")})) == (
+        "Pack 3149 Fall Show & Sell"
+    )
+    assert _ok(_call(field, "Riley", arguments={"unitCampaignId": CAMPAIGN, "profileId": _profile("Avery")})) == (
+        "Pack 3149 Fall Show & Sell"
+    )
+    assert_is_error(
+        _call(field, "Emery", arguments={"unitCampaignId": CAMPAIGN, "profileId": _profile("Devon")}), "NOT_FOUND"
+    )
+    assert_is_error(
+        _call(field, "Devon", arguments={"unitCampaignId": "uc-missing", "profileId": _profile("Devon")}), "NOT_FOUND"
+    )
 
 
 def test_evt_q_02_01_no_stock_sale_buyer_or_actor_field_reaches_a_participant(

@@ -866,7 +866,8 @@ export function assembleScoutReport(
 }
 
 export function scoutScopeLabelOf(scopes: readonly ScoutScope[], profileId: string): string {
-  return scopes.find((scope) => scope.profileId === profileId)?.scoutName || profileId;
+  const scoutName = scopes.find((scope) => scope.profileId === profileId)?.scoutName.trim() ?? '';
+  return scoutName !== '' ? scoutName : 'Unknown Scout';
 }
 
 export function scopeLabelOf(unitCampaignName: string | null, unitCampaignId: string | null): string {
