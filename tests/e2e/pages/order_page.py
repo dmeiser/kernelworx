@@ -2,7 +2,7 @@ import re
 import time
 import urllib.parse
 
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Error, Locator, Page, expect
 
 from .base_page import BasePage
 
@@ -203,7 +203,7 @@ class OrderPage(BasePage):
         try:
             expect(cell.first).to_be_visible(timeout=10_000)
             return True
-        except Exception:  # noqa: BLE001
+        except AssertionError, Error:
             return False
 
     def get_order_total(self) -> str:
@@ -220,7 +220,7 @@ class OrderPage(BasePage):
         price_cell = row.get_by_role("cell").nth(2)
         try:
             expect(price_cell).not_to_have_text("—", timeout=5_000)
-        except Exception:  # noqa: BLE001
+        except AssertionError, Error:
             return ""
         return price_cell.inner_text()
 

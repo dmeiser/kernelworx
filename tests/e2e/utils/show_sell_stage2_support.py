@@ -290,7 +290,7 @@ def run_cleanup_step(acceptance: str, action: Callable[[], str]) -> dict[str, st
         return cleanup_row(acceptance, action())
     except CleanupBlocked as exc:
         return cleanup_row(acceptance, f"{type(exc).__name__}: {exc}", result=CLEANUP_BLOCKED)
-    except Exception as exc:  # noqa: BLE001 - a failed cleanup step is a verdict, never a crash mid-teardown
+    except Exception as exc:  # a failed cleanup step is a verdict, never a crash mid-teardown
         return cleanup_row(acceptance, f"{type(exc).__name__}: {exc}", result=CLEANUP_FAILED)
 
 

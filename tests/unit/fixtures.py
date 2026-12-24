@@ -332,7 +332,7 @@ def unprocessed_batches(table: MagicMock, requests: Sequence[Dict[str, Any]], at
     pending = list(requests)
     calls = {"count": 0}
 
-    def _batch_write_item(RequestItems: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:  # noqa: N803
+    def _batch_write_item(RequestItems: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
         calls["count"] += 1
         if calls["count"] <= attempts:
             return {"UnprocessedItems": {table.name: pending}}

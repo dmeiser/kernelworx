@@ -40,7 +40,7 @@ else:  # pragma: no cover
     except ModuleNotFoundError:
         from ..utils.handlers import lambda_handler as with_error_handling
 
-from .public_orders_router import route as _route  # noqa: E402
+from .public_orders_router import route as _route
 
 QR_URL_EXPIRY_SECONDS = 900
 

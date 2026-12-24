@@ -124,5 +124,5 @@ def test_signup_shows_verification_prompt(page: Page) -> None:
                     "--username",
                     email,
                 )
-            except Exception:  # noqa: BLE001
+            except OSError, subprocess.SubprocessError, RuntimeError:
                 pass

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, AbstractSet, Any, Callable, Dict, List, Mappin
 from botocore.exceptions import BotoCoreError, ClientError
 
 try:  # pragma: no cover
-    from utils import (  # noqa: F401
+    from utils import (
         allocation_models,
         inventory_models,
         order_fulfillment_models,
@@ -25,7 +25,7 @@ try:  # pragma: no cover
     )
     from utils.import_fallback import import_from_utils
 except ModuleNotFoundError:  # pragma: no cover
-    from ..utils import (  # noqa: F401
+    from ..utils import (
         allocation_models,
         inventory_models,
         order_fulfillment_models,

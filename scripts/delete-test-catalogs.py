@@ -7,6 +7,7 @@ import sys
 from typing import Any, Dict, Iterator, List
 
 import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 
 ACCOUNT_PREFIX = "ACCOUNT#"
 
@@ -69,7 +70,7 @@ def delete_catalogs(table: Any, owners: List[Any]) -> int:
             try:
                 delete_catalog(table, catalog)
                 deleted += 1
-            except Exception as e:  # noqa: BLE001 - best-effort cleanup script
+            except (BotoCoreError, ClientError, KeyError) as e:
                 print(f"    ✗ Failed to delete {catalog.get('catalogName', catalog.get('catalogId'))}: {e}")
     return deleted
 
@@ -96,7 +97,7 @@ def main(argv: List[str] | None = None) -> int:
                 if sub:
                     test_subs.append(sub)
                     print(f"  ✓ {email}: {sub}")
-            except Exception as e:  # noqa: BLE001
+            except (BotoCoreError, ClientError, KeyError) as e:
                 print(f"  ✗ Could not get ID for {email}: {e}")
 
     if not test_subs:
@@ -117,7 +118,7 @@ def main(argv: List[str] | None = None) -> int:
                 delete_catalog(table, catalog)
                 print(f"    ✓ Deleted: {catalog_name} ({catalog_id})")
                 deleted_count += 1
-            except Exception as e:  # noqa: BLE001
+            except (BotoCoreError, ClientError, KeyError) as e:
                 print(f"    ✗ Failed to delete {catalog_name}: {e}")
 
     print(f"\n✅ Deleted {deleted_count} test catalogs")

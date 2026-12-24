@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
 try:  # pragma: no cover
     from utils.dynamodb import tables
@@ -162,7 +163,7 @@ def _send_seller_email(client: Any, config: Dict[str, str], event: Dict[str, Any
     order_id = str(order.get("orderId") or "")
     try:
         seller_email = _seller_email_address(event.get("ownerAccountId"))
-    except Exception as exc:  # noqa: BLE001 - best-effort by contract
+    except (BotoCoreError, ClientError) as exc:
         logger.warning("Public order seller email failed", order_id=order_id, error_type=type(exc).__name__)
         return False
     if seller_email is None:
@@ -174,7 +175,7 @@ def _send_seller_email(client: Any, config: Dict[str, str], event: Dict[str, Any
         _send_template(
             client, config=config, template=config["seller_template"], to_address=seller_email, template_data=data
         )
-    except Exception as exc:  # noqa: BLE001 - best-effort by contract
+    except (BotoCoreError, ClientError, RuntimeError) as exc:
         logger.warning("Public order seller email failed", order_id=order_id, error_type=type(exc).__name__)
         return False
     logger.info("Public order seller email sent", order_id=order_id)
@@ -195,7 +196,7 @@ def _send_buyer_email(
         _send_template(
             client, config=config, template=config["template"], to_address=buyer_email.strip(), template_data=data
         )
-    except Exception as exc:  # noqa: BLE001 - best-effort by contract
+    except (BotoCoreError, ClientError, RuntimeError) as exc:
         logger.warning("Public order buyer email failed", order_id=order_id, error_type=type(exc).__name__)
         return True, False
     logger.info("Public order buyer email sent", order_id=order_id)
