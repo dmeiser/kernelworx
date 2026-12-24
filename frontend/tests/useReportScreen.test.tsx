@@ -131,7 +131,8 @@ describe('useReportScreen', () => {
 
     client.startFailing('the network went away');
     await waitFor(() => expect(result.current.state.phase).toBe('failed'), { timeout: 10000 });
-    expect(result.current.state.message).toContain('the network went away');
+    expect(result.current.state.message).toBe('Could not load the report. Please reload and try again.');
+    expect(result.current.state.message).not.toContain('the network went away');
     expect(client.open).toBe(0);
 
     client.failing = null;

@@ -287,7 +287,10 @@ describe('a page that failed never writes (§7.5.2)', () => {
     const client = new ScriptedClient([{ rows: [balanceRow(3)] }, { error: 'the read is down' }, { error: 'the read is down' }, { error: 'the read is down' }]);
     render(<Harness client={client as unknown as ApolloClient} />);
     const shown = await phaseShown();
-    expect(shown, 'the screen says which page failed').toContain('the read is down');
+    expect(shown, 'the screen reports a plain reload error without raw transport text').toBe(
+      'Could not load the report. Please reload and try again.',
+    );
+    expect(shown).not.toContain('the read is down');
     await expectShutAndSilent();
     expect(screen.queryByTestId('inventory-table'), 'no table of a prefix').toBeNull();
   });
@@ -307,7 +310,8 @@ describe('a page that failed never writes (§7.5.2)', () => {
     await phaseShown();
     fireEvent.click(await screen.findByTestId('report-retry'));
     const shown = await phaseShown();
-    expect(shown).toContain('the read is down again');
+    expect(shown).toBe('Could not load the report. Please reload and try again.');
+    expect(shown).not.toContain('the read is down again');
     await expectShutAndSilent();
   });
 });
@@ -316,7 +320,9 @@ describe('a walk that stopped short of the end never writes (§7.5.2)', () => {
   it('a page that promises more rows and names no cursor is a failure, not a dataset', async () => {
     render(<Harness client={truncatingClient([balanceRow(3)])} />);
     const shown = await phaseShown();
-    expect(shown, 'the screen refuses rather than reporting a prefix').toMatch(/more rows exist/i);
+    expect(shown, 'the screen refuses rather than reporting a prefix').toMatch(
+      /could not be loaded in full because the next page was missing/i,
+    );
     await expectShutAndSilent();
     expect(screen.queryByTestId('inventory-table'), 'no table over a prefix').toBeNull();
   });
@@ -400,7 +406,8 @@ describe('a screen that had a report and then lost one never writes (§7.5.2)', 
     ]);
     rerender(<Harness client={broken as unknown as ApolloClient} walkKey="second" />);
     const shown = await phaseShown();
-    expect(shown).toContain('the read went down mid-season');
+    expect(shown).toBe('Could not load the report. Please reload and try again.');
+    expect(shown).not.toContain('the read went down mid-season');
     const before = { ...writerCalls };
     await expectShutAndSilent();
     expect(writerCalls).toEqual(before);

@@ -493,7 +493,7 @@ describe('ScoutReportPage', () => {
     expect(screen.getAllByTestId(/^orderLines-row-\d+$/)).toHaveLength(2);
     await screen.findByTestId('report-scout-notes');
     expect(notesText()).toMatch(/2 Order line\(s\) carry no stable line id/);
-    expect(notesText()).toMatch(/1 name no originating Unit Campaign/);
+    expect(notesText()).toMatch(/1 Order line\(s\) name no originating Unit Campaign/);
 
     const units = screen.getAllByTestId(/^scouts-cell-unitCampaignId-\d+$/).map((cell) => cell.textContent);
     expect(units).toEqual([UC_ONE, '']);
@@ -501,6 +501,30 @@ describe('ScoutReportPage', () => {
       formatCell('cents', 1000),
       formatCell('cents', 300),
     ]);
+  });
+
+  it('hides the scout notes notice when every note count is zero and shows no zero-count dedup copy', async () => {
+    renderAt(ALL_SCOPES_URL, [...oneScout({ lines: [line()], credits: [], pending: [] }), custodyRead(PROFILE, UC_ONE, [custody()])]);
+
+    await screen.findByTestId('scouts-table');
+    expect(screen.queryByTestId('report-scout-notes')).toBeNull();
+    expect(screen.queryByText(/Folded|repeated Order line/)).toBeNull();
+    expect(screen.getByTestId('report-meta')).not.toHaveTextContent('Assembled from');
+    expect(screen.getByTestId('report-meta')).toHaveTextContent('Last updated');
+    expect(screen.getByTestId('report-filters')).toHaveTextContent('all Scout campaigns for this Scout');
+    expect(screen.getByTestId('report-filters')).not.toHaveTextContent('all Scout campaigns this account holds');
+    expect(document.body.textContent).not.toContain('Scout scopes');
+  });
+
+  it('omits the duplicate-count clause when only non-deduplication notes are non-zero', async () => {
+    renderAt(ALL_SCOPES_URL, [
+      ...oneScout({ lines: [line({ lineItemId: null })], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, [custody()]),
+    ]);
+
+    await screen.findByTestId('report-scout-notes');
+    expect(notesText()).toContain('1 Order line(s) carry no stable line id.');
+    expect(notesText()).not.toMatch(/Folded|Set aside|duplicate row/);
   });
 
   it('loads two legacy lines for the same product on one Order and counts both', async () => {
@@ -699,6 +723,8 @@ describe('ScoutReportPage', () => {
   it('refuses a report about a Scout this account cannot report on, and says what it does hold', async () => {
     renderAt(`/show-sell/scout/report/${encodeURIComponent('PROFILE#stranger')}`, oneScout({ lines: [line()], credits: [], pending: [] }));
     const alert = await screen.findByText(/cannot report on Scout/);
+    expect(alert.textContent).toContain('This account can report on these Scouts and Scout campaigns:');
+    expect(alert.textContent).not.toContain('Scout scopes');
     expect(alert.textContent).toContain('PROFILE#stranger');
     expect(alert.textContent).toContain(PROFILE);
     expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
@@ -736,7 +762,7 @@ describe('ScoutReportPage', () => {
     );
 
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('The scopes this account can report on could not be read.');
+    expect(alert.textContent).toContain('The Scout campaigns this account can report on could not be read.');
     expect(alert.textContent).toContain(expected);
     expect(screen.getByTestId('scout-scopes-retry')).toBeEnabled();
     expectNoReportOrDownloads();
@@ -751,7 +777,7 @@ describe('ScoutReportPage', () => {
     ]);
 
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('The scopes this account can report on could not be read.');
+    expect(alert.textContent).toContain('The Scout campaigns this account can report on could not be read.');
     expect(alert.textContent).toContain('Shared Scout profiles could not be read');
     expect(alert.textContent).not.toContain('holds no Scout profile and no shared Scout profile');
   });
@@ -955,7 +981,8 @@ describe('ScoutReportPage', () => {
       },
     ]);
     const alert = await screen.findByText(/could not be read/);
-    expect(alert.textContent).toContain('The campaign list is not answering.');
+    expect(alert.textContent).toContain('Please reload and try again.');
+    expect(alert.textContent).not.toContain('The campaign list is not answering.');
     expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
   });
 
@@ -1195,7 +1222,7 @@ describe('ScoutReportPage', () => {
       'Unit Campaign Pack 3149 Fall Popcorn',
     ]);
     expect(filterLabels(scopes, UC_ONE, PROFILE, null)).toEqual(['Scout Ana Scout', 'this Unit Campaign']);
-    expect(filterLabels(scopes, null, PROFILE, null)).toEqual(['Scout Ana Scout', 'all scopes this account holds']);
+    expect(filterLabels(scopes, null, PROFILE, null)).toEqual(['Scout Ana Scout', 'all Scout campaigns for this Scout']);
     expect(scopeLabelOf('  Pack 3149  ', UC_ONE)).toBe('Unit Campaign Pack 3149');
     expect(scopeLabelOf('   ', UC_ONE)).toBe('this Unit Campaign');
     expect(scopeLabelOf('Pack 3149', null)).toBe('every Scout Campaign this account can report on');
@@ -1280,8 +1307,9 @@ describe('ScoutReportPage', () => {
       custodyRead(PROFILE, UC_ONE, []),
     ], operations);
 
-    const waiting = await screen.findByText(/the network went away/);
+    const waiting = await screen.findByText(/Could not load the report\. Please reload and try again\./);
     expect(within(screen.getByTestId('report-waiting')).getByText(waiting.textContent as string)).toBeInTheDocument();
+    expect(waiting.textContent).not.toContain('the network went away');
     const retry = screen.getByTestId('report-retry');
     expectNoReportOrDownloads();
     await userEvent.click(retry);

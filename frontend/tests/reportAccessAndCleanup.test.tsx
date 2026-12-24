@@ -366,9 +366,14 @@ describe('the screen announces what it is doing and can be worked without a mous
   it('a dataset that did not check out shuts the controls and says why where the reader is listening', async () => {
     renderReport(failingClient('ListUnitCampaignOrderLines', 'the order lines page went away'));
     const waiting = await screen.findByTestId('report-waiting');
-    await waitFor(() => expect(within(waiting).getByText(/order lines page went away/)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(within(waiting).getByText('Could not load the report. Please reload and try again.')).toBeInTheDocument(),
+    );
     const status = screen.getByTestId('report-status');
-    expect(within(status).getByTestId('report-waiting').textContent).toContain('order lines page went away');
+    expect(within(status).getByTestId('report-waiting').textContent).toBe(
+      'Could not load the report. Please reload and try again.',
+    );
+    expect(within(status).getByTestId('report-waiting').textContent).not.toContain('order lines page went away');
     for (const kind of ['csv', 'xlsx', 'print']) expect(screen.getByTestId(`report-${kind}`)).toBeDisabled();
     expect(screen.getByTestId('report-retry')).toBeEnabled();
     expect(waiting).toBeInTheDocument();
@@ -480,7 +485,10 @@ describe('the screen announces what it is doing and can be worked without a mous
   it('a stopped walk is announced assertively, and the same walk is offered again', async () => {
     renderReport(failingClient('GetInventoryPositions', 'the page went away'));
     const waiting = await screen.findByTestId('report-waiting');
-    await waitFor(() => expect(within(waiting).getByText(/page went away/)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(within(waiting).getByText('Could not load the report. Please reload and try again.')).toBeInTheDocument(),
+    );
+    expect(waiting.textContent).not.toContain('page went away');
     expect(waiting).toHaveAttribute('role', 'alert');
     expect(screen.getByTestId('report-retry')).toBeEnabled();
   });

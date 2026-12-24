@@ -17,6 +17,7 @@ import {
 } from '../lib/graphql';
 import { abortContext, mapBounded } from '../lib/reportLoader';
 import {
+  countNotesText,
   orderLineIdentity,
   reportRead,
   verifyVersionPicture,
@@ -101,14 +102,16 @@ const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: strin
   if ('failure' in discovery)
     return (
       <Stack spacing={2}>
-        <ErrorAlert message={`The scopes this account can report on could not be read. ${discovery.failure}`} />
+        <ErrorAlert
+          message={`The Scout campaigns this account can report on could not be read. ${discovery.failure}`}
+        />
         <Button
           onClick={retryScopes}
           disabled={awaitingPair}
           sx={{ alignSelf: 'flex-start', minHeight: 44 }}
           data-testid="scout-scopes-retry"
         >
-          Read the Scout scopes again
+          Reload Scout campaigns
         </Button>
       </Stack>
     );
@@ -146,9 +149,9 @@ function useScoutScopes(
         if (cancelled) return;
         setDiscovery({ scopes });
       },
-      (error: unknown) => {
+      () => {
         if (cancelled || controller.signal.aborted) return;
-        setDiscovery({ failure: error instanceof Error ? error.message : String(error) });
+        setDiscovery({ failure: 'Please reload and try again.' });
       },
     );
     return () => {
@@ -222,7 +225,7 @@ const ScopeDecision: React.FC<{
 
 const ScopeLoading: React.FC = () => (
   <Box sx={{ maxWidth: 480, mx: 'auto' }} data-testid="report-scopes-loading">
-    <Typography gutterBottom>Finding the Scout scopes this account can report on…</Typography>
+    <Typography gutterBottom>Finding the Scout campaigns this account can report on…</Typography>
     <LinearProgress />
   </Box>
 );
@@ -232,7 +235,7 @@ const UnknownSubject: React.FC<{
   scopes: readonly ScoutScope[];
 }> = ({ profileId, scopes }) => (
   <Typography role="alert" data-testid="scout-report-unknown-subject">
-    {`This screen cannot report on Scout ${profileId}. The Scout scopes this account can report on are `}
+    {`This screen cannot report on Scout ${profileId}. This account can report on these Scouts and Scout campaigns: `}
     {heldScopesOf(scopes)}
     {'. Change the Scout in the link, or open the report from a page that already names one.'}
   </Typography>
@@ -688,7 +691,7 @@ function backToOf(unitCampaignId: string | null): { to: string; label: string } 
 
 function screenSections(report: ScoutReportResult): readonly ReportScreenSection[] {
   return [
-    { testId: 'scouts', caption: 'Scouts by scope', table: report.scouts },
+    { testId: 'scouts', caption: 'Scouts by campaign', table: report.scouts },
     { testId: 'scopes', caption: 'Totals by Scout Campaign', table: report.scopes },
     { testId: 'orderLines', caption: 'Order lines', table: report.orderLines },
     { testId: 'credit', caption: 'Approved and suspended credit', table: report.credit },
@@ -697,15 +700,29 @@ function screenSections(report: ScoutReportResult): readonly ReportScreenSection
   ];
 }
 
+function scoutNotesText(notes: ScoutReportResult['notes']): string | null {
+  const duplicates = notes.duplicateOrderLines + notes.duplicateCreditRows + notes.duplicatePendingRows;
+  const entries: readonly (readonly [number, string])[] = [
+    [duplicates, `Set aside ${String(duplicates)} duplicate row(s) when combining records.`],
+    [
+      notes.retiredPendingRows,
+      `${String(notes.retiredPendingRows)} pending share(s) were retired by an approved version.`,
+    ],
+    [notes.unidentifiedOrderLines, `${String(notes.unidentifiedOrderLines)} Order line(s) carry no stable line id.`],
+    [
+      notes.unattributedOrderLines,
+      `${String(notes.unattributedOrderLines)} Order line(s) name no originating Unit Campaign.`,
+    ],
+  ];
+  return countNotesText(entries);
+}
+
 const ScoutNotes: React.FC<{ report: ScoutReportResult }> = ({ report }) => {
-  const notes = report.notes;
+  const text = scoutNotesText(report.notes);
+  if (text === null) return null;
   return (
     <Typography variant="body2" color="text.secondary" data-testid="report-scout-notes">
-      {`Folded ${String(notes.duplicateOrderLines)} repeated Order line(s), ${String(notes.duplicateCreditRows)} repeated credit row(s), and ${String(
-        notes.duplicatePendingRows,
-      )} repeated pending share(s). ${String(notes.retiredPendingRows)} pending share(s) were retired by an approved version. ${String(
-        notes.unidentifiedOrderLines,
-      )} Order line(s) carry no stable line id, and ${String(notes.unattributedOrderLines)} name no originating Unit Campaign.`}
+      {text}
     </Typography>
   );
 };

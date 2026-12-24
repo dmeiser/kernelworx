@@ -418,6 +418,11 @@ describe('ShowSellReportPage', () => {
     expect(screen.getByTestId('summary-cell-state-0')).toHaveTextContent('Pending');
     expect(screen.getByTestId('sales-cell-status-0')).toHaveTextContent('Active');
     expect(screen.getByTestId('report-mode-note')).toHaveTextContent('None of them is approved credit.');
+    expect(document.body.textContent).toContain('Live event totals');
+    expect(document.body.textContent).not.toContain('Current operational facts');
+    expect(document.body.textContent).not.toContain('current operational facts');
+    expect(document.body.textContent).not.toContain('operational picture');
+    expect(document.body.textContent).not.toContain('frozen rows');
   }, 60000);
 
   it('reports a selected version only from the rows that version froze', async () => {
@@ -496,12 +501,31 @@ describe('ShowSellReportPage', () => {
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
     await user.click(await screen.findByText(/Version 2 — Approved/));
 
-    const versions = await screen.findByTestId('report-source-versions');
-    await waitFor(() =>
-      expect(versions).toHaveTextContent('Assembled from 2 source records: finalization:FINAL#1 v1, finalization:FINAL#2 v2'),
-    );
+    const csvButton = await screen.findByTestId('report-csv');
+    await waitFor(() => expect(csvButton).toBeEnabled());
     expect(screen.getByTestId('sales-table')).toBeInTheDocument();
-    expect(screen.getByTestId('report-csv')).toBeEnabled();
+    expect(screen.queryByTestId('report-source-versions')).toBeNull();
+    expect(screen.getByTestId('report-meta')).toHaveTextContent('Last updated');
+    expect(screen.getByTestId('report-meta')).not.toHaveTextContent('Assembled from');
+    expect(screen.getByTestId('report-filters')).toHaveTextContent('Saved finalization version');
+    expect(screen.getByTestId('report-filters')).not.toHaveTextContent('finalization FINAL#2 only');
+
+    const captured: Blob[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((object) => {
+      if (object instanceof Blob) captured.push(object);
+      return 'blob:test-show-sell';
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    try {
+      await user.click(csvButton);
+      await waitFor(() => expect(captured).toHaveLength(1));
+      const csv = new TextDecoder().decode(await captured[0].arrayBuffer());
+      expect(csv).toContain('"Source version","finalization:FINAL#1=1"');
+      expect(csv).toContain('"Source version","finalization:FINAL#2=2"');
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
   }, 60000);
 
   it('refuses a historical report whose version chain is missing a predecessor', async () => {
@@ -698,6 +722,7 @@ describe('ShowSellReportPage', () => {
 
     expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Which report to show' })).toHaveTextContent('Version 1');
-    expect(screen.getByTestId('report-mode-note')).toHaveTextContent(/frozen at version 1 \(Approved\)/);
+    expect(screen.getByTestId('report-mode-note')).toHaveTextContent(/finalization version 1 \(Approved\)/);
+    expect(screen.getByTestId('report-mode-note')).not.toHaveTextContent(/frozen/i);
   }, 60000);
 });

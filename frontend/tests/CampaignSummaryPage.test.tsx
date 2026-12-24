@@ -371,7 +371,8 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
         expect(screen.getByText(/Failed to load summary/i)).toBeInTheDocument();
       });
 
-      expect(screen.getByText(/Network error loading orders/i)).toBeInTheDocument();
+      expect(screen.getByText(/Could not load the report\. Please reload and try again\./i)).toBeInTheDocument();
+      expect(screen.queryByText(/Network error loading orders/i)).not.toBeInTheDocument();
     });
   });
 
@@ -491,8 +492,9 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
       renderWithRouter(mocks);
 
       await waitFor(() => {
-        expect(screen.getByText(/Failed to load summary:.*Page two boom/i)).toBeInTheDocument();
+        expect(screen.getByText(/Failed to load summary: Could not load the report\. Please reload and try again\./i)).toBeInTheDocument();
       });
+      expect(screen.queryByText(/Page two boom/i)).not.toBeInTheDocument();
       expect(screen.queryByText('$70.00')).not.toBeInTheDocument();
     });
 

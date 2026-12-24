@@ -884,6 +884,6 @@ export function filterLabels(
 ): string[] {
   const scout = scoutScopeLabelOf(scopes, profileId);
   return unitCampaignId === null
-    ? [`Scout ${scout}`, 'all scopes this account holds']
+    ? [`Scout ${scout}`, 'all Scout campaigns for this Scout']
     : [`Scout ${scout}`, scopeLabelOf(unitCampaignName, unitCampaignId)];
 }

@@ -135,6 +135,37 @@ describe('loadReportDataset follows the whole connection', () => {
     expect(failure.failure).toBe('malformed-page');
   });
 
+  it('reports plain reload errors without cursor-walk jargon for every walk failure', async () => {
+    const firstPage = { items: [row(1, 1)], pageInfo: { endCursor: 'cursor-1', hasNextPage: true } };
+    const failures = await Promise.all([
+      failureOf(() => loadReportDataset(async () => ({ pageInfo: { endCursor: null, hasNextPage: false } }) as never)),
+      failureOf(() => loadReportDataset(async () => ({ items: [row(1, 1)], pageInfo: { endCursor: null } }) as never)),
+      failureOf(() => loadReportDataset(async () => ({ items: [], pageInfo: { endCursor: 'c1', hasNextPage: true } }))),
+      failureOf(() =>
+        loadReportDataset(async () => ({ items: [row(1, 1)], pageInfo: { endCursor: null, hasNextPage: true } })),
+      ),
+      failureOf(() =>
+        loadReportDataset(async (cursor) =>
+          cursor === null ? firstPage : { items: [row(2, 1)], pageInfo: { endCursor: 'cursor-1', hasNextPage: true } },
+        ),
+      ),
+      failureOf(() => loadReportDataset(async () => undefined, { retry: { attempts: 1 } })),
+    ]);
+
+    expect(failures.map((failure) => failure.failure)).toEqual([
+      'malformed-page',
+      'malformed-page',
+      'empty-page',
+      'no-cursor',
+      'stalled-cursor',
+      'failed-page',
+    ]);
+    for (const failure of failures) {
+      expect(failure.message).toMatch(/reload/i);
+      expect(failure.message).not.toMatch(/walk|answered|pointed|more rows follow|where they start|connection page/i);
+    }
+  });
+
   it('refuses a page that cannot say whether more rows follow', async () => {
     const terminal = { items: [row(1, 1)], pageInfo: { endCursor: null } } as never;
     const failure = await failureOf(() => loadReportDataset<Row>(async () => terminal));
@@ -445,7 +476,9 @@ describe('loadReportDataset survives a transient page and stops on a refusal', (
     );
 
     expect(failure.failure).toBe('failed-page');
-    expect(failure.message).toContain('connection closed');
+    expect(failure.message).toBe('Could not load the report. Please reload and try again.');
+    expect(failure.message).not.toContain('connection closed');
+    expect(failure.cause).toBe('connection closed');
   });
 
   it('extracts the nested Apollo v4 GraphQL message instead of the wrapper or object tag', async () => {
@@ -461,7 +494,11 @@ describe('loadReportDataset survives a transient page and stops on a refusal', (
     );
 
     expect(withoutTopLevel.failure).toBe('failed-page');
-    expect(withoutTopLevel.message).toContain('Catalog read rejected');
+    expect(withoutTopLevel.message).toBe('Could not load the report. Please reload and try again.');
+    expect(withoutTopLevel.message).not.toContain('Catalog read rejected');
+    expect(withoutTopLevel.cause).toEqual({
+      errors: [{ message: 'Catalog read rejected', extensions: { code: 'FORBIDDEN' } }],
+    });
 
     const withDifferentWrapper = await failureOf(() =>
       loadReportDataset(
@@ -476,7 +513,12 @@ describe('loadReportDataset survives a transient page and stops on a refusal', (
     );
 
     expect(withDifferentWrapper.failure).toBe('failed-page');
-    expect(withDifferentWrapper.message).toContain('Rate limited upstream');
+    expect(withDifferentWrapper.message).toBe('Could not load the report. Please reload and try again.');
+    expect(withDifferentWrapper.message).not.toContain('Rate limited upstream');
+    expect(withDifferentWrapper.cause).toEqual({
+      message: 'Response not successful',
+      errors: [{ message: 'Rate limited upstream', extensions: { code: 'INTERNAL_ERROR' } }],
+    });
   });
 
   it('honours a retry policy that allows more attempts', async () => {

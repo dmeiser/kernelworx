@@ -257,8 +257,8 @@ describe('InventoryReportPage', () => {
 
     expect(screen.getByTestId('report-scope')).toHaveTextContent(CAMPAIGN_ID);
     expect(screen.getByTestId('report-filters')).toHaveTextContent('No filters');
-    expect(screen.getByTestId('report-generated-at')).toHaveTextContent(/^Generated \d{4}-\d{2}-\d{2}T/);
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('balance:UNITCAMP-fall:PROD#cheese v3');
+    expect(screen.getByTestId('report-generated-at')).toHaveTextContent(/^Last updated \d{4}-\d{2}-\d{2}T/);
+    expect(screen.getByTestId('report-meta')).not.toHaveTextContent('balance:UNITCAMP-fall:PROD#cheese');
     expect(screen.getByTestId('report-council-need-basis')).toHaveTextContent('after-assignments need');
     expect(screen.getByTestId('report-csv')).toBeEnabled();
     expect(screen.getByRole('link', { name: 'Campaign' })).toHaveAttribute(
@@ -405,8 +405,9 @@ describe('InventoryReportPage', () => {
     const secondWalk = inventoryReadMocks();
     renderInventory([...contextMocks(), ...firstWalk, ...attempts, ...secondWalk]);
 
-    const waiting = await screen.findByText(/the network went away/);
+    const waiting = await screen.findByText(/Could not load the report\. Please reload and try again\./);
     expect(within(screen.getByTestId('report-waiting')).getByText(waiting.textContent as string)).toBeInTheDocument();
+    expect(waiting.textContent).not.toContain('the network went away');
     expect(screen.getByTestId('report-csv')).toBeDisabled();
 
     const user = userEvent.setup();
@@ -415,15 +416,18 @@ describe('InventoryReportPage', () => {
     expect(screen.getByTestId('report-csv')).toBeEnabled();
   }, 60000);
 
-  it('refresh reads the records again, and the version line follows what it read', async () => {
-    renderInventory([...contextMocks(), ...inventoryReadMocks(), ...inventoryReadMocks({ balances: [balance('PROD#cheese', 30, 4, 9)] })]);
+  it('refresh reads the records again and updates the figures without dumping version keys', async () => {
+    renderInventory([...contextMocks(), ...inventoryReadMocks(), ...inventoryReadMocks({ balances: [balance('PROD#cheese', 45, 4, 9)] })]);
 
     await screen.findByTestId('inventory-table');
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('balance:UNITCAMP-fall:PROD#cheese v3');
+    expect(screen.getByTestId('inventory-cell-kernelPhysicalQty-0')).toHaveTextContent('30');
+    expect(screen.getByTestId('report-meta')).not.toHaveTextContent('balance:UNITCAMP-fall:PROD#cheese');
 
     const user = userEvent.setup();
     await user.click(screen.getByTestId('report-refresh'));
-    await waitFor(() => expect(screen.getByTestId('report-source-versions')).toHaveTextContent('balance:UNITCAMP-fall:PROD#cheese v9'));
+    await waitFor(() => expect(screen.getByTestId('inventory-cell-kernelPhysicalQty-0')).toHaveTextContent('45'));
+    expect(screen.getByTestId('report-generated-at')).toHaveTextContent(/^Last updated /);
+    expect(screen.getByTestId('report-meta')).not.toHaveTextContent('balance:UNITCAMP-fall:PROD#cheese');
   }, 60000);
 
   it('reports nothing when the Unit’s settings cannot be read, because which figure leads is part of the report', async () => {
@@ -826,15 +830,35 @@ describe('InventoryReportPage', () => {
 
     const table = await screen.findByTestId('inventory-table');
     expect(within(table).queryAllByTestId(/^inventory-row-\d+/)).toHaveLength(0);
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('Assembled from 0 source records');
-    expect(screen.getByTestId('report-source-versions')).not.toHaveTextContent('v0');
+    expect(screen.queryByTestId('report-source-versions')).toBeNull();
+    expect(screen.getByTestId('report-meta')).toHaveTextContent('Last updated');
     expect(screen.getByTestId('report-csv')).toBeEnabled();
 
-    await chooseOptionByName('Product', 'Caramel', userEvent.setup());
-    const filteredTable = await screen.findByTestId('inventory-table');
-    expect(within(filteredTable).queryAllByTestId(/^inventory-row-\d+/)).toHaveLength(0);
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('Assembled from 0 source records');
-    expect(screen.getByTestId('report-source-versions')).not.toHaveTextContent('v0');
+    const user = userEvent.setup();
+    const captured: Blob[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((object) => {
+      if (object instanceof Blob) captured.push(object);
+      return 'blob:test-inventory';
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    try {
+      await user.click(screen.getByTestId('report-csv'));
+      await waitFor(() => expect(captured).toHaveLength(1));
+      const initialCsv = new TextDecoder().decode(await captured[0].arrayBuffer());
+      expect(initialCsv).not.toContain('"Source version"');
+
+      await chooseOptionByName('Product', 'Caramel', user);
+      const filteredTable = await screen.findByTestId('inventory-table');
+      expect(within(filteredTable).queryAllByTestId(/^inventory-row-\d+/)).toHaveLength(0);
+      expect(screen.queryByTestId('report-source-versions')).toBeNull();
+      await user.click(screen.getByTestId('report-csv'));
+      await waitFor(() => expect(captured).toHaveLength(2));
+      const filteredCsv = new TextDecoder().decode(await captured[1].arrayBuffer());
+      expect(filteredCsv).not.toContain('"Source version"');
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
   }, 60000);
 
   it('omits spurious v0 balance records when a product has custody without a stored balance', async () => {
@@ -860,10 +884,25 @@ describe('InventoryReportPage', () => {
     expect(within(table).getAllByTestId(/^inventory-row-\d+/)).toHaveLength(1);
     expect(within(table).getByTestId('inventory-total-kernelPhysicalQty')).toHaveTextContent('0');
     expect(within(table).getByTestId('inventory-total-withScoutQty')).toHaveTextContent('3');
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent(
-      `Assembled from 1 source record: custody:${CAMPAIGN_ID}:PROD#cheese:PROFILE-devon v2`,
-    );
-    expect(screen.getByTestId('report-source-versions')).not.toHaveTextContent('balance:');
+    expect(screen.queryByTestId('report-source-versions')).toBeNull();
+    expect(screen.getByTestId('report-meta')).toHaveTextContent('Last updated');
+
+    const captured: Blob[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((object) => {
+      if (object instanceof Blob) captured.push(object);
+      return 'blob:test-inventory-custody';
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    try {
+      await userEvent.setup().click(screen.getByTestId('report-csv'));
+      await waitFor(() => expect(captured).toHaveLength(1));
+      const csv = new TextDecoder().decode(await captured[0].arrayBuffer());
+      expect(csv).toContain(`"Source version","custody:${CAMPAIGN_ID}:PROD#cheese:PROFILE-devon=2"`);
+      expect(csv).not.toContain('balance:');
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
   }, 60000);
 });
 
@@ -987,7 +1026,8 @@ describe('WeOweReportPage', () => {
     for (const total of expected.productTotals.totals) {
       expect(within(screen.getByTestId('weowe-products-table')).getByTestId(`weowe-products-total-${total.key}`)).toHaveTextContent(formatCell(total.kind, total.value));
     }
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('obligation:OWE-1 v1');
+    expect(screen.getByTestId('report-generated-at')).toHaveTextContent('Last updated');
+    expect(screen.getByTestId('report-meta')).not.toHaveTextContent('obligation:OWE-1');
     expect(screen.queryByTestId('report-ics')).toBeNull();
   }, 60000);
 

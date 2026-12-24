@@ -514,7 +514,8 @@ describe('Stage 8.4.1 / 8.4.3 / 8.4.4 — multi-Campaign pagination, failed page
     renderCampaignReportsPage(client);
 
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(/Orders page 2 failed/);
+    expect(alert).toHaveTextContent('Could not load the report. Please reload and try again.');
+    expect(alert).not.toHaveTextContent(/Orders page 2 failed/);
     expect(screen.queryByRole('button', { name: /Export to Excel/i })).not.toBeInTheDocument();
     expect(screen.queryByText('Nina Park')).not.toBeInTheDocument();
     expect(downloads.createObjectURL).not.toHaveBeenCalled();
@@ -541,7 +542,8 @@ describe('Stage 8.4.1 / 8.4.3 / 8.4.4 — multi-Campaign pagination, failed page
     renderReportsPage(client);
 
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(/Orders page 2 failed/);
+    expect(alert).toHaveTextContent('Could not load the report. Please reload and try again.');
+    expect(alert).not.toHaveTextContent(/Orders page 2 failed/);
     expect(screen.queryByRole('button', { name: 'CSV' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'XLSX' })).not.toBeInTheDocument();
     expect(screen.queryByText('Nina Park')).not.toBeInTheDocument();
