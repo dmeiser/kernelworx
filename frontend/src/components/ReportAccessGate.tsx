@@ -1,5 +1,10 @@
 import React, { type ReactNode } from 'react';
-import { UnitCampaignAccessGate, type UnitCampaignAccessGateCopy } from './UnitCampaignAccessGate';
+import {
+  UnitCampaignAccessGate,
+  useUnitCampaignAccess,
+  type UnitCampaignAccessGateCopy,
+  type UnitCampaignAccessResult,
+} from './UnitCampaignAccessGate';
 import type { GqlUnitCampaignAdmin } from '../types/graphql-generated';
 
 const REPORT_GATE_COPY: UnitCampaignAccessGateCopy = {
@@ -8,6 +13,12 @@ const REPORT_GATE_COPY: UnitCampaignAccessGateCopy = {
   failureTestId: 'report-gate-failure',
   retryTestId: 'report-gate-retry',
 };
+
+/* eslint-disable react-refresh/only-export-components -- Hook shared by report pages collapsing mount waterfalls */
+export function useReportAccess(unitCampaignId: string, unitId?: string): UnitCampaignAccessResult {
+  return useUnitCampaignAccess(unitCampaignId, unitId, REPORT_GATE_COPY);
+}
+/* eslint-enable react-refresh/only-export-components */
 
 export const ReportAccessGate: React.FC<{
   unitCampaignId: string;

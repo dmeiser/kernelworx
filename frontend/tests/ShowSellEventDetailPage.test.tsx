@@ -4,7 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { ApolloClient, ApolloLink, InMemoryCache, Observable, type FetchResult } from '@apollo/client';
+import { ApolloProvider } from '@apollo/client/react';
+import { MockLink } from '@apollo/client/testing';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { GraphQLError } from 'graphql';
 import {
   CANCEL_SHOW_AND_SELL,
@@ -234,10 +237,10 @@ function unitRead() {
   };
 }
 
-function unitRefusal() {
+function unitRefusal(maxUsageCount = READ_LIMIT) {
   return {
     request: { query: GET_UNIT, variables: { unitId: UNIT } },
-    maxUsageCount: READ_LIMIT,
+    maxUsageCount,
     error: new GraphQLError('not yours', { extensions: { errorCode: 'FORBIDDEN' } }),
   };
 }
@@ -558,12 +561,29 @@ describe('EVT-M-01: the header is the read, stated in the Unit’s own zone', ()
     expect(screen.getByTestId('event-settings').textContent).toContain('We Owe off');
   });
 
-  it('EVT-M-01: a Unit read that fails still names the event, with its times read in UTC', async () => {
-    renderPage([campaignRead(), eventRead(), unitRefusal(), catalogRead(), allocationsRead()]);
+  it('EVT-M-01: a Unit read that fails still names the event, with its times read in UTC, and offers a retry', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      campaignRead(),
+      eventRead(),
+      unitRefusal(1),
+      unitRead(),
+      catalogRead(),
+      allocationsRead(),
+    ]);
 
     const interval = await screen.findByTestId('event-interval');
     expect(interval.textContent).toContain('3:00 PM');
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Library on Main');
+    const unitError = screen.getByTestId('event-unit-load-error');
+    expect(unitError).toHaveTextContent('Times are shown in UTC');
+
+    await user.click(screen.getByTestId('event-unit-retry'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('event-interval').textContent).toContain('9:00 AM');
+    });
+    expect(screen.queryByTestId('event-unit-load-error')).toBeNull();
   });
 
   it('the back link returns to the campaign’s event list', async () => {
@@ -823,8 +843,6 @@ describe('the read the page is standing on', () => {
     expect(screen.queryByTestId('edit-event')).toBeNull();
     expect(screen.queryByTestId('cancel-event')).toBeNull();
     expect(screen.queryByTestId('tab-allocations')).toBeNull();
-    expect(sent.event).toHaveLength(0);
-    expect(sent.unit).toHaveLength(0);
   });
 
   it('shows neutral load-failure copy instead of report wording on a campaign transport failure', async () => {
@@ -841,7 +859,217 @@ describe('the read the page is standing on', () => {
     expect(failure.textContent).toContain('This campaign could not be loaded.');
     expect(failure.textContent).not.toMatch(/nothing to report on/i);
     expect(screen.queryByTestId('event-status')).toBeNull();
-    expect(sent.event).toHaveLength(0);
+  });
+
+  it('starts event and unit reads concurrently while the campaign access check is still pending', async () => {
+    const started = new Map<string, { variables: Record<string, unknown>; context: Record<string, unknown> }>();
+    let releaseCampaign!: (result: FetchResult) => void;
+    const gateLink = new ApolloLink((operation, forward) => {
+      started.set(operation.operationName ?? '', {
+        variables: operation.variables as Record<string, unknown>,
+        context: operation.getContext() as Record<string, unknown>,
+      });
+      if (operation.operationName === 'GetUnitCampaign') {
+        return new Observable<FetchResult>((observer) => {
+          releaseCampaign = (result) => {
+            observer.next(result);
+            observer.complete();
+          };
+        });
+      }
+      return forward(operation);
+    });
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: gateLink.concat(new MockLink([eventRead(), unitRead(), catalogRead(), allocationsRead()] as never)),
+    });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[DETAIL_ROUTE]}>
+          <Routes>
+            <Route path={DETAIL_PATH} element={<ShowSellEventDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => {
+      expect(started.has('GetUnitCampaign')).toBe(true);
+      expect(started.has('GetShowAndSell')).toBe(true);
+      expect(started.has('GetUnit')).toBe(true);
+    });
+    expect(started.get('GetShowAndSell')?.variables).toEqual({ showAndSellId: SSE });
+    expect(started.get('GetUnit')?.variables).toEqual({ unitId: UNIT });
+    expect(started.get('GetShowAndSell')?.context.suppressErrorToast).toBe(true);
+    expect(started.get('GetUnit')?.context.suppressErrorToast).toBe(true);
+    expect(screen.queryByTestId('event-status')).toBeNull();
+
+    releaseCampaign({ data: { unitCampaign: campaignFixture({ unitId: 'pack-9999' }) } });
+
+    await screen.findByText(SCOPE_MISMATCH);
+    expect(screen.queryByTestId('event-status')).toBeNull();
+    expect(screen.queryByTestId('edit-event')).toBeNull();
+    expect(screen.queryByTestId('tab-allocations')).toBeNull();
+  });
+
+  it('resets EventDetailBody tab and dialog state when navigating between cached campaign event routes', async () => {
+    const otherCampaign = 'pack-3149-winter';
+    const otherEvent = 'school';
+    const user = userEvent.setup();
+    const otherEventFixture = eventFixture({
+      showAndSellId: otherEvent,
+      unitCampaignId: otherCampaign,
+      locationName: 'School Gym',
+    });
+    const otherMocks = [
+      ...pageReads(),
+      {
+        request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: otherCampaign } },
+        maxUsageCount: READ_LIMIT,
+        result: { data: { unitCampaign: campaignFixture({ unitCampaignId: otherCampaign, campaignName: 'Winter Popcorn 2026' }) } },
+      },
+      {
+        request: { query: GET_SHOW_AND_SELL, variables: { showAndSellId: otherEvent } },
+        maxUsageCount: READ_LIMIT,
+        result: { data: { showAndSell: otherEventFixture } },
+      },
+      {
+        request: { query: GET_UNIT_CAMPAIGN_CATALOG, variables: { unitCampaignId: otherCampaign } },
+        maxUsageCount: READ_LIMIT,
+        result: {
+          data: {
+            unitCampaignCatalog: {
+              __typename: 'UnitCampaignCatalog',
+              catalogId: 'CATALOG#popcorn-2026',
+              catalogName: 'Popcorn 2026',
+              products: [],
+            },
+          },
+        },
+      },
+      {
+        request: { query: LIST_EVENT_INVENTORY_ALLOCATIONS, variables: { ...ALLOCATION_VARIABLES, unitCampaignId: otherCampaign } },
+        maxUsageCount: READ_LIMIT,
+        result: {
+          data: {
+            eventInventoryAllocations: {
+              __typename: 'EventInventoryAllocationConnection',
+              items: [],
+              pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+            },
+          },
+        },
+      },
+    ];
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: new MockLink(otherMocks as never),
+    });
+    function RouteSwitcher() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="switch-event"
+            onClick={() => void navigate(`/show-sell/units/${UNIT}/campaigns/${otherCampaign}/show-sell/${otherEvent}`)}
+          >
+            Switch
+          </button>
+          <ShowSellEventDetailPage />
+        </>
+      );
+    }
+    // Pre-warm cache for the second event route so navigation renders synchronously.
+    await client.query({ query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: otherCampaign } });
+    await client.query({ query: GET_SHOW_AND_SELL, variables: { showAndSellId: otherEvent } });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[DETAIL_ROUTE]}>
+          <Routes>
+            <Route path={DETAIL_PATH} element={<RouteSwitcher />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await screen.findByTestId('event-status');
+    await user.click(screen.getByTestId('tab-slots'));
+    expect(screen.getByTestId('tab-slots')).toHaveAttribute('aria-selected', 'true');
+    await user.click(screen.getByTestId('edit-event'));
+    expect(await screen.findByTestId('edit-event-title')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('switch-event'));
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('School Gym');
+    expect(screen.getByTestId('tab-allocations')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByTestId('edit-event-title')).toBeNull();
+  });
+
+  it('refetches failed event and unit queries when retrying a failed campaign gate', async () => {
+    const user = userEvent.setup();
+    const calls = { campaign: 0, event: 0, unit: 0 };
+    const countingLink = new ApolloLink((operation, forward) => {
+      if (operation.operationName === 'GetUnitCampaign') calls.campaign += 1;
+      if (operation.operationName === 'GetShowAndSell') calls.event += 1;
+      if (operation.operationName === 'GetUnit') calls.unit += 1;
+      return forward(operation);
+    });
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: countingLink.concat(
+        new MockLink([
+          {
+            request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: UC } },
+            maxUsageCount: 1,
+            error: new TypeError('Failed to fetch'),
+          },
+          {
+            request: { query: GET_SHOW_AND_SELL, variables: { showAndSellId: SSE } },
+            maxUsageCount: 1,
+            error: new TypeError('Failed to fetch'),
+          },
+          {
+            request: { query: GET_UNIT, variables: { unitId: UNIT } },
+            maxUsageCount: 1,
+            error: new TypeError('Failed to fetch'),
+          },
+          campaignRead(),
+          eventRead(),
+          unitRead(),
+          catalogRead(),
+          allocationsRead(),
+        ] as never),
+      ),
+    });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={[DETAIL_ROUTE]}>
+          <Routes>
+            <Route path={DETAIL_PATH} element={<ShowSellEventDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    const failure = await screen.findByTestId('unit-campaign-gate-failure');
+    expect(failure.textContent).toContain('This campaign could not be loaded.');
+    await waitFor(() => {
+      expect(calls.campaign).toBe(1);
+      expect(calls.event).toBe(1);
+      expect(calls.unit).toBe(1);
+    });
+
+    await user.click(screen.getByTestId('unit-campaign-gate-retry'));
+
+    expect(await screen.findByTestId('event-status')).toHaveTextContent('Scheduled');
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Library on Main');
+    expect(screen.getByTestId('event-interval').textContent).toContain('9:00 AM');
+    expect(screen.queryByText(EVENT_SENTENCE)).toBeNull();
+    expect(screen.queryByTestId('event-unit-load-error')).toBeNull();
+    expect(calls).toEqual({ campaign: 2, event: 2, unit: 2 });
   });
 
   it('a route that names no id reads nothing and answers the same sentence', async () => {

@@ -18,7 +18,7 @@ import { SHOW_SELL_BASE } from '../lib/units';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
-import { UnitCampaignAccessGate } from '../components/UnitCampaignAccessGate';
+import { UnitCampaignGateView, useUnitCampaignAccess } from '../components/UnitCampaignAccessGate';
 import { AllocationEditor } from '../components/showSell/AllocationEditor';
 import { SlotBoard } from '../components/showSell/SlotBoard';
 import { SignupWorkBoard } from '../components/showSell/SignupWorkBoard';
@@ -74,12 +74,79 @@ function contextOf(unit: Unit | null, unitCampaignId: string, timezone: string):
 
 export const ShowSellEventDetailPage: React.FC = () => {
   const { unitId, unitCampaignId, showAndSellId } = useRouteIds();
+  const access = useUnitCampaignAccess(unitCampaignId, unitId);
+  const eventQuery = useQuery<GqlGetShowAndSellQuery>(GET_SHOW_AND_SELL, {
+    variables: { showAndSellId },
+    skip: showAndSellId === '',
+    context: { suppressErrorToast: true },
+  });
+  const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, {
+    variables: { unitId },
+    skip: unitId === '',
+    context: { suppressErrorToast: true },
+  });
+
+  const retryGate = () => {
+    access.retry();
+    refetchIfErrored(eventQuery);
+    refetchIfErrored(unitQuery);
+  };
+  const retryUnit = () => {
+    void unitQuery.refetch().catch(() => undefined);
+  };
+
+  if (access.gate.kind !== 'ready') {
+    return (
+      <UnitCampaignGateView gate={access.gate} copy={access.copy} onRetry={retryGate}>
+        {() => null}
+      </UnitCampaignGateView>
+    );
+  }
+  const campaign = access.gate.campaign;
+  if (isDetailLoading(eventQuery, unitQuery)) {
+    return <LoadingState />;
+  }
+  const event = eventOf(eventQuery.data);
+  if (!eventBelongsToCampaign(event, campaign)) {
+    return <ErrorAlert message="This event is not yours, or it no longer exists." />;
+  }
+  const unit = unitOf(unitQuery.data);
+  const onChanged = async () => {
+    await eventQuery.refetch();
+  };
   return (
-    <UnitCampaignAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
-      {(campaign) => <EventDetailContent campaign={campaign} showAndSellId={showAndSellId} />}
-    </UnitCampaignAccessGate>
+    <>
+      {unitLoadFailed(unitQuery, unit) ? <UnitLoadNotice onRetry={retryUnit} /> : null}
+      <EventDetailBody
+        key={`${campaign.unitCampaignId}:${showAndSellId}`}
+        event={event}
+        unit={unit}
+        unitCampaignId={campaign.unitCampaignId}
+        onChanged={onChanged}
+      />
+    </>
   );
 };
+
+function refetchIfErrored(query: { error?: Error; refetch: () => Promise<unknown> }): void {
+  if (query.error !== undefined) void query.refetch().catch(() => undefined);
+}
+
+function unitLoadFailed(unitQuery: { error?: Error }, unit: Unit | null): boolean {
+  return unitQuery.error !== undefined && unit === null;
+}
+
+const UnitLoadNotice: React.FC<{ onRetry: () => void }> = ({ onRetry }) => (
+  <Stack spacing={1.5} sx={{ mb: 3 }} data-testid="event-unit-load-error">
+    <ErrorAlert
+      sx={{}}
+      message="Unit details could not be loaded. Times are shown in UTC and default settings fall back to equal split."
+    />
+    <Button onClick={onRetry} data-testid="event-unit-retry" sx={{ minHeight: 44, alignSelf: 'flex-start' }}>
+      Load Unit details again
+    </Button>
+  </Stack>
+);
 
 function isDetailLoading(eventQuery: { loading: boolean; data?: unknown }, unitQuery: { loading: boolean; data?: unknown }): boolean {
   return (eventQuery.loading && !eventQuery.data) || (unitQuery.loading && !unitQuery.data);
@@ -88,33 +155,6 @@ function isDetailLoading(eventQuery: { loading: boolean; data?: unknown }, unitQ
 function eventBelongsToCampaign(event: Event | null, campaign: GqlUnitCampaignAdmin): event is Event {
   return event !== null && event.unitCampaignId === campaign.unitCampaignId && event.unitId === campaign.unitId;
 }
-
-const EventDetailContent: React.FC<{
-  campaign: GqlUnitCampaignAdmin;
-  showAndSellId: string;
-}> = ({ campaign, showAndSellId }) => {
-  const eventQuery = useQuery<GqlGetShowAndSellQuery>(GET_SHOW_AND_SELL, { variables: { showAndSellId } });
-  const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, { variables: { unitId: campaign.unitId } });
-
-  if (isDetailLoading(eventQuery, unitQuery)) {
-    return <LoadingState />;
-  }
-  const event = eventOf(eventQuery.data);
-  if (!eventBelongsToCampaign(event, campaign)) {
-    return <ErrorAlert message="This event is not yours, or it no longer exists." />;
-  }
-  const onChanged = async () => {
-    await eventQuery.refetch();
-  };
-  return (
-    <EventDetailBody
-      event={event}
-      unit={unitOf(unitQuery.data)}
-      unitCampaignId={campaign.unitCampaignId}
-      onChanged={onChanged}
-    />
-  );
-};
 
 const EventDetailBody: React.FC<{
   event: Event;
