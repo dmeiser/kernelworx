@@ -309,7 +309,7 @@ export function useScoutNavigation(): ScoutNavigation {
   const profilesReadyForJoins = isReadyForJoins(identitySettled, allProfiles);
   const { own, shared } = usableIdentityRows(allProfiles.profiles, shares);
   const profileIds = React.useMemo(
-    () => (profilesReadyForJoins ? readableProfiles(own, shared).map((p) => p.profileId) : []),
+    () => (profilesReadyForJoins ? readableProfiles<{ profileId: string }>(own, shared).map((p) => p.profileId) : []),
     [profilesReadyForJoins, own, shared],
   );
   const profileIdsKey = JSON.stringify(profileIds);

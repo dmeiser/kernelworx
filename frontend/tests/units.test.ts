@@ -163,6 +163,10 @@ describe('naming', () => {
 
   it('treats a share with no permission list as not joinable', () => {
     const owned = [{ profileId: 'PROFILE#own', displayName: 'Owned' }];
+    expect(
+      joinableProfiles(owned, [{ profileId: 'PROFILE#share', displayName: 'Shared', permissions: null }]),
+    ).toEqual(owned);
+    // @ts-expect-error shared profile must satisfy T (missing displayName)
     expect(joinableProfiles(owned, [{ profileId: 'PROFILE#share', permissions: null }])).toEqual(owned);
   });
 
@@ -180,6 +184,24 @@ describe('naming', () => {
       'PROFILE#reader',
     ]);
     expect(readableProfiles(undefined, undefined)).toEqual([]);
+  });
+
+  it('rejects incompatible owned and shared profile shapes unless a shared supertype is requested', () => {
+    const owned = [{ profileId: 'PROFILE#own', sellerName: 'Devon', __typename: 'SellerProfile' as const }];
+    const shared = [
+      {
+        profileId: 'PROFILE#shared',
+        sellerName: 'Avery',
+        __typename: 'SharedProfile' as const,
+        permissions: ['WRITE'],
+      },
+    ];
+    // @ts-expect-error SharedProfile cannot be coerced into SellerProfile
+    joinableProfiles(owned, shared);
+
+    expect(
+      joinableProfiles<{ profileId: string; sellerName: string }>(owned, shared).map((profile) => profile.profileId),
+    ).toEqual(['PROFILE#own', 'PROFILE#shared']);
   });
 
   it('walks a connection by cursor until the server stops handing one out', async () => {

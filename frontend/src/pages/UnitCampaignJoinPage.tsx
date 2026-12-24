@@ -13,7 +13,7 @@ import {
   LIST_MY_SHARES,
 } from '../lib/graphql';
 import { ConnectionRestNotice } from '../components/ConnectionRestNotice';
-import { JoinProfilePicker } from '../components/JoinProfilePicker';
+import { JoinProfilePicker, type JoinableProfile } from '../components/JoinProfilePicker';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
@@ -53,7 +53,6 @@ interface JoinedNotice {
 }
 
 type JoinPreview = NonNullable<GqlGetUnitCampaignJoinInfoQuery['unitCampaignJoinInfo']>;
-type ScoutProfile = GqlListMyProfilesQuery['listMyProfiles']['profiles'][number];
 type ScoutCampaign = GqlListJoinCampaignsByProfileQuery['listCampaignsByProfile']['campaigns'][number];
 
 const CAMPAIGNS_PAGE_LIMIT = 100;
@@ -211,7 +210,7 @@ const JoinProfileSection: React.FC<{
   }, [waiting]);
   if (waiting && !hasMountedCard) return <LoadingState minHeight="120px" />;
   const firstPageFailed = Boolean(profilesQuery.error) && !profilesQuery.data;
-  const profiles = joinableProfiles(allProfiles.profiles, shares);
+  const profiles = joinableProfiles<JoinableProfile>(allProfiles.profiles, shares);
   return (
     <>
       <ProfileLoadAlerts
@@ -309,7 +308,7 @@ function useJoinContextDraft(
 const JoinProfileCard: React.FC<{
   preview: JoinPreview;
   joined: JoinedNotice | null;
-  profiles: ScoutProfile[];
+  profiles: JoinableProfile[];
   joinCode: string;
   onJoined: (notice: JoinedNotice) => void;
   onProfileUsed: () => Promise<unknown>;
@@ -502,7 +501,7 @@ function resolveCampaignSelection(input: {
   };
 }
 
-function profileCampaignId(profiles: ScoutProfile[], profileId: string): string | null {
+function profileCampaignId(profiles: JoinableProfile[], profileId: string): string | null {
   return profiles.find((profile) => profile.profileId === profileId)?.latestCampaign?.campaignId ?? null;
 }
 
@@ -853,7 +852,7 @@ function resolveJoinBodyError(mutationError: string | null, contextError: unknow
 
 const JoinProfileBody: React.FC<{
   preview: JoinPreview;
-  profiles: ScoutProfile[];
+  profiles: JoinableProfile[];
   profileId: string;
   onProfileChange: (profileId: string) => void;
   hasListedCampaign: boolean;
@@ -991,7 +990,7 @@ function joinFormState(input: {
 
 const JoinCreateFieldsGate: React.FC<{
   show: boolean;
-  profile: ScoutProfile | undefined;
+  profile: JoinableProfile | undefined;
   preview: JoinPreview;
   joinContext: JoinContext | null;
   contextLoading: boolean;

@@ -16,7 +16,7 @@ import {
   type VersionSource,
 } from './reportValidation';
 
-export interface ReportReadSpec<T, K extends string = string> {
+export interface ReportReadSpec<T extends RowScope, K extends string = string> {
   kind?: K;
   label: string;
   query: DocumentNode;
@@ -36,8 +36,16 @@ export interface LoadedRead<T, K extends string = string> {
   pages: number;
 }
 
-export function reportRead<T, K extends string = string>(spec: ReportReadSpec<T, K>): ReportRead<K> {
-  return spec as unknown as ReportRead<K>;
+export function reportRead<T extends RowScope, K extends string = string>(
+  spec: ReportReadSpec<T, K>,
+): ReportRead<K> {
+  return {
+    ...(spec.kind === undefined ? {} : { kind: spec.kind }),
+    label: spec.label,
+    hasVersions: spec.versions !== undefined,
+    walk: (client, options) => walkOne(client, spec, options),
+    verifyVersions: (client, options) => walkVersions(client, spec, options),
+  };
 }
 
 export function orderLineIdentity<
@@ -59,15 +67,16 @@ export function orderLineIdentity<
 
 export interface ReportRead<K extends string = string> {
   readonly kind?: K;
-  label: string;
-  query: DocumentNode;
-  watermarkQuery?: DocumentNode;
-  field: string;
-  variables?: Record<string, unknown>;
-  identity?: (row: never, position: number) => string;
-  createIdentity?: () => (row: never, position: number) => string;
-  versions?: VersionSource<never>;
-  scope?: ReportScopeRule<never>;
+  readonly label: string;
+  readonly hasVersions: boolean;
+  readonly walk: (
+    client: ApolloClient,
+    options: ReportWalkOptions,
+  ) => Promise<LoadedRead<unknown, K> & { versions: Record<string, number> }>;
+  readonly verifyVersions: (
+    client: ApolloClient,
+    options: Pick<ReportWalkOptions, 'scope' | 'signal' | 'limit' | 'onProgress'>,
+  ) => Promise<Record<string, number>>;
 }
 
 export interface ReportWalkOptions {
@@ -190,7 +199,7 @@ export async function verifyVersionPicture(
 ): Promise<void> {
   // Missing versions are a wiring/programming invariant, not drift: fail as a plain load error rather than
   // offering a reload that can never fix absent version sources.
-  const unversioned = reads.filter((read) => read.versions === undefined);
+  const unversioned = reads.filter((read) => !read.hasVersions);
   if (unversioned.length > 0) {
     throw new Error(
       `Consistency verification requires versions on every read, missing on: ${unversioned.map((r) => r.label).join(', ')}.`,
@@ -203,7 +212,7 @@ export async function verifyVersionPicture(
     const pictures = await mapBounded(
       reads,
       async (read) => [
-        await walkVersions(client, read as unknown as ReportReadSpec<RowScope>, { ...options, signal, onProgress }),
+        await read.verifyVersions(client, { ...options, signal, onProgress }),
       ],
       { signal },
     );
@@ -221,7 +230,7 @@ export async function walkReportReads<K extends string = string>(
     mapBounded(
       reads,
       async (read) => [
-        await walkOne(client, read as unknown as ReportReadSpec<RowScope, K>, { ...options, signal, onProgress }),
+        await read.walk(client, { ...options, signal, onProgress }),
       ],
       { signal },
     ),
