@@ -315,9 +315,7 @@ def _revoke_grant(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if unit_auth.read_grant(unit_id, target_account_id) is None:
         raise AppError(ErrorCode.NOT_FOUND, "Unit access grant not found")
     if number(unit.get("adminCount")) <= 1:
-        raise AppError(
-            ErrorCode.CONFLICT, "This is the last Unit Admin; grant another Unit Admin before revoking one."
-        )
+        raise AppError(ErrorCode.CONFLICT, "This is the last Unit Admin; grant another Unit Admin before revoking one.")
 
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=unit_id)
