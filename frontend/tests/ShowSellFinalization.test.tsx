@@ -643,12 +643,12 @@ describe('the version the screen writes against', () => {
     renderPanel(mocksFor(frozen(CLEAN), [], [finalizeFailure(expected, conflict)]));
     await screen.findByTestId('cash-actual');
 
-    await typeInto('cash-actual', '10000', user);
+    await typeInto('cash-actual', '100.00', user);
     await user.click(screen.getByTestId('finalize-event'));
 
     expect(await screen.findByText('Adjusted expected cash would go below zero.')).toBeInTheDocument();
     expect(screen.queryByTestId('finalization-stale-note')).toBeNull();
-    expect((screen.getByTestId('cash-actual') as HTMLInputElement).value).toBe('10000');
+    expect((screen.getByTestId('cash-actual') as HTMLInputElement).value).toBe('100.00');
   });
 
   it('refuses approval while the picture is older than the event it describes', async () => {
