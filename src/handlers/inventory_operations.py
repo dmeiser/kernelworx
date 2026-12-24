@@ -35,7 +35,6 @@ parse_page_cursor = _uc.parse_page_cursor
 parse_page_limit = _uc.parse_page_limit
 position_payload = _uc.position_payload
 position_sections = _uc.position_sections
-positive_int = _uc.positive_int
 query_argument = _uc.query_argument
 replay = _uc.replay
 require_catalog_product = _uc.require_catalog_product

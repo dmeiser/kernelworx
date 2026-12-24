@@ -20,7 +20,6 @@ loaded_or_internal = _uc.loaded_or_internal
 number = _uc.number
 once = _uc.once
 optional_boolean = _uc.optional_boolean
-positive_int = _uc.positive_int
 query_argument = _uc.query_argument
 replay = _uc.replay
 require_expected_version = _uc.require_expected_version
