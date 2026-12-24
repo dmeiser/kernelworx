@@ -187,6 +187,15 @@ interface AccessMutationArgs {
   setPendingGrant: (pending: PendingGrantRevocation | null) => void;
 }
 
+interface PendingCreateWindow {
+  baseline: Set<string>;
+  appeared: string[];
+}
+
+function observedNewCodes(pending: PendingCreateWindow, codes: string[]): string[] {
+  return [...new Set([...pending.appeared, ...codes.filter((code) => !pending.baseline.has(code))])];
+}
+
 function useAccessMutations(args: AccessMutationArgs) {
   const {
     unitId,
@@ -207,24 +216,28 @@ function useAccessMutations(args: AccessMutationArgs) {
   const [revokeInvite] = useMutation(REVOKE_UNIT_INVITE);
   const [revokeGrant] = useMutation(REVOKE_UNIT_ACCESS_GRANT);
   const createInviteIntent = React.useRef(createWriteIntent());
-  const createBaselineCodes = React.useRef<Set<string> | null>(null);
+  const createPending = React.useRef<PendingCreateWindow | null>(null);
   const inviteCodesRef = React.useRef<string[]>([]);
   const revokeInviteIntents = React.useRef(new Map<string, WriteIntent>());
 
   useEffect(() => {
     const codes = invites.map((invite) => invite.inviteCode);
     inviteCodesRef.current = codes;
-    const baseline = createBaselineCodes.current;
-    if (baseline && codes.some((code) => !baseline.has(code))) {
+    const pending = createPending.current;
+    if (!pending) return;
+    const appeared = observedNewCodes(pending, codes);
+    if (appeared.length > 0 && !appeared.some((code) => codes.includes(code))) {
       createInviteIntent.current.reset();
-      createBaselineCodes.current = null;
+      createPending.current = null;
+      return;
     }
+    createPending.current = { ...pending, appeared };
   }, [invites]);
 
   const handleCreateInvite = useCallback(async () => {
     setInviteError(null);
-    if (!createBaselineCodes.current) {
-      createBaselineCodes.current = new Set(inviteCodesRef.current);
+    if (!createPending.current) {
+      createPending.current = { baseline: new Set(inviteCodesRef.current), appeared: [] };
     }
     try {
       const result = await createInvite({
@@ -236,7 +249,7 @@ function useAccessMutations(args: AccessMutationArgs) {
         },
       });
       createInviteIntent.current.reset();
-      createBaselineCodes.current = null;
+      createPending.current = null;
       setCreatedCode(readInviteCode(result));
     } catch (mutationError) {
       setInviteError((mutationError as Error).message || 'Could not create an invite.');

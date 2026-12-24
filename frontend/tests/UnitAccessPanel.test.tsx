@@ -327,6 +327,40 @@ describe('UnitAccessPanel', () => {
     expect(await screen.findByTestId('invite-code-value')).toHaveTextContent('TESTCODE111111111');
   });
 
+  it('ARCH-4: retrying after refetch reveals a still-active committed invite replays the original key', async () => {
+    const committed = inviteFixture({ inviteCode: 'TESTCODE111111111' });
+    const mocks = [
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: new Error('network dropped'),
+      },
+      invitesQuery([committed]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        result: { data: { createUnitInvite: committed } },
+      },
+      invitesQuery([committed]),
+    ];
+    renderPanel(mocks);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId('create-invite'));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+    expect(await screen.findByTestId(`invite-row-${committed.inviteCode}`)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('create-invite'));
+    expect(await screen.findByTestId('invite-code-value')).toHaveTextContent(committed.inviteCode);
+    expect(screen.getAllByTestId(`invite-row-${committed.inviteCode}`)).toHaveLength(1);
+  });
+
   it('ARCH-4: creating again after a dropped invite appears on refetch and is revoked mints a new key', async () => {
     const committed = inviteFixture({ inviteCode: 'TESTCODE111111111' });
     const fresh = inviteFixture({ inviteCode: 'TESTCODE222222222' });
