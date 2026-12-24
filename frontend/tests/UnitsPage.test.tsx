@@ -247,6 +247,44 @@ describe('UnitsPage', () => {
     expect(await screen.findByText('Timezone is not a known IANA zone')).toBeInTheDocument();
   });
 
+  it('ARCH-4: CreateUnitDialog replays the key on unchanged retry and mints a new key after an edit', async () => {
+    const user = userEvent.setup();
+    const peoriaForm: UnitFormValues = { ...FILLED_FORM, city: 'Peoria' };
+    renderPage([
+      listMock(emptyUnitsResult),
+      {
+        request: { query: CREATE_UNIT, variables: createInput() },
+        error: new GraphQLError('Timezone is not a known IANA zone', { extensions: { errorCode: 'INVALID_INPUT' } }),
+      },
+      {
+        request: { query: CREATE_UNIT, variables: createInput() },
+        error: new GraphQLError('Timezone is not a known IANA zone', { extensions: { errorCode: 'INVALID_INPUT' } }),
+      },
+      {
+        request: {
+          query: CREATE_UNIT,
+          variables: { input: createUnitInput(peoriaForm, 'test-idem-2', false) },
+        },
+        result: CREATED,
+      },
+      listMock(unitsResult),
+    ]);
+
+    await openCreateForm(user);
+    await user.click(await submitCreateButton());
+    expect(await screen.findByText('Timezone is not a known IANA zone')).toBeInTheDocument();
+
+    await user.click(await submitCreateButton());
+    expect(await screen.findByText('Timezone is not a known IANA zone')).toBeInTheDocument();
+
+    const cityField = screen.getByTestId('unit-city');
+    const cityInput = (cityField.tagName === 'INPUT' ? cityField : cityField.querySelector('input')) as HTMLElement;
+    await user.clear(cityInput);
+    await user.type(cityInput, 'Peoria');
+    await user.click(await submitCreateButton());
+    expect(await screen.findByTestId('unit-name-UNIT#pack-3149')).toBeInTheDocument();
+  });
+
   it('redeems an invite code and refreshes the list', async () => {
     const user = userEvent.setup();
     renderPage([
@@ -258,6 +296,74 @@ describe('UnitsPage', () => {
     await user.click(await screen.findByTestId('redeem-invite'));
     expect(await screen.findByTestId('redeem-success')).toHaveTextContent('Invite redeemed');
     expect(await screen.findByTestId('unit-name-UNIT#pack-3149')).toBeInTheDocument();
+  });
+
+  it('ARCH-4: a redeem retried after a dropped refusal replays the same idempotency key', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      listMock(emptyUnitsResult),
+      {
+        request: { query: REDEEM_UNIT_INVITE, variables: redeemInput('ABCD1234EFGH5678') },
+        error: new GraphQLError('Invite not found', { extensions: { errorCode: 'NOT_FOUND' } }),
+      },
+      {
+        request: { query: REDEEM_UNIT_INVITE, variables: redeemInput('ABCD1234EFGH5678') },
+        result: REDEEMED,
+      },
+      listMock(unitsResult),
+    ]);
+    await typeInto('invite-code', 'ABCD1234EFGH5678', user);
+    await user.click(await screen.findByTestId('redeem-invite'));
+    expect(await screen.findByText('Invite not found')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('redeem-invite'));
+    expect(await screen.findByTestId('redeem-success')).toHaveTextContent('Invite redeemed');
+  });
+
+  it('ARCH-4: trying another invite code does not evict a pending replay key, and success clears it', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      listMock(emptyUnitsResult),
+      {
+        request: { query: REDEEM_UNIT_INVITE, variables: redeemInput('ABCD1234EFGH5678', 1) },
+        error: new Error('network dropped'),
+      },
+      {
+        request: { query: REDEEM_UNIT_INVITE, variables: redeemInput('WXYZ9876ABCD5432', 2) },
+        error: new GraphQLError('Invite not found', { extensions: { errorCode: 'NOT_FOUND' } }),
+      },
+      {
+        request: { query: REDEEM_UNIT_INVITE, variables: redeemInput('ABCD1234EFGH5678', 1) },
+        result: REDEEMED,
+      },
+      listMock(unitsResult),
+      {
+        request: { query: REDEEM_UNIT_INVITE, variables: redeemInput('ABCD1234EFGH5678', 3) },
+        result: REDEEMED,
+      },
+      listMock(unitsResult),
+    ]);
+
+    const field = await screen.findByTestId('invite-code');
+    const input = (field.tagName === 'INPUT' ? field : field.querySelector('input')) as HTMLElement;
+
+    await user.type(input, 'ABCD1234EFGH5678');
+    await user.click(screen.getByTestId('redeem-invite'));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+
+    await user.clear(input);
+    await user.type(input, 'WXYZ9876ABCD5432');
+    await user.click(screen.getByTestId('redeem-invite'));
+    expect(await screen.findByText('Invite not found')).toBeInTheDocument();
+
+    await user.clear(input);
+    await user.type(input, 'ABCD1234EFGH5678');
+    await user.click(screen.getByTestId('redeem-invite'));
+    expect(await screen.findByTestId('redeem-success')).toHaveTextContent('Invite redeemed');
+
+    await user.type(input, 'ABCD1234EFGH5678');
+    await user.click(screen.getByTestId('redeem-invite'));
+    await waitFor(() => expect(screen.getByTestId('redeem-success')).toHaveTextContent('Invite redeemed'));
   });
 
   it('asks for a code before calling the server', async () => {

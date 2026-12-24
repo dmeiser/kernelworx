@@ -133,6 +133,7 @@ export const SignupWorkBoard: React.FC<{
       setAnswered((current) => answeredRows(current, writtenRows(result)));
       setSavedCount(collected.lines.length);
       setDrafts(new Map());
+      intent.current.reset();
     } catch (mutationError) {
       setError(await reportWriteFailure(mutationError, 'Could not save the worked time.', onChanged));
       return;

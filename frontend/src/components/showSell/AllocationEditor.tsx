@@ -33,6 +33,7 @@ import {
   overageWarnings,
   productQuantityOf,
   warningSentence,
+  withIdempotency,
 } from '../../lib/showSell';
 import { createWriteIntent, refreshQuery } from '../../lib/units';
 import { ConnectionRestNotice } from '../ConnectionRestNotice';
@@ -110,19 +111,16 @@ export const AllocationEditor: React.FC<{
       return;
     }
     const items = plan.targets;
+    const body = {
+      showAndSellId: event.showAndSellId,
+      items,
+      version: { expectedVersion: event.version },
+    };
     try {
-      const result = await assignInventory({
-        variables: {
-          input: {
-            showAndSellId: event.showAndSellId,
-            items,
-            version: { expectedVersion: event.version },
-            idempotency: { idempotencyKey: intent.current.keyFor(items) },
-          },
-        },
-      });
+      const result = await assignInventory({ variables: { input: withIdempotency(body, intent.current) } });
       setWarnings(overageWarnings(result.data?.assignShowAndSellInventory?.warnings));
       setDrafts(new Map());
+      intent.current.reset();
     } catch (mutationError) {
       setError(describeShowAndSellFailure(mutationError, 'Could not save the stock assigned to this event.'));
     }

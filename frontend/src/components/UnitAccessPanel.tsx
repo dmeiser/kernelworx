@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import {
   Box,
@@ -31,7 +31,8 @@ import { ConnectionRestNotice } from './ConnectionRestNotice';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { formatDate } from '../lib/api-utils';
 import { stripPrefix } from '../lib/ids';
-import { UNIT_PAGE_SIZE, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
+import { UNIT_PAGE_SIZE, createWriteIntent, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
+import type { WriteIntent } from '../lib/units';
 import type {
   GqlListUnitAdminsQuery,
   GqlListUnitInvitesQuery,
@@ -98,6 +99,7 @@ export const UnitAccessPanel: React.FC<UnitAccessPanelProps> = ({ unit, callerAc
   const { handleCreateInvite, handleRevokeInvite, handleRevokeGrant, creatingInvite } = useAccessMutations({
     unitId: unit.unitId,
     unitVersion: unit.version,
+    invites: inviteList,
     revokeInviteCode,
     pendingGrant,
     refetchInvites: refreshInvites,
@@ -172,6 +174,7 @@ export const UnitAccessPanel: React.FC<UnitAccessPanelProps> = ({ unit, callerAc
 interface AccessMutationArgs {
   unitId: string;
   unitVersion: number;
+  invites: readonly GqlUnitInvite[];
   revokeInviteCode: string | null;
   pendingGrant: PendingGrantRevocation | null;
   refetchInvites: () => Promise<unknown>;
@@ -184,10 +187,42 @@ interface AccessMutationArgs {
   setPendingGrant: (pending: PendingGrantRevocation | null) => void;
 }
 
+interface PendingCreateWindow {
+  baseline: Set<string>;
+  appeared: string[];
+}
+
+function observedNewCodes(pending: PendingCreateWindow, codes: string[]): string[] {
+  return [...new Set([...pending.appeared, ...codes.filter((code) => !pending.baseline.has(code))])];
+}
+
+function forgetRevokedInviteFromCreate(
+  pending: PendingCreateWindow,
+  revokedCode: string,
+  activeCodes: string[],
+): PendingCreateWindow | null {
+  if (pending.appeared.length === 0) return pending;
+  const remaining = pending.appeared.filter((code) => code !== revokedCode && activeCodes.includes(code));
+  return remaining.length > 0 ? { ...pending, appeared: remaining } : null;
+}
+
+function applyLocalRevokeToCreateWindow(
+  pendingRef: { current: PendingCreateWindow | null },
+  intentRef: { current: WriteIntent },
+  revokedCode: string,
+  activeCodes: string[],
+): void {
+  if (pendingRef.current === null) return;
+  const next = forgetRevokedInviteFromCreate(pendingRef.current, revokedCode, activeCodes);
+  pendingRef.current = next;
+  if (next === null) intentRef.current.reset();
+}
+
 function useAccessMutations(args: AccessMutationArgs) {
   const {
     unitId,
     unitVersion,
+    invites,
     revokeInviteCode,
     pendingGrant,
     refetchInvites,
@@ -202,13 +237,41 @@ function useAccessMutations(args: AccessMutationArgs) {
   const [createInvite, { loading: creatingInvite }] = useMutation(CREATE_UNIT_INVITE);
   const [revokeInvite] = useMutation(REVOKE_UNIT_INVITE);
   const [revokeGrant] = useMutation(REVOKE_UNIT_ACCESS_GRANT);
+  const createInviteIntent = React.useRef(createWriteIntent());
+  const createPending = React.useRef<PendingCreateWindow | null>(null);
+  const inviteCodesRef = React.useRef<string[]>([]);
+  const revokeInviteIntents = React.useRef(new Map<string, WriteIntent>());
+
+  useEffect(() => {
+    const codes = invites.map((invite) => invite.inviteCode);
+    inviteCodesRef.current = codes;
+    const pending = createPending.current;
+    if (!pending) return;
+    const appeared = pending.appeared.length > 0 ? pending.appeared : observedNewCodes(pending, codes);
+    if (appeared.length > 0 && !appeared.some((code) => codes.includes(code))) {
+      createInviteIntent.current.reset();
+      createPending.current = null;
+      return;
+    }
+    createPending.current = { ...pending, appeared };
+  }, [invites]);
 
   const handleCreateInvite = useCallback(async () => {
     setInviteError(null);
+    if (!createPending.current) {
+      createPending.current = { baseline: new Set(inviteCodesRef.current), appeared: [] };
+    }
     try {
       const result = await createInvite({
-        variables: { input: { unitId, idempotency: { idempotencyKey: newIdempotencyKey() } } },
+        variables: {
+          input: {
+            unitId,
+            idempotency: { idempotencyKey: createInviteIntent.current.keyFor({ unitId }) },
+          },
+        },
       });
+      createInviteIntent.current.reset();
+      createPending.current = null;
       setCreatedCode(readInviteCode(result));
     } catch (mutationError) {
       setInviteError((mutationError as Error).message || 'Could not create an invite.');
@@ -219,12 +282,21 @@ function useAccessMutations(args: AccessMutationArgs) {
   const handleRevokeInvite = useCallback(async () => {
     setRevokeInviteCode(null);
     if (!revokeInviteCode) return;
+    const intent = revokeInviteIntents.current.get(revokeInviteCode) ?? createWriteIntent();
+    revokeInviteIntents.current.set(revokeInviteCode, intent);
     try {
       await revokeInvite({
         variables: {
-          input: { unitId, inviteCode: revokeInviteCode, idempotency: { idempotencyKey: newIdempotencyKey() } },
+          input: {
+            unitId,
+            inviteCode: revokeInviteCode,
+            idempotency: { idempotencyKey: intent.keyFor({ unitId, inviteCode: revokeInviteCode }) },
+          },
         },
       });
+      intent.reset();
+      revokeInviteIntents.current.delete(revokeInviteCode);
+      applyLocalRevokeToCreateWindow(createPending, createInviteIntent, revokeInviteCode, inviteCodesRef.current);
     } catch (mutationError) {
       setActionError((mutationError as Error).message || 'That invite could not be revoked.');
     }

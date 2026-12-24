@@ -244,6 +244,333 @@ describe('UnitAccessPanel', () => {
     expect(screen.queryByTestId('invite-code-value')).not.toBeInTheDocument();
   });
 
+  it('ARCH-4: retrying a failed createInvite replays the key, and creating another after success mints a new key', async () => {
+    const first = inviteFixture({ inviteCode: 'TESTCODE111111111' });
+    const second = inviteFixture({ inviteCode: 'TESTCODE222222222' });
+    const mocks = [
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: new Error('network dropped'),
+      },
+      invitesQuery([]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        result: { data: { createUnitInvite: first } },
+      },
+      invitesQuery([first]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-2' } } },
+        },
+        result: { data: { createUnitInvite: second } },
+      },
+      invitesQuery([first, second]),
+    ];
+    renderPanel(mocks);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId('create-invite'));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('create-invite'));
+    expect(await screen.findByTestId('invite-code-value')).toHaveTextContent('TESTCODE111111111');
+
+    await user.click(screen.getByTestId('create-invite'));
+    await waitFor(() => expect(screen.getByTestId('invite-code-value')).toHaveTextContent('TESTCODE222222222'));
+  });
+
+  it('ARCH-4: revoking an invite does not evict a pending createInvite replay key', async () => {
+    const existing = inviteFixture({ inviteCode: 'TESTCODE999999999' });
+    const created = inviteFixture({ inviteCode: 'TESTCODE111111111' });
+    const mocks = [
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([existing]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: new Error('network dropped'),
+      },
+      invitesQuery([existing]),
+      {
+        request: {
+          query: REVOKE_UNIT_INVITE,
+          variables: {
+            input: { unitId: UNIT_ID, inviteCode: existing.inviteCode, idempotency: { idempotencyKey: 'test-idem-2' } },
+          },
+        },
+        result: { data: { revokeUnitInvite: true } },
+      },
+      invitesQuery([]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        result: { data: { createUnitInvite: created } },
+      },
+      invitesQuery([created]),
+    ];
+    renderPanel(mocks);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId('create-invite'));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId(`revoke-invite-${existing.inviteCode}`));
+    await user.click(await screen.findByRole('button', { name: 'Revoke invite' }));
+    expect(await screen.findByText('No invites are waiting.')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('create-invite'));
+    expect(await screen.findByTestId('invite-code-value')).toHaveTextContent('TESTCODE111111111');
+  });
+
+  it('ARCH-4: retrying after refetch reveals a still-active committed invite replays the original key', async () => {
+    const committed = inviteFixture({ inviteCode: 'TESTCODE111111111' });
+    const mocks = [
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: new Error('network dropped'),
+      },
+      invitesQuery([committed]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        result: { data: { createUnitInvite: committed } },
+      },
+      invitesQuery([committed]),
+    ];
+    renderPanel(mocks);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId('create-invite'));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+    expect(await screen.findByTestId(`invite-row-${committed.inviteCode}`)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('create-invite'));
+    expect(await screen.findByTestId('invite-code-value')).toHaveTextContent(committed.inviteCode);
+    expect(screen.getAllByTestId(`invite-row-${committed.inviteCode}`)).toHaveLength(1);
+  });
+
+  it('ARCH-4: creating again after a dropped invite appears on refetch and is revoked mints a new key', async () => {
+    const committed = inviteFixture({ inviteCode: 'TESTCODE111111111' });
+    const fresh = inviteFixture({ inviteCode: 'TESTCODE222222222' });
+    const mocks = [
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: new Error('network dropped'),
+      },
+      invitesQuery([committed]),
+      {
+        request: {
+          query: REVOKE_UNIT_INVITE,
+          variables: {
+            input: { unitId: UNIT_ID, inviteCode: committed.inviteCode, idempotency: { idempotencyKey: 'test-idem-2' } },
+          },
+        },
+        result: { data: { revokeUnitInvite: true } },
+      },
+      invitesQuery([]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-3' } } },
+        },
+        result: { data: { createUnitInvite: fresh } },
+      },
+      invitesQuery([fresh]),
+    ];
+    renderPanel(mocks);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId('create-invite'));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+    expect(await screen.findByTestId(`invite-row-${committed.inviteCode}`)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId(`revoke-invite-${committed.inviteCode}`));
+    await user.click(await screen.findByRole('button', { name: 'Revoke invite' }));
+    expect(await screen.findByText('No invites are waiting.')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('create-invite'));
+    expect(await screen.findByTestId('invite-code-value')).toHaveTextContent('TESTCODE222222222');
+  });
+
+  it('ARCH-4: a later post-baseline invite does not pin K1 after the dropped create invite disappears', async () => {
+    const existing = inviteFixture({ inviteCode: 'TESTCODE999999999' });
+    const committed = inviteFixture({ inviteCode: 'TESTCODE111111111' });
+    const concurrent = inviteFixture({ inviteCode: 'TESTCODE555555555' });
+    const fresh = inviteFixture({ inviteCode: 'TESTCODE333333333' });
+    const mocks = [
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([existing]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: new Error('network dropped'),
+      },
+      invitesQuery([existing, committed]),
+      {
+        request: {
+          query: REVOKE_UNIT_INVITE,
+          variables: {
+            input: { unitId: UNIT_ID, inviteCode: existing.inviteCode, idempotency: { idempotencyKey: 'test-idem-2' } },
+          },
+        },
+        result: { data: { revokeUnitInvite: true } },
+      },
+      invitesQuery([concurrent]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-3' } } },
+        },
+        result: { data: { createUnitInvite: fresh } },
+      },
+      invitesQuery([concurrent, fresh]),
+    ];
+    renderPanel(mocks);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId('create-invite'));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+    expect(await screen.findByTestId(`invite-row-${committed.inviteCode}`)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId(`revoke-invite-${existing.inviteCode}`));
+    await user.click(await screen.findByRole('button', { name: 'Revoke invite' }));
+    await waitFor(() => expect(screen.queryByTestId(`invite-row-${committed.inviteCode}`)).not.toBeInTheDocument());
+    expect(screen.getByTestId(`invite-row-${concurrent.inviteCode}`)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('create-invite'));
+    expect(await screen.findByTestId('invite-code-value')).toHaveTextContent(fresh.inviteCode);
+    expect(await screen.findByTestId(`invite-row-${fresh.inviteCode}`)).toBeInTheDocument();
+  });
+
+  it('ARCH-4: locally revoking the committed invite resets K1 even when refetch still echoes it', async () => {
+    const committed = inviteFixture({ inviteCode: 'TESTCODE111111111' });
+    const fresh = inviteFixture({ inviteCode: 'TESTCODE222222222' });
+    const mocks = [
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: new Error('network dropped'),
+      },
+      invitesQuery([committed]),
+      {
+        request: {
+          query: REVOKE_UNIT_INVITE,
+          variables: {
+            input: { unitId: UNIT_ID, inviteCode: committed.inviteCode, idempotency: { idempotencyKey: 'test-idem-2' } },
+          },
+        },
+        result: { data: { revokeUnitInvite: true } },
+      },
+      invitesQuery([committed]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-3' } } },
+        },
+        result: { data: { createUnitInvite: fresh } },
+      },
+      invitesQuery([fresh]),
+    ];
+    renderPanel(mocks);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId('create-invite'));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+    expect(await screen.findByTestId(`invite-row-${committed.inviteCode}`)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId(`revoke-invite-${committed.inviteCode}`));
+    await user.click(await screen.findByRole('button', { name: 'Revoke invite' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(screen.getByTestId('create-invite'));
+    expect(await screen.findByTestId('invite-code-value')).toHaveTextContent(fresh.inviteCode);
+    await waitFor(() => expect(screen.getByTestId(`invite-row-${fresh.inviteCode}`)).toBeInTheDocument());
+  });
+
+  it('ARCH-4: revoking a second invite does not evict a pending revokeInvite replay key', async () => {
+    const inviteA = inviteFixture({ inviteCode: 'TESTCODE111111111' });
+    const inviteB = inviteFixture({ inviteCode: 'TESTCODE222222222' });
+    const mocks = [
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([inviteA, inviteB]),
+      {
+        request: {
+          query: REVOKE_UNIT_INVITE,
+          variables: {
+            input: { unitId: UNIT_ID, inviteCode: inviteA.inviteCode, idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        error: new Error('network dropped'),
+      },
+      invitesQuery([inviteA, inviteB]),
+      {
+        request: {
+          query: REVOKE_UNIT_INVITE,
+          variables: {
+            input: { unitId: UNIT_ID, inviteCode: inviteB.inviteCode, idempotency: { idempotencyKey: 'test-idem-2' } },
+          },
+        },
+        result: { data: { revokeUnitInvite: true } },
+      },
+      invitesQuery([inviteA]),
+      {
+        request: {
+          query: REVOKE_UNIT_INVITE,
+          variables: {
+            input: { unitId: UNIT_ID, inviteCode: inviteA.inviteCode, idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        result: { data: { revokeUnitInvite: true } },
+      },
+      invitesQuery([]),
+    ];
+    renderPanel(mocks);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId(`revoke-invite-${inviteA.inviteCode}`));
+    await user.click(await screen.findByRole('button', { name: 'Revoke invite' }));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId(`revoke-invite-${inviteB.inviteCode}`));
+    await user.click(await screen.findByRole('button', { name: 'Revoke invite' }));
+    await waitFor(() => expect(screen.queryByTestId(`invite-row-${inviteB.inviteCode}`)).not.toBeInTheDocument());
+
+    await user.click(screen.getByTestId(`revoke-invite-${inviteA.inviteCode}`));
+    await user.click(await screen.findByRole('button', { name: 'Revoke invite' }));
+    expect(await screen.findByText('No invites are waiting.')).toBeInTheDocument();
+  });
+
   it('names a stale Unit version as a reload, not a retry', async () => {
     const grants = [grantFixture({ accountId: 'ACCOUNT#avery', name: 'Avery Admin' }), grantFixture()];
     const onUnitChanged = renderPanel([

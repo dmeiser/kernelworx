@@ -245,6 +245,7 @@ const ScoutWorkspace: React.FC<{
     const body = { showAndSellId: event.showAndSellId, slotId, campaignId: scoutCampaignId, profileId };
     try {
       await signupScout({ variables: { input: withIdempotency(body, intent.current) } });
+      intent.current.reset();
       setNotice('You are signed up for this shift. Download the calendar invite if you want it on your calendar.');
       setPendingInvite(`${event.showAndSellId}:${slotId}`);
     } catch (mutationError) {
@@ -267,6 +268,7 @@ const ScoutWorkspace: React.FC<{
     };
     try {
       await cancelSignup({ variables: { input: withIdempotency(body, intent.current) } });
+      intent.current.reset();
       setNotice('Signup cancelled.');
     } catch (mutationError) {
       setError(describeOpportunityFailure(mutationError, 'Could not cancel signup.'));
@@ -380,7 +382,9 @@ const ScoutJoinsNotice: React.FC<{
   profileId: string;
 }> = ({ failed, loading, scoutCampaignId, profileId }) => {
   if (failed) {
-    return <ErrorAlert message="Could not load all campaigns for this Scout, so signup eligibility could not be checked." />;
+    return (
+      <ErrorAlert message="Could not load all campaigns for this Scout, so signup eligibility could not be checked." />
+    );
   }
   if (loading) return null;
   return <RosterNotice joined={scoutCampaignId !== null && profileId !== ''} />;

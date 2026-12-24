@@ -211,6 +211,297 @@ describe('UnitPaymentMethodsPanel', () => {
     expect(screen.getByTestId('method-name-field')).toBeInTheDocument();
   });
 
+  it('ARCH-4: NameDialog replays the key on unchanged retry and mints a new key after an edit', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      listRead([customMethod()]),
+      {
+        request: {
+          query: CREATE_UNIT_PAYMENT_METHOD,
+          variables: { input: { unitId: UNIT_ID, displayName: 'wise', idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: refused('CONFLICT', 'This Unit already has a payment method with this name.'),
+      },
+      {
+        request: {
+          query: CREATE_UNIT_PAYMENT_METHOD,
+          variables: { input: { unitId: UNIT_ID, displayName: 'wise', idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: refused('CONFLICT', 'This Unit already has a payment method with this name.'),
+      },
+      {
+        request: {
+          query: CREATE_UNIT_PAYMENT_METHOD,
+          variables: { input: { unitId: UNIT_ID, displayName: 'Venmo', idempotency: { idempotencyKey: 'test-idem-2' } } },
+        },
+        result: { data: { createUnitPaymentMethod: customMethod({ paymentMethodId: 'PM#venmo', displayName: 'Venmo' }) } },
+      },
+      listRead([customMethod(), customMethod({ paymentMethodId: 'PM#venmo', displayName: 'Venmo' })], false, 2),
+    ]);
+
+    await user.click(await screen.findByTestId('create-payment-method'));
+    await typeInto('method-name-field', 'wise', user);
+    await user.click(screen.getByRole('button', { name: 'Add method' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('This Unit already has a payment method with this name.');
+
+    await user.click(screen.getByRole('button', { name: 'Add method' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('This Unit already has a payment method with this name.');
+
+    await clearAndType('method-name-field', 'Venmo', user);
+    await user.click(screen.getByRole('button', { name: 'Add method' }));
+    expect(await screen.findByTestId('method-row-PM#venmo')).toBeInTheDocument();
+  });
+
+  it('ARCH-4: renaming another method does not evict a pending create replay key', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      listRead([customMethod({ version: 2 })]),
+      {
+        request: {
+          query: CREATE_UNIT_PAYMENT_METHOD,
+          variables: { input: { unitId: UNIT_ID, displayName: 'Venmo', idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: new Error('network dropped'),
+      },
+      {
+        request: {
+          query: UPDATE_UNIT_PAYMENT_METHOD,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              paymentMethodId: WISE,
+              displayName: 'Wise Pay',
+              version: { expectedVersion: 2 },
+              idempotency: { idempotencyKey: 'test-idem-2' },
+            },
+          },
+        },
+        result: { data: { updateUnitPaymentMethod: customMethod({ displayName: 'Wise Pay', version: 3 }) } },
+      },
+      listRead([customMethod({ displayName: 'Wise Pay', version: 3 })]),
+      {
+        request: {
+          query: CREATE_UNIT_PAYMENT_METHOD,
+          variables: { input: { unitId: UNIT_ID, displayName: 'Venmo', idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        result: { data: { createUnitPaymentMethod: customMethod({ paymentMethodId: 'PM#venmo', displayName: 'Venmo' }) } },
+      },
+      listRead([customMethod({ displayName: 'Wise Pay', version: 3 }), customMethod({ paymentMethodId: 'PM#venmo', displayName: 'Venmo' })]),
+    ]);
+
+    await user.click(await screen.findByTestId('create-payment-method'));
+    await typeInto('method-name-field', 'Venmo', user);
+    await user.click(screen.getByRole('button', { name: 'Add method' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('network dropped');
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(screen.getByTestId(`rename-${WISE}`));
+    await clearAndType('method-name-field', 'Wise Pay', user);
+    await user.click(screen.getByRole('button', { name: 'Save name' }));
+    expect(await screen.findByText('Wise Pay')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('create-payment-method'));
+    await typeInto('method-name-field', 'Venmo', user);
+    await user.click(screen.getByRole('button', { name: 'Add method' }));
+    expect(await screen.findByTestId('method-row-PM#venmo')).toBeInTheDocument();
+  });
+
+  it('ARCH-4: retiring a method replays its key across reopening the confirm dialog', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      listRead([customMethod({ version: 2 })]),
+      {
+        request: {
+          query: DEACTIVATE_UNIT_PAYMENT_METHOD,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              paymentMethodId: WISE,
+              version: { expectedVersion: 2 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        error: new Error('network dropped'),
+      },
+      listRead([customMethod({ version: 2 })]),
+      {
+        request: {
+          query: DEACTIVATE_UNIT_PAYMENT_METHOD,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              paymentMethodId: WISE,
+              version: { expectedVersion: 2 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { deactivateUnitPaymentMethod: customMethod({ isActive: false, version: 3 }) } },
+      },
+      listRead([]),
+    ]);
+
+    await user.click(await screen.findByTestId(`deactivate-${WISE}`));
+    await user.click(screen.getByRole('button', { name: 'Retire method' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('network dropped');
+
+    await user.click(screen.getByTestId(`deactivate-${WISE}`));
+    await user.click(screen.getByRole('button', { name: 'Retire method' }));
+    await waitFor(() => expect(screen.queryByTestId(`method-row-${WISE}`)).not.toBeInTheDocument());
+  });
+
+  it('ARCH-4: retrying a QR upload after a dropped confirmQr replays both keys, then resets after success', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
+    const confirmVars = (expectedVersion: number, idempotencyKey: string) => ({
+      input: {
+        unitId: UNIT_ID,
+        paymentMethodId: WISE,
+        s3Key: QR_KEY,
+        version: { expectedVersion },
+        idempotency: { idempotencyKey },
+      },
+    });
+    renderPanel([
+      listRead([customMethod({ version: 3 })]),
+      uploadAsk(`{"key":"${QR_KEY}"}`, undefined, 'test-idem-1'),
+      {
+        request: { query: CONFIRM_UNIT_PAYMENT_METHOD_QR_UPLOAD, variables: confirmVars(3, 'test-idem-2') },
+        error: new Error('network dropped'),
+      },
+      uploadAsk(`{"key":"${QR_KEY}"}`, undefined, 'test-idem-1'),
+      {
+        request: { query: CONFIRM_UNIT_PAYMENT_METHOD_QR_UPLOAD, variables: confirmVars(3, 'test-idem-2') },
+        result: { data: { confirmUnitPaymentMethodQrUpload: customMethod({ qrCodeS3Key: QR_KEY, version: 3 }) } },
+      },
+      listRead([customMethod({ qrCodeS3Key: QR_KEY, version: 3 })]),
+      uploadAsk(`{"key":"${QR_KEY}"}`, undefined, 'test-idem-3'),
+      {
+        request: { query: CONFIRM_UNIT_PAYMENT_METHOD_QR_UPLOAD, variables: confirmVars(3, 'test-idem-4') },
+        result: { data: { confirmUnitPaymentMethodQrUpload: customMethod({ qrCodeS3Key: QR_KEY, version: 4 }) } },
+      },
+      listRead([customMethod({ qrCodeS3Key: QR_KEY, version: 4 })]),
+    ]);
+
+    await user.click(await screen.findByTestId(`qr-${WISE}`));
+    await chooseAndUpload(user);
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('network dropped');
+
+    await chooseAndUpload(user);
+    await waitFor(() => expect(screen.getByTestId(`qr-state-${WISE}`)).toHaveTextContent('View QR'));
+
+    await user.click(screen.getByTestId(`qr-${WISE}`));
+    await chooseAndUpload(user);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('ARCH-4: a failed S3 upload resets requestQrIntent so retry asks for a fresh upload target', async () => {
+    const user = userEvent.setup();
+    const fetchPost = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce({ ok: true });
+    vi.stubGlobal('fetch', fetchPost);
+    renderPanel([
+      listRead([customMethod({ version: 3 })]),
+      uploadAsk(`{"key":"${QR_KEY}"}`, undefined, 'test-idem-1'),
+      uploadAsk(`{"key":"${QR_KEY}"}`, undefined, 'test-idem-2'),
+      {
+        request: {
+          query: CONFIRM_UNIT_PAYMENT_METHOD_QR_UPLOAD,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              paymentMethodId: WISE,
+              s3Key: QR_KEY,
+              version: { expectedVersion: 3 },
+              idempotency: { idempotencyKey: 'test-idem-3' },
+            },
+          },
+        },
+        result: { data: { confirmUnitPaymentMethodQrUpload: customMethod({ qrCodeS3Key: QR_KEY, version: 4 }) } },
+      },
+      listRead([customMethod({ qrCodeS3Key: QR_KEY, version: 4 })]),
+    ]);
+
+    await user.click(await screen.findByTestId(`qr-${WISE}`));
+    await chooseAndUpload(user);
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('The image could not be sent to storage.');
+
+    await chooseAndUpload(user);
+    await waitFor(() => expect(screen.getByTestId(`qr-state-${WISE}`)).toHaveTextContent('View QR'));
+    expect(fetchPost).toHaveBeenCalledTimes(2);
+  });
+
+  it('ARCH-4: retiring a second method does not evict a pending deactivate replay key', async () => {
+    const user = userEvent.setup();
+    const venmo = customMethod({ paymentMethodId: 'PM#venmo', displayName: 'Venmo', version: 2 });
+    renderPanel([
+      listRead([customMethod({ version: 2 }), venmo]),
+      {
+        request: {
+          query: DEACTIVATE_UNIT_PAYMENT_METHOD,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              paymentMethodId: WISE,
+              version: { expectedVersion: 2 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        error: new Error('network dropped'),
+      },
+      listRead([customMethod({ version: 2 }), venmo]),
+      {
+        request: {
+          query: DEACTIVATE_UNIT_PAYMENT_METHOD,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              paymentMethodId: 'PM#venmo',
+              version: { expectedVersion: 2 },
+              idempotency: { idempotencyKey: 'test-idem-2' },
+            },
+          },
+        },
+        result: { data: { deactivateUnitPaymentMethod: customMethod({ paymentMethodId: 'PM#venmo', displayName: 'Venmo', isActive: false, version: 3 }) } },
+      },
+      listRead([customMethod({ version: 2 })]),
+      {
+        request: {
+          query: DEACTIVATE_UNIT_PAYMENT_METHOD,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              paymentMethodId: WISE,
+              version: { expectedVersion: 2 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { deactivateUnitPaymentMethod: customMethod({ isActive: false, version: 3 }) } },
+      },
+      listRead([]),
+    ]);
+
+    await user.click(await screen.findByTestId(`deactivate-${WISE}`));
+    await user.click(screen.getByRole('button', { name: 'Retire method' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('network dropped');
+
+    await user.click(screen.getByTestId('deactivate-PM#venmo'));
+    await user.click(screen.getByRole('button', { name: 'Retire method' }));
+    await waitFor(() => expect(screen.queryByTestId('method-row-PM#venmo')).not.toBeInTheDocument());
+
+    await user.click(screen.getByTestId(`deactivate-${WISE}`));
+    await user.click(screen.getByRole('button', { name: 'Retire method' }));
+    await waitFor(() => expect(screen.queryByTestId(`method-row-${WISE}`)).not.toBeInTheDocument());
+  });
+
   it('a reserved name is refused with the three names that are spoken for', async () => {
     const user = userEvent.setup();
     renderPanel([

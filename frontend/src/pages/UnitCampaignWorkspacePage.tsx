@@ -278,6 +278,7 @@ const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promis
       await updateCampaign({
         variables: { input: { ...body, idempotency: { idempotencyKey: intent.current.keyFor(body) } } },
       });
+      intent.current.reset();
     } catch (mutationError) {
       setError(describeUpdateFailure(mutationError, 'Could not save the campaign settings.'));
     }
