@@ -295,6 +295,7 @@ describe('the entry form', () => {
     const user = userEvent.setup();
     renderDesk();
     await screen.findByTestId('sale-entry-form');
+    expect(screen.getByLabelText('Sale time')).toHaveAttribute('data-testid', 'sale-at');
     await fillFirstLine(user);
     await clearAndType('sale-at', '2026-03-27T12:00', user);
 
@@ -333,7 +334,7 @@ describe('the entry form', () => {
     await fillFirstLine(user);
     await chooseOption('sale-payment-method', 'Other', user);
 
-    expect(screen.getByTestId('sale-entry-error')).toHaveTextContent('Say what makes this payment an Other one');
+    expect(screen.getByTestId('sale-entry-error')).toHaveTextContent('Describe how the buyer paid');
     expect(screen.getByTestId('save-sale')).toBeDisabled();
   });
 
@@ -520,7 +521,10 @@ describe('the entry form', () => {
 
     await user.click(screen.getByTestId('save-sale'));
 
-    expect(await screen.findByTestId('sale-warnings')).toHaveTextContent('Over-assigned.');
+    const warnings = await screen.findByTestId('sale-warnings');
+    expect(warnings).toHaveTextContent('Over-assigned.');
+    expect(warnings).toHaveTextContent('Your sale was saved as entered.');
+    expect(warnings.textContent).not.toMatch(/clamped|write/i);
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   });
 
@@ -538,7 +542,8 @@ describe('the entry form', () => {
 
   it('refuses entry for a FINALIZED event', async () => {
     renderDesk({ event: eventFixture({ status: 'FINALIZED' }) });
-    expect(await screen.findByTestId('sale-locked-note')).toHaveTextContent('FINALIZED');
+    expect(await screen.findByTestId('sale-locked-note')).toHaveTextContent('this event is finalized');
+    expect(screen.getByTestId('sale-locked-note')).not.toHaveTextContent(/ACTIVE|ENDED|REOPENED|FINALIZED/);
     expect(screen.getByTestId('save-sale')).toBeDisabled();
   });
 });
@@ -642,6 +647,7 @@ describe('the correction form', () => {
 
     await user.click(screen.getByTestId('correct-sale-SALE#1'));
     await screen.findByTestId('correction-reason');
+    expect(screen.getByLabelText('Reason for correction')).toHaveAttribute('data-testid', 'correction-reason');
     await clearAndType('correction-line-weowe-0', '2', user);
     await typeInto('correction-reason', 'Fix the split', user);
     await user.click(screen.getByTestId('save-correction'));
@@ -727,7 +733,7 @@ describe('the correction form', () => {
     await chooseOption('correction-payment-method', 'Other', user);
     await typeInto('correction-reason', 'Paid by chit', user);
 
-    expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Say what makes this payment an Other one');
+    expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Describe how the buyer paid');
     expect(screen.getByTestId('save-correction')).toBeDisabled();
     expect(sent.correct).toHaveLength(0);
   });
@@ -931,7 +937,7 @@ describe('the correction form', () => {
           },
         },
       },
-      error: new GraphQLError('conflict', { extensions: { code: 'CONFLICT' } }),
+      error: new GraphQLError('conflict', { extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } } }),
     };
     const onChanged = renderDesk({ sales: [saleFixture()], mutationMocks: [mutation] });
     await screen.findByTestId('sale-row-SALE#1');
@@ -1102,7 +1108,7 @@ describe('the correction form', () => {
     await waitFor(() => expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('buyer name'));
 
     await typeInto('correction-buyer-name', 'Avery', user);
-    await waitFor(() => expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Say what makes this payment an Other one'));
+    await waitFor(() => expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Describe how the buyer paid'));
 
     await typeInto('correction-other-details', 'Paid at the door', user);
 
@@ -1200,6 +1206,7 @@ describe('the void form', () => {
     await screen.findByTestId('sale-row-SALE#1');
 
     await user.click(screen.getByTestId('void-sale-SALE#1'));
+    expect(screen.getByLabelText('Reason for voiding')).toHaveAttribute('data-testid', 'void-reason');
     await typeInto('void-reason', 'Duplicate entry', user);
     await user.click(screen.getByTestId('save-void'));
 
@@ -1227,7 +1234,7 @@ describe('the void form', () => {
           },
         },
       },
-      error: new GraphQLError('conflict', { extensions: { code: 'CONFLICT' } }),
+      error: new GraphQLError('conflict', { extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } } }),
     };
     const onChanged = renderDesk({ sales: [saleFixture()], mutationMocks: [mutation] });
     await screen.findByTestId('sale-row-SALE#1');
@@ -1263,7 +1270,8 @@ describe('the void form', () => {
     });
 
     const row = await screen.findByTestId('sale-row-SALE#1');
-    expect(row).toHaveTextContent('VOIDED');
+    expect(row).toHaveTextContent('Voided');
+    expect(row).not.toHaveTextContent('VOIDED');
     expect(screen.getByTestId('correct-sale-SALE#1')).toBeDisabled();
     expect(screen.getByTestId('void-sale-SALE#1')).toBeDisabled();
   });
@@ -1422,7 +1430,14 @@ describe('the entry form after review', () => {
   it('shows the stale sentence and re-reads the board when a create is refused with CONFLICT', async () => {
     const user = userEvent.setup();
     const onChanged = renderDesk({
-      mutationMocks: [createMutation('test-idem-1', new GraphQLError('expectedVersion 7 does not match 9', { extensions: { code: 'CONFLICT' } }))],
+      mutationMocks: [
+        createMutation(
+          'test-idem-1',
+          new GraphQLError('expectedVersion 7 does not match 9', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+          }),
+        ),
+      ],
     });
     await screen.findByTestId('sale-entry-form');
     await fillCashSale(user);
@@ -1907,7 +1922,8 @@ describe('one obligation, from the desk that writes it to the board that closes 
     await user.click(screen.getByTestId('save-void'));
 
     expect(await screen.findByTestId('sale-void-error')).toHaveTextContent('cannot take back stock the buyer has');
-    expect(screen.getByTestId('sale-row-SALE#1')).toHaveTextContent('ACTIVE');
+    expect(screen.getByTestId('sale-row-SALE#1')).toHaveTextContent('Active');
+    expect(screen.getByTestId('sale-row-SALE#1')).not.toHaveTextContent('ACTIVE');
     refused.view.unmount();
 
     const owedAgain = obligationFixture({
@@ -2074,6 +2090,10 @@ describe('§4.5.1: the desk and the board on a 390-pixel viewport', () => {
       correct.focus();
       await user.keyboard('{Enter}');
       await screen.findByTestId('sale-correction-form');
+      expect(screen.getByTestId('sale-correction-note')).toHaveTextContent(
+        'The previous details are retained for audit purposes.',
+      );
+      expect(screen.getByTestId('sale-correction-note').textContent).not.toMatch(/revision|version|write|event history/i);
       scrollContainerFor('Sale lines');
 
       await typeInto('correction-reason', 'Recount at the table', user);

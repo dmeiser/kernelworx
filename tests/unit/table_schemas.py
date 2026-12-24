@@ -364,6 +364,7 @@ def create_inventory_table_schema() -> dict[str, Any]:
             {"AttributeName": "profileId", "AttributeType": "S"},
             {"AttributeName": "unitCampaignId", "AttributeType": "S"},
             {"AttributeName": "occurredAt", "AttributeType": "S"},
+            {"AttributeName": "campaignProductId", "AttributeType": "S"},
         ],
         "BillingMode": "PAY_PER_REQUEST",
         "GlobalSecondaryIndexes": [
@@ -384,6 +385,14 @@ def create_inventory_table_schema() -> dict[str, Any]:
                 "IndexName": "unitCampaignId-occurredAt-index",
                 "KeySchema": [
                     {"AttributeName": "unitCampaignId", "KeyType": "HASH"},
+                    {"AttributeName": "occurredAt", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+            {
+                "IndexName": "campaignProductId-occurredAt-index",
+                "KeySchema": [
+                    {"AttributeName": "campaignProductId", "KeyType": "HASH"},
                     {"AttributeName": "occurredAt", "KeyType": "RANGE"},
                 ],
                 "Projection": {"ProjectionType": "ALL"},

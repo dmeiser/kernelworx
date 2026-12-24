@@ -67,6 +67,50 @@ resource "aws_appsync_function" "update_order" {
   code = file("${local.js_resolvers_dir}/update_order_fn.js")
 }
 
+# FUNC-6 read projection (ADR-0008 §3): the `Order.catalog` pipeline resolves
+# the Order's immutable originating catalog. Function 1 covers the joined case
+# via the Unit Campaign metadata row; function 2 covers the independent case via
+# the Scout Campaign base row and skips when function 1 already stashed a
+# catalogId. Function 3 fetches the resolved catalog row strongly consistently.
+resource "aws_appsync_function" "resolve_order_unit_campaign_catalog" {
+  api_id      = aws_appsync_graphql_api.main.id
+  data_source = aws_appsync_datasource.unit_campaigns.name
+  name        = "ResolveOrderUnitCampaignCatalogFn${local.env_suffix}"
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/resolve_order_unit_campaign_catalog_fn.js")
+}
+
+resource "aws_appsync_function" "resolve_order_scout_campaign_catalog" {
+  api_id      = aws_appsync_graphql_api.main.id
+  data_source = aws_appsync_datasource.campaigns.name
+  name        = "ResolveOrderScoutCampaignCatalogFn${local.env_suffix}"
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/resolve_order_scout_campaign_catalog_fn.js")
+}
+
+resource "aws_appsync_function" "fetch_order_catalog" {
+  api_id      = aws_appsync_graphql_api.main.id
+  data_source = aws_appsync_datasource.catalogs.name
+  name        = "FetchOrderCatalogFn${local.env_suffix}"
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/fetch_order_catalog_fn.js")
+}
+
 resource "aws_appsync_function" "lookup_order_for_delete" {
   api_id      = aws_appsync_graphql_api.main.id
   data_source = aws_appsync_datasource.orders.name
@@ -103,10 +147,7 @@ resource "aws_appsync_function" "delete_order" {
     runtime_version = "1.0.0"
   }
 
-  code = templatefile("${local.js_resolvers_dir}/delete_order_fn.js", {
-    orders_table_name             = var.dynamodb_table_names.orders
-    order_fulfillments_table_name = var.dynamodb_table_names.order_fulfillments
-  })
+  code = file("${local.js_resolvers_dir}/delete_order_fn.js")
 }
 
 resource "aws_appsync_function" "verify_order_delete_propagation" {

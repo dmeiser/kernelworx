@@ -10,27 +10,33 @@ import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { InventoryReportPage } from '../src/pages/InventoryReportPage';
 import { WeOweReportPage } from '../src/pages/WeOweReportPage';
 import {
+  GET_INVENTORY_POSITION_WATERMARKS,
   GET_INVENTORY_POSITIONS,
+  GET_SCOUT_CUSTODY_BALANCE_WATERMARKS,
   GET_SCOUT_CUSTODY_BALANCES,
   GET_UNIT,
   GET_UNIT_CAMPAIGN,
   GET_UNIT_CAMPAIGN_CATALOG,
   GET_WE_OWE_OBLIGATION,
+  LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS,
   LIST_EVENT_INVENTORY_ALLOCATIONS,
+  LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS,
   LIST_UNIT_CAMPAIGN_ORDER_LINES,
   LIST_UNIT_CAMPAIGN_ROSTER,
+  LIST_WE_OWE_OBLIGATION_WATERMARKS,
   LIST_WE_OWE_OBLIGATIONS,
 } from '../src/lib/graphql';
 import { assembleInventoryReport, type InventoryReportInput } from '../src/lib/inventoryReport';
 import { assembleWeOweReport, type WeOweFulfillmentFact, type WeOweObligationFact } from '../src/lib/weOweReport';
 import { formatCell } from '../src/lib/reportModel';
-import { REPORT_DEFAULT_PAGE_SIZE } from '../src/lib/reportLoader';
+import { REPORT_DEFAULT_PAGE_SIZE, REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
 import { campaignFixture, catalogViewFixture, membershipFixture, unitFixture } from './helpers/unitFixtures';
 import { chooseOptionByName } from './helpers/unitUi';
 
 const UNIT_ID = 'UNIT-3149';
 const CAMPAIGN_ID = 'UNITCAMP-fall';
 const PAGE = { limit: REPORT_DEFAULT_PAGE_SIZE };
+const WATERMARK_PAGE = { limit: REPORT_MAX_PAGE_SIZE };
 
 configure({ asyncUtilTimeout: 15000 });
 
@@ -149,14 +155,22 @@ function readError(query: unknown, variables: Record<string, unknown>) {
 function inventoryReadMocks(overrides: { balances?: unknown[]; balancesCursor?: string | null; orderLine?: unknown[] } = {}) {
   const balances = overrides.balances ?? [balance('PROD#cheese', 30, 4, 3)];
   const balancesNext = overrides.balancesCursor === undefined ? null : overrides.balancesCursor;
+  const orderLines = overrides.orderLine ?? [orderLine('ORD-1', 'PROD#cheese', 6, 2)];
   const pass = () => [
     read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: PAGE }, connection('inventoryPositions', balances, balancesNext)),
     read(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('scoutCustodyBalances', [custody('PROD#cheese', 'PROFILE-devon', 10, 2)])),
     read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('eventInventoryAllocations', [allocation('PROD#cheese', 'SS-1', 8, 2)])),
     read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('weOweObligations', [obligation('OWE-1', 'PROD#cheese', { originalQty: 5, fulfilledQty: 1, cancelledQty: 0, reservedQty: 1 })])),
-    read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('unitCampaignOrderLines', overrides.orderLine ?? [orderLine('ORD-1', 'PROD#cheese', 6, 2)])),
+    read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: PAGE }, connection('unitCampaignOrderLines', orderLines)),
   ];
-  return [...pass(), ...pass()];
+  const verifyPass = () => [
+    read(GET_INVENTORY_POSITION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: WATERMARK_PAGE }, connection('inventoryPositions', balances, balancesNext)),
+    read(GET_SCOUT_CUSTODY_BALANCE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: WATERMARK_PAGE }, connection('scoutCustodyBalances', [custody('PROD#cheese', 'PROFILE-devon', 10, 2)])),
+    read(LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: WATERMARK_PAGE }, connection('eventInventoryAllocations', [allocation('PROD#cheese', 'SS-1', 8, 2)])),
+    read(LIST_WE_OWE_OBLIGATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: WATERMARK_PAGE }, connection('weOweObligations', [obligation('OWE-1', 'PROD#cheese', { originalQty: 5, fulfilledQty: 1, cancelledQty: 0, reservedQty: 1 })])),
+    read(LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: undefined, page: WATERMARK_PAGE }, connection('unitCampaignOrderLines', orderLines)),
+  ];
+  return [...pass(), ...verifyPass()];
 }
 
 function contextMocks() {
@@ -205,7 +219,7 @@ describe('InventoryReportPage', () => {
       ...contextMocks(),
       ...inventoryReadMocks({ balances: [balances[0]], balancesCursor: 'bal-2' }),
       read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: { ...PAGE, cursor: 'bal-2' } }, connection('inventoryPositions', [balances[1]])),
-      read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: { ...PAGE, cursor: 'bal-2' } }, connection('inventoryPositions', [balances[1]])),
+      read(GET_INVENTORY_POSITION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productIds: undefined, page: { ...WATERMARK_PAGE, cursor: 'bal-2' } }, connection('inventoryPositions', [balances[1]])),
     ]);
 
     const table = await screen.findByTestId('inventory-table');
@@ -411,11 +425,11 @@ describe('InventoryReportPage', () => {
       read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('eventInventoryAllocations', [])),
       read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('weOweObligations', [])),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('unitCampaignOrderLines', [])),
-      read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: ['PROD#caramel'], page: PAGE }, connection('inventoryPositions', [balance('PROD#caramel', 12, 0, 1)])),
-      read(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('scoutCustodyBalances', [])),
-      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('eventInventoryAllocations', [])),
-      read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('weOweObligations', [])),
-      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('unitCampaignOrderLines', [])),
+      read(GET_INVENTORY_POSITION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productIds: ['PROD#caramel'], page: WATERMARK_PAGE }, connection('inventoryPositions', [balance('PROD#caramel', 12, 0, 1)])),
+      read(GET_SCOUT_CUSTODY_BALANCE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: WATERMARK_PAGE }, connection('scoutCustodyBalances', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: WATERMARK_PAGE }, connection('eventInventoryAllocations', [])),
+      read(LIST_WE_OWE_OBLIGATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: WATERMARK_PAGE }, connection('weOweObligations', [])),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: WATERMARK_PAGE }, connection('unitCampaignOrderLines', [])),
     ];
     renderInventory([...contextMocks(), ...inventoryReadMocks(), ...filtered]);
 
@@ -731,6 +745,10 @@ function weOweReadMocks() {
     read(LIST_WE_OWE_OBLIGATIONS, { ...WE_OWE_VARS, page: PAGE }, connection('weOweObligations', OBLIGATION_PAGE_1, 'owe-2')),
     read(LIST_WE_OWE_OBLIGATIONS, { ...WE_OWE_VARS, page: { ...PAGE, cursor: 'owe-2' } }, connection('weOweObligations', OBLIGATION_PAGE_2)),
   ];
+  const verifyPass = () => [
+    read(LIST_WE_OWE_OBLIGATION_WATERMARKS, { ...WE_OWE_VARS, page: WATERMARK_PAGE }, connection('weOweObligations', OBLIGATION_PAGE_1, 'owe-2')),
+    read(LIST_WE_OWE_OBLIGATION_WATERMARKS, { ...WE_OWE_VARS, page: { ...WATERMARK_PAGE, cursor: 'owe-2' } }, connection('weOweObligations', OBLIGATION_PAGE_2)),
+  ];
   return [
     ...listPass(),
     read(
@@ -743,7 +761,7 @@ function weOweReadMocks() {
       { weOweId: 'OWE-2' },
       { weOweObligation: { obligation: OBLIGATION_PAGE_2[0], fulfillments: [fulfillment('OWE-2', 'F-3', 3, 'EXTERNAL_COUNCIL')] } },
     ),
-    ...listPass(),
+    ...verifyPass(),
   ];
 }
 
@@ -878,6 +896,9 @@ describe('WeOweReportPage', () => {
     const listPass = () => [
       read(LIST_WE_OWE_OBLIGATIONS, { ...WE_OWE_VARS, page: PAGE }, connection('weOweObligations', [fulfilled, unfulfilled])),
     ];
+    const verifyPass = () => [
+      read(LIST_WE_OWE_OBLIGATION_WATERMARKS, { ...WE_OWE_VARS, page: WATERMARK_PAGE }, connection('weOweObligations', [fulfilled, unfulfilled])),
+    ];
     const { operations } = renderWeOweRecorded([
       ...contextMocks(),
       ...listPass(),
@@ -891,7 +912,7 @@ describe('WeOweReportPage', () => {
           },
         },
       ),
-      ...listPass(),
+      ...verifyPass(),
     ]);
 
     const table = await screen.findByTestId('weowe-table');

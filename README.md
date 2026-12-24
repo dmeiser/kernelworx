@@ -28,9 +28,9 @@ KernelWorx is an open-source, serverless application designed for Scouting Ameri
 ### Backend
 - **AWS AppSync** (GraphQL API)
 - **AWS Lambda** (Python 3.14)
-- **Amazon DynamoDB** (eight separate tables)
+- **Amazon DynamoDB** (14 separate tables)
 - **Amazon Cognito** (Google social login and native email/password)
-- **Amazon S3** (static hosting + report exports)
+- **Amazon S3** (static hosting + payment QR code images; report exports run in the browser, with legacy `reports/` expiration/cleanup retained)
 - **Amazon CloudFront** (CDN)
 
 ### Infrastructure

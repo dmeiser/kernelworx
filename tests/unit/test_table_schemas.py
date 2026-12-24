@@ -376,12 +376,13 @@ class TestInventoryTableSchema:
             {"AttributeName": "sk", "KeyType": "RANGE"},
         ]
 
-    def test_has_the_three_contracted_indexes(self):
+    def test_has_the_four_contracted_indexes(self):
         gsi_names = {gsi["IndexName"] for gsi in create_inventory_table_schema()["GlobalSecondaryIndexes"]}
         assert gsi_names == {
             "showAndSellId-index",
             "profileId-unitCampaignId-index",
             "unitCampaignId-occurredAt-index",
+            "campaignProductId-occurredAt-index",
         }
 
     def test_index_key_shapes(self):
@@ -395,6 +396,10 @@ class TestInventoryTableSchema:
         ]
         assert indexes["unitCampaignId-occurredAt-index"] == [
             {"AttributeName": "unitCampaignId", "KeyType": "HASH"},
+            {"AttributeName": "occurredAt", "KeyType": "RANGE"},
+        ]
+        assert indexes["campaignProductId-occurredAt-index"] == [
+            {"AttributeName": "campaignProductId", "KeyType": "HASH"},
             {"AttributeName": "occurredAt", "KeyType": "RANGE"},
         ]
 

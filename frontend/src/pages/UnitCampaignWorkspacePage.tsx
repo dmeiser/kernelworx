@@ -107,7 +107,7 @@ const CampaignWorkspaceBody: React.FC<{
     <>
       <CampaignHeader campaign={campaign} />
       <JoinCodeCard campaign={campaign} />
-      <CampaignSettingsCard campaign={campaign} onSaved={onCampaignChanged} />
+      <CampaignSettingsCard key={campaign.unitCampaignId} campaign={campaign} onSaved={onCampaignChanged} />
       <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
         <Tabs
           value={tab}
@@ -120,7 +120,7 @@ const CampaignWorkspaceBody: React.FC<{
           <Tab label="Roster" value="roster" data-testid="tab-roster" />
           <Tab label="Catalog" value="catalog" data-testid="tab-catalog" />
           <Tab label="Stock" value="inventory" data-testid="tab-inventory" />
-          <Tab label="Scout custody" value="custody" data-testid="tab-custody" />
+          <Tab label="Stock with Scouts" value="custody" data-testid="tab-custody" />
           <Tab label="Order fulfillment" value="orders" data-testid="tab-orders" />
           <Tab label="Show &amp; Sells" value="show-sell" data-testid="tab-show-sell" />
           <Tab label="Reports" value="reports" data-testid="tab-reports" />
@@ -262,21 +262,19 @@ const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promis
   onSaved,
 }) => {
   const [name, setName] = useState(campaign.campaignName);
-  const [year, setYear] = useState(campaign.campaignYear);
+  const [yearText, setYearText] = useState(String(campaign.campaignYear));
   const [error, setError] = useState<string | null>(null);
   const [pendingToggle, setPendingToggle] = useState<PendingToggle | null>(null);
   const intent = useRef(createWriteIntent());
   const [updateCampaign, { loading }] = useMutation(UPDATE_UNIT_CAMPAIGN);
 
+  const draft = campaignSettingsDraft(name, yearText, campaign);
+
   const save = async () => {
+    const body = campaignSaveBody(draft, campaign);
+    if (!body) return;
     setError(null);
     try {
-      const body = {
-        unitCampaignId: campaign.unitCampaignId,
-        campaignName: name.trim(),
-        campaignYear: year,
-        version: { expectedVersion: campaign.version },
-      };
       await updateCampaign({
         variables: { input: { ...body, idempotency: { idempotencyKey: intent.current.keyFor(body) } } },
       });
@@ -318,14 +316,18 @@ const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promis
               value={name}
               onChange={(event) => setName(event.target.value)}
               disabled={loading}
+              error={draft.nameError !== undefined}
+              helperText={draft.nameError}
               data-testid="campaign-name"
               sx={{ flexGrow: 1 }}
             />
             <TextField
               label="Campaign year"
-              value={year}
-              onChange={(event) => setYear(Number(event.target.value))}
+              value={yearText}
+              onChange={(event) => setYearText(event.target.value)}
               disabled={loading}
+              error={draft.yearError !== undefined}
+              helperText={draft.yearError}
               inputMode="numeric"
               data-testid="campaign-year"
             />
@@ -333,7 +335,7 @@ const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promis
           <CatalogIsFixedNote catalogId={campaign.catalogId} />
           <ErrorNote message={error} />
           <Stack direction="row" spacing={2}>
-            <SaveSettingsButton loading={loading} disabled={!settingsChanged(name, year, campaign)} onSave={save} />
+            <SaveSettingsButton loading={loading} disabled={!draft.canSave} onSave={save} />
             <ActiveToggleButton
               isActive={campaign.isActive}
               onAskToggle={(isActive) => setPendingToggle({ isActive, idempotencyKey: newIdempotencyKey() })}
@@ -351,6 +353,46 @@ const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promis
     </Card>
   );
 };
+
+interface CampaignSettingsDraft {
+  trimmedName: string;
+  parsedYear: number | null;
+  nameError: string | undefined;
+  yearError: string | undefined;
+  canSave: boolean;
+}
+
+function campaignSettingsDraft(name: string, yearText: string, campaign: Campaign): CampaignSettingsDraft {
+  const trimmedName = name.trim();
+  const nameError = trimmedName.length === 0 ? 'Campaign name is required.' : undefined;
+  const yearError = campaignYearError(yearText);
+  const parsedYear = yearError === undefined ? Number(yearText.trim()) : null;
+  const canSave = nameError === undefined && parsedYear !== null && settingsChanged(trimmedName, parsedYear, campaign);
+  return { trimmedName, parsedYear, nameError, yearError, canSave };
+}
+
+function campaignSaveBody(draft: CampaignSettingsDraft, campaign: Campaign) {
+  if (draft.nameError !== undefined || draft.parsedYear === null) return null;
+  return {
+    unitCampaignId: campaign.unitCampaignId,
+    campaignName: draft.trimmedName,
+    campaignYear: draft.parsedYear,
+    version: { expectedVersion: campaign.version },
+  };
+}
+
+const UNIT_CAMPAIGN_YEAR_MIN = 1900;
+const UNIT_CAMPAIGN_YEAR_MAX = 2100;
+
+function campaignYearError(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!/^\d{4}$/.test(trimmed)) return 'Enter a 4-digit integer year.';
+  const year = Number(trimmed);
+  if (year < UNIT_CAMPAIGN_YEAR_MIN || year > UNIT_CAMPAIGN_YEAR_MAX) {
+    return `Campaign year must be between ${UNIT_CAMPAIGN_YEAR_MIN} and ${UNIT_CAMPAIGN_YEAR_MAX}.`;
+  }
+  return undefined;
+}
 
 function settingsChanged(name: string, year: number, campaign: Campaign): boolean {
   return name.trim() !== campaign.campaignName || year !== campaign.campaignYear;

@@ -126,11 +126,16 @@ def test_discovery_revalidates_grants_against_the_base_table(units_table: Any) -
     live_grant = _grant(units_table, CREW_ID, AVERY, created_by=CASEY)
     units_table.delete_item(Key=grant_key(PACK_ID, AVERY))
 
-    calls: list[Dict[str, Any]] = []
+    get_item_calls: list[Dict[str, Any]] = []
+    batch_calls: list[Dict[str, Any]] = []
 
     class _StaleDiscoveryTable:
         def __init__(self, inner: Any) -> None:
             self._inner = inner
+
+        @property
+        def table_name(self) -> str:
+            return str(self._inner.table_name)
 
         def query(self, **kwargs: Any) -> Dict[str, Any]:
             if kwargs.get("IndexName") == "accountId-unitId-index":
@@ -138,17 +143,31 @@ def test_discovery_revalidates_grants_against_the_base_table(units_table: Any) -
             return self._inner.query(**kwargs)
 
         def get_item(self, **kwargs: Any) -> Dict[str, Any]:
-            calls.append(kwargs)
+            get_item_calls.append(kwargs)
             return self._inner.get_item(**kwargs)
 
     from src.utils import dynamodb
 
-    dynamodb.override_table("units", _StaleDiscoveryTable(units_table))
+    real_resource = dynamodb.get_dynamodb_resource()
+    real_batch_get = real_resource.batch_get_item
 
-    assert list_unit_ids_for_account(AVERY) == [CREW_ID]
-    assert {(call["Key"]["pk"], call["Key"]["sk"], call["ConsistentRead"]) for call in calls} == {
-        (grant_key(CREW_ID, AVERY)["pk"], grant_key(CREW_ID, AVERY)["sk"], True),
-        (grant_key(PACK_ID, AVERY)["pk"], grant_key(PACK_ID, AVERY)["sk"], True),
+    def _recording_batch_get(**kwargs: Any) -> Dict[str, Any]:
+        batch_calls.append(kwargs)
+        return real_batch_get(**kwargs)
+
+    dynamodb.override_table("units", _StaleDiscoveryTable(units_table))
+    from unittest.mock import patch
+
+    with patch.object(real_resource, "batch_get_item", side_effect=_recording_batch_get):
+        assert list_unit_ids_for_account(AVERY) == [CREW_ID]
+
+    assert get_item_calls == []
+    assert len(batch_calls) == 1
+    spec = batch_calls[0]["RequestItems"][units_table.table_name]
+    assert spec["ConsistentRead"] is True
+    assert {(key["pk"], key["sk"]) for key in spec["Keys"]} == {
+        (grant_key(CREW_ID, AVERY)["pk"], grant_key(CREW_ID, AVERY)["sk"]),
+        (grant_key(PACK_ID, AVERY)["pk"], grant_key(PACK_ID, AVERY)["sk"]),
     }
 
 
@@ -265,3 +284,23 @@ def test_require_unit_admin_logs_warning_on_every_denial(units_table: Any, capsy
     assert records[2]["reason"] == "missing_grant"
     assert records[2]["account_id"] == RILEY
     assert records[2]["unit_id"] == PACK_ID
+
+
+def test_unit_auth_normalizes_prefixed_account_ids(units_table: Any) -> None:
+    _seed_unit(units_table, PACK_ID)
+    _grant(units_table, PACK_ID, CASEY, created_by=AVERY)
+    prefixed = f"ACCOUNT#{CASEY}"
+    assert read_grant(PACK_ID, prefixed) is not None
+    assert is_unit_admin(prefixed, PACK_ID) is True
+    assert require_unit_admin(prefixed, PACK_ID)["accountId"] == CASEY
+    assert list_unit_ids_for_account(prefixed) == [PACK_ID]
+
+
+def test_grant_item_written_with_prefixed_account_id_matches_bare_and_prefixed_lookups(units_table: Any) -> None:
+    _seed_unit(units_table, PACK_ID)
+    item = _grant(units_table, PACK_ID, f"ACCOUNT#{CASEY}")
+    assert item["accountId"] == CASEY
+    assert item["sk"] == f"GRANT#{CASEY}"
+    assert read_grant(PACK_ID, CASEY) is not None
+    assert list_unit_ids_for_account(CASEY) == [PACK_ID]
+    assert list_unit_ids_for_account(f"ACCOUNT#{CASEY}") == [PACK_ID]

@@ -322,8 +322,6 @@ import_ephemeral_resources() {
 
     import_resource "$run_id" "module.cognito.aws_cognito_user_pool_domain.prefix[0]" "kernelworx${suffix}"
 
-    import_resource "$run_id" "module.cognito.aws_cognito_user_group.show_sell_preview" "${user_pool_id}/show-sell-preview"
-
     local pre_signup_name="kernelworx-pre-signup${suffix}"
     local post_auth_name="kernelworx-post-auth${suffix}"
     local pre_token_generation_name="kernelworx-pre-token-generation${suffix}"

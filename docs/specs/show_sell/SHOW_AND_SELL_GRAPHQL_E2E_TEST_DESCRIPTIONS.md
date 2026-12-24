@@ -78,7 +78,7 @@ Apply to authenticated-Account bootstrap endpoints and every participant endpoin
 
 Apply to mutations with versions/idempotency:
 
-- `VER-01` A stale `expectedVersion`, `expectedRevision`, `expectedEventVersion`, `expectedFulfillmentVersion`, or named guard version returns `CONFLICT` and writes nothing.
+- `VER-01` A stale `expectedVersion`, `expectedRevision`, `expectedEventVersion`, `fulfillmentVersion.expectedVersion`, or named guard version returns `CONFLICT` and writes nothing.
 - `IDEM-01` Retrying the identical request with the same key returns the original result and creates no second sale, grant, stock movement, obligation, fulfillment, or approved version.
 - `IDEM-02` Reusing the key with different normalized content returns `INVALID_INPUT`; `createUnit` and invite redemption retries work even after the Unit was created or invite consumed.
 - `PAGE-01` Connection endpoints honor default page size, maximum 100, valid cursors, and stable `pageInfo`; a cursor cannot be used to enter another tenant's result set.
@@ -302,7 +302,7 @@ Apply to mutations with versions/idempotency:
 
 - `INV-M-06-01` Alex can fulfill part of an unfulfilled line from unassigned Kernel stock; fulfilled quantity and stock each change exactly once.
 - `INV-M-06-02` External-Council fulfillment changes fulfilled quantity without changing stock, including when no inventory balance exists.
-- `INV-M-06-03` Quantity above remaining, wrong source scope, and stale `expectedFulfillmentVersion` are rejected without over-fulfilling.
+- `INV-M-06-03` Quantity above remaining, wrong source scope, and stale `fulfillmentVersion.expectedVersion` are rejected without over-fulfilling.
 
 **`reverseIndividualOrderFulfillment`**
 

@@ -13,6 +13,8 @@ import {
   remainingQuantity,
   filterRows,
   formatCell,
+  formatColumnCell,
+  formatReportScope,
   qtyTotal,
   rowSheetCells,
   rowTextCells,
@@ -221,6 +223,15 @@ describe('screen/CSV/XLSX/print parity (§7.2.1)', () => {
     expect(screen[0][columns.findIndex((column) => column.key === 'physicalStockNeed')]).toBe('2');
     expect(totalTextCells(columns, totals)).toHaveLength(columns.length);
   });
+
+  it('applies optional column display formatters across text and sheet cells', () => {
+    const columns: readonly ReportColumn[] = [
+      { key: 'state', label: 'State', kind: 'text', format: (value) => (value === 'OPEN' ? 'Open' : String(value ?? '')) },
+    ];
+    expect(formatColumnCell(columns[0], 'OPEN')).toBe('Open');
+    expect(rowTextCells(columns, { state: 'OPEN' })).toEqual(['Open']);
+    expect(rowSheetCells(columns, { state: 'OPEN' })).toEqual(['Open']);
+  });
 });
 
 describe('the shared origin guard and row folding (review round 2)', () => {
@@ -263,5 +274,23 @@ describe('the shared quantity arithmetic (third verdict)', () => {
     expect(isQuantityRowOpen(0, 2)).toBe(true);
     expect(isQuantityRowOpen(0, 0)).toBe(false);
     expect(isQuantityRowOpen(4, 0)).toBe(true);
+  });
+});
+
+describe('formatReportScope', () => {
+  it('joins present scope fields in canonical order and returns empty when none are set', () => {
+    const base = {
+      report: 'inventory',
+      filters: [],
+      generatedAt: '2026-03-04T15:00:00.000Z',
+      sourceVersions: {},
+    };
+    expect(formatReportScope({ ...base, scope: {} })).toBe('');
+    expect(
+      formatReportScope({
+        ...base,
+        scope: { unitId: 'u-1', unitCampaignId: 'uc-1', profileId: 'p-1', showAndSellId: 'ss-1' },
+      }),
+    ).toBe('Unit u-1 · Unit Campaign uc-1 · Profile p-1 · Show & Sell ss-1');
   });
 });

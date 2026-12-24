@@ -24,12 +24,14 @@ import {
   REVOKE_UNIT_INVITE,
 } from '../lib/graphql';
 import { ConfirmDialog } from './ConfirmDialog';
-import { ErrorAlert } from './ErrorAlert';
+import { ErrorAlert, ErrorNote } from './ErrorAlert';
 import { LoadingState } from './LoadingState';
 import { QueryGate } from './QueryGate';
 import { ConnectionRestNotice } from './ConnectionRestNotice';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
-import { UNIT_PAGE_SIZE, bareAccountId, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
+import { formatDate } from '../lib/api-utils';
+import { stripPrefix } from '../lib/ids';
+import { UNIT_PAGE_SIZE, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
 import type {
   GqlListUnitAdminsQuery,
   GqlListUnitInvitesQuery,
@@ -77,16 +79,29 @@ export const UnitAccessPanel: React.FC<UnitAccessPanelProps> = ({ unit, callerAc
 
   const grantList = completeAdmins.items;
   const inviteList = completeInvites.items;
-  const caller = bareAccountId(callerAccountId);
-  const pendingAccountId = bareAccountId(readPendingAccount(pendingGrant));
+  const caller = stripPrefix(callerAccountId);
+  const pendingAccountId = stripPrefix(readPendingAccount(pendingGrant));
+
+  const refreshAdminsConn = completeAdmins.refresh;
+  const refreshInvitesConn = completeInvites.refresh;
+  const refetchAdminsQuery = admins.refetch;
+  const refetchInvitesQuery = invites.refetch;
+  const refreshAdmins = useCallback(
+    () => refreshAdminsConn(() => refetchAdminsQuery()),
+    [refreshAdminsConn, refetchAdminsQuery],
+  );
+  const refreshInvites = useCallback(
+    () => refreshInvitesConn(() => refetchInvitesQuery()),
+    [refreshInvitesConn, refetchInvitesQuery],
+  );
 
   const { handleCreateInvite, handleRevokeInvite, handleRevokeGrant, creatingInvite } = useAccessMutations({
     unitId: unit.unitId,
     unitVersion: unit.version,
     revokeInviteCode,
     pendingGrant,
-    refetchInvites: invites.refetch,
-    refetchAdmins: admins.refetch,
+    refetchInvites: refreshInvites,
+    refetchAdmins: refreshAdmins,
     onUnitChanged,
     setActionError,
     setCreatedCode,
@@ -99,7 +114,7 @@ export const UnitAccessPanel: React.FC<UnitAccessPanelProps> = ({ unit, callerAc
     <QueryGate
       query={admins}
       loading={<LoadingState minHeight="200px" />}
-      failure={<ErrorAlert message="Could not load this Unit's admins." />}
+      failure={<ErrorAlert message="Could not load Unit Admins." />}
     >
       <Box sx={{ pt: 2 }}>
         <ErrorNote message={actionError} />
@@ -141,8 +156,8 @@ export const UnitAccessPanel: React.FC<UnitAccessPanelProps> = ({ unit, callerAc
 
         <ConfirmDialog
           open={pendingGrant !== null}
-          title="Remove this admin?"
-          confirmLabel="Remove admin"
+          title="Remove this Unit Admin?"
+          confirmLabel="Remove Unit Admin"
           confirmColor="error"
           onClose={() => setPendingGrant(null)}
           onConfirm={handleRevokeGrant}
@@ -261,13 +276,8 @@ function readPendingAccount(pending: PendingGrantRevocation | null): string {
 
 function describeGrantFailure(mutationError: unknown): string {
   if (isStaleVersionError(mutationError)) return 'This Unit changed while you were working. Reload it and try again.';
-  return (mutationError as Error).message || 'That admin could not be removed.';
+  return (mutationError as Error).message || 'That Unit Admin could not be removed.';
 }
-
-const ErrorNote: React.FC<{ message: string | null }> = ({ message }) => {
-  if (!message) return null;
-  return <ErrorAlert message={message} />;
-};
 
 const AdminSection: React.FC<{
   grants: GqlUnitAccessGrant[];
@@ -277,17 +287,16 @@ const AdminSection: React.FC<{
 }> = ({ grants, callerAccountId, lastAdmin, onRequestRevoke }) => (
   <Box sx={{ mb: 3 }}>
     <Typography variant="h6" gutterBottom>
-      Unit admins
+      Unit Admins
     </Typography>
     <Typography color="text.secondary" sx={{ mb: 2 }}>
-      Every Unit admin is equal: the same settings, invites, roster, and campaigns. No per-admin permission levels are
-      offered because none exist.
+      Every Unit Admin (Popcorn Kernel) has the same access to settings, invites, roster, and campaigns.
     </Typography>
     <Card variant="outlined">
       <Table size="small">
         <TableHead>
           <TableRow>
-            <TableCell>Admin</TableCell>
+            <TableCell>Unit Admin</TableCell>
             <TableCell>Role</TableCell>
             <TableCell align="right">Remove</TableCell>
           </TableRow>
@@ -297,7 +306,7 @@ const AdminSection: React.FC<{
             <AdminRow
               key={grant.accountId}
               grant={grant}
-              isSelf={bareAccountId(grant.accountId) === callerAccountId}
+              isSelf={stripPrefix(grant.accountId) === callerAccountId}
               removeBlocked={lastAdmin}
               onRequestRevoke={onRequestRevoke}
             />
@@ -318,7 +327,7 @@ const AdminRow: React.FC<{
     <TableCell>
       <AdminLabel grant={grant} isSelf={isSelf} />
     </TableCell>
-    <TableCell data-testid={`role-${grant.accountId}`}>Admin</TableCell>
+    <TableCell data-testid={`role-${grant.accountId}`}>Unit Admin</TableCell>
     <TableCell align="right">
       <GrantRemovalControl grant={grant} removeBlocked={removeBlocked} onRequestRevoke={onRequestRevoke} />
     </TableCell>
@@ -339,7 +348,7 @@ const GrantRemovalControl: React.FC<{
 }> = ({ grant, removeBlocked, onRequestRevoke }) => {
   if (removeBlocked) {
     return (
-      <Tooltip title="A Unit keeps at least one admin. Invite another admin first.">
+      <Tooltip title="A Unit keeps at least one Unit Admin. Invite another Unit Admin first.">
         <span>
           <Button size="small" disabled data-testid={`revoke-blocked-${grant.accountId}`}>
             Remove
@@ -434,7 +443,7 @@ const InviteRow: React.FC<{ invite: GqlUnitInvite; onRequestRevoke: (code: strin
   <TableRow data-testid={`invite-row-${invite.inviteCode}`}>
     <TableCell>{invite.inviteCode}</TableCell>
     <TableCell>{invite.createdByAccountId}</TableCell>
-    <TableCell>{formatDate(invite.expiresAt)}</TableCell>
+    <TableCell>{formatDate(invite.expiresAt, 'local') || invite.expiresAt}</TableCell>
     <TableCell align="right">
       <Button
         size="small"
@@ -451,7 +460,7 @@ const NewInviteCode: React.FC<{ code: string | null }> = ({ code }) => {
   if (!code) return null;
   return (
     <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 2 }}>
-      <Typography data-testid="invite-code-value">Share this code with the admin you are inviting: {code}</Typography>
+      <Typography data-testid="invite-code-value">Share this code with the Unit Admin you are inviting: {code}</Typography>
       <IconButton
         size="small"
         aria-label="Copy invite code"
@@ -466,10 +475,4 @@ const NewInviteCode: React.FC<{ code: string | null }> = ({ code }) => {
 
 function copyText(value: string): Promise<void> | undefined {
   return navigator.clipboard?.writeText(value);
-}
-
-function formatDate(value: string): string {
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleDateString();
 }

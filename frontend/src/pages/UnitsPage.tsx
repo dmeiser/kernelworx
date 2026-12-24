@@ -36,6 +36,7 @@ export const UnitsPage: React.FC = () => {
     limit: UNIT_PAGE_SIZE,
   });
   const openCreate = () => setCreateOpen(true);
+  const refreshUnits = () => completeUnits.refresh(() => unitList.refetch());
 
   return (
     <>
@@ -50,11 +51,11 @@ export const UnitsPage: React.FC = () => {
         }
       />
 
-      <RedeemInviteCard onRedeemed={unitList.refetch} />
+      <RedeemInviteCard onRedeemed={refreshUnits} />
 
       <UnitListSection result={unitList} units={completeUnits.items} rest={completeUnits} onCreate={openCreate} />
 
-      {createOpen && <CreateUnitDialog onClose={() => setCreateOpen(false)} onCreated={unitList.refetch} />}
+      {createOpen && <CreateUnitDialog onClose={() => setCreateOpen(false)} onCreated={refreshUnits} />}
     </>
   );
 };
@@ -100,7 +101,7 @@ const UnitCard: React.FC<{ unit: GqlUnit }> = ({ unit }) => {
               {unitDisplayName(unit)}
             </Typography>
             <Typography color="text.secondary" data-testid={`unit-summary-${unit.unitId}`}>
-              {unit.unitType} {unit.unitNumber} · {unit.city}, {unit.state} · {unit.adminCount} admin
+              {unit.unitType} {unit.unitNumber} · {unit.city}, {unit.state} · {unit.adminCount} Unit Admin
               {unit.adminCount === 1 ? '' : 's'}
             </Typography>
           </Box>
@@ -150,7 +151,7 @@ const RedeemInviteCard: React.FC<{ onRedeemed: () => Promise<unknown> }> = ({ on
           Redeem an invite code
         </Typography>
         <Typography color="text.secondary" sx={{ mb: 2 }}>
-          A Unit admin can invite you. Paste the 16-character code to become an admin of that Unit.
+          A Unit Admin can invite you. Paste the 16-character code to become a Unit Admin of that Unit.
         </Typography>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
           <TextField
@@ -238,7 +239,7 @@ const CreateUnitDialog: React.FC<{ onClose: () => void; onCreated: () => Promise
       >
         <Typography>
           Another Unit already uses exactly this type, number, city, and state. Creating this one keeps them separate:
-          no shared admins, no merged history.
+          no shared Unit Admins, no merged history.
         </Typography>
       </ConfirmDialog>
     </>

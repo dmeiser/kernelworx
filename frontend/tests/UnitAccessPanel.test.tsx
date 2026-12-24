@@ -83,12 +83,20 @@ describe('UnitAccessPanel', () => {
 
     const averyRow = await screen.findByTestId('admin-row-ACCOUNT#avery');
     const caseyRow = screen.getByTestId('admin-row-account-casey');
-    expect(within(averyRow).getByText('Admin')).toBeInTheDocument();
-    expect(within(caseyRow).getByText('Admin')).toBeInTheDocument();
+    expect(within(averyRow).getByTestId('role-ACCOUNT#avery')).toHaveTextContent('Unit Admin');
+    expect(within(caseyRow).getByTestId('role-account-casey')).toHaveTextContent('Unit Admin');
     expect(within(averyRow).getByText(/\(you\)/)).toBeInTheDocument();
 
+    expect(screen.getByRole('heading', { name: 'Unit Admins' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Unit Admin' })).toBeInTheDocument();
     expect(document.querySelector('.MuiSelect-select')).toBeNull();
     expect(screen.queryByText(/READ|WRITE|view only|read only/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Every Unit Admin (Popcorn Kernel) has the same access to settings, invites, roster, and campaigns.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText(/Popcorn Kernel/)).toHaveLength(1);
   });
 
   it('preserves mutation callback identities across unrelated re-renders', async () => {
@@ -172,7 +180,9 @@ describe('UnitAccessPanel', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByTestId('create-invite'));
 
-    expect(await screen.findByTestId('invite-code-value')).toHaveTextContent('TESTCODE123456789');
+    expect(await screen.findByTestId('invite-code-value')).toHaveTextContent(
+      'Share this code with the Unit Admin you are inviting: TESTCODE123456789',
+    );
     expect(await screen.findByTestId(`invite-row-${created.inviteCode}`)).toBeInTheDocument();
   });
 
@@ -204,7 +214,8 @@ describe('UnitAccessPanel', () => {
 
     const user = userEvent.setup();
     await user.click(await screen.findByTestId('revoke-account-casey'));
-    await user.click(await screen.findByRole('button', { name: 'Remove admin' }));
+    expect(screen.getByText('Remove this Unit Admin?')).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Remove Unit Admin' }));
 
     expect(await screen.findByText('A Unit keeps at least one admin.')).toBeInTheDocument();
     expect(await screen.findByTestId('admin-row-account-casey')).toBeInTheDocument();
@@ -250,7 +261,9 @@ describe('UnitAccessPanel', () => {
             },
           },
         },
-        error: new GraphQLError('The Unit changed underneath this write.', { extensions: { code: 'CONFLICT' } }),
+        error: new GraphQLError('The Unit changed underneath this write.', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       adminsQuery(grants),
       invitesQuery([]),
@@ -258,7 +271,7 @@ describe('UnitAccessPanel', () => {
 
     const user = userEvent.setup();
     await user.click(await screen.findByTestId('revoke-account-casey'));
-    await user.click(await screen.findByRole('button', { name: 'Remove admin' }));
+    await user.click(await screen.findByRole('button', { name: 'Remove Unit Admin' }));
 
     expect(await screen.findByText('This Unit changed while you were working. Reload it and try again.')).toBeInTheDocument();
     expect(onUnitChanged).toHaveBeenCalled();
@@ -286,6 +299,18 @@ describe('UnitAccessPanel', () => {
 
     expect(screen.getByTestId('invite-code-value')).toHaveTextContent('TESTCODE123456789');
     expect(await screen.findByText('not a date')).toBeInTheDocument();
+  });
+
+  it('renders a valid invite expiry using the browser default locale date format', async () => {
+    const expiresAt = '2026-01-18T12:00:00Z';
+    renderPanel([
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([inviteFixture({ inviteCode: 'LOCAL-DATE-1', expiresAt })]),
+    ]);
+
+    const row = await screen.findByTestId('invite-row-LOCAL-DATE-1');
+    expect(row).toHaveTextContent(new Date(expiresAt).toLocaleDateString());
+    expect(row).not.toHaveTextContent('Jan 18, 2026');
   });
 
   it('names each admin by whatever the grant carries', async () => {
@@ -325,7 +350,7 @@ describe('UnitAccessPanel', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByTestId('revoke-ACCOUNT#avery'));
     expect(await screen.findByText('You are removing your own access. This Unit leaves your list immediately.')).toBeInTheDocument();
-    await user.click(within(screen.getAllByRole('dialog').at(-1) as HTMLElement).getByRole('button', { name: 'Remove admin' }));
+    await user.click(within(screen.getAllByRole('dialog').at(-1) as HTMLElement).getByRole('button', { name: 'Remove Unit Admin' }));
     await waitFor(() => expect(screen.queryByTestId('admin-row-ACCOUNT#avery')).not.toBeInTheDocument());
   });
 

@@ -1,3 +1,4 @@
+import { MAX_QUANTITY, fulfillmentSourceLabel } from './inventory';
 import type {
   GqlShowAndSellStatus,
   GqlUnitPaymentMethod,
@@ -18,6 +19,12 @@ export const BUYER_NAME_MAX_CHARS = 200;
 export const BUYER_PHONE_MAX_CHARS = 40;
 export const BUYER_EMAIL_MAX_CHARS = 254;
 export const SALE_REASON_MAX_CHARS = 500;
+// Aligned with backend MAX_MONEY_CENTS (src/utils/show_and_sell_sale_models.py)
+// and MAX_NAME_LENGTH / MAX_ID_LENGTH (src/utils/unit_models.py).
+export const MAX_MONEY_CENTS = 100_000_000;
+export const MAX_PRODUCT_NAME_LENGTH = 100;
+const MAX_MONEY_CENTS_DIGITS = 9;
+const POW10 = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000] as const;
 
 export const SPLIT_PAYMENT_TOOLTIP = 'For split payments, select Other and enter each payment method and amount.';
 
@@ -65,7 +72,7 @@ export function isOtherMethodOption(options: readonly PaymentMethodOption[], val
 export function otherDetailsError(otherSelected: boolean, otherDetails: string): string | null {
   if (!otherSelected) return null;
   const trimmed = otherDetails.trim();
-  if (trimmed === '') return 'Say what makes this payment an Other one.';
+  if (trimmed === '') return 'Describe how the buyer paid';
   if (trimmed.length > OTHER_DETAILS_MAX_CHARS) {
     return `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`;
   }
@@ -141,25 +148,80 @@ function wholeQuantity(raw: string): number | null {
   return WHOLE_NUMBER.test(text) ? Number(text) : null;
 }
 
-type QuantityResult = { immediateQty: number; weOweQty: number } | { badField: 'immediate' | 'weOwe' | 'empty' };
+type QuantityResult =
+  | { immediateQty: number; weOweQty: number }
+  | { badField: 'immediate' | 'weOwe' | 'empty' | 'quantityCap' };
+
+function overQuantityLimit(immediateQty: number, weOweQty: number): boolean {
+  return immediateQty > MAX_QUANTITY || weOweQty > MAX_QUANTITY;
+}
 
 function lineQuantities(immediateRaw: string, weOweRaw: string): QuantityResult {
   const immediateQty = wholeQuantity(immediateRaw);
   if (immediateQty === null) return { badField: 'immediate' };
   const weOweQty = wholeQuantity(weOweRaw);
   if (weOweQty === null) return { badField: 'weOwe' };
+  if (overQuantityLimit(immediateQty, weOweQty)) return { badField: 'quantityCap' };
   if (immediateQty + weOweQty < 1) return { badField: 'empty' };
   return { immediateQty, weOweQty };
 }
 
-function quantityErrorMessage(badField: 'immediate' | 'weOwe' | 'empty', productName: string): string {
+function quantityErrorMessage(badField: 'immediate' | 'weOwe' | 'empty' | 'quantityCap', productName: string): string {
   if (badField === 'immediate') return `Enter a whole number of units handed over at the table for ${productName}.`;
   if (badField === 'weOwe') return `Enter a whole number of units owed later for ${productName}.`;
+  if (badField === 'quantityCap') {
+    return `Each quantity for ${productName} must be at most ${MAX_QUANTITY.toLocaleString('en-US')} units.`;
+  }
   return `${productName} needs at least one item, handed over or owed later.`;
 }
 
-function subtotalCents(immediateQty: number, weOweQty: number, price: number): number {
-  return Math.round((immediateQty + weOweQty) * price * 100);
+function clampCents(cents: number): number | null {
+  return Number.isFinite(cents) && cents <= MAX_MONEY_CENTS ? cents : null;
+}
+
+function parseBoundedDigits(text: string): number {
+  const trimmed = text.replace(/^0+/, '');
+  if (trimmed === '') return 0;
+  if (!/^\d+$/.test(trimmed) || trimmed.length > MAX_MONEY_CENTS_DIGITS) return Number.NaN;
+  return Number(trimmed);
+}
+
+function parseDecimalParts(price: number): { digits: string; shift: number } {
+  const raw = String(price);
+  const expIndex = raw.indexOf('e');
+  const mantissa = expIndex >= 0 ? raw.slice(0, expIndex) : raw;
+  const exponent = expIndex >= 0 ? Number(raw.slice(expIndex + 1)) : 0;
+  const [intPart, fracPart = ''] = mantissa.split('.');
+  return { digits: intPart + fracPart, shift: exponent + 2 - fracPart.length };
+}
+
+function shiftedCents(digits: string, shift: number): number | null {
+  if (shift >= POW10.length) return null;
+  return clampCents(parseBoundedDigits(digits) * POW10[shift]);
+}
+
+function roundedCents(digits: string, drop: number): number | null {
+  if (drop > digits.length) return 0;
+  const cut = digits.length - drop;
+  const whole = parseBoundedDigits(digits.slice(0, cut));
+  const roundUp = digits.charCodeAt(cut) >= 53;
+  return clampCents(roundUp ? whole + 1 : whole);
+}
+
+function isValidUnitPrice(price: number): boolean {
+  return typeof price === 'number' && Number.isFinite(price) && price >= 0;
+}
+
+/**
+ * Converts a dollar price to integer cents using ROUND_HALF_UP on its decimal
+ * representation, matching backend `unit_price_cents` and AppSync `unitPriceCents`.
+ * Returns `null` when non-finite, negative, or above `MAX_MONEY_CENTS`.
+ */
+export function unitPriceCents(price: number): number | null {
+  if (!isValidUnitPrice(price)) return null;
+  if (price === 0) return 0;
+  const { digits, shift } = parseDecimalParts(price);
+  return shift >= 0 ? shiftedCents(digits, shift) : roundedCents(digits, -shift);
 }
 
 export function validateSaleLine(
@@ -174,12 +236,22 @@ export function validateSaleLine(
   if ('badField' in quantities) {
     return { error: quantityErrorMessage(quantities.badField, product.productName) };
   }
+  const unitCents = unitPriceCents(product.price);
+  if (unitCents === null) {
+    return { error: `${product.productName} has a price outside the allowed range.` };
+  }
+  const subtotal = clampCents((quantities.immediateQty + quantities.weOweQty) * unitCents);
+  if (subtotal === null) {
+    return {
+      error: `${product.productName} line total must be ${MAX_MONEY_CENTS.toLocaleString('en-US')} cents or less.`,
+    };
+  }
   return {
     line: {
       productId: product.productId,
       immediateQty: quantities.immediateQty,
       weOweQty: quantities.weOweQty,
-      subtotalCents: subtotalCents(quantities.immediateQty, quantities.weOweQty, product.price),
+      subtotalCents: subtotal,
     },
   };
 }
@@ -192,15 +264,19 @@ export function salePlan(drafts: readonly SaleLineDraft[], catalog: readonly Cat
     if ('error' in result) return { lines: [], error: result.error, totalCents: 0 };
     lines.push(result.line);
   }
-  return {
-    lines,
-    error: null,
-    totalCents: lines.reduce((sum, line) => sum + line.subtotalCents, 0),
-  };
+  const totalCents = lines.reduce((sum, line) => sum + line.subtotalCents, 0);
+  if (clampCents(totalCents) === null) {
+    return {
+      lines: [],
+      error: `The sale total must be ${MAX_MONEY_CENTS.toLocaleString('en-US')} cents or less.`,
+      totalCents: 0,
+    };
+  }
+  return { lines, error: null, totalCents };
 }
 
 export function emptySalePlan(): SalePlan {
-  return { lines: [], error: 'Add at least one line — a sale with nothing on it is not a sale.', totalCents: 0 };
+  return { lines: [], error: 'Add at least one line to record a sale.', totalCents: 0 };
 }
 
 export interface ExistingLine {
@@ -423,7 +499,7 @@ function sourceCapacityOf(source: GqlWeOweFulfillmentSource, obligation: GqlWeOw
 
 function overSourceError(source: GqlWeOweFulfillmentSource, obligation: GqlWeOweObligationFieldsFragment): string {
   if (source === 'KERNEL_STOCK') {
-    return `Only ${obligation.reservedQty} ${obligation.reservedQty === 1 ? 'unit is' : 'units are'} reserved for this obligation; release the reservation first or record the rest as EXTERNAL_COUNCIL.`;
+    return `Only ${obligation.reservedQty} ${obligation.reservedQty === 1 ? 'unit is' : 'units are'} reserved for this obligation; release the reservation first or enter the uncovered portion as a separate fulfillment using "${fulfillmentSourceLabel('EXTERNAL_COUNCIL')} (uncovered)".`;
   }
   return `Only ${obligation.uncoveredQty} is uncovered; release the reservation on the covered portion before a Council supplies it.`;
 }
@@ -480,6 +556,15 @@ export function fulfillmentSources(obligation: GqlWeOweObligationFieldsFragment)
   if (obligation.reservedQty > 0) sources.push('KERNEL_STOCK');
   if (obligation.uncoveredQty > 0) sources.push('EXTERNAL_COUNCIL');
   return sources;
+}
+
+export const SALE_STATUS_LABELS: Record<string, string> = {
+  ACTIVE: 'Active',
+  VOIDED: 'Voided',
+};
+
+export function saleStatusLabel(status: string): string {
+  return SALE_STATUS_LABELS[status] ?? status;
 }
 
 export function weOweStatusLabel(status: GqlWeOweObligationFieldsFragment['status']): string {

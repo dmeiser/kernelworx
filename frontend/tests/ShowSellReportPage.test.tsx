@@ -11,6 +11,7 @@ import {
   GET_SHOW_AND_SELL_FINALIZATION,
   GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
   GET_UNIT_CAMPAIGN,
+  LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS,
   LIST_EVENT_INVENTORY_ALLOCATIONS,
   LIST_UNIT_CAMPAIGN_ROSTER,
   LIST_FINALIZATION_CREDITS,
@@ -18,7 +19,9 @@ import {
   LIST_FINALIZATION_SALE_SNAPSHOTS,
   LIST_FINALIZATION_WORK_SNAPSHOTS,
   LIST_SHOW_AND_SELL_FINALIZATIONS,
+  LIST_SHOW_AND_SELL_SALE_WATERMARKS,
   LIST_SHOW_AND_SELL_SALES,
+  LIST_SHOW_AND_SELL_SIGNUP_WATERMARKS,
   LIST_SHOW_AND_SELL_SIGNUPS,
 } from '../src/lib/graphql';
 import {
@@ -28,13 +31,14 @@ import {
   type HistoricalShowAndSellInput,
 } from '../src/lib/showSellReport';
 import { formatCell, type ReportTable } from '../src/lib/reportModel';
-import { REPORT_DEFAULT_PAGE_SIZE } from '../src/lib/reportLoader';
+import { REPORT_DEFAULT_PAGE_SIZE, REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
 import { campaignFixture, membershipFixture } from './helpers/unitFixtures';
 
 const UNIT_ID = 'UNIT-3149';
 const CAMPAIGN_ID = 'UNITCAMP-fall';
 const EVENT_ID = 'SS-fall';
 const PAGE = { limit: REPORT_DEFAULT_PAGE_SIZE };
+const WATERMARK_PAGE = { limit: REPORT_MAX_PAGE_SIZE };
 
 configure({ asyncUtilTimeout: 15000 });
 
@@ -156,13 +160,19 @@ function liveReadMocks(event = eventRow) {
     read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', liveSignups)),
     read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [allocationRow])),
   ];
+  const verifyReads = () => [
+    read(LIST_SHOW_AND_SELL_SALE_WATERMARKS, { showAndSellId: EVENT_ID, status: undefined, page: WATERMARK_PAGE }, connection('showAndSellSales', [liveSales[0]], 'sales-2')),
+    read(LIST_SHOW_AND_SELL_SALE_WATERMARKS, { showAndSellId: EVENT_ID, status: undefined, page: { ...WATERMARK_PAGE, cursor: 'sales-2' } }, connection('showAndSellSales', [liveSales[1], saleRow('SALE-3', 2000, 'VOIDED', 3)])),
+    read(LIST_SHOW_AND_SELL_SIGNUP_WATERMARKS, { showAndSellId: EVENT_ID, status: undefined, page: WATERMARK_PAGE }, connection('showAndSellSignups', liveSignups)),
+    read(LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: WATERMARK_PAGE }, connection('eventInventoryAllocations', [allocationRow])),
+  ];
   return [
     read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
     read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
     read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
     read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
     ...walkReads(),
-    ...walkReads(),
+    ...verifyReads(),
     read(
       GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
       { showAndSellId: EVENT_ID },
@@ -184,7 +194,7 @@ function liveReadMocks(event = eventRow) {
     ),
     read(
       LIST_SHOW_AND_SELL_FINALIZATIONS,
-      { showAndSellId: EVENT_ID, page: { limit: 50 } },
+      { showAndSellId: EVENT_ID, page: { limit: 100 } },
       connection('showAndSellFinalizations', [
         { __typename: 'ShowAndSellFinalizationSummary', finalizationId: 'FINAL#1', versionNumber: 1, status: 'APPROVED', approvedAt: '2026-03-08T15:00:00Z', previousFinalizationId: null },
       ]),
@@ -271,7 +281,7 @@ function historicalReadMocks(finalizationId = 'FINAL#1', detailOverrides: Record
     read(LIST_FINALIZATION_RETURN_LINES, { showAndSellId: EVENT_ID, finalizationId, page: PAGE }, connection('showAndSellFinalizationReturnLines', [withFinalization(finalizationId, returnRow)])),
     read(LIST_FINALIZATION_CREDITS, { showAndSellId: EVENT_ID, finalizationId, page: PAGE }, connection('showAndSellFinalizationCredits', creditRows.map((row) => withFinalization(finalizationId, row)))),
     read(GET_SHOW_AND_SELL_FINALIZATION, { showAndSellId: EVENT_ID, finalizationId }, { showAndSellFinalization: detail }),
-    read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', chainRows ?? [summary])),
+    read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100 } }, connection('showAndSellFinalizations', chainRows ?? [summary])),
   ];
 }
 
@@ -399,9 +409,14 @@ describe('ShowSellReportPage', () => {
   it('labels the operational shares as pending, and says so in words', async () => {
     renderReport(liveReadMocks());
 
-    const expected = assembleCurrentShowAndSellReport(currentAssemblerInput(), { filters: [], generatedAt: 'unused', sourceVersions: {} });
     const shares = await screen.findByTestId('shares-table');
-    expect(within(shares).getByTestId('shares-cell-status-0')).toHaveTextContent(String(expected.shares.rows[0].status));
+    expect(within(shares).getByTestId('shares-cell-status-0')).toHaveTextContent('Pending');
+    expect(within(shares).getByTestId('shares-cell-status-0')).not.toHaveTextContent('PENDING');
+    expect(screen.getByTestId('summary-cell-status-0')).toHaveTextContent('Ended, awaiting finalization');
+    expect(screen.getByTestId('summary-cell-status-0')).not.toHaveTextContent('ENDED');
+    expect(screen.getByTestId('summary-cell-splitMethod-0')).toHaveTextContent('Split by worked time');
+    expect(screen.getByTestId('summary-cell-state-0')).toHaveTextContent('Pending');
+    expect(screen.getByTestId('sales-cell-status-0')).toHaveTextContent('Active');
     expect(screen.getByTestId('report-mode-note')).toHaveTextContent('None of them is approved credit.');
   }, 60000);
 
@@ -411,7 +426,7 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    await user.click(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z'));
 
     const expected = assembleHistoricalShowAndSellReport(historicalAssemblerInput(), { filters: [], generatedAt: 'unused', sourceVersions: {} });
     await expectParity(expected.sales, 'sales');
@@ -429,11 +444,14 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    await user.click(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z'));
 
     const shares = await screen.findByTestId('shares-table');
-    expect(within(shares).getAllByText('APPROVED')).toHaveLength(1);
-    expect(within(shares).getAllByText('SUSPENDED')).toHaveLength(1);
+    expect(within(shares).getAllByText('Approved')).toHaveLength(1);
+    expect(within(shares).getAllByText('Suspended')).toHaveLength(1);
+    expect(within(shares).queryByText('APPROVED')).toBeNull();
+    expect(within(shares).queryByText('SUSPENDED')).toBeNull();
+    expect(screen.getByTestId('summary-cell-state-0')).toHaveTextContent('Approved');
     expect(within(shares).getByTestId('shares-total-amountCents')).toHaveTextContent('$62.00');
     expect(screen.getByTestId('summary-cell-approvedCreditCents-0')).toHaveTextContent('$50.00');
   }, 60000);
@@ -450,7 +468,7 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    await user.click(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z'));
 
     const waiting = await screen.findByTestId('report-waiting');
     await waitFor(() => expect(within(waiting).getByText(/A sales row belongs to version FINAL#0, not FINAL#1/)).toBeInTheDocument());
@@ -461,7 +479,7 @@ describe('ShowSellReportPage', () => {
     const summaries = [versionSummary('FINAL#2', 2, 'FINAL#1'), versionSummary('FINAL#1', 1)];
     const base = liveReadMocks().map((mock) =>
       mock.request.query === LIST_SHOW_AND_SELL_FINALIZATIONS
-        ? read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', summaries))
+        ? read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100 } }, connection('showAndSellFinalizations', summaries))
         : mock,
     );
     renderReport([
@@ -476,7 +494,7 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText(/Version 2 — APPROVED/));
+    await user.click(await screen.findByText(/Version 2 — Approved/));
 
     const versions = await screen.findByTestId('report-source-versions');
     await waitFor(() =>
@@ -490,7 +508,7 @@ describe('ShowSellReportPage', () => {
     const summaries = [versionSummary('FINAL#2', 2, 'FINAL#1'), versionSummary('FINAL#1', 1)];
     const base = liveReadMocks().map((mock) =>
       mock.request.query === LIST_SHOW_AND_SELL_FINALIZATIONS
-        ? read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', summaries))
+        ? read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100 } }, connection('showAndSellFinalizations', summaries))
         : mock,
     );
     renderReport([
@@ -505,7 +523,7 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText(/Version 2 — APPROVED/));
+    await user.click(await screen.findByText(/Version 2 — Approved/));
 
     const waiting = await screen.findByTestId('report-waiting');
     await waitFor(() => expect(within(waiting).getByText(/Version FINAL#2 replaced FINAL#1, which this report never read/)).toBeInTheDocument());
@@ -522,7 +540,7 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    await user.click(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z'));
 
     const waiting = await screen.findByTestId('report-waiting');
     await waitFor(() => expect(within(waiting).getByText(/but the detail read answers version 2/)).toBeInTheDocument());
@@ -534,7 +552,7 @@ describe('ShowSellReportPage', () => {
     renderReport(liveReadMocks({ ...eventRow, status: 'FINALIZED' }));
 
     expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
-    expect(screen.getByTestId('report-mode-note')).toHaveTextContent('This event is FINALIZED, so no pending share is computed');
+    expect(screen.getByTestId('report-mode-note')).toHaveTextContent('This event is finalized, so no pending share is computed');
   }, 60000);
 
   it('offers a finalization version past the first page of the event’s history', async () => {
@@ -543,15 +561,15 @@ describe('ShowSellReportPage', () => {
     const newer = { __typename: 'ShowAndSellFinalizationSummary', finalizationId: 'FINAL#2', versionNumber: 2, status: 'APPROVED', approvedAt: '2026-03-09T15:00:00Z', previousFinalizationId: 'FINAL#1' };
     renderReport([
       ...base,
-      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [older], 'final-2')),
-      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50, cursor: 'final-2' } }, connection('showAndSellFinalizations', [newer])),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100 } }, connection('showAndSellFinalizations', [older], 'final-2')),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100, cursor: 'final-2' } }, connection('showAndSellFinalizations', [newer])),
     ]);
 
     await screen.findByTestId('report-finalization-select');
     await userEvent.setup().click(screen.getByRole('combobox', { name: 'Which report to show' }));
 
-    expect(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z')).toBeInTheDocument();
-    expect(await screen.findByText('Version 2 — APPROVED, approved 2026-03-09T15:00:00Z')).toBeInTheDocument();
+    expect(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z')).toBeInTheDocument();
+    expect(await screen.findByText('Version 2 — Approved, approved 2026-03-09T15:00:00Z')).toBeInTheDocument();
 
     expect(screen.queryByTestId('report-finalizations-incomplete')).toBeNull();
   }, 60000);
@@ -591,13 +609,13 @@ describe('ShowSellReportPage', () => {
     const base = liveReadMocks().filter((mock) => (mock as { request: { query: unknown } }).request.query !== LIST_SHOW_AND_SELL_FINALIZATIONS);
     renderReport([
       ...base,
-      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [older], 'final-2')),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100 } }, connection('showAndSellFinalizations', [older], 'final-2')),
       {
-        request: { query: LIST_SHOW_AND_SELL_FINALIZATIONS, variables: { showAndSellId: EVENT_ID, page: { limit: 50, cursor: 'final-2' } } },
+        request: { query: LIST_SHOW_AND_SELL_FINALIZATIONS, variables: { showAndSellId: EVENT_ID, page: { limit: 100, cursor: 'final-2' } } },
         error: new Error('The version history dropped mid-list.'),
       },
-      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50, cursor: 'final-2' } }, connection('showAndSellFinalizations', [newer])),
-      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [older], 'final-2')),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100, cursor: 'final-2' } }, connection('showAndSellFinalizations', [newer])),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 100 } }, connection('showAndSellFinalizations', [older], 'final-2')),
     ]);
 
     await screen.findByTestId('sales-table');
@@ -607,7 +625,7 @@ describe('ShowSellReportPage', () => {
 
     await user.click(screen.getByTestId('report-finalizations-retry'));
 
-    expect(await screen.findByText('Version 2 — APPROVED, approved 2026-03-09T15:00:00Z')).toBeInTheDocument();
+    expect(await screen.findByText('Version 2 — Approved, approved 2026-03-09T15:00:00Z')).toBeInTheDocument();
     expect(screen.queryByTestId('report-finalizations-incomplete')).toBeNull();
   }, 60000);
 
@@ -622,7 +640,7 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('sales-table');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    await user.click(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z'));
 
     const waiting = await screen.findByTestId('report-waiting');
     await waitFor(() => expect(within(waiting).getByText(/FINAL#1 does not exist on this event/)).toBeInTheDocument());
@@ -670,7 +688,7 @@ describe('ShowSellReportPage', () => {
     expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
-    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    await user.click(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z'));
     expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Which report to show' })).toHaveTextContent('Version 1');
 
@@ -678,6 +696,6 @@ describe('ShowSellReportPage', () => {
 
     expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Which report to show' })).toHaveTextContent('Version 1');
-    expect(screen.getByTestId('report-mode-note')).toHaveTextContent(/frozen at version 1/i);
+    expect(screen.getByTestId('report-mode-note')).toHaveTextContent(/frozen at version 1 \(Approved\)/);
   }, 60000);
 });

@@ -1,13 +1,9 @@
 import type { ApolloClient } from '@apollo/client';
-import { abortContext, mapBounded, ReportLoadError } from './reportLoader';
+import { drainTokenConnection } from './tokenConnection';
+import { mapBounded } from './reportLoader';
 import { LIST_CAMPAIGNS_BY_PROFILE, LIST_MY_PROFILES } from './graphql';
 import type { ScoutAccess } from './scoutReport';
-import type {
-  GqlCampaign,
-  GqlListCampaignsByProfileQuery,
-  GqlListMyProfilesQuery,
-  GqlListMySharesQuery,
-} from '../types/graphql-generated';
+import type { GqlCampaign, GqlListMyProfilesQuery, GqlListMySharesQuery } from '../types/graphql-generated';
 
 export const SCOUT_IDENTITY_PAGE_SIZE = 100;
 
@@ -77,27 +73,21 @@ export async function readOwnProfiles(
   firstPage: GqlListMyProfilesQuery | undefined,
   signal?: AbortSignal,
 ): Promise<readonly OwnProfile[]> {
-  return drainByToken(
-    'Scout profile',
-    profilesPageOf(firstPage),
-    async (cursor) => {
-      const answer = await client.query({
-        query: LIST_MY_PROFILES,
-        variables: { limit: SCOUT_IDENTITY_PAGE_SIZE, nextToken: cursor },
-        fetchPolicy: 'no-cache',
-        context: abortContext(signal),
-      });
-      if (answer.error) throw answer.error;
-      return profilesPageOf(answer.data);
+  const connection = firstPage?.listMyProfiles;
+  if (connection === undefined) return [];
+  return drainTokenConnection<OwnProfile>(
+    {
+      client,
+      query: LIST_MY_PROFILES,
+      rootField: 'listMyProfiles',
+      rowsField: 'profiles',
+      signal,
     },
-    signal,
+    {
+      limit: SCOUT_IDENTITY_PAGE_SIZE,
+      initialPage: { rows: connection.profiles, nextToken: connection.nextToken ?? null },
+    },
   );
-}
-
-function profilesPageOf(data: unknown): TokenPage<OwnProfile> | null {
-  const connection = (data as GqlListMyProfilesQuery | undefined)?.listMyProfiles;
-  if (connection === undefined) return null;
-  return { rows: connection.profiles, nextToken: connection.nextToken ?? null };
 }
 
 export async function readProfileCampaigns(
@@ -105,116 +95,22 @@ export async function readProfileCampaigns(
   profileId: string,
   signal?: AbortSignal,
 ): Promise<Pick<GqlCampaign, 'campaignId' | 'campaignName' | 'unitCampaignId'>[]> {
-  const variables = { profileId, limit: SCOUT_IDENTITY_PAGE_SIZE, nextToken: null };
-  return drainByToken(
-    'Scout Campaign',
-    firstFetchedPage('Scout Campaign', campaignsPageOf(await campaignPage(client, variables, signal))),
-    async (cursor) => campaignsPageOf(await campaignPage(client, { ...variables, nextToken: cursor }, signal)),
-    signal,
-  );
-}
-
-async function campaignPage(
-  client: ApolloClient,
-  variables: Record<string, unknown>,
-  signal?: AbortSignal,
-): Promise<unknown> {
-  const { data, error } = await client.query({
-    query: LIST_CAMPAIGNS_BY_PROFILE,
-    variables,
-    fetchPolicy: 'no-cache',
-    context: abortContext(signal),
-  });
-  if (error) throw error;
-  return data;
-}
-
-function firstFetchedPage<T>(label: string, page: TokenPage<T> | null): TokenPage<T> {
-  if (page !== null) return page;
-  throw new ReportLoadError(
-    'malformed-page',
-    `A ${label} read answered no connection, so the list cannot be proven complete.`,
+  const rows = await drainTokenConnection<Pick<GqlCampaign, 'campaignId' | 'campaignName' | 'unitCampaignId'>>(
     {
-      pages: 0,
-      rows: [],
-      cursor: null,
+      client,
+      query: LIST_CAMPAIGNS_BY_PROFILE,
+      rootField: 'listCampaignsByProfile',
+      rowsField: 'campaigns',
+      variables: { profileId },
+      signal,
     },
+    { limit: SCOUT_IDENTITY_PAGE_SIZE, includeInitialNullToken: true },
   );
-}
-
-function campaignsPageOf(
-  data: unknown,
-): TokenPage<Pick<GqlCampaign, 'campaignId' | 'campaignName' | 'unitCampaignId'>> | null {
-  const connection = (data as GqlListCampaignsByProfileQuery | undefined)?.listCampaignsByProfile;
-  if (connection === undefined) return null;
-  return {
-    rows: connection.campaigns.map((campaign) => ({
-      campaignId: campaign.campaignId,
-      campaignName: campaign.campaignName,
-      unitCampaignId: campaign.unitCampaignId ?? null,
-    })),
-    nextToken: connection.nextToken ?? null,
-  };
-}
-
-interface TokenPage<T> {
-  rows: readonly T[];
-  nextToken: string | null;
-}
-
-async function drainByToken<T>(
-  label: string,
-  first: TokenPage<T> | null,
-  fetchPage: (cursor: string) => Promise<TokenPage<T> | null>,
-  signal?: AbortSignal,
-): Promise<T[]> {
-  const rows = [...(first?.rows ?? [])];
-  const seen = new Set<string>();
-  let cursor = nextTokenOf(first);
-  while (cursor !== null) cursor = await takeScopePage(label, rows, seen, cursor, fetchPage, signal);
-  return rows;
-}
-
-function nextTokenOf<T>(first: TokenPage<T> | null): string | null {
-  return first?.nextToken ?? null;
-}
-
-async function takeScopePage<T>(
-  label: string,
-  rows: T[],
-  seen: Set<string>,
-  cursor: string,
-  fetchPage: (cursor: string) => Promise<TokenPage<T> | null>,
-  signal?: AbortSignal,
-): Promise<string | null> {
-  if (signal?.aborted)
-    throw new ReportLoadError('aborted', `The ${label} scope read was cancelled.`, { pages: seen.size, rows, cursor });
-  if (seen.has(cursor)) {
-    throw new ReportLoadError(
-      'stalled-cursor',
-      `A ${label} read answered the same page cursor twice, so it would never reach the end of the list.`,
-      {
-        pages: seen.size,
-        rows,
-        cursor,
-      },
-    );
-  }
-  seen.add(cursor);
-  const page = await fetchPage(cursor);
-  if (page === null) {
-    throw new ReportLoadError(
-      'malformed-page',
-      `A ${label} scope page answered no connection, so the list cannot be proven complete.`,
-      {
-        pages: seen.size,
-        rows,
-        cursor,
-      },
-    );
-  }
-  rows.push(...page.rows);
-  return page.nextToken;
+  return rows.map((campaign) => ({
+    campaignId: campaign.campaignId,
+    campaignName: campaign.campaignName,
+    unitCampaignId: campaign.unitCampaignId ?? null,
+  }));
 }
 
 export async function scopesForIdentity(

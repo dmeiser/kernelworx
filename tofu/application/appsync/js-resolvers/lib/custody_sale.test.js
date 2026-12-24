@@ -20,7 +20,11 @@ import {
     custodyDecrementAction,
     saleFulfillmentAction,
     saleMovementAction,
-    saleMarkerAction
+    saleMarkerAction,
+    denyCustodySaleOr,
+    normalizeUnitPaymentName,
+    isBuiltinUnitPaymentName,
+    isAccountReservedPaymentName
 } from './custody_sale.js';
 
 describe('parseFulfillmentMode', () => {
@@ -36,7 +40,27 @@ describe('parseFulfillmentMode', () => {
     });
 
     it('refuses a mode that is not one of the two, rather than reading it as NONE', () => {
-        assert.throws(() => parseFulfillmentMode({ fulfillmentMode: 'CONSUME_KERNEL' }), /INVALID_INPUT: Unknown fulfillmentMode: CONSUME_KERNEL/);
+        assert.throws(() => parseFulfillmentMode({ fulfillmentMode: 'CONSUME_KERNEL' }), /INVALID_INPUT: Unknown fulfillment mode: CONSUME_KERNEL/);
+    });
+});
+
+describe('denyCustodySaleOr', () => {
+    it('normalizes to the custody-sale FORBIDDEN message when profileWriteAuthorized is false', () => {
+        assert.throws(
+            () => denyCustodySaleOr({ profileWriteAuthorized: false }, 'Campaign not found', 'NOT_FOUND'),
+            /^Error: FORBIDDEN: Forbidden: a custody sale needs the profile owner/
+        );
+    });
+
+    it('preserves the original error when profileWriteAuthorized is true or unset', () => {
+        assert.throws(
+            () => denyCustodySaleOr({ profileWriteAuthorized: true }, 'Campaign not found', 'NOT_FOUND'),
+            /^Error: NOT_FOUND: Campaign not found$/
+        );
+        assert.throws(
+            () => denyCustodySaleOr({}, 'Campaign is being deleted', 'CONFLICT'),
+            /^Error: CONFLICT: Campaign is being deleted$/
+        );
     });
 });
 
@@ -48,13 +72,13 @@ describe('idempotencyKeyFor', () => {
     it('requires a key for a custody sale, which is the mode that consumes stock', () => {
         assert.throws(
             () => idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, {}),
-            /INVALID_INPUT: idempotencyKey is required when fulfillmentMode = CONSUME_SCOUT_CUSTODY/
+            /INVALID_INPUT: A request key is required when consuming stock with the Scout/
         );
     });
 
     it('trims the key and refuses an empty, oversized, or unsafe one', () => {
         assert.strictEqual(idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, { idempotencyKey: '  sale-7  ' }), 'sale-7');
-        assert.throws(() => idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, { idempotencyKey: '   ' }), /idempotencyKey is required/);
+        assert.throws(() => idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, { idempotencyKey: '   ' }), /A request key is required/);
         assert.throws(() => idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, { idempotencyKey: 'a'.repeat(129) }), /1-128 characters/);
         assert.throws(() => idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, { idempotencyKey: 'sale 7' }), /1-128 characters/);
         assert.strictEqual(idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, { idempotencyKey: 'a#b:c_d-e.f1' }), 'a#b:c_d-e.f1');
@@ -145,7 +169,7 @@ describe('key grammar', () => {
     it('spells the custody, movement and fulfillment keys the Python writers spell', () => {
         assert.strictEqual(custodyPartitionKey('uc-1'), 'UNIT_CAMPAIGN#uc-1');
         assert.strictEqual(custodySortKey('CATALOG#d#p1', 'PROFILE#a'), 'PRODUCT#CATALOG#d#p1#CUSTODY#PROFILE#a');
-        assert.strictEqual(movementSortKey('P1', '2026-11-17T08:00:00+00:00', 'm1'), 'PRODUCT#P1#MOVEMENT#2026-11-17T08:00:00+00:00#m1');
+        assert.strictEqual(movementSortKey('2026-11-17T08:00:00+00:00', 'm1'), 'MOVEMENT#2026-11-17T08:00:00+00:00#m1');
     });
 
     it('prefixes the fulfillment partition only once, because order ids already carry ORDER#', () => {
@@ -308,9 +332,10 @@ describe('saleMovementAction', () => {
 
     it('moves With Scout down and Kernel stock not at all', () => {
         const action = saleMovementAction('inv-table', opts);
-        assert.deepStrictEqual(action.key, { pk: 'UNIT_CAMPAIGN#uc-1', sk: 'PRODUCT#P1#MOVEMENT#2026-11-17T08:00:00+00:00#m1' });
+        assert.deepStrictEqual(action.key, { pk: 'UNIT_CAMPAIGN#uc-1', sk: 'MOVEMENT#2026-11-17T08:00:00+00:00#m1' });
         const item = action.attributeValues;
-        assert.strictEqual(item.movementType, 'INDIVIDUAL_FULFILL');
+        assert.strictEqual(item.movementType, 'SCOUT_SALE_CONSUME');
+        assert.strictEqual(item.campaignProductId, 'uc-1#P1');
         assert.strictEqual(item.withScoutDelta, -3);
         assert.strictEqual(item.kernelPhysicalDelta, 0);
         assert.strictEqual(item.soldPossessionDelta, 0);
@@ -340,5 +365,88 @@ describe('saleMarkerAction', () => {
         assert.strictEqual(JSON.parse(item.resultPayload).orderId, 'ORDER#c1#o1');
         assert.strictEqual(item.expiresAtEpoch, 1704067200 + MARKER_TTL_SECONDS);
         assert.strictEqual(action.condition.expression, 'attribute_not_exists(#pk) AND attribute_not_exists(#sk)');
+    });
+});
+
+
+describe('normalizeUnitPaymentName', () => {
+    it('trims and casefolds so the lookup key matches the Python-stored sort key', () => {
+        assert.strictEqual(normalizeUnitPaymentName(' Wise '), 'wise');
+        assert.strictEqual(normalizeUnitPaymentName('Straße'), 'strasse');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb00ee'), 'ffee');
+        assert.strictEqual(normalizeUnitPaymentName('\u0130'), 'i\u0307');
+    });
+
+    it('expands the divergent casefolds Python produces that JS toLowerCase() misses (#WORK-662)', () => {
+        assert.strictEqual(normalizeUnitPaymentName('\u1e9e'), 'ss');
+        assert.strictEqual(normalizeUnitPaymentName('\u03c2'), '\u03c3');
+        assert.strictEqual(normalizeUnitPaymentName('\u03d0'), '\u03b2');
+        assert.strictEqual(normalizeUnitPaymentName('\u03d1'), '\u03b8');
+        assert.strictEqual(normalizeUnitPaymentName('\u03d5'), '\u03c6');
+        assert.strictEqual(normalizeUnitPaymentName('\u03d6'), '\u03c0');
+        assert.strictEqual(normalizeUnitPaymentName('\u03f0'), '\u03ba');
+        assert.strictEqual(normalizeUnitPaymentName('\u03f1'), '\u03c1');
+        assert.strictEqual(normalizeUnitPaymentName('\u03f5'), '\u03b5');
+        assert.strictEqual(normalizeUnitPaymentName('\u00b5'), '\u03bc');
+        assert.strictEqual(normalizeUnitPaymentName('\u017f'), 's');
+        assert.strictEqual(normalizeUnitPaymentName('\u0053\u0054\u0052\u0041\u1e9e\u0045'), 'strasse');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb00'), 'ff');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb01'), 'fi');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb02'), 'fl');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb03'), 'ffi');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb04'), 'ffl');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb05'), 'st');
+        assert.strictEqual(normalizeUnitPaymentName('\ufb06'), 'st');
+    });
+
+    // Python casefold() maps Cherokee (both cases) to uppercase Cherokee (U+13A0..U+13EF),
+    // whereas JS toLowerCase() produces small Cherokee (U+AB70..) that must map back in full.
+    it('maps every Cherokee lowercase and small-Cherokee letter to uppercase Cherokee like Python casefold', () => {
+        // Ꭰ (U+13A0) through Ᏽ (U+13F5): uppercase casefolds to itself.
+        for (let offset = 0; offset < 80; offset = offset + 1) {
+            const upper = String.fromCodePoint(0x13a0 + offset);
+            const small = String.fromCodePoint(0xab70 + offset);
+            assert.strictEqual(normalizeUnitPaymentName(upper), upper);
+            assert.strictEqual(normalizeUnitPaymentName(small), upper);
+        }
+        for (let offset = 0; offset < 6; offset = offset + 1) {
+            const upper = String.fromCodePoint(0x13f0 + offset);
+            assert.strictEqual(normalizeUnitPaymentName(upper), upper);
+            assert.strictEqual(normalizeUnitPaymentName(String.fromCodePoint(0x13f8 + offset)), upper);
+        }
+        assert.strictEqual(normalizeUnitPaymentName('\u13f8'), '\u13f0');
+        assert.strictEqual(normalizeUnitPaymentName('\u13fd'), '\u13f5');
+        assert.strictEqual(normalizeUnitPaymentName('\uab73'), '\u13a3');
+        assert.strictEqual(normalizeUnitPaymentName(' \u13a3\uab73\u13f4\uabbf '), '\u13a3\u13a3\u13f4\u13ef');
+    });
+
+    it('keeps the complete casefold mapping across a long mixed string', () => {
+        // 60 copies of ß is 120 UTF-16/code points after casefold to ss; input code-point count is 60.
+        assert.strictEqual(normalizeUnitPaymentName('\u00df'.repeat(60)), 'ss'.repeat(60));
+        assert.strictEqual(normalizeUnitPaymentName('\uab70\uabbf\u03c2\u00b5\u017f'), '\u13a0\u13ef\u03c3\u03bc' + 's');
+    });
+});
+
+describe('isBuiltinUnitPaymentName', () => {
+    it('matches the three Unit builtins case-insensitively', () => {
+        assert.strictEqual(isBuiltinUnitPaymentName('Cash'), true);
+        assert.strictEqual(isBuiltinUnitPaymentName('check'), true);
+        assert.strictEqual(isBuiltinUnitPaymentName('Other'), true);
+        assert.strictEqual(isBuiltinUnitPaymentName('Venmo'), false);
+        assert.strictEqual(isBuiltinUnitPaymentName(' Others '), false);
+    });
+});
+
+describe('isAccountReservedPaymentName', () => {
+    // RESERVED_NAMES in src/utils/payment_methods.py is only {cash, check}.
+    // 'other' is a Unit builtin (BUILTIN_PAYMENT_METHODS), not an account
+    // builtin — accounts may carry a custom method named 'Other', so the
+    // account-scope skip must not treat it as reserved (#WORK-662).
+    it('matches only the two account builtins, cash and check, and not other', () => {
+        assert.strictEqual(isAccountReservedPaymentName('Cash'), true);
+        assert.strictEqual(isAccountReservedPaymentName('check'), true);
+        assert.strictEqual(isAccountReservedPaymentName('Other'), false);
+        assert.strictEqual(isAccountReservedPaymentName('other'), false);
+        assert.strictEqual(isAccountReservedPaymentName('Venmo'), false);
     });
 });

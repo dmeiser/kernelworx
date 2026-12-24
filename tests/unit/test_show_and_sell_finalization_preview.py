@@ -42,7 +42,7 @@ ACTIVE_LIVE_EVENT = "SSE#still-running"
 A_SCOUT = "PROFILE#work6-scout-a"
 B_SCOUT = "PROFILE#work6-scout-b"
 C_SCOUT = "PROFILE#work6-scout-c"
-SCOUT_CAMPAIGN = "SC#sale-budget"
+SCOUT_CAMPAIGN = "CAMPAIGN#sale-budget"
 
 
 def _call(

@@ -573,6 +573,7 @@ def test_join_context_resolves_exact_catalog_and_unit_defaults_with_custom_name(
         arguments={"joinCode": FALL_CODE, "profileId": _PROFILE_OF["Blake"]},
     )
     assert result == {
+        "unitCampaignId": str(ucm.resolve_join_code(FALL_CODE)["unitCampaignId"]),
         "catalogId": DEFAULT_CATALOG,
         "unitType": "Pack",
         "unitNumber": 3149,
@@ -840,8 +841,8 @@ def _remove(
         input={
             "unitCampaignId": unit_campaign_id,
             "campaignId": campaign_id,
-            "expectedMembershipVersion": membership_version,
-            "expectedGuardVersion": guard_version,
+            "membershipVersion": {"expectedVersion": membership_version},
+            "guardVersion": {"expectedVersion": guard_version},
             "idempotency": _idem(key),
         },
     )
@@ -894,26 +895,27 @@ def test_either_version_being_stale_loses_the_whole_write(seeded: Dict[str, Any]
 
 
 def test_removal_requires_the_versions_the_caller_read(seeded: Dict[str, Any]) -> None:
-    for omitted in ("expectedMembershipVersion", "expectedGuardVersion"):
+    for omitted in ("membershipVersion", "guardVersion"):
         body = {
             "unitCampaignId": PACK_3149_FALL,
             "campaignId": _CAMPAIGN_OF["Devon"],
-            "expectedMembershipVersion": 1,
-            "expectedGuardVersion": 1,
+            "membershipVersion": {"expectedVersion": 1},
+            "guardVersion": {"expectedVersion": 1},
             "idempotency": _idem(),
         }
         body.pop(omitted)
         assert_is_error(_call(REMOVE_MEMBERSHIP_FIELD, "Avery", input=body), ErrorCode.INVALID_INPUT)
     for field, value in (
-        ("expectedMembershipVersion", 0),
-        ("expectedMembershipVersion", True),
-        ("expectedGuardVersion", "one"),
+        ("membershipVersion", 0),
+        ("membershipVersion", {"expectedVersion": 0}),
+        ("membershipVersion", {"expectedVersion": True}),
+        ("guardVersion", {"expectedVersion": "one"}),
     ):
         body = {
             "unitCampaignId": PACK_3149_FALL,
             "campaignId": _CAMPAIGN_OF["Devon"],
-            "expectedMembershipVersion": 1,
-            "expectedGuardVersion": 1,
+            "membershipVersion": {"expectedVersion": 1},
+            "guardVersion": {"expectedVersion": 1},
             "idempotency": _idem(),
         }
         body[field] = value
@@ -1424,3 +1426,37 @@ def test_join_unit_campaign_accepts_js_minted_179_char_campaign_id(
     assert result["status"] == "ACTIVE"
     guard = ucm.read_membership_guard(long_campaign_id)
     assert guard is not None and ucm.guard_active_unit_campaign_id(guard) == PACK_3149_FALL
+
+
+def test_create_join_and_remove_accept_bare_catalog_and_campaign_ids(
+    seeded: Dict[str, Any], unit_campaigns_table: Any
+) -> None:
+    bare_catalog = DEFAULT_CATALOG.removeprefix("CATALOG#")
+    created = _call(
+        CREATE_UNIT_CAMPAIGN_FIELD, "Avery", input=_create_input(catalog_id=bare_catalog, key="uc-bare-cat")
+    )
+    assert created["catalogId"] == DEFAULT_CATALOG
+
+    bare_campaign = _CAMPAIGN_OF["Blake"].removeprefix("CAMPAIGN#")
+    joined = _join("Blake", FALL_CODE, bare_campaign, key="uc-bare-join")
+    assert joined["campaignId"] == _CAMPAIGN_OF["Blake"]
+    assert joined["status"] == "ACTIVE"
+
+    removed = _remove("Avery", PACK_3149_FALL, bare_campaign, 1, 1, key="uc-bare-remove")
+    assert removed["campaignId"] == _CAMPAIGN_OF["Blake"]
+    assert removed["status"] == "REMOVED"
+
+
+def test_scout_campaign_owner_profile_ids_uses_read_scout_campaign(monkeypatch: Any) -> None:
+    from src.handlers import unit_common
+
+    calls: List[str] = []
+
+    def _fake_read(campaign_id: str) -> Dict[str, Any] | None:
+        calls.append(campaign_id)
+        return {"campaignId": campaign_id, "profileId": "PROFILE#owner-1"} if campaign_id == "CAMPAIGN#hit" else None
+
+    monkeypatch.setattr(unit_common.unit_campaign_models, "read_scout_campaign", _fake_read)
+    assert unit_common._scout_campaign_owner_profile_ids("hit") == ["PROFILE#owner-1"]
+    assert unit_common._scout_campaign_owner_profile_ids("CAMPAIGN#miss") == []
+    assert calls == ["CAMPAIGN#hit", "CAMPAIGN#miss"]

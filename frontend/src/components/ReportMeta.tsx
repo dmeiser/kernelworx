@@ -1,16 +1,7 @@
 import { Button, Chip, Stack, Typography } from '@mui/material';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import { REPORT_SCOPE_FIELDS } from '../lib/reportModel';
+import { formatReportScope } from '../lib/reportModel';
 import type { ReportHeader } from '../lib/reportModel';
-
-function scopeParts(header: ReportHeader): string[] {
-  const parts: string[] = [];
-  for (const [label, key] of REPORT_SCOPE_FIELDS) {
-    const value = header.scope[key];
-    if (value) parts.push(`${label} ${value}`);
-  }
-  return parts;
-}
 
 function versionEntries(versions: Record<string, number>): string[] {
   return Object.keys(versions)
@@ -30,7 +21,7 @@ function versionsSentence(entries: readonly string[]): string {
 const ScopeLine: React.FC<{ header: ReportHeader; onRefresh?: () => void }> = ({ header, onRefresh }) => (
   <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
     <Typography variant="subtitle2" data-testid="report-scope">
-      {scopeParts(header).join(' · ') || 'No scope named'}
+      {formatReportScope(header) || 'No scope named'}
     </Typography>
     {header.finalizationId !== undefined && (
       <Chip size="small" label={`Finalization ${header.finalizationId}`} data-testid="report-finalization" />

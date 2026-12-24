@@ -1,4 +1,6 @@
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { useMemo } from 'react';
@@ -487,5 +489,364 @@ describe('useCompleteConnection', () => {
     );
     await waitFor(() => expect(screen.getByTestId('identity-tick').textContent).toBe('5'));
     expect(observedItems[observedItems.length - 1]).toBe(emptyItems);
+  });
+
+  it('routes every mutating consumer refresh through complete.refresh(() => query.refetch())', () => {
+    const consumers: readonly { file: string; required: readonly string[]; forbidden: readonly RegExp[] }[] = [
+      {
+        file: 'src/pages/UnitsPage.tsx',
+        required: ['completeUnits.refresh(() => unitList.refetch())'],
+        forbidden: [/onRedeemed=\{unitList\.refetch\}/, /onCreated=\{unitList\.refetch\}/],
+      },
+      {
+        file: 'src/components/UnitAccessPanel.tsx',
+        required: [
+          'refreshAdminsConn(() => refetchAdminsQuery())',
+          'refreshInvitesConn(() => refetchInvitesQuery())',
+        ],
+        forbidden: [/refetchAdmins:\s*admins\.refetch/, /refetchInvites:\s*invites\.refetch/],
+      },
+      {
+        file: 'src/components/UnitCampaignsPanel.tsx',
+        required: ['refreshCampaignsConn(() => refetchCampaignsQuery())'],
+        forbidden: [/refreshQuery\((?:campaigns\.refetch|refetchCampaigns)\)/],
+      },
+      {
+        file: 'src/components/UnitRosterPanel.tsx',
+        required: ['completeRoster.refresh(() => roster.refetch())'],
+        forbidden: [/refreshQuery\(roster\.refetch\)/],
+      },
+      {
+        file: 'src/components/ScoutCustodyPanel.tsx',
+        required: [
+          'completeBalances.refresh(() => balances.refetch())',
+          'completePositions.refresh(() => positions.refetch())',
+        ],
+        forbidden: [/useCustodyWrites\([^)]*(?:balances|positions)\.refetch/],
+      },
+      {
+        file: 'src/components/OrderFulfillmentPanel.tsx',
+        required: ['completeAdmin.refresh(() => admin.refetch())'],
+        forbidden: [/await\s+admin\.refetch\(\)/],
+      },
+      {
+        file: 'src/components/showSell/AllocationEditor.tsx',
+        required: ['campaignAllocations.refresh(() => allocations.refetch())'],
+        forbidden: [/refreshQuery\(\(\) => allocations\.refetch\(\)\)/],
+      },
+      {
+        file: 'src/components/showSell/SignupWorkBoard.tsx',
+        required: ['allSignups.refresh(() => signups.refetch())'],
+        forbidden: [/Promise\.all\(\[signups\.refetch\(\)/],
+      },
+      {
+        file: 'src/components/showSell/SalesDesk.tsx',
+        required: [
+          'allSales.refresh(() => sales.refetch())',
+          'allObligations.refresh(() => obligations.refetch())',
+        ],
+        forbidden: [/await\s+sales\.refetch\(\)/, /await\s+obligations\.refetch\(\)/],
+      },
+      {
+        file: 'src/components/showSell/FinalizationPanel.tsx',
+        required: ['refresh(() => refetch())'],
+        forbidden: [/void\s+refetch\(\)/],
+      },
+      {
+        file: 'src/pages/ShowSellEventListPage.tsx',
+        required: ['events.refresh(() => eventsQuery.refetch())'],
+        forbidden: [/onRefresh=\{\(\) => eventsQuery\.refetch\(\)\}/],
+      },
+      {
+        file: 'src/pages/ShowSellOpportunitiesPage.tsx',
+        required: [
+          'allOpportunities.refresh(() => opportunities.refetch())',
+          'allCommitments.refresh(() => commitments.refetch())',
+        ],
+        forbidden: [/refreshQuery\(opportunities\.refetch\)/, /refreshQuery\(commitments\.refetch\)/],
+      },
+    ];
+
+    for (const { file, required, forbidden } of consumers) {
+      const source = readFileSync(resolve(process.cwd(), file), 'utf8');
+      for (const snippet of required) {
+        expect(source, `${file} must route refresh through ${snippet}`).toContain(snippet);
+      }
+      for (const pattern of forbidden) {
+        expect(source, `${file} must not call raw refetch (${pattern})`).not.toMatch(pattern);
+      }
+    }
+  });
+
+  it('ignores stale continuation items synchronously when firstPage changes after a completed drain', async () => {
+    const a1 = membershipFixture({ profileId: 'PROFILE#a-1', scoutName: 'A1' });
+    const a2 = membershipFixture({ profileId: 'PROFILE#a-2', scoutName: 'A2' });
+    const b1 = membershipFixture({ profileId: 'PROFILE#b-1', scoutName: 'B1' });
+    const c1 = membershipFixture({ profileId: 'PROFILE#c-1', scoutName: 'C1' });
+    const c2 = membershipFixture({ profileId: 'PROFILE#c-2', scoutName: 'C2' });
+
+    const pageA = connection([a1], 'cursor-a', true);
+    const pageB = connection([b1], null, false);
+    const pageC = connection([c1], 'cursor-c', true);
+
+    const link = new ApolloLink((operation) => {
+      const cursor = (operation.variables as { page?: { cursor?: string } }).page?.cursor;
+      const item = cursor === 'cursor-c' ? c2 : a2;
+      return new Observable((observer) => {
+        observer.next({ data: { unitCampaignRoster: connection([item], null, false) } });
+        observer.complete();
+      });
+    });
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+
+    const renders: { page: string; items: unknown[] }[] = [];
+    const itemsFor = (from: number, label: string) =>
+      renders
+        .slice(from)
+        .filter((entry) => entry.page === label)
+        .map((entry) => entry.items);
+
+    function SwitchProbe({
+      label,
+      firstPage,
+    }: {
+      label: string;
+      firstPage: ReturnType<typeof connection> | undefined;
+    }) {
+      const read = useMemo(
+        () => ({ query: LIST_UNIT_CAMPAIGN_ROSTER, field: 'unitCampaignRoster', limit: 2, variables: { unitCampaignId: CAMPAIGN_ID, status: label } }),
+        [label],
+      );
+      const result = useCompleteConnection(firstPage, read);
+      renders.push({ page: label, items: result.items });
+      return (
+        <div>
+          <span data-testid="switch-page">{label}</span>
+          <span data-testid="switch-count">{result.items.length}</span>
+          <span data-testid="switch-loading">{String(result.loadingRest)}</span>
+        </div>
+      );
+    }
+
+    const { rerender } = render(
+      <ApolloProvider client={client}>
+        <SwitchProbe label="A" firstPage={pageA} />
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('switch-count').textContent).toBe('2');
+      expect(screen.getByTestId('switch-loading').textContent).toBe('false');
+    });
+    expect(itemsFor(0, 'A').at(-1)).toEqual([a1, a2]);
+
+    // Switch to a cached page without continuation; stale A2 must never appear synchronously.
+    const beforeB = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <SwitchProbe label="B" firstPage={pageB} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('switch-page').textContent).toBe('B');
+      expect(screen.getByTestId('switch-count').textContent).toBe('1');
+    });
+    const itemsForB = itemsFor(beforeB, 'B');
+    expect(itemsForB.length).toBeGreaterThan(0);
+    expect(itemsForB[0]).toEqual([b1]);
+    expect(itemsForB.every((items) => !items.includes(a2))).toBe(true);
+
+    // Switch from a drained page A to a cached page C that has its own continuation.
+    const beforeBackToA = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <SwitchProbe label="A" firstPage={pageA} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(itemsFor(beforeBackToA, 'A').at(-1)).toEqual([a1, a2]);
+      expect(screen.getByTestId('switch-loading').textContent).toBe('false');
+    });
+
+    const beforeC = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <SwitchProbe label="C" firstPage={pageC} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('switch-page').textContent).toBe('C');
+      expect(screen.getByTestId('switch-count').textContent).toBe('2');
+      expect(screen.getByTestId('switch-loading').textContent).toBe('false');
+    });
+    const itemsForC = itemsFor(beforeC, 'C');
+    expect(itemsForC.length).toBeGreaterThan(0);
+    expect(itemsForC[0]).toEqual([c1]);
+    expect(itemsForC.every((items) => !items.includes(a2))).toBe(true);
+    expect(itemsForC.at(-1)).toEqual([c1, c2]);
+
+    // Switch from drained page C to undefined; stale C2 must never appear synchronously.
+    const beforeUndefined = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <SwitchProbe label="U" firstPage={undefined} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('switch-page').textContent).toBe('U');
+      expect(screen.getByTestId('switch-count').textContent).toBe('0');
+    });
+    const itemsForU = itemsFor(beforeUndefined, 'U');
+    expect(itemsForU.length).toBeGreaterThan(0);
+    expect(itemsForU[0]).toEqual([]);
+    expect(itemsForU.every((items) => !items.includes(c2))).toBe(true);
+  });
+
+  it('gates loadingRest and failedRest synchronously when firstPage changes', async () => {
+    const a1 = membershipFixture({ profileId: 'PROFILE#a-1', scoutName: 'A1' });
+    const a2 = membershipFixture({ profileId: 'PROFILE#a-2', scoutName: 'A2' });
+    const b1 = membershipFixture({ profileId: 'PROFILE#b-1', scoutName: 'B1' });
+    const c1 = membershipFixture({ profileId: 'PROFILE#c-1', scoutName: 'C1' });
+    const c2 = membershipFixture({ profileId: 'PROFILE#c-2', scoutName: 'C2' });
+    const d1 = membershipFixture({ profileId: 'PROFILE#d-1', scoutName: 'D1' });
+    const f1 = membershipFixture({ profileId: 'PROFILE#f-1', scoutName: 'F1' });
+
+    const pageA = connection([a1], 'cursor-a', true);
+    const pageB = connection([b1], null, false);
+    const pageC = connection([c1], 'cursor-c', true);
+    const pageNoCursor = connection([d1], null, true);
+    const pageFail = connection([f1], 'cursor-fail', true);
+
+    const link = new ApolloLink((operation) => {
+      const cursor = (operation.variables as { page?: { cursor?: string } }).page?.cursor;
+      return new Observable((observer) => {
+        if (cursor === 'cursor-fail') {
+          observer.error(new GraphQLError('continuation failed'));
+          return;
+        }
+        const item = cursor === 'cursor-c' ? c2 : a2;
+        observer.next({ data: { unitCampaignRoster: connection([item], null, false) } });
+        observer.complete();
+      });
+    });
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+
+    type Snapshot = { page: string; items: unknown[]; loadingRest: boolean; failedRest: boolean };
+    const renders: Snapshot[] = [];
+    const rendersFor = (from: number, label: string) =>
+      renders.slice(from).filter((entry) => entry.page === label);
+
+    function FlagProbe({
+      label,
+      firstPage,
+    }: {
+      label: string;
+      firstPage: ReturnType<typeof connection> | undefined;
+    }) {
+      const read = useMemo(
+        () => ({ query: LIST_UNIT_CAMPAIGN_ROSTER, field: 'unitCampaignRoster', limit: 2, variables: { unitCampaignId: CAMPAIGN_ID, status: label } }),
+        [label],
+      );
+      const result = useCompleteConnection(firstPage, read);
+      renders.push({
+        page: label,
+        items: result.items,
+        loadingRest: result.loadingRest,
+        failedRest: result.failedRest,
+      });
+      return (
+        <div>
+          <span data-testid="flag-page">{label}</span>
+          <span data-testid="flag-count">{result.items.length}</span>
+          <span data-testid="flag-loading">{String(result.loadingRest)}</span>
+          <span data-testid="flag-failed">{String(result.failedRest)}</span>
+        </div>
+      );
+    }
+
+    const { rerender } = render(
+      <ApolloProvider client={client}>
+        <FlagProbe label="A" firstPage={pageA} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('flag-count').textContent).toBe('2');
+      expect(screen.getByTestId('flag-loading').textContent).toBe('false');
+    });
+
+    // Drained A -> cached C (hasNextPage with cursor): loadingRest must start true synchronously.
+    const beforeC = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <FlagProbe label="C" firstPage={pageC} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('flag-page').textContent).toBe('C');
+      expect(screen.getByTestId('flag-count').textContent).toBe('2');
+      expect(screen.getByTestId('flag-loading').textContent).toBe('false');
+    });
+    expect(rendersFor(beforeC, 'C')[0]).toEqual({
+      page: 'C',
+      items: [c1],
+      loadingRest: true,
+      failedRest: false,
+    });
+
+    // Fail on F, then switch to complete B: stale failedRest must not flash true.
+    rerender(
+      <ApolloProvider client={client}>
+        <FlagProbe label="F" firstPage={pageFail} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('flag-page').textContent).toBe('F');
+      expect(screen.getByTestId('flag-failed').textContent).toBe('true');
+    });
+
+    const beforeB = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <FlagProbe label="B" firstPage={pageB} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('flag-page').textContent).toBe('B');
+      expect(screen.getByTestId('flag-failed').textContent).toBe('false');
+    });
+    expect(rendersFor(beforeB, 'B')[0]).toEqual({
+      page: 'B',
+      items: [b1],
+      loadingRest: false,
+      failedRest: false,
+    });
+
+    // Fail on F again, then switch to cursorless page: loadingRest and failedRest both start false.
+    rerender(
+      <ApolloProvider client={client}>
+        <FlagProbe label="F" firstPage={pageFail} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('flag-page').textContent).toBe('F');
+      expect(screen.getByTestId('flag-failed').textContent).toBe('true');
+    });
+
+    const beforeNoCursor = renders.length;
+    rerender(
+      <ApolloProvider client={client}>
+        <FlagProbe label="D" firstPage={pageNoCursor} />
+      </ApolloProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('flag-page').textContent).toBe('D');
+      expect(screen.getByTestId('flag-failed').textContent).toBe('true');
+    });
+    expect(rendersFor(beforeNoCursor, 'D')[0]).toEqual({
+      page: 'D',
+      items: [d1],
+      loadingRest: false,
+      failedRest: false,
+    });
   });
 });

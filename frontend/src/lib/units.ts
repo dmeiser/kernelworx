@@ -1,8 +1,8 @@
-import { getErrorCode, getErrorMessage, getErrorSubcode } from './api-utils';
+import { getErrorCode, getErrorMessage, getErrorSubcode, isBuyerFacingMessage } from './api-utils';
 import { claimNextCursor } from './paginationCursor';
 import type { GqlUnit } from '../types/graphql-generated';
 
-export const UNIT_PAGE_SIZE = 50;
+export const UNIT_PAGE_SIZE = 100;
 
 type UnitLabelFields = Pick<GqlUnit, 'unitType' | 'unitNumber' | 'city' | 'state'> & { displayName?: string | null };
 
@@ -36,13 +36,15 @@ export function isDuplicateUnitError(error: unknown): boolean {
   return graphQLErrorCode(error) === 'INVALID_INPUT' && /already exists/i.test(errorSentence(error));
 }
 
+const STALE_VERSION_SUBCODES: ReadonlyArray<string> = [
+  'VERSION_MISMATCH',
+  'STALE_SALE_REVISION',
+  'WE_OWE_VERSION_STALE',
+];
+
 export function isStaleVersionError(error: unknown): boolean {
-  return (
-    graphQLErrorCode(error) === 'CONFLICT' &&
-    getErrorSubcode(error) === undefined &&
-    !isOversizedWriteError(error) &&
-    !isPaymentMethodTakenError(error)
-  );
+  const subcode = getErrorSubcode(error);
+  return subcode !== undefined && STALE_VERSION_SUBCODES.includes(subcode);
 }
 
 export function isOversizedWriteError(error: unknown): boolean {
@@ -79,6 +81,39 @@ export function nonStaleConflictCopy(error: unknown): string | undefined {
   return undefined;
 }
 
+function codedConflictCopy(error: unknown, copy: Record<string, string>): string | undefined {
+  return nonStaleConflictCopy(error) ?? (isStaleVersionError(error) ? copy.CONFLICT : undefined);
+}
+
+function preservedFailureMessage(error: unknown, messageCodes: ReadonlyArray<string>): string | undefined {
+  const code = graphQLErrorCode(error);
+  const message = errorSentence(error);
+  return messageCodes.includes(code ?? '') && isBuyerFacingMessage(message) ? message.trim() : undefined;
+}
+
+function codedFailureCopy(error: unknown, copy: Record<string, string>): string | undefined {
+  const code = graphQLErrorCode(error);
+  return code ? copy[code] : undefined;
+}
+
+export function describeWriteFailure(
+  error: unknown,
+  fallback: string,
+  copy: Record<string, string>,
+  messageCodes: ReadonlyArray<string>,
+): string {
+  return (
+    codedConflictCopy(error, copy) ??
+    preservedFailureMessage(error, messageCodes) ??
+    codedFailureCopy(error, copy) ??
+    failureMessageOf(error, fallback)
+  );
+}
+
+function failureMessageOf(error: unknown, fallback: string): string {
+  return String((error as { message?: string } | undefined)?.message ?? '') || fallback;
+}
+
 export const SHOW_SELL_BASE = '/show-sell';
 
 export interface ScoutNavTarget {
@@ -110,10 +145,6 @@ export function isIdentitySettled(profiles: IdentityQueryResult, shares: Identit
 
 export function isIdentityComplete(profiles: IdentityQueryResult, shares: IdentityQueryResult): boolean {
   return !(profiles.error && !profiles.data) && !(shares.error && !shares.data);
-}
-
-export function bareAccountId(accountId: string): string {
-  return accountId.replace(/^ACCOUNT#/, '');
 }
 
 export function unitCampaignStatusLabel(isActive: boolean): string {
@@ -167,17 +198,36 @@ export const createWriteIntent = (): WriteIntent => {
 };
 
 const isJoinableShare = (permissions?: readonly string[] | null): boolean => (permissions ?? []).includes('WRITE');
+const isReadableShare = (permissions?: readonly string[] | null): boolean => {
+  const list = permissions ?? [];
+  return list.includes('READ') || list.includes('WRITE');
+};
+
+function collectProfiles<T extends { profileId: string }>(
+  owned: readonly T[] | undefined,
+  shared: readonly (ShareWithPermissions & { profileId: string })[] | undefined,
+  accept: (permissions?: readonly string[] | null) => boolean,
+): T[] {
+  const byId = new Map<string, T>((owned ?? []).map((profile) => [profile.profileId, profile]));
+  const claimed = (shared ?? []).filter((share) => accept(share.permissions));
+  for (const share of claimed) {
+    if (!byId.has(share.profileId)) byId.set(share.profileId, share as unknown as T);
+  }
+  return Array.from(byId.values());
+}
 
 export function joinableProfiles<T extends { profileId: string }>(
   owned: readonly T[] | undefined,
   shared: readonly (ShareWithPermissions & { profileId: string })[] | undefined,
 ): T[] {
-  const byId = new Map<string, T>((owned ?? []).map((profile) => [profile.profileId, profile]));
-  const claimed = (shared ?? []).filter((share) => isJoinableShare(share.permissions));
-  for (const share of claimed) {
-    if (!byId.has(share.profileId)) byId.set(share.profileId, share as unknown as T);
-  }
-  return Array.from(byId.values());
+  return collectProfiles(owned, shared, isJoinableShare);
+}
+
+export function readableProfiles<T extends { profileId: string }>(
+  owned: readonly T[] | undefined,
+  shared: readonly (ShareWithPermissions & { profileId: string })[] | undefined,
+): T[] {
+  return collectProfiles(owned, shared, isReadableShare);
 }
 
 interface ShareWithPermissions {
@@ -199,6 +249,7 @@ export interface ConnectionRead {
   variables?: Record<string, unknown>;
   fetchPolicy?: ConnectionFetchPolicy;
   strictPageInfo?: boolean;
+  maxPages?: number;
   onPage?: (items: unknown[]) => void;
 }
 
@@ -226,7 +277,7 @@ async function readConnectionPage<T>(
   const { data, error } = await client.query<Record<string, Partial<ConnectionPage<T>> | undefined>>({
     query: read.query,
     variables: { ...(read.variables ?? {}), page: pageInput(read.limit, cursor) },
-    fetchPolicy: read.fetchPolicy ?? 'network-only',
+    fetchPolicy: read.fetchPolicy ?? 'no-cache',
     ...queryAbortContext(signal),
   });
   if (error) throw error;
@@ -292,6 +343,12 @@ async function readCheckedPage<T>(
   return page;
 }
 
+function checkPageLimit(read: ConnectionRead, pages: number): void {
+  if (read.maxPages !== undefined && pages >= read.maxPages) {
+    throw new Error(`connection ${read.field} did not finish within the page limit`);
+  }
+}
+
 export async function drainConnection<T>(
   client: ApolloClient,
   read: ConnectionRead,
@@ -302,9 +359,12 @@ export async function drainConnection<T>(
   const items: T[] = [];
   const seenCursors = new Set<string>();
   let current = initialCursorOf(cursor, read, seenCursors);
+  let pages = 0;
   let more = true;
   while (more) {
+    checkPageLimit(read, pages);
     const page = await readCheckedPage<T>(client, read, current, signal);
+    pages += 1;
     const pageItems = page.items ?? [];
     items.push(...pageItems);
     read.onPage?.(pageItems);
@@ -312,4 +372,12 @@ export async function drainConnection<T>(
     more = current !== null;
   }
   return items;
+}
+
+export const SCOUT_CAMPAIGN_JOINS_CHANGED_EVENT = 'scout-campaign-joins-changed';
+
+export function notifyScoutCampaignJoinsChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(SCOUT_CAMPAIGN_JOINS_CHANGED_EVENT));
+  }
 }

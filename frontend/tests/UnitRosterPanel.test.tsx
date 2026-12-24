@@ -92,8 +92,8 @@ describe('UnitRosterPanel', () => {
             input: {
               unitCampaignId: CAMPAIGN_ID,
               campaignId: 'CAMPAIGN#devon',
-              expectedMembershipVersion: 1,
-              expectedGuardVersion: 1,
+              membershipVersion: { expectedVersion: 1 },
+              guardVersion: { expectedVersion: 1 },
               idempotency: { idempotencyKey: 'test-idem-1' },
             },
           },
@@ -171,8 +171,8 @@ describe('UnitRosterPanel', () => {
             input: {
               unitCampaignId: CAMPAIGN_ID,
               campaignId: 'CAMPAIGN#devon',
-              expectedMembershipVersion: 1,
-              expectedGuardVersion: 1,
+              membershipVersion: { expectedVersion: 1 },
+              guardVersion: { expectedVersion: 1 },
               idempotency: { idempotencyKey: 'test-idem-1' },
             },
           },
@@ -216,6 +216,28 @@ describe('UnitRosterPanel', () => {
     expect(screen.getByTestId('roster-row-PROFILE#thin')).toHaveTextContent('not a date');
   });
 
+  it('renders valid joined and removed dates using the browser default locale date format', async () => {
+    const joinedAt = '2026-01-06T12:00:00Z';
+    const removedAt = '2026-02-11T15:00:00Z';
+    const member = membershipFixture({
+      profileId: 'PROFILE#dated',
+      campaignId: 'CAMPAIGN#dated',
+      status: 'REMOVED',
+      joinedAt,
+      removedAt,
+      removedByAccountId: 'ACCOUNT#avery',
+      guardVersion: null,
+    });
+    renderPanel([rosterQuery([member])]);
+
+    const row = await screen.findByTestId('roster-row-PROFILE#dated');
+    expect(row).toHaveTextContent(new Date(joinedAt).toLocaleDateString());
+    expect(row).not.toHaveTextContent('Jan 6, 2026');
+    const removed = screen.getByTestId('roster-removed-PROFILE#dated');
+    expect(removed).toHaveTextContent(`${new Date(removedAt).toLocaleDateString()} · ACCOUNT#avery`);
+    expect(removed).not.toHaveTextContent('Feb 11, 2026');
+  });
+
   it('says the server reason when a removal fails with none', async () => {
     const mocks = [
       rosterQuery([devon, blake]),
@@ -226,8 +248,8 @@ describe('UnitRosterPanel', () => {
             input: {
               unitCampaignId: CAMPAIGN_ID,
               campaignId: 'CAMPAIGN#devon',
-              expectedMembershipVersion: 1,
-              expectedGuardVersion: 1,
+              membershipVersion: { expectedVersion: 1 },
+              guardVersion: { expectedVersion: 1 },
               idempotency: { idempotencyKey: 'test-idem-1' },
             },
           },
@@ -333,5 +355,91 @@ describe('UnitRosterPanel', () => {
 
     expect(await screen.findByTestId('roster-row-PROFILE#devon')).toBeInTheDocument();
     expect(await screen.findByText('The rest of this list could not be loaded, so some rows are not shown.')).toBeInTheDocument();
+  });
+
+  it('re-reads page two after a removal when page one is unchanged', async () => {
+    const blakeActive = membershipFixture({
+      profileId: 'PROFILE#blake',
+      campaignId: 'CAMPAIGN#blake',
+      scoutName: 'Blake Scout',
+      campaignName: 'Blake Spring Campaign',
+      status: 'ACTIVE',
+      version: 1,
+      guardVersion: 1,
+    });
+    const blakeRemoved = {
+      ...blakeActive,
+      status: 'REMOVED',
+      removedByAccountId: 'ACCOUNT#avery',
+      removedAt: '2026-02-12T15:00:00Z',
+      version: 2,
+      guardVersion: null,
+    };
+    const firstPage = {
+      request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: PAGE },
+      result: {
+        data: {
+          unitCampaignRoster: {
+            __typename: 'UnitCampaignMembershipConnection',
+            items: [devon],
+            pageInfo: { __typename: 'PageInfo', endCursor: 'roster-cursor-2', hasNextPage: true },
+          },
+        },
+      },
+    };
+    const pageTwoVars = { ...PAGE, page: { limit: UNIT_PAGE_SIZE, cursor: 'roster-cursor-2' } };
+    const mocks = [
+      firstPage,
+      {
+        request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: pageTwoVars },
+        result: {
+          data: {
+            unitCampaignRoster: {
+              __typename: 'UnitCampaignMembershipConnection',
+              items: [blakeActive],
+              pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+            },
+          },
+        },
+      },
+      {
+        request: {
+          query: REMOVE_UNIT_CAMPAIGN_MEMBERSHIP,
+          variables: {
+            input: {
+              unitCampaignId: CAMPAIGN_ID,
+              campaignId: 'CAMPAIGN#blake',
+              membershipVersion: { expectedVersion: 1 },
+              guardVersion: { expectedVersion: 1 },
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: { data: { removeUnitCampaignMembership: blakeRemoved } },
+      },
+      firstPage,
+      {
+        request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: pageTwoVars },
+        result: {
+          data: {
+            unitCampaignRoster: {
+              __typename: 'UnitCampaignMembershipConnection',
+              items: [blakeRemoved],
+              pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+            },
+          },
+        },
+      },
+    ];
+    renderPanel(mocks);
+
+    const user = userEvent.setup();
+    expect(await screen.findByTestId('roster-status-PROFILE#blake')).toHaveTextContent('Joined');
+
+    await user.click(screen.getByTestId('remove-member-PROFILE#blake'));
+    await user.click(await screen.findByRole('button', { name: 'Remove from campaign' }));
+
+    await waitFor(() => expect(screen.getByTestId('roster-status-PROFILE#blake')).toHaveTextContent('Removed'));
+    expect(screen.getByTestId('roster-removed-PROFILE#blake')).toHaveTextContent('ACCOUNT#avery');
   });
 });

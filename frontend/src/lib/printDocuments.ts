@@ -1,5 +1,6 @@
 import { centsLabel } from './finalization';
 import { assertWholeCents } from './reportModel';
+import { escapeHtml } from './reportExport';
 import { formatInstant, intervalLabel, splitMethodLabel } from './showSell';
 import { SPLIT_PAYMENT_TOOLTIP } from './saleDesk';
 import type { GqlSplitMethod } from '../types/graphql-generated';
@@ -47,17 +48,8 @@ export interface PrintSheetOptions {
   blankRows?: number;
 }
 
-function escapeText(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function escapeMaybe(value: string | null | undefined): string {
-  return value === null || value === undefined ? '' : escapeText(value);
+  return value === null || value === undefined ? '' : escapeHtml(value);
 }
 
 function generatedInstant(options: PrintSheetOptions): Date {
@@ -76,7 +68,8 @@ function documentHead(title: string): string {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>${escapeText(title)}</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<title>${escapeHtml(title)}</title>
 <style>${sheetStyles()}</style>
 </head>`;
 }
@@ -108,32 +101,32 @@ figure img { max-width: 120px; }
 }
 
 function identification(event: PrintEventIdentity, generatedAt: Date): string {
-  const unit = escapeMaybe(event.unitDisplayName) || escapeText(event.unitId);
+  const unit = escapeMaybe(event.unitDisplayName) || escapeHtml(event.unitId);
   const rows: [string, string][] = [
     ['Unit', unit],
-    ['Unit Campaign', `${escapeText(event.unitCampaignName)} (${escapeText(event.unitCampaignId)})`],
-    ['Show & Sell', escapeText(event.locationName)],
+    ['Unit Campaign', `${escapeHtml(event.unitCampaignName)} (${escapeHtml(event.unitCampaignId)})`],
+    ['Show & Sell', escapeHtml(event.locationName)],
     ['Where', escapeMaybe(event.address)],
     [
       'When',
-      `${escapeText(intervalLabel(event.startAt, event.endAt, event.timezone))} · ${escapeText(event.timezone)}`,
+      `${escapeHtml(intervalLabel(event.startAt, event.endAt, event.timezone))} · ${escapeHtml(event.timezone)}`,
     ],
     [
       'Printed at',
-      `${escapeText(formatInstant(generatedAt.toISOString(), event.timezone))} (${escapeText(generatedAt.toISOString())})`,
+      `${escapeHtml(formatInstant(generatedAt.toISOString(), event.timezone))} (${escapeHtml(generatedAt.toISOString())})`,
     ],
-    ['Split', escapeText(splitMethodLabel(event.splitMethod))],
+    ['Split', escapeHtml(splitMethodLabel(event.splitMethod))],
   ];
   const definition = rows
     .filter(([, value]) => value !== '')
     .map(([label, value]) => `<dt>${label}</dt><dd>${value}</dd>`)
     .join('');
   return `<dl class="identification">${definition}</dl>
-<p class="ids">Unit ${escapeText(event.unitId)} · Unit Campaign ${escapeText(event.unitCampaignId)} · Show &amp; Sell ${escapeText(event.showAndSellId)}</p>`;
+<p class="ids">Unit ${escapeHtml(event.unitId)} · Unit Campaign ${escapeHtml(event.unitCampaignId)} · Show &amp; Sell ${escapeHtml(event.showAndSellId)}</p>`;
 }
 
 function headerCell(label: string): string {
-  return `<th scope="col">${escapeText(label)}</th>`;
+  return `<th scope="col">${escapeHtml(label)}</th>`;
 }
 
 function blankRow(index: number, cells: number): string {
@@ -152,7 +145,7 @@ function catalogTable(products: readonly PrintCatalogProduct[]): string {
   const rows = products
     .map(
       (product) =>
-        `<tr><th scope="row">${escapeText(product.productName)}</th><td>${escapeText(centsLabel(assertWholeCents(product.priceCents, 'A catalog price')))}</td></tr>`,
+        `<tr><th scope="row">${escapeHtml(product.productName)}</th><td>${escapeHtml(centsLabel(assertWholeCents(product.priceCents, 'A catalog price')))}</td></tr>`,
     )
     .join('');
   return `<table><caption>Current catalog prices</caption>
@@ -170,7 +163,7 @@ function weOweIndicator(event: PrintEventIdentity): string {
 
 function paymentBlock(methods: readonly PrintPaymentMethod[]): string {
   const items = methods
-    .map((method) => `<li><span class="box" aria-hidden="true"></span>${escapeText(method.displayName)}</li>`)
+    .map((method) => `<li><span class="box" aria-hidden="true"></span>${escapeHtml(method.displayName)}</li>`)
     .join('');
   const names =
     methods.length === 0
@@ -182,7 +175,7 @@ ${names}
 <h3>Other</h3>
 <p class="note">Write the payment method and the amount for every payment here, including part payments.</p>
 ${rules}
-<p class="note">${escapeText(SPLIT_PAYMENT_TOOLTIP)}</p>`;
+<p class="note">${escapeHtml(SPLIT_PAYMENT_TOOLTIP)}</p>`;
 }
 
 function salesTable(blankRowsCount: number, weOweEnabled: boolean): string {
@@ -198,7 +191,7 @@ function totalsTable(products: readonly PrintCatalogProduct[]): string {
   const rows = products
     .map(
       (product) =>
-        `<tr><th scope="row">${escapeText(product.productName)}</th><td class="blank"></td><td class="blank"></td></tr>`,
+        `<tr><th scope="row">${escapeHtml(product.productName)}</th><td class="blank"></td><td class="blank"></td></tr>`,
     )
     .join('');
   const empty =
@@ -211,8 +204,8 @@ function totalsTable(products: readonly PrintCatalogProduct[]): string {
 }
 
 function entryFooter(): string {
-  return `<h2>Entered by a Kernel</h2>
-<p class="note">Kernel who took this sheet: <span class="box" aria-hidden="true"></span></p>
+  return `<h2>Entered by a Unit Admin</h2>
+<p class="note">Unit Admin who took this sheet: <span class="box" aria-hidden="true"></span></p>
 <div class="rules"></div>
 <p class="note">Date entered:</p>
 <div class="rules"></div>
@@ -242,10 +235,10 @@ ${entryFooter()}
 
 function qrFigure(method: PrintPaymentMethod): string {
   const qr = method.qr;
-  if (qr === null || qr === undefined || !qr.dataUrl.startsWith('data:')) {
+  if (qr === null || qr === undefined || !/^data:image\/(?:png|jpeg|webp);base64,/i.test(qr.dataUrl)) {
     return '<p class="note">No QR code for this method.</p>';
   }
-  return `<figure><img src="${escapeText(qr.dataUrl)}" alt="${escapeText(qr.altText)}" width="120" height="120"><figcaption>Scan this code to pay by ${escapeText(method.displayName)}.</figcaption></figure>`;
+  return `<figure><img src="${escapeHtml(qr.dataUrl)}" alt="${escapeHtml(qr.altText)}" width="120" height="120"><figcaption>Scan this code to pay by ${escapeHtml(method.displayName)}.</figcaption></figure>`;
 }
 
 export function buildPaymentHelpHtml(
@@ -255,11 +248,11 @@ export function buildPaymentHelpHtml(
 ): string {
   const generatedAt = generatedInstant(options);
   const items = methods
-    .map((method) => `<li><h3>${escapeText(method.displayName)}</h3>${qrFigure(method)}</li>`)
+    .map((method) => `<li><h3>${escapeHtml(method.displayName)}</h3>${qrFigure(method)}</li>`)
     .join('');
   const list =
     methods.length === 0
-      ? '<p class="note">This Unit has no payment methods listed. Pay by cash or check and ask a Kernel.</p>'
+      ? '<p class="note">This Unit has no payment methods listed. Pay by cash or check and ask a Unit Admin.</p>'
       : `<ul class="methods">${items}</ul>`;
   return `${documentHead(`Payment help — ${event.locationName}`)}
 <body>
@@ -268,8 +261,8 @@ ${identification(event, generatedAt)}
 <h2>Ways to pay at this event</h2>
 ${list}
 <h2>Other and split payments</h2>
-<p class="note">If a payment is not one of the names above, a Kernel records it under Other and writes in what it was.</p>
-<p class="note">${escapeText(SPLIT_PAYMENT_TOOLTIP)}</p>
+<p class="note">If a payment is not one of the names above, a Unit Admin records it under Other and writes in what it was.</p>
+<p class="note">${escapeHtml(SPLIT_PAYMENT_TOOLTIP)}</p>
 <p class="note">The QR codes on this page are the ones this Unit had when the page was printed. A code that no longer scans means the Unit changed it afterwards.</p>
 </body>
 </html>`;
@@ -286,6 +279,7 @@ export class PrintDocumentError extends Error {
 
 function printFrame(): HTMLIFrameElement {
   const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-same-origin allow-modals');
   frame.setAttribute('aria-hidden', 'true');
   frame.setAttribute('title', 'Print document');
   frame.style.position = 'fixed';

@@ -218,6 +218,53 @@ describe('browser GraphQL documents against the served SDL', () => {
     expect(coerceInputValue(product, productInput)).toEqual(product);
   });
 
+  it('trims buyer PII from list order lines and full child payloads from list events (PERF-26)', () => {
+    const orderLineFields = selectedFields(documentNamed('LIST_UNIT_CAMPAIGN_ORDER_LINES'));
+    for (const pii of ['customerName', 'customerPhone', 'customerAddress', 'street', 'city', 'state', 'zipCode']) {
+      expect(orderLineFields.has(pii), `LIST_UNIT_CAMPAIGN_ORDER_LINES must not select ${pii}`).toBe(false);
+    }
+    expect(orderLineFields.has('orderId')).toBe(true);
+    expect(orderLineFields.has('productId')).toBe(true);
+    expect(orderLineFields.has('quantity')).toBe(true);
+    expect(orderLineFields.has('fulfilledQuantity')).toBe(true);
+
+    const listEvents = documentNamed('LIST_SHOW_AND_SELLS');
+    const spreads = collectFragmentNames(listEvents);
+    expect(spreads, 'LIST_SHOW_AND_SELLS must inline item fields so AppSync selectionSetGraphQL has no fragment spread').toEqual([]);
+
+    const eventFields = selectedFields(listEvents);
+    for (const trimmed of [
+      'productIds',
+      'allocations',
+      'slots',
+      'slotId',
+      'allocatedQty',
+      'soldQty',
+      'releasedQty',
+      'remainingQty',
+      'capacity',
+      'activeSignupCount',
+      'createdByAccountId',
+      'updatedByAccountId',
+      'cancelledByAccountId',
+      'cancelledAt',
+      'cancellationReason',
+    ]) {
+      expect(eventFields.has(trimmed), `LIST_SHOW_AND_SELLS must not select ${trimmed}`).toBe(false);
+    }
+    expect(eventFields.has('openAllocationCount')).toBe(true);
+    expect(eventFields.has('slotCount')).toBe(true);
+    expect(eventFields.has('status')).toBe(true);
+
+    const listCampaigns = documentNamed('LIST_CAMPAIGNS_BY_PROFILE');
+    expect(
+      collectFragmentNames(listCampaigns),
+      'LIST_CAMPAIGNS_BY_PROFILE must inline campaign fields so AppSync selectionSetGraphQL has no fragment spread',
+    ).toEqual([]);
+    expect(selectedFields(listCampaigns).has('catalog')).toBe(false);
+    expect(selectedFields(listCampaigns).has('unitCampaignId')).toBe(true);
+  });
+
   it('rejects a document that spreads a fragment it did not include', () => {
     const broken = parse(`
       mutation CreateUnit($input: CreateUnitInput!) {

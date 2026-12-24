@@ -1,6 +1,6 @@
 # Show & Sell and inventory GraphQL API contract
 
-**Status:** Proposed resolver contracts; no resolver implementation  
+**Status:** Resolver contracts implemented on `dev`; AppSync resolvers and Lambda data sources are wired to backend handlers.
 **Last updated:** 2026-11-18  
 **Requirements:** [Show & Sell and inventory specification](SHOW_AND_SELL_INVENTORY_SPECIFICATION.md)  
 **Data model:** [Show & Sell data model](SHOW_AND_SELL_DATA_MODEL.md)  
@@ -125,7 +125,7 @@ Stock, slot, roster, and finalization errors identify the product/slot/field onl
 | Optional address | Maximum 500 characters |
 | Unit/payment/display names | 1–100 trimmed characters |
 | Buyer name | 1–200 trimmed characters when We Owe is present |
-| Other payment details | 1–500 trimmed characters when method is Other; split payments use this field |
+| Other payment details (`otherDetails`) | 1–250 trimmed characters when method is Other; split payments use this field |
 | Adjustment/correction/cash reasons | 1–500 trimmed characters when required |
 | Quantity | Integer 0–1,000,000 where zero is meaningful; positive when receiving/selling/issuing/fulfilling |
 | Money | Integer cents; sale price/total non-negative; manual cash adjustment may be signed |
@@ -205,7 +205,7 @@ Any mutation attempted outside this matrix returns `CONFLICT`, except a cross-te
 | `createUnitCampaign` | `unitId`, `campaignName`, `campaignYear`, `catalogId`, `idempotencyKey` | `UnitCampaignAdmin` including joinCode | Unit Admin; catalog must exist and be usable by the Unit Campaign |
 | `updateUnitCampaign` | `unitCampaignId`, optional name/year/isActive, `expectedVersion`, `idempotencyKey` | `UnitCampaignAdmin` | Unit Admin; deactivation has no inventory/obligation side effects; `catalogId` is immutable after creation |
 | `joinUnitCampaign` | `joinCode`, `campaignId`, `idempotencyKey` | `UnitCampaignMembership` | Account with Owner/WRITE for the Campaign's SellerProfile; one active membership per Campaign; target roster identity must match the Scout; removed historical links do not block a new target |
-| `removeUnitCampaignMembership` | `unitCampaignId`, `campaignId`, `expectedMembershipVersion`, `expectedGuardVersion`, `idempotencyKey` | `UnitCampaignMembership` | Unit Admin; sets `REMOVED`, blocks new signups only, performs no historical cascade |
+| `removeUnitCampaignMembership` | `unitCampaignId`, `campaignId`, `membershipVersion: { expectedVersion }`, `guardVersion: { expectedVersion }`, `idempotency: { idempotencyKey }` | `UnitCampaignMembership` | Unit Admin; sets `REMOVED`, blocks new signups only, performs no historical cascade |
 
 ## 5. Inventory and Scout-custody resolvers
 
@@ -232,8 +232,8 @@ All inventory mutations are Unit Admin-only and require `idempotencyKey`. Balanc
 | `adjustCouncilOnOrder` | `unitCampaignId`, `productId`, `quantityDelta`, optional `reason`, `idempotencyKey` | `InventoryPosition` | Separate on-order balance; cannot become negative; never auto-subtracted from Council Needs |
 | `issueStockToScout` | `unitCampaignId`, `campaignId`, `profileId`, `productId`, `quantity`, `idempotencyKey` | `inventoryPosition`, `custodyBalance` | Campaign/Profile must match roster identity; uses unassigned stock; creates no sale/fulfillment/credit |
 | `returnStockFromScout` | `unitCampaignId`, `campaignId`, `profileId`, `items[ProductQuantityInput]` (computed transaction-safe batch), `idempotencyKey` | `inventoryPositions`, `custodyBalances` | One-click atomic return; cannot exceed per-product With Scout balance or the 90-action write plan; larger returns are split |
-| `fulfillIndividualOrderLine` | `orderId`, `lineItemId`, `quantity`, `source: KERNEL_STOCK or EXTERNAL_COUNCIL`, `expectedFulfillmentVersion`, `idempotencyKey` | `order`, `fulfillment`, optional `inventoryPosition` | Unit Admin for the Order's originating Unit; quantity cannot exceed unfulfilled; Kernel source uses unassigned stock; external source changes no stock |
-| `reverseIndividualOrderFulfillment` | `orderId`, `fulfillmentId`, `expectedFulfillmentVersion`, `idempotencyKey` | `order`, `reversal`, optional `inventoryPosition` | Unit Admin for the originating Unit; at most one reversal per fulfillment; restores only original stock source and demand |
+| `fulfillIndividualOrderLine` | `orderId`, `lineItemId`, `quantity`, `source: KERNEL_STOCK or EXTERNAL_COUNCIL`, `fulfillmentVersion: { expectedVersion }`, `idempotency: { idempotencyKey }` | `order`, `fulfillment`, optional `inventoryPosition` | Unit Admin for the Order's originating Unit; quantity cannot exceed unfulfilled; Kernel source uses unassigned stock; external source changes no stock |
+| `reverseIndividualOrderFulfillment` | `orderId`, `fulfillmentId`, `fulfillmentVersion: { expectedVersion }`, `idempotency: { idempotencyKey }` | `order`, `reversal`, optional `inventoryPosition` | Unit Admin for the originating Unit; at most one reversal per fulfillment; restores only original stock source and demand |
 
 ## 6. Show & Sell event, slot, and signup resolvers
 
@@ -330,7 +330,7 @@ Finalization-specific rules:
 
 ## 9. Reporting data resolvers
 
-All report assembly, rendering, CSV/XLSX generation, printable-document generation, and ICS generation happens in the browser under `docs/BROWSER_REPORTING_ARCHITECTURE.md`. There are no report/export/print-file resolvers and no S3/pre-signed report URLs.
+All report assembly, rendering, CSV/XLSX generation, printable-document generation, and ICS generation happens in the browser under `docs/specs/show_sell/BROWSER_REPORTING_ARCHITECTURE.md`. There are no report/export/print-file resolvers and no S3/pre-signed report URLs.
 
 The following resolvers supply authorized, paginated domain facts. They do not aggregate a report or generate a file.
 

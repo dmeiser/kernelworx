@@ -25,6 +25,9 @@ _AUTHORIZED_ERROR_DETAILS: Dict[tuple[str, str], frozenset[str]] = {
     (ErrorCode.CONFLICT, "DUPLICATE_PAYMENT_METHOD_NAME"): frozenset({"subcode"}),
     (ErrorCode.CONFLICT, "PAYMENT_METHOD_LIMIT_REACHED"): frozenset({"subcode"}),
     (ErrorCode.CONFLICT, "ORDER_INDEX_INCOMPLETE"): frozenset({"subcode"}),
+    (ErrorCode.CONFLICT, "VERSION_MISMATCH"): frozenset({"subcode"}),
+    (ErrorCode.CONFLICT, "STALE_SALE_REVISION"): frozenset({"subcode"}),
+    (ErrorCode.CONFLICT, "WE_OWE_VERSION_STALE"): frozenset({"subcode"}),
 }
 
 

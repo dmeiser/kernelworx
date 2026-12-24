@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 import pytest
 
+from src.handlers import participant_data
 from src.handlers.participant_data import (
     MY_COMMITMENTS_FIELD,
     SIGNUP_CALENDAR_FIELD,
@@ -17,6 +18,7 @@ from src.handlers.show_and_sell_operations import (
 )
 from src.utils import show_and_sell_models as ssm
 from src.utils import unit_campaign_models as ucm
+from src.utils.errors import AppError, ErrorCode
 from tests.unit.show_sell_fixtures import (
     PACK_3149,
     PACK_3149_FALL,
@@ -849,7 +851,8 @@ def test_a_scout_cannot_release_a_place_after_the_event_started(world: Dict[str,
     _seed_commitment(world["unit_campaigns"], "SSE#running")
     _seed_guard(world["unit_campaigns"])
     message = _refusal(_cancel("Taylor", event_id="SSE#running"), "CONFLICT")
-    assert "only its Kernel" in message
+    assert "only a Unit Admin" in message
+    assert "Kernel" not in message
     assert _stored_signup(world["show_and_sells"], "SSE#running")[ssm.STATUS_ATTRIBUTE] == ssm.SIGNUP_ACTIVE
     assert _guard_version(world["unit_campaigns"]) == 3, "a refusal moved nothing"
 
@@ -961,7 +964,7 @@ def test_a_batch_confirms_two_signups_and_totals_the_event(world: Dict[str, Any]
         "totalConfirmedMinutes": 190,
         "confirmedWorkRows": 2,
         "confirmedParticipants": 2,
-        "minimumFinalizationActions": 3 + 2 + 4 + 1 + 2,
+        "minimumFinalizationActions": 3 + 4 + 1 + 2,
     }
     assert _stored_signup(world["show_and_sells"])["actualMinutes"] == 75
     assert _stored_signup(world["show_and_sells"], slot_id="slot-2", persona="Emery")[
@@ -1069,7 +1072,7 @@ def test_the_work_batch_is_bounded_by_the_finalization_budget_it_frees(
     ]
     answer = _ok(_confirm("Avery", work=cleared, key="work-freed"))
     assert answer["preview"]["confirmedWorkRows"] == 20
-    assert answer["preview"]["minimumFinalizationActions"] == 3 + 20 + 2 * 20 + 1 + 20 <= 90
+    assert answer["preview"]["minimumFinalizationActions"] == 3 + 2 * 20 + 1 + 20 <= 90
 
 
 def test_a_confirmation_racing_a_cancellation_loses_on_the_row_itself(world: Dict[str, Any]) -> None:
@@ -1213,6 +1216,64 @@ def test_a_unit_admin_sees_only_the_unit_they_name(world: Dict[str, Any]) -> Non
     _refusal(_commitments("Emery", persona="Devon"), "FORBIDDEN")
 
 
+def test_my_scout_commitments_with_unit_id_does_not_leak_profile_existence(
+    world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing_profile = "PROFILE#missing-profile"
+    existing_profile = _profile("Devon")
+
+    existing_msg = _refusal(
+        _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": existing_profile, "unitId": PACK_3149}),
+        "NOT_FOUND",
+    )
+    missing_msg = _refusal(
+        _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": missing_profile, "unitId": PACK_3149}),
+        "NOT_FOUND",
+    )
+    missing_unit_msg = _refusal(
+        _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": missing_profile, "unitId": "UNIT#missing-unit"}),
+        "NOT_FOUND",
+    )
+    assert existing_msg == "Unit not found"
+    assert missing_msg == existing_msg
+    assert missing_unit_msg == existing_msg
+
+    # Unit admin querying a nonexistent profile in their unit falls through to unit auth and sees no rows.
+    admin_answer = _ok(
+        _call(MY_COMMITMENTS_FIELD, "Avery", arguments={"profileId": missing_profile, "unitId": PACK_3149})
+    )
+    assert admin_answer["items"] == []
+
+    # Without unitId, profile-level refusal behavior is unchanged.
+    without_unit_msg = _refusal(
+        _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": missing_profile}),
+        "NOT_FOUND",
+    )
+    assert "Profile" in without_unit_msg and "not found" in without_unit_msg
+
+    # FORBIDDEN from check_profile_access also falls through to require_unit_admin when unitId is provided.
+    def _raise_forbidden(*_args: Any, **_kwargs: Any) -> bool:
+        raise AppError(ErrorCode.FORBIDDEN, "Profile forbidden")
+
+    monkeypatch.setattr(participant_data, "check_profile_access", _raise_forbidden)
+    forbidden_fallthrough_msg = _refusal(
+        _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": existing_profile, "unitId": PACK_3149}),
+        "NOT_FOUND",
+    )
+    assert forbidden_fallthrough_msg == "Unit not found"
+
+    # Unexpected AppError codes from check_profile_access are still re-raised unchanged.
+    def _raise_internal(*_args: Any, **_kwargs: Any) -> bool:
+        raise AppError(ErrorCode.INTERNAL_ERROR, "Profile lookup failed")
+
+    monkeypatch.setattr(participant_data, "check_profile_access", _raise_internal)
+    internal_msg = _refusal(
+        _call(MY_COMMITMENTS_FIELD, "Emery", arguments={"profileId": existing_profile, "unitId": PACK_3149}),
+        "INTERNAL_ERROR",
+    )
+    assert internal_msg == "Profile lookup failed"
+
+
 def test_a_read_only_share_may_see_the_profile_it_holds(world: Dict[str, Any]) -> None:
     _seed_commitment(world["unit_campaigns"], OTHER_EVENT, "slot-x", persona="Avery", unit_campaign_id=OTHER_CAMPAIGN)
     answer = _ok(_commitments("Riley", persona="Avery"))
@@ -1350,3 +1411,97 @@ def test_replayed_signup_execute_returns_committed_result(world: Dict[str, Any],
     assert _ok(_cancel("Devon", key="su-x-replay")) == sentinel
     _seed_event(world["show_and_sells"], start_at=_shift(-10), end_at=_shift(-6), status=ssm.STATUS_ENDED)
     assert _ok(_confirm("Avery", key="su-w-replay")) == sentinel
+
+
+def test_confirm_work_indexes_slots_and_signups_once_instead_of_get_item_loops(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    event_id = "SSE#work-batch"
+    start, end = _shift(-6), _shift(-2)
+    _seed_event(world["show_and_sells"], event_id, start_at=start, end_at=end, status=ssm.STATUS_REOPENED)
+    slot_start, slot_end = _inside(start, end)
+    rows = []
+    for idx, persona in enumerate(("Devon", "Emery", "Taylor"), start=1):
+        slot_id = f"slot-{idx}"
+        _seed_slot(world["show_and_sells"], event_id, slot_id=slot_id, start_at=slot_start, end_at=slot_end)
+        _seed_signup(world["show_and_sells"], event_id, slot_id=slot_id, persona=persona)
+        rows.append({"slotId": slot_id, "profileId": _profile(persona), "actualMinutes": 60})
+
+    monkeypatch.setattr(
+        ssm,
+        "load_slot_or_not_found",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unexpected per-row slot GetItem")),
+    )
+    monkeypatch.setattr(
+        ssm,
+        "read_signup",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unexpected per-row signup GetItem")),
+    )
+    signup_queries = 0
+    real_event_signup_rows = ssm.event_signup_rows
+
+    def _counting_signup_rows(eid: str) -> list[dict[str, Any]]:
+        nonlocal signup_queries
+        signup_queries += 1
+        return real_event_signup_rows(eid)
+
+    slot_queries = 0
+    real_event_slot_rows = ssm.event_slot_rows
+
+    def _counting_slot_rows(eid: str) -> list[dict[str, Any]]:
+        nonlocal slot_queries
+        slot_queries += 1
+        return real_event_slot_rows(eid)
+
+    monkeypatch.setattr(ssm, "event_signup_rows", _counting_signup_rows)
+    monkeypatch.setattr(ssm, "event_slot_rows", _counting_slot_rows)
+
+    answer = _ok(_confirm("Avery", event_id=event_id, version=1, work=rows, key="work-batch-key"))
+    assert len(answer["work"]) == 3
+    assert answer["preview"]["totalConfirmedMinutes"] == 180
+    assert slot_queries == 1
+    # Once pre-commit (targets + preview), once inside _require_event_finalization_feasible,
+    # and once post-commit (answer + preview) — zero per-row GetItem calls.
+    assert signup_queries == 3
+
+
+def test_confirm_work_missing_slot_returns_not_found(world: Dict[str, Any]) -> None:
+    _seed_event(world["show_and_sells"], status=ssm.STATUS_REOPENED)
+    message = _refusal(
+        _confirm("Avery", work=[{"slotId": "missing-slot", "profileId": _profile("Devon"), "actualMinutes": 30}]),
+        "NOT_FOUND",
+    )
+    assert "Slot not found" in message
+
+
+def test_confirm_work_with_bare_profile_ids_totals_the_batch_in_preview(world: Dict[str, Any]) -> None:
+    from src.handlers import show_and_sell_slots as uo
+
+    _two_scouts(world)
+    event_row = ssm.load_show_and_sell_or_not_found(EVENT)
+    rows = uo._work_rows(
+        {
+            "work": [
+                {"slotId": "slot-1", "profileId": _profile("Devon").removeprefix("PROFILE#"), "actualMinutes": 75},
+                {"slotId": "slot-2", "profileId": _profile("Emery").removeprefix("PROFILE#"), "actualMinutes": 115},
+            ]
+        }
+    )
+    preview = uo._work_preview(event_row, rows, ssm.event_signup_rows(EVENT))
+    assert preview["totalConfirmedMinutes"] == 190
+    assert preview["confirmedWorkRows"] == 2
+    assert preview["confirmedParticipants"] == 2
+    answer = _ok(
+        _confirm(
+            "Avery",
+            work=[
+                {"slotId": "slot-1", "profileId": _profile("Devon").removeprefix("PROFILE#"), "actualMinutes": 75},
+                {"slotId": "slot-2", "profileId": _profile("Emery").removeprefix("PROFILE#"), "actualMinutes": 115},
+            ],
+            version=1,
+            key="work-bare-ids",
+        )
+    )
+    assert answer["preview"]["totalConfirmedMinutes"] == 190
+    assert answer["preview"]["confirmedWorkRows"] == 2
+    assert answer["preview"]["confirmedParticipants"] == 2

@@ -35,11 +35,14 @@ import { useCreateCampaignValidation } from '../hooks/useCreateCampaignValidatio
 import { buildManualCampaignFields, type CreateCampaignInput } from '../hooks/useCreateCampaignSubmit';
 import { dateToISO } from '../lib/date-utils';
 import { ensureProfileId } from '../lib/ids';
-import { abortContext, isRetryableReportError } from '../lib/reportLoader';
+import { drainTokenConnection, TokenPageLimitError } from '../lib/tokenConnection';
+import { isRetryableReportError, ReportLoadError } from '../lib/reportLoader';
+import { rosterStateLabel } from '../lib/sellerReport';
 import {
   createWriteIntent,
   joinableProfiles,
   newIdempotencyKey,
+  notifyScoutCampaignJoinsChanged,
   refreshQuery,
   scoutReportPath,
   scoutSignupsPath,
@@ -337,6 +340,7 @@ const JoinProfileCard: React.FC<{
     draft,
     validateDraft,
     joinCode,
+    unitCampaignJoinId: contextReadyUnitCampaignId(joinContext, contextError),
     onJoined,
     onProfileUsed,
   });
@@ -397,6 +401,10 @@ const JoinProfileCard: React.FC<{
 
 function contextReadyCatalogId(joinContext: JoinContext | null, contextError: unknown): string {
   return joinContext && !contextError ? joinContext.catalogId : '';
+}
+
+function contextReadyUnitCampaignId(joinContext: JoinContext | null, contextError: unknown): string {
+  return joinContext && !contextError ? joinContext.unitCampaignId : '';
 }
 
 function activeProfileForCampaigns(
@@ -478,23 +486,6 @@ interface ProfileCampaignsState extends ProfileCampaignsData {
   retry: () => void;
 }
 
-function campaignPageVariables(profileId: string, nextToken: string | null) {
-  return nextToken
-    ? { profileId, limit: CAMPAIGNS_PAGE_LIMIT, nextToken }
-    : { profileId, limit: CAMPAIGNS_PAGE_LIMIT };
-}
-
-function isInvalidNextToken(nextToken: unknown): boolean {
-  return nextToken !== null && (typeof nextToken !== 'string' || nextToken === '');
-}
-
-function validatedNextToken(connection: GqlListJoinCampaignsByProfileQuery['listCampaignsByProfile']): string | null {
-  if (!('nextToken' in connection)) throw new NonRetryableCampaignLoadError(LOAD_CAMPAIGNS_ERROR_MESSAGE);
-  const nextToken = connection.nextToken ?? null;
-  if (isInvalidNextToken(nextToken)) throw new NonRetryableCampaignLoadError(LOAD_CAMPAIGNS_ERROR_MESSAGE);
-  return nextToken;
-}
-
 function isNonEmptyString(value: unknown): boolean {
   return typeof value === 'string' && value.length > 0;
 }
@@ -508,35 +499,11 @@ function isValidCampaignItem(campaign: ScoutCampaign): boolean {
   );
 }
 
-function validatedCampaignPage(
-  connection: GqlListJoinCampaignsByProfileQuery['listCampaignsByProfile'] | undefined,
-): { campaigns: ScoutCampaign[]; nextToken: string | null } {
-  if (!connection || !Array.isArray(connection.campaigns)) {
-    throw new NonRetryableCampaignLoadError(LOAD_CAMPAIGNS_ERROR_MESSAGE);
-  }
-  if (!connection.campaigns.every(isValidCampaignItem)) {
-    throw new NonRetryableCampaignLoadError(LOAD_CAMPAIGNS_ERROR_MESSAGE);
-  }
-  return { campaigns: connection.campaigns, nextToken: validatedNextToken(connection) };
-}
-
-async function fetchProfileCampaignPage(
-  client: ReturnType<typeof useApolloClient>,
-  profileId: string,
-  nextToken: string | null,
-  signal: AbortSignal,
-): Promise<{ campaigns: ScoutCampaign[]; nextToken: string | null }> {
-  const { data, error } = await client.query<GqlListJoinCampaignsByProfileQuery>({
-    query: LIST_JOIN_CAMPAIGNS_BY_PROFILE,
-    variables: campaignPageVariables(profileId, nextToken),
-    fetchPolicy: 'no-cache',
-    context: abortContext(signal),
-  });
-  if (error) throw error;
-  return validatedCampaignPage(data?.listCampaignsByProfile);
-}
-
-function appendUniqueCampaigns(collected: ScoutCampaign[], seenIds: Set<string>, incoming: ScoutCampaign[]): void {
+function appendUniqueCampaigns(
+  collected: ScoutCampaign[],
+  seenIds: Set<string>,
+  incoming: readonly ScoutCampaign[],
+): void {
   for (const campaign of incoming) {
     if (seenIds.has(campaign.campaignId)) continue;
     seenIds.add(campaign.campaignId);
@@ -544,22 +511,24 @@ function appendUniqueCampaigns(collected: ScoutCampaign[], seenIds: Set<string>,
   }
 }
 
-function nextCampaignCursor(nextToken: string | null, seenCursors: Set<string>, pages: number): string | null {
-  if (!nextToken) return null;
-  if (seenCursors.has(nextToken)) {
-    throw new NonRetryableCampaignLoadError(STALLED_CURSOR_ERROR_MESSAGE);
-  }
-  if (pages >= MAX_CAMPAIGN_PAGES) {
-    throw new NonRetryableCampaignLoadError(PAGE_CAP_ERROR_MESSAGE);
-  }
-  seenCursors.add(nextToken);
-  return nextToken;
-}
-
 function sortCampaignsNewestFirst(campaigns: ScoutCampaign[]): ScoutCampaign[] {
   return [...campaigns].sort(
     (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.campaignId.localeCompare(b.campaignId),
   );
+}
+
+function mapCampaignLoadError(loadError: unknown): unknown {
+  if (loadError instanceof TokenPageLimitError) {
+    return new NonRetryableCampaignLoadError(PAGE_CAP_ERROR_MESSAGE);
+  }
+  if (loadError instanceof ReportLoadError) {
+    if (loadError.failure === 'stalled-cursor') {
+      return new NonRetryableCampaignLoadError(STALLED_CURSOR_ERROR_MESSAGE);
+    }
+    if (loadError.failure === 'aborted') return loadError;
+    return new NonRetryableCampaignLoadError(LOAD_CAMPAIGNS_ERROR_MESSAGE);
+  }
+  return loadError;
 }
 
 async function fetchAllProfileCampaigns(
@@ -569,16 +538,29 @@ async function fetchAllProfileCampaigns(
   signal: AbortSignal,
 ): Promise<void> {
   const seenIds = new Set<string>();
-  const seenCursors = new Set<string>();
-  let nextToken: string | null = null;
-  let totalPages = 0;
-
-  while (!signal.aborted) {
-    const page = await fetchProfileCampaignPage(client, profileId, nextToken, signal);
-    appendUniqueCampaigns(collected, seenIds, page.campaigns);
-    totalPages += 1;
-    nextToken = nextCampaignCursor(page.nextToken, seenCursors, totalPages);
-    if (!nextToken) return;
+  try {
+    await drainTokenConnection<ScoutCampaign>(
+      {
+        client,
+        query: LIST_JOIN_CAMPAIGNS_BY_PROFILE,
+        rootField: 'listCampaignsByProfile',
+        rowsField: 'campaigns',
+        variables: { profileId },
+        signal,
+      },
+      {
+        limit: CAMPAIGNS_PAGE_LIMIT,
+        maxPages: MAX_CAMPAIGN_PAGES,
+        onPage: (pageRows) => {
+          if (!pageRows.every(isValidCampaignItem)) {
+            throw new NonRetryableCampaignLoadError(LOAD_CAMPAIGNS_ERROR_MESSAGE);
+          }
+          appendUniqueCampaigns(collected, seenIds, pageRows);
+        },
+      },
+    );
+  } catch (loadError: unknown) {
+    throw mapCampaignLoadError(loadError);
   }
 }
 
@@ -1036,13 +1018,21 @@ function readMutationError(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
 }
 
-function buildCreateInput(profileId: string, draft: NewCampaignDraft, idempotencyKey: string): CreateCampaignInput {
+function buildCreateInput(
+  profileId: string,
+  draft: NewCampaignDraft,
+  idempotencyKey: string,
+  joinCode: string,
+  unitCampaignJoinId: string,
+): CreateCampaignInput {
   return {
     ...buildManualCampaignFields(draft),
     profileId,
     startDate: dateToISO(draft.startDate) || undefined,
     endDate: dateToISO(draft.endDate) || undefined,
     idempotencyKey,
+    unitCampaignJoinCode: joinCode,
+    unitCampaignJoinId,
   };
 }
 
@@ -1053,6 +1043,7 @@ function useCreateAndJoin({
   draft,
   validateDraft,
   joinCode,
+  unitCampaignJoinId,
   onJoined,
   onProfileUsed,
 }: {
@@ -1062,6 +1053,7 @@ function useCreateAndJoin({
   draft: NewCampaignDraft;
   validateDraft: () => string | null;
   joinCode: string;
+  unitCampaignJoinId: string;
   onJoined: (notice: JoinedNotice) => void;
   onProfileUsed: () => Promise<unknown>;
 }) {
@@ -1077,6 +1069,7 @@ function useCreateAndJoin({
   const joinKeysByBody = useRef(new Map<string, string>());
   const [joinCampaign, { loading: joining }] = useMutation<GqlJoinUnitCampaignMutation>(JOIN_UNIT_CAMPAIGN, {
     refetchQueries: ['ListScoutCampaignJoins'],
+    onCompleted: notifyScoutCampaignJoinsChanged,
   });
   const [createCampaign, { loading: creating }] = useMutation<{ createCampaign: { campaignId: string } }>(CREATE_CAMPAIGN);
 
@@ -1085,7 +1078,7 @@ function useCreateAndJoin({
   const createAndRemember = async (): Promise<string> => {
     const intent = createIntents.current.get(profileId) ?? createWriteIntent();
     createIntents.current.set(profileId, intent);
-    const body = buildCreateInput(profileId, draft, '');
+    const body = buildCreateInput(profileId, draft, '', joinCode, unitCampaignJoinId);
     const input = { ...body, idempotencyKey: intent.keyFor(body) };
     const campaignId = await createNewCampaign(createCampaign, input);
     intent.reset();
@@ -1289,7 +1282,7 @@ const JoinedNoticeLinks: React.FC<{ notice: JoinedNotice }> = ({ notice }) => {
 /** ACTIVE is the state a fresh join lands in; anything else is named as it is. */
 function joinedMessage(notice: JoinedNotice): string {
   if (notice.status === 'ACTIVE') return `Joined ${notice.campaignName}. Your Unit admin can now add you to events.`;
-  return `Your membership in ${notice.campaignName} is ${notice.status}.`;
+  return `Your membership in ${notice.campaignName} is ${rosterStateLabel(notice.status).toLowerCase()}.`;
 }
 
 function readMembership(result: { data?: GqlJoinUnitCampaignMutation | null }): {

@@ -458,7 +458,7 @@ def fulfill_line(
             "lineItemId": line_item_id,
             "quantity": quantity,
             "source": source,
-            "expectedFulfillmentVersion": version,
+            "fulfillmentVersion": {"expectedVersion": version},
             **_idem(key),
         },
     )
@@ -471,7 +471,7 @@ def reverse_fulfillment(order_id: str, fulfillment_id: str, *, version: int, cal
         mutation={
             "orderId": order_id,
             "fulfillmentId": fulfillment_id,
-            "expectedFulfillmentVersion": version,
+            "fulfillmentVersion": {"expectedVersion": version},
             **_idem(key),
         },
     )
@@ -516,7 +516,15 @@ def lane_inventory_rows(inventory_table: Any, unit_campaign_id: str) -> List[Dic
 
 def product_rows(inventory_table: Any, unit_campaign_id: str, product_id: str) -> List[Dict[str, Any]]:
     prefix = inv.product_scope_prefix(product_id)
-    return [row for row in lane_inventory_rows(inventory_table, unit_campaign_id) if str(row["sk"]).startswith(prefix)]
+    return [
+        row
+        for row in lane_inventory_rows(inventory_table, unit_campaign_id)
+        if str(row["sk"]).startswith(prefix)
+        or (
+            row.get(inv.ENTITY_TYPE_ATTRIBUTE) == inv.MOVEMENT_ENTITY_TYPE
+            and row.get(inv.PRODUCT_ID_ATTRIBUTE) == product_id
+        )
+    ]
 
 
 def _of_type(rows: Iterable[Dict[str, Any]], entity_type: str) -> List[Dict[str, Any]]:

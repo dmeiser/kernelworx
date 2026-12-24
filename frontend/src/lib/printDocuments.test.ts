@@ -173,7 +173,12 @@ describe('We Owe indicator, payment names, and the Other area (PRINT-01)', () =>
   });
 
   it('says the paper sheet is not a sale (PRINT-04)', () => {
-    expect(parse(salesSheet()).body.textContent).toContain('The paper sheet is not a sale by itself.');
+    const text = parse(salesSheet()).body.textContent ?? '';
+    expect(text).toContain('The paper sheet is not a sale by itself.');
+    expect(text).toContain('Entered by a Unit Admin');
+    expect(text).toContain('Unit Admin who took this sheet:');
+    expect(text).not.toContain('Entered by a Kernel');
+    expect(text).not.toContain('Kernel who took this sheet:');
   });
 });
 
@@ -278,6 +283,18 @@ describe('accessible layout', () => {
     const printed = await framesFor(() => printDocument(salesSheet()));
     expect(printed.frames[0].getAttribute('aria-hidden')).toBe('true');
     expect(printed.frames[0].getAttribute('title')).toBe('Print document');
+  });
+
+  it('sandboxes the print frame without allow-scripts or allow-forms', async () => {
+    const printed = await framesFor(() => printDocument(salesSheet()));
+    expect(printed.frames[0].getAttribute('sandbox')).toBe('allow-same-origin allow-modals');
+  });
+
+  it('sets a standalone CSP allowing only inline styles and data: images on event print sheets', () => {
+    for (const html of [salesSheet(), paymentSheet()]) {
+      const meta = parse(html).querySelector('head meta[http-equiv="Content-Security-Policy"]');
+      expect(meta?.getAttribute('content')).toBe("default-src 'none'; img-src data:; style-src 'unsafe-inline'");
+    }
   });
 });
 
@@ -501,6 +518,38 @@ describe('the payment/help sheet (PRINT-02)', () => {
     expect(document.body.textContent).toContain('No QR code for this method.');
   });
 
+  it.each([
+    'data:image/svg+xml;base64,PHN2Zy8+',
+    'data:text/html;base64,PGI+',
+    'data:image/gif;base64,R0lGODdh',
+    'data:image/png,AAAA',
+    'data:application/octet-stream;base64,AAAA',
+    'data:image/png;base64',
+    'data:',
+  ])('renders the no-QR note instead of a non-allowlisted data URL (%s)', (dataUrl) => {
+    const document = parse(
+      paymentSheet([{ paymentMethodId: 'pm-1', displayName: 'Bad code', qr: { dataUrl, altText: 'Bad QR' } }]),
+    );
+    expect(document.querySelector('img')).toBeNull();
+    expect(document.querySelectorAll('figure')).toHaveLength(0);
+    expect(document.querySelector('li')?.textContent).toContain('No QR code for this method.');
+  });
+
+  it.each([
+    'data:image/png;base64,AAAA',
+    'data:image/jpeg;base64,AAAA',
+    'data:image/webp;base64,AAAA',
+    'DATA:IMAGE/PNG;BASE64,AAAA',
+    'DATA:IMAGE/JPEG;BASE64,AAAA',
+    'DATA:IMAGE/WEBP;BASE64,AAAA',
+  ])('embeds an allowlisted base64 raster QR data URL (%s)', (dataUrl) => {
+    const document = parse(
+      paymentSheet([{ paymentMethodId: 'pm-1', displayName: 'Venmo', qr: { dataUrl, altText: 'Venmo QR' } }]),
+    );
+    expect(document.querySelector('figure img')?.getAttribute('src')).toBe(dataUrl);
+    expect(document.body.textContent).not.toContain('No QR code for this method.');
+  });
+
   it('lists each method, embeds the QR image that applies, and says where there is none', () => {
     const document = parse(
       buildPaymentHelpHtml(
@@ -530,14 +579,16 @@ describe('the payment/help sheet (PRINT-02)', () => {
   it('carries the Other/split explanation and the printed-time warning about stale codes', () => {
     const text = parse(buildPaymentHelpHtml(EVENT, METHODS, { generatedAt: GENERATED })).body.textContent ?? '';
     expect(text).toContain(SPLIT_PAYMENT_TOOLTIP);
-    expect(text).toContain('a Kernel records it under Other');
+    expect(text).toContain('a Unit Admin records it under Other');
+    expect(text).not.toContain('a Kernel records it under Other');
     expect(text).toContain('A code that no longer scans means the Unit changed it afterwards.');
     expect(text).toContain('2026-11-13T21:04:00.000Z');
   });
 
   it('still prints a way to pay when the Unit lists no methods', () => {
     const text = parse(buildPaymentHelpHtml(EVENT, [], { generatedAt: GENERATED })).body.textContent ?? '';
-    expect(text).toContain('This Unit has no payment methods listed.');
+    expect(text).toContain('This Unit has no payment methods listed. Pay by cash or check and ask a Unit Admin.');
+    expect(text).not.toContain('ask a Kernel');
   });
 });
 

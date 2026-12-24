@@ -79,7 +79,7 @@ describe('create_campaign_fn request', () => {
         assert.strictEqual(result.attributeValues.unitCampaignKey, 'Pack#42#Springfield#IL#Popcorn Sale#2025');
     });
 
-    it('coerces string unitNumber and positive float to integer', () => {
+    it('rejects string unitNumber', () => {
         const ctx = {
             args: {
                 input: {
@@ -93,9 +93,70 @@ describe('create_campaign_fn request', () => {
             stash: {},
         };
 
+        assert.throws(
+            () => request(ctx),
+            /INVALID_INPUT: unitNumber must be a positive integer/
+        );
+    });
+
+    it('rejects invalid unitType outside VALID_UNIT_TYPES', () => {
+        for (const unitType of ['Den', 'troop', ' Troop ', '']) {
+            const ctx = {
+                args: {
+                    input: {
+                        ...baseInput,
+                        unitType,
+                        unitNumber: 42,
+                        city: 'Springfield',
+                        state: 'IL',
+                    },
+                },
+                stash: {},
+            };
+
+            assert.throws(
+                () => request(ctx),
+                /INVALID_INPUT: unitType must be one of: Club, Crew, Pack, Post, Ship, Troop/
+            );
+        }
+    });
+
+    it('accepts Club unitType offered by the UI', () => {
+        const ctx = {
+            args: {
+                input: {
+                    ...baseInput,
+                    unitType: 'Club',
+                    unitNumber: 3,
+                    city: 'Springfield',
+                    state: 'IL',
+                },
+            },
+            stash: {},
+        };
+
         const result = request(ctx);
-        assert.strictEqual(result.attributeValues.unitNumber, 100);
-        assert.strictEqual(result.attributeValues.unitCampaignKey, 'Troop#100#Chicago#IL#Popcorn Sale#2025');
+        assert.strictEqual(result.attributeValues.unitType, 'Club');
+        assert.strictEqual(result.attributeValues.unitCampaignKey, 'Club#3#Springfield#IL#Popcorn Sale#2025');
+    });
+
+    it('rejects whitespace-only unit fields when unitType is missing', () => {
+        for (const extra of [{ city: '   ' }, { state: '   ' }, { unitNumber: '   ' }]) {
+            const ctx = {
+                args: {
+                    input: {
+                        ...baseInput,
+                        ...extra,
+                    },
+                },
+                stash: {},
+            };
+
+            assert.throws(
+                () => request(ctx),
+                /INVALID_INPUT: unitType is required when unit fields are present/
+            );
+        }
     });
 
     it('rejects unitNumber when unitType is provided but unitNumber is missing', () => {
@@ -133,7 +194,7 @@ describe('create_campaign_fn request', () => {
 
         assert.throws(
             () => request(ctx),
-            /INVALID_INPUT: unitNumber must be a valid integer/
+            /INVALID_INPUT: unitNumber must be a positive integer/
         );
     });
 
@@ -409,6 +470,68 @@ describe('create_campaign_fn request', () => {
         assert.strictEqual(result.attributeValues.endDate, '2026-11-01T00:00:00Z');
         assert.strictEqual(result.attributeValues.sharedCampaignCode, 'SHARED-123');
         assert.strictEqual(result.attributeValues.unitCampaignKey, 'Crew#77#Peoria#IL#Shared Fall Fundraiser#2026');
+    });
+
+    it('normalizes bare AWSDate values from shared campaign to AWSDateTime', () => {
+        const sharedCampaign = {
+            sharedCampaignCode: 'SHARED-DATE',
+            campaignName: 'Fall 2026',
+            campaignYear: 2026,
+            catalogId: 'CATALOG#shared-cat-1',
+            startDate: '2026-01-15',
+            endDate: '2026-02-20',
+        };
+
+        const ctx = {
+            args: {
+                input: {
+                    profileId: 'PROFILE#my-profile',
+                    sharedCampaignCode: 'SHARED-DATE',
+                },
+            },
+            stash: {
+                sharedCampaign,
+            },
+        };
+
+        const result = request(ctx);
+        assert.strictEqual(result.attributeValues.startDate, '2026-01-15T00:00:00.000Z');
+        assert.strictEqual(result.attributeValues.endDate, '2026-02-20T00:00:00.000Z');
+    });
+
+    it('normalizes a bare AWSDate input value to AWSDateTime', () => {
+        const ctx = {
+            args: {
+                input: {
+                    ...baseInput,
+                    startDate: '2026-01-15',
+                    endDate: '2026-01-15T12:00:00.000Z',
+                },
+            },
+            stash: {},
+        };
+
+        const result = request(ctx);
+        assert.strictEqual(result.attributeValues.startDate, '2026-01-15T00:00:00.000Z');
+        assert.strictEqual(result.attributeValues.endDate, '2026-01-15T12:00:00.000Z');
+    });
+
+    it('rejects non-string endDate when startDate is absent', () => {
+        const ctx = {
+            args: {
+                input: {
+                    ...baseInput,
+                    startDate: '',
+                    endDate: 12345,
+                },
+            },
+            stash: {},
+        };
+
+        assert.throws(
+            () => request(ctx),
+            /INVALID_INPUT: Invalid date format for startDate or endDate/
+        );
     });
 });
 

@@ -336,4 +336,35 @@ describe('outstanding value scales the snapshot to what is still owed (FUNC-8)',
       assembleWeOweReport(input({ obligations: [obligation({ originalQty: 3, valueCentsSnapshot: 1000 })] }), HEADER),
     ).toThrow(/must be whole cents/);
   });
+
+  it('formats status and closeReason for display while preserving machine row values', () => {
+    const report = assembleWeOweReport(
+      input({
+        obligations: [
+          obligation({ weOweId: 'owe-done', fulfilledQty: 5, closeReason: 'FULFILLED' }),
+          obligation({ weOweId: 'owe-open', fulfilledQty: 1, reservedQty: 1, closeReason: null }),
+        ],
+      }),
+      HEADER,
+    );
+    const statusFmt = WE_OWE_COLUMNS.find((column) => column.key === 'status')!.format!;
+    const closeFmt = WE_OWE_COLUMNS.find((column) => column.key === 'closeReason')!.format!;
+    expect([statusFmt('OPEN'), statusFmt('CLOSED'), statusFmt('OTHER'), statusFmt(null)]).toEqual([
+      'Open',
+      'Closed',
+      'OTHER',
+      '',
+    ]);
+    expect([closeFmt('FULFILLED'), closeFmt('CANCELLED'), closeFmt(''), closeFmt('OTHER'), closeFmt(null)]).toEqual([
+      'Fulfilled',
+      'Cancelled',
+      '',
+      'OTHER',
+      '',
+    ]);
+    expect(report.table.rows.map((row) => [row.status, row.closeReason])).toEqual([
+      ['CLOSED', 'FULFILLED'],
+      ['OPEN', ''],
+    ]);
+  });
 });

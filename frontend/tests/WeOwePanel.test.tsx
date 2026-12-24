@@ -227,6 +227,12 @@ describe('the obligation rows', () => {
     expect(screen.getByTestId('we-owe-closed-WEOWE#2')).toHaveTextContent('history');
     expect(screen.queryByTestId('we-owe-save-reservation-WEOWE#2')).not.toBeInTheDocument();
     expect(screen.queryByTestId('we-owe-fulfill-WEOWE#2')).not.toBeInTheDocument();
+
+    await userEvent.setup().hover(screen.getByTestId('we-owe-help-WEOWE#1'));
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent('Kernel stock may only reach what is reserved');
+    expect(tooltip).toHaveTextContent('Direct from Council');
+    expect(tooltip).not.toHaveTextContent(/KERNEL_STOCK|EXTERNAL_COUNCIL/);
   });
 
   it('says so when there is nothing, and asks the server for the filtered view', async () => {
@@ -480,7 +486,11 @@ describe('reservation', () => {
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         obligation,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     ]);
 
@@ -544,7 +554,7 @@ describe('fulfillment', () => {
     renderPanel([obligationFixture({ reservedQty: 3, uncoveredQty: 1, remainingQty: 4 })]);
 
     await screen.findByTestId('we-owe-card-WEOWE#1');
-    await chooseOption('we-owe-source-WEOWE#1', 'External Council (uncovered)', user);
+    await chooseOption('we-owe-source-WEOWE#1', 'Direct from Council (uncovered)', user);
     await typeInto('we-owe-fulfill-qty-WEOWE#1', '2', user);
 
     expect(screen.getByTestId('we-owe-error-WEOWE#1')).toHaveTextContent('Only 1 is uncovered');
@@ -569,7 +579,7 @@ describe('fulfillment', () => {
     ]);
 
     await screen.findByTestId('we-owe-card-WEOWE#1');
-    await chooseOption('we-owe-source-WEOWE#1', 'External Council (uncovered)', user);
+    await chooseOption('we-owe-source-WEOWE#1', 'Direct from Council (uncovered)', user);
     await typeInto('we-owe-fulfill-qty-WEOWE#1', '1', user);
     await user.click(screen.getByTestId('we-owe-fulfill-WEOWE#1'));
 
@@ -609,7 +619,11 @@ describe('fulfillment', () => {
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         obligation,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     ]);
 
@@ -678,7 +692,7 @@ describe('the source rule after review', () => {
     ]);
 
     await screen.findByTestId('we-owe-card-WEOWE#1');
-    expect(screen.getByTestId('we-owe-source-WEOWE#1')).toHaveTextContent('External Council (uncovered)');
+    expect(screen.getByTestId('we-owe-source-WEOWE#1')).toHaveTextContent('Direct from Council (uncovered)');
 
     await typeInto('we-owe-fulfill-qty-WEOWE#1', '1', user);
     expect(screen.queryByTestId('we-owe-error-WEOWE#1')).toBeNull();
@@ -879,7 +893,11 @@ describe('FUNC-15: unified connection refresh across writes and conflicts', () =
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         stale,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     );
 
@@ -908,7 +926,11 @@ describe('FUNC-15: unified connection refresh across writes and conflicts', () =
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         stale,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     );
 
@@ -919,5 +941,14 @@ describe('FUNC-15: unified connection refresh across writes and conflicts', () =
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     await waitFor(() => expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('fulfilled 1'));
     expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('remaining 3');
+  });
+
+  it('allows up to 7 digits (1,000,000) in reserve and fulfill quantity inputs', async () => {
+    renderPanel([obligationFixture({ weOweId: 'WEOWE#1', remainingQty: 1_000_000, uncoveredQty: 1_000_000 })]);
+
+    const reserveInput = await screen.findByTestId('we-owe-reserve-target-WEOWE#1');
+    const fulfillInput = screen.getByTestId('we-owe-fulfill-qty-WEOWE#1');
+    expect(reserveInput).toHaveAttribute('maxlength', '7');
+    expect(fulfillInput).toHaveAttribute('maxlength', '7');
   });
 });

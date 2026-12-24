@@ -34,7 +34,8 @@
 
 import { formatCurrency, formatPhoneNumber } from './api-utils';
 import { SHARED_CAMPAIGN_EXPORT_MANIFEST } from './sharedCampaignReportManifest';
-import { downloadBlob, sanitizeReportValue } from './reportExport';
+import { downloadBlob, quoteCsvCell, sanitizeReportValue, xlsxBlob, xlsxColumnWidths } from './reportExport';
+import { writeXlsxWorkbook } from './reportXlsx';
 import {
   assertReportDimensionsWithinBudget,
   measureReportDimensions,
@@ -171,11 +172,6 @@ function rowViewOf(order: SharedCampaignOrder, productNames: readonly string[]):
   };
 }
 
-/** Every cell is quoted, and an embedded quote is doubled — as the file always was. */
-function escapeCsvCell(value: string | number): string {
-  return `"${String(value).replace(/"/g, '""')}"`;
-}
-
 export function campaignOrderScreenBudget(table: CampaignOrderTable): ReportBudgetResult {
   const columns = table.screenHeader.length;
   return measureReportDimensions({
@@ -199,7 +195,7 @@ function assertCampaignOrderWithinBudget(
 
 export function campaignOrderTableCsvText(table: CampaignOrderTable): string {
   assertCampaignOrderWithinBudget(table, 'csv');
-  return [table.header, ...table.rows].map((row) => row.map(escapeCsvCell).join(',')).join('\n');
+  return [table.header, ...table.rows].map((row) => row.map(quoteCsvCell).join(',')).join('\n');
 }
 
 /** The CSV text of one campaign's orders, header row first. */
@@ -207,29 +203,10 @@ export function campaignOrderCsvText(orders: readonly SharedCampaignOrder[], cam
   return campaignOrderTableCsvText(campaignOrderTable(orders, campaignId));
 }
 
-/** Column widths the workbook has always used: the widest cell plus two, capped at 50. */
-function columnWidths(rows: readonly (readonly (string | number)[])[]): { wch: number }[] {
-  return rows[0].map((_value, index) => {
-    let maxLength = String(rows[0][index] ?? '').length;
-    for (let row = 1; row < rows.length; row += 1) {
-      maxLength = Math.max(maxLength, String(rows[row][index] ?? '').length);
-    }
-    return { wch: Math.min(maxLength + 2, 50) };
-  });
-}
-
 export async function campaignOrderTableWorkbookBytes(table: CampaignOrderTable): Promise<ArrayBuffer> {
   assertCampaignOrderWithinBudget(table, 'workbook');
-  // Imported only when a workbook is asked for, so the parser stays out of the
-  // bundle of every page that never exports.
-  const XLSX = await import('xlsx');
-  const workbook = XLSX.utils.book_new();
-  const sheet = XLSX.utils.aoa_to_sheet([table.header, ...table.rows]);
-  sheet['!cols'] = columnWidths([table.header, ...table.rows]);
-  XLSX.utils.book_append_sheet(workbook, sheet, table.sheetName);
-  // SheetJS answers `type: 'array'` with an ArrayBuffer, which is what a `Blob` part
-  // and the workbook reader both want.
-  return XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  const rows = [table.header, ...table.rows];
+  return await writeXlsxWorkbook([{ name: table.sheetName, rows, columnWidths: xlsxColumnWidths(rows) }]);
 }
 
 /** The workbook bytes for one campaign's orders, sheet `Orders`. */
@@ -249,8 +226,7 @@ export function downloadCampaignOrderCsv(orders: readonly SharedCampaignOrder[],
 
 export async function downloadCampaignOrderTableWorkbook(table: CampaignOrderTable): Promise<void> {
   const bytes = await campaignOrderTableWorkbookBytes(table);
-  const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  downloadBlob(blob, campaignOrderFileName(table.campaignId, 'xlsx'));
+  downloadBlob(xlsxBlob(bytes), campaignOrderFileName(table.campaignId, 'xlsx'));
 }
 
 /** Hand the workbook to the browser as a download. */

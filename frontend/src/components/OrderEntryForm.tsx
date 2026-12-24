@@ -41,6 +41,7 @@ import {
   type PaymentMethodOption,
 } from '../lib/orderEntry';
 import type { OrderFormState, LineItemInput } from '../hooks/useOrderForm';
+import { MAX_QUANTITY } from '../lib/inventory';
 
 export type { OrderEntryTestIds, PaymentMethodOption } from '../lib/orderEntry';
 
@@ -171,6 +172,21 @@ const CustomerInfoForm: React.FC<CustomerInfoFormProps> = ({ formState, loading,
   );
 };
 
+// A line that has already been fulfilled cannot drop below the fulfilled count
+// or be removed: the mutation server rejects both, so the form locks them here
+// rather than letting the caller walk into a refused update.
+function quantityFloor(item: LineItemInput): number {
+  return Math.max(1, item.fulfilledQuantity ?? 0);
+}
+
+function isLineFulfilled(item: LineItemInput): boolean {
+  return (item.fulfilledQuantity ?? 0) > 0;
+}
+
+function removeDisabled(loading: boolean, canRemove: boolean, item: LineItemInput): boolean {
+  return loading || !canRemove || isLineFulfilled(item);
+}
+
 interface LineItemRowProps {
   item: LineItemInput;
   index: number;
@@ -204,7 +220,9 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           fullWidth
           value={item.productId}
           onChange={(e) => onProductChange(e.target.value)}
-          disabled={loading}
+          // A fulfilled line may not change product (the mutation server rejects
+          // it), so lock the Select the same way the remove button is locked.
+          disabled={loading || isLineFulfilled(item)}
           size="small"
           data-testid={testIds.lineProduct(index)}
         >
@@ -223,7 +241,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           disabled={loading}
           size="small"
           sx={{ width: 80 }}
-          inputProps={{ min: 1, max: 99999, step: 1 }}
+          inputProps={{ min: quantityFloor(item), max: MAX_QUANTITY, step: 1 }}
           data-testid={testIds.lineQuantity(index)}
         />
       </TableCell>
@@ -233,7 +251,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
         <IconButton
           size="small"
           onClick={onRemove}
-          disabled={loading || !canRemove}
+          disabled={removeDisabled(loading, canRemove, item)}
           color="error"
           aria-label="Remove product"
           type="button"

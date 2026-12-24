@@ -1,5 +1,6 @@
 import { useState, useCallback, type Dispatch, type SetStateAction } from 'react';
 import type { GqlAddress } from '../types';
+import { MAX_QUANTITY } from '../lib/inventory';
 
 export interface LineItemInput {
   productId: string;
@@ -36,7 +37,7 @@ function parseStrictQuantity(value: string): number {
   const trimmed = value.trim();
   if (!/^\d+$/.test(trimmed)) return 0;
   const parsed = Number(trimmed);
-  return parsed >= 1 && parsed <= 99999 ? parsed : 0;
+  return parsed >= 1 && parsed <= MAX_QUANTITY ? parsed : 0;
 }
 
 function updateLineItemInArray(
@@ -48,19 +49,30 @@ function updateLineItemInArray(
 ): LineItemInput[] {
   const newItems = [...items];
   const updatedItem = { ...newItems[index] };
-  if (field === 'quantity') {
-    if (preserveRawQuantity) {
-      updatedItem.rawQuantity = value;
-      updatedItem.quantity = parseStrictQuantity(value);
-    } else {
-      const parsed = parseInt(value, 10) || 1;
-      updatedItem.quantity = Math.min(Math.max(1, parsed), 99999);
-    }
-  } else {
+  // Extracted into a helper to keep this function's eslint complexity <= 5.
+  const quantityUpdate = field === 'quantity' ? updateQuantity : () => {};
+  quantityUpdate(updatedItem, value, preserveRawQuantity);
+  if (field !== 'quantity') {
     updatedItem[field] = value;
   }
   newItems[index] = updatedItem;
   return newItems;
+}
+
+function updateQuantity(
+  updatedItem: LineItemInput,
+  value: string,
+  preserveRawQuantity: boolean,
+): void {
+  if (preserveRawQuantity) {
+    updatedItem.rawQuantity = value;
+    updatedItem.quantity = parseStrictQuantity(value);
+    return;
+  }
+  // Preserve the in-progress typed input; the fulfilled floor and the mutation
+  // ceiling (MAX_QUANTITY) are enforced at validation, not rewritten per keystroke.
+  const parsed = parseInt(value, 10) || 1;
+  updatedItem.quantity = parsed;
 }
 
 function loadCustomerInfo(

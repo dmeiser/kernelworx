@@ -16,7 +16,7 @@ import {
   type ReportRowData,
   type ReportTotal,
 } from './reportModel';
-import { downloadBlob, sanitizeReportValue } from './reportExport';
+import { downloadBlob, sanitizeReportValue, xlsxBlob, xlsxColumnWidths } from './reportExport';
 
 const MAX_SHEET_NAME = 31;
 
@@ -24,7 +24,13 @@ const SHEET_NAME_UNSAFE_RE = /[:\\/?*[\]]+/g;
 
 const FALLBACK_SHEET_NAME = 'Report';
 
-const MAX_COLUMN_WIDTH = 50;
+const MIN_COLUMN_WIDTH = 8;
+
+export interface XlsxSheetInput {
+  name: string;
+  rows: readonly (readonly (string | number)[])[];
+  columnWidths?: { wch: number }[];
+}
 
 export class ReportWorkbookError extends Error {
   readonly stage: 'import' | 'write' | 'oversize';
@@ -142,21 +148,35 @@ export function xlsxFileName(header: ReportHeader): string {
 }
 
 export function sheetColumnWidths(rows: SheetRow[]): { wch: number }[] {
-  if (rows.length === 0) return [];
-  const width = rows.reduce((widest, row) => Math.max(widest, row.length), 0);
-  const widths: { wch: number }[] = Array.from({ length: width }, () => ({ wch: 8 }));
-  for (const row of rows) {
-    for (let index = 0; index < width; index += 1) {
-      const text = String(row[index] ?? '');
-      widths[index].wch = Math.min(Math.max(widths[index].wch, text.length + 2), MAX_COLUMN_WIDTH);
-    }
+  return xlsxColumnWidths(rows, MIN_COLUMN_WIDTH);
+}
+
+export async function loadXlsxLibrary(): Promise<typeof import('xlsx')> {
+  return await import('xlsx');
+}
+
+export function buildXlsxArrayBuffer(
+  XLSX: typeof import('xlsx'),
+  sheets: readonly XlsxSheetInput[],
+): ArrayBuffer {
+  const book = XLSX.utils.book_new();
+  for (const { name, rows, columnWidths } of sheets) {
+    const sheet = XLSX.utils.aoa_to_sheet(rows.map((row) => [...row]));
+    if (columnWidths !== undefined) sheet['!cols'] = columnWidths;
+    XLSX.utils.book_append_sheet(book, sheet, name);
   }
-  return widths;
+  const bytes = XLSX.write(book, { bookType: 'xlsx', type: 'array' });
+  return new Uint8Array(bytes).buffer;
+}
+
+export async function writeXlsxWorkbook(sheets: readonly XlsxSheetInput[]): Promise<ArrayBuffer> {
+  const XLSX = await loadXlsxLibrary();
+  return buildXlsxArrayBuffer(XLSX, sheets);
 }
 
 async function loadWorkbookLibrary(): Promise<typeof import('xlsx')> {
   try {
-    return await import('xlsx');
+    return await loadXlsxLibrary();
   } catch (error) {
     throw new ReportWorkbookError('import', `The spreadsheet library could not be loaded: ${errorMessage(error)}`);
   }
@@ -202,16 +222,12 @@ export async function buildWorkbookBytes(subject: ReportEnvelope | ReportDataset
   const XLSX = await loadWorkbookLibrary();
   const tables = datasetTables(subject);
   const names = sheetNamesFor(subject.header, tables);
-  const book = XLSX.utils.book_new();
   try {
-    tables.forEach((section, index) => {
+    const sheets = tables.map((section, index) => {
       const rows = sectionSheetRows(subject.header, section);
-      const sheet = XLSX.utils.aoa_to_sheet(rows.map((row) => [...row]));
-      sheet['!cols'] = sheetColumnWidths(rows);
-      XLSX.utils.book_append_sheet(book, sheet, names[index]);
+      return { name: names[index], rows, columnWidths: sheetColumnWidths(rows) };
     });
-    const bytes = XLSX.write(book, { bookType: 'xlsx', type: 'array' });
-    return new Uint8Array(bytes).buffer;
+    return buildXlsxArrayBuffer(XLSX, sheets);
   } catch (error) {
     throw new ReportWorkbookError('write', `The workbook could not be written: ${errorMessage(error)}`);
   }
@@ -222,8 +238,5 @@ export async function downloadXlsx(
   fileName = xlsxFileName(report.header),
 ): Promise<void> {
   const bytes = await buildWorkbookBytes(report);
-  downloadBlob(
-    new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
-    fileName,
-  );
+  downloadBlob(xlsxBlob(bytes), fileName);
 }

@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
+  CURRENT_SUMMARY_COLUMNS,
+  HISTORICAL_SUMMARY_COLUMNS,
+  SALE_COLUMNS,
+  SHARE_COLUMNS,
   assembleCurrentShowAndSellReport,
   assembleHistoricalShowAndSellReport,
   confirmedMinutesByScout,
@@ -619,6 +623,20 @@ describe('reopen and re-finalization (§7.2.4, SPLIT-07, REOPEN-03)', () => {
     expect(printHtml).toContain('p-caramel');
   });
 
+  it('embeds a standalone CSP in report print HTML allowing only inline styles and data: images', () => {
+    const report = adjustedHistoricalReport();
+    const dataset = reportDataset(report);
+    const printHtml = reportPrintHtml(
+      'Show & Sell',
+      { header: report.header, table: report.allocations },
+      dataset.tables,
+    );
+    const doc = new DOMParser().parseFromString(printHtml, 'text/html');
+    expect(doc.querySelector('head meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content')).toBe(
+      "default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+    );
+  });
+
   it('orders a version of the return lines by product and totals the reconciliation', () => {
     const twoReturns = [
       {
@@ -900,5 +918,41 @@ describe('row scope, voids, and what the participation table totals (review roun
     expect(() =>
       assembleHistoricalShowAndSellReport({ ...base, finalization: finalization({ showAndSellId: 'ev-9' }) }, HEADER),
     ).toThrow(/Finalization fin-1 belongs to Show & Sell event ev-9, not ev-1/);
+  });
+});
+
+function columnFormat(columns: readonly { key: string; format?: (value: string | number | boolean | null) => string }[], key: string) {
+  const format = columns.find((column) => column.key === key)?.format;
+  if (!format) throw new Error(`missing formatter for ${key}`);
+  return format;
+}
+
+describe('display labels on Show & Sell report columns', () => {
+  it('formats event, split, sale, and credit states while leaving null/empty blank', () => {
+    const saleFmt = columnFormat(SALE_COLUMNS, 'status');
+    const shareFmt = columnFormat(SHARE_COLUMNS, 'status');
+    const eventFmt = columnFormat(CURRENT_SUMMARY_COLUMNS, 'status');
+    const splitFmt = columnFormat(CURRENT_SUMMARY_COLUMNS, 'splitMethod');
+    const currentStateFmt = columnFormat(CURRENT_SUMMARY_COLUMNS, 'state');
+    const historicalStateFmt = columnFormat(HISTORICAL_SUMMARY_COLUMNS, 'state');
+
+    expect([saleFmt('ACTIVE'), saleFmt('VOIDED'), saleFmt(null), saleFmt('')]).toEqual(['Active', 'Voided', '', '']);
+    expect([shareFmt('PENDING'), shareFmt('APPROVED'), shareFmt('SUSPENDED'), shareFmt(null)]).toEqual([
+      'Pending',
+      'Approved',
+      'Suspended',
+      '',
+    ]);
+    expect([eventFmt('ACTIVE'), eventFmt('FINALIZED'), eventFmt(null)]).toEqual(['Running', 'Finalized', '']);
+    expect([splitFmt('EQUAL'), splitFmt('TIME_WORKED'), splitFmt('')]).toEqual([
+      'Split equally',
+      'Split by worked time',
+      '',
+    ]);
+    expect([currentStateFmt('PENDING'), historicalStateFmt('APPROVED'), historicalStateFmt(null)]).toEqual([
+      'Pending',
+      'Approved',
+      '',
+    ]);
   });
 });

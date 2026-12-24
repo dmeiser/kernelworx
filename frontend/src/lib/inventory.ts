@@ -1,7 +1,6 @@
 import type { ApolloClient } from '@apollo/client';
 import { GET_INVENTORY_POSITIONS, LIST_UNIT_SCOUT_CAMPAIGN_ORDERS } from './graphql';
-import { claimNextCursor } from './paginationCursor';
-import { graphQLErrorCode, nonStaleConflictCopy } from './units';
+import { describeWriteFailure, drainConnection } from './units';
 import type {
   GqlDateRangeFilter,
   GqlGetInventoryPositionsQuery,
@@ -17,7 +16,7 @@ export const MAX_QUANTITY = 1_000_000;
 
 export const MAX_MOVEMENT_RANGE_DAYS = 366;
 
-export const INVENTORY_PAGE_SIZE = 50;
+export const INVENTORY_PAGE_SIZE = 100;
 
 interface QuantityRules {
   signed?: boolean;
@@ -132,16 +131,10 @@ const INVENTORY_FAILURE_COPY: Record<string, string> = {
   NOT_FOUND: 'This campaign, product, or record is not one you can reach.',
 };
 
-export function describeInventoryFailure(error: unknown, fallback: string): string {
-  const conflictCopy = nonStaleConflictCopy(error);
-  if (conflictCopy) return conflictCopy;
-  const coded = INVENTORY_FAILURE_COPY[graphQLErrorCode(error) ?? ''];
-  if (coded) return coded;
-  return serverMessageOf(error) || fallback;
-}
+const INVENTORY_MESSAGE_CODES: ReadonlyArray<string> = ['CONFLICT'];
 
-function serverMessageOf(error: unknown): string {
-  return String((error as { message?: string } | undefined)?.message ?? '');
+export function describeInventoryFailure(error: unknown, fallback: string): string {
+  return describeWriteFailure(error, fallback, INVENTORY_FAILURE_COPY, INVENTORY_MESSAGE_CODES);
 }
 
 export const STOCK_ONLY_NOTE =
@@ -254,46 +247,6 @@ export function fulfillmentStockNote(record: Pick<GqlOrderFulfillment, 'source'>
 
 const MAX_PAGES_PER_WALK = 50;
 
-function nextConnectionCursor(
-  connection: { pageInfo?: { endCursor?: string | null; hasNextPage?: boolean } | null },
-  readCursor: string | null,
-  seenCursors: Set<string>,
-  label: string,
-): string | null {
-  const info = connection.pageInfo;
-  if (!info || !info.hasNextPage) return null;
-  const result = claimNextCursor(info.endCursor, readCursor, seenCursors);
-  if (!result.ok) {
-    throw new Error(
-      result.reason === 'no-cursor'
-        ? `${label} reports a next page with no cursor`
-        : `${label} cursor did not advance`,
-    );
-  }
-  return result.cursor;
-}
-
-interface PageLike<T> {
-  items?: readonly T[] | null;
-  pageInfo?: { endCursor?: string | null; hasNextPage?: boolean } | null;
-}
-
-async function drainEveryPage<T>(
-  readPage: (cursor: string | null) => Promise<PageLike<T>>,
-  label: string,
-): Promise<T[]> {
-  const items: T[] = [];
-  const seenCursors = new Set<string>();
-  let cursor: string | null = null;
-  for (let pages = 0; pages < MAX_PAGES_PER_WALK; pages += 1) {
-    const page = await readPage(cursor);
-    items.push(...(page.items ?? []));
-    cursor = nextConnectionCursor(page, cursor, seenCursors, label);
-    if (!cursor) return items;
-  }
-  throw new Error(`${label} did not finish within the page limit`);
-}
-
 export const MAX_POSITION_PRODUCT_IDS = 15;
 
 export function positionProductChunks(productIds: readonly string[]): string[][] {
@@ -308,24 +261,6 @@ type PositionConnection = NonNullable<GqlGetInventoryPositionsQuery['inventoryPo
 
 export type InventoryPositionRow = PositionConnection['items'][number];
 
-async function readPositionPage(
-  client: ApolloClient,
-  unitCampaignId: string,
-  productIds: readonly string[],
-  limit: number,
-  cursor: string | null,
-): Promise<PositionConnection> {
-  const { data, error } = await client.query<GqlGetInventoryPositionsQuery>({
-    query: GET_INVENTORY_POSITIONS,
-    variables: { unitCampaignId, productIds, page: cursor ? { limit, cursor } : { limit } },
-    fetchPolicy: 'network-only',
-  });
-  if (error) throw error;
-  const connection = data?.inventoryPositions;
-  if (!connection) throw new Error('the position board answered no payload');
-  return connection;
-}
-
 export async function fetchInventoryPositions(
   client: ApolloClient,
   unitCampaignId: string,
@@ -334,8 +269,18 @@ export async function fetchInventoryPositions(
 ): Promise<InventoryPositionRow[]> {
   const positions: InventoryPositionRow[] = [];
   for (const chunk of positionProductChunks(productIds)) {
-    const readChunk = (cursor: string | null) => readPositionPage(client, unitCampaignId, chunk, limit, cursor);
-    positions.push(...(await drainEveryPage(readChunk, 'the position board')));
+    const rows = await drainConnection<InventoryPositionRow>(
+      client,
+      {
+        query: GET_INVENTORY_POSITIONS,
+        field: 'inventoryPositions',
+        limit,
+        variables: { unitCampaignId, productIds: chunk },
+        maxPages: MAX_PAGES_PER_WALK,
+      },
+      null,
+    );
+    positions.push(...rows);
   }
   return positions;
 }
@@ -344,32 +289,23 @@ type OrderConnection = NonNullable<GqlListUnitScoutCampaignOrdersQuery['unitScou
 
 export type UnitOrderRow = OrderConnection['items'][number];
 
-async function readOrderPage(
-  client: ApolloClient,
-  unitCampaignId: string,
-  campaignId: string,
-  limit: number,
-  cursor: string | null,
-): Promise<OrderConnection> {
-  const { data, error } = await client.query<GqlListUnitScoutCampaignOrdersQuery>({
-    query: LIST_UNIT_SCOUT_CAMPAIGN_ORDERS,
-    variables: { unitCampaignId, campaignId, page: cursor ? { limit, cursor } : { limit } },
-    fetchPolicy: 'network-only',
-  });
-  if (error) throw error;
-  const connection = data?.unitScoutCampaignOrders;
-  if (!connection) throw new Error('the Order list answered no payload');
-  return connection;
-}
-
 export async function fetchUnitScoutCampaignOrders(
   client: ApolloClient,
   unitCampaignId: string,
   campaignId: string,
   limit: number = INVENTORY_PAGE_SIZE,
 ): Promise<UnitOrderRow[]> {
-  const readPage = (cursor: string | null) => readOrderPage(client, unitCampaignId, campaignId, limit, cursor);
-  return drainEveryPage(readPage, 'the Order list');
+  return drainConnection<UnitOrderRow>(
+    client,
+    {
+      query: LIST_UNIT_SCOUT_CAMPAIGN_ORDERS,
+      field: 'unitScoutCampaignOrders',
+      limit,
+      variables: { unitCampaignId, campaignId },
+      maxPages: MAX_PAGES_PER_WALK,
+    },
+    null,
+  );
 }
 
 const ADMIN_ONLY_FULFILLMENT_FIELDS = [

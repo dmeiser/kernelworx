@@ -32,6 +32,18 @@ describe('buildErrorInfo', () => {
         );
     });
 
+    it('forwards only subcode for stale-version conflict subcodes', () => {
+        for (const subcode of ['VERSION_MISMATCH', 'STALE_SALE_REVISION', 'WE_OWE_VERSION_STALE']) {
+            assert.deepStrictEqual(
+                buildErrorInfo({
+                    errorCode: 'CONFLICT',
+                    details: { subcode, expectedVersion: 1, currentVersion: 2 },
+                }),
+                { errorCode: 'CONFLICT', details: { subcode } },
+            );
+        }
+    });
+
     it('drops unauthorized subcodes and non-object details', () => {
         for (const details of [{ subcode: 'INTERNAL_REASON' }, { userId: 'u1' }, 'raw-string', { subcode: 123 }, null]) {
             assert.deepStrictEqual(buildErrorInfo({ errorCode: 'CONFLICT', details }), { errorCode: 'CONFLICT' });

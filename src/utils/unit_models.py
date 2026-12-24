@@ -4,14 +4,14 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from string import ascii_uppercase, digits
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, Iterable, List, Optional, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from boto3.dynamodb.conditions import Key
 
-from .dynamodb import tables
+from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
-from .pagination import query_all_items
+from .pagination import query_all_items, query_keyset_page
 from .validation import validate_unit_number
 
 UNIT_PK_PREFIX = "UNIT"
@@ -55,7 +55,7 @@ def unit_metadata_key(unit_id: str) -> Dict[str, str]:
 
 
 def grant_sk(account_id: str) -> str:
-    return f"{GRANT_SK_PREFIX}#{account_id}"
+    return f"{GRANT_SK_PREFIX}#{account_id.removeprefix('ACCOUNT#')}"
 
 
 def grant_key(unit_id: str, account_id: str) -> Dict[str, str]:
@@ -74,16 +74,16 @@ def invite_slot_key(unit_id: str, slot_index: int) -> Dict[str, str]:
     return {"pk": unit_pk(unit_id), "sk": invite_slot_sk(slot_index)}
 
 
-def _invalid(field: str, rule: str) -> AppError:
+def invalid_input(field: str, rule: str) -> AppError:
     return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
 
 
 def normalize_required_text(value: Any, field: str, max_length: int = MAX_NAME_LENGTH) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise _invalid(field, "is required")
+        raise invalid_input(field, "is required")
     text = value.strip()
     if len(text) > max_length:
-        raise _invalid(field, f"must be at most {max_length} characters")
+        raise invalid_input(field, f"must be at most {max_length} characters")
     return text
 
 
@@ -91,12 +91,19 @@ def normalize_optional_text(value: Any, field: str, max_length: int = MAX_NAME_L
     if value is None:
         return None
     if not isinstance(value, str):
-        raise _invalid(field, "must be a string")
+        raise invalid_input(field, "must be a string")
     text = value.strip()
     if not text:
         return None
     if len(text) > max_length:
-        raise _invalid(field, f"must be at most {max_length} characters")
+        raise invalid_input(field, f"must be at most {max_length} characters")
+    return text
+
+
+def normalize_key_id(value: Any, field: str, max_length: int = MAX_ID_LENGTH) -> str:
+    text = normalize_required_text(value, field, max_length)
+    if "#" in text and (text.startswith("#") or text.endswith("#") or "##" in text):
+        raise invalid_input(field, "must not contain an empty # segment")
     return text
 
 
@@ -109,21 +116,21 @@ def normalize_timezone(value: Any) -> str:
     try:
         ZoneInfo(text)
     except ValueError, ZoneInfoNotFoundError:
-        raise _invalid("timezone", "must be an IANA timezone name such as America/Denver") from None
+        raise invalid_input("timezone", "must be an IANA timezone name such as America/Denver") from None
     return text
 
 
 def _require_positive_counter(value: Any, field: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-        raise _invalid(field, "must be at least 1")
+        raise invalid_input(field, "must be at least 1")
     return value
 
 
-def normalize_enum(value: Any, field: str, allowed: frozenset[str], default: str) -> str:
-    if value is None:
+def normalize_enum(value: Any, field: str, allowed: frozenset[str], default: Optional[str] = None) -> str:
+    if value is None and default is not None:
         return default
     if not isinstance(value, str) or value not in allowed:
-        raise _invalid(field, f"must be one of {', '.join(sorted(allowed))}")
+        raise invalid_input(field, f"must be one of {', '.join(sorted(allowed))}")
     return value
 
 
@@ -206,7 +213,9 @@ def build_unit_item(
 
 def build_grant_item(*, unit_id: Any, account_id: Any, created_by_account_id: Any, now_iso: Any) -> Dict[str, Any]:
     identity = normalize_required_text(unit_id, "unitId", MAX_ID_LENGTH)
-    holder = normalize_required_text(account_id, "accountId", MAX_ID_LENGTH)
+    holder = normalize_required_text(account_id, "accountId", MAX_ID_LENGTH).removeprefix("ACCOUNT#").strip()
+    if not holder:
+        raise invalid_input("accountId", "is required")
     return {
         "pk": unit_pk(identity),
         "sk": grant_sk(holder),
@@ -220,7 +229,7 @@ def build_grant_item(*, unit_id: Any, account_id: Any, created_by_account_id: An
 
 def _validate_invite_slot_index(slot_index: int) -> int:
     if isinstance(slot_index, bool) or not isinstance(slot_index, int) or not 0 <= slot_index < MAX_ACTIVE_UNIT_INVITES:
-        raise _invalid("slotIndex", f"must be between 0 and {MAX_ACTIVE_UNIT_INVITES - 1}")
+        raise invalid_input("slotIndex", f"must be between 0 and {MAX_ACTIVE_UNIT_INVITES - 1}")
     return slot_index
 
 
@@ -234,7 +243,7 @@ def build_invite_item(
     slot_index: Optional[int] = None,
 ) -> Dict[str, Any]:
     if not is_valid_invite_code(invite_code):
-        raise _invalid("inviteCode", f"must be {INVITE_CODE_LENGTH} characters from the invite alphabet")
+        raise invalid_input("inviteCode", f"must be {INVITE_CODE_LENGTH} characters from the invite alphabet")
     identity = normalize_required_text(unit_id, "unitId", MAX_ID_LENGTH)
     expires_at = created_at + timedelta(days=ttl_days)
     item: Dict[str, Any] = {
@@ -272,6 +281,17 @@ def read_unit(unit_id: str) -> Optional[Dict[str, Any]]:
     response = tables.units.get_item(Key=unit_metadata_key(unit_id), ConsistentRead=True)
     item = response.get("Item")
     return cast(Optional[Dict[str, Any]], item) if isinstance(item, dict) else None
+
+
+def read_units(unit_ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    keys = [unit_metadata_key(unit_id) for unit_id in dict.fromkeys(unit_ids)]
+    units: Dict[str, Dict[str, Any]] = {}
+
+    def _remember_unit(item: Dict[str, Any]) -> None:
+        units[str(item["unitId"])] = item
+
+    batch_get_chunked(tables.units.table_name, keys, _remember_unit, consistent_read=True)
+    return units
 
 
 def load_unit_or_not_found(unit_id: str) -> Dict[str, Any]:
@@ -353,3 +373,37 @@ def list_active_invites(unit_id: str, *, now: Optional[datetime] = None) -> List
         },
     )
     return [item for item in items if invite_is_active(item, now=now)]
+
+
+def list_active_invites_page(
+    unit_id: str,
+    *,
+    limit: int,
+    start_created_at: Optional[str] = None,
+    start_pk: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    start_key: Optional[Dict[str, str]] = None
+    if start_created_at is not None and start_pk is not None:
+        if not start_pk.startswith(f"{INVITE_PK_PREFIX}#"):
+            raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+        start_key = {
+            "unitId": unit_id,
+            "createdAt": start_created_at,
+            "pk": start_pk,
+            "sk": unit_pk(unit_id),
+        }
+    return query_keyset_page(
+        tables.units,
+        {
+            "IndexName": "unitId-createdAt-index",
+            "KeyConditionExpression": "unitId = :unit_id",
+            "FilterExpression": "begins_with(#pk, :invite_prefix)",
+            "ExpressionAttributeNames": {"#pk": "pk"},
+            "ExpressionAttributeValues": {":unit_id": unit_id, ":invite_prefix": INVITE_PK_PREFIX},
+            "ScanIndexForward": False,
+        },
+        limit=limit,
+        start_key=start_key,
+        row_filter=lambda item: invite_is_active(item, now=now),
+    )

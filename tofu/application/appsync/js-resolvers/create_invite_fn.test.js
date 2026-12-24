@@ -52,7 +52,7 @@ describe('create_invite_fn request', () => {
         assert.strictEqual(ctx.stash.inviteCode, result.attributeValues.inviteCode);
         assert.strictEqual(ctx.stash.profileId, 'PROFILE#p1');
         assert.deepStrictEqual(ctx.stash.permissions, ['READ']);
-        assert.strictEqual(ctx.stash.expiresAtISO, '2024-01-08T00:00:00.000Z');
+        assert.strictEqual(ctx.stash.expiresAtISO, '2024-01-08T00:00:00Z');
     });
 
     it('normalizes an unprefixed profileId to PROFILE# (regression #699)', () => {

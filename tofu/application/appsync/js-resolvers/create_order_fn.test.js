@@ -83,6 +83,23 @@ describe('create_order_fn request', () => {
     );
   });
 
+  it('rejects lineItems exceeding MAX_ORDER_LINE_ITEMS before building a write plan', () => {
+    const tooMany = Array.from({ length: 101 }, () => ({ productId: 'PROD#1', quantity: 1 }));
+    const ctx = {
+      ...baseCtx,
+      args: {
+        input: {
+          ...baseCtx.args.input,
+          lineItems: tooMany,
+        },
+      },
+    };
+    assert.throws(
+      () => request(ctx),
+      /INVALID_INPUT: Order must have at most 100 line items/
+    );
+  });
+
   it('rejects quantity less than 1', () => {
     const ctx = {
       ...baseCtx,
@@ -185,6 +202,14 @@ describe('create_order_fn request', () => {
     assert.strictEqual(Object.hasOwn(order, 'unitId'), false);
     assert.strictEqual(Object.hasOwn(order, 'unitCampaignId'), false);
     assert.strictEqual(Object.hasOwn(order, 'orderSortKey'), false);
+  });
+
+  it('stamps createdByAccountId when claims.sub is present and omits it when absent (WORK-772)', () => {
+    const withCaller = request({ ...baseCtx, identity: { claims: { sub: 'acct-123' } } });
+    assert.strictEqual(withCaller.transactItems[0].attributeValues.createdByAccountId, 'acct-123');
+
+    const withoutCaller = request(baseCtx);
+    assert.strictEqual(Object.hasOwn(withoutCaller.transactItems[0].attributeValues, 'createdByAccountId'), false);
   });
 
   it('pins the campaign against deletion in the same transaction as the order PutItem', () => {
@@ -303,6 +328,20 @@ describe('create_order_fn response', () => {
       /DynamoDB: Failed/
     );
   });
+
+  it('maps a retryable TransactionConflict cancellation to RESOURCE_BUSY instead of a business refusal (FUNC-6)', () => {
+    assert.throws(
+      () => response({ error: { type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled, reasons [None, TransactionConflict]' } }),
+      /RESOURCE_BUSY: Order temporarily unavailable/
+    );
+  });
+
+  it('maps a retryable throttling cancellation to RESOURCE_BUSY instead of CONFLICT (FUNC-6)', () => {
+    assert.throws(
+      () => response({ error: { type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled, reasons [None, ThrottlingError]' } }),
+      /RESOURCE_BUSY: Order temporarily unavailable/
+    );
+  });
 });
 
 describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
@@ -380,7 +419,7 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
 
     it('requires a key, because this is the one order mode that moves stock', () => {
         const ctx = saleCtx({ input: { idempotencyKey: null }, custodyRows: [{ productId: 'PROD#1', withScoutQty: 9, version: 1 }] });
-        assert.throws(() => request(ctx), /INVALID_INPUT: idempotencyKey is required when fulfillmentMode = CONSUME_SCOUT_CUSTODY/);
+        assert.throws(() => request(ctx), /INVALID_INPUT: A request key is required when consuming stock with the Scout/);
     });
 
     it('refuses a custody sale with no session, because the marker is keyed by the caller', () => {
@@ -428,10 +467,13 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         });
         assert.strictEqual(movements.length, 1);
         const movement = movements[0].attributeValues;
-        assert.strictEqual(movement.movementType, 'INDIVIDUAL_FULFILL');
+        assert.strictEqual(movement.movementType, 'SCOUT_SALE_CONSUME');
         assert.strictEqual(movement.withScoutDelta, -5);
+        assert.strictEqual(movement.kernelPhysicalDelta, 0);
         assert.strictEqual(movement.profileId, 'PROFILE#p1');
         assert.strictEqual(movement.orderId, order.orderId);
+        assert.strictEqual(movement.fulfillmentId, record.fulfillmentId);
+        assert.strictEqual(movement.saleId, undefined);
         assert.strictEqual(movement.idempotencyKey, 'sale-1');
 
         const markers = itemsByTable(result, FULFILLMENT_TABLE).filter(function (item) {
@@ -474,13 +516,10 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         assert.strictEqual(itemsByTable(result, FULFILLMENT_TABLE).length, 1);
     });
 
-    it('consumes no custody for an independent sale, even when the campaign row still names a Unit', () => {
+    it('refuses a door-to-door sale for a REMOVED roster member, because no active membership means no custody (ARCH-2)', () => {
         const ctx = saleCtx({ custodyRows: [{ productId: 'PROD#1', withScoutQty: 9, version: 1 }] });
         delete ctx.stash.membershipGuard;
-        const result = request(ctx);
-        assert.strictEqual(orderRow(result).unitCampaignId, undefined);
-        assert.deepStrictEqual(itemsByTable(result, INVENTORY_TABLE), []);
-        assert.strictEqual(orderRow(result).lineItems[0].fulfilledQuantity, 0);
+        assert.throws(() => request(ctx), /CONFLICT: Active Unit Campaign membership required/);
     });
 
     it('refuses rather than guesses when the joined scope moved between the two strong reads', () => {
@@ -539,7 +578,7 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         const changed = saleCtx({ input: { lineItems: [{ productId: 'PROD#1', quantity: 6 }] }, custodyRows: [] });
         changed.stash.catalog = { products: [{ productId: 'PROD#2', productName: 'Caramel', price: 0.1 }] };
         changed.stash.idempotencyMarker = ctx.stash.idempotencyMarker;
-        assert.throws(() => request(changed), /INVALID_INPUT: That idempotencyKey was already used for a different order/);
+        assert.throws(() => request(changed), /INVALID_INPUT: That request key was already used for a different order/);
     });
 
     it('answers a retry from the completed marker and writes nothing (ORD-API-02-03)', () => {
@@ -606,12 +645,12 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
 
     it('treats a marker still in flight as a race rather than a second sale', () => {
         const ctx = saleCtx({ marker: { status: 'IN_FLIGHT', fingerprint: 'fp' } });
-        assert.throws(() => request(ctx), /RESOURCE_BUSY: This sale is still being processed for that idempotencyKey/);
+        assert.throws(() => request(ctx), /RESOURCE_BUSY: This sale is still being processed for that request key/);
     });
 
     it('refuses the same key carrying a different order', () => {
         const ctx = saleCtx({ marker: { status: 'COMPLETED', fingerprint: 'some-other-order', resultPayload: '{}' } });
-        assert.throws(() => request(ctx), /INVALID_INPUT: That idempotencyKey was already used for a different order/);
+        assert.throws(() => request(ctx), /INVALID_INPUT: That request key was already used for a different order/);
     });
 
     it('calls a completed marker whose payload cannot be read an internal fault, not a caller error', () => {
@@ -655,7 +694,7 @@ describe('create_order_fn response: which conditional write cancelled', () => {
     }
 
     it('maps a cancelled marker insert to a retryable race', () => {
-        assert.throws(cancelled('[None, None, ConditionalCheckFailedException, None]', { marker: 2, custody: [3] }), /RESOURCE_BUSY: This sale is already being processed for that idempotencyKey/);
+        assert.throws(cancelled('[None, None, ConditionalCheckFailedException, None]', { marker: 2, custody: [3] }), /RESOURCE_BUSY: This sale is already being processed for that request key/);
     });
 
     it('maps a cancelled custody decrement to a retryable conflict that says what moved', () => {
@@ -843,6 +882,26 @@ describe('create_order_fn request: a sale is authorized by Profile WRITE or the 
         assert.strictEqual(itemsOnTable(result, ORDERS_TABLE).length, 1);
     });
 
+    it('stamps createdByAccountId on orderItem when a Unit Admin records a zero-custody sale (WORK-772)', () => {
+        const ctx = adminCtx({ profileWrite: false, grant: grantFor(UNIT, ADMIN), custodyRows: [] });
+
+        const result = request(ctx);
+
+        assert.deepStrictEqual(itemsOnTable(result, INVENTORY_TABLE), []);
+        const fulfillments = result.transactItems.filter(function (item) {
+            return item.attributeValues && item.attributeValues.entityType === 'OrderFulfillment';
+        });
+        assert.deepStrictEqual(fulfillments, []);
+        const order = itemsOnTable(result, ORDERS_TABLE)[0].attributeValues;
+        assert.strictEqual(order.createdByAccountId, ADMIN);
+        assert.strictEqual(order.lineItems[0].fulfilledQuantity, 0);
+        assert.strictEqual(ctx.stash.orderItem.createdByAccountId, ADMIN);
+        const marker = result.transactItems.find(function (item) {
+            return item.attributeValues && item.attributeValues.status === 'COMPLETED';
+        });
+        assert.strictEqual(JSON.parse(marker.attributeValues.resultPayload).createdByAccountId, ADMIN);
+    });
+
     it('refuses a grant on a different Unit, because the guard names whose custody this is', () => {
         const ctx = adminCtx({ grant: grantFor('other-unit', ADMIN) });
 
@@ -885,5 +944,31 @@ describe('create_order_fn request: a sale is authorized by Profile WRITE or the 
         const result = request(ctx);
 
         assert.strictEqual(itemsOnTable(result, ORDERS_TABLE).length, 1);
+    });
+
+    it('returns FORBIDDEN (not UNAUTHORIZED) on campaign-profile mismatch when profileWriteAuthorized is true (SEC-10)', () => {
+        const ctx = adminCtx({ profileWrite: true, grant: null });
+        ctx.stash.campaign.profileId = 'PROFILE#other';
+
+        assert.throws(() => request(ctx), /FORBIDDEN: Campaign does not belong to the specified profile/);
+    });
+
+    it('returns the normalized custody-sale FORBIDDEN error for missing or mismatched campaign.profileId when profileWriteAuthorized is false (SEC-10)', () => {
+        const expected =
+            'FORBIDDEN: Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit';
+        const mismatched = adminCtx({ profileWrite: false, grant: null });
+        mismatched.stash.campaign.profileId = 'PROFILE#other';
+        const missing = adminCtx({ profileWrite: false, grant: null });
+        delete missing.stash.campaign.profileId;
+
+        for (const ctx of [mismatched, missing]) {
+            assert.throws(
+                () => request(ctx),
+                (err) => {
+                    assert.strictEqual(err.message, expected);
+                    return true;
+                }
+            );
+        }
     });
 });

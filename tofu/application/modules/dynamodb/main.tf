@@ -761,7 +761,7 @@ resource "aws_dynamodb_table" "unit_campaigns" {
 # SK: sk ("PRODUCT#<productId>#BALANCE"                          InventoryBalance
 #         | "PRODUCT#<productId>#EVENT#<showAndSellId>"          EventInventoryAllocation
 #         | "PRODUCT#<productId>#CUSTODY#<profileId>"            ScoutCustodyBalance
-#         | "PRODUCT#<productId>#MOVEMENT#<occurredAt>#<movementId>"  InventoryMovement (append-only))
+#         | "MOVEMENT#<occurredAt>#<movementId>"                        InventoryMovement (append-only))
 resource "aws_dynamodb_table" "inventory" {
   name                        = "${var.name_prefix}-inventory${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -799,6 +799,11 @@ resource "aws_dynamodb_table" "inventory" {
     type = "S"
   }
 
+  attribute {
+    name = "campaignProductId"
+    type = "S"
+  }
+
   global_secondary_index {
     name            = "showAndSellId-index"
     projection_type = "ALL"
@@ -830,6 +835,21 @@ resource "aws_dynamodb_table" "inventory" {
 
     key_schema {
       attribute_name = "unitCampaignId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "occurredAt"
+      key_type       = "RANGE"
+    }
+  }
+
+  global_secondary_index {
+    name            = "campaignProductId-occurredAt-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "campaignProductId"
       key_type       = "HASH"
     }
 

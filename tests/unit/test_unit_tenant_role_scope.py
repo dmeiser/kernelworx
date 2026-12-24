@@ -212,7 +212,7 @@ def _pairs_for(operation: str, params: Dict[str, Any]) -> List[Tuple[str, str]]:
 def assert_within_role_scope(recorder: DynamoDbCallRecorder | List[Tuple[str, str]]) -> None:
     calls = getattr(recorder, "calls", recorder)
     assert calls, "expected the handler to issue DynamoDB calls"
-    assert len(FIELD_TO_POLICY) == 82
+    assert len(FIELD_TO_POLICY) == 83
     by_policy = recorder.calls_by_policy if isinstance(recorder, DynamoDbCallRecorder) else {_ACTIVE_POLICY: calls}
     for policy_name, policy_calls in by_policy.items():
         grants = role_grants(policy_name)
@@ -442,8 +442,8 @@ def test_every_stage_one_mutation_stays_inside_the_shipped_role(
             mutation={
                 "unitCampaignId": PACK_3149_FALL,
                 "campaignId": _campaign_of("Devon"),
-                "expectedMembershipVersion": 1,
-                "expectedGuardVersion": 1,
+                "membershipVersion": {"expectedVersion": 1},
+                "guardVersion": {"expectedVersion": 1},
                 **_idem("remove-member"),
             },
         )
@@ -738,7 +738,7 @@ def test_the_fulfillment_writes_touch_exactly_the_order_fulfillment_and_inventor
                 "lineItemId": "line-fixture-1",
                 "quantity": 2,
                 "source": "KERNEL_STOCK",
-                "expectedFulfillmentVersion": 0,
+                "fulfillmentVersion": {"expectedVersion": 0},
                 **_idem("scope-3-fulfill"),
             },
         )
@@ -750,7 +750,7 @@ def test_the_fulfillment_writes_touch_exactly_the_order_fulfillment_and_inventor
             mutation={
                 "orderId": FULFILL_ORDER["orderId"],
                 "fulfillmentId": fulfilled["fulfillment"]["fulfillmentId"],
-                "expectedFulfillmentVersion": 1,
+                "fulfillmentVersion": {"expectedVersion": 1},
                 **_idem("scope-3-reverse"),
             },
         )
@@ -795,7 +795,7 @@ def test_the_fulfillment_audit_read_stays_inside_the_shipped_role(
                 "lineItemId": "line-fixture-1",
                 "quantity": 1,
                 "source": "EXTERNAL_COUNCIL",
-                "expectedFulfillmentVersion": 0,
+                "fulfillmentVersion": {"expectedVersion": 0},
                 **_idem("scope-3-audit-seed"),
             },
         )

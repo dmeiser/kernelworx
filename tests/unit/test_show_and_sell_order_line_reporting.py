@@ -1184,3 +1184,17 @@ def test_other_unit_campaign_unindexed_order_does_not_refuse_or_leak(world: Dict
 
     page = _ok(_admin())
     assert all(row["orderId"] != foreign["orderId"] for row in page["items"])
+
+
+def test_unit_campaign_order_lines_accept_a_bare_campaign_id_filter(world: Dict[str, Any]) -> None:
+    expected = _items(_admin(unit_campaign_id=PACK_3149_OLD, campaign_id=DEVON_CAMPAIGN))
+    assert expected
+    bare = DEVON_CAMPAIGN.removeprefix("CAMPAIGN#")
+    assert _items(_admin(unit_campaign_id=PACK_3149_OLD, campaign_id=bare)) == expected
+
+
+def test_unit_campaign_order_lines_accept_a_bare_profile_id_filter(world: Dict[str, Any]) -> None:
+    expected = _items(_admin(unit_campaign_id=PACK_3149_OLD, arguments={"profileId": DEVON_PROFILE}))
+    assert expected
+    bare = DEVON_PROFILE.removeprefix("PROFILE#")
+    assert _items(_admin(unit_campaign_id=PACK_3149_OLD, arguments={"profileId": bare})) == expected

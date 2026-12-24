@@ -319,12 +319,12 @@ def test_a_fulfillment_refuses_excess_a_bad_source_and_a_closed_obligation() -> 
         ]
         == sm.FULFILLMENT_ABOVE_REMAINING
     )
-    assert (
-        pytest.raises(AppError, lambda: sm.we_owe_fulfillment_targets(held, 2, sm.WE_OWE_SOURCE_KERNEL)).value.details[
-            "subcode"
-        ]
-        == sm.FULFILLMENT_ABOVE_RESERVED
-    )
+    above_reserved = pytest.raises(
+        AppError, lambda: sm.we_owe_fulfillment_targets(held, 2, sm.WE_OWE_SOURCE_KERNEL)
+    ).value
+    assert above_reserved.details["subcode"] == sm.FULFILLMENT_ABOVE_RESERVED
+    assert "EXTERNAL_COUNCIL" not in above_reserved.message
+    assert "direct from Council" in above_reserved.message
     for build in (
         lambda: sm.we_owe_fulfillment_targets(held, 0, sm.WE_OWE_SOURCE_KERNEL),
         lambda: sm.we_owe_fulfillment_targets(held, 1, "SCOUT_CUSTODY"),

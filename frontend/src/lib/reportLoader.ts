@@ -3,7 +3,7 @@ import type { ApolloClient } from '@apollo/client';
 import { claimNextCursor } from './paginationCursor';
 import { graphQLErrorCode } from './units';
 
-export const REPORT_DEFAULT_PAGE_SIZE = 50;
+export const REPORT_DEFAULT_PAGE_SIZE = 100;
 
 export const REPORT_MAX_PAGE_SIZE = 100;
 

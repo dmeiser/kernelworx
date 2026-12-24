@@ -407,4 +407,31 @@ describe('CatalogEditorDialog', () => {
     expect(screen.queryByText('Product 2')).not.toBeInTheDocument();
     expect(screen.getByText('Product 1')).toBeInTheDocument();
   });
+
+  test('enforces backend product name length and ROUND_HALF_UP price ceiling', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<CatalogEditorDialog open={true} onClose={mockOnClose} onSave={mockOnSave} />);
+
+    expect(screen.getByLabelText(/Product Name/i)).toHaveAttribute('maxlength', '100');
+    expect(screen.getByLabelText(/Price/i)).toHaveAttribute('max', '1000000');
+
+    fireEvent.change(screen.getByLabelText(/Catalog Name/i), { target: { value: 'Bounded Catalog' } });
+    fireEvent.change(screen.getByLabelText(/Product Name/i), { target: { value: 'a'.repeat(101) } });
+    fireEvent.change(screen.getByLabelText(/Price/i), { target: { value: '10' } });
+    await user.click(screen.getByRole('button', { name: /save catalog/i }));
+    expect(screen.getByText('Product 1 name must not exceed 100 characters')).toBeInTheDocument();
+    expect(mockOnSave).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText(/Product Name/i), { target: { value: 'a'.repeat(100) } });
+    fireEvent.change(screen.getByLabelText(/Price/i), { target: { value: '1000000.005' } });
+    await user.click(screen.getByRole('button', { name: /save catalog/i }));
+    expect(screen.getByText('Product 1 price must not exceed $1,000,000.00')).toBeInTheDocument();
+    expect(mockOnSave).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText(/Price/i), { target: { value: '1000000.004' } });
+    await user.click(screen.getByRole('button', { name: /save catalog/i }));
+    await waitFor(() => expect(mockOnSave).toHaveBeenCalledTimes(1));
+
+    rerender(<CatalogEditorDialog open={false} onClose={mockOnClose} onSave={mockOnSave} />);
+  });
 });

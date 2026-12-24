@@ -172,7 +172,7 @@ describe('EVT-M-01: creating an event', () => {
     await typeInto('event-end-input', '2026-03-28T09:00', user);
     await user.click(screen.getByTestId('submit-create-event'));
 
-    await screen.findByText('The end must be after the start — an event cannot end before it begins.');
+    await screen.findByText('The end must be after the start.');
   });
 
   it('keeps the form when the create write is refused, and says why in the refusal’s words', async () => {
@@ -203,9 +203,9 @@ describe('EVT-M-01: creating an event', () => {
     await typeInto('event-end-input', '2026-03-28T12:30', user);
     await user.click(screen.getByTestId('submit-create-event'));
 
-    await screen.findByText('The server refused what was entered. Check the values and try again.');
+    await screen.findByText('This Unit is at its event limit.');
     expect(harness.onClose).not.toHaveBeenCalled();
-    expect(screen.getByLabelText('Where is it')).toHaveValue('Library on Main');
+    expect(screen.getByLabelText('Location name')).toHaveValue('Library on Main');
   });
 
   it('mounts no dialog at all when no action is pending', () => {
@@ -298,7 +298,9 @@ describe('EVT-M-02: editing an event', () => {
             },
           },
         },
-        error: new GraphQLError('The row already moved.', { extensions: { errorCode: 'CONFLICT' } }),
+        error: new GraphQLError('The row already moved.', {
+          extensions: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
     ]);
 
@@ -340,7 +342,7 @@ describe('EVT-M-02: editing an event', () => {
   it('offers nothing on an event that is finalized or cancelled', () => {
     renderDialogs({ kind: 'edit', event: eventFixture({ status: 'FINALIZED' }) });
 
-    expect(screen.getByLabelText('Where is it')).toBeDisabled();
+    expect(screen.getByLabelText('Location name')).toBeDisabled();
     expect(screen.getByLabelText('Address')).toBeDisabled();
     const split = screen.getByTestId('event-split-select').querySelector('.MuiSelect-select') as HTMLElement;
     expect(split).toHaveClass('Mui-disabled');
@@ -355,8 +357,8 @@ describe('EVT-M-03: cancelling an event', () => {
 
     const consequence = screen.getByTestId('cancel-consequence');
     expect(consequence).toHaveTextContent('cancels every Scout signup');
-    expect(consequence).toHaveTextContent('Downloaded calendar invites are snapshots');
-    expect(consequence).toHaveTextContent('not updated');
+    expect(consequence).toHaveTextContent("Downloaded calendar files won't update automatically if the event changes.");
+    expect(consequence).not.toHaveTextContent('snapshots');
     expect(consequence).not.toHaveTextContent('calendar commitment');
   });
 
@@ -465,7 +467,9 @@ describe('EVT-M-03: cancelling an event', () => {
             },
           },
         },
-        error: new GraphQLError('The row already moved.', { extensions: { errorCode: 'CONFLICT' } }),
+        error: new GraphQLError('The row already moved.', {
+          extensions: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
     ]);
 
@@ -480,7 +484,7 @@ describe('EVT-M-03: cancelling an event', () => {
   it('§6.1: recreating an event that had no address leaves the address box empty', async () => {
     renderDialogs({ kind: 'recreate', from: eventFixture({ status: 'CANCELLED', address: null }) });
 
-    expect(screen.getByLabelText('Where is it')).toHaveValue('Library on Main');
+    expect(screen.getByLabelText('Location name')).toHaveValue('Library on Main');
     expect(screen.getByLabelText('Address')).toHaveValue('');
   });
 });
@@ -546,7 +550,9 @@ describe('EVT-M-02/03: a stale write is retried against the row the page re-read
             },
           },
         },
-        error: new GraphQLError('The row already moved.', { extensions: { errorCode: 'CONFLICT' } }),
+        error: new GraphQLError('The row already moved.', {
+          extensions: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       {
         request: {
@@ -593,7 +599,9 @@ describe('EVT-M-02/03: a stale write is retried against the row the page re-read
             },
           },
         },
-        error: new GraphQLError('The row already moved.', { extensions: { errorCode: 'CONFLICT' } }),
+        error: new GraphQLError('The row already moved.', {
+          extensions: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       {
         request: {
@@ -623,7 +631,7 @@ describe('EVT-M-02/03: a stale write is retried against the row the page re-read
     await typeInto('cancellation-reason-input', 'Store closed for the holiday', user);
     await user.click(screen.getByTestId('submit-cancel-event'));
     await screen.findByText(/already moved/);
-    expect(screen.getByLabelText('Why is it being cancelled')).toHaveValue('Store closed for the holiday');
+    expect(screen.getByLabelText('Cancellation reason')).toHaveValue('Store closed for the holiday');
 
     await user.click(screen.getByTestId('submit-cancel-event'));
     await waitFor(() => expect(harness.onClose).toHaveBeenCalledTimes(1));
@@ -789,7 +797,7 @@ describe('§6.1: the replacement event is a new event', () => {
     expect(screen.getByTestId('create-event-title')).toHaveTextContent('Create the replacement event');
     expect(screen.getByTestId('recreate-note')).toHaveTextContent('nothing — stock, slots, or Scouts — moves');
 
-    expect(screen.getByLabelText('Where is it')).toHaveValue('Library on Main');
+    expect(screen.getByLabelText('Location name')).toHaveValue('Library on Main');
     expect(screen.getByLabelText('Starts')).toHaveValue('');
     await user.click(screen.getByRole('combobox', { name: 'Earnings split' }));
     expect(selectedOptionName()).toBe('Inherit the Unit default');

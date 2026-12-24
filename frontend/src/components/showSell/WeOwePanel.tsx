@@ -16,6 +16,7 @@ import {
 } from '@mui/material';
 import HelpOutlineIcon from '@mui/icons-material/HelpOutline';
 import { FULFILL_WE_OWE, LIST_WE_OWE_OBLIGATIONS, SET_WE_OWE_RESERVATION } from '../../lib/graphql';
+import { MAX_QUANTITY, fulfillmentSourceLabel } from '../../lib/inventory';
 import {
   closeReasonLabel,
   fulfillmentPlan,
@@ -558,7 +559,7 @@ const ReservationRow: React.FC<{
         inputProps={{
           'aria-label': 'Reservation target',
           'data-testid': `we-owe-reserve-target-${obligation.weOweId}`,
-          maxLength: 4,
+          maxLength: String(MAX_QUANTITY).length,
         }}
         sx={{ width: 130 }}
       />
@@ -612,7 +613,7 @@ const FulfillmentRow: React.FC<{
       inputProps={{
         'aria-label': 'Quantity to fulfill',
         'data-testid': `we-owe-fulfill-qty-${obligation.weOweId}`,
-        maxLength: 4,
+        maxLength: String(MAX_QUANTITY).length,
       }}
       sx={{ width: 120 }}
     />
@@ -630,7 +631,7 @@ const FulfillmentRow: React.FC<{
       <MenuItem value="">Choose a source</MenuItem>
       {sources.map((entry) => (
         <MenuItem key={entry} value={entry} data-testid={`we-owe-source-${entry}-${obligation.weOweId}`}>
-          {entry === 'KERNEL_STOCK' ? 'Kernel stock (reserved)' : 'External Council (uncovered)'}
+          {`${fulfillmentSourceLabel(entry)} (${entry === 'KERNEL_STOCK' ? 'reserved' : 'uncovered'})`}
         </MenuItem>
       ))}
     </Select>
@@ -711,7 +712,7 @@ const OpenObligation: React.FC<{
     />
     {sources.length === 0 ? <NoSourceNote obligation={obligation} /> : null}
     <Tooltip
-      title="KERNEL_STOCK may only reach what is reserved; EXTERNAL_COUNCIL may only reach what is not covered. A covered portion must be released first."
+      title={`${fulfillmentSourceLabel('KERNEL_STOCK')} may only reach what is reserved; the "${fulfillmentSourceLabel('EXTERNAL_COUNCIL')}" source may only reach what is not covered. A covered portion must be released first.`}
       describeChild
     >
       <IconButton

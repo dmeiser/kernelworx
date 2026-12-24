@@ -9,6 +9,7 @@ import pytest
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
 from src.utils.errors import AppError
+from src.utils.mutations import wire_item, wire_value
 
 EVENT_ID = "SSE#model-event"
 OTHER_EVENT_ID = "SSE#model-other"
@@ -710,12 +711,12 @@ def test_the_commitment_guard_increments_in_the_write_itself() -> None:
 
 
 def test_expression_values_stay_scalar_and_row_values_get_the_total_encoder() -> None:
-    encoded = ssm.wire_values({":a": "text", ":b": 3, ":c": True, ":d": None})
+    encoded = wire_item({":a": "text", ":b": 3, ":c": True, ":d": None})
     assert encoded == {":a": {"S": "text"}, ":b": {"N": "3"}, ":c": {"BOOL": True}, ":d": {"NULL": True}}
-    assert ssm.wire_item_value(Decimal("3.50")) == {"N": "3.50"}
-    assert ssm.wire_item_value([PRODUCT, OTHER_PRODUCT]) == {"L": [{"S": PRODUCT}, {"S": OTHER_PRODUCT}]}
-    assert ssm.wire_item_value(("a",)) == {"L": [{"S": "a"}]}
-    row = ssm.wire_item(_event_row(product_ids=[PRODUCT]))
+    assert wire_value(Decimal("3.50")) == {"N": "3.50"}
+    assert wire_value([PRODUCT, OTHER_PRODUCT]) == {"L": [{"S": PRODUCT}, {"S": OTHER_PRODUCT}]}
+    assert wire_value(("a",)) == {"L": [{"S": "a"}]}
+    row = wire_item(_event_row(product_ids=[PRODUCT]))
     assert row[ssm.PRODUCT_IDS_ATTRIBUTE] == {"L": [{"S": PRODUCT}]}
     assert row[ssm.VERSION_ATTRIBUTE] == {"N": "1"}
     assert row[ssm.APPROVED_FINALIZATION_ID_ATTRIBUTE] == {"NULL": True}
@@ -737,6 +738,7 @@ def test_the_admin_projection_reports_the_derived_state_and_the_full_audit() -> 
         "pk",
         "sk",
         "entityType",
+        ssm.SLOT_COUNT_ATTRIBUTE,
         ssm.ROUNDING_DRAFT_ATTRIBUTE,
         ssm.ALLOCATION_DRAFT_ATTRIBUTE,
     }
@@ -951,3 +953,35 @@ def test_event_sale_and_finalization_prefix_queries_preserve_filtering_and_order
         finalization_models.FINALIZATION_ENTITY_TYPE,
     ) in seen
     assert (ssm.show_and_sell_pk(EVENT_ID), f"{ssm.SALE_SK_PREFIX}#", sale_models.SALE_ENTITY_TYPE) in seen
+
+
+def test_signup_and_commitment_normalize_bare_profile_and_campaign_ids() -> None:
+    bare_profile = PROFILE.removeprefix("PROFILE#")
+    bare_campaign = CAMPAIGN_SCOUT.removeprefix("CAMPAIGN#")
+    assert ssm.signup_sk("slot-1", bare_profile) == ssm.signup_sk("slot-1", PROFILE)
+
+    signup = ssm.build_show_and_sell_signup_item(
+        event=_event_row(),
+        slot_id="slot-1",
+        profile_id=bare_profile,
+        campaign_id=bare_campaign,
+        signed_up_by_account_id=ACTOR,
+        now_iso=BEFORE,
+    )
+    assert signup["sk"] == ssm.signup_sk("slot-1", PROFILE)
+    assert signup["profileId"] == PROFILE
+    assert signup["campaignId"] == CAMPAIGN_SCOUT
+
+    commitment = ssm.build_scout_commitment_item(
+        profile_id=bare_profile,
+        unit_campaign_id=CAMPAIGN,
+        show_and_sell_id=EVENT_ID,
+        slot_id="slot-1",
+        start_at=START,
+        end_at=END,
+        now_iso=BEFORE,
+        version=1,
+    )
+    assert commitment["pk"] == PROFILE
+    assert commitment["profileId"] == PROFILE
+    assert commitment[ssm.COMMITMENT_ID_ATTRIBUTE] == ssm.signup_sk("slot-1", PROFILE)

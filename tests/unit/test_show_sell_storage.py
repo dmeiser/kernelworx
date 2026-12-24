@@ -41,8 +41,9 @@ TABLE_SPECS: dict[str, dict] = {
             "showAndSellId-index": {"showAndSellId": "HASH"},
             "profileId-unitCampaignId-index": {"profileId": "HASH", "unitCampaignId": "RANGE"},
             "unitCampaignId-occurredAt-index": {"unitCampaignId": "HASH", "occurredAt": "RANGE"},
+            "campaignProductId-occurredAt-index": {"campaignProductId": "HASH", "occurredAt": "RANGE"},
         },
-        "attributes": {"pk", "sk", "showAndSellId", "profileId", "unitCampaignId", "occurredAt"},
+        "attributes": {"pk", "sk", "showAndSellId", "profileId", "unitCampaignId", "occurredAt", "campaignProductId"},
     },
     "order_fulfillments": {
         "aws_suffix": "order-fulfillments",
@@ -313,23 +314,21 @@ def _appsync_actions(doc: dict) -> list[str]:
     return statement["actions"]
 
 
-class TestCognitoPreviewGroup:
-    def test_group_declared_with_exact_name_on_the_main_pool(self) -> None:
+class TestCognitoPreviewGroupRemoval:
+    def test_group_resource_removed_from_state_without_destroy(self) -> None:
         doc = _load(COGNITO_TF)
-        group = _resources(doc, "aws_cognito_user_group")["show_sell_preview"]
-        assert group["name"] == "show-sell-preview"
-        assert group["user_pool_id"] == "${aws_cognito_user_pool.main.id}"
-        assert group["lifecycle"][0]["prevent_destroy"] == "${var.prevent_destroy}"
+        assert "show_sell_preview" not in _resources(doc, "aws_cognito_user_group")
+        blocks = [
+            block
+            for block in doc.get("removed", [])
+            if block.get("from") == "${aws_cognito_user_group.show_sell_preview}"
+        ]
+        assert len(blocks) == 1, blocks
+        assert blocks[0]["lifecycle"][0]["destroy"] is False
 
-    def test_group_name_output(self) -> None:
+    def test_group_name_output_is_gone(self) -> None:
         doc = _load(COGNITO_TF)
-        out = _outputs(doc)["show_sell_preview_group_name"]
-        assert out["value"] == "${aws_cognito_user_group.show_sell_preview.name}"
-
-    def test_group_name_constant_across_environments(self) -> None:
-        doc = _load(COGNITO_TF)
-        group = _resources(doc, "aws_cognito_user_group")["show_sell_preview"]
-        assert "${" not in group["name"]
+        assert "show_sell_preview_group_name" not in _outputs(doc)
 
 
 class TestRecoveryImports:
@@ -341,9 +340,7 @@ class TestRecoveryImports:
         for spec in TABLE_SPECS.values():
             assert spec["aws_suffix"] in tables, f"recovery import list is missing the {spec['aws_suffix']} table"
 
-    def test_cognito_preview_group_import_line(self) -> None:
+    def test_cognito_preview_group_import_line_is_gone(self) -> None:
         recovery = RECOVERY_SH.read_text()
-        assert (
-            'import_resource "$run_id" "module.cognito.aws_cognito_user_group.show_sell_preview" '
-            '"${user_pool_id}/show-sell-preview"' in recovery
-        )
+        assert "aws_cognito_user_group.show_sell_preview" not in recovery
+        assert "show-sell-preview" not in recovery

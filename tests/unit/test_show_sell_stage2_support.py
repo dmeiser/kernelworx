@@ -95,8 +95,8 @@ def test_the_sale_line_identity_is_read_from_the_answer_not_sent(monkeypatch: py
 
 
 def test_a_fulfillment_names_the_version_it_conditions_on() -> None:
-    assert stage2._SAMPLES["FulfillIndividualOrderLineInput"]["expectedFulfillmentVersion"] == 0
-    assert stage2._SAMPLES["ReverseIndividualOrderFulfillmentInput"]["expectedFulfillmentVersion"] == 1
+    assert stage2._SAMPLES["FulfillIndividualOrderLineInput"]["fulfillmentVersion"] == {"expectedVersion": 0}
+    assert stage2._SAMPLES["ReverseIndividualOrderFulfillmentInput"]["fulfillmentVersion"] == {"expectedVersion": 1}
     assert stage2._SAMPLES["FulfillIndividualOrderLineInput"]["source"] == "KERNEL_STOCK"
 
 

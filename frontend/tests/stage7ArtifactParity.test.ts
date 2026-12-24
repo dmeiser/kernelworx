@@ -24,6 +24,7 @@ import { buildSalesSheetHtml, buildPaymentHelpHtml } from '../src/lib/printDocum
 import {
   datasetTables,
   formatCell,
+  formatColumnCell,
   type ReportColumn,
   type ReportDataset,
   type ReportEnvelope,
@@ -301,7 +302,7 @@ function moneyBackToCents(totals: Map<string, string>): Map<string, string> {
 }
 
 function modelRowCells(table: ReportTable): string[][] {
-  return table.rows.map((row) => table.columns.map((column) => neutralize(formatCell(column.kind, row[column.key] ?? null))));
+  return table.rows.map((row) => table.columns.map((column) => neutralize(formatColumnCell(column, row[column.key] ?? null))));
 }
 
 function neutralize(value: string): string {
@@ -309,7 +310,7 @@ function neutralize(value: string): string {
 }
 
 function screenRowCells(table: ReportTable): string[][] {
-  return table.rows.map((row) => table.columns.map((column) => formatCell(column.kind, row[column.key] ?? null)));
+  return table.rows.map((row) => table.columns.map((column) => formatColumnCell(column, row[column.key] ?? null)));
 }
 
 function assertDownloadNameIsSafe(name: string): void {
@@ -403,7 +404,7 @@ describe('the workbook holds the same rows with their types (§7.5.3)', () => {
       expect(sheetRows, `sheet ${String(index)} exists`).toBeDefined();
       const csvTable = dataRowsOf(tableBlockFor(csvBlocks, section.table), section.table).map((row) => row.map(String));
       const sheetTable = dataRowsOf(tableBlockFor(blocksOf(sheetRows as WorkbookCell[][]), section.table), section.table).map((row) =>
-        row.map((cell, column) => formatCell(section.table.columns[column].kind, cell === null ? null : cell)),
+        row.map((cell, column) => formatColumnCell(section.table.columns[column], cell === null ? null : cell)),
       );
       expect(sheetTable).toEqual(csvTable);
     }

@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import time
 from decimal import Decimal
@@ -85,6 +86,8 @@ def _paginated(
             yield item
             yielded += 1
 
+        if _reached_limit(yielded, max_items):
+            return
         last_evaluated_key = response.get("LastEvaluatedKey")
         if last_evaluated_key is None:
             break
@@ -192,6 +195,11 @@ def decode_page_cursor(scope: str, cursor: Optional[str]) -> int:
     return offset
 
 
+def cursor_scope(scope: str) -> str:
+    """Return a fixed-length digest so cursors stay within _CURSOR_MAX_LENGTH."""
+    return hashlib.sha256(scope.encode("utf-8")).hexdigest()[:24]
+
+
 def encode_keyset_cursor(scope: str, boundary: Sequence[Any]) -> str:
     payload = {"v": _CURSOR_VERSION, "s": scope, "k": list(boundary)}
     return _b64encode(json.dumps(payload, separators=(",", ":"))).decode()
@@ -211,6 +219,15 @@ def decode_keyset_cursor(scope: str, cursor: Optional[str]) -> Optional[List[Any
     return list(boundary)
 
 
+def decode_string_cursor(scope: str, cursor: Optional[str], expected_count: int = 1) -> Optional[List[str]]:
+    raw = decode_keyset_cursor(scope, cursor)
+    if raw is None:
+        return None
+    if len(raw) != expected_count or not all(isinstance(part, str) and bool(part) for part in raw):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    return [str(part) for part in raw]
+
+
 def _is_position_value(value: Any) -> bool:
     return isinstance(value, (str, int, float)) and not isinstance(value, bool)
 
@@ -225,20 +242,54 @@ def _keyset_payload(cursor: str) -> Optional[Dict[str, Any]]:
     return payload
 
 
-def paginate_keyset_page(
-    items: Sequence[Any],
+def _after_boundary(candidate: Sequence[Any], boundary: Sequence[Any], *, descending: bool) -> bool:
+    if len(candidate) != len(boundary):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    for left, right in zip(candidate, boundary, strict=True):
+        if type(left) is not type(right):
+            raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    return list(candidate) < list(boundary) if descending else list(candidate) > list(boundary)
+
+
+def keyset_page_response(
+    items: List[Any],
     *,
-    key_of: Callable[[Any], Sequence[Any]],
+    has_more: bool,
     scope: str,
-    page: Optional[Mapping[str, Any]],
+    boundary_of: Callable[[Any], Sequence[Any]],
 ) -> Dict[str, Any]:
-    limit = parse_page_limit(page)
-    boundary = decode_keyset_cursor(scope, parse_page_cursor(page))
-    remaining = list(items) if boundary is None else [item for item in items if list(key_of(item)) < boundary]
-    window = remaining[:limit]
-    has_more = len(remaining) > limit
-    end_cursor = encode_keyset_cursor(scope, key_of(window[-1])) if has_more and window else None
-    return {"items": window, "pageInfo": {"endCursor": end_cursor, "hasNextPage": has_more}}
+    end_cursor = encode_keyset_cursor(scope, boundary_of(items[-1])) if has_more and items else None
+    return {"items": items, "pageInfo": {"endCursor": end_cursor, "hasNextPage": has_more}}
+
+
+def query_keyset_page(
+    table: "Table",
+    query_kwargs: Dict[str, Any],
+    *,
+    limit: int,
+    start_key: Optional[Mapping[str, Any]] = None,
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    """Read at most limit + 1 matching items from DynamoDB starting after start_key."""
+    kwargs = dict(query_kwargs)
+    if start_key is not None:
+        kwargs["ExclusiveStartKey"] = dict(start_key)
+    has_filter = "FilterExpression" in kwargs or row_filter is not None
+    matched: List[Dict[str, Any]] = []
+    method = getattr(table, "query")
+    while True:
+        remaining = limit + 1 - len(matched)
+        kwargs["Limit"] = remaining if not has_filter else max(remaining * 4, remaining)
+        response = _call_with_retry(method, kwargs, "query")
+        for item in response.get("Items", []):
+            if row_filter is None or row_filter(item):
+                matched.append(item)
+                if len(matched) > limit:
+                    return matched[:limit], True
+        last_evaluated_key = response.get("LastEvaluatedKey")
+        if last_evaluated_key is None:
+            return matched, False
+        kwargs["ExclusiveStartKey"] = last_evaluated_key
 
 
 def paginate_page(items: Sequence[Any], scope: str, page: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -248,3 +299,24 @@ def paginate_page(items: Sequence[Any], scope: str, page: Optional[Mapping[str, 
     has_more = offset + len(window) < len(items)
     end_cursor = encode_page_cursor(scope, offset + len(window)) if has_more else None
     return {"items": window, "pageInfo": {"endCursor": end_cursor, "hasNextPage": has_more}}
+
+
+def paginate_keyset_page(
+    items: Sequence[Any],
+    *,
+    key_of: Callable[[Any], Sequence[Any]],
+    scope: str,
+    page: Optional[Mapping[str, Any]],
+    descending: bool = True,
+    after: Optional[Callable[[Sequence[Any], Sequence[Any]], bool]] = None,
+) -> Dict[str, Any]:
+    limit = parse_page_limit(page)
+    boundary = decode_keyset_cursor(scope, parse_page_cursor(page))
+    if boundary is None:
+        remaining = list(items)
+    elif after is not None:
+        remaining = [item for item in items if after(key_of(item), boundary)]
+    else:
+        remaining = [item for item in items if _after_boundary(key_of(item), boundary, descending=descending)]
+    window = remaining[:limit]
+    return keyset_page_response(window, has_more=len(remaining) > limit, scope=scope, boundary_of=key_of)

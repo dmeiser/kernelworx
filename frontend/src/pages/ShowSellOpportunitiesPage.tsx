@@ -6,7 +6,6 @@ import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import {
   CANCEL_SHOW_AND_SELL_SIGNUP,
   GET_SHOW_AND_SELL_OPPORTUNITY,
-  GET_SIGNUP_CALENDAR_DATA,
   LIST_MY_PROFILES,
   LIST_MY_SCOUT_COMMITMENTS,
   LIST_MY_SHARES_SUMMARY,
@@ -21,19 +20,20 @@ import {
   describeShowAndSellFailure,
   intervalLabel,
   openPlaces,
+  readSignupCalendarData,
   showAndSellStatusLabel,
   signupForSlot,
   slotAvailabilityLabel,
   withIdempotency,
 } from '../lib/showSell';
+import { isForbiddenError } from '../lib/api-utils';
 import { buildInvite, downloadInvite, inviteFileName } from '../lib/reportIcs';
-import { tokenConnectionFetcher } from '../lib/tokenConnection';
-import { loadReportDataset } from '../lib/reportLoader';
+import { ensureProfileId } from '../lib/ids';
 import {
   createWriteIntent,
   isIdentityComplete,
   isIdentitySettled,
-  joinableProfiles,
+  readableProfiles,
   refreshQuery,
   scoutReportPath,
 } from '../lib/units';
@@ -44,9 +44,9 @@ import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
 import { QueryGate } from '../components/QueryGate';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
+import { useCompleteScoutCampaignJoins, type ScoutCampaignJoin } from '../hooks/useCompleteScoutCampaignJoins';
 import type {
   GqlGetShowAndSellOpportunityQuery,
-  GqlGetSignupCalendarDataQuery,
   GqlListMyProfilesQuery,
   GqlListMyScoutCommitmentsQuery,
   GqlListMySharesSummaryQuery,
@@ -60,9 +60,7 @@ import type {
 type Opportunity = GqlShowAndSellOpportunityFieldsFragment;
 type OpportunitySlot = Opportunity['slots'][number];
 type Commitment = GqlParticipantCommitmentFieldsFragment;
-type ScoutCampaignJoin = GqlListScoutCampaignJoinsQuery['listCampaignsByProfile']['campaigns'][number];
 type Profile = { profileId: string; sellerName?: string | null };
-type ApolloClient = ReturnType<typeof useApolloClient>;
 
 const OPPORTUNITY_VARIABLES = (unitCampaignId: string, includePast: boolean) => ({
   unitCampaignId,
@@ -70,9 +68,19 @@ const OPPORTUNITY_VARIABLES = (unitCampaignId: string, includePast: boolean) => 
   page: { limit: SHOW_AND_SELL_PAGE_SIZE },
 });
 
+const PARTICIPANT_FORBIDDEN_COPY =
+  'Only a Unit Admin of this Unit or someone with write access to this Scout profile can make this change.';
+
+function describeOpportunityFailure(error: unknown, fallback: string): string {
+  if (isForbiddenError(error)) return PARTICIPANT_FORBIDDEN_COPY;
+  return describeShowAndSellFailure(error, fallback);
+}
+
 function matchedOption(options: readonly Profile[], requested: string | null): string | null {
-  if (!requested) return null;
-  return options.some((option) => option.profileId === requested) ? requested : null;
+  const trimmed = requested?.trim();
+  if (!trimmed) return null;
+  const normalized = ensureProfileId(trimmed);
+  return options.find((option) => ensureProfileId(option.profileId) === normalized)?.profileId ?? null;
 }
 
 function chosenOf(options: readonly Profile[], requested: string | null): string {
@@ -82,86 +90,6 @@ function chosenOf(options: readonly Profile[], requested: string | null): string
 function scoutCampaignOf(campaigns: readonly ScoutCampaignJoin[], unitCampaignId: string): string | null {
   const joined = campaigns.find((campaign) => campaign.unitCampaignId === unitCampaignId && campaign.isActive);
   return joined?.campaignId ?? null;
-}
-
-type JoinRestState = {
-  profileId: string;
-  campaigns: ScoutCampaignJoin[];
-  loading: boolean;
-  failed: boolean;
-};
-
-function drainScoutCampaignJoins(
-  client: ApolloClient,
-  profileId: string,
-  firstCampaigns: ScoutCampaignJoin[],
-  nextToken: string,
-  signal: AbortSignal,
-): Promise<ScoutCampaignJoin[]> {
-  const fetchPage = tokenConnectionFetcher<ScoutCampaignJoin>({
-    client,
-    query: LIST_SCOUT_CAMPAIGN_JOINS,
-    rootField: 'listCampaignsByProfile',
-    rowsField: 'campaigns',
-    variables: { profileId },
-    signal,
-  });
-  return loadReportDataset(fetchPage, {
-    limit: SHOW_AND_SELL_PAGE_SIZE,
-    signal,
-    identity: (row) => row.campaignId,
-    // Single attempt per page to match drainConnection and avoid silent hangs on failed continuations.
-    retry: { attempts: 1 },
-    resume: { cursor: nextToken, pages: 1, rows: firstCampaigns },
-  }).then((dataset) => dataset.rows);
-}
-
-function joinConnectionResult(
-  rest: JoinRestState,
-  firstCampaigns: ScoutCampaignJoin[],
-  profileId: string,
-  nextToken: string | null,
-): { campaigns: ScoutCampaignJoin[]; loadingRest: boolean; failedRest: boolean } {
-  if (!nextToken) return { campaigns: firstCampaigns, loadingRest: false, failedRest: false };
-  if (rest.profileId !== profileId) return { campaigns: firstCampaigns, loadingRest: true, failedRest: false };
-  return {
-    campaigns: rest.campaigns.length > 0 ? rest.campaigns : firstCampaigns,
-    loadingRest: rest.loading,
-    failedRest: rest.failed,
-  };
-}
-
-function useCompleteScoutCampaignJoins(
-  firstPage: GqlListScoutCampaignJoinsQuery['listCampaignsByProfile'] | undefined,
-  profileId: string,
-): { campaigns: ScoutCampaignJoin[]; loadingRest: boolean; failedRest: boolean } {
-  const client = useApolloClient();
-  const [rest, setRest] = useState<JoinRestState>({ profileId, campaigns: [], loading: false, failed: false });
-  const firstCampaigns = useMemo(() => firstPage?.campaigns ?? [], [firstPage]);
-  const nextToken = firstPage?.nextToken ?? null;
-
-  useEffect(() => {
-    if (!profileId || !nextToken) {
-      setRest({ profileId, campaigns: [], loading: false, failed: false });
-      return;
-    }
-    const controller = new AbortController();
-    let active = true;
-    setRest({ profileId, campaigns: [], loading: true, failed: false });
-    void drainScoutCampaignJoins(client, profileId, firstCampaigns, nextToken, controller.signal)
-      .then((campaigns) => {
-        if (active) setRest({ profileId, campaigns, loading: false, failed: false });
-      })
-      .catch(() => {
-        if (active) setRest({ profileId, campaigns: [], loading: false, failed: true });
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [client, firstCampaigns, nextToken, profileId]);
-
-  return joinConnectionResult(rest, firstCampaigns, profileId, nextToken);
 }
 
 function timezoneOf(items: readonly Opportunity[]): string {
@@ -181,7 +109,7 @@ export const ShowSellOpportunitiesPage: React.FC = () => {
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, {});
   const shares = useQuery<GqlListMySharesSummaryQuery>(LIST_MY_SHARES_SUMMARY, {});
   const options = useMemo(
-    () => joinableProfiles(profiles.data?.listMyProfiles.profiles ?? [], shares.data?.listMyShares ?? []),
+    () => readableProfiles(profiles.data?.listMyProfiles.profiles ?? [], shares.data?.listMyShares ?? []),
     [profiles.data, shares.data],
   );
   if (!isIdentitySettled(profiles, shares)) return <LoadingState />;
@@ -214,7 +142,7 @@ const ScoutWorkspace: React.FC<{
     variables: { profileId },
     skip: profileId === '',
   });
-  const allJoins = useCompleteScoutCampaignJoins(joins.data?.listCampaignsByProfile, profileId);
+  const allJoins = useCompleteScoutCampaignJoins(joins.data?.listCampaignsByProfile, profileId, SHOW_AND_SELL_PAGE_SIZE);
   const opportunities = useQuery<GqlListUnitCampaignOpportunitiesQuery>(LIST_UNIT_CAMPAIGN_OPPORTUNITIES, {
     variables: OPPORTUNITY_VARIABLES(unitCampaignId, false),
   });
@@ -256,27 +184,31 @@ const ScoutWorkspace: React.FC<{
   const [signupScout, { loading: signingUp }] = useMutation(SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT);
   const [cancelSignup] = useMutation(CANCEL_SHOW_AND_SELL_SIGNUP);
 
-  const canSignup = scoutCampaignId !== null && canWrite(profiles.data, shares.data, profileId);
+  const profileCanWrite = canWrite(profiles.data, shares.data, profileId);
+  const canSignup = scoutCampaignId !== null && profileCanWrite;
+
+  const refreshOpportunities = () => allOpportunities.refresh(() => opportunities.refetch());
+  const refreshCommitments = () => allCommitments.refresh(() => commitments.refetch());
 
   const take = async (event: Opportunity, slotId: string) => {
-    if (profileId === '' || scoutCampaignId === null) return;
+    if (profileId === '' || scoutCampaignId === null || !profileCanWrite) return;
     setError(null);
     const body = { showAndSellId: event.showAndSellId, slotId, campaignId: scoutCampaignId, profileId };
     try {
       await signupScout({ variables: { input: withIdempotency(body, intent.current) } });
-      setNotice('You have a place in this slot. Download the calendar invite if you want it on your calendar.');
+      setNotice('You are signed up for this shift. Download the calendar invite if you want it on your calendar.');
       setPendingInvite(`${event.showAndSellId}:${slotId}`);
     } catch (mutationError) {
-      setError(describeShowAndSellFailure(mutationError, 'Could not take this place.'));
+      setError(describeOpportunityFailure(mutationError, 'Could not sign up for this shift.'));
       setPendingInvite(null);
     }
-    await refreshQuery(opportunities.refetch);
-    await refreshQuery(commitments.refetch);
+    await refreshQuery(refreshOpportunities);
+    await refreshQuery(refreshCommitments);
     bumpScoutView(event.showAndSellId);
   };
 
   const give = async (showAndSellId: string, signup: GqlParticipantSignupFieldsFragment) => {
-    if (profileId === '') return;
+    if (profileId === '' || !profileCanWrite) return;
     setError(null);
     const body = {
       showAndSellId,
@@ -286,26 +218,30 @@ const ScoutWorkspace: React.FC<{
     };
     try {
       await cancelSignup({ variables: { input: withIdempotency(body, intent.current) } });
-      setNotice('You gave this place back. Anyone else may now take it.');
+      setNotice('Signup cancelled.');
     } catch (mutationError) {
-      setError(describeShowAndSellFailure(mutationError, 'Could not give this place back.'));
+      setError(describeOpportunityFailure(mutationError, 'Could not cancel signup.'));
     }
-    await refreshQuery(opportunities.refetch);
-    await refreshQuery(commitments.refetch);
+    await refreshQuery(refreshOpportunities);
+    await refreshQuery(refreshCommitments);
     bumpScoutView(showAndSellId);
   };
 
   const invite = async (showAndSellId: string, slotId: string) => {
-    if (profileId === '') return;
+    if (profileId === '' || !profileCanWrite) return;
     setError(null);
     try {
-      const data = await readInvite(client, showAndSellId, slotId, profileId);
+      const data = await readSignupCalendarData(
+        client,
+        { showAndSellId, slotId, profileId },
+        'The server answered no calendar data for this shift.',
+      );
       downloadInvite(inviteFileName(data), buildInvite(data));
       setNotice(
         'The invite was downloaded by your browser. It is not stored anywhere, and it will not update itself if the plan changes.',
       );
     } catch (calendarError) {
-      setError(describeShowAndSellFailure(calendarError, 'Could not read the calendar data for this place.'));
+      setError(describeOpportunityFailure(calendarError, 'Could not read the calendar data for this shift.'));
     }
   };
 
@@ -313,7 +249,7 @@ const ScoutWorkspace: React.FC<{
     <>
       <PageHeader
         title="Show & Sell signups"
-        subtitle="The events this campaign is offering your Scouts, and the places they hold"
+        subtitle="Show & Sell shifts for your Scouts, and their current signups"
       />
       <Box sx={{ mb: 3, display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
         <ProfilePicker options={options} value={profileId} onPick={onPick} />
@@ -339,6 +275,7 @@ const ScoutWorkspace: React.FC<{
       <CommitmentPanel
         commitments={activeCommitments(allCommitments.items)}
         timezone={timezoneOf(items)}
+        canWrite={profileCanWrite}
         onInvite={(showAndSellId, slotId) => void invite(showAndSellId, slotId)}
       />
       <QueryGate
@@ -350,6 +287,7 @@ const ScoutWorkspace: React.FC<{
           items={items}
           profileId={profileId}
           scoutViewTokens={scoutViewTokens}
+          canWrite={profileCanWrite}
           canSignup={canSignup}
           signingUp={signingUp}
           pendingInvite={pendingInvite}
@@ -364,23 +302,6 @@ const ScoutWorkspace: React.FC<{
   );
 };
 
-async function readInvite(
-  client: ApolloClient,
-  showAndSellId: string,
-  slotId: string,
-  profileId: string,
-): Promise<NonNullable<GqlGetSignupCalendarDataQuery['showAndSellSignupCalendarData']>> {
-  const { data, error } = await client.query<GqlGetSignupCalendarDataQuery>({
-    query: GET_SIGNUP_CALENDAR_DATA,
-    variables: { showAndSellId, slotId, profileId },
-    fetchPolicy: 'network-only',
-  });
-  if (error) throw error;
-  const invite = data?.showAndSellSignupCalendarData;
-  if (!invite) throw new Error('The server answered no calendar data for this place.');
-  return invite;
-}
-
 const ProfilePicker: React.FC<{
   options: readonly Profile[];
   value: string;
@@ -393,7 +314,7 @@ const ProfilePicker: React.FC<{
     onChange={(event) => onPick(event.target.value)}
     disabled={options.length === 0}
     data-testid="profile-picker"
-    helperText="Your own Scouts, and the Scouts shared to you with write access. A read-only share can see an offer but cannot take a place."
+    helperText="Your own Scouts and Scouts shared with you. Read-only shares can view shifts and signups, but cannot sign up, cancel signups, or download calendar invites."
     sx={{ minWidth: 320 }}
   >
     {options.map((profile) => (
@@ -440,6 +361,7 @@ const OpportunityList: React.FC<{
   items: Opportunity[];
   profileId: string;
   scoutViewTokens: ReadonlyMap<string, number>;
+  canWrite: boolean;
   canSignup: boolean;
   signingUp: boolean;
   pendingInvite: string | null;
@@ -451,6 +373,7 @@ const OpportunityList: React.FC<{
   items,
   profileId,
   scoutViewTokens,
+  canWrite,
   canSignup,
   signingUp,
   pendingInvite,
@@ -462,8 +385,8 @@ const OpportunityList: React.FC<{
   if (items.length === 0) {
     return (
       <EmptyState
-        title="Nothing is on offer here right now"
-        message="When this campaign’s Kernels schedule a Show & Sell and open its slots, the events and the places in them appear here."
+        title="No Show & Sell shifts open right now"
+        message="When this campaign’s Kernels schedule a Show & Sell and open its slots, the events and shifts appear here."
       />
     );
   }
@@ -475,6 +398,7 @@ const OpportunityList: React.FC<{
           event={event}
           profileId={profileId}
           scoutViewToken={scoutViewTokens.get(event.showAndSellId) ?? 0}
+          canWrite={canWrite}
           canSignup={canSignup}
           signingUp={signingUp}
           inviteKey={pendingInvite}
@@ -492,6 +416,7 @@ const OpportunityCard: React.FC<{
   event: Opportunity;
   profileId: string;
   scoutViewToken: number;
+  canWrite: boolean;
   canSignup: boolean;
   signingUp: boolean;
   inviteKey: string | null;
@@ -499,7 +424,19 @@ const OpportunityCard: React.FC<{
   onTake: (slotId: string) => void;
   onGive: (signup: GqlParticipantSignupFieldsFragment) => void;
   onInvite: (slotId: string) => void;
-}> = ({ event, profileId, scoutViewToken, canSignup, signingUp, inviteKey, commitments, onTake, onGive, onInvite }) => {
+}> = ({
+  event,
+  profileId,
+  scoutViewToken,
+  canWrite,
+  canSignup,
+  signingUp,
+  inviteKey,
+  commitments,
+  onTake,
+  onGive,
+  onInvite,
+}) => {
   const scoutView = useQuery<GqlGetShowAndSellOpportunityQuery>(GET_SHOW_AND_SELL_OPPORTUNITY, {
     variables: { showAndSellId: event.showAndSellId, profileId },
     skip: profileId === '',
@@ -536,6 +473,7 @@ const OpportunityCard: React.FC<{
               signup={view ? signupForSlot(view.mySignups, slot.slotId) : undefined}
               actionsKnown={view !== null}
               collisions={collidingCommitments(slot, otherActivePlaces(commitments, slot.slotId))}
+              canWrite={canWrite}
               canSignup={canSignup}
               signingUp={signingUp}
               inviteRequested={inviteKey === `${event.showAndSellId}:${slot.slotId}`}
@@ -568,13 +506,13 @@ const ScoutViewNotice: React.FC<{ showAndSellId: string; view: Opportunity | nul
   if (loading) {
     return (
       <Typography variant="body2" color="text.secondary" data-testid={`scout-view-loading-${showAndSellId}`}>
-        Checking which places this Scout already holds…
+        Checking which shifts this Scout is signed up for…
       </Typography>
     );
   }
   return (
     <Typography variant="body2" color="text.secondary" data-testid={`scout-view-refused-${showAndSellId}`}>
-      This Scout cannot be offered this Show &amp; Sell, so no places are shown for it.
+      This Scout cannot sign up for this Show &amp; Sell, so signup actions are unavailable.
     </Typography>
   );
 };
@@ -608,6 +546,7 @@ const SlotOfferRow: React.FC<{
   signup?: GqlParticipantSignupFieldsFragment;
   actionsKnown: boolean;
   collisions: readonly unknown[];
+  canWrite: boolean;
   canSignup: boolean;
   signingUp: boolean;
   inviteRequested: boolean;
@@ -620,6 +559,7 @@ const SlotOfferRow: React.FC<{
   signup,
   actionsKnown,
   collisions,
+  canWrite,
   canSignup,
   signingUp,
   inviteRequested,
@@ -653,6 +593,7 @@ const SlotOfferRow: React.FC<{
         signup,
         actionsKnown,
         open,
+        canWrite,
         canSignup,
         signingUp,
         inviteRequested,
@@ -670,6 +611,7 @@ function slotActions(args: {
   signup?: GqlParticipantSignupFieldsFragment;
   actionsKnown: boolean;
   open: boolean;
+  canWrite: boolean;
   canSignup: boolean;
   signingUp: boolean;
   inviteRequested: boolean;
@@ -684,6 +626,7 @@ function slotActions(args: {
         slot={args.slot}
         signup={args.signup}
         event={args.event}
+        canWrite={args.canWrite}
         onGive={args.onGive}
         onInvite={args.onInvite}
       />
@@ -696,22 +639,29 @@ function slotActions(args: {
         blocked={takeBlocked(args.open, args.canSignup, args.signingUp)}
         onTake={args.onTake}
       />
-      <NewPlaceInvite requested={args.inviteRequested} slotId={args.slot.slotId} onInvite={args.onInvite} />
+      <NewPlaceInvite
+        requested={args.inviteRequested}
+        slotId={args.slot.slotId}
+        canWrite={args.canWrite}
+        onInvite={args.onInvite}
+      />
     </>
   );
 }
 
-const NewPlaceInvite: React.FC<{ requested: boolean; slotId: string; onInvite: (slotId: string) => void }> = ({
-  requested,
-  slotId,
-  onInvite,
-}) => {
+const NewPlaceInvite: React.FC<{
+  requested: boolean;
+  slotId: string;
+  canWrite: boolean;
+  onInvite: (slotId: string) => void;
+}> = ({ requested, slotId, canWrite, onInvite }) => {
   if (!requested) return null;
   return (
     <Button
       size="small"
       startIcon={<FileDownloadIcon />}
       onClick={() => onInvite(slotId)}
+      disabled={!canWrite}
       data-testid={`invite-new-${slotId}`}
     >
       Calendar invite
@@ -727,7 +677,7 @@ const SlotConflictNote: React.FC<{ slot: OpportunitySlot; collisions: readonly u
   const word = collisions.length === 1 ? 'commitment' : 'commitments';
   return (
     <Typography variant="body2" color="warning.main" data-testid={`slot-conflict-${slot.slotId}`}>
-      This overlaps a place you already hold ({collisions.length} {word}), at this or another Show &amp; Sell.
+      This overlaps a shift you are already signed up for ({collisions.length} {word}), at this or another Show &amp; Sell.
     </Typography>
   );
 };
@@ -748,7 +698,7 @@ const TakePlaceButton: React.FC<{ slotId: string; blocked: boolean; onTake: (slo
     disabled={blocked}
     data-testid={`take-${slotId}`}
   >
-    Take this place
+    Sign up
   </Button>
 );
 
@@ -756,14 +706,16 @@ const HeldPlaceActions: React.FC<{
   slot: OpportunitySlot;
   signup?: GqlParticipantSignupFieldsFragment;
   event: Opportunity;
+  canWrite: boolean;
   onGive: (signup: GqlParticipantSignupFieldsFragment) => void;
   onInvite: (slotId: string) => void;
-}> = ({ slot, signup, event, onGive, onInvite }) => (
+}> = ({ slot, signup, event, canWrite, onGive, onInvite }) => (
   <Stack direction="row" spacing={1}>
     <Button
       size="small"
       startIcon={<FileDownloadIcon />}
       onClick={() => onInvite(slot.slotId)}
+      disabled={!canWrite}
       data-testid={`invite-${slot.slotId}`}
     >
       Calendar invite
@@ -772,10 +724,10 @@ const HeldPlaceActions: React.FC<{
       size="small"
       color="error"
       onClick={() => signup !== undefined && onGive(signup)}
-      disabled={!acceptsSignups(event.status)}
+      disabled={!acceptsSignups(event.status) || !canWrite}
       data-testid={`give-${slot.slotId}`}
     >
-      Give this place back
+      Cancel signup
     </Button>
   </Stack>
 );
@@ -783,16 +735,17 @@ const HeldPlaceActions: React.FC<{
 const CommitmentPanel: React.FC<{
   commitments: Commitment[];
   timezone: string;
+  canWrite: boolean;
   onInvite: (showAndSellId: string, slotId: string) => void;
-}> = ({ commitments, timezone, onInvite }) => (
+}> = ({ commitments, timezone, canWrite, onInvite }) => (
   <Card variant="outlined" sx={{ mb: 3 }} data-testid="commitment-panel">
     <CardContent>
       <Typography variant="subtitle1" gutterBottom>
-        Places you hold
+        Your shifts
       </Typography>
       {commitments.length === 0 ? (
         <Typography color="text.secondary" data-testid="no-commitments">
-          No Show & Sell places right now.
+          No Show & Sell shifts right now.
         </Typography>
       ) : (
         <Stack spacing={1}>
@@ -801,6 +754,7 @@ const CommitmentPanel: React.FC<{
               key={`${commitment.showAndSellId}:${commitment.slotId}`}
               commitment={commitment}
               timezone={timezone}
+              canWrite={canWrite}
               onInvite={onInvite}
             />
           ))}
@@ -813,8 +767,9 @@ const CommitmentPanel: React.FC<{
 const CommitmentRow: React.FC<{
   commitment: Commitment;
   timezone: string;
+  canWrite: boolean;
   onInvite: (showAndSellId: string, slotId: string) => void;
-}> = ({ commitment, timezone, onInvite }) => (
+}> = ({ commitment, timezone, canWrite, onInvite }) => (
   <Stack
     direction="row"
     spacing={2}
@@ -828,6 +783,7 @@ const CommitmentRow: React.FC<{
       size="small"
       startIcon={<FileDownloadIcon />}
       onClick={() => onInvite(commitment.showAndSellId, commitment.slotId)}
+      disabled={!canWrite}
       data-testid={`commitment-invite-${commitment.slotId}`}
     >
       Calendar invite
@@ -853,9 +809,3 @@ function hasWriteShare(shareData: GqlListMySharesSummaryQuery | undefined, profi
     (share) => share.profileId === profileId && (share.permissions ?? []).includes('WRITE'),
   );
 }
-
-/* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
-export {
-  readInvite,
-};
-/* eslint-enable react-refresh/only-export-components */

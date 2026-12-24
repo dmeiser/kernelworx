@@ -1,6 +1,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { reportPrintHtml } from '../src/lib/reportPrint';
+import { WE_OWE_COLUMNS } from '../src/lib/weOweReport';
 import type { ReportEnvelope } from '../src/lib/reportModel';
 
 const ENVELOPE: ReportEnvelope = {
@@ -95,6 +96,18 @@ describe('reportPrintHtml', () => {
     expect(html).not.toContain('<script>');
   });
 
+  it('escapes single quotes along with HTML markup characters', () => {
+    const table = {
+      columns: [{ key: 'buyerName', label: 'Buyer', kind: 'text' as const }],
+      rows: [{ buyerName: "O'Brien & Co" }],
+      totals: [],
+    };
+
+    const html = reportPrintHtml('We Owe', { ...ENVELOPE, table }, [{ caption: 'Obligations', table }]);
+
+    expect(html).toContain('<td>O&#39;Brien &amp; Co</td>');
+  });
+
   it('prints no heading for a table with no caption', () => {
     const html = reportPrintHtml('We Owe', { ...ENVELOPE, table: ENVELOPE.table }, [{ caption: '', table: ENVELOPE.table }]);
 
@@ -102,5 +115,57 @@ describe('reportPrintHtml', () => {
     expect(html).toContain('<table>');
   });
 
-  
+  it('applies column display formatters instead of printing raw enum tokens', () => {
+    const table = {
+      columns: WE_OWE_COLUMNS,
+      rows: [
+        {
+          showAndSellId: 'ev-1',
+          productId: 'p-1',
+          productName: 'Caramel',
+          buyerName: 'Ada',
+          originalQty: 2,
+          fulfilledQty: 2,
+          cancelledQty: 0,
+          remainingQty: 0,
+          reservedQty: 0,
+          coveredQty: 0,
+          uncoveredQty: 0,
+          kernelFulfilledQty: 2,
+          externalFulfilledQty: 0,
+          status: 'CLOSED',
+          closeReason: 'FULFILLED',
+          valueCents: 0,
+        },
+        {
+          showAndSellId: 'ev-1',
+          productId: 'p-2',
+          productName: 'Cheese',
+          buyerName: 'Bo',
+          originalQty: 2,
+          fulfilledQty: 0,
+          cancelledQty: 0,
+          remainingQty: 2,
+          reservedQty: 1,
+          coveredQty: 1,
+          uncoveredQty: 1,
+          kernelFulfilledQty: 0,
+          externalFulfilledQty: 0,
+          status: 'OPEN',
+          closeReason: '',
+          valueCents: 1000,
+        },
+      ],
+      totals: [],
+    };
+
+    const html = reportPrintHtml('We Owe', { ...ENVELOPE, table }, [{ caption: 'Obligations', table }]);
+
+    expect(html).toContain('<td>Closed</td>');
+    expect(html).toContain('<td>Fulfilled</td>');
+    expect(html).toContain('<td>Open</td>');
+    expect(html).not.toContain('<td>CLOSED</td>');
+    expect(html).not.toContain('<td>FULFILLED</td>');
+    expect(html).not.toContain('<td>OPEN</td>');
+  });
 });

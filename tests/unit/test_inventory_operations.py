@@ -1160,7 +1160,10 @@ def test_inv_m_05_01_a_two_product_return_lands_as_one_atomic_result(
 
     assert sorted(row["kernelPhysicalQty"] for row in _balances(inventory_table)) == [6, 6]
     assert sorted(row["withScoutQty"] for row in _custody_rows(inventory_table)) == [0, 0]
-    returns = [row for row in _movement_rows(inventory_table) if row["movementType"] == "SCOUT_RETURN"]
+    returns = sorted(
+        (row for row in _movement_rows(inventory_table) if row["movementType"] == "SCOUT_RETURN"),
+        key=lambda row: str(row["productId"]),
+    )
     assert [(row["productId"], row["kernelPhysicalDelta"], row["withScoutDelta"]) for row in returns] == [
         (PRODUCT, 2, -2),
         (SIBLING_PRODUCT, 3, -3),
@@ -1522,8 +1525,8 @@ def test_inv_q_05_07_custody_scopes_survive_remove_and_rejoin_with_no_orders(
             mutation={
                 "unitCampaignId": CAMPAIGN,
                 "campaignId": _scout_campaign("Devon"),
-                "expectedMembershipVersion": 1,
-                "expectedGuardVersion": 1,
+                "membershipVersion": {"expectedVersion": 1},
+                "guardVersion": {"expectedVersion": 1},
                 **_idem("scope-remove-a"),
             },
         )
@@ -1746,3 +1749,27 @@ def test_replayed_inventory_execute_returns_committed_result(
     assert _ok(_receipt(quantity=1, key="inv-r-replay")) == sentinel
     assert _ok(_issue(quantity=1, key="inv-i-replay")) == sentinel
     assert _ok(_return(key="inv-t-replay")) == sentinel
+
+
+def test_movement_filters_match_bare_and_prefixed_profile_ids(world: Dict[str, Any], inventory_table: Any) -> None:
+    _seed_movements(inventory_table)
+    bare = PROFILE.removeprefix("PROFILE#")
+    expected = _ok(_movements(profileId=PROFILE))["items"]
+    assert expected
+    assert _ok(_movements(profileId=bare))["items"] == expected
+    assert (
+        _ok(_movements(productId=OTHER_CATALOG_PRODUCT, profileId=bare))["items"]
+        == _ok(_movements(productId=OTHER_CATALOG_PRODUCT, profileId=PROFILE))["items"]
+    )
+
+
+def test_scout_custody_balances_match_bare_profile_id_with_and_without_product(
+    world: Dict[str, Any], inventory_table: Any
+) -> None:
+    row = _seed_custody(inventory_table, with_scout_qty=5)
+    bare = DEVON_PROFILE.removeprefix("PROFILE#")
+    answer = _ok(_custody_reads(profileId=bare))
+    assert answer["totalWithScoutQty"] == 5
+    assert [item["profileId"] for item in answer["items"]] == [row["profileId"]]
+    scoped = _ok(_custody_reads(profileId=bare, productId=PRODUCT))
+    assert scoped["totalWithScoutQty"] == 5

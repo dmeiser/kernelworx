@@ -8,8 +8,17 @@
  * URL never revoked keeps a customer list addressable for the life of the tab.
  */
 
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi } from 'vitest';
-import { downloadBlob, sanitizeReportValue } from './reportExport';
+import {
+  downloadBlob,
+  escapeHtml,
+  quoteCsvCell,
+  sanitizeReportValue,
+  XLSX_MIME,
+  xlsxBlob,
+  xlsxColumnWidths,
+} from './reportExport';
 
 describe('sanitizeReportValue', () => {
   it('returns non-trigger strings and numbers unchanged', () => {
@@ -90,5 +99,62 @@ describe('downloadBlob', () => {
     expect(revoked).toEqual(['blob:issued-again']);
     click.mockRestore();
     vi.unstubAllGlobals();
+  });
+});
+
+describe('shared export and HTML escaping helpers', () => {
+  it('builds XLSX blobs for both ArrayBuffer and Uint8Array with the shared MIME type', async () => {
+    const buffer = new Uint8Array([1, 2, 3]).buffer;
+    const bytes = new Uint8Array([4, 5, 6]);
+    const fromBuffer = xlsxBlob(buffer);
+    const fromBytes = xlsxBlob(bytes);
+    expect(fromBuffer.type).toBe(XLSX_MIME);
+    expect(fromBytes.type).toBe(XLSX_MIME);
+    expect(fromBuffer.size).toBe(3);
+    expect(fromBytes.size).toBe(3);
+  });
+
+  it('quotes CSV cells and doubles embedded quotes', () => {
+    expect(quoteCsvCell('Robert "Bob" Smith')).toBe('"Robert ""Bob"" Smith"');
+    expect(quoteCsvCell(42)).toBe('"42"');
+    expect(quoteCsvCell('plain, value')).toBe('"plain, value"');
+  });
+
+  it('escapes HTML special characters including single quotes', () => {
+    expect(escapeHtml(`<a href="x" title='y'>&</a>`)).toBe('&lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;&amp;&lt;/a&gt;');
+  });
+
+  it('computes XLSX column widths with optional minimum width and max cap', () => {
+    expect(xlsxColumnWidths([])).toEqual([]);
+    expect(xlsxColumnWidths([['Name', 'Note'], ['Ada', 'x'.repeat(200)]])).toEqual([{ wch: 6 }, { wch: 50 }]);
+    expect(xlsxColumnWidths([['Name', 'Note'], ['Ada', 'x'.repeat(200)]], 8)).toEqual([{ wch: 8 }, { wch: 50 }]);
+  });
+
+  it('keeps XLSX MIME, workbook assembly, CSV quoting, HTML escaping, and scope formatting single-sourced', () => {
+    const xlsxMimeLiteral = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    expect(XLSX_MIME).toBe(xlsxMimeLiteral);
+    const filesUsingSharedExport = [
+      'src/lib/reportArtifacts.ts',
+      'src/lib/reportXlsx.ts',
+      'src/lib/campaignOrderReport.ts',
+      'src/lib/sharedCampaignReportTables.ts',
+      'src/lib/reportCsv.ts',
+      'src/lib/reportPrint.ts',
+      'src/lib/printDocuments.ts',
+      'src/pages/CampaignReportsPage.tsx',
+      'src/components/ReportMeta.tsx',
+    ];
+    for (const file of filesUsingSharedExport) {
+      const source = readFileSync(file, 'utf8');
+      expect(source, file).not.toContain(xlsxMimeLiteral);
+      expect(source, file).not.toMatch(/replace\(\/"\/g,\s*'""'\)/);
+      expect(source, file).not.toMatch(/function\s+(?:escapeHtml|escapeText|quoteField|escapeCsvCell)\b/);
+      if (file !== 'src/lib/reportXlsx.ts') {
+        expect(source, file).not.toMatch(/\b(?:book_new|aoa_to_sheet)\b/);
+      }
+      if (file === 'src/lib/reportPrint.ts' || file === 'src/components/ReportMeta.tsx') {
+        expect(source, file).not.toContain('REPORT_SCOPE_FIELDS');
+      }
+    }
   });
 });

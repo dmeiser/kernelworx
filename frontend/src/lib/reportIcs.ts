@@ -158,7 +158,7 @@ function assertFits(text: string, eventCount: number): void {
   if (octets > ICS_MAX_OCTETS) {
     throw new IcsBuildError(
       'oversize',
-      `These ${String(eventCount)} invites would make a ${String(octets)}-octet file, over the ${String(ICS_MAX_OCTETS)}-octet limit. Fewer slots at a time.`,
+      `These ${String(eventCount)} invites exceed the maximum calendar file size. Select fewer slots at a time.`,
     );
   }
 }

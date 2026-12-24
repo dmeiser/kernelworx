@@ -36,6 +36,7 @@ import {
   paymentMethodOptions,
   saleAtWindowError,
   salePlan,
+  saleStatusLabel,
   weOweLineError,
   type PaymentMethodOption,
   type SalePlan,
@@ -44,6 +45,7 @@ import {
   SHOW_AND_SELL_PAGE_SIZE,
   describeShowAndSellFailure,
   formatInstant,
+  showAndSellStatusLabel,
   utcToZonedWallClock,
   zonedWallClockToUtc,
 } from '../../lib/showSell';
@@ -215,8 +217,8 @@ export const SalesDesk: React.FC<{
   };
 
   const refetchDesk = async () => {
-    await sales.refetch();
-    await obligations.refetch();
+    await allSales.refresh(() => sales.refetch());
+    await allObligations.refresh(() => obligations.refetch());
   };
 
   const submitSale = async (body: Record<string, unknown>, onSuccess: () => void) => {
@@ -379,8 +381,8 @@ const SalesNotices: React.FC<{ event: Event; editable: boolean; draftOnly: boole
     ) : null}
     {!editable ? (
       <Alert severity="warning" sx={{ mb: 2 }} data-testid="sale-locked-note">
-        Pooled sales are entered while an event is ACTIVE, ENDED or REOPENED; this event is {event.status}. Its sales
-        stand as the history they were entered with.
+        Pooled sales are entered while an event is running, ended, or reopened; this event is{' '}
+        {showAndSellStatusLabel(event.status).toLowerCase()}. Its sales stand as the history they were entered with.
       </Alert>
     ) : null}
     {!event.weOweEnabled ? (
@@ -464,7 +466,7 @@ const SaleList: React.FC<{
                   {formatCents(sale.expectedCashCents)}
                 </TableCell>
                 <TableCell>{sale.buyerName ?? '—'}</TableCell>
-                <TableCell>{sale.status}</TableCell>
+                <TableCell>{saleStatusLabel(sale.status)}</TableCell>
                 <TableCell>
                   <SaleActions sale={sale} editable={editable} onCorrect={onCorrect} onVoid={onVoid} />
                 </TableCell>
@@ -518,7 +520,7 @@ const OverageNotices: React.FC<{ notices: string[] }> = ({ notices }) => {
           Saved, with a warning
         </Typography>
         <Typography color="text.secondary">
-          Stock assigned to this event may exceed what the campaign holds. Nothing was clamped; the write stands.
+          Stock assigned to this event may exceed what the campaign holds. Your sale was saved as entered.
         </Typography>
         <Stack spacing={1}>
           {notices.map((notice) => (
@@ -646,13 +648,13 @@ const SaleEntryFormView: React.FC<{
       />
       <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
         <TextField
-          label="When the sale happened"
+          label="Sale time"
           type="datetime-local"
           size="small"
           value={form.saleAt}
           onChange={(change) => setForm((current) => ({ ...current, saleAt: change.target.value }))}
           disabled={disabled}
-          inputProps={{ 'aria-label': 'When the sale happened', 'data-testid': 'sale-at' }}
+          inputProps={{ 'aria-label': 'Sale time', 'data-testid': 'sale-at' }}
         />
         <SalePaymentFields
           idPrefix="sale"

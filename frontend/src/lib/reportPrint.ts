@@ -1,30 +1,17 @@
 import {
   assertReportWithinBudget,
   formatCell,
-  REPORT_SCOPE_FIELDS,
+  formatColumnCell,
+  formatReportScope,
   type ReportEnvelope,
   type ReportHeader,
   type ReportTable,
 } from './reportModel';
+import { escapeHtml } from './reportExport';
 
 export interface ReportPrintSection {
   caption: string;
   table: ReportTable;
-}
-
-const ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"]/g, (character) => ESCAPES[character] ?? character);
-}
-
-function scopeLine(header: ReportHeader): string {
-  const parts: string[] = [];
-  for (const [label, key] of REPORT_SCOPE_FIELDS) {
-    const value = header.scope[key];
-    if (value) parts.push(`${label} ${value}`);
-  }
-  return parts.join(' · ');
 }
 
 function headerHtml(title: string, header: ReportHeader): string {
@@ -33,7 +20,7 @@ function headerHtml(title: string, header: ReportHeader): string {
   const finalization =
     header.finalizationId === undefined ? '' : `<li>Finalization ${escapeHtml(header.finalizationId)}</li>`;
   return `<header><h1>${escapeHtml(title)}</h1><ul>
-<li>Scope ${escapeHtml(scopeLine(header))}</li>
+<li>Scope ${escapeHtml(formatReportScope(header))}</li>
 <li>Filters ${escapeHtml(filters)}</li>
 <li>Generated ${escapeHtml(header.generatedAt)}</li>
 <li>Assembled from ${sourceCount} source records</li>
@@ -46,7 +33,7 @@ function tableHtml(section: ReportPrintSection, index: number): string {
   const body = section.table.rows
     .map(
       (row) =>
-        `<tr>${section.table.columns.map((column) => `<td>${escapeHtml(formatCell(column.kind, row[column.key] ?? null))}</td>`).join('')}</tr>`,
+        `<tr>${section.table.columns.map((column) => `<td>${escapeHtml(formatColumnCell(column, row[column.key] ?? null))}</td>`).join('')}</tr>`,
     )
     .join('');
   const totals = new Map(section.table.totals.map((total) => [total.key, total]));
@@ -73,6 +60,7 @@ export function reportPrintHtml(
   assertReportWithinBudget({ header: envelope.header, tables: sections }, 'print');
   return [
     '<!doctype html><html lang="en"><head><meta charset="utf-8">',
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">`,
     `<title>${escapeHtml(title)}</title>`,
     '<style>body{font:12pt/1.4 system-ui;margin:1cm}h1{font-size:16pt;margin:0 0 .2cm}h2{font-size:13pt;margin:.6cm 0 .2cm}',
     'header ul{margin:0;padding-left:1.2cm;color:#444}table{border-collapse:collapse;width:100%}',

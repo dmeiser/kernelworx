@@ -375,9 +375,17 @@ class TestDeleteProfileCascade:
 
         second = lambda_handler(event, None)
 
-        assert second is True
-        assert orders_table.scan()["Items"] == []
-        assert order_fulfillments_table.scan()["Items"] == [], "the retry left fulfillment history orphaned"
+        assert isinstance(second, dict) and second.get("__isError") is True, f"expected a CONFLICT payload: {second!r}"
+        assert second["errorCode"] == ErrorCode.CONFLICT
+        assert orders_table.get_item(Key=order_key).get("Item") is not None
+        assert (
+            campaigns_table.get_item(Key={"profileId": profile_id, "campaignId": campaign_id}).get("Item") is not None
+        )
+        assert (
+            profiles_table.get_item(Key={"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}).get("Item")
+            is not None
+        )
+        assert len(order_fulfillments_table.scan()["Items"]) == 1
 
     def test_an_order_a_concurrent_path_removed_first_is_not_counted_and_does_not_abort(
         self, profiles_table: Any, campaigns_table: Any, orders_table: Any, order_fulfillments_table: Any
@@ -391,23 +399,11 @@ class TestDeleteProfileCascade:
         _create_campaign(campaigns_table, profile_id, campaign_id)
         _create_order(orders_table, profile_id, campaign_id, "ORDER#1")
         _create_order(orders_table, profile_id, campaign_id, "ORDER#2")
-        for order_id, fulfillment_id in (("ORDER#1", "ful-1"), ("ORDER#2", "ful-2")):
+        for order_id in ("ORDER#1", "ORDER#2"):
             orders_table.update_item(
                 Key={"campaignId": campaign_id, "orderId": order_id},
                 UpdateExpression="SET fulfillmentVersion = :v",
                 ExpressionAttributeValues={":v": 1},
-            )
-            order_fulfillments_table.put_item(
-                Item={
-                    "pk": order_id,
-                    "sk": f"FULFILLMENT#2024-10-02T00:00:00+00:00#{fulfillment_id}",
-                    "entityType": "OrderFulfillment",
-                    "orderId": order_id,
-                    "campaignId": campaign_id,
-                    "fulfillmentId": fulfillment_id,
-                    "quantity": 2,
-                    "createdAt": "2024-10-02T00:00:00+00:00",
-                }
             )
 
         wins = {"count": 0}
@@ -774,7 +770,7 @@ class TestDeleteProfileCascade:
             mock_tables.shares.query.return_value = {"Items": []}
             mock_tables.invites.query.return_value = {"Items": []}
             mock_tables.campaigns.query.return_value = {"Items": [{"profileId": profile_id, "campaignId": campaign_id}]}
-            mock_tables.orders = mock_table
+            mock_campaign_tables.orders = mock_table
             accept_batch_deletes(
                 mock_tables.profiles,
                 mock_tables.shares,
@@ -1115,3 +1111,37 @@ class TestDeleteProfileCascade:
         with patch("src.handlers.delete_profile_cascade.s3_client", mock_s3):
             count = _delete_s3_reports("p1")
             assert count == 1
+
+    def test_collect_order_keys_delegates_to_query_order_keys_for_campaign(self) -> None:
+        from src.handlers.delete_profile_cascade import _collect_order_keys
+
+        with patch(
+            "src.handlers.delete_profile_cascade._query_order_keys_for_campaign",
+            return_value=[{"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": 2}],
+        ) as mock_query:
+            result = _collect_order_keys([{"campaignId": "CAMPAIGN#c1"}, {"noId": True}])
+
+        mock_query.assert_called_once_with("CAMPAIGN#c1")
+        assert result == [{"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": 2}]
+
+    def test_delete_s3_reports_delegates_prefix_stripping_to_strip_prefix(self, monkeypatch: Any) -> None:
+        from src.handlers.delete_profile_cascade import _delete_s3_reports
+
+        monkeypatch.setenv("EXPORTS_BUCKET", "test-reports-bucket")
+        mock_s3 = MagicMock()
+        mock_paginator = MagicMock()
+        mock_paginator.paginate.return_value = [{"Versions": [], "DeleteMarkers": []}]
+        mock_s3.get_paginator.return_value = mock_paginator
+
+        with (
+            patch("src.handlers.delete_profile_cascade.s3_client", mock_s3),
+            patch(
+                "src.handlers.delete_profile_cascade.strip_prefix",
+                return_value="stripped-id",
+            ) as mock_strip,
+        ):
+            _delete_s3_reports("PROFILE#p1")
+
+        mock_strip.assert_called_once_with("PROFILE#p1")
+        prefixes = {call.kwargs["Prefix"] for call in mock_paginator.paginate.call_args_list}
+        assert prefixes == {"reports/PROFILE#p1/", "reports/stripped-id/"}

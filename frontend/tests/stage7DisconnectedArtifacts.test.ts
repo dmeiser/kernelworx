@@ -300,7 +300,7 @@ describe('the QR picture survives the signal going away (§7.5.4)', () => {
     const snapshot = await attachQrImages(liveRead(), FIXTURE_SCOPE.unitId, [qrMethod()], { now: NOW, fetchImage: vi.fn(qrImageResponder('ok')) });
     const html = buildPaymentHelpHtml(noSalesEvent(), snapshot.methods, { generatedAt: NOW });
     expect(html).not.toContain('blob:');
-    expect(html).not.toContain('http');
+    expect(html).not.toMatch(/https?:\/\//);
     expect(cut.calls).toBe(0);
   });
 });

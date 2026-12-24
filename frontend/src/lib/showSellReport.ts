@@ -1,3 +1,4 @@
+import { finalizationStateLabel } from './finalization';
 import {
   assembleReport,
   assertSameOrigin,
@@ -7,11 +8,23 @@ import {
   qtyTotal,
   stableSortRows,
   sumCents,
+  type ReportCellValue,
   type ReportColumn,
   type ReportHeader,
   type ReportRowData,
   type ReportTable,
 } from './reportModel';
+import { saleStatusLabel } from './saleDesk';
+import { showAndSellStatusLabel, splitMethodLabel } from './showSell';
+
+function formatText(label: (raw: string) => string): (value: ReportCellValue) => string {
+  return (value) => (value === null || value === '' ? '' : label(String(value)));
+}
+
+const FORMAT_SALE_STATUS = formatText(saleStatusLabel);
+const FORMAT_FINALIZATION_STATE = formatText(finalizationStateLabel);
+const FORMAT_SHOW_AND_SELL_STATUS = formatText(showAndSellStatusLabel);
+const FORMAT_SPLIT_METHOD = formatText(splitMethodLabel);
 
 export interface SaleLineFact {
   lineItemId: string;
@@ -196,7 +209,7 @@ export const SALE_COLUMNS: readonly ReportColumn[] = [
   { key: 'paymentMethod', label: 'Payment method', kind: 'text' },
   { key: 'paymentOtherDetails', label: 'Other payment detail', kind: 'text' },
   { key: 'totalCents', label: 'Sale total', kind: 'cents' },
-  { key: 'status', label: 'State', kind: 'text' },
+  { key: 'status', label: 'State', kind: 'text', format: FORMAT_SALE_STATUS },
 ];
 
 export const SHARE_COLUMNS: readonly ReportColumn[] = [
@@ -205,7 +218,7 @@ export const SHARE_COLUMNS: readonly ReportColumn[] = [
   { key: 'baseAmountCents', label: 'Base share', kind: 'cents' },
   { key: 'roundingCreditCents', label: 'Kernel-assigned cents', kind: 'cents' },
   { key: 'amountCents', label: 'Share', kind: 'cents' },
-  { key: 'status', label: 'Credit state', kind: 'text' },
+  { key: 'status', label: 'Credit state', kind: 'text', format: FORMAT_FINALIZATION_STATE },
 ];
 
 export const PARTICIPATION_COLUMNS: readonly ReportColumn[] = [
@@ -727,8 +740,8 @@ const SUMMARY_IDENTITY_COLUMNS: readonly ReportColumn[] = [
   { key: 'locationName', label: 'Location', kind: 'text' },
   { key: 'startAt', label: 'Starts', kind: 'instant' },
   { key: 'endAt', label: 'Ends', kind: 'instant' },
-  { key: 'status', label: 'Event state', kind: 'text' },
-  { key: 'splitMethod', label: 'Split method', kind: 'text' },
+  { key: 'status', label: 'Event state', kind: 'text', format: FORMAT_SHOW_AND_SELL_STATUS },
+  { key: 'splitMethod', label: 'Split method', kind: 'text', format: FORMAT_SPLIT_METHOD },
   { key: 'weOweEnabled', label: 'We Owe enabled', kind: 'bool' },
   { key: 'wholePoolCents', label: 'Whole pool', kind: 'cents' },
 ];
@@ -737,7 +750,7 @@ const SUMMARY_SHARING_COLUMNS: readonly ReportColumn[] = [
   { key: 'expectedCashCents', label: 'Expected cash', kind: 'cents' },
   { key: 'allocatedCents', label: 'Allocated credit', kind: 'cents' },
   { key: 'unassignedCents', label: 'Unassigned cents', kind: 'cents' },
-  { key: 'state', label: 'Credit state', kind: 'text' },
+  { key: 'state', label: 'Credit state', kind: 'text', format: FORMAT_FINALIZATION_STATE },
 ];
 
 export const CURRENT_SUMMARY_COLUMNS: readonly ReportColumn[] = [
@@ -750,7 +763,7 @@ export const HISTORICAL_SUMMARY_COLUMNS: readonly ReportColumn[] = [
   ...SUMMARY_IDENTITY_COLUMNS,
   { key: 'versionNumber', label: 'Version', kind: 'qty' },
   { key: 'sourceEventVersion', label: 'Event version finalized', kind: 'qty' },
-  { key: 'state', label: 'Version state', kind: 'text' },
+  { key: 'state', label: 'Version state', kind: 'text', format: FORMAT_FINALIZATION_STATE },
   { key: 'expectedCashCents', label: 'Expected cash', kind: 'cents' },
   { key: 'manualAdjustmentCents', label: 'Cash adjustment', kind: 'cents' },
   { key: 'manualAdjustmentReason', label: 'Adjustment reason', kind: 'text' },

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 
-import { cancelledTransactIndexes, currentUnitCampaignId, membershipGuardCurrencyCheck, orderOrigin } from './order_origin.js';
+import { cancelledTransactIndexes, currentUnitCampaignId, isRetryableTransactError, membershipGuardCurrencyCheck, membershipGuardKey, orderOrigin } from './order_origin.js';
 
 const JOINED = { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026', unitId: 'UNIT#pack-3149' };
 const LEGACY_JOINED = { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026' };
@@ -50,6 +50,22 @@ describe('orderOrigin', () => {
         assert.deepStrictEqual(orderOrigin(JOINED, staleMetadata), {
             unitId: 'UNIT#pack-3149',
             unitCampaignId: 'uc-pack-3149-fall-2026'
+        });
+    });
+});
+
+describe('membershipGuardKey', () => {
+    it('builds the SCOUT_CAMPAIGN/MEMBERSHIP_GUARD primary key from an already-normalized campaignId', () => {
+        assert.deepStrictEqual(membershipGuardKey('CAMPAIGN#c1'), {
+            pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1',
+            sk: 'MEMBERSHIP_GUARD'
+        });
+    });
+
+    it('preserves caller-normalized input verbatim without double-prefixing or null-coercing', () => {
+        assert.deepStrictEqual(membershipGuardKey('CAMPAIGN#'), {
+            pk: 'SCOUT_CAMPAIGN#CAMPAIGN#',
+            sk: 'MEMBERSHIP_GUARD'
         });
     });
 });
@@ -163,6 +179,29 @@ describe('cancelledTransactIndexes', () => {
 
     it('counts positions across an empty entry', () => {
         assert.deepStrictEqual(cancelledTransactIndexes({ message: 'reasons [, None, ConditionalCheckFailed]' }), [2]);
+    });
+});
+
+describe('isRetryableTransactError', () => {
+    it('classifies a retryable transaction-conflict type ahead of any business refusal', () => {
+        assert.ok(isRetryableTransactError({ type: 'DynamoDB:TransactionConflictException', message: 'Transaction is still in progress' }));
+    });
+
+    it('classifies a retryable throttling type as retryable', () => {
+        assert.ok(isRetryableTransactError({ type: 'DynamoDB:ThrottlingException', message: 'ThrottlingError' }));
+    });
+
+    it('classifies retryable cancellation reasons embedded in the cancellation message', () => {
+        assert.ok(isRetryableTransactError({ type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled, reasons [None, TransactionConflict]' }));
+    });
+
+    it('leaves a genuine ConditionalCheckFailed cancellation as non-retryable', () => {
+        assert.ok(!isRetryableTransactError({ type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled, reasons [None, ConditionalCheckFailed]' }));
+    });
+
+    it('reports an absent error object as non-retryable', () => {
+        assert.ok(!isRetryableTransactError(null));
+        assert.ok(!isRetryableTransactError({}));
     });
 });
 

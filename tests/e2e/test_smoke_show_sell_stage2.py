@@ -491,7 +491,7 @@ def _residue_row(lane_label: str, census: Mapping[str, str]) -> dict[str, str]:
         + "; ".join(f"{key}: {value or 'no read answers this lane'}" for key, value in sorted(census.items()))
         + " — the append-only ``InventoryMovement`` rows and the position rows those movements explain stay "
         "by design (``SHOW_AND_SELL_DATA_MODEL.md`` §5.8), and the Orders and fulfillment records in that "
-        "count are the ones the ORD-API teardown steps take through ``deleteOrder`` and re-read absent",
+        "count are refused with ``CONFLICT`` by ``deleteOrder`` and removed by the lane table sweep",
     )
 
 
@@ -564,7 +564,7 @@ def _lane_table_sweep(label: str, tokens: list[str], residue: Mapping[str, str] 
         + (
             f"; residue counted by the application's own read before the teardown took it down: "
             f"{'; '.join(proven)} (the inventory rows stay by design; the Order and fulfillment counts are "
-            "what the ORD-API teardown steps take through ``deleteOrder`` and re-read absent)"
+            "refused by ``deleteOrder`` and removed by the table sweep)"
             if proven
             else ""
         )
@@ -719,22 +719,24 @@ def _teardown_lane(lane_key: str, built: dict[str, Any], identities: dict[str, d
         order_ids = [str(item) for item in built.get("orderIds") or []]
         if not order_ids:
             return "the lane wrote no Order"
+        history_counts: list[int] = []
         for order_id in order_ids:
-            answered = api.gql(scout_token, documents["deleteOrder"], {"orderId": order_id})
-            assert answered.get("deleteOrder") is True, f"deleteOrder answered {answered!r} for {order_id}"
+            raw = api.gql_raw(scout_token, documents["deleteOrder"], {"orderId": order_id})
+            codes = [str(item.get("code") or "") for item in api.error_summaries(raw)]
+            assert "CONFLICT" in codes, f"expected deleteOrder to refuse {order_id} with CONFLICT, got {raw!r}"
+            assert (raw.get("data") or {}).get("deleteOrder") is not True, (
+                f"deleteOrder unexpectedly deleted {order_id}: {raw!r}"
+            )
+            hist_raw = api.gql_raw(admin_token, stage2.STAGE_TWO_DOCUMENTS["orderFulfillments"], {"orderId": order_id})
+            items = list(((hist_raw.get("data") or {}).get("orderFulfillments") or {}).get("items") or [])
+            history_counts.append(len(items))
         left = _scout_orders(admin_token, unit_campaign_id, scout_campaign_id)
-        assert not left, f"unitScoutCampaignOrders still answers {[row.get('orderId') for row in left]}"
-        history_answers = []
-        for order_id in order_ids:
-            raw = api.gql_raw(admin_token, stage2.STAGE_TWO_DOCUMENTS["orderFulfillments"], {"orderId": order_id})
-            errors = api.error_summaries(raw)
-            items = list(((raw.get("data") or {}).get("orderFulfillments") or {}).get("items") or [])
-            assert not items, f"orderFulfillments still answers {len(items)} record(s) for {order_id}"
-            history_answers.append(errors[0]["code"] if errors else "0 records")
+        left_ids = {str(row.get("orderId")) for row in left}
+        missing = [order_id for order_id in order_ids if order_id not in left_ids]
+        assert not missing, f"refused deleteOrder removed Order(s): {missing}"
         return (
-            f"deleted {len(order_ids)} Order(s) through deleteOrder; unitScoutCampaignOrders is empty and "
-            f"orderFulfillments answers {history_answers} for them — the delete takes the whole fulfillment "
-            "partition with the Order"
+            f"verified deleteOrder refused {len(order_ids)} Unit-linked/fulfilled Order(s) with CONFLICT; "
+            f"all Orders remain and orderFulfillments keeps {history_counts} record(s) — rows go in the table sweep"
         )
 
     def revoke_share() -> str:
@@ -770,26 +772,6 @@ def _teardown_lane(lane_key: str, built: dict[str, Any], identities: dict[str, d
         status = str((removed.get("removeUnitCampaignMembership") or {}).get("status"))
         assert status == "REMOVED", removed
         return f"removed the Scout Campaign from {where}: roster row status {status}"
-
-    def delete_scout_campaign() -> str:
-        answered = api.gql(scout_token, documents["deleteCampaign"], {"campaignId": scout_campaign_id})
-        assert answered.get("deleteCampaign") is True, f"deleteCampaign answered {answered!r}"
-        gone = api.gql(scout_token, documents["scoutCampaign"], {"campaignId": scout_campaign_id}).get("getCampaign")
-        assert gone is None, f"getCampaign still answers the deleted Scout Campaign: {gone!r}"
-        listed = api.gql(scout_token, documents["scoutCampaigns"], {"profileId": scout_profile_id})
-        rows_listed = (listed.get("listCampaignsByProfile") or {}).get("campaigns") or []
-        assert scout_campaign_id not in {str(row.get("campaignId")) for row in rows_listed}, rows_listed
-        return f"deleted Scout Campaign {scout_campaign_id}; getCampaign answers null and the profile lists none"
-
-    def delete_profile() -> str:
-        answered = api.gql(scout_token, documents["deleteProfile"], {"profileId": scout_profile_id})
-        assert answered.get("deleteProfile") is True or answered.get("deleteSellerProfile") is True, answered
-        profiles = api.gql(scout_token, documents["profiles"], {"limit": 200}).get("listMyProfiles") or {}
-        names = [str(row.get("sellerName")) for row in profiles.get("profiles") or []]
-        assert str(built.get("scoutName") or "") not in names, (
-            f"profile {built.get('scoutName')} is still listed: {names}"
-        )
-        return f"deleted seller profile {scout_profile_id} and with it the Campaigns and Orders under it; listMyProfiles no longer lists it"
 
     def deactivate_lane_campaigns() -> str:
         created = {unit_campaign_id, *(str(item) for item in built.get("extraCampaignIds") or [])}
@@ -849,10 +831,50 @@ def _teardown_lane(lane_key: str, built: dict[str, Any], identities: dict[str, d
     step("§2.8.7 teardown / ORD-API", delete_orders)
     step("§2.8.7 teardown / AUTH-P", revoke_share)
     step("§2.8.7 teardown / API-FIX-02", leave_roster)
-    step("§2.8.7 teardown / API-FIX-01-02", delete_scout_campaign)
-    step("§2.8.7 teardown / API-FIX-01", delete_profile)
     step("§2.8.7 teardown / §2.6.1", deactivate_lane_campaigns)
     step("§2.8.7 audit immutability", history_is_immutable)
+    return rows
+
+
+def _delete_scout_campaign_and_profile(
+    built: dict[str, Any], identities: dict[str, dict[str, str]]
+) -> list[dict[str, str]]:
+    """Run Scout Campaign and Profile deletion after the table sweep removes Unit-linked orders."""
+    scout_profile_id = str(built.get("scoutProfileId") or "")
+    scout_campaign_id = str(built.get("scoutCampaignId") or "")
+    if not scout_profile_id and not scout_campaign_id:
+        return []
+    scout_token = _token_for(identities["scout"])
+    documents = stage2.STAGE_TWO_SUPPORT_DOCUMENTS
+    rows: list[dict[str, str]] = []
+
+    def delete_scout_campaign() -> str:
+        answered = api.gql(scout_token, documents["deleteCampaign"], {"campaignId": scout_campaign_id})
+        assert answered.get("deleteCampaign") is True, f"deleteCampaign answered {answered!r}"
+        gone = api.gql(scout_token, documents["scoutCampaign"], {"campaignId": scout_campaign_id}).get("getCampaign")
+        assert gone is None, f"getCampaign still answers the deleted Scout Campaign: {gone!r}"
+        listed = api.gql(scout_token, documents["scoutCampaigns"], {"profileId": scout_profile_id})
+        rows_listed = (listed.get("listCampaignsByProfile") or {}).get("campaigns") or []
+        assert scout_campaign_id not in {str(row.get("campaignId")) for row in rows_listed}, rows_listed
+        return f"deleted Scout Campaign {scout_campaign_id}; getCampaign answers null and the profile lists none"
+
+    def delete_profile() -> str:
+        answered = api.gql(scout_token, documents["deleteProfile"], {"profileId": scout_profile_id})
+        assert answered.get("deleteProfile") is True or answered.get("deleteSellerProfile") is True, answered
+        profiles = api.gql(scout_token, documents["profiles"], {"limit": 200}).get("listMyProfiles") or {}
+        names = [str(row.get("sellerName")) for row in profiles.get("profiles") or []]
+        assert str(built.get("scoutName") or "") not in names, (
+            f"profile {built.get('scoutName')} is still listed: {names}"
+        )
+        return (
+            f"deleted seller profile {scout_profile_id} after its swept Campaigns and Orders; "
+            "listMyProfiles no longer lists it"
+        )
+
+    if scout_campaign_id:
+        rows.append(stage2.run_cleanup_step("§2.8.7 teardown / API-FIX-01-02", delete_scout_campaign))
+    if scout_profile_id:
+        rows.append(stage2.run_cleanup_step("§2.8.7 teardown / API-FIX-01", delete_profile))
     return rows
 
 
@@ -1869,7 +1891,7 @@ def test_show_sell_stage2_journey(
                 "withScoutDelta": FIRST_ISSUE_QTY,
             },
             {
-                "movementType": "INDIVIDUAL_FULFILL",
+                "movementType": "SCOUT_SALE_CONSUME",
                 "productId": product_id,
                 "withScoutDelta": -FIRST_SALE_QTY,
                 "kernelPhysicalDelta": 0,
@@ -1877,7 +1899,7 @@ def test_show_sell_stage2_journey(
                 "orderId": first_order_id,
             },
             {
-                "movementType": "INDIVIDUAL_FULFILL",
+                "movementType": "SCOUT_SALE_CONSUME",
                 "productId": product_id,
                 "withScoutDelta": -(FIRST_ISSUE_QTY - FIRST_SALE_QTY),
                 "kernelPhysicalDelta": 0,
@@ -1897,7 +1919,7 @@ def test_show_sell_stage2_journey(
                 "withScoutDelta": -RETURN_QTY,
             },
             {
-                "movementType": "INDIVIDUAL_FULFILL",
+                "movementType": "SCOUT_SALE_CONSUME",
                 "productId": product_id,
                 "withScoutDelta": -1,
                 "kernelPhysicalDelta": 0,
@@ -2076,6 +2098,7 @@ def test_show_sell_stage2_journey(
                     residue,
                 )
             )
+            cleanup.extend(_delete_scout_campaign_and_profile(built, identities))
         if canary_before and canary.get("unitCampaignId"):
             try:
                 cleanup.append(_canary_survived(canary_before, _lane_snapshot(canary, identities), canary, identities))
@@ -2099,6 +2122,7 @@ def test_show_sell_stage2_journey(
                     canary_residue,
                 )
             )
+            cleanup.extend(_delete_scout_campaign_and_profile(canary, identities))
         for row in cleanup:
             record(row["acceptance"], row["summary"], result=row["result"])
         _write_evidence(

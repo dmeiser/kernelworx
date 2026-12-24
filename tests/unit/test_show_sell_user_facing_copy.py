@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.handlers import show_and_sell_operations as uo
+from src.handlers import show_and_sell_finalization, show_and_sell_preview
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
@@ -11,11 +11,11 @@ from src.utils.errors import AppError
 
 
 def test_preview_issue_messages_carry_no_spec_codes() -> None:
-    unworked = uo._preview_issues(ssm.STATUS_ENDED, 100, {}, {}, 0, 100)
+    unworked = show_and_sell_preview._preview_issues(ssm.STATUS_ENDED, 100, {}, {}, 0, 100)
     no_work = next(issue["message"] for issue in unworked if issue["code"] == "NO_CONFIRMED_WORK")
     assert no_work == "the pool has cents but no confirmed participant to award them to"
 
-    unassigned = uo._preview_issues(ssm.STATUS_ENDED, 100, {"p1": 99}, {}, 0, 1)
+    unassigned = show_and_sell_preview._preview_issues(ssm.STATUS_ENDED, 100, {"p1": 99}, {}, 0, 1)
     leftover = next(issue["message"] for issue in unassigned if issue["code"] == "ROUNDING_CENTS_UNASSIGNED")
     assert leftover == "every leftover cent must be assigned before approval"
 
@@ -25,11 +25,11 @@ def test_approval_split_refusals_carry_no_spec_codes() -> None:
     sale = {fm.TOTAL_CENTS_ATTRIBUTE: 100, fm.STATUS_ATTRIBUTE: fm.SALE_STATUS_ACTIVE}
 
     with pytest.raises(AppError) as no_work:
-        uo._approved_shares(event_row, [sale], {}, {})
+        show_and_sell_finalization._approved_shares(event_row, [sale], {}, {})
     assert no_work.value.message == "a pool with cents needs confirmed work before it can be split"
 
     with pytest.raises(AppError) as leftover:
-        uo._approved_shares(event_row, [sale], {"p1": 60, "p2": 60, "p3": 60}, {})
+        show_and_sell_finalization._approved_shares(event_row, [sale], {"p1": 60, "p2": 60, "p3": 60}, {})
     assert leftover.value.message == "every unassigned cent must be assigned before approval"
 
 
@@ -130,6 +130,6 @@ def test_inventory_movement_refusals_carry_no_spec_reference() -> None:
             finalization_id=None,
         )
     assert missing_links.value.message == (
-        "movementType SCOUT_SALE_CONSUME movements must name profileId, saleId; "
+        "movementType SCOUT_SALE_CONSUME movements must name fulfillmentId, orderId, profileId; "
         "these links trace the movement to its source"
     )

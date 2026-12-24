@@ -3,7 +3,7 @@ import { enrichLineItems } from './lib/line_items.js';
 import { buildOrderKey } from './lib/order_keys.js';
 import { buildOrderSortKey } from './lib/order_sort_key.js';
 import { composePublicOrderReceipt, PUBLIC_ORDER_CAP, isConditionFailure } from './lib/public_order.js';
-import { orderOrigin, membershipGuardCurrencyCheck, cancelledTransactIndexes } from './lib/order_origin.js';
+import { orderOrigin, membershipGuardCurrencyCheck, cancelledTransactIndexes, isRetryableTransactError } from './lib/order_origin.js';
 
 const ordersTableName = '${orders_table_name}';
 const campaignsTableName = '${campaigns_table_name}';
@@ -115,6 +115,10 @@ export function request(ctx) {
 
 export function response(ctx) {
     if (ctx.error) {
+        if (isRetryableTransactError(ctx.error)) {
+            util.error('Temporarily unable to place order. Please retry', 'RESOURCE_BUSY');
+            return null;
+        }
         if (ctx.error.type === 'DynamoDB:TransactionCanceledException') {
             const failed = cancelledTransactIndexes(ctx.error);
             if (failed.indexOf(2) !== -1) {

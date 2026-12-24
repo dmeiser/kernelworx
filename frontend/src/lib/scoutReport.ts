@@ -13,9 +13,21 @@ import {
   type ReportTable,
   type ReportTotal,
 } from './reportModel';
-import { currentMembership, rosterStateOf, type RosterFact } from './sellerReport';
+import { finalizationStateLabel } from './finalization';
+import { currentMembership, rosterStateLabel, rosterStateOf, type RosterFact } from './sellerReport';
 
 export type ScoutAccess = 'OWNER' | 'READ' | 'WRITE' | 'UNIT_ADMIN';
+
+export const SCOUT_ACCESS_LABELS: Record<ScoutAccess, string> = {
+  OWNER: 'Owner',
+  READ: 'Read-only',
+  WRITE: 'Can edit',
+  UNIT_ADMIN: 'Unit Admin',
+};
+
+export function scoutAccessLabel(access: ScoutAccess): string {
+  return SCOUT_ACCESS_LABELS[access] ?? access;
+}
 
 export interface ScoutScopeGrant {
   campaignId: string;
@@ -168,7 +180,12 @@ export const SCOUT_COLUMNS: readonly ReportColumn[] = [
   { key: 'campaignId', label: 'Scout Campaign', kind: 'id' },
   { key: 'campaignName', label: 'Scout Campaign name', kind: 'text' },
   { key: 'unitCampaignId', label: 'Unit Campaign', kind: 'id' },
-  { key: 'membershipState', label: 'Roster state', kind: 'text' },
+  {
+    key: 'membershipState',
+    label: 'Roster state',
+    kind: 'text',
+    format: (value) => rosterStateLabel(String(value ?? '')),
+  },
   { key: 'individualSalesCents', label: 'Individual sales', kind: 'cents' },
   { key: 'orderLineCount', label: 'Order lines', kind: 'qty' },
   { key: 'approvedAllocationCents', label: 'Approved Show & Sell credit', kind: 'cents' },
@@ -192,7 +209,12 @@ export const SCOUT_LINE_COLUMNS: readonly ReportColumn[] = [
 export const SCOUT_CREDIT_COLUMNS: readonly ReportColumn[] = [
   { key: 'showAndSellId', label: 'Event', kind: 'id' },
   { key: 'eventVersion', label: 'Event version', kind: 'qty' },
-  { key: 'creditState', label: 'Credit state', kind: 'text' },
+  {
+    key: 'creditState',
+    label: 'Credit state',
+    kind: 'text',
+    format: (value) => (value === null || value === '' ? '' : finalizationStateLabel(String(value))),
+  },
   { key: 'actualMinutes', label: 'Confirmed minutes', kind: 'qty' },
   { key: 'amountCents', label: 'Credit', kind: 'cents' },
   { key: 'updatedAt', label: 'Last moved', kind: 'instant' },
