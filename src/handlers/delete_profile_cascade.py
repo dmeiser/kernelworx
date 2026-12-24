@@ -3,6 +3,7 @@ import time
 from typing import TYPE_CHECKING, Any, Dict, List
 
 from .campaign_operations import (
+    _query_order_keys_for_campaign,
     _verify_campaign_deleted,
     _verify_order_keys_deleted,
     batch_delete_keys,
@@ -14,7 +15,7 @@ try:  # pragma: no cover
     from utils.boto import get_s3_client
     from utils.dynamodb import tables
     from utils.errors import AppError, ErrorCode
-    from utils.ids import ensure_account_id, ensure_profile_id
+    from utils.ids import ensure_account_id, ensure_profile_id, strip_prefix
     from utils.logging import get_logger
     from utils.s3 import purge_s3_prefix
     from utils.unit_deletion import (
@@ -29,7 +30,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.boto import get_s3_client
     from ..utils.dynamodb import tables
     from ..utils.errors import AppError, ErrorCode
-    from ..utils.ids import ensure_account_id, ensure_profile_id
+    from ..utils.ids import ensure_account_id, ensure_profile_id, strip_prefix
     from ..utils.logging import get_logger
     from ..utils.s3 import purge_s3_prefix
     from ..utils.unit_deletion import (
@@ -86,16 +87,7 @@ def _collect_order_keys(campaigns: List[Dict[str, Any]]) -> List[Dict[str, Any]]
         if not campaign_id:
             logger.warning("Campaign missing campaignId, skipping order query")
             continue
-        orders = query_all_items(
-            tables.orders,
-            {
-                "KeyConditionExpression": "campaignId = :cid",
-                "ExpressionAttributeValues": {":cid": campaign_id},
-                "ProjectionExpression": "campaignId, orderId, fulfillmentVersion, unitCampaignId, unitId",
-                "ConsistentRead": True,
-            },
-        )
-        for order in orders:
+        for order in _query_order_keys_for_campaign(str(campaign_id)):
             row = dict(order)
             row["campaignId"] = str(order["campaignId"])
             row["orderId"] = str(order["orderId"])
@@ -130,7 +122,7 @@ def _delete_s3_reports(profile_id: str) -> int:
     s3 = get_s3_client(s3_client)
     deleted_count = 0
     prefixes = [f"reports/{profile_id}/"]
-    clean_id = profile_id.replace("PROFILE#", "")
+    clean_id = strip_prefix(profile_id)
     if clean_id != profile_id:
         prefixes.append(f"reports/{clean_id}/")
 

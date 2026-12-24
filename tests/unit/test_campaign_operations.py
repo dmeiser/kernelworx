@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from src.handlers.campaign_operations import (
-    _fulfillment_version_delete_condition,
+    _delete_order_pinned,
     _order_fulfillment_version,
     _query_order_fulfillment_keys_bounded,
     _query_order_keys_for_campaign,
@@ -484,7 +484,7 @@ class TestDeleteCampaignOrders:
     ) -> None:
         campaign_id = "CAMPAIGN#no-profile"
         with patch(
-            "src.handlers.campaign_operations._get_campaign_by_id",
+            "src.handlers.campaign_operations.unit_campaign_models.read_scout_campaign",
             return_value={"campaignId": campaign_id, "campaignName": "Orphan"},
         ):
             result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
@@ -1141,25 +1141,25 @@ class TestDeleteOrderAndFulfillments:
         assert _order_fulfillment_version({}) == 0
 
 
-class TestDeleteConditionMatchesTheFulfillmentWriteOwner:
-    @staticmethod
-    def _wire_to_python(values: Dict[str, Any]) -> Dict[str, int]:
-        return {name: int(value["N"]) for name, value in values.items()}
+class TestDeleteConditionUsesFulfillmentWriteOwner:
+    def test_pinned_delete_uses_shared_fulfillment_version_condition_with_native_values(self) -> None:
+        mock_tables = MagicMock()
+        mock_tables.orders.name = "orders-tbl"
+        with (
+            patch("src.handlers.campaign_operations.tables", mock_tables),
+            patch(
+                "src.handlers.campaign_operations.order_fulfillment_models.fulfillment_version_condition",
+                wraps=fulfillment_version_condition,
+            ) as mock_condition,
+        ):
+            _delete_order_pinned("CAMPAIGN#c1", "ORDER#1", 0, MagicMock())
 
-    def test_every_version_spells_the_same_guard(self) -> None:
-        for version in (0, 1, 2, 99):
-            owner = fulfillment_version_condition(version)
-            cascade = _fulfillment_version_delete_condition(version)
-
-            assert cascade["ConditionExpression"] == owner["ConditionExpression"], f"version {version}"
-            assert cascade["ExpressionAttributeNames"] == owner["ExpressionAttributeNames"], f"version {version}"
-            assert self._wire_to_python(owner["ExpressionAttributeValues"]) == cascade["ExpressionAttributeValues"], (
-                f"version {version}"
-            )
-
-    def test_the_guard_still_requires_the_row_itself(self) -> None:
-        for version in (0, 3):
-            assert "attribute_exists(#orderId)" in _fulfillment_version_delete_condition(version)["ConditionExpression"]
+        mock_condition.assert_called_once_with(0)
+        expected = fulfillment_version_condition(0)
+        call_kwargs = mock_tables.orders.delete_item.call_args.kwargs
+        assert call_kwargs["ConditionExpression"] == expected["ConditionExpression"]
+        assert call_kwargs["ExpressionAttributeNames"] == expected["ExpressionAttributeNames"]
+        assert call_kwargs["ExpressionAttributeValues"] == {":expectedFulfillmentVersion": Decimal("0")}
 
 
 class TestBatchDeleteKeys:

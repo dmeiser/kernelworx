@@ -770,7 +770,7 @@ class TestDeleteProfileCascade:
             mock_tables.shares.query.return_value = {"Items": []}
             mock_tables.invites.query.return_value = {"Items": []}
             mock_tables.campaigns.query.return_value = {"Items": [{"profileId": profile_id, "campaignId": campaign_id}]}
-            mock_tables.orders = mock_table
+            mock_campaign_tables.orders = mock_table
             accept_batch_deletes(
                 mock_tables.profiles,
                 mock_tables.shares,
@@ -1111,3 +1111,37 @@ class TestDeleteProfileCascade:
         with patch("src.handlers.delete_profile_cascade.s3_client", mock_s3):
             count = _delete_s3_reports("p1")
             assert count == 1
+
+    def test_collect_order_keys_delegates_to_query_order_keys_for_campaign(self) -> None:
+        from src.handlers.delete_profile_cascade import _collect_order_keys
+
+        with patch(
+            "src.handlers.delete_profile_cascade._query_order_keys_for_campaign",
+            return_value=[{"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": 2}],
+        ) as mock_query:
+            result = _collect_order_keys([{"campaignId": "CAMPAIGN#c1"}, {"noId": True}])
+
+        mock_query.assert_called_once_with("CAMPAIGN#c1")
+        assert result == [{"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": 2}]
+
+    def test_delete_s3_reports_delegates_prefix_stripping_to_strip_prefix(self, monkeypatch: Any) -> None:
+        from src.handlers.delete_profile_cascade import _delete_s3_reports
+
+        monkeypatch.setenv("EXPORTS_BUCKET", "test-reports-bucket")
+        mock_s3 = MagicMock()
+        mock_paginator = MagicMock()
+        mock_paginator.paginate.return_value = [{"Versions": [], "DeleteMarkers": []}]
+        mock_s3.get_paginator.return_value = mock_paginator
+
+        with (
+            patch("src.handlers.delete_profile_cascade.s3_client", mock_s3),
+            patch(
+                "src.handlers.delete_profile_cascade.strip_prefix",
+                return_value="stripped-id",
+            ) as mock_strip,
+        ):
+            _delete_s3_reports("PROFILE#p1")
+
+        mock_strip.assert_called_once_with("PROFILE#p1")
+        prefixes = {call.kwargs["Prefix"] for call in mock_paginator.paginate.call_args_list}
+        assert prefixes == {"reports/PROFILE#p1/", "reports/stripped-id/"}

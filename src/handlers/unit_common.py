@@ -72,6 +72,9 @@ ensure_catalog_id = import_from_utils("ids", "ensure_catalog_id")
 ensure_profile_id = import_from_utils("ids", "ensure_profile_id")
 
 
+strip_prefix = import_from_utils("ids", "strip_prefix")
+
+
 batch_check_profile_access = import_from_utils("auth", "batch_check_profile_access")
 
 
@@ -604,14 +607,8 @@ def _campaign_roster_access(
 
 def _scout_campaign_owner_profile_ids(campaign_id: str) -> List[str]:
     canonical_campaign_id = str(ensure_campaign_id(campaign_id))
-    response = tables.campaigns.query(
-        IndexName="campaignId-index",
-        KeyConditionExpression="campaignId = :campaignId",
-        ExpressionAttributeValues={":campaignId": canonical_campaign_id},
-        Limit=1,
-    )
-    items = response.get("Items", [])
-    owner = items[0].get("profileId") if items else None
+    campaign = unit_campaign_models.read_scout_campaign(canonical_campaign_id)
+    owner = campaign.get("profileId") if campaign else None
     return [str(owner)] if owner else []
 
 
@@ -715,6 +712,7 @@ __all__ = [
     "show_and_sell_marker",
     "show_and_sell_models",
     "show_and_sell_sale_models",
+    "strip_prefix",
     "table_marker",
     "tables",
     "timezone",
