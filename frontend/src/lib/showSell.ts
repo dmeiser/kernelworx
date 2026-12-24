@@ -1,6 +1,7 @@
 import type { ApolloClient } from '@apollo/client';
+import { getErrorCode, getErrorMessage } from './api-utils';
 import { GET_SIGNUP_CALENDAR_DATA } from './graphql';
-import { describeWriteFailure, graphQLErrorCode, isStaleVersionError, refreshQuery, type WriteIntent } from './units';
+import { describeWriteFailure, isStaleVersionError, refreshQuery, type WriteIntent } from './units';
 import type {
   GqlAllocationWarning,
   GqlGetSignupCalendarDataQuery,
@@ -681,7 +682,6 @@ export function describeShowAndSellFailure(error: unknown, fallback: string): st
 
 export function isSignupConflictError(error: unknown): boolean {
   return (
-    graphQLErrorCode(error) === 'CONFLICT' &&
-    /overlap|already holds|full|duplicate/i.test(String((error as { message?: string } | undefined)?.message ?? ''))
+    getErrorCode(error) === 'CONFLICT' && /overlap|already holds|full|duplicate/i.test(getErrorMessage(error, ''))
   );
 }

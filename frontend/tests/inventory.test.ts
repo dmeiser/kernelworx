@@ -124,7 +124,7 @@ describe('parseDateRange', () => {
 
 describe('describeInventoryFailure', () => {
   it('names the code the operator can act on', () => {
-    expect(describeInventoryFailure({ message: 'x' }, 'unused')).toContain('x');
+    expect(describeInventoryFailure(new Error('x'), 'unused')).toContain('x');
     const asError = (code: string) => ({ message: '', extensions: { code } });
     expect(describeInventoryFailure(asError('CONFLICT'), 'unused')).toContain('already moved');
     expect(describeInventoryFailure(asError('RESOURCE_BUSY'), 'unused')).toContain('nothing was changed');
@@ -150,6 +150,19 @@ describe('describeInventoryFailure', () => {
     ).toContain('already moved');
   });
 
+  it('reads nested Apollo v4 GraphQL messages when top-level message is absent or differs', () => {
+    const error = {
+      message: 'Response not successful',
+      errors: [{ message: 'Inventory rejected', extensions: { code: 'SOMETHING_NEW' } }],
+    };
+    expect(describeInventoryFailure(error, 'unused')).toBe('Inventory rejected');
+
+    const conflict = {
+      errors: [{ message: 'Stock cannot go negative.', extensions: { code: 'CONFLICT' } }],
+    };
+    expect(describeInventoryFailure(conflict, 'unused')).toBe('Stock cannot go negative.');
+  });
+
   it('names an oversized write instead of stale-version copy', () => {
     const oversized = {
       message: 'too large',
@@ -161,7 +174,7 @@ describe('describeInventoryFailure', () => {
   });
 
   it('falls back to the server sentence, then to the screen’s own words', () => {
-    expect(describeInventoryFailure({ message: 'Custody would go below zero.' }, 'unused')).toBe(
+    expect(describeInventoryFailure(new Error('Custody would go below zero.'), 'unused')).toBe(
       'Custody would go below zero.',
     );
     expect(describeInventoryFailure({}, 'Nothing was returned.')).toBe('Nothing was returned.');
