@@ -1,7 +1,7 @@
 """Backend test files are named after domain contracts, never delivery stages.
 
-The 2026-12-22 Show & Sell review (MAINT-13) found backend unit and E2E files
-named after internal delivery stages (``test_stage2_*``, ``show_sell_stage6_*``).
+The 2026-12-22 Show & Sell review found backend unit and E2E files named
+after internal delivery stages (``test_stage2_*``, ``show_sell_stage6_*``).
 Delivery-stage names leak the project's internal build order into the tree and
 make the suite hard to navigate by domain. This guard keeps the naming clean: a
 delivery-stage token in any backend test filename fails, so the convention
