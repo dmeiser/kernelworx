@@ -10,6 +10,10 @@ const DIRECTIVE_PATTERN =
   /eslint-disable|eslint-enable|@ts-expect-error|@ts-ignore|@ts-nocheck|\/\/\/\s*<reference|v8 ignore|c8 ignore|istanbul ignore|@vite-ignore|prettier-ignore|cspell:|#!|@__PURE__|#__PURE__/;
 const BANNER_PATTERN = /={4,}|-{4,}/;
 const LABEL_PATTERN = /delivery\s+checklist|checklist\s*§|\bstage\s*\d|\bwave\s*\d|this\s+wave|§\s*\d/i;
+// ADR-0001 disallows factory/tracker vocabulary in comments (lane names, agent names,
+// status labels, pipeline-state narration). Applied to JSX block comments too.
+const TRACKER_VOCAB_PATTERN =
+  /\blane\b|\bagent\b|\bsquad\b|\bdev-dispatcher\b|\bdev-pi-helium\b|\bthis\s+wave\b|\bship\s+gate\b|\bin\s+progress\b|\bcode_review\b|\bqa\b|\bmaintainer\b/i;
 
 interface SourceComment {
   file: string;
@@ -64,16 +68,27 @@ function nonDirectiveComments(): SourceComment[] {
   });
 }
 
+// ADR-0001 is a content rule, not a form rule: a JSX block comment is allowed when it
+// records a genuine safety/workaround invariant and disallowed when it carries
+// disallowed content (banners, stage/wave labels, factory/tracker vocabulary). We flag
+// only the disallowed content, so a 1-2 line why-comment such as the PaymentMethodChoice
+// crossOrigin/referrerPolicy security note stays permitted.
+function carriesDisallowedJsxContent(text: string): boolean {
+  return BANNER_PATTERN.test(text) || LABEL_PATTERN.test(text) || TRACKER_VOCAB_PATTERN.test(text);
+}
+
 function jsxComments(): SourceComment[] {
   return allSourceFiles()
     .filter((file) => file.endsWith('.tsx'))
     .flatMap((file) => {
       const lines = readFileSync(file, 'utf8').split('\n');
-      return lines.flatMap((line, index) =>
-        /\{\/\*/.test(line) && !DIRECTIVE_PATTERN.test(line)
-          ? [{ file: relative(FRONTEND_ROOT, file), line: index + 1, text: line.trim() }]
-          : [],
-      );
+      return lines.flatMap((line, index) => {
+        if (!/\{\/\*/.test(line) || DIRECTIVE_PATTERN.test(line)) return [];
+        const text = line.trim();
+        return carriesDisallowedJsxContent(text)
+          ? [{ file: relative(FRONTEND_ROOT, file), line: index + 1, text }]
+          : [];
+      });
     });
 }
 
@@ -95,7 +110,7 @@ describe('ADR-0001 frontend comment hygiene', () => {
     expect(labelled).toEqual([]);
   });
 
-  it('contains no non-directive JSX block comments', () => {
+  it('contains no JSX block comments carrying ADR-0001-disallowed content', () => {
     const found = jsxComments().map((c) => `${c.file}:${c.line}: ${c.text}`);
     expect(found).toEqual([]);
   });
