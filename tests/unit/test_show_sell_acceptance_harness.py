@@ -610,7 +610,7 @@ def test_scan_zip_rejects_unmasked_headers_and_screencast_frames(tmp_path: Path)
 
 
 def test_stage6_journey_sanitizes_evidence_in_finally() -> None:
-    tree = _tree(E2E_DIR / "show_sell_stage6_journey.py")
+    tree = _tree(E2E_DIR / "show_sell_journey.py")
     run_journey = _function(tree, "run_journey")
     finally_calls = [
         node
@@ -638,8 +638,8 @@ def test_password_inside_authorization_header_still_fails(tmp_path: Path) -> Non
 def test_tracing_disables_unmasked_screencast_screenshots() -> None:
     for path in (
         E2E_DIR / "test_smoke_show_sell.py",
-        E2E_DIR / "test_smoke_show_sell_stage2.py",
-        E2E_DIR / "show_sell_stage6_journey.py",
+        E2E_DIR / "test_smoke_show_sell_inventory.py",
+        E2E_DIR / "show_sell_journey_walk.py",
     ):
         tree = _tree(path)
         calls = [

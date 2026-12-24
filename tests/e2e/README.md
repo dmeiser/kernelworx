@@ -192,7 +192,7 @@ ffmpeg -i <in>.webm -c:v libx264 -pix_fmt yuv420p -movflags +faststart <out>.mp4
 | `test_smoke_reports.py` | Reports page smoke: load and request/download report |
 | `test_smoke_account_deletion.py` | Account deletion flow (gated by RUN_ACCOUNT_DELETION; runs disposable-user test in CI) |
 | `test_smoke_show_sell.py` | Show & Sell Stage 1 acceptance journey (own lane identities; not a `smoke` test) |
-| `test_smoke_show_sell_stage2.py` | Show & Sell Stage 2 acceptance journey — stock, Scout custody, Order fulfillment (same fixture identities; not a `smoke` test) |
+| `test_smoke_show_sell_inventory.py` | Show & Sell Stage 2 acceptance journey — stock, Scout custody, Order fulfillment (same fixture identities; not a `smoke` test) |
 
 ---
 
@@ -405,9 +405,9 @@ by name is not an option — see [ADR-0005](../../docs/adr/0005-cognito-auth-mfa
   removals are asserted. Re-runs with a fresh `DATA_ID` add rows; pin `SS_DATA_ID`
   to reuse them. `qa_fixture.py down --yes` is what sweeps the pool side.
 
-### Stage 2 lane: `test_smoke_show_sell_stage2.py`
+### Stage 2 lane: `test_smoke_show_sell_inventory.py`
 
-`test_smoke_show_sell_stage2.py` is checklist §2.8.5: the Stage 2 journey — inventory receipt and
+`test_smoke_show_sell_inventory.py` is checklist §2.8.5: the Stage 2 journey — inventory receipt and
 stock-only adjustments, issue into Scout custody, a door-to-door sale that consumes custody,
 fulfillment from Kernel stock and from the Council, a reversal, a custody return — asserted against
 the deployed GraphQL reads and the three §2.6 screens, with the movement trail read back after the
@@ -416,7 +416,7 @@ pass when the stack cannot carry it. Same fixture identities as Stage 1, same lo
 `slow` marker, and no CI workflow runs it or holds its passwords:
 
 ```bash
-SS_DATA_ID=stage2-1118013 uv run pytest tests/e2e/test_smoke_show_sell_stage2.py -v
+SS_DATA_ID=stage2-1118013 uv run pytest tests/e2e/test_smoke_show_sell_inventory.py -v
 ```
 
 | Variable | Meaning |
@@ -462,7 +462,7 @@ accepts, counted and attributed rather than reported as cleaned. A `BLOCKED` tab
 record can name what sits in it: the lane counts its own rows there with the application's own reads first
 (`_residue_census`, over the `inventory`, `orders` and `order-fulfillments` tables), and a blocked table no read
 answers stays `blocked` instead of passing. A sweeper exit code the record cannot account for is itself a `failed`
-row. The verdict rule lives in `tests/e2e/utils/show_sell_stage2_support.py` (`run_cleanup_step`,
+row. The verdict rule lives in `tests/e2e/utils/show_sell_inventory_support.py` (`run_cleanup_step`,
 `assert_cleanup_clean`, `sweep_verdict`), so the unit suite can execute it without a deployed stack.
 
 **The lane cleans up after itself in the `finally`, not on the happy path.** It returns held custody, zeroes
@@ -522,10 +522,10 @@ Stage 2 fields the deployed API answers, so a build that is missing them cannot 
 ## Stage 6 acceptance run manifest
 
 Checklist §6.1.1 asks every Stage 6 acceptance run to start from one record of the
-stack it ran on.  `show_sell_stage6_run_manifest.py` writes it:
+stack it ran on.  `show_sell_run_manifest.py` writes it:
 
 ```bash
-uv run python -m tests.e2e.show_sell_stage6_run_manifest \
+uv run python -m tests.e2e.show_sell_run_manifest \
     --sha <the deployed commit> --deploy-run <the green Deploy Dev run id> \
     --workers 4 --from-deployed-app https://dev.kernelworx.app \
     --out ../lane-records
@@ -562,7 +562,7 @@ static-asset assertion watches for, so the run exits non-zero on it.
 ## Stage 6 vertical-slice fixture
 
 Checklist §6.1.2 asks the Stage 6 golden path to run on one independent fixture.
-`utils/show_sell_stage6_slice.py` declares it: the Unit and its second equal
+`utils/show_sell_slice.py` declares it: the Unit and its second equal
 admin through an invite, the Unit Campaign and its join code, the catalog and its
 three products at `$30.00` / `$20.00` / `$25.00` (prices are cents, so no cent in
 the slice is ever a float), the four payment-method shapes, the five Scout
@@ -585,7 +585,7 @@ It hands the journey three records rather than a script:
   with no bound id raises, so the sweep never runs against a guess.
 
 `assert_slices_are_independent(a, b)` is the leaf's "without sharing mutable state
-with another scenario" claim, checked in `tests/unit/test_show_sell_stage6_slice.py`
+with another scenario" claim, checked in `tests/unit/test_show_sell_slice.py`
 for two attempts of one lane and for two scenarios of one lane.
 
 ---
@@ -602,12 +602,12 @@ for the two finalization ids the run retains, and
 `notes(("sale-locked-note", "slot-locked-note", ...))` for a refusal the UI states
 in words.
 
-The walk itself is `show_sell_stage6_journey.py`. It is a lane, not a pytest spec, so it
+The walk itself is `show_sell_journey.py`, a thin facade over `show_sell_journey_walk.py` (the `Sessions`/`Journey` engine) and `show_sell_journey_core.py` (the shared constants, report schema and evidence helpers). It is a lane, not a pytest spec, so it
 is run as a module —
 
 ```
 tofu -chdir=tofu/application/environments/dev output -json > test-results/stage6-run/outputs.json
-uv run python -m tests.e2e.show_sell_stage6_run_manifest \
+uv run python -m tests.e2e.show_sell_run_manifest \
   --sha "$(git rev-parse origin/dev)" --deploy-run <green Deploy Dev run id for that sha> \
   --outputs-json test-results/stage6-run/outputs.json \
   --out test-results/stage6-run \
@@ -621,14 +621,14 @@ is supplied by the person running it, never guessed:
 
 ```
 domain=$(uv run python -c "import boto3; print(boto3.client('cognito-idp', region_name='us-east-1').describe_user_pool(UserPoolId='us-east-1_sDiuCOarb')['UserPool']['Domain'])")
-uv run python -m tests.e2e.show_sell_stage6_run_manifest \
+uv run python -m tests.e2e.show_sell_run_manifest \
   --sha "$(git rev-parse origin/dev)" --deploy-run <green Deploy Dev run id for that sha> \
   --from-deployed-app https://dev.kernelworx.app --cognito-domain "$domain" \
   --cognito-domain-source "cognito-idp:describe_user_pool(us-east-1_sDiuCOarb)" \
   --out test-results/stage6-run \
   --integration-env test-results/stage6-run/.env.integration \
   --frontend-env test-results/stage6-run/.env.frontend
-uv run python -m tests.e2e.show_sell_stage6_journey --manifest test-results/stage6-run --evidence test-results/stage6-gNN
+uv run python -m tests.e2e.show_sell_journey --manifest test-results/stage6-run --evidence test-results/stage6-gNN
 ```
 
 The capture comes from the stack, not the browser: the deployed bundle carries the pool, the client
@@ -696,7 +696,7 @@ tests/e2e/
 ├── pytest.ini                # strict-markers, no-randomly, screenshot/video on failure
 ├── test_smoke_settings.py    # Smoke tests for settings flows
 ├── test_smoke_reports.py     # Smoke tests for reports flows
-├── show_sell_stage6_run_manifest.py  # The §6.1.1 run manifest: stack, endpoints, RUN_ID, smoke
+├── show_sell_run_manifest.py  # The §6.1.1 run manifest: stack, endpoints, RUN_ID, smoke
 ├── pages/
 │   ├── base_page.py
 │   ├── login_page.py
@@ -711,7 +711,7 @@ tests/e2e/
 │   └── show_sell_event_page.py  # The §6.2.1 event screens: tabs, sales desk, finalization, reopen
 └── utils/
     ├── auth.py               # login / logout helpers
-    └── show_sell_stage6_slice.py  # The §6.1.2 slice plan, id/version manifest, cleanup manifest
+    └── show_sell_slice.py  # The §6.1.2 slice plan, id/version manifest, cleanup manifest
 ```
 
 ---

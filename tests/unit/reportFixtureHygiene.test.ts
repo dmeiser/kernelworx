@@ -10,8 +10,8 @@ const FIXTURE_PATHS: readonly string[] = [
   'frontend/tests/reportFixtures',
   'tests/e2e/fixtures',
   'tests/unit/show_sell_fixtures.py',
-  'tests/unit/show_sell_stage4_fixtures.py',
-  'tests/unit/show_sell_stage5_fixtures.py',
+  'tests/unit/show_sell_sales_fixtures.py',
+  'tests/unit/show_sell_finalization_fixtures.py',
   'tests/unit/show_sell_stock_fixtures.py',
 ];
 

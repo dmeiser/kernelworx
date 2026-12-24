@@ -1678,7 +1678,7 @@ def test_sweep_never_touches_an_identity(mod: ModuleType) -> None:
 
 
 def test_the_lane_token_kinds_are_the_sweepers_token_kinds(mod: ModuleType) -> None:
-    from tests.e2e.utils import show_sell_stage2_support as stage2
+    from tests.e2e.utils import show_sell_inventory_support as stage2
 
     assert set(stage2.LANE_TOKEN_KINDS) <= set(mod.TOKEN_SHAPES), "the lane names a kind the sweeper refuses"
     assert set(mod.TOKEN_SHAPES) - set(stage2.LANE_TOKEN_KINDS) == {"idem", "show-and-sell"}, (
@@ -2471,8 +2471,8 @@ def test_commitment_guard_kept_alongside_non_lane_commitments_without_failing_sw
 
 
 def test_lane_callers_sweep_tokens_clean_commitments_and_guards_but_keep_roster(mod: ModuleType) -> None:
-    from tests.e2e import show_sell_stage3_lane as lane3
-    from tests.e2e import show_sell_stage6_security as sec
+    from tests.e2e import show_sell_security as sec
+    from tests.e2e import show_sell_signup_lane as lane3
 
     lane_uc = "22222222-2222-4222-8222-222222222222"
     other_uc = "33333333-3333-4333-8333-333333333333"

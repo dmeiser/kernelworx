@@ -1215,7 +1215,7 @@ class TestEphemeralEnvTableExports:
         keys_json = json.dumps(list(self.EXPECTED_TABLES))
         probe = (
             "import json, os; "
-            "from tests.e2e.utils.show_sell_stage3_support import show_and_sells_table, unit_campaigns_table; "
+            "from tests.e2e.utils.show_sell_signup_support import show_and_sells_table, unit_campaigns_table; "
             f"print(json.dumps({{'env': {{k: os.environ.get(k) for k in {keys_json}}}, "
             "'show_and_sells': show_and_sells_table(), 'unit_campaigns': unit_campaigns_table()}))"
         )
