@@ -1,6 +1,6 @@
 # Show & Sell and inventory GraphQL API contract
 
-**Status:** Proposed resolver contracts; no resolver implementation  
+**Status:** Resolver contracts implemented on `dev`; AppSync resolvers and Lambda data sources are wired to backend handlers.
 **Last updated:** 2026-11-18  
 **Requirements:** [Show & Sell and inventory specification](SHOW_AND_SELL_INVENTORY_SPECIFICATION.md)  
 **Data model:** [Show & Sell data model](SHOW_AND_SELL_DATA_MODEL.md)  
@@ -125,7 +125,7 @@ Stock, slot, roster, and finalization errors identify the product/slot/field onl
 | Optional address | Maximum 500 characters |
 | Unit/payment/display names | 1–100 trimmed characters |
 | Buyer name | 1–200 trimmed characters when We Owe is present |
-| Other payment details | 1–500 trimmed characters when method is Other; split payments use this field |
+| Other payment details (`otherDetails`) | 1–250 trimmed characters when method is Other; split payments use this field |
 | Adjustment/correction/cash reasons | 1–500 trimmed characters when required |
 | Quantity | Integer 0–1,000,000 where zero is meaningful; positive when receiving/selling/issuing/fulfilling |
 | Money | Integer cents; sale price/total non-negative; manual cash adjustment may be signed |

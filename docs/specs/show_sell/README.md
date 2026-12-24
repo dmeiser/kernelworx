@@ -2,7 +2,7 @@
 
 This directory contains the product requirements, technical design, acceptance scenarios, integration analysis, and delivery plan for the Show & Sell and inventory feature.
 
-**Status:** Design and planning only. No production data migration or backfill is required because there are no production users. No resolver, infrastructure, or application implementation has been added by this package.
+**Status:** Implemented on `dev`. No production data migration or backfill is required because there are no production users. The DynamoDB tables, AppSync resolvers, Lambda handlers, and frontend UI for this feature are implemented on `dev`.
 
 ## Reading order
 
