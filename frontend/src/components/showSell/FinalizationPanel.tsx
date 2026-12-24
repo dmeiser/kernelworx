@@ -896,7 +896,7 @@ const CashForm: React.FC<{
           testId="cash-actual"
           label="Cash counted ($)"
           value={draft.actual}
-          width={140}
+          width={190}
           numeric
           onChange={(value) => onDraft({ ...draft, actual: value })}
         />
@@ -904,7 +904,7 @@ const CashForm: React.FC<{
           testId="cash-adjustment"
           label="Cash adjustment ($)"
           value={draft.adjustment}
-          width={140}
+          width={190}
           numeric
           onChange={(value) => onDraft({ ...draft, adjustment: value })}
         />
@@ -943,11 +943,10 @@ const CashField: React.FC<{
   <TextField
     size="small"
     label={label}
-    inputMode={numeric ? 'decimal' : undefined}
     value={value}
     onChange={(input) => onChange(input.target.value)}
-    inputProps={{ 'data-testid': testId }}
-    sx={{ width }}
+    slotProps={{ htmlInput: { 'data-testid': testId, inputMode: numeric ? 'decimal' : undefined } }}
+    sx={{ width: { xs: '100%', sm: width } }}
   />
 );
 

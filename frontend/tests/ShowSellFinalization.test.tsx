@@ -776,6 +776,10 @@ describe('the answer that approval carries', () => {
     expect(screen.getByLabelText('Cash adjustment ($)')).toBeTruthy();
     expect(screen.getByLabelText('Reason for adjustment')).toBeTruthy();
     expect(screen.getByLabelText('Explanation for difference')).toBeTruthy();
+    expect(screen.getByTestId('cash-actual')).toHaveAttribute('inputmode', 'decimal');
+    expect(screen.getByTestId('cash-adjustment')).toHaveAttribute('inputmode', 'decimal');
+    expect(screen.getByTestId('cash-adjustment-reason')).not.toHaveAttribute('inputmode');
+    expect(screen.getByTestId('cash-explanation')).not.toHaveAttribute('inputmode');
 
     await typeInto('cash-actual', '125.50', user);
     await typeInto('cash-explanation', 'Counted one cash sale twice', user);
