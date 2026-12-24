@@ -605,7 +605,13 @@ def setup_revocable_share(
               }""",
             {"input": {"targetAccountId": target_account_id, "profileId": profile_id}},
         )
-        return {"revokeShare": result.get("revokeShare"), "shareId": share_id}
+        revoked_ok = result.get("revokeShare")
+        if revoked_ok is not True:
+            raise LaneProvisioningError(
+                f"revokeShare failed for share {share_id} on profile {profile_id} "
+                f"target {target_account_id}: {revoked_ok!r}"
+            )
+        return {"revokeShare": revoked_ok, "shareId": share_id}
 
     return RevocableShareHandle(
         lane_id=owner_session.lane_id,

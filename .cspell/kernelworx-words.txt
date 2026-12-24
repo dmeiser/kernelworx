@@ -636,6 +636,7 @@ vtimezone
 vtodo
 waitlist
 wcag
+weakref
 webauthn
 webp
 weowe

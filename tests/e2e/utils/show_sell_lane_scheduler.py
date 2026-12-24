@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import math
 import queue
 import re
 import threading
+import time
+import weakref
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,7 +22,9 @@ from tests.e2e.utils.show_sell_lane_ids import (
 from tests.e2e.utils.show_sell_lane_leases import (
     LaneLease,
     LaneLeaseManager,
+    LaneState,
     LeaseError,
+    LeaseUnavailableError,
 )
 from tests.e2e.utils.show_sell_lane_provisioning import (
     LaneApiSession,
@@ -62,29 +67,48 @@ class SharedPageError(RuntimeError): ...
 class LaneSchedulerConfig:
     enabled: bool = False
     worker_count: int = 1
+    pool_lane_count: int = DEFAULT_WORKERS
     max_lanes: int = MAX_LANES
 
 
 class _SharedIdentityRegistry:
-    """Thread-safe registry tracking issued BrowserContext and Page objects across all workers."""
+    """Thread-safe weakref registry tracking live BrowserContext and Page objects across all workers."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._contexts: dict[int, tuple[object, str]] = {}
-        self._pages: dict[int, tuple[object, str]] = {}
+        self._contexts: dict[int, tuple[weakref.ref[object], str]] = {}
+        self._pages: dict[int, tuple[weakref.ref[object], str]] = {}
+
+    @staticmethod
+    def _prune(bucket: dict[int, tuple[weakref.ref[object], str]]) -> None:
+        dead_keys = [key for key, (ref, _owner) in bucket.items() if ref() is None]
+        for key in dead_keys:
+            bucket.pop(key, None)
 
     def register(self, ctx: object, page: object, owner: str) -> None:
         with self._lock:
+            self._prune(self._contexts)
+            self._prune(self._pages)
             existing_ctx = self._contexts.get(id(ctx))
-            if existing_ctx is not None and existing_ctx[0] is ctx:
+            if existing_ctx is not None and existing_ctx[0]() is ctx:
                 raise SharedPageError(
                     f"identity {owner} received an already-used BrowserContext owned by {existing_ctx[1]}"
                 )
             existing_page = self._pages.get(id(page))
-            if existing_page is not None and existing_page[0] is page:
+            if existing_page is not None and existing_page[0]() is page:
                 raise SharedPageError(f"identity {owner} received a shared Page object owned by {existing_page[1]}")
-            self._contexts[id(ctx)] = (ctx, owner)
-            self._pages[id(page)] = (page, owner)
+            self._contexts[id(ctx)] = (weakref.ref(ctx), owner)
+            self._pages[id(page)] = (weakref.ref(page), owner)
+
+    def unregister(self, ctx: object, page: object | None = None) -> None:
+        with self._lock:
+            entry = self._contexts.get(id(ctx))
+            if entry is not None and entry[0]() is ctx:
+                self._contexts.pop(id(ctx), None)
+            if page is not None:
+                page_entry = self._pages.get(id(page))
+                if page_entry is not None and page_entry[0]() is page:
+                    self._pages.pop(id(page), None)
 
 
 class CrossLaneRequestGuard:
@@ -177,6 +201,15 @@ def _attach_browser_request_guard(target: Any, guard: CrossLaneRequestGuard) -> 
     on_fn("request", _on_request)
 
 
+def _safe_close_object(obj: Any) -> None:
+    close_fn = getattr(obj, "close", None)
+    if callable(close_fn):
+        try:
+            close_fn()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 @dataclass
 class LaneWorkerResources:
     worker_name: str
@@ -222,9 +255,20 @@ class LaneWorkerResources:
             raise SharedPageError(f"no browser context factory configured for worker {self.worker_name}")
         ctx, page = self._context_factory(self._browser, persona, self.worker_name, self.lane_id)
         owner = f"{self.lane_id}/{self.data_id}/{persona}"
-        self._identity_registry.register(ctx, page, owner)
-        _attach_browser_request_guard(ctx, self.request_guard)
-        _attach_browser_request_guard(page, self.request_guard)
+        tracked_ctx_ids = {id(existing) for existing in self._browser_contexts.values()}
+        registered = False
+        try:
+            self._identity_registry.register(ctx, page, owner)
+            registered = True
+            _attach_browser_request_guard(ctx, self.request_guard)
+            _attach_browser_request_guard(page, self.request_guard)
+        except Exception as exc:
+            if registered:
+                self._identity_registry.unregister(ctx, page)
+            # Only close ctx when it is a fresh untracked context (not one already owned by another persona/worker).
+            if id(ctx) not in tracked_ctx_ids and (registered or "BrowserContext" not in str(exc)):
+                _safe_close_object(ctx)
+            raise
         self._browser_contexts[persona] = ctx
         self._browser_pages[persona] = page
         return ctx, page
@@ -237,6 +281,8 @@ class LaneWorkerResources:
             return
         errors: list[str] = []
         for persona, ctx in reversed(list(self._browser_contexts.items())):
+            page = self._browser_pages.get(persona)
+            self._identity_registry.unregister(ctx, page)
             close_fn = getattr(ctx, "close", None)
             if callable(close_fn):
                 try:
@@ -296,6 +342,18 @@ def _validate_worker_count(worker_count: int) -> None:
         raise LeaseError(f"worker_count must be between 1 and {MAX_LANES}, got {worker_count}")
 
 
+def _validate_positive_finite(name: str, value: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise LeaseError(f"{name} must be a finite positive number, got {value!r}")
+    return float(value)
+
+
+def _validate_non_negative_finite(name: str, value: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise LeaseError(f"{name} must be a finite non-negative number, got {value!r}")
+    return float(value)
+
+
 class _LeaseHeartbeat:
     def __init__(
         self,
@@ -349,6 +407,8 @@ class LaneScheduler:
         worker_count: int = DEFAULT_WORKERS,
         enabled: bool = True,
         heartbeat_interval_seconds: float | None = None,
+        acquire_timeout_seconds: float = 2.0,
+        acquire_poll_seconds: float = 0.02,
         api_session_factory: Callable[[LanePool, str], dict[str, LaneApiSession]] | None = None,
         browser_factory: Callable[[str], Any] | None = None,
         context_factory: Callable[[Any, str, str, str], tuple[Any, Any]] | None = None,
@@ -373,11 +433,16 @@ class LaneScheduler:
         self._artifact_root = Path(artifact_root)
         self._worker_count = worker_count
         self._enabled = enabled
-        self._heartbeat_interval_seconds = (
-            min(lease_manager.default_ttl_seconds / 3.0, 60.0)
-            if heartbeat_interval_seconds is None
-            else heartbeat_interval_seconds
+        if heartbeat_interval_seconds is None:
+            self._heartbeat_interval_seconds = min(lease_manager.default_ttl_seconds / 3.0, 60.0)
+        else:
+            self._heartbeat_interval_seconds = _validate_positive_finite(
+                "heartbeat_interval_seconds", heartbeat_interval_seconds
+            )
+        self._acquire_timeout_seconds = _validate_non_negative_finite(
+            "acquire_timeout_seconds", acquire_timeout_seconds
         )
+        self._acquire_poll_seconds = _validate_positive_finite("acquire_poll_seconds", acquire_poll_seconds)
         self._api_session_factory = api_session_factory
         self._browser_factory = browser_factory
         self._context_factory = context_factory
@@ -404,20 +469,59 @@ class LaneScheduler:
             self._api_session_factory(self._pool, lease.lane_id) if self._api_session_factory is not None else {}
         )
         api_clients = {persona: _wrap_api_session(session, guard) for persona, session in raw_clients.items()}
-        browser = self._browser_factory(worker_name) if self._browser_factory is not None else None
         artifact_dir = self._artifact_root / self._run_id / lease.lane_id / context.scenario_id / context.attempt_id
-        return LaneWorkerResources(
-            worker_name=worker_name,
-            lease=lease,
-            context=context,
-            api_clients=api_clients,
-            artifact_dir=artifact_dir,
-            request_guard=guard,
-            _browser=browser,
-            _owns_browser=browser is not None,
-            _context_factory=self._context_factory,
-            _identity_registry=self._identity_registry,
+        browser = self._browser_factory(worker_name) if self._browser_factory is not None else None
+        try:
+            return LaneWorkerResources(
+                worker_name=worker_name,
+                lease=lease,
+                context=context,
+                api_clients=api_clients,
+                artifact_dir=artifact_dir,
+                request_guard=guard,
+                _browser=browser,
+                _owns_browser=browser is not None,
+                _context_factory=self._context_factory,
+                _identity_registry=self._identity_registry,
+            )
+        except Exception:
+            if browser is not None:
+                _safe_close_object(browser)
+            raise
+
+    def _has_available_or_leased_lane(self, excluded: set[str]) -> bool:
+        lanes = self._lease_manager.snapshot()["lanes"]
+        return any(
+            lane_id not in excluded and rec["state"] in (LaneState.AVAILABLE.value, LaneState.LEASED.value)
+            for lane_id, rec in lanes.items()
         )
+
+    def _acquire_with_backoff(
+        self,
+        *,
+        scenario_id: str,
+        attempt_id: str,
+        preferred_lane_id: str | None,
+        excluded: set[str],
+    ) -> LaneLease:
+        deadline = time.monotonic() + self._acquire_timeout_seconds
+        while True:
+            acquire_preferred = preferred_lane_id if preferred_lane_id not in excluded else None
+            try:
+                return self._lease_manager.acquire(
+                    self._run_id,
+                    scenario_id,
+                    attempt_id,
+                    preferred_lane_id=acquire_preferred,
+                    exclude_lane_ids=excluded,
+                )
+            except LeaseUnavailableError:
+                if not self._has_available_or_leased_lane(excluded):
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(self._acquire_poll_seconds, remaining))
 
     def _append_error(self, existing: str, addition: str) -> str:
         return f"{existing}; {addition}" if existing else addition
@@ -436,22 +540,21 @@ class LaneScheduler:
         last_result: ScenarioResult[Any] | None = None
         bound_lane_id = preferred_lane_id
         total_attempts = max(1, scenario.max_retries + 1)
+        executed_attempts = 0
 
-        for attempt_no in range(1, total_attempts + 1):
+        for _attempt_no in range(1, total_attempts + 1):
             provisional = make_scenario_context(
                 run_id=self._run_id,
                 scenario_id=scenario.scenario_id,
                 lane_index=1,
                 max_lanes=self._lease_manager.lane_count,
             )
-            acquire_preferred = bound_lane_id if bound_lane_id not in excluded else None
             try:
-                lease = self._lease_manager.acquire(
-                    self._run_id,
-                    scenario.scenario_id,
-                    provisional.attempt_id,
-                    preferred_lane_id=acquire_preferred,
-                    exclude_lane_ids=excluded,
+                lease = self._acquire_with_backoff(
+                    scenario_id=scenario.scenario_id,
+                    attempt_id=provisional.attempt_id,
+                    preferred_lane_id=bound_lane_id,
+                    excluded=excluded,
                 )
             except LeaseError as exc:
                 acquire_error = f"{type(exc).__name__}: {exc}"
@@ -467,7 +570,7 @@ class LaneScheduler:
                             ok=False,
                             cleanup_ok=last_result.cleanup_ok,
                             worker_name=last_result.worker_name,
-                            attempts=attempt_no,
+                            attempts=executed_attempts,
                             quarantined=last_result.quarantined,
                             value=last_result.value,
                             error=self._append_error(last_result.error, f"RetryAcquireFailed: {acquire_error}"),
@@ -486,13 +589,14 @@ class LaneScheduler:
                         ok=False,
                         cleanup_ok=False,
                         worker_name=worker_name,
-                        attempts=attempt_no,
+                        attempts=executed_attempts,
                         quarantined=False,
                         error=acquire_error,
                     ),
                     bound_lane_id,
                 )
 
+            executed_attempts += 1
             bound_lane_id = lease.lane_id
             context = make_scenario_context(
                 run_id=self._run_id,
@@ -556,6 +660,15 @@ class LaneScheduler:
                             cleanup_ok = False
                             error_text = self._append_error(error_text, f"ResourceCloseError: {exc}")
 
+                        # Re-check guard violations emitted asynchronously during cleanup or teardown.
+                        if resources.request_guard.violations:
+                            violation = resources.request_guard.violations[0]
+                            violation_text = f"{type(violation).__name__}: {violation}"
+                            ok = False
+                            cleanup_ok = False
+                            if violation_text not in error_text:
+                                error_text = self._append_error(error_text, violation_text)
+
                     try:
                         record = self._lease_manager.release(
                             lease.lane_id,
@@ -591,7 +704,7 @@ class LaneScheduler:
                 ok=ok and cleanup_ok,
                 cleanup_ok=cleanup_ok,
                 worker_name=worker_name,
-                attempts=attempt_no,
+                attempts=executed_attempts,
                 quarantined=quarantined,
                 value=value,
                 error=error_text,
@@ -626,6 +739,7 @@ class LaneScheduler:
             for idx, scenario in enumerate(scenarios):
                 work_queue.put((idx, scenario))
             indexed_results: dict[int, ScenarioResult[Any]] = {}
+            worker_errors: dict[int, Exception] = {}
             results_lock = threading.Lock()
             lane_ids = self._lease_manager.lane_ids()
 
@@ -646,6 +760,10 @@ class LaneScheduler:
                             max_active=max_active,
                             counter_lock=counter_lock,
                         )
+                    except Exception as exc:  # noqa: BLE001
+                        with results_lock:
+                            worker_errors[idx] = exc
+                    else:
                         with results_lock:
                             indexed_results[idx] = result
                     finally:
@@ -659,7 +777,29 @@ class LaneScheduler:
                 thread.start()
             for thread in threads:
                 thread.join()
-            results = [indexed_results[idx] for idx in range(len(scenarios))]
+
+            for idx, scenario in enumerate(scenarios):
+                if idx in indexed_results:
+                    results.append(indexed_results[idx])
+                elif idx in worker_errors:
+                    exc = worker_errors[idx]
+                    fallback_dir = self._artifact_root / self._run_id / "unassigned" / scenario.scenario_id
+                    results.append(
+                        ScenarioResult(
+                            scenario_id=scenario.scenario_id,
+                            run_id=self._run_id,
+                            lane_id="",
+                            attempt_id="",
+                            data_id="",
+                            artifact_dir=fallback_dir,
+                            ok=False,
+                            cleanup_ok=False,
+                            worker_name="worker-error",
+                            attempts=0,
+                            quarantined=False,
+                            error=f"{type(exc).__name__}: {exc}",
+                        )
+                    )
 
         distinct_lanes = tuple(sorted({res.lane_id for res in results if res.lane_id}))
         distinct_dirs = tuple(sorted({res.artifact_dir for res in results}))
@@ -674,11 +814,20 @@ class LaneScheduler:
         )
 
 
-def resolve_scheduler_config(ss_lanes: int | None) -> LaneSchedulerConfig:
+def resolve_scheduler_config(ss_lanes: int | None, *, pool_lane_count: int | None = None) -> LaneSchedulerConfig:
     if ss_lanes is None:
-        return LaneSchedulerConfig(enabled=False, worker_count=1, max_lanes=MAX_LANES)
+        return LaneSchedulerConfig(enabled=False, worker_count=1, pool_lane_count=DEFAULT_WORKERS, max_lanes=MAX_LANES)
     _validate_worker_count(ss_lanes)
-    return LaneSchedulerConfig(enabled=True, worker_count=ss_lanes, max_lanes=MAX_LANES)
+    resolved_pool = max(DEFAULT_WORKERS, ss_lanes) if pool_lane_count is None else pool_lane_count
+    _validate_worker_count(resolved_pool)
+    if resolved_pool < ss_lanes:
+        raise LeaseError(f"pool_lane_count ({resolved_pool}) must be >= worker_count ({ss_lanes})")
+    return LaneSchedulerConfig(
+        enabled=True,
+        worker_count=ss_lanes,
+        pool_lane_count=resolved_pool,
+        max_lanes=MAX_LANES,
+    )
 
 
 def pytest_addoption(parser: Any) -> None:

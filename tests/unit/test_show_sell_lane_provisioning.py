@@ -306,6 +306,48 @@ class TestApiSessionsAndRevocableShares:
         assert share_table[read_handle.share_id]["revoked"] is True
         assert share_table[write_handle.share_id]["revoked"] is False
 
+    def test_revoke_share_false_raises_and_stays_retryable(self) -> None:
+        credentials = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=1)
+        pool = provision_lane_pool(
+            cognito_client=_FakeCognitoClient(),
+            user_pool_id="us-east-1_Pool123",
+            credentials=credentials,
+            lane_count=1,
+        )
+        revoke_responses = [False, True]
+
+        def flaky_gql(_token: str, query: str, variables: dict[str, Any] | None) -> dict[str, Any]:
+            payload = (variables or {}).get("input") or {}
+            if "shareProfileDirect" in query:
+                return {
+                    "shareProfileDirect": {
+                        "shareId": "SHARE#99",
+                        "profileId": payload["profileId"],
+                        "targetAccountId": "ACCOUNT#riley",
+                        "permissions": list(payload["permissions"]),
+                    }
+                }
+            if "revokeShare" in query:
+                return {"revokeShare": revoke_responses.pop(0)}
+            raise AssertionError(f"unexpected query: {query}")
+
+        sessions = authenticate_lane_sessions(pool, "L01", auth_fn=lambda u, _p: f"tok:{u}", gql_fn=flaky_gql)
+        handle = setup_revocable_share(
+            owner_session=sessions["morgan"],
+            target_session=sessions["riley"],
+            profile_id="PROFILE#avery",
+            permission=SharePermission.READ,
+        )
+        with pytest.raises(LaneProvisioningError, match="revokeShare failed"):
+            handle.revoke()
+        assert handle.revoked is False
+        assert handle.revocation_count == 0
+
+        retried = handle.revoke()
+        assert retried == {"revokeShare": True, "shareId": "SHARE#99"}
+        assert handle.revoked is True
+        assert handle.revocation_count == 1
+
 
 class TestStartupBottleneck:
     def test_provisioning_completes_before_any_worker_starts(self) -> None:

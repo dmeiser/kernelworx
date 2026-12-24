@@ -52,7 +52,8 @@ def ss_lane_config(request: pytest.FixtureRequest) -> LaneSchedulerConfig:
 def ss_lane_lease_manager(ss_lane_config: LaneSchedulerConfig) -> LaneLeaseManager | None:
     if not ss_lane_config.enabled:
         return None
-    return LaneLeaseManager(lane_count=ss_lane_config.worker_count)
+    # Match lease pool capacity to provisioned pool lanes, not just active workers.
+    return LaneLeaseManager(lane_count=ss_lane_config.pool_lane_count)
 
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent

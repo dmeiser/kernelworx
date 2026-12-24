@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import gc
 import threading
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,7 @@ from tests.e2e.utils.show_sell_lane_scheduler import (
     LaneScheduler,
     LaneWorkerResources,
     ScheduledScenario,
+    SharedPageError,
     pytest_addoption,
     pytest_configure,
     resolve_scheduler_config,
@@ -243,6 +246,7 @@ class TestNoSharedPageAndCrossLaneGuard:
         # Cross-worker sharing is also rejected by the scheduler-wide identity registry.
         cross_ctx = _FakeContext("cross")
         cross_page = _FakePage("cross")
+        cross_barrier = threading.Barrier(2, timeout=5.0)
         pool2 = _make_pool(2)
         scheduler2 = LaneScheduler(
             lease_manager=LaneLeaseManager(lane_count=2),
@@ -252,10 +256,23 @@ class TestNoSharedPageAndCrossLaneGuard:
             worker_count=2,
             context_factory=lambda _b, _p, _w, _l: (cross_ctx, cross_page),
         )
+
+        def concurrent_open(resources: LaneWorkerResources) -> None:
+            cross_barrier.wait()
+            try:
+                resources.open_identity_page("alex")
+            except SharedPageError:
+                cross_barrier.abort()
+                raise
+            try:
+                cross_barrier.wait()
+            except threading.BrokenBarrierError:
+                pass
+
         summary2 = scheduler2.run(
             [
-                ScheduledScenario("SS-SM-01", lambda r: r.open_identity_page("alex")),
-                ScheduledScenario("SS-SM-02", lambda r: r.open_identity_page("alex")),
+                ScheduledScenario("SS-SM-01", concurrent_open),
+                ScheduledScenario("SS-SM-02", concurrent_open),
             ]
         )
         assert any(not res.ok and "SharedPageError" in res.error for res in summary2.results)
@@ -346,11 +363,159 @@ class TestLaneAffinityResilienceAndHeartbeat:
         assert len(summary.results) == 2
         assert summary.results[0].ok is False
         assert summary.results[0].quarantined is True
+        assert summary.results[0].attempts == 1
         assert "CleanupFailed" in summary.results[0].error
         assert "RetryAcquireFailed" in summary.results[0].error
         assert summary.results[1].ok is False
         assert summary.results[1].lane_id == ""
+        assert summary.results[1].attempts == 0
         assert "LeaseUnavailableError" in summary.results[1].error
+
+    def test_transient_lease_contention_waits_and_succeeds(self, tmp_path: Path) -> None:
+        pool = _make_pool(1)
+        lease_mgr = LaneLeaseManager(lane_count=1)
+        blocker = lease_mgr.acquire("1735420800-a1b2c3", "SS-BLOCKER", "00001111")
+
+        def release_soon() -> None:
+            threading.Event().wait(0.05)
+            lease_mgr.release(blocker.lane_id, blocker.owner_token, cleanup_ok=True)
+
+        releaser = threading.Thread(target=release_soon)
+        releaser.start()
+        try:
+            scheduler = LaneScheduler(
+                lease_manager=lease_mgr,
+                pool=pool,
+                run_id=generate_run_id(1_735_420_800),
+                artifact_root=tmp_path,
+                worker_count=1,
+                acquire_timeout_seconds=1.0,
+                acquire_poll_seconds=0.01,
+            )
+            summary = scheduler.run([ScheduledScenario("SS-SM-01", lambda r: r.lane_id)])
+        finally:
+            releaser.join(timeout=2.0)
+
+        assert summary.results[0].ok is True
+        assert summary.results[0].lane_id == "L01"
+
+    def test_worker_thread_exception_preserves_sibling_results(self, tmp_path: Path) -> None:
+        pool = _make_pool(2)
+        scheduler = LaneScheduler(
+            lease_manager=LaneLeaseManager(lane_count=2),
+            pool=pool,
+            run_id=generate_run_id(1_735_420_800),
+            artifact_root=tmp_path,
+            worker_count=2,
+        )
+        summary = scheduler.run(
+            [
+                ScheduledScenario("invalid lowercase id", lambda _r: "boom"),
+                ScheduledScenario("SS-SM-02", lambda _r: "good"),
+            ]
+        )
+        assert len(summary.results) == 2
+        assert summary.results[0].ok is False
+        assert "LaneIdError" in summary.results[0].error
+        assert summary.results[1].ok is True
+        assert summary.results[1].value == "good"
+
+    def test_shared_page_failure_closes_fresh_context_and_registry_releases_refs(self, tmp_path: Path) -> None:
+        shared_page = _FakePage("shared")
+        created_contexts: list[_FakeContext] = []
+
+        def factory(_b: Any, persona: str, _w: str, _l: str) -> tuple[_FakeContext, _FakePage]:
+            ctx = _FakeContext(persona)
+            created_contexts.append(ctx)
+            return ctx, shared_page
+
+        scheduler = LaneScheduler(
+            lease_manager=LaneLeaseManager(lane_count=1),
+            pool=_make_pool(1),
+            run_id=generate_run_id(1_735_420_800),
+            artifact_root=tmp_path,
+            worker_count=1,
+            context_factory=factory,
+        )
+
+        def scenario_fn(resources: LaneWorkerResources) -> None:
+            resources.open_identity_page("alex")
+            resources.open_identity_page("casey")
+
+        summary = scheduler.run([ScheduledScenario("SS-SM-01", scenario_fn)])
+        assert summary.results[0].ok is False
+        assert "SharedPageError" in summary.results[0].error
+        assert len(created_contexts) == 2
+        assert all(ctx.closed for ctx in created_contexts)
+
+        # Weakref registry releases closed contexts/pages after references drop.
+        ctx_ref = weakref.ref(created_contexts[0])
+        created_contexts.clear()
+        gc.collect()
+        assert ctx_ref() is None
+
+    def test_guard_violation_during_cleanup_fails_and_quarantines(self, tmp_path: Path) -> None:
+        run_id = generate_run_id(1_735_420_800)
+        pool = _make_pool(1)
+
+        def cleanup_emits_foreign(resources: LaneWorkerResources) -> bool:
+            _ctx, page = resources.open_identity_page("alex")
+            try:
+                page.emit_request(f"https://dev.kernelworx.app/lanes?lane=L02&run={run_id}")
+            except CrossLaneRequestError:
+                pass
+            return True
+
+        scheduler = LaneScheduler(
+            lease_manager=LaneLeaseManager(lane_count=1),
+            pool=pool,
+            run_id=run_id,
+            artifact_root=tmp_path,
+            worker_count=1,
+            context_factory=_fresh_context_factory,
+            cleanup_fn=cleanup_emits_foreign,
+        )
+        summary = scheduler.run([ScheduledScenario("SS-SM-01", lambda _r: "ok")])
+        assert summary.results[0].ok is False
+        assert summary.results[0].quarantined is True
+        assert "CrossLaneRequestError" in summary.results[0].error
+
+    def test_browser_closed_when_resource_construction_fails(self, tmp_path: Path) -> None:
+        blocker_file = tmp_path / "not-a-directory"
+        blocker_file.write_text("file", encoding="utf-8")
+        browsers: list[_FakeBrowser] = []
+
+        def browser_factory(worker: str) -> _FakeBrowser:
+            browser = _FakeBrowser(worker)
+            browsers.append(browser)
+            return browser
+
+        scheduler = LaneScheduler(
+            lease_manager=LaneLeaseManager(lane_count=1),
+            pool=_make_pool(1),
+            run_id=generate_run_id(1_735_420_800),
+            artifact_root=blocker_file,
+            worker_count=1,
+            browser_factory=browser_factory,
+        )
+        summary = scheduler.run([ScheduledScenario("SS-SM-01", lambda _r: "ok")])
+        assert summary.results[0].ok is False
+        assert summary.results[0].quarantined is True
+        assert "SetupFailedWithoutCleanup" in summary.results[0].error
+        assert len(browsers) == 1
+        assert browsers[0].closed is True
+
+    def test_invalid_heartbeat_interval_rejected(self, tmp_path: Path) -> None:
+        for bad_interval in (0, -1.0, float("nan"), float("inf"), True, "fast"):
+            with pytest.raises(LeaseError, match="heartbeat_interval_seconds must be a finite positive"):
+                LaneScheduler(
+                    lease_manager=LaneLeaseManager(lane_count=1),
+                    pool=_make_pool(1),
+                    run_id=generate_run_id(1_735_420_800),
+                    artifact_root=tmp_path,
+                    worker_count=1,
+                    heartbeat_interval_seconds=bad_interval,  # type: ignore[arg-type]
+                )
 
     def test_close_error_closes_remaining_contexts_and_still_releases_lane(self, tmp_path: Path) -> None:
         pool = _make_pool(1)
@@ -538,10 +703,18 @@ class TestLegacySerialBehaviorAndQuarantine:
 
         assert resolve_scheduler_config(None).enabled is False
         assert resolve_scheduler_config(None).worker_count == 1
+        assert resolve_scheduler_config(None).pool_lane_count == 4
+        assert resolve_scheduler_config(2).enabled is True
+        assert resolve_scheduler_config(2).worker_count == 2
+        assert resolve_scheduler_config(2).pool_lane_count == 4
         assert resolve_scheduler_config(4).enabled is True
         assert resolve_scheduler_config(4).worker_count == 4
+        assert resolve_scheduler_config(4).pool_lane_count == 4
+        assert resolve_scheduler_config(6).pool_lane_count == 6
         with pytest.raises(RuntimeError, match="worker_count must be between"):
             resolve_scheduler_config(99)
+        with pytest.raises(LeaseError, match="pool_lane_count"):
+            resolve_scheduler_config(4, pool_lane_count=2)
 
         class _FakeGroup:
             def __init__(self) -> None:
