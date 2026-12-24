@@ -346,6 +346,15 @@ describe('OrderFulfillmentPanel', () => {
     expect(screen.queryByTestId('catalog-mismatch-note')).not.toBeInTheDocument();
   });
 
+  it('withholds the sale for a REMOVED roster member, and says why', async () => {
+    const user = userEvent.setup();
+    renderPanel([CATALOG_QUERY, rosterFixture(rosterRow({ status: 'REMOVED' }))]);
+
+    await chooseCampaign(user);
+    expect(screen.getByTestId('record-custody-sale')).toBeDisabled();
+    expect(screen.getByTestId('catalog-mismatch-note')).toHaveTextContent('removed from the roster');
+  });
+
   it('mints a new idempotency key for a second identical sale and reuses it across a failed retry', async () => {
     const user = userEvent.setup();
     const body = (idempotencyKey: string) => ({

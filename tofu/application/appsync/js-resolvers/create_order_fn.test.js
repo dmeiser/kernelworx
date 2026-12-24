@@ -499,13 +499,10 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         assert.strictEqual(itemsByTable(result, FULFILLMENT_TABLE).length, 1);
     });
 
-    it('consumes no custody for an independent sale, even when the campaign row still names a Unit', () => {
+    it('refuses a door-to-door sale for a REMOVED roster member, because no active membership means no custody (ARCH-2)', () => {
         const ctx = saleCtx({ custodyRows: [{ productId: 'PROD#1', withScoutQty: 9, version: 1 }] });
         delete ctx.stash.membershipGuard;
-        const result = request(ctx);
-        assert.strictEqual(orderRow(result).unitCampaignId, undefined);
-        assert.deepStrictEqual(itemsByTable(result, INVENTORY_TABLE), []);
-        assert.strictEqual(orderRow(result).lineItems[0].fulfilledQuantity, 0);
+        assert.throws(() => request(ctx), /CONFLICT: Active Unit Campaign membership required/);
     });
 
     it('refuses rather than guesses when the joined scope moved between the two strong reads', () => {

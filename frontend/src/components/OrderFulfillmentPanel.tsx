@@ -70,6 +70,7 @@ import type {
   GqlGetOrderFulfillmentsQuery,
   GqlGetUnitCampaignCatalogQuery,
   GqlListUnitCampaignRosterQuery,
+  GqlMembershipStatus,
   GqlOrderFulfillmentFieldsFragment,
   GqlOrderFulfillmentSource,
   GqlUnitCampaignMembershipFieldsFragment,
@@ -85,6 +86,7 @@ interface ScoutCampaign {
   scoutName: string;
   campaignName: string;
   scoutCampaignCatalogId?: string | null;
+  status: GqlMembershipStatus;
 }
 
 const ORDER_NOTE =
@@ -92,6 +94,9 @@ const ORDER_NOTE =
 
 const CATALOG_MISMATCH_NOTE =
   "This Scout Campaign uses a different catalog than this campaign's stock, so sales recorded here cannot draw from it. The Scout's campaign must use this campaign's catalog to fulfill from this stock.";
+
+const REMOVED_ROSTER_NOTE =
+  'This Scout has been removed from the roster, so the stock they hold can no longer be sold through this Unit Campaign.';
 
 export const OrderFulfillmentPanel: React.FC<{ unitCampaignId: string }> = ({ unitCampaignId }) => {
   const roster = useQuery<GqlListUnitCampaignRosterQuery>(LIST_UNIT_CAMPAIGN_ROSTER, {
@@ -117,6 +122,7 @@ export const OrderFulfillmentPanel: React.FC<{ unitCampaignId: string }> = ({ un
         scoutName: member.scoutName,
         campaignName: member.campaignName,
         scoutCampaignCatalogId: member.scoutCampaignCatalogId,
+        status: member.status,
       })),
     [completeRoster.items],
   );
@@ -168,6 +174,7 @@ function saleOffer(
   unitCatalogId: string | undefined,
 ): { available: boolean; note: string } {
   if (!campaign || unitCatalogId === undefined) return { available: false, note: '' };
+  if (campaign.status !== 'ACTIVE') return { available: false, note: REMOVED_ROSTER_NOTE };
   if (catalogsDiffer(campaign.scoutCampaignCatalogId, unitCatalogId)) {
     return { available: false, note: CATALOG_MISMATCH_NOTE };
   }

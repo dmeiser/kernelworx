@@ -89,6 +89,7 @@ function replayAnswer(ctx, fingerprint) {
 function saleCustodyScope(ctx, unitCampaignId) {
     const read = ctx.stash.custodySaleRead || null;
     if (unitCampaignId === null) {
+        util.error('Active Unit Campaign membership required', 'CONFLICT');
         return null;
     }
     if (read === null || read.unitCampaignId !== unitCampaignId) {
