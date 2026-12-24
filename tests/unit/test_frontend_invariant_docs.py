@@ -24,7 +24,7 @@ def test_payment_method_choice_security_invariants_documented() -> None:
         "tainted canvas",
         "getImageData",
         'referrerPolicy="no-referrer"',
-        "Referrer-Policy: same-origin",
+        "Referrer-Policy: strict-origin-when-cross-origin",
         "/o/<profileId>/<token>",
         'rel="noopener noreferrer"',
     ):
