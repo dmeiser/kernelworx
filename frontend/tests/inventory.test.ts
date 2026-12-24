@@ -260,6 +260,7 @@ describe('Order fulfillment rules', () => {
     expect(fulfillmentSourceLabel('SCOUT_CUSTODY')).toBe('Stock with Scouts');
     expect(fulfillmentSourceLabel('MYSTERY')).toBe('MYSTERY');
     expect(fulfillmentStockNote({ source: 'EXTERNAL_COUNCIL' } as never)).toBe('No Unit stock changed');
+    expect(fulfillmentStockNote({ source: 'SCOUT_CUSTODY' } as never)).toBe('No Unit stock changed');
     expect(fulfillmentStockNote({ source: 'KERNEL_STOCK' } as never)).toBe('Unit stock moved');
   });
 });

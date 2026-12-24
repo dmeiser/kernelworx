@@ -242,7 +242,7 @@ export function fulfillmentSourceLabel(source: string): string {
 }
 
 export function fulfillmentStockNote(record: Pick<GqlOrderFulfillment, 'source'>): string {
-  return record.source === 'EXTERNAL_COUNCIL' ? 'No Unit stock changed' : 'Unit stock moved';
+  return record.source === 'KERNEL_STOCK' ? 'Unit stock moved' : 'No Unit stock changed';
 }
 
 const MAX_PAGES_PER_WALK = 50;

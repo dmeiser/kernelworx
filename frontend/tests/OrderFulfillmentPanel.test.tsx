@@ -1059,7 +1059,7 @@ describe('OrderFulfillmentPanel', () => {
       expect(screen.getByTestId('reversal-state-FUL#custody-1')).toHaveTextContent('Already reversed'),
     );
     expect(screen.getByTestId('fulfillment-source-REV#custody-1')).toHaveTextContent(
-      'Stock with Scouts · Unit stock moved',
+      'Stock with Scouts · No Unit stock changed',
     );
 
     await waitFor(() =>

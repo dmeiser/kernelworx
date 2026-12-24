@@ -1655,7 +1655,7 @@ def test_stock_is_not_issued_onto_custody_held_under_another_scout_campaign(
     before = {row["sk"]: dict(row) for row in _rows(inventory_table)}
 
     refused = assert_is_error(_issue(quantity=1, key="issue-1"), "CONFLICT")
-    assert "Stock with Scouts" in refused["message"]
+    assert "Stock held by Scouts" in refused["message"]
     assert {row["sk"]: dict(row) for row in _rows(inventory_table)} == before
 
 
@@ -1679,6 +1679,7 @@ def test_a_custody_row_under_another_scout_campaign_never_returns(world: Dict[st
     before = {row["sk"]: dict(row) for row in _rows(inventory_table)}
 
     refused = assert_is_error(_return(items=[{"productId": PRODUCT, "quantity": 1}], key="return-1"), "CONFLICT")
+    assert "Stock held by Scouts" in refused["message"]
     assert "different Scout Campaign" in refused["message"]
     assert {row["sk"]: dict(row) for row in _rows(inventory_table)} == before
 

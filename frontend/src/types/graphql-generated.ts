@@ -501,7 +501,7 @@ export type GqlCorrectShowAndSellSaleInput = {
 export type GqlCouncilNeedBasis =
   /** Present after applying assignments. */
   | 'AFTER_ASSIGNMENTS'
-  /** Present on physical stock held in Unit stock. */
+  /** Present on physical Unit stock. */
   | 'PHYSICAL_STOCK';
 
 /**
@@ -562,7 +562,7 @@ export type GqlCreateOrderInput = {
   customerName: Scalars['String']['input'];
   /** The customer's phone number. */
   customerPhone?: InputMaybe<Scalars['String']['input']>;
-  /** How this order draws on Stock with Scouts. Absent means NONE: an ordinary order that consumes no custody and writes no fulfillment record. CONSUME_SCOUT_CUSTODY is a door-to-door sale, and insufficient custody never blocks it. */
+  /** How this order draws on Stock with Scouts. Absent means NONE: an ordinary order that consumes no Stock with Scouts balance and writes no fulfillment record. CONSUME_SCOUT_CUSTODY is a door-to-door sale, and insufficient Stock with Scouts balance never blocks it. */
   fulfillmentMode?: InputMaybe<GqlOrderFulfillmentMode>;
   /** 1-128 character key that makes a retried request one request. Required when fulfillmentMode is CONSUME_SCOUT_CUSTODY, because that is the only mode that moves stock; a NONE order accepts the field and records nothing for it, because it has no stock effect to replay. */
   idempotencyKey?: InputMaybe<Scalars['String']['input']>;
@@ -1085,7 +1085,7 @@ export type GqlInventoryMovementType =
   | 'RECEIPT'
   /** Reversal of an earlier movement; mirrors the deltas of what it reverses. */
   | 'REVERSAL'
-  /** Stock issued into Stock with Scouts for one Scout. */
+  /** Unit stock issued into Stock with Scouts for one Scout. */
   | 'SCOUT_ISSUE'
   /** Custody returned by the Scout to central stock. */
   | 'SCOUT_RETURN'
@@ -1308,7 +1308,7 @@ export type GqlMutation = {
   finalizeShowAndSell: GqlFinalizationResult;
   /** Fulfill part or all of one individual Order line from Unit stock or an external Council supply. Unit Admin for the Order's immutable originating Unit. Unit stock is taken only for KERNEL_STOCK, and never more than the line still owes. */
   fulfillIndividualOrderLine: GqlFulfillIndividualOrderLinePayload;
-  /** Record that part of a We Owe obligation was delivered, from one stock source. `KERNEL_STOCK` may only reach the reserved quantity and moves Unit stock physical on hand and sold product in our possession together; `EXTERNAL_COUNCIL` may only reach the uncovered quantity and moves no Unit stock. Partial fulfillment is allowed, and the obligation closes only when nothing is owed and nothing is held. Unit Admin only. */
+  /** Record that part of a We Owe obligation was delivered, from one stock source. `KERNEL_STOCK` may only reach the reserved quantity and moves physical Unit stock on hand and sold product in our possession together; `EXTERNAL_COUNCIL` may only reach the uncovered quantity and moves no Unit stock. Partial fulfillment is allowed, and the obligation closes only when nothing is owed and nothing is held. Unit Admin only. */
   fulfillWeOwe: GqlFulfillWeOwePayload;
   /** Issue unassigned Unit stock to an ACTIVE Scout on this campaign's roster. Unit Admin for the parent Unit; Unit stock down, Stock with Scouts up, total unit-owned stock unchanged, and no Order, sale, credit, or We Owe effect. */
   issueStockToScout: GqlIssueStockToScoutPayload;
@@ -1896,9 +1896,9 @@ export type GqlOrderFulfillmentConnection = {
 
 /** How a new individual Order draws on Stock with Scouts at creation. Absent means NONE. */
 export type GqlOrderFulfillmentMode =
-  /** A door-to-door sale: consume min(orderedQty, availableWithScoutQty) per line out of Stock with Scouts, never blocking for insufficient stock with Scouts and never decrementing Unit stock. */
+  /** A door-to-door sale: consume min(orderedQty, availableWithScoutQty) per line out of Stock with Scouts, never blocking for insufficient Stock with Scouts balance and never decrementing Unit stock. */
   | 'CONSUME_SCOUT_CUSTODY'
-  /** An ordinary order: no custody is consumed and no fulfillment record is written. */
+  /** An ordinary order: no Stock with Scouts balance is consumed and no fulfillment record is written. */
   | 'NONE';
 
 /** Direction of an OrderFulfillment record: a fulfillment or its reversal. Quantity is always positive; this field carries the direction. */
@@ -1912,7 +1912,7 @@ export type GqlOrderFulfillmentRecordType =
 export type GqlOrderFulfillmentSource =
   /** Council demand consumed without moving Unit stock. */
   | 'EXTERNAL_COUNCIL'
-  /** Physical stock held by the Unit Campaign (Unit stock). */
+  /** Unit stock: physical stock held by the Unit Campaign. */
   | 'KERNEL_STOCK'
   /** Stock a Scout carries on the Unit's behalf. */
   | 'SCOUT_CUSTODY';
@@ -3040,7 +3040,7 @@ export type GqlReturnStockFromScoutInput = {
   items: Array<GqlProductQuantityInput>;
   /** Business moment of the return; defaults to now. */
   occurredAt?: InputMaybe<Scalars['AWSDateTime']['input']>;
-  /** The Scout returning the stock. A removed Scout's stock still returns. */
+  /** The Scout returning the stock. A removed Scout's Stock with Scouts balance still returns. */
   profileId: Scalars['ID']['input'];
   /** The Unit Campaign taking the stock back. */
   unitCampaignId: Scalars['ID']['input'];
@@ -3145,7 +3145,7 @@ export type GqlSaleStatus =
   /** Voided sale kept as history. */
   | 'VOIDED';
 
-/** Stock with Scouts for one Scout and one product in one Unit Campaign: unsold unit-owned stock issued for individual sales. Stock with a Scout is not sellable Unit stock until it is returned or consumed by a sale; it still counts in total unit-owned stock. */
+/** Stock with Scouts for one Scout and one product in one Unit Campaign: unsold unit-owned stock issued for individual sales. Stock with Scouts is not sellable Unit stock until it is returned or consumed by a sale; it still counts in total unit-owned stock. */
 export type GqlScoutCustodyBalance = {
   __typename?: 'ScoutCustodyBalance';
   /** The Scout Campaign used for this Scout's individual sales. */
