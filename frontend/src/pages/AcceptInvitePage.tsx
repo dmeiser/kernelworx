@@ -1,9 +1,29 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import { useMutation } from '@apollo/client/react';
-import { Box, Typography, TextField, Button, Alert, CircularProgress, Card, CardContent, Stack } from '@mui/material';
+import {
+  Box,
+  Typography,
+  TextField,
+  Button,
+  Alert,
+  CircularProgress,
+  Card,
+  CardContent,
+  Link,
+  Stack,
+} from '@mui/material';
 import { Check as CheckIcon } from '@mui/icons-material';
 import { REDEEM_PROFILE_INVITE } from '../lib/graphql';
+import { SHOW_SELL_BASE } from '../lib/units';
+
+// Unit Admin invites are 16 chars from 2-9A-HJ-NP-Z (no 0/1/I/O); profile invites are 16-char uppercase hex (0-9A-F).
+// Codes containing G-Z (excluding I/O) can only be Unit Admin invites.
+const UNIT_ADMIN_ONLY_INVITE_RE = /^(?=[2-9A-HJ-NP-Z]{16}$).*[GHJ-NP-Z]/;
+
+const isUnitAdminOnlyInviteCode = (code: string): boolean => {
+  return UNIT_ADMIN_ONLY_INVITE_RE.test(code.trim().toUpperCase());
+};
 
 const buildSuccessMessage = (permissions: string[]): string => {
   return `Successfully accepted! You now have ${permissions.join(' and ')} access.`;
@@ -78,13 +98,17 @@ export const AcceptInvitePage: React.FC = () => {
       return;
     }
 
-    await redeemInvite({
-      variables: {
-        input: {
-          inviteCode: inviteCode.trim(),
+    try {
+      await redeemInvite({
+        variables: {
+          input: {
+            inviteCode: inviteCode.trim(),
+          },
         },
-      },
-    });
+      });
+    } catch {
+      // Handled by onError callback.
+    }
   };
 
   const hasSuccess = successMessage.length > 0;
@@ -92,6 +116,7 @@ export const AcceptInvitePage: React.FC = () => {
   const submitDisabled = isSubmitDisabled(loading, inviteCode, hasSuccess);
   const buttonText = getSubmitButtonText(loading);
   const buttonIcon = loading ? <CircularProgress size={20} /> : undefined;
+  const showUnitAdminHint = isUnitAdminOnlyInviteCode(inviteCode);
 
   return (
     <Box sx={{ maxWidth: 500, mx: 'auto', py: 4 }}>
@@ -158,6 +183,16 @@ export const AcceptInvitePage: React.FC = () => {
 
             {error && <Alert severity="error">{error}</Alert>}
 
+            {showUnitAdminHint && (
+              <Alert severity="info" data-testid="unit-admin-invite-hint">
+                This looks like a Unit Admin invite code. Redeem it on the{' '}
+                <Link component={RouterLink} to={`${SHOW_SELL_BASE}/units`}>
+                  Units page
+                </Link>
+                .
+              </Alert>
+            )}
+
             <form
               onSubmit={(e) => {
                 void handleSubmit(e);
@@ -195,10 +230,23 @@ export const AcceptInvitePage: React.FC = () => {
                 borderRadius: 1,
               }}
             >
-              <Typography variant="caption" color="text.secondary">
-                <strong>Don't have an invite code?</strong> Ask the profile owner to send you one, or ask them to share
-                the profile directly with your email address.
-              </Typography>
+              <Stack spacing={1}>
+                <Typography variant="caption" color="text.secondary">
+                  <strong>Have a Unit Admin invite code?</strong> Redeem it on the{' '}
+                  <Link
+                    component={RouterLink}
+                    to={`${SHOW_SELL_BASE}/units`}
+                    data-testid="unit-admin-invite-link"
+                  >
+                    Units page
+                  </Link>
+                  .
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  <strong>Don't have an invite code?</strong> Ask the profile owner to send you one, or ask them to share
+                  the profile directly with your email address.
+                </Typography>
+              </Stack>
             </Box>
           </Stack>
         </CardContent>
