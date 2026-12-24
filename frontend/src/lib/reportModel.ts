@@ -46,6 +46,15 @@ export const REPORT_SCOPE_FIELDS: readonly (readonly [string, keyof ReportHeader
   ['Show & Sell', 'showAndSellId'],
 ];
 
+export function formatReportScope(header: ReportHeader): string {
+  const parts: string[] = [];
+  for (const [label, key] of REPORT_SCOPE_FIELDS) {
+    const value = header.scope[key];
+    if (value) parts.push(`${label} ${value}`);
+  }
+  return parts.join(' · ');
+}
+
 export interface ReportTable {
   columns: readonly ReportColumn[];
   rows: readonly ReportRowData[];

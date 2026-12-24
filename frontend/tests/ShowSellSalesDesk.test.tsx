@@ -18,6 +18,7 @@ import {
 import { SalesDesk } from '../src/components/showSell/SalesDesk';
 import { SaleCorrectionPanel, SaleVoidPanel } from '../src/components/showSell/SaleCorrectionForms';
 import { WeOwePanel } from '../src/components/showSell/WeOwePanel';
+import * as showSell from '../src/lib/showSell';
 import { SHOW_AND_SELL_PAGE_SIZE } from '../src/lib/showSell';
 import { OTHER_DETAILS_MAX_CHARS, SALE_REASON_MAX_CHARS } from '../src/lib/saleDesk';
 import { clearAndType, chooseOption, findOption, focusByTab, scrollContainerOf, typeInto, withViewport } from './helpers/unitUi';
@@ -294,6 +295,7 @@ describe('the entry form', () => {
     const user = userEvent.setup();
     renderDesk();
     await screen.findByTestId('sale-entry-form');
+    expect(screen.getByLabelText('Sale time')).toHaveAttribute('data-testid', 'sale-at');
     await fillFirstLine(user);
     await clearAndType('sale-at', '2026-03-27T12:00', user);
 
@@ -332,7 +334,7 @@ describe('the entry form', () => {
     await fillFirstLine(user);
     await chooseOption('sale-payment-method', 'Other', user);
 
-    expect(screen.getByTestId('sale-entry-error')).toHaveTextContent('Say what makes this payment an Other one');
+    expect(screen.getByTestId('sale-entry-error')).toHaveTextContent('Describe how the buyer paid');
     expect(screen.getByTestId('save-sale')).toBeDisabled();
   });
 
@@ -519,7 +521,10 @@ describe('the entry form', () => {
 
     await user.click(screen.getByTestId('save-sale'));
 
-    expect(await screen.findByTestId('sale-warnings')).toHaveTextContent('Over-assigned.');
+    const warnings = await screen.findByTestId('sale-warnings');
+    expect(warnings).toHaveTextContent('Over-assigned.');
+    expect(warnings).toHaveTextContent('Your sale was saved as entered.');
+    expect(warnings.textContent).not.toMatch(/clamped|write/i);
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   });
 
@@ -570,12 +575,19 @@ describe('the correction form', () => {
 
     await user.click(screen.getByTestId('correct-sale-SALE#1'));
     await screen.findByTestId('correction-line-immediate-0');
+    expect(screen.getByTestId('correction-line-immediate-0')).toHaveAttribute(
+      'aria-label',
+      'Units taken at the table on line 1',
+    );
+    expect(screen.getByTestId('correction-line-weowe-0')).toHaveAttribute(
+      'aria-label',
+      'Units owed later on line 1',
+    );
     expect(screen.queryByTestId('correction-omission-warning')).toBeNull();
 
     await user.click(screen.getByTestId('correction-line-remove-line-1'));
 
-    expect(await screen.findByTestId('correction-omission-warning')).toHaveTextContent('Butter');
-    expect(screen.getByTestId('correction-omission-warning')).toHaveTextContent('voids');
+    expect(await screen.findByTestId('correction-omission-warning')).toHaveTextContent('Butter (1 unit) voids that line');
   });
 
   it('writes the correction with the sale’s revision and the event version', async () => {
@@ -634,6 +646,7 @@ describe('the correction form', () => {
 
     await user.click(screen.getByTestId('correct-sale-SALE#1'));
     await screen.findByTestId('correction-reason');
+    expect(screen.getByLabelText('Reason for correction')).toHaveAttribute('data-testid', 'correction-reason');
     await clearAndType('correction-line-weowe-0', '2', user);
     await typeInto('correction-reason', 'Fix the split', user);
     await user.click(screen.getByTestId('save-correction'));
@@ -719,7 +732,7 @@ describe('the correction form', () => {
     await chooseOption('correction-payment-method', 'Other', user);
     await typeInto('correction-reason', 'Paid by chit', user);
 
-    expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Say what makes this payment an Other one');
+    expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Describe how the buyer paid');
     expect(screen.getByTestId('save-correction')).toBeDisabled();
     expect(sent.correct).toHaveLength(0);
   });
@@ -806,7 +819,7 @@ describe('the correction form', () => {
     await typeInto('correction-reason', 'Second box came back', user);
 
     expect(screen.getByTestId('correction-line-correcting-0')).toHaveTextContent('Correcting this line');
-    expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('across 2 lines');
+    expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('Draft: 6 units across 2 lines');
 
     await user.click(screen.getByTestId('save-correction'));
 
@@ -923,7 +936,7 @@ describe('the correction form', () => {
           },
         },
       },
-      error: new GraphQLError('conflict', { extensions: { code: 'CONFLICT' } }),
+      error: new GraphQLError('conflict', { extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } } }),
     };
     const onChanged = renderDesk({ sales: [saleFixture()], mutationMocks: [mutation] });
     await screen.findByTestId('sale-row-SALE#1');
@@ -945,15 +958,41 @@ describe('the correction form', () => {
     await screen.findByTestId('sale-row-SALE#1');
 
     await user.click(screen.getByTestId('correct-sale-SALE#1'));
-    await waitFor(() => expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('across 2 lines'));
+    await waitFor(() =>
+      expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('Draft: 10 units across 2 lines'),
+    );
 
     await user.click(screen.getByTestId('correction-line-remove-line-0'));
-    await waitFor(() => expect(screen.getByTestId('correction-omission-warning')).toHaveTextContent('voids that line'));
-    expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('1 line omitted');
+    await waitFor(() =>
+      expect(screen.getByTestId('correction-omission-warning')).toHaveTextContent('Caramel (5 units) voids that line'),
+    );
+    expect(screen.getByTestId('correction-draft-total')).toHaveTextContent(
+      'Draft: 5 units across 1 line · 1 line omitted',
+    );
 
     await user.click(screen.getByTestId('correction-line-remove-line-0'));
-    await waitFor(() => expect(screen.getByTestId('correction-omission-warning')).toHaveTextContent('voids those lines'));
-    expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('2 lines omitted');
+    await waitFor(() =>
+      expect(screen.getByTestId('correction-omission-warning')).toHaveTextContent(
+        'Caramel (5 units), Butter (5 units) voids those lines',
+      ),
+    );
+    expect(screen.getByTestId('correction-draft-total')).toHaveTextContent(
+      'Draft: 0 units across 0 lines · 2 lines omitted',
+    );
+  });
+
+  it('uses singular unit wording in the correction draft total for a 1-unit draft', async () => {
+    const user = userEvent.setup();
+    const oneUnit = saleFixture({
+      lineItems: [saleLineFixture({ immediateQty: 1, weOweQty: 0, subtotalCents: 1000 })],
+    });
+    renderDesk({ sales: [oneUnit] });
+    await screen.findByTestId('sale-row-SALE#1');
+
+    await user.click(screen.getByTestId('correct-sale-SALE#1'));
+    await waitFor(() =>
+      expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('Draft: 1 unit across 1 line'),
+    );
   });
 
   it('keeps a product the catalog has dropped on a stored line', async () => {
@@ -1068,7 +1107,7 @@ describe('the correction form', () => {
     await waitFor(() => expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('buyer name'));
 
     await typeInto('correction-buyer-name', 'Avery', user);
-    await waitFor(() => expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Say what makes this payment an Other one'));
+    await waitFor(() => expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Describe how the buyer paid'));
 
     await typeInto('correction-other-details', 'Paid at the door', user);
 
@@ -1166,6 +1205,7 @@ describe('the void form', () => {
     await screen.findByTestId('sale-row-SALE#1');
 
     await user.click(screen.getByTestId('void-sale-SALE#1'));
+    expect(screen.getByLabelText('Reason for voiding')).toHaveAttribute('data-testid', 'void-reason');
     await typeInto('void-reason', 'Duplicate entry', user);
     await user.click(screen.getByTestId('save-void'));
 
@@ -1193,7 +1233,7 @@ describe('the void form', () => {
           },
         },
       },
-      error: new GraphQLError('conflict', { extensions: { code: 'CONFLICT' } }),
+      error: new GraphQLError('conflict', { extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } } }),
     };
     const onChanged = renderDesk({ sales: [saleFixture()], mutationMocks: [mutation] });
     await screen.findByTestId('sale-row-SALE#1');
@@ -1388,7 +1428,14 @@ describe('the entry form after review', () => {
   it('shows the stale sentence and re-reads the board when a create is refused with CONFLICT', async () => {
     const user = userEvent.setup();
     const onChanged = renderDesk({
-      mutationMocks: [createMutation('test-idem-1', new GraphQLError('expectedVersion 7 does not match 9', { extensions: { code: 'CONFLICT' } }))],
+      mutationMocks: [
+        createMutation(
+          'test-idem-1',
+          new GraphQLError('expectedVersion 7 does not match 9', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+          }),
+        ),
+      ],
     });
     await screen.findByTestId('sale-entry-form');
     await fillCashSale(user);
@@ -1623,6 +1670,34 @@ describe('the sale list after review', () => {
       expect(screen.getByTestId('sale-obligations-error')).toHaveTextContent('Obligations still unavailable'),
     );
   });
+
+  it('does not re-render sale rows when typing in the entry form', async () => {
+    const user = userEvent.setup();
+    const formatSpy = vi.spyOn(showSell, 'formatInstant');
+    try {
+      renderDesk({
+        sales: [
+          saleFixture({ saleId: 'SALE#1' }),
+          saleFixture({ saleId: 'SALE#2' }),
+          saleFixture({ saleId: 'SALE#3' }),
+        ],
+      });
+      await screen.findByTestId('sale-row-SALE#1');
+      await screen.findByTestId('sale-row-SALE#3');
+      expect(formatSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+      // Let remaining initial Apollo queries (catalog/methods/obligations) settle before measuring typing.
+      await chooseOption('sale-payment-method', 'Cash', user);
+      formatSpy.mockClear();
+
+      await typeInto('sale-buyer-name', 'Jordan', user);
+      await typeInto('sale-buyer-phone', '555-0100', user);
+      await typeInto('sale-buyer-email', 'jordan@example.com', user);
+
+      expect(formatSpy).not.toHaveBeenCalled();
+    } finally {
+      formatSpy.mockRestore();
+    }
+  });
 });
 
 describe('one obligation, from the desk that writes it to the board that closes it', () => {
@@ -1832,7 +1907,7 @@ describe('one obligation, from the desk that writes it to the board that closes 
             },
           },
           error: new GraphQLError(
-            'This line already has 2 fulfilled; a correction or void cannot take back stock the buyer has (SALE-M-03-02).',
+            'This line already has 2 fulfilled; a correction or void cannot take back stock the buyer has.',
             { extensions: { code: 'FULFILLED_WE_OWE_PROTECTED' } },
           ),
         },
@@ -2012,6 +2087,10 @@ describe('§4.5.1: the desk and the board on a 390-pixel viewport', () => {
       correct.focus();
       await user.keyboard('{Enter}');
       await screen.findByTestId('sale-correction-form');
+      expect(screen.getByTestId('sale-correction-note')).toHaveTextContent(
+        'The previous details are retained for audit purposes.',
+      );
+      expect(screen.getByTestId('sale-correction-note').textContent).not.toMatch(/revision|version|write|event history/i);
       scrollContainerFor('Sale lines');
 
       await typeInto('correction-reason', 'Recount at the table', user);

@@ -385,7 +385,7 @@ describe('reservation', () => {
     expect(button).toBeDisabled();
 
     await clearAndType('we-owe-reserve-target-WEOWE#1', '3', user);
-    expect(screen.getByTestId('we-owe-release-hint-WEOWE#1')).toHaveTextContent('Holds 3 Kernels');
+    expect(screen.getByTestId('we-owe-release-hint-WEOWE#1')).toHaveTextContent('Holds 3 units');
 
     await user.click(button);
 
@@ -416,7 +416,7 @@ describe('reservation', () => {
     await screen.findByTestId('we-owe-card-WEOWE#1');
     await clearAndType('we-owe-reserve-target-WEOWE#1', '0', user);
 
-    expect(screen.getByTestId('we-owe-release-hint-WEOWE#1')).toHaveTextContent('Releases 2 Kernels back to sellable stock');
+    expect(screen.getByTestId('we-owe-release-hint-WEOWE#1')).toHaveTextContent('Releases 2 units back to sellable stock');
     expect(screen.getByTestId('we-owe-save-reservation-WEOWE#1')).toHaveTextContent('Release the excess');
 
     await user.click(screen.getByTestId('we-owe-save-reservation-WEOWE#1'));
@@ -438,10 +438,10 @@ describe('reservation', () => {
     expect(screen.getByTestId('we-owe-meta-WEOWE#2')).not.toHaveTextContent('opened');
 
     await clearAndType('we-owe-reserve-target-WEOWE#1', '1', user);
-    expect(screen.getByTestId('we-owe-release-hint-WEOWE#1')).toHaveTextContent('Releases 1 Kernel back to sellable stock');
+    expect(screen.getByTestId('we-owe-release-hint-WEOWE#1')).toHaveTextContent('Releases 1 unit back to sellable stock');
 
     await clearAndType('we-owe-reserve-target-WEOWE#2', '1', user);
-    expect(screen.getByTestId('we-owe-release-hint-WEOWE#2')).toHaveTextContent('Holds 1 Kernel against this obligation');
+    expect(screen.getByTestId('we-owe-release-hint-WEOWE#2')).toHaveTextContent('Holds 1 unit against this obligation');
   });
 
   it('refuses a target above what the obligation still owes, with no write at all', async () => {
@@ -480,7 +480,11 @@ describe('reservation', () => {
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         obligation,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     ]);
 
@@ -533,7 +537,7 @@ describe('fulfillment', () => {
     await screen.findByTestId('we-owe-card-WEOWE#1');
     await typeInto('we-owe-fulfill-qty-WEOWE#1', '3', user);
 
-    expect(screen.getByTestId('we-owe-error-WEOWE#1')).toHaveTextContent('Only 2 Kernels are reserved');
+    expect(screen.getByTestId('we-owe-error-WEOWE#1')).toHaveTextContent('Only 2 units are reserved');
     expect(screen.getByTestId('we-owe-error-WEOWE#1')).toHaveTextContent('release the reservation first');
     expect(screen.getByTestId('we-owe-fulfill-WEOWE#1')).toBeDisabled();
     expect(sent.fulfillment).toHaveLength(0);
@@ -609,7 +613,11 @@ describe('fulfillment', () => {
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         obligation,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     ]);
 
@@ -879,7 +887,11 @@ describe('FUNC-15: unified connection refresh across writes and conflicts', () =
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         stale,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     );
 
@@ -908,7 +920,11 @@ describe('FUNC-15: unified connection refresh across writes and conflicts', () =
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         stale,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     );
 
@@ -919,5 +935,14 @@ describe('FUNC-15: unified connection refresh across writes and conflicts', () =
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     await waitFor(() => expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('fulfilled 1'));
     expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('remaining 3');
+  });
+
+  it('allows up to 7 digits (1,000,000) in reserve and fulfill quantity inputs', async () => {
+    renderPanel([obligationFixture({ weOweId: 'WEOWE#1', remainingQty: 1_000_000, uncoveredQty: 1_000_000 })]);
+
+    const reserveInput = await screen.findByTestId('we-owe-reserve-target-WEOWE#1');
+    const fulfillInput = screen.getByTestId('we-owe-fulfill-qty-WEOWE#1');
+    expect(reserveInput).toHaveAttribute('maxlength', '7');
+    expect(fulfillInput).toHaveAttribute('maxlength', '7');
   });
 });

@@ -25,37 +25,69 @@ describe('order_fulfillments_field_resolver request', () => {
         assert.deepStrictEqual(result.query.expressionValues, { ':pk': 'ORDER#' });
     });
 
-    it('reads the partition strongly, newest sort keys first, bounded', () => {
+    it('reads the whole partition in ascending sort-key order, without a DynamoDB page bound', () => {
         const result = request({ source: { orderId: 'ORDER#camp-1#uuid-1' } });
         assert.strictEqual(result.index, null);
         assert.strictEqual(result.consistentRead, true);
-        assert.strictEqual(result.scanIndexForward, false);
+        assert.strictEqual(result.scanIndexForward, true);
         assert.strictEqual(result.scanForward, undefined, 'the wrong field name would be ignored by AppSync');
-        assert.strictEqual(result.limit, 50);
+        assert.strictEqual(result.limit, undefined, 'the resolver paginates in JS, not at the data source');
         assert.strictEqual(result.nextToken, undefined);
     });
 
-    it('honours a caller page size and clamps it to the PageInput contract', () => {
-        assert.strictEqual(request({ source: { orderId: 'ORDER#c#u' }, args: { page: { limit: 10 } } }).limit, 10);
-        assert.strictEqual(request({ source: { orderId: 'ORDER#c#u' }, args: { page: { limit: 5000 } } }).limit, 100);
-        assert.strictEqual(request({ source: { orderId: 'ORDER#c#u' }, args: { page: { limit: 0 } } }).limit, 50);
-        assert.strictEqual(request({ source: { orderId: 'ORDER#c#u' }, args: { page: { limit: -3 } } }).limit, 50);
+    it('rejects a page.limit below 1 with INVALID_INPUT before the data source read', () => {
+        assert.throws(
+            () => request({ source: { orderId: 'ORDER#c#u' }, args: { page: { limit: 0 } } }),
+            /INVALID_INPUT: page\.limit must be between 1 and 100/,
+        );
+        assert.throws(
+            () => request({ source: { orderId: 'ORDER#c#u' }, args: { page: { limit: -3 } } }),
+            /INVALID_INPUT: page\.limit must be between 1 and 100/,
+        );
     });
 
-    it('continues from the caller cursor, so the whole history is reachable by this field', () => {
-        const cursor = '{"pk":"ORDER#c#u","sk":"REVERSAL#f9"}';
-        const result = request({ source: { orderId: 'ORDER#c#u' }, args: { page: { limit: 25, cursor: cursor } } });
-
-        assert.strictEqual(result.nextToken, cursor);
-        assert.strictEqual(result.limit, 25);
-        assert.strictEqual(result.consistentRead, true);
-        assert.strictEqual(result.scanIndexForward, false);
+    it('rejects a page.limit above 100 with INVALID_INPUT before the data source read', () => {
+        assert.throws(
+            () => request({ source: { orderId: 'ORDER#c#u' }, args: { page: { limit: 5000 } } }),
+            /INVALID_INPUT: page\.limit must be between 1 and 100/,
+        );
     });
 
-    it('starts from the first page for an absent or empty cursor', () => {
-        assert.strictEqual(request({ source: { orderId: 'ORDER#c#u' }, args: { page: {} } }).nextToken, undefined);
-        assert.strictEqual(request({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: '' } } }).nextToken, undefined);
-        assert.strictEqual(request({ source: { orderId: 'ORDER#c#u' }, args: {} }).nextToken, undefined);
+    it('rejects a non-integer page.limit with INVALID_INPUT before the data source read', () => {
+        assert.throws(
+            () => request({ source: { orderId: 'ORDER#c#u' }, args: { page: { limit: 2.5 } } }),
+            /INVALID_INPUT: page\.limit must be an integer/,
+        );
+        assert.throws(
+            () => request({ source: { orderId: 'ORDER#c#u' }, args: { page: { limit: 'ten' } } }),
+            /INVALID_INPUT: page\.limit must be an integer/,
+        );
+        assert.throws(
+            () => request({ source: { orderId: 'ORDER#c#u' }, args: { page: { limit: true } } }),
+            /INVALID_INPUT: page\.limit must be an integer/,
+        );
+    });
+
+    it('accepts an absent, null, or empty page input without throwing', () => {
+        const result = request({ source: { orderId: 'ORDER#c#u' }, args: { page: {} } });
+        assert.strictEqual(result.query.expression, 'pk = :pk');
+        assert.doesNotThrow(() => request({ source: { orderId: 'ORDER#c#u' }, args: {} }));
+        assert.doesNotThrow(() => request({ source: { orderId: 'ORDER#c#u' } }));
+    });
+
+    it('rejects a malformed, oversized, or foreign page.cursor with INVALID_INPUT before the data source read', () => {
+        assert.throws(
+            () => request({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#other#1' } } }),
+            /INVALID_INPUT: page\.cursor was issued for a different request/,
+        );
+        assert.throws(
+            () => request({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#c#u#12x' } } }),
+            /INVALID_INPUT: page\.cursor is not a valid cursor/,
+        );
+        assert.throws(
+            () => request({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#c#u#' + '9'.repeat(16) } } }),
+            /INVALID_INPUT: page\.cursor is not a valid cursor/,
+        );
     });
 });
 
@@ -80,18 +112,14 @@ describe('order_fulfillments_field_resolver response', () => {
         createdAt: '2026-11-01T10:00:00Z',
     };
 
-    function itemsOf(ctx) {
-        return response(ctx).items;
-    }
-
     it('drops actorAccountId, inventoryMovementId, and the pk/sk/entityType keys (#10.2)', () => {
-        const items = itemsOf({ result: { items: [adminRow] } });
-        assert.strictEqual(items.length, 1);
+        const result = response({ source: { orderId: 'ORDER#camp-1#uuid-1' }, result: { items: [adminRow] } });
+        assert.strictEqual(result.items.length, 1);
         for (const forbidden of ['actorAccountId', 'inventoryMovementId', 'pk', 'sk', 'entityType']) {
-            assert.ok(!Object.hasOwn(items[0], forbidden), `${forbidden} must not reach the participant type`);
+            assert.ok(!Object.hasOwn(result.items[0], forbidden), `${forbidden} must not reach the participant type`);
         }
         assert.deepStrictEqual(
-            Object.keys(items[0]).sort(),
+            Object.keys(result.items[0]).sort(),
             [
                 'campaignId',
                 'createdAt',
@@ -107,13 +135,13 @@ describe('order_fulfillments_field_resolver response', () => {
                 'unitCampaignId',
             ],
         );
-        assert.strictEqual(items[0].quantity, 2);
-        assert.strictEqual(items[0].source, 'SCOUT_CUSTODY');
-        assert.strictEqual(items[0].createdAt, '2026-11-01T10:00:00Z');
+        assert.strictEqual(result.items[0].quantity, 2);
+        assert.strictEqual(result.items[0].source, 'SCOUT_CUSTODY');
+        assert.strictEqual(result.items[0].createdAt, '2026-11-01T10:00:00Z');
     });
 
     it('answers the empty page for an Order with no fulfillment rows', () => {
-        assert.deepStrictEqual(response({ result: { items: [], scannedCount: 0 } }), {
+        assert.deepStrictEqual(response({ source: { orderId: 'ORDER#c#u' }, result: { items: [], scannedCount: 0 } }), {
             items: [],
             pageInfo: { endCursor: null, hasNextPage: false },
         });
@@ -127,75 +155,187 @@ describe('order_fulfillments_field_resolver response', () => {
             /DynamoDB:ValidationException: boom/,
         );
     });
+
+    it('raises instead of silently truncating when the partition exceeds one DynamoDB page (nextToken)', () => {
+        assert.throws(
+            () => response({ source: { orderId: 'ORDER#c#u' }, result: { items: [adminRow], nextToken: 'more-pages' } }),
+            /INTERNAL_ERROR: order fulfillment history is too large to resolve in a single query/,
+        );
+    });
 });
 
-describe('order_fulfillments_field_resolver response: chronological within the page, cursor beyond it', () => {
+describe('order_fulfillments_field_resolver response: consistent global (createdAt, fulfillmentId) order', () => {
     function record(fulfillmentId, createdAt, recordType) {
         return { fulfillmentId: fulfillmentId, createdAt: createdAt, recordType: recordType, quantity: 1 };
     }
 
-    it('orders a mixed history by (createdAt, fulfillmentId), not by sort key', () => {
+    it('orders a mixed FULFILLMENT/REVERSAL history by createdAt, not by sort key', () => {
         const fulfillOld = record('ful-1', '2026-11-01T10:00:00+00:00', 'FULFILL');
         const reversal = record('rev-1', '2026-11-01T11:00:00+00:00', 'REVERSAL');
         const fulfillNew = record('ful-2', '2026-11-01T12:00:00+00:00', 'FULFILL');
 
-        const history = response({ result: { items: [fulfillOld, fulfillNew, reversal] } });
+        const result = response({ source: { orderId: 'ORDER#camp-1#uuid-1' }, result: { items: [reversal, fulfillNew, fulfillOld] } });
 
-        assert.deepStrictEqual(history.items.map(function (row) { return row.fulfillmentId; }), ['ful-1', 'rev-1', 'ful-2']);
+        assert.deepStrictEqual(result.items.map(function (row) { return row.fulfillmentId; }), ['ful-1', 'rev-1', 'ful-2']);
+        assert.strictEqual(result.pageInfo.endCursor, null);
+        assert.strictEqual(result.pageInfo.hasNextPage, false);
+    });
+
+    it('keeps both rows that share one (createdAt, fulfillmentId) key instead of overwriting', () => {
+        const fulfill = record('ful-1', '2026-11-01T10:00:00+00:00', 'FULFILL');
+        const reversal = record('ful-1', '2026-11-01T10:00:00+00:00', 'REVERSAL');
+
+        const result = response({ source: { orderId: 'ORDER#camp-1#uuid-1' }, result: { items: [reversal, fulfill] } });
+
+        assert.strictEqual(result.items.length, 2);
+        assert.deepStrictEqual(result.items.map(function (row) { return row.recordType; }), ['REVERSAL', 'FULFILL']);
     });
 
     it('breaks a same-moment tie deterministically on fulfillmentId', () => {
         const b = record('ful-b', '2026-11-01T10:00:00+00:00', 'FULFILL');
         const a = record('ful-a', '2026-11-01T10:00:00+00:00', 'FULFILL');
 
-        const history = response({ result: { items: [b, a] } });
+        const result = response({ source: { orderId: 'ORDER#camp-1#uuid-1' }, result: { items: [b, a] } });
 
-        assert.deepStrictEqual(history.items.map(function (row) { return row.fulfillmentId; }), ['ful-a', 'ful-b']);
+        assert.deepStrictEqual(result.items.map(function (row) { return row.fulfillmentId; }), ['ful-a', 'ful-b']);
     });
 
     it('orders moments written with different fractional widths consistently', () => {
         const ms = record('ful-ms', '2026-11-01T10:00:00.5+00:00', 'FULFILL');
         const micros = record('ful-us', '2026-11-01T10:00:00.500001+00:00', 'FULFILL');
 
-        const history = response({ result: { items: [micros, ms] } });
+        const result = response({ source: { orderId: 'ORDER#camp-1#uuid-1' }, result: { items: [micros, ms] } });
 
-        assert.deepStrictEqual(history.items.map(function (row) { return row.fulfillmentId; }), ['ful-ms', 'ful-us']);
+        assert.deepStrictEqual(result.items.map(function (row) { return row.fulfillmentId; }), ['ful-ms', 'ful-us']);
     });
 
-    it('carries the continuation the AppSync Query result reports, as this field own cursor', () => {
-        const token = { pk: 'ORDER#camp-1#uuid-1', sk: 'FULFILLMENT#2026-10-01T09:00:00+00:00#ful-old' };
-        const history = response({ result: { items: [record('ful-1', '2026-11-01T10:00:00+00:00', 'FULFILL')], nextToken: token } });
+    it('paginates the oldest rows first, with a 50-row default for an absent limit', () => {
+        const rows = [
+            record('ful-1', '2026-11-01T10:00:00+00:00', 'FULFILL'),
+            record('ful-2', '2026-11-01T11:00:00+00:00', 'FULFILL'),
+            record('ful-3', '2026-11-01T12:00:00+00:00', 'FULFILL'),
+        ];
 
-        assert.strictEqual(history.items.length, 1);
-        assert.deepStrictEqual(history.pageInfo.endCursor, token);
-        assert.strictEqual(history.pageInfo.hasNextPage, true);
+        const result = response({ source: { orderId: 'ORDER#camp-1#uuid-1' }, result: { items: rows } });
+
+        assert.strictEqual(result.items.length, 3);
+        assert.strictEqual(result.pageInfo.endCursor, null);
+        assert.strictEqual(result.pageInfo.hasNextPage, false);
     });
 
-    it('reports no further page when the read finished', () => {
-        const history = response({ result: { items: [record('ful-1', '2026-11-01T10:00:00+00:00', 'FULFILL')] } });
+    it('windows a caller-supplied limit over the globally ordered rows', () => {
+        const rows = [
+            record('ful-1', '2026-11-01T10:00:00+00:00', 'FULFILL'),
+            record('ful-2', '2026-11-01T11:00:00+00:00', 'FULFILL'),
+            record('ful-3', '2026-11-01T12:00:00+00:00', 'FULFILL'),
+        ];
 
-        assert.strictEqual(history.pageInfo.endCursor, null);
-        assert.strictEqual(history.pageInfo.hasNextPage, false);
+        const result = response({ source: { orderId: 'ORDER#camp-1#uuid-1' }, args: { page: { limit: 2 } }, result: { items: rows } });
+
+        assert.deepStrictEqual(result.items.map(function (row) { return row.fulfillmentId; }), ['ful-1', 'ful-2']);
+        assert.strictEqual(result.pageInfo.hasNextPage, true);
+        assert.strictEqual(result.pageInfo.endCursor !== null, true);
+    });
+
+    it('rejects a response-time page.limit outside 1..100 with INVALID_INPUT', () => {
+        assert.throws(
+            () => response({ source: { orderId: 'ORDER#c#u' }, args: { page: { limit: 0 } }, result: { items: [] } }),
+            /INVALID_INPUT: page\.limit must be between 1 and 100/,
+        );
+        assert.throws(
+            () => response({ source: { orderId: 'ORDER#c#u' }, args: { page: { limit: 200 } }, result: { items: [] } }),
+            /INVALID_INPUT: page\.limit must be between 1 and 100/,
+        );
+    });
+
+    it('rejects a malformed or foreign cursor with INVALID_INPUT', () => {
+        const bad = { pk: 'ORDER#c#u', sk: 'REVERSAL#f9' };
+        assert.throws(
+            () => response({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: bad } }, result: { items: [] } }),
+            /INVALID_INPUT: page\.cursor is not a valid cursor/,
+        );
+        assert.throws(
+            () => response({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: '' } }, result: { items: [] } }),
+            /INVALID_INPUT: page\.cursor is not a valid cursor/,
+        );
+        assert.throws(
+            () => response({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'not-a-cursor!!' } }, result: { items: [] } }),
+            /INVALID_INPUT: page\.cursor was issued for a different request/,
+        );
+        assert.throws(
+            () => response({ source: { orderId: 'ORDER#other#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#c#u#1' } }, result: { items: [] } }),
+            /INVALID_INPUT: page\.cursor was issued for a different request/,
+        );
+        assert.throws(
+            () => response({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#c#u#12x' } }, result: { items: [] } }),
+            /INVALID_INPUT: page\.cursor is not a valid cursor/,
+        );
+        assert.throws(
+            () => response({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#c#u#' + '9'.repeat(16) } }, result: { items: [] } }),
+            /INVALID_INPUT: page\.cursor is not a valid cursor/,
+        );
+        assert.throws(
+            () => response({ source: { orderId: 'ORDER#c#u' }, args: { page: { cursor: 'Order.fulfillments#ORDER#c#u#' + '9'.repeat(400) } }, result: { items: [] } }),
+            /INVALID_INPUT: page\.cursor is not a valid cursor/,
+        );
+    });
+
+    it('round-trips the offset cursor: a second page continues from the first', () => {
+        const rows = [
+            record('ful-1', '2026-11-01T10:00:00+00:00', 'FULFILL'),
+            record('ful-2', '2026-11-01T11:00:00+00:00', 'FULFILL'),
+            record('ful-3', '2026-11-01T12:00:00+00:00', 'FULFILL'),
+        ];
+
+        const first = response({ source: { orderId: 'ORDER#camp-1#uuid-1' }, args: { page: { limit: 2 } }, result: { items: rows } });
+        const firstCursor = first.pageInfo.endCursor;
+        assert.strictEqual(first.pageInfo.hasNextPage, true);
+
+        const secondRequest = request({ source: { orderId: 'ORDER#camp-1#uuid-1' }, args: { page: { limit: 2, cursor: firstCursor } } });
+        assert.strictEqual(secondRequest.operation, 'Query');
+
+        const second = response({ source: { orderId: 'ORDER#camp-1#uuid-1' }, args: { page: { limit: 2, cursor: firstCursor } }, result: { items: rows } });
+        assert.deepStrictEqual(second.items.map(function (row) { return row.fulfillmentId; }), ['ful-3']);
+        assert.strictEqual(second.pageInfo.hasNextPage, false);
+        assert.strictEqual(second.pageInfo.endCursor, null);
+    });
+
+    it('rejects a cursor for an order ID that merely extends the current one (prefix collision)', () => {
+        assert.throws(
+            () => response({
+                source: { orderId: 'ORDER#ABC' },
+                args: { page: { cursor: 'Order.fulfillments#ORDER#ABC1#5' } },
+                result: { items: [] },
+            }),
+            /INVALID_INPUT: page\.cursor was issued for a different request/,
+        );
+    });
+
+    it('round-trips a same-order cursor past an order ID that shares its prefix', () => {
+        const rows = [];
+        for (let i = 0; i < 20; i++) {
+            const minute = i < 10 ? '0' + i : '' + i;
+            rows.push(record('fulfillment-' + i, '2026-11-01T10:' + minute + ':00+00:00', 'FULFILL'));
+        }
+
+        const page = response({
+            source: { orderId: 'ORDER#ABC' },
+            args: { page: { limit: 5, cursor: 'Order.fulfillments#ORDER#ABC#15' } },
+            result: { items: rows },
+        });
+
+        assert.deepStrictEqual(page.items.map(function (row) { return row.fulfillmentId; }), [
+            'fulfillment-15', 'fulfillment-16', 'fulfillment-17', 'fulfillment-18', 'fulfillment-19',
+        ]);
+        assert.strictEqual(page.pageInfo.hasNextPage, false);
     });
 
     it('ignores a raw lastEvaluatedKey, which is not the contract, rather than inventing a cursor', () => {
-        const history = response({
-            result: { items: [record('ful-1', '2026-11-01T10:00:00+00:00', 'FULFILL')], lastEvaluatedKey: { pk: 'ORDER#c#u' } }
+        const result = response({
+            source: { orderId: 'ORDER#c#u' },
+            result: { items: [record('ful-1', '2026-11-01T10:00:00+00:00', 'FULFILL')], lastEvaluatedKey: { pk: 'ORDER#c#u' } },
         });
-
-        assert.strictEqual(history.pageInfo.endCursor, null);
-        assert.strictEqual(history.pageInfo.hasNextPage, false);
-    });
-
-    it('round-trips the cursor: a second page continues from the first', () => {
-        const first = response({ result: { items: [record('ful-2', '2026-11-01T12:00:00+00:00', 'FULFILL')], nextToken: 'PAGE-2' } });
-        assert.strictEqual(first.pageInfo.endCursor, 'PAGE-2');
-
-        const secondRequest = request({ source: { orderId: 'ORDER#camp-1#uuid-1' }, args: { page: { cursor: first.pageInfo.endCursor } } });
-        assert.strictEqual(secondRequest.nextToken, 'PAGE-2');
-
-        const second = response({ result: { items: [record('ful-1', '2026-11-01T10:00:00+00:00', 'FULFILL')] } });
-        assert.deepStrictEqual(second.items.map(function (row) { return row.fulfillmentId; }), ['ful-1']);
-        assert.strictEqual(second.pageInfo.hasNextPage, false);
+        assert.strictEqual(result.pageInfo.endCursor, null);
+        assert.strictEqual(result.pageInfo.hasNextPage, false);
     });
 });

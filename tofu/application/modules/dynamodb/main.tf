@@ -185,16 +185,6 @@ resource "aws_dynamodb_table" "profiles" {
     type = "S"
   }
 
-  attribute {
-    name = "unitType"
-    type = "S"
-  }
-
-  attribute {
-    name = "unitNumber"
-    type = "N"
-  }
-
   global_secondary_index {
     name            = "profileId-index"
     projection_type = "ALL"
@@ -202,21 +192,6 @@ resource "aws_dynamodb_table" "profiles" {
     key_schema {
       attribute_name = "profileId"
       key_type       = "HASH"
-    }
-  }
-
-  global_secondary_index {
-    name            = "unitType-unitNumber-index"
-    projection_type = "ALL"
-
-    key_schema {
-      attribute_name = "unitType"
-      key_type       = "HASH"
-    }
-
-    key_schema {
-      attribute_name = "unitNumber"
-      key_type       = "RANGE"
     }
   }
 
@@ -258,11 +233,6 @@ resource "aws_dynamodb_table" "campaigns" {
   }
 
   attribute {
-    name = "unitCampaignKey"
-    type = "S"
-  }
-
-  attribute {
     name = "createdAt"
     type = "S"
   }
@@ -283,16 +253,6 @@ resource "aws_dynamodb_table" "campaigns" {
 
     key_schema {
       attribute_name = "catalogId"
-      key_type       = "HASH"
-    }
-  }
-
-  global_secondary_index {
-    name            = "unitCampaignKey-index"
-    projection_type = "ALL"
-
-    key_schema {
-      attribute_name = "unitCampaignKey"
       key_type       = "HASH"
     }
   }
@@ -739,16 +699,6 @@ resource "aws_dynamodb_table" "unit_campaigns" {
   }
 
   attribute {
-    name = "profileId"
-    type = "S"
-  }
-
-  attribute {
-    name = "unitCampaignId"
-    type = "S"
-  }
-
-  attribute {
     name = "catalogId"
     type = "S"
   }
@@ -775,21 +725,6 @@ resource "aws_dynamodb_table" "unit_campaigns" {
     key_schema {
       attribute_name = "campaignId"
       key_type       = "HASH"
-    }
-  }
-
-  global_secondary_index {
-    name            = "profileId-unitCampaignId-index"
-    projection_type = "ALL"
-
-    key_schema {
-      attribute_name = "profileId"
-      key_type       = "HASH"
-    }
-
-    key_schema {
-      attribute_name = "unitCampaignId"
-      key_type       = "RANGE"
     }
   }
 
@@ -826,7 +761,7 @@ resource "aws_dynamodb_table" "unit_campaigns" {
 # SK: sk ("PRODUCT#<productId>#BALANCE"                          InventoryBalance
 #         | "PRODUCT#<productId>#EVENT#<showAndSellId>"          EventInventoryAllocation
 #         | "PRODUCT#<productId>#CUSTODY#<profileId>"            ScoutCustodyBalance
-#         | "PRODUCT#<productId>#MOVEMENT#<occurredAt>#<movementId>"  InventoryMovement (append-only))
+#         | "MOVEMENT#<occurredAt>#<movementId>"                        InventoryMovement (append-only))
 resource "aws_dynamodb_table" "inventory" {
   name                        = "${var.name_prefix}-inventory${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -860,12 +795,12 @@ resource "aws_dynamodb_table" "inventory" {
   }
 
   attribute {
-    name = "movementType"
+    name = "occurredAt"
     type = "S"
   }
 
   attribute {
-    name = "occurredAt"
+    name = "campaignProductId"
     type = "S"
   }
 
@@ -895,11 +830,26 @@ resource "aws_dynamodb_table" "inventory" {
   }
 
   global_secondary_index {
-    name            = "movementType-occurredAt-index"
+    name            = "unitCampaignId-occurredAt-index"
     projection_type = "ALL"
 
     key_schema {
-      attribute_name = "movementType"
+      attribute_name = "unitCampaignId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "occurredAt"
+      key_type       = "RANGE"
+    }
+  }
+
+  global_secondary_index {
+    name            = "campaignProductId-occurredAt-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "campaignProductId"
       key_type       = "HASH"
     }
 
@@ -945,31 +895,6 @@ resource "aws_dynamodb_table" "order_fulfillments" {
   attribute {
     name = "sk"
     type = "S"
-  }
-
-  attribute {
-    name = "campaignId"
-    type = "S"
-  }
-
-  attribute {
-    name = "createdAt"
-    type = "S"
-  }
-
-  global_secondary_index {
-    name            = "campaignId-createdAt-index"
-    projection_type = "ALL"
-
-    key_schema {
-      attribute_name = "campaignId"
-      key_type       = "HASH"
-    }
-
-    key_schema {
-      attribute_name = "createdAt"
-      key_type       = "RANGE"
-    }
   }
 
   ttl {
@@ -1032,11 +957,6 @@ resource "aws_dynamodb_table" "show_and_sells" {
   }
 
   attribute {
-    name = "saleId"
-    type = "S"
-  }
-
-  attribute {
     name = "weOweId"
     type = "S"
   }
@@ -1063,16 +983,6 @@ resource "aws_dynamodb_table" "show_and_sells" {
     key_schema {
       attribute_name = "startAt"
       key_type       = "RANGE"
-    }
-  }
-
-  global_secondary_index {
-    name            = "saleId-index"
-    projection_type = "ALL"
-
-    key_schema {
-      attribute_name = "saleId"
-      key_type       = "HASH"
     }
   }
 

@@ -5,14 +5,14 @@
 
 ## Context
 
-Pull requests deploy isolated ephemeral stacks (`pr-<n>`), which can leave stale Terraform locks, missing state objects, non-empty S3 buckets, or drifted integration-test `.env` files if CI runners cancel or crash mid-run.
+When enabled, ephemeral PR stacks (`pr-<n>`)—or manual runs of `scripts/ephemeral-env.sh`—can leave stale Terraform locks, missing state objects, non-empty S3 buckets, or drifted integration-test `.env` files if CI runners cancel or crash mid-run.
 
 ## Decision
 
 ### 1. Ephemeral stack lifecycle and recovery
 
 - Stacks live in `tofu/application/environments/ephemeral`, managed by `scripts/ephemeral-env.sh up|down <run-id>` with state at `s3://kernelworx-tofu-state-us-east-1-dev/application/ephemeral/<run-id>/terraform.tfstate`.
-- `.github/workflows/ephemeral-test.yml` deploys same-repo PRs and runs a nightly `sweep` for leaked `pr-*` stacks.
+- `.github/workflows/ephemeral-test.yml` has per-PR ephemeral provisioning disabled per WORK-76: the `pull_request` block is commented out, so the `ephemeral-test` job does not deploy PRs. The nightly `sweep` job remains active on `schedule` to clean leaked `pr-*` stacks. Re-enable per-PR deployments by restoring the `pull_request` block.
 - **Stale `.tflock` removal**: removed only when older than `EPHEMERAL_LOCK_STALE_SECONDS` (default 600). Hostname is diagnostic only (never a deletion signal).
 - **Missing state restore**: `ephemeral-env.sh down`, `recover-deploy.sh`, and `recover-destroy.sh` restore the latest S3 state version when the current object is missing.
 - **Bucket emptying**: `ephemeral-env.sh down` and `recover-destroy.sh` purge all object versions and delete markers before `tofu destroy` to avoid `BucketNotEmpty`.

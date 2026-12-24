@@ -25,23 +25,27 @@ vi.mock('@aws-appsync/utils', () => {
 
 vi.mock(
   '../../tofu/application/appsync/js-resolvers/lib/line_items.js',
-  () => ({
-    enrichLineItems: (lineItems: any, catalog: any) => {
-      calls.push({ lineItems, catalog });
-      return {
-        enrichedLineItems: [
-          {
-            productId: 'FROM_SHARED_HELPER',
-            productName: 'Stub product',
-            quantity: 7,
-            pricePerUnit: 1.11,
-            subtotal: 7.77
-          }
-        ],
-        totalAmountCents: 777
-      };
-    }
-  })
+  async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../tofu/application/appsync/js-resolvers/lib/line_items.js')>();
+    return {
+      ...actual,
+      enrichLineItems: (lineItems: any, catalog: any) => {
+        calls.push({ lineItems, catalog });
+        return {
+          enrichedLineItems: [
+            {
+              productId: 'FROM_SHARED_HELPER',
+              productName: 'Stub product',
+              quantity: 7,
+              pricePerUnit: 1.11,
+              subtotal: 7.77
+            }
+          ],
+          totalAmountCents: 777
+        };
+      }
+    };
+  }
 );
 
 import * as createOrderFn from '../../tofu/application/appsync/js-resolvers/create_order_fn.js';

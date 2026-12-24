@@ -42,7 +42,7 @@ ACTIVE_LIVE_EVENT = "SSE#still-running"
 A_SCOUT = "PROFILE#work6-scout-a"
 B_SCOUT = "PROFILE#work6-scout-b"
 C_SCOUT = "PROFILE#work6-scout-c"
-SCOUT_CAMPAIGN = "SC#sale-budget"
+SCOUT_CAMPAIGN = "CAMPAIGN#sale-budget"
 
 
 def _call(
@@ -321,6 +321,8 @@ def test_an_event_still_running_previews_with_a_named_blocker(world: Dict[str, A
     answer = _ok(_preview(event_id=ACTIVE_LIVE_EVENT))
     assert answer["wholePoolCents"] == 500
     assert _issue_codes(answer) == ["EVENT_NOT_ENDED", "NO_CONFIRMED_WORK"]
+    event_not_ended = next(issue for issue in answer["issues"] if issue["code"] == "EVENT_NOT_ENDED")
+    assert event_not_ended["message"] == "This Show & Sell cannot be finalized until after its scheduled end time."
 
 
 def test_a_finalized_or_cancelled_event_refuses_the_preview(world: Dict[str, Any]) -> None:

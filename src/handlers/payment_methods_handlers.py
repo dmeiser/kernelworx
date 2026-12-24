@@ -1,19 +1,18 @@
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-from botocore.exceptions import ClientError
-
 try:  # pragma: no cover
     from utils.import_fallback import import_from_utils
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.import_fallback import import_from_utils
 
 get_caller_id = import_from_utils("appsync_types", "get_caller_id")
-get_s3_client = import_from_utils("boto", "get_s3_client")
 get_required_env, tables = import_from_utils("dynamodb", "get_required_env", "tables")
 AppError, ErrorCode = import_from_utils("errors", "AppError", "ErrorCode")
 ensure_account_id = import_from_utils("ids", "ensure_account_id")
 get_logger = import_from_utils("logging", "get_logger")
-image_magic_matches_key = import_from_utils("qr_objects", "image_magic_matches_key")
+presigned_qr_upload, validate_uploaded_qr_image = import_from_utils(
+    "qr_objects", "presigned_qr_upload", "validate_uploaded_qr_image"
+)
 (
     _delete_qr_if_exists,
     _mutate_payment_methods,
@@ -73,18 +72,7 @@ def request_qr_upload(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     s3_key = generate_qr_code_s3_key(caller_id, "png")
 
     bucket_name = get_required_env("EXPORTS_BUCKET")
-    s3_client = get_s3_client()
-
-    presigned_post = s3_client.generate_presigned_post(
-        Bucket=bucket_name,
-        Key=s3_key,
-        Fields={"Content-Type": "image/png"},
-        Conditions=[
-            {"Content-Type": "image/png"},
-            ["content-length-range", 1, 5 * 1024 * 1024],
-        ],
-        ExpiresIn=900,
-    )
+    result: Dict[str, Any] = presigned_qr_upload(bucket_name, s3_key, "image/png")
 
     logger.info(
         "Generated pre-signed POST URL",
@@ -93,28 +81,7 @@ def request_qr_upload(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         s3_key=s3_key,
     )
 
-    return {"uploadUrl": presigned_post["url"], "fields": presigned_post["fields"], "s3Key": s3_key}
-
-
-def _validate_s3_object_exists(bucket_name: str, s3_key: str) -> None:
-    s3_client = get_s3_client()
-    try:
-        head = s3_client.head_object(Bucket=bucket_name, Key=s3_key)
-    except ClientError as e:
-        if e.response.get("Error", {}).get("Code") == "404":
-            raise AppError(ErrorCode.NOT_FOUND, "Upload not found. Please upload the file first.")
-        raise
-
-    if not _object_is_permitted_image(s3_client, bucket_name, s3_key, int(head.get("ContentLength", 0))):
-        s3_client.delete_object(Bucket=bucket_name, Key=s3_key)
-        raise AppError(ErrorCode.INVALID_INPUT, "Uploaded file is not a valid image")
-
-
-def _object_is_permitted_image(s3_client: Any, bucket_name: str, s3_key: str, content_length: int) -> bool:
-    if content_length == 0:
-        return False
-    response = s3_client.get_object(Bucket=bucket_name, Key=s3_key, Range="bytes=0-11")
-    return bool(image_magic_matches_key(response["Body"].read(), s3_key))
+    return result
 
 
 def _validate_qr_upload_inputs(payment_method_name: str, s3_key: str, caller_id: str) -> None:
@@ -171,7 +138,7 @@ def confirm_qr_upload(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     _validate_qr_upload_inputs(payment_method_name, s3_key, caller_id)
 
     bucket_name = get_required_env("EXPORTS_BUCKET")
-    _validate_s3_object_exists(bucket_name, s3_key)
+    validate_uploaded_qr_image(bucket_name, s3_key)
 
     previous_qr_key = _get_payment_method_qr_key(caller_id, payment_method_name)
     if previous_qr_key and previous_qr_key != s3_key:

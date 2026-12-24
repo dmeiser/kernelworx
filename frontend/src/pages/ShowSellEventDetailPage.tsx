@@ -12,12 +12,13 @@ import {
   minutesBetween,
   showAndSellStatusLabel,
   splitMethodLabel,
+  statusChipColor,
 } from '../lib/showSell';
-import { SHOW_SELL_BASE, unitDisplayName } from '../lib/units';
+import { SHOW_SELL_BASE } from '../lib/units';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
-import { ReportAccessGate } from '../components/ReportAccessGate';
+import { UnitCampaignAccessGate } from '../components/UnitCampaignAccessGate';
 import { AllocationEditor } from '../components/showSell/AllocationEditor';
 import { SlotBoard } from '../components/showSell/SlotBoard';
 import { SignupWorkBoard } from '../components/showSell/SignupWorkBoard';
@@ -35,7 +36,6 @@ import type {
   GqlGetShowAndSellQuery,
   GqlGetUnitQuery,
   GqlShowAndSellAdminFieldsFragment,
-  GqlShowAndSellStatus,
   GqlUnitCampaignAdmin,
 } from '../types/graphql-generated';
 
@@ -69,16 +69,15 @@ function contextOf(unit: Unit | null, unitCampaignId: string, timezone: string):
     unitCampaignId,
     timezone,
     splitDefault: unit?.splitDefault ?? 'EQUAL',
-    campaignName: unit === null ? unitCampaignId : unitDisplayName(unit),
   };
 }
 
 export const ShowSellEventDetailPage: React.FC = () => {
   const { unitId, unitCampaignId, showAndSellId } = useRouteIds();
   return (
-    <ReportAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
+    <UnitCampaignAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
       {(campaign) => <EventDetailContent campaign={campaign} showAndSellId={showAndSellId} />}
-    </ReportAccessGate>
+    </UnitCampaignAccessGate>
   );
 };
 
@@ -253,12 +252,6 @@ const EventHeader: React.FC<{
     </>
   );
 };
-
-function statusChipColor(status: GqlShowAndSellStatus): 'default' | 'success' | 'info' {
-  if (status === 'CANCELLED') return 'default';
-  if (status === 'ACTIVE') return 'success';
-  return 'info';
-}
 
 const EventAddress: React.FC<{ event: Event }> = ({ event }) => {
   if (!event.address) return null;

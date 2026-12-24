@@ -303,6 +303,7 @@ def test_a_qr_prefix_refuses_a_segment_that_is_not_one_key_segment() -> None:
 
 
 def test_content_type_and_key_extension_agree() -> None:
+    assert not hasattr(qr_objects, "_QR_EXTENSION_BY_CONTENT_TYPE")
     assert qr_extension_for_content_type("image/png") == "png"
     assert qr_extension_for_content_type("  IMAGE/JPEG ") == "jpg"
     assert qr_extension_for_content_type("image/webp") == "webp"
@@ -780,18 +781,17 @@ def _markers_for(units_table: Any, operation: str, *, key: Optional[str] = None)
 
 
 def _twin_commits_in_the_write_window(monkeypatch: pytest.MonkeyPatch, twin: Callable[[], Any]) -> None:
-    real_load = IdempotentMutationRunner.load_marker
-    state = {"calls": 0, "done": False}
+    real_execute = IdempotentMutationRunner.execute
+    state = {"done": False}
 
-    def load_marker(self: Any, keys: Any) -> Any:
-        state["calls"] += 1
-        if state["calls"] == 2 and not state["done"]:
+    def execute(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if not state["done"]:
             state["done"] = True
             committed = twin()
             assert not isinstance(committed, dict) or "__isError" not in committed, committed
-        return real_load(self, keys)
+        return real_execute(self, *args, **kwargs)
 
-    monkeypatch.setattr(IdempotentMutationRunner, "load_marker", load_marker)
+    monkeypatch.setattr(IdempotentMutationRunner, "execute", execute)
 
 
 @pytest.mark.parametrize("operation", ["request", "confirm", "delete"])

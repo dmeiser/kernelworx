@@ -13,7 +13,9 @@ import {
   isNotFoundError,
   isValidationError,
   formatDate,
+  formatMoment,
   formatCurrency,
+  formatCents,
   formatPhoneNumber,
   parseNumber,
   parseInt,
@@ -561,6 +563,11 @@ describe('formatDate', () => {
     expect(result).toBe('2025-01-15');
   });
 
+  it('should format date using the browser default locale in local format', () => {
+    const iso = '2025-01-15T12:00:00Z';
+    expect(formatDate(iso, 'local')).toBe(new Date(iso).toLocaleDateString());
+  });
+
   it('should return empty string for null', () => {
     expect(formatDate(null)).toBe('');
   });
@@ -575,6 +582,19 @@ describe('formatDate', () => {
 
   it('should return empty string for invalid date', () => {
     expect(formatDate('not-a-date')).toBe('');
+  });
+});
+
+describe('formatMoment', () => {
+  it('formats a valid timestamp with date and time', () => {
+    const iso = '2025-01-15T15:30:00Z';
+    const parsed = new Date(iso);
+    const expected = `${parsed.toLocaleDateString()} ${parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    expect(formatMoment(iso)).toBe(expected);
+  });
+
+  it('returns the raw input when the timestamp cannot be parsed', () => {
+    expect(formatMoment('when the snowplow came')).toBe('when the snowplow came');
   });
 });
 
@@ -605,6 +625,23 @@ describe('formatCurrency', () => {
 
   it('should format negative numbers', () => {
     expect(formatCurrency(-50.5)).toBe('-$50.50');
+  });
+});
+
+describe('formatCents', () => {
+  it('formats integer cents with USD symbol and thousands separators', () => {
+    expect(formatCents(0)).toBe('$0.00');
+    expect(formatCents(-0)).toBe('$0.00');
+    expect(formatCents(5)).toBe('$0.05');
+    expect(formatCents(-1)).toBe('-$0.01');
+    expect(formatCents(123_456)).toBe('$1,234.56');
+    expect(formatCents(-123_456)).toBe('-$1,234.56');
+    expect(formatCents(123_456_789)).toBe('$1,234,567.89');
+  });
+
+  it('truncates fractional cents before formatting', () => {
+    expect(formatCents(123_456.9)).toBe('$1,234.56');
+    expect(formatCents(-0.5)).toBe('$0.00');
   });
 });
 

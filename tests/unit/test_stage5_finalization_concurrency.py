@@ -217,7 +217,7 @@ def test_a_sale_between_the_read_and_the_commit_cancels_the_approval_everywhere_
         _finalize_turn(lane, event_id, actual_qty=3, cash_cents=cash, key="fin", expected_version=read_version),
     )
     assert isinstance(refused, dict) and refused.get("__isError") and refused["errorCode"] == "CONFLICT", refused
-    assert "The event changed since you read it" in refused["message"], refused
+    assert refused["message"] == "This event was updated elsewhere. Refresh and try again.", refused
     assert fm.finalization_rows(event_id) == []
 
     published = _turn(
@@ -560,7 +560,7 @@ def test_two_reopens_staged_from_one_read_suspend_the_credit_and_the_total_exact
 
     refused = _turn("reopenShowAndSell", _reopen("reopen-b"))
     assert isinstance(refused, dict) and refused.get("__isError") and refused["errorCode"] == "CONFLICT", refused
-    assert "changed since you read it" in refused["message"], refused
+    assert refused["message"] == "This event was updated elsewhere. Refresh and try again.", refused
     assert len(fm.finalization_rows(event_id)) == 1, "the refused reopen added no version"
 
     answered = _preview(event_id)
@@ -866,8 +866,8 @@ def test_after_the_race_the_winner_replays_a_changed_body_is_refused_and_the_los
     assert ledger(race_world["inventory"], lane.lane_campaign) == ledger_after
     assert campaign_balances(lane.lane_campaign) == balances_after
     assert campaign_total(lane.lane_campaign, SCOUT_CAMPAIGN) == totals_before
-    assert [row["status"] for row in _markers(race_world, "finalizeShowAndSell")] == ["IN_FLIGHT"], (
-        "the winner's marker rode inside its transaction, so it is IN_FLIGHT; the retries added none"
+    assert [row["status"] for row in _markers(race_world, "finalizeShowAndSell")] == ["COMPLETED"], (
+        "the winner's marker rode inside its transaction as COMPLETED; the retries added none"
     )
     assert _event_state(event_id) == state_after
     assert [_event_state(event_id)["approvedFinalizationId"]] == [str(committed[0][fm.FINALIZATION_ID_ATTRIBUTE])]

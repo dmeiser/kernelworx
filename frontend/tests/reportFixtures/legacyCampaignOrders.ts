@@ -15,7 +15,7 @@
  * `ORDER#`, `PROFILE#` identifiers and the 555 exchange.
  */
 
-import type { LegacyOrderRow } from '../../src/lib/legacyReportLoader';
+import type { SharedCampaignOrderRow } from '../../src/lib/sharedCampaignReportLoader';
 
 /** The campaign these orders belong to, and the id the URL carries for it. */
 export const reportsCampaignId = 'CAMPAIGN#reports-demo';
@@ -29,7 +29,7 @@ export const reportsCampaignUrlId = reportsCampaignId.replace('CAMPAIGN#', '');
  * Two pages on purpose: the shipped page read one page and stopped, so a fixture
  * that fits a single page cannot show the migration fixed anything.
  */
-export const reportsOrdersByPage: LegacyOrderRow[][] = [
+export const reportsOrdersByPage: SharedCampaignOrderRow[][] = [
   [
     {
       orderId: 'ORDER#reports-1',
@@ -109,4 +109,4 @@ export const reportsOrdersByPage: LegacyOrderRow[][] = [
 ];
 
 /** Every order of the fixture campaign, in read order. */
-export const reportsOrders: LegacyOrderRow[] = reportsOrdersByPage.flat();
+export const reportsOrders: SharedCampaignOrderRow[] = reportsOrdersByPage.flat();

@@ -40,13 +40,13 @@ import {
 import { ensureCampaignId, ensureProfileId } from '../lib/ids';
 import { loadReportDataset } from '../lib/reportLoader';
 import {
-  legacyOrderFetcher,
-  normalizeLegacyOrder,
-  type LegacyAddress,
-  type LegacyOrder,
-  type LegacyOrderRow,
-} from '../lib/legacyReportLoader';
-import { assertLegacyCampaignsReadable } from '../lib/legacyCampaignRecheck';
+  sharedCampaignOrderFetcher,
+  normalizeSharedCampaignOrder,
+  type SharedCampaignAddress,
+  type SharedCampaignOrder,
+  type SharedCampaignOrderRow,
+} from '../lib/sharedCampaignReportLoader';
+import { assertSharedCampaignsReadable } from '../lib/sharedCampaignAccessRecheck';
 import { OversizeNotice } from '../components/ReportTable';
 import { ReportBudgetError, reportBudgetMessage } from '../lib/reportModel';
 import {
@@ -55,8 +55,8 @@ import {
   campaignOrderScreenQuantity,
   campaignOrderScreenTotal,
   campaignOrderTable,
-  downloadCampaignOrderCsv,
-  downloadCampaignOrderWorkbook,
+  downloadCampaignOrderTableCsv,
+  downloadCampaignOrderTableWorkbook,
   type CampaignOrderRowView,
   type CampaignOrderTable,
 } from '../lib/campaignOrderReport';
@@ -64,7 +64,7 @@ import type { ApolloClient } from '@apollo/client';
 import { useSnackbar } from '../hooks/useSnackbar';
 
 // Helper to format city/state/zip into a single string
-const formatCityStateZip = (address: LegacyAddress | null): string =>
+const formatCityStateZip = (address: SharedCampaignAddress | null): string =>
   [address?.city, address?.state, address?.zipCode].filter(Boolean).join(' ');
 
 // Helper to check if address has displayable content
@@ -72,7 +72,7 @@ const hasAddressContent = (street: boolean, cityStateZip: string): boolean => st
 
 // Helper component to render customer address
 const CustomerAddressCell: React.FC<{
-  address: LegacyAddress | null;
+  address: SharedCampaignAddress | null;
 }> = ({ address }) => {
   if (!address) return <>-</>;
 
@@ -96,7 +96,7 @@ const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decod
 interface OrderLoadState {
   loading: boolean;
   error: string | null;
-  orders: LegacyOrder[];
+  orders: SharedCampaignOrder[];
 }
 
 const loadingState: OrderLoadState = { loading: true, error: null, orders: [] };
@@ -140,15 +140,15 @@ async function walkCampaignOrders(
   signal: AbortSignal,
 ): Promise<OrderLoadState> {
   try {
-    const dataset = await loadReportDataset<LegacyOrderRow>(legacyOrderFetcher(client, campaignId, signal), {
+    const dataset = await loadReportDataset<SharedCampaignOrderRow>(sharedCampaignOrderFetcher(client, campaignId, signal), {
       signal,
       identity: (row) => String(row.orderId),
     });
     // A revoked share makes the deployed order resolver answer an empty terminal
     // page, so confirm access through getCampaign's consistent share check before
     // publishing the rows.
-    await assertLegacyCampaignsReadable(client, [{ campaignId, profileId }], signal);
-    return { loading: false, error: null, orders: dataset.rows.map(normalizeLegacyOrder) };
+    await assertSharedCampaignsReadable(client, [{ campaignId, profileId }], signal);
+    return { loading: false, error: null, orders: dataset.rows.map(normalizeSharedCampaignOrder) };
   } catch (error) {
     return { loading: false, error: loadFailureMessage(error), orders: [] };
   }
@@ -235,7 +235,7 @@ const OrderRow: React.FC<{ row: CampaignOrderRowView; productNames: string[] }> 
 
 // Helper component for download buttons. No orders means nothing to download: the
 // buttons stay hidden, exactly as they were before the migration.
-const DownloadButtons: React.FC<{ orders: LegacyOrder[]; campaignId: string }> = ({ orders, campaignId }) => {
+const DownloadButtons: React.FC<{ table: CampaignOrderTable }> = ({ table }) => {
   const {
     message: snackbarMessage,
     open: snackbarOpen,
@@ -244,11 +244,11 @@ const DownloadButtons: React.FC<{ orders: LegacyOrder[]; campaignId: string }> =
     close: closeSnackbar,
   } = useSnackbar();
 
-  if (orders.length === 0) return null;
+  if (table.views.length === 0) return null;
 
   const handleDownloadXLSX = async () => {
     try {
-      await downloadCampaignOrderWorkbook(orders, campaignId);
+      await downloadCampaignOrderTableWorkbook(table);
     } catch (err) {
       if (err instanceof ReportBudgetError) {
         showSnackbar(err.message);
@@ -263,7 +263,7 @@ const DownloadButtons: React.FC<{ orders: LegacyOrder[]; campaignId: string }> =
 
   const handleDownloadCsv = () => {
     try {
-      downloadCampaignOrderCsv(orders, campaignId);
+      downloadCampaignOrderTableCsv(table);
     } catch (err) {
       if (err instanceof ReportBudgetError) {
         showSnackbar(err.message);
@@ -333,10 +333,8 @@ const OrderTableCard: React.FC<{
   isMobile: boolean;
   ordersLoading: boolean;
   ordersError: string | null;
-  orders: LegacyOrder[];
-  campaignId: string;
   table: CampaignOrderTable;
-}> = ({ isMobile, ordersLoading, ordersError, orders, campaignId, table }) => {
+}> = ({ isMobile, ordersLoading, ordersError, table }) => {
   const [aboutExpanded, setAboutExpanded] = React.useState(!isMobile);
 
   React.useEffect(() => {
@@ -358,7 +356,7 @@ const OrderTableCard: React.FC<{
           <Paper sx={{ p: { xs: 1.5, sm: 3 }, mt: 3 }}>
             <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1} mb={2}>
               <Typography variant="h6">All Orders</Typography>
-              <DownloadButtons orders={orders} campaignId={campaignId} />
+              <DownloadButtons table={table} />
             </Stack>
 
             {ordersError ? null : <OrderTableContent loading={ordersLoading} table={table} />}
@@ -431,8 +429,6 @@ export const ReportsPage: React.FC = () => {
         isMobile={isMobile}
         ordersLoading={ordersLoading}
         ordersError={ordersError}
-        orders={orders}
-        campaignId={campaignId}
         table={table}
       />
     </Box>

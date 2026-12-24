@@ -1,4 +1,4 @@
-import { createWriteIntent, refreshQuery, type WriteIntent } from './units';
+import { formatCents } from './api-utils';
 import type {
   GqlFinalizationBaseAllocationFieldsFragment,
   GqlFinalizationPreviewFieldsFragment,
@@ -6,7 +6,8 @@ import type {
 } from '../types/graphql-generated';
 
 export const MAX_RETURN_QUANTITY = 1_000_000;
-export const MAX_CASH_CENTS = 10_000_000;
+// Aligned with backend MAX_MONEY_CENTS in src/utils/show_and_sell_sale_models.py.
+export const MAX_CASH_CENTS = 100_000_000;
 export const MAX_FINALIZATION_REASON_LENGTH = 500;
 
 export const FINALIZATION_STATUS_LABELS: Record<string, string> = {
@@ -21,9 +22,7 @@ export function finalizationStateLabel(status: string | null | undefined): strin
 }
 
 export function centsLabel(cents: number): string {
-  const sign = cents < 0 ? '-' : '';
-  const magnitude = Math.abs(Math.trunc(cents));
-  return `${sign}$${Math.floor(magnitude / 100)}.${String(magnitude % 100).padStart(2, '0')}`;
+  return formatCents(cents);
 }
 
 export interface IntegerParse {
@@ -94,7 +93,7 @@ type LineAnswer = { ok: true; entry: ReturnEntry } | { ok: false; error: string 
 export type ReturnEntry = { productId: string; actualQty: number; reason?: string };
 
 function returnAnswerForLine(line: GqlFinalizationReturnLineFieldsFragment, draft: ReturnDraft): LineAnswer {
-  const label = `Boxes returned for ${draft.name}`;
+  const label = `Units returned for ${draft.name}`;
   if (draft.actual.trim() === '') {
     return { ok: false, error: `${label} is missing. Enter the number actually handed back, including zero.` };
   }
@@ -239,16 +238,4 @@ function assembledCash(numbers: { actual: number | null; adjustment: number }, d
 
 export function approvalIssues(preview: GqlFinalizationPreviewFieldsFragment): string[] {
   return preview.issues.map((issue) => issue.message);
-}
-
-export function finalizationIntent(): WriteIntent {
-  return createWriteIntent();
-}
-
-export async function refreshAfterFinalization(
-  onChanged: () => Promise<unknown>,
-  refetchPreview: () => Promise<unknown>,
-): Promise<void> {
-  await refreshQuery(onChanged);
-  await refreshQuery(refetchPreview);
 }

@@ -11,7 +11,6 @@ import { ErrorAlert } from '../components/ErrorAlert';
 import { EmptyState } from '../components/EmptyState';
 import { PageHeader } from '../components/PageHeader';
 import {
-  LIST_MY_PROFILES,
   LIST_MY_SHARES,
   CREATE_SELLER_PROFILE,
   GET_MY_ACCOUNT,
@@ -224,6 +223,7 @@ const loadSharedProfilesWithErrorHandling = async (
       query,
       fetchPolicy: 'network-only',
     });
+    if (result.error) throw result.error;
     const profiles = getSharedProfilesFromResult(result);
     setSharedProfiles(profiles);
     setSharedProfilesLoaded(true);
@@ -344,7 +344,7 @@ export const ScoutsPage: React.FC = () => {
   }, [authLoading, isAuthenticated, loadAccount, loadMyProfiles, loadSharedProfiles]);
 
   const [createProfile] = useMutation(CREATE_SELLER_PROFILE, {
-    refetchQueries: [{ query: LIST_MY_PROFILES }],
+    refetchQueries: ['ListMyProfiles'],
     awaitRefetchQueries: true,
     onCompleted: () => {
       void loadMyProfiles()

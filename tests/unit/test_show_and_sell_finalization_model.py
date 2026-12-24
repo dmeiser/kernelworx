@@ -100,10 +100,16 @@ def test_status_and_split_vocabularies_are_closed() -> None:
     with pytest.raises(AppError):
         fm.normalize_finalization_status("PENDING")
     with pytest.raises(AppError):
+        fm.normalize_finalization_status(None)
+    with pytest.raises(AppError):
         fm.normalize_allocation_status("VOIDED")
+    with pytest.raises(AppError):
+        fm.normalize_allocation_status(None)
     assert fm.normalize_split_method("TIME_WORKED") == "TIME_WORKED"
     with pytest.raises(AppError):
         fm.normalize_split_method("PER_SLOT")
+    with pytest.raises(AppError):
+        fm.normalize_split_method(None)
 
 
 def test_version_number_and_signed_cents_boundaries() -> None:

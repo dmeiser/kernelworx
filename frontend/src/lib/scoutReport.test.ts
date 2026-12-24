@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { ReportColumn, ReportHeader, ReportRowData } from './reportModel';
 import type { RosterFact } from './sellerReport';
@@ -660,5 +660,55 @@ describe('which pending picture an approval retires (third verdict)', () => {
     });
     expect(result.pending.rows).toEqual([]);
     expect(result.notes.retiredPendingRows).toBe(1);
+  });
+});
+
+describe('indexed lookups during assembly (PERF-7)', () => {
+  it('avoids linear scans over grants, scopes, roster, and PRIVATE_KEYS per row/group', () => {
+    const grants: ScoutScopeGrant[] = [
+      grant('camp-a', 'READ', 'uc-1'),
+      grant('camp-a', 'OWNER', null),
+      grant('camp-b', 'OWNER', 'uc-1'),
+    ];
+    const scopes = [
+      { campaignId: 'camp-a', unitCampaignId: 'uc-1' },
+      { campaignId: 'camp-a', unitCampaignId: 'uc-2' },
+      { campaignId: 'camp-b', unitCampaignId: 'uc-1' },
+    ];
+    const roster: RosterFact[] = [
+      ...ROSTER,
+      rosterFact('uc-1', 'camp-a', 'Avery Renamed', '2026-03-01T00:00:00Z'),
+    ];
+    const grantSomeSpy = vi.spyOn(grants, 'some');
+    const scopeSomeSpy = vi.spyOn(scopes, 'some');
+    const rosterFilterSpy = vi.spyOn(roster, 'filter');
+    const includesSpy = vi.spyOn(Array.prototype, 'includes');
+    try {
+      const result = assemble({
+        grants,
+        scopes,
+        roster,
+        orderLines: [
+          line('order-1', 'li-1', 'camp-a', 'uc-1', 5000, '2026-11-01T10:00:00Z'),
+          line('order-2', 'li-2', 'camp-a', 'uc-2', 3000, '2026-11-02T10:00:00Z'),
+          line('order-3', 'li-3', 'camp-b', 'uc-1', 2000, '2026-11-03T10:00:00Z'),
+        ],
+        creditRows: [credit('ev-1', 'camp-a', 'uc-1', 1800, 'APPROVED', 2)],
+        pendingAllocations: [pending('ev-2', 'camp-a', 'uc-2', 700, 1, '2026-11-30T00:00:00Z')],
+        custody: [custody('p-caramel', 'camp-a', 'uc-1', 6)],
+      });
+      expect(grantSomeSpy).not.toHaveBeenCalled();
+      // Only the single header check in oneUnitScope calls scopes.some; per-row checks use ScopeIndex.
+      expect(scopeSomeSpy).toHaveBeenCalledTimes(1);
+      expect(rosterFilterSpy).not.toHaveBeenCalled();
+      expect(includesSpy).not.toHaveBeenCalled();
+      expect(result.scouts.rows).toHaveLength(3);
+      expect(result.scouts.rows[0]?.scoutName).toBe('Avery Renamed');
+    } finally {
+      grantSomeSpy.mockRestore();
+      scopeSomeSpy.mockRestore();
+      rosterFilterSpy.mockRestore();
+      includesSpy.mockRestore();
+    }
   });
 });

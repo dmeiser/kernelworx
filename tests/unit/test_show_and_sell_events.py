@@ -12,9 +12,11 @@ from src.handlers.participant_data import (
 from src.handlers.show_and_sell_operations import (
     CANCEL_SHOW_AND_SELL_FIELD,
     CREATE_SHOW_AND_SELL_FIELD,
+    DELETE_SLOT_FIELD,
     SHOW_AND_SELL_FIELD,
     SHOW_AND_SELLS_FIELD,
     UPDATE_SHOW_AND_SELL_FIELD,
+    UPSERT_SLOT_FIELD,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
@@ -626,9 +628,9 @@ def test_ver_01_a_mutation_holding_a_version_that_is_not_the_row_it_read_is_refu
     event_id = _seed_event(world["show_and_sells"], "SSE#version-race")
 
     refused = assert_is_error(_update(event_id=event_id, expected_version=2, key="update-ahead"), "CONFLICT")
-    assert "changed since you read it" in str(refused.get("message") or "")
+    assert str(refused.get("message") or "") == "This event was updated elsewhere. Refresh and try again."
     refused = assert_is_error(_cancel(event_id=event_id, expected_version=2, key="cancel-ahead"), "CONFLICT")
-    assert "changed since you read it" in str(refused.get("message") or "")
+    assert str(refused.get("message") or "") == "This event was updated elsewhere. Refresh and try again."
 
     stored = _stored(world["show_and_sells"], event_id)
     assert stored[ssm.VERSION_ATTRIBUTE] == 1
@@ -1315,16 +1317,16 @@ def test_evt_q_03_02_a_removed_scout_sees_the_view_only_with_a_signup(world: Dic
 def test_concurrent_create_show_and_sell_returns_committed_event_id(world: Dict[str, Any], monkeypatch: Any) -> None:
     from src.utils.mutations import IdempotentMutationRunner
 
-    real_load = IdempotentMutationRunner.load_marker
-    state: Dict[str, Any] = {"calls": 0, "winner": None}
+    real_execute = IdempotentMutationRunner.execute
+    state: Dict[str, Any] = {"done": False, "winner": None}
 
-    def load_marker(self: Any, keys: Any) -> Any:
-        state["calls"] += 1
-        if state["calls"] == 2 and state["winner"] is None:
+    def execute(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if not state["done"]:
+            state["done"] = True
             state["winner"] = _ok(_create(key="concurrent-create-key"))
-        return real_load(self, keys)
+        return real_execute(self, *args, **kwargs)
 
-    monkeypatch.setattr(IdempotentMutationRunner, "load_marker", load_marker)
+    monkeypatch.setattr(IdempotentMutationRunner, "execute", execute)
     loser = _ok(_create(key="concurrent-create-key"))
     winner = state["winner"]
     assert winner is not None
@@ -1338,7 +1340,7 @@ def test_replayed_event_execute_returns_committed_result(world: Dict[str, Any], 
     from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
 
     event_id = _seed_event(world["show_and_sells"], "SSE#replay-event")
-    sentinel = {"showAndSellId": "SSE#committed"}
+    sentinel = {"showAndSellId": "SSE#committed", "openAllocationCount": 0, "slotCount": 0}
     monkeypatch.setattr(
         IdempotentMutationRunner,
         "execute",
@@ -1346,3 +1348,533 @@ def test_replayed_event_execute_returns_committed_result(world: Dict[str, Any], 
     )
     assert _ok(_update(event_id=event_id, locationName="Renamed", key="ev-u-replay")) == sentinel
     assert _ok(_cancel(event_id=event_id, key="ev-c-replay")) == sentinel
+
+
+def test_replayed_event_mutations_backfill_missing_counts(world: Dict[str, Any], monkeypatch: Any) -> None:
+    from src.handlers import show_and_sell_common as ssc
+    from src.handlers import show_and_sell_events as sse
+    from src.handlers import show_and_sell_finalization as ssf
+    from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
+
+    event_id = _seed_event(world["show_and_sells"], "SSE#pre-deploy-replay", product_ids=[PRODUCT])
+    _seed_allocation(world["inventory"], event_id, PRODUCT, status=inv.ALLOCATION_OPEN)
+    _seed_slot(world["show_and_sells"], event_id, "slot-1")
+    _seed_slot(world["show_and_sells"], event_id, "slot-2")
+
+    pre_deploy_event: Dict[str, Any] = {
+        "showAndSellId": event_id,
+        "allocations": [{"status": inv.ALLOCATION_OPEN}, {"status": "RELEASED"}],
+        "slots": [{"slotId": "slot-1"}, {"slotId": "slot-2"}],
+    }
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=pre_deploy_event),
+    )
+    created = _ok(_create(key="create-replay-pre"))
+    assert created["openAllocationCount"] == 1
+    assert created["slotCount"] == 2
+    updated = _ok(_update(event_id=event_id, locationName="New", key="update-replay-pre"))
+    assert updated["openAllocationCount"] == 1
+    assert updated["slotCount"] == 2
+
+    cancel_payload = {"event": pre_deploy_event, "releasedAllocations": [], "cancelledSignups": []}
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=cancel_payload),
+    )
+    cancelled = _ok(_cancel(event_id=event_id, key="cancel-replay-pre"))
+    assert cancelled["event"]["openAllocationCount"] == 1
+    assert cancelled["event"]["slotCount"] == 2
+
+    # Cover replay fast-path returning pre-deploy markers on create, update, and cancel.
+    monkeypatch.setattr(sse, "replay", lambda *args, **kwargs: pre_deploy_event)
+    assert _ok(_create(key="create-replay-fast"))["openAllocationCount"] == 1
+    assert _ok(_update(event_id=event_id, locationName="New2", key="update-replay-fast"))["slotCount"] == 2
+    monkeypatch.setattr(sse, "replay", lambda *args, **kwargs: cancel_payload)
+    assert _ok(_cancel(event_id=event_id, key="cancel-replay-fast"))["event"]["slotCount"] == 2
+
+    # Cover enrich_replayed_answer for finalize/reopen with pre-deploy event containing lists.
+    enriched = ssf.enrich_replayed_answer({"event": dict(pre_deploy_event), "finalization": {"versionNumber": 1}})
+    assert enriched["event"]["openAllocationCount"] == 1
+    assert enriched["event"]["slotCount"] == 2
+
+    # Cover enrich_replayed_answer when allocations/slots were omitted, and non-dict event passthrough.
+    enriched_sparse = ssf.enrich_replayed_answer(
+        {"event": {"showAndSellId": event_id}, "finalization": {"versionNumber": 1}}
+    )
+    assert enriched_sparse["event"]["openAllocationCount"] == 1
+    assert enriched_sparse["event"]["slotCount"] == 2
+    assert ssf.enrich_replayed_answer({"other": 1}) == {"other": 1}
+    assert ssc.backfill_event_payload_counts({"other": 1}) == {"other": 1}
+
+    # Cover backfill_event_counts loading missing lists from DynamoDB and handling absent eventId.
+    sparse_event = ssc.backfill_event_counts({"showAndSellId": event_id})
+    assert sparse_event["openAllocationCount"] == 1
+    assert sparse_event["slotCount"] == 2
+    empty_event = ssc.backfill_event_counts({})
+    assert empty_event["openAllocationCount"] == 0
+    assert empty_event["slotCount"] == 0
+    assert ssc.backfill_event_counts({"openAllocationCount": 4, "slotCount": 0}) == {
+        "openAllocationCount": 4,
+        "slotCount": 0,
+    }
+    assert ssc.backfill_event_counts({"openAllocationCount": 4}) == {"openAllocationCount": 4, "slotCount": 0}
+    assert ssc.backfill_event_counts({"slotCount": 3}) == {"openAllocationCount": 0, "slotCount": 3}
+
+
+def test_list_show_and_sells_frontend_document_skips_child_reads_and_uses_slot_count(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    import re
+    from pathlib import Path
+
+    from src.handlers import show_and_sell_events as sso
+
+    graphql_source = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "graphql.ts").read_text()
+    match = re.search(
+        r"export const LIST_SHOW_AND_SELLS = gql`.*?showAndSells\([^)]*\)\s*(\{.*?pageInfo\s*\{[^}]*\}\s*\})",
+        graphql_source,
+        re.DOTALL,
+    )
+    assert match is not None, "could not extract LIST_SHOW_AND_SELLS selection set"
+    selection_graphql = match.group(1)
+    assert "..." not in selection_graphql, "LIST_SHOW_AND_SELLS must not use a named fragment spread"
+
+    event_payload = unit_operation_event(SHOW_AND_SELLS_FIELD, "Avery", arguments={"unitCampaignId": CAMPAIGN})
+    event_payload["info"]["selectionSetGraphQL"] = selection_graphql
+    assert sso._selected_event_children(event_payload) == (False, False, True, True)
+
+    created = _ok(
+        _create(
+            key="slot-count-create",
+            start_at="2027-06-01T14:00:00.000Z",
+            end_at="2027-06-01T20:00:00.000Z",
+        )
+    )
+    event_id = created["showAndSellId"]
+    assert created["slotCount"] == 0
+    assert ssm.load_show_and_sell_or_not_found(event_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 0
+
+    def upsert_slot(
+        slot_id: Optional[str], key: str, start_at: str, end_at: str, version: int, slot_ver: Optional[int] = None
+    ) -> Dict[str, Any]:
+        mutation: Dict[str, Any] = {
+            "showAndSellId": event_id,
+            "startAt": start_at,
+            "endAt": end_at,
+            "capacity": 2,
+            "label": key,
+            **_version(version),
+            **_idem(key),
+        }
+        if slot_id is not None:
+            mutation["slotId"] = slot_id
+            mutation["slotVersion"] = {"expectedVersion": slot_ver}
+        return _ok(_call(UPSERT_SLOT_FIELD, "Avery", mutation=mutation))
+
+    slot1 = upsert_slot(None, "sc-slot-1", "2027-06-01T15:00:00.000Z", "2027-06-01T16:00:00.000Z", 1)
+    assert ssm.load_show_and_sell_or_not_found(event_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 1
+    slot2 = upsert_slot(None, "sc-slot-2", "2027-06-01T16:00:00.000Z", "2027-06-01T17:00:00.000Z", 2)
+    assert ssm.load_show_and_sell_or_not_found(event_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 2
+    upsert_slot(
+        slot1["slotId"], "sc-slot-1-edit", "2027-06-01T15:00:00.000Z", "2027-06-01T16:00:00.000Z", 3, slot1["version"]
+    )
+    assert ssm.load_show_and_sell_or_not_found(event_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 2
+
+    # Seed a legacy event without slotCount to verify fallback works and deletion maintains the count.
+    legacy_id = _seed_event(world["show_and_sells"], "SSE#legacy-slot-count")
+    world["show_and_sells"].update_item(
+        Key=ssm.event_metadata_key(legacy_id),
+        UpdateExpression="REMOVE #slotCount",
+        ExpressionAttributeNames={"#slotCount": ssm.SLOT_COUNT_ATTRIBUTE},
+    )
+    _seed_slot(world["show_and_sells"], legacy_id, "legacy-slot-1", active=0)
+    _seed_slot(world["show_and_sells"], legacy_id, "legacy-slot-2", active=0)
+
+    calls = {"batch_allocations": 0, "per_event_allocations": 0, "slot_rows": 0, "slot_counts": 0}
+    real_batch = ssm.batch_event_allocations
+    real_count = ssm.count_event_slots
+    monkeypatch.setattr(
+        ssm,
+        "batch_event_allocations",
+        lambda events: calls.__setitem__("batch_allocations", calls["batch_allocations"] + 1) or real_batch(events),
+    )
+    monkeypatch.setattr(
+        ssm,
+        "event_allocations",
+        lambda row: calls.__setitem__("per_event_allocations", calls["per_event_allocations"] + 1),
+    )
+    monkeypatch.setattr(
+        ssm,
+        "event_slot_rows",
+        lambda eid: calls.__setitem__("slot_rows", calls["slot_rows"] + 1),
+    )
+    monkeypatch.setattr(
+        ssm,
+        "count_event_slots",
+        lambda eid: calls.__setitem__("slot_counts", calls["slot_counts"] + 1) or real_count(eid),
+    )
+
+    answer = _ok(dispatch_unit_event(event_payload, None))
+    by_id = {item["showAndSellId"]: item for item in answer["items"]}
+    assert by_id[event_id]["slotCount"] == 2
+    assert by_id[legacy_id]["slotCount"] == 2
+    # Only the single legacy event missing slotCount triggers count_event_slots, and it is conditionally persisted.
+    assert calls == {"batch_allocations": 1, "per_event_allocations": 0, "slot_rows": 0, "slot_counts": 1}
+    assert ssm.load_show_and_sell_or_not_found(legacy_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 2
+
+    # A second list read hits zero count_event_slots calls because slotCount was backfilled on the legacy row.
+    second_answer = _ok(dispatch_unit_event(event_payload, None))
+    second_by_id = {item["showAndSellId"]: item for item in second_answer["items"]}
+    assert second_by_id[legacy_id]["slotCount"] == 2
+    assert calls == {"batch_allocations": 2, "per_event_allocations": 0, "slot_rows": 0, "slot_counts": 1}
+
+    # Deleting a slot on the denormalized event decrements slotCount atomically.
+    assert (
+        _ok(
+            _call(
+                DELETE_SLOT_FIELD,
+                "Avery",
+                mutation={"showAndSellId": event_id, "slotId": slot2["slotId"], **_version(4), **_idem("sc-del-2")},
+            )
+        )
+        is True
+    )
+    assert ssm.load_show_and_sell_or_not_found(event_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 1
+
+    # Remove slotCount again on the legacy event so deletion exercises the fallback path and persists slotCount=1.
+    world["show_and_sells"].update_item(
+        Key=ssm.event_metadata_key(legacy_id),
+        UpdateExpression="REMOVE #slotCount",
+        ExpressionAttributeNames={"#slotCount": ssm.SLOT_COUNT_ATTRIBUTE},
+    )
+    legacy_version = int(ssm.load_show_and_sell_or_not_found(legacy_id)[ssm.VERSION_ATTRIBUTE])
+    assert (
+        _ok(
+            _call(
+                DELETE_SLOT_FIELD,
+                "Avery",
+                mutation={
+                    "showAndSellId": legacy_id,
+                    "slotId": "legacy-slot-2",
+                    **_version(legacy_version),
+                    **_idem("sc-del-leg"),
+                },
+            )
+        )
+        is True
+    )
+    assert ssm.load_show_and_sell_or_not_found(legacy_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 1
+
+
+def test_backfill_event_slot_count_handles_conditional_race_and_errors(world: Dict[str, Any], monkeypatch: Any) -> None:
+    from botocore.exceptions import ClientError
+
+    event_id = _seed_event(world["show_and_sells"], "SSE#backfill-race")
+    world["show_and_sells"].update_item(
+        Key=ssm.event_metadata_key(event_id),
+        UpdateExpression="REMOVE #slotCount",
+        ExpressionAttributeNames={"#slotCount": ssm.SLOT_COUNT_ATTRIBUTE},
+    )
+    # Wrong version triggers ConditionalCheckFailedException and returns False without setting slotCount.
+    assert ssm.backfill_event_slot_count(event_id, 5, expected_version=99) is False
+    assert ssm.SLOT_COUNT_ATTRIBUTE not in ssm.load_show_and_sell_or_not_found(event_id)
+
+    # Matching version and absent attribute persists slotCount; a second backfill sees attribute_exists and skips.
+    version = int(ssm.load_show_and_sell_or_not_found(event_id)[ssm.VERSION_ATTRIBUTE])
+    assert ssm.backfill_event_slot_count(event_id, 3, expected_version=version) is True
+    assert ssm.load_show_and_sell_or_not_found(event_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 3
+    assert ssm.backfill_event_slot_count(event_id, 9, expected_version=version) is False
+    assert ssm.load_show_and_sell_or_not_found(event_id)[ssm.SLOT_COUNT_ATTRIBUTE] == 3
+
+    # Non-conditional ClientError propagates.
+    def boom(**kwargs: Any) -> Any:
+        raise ClientError({"Error": {"Code": "InternalServerError", "Message": "boom"}}, "UpdateItem")
+
+    monkeypatch.setattr(ssm.tables.show_and_sells, "update_item", boom)
+    with pytest.raises(ClientError):
+        ssm.backfill_event_slot_count(event_id, 1, expected_version=version)
+
+
+def test_event_detail_loads_allocations_when_count_requested_without_allocation_rows(world: Dict[str, Any]) -> None:
+    from src.handlers import show_and_sell_common as ssc
+
+    event_id = _seed_event(world["show_and_sells"], "SSE#count-without-rows", product_ids=[PRODUCT, "PRODUCT#caramel"])
+    _seed_allocation(world["inventory"], event_id, PRODUCT, status=inv.ALLOCATION_OPEN)
+    _seed_allocation(world["inventory"], event_id, "PRODUCT#caramel", status="RELEASED")
+    event_row = ssm.load_show_and_sell_or_not_found(event_id)
+
+    detail = ssc.event_detail(
+        event_row,
+        include_allocations=False,
+        include_open_allocation_count=True,
+        include_slots=False,
+        include_slot_count=False,
+    )
+    assert detail["allocations"] == []
+    assert detail["openAllocationCount"] == 1
+    assert detail["slots"] == []
+    assert detail["slotCount"] == 0
+
+
+def test_show_and_sells_skips_unselected_allocations_and_slots(world: Dict[str, Any], monkeypatch: Any) -> None:
+    _seed_event(world["show_and_sells"], "SSE#trimmed-list")
+    calls = {"batch_allocations": 0, "slots": 0, "slot_counts": 0}
+    real_batch_allocations = ssm.batch_event_allocations
+    real_slots = ssm.event_slot_rows
+    real_slot_count = ssm.count_event_slots
+
+    def tracked_batch_allocations(events: Any) -> Any:
+        calls["batch_allocations"] += 1
+        return real_batch_allocations(events)
+
+    def tracked_slots(event_id: str) -> Any:
+        calls["slots"] += 1
+        return real_slots(event_id)
+
+    def tracked_slot_count(event_id: str) -> int:
+        calls["slot_counts"] += 1
+        return real_slot_count(event_id)
+
+    monkeypatch.setattr(ssm, "batch_event_allocations", tracked_batch_allocations)
+    monkeypatch.setattr(ssm, "event_slot_rows", tracked_slots)
+    monkeypatch.setattr(ssm, "count_event_slots", tracked_slot_count)
+
+    def list_with_selection(
+        graphql_selection: str,
+        *,
+        selection_list: Optional[list[str]] = None,
+        field_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        payload = unit_operation_event(SHOW_AND_SELLS_FIELD, "Avery", arguments={"unitCampaignId": CAMPAIGN})
+        payload["info"]["selectionSetGraphQL"] = graphql_selection
+        if selection_list is not None:
+            payload["info"]["selectionSetList"] = selection_list
+        if field_name is not None:
+            payload["info"]["fieldName"] = field_name
+        return _ok(dispatch_unit_event(payload, None))
+
+    neither = list_with_selection(
+        '{ items(arg: "allocations { status }") @include(if: true) { showAndSellId # slots { slotId }\n } pageInfo { hasNextPage } }'
+    )
+    assert len(neither["items"]) == 1
+    assert neither["items"][0]["allocations"] == []
+    assert neither["items"][0]["slots"] == []
+    assert neither["items"][0]["openAllocationCount"] == 0
+    assert neither["items"][0]["slotCount"] == 0
+    assert calls == {"batch_allocations": 0, "slots": 0, "slot_counts": 0}
+
+    counts_only = list_with_selection("{ items { showAndSellId openAllocationCount slotCount } }")
+    assert len(counts_only["items"]) == 1
+    assert counts_only["items"][0]["allocations"] == []
+    assert counts_only["items"][0]["slots"] == []
+    assert counts_only["items"][0]["slotCount"] == 0
+    assert calls == {"batch_allocations": 1, "slots": 0, "slot_counts": 0}
+
+    aliased_allocs = list_with_selection(
+        "{ myItems: items { showAndSellId myAllocs: allocations { status } } }",
+        selection_list=["myItems", "myItems/showAndSellId", "myItems/myAllocs", "myItems/myAllocs/status"],
+    )
+    assert len(aliased_allocs["items"]) == 1
+    assert calls == {"batch_allocations": 2, "slots": 0, "slot_counts": 0}
+
+    aliased_slots = list_with_selection(
+        "{ myItems: items { ... on ShowAndSellAdmin { mySlots: slots { slotId } } } }",
+        selection_list=["myItems", "myItems/mySlots", "myItems/mySlots/slotId"],
+    )
+    assert len(aliased_slots["items"]) == 1
+    assert calls == {"batch_allocations": 2, "slots": 1, "slot_counts": 0}
+
+    inline_anon = list_with_selection(
+        '{ items { ... @skip(if: false) { allocations(note: """slots""") { status } } } }'
+    )
+    assert len(inline_anon["items"]) == 1
+    assert calls == {"batch_allocations": 3, "slots": 1, "slot_counts": 0}
+
+    wrapped_root = list_with_selection(
+        '{ showAndSells(unitCampaignId: "uc", nested: (1, 2)) { myItems: items { mySlots: slots { slotId } } } }',
+        field_name="showAndSells",
+    )
+    assert len(wrapped_root["items"]) == 1
+    assert calls == {"batch_allocations": 3, "slots": 2, "slot_counts": 0}
+
+    wrapped_with_typename = list_with_selection(
+        "{ __typename showAndSells { items { showAndSellId allocations { status } } } }",
+        field_name="showAndSells",
+    )
+    assert len(wrapped_with_typename["items"]) == 1
+    assert calls == {"batch_allocations": 4, "slots": 2, "slot_counts": 0}
+
+    from src.handlers import show_and_sell_events as sso
+
+    wrapped_missing_field = unit_operation_event(SHOW_AND_SELLS_FIELD, "Avery", arguments={"unitCampaignId": CAMPAIGN})
+    wrapped_missing_field["info"]["fieldName"] = ""
+    wrapped_missing_field["info"]["selectionSetGraphQL"] = "{ showAndSells { items { showAndSellId } } }"
+    assert sso._selected_event_children(wrapped_missing_field) == (True, True, True, True)
+
+    named_spread = list_with_selection("{ items { ...ShowAndSellListItemFields } pageInfo { hasNextPage } }")
+    assert len(named_spread["items"]) == 1
+    assert calls == {"batch_allocations": 5, "slots": 3, "slot_counts": 0}
+
+    page_spread_only = list_with_selection("{ items { showAndSellId } pageInfo { ...PageInfoFields } }")
+    assert len(page_spread_only["items"]) == 1
+    assert calls == {"batch_allocations": 5, "slots": 3, "slot_counts": 0}
+
+    no_graphql_payload = unit_operation_event(SHOW_AND_SELLS_FIELD, "Avery", arguments={"unitCampaignId": CAMPAIGN})
+    no_graphql_payload["info"]["selectionSetList"] = ["myItems/myAllocs"]
+    assert len(_ok(dispatch_unit_event(no_graphql_payload, None))["items"]) == 1
+    assert calls == {"batch_allocations": 6, "slots": 4, "slot_counts": 0}
+
+    both = _ok(_list())
+    assert len(both["items"]) == 1
+    assert calls == {"batch_allocations": 7, "slots": 5, "slot_counts": 0}
+
+
+def test_show_and_sells_batches_allocation_counts_and_skips_slot_rows(world: Dict[str, Any], monkeypatch: Any) -> None:
+    _seed_event(world["show_and_sells"], "SSE#batch-a", product_ids=[PRODUCT, "PRODUCT#caramel"])
+    _seed_event(world["show_and_sells"], "SSE#batch-b", product_ids=[PRODUCT])
+    _seed_allocation(world["inventory"], "SSE#batch-a", PRODUCT, status=inv.ALLOCATION_OPEN)
+    _seed_allocation(world["inventory"], "SSE#batch-a", "PRODUCT#caramel", status="RELEASED")
+    _seed_allocation(world["inventory"], "SSE#batch-b", PRODUCT, status=inv.ALLOCATION_OPEN)
+    # Non-allocation row should be ignored by batch_event_allocations.
+    world["inventory"].put_item(
+        Item={
+            **ssm.event_allocation_key(CAMPAIGN, "PRODUCT#noise", "SSE#batch-a"),
+            "entityType": "NOT_AN_ALLOCATION",
+            ssm.SHOW_AND_SELL_ID_ATTRIBUTE: "SSE#batch-a",
+        }
+    )
+    _seed_event(world["show_and_sells"], "SSE#batch-c", product_ids=["PRODUCT#noise"])
+    _seed_slot(world["show_and_sells"], "SSE#batch-a", "slot-1")
+    _seed_slot(world["show_and_sells"], "SSE#batch-a", "slot-2")
+    _seed_slot(world["show_and_sells"], "SSE#batch-b", "slot-1")
+    for eid, count in (("SSE#batch-a", 2), ("SSE#batch-b", 1)):
+        world["show_and_sells"].update_item(
+            Key=ssm.event_metadata_key(eid),
+            UpdateExpression="SET #slotCount = :count",
+            ExpressionAttributeNames={"#slotCount": ssm.SLOT_COUNT_ATTRIBUTE},
+            ExpressionAttributeValues={":count": count},
+        )
+
+    counts = {"batch_allocations": 0, "per_event_allocations": 0, "slot_rows": 0}
+    real_batch = ssm.batch_event_allocations
+    real_per_event = ssm.event_allocations
+    real_slot_rows = ssm.event_slot_rows
+
+    monkeypatch.setattr(
+        ssm,
+        "batch_event_allocations",
+        lambda events: counts.__setitem__("batch_allocations", counts["batch_allocations"] + 1) or real_batch(events),
+    )
+    monkeypatch.setattr(
+        ssm,
+        "event_allocations",
+        lambda row: (
+            counts.__setitem__("per_event_allocations", counts["per_event_allocations"] + 1) or real_per_event(row)
+        ),
+    )
+    monkeypatch.setattr(
+        ssm,
+        "event_slot_rows",
+        lambda event_id: counts.__setitem__("slot_rows", counts["slot_rows"] + 1) or real_slot_rows(event_id),
+    )
+
+    payload = unit_operation_event(SHOW_AND_SELLS_FIELD, "Avery", arguments={"unitCampaignId": CAMPAIGN})
+    payload["info"]["selectionSetGraphQL"] = "{ items { showAndSellId openAllocationCount slotCount } }"
+    answer = _ok(dispatch_unit_event(payload, None))
+
+    by_id = {item["showAndSellId"]: item for item in answer["items"]}
+    assert by_id["SSE#batch-a"]["openAllocationCount"] == 1
+    assert by_id["SSE#batch-a"]["slotCount"] == 2
+    assert by_id["SSE#batch-a"]["allocations"] == []
+    assert by_id["SSE#batch-a"]["slots"] == []
+    assert by_id["SSE#batch-b"]["openAllocationCount"] == 1
+    assert by_id["SSE#batch-b"]["slotCount"] == 1
+    assert by_id["SSE#batch-c"]["openAllocationCount"] == 0
+    assert by_id["SSE#batch-c"]["slotCount"] == 0
+    assert counts == {"batch_allocations": 1, "per_event_allocations": 0, "slot_rows": 0}
+
+    # Verify non-allocation entities are filtered out and empty-product pages skip BatchGetItem.
+    grouped_noise = ssm.batch_event_allocations(
+        [
+            {
+                ssm.SHOW_AND_SELL_ID_ATTRIBUTE: "SSE#batch-a",
+                ssm.UNIT_CAMPAIGN_ID_ATTRIBUTE: CAMPAIGN,
+                ssm.PRODUCT_IDS_ATTRIBUTE: ["PRODUCT#noise"],
+            }
+        ]
+    )
+    assert grouped_noise == {"SSE#batch-a": []}
+    assert ssm.batch_event_allocations(
+        [
+            {
+                ssm.SHOW_AND_SELL_ID_ATTRIBUTE: "SSE#empty",
+                ssm.UNIT_CAMPAIGN_ID_ATTRIBUTE: CAMPAIGN,
+                ssm.PRODUCT_IDS_ATTRIBUTE: [],
+            }
+        ]
+    ) == {"SSE#empty": []}
+
+    # Verify count_event_slots sums paginated Select="COUNT" responses.
+    pages = iter([{"Count": 2, "LastEvaluatedKey": {"pk": "x", "sk": "y"}}, {"Count": 3}])
+    monkeypatch.setattr(ssm.tables.show_and_sells, "query", lambda **kwargs: next(pages))
+    assert ssm.count_event_slots("SSE#paged") == 5
+
+
+def test_selection_set_graphql_parser_fails_closed_on_invalid_syntax() -> None:
+    from src.handlers import show_and_sell_events as sso
+
+    for bad in [
+        "",
+        "items { showAndSellId }",
+        "{ items { showAndSellId }",
+        "{ items { showAndSellId } } trailing",
+        "{ items { a: { showAndSellId } } }",
+        "{ items { ... on { showAndSellId } } }",
+        "{ items { ... on Type } }",
+        "{ items(arg: 1 { showAndSellId } }",
+        "{ items @ { showAndSellId } }",
+        "{ items @dir(arg: 1 { showAndSellId } }",
+        "{ items { .bad } }",
+        "{ items { 123 } }",
+        '{ items(arg: "unterminated) { showAndSellId } }',
+    ]:
+        assert sso._parse_gql_selection_set(bad) is None, f"expected fail-closed on {bad!r}"
+        event = unit_operation_event(SHOW_AND_SELLS_FIELD, "Avery", arguments={"unitCampaignId": CAMPAIGN})
+        event["info"]["selectionSetGraphQL"] = bad
+        assert sso._selected_event_children(event) == (True, True, True, True)
+
+    wrapped_spread_paths, wrapped_spreads = sso._normalize_selection_root(
+        {"__typename", "showAndSells"}, {"showAndSells", "other"}, "showAndSells"
+    )
+    assert wrapped_spread_paths == {"__typename"}
+    assert wrapped_spreads == {"", "other"}
+
+    unwrapped_paths, unwrapped_spreads = sso._normalize_selection_root({"items", "pageInfo"}, set(), "showAndSells")
+    assert unwrapped_paths == {"items", "pageInfo"}
+    assert unwrapped_spreads == set()
+
+    root_spread_paths, root_spreads = sso._normalize_selection_root({"showAndSells"}, {""}, "showAndSells")
+    assert root_spread_paths == {"showAndSells"}
+    assert root_spreads == {""}
+
+    # Ensure root-level fragment spread fails closed for all children and counts.
+    event = unit_operation_event(SHOW_AND_SELLS_FIELD, "Avery", arguments={"unitCampaignId": CAMPAIGN})
+    event["info"]["selectionSetGraphQL"] = "{ ...RootFrag }"
+    assert sso._selected_event_children(event) == (True, True, True, True)
+
+    # Ensure non-string token inside selection args (numbers, nested parens, strings) skips cleanly.
+    parsed = sso._parse_gql_selection_set('{ items(filter: { a: "x", b: (1, 2) }) @dir { showAndSellId, otherField } }')
+    assert parsed == ({"items", "items/showAndSellId", "items/otherField"}, set())
+
+    # Ensure trailing spread with directive and no brace parses cleanly as a named spread.
+    parsed_spread = sso._parse_gql_selection_set("{ items { ...Frag @include(if: true) } }")
+    assert parsed_spread == ({"items"}, {"items"})
+
+    # Ensure invalid directive after spread fails closed.
+    assert sso._parse_gql_selection_set("{ items { ...Frag @ } }") is None
+    assert sso._parse_gql_selection_set("{ items { a: b @ } }") is None
+    assert sso._parse_gql_selection_set("{ items { ... on Type @ } }") is None
+    assert sso._parse_gql_selection_set("{ items { a: b( } }") is None

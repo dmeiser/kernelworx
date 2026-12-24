@@ -62,8 +62,12 @@ describe('create_public_order request', () => {
         assert.deepStrictEqual(totalsUpdate.condition.expressionValues, { ':cap': 500 });
         assert.strictEqual(
             totalsUpdate.condition.expression,
-            'attribute_exists(campaignId) AND (attribute_not_exists(#publicOrderCount) OR #publicOrderCount < :cap)'
+            'attribute_exists(campaignId) AND attribute_not_exists(#deletionPending) AND (attribute_not_exists(#publicOrderCount) OR #publicOrderCount < :cap)'
         );
+        assert.deepStrictEqual(totalsUpdate.condition.expressionNames, {
+            '#publicOrderCount': 'publicOrderCount',
+            '#deletionPending': 'deletionPending',
+        });
 
         const putItem = req.transactItems[1];
         assert.strictEqual(putItem.operation, 'PutItem');
@@ -140,6 +144,29 @@ describe('create_public_order response', () => {
 
     it('propagates any other datastore error', () => {
         assert.throws(() => response({ error: { message: 'boom', type: 'DynamoDB:InternalServerError' } }), /DynamoDB:InternalServerError: boom/);
+    });
+
+    it('maps a retryable campaign-row contention to RESOURCE_BUSY without firing the cap alarm (FUNC-6)', () => {
+        const original = console.error;
+        let logged = false;
+        console.error = () => {
+            logged = true;
+        };
+        try {
+            assert.throws(
+                () =>
+                    response({
+                        error: {
+                            type: 'DynamoDB:TransactionCanceledException',
+                            message: 'Transaction cancelled, reasons [TransactionConflict, None]',
+                        },
+                    }),
+                /RESOURCE_BUSY: Temporarily unable to place order/
+            );
+            assert.ok(!logged, 'the retryable path must not fire the public-order cap alarm');
+        } finally {
+            console.error = original;
+        }
     });
 
     it('composes the receipt from the stashed written row (TransactWriteItems result carries only keys)', () => {

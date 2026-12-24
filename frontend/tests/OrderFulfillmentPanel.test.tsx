@@ -332,7 +332,9 @@ describe('OrderFulfillmentPanel', () => {
 
     await chooseCampaign(user);
     expect(screen.getByTestId('record-custody-sale')).toBeDisabled();
-    expect(screen.getByTestId('catalog-mismatch-note')).toHaveTextContent('different catalog');
+    expect(screen.getByTestId('catalog-mismatch-note')).toHaveTextContent(
+      "This Scout Campaign uses a different catalog than this campaign's stock, so sales recorded here cannot draw from it. The Scout's campaign must use this campaign's catalog to fulfill from this stock.",
+    );
   });
 
   it('offers the sale when the roster cannot answer the Scout Campaign catalog', async () => {
@@ -342,6 +344,15 @@ describe('OrderFulfillmentPanel', () => {
     await chooseCampaign(user);
     expect(screen.getByTestId('record-custody-sale')).toBeEnabled();
     expect(screen.queryByTestId('catalog-mismatch-note')).not.toBeInTheDocument();
+  });
+
+  it('withholds the sale for a REMOVED roster member, and says why', async () => {
+    const user = userEvent.setup();
+    renderPanel([CATALOG_QUERY, rosterFixture(rosterRow({ status: 'REMOVED' }))]);
+
+    await chooseCampaign(user);
+    expect(screen.getByTestId('record-custody-sale')).toBeDisabled();
+    expect(screen.getByTestId('catalog-mismatch-note')).toHaveTextContent('removed from the roster');
   });
 
   it('mints a new idempotency key for a second identical sale and reuses it across a failed retry', async () => {
@@ -681,7 +692,7 @@ describe('OrderFulfillmentPanel', () => {
         target: { value: badQty },
       });
       await user.click(screen.getByTestId('form-dialog-confirm'));
-      expect(await screen.findByText('Enter a whole number quantity between 1 and 99,999.')).toBeInTheDocument();
+      expect(await screen.findByText('Enter a whole number quantity between 1 and 1,000,000.')).toBeInTheDocument();
     }
     fireEvent.change(within(screen.getByTestId('sale-quantity-0')).getByRole('spinbutton'), { target: { value: '2' } });
     expect(screen.getByText('Total: $12.00')).toBeInTheDocument();
@@ -756,7 +767,8 @@ describe('OrderFulfillmentPanel', () => {
     await waitFor(() => expect(screen.getByTestId(`line-fulfilled-${LINE}`)).toHaveTextContent('3'));
     expect(screen.getByTestId(`line-owed-${LINE}`)).toHaveTextContent('0');
     expect(screen.getByTestId(`no-fulfill-${LINE}`)).toHaveTextContent('Nothing owed');
-    expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('fulfillment record v4');
+    expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('Fulfilled (3/3)');
+    expect(screen.getByTestId(`order-version-${ORDER}`).textContent).not.toMatch(/version|update/i);
   });
 
   it('external-no-balance: a direct Council supply fills the line and says no Kernel stock moved', async () => {
@@ -827,7 +839,7 @@ describe('OrderFulfillmentPanel', () => {
     await openFulfill(user);
     await clearAndType('fulfill-quantity', '3', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
-    expect(await screen.findByText('Only 2 Kernels are left to fulfill on this line.')).toBeInTheDocument();
+    expect(await screen.findByText('Only 2 units are left to fulfill on this line.')).toBeInTheDocument();
 
     await clearAndType('fulfill-quantity', 'x', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
@@ -837,7 +849,7 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(screen.getByTestId('fulfill-ORDER#door-2-LINE#butter-1'));
     await clearAndType('fulfill-quantity', '2', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
-    expect(await screen.findByText('Only 1 Kernel is left to fulfill on this line.')).toBeInTheDocument();
+    expect(await screen.findByText('Only 1 unit is left to fulfill on this line.')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     await openFulfill(user);
@@ -867,7 +879,9 @@ describe('OrderFulfillmentPanel', () => {
             },
           },
         },
-        error: new GraphQLError('The fulfillment version has moved.', { extensions: { code: 'CONFLICT' } }),
+        error: new GraphQLError('The fulfillment version has moved.', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       ordersQuery([orderFixture({ fulfillmentVersion: 4, lineItems: [lineFixture({ fulfilledQuantity: 2 })] })]),
       {
@@ -904,7 +918,7 @@ describe('OrderFulfillmentPanel', () => {
     ]);
 
     await openOrders(user);
-    expect(await screen.findByTestId(`order-version-${ORDER}`)).toHaveTextContent('fulfillment record v3');
+    expect(await screen.findByTestId(`order-version-${ORDER}`)).toHaveTextContent('1 of 3 fulfilled');
     await openFulfill(user);
     await clearAndType('fulfill-quantity', '2', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
@@ -912,7 +926,7 @@ describe('OrderFulfillmentPanel', () => {
     expect(await screen.findByText(/stock or a version has already moved/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    expect(await screen.findByTestId(`order-version-${ORDER}`)).toHaveTextContent('fulfillment record v4');
+    expect(await screen.findByTestId(`order-version-${ORDER}`)).toHaveTextContent('2 of 3 fulfilled');
     expect(screen.getByTestId(`line-owed-${LINE}`)).toHaveTextContent('1');
     await openFulfill(user);
     expect(screen.getByTestId('fulfill-owed-note')).toHaveTextContent('1 of 3 still owed on this line.');
@@ -1039,7 +1053,7 @@ describe('OrderFulfillmentPanel', () => {
 
     const custodyConfirm = screen.getByRole('dialog', { name: 'Reverse this fulfillment' });
     expect(within(custodyConfirm).getByTestId('reversal-copy')).toHaveTextContent(
-      `Reversing returns 1 Kernel to ${fulfillmentSourceLabel('SCOUT_CUSTODY')}`,
+      `Reversing returns 1 unit to ${fulfillmentSourceLabel('SCOUT_CUSTODY')}`,
     );
     await user.click(within(custodyConfirm).getByRole('button', { name: 'Reverse' }));
 
@@ -1051,13 +1065,13 @@ describe('OrderFulfillmentPanel', () => {
     );
 
     await waitFor(() =>
-      expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('fulfillment record v4'),
+      expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('0 of 3 fulfilled'),
     );
 
     await user.click(await screen.findByTestId('reverse-FUL#kernel-1'));
     const kernelConfirm = screen.getByRole('dialog', { name: 'Reverse this fulfillment' });
     expect(within(kernelConfirm).getByTestId('reversal-copy')).toHaveTextContent(
-      'Reversing returns 2 Kernels to Kernel stock',
+      'Reversing returns 2 units to Kernel stock',
     );
     await user.click(within(kernelConfirm).getByRole('button', { name: 'Reverse' }));
 
@@ -1142,7 +1156,7 @@ describe('OrderFulfillmentPanel', () => {
     expect(screen.queryByTestId('reverse-FUL#kernel-1')).toBeNull();
 
     await waitFor(
-      () => expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('fulfillment record v4'),
+      () => expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('0 of 3 fulfilled'),
       {
         timeout: 4000,
       },
@@ -1191,7 +1205,7 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(screen.getByTestId('participant-view-toggle'));
     const view = await screen.findByTestId('participant-view');
     expect(within(view).getByTestId('participant-note')).toHaveTextContent(
-      'without the admin account or the inventory movement',
+      "Preview of what the Scout's family sees: the same records without the admin account or stock movement details.",
     );
     expect(within(view).getByTestId('participant-row-FUL#custody-1')).toHaveTextContent(
       "Fulfilled · Caramel Corn · 1 · Scout's custody",
@@ -1287,7 +1301,7 @@ describe('OrderFulfillmentPanel', () => {
     await screen.findByTestId('audit-note');
 
     expect(await screen.findByTestId('reversal-state-FUL#custody-1')).toHaveTextContent(
-      'This Order carries no fulfillment version',
+      'Reversals are not available for this order',
     );
     expect(screen.queryByTestId('reverse-FUL#custody-1')).not.toBeInTheDocument();
   });
@@ -1315,13 +1329,16 @@ describe('OrderFulfillmentPanel', () => {
     await openOrders(user);
     expect(await screen.findByTestId('line-row-ORDER#door-1#PROD#butter')).toBeInTheDocument();
     expect(screen.getByTestId('no-fulfill-ORDER#door-1#PROD#butter')).toHaveTextContent(
-      'Written before stable line ids, so nothing can name it',
+      'Older order line; cannot be fulfilled individually',
     );
     expect(screen.getByTestId(`no-fulfill-${LINE}`)).toHaveTextContent('Nothing owed');
-    expect(screen.getByTestId('order-version-ORDER#legacy-9')).toHaveTextContent('no fulfillment version yet');
+    expect(screen.getByTestId('order-version-ORDER#legacy-9')).toHaveTextContent('1 of 3 fulfilled');
     expect(screen.getByTestId('no-fulfill-LINE#legacy-1')).toHaveTextContent(
-      'This Order carries no fulfillment version',
+      'Individual fulfillment is not available for this order',
     );
+    expect(screen.getByTestId('no-fulfill-ORDER#door-1#PROD#butter').textContent).not.toMatch(/stable line id/i);
+    expect(screen.getByTestId('order-version-ORDER#legacy-9').textContent).not.toMatch(/version|update/i);
+    expect(screen.getByTestId('no-fulfill-LINE#legacy-1').textContent).not.toMatch(/version/i);
   });
 
   it('an Order list that failed to read is not shown as an empty one', async () => {

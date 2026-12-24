@@ -7,6 +7,7 @@ import pytest
 
 from src.utils import order_fulfillment_models as ofm
 from src.utils.errors import AppError, ErrorCode
+from src.utils.mutations import wire_value
 
 CAMPAIGN = "CAMPAIGN#devon-fall-2026"
 ORDER = "ORDER#devon-fall-2026#ord-42"
@@ -294,23 +295,26 @@ def test_the_order_update_action_refuses_a_version_its_snapshot_does_not_carry()
     with pytest.raises(AppError) as caught:
         ofm.order_fulfillment_update_action(order=legacy_row, line_items=moved, expected_version=1, occurred_at=NOW)
     assert caught.value.error_code == ErrorCode.CONFLICT
+    assert caught.value.details == {"subcode": "VERSION_MISMATCH"}
 
-    _, update = ofm.order_fulfillment_update_action(order=legacy_row, line_items=moved, expected_version=0, occurred_at=NOW)
+    _, update = ofm.order_fulfillment_update_action(
+        order=legacy_row, line_items=moved, expected_version=0, occurred_at=NOW
+    )
     assert update["ExpressionAttributeValues"][":nextFulfillmentVersion"] == {"N": "1"}
 
 
 def test_the_line_wire_encoder_keeps_every_type_the_js_write_path_stored() -> None:
-    assert ofm.wire_line_item_value(Decimal("3.50")) == {"N": "3.50"}
-    assert ofm.wire_line_item_value(4) == {"N": "4"}
-    assert ofm.wire_line_item_value(19.99) == {"N": "19.99"}
-    assert ofm.wire_line_item_value(0.0001) == {"N": "0.0001"}
-    assert ofm.wire_line_item_value(True) == {"BOOL": True}
-    assert ofm.wire_line_item_value(None) == {"NULL": True}
-    assert ofm.wire_line_item_value(LINE_FIRST) == {"S": LINE_FIRST}
+    assert wire_value(Decimal("3.50")) == {"N": "3.50"}
+    assert wire_value(4) == {"N": "4"}
+    assert wire_value(19.99) == {"N": "19.99"}
+    assert wire_value(0.0001) == {"N": "0.0001"}
+    assert wire_value(True) == {"BOOL": True}
+    assert wire_value(None) == {"NULL": True}
+    assert wire_value(LINE_FIRST) == {"S": LINE_FIRST}
 
 
 def test_the_line_list_is_a_list_of_maps_under_one_attribute() -> None:
-    encoded = ofm.wire_line_items(
+    encoded = wire_value(
         [{"lineItemId": LINE_FIRST, "quantity": 5, "pricePerUnit": Decimal("3.50"), "fulfilledQuantity": 1}]
     )
     assert list(encoded) == ["L"]
@@ -320,3 +324,252 @@ def test_the_line_list_is_a_list_of_maps_under_one_attribute() -> None:
     assert attributes["pricePerUnit"] == {"N": "3.50"}
     assert attributes["quantity"] == {"N": "5"}
     assert attributes["fulfilledQuantity"] == {"N": "1"}
+
+
+def test_js_minted_long_campaign_and_order_ids_pass_the_fulfillment_validator() -> None:
+    # AppSync JS create_campaign_fn/create_order_fn mint campaignId/orderId from a
+    # profile UUID plus a 1-128-char safe idempotency key (179/213 chars); the Python
+    # fulfillment validator must accept them so fulfill/reverse do not reject every
+    # campaign created via "Create & join campaign".
+    profile_uuid = "u" * 36  # stand-in for crypto.randomUUID() output
+    safe_key = "k" * 128
+    bare = f"IDEM-{profile_uuid}-{safe_key}"  # 170 chars, carries no "#" segment
+    campaign_id = f"CAMPAIGN#{bare}"  # 179 chars
+    order_id = f"ORDER#{bare}#{profile_uuid}"  # 213 chars
+    item = _fulfillment(order_id=order_id, campaign_id=campaign_id)
+    assert item["pk"] == order_id
+    assert item["orderId"] == order_id
+    assert item["campaignId"] == campaign_id
+
+
+def test_long_id_bounds_across_validators_and_boundary_rejections() -> None:
+    from src.utils import inventory_models as inv
+    from src.utils import show_and_sell_finalization_models as fm
+    from src.utils import show_and_sell_models as ssm
+    from src.utils import unit_campaign_models as ucm
+
+    profile_uuid = "u" * 36
+    safe_key = "k" * 128
+    bare = f"IDEM-{profile_uuid}-{safe_key}"
+    long_campaign_id = f"CAMPAIGN#{bare}"  # 179 chars
+    long_order_id = f"ORDER#{bare}#{profile_uuid}"  # 213 chars
+    too_long_campaign_id = f"CAMPAIGN#{'c' * 172}"  # 181 chars (> 180)
+    too_long_order_id = f"ORDER#{'o' * 215}"  # 221 chars (> 220)
+    too_long_other_id = "x" * 101  # > MAX_ID_LENGTH (100)
+
+    # Order fulfillment partition key and inventory movement links accept 213-char orderId.
+    assert ofm.fulfillment_partition_key(long_order_id) == long_order_id
+    movement = inv.build_inventory_movement_item(
+        movement_id=MOVEMENT,
+        unit_campaign_id=UNIT_CAMPAIGN,
+        product_id=PRODUCT,
+        movement_type=inv.INDIVIDUAL_FULFILL,
+        actor_account_id="acct-1",
+        occurred_at=NOW,
+        idempotency_key="idem-mov",
+        order_id=long_order_id,
+        fulfillment_id=FULFILLMENT,
+        kernel_physical_delta=-1,
+    )
+    assert movement["orderId"] == long_order_id
+
+    # Scout custody balance accepts 179-char campaignId and rejects 181-char campaignId.
+    custody = inv.build_scout_custody_balance_item(
+        unit_campaign_id=UNIT_CAMPAIGN,
+        product_id=PRODUCT,
+        profile_id=PROFILE,
+        campaign_id=long_campaign_id,
+        with_scout_qty=2,
+        now_iso=NOW,
+    )
+    assert custody["campaignId"] == long_campaign_id
+
+    # Unit campaign membership & guard items accept 179-char campaignId.
+    membership = ucm.build_membership_item(
+        unit_campaign_id=UNIT_CAMPAIGN,
+        unit_id=UNIT,
+        campaign_id=long_campaign_id,
+        profile_id=PROFILE,
+        joined_by_account_id="acct-1",
+        now_iso=NOW,
+    )
+    assert membership["campaignId"] == long_campaign_id
+    guard = ucm.build_membership_guard_item(
+        campaign_id=long_campaign_id,
+        profile_id=PROFILE,
+        active_unit_campaign_id=UNIT_CAMPAIGN,
+        unit_id=UNIT,
+        membership_version=1,
+        now_iso=NOW,
+    )
+    assert guard["campaignId"] == long_campaign_id
+    assert guard["pk"].endswith(long_campaign_id)
+
+    # Show & Sell signup item accepts 179-char campaignId.
+    signup = ssm.build_show_and_sell_signup_item(
+        event={"showAndSellId": "ev-1", "unitCampaignId": UNIT_CAMPAIGN},
+        slot_id="slot-1",
+        profile_id=PROFILE,
+        campaign_id=long_campaign_id,
+        signed_up_by_account_id="acct-1",
+        now_iso=NOW,
+    )
+    assert signup["campaignId"] == long_campaign_id
+
+    # Finalization key, snapshot, credit, and total rows accept 179-char campaignId.
+    assert long_campaign_id in fm.total_key(UNIT_CAMPAIGN, long_campaign_id)["pk"]
+    snapshot = fm.build_work_snapshot_row(
+        finalization_id="fin-1",
+        show_and_sell_id="ev-1",
+        slot_id="slot-1",
+        profile_id=PROFILE,
+        campaign_id=long_campaign_id,
+        actual_minutes=30,
+        source_signup_version=1,
+    )
+    assert snapshot["campaignId"] == long_campaign_id
+    credit = fm.build_credit_row(
+        finalization={"finalizationId": "fin-1", "showAndSellId": "ev-1", "unitCampaignId": UNIT_CAMPAIGN},
+        campaign_id=long_campaign_id,
+        profile_id=PROFILE,
+        actual_minutes=30,
+        base_amount_cents=100,
+        rounding_credit_cents=0,
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    assert credit["campaignId"] == long_campaign_id
+    total = fm.build_total_row(
+        campaign_id=long_campaign_id,
+        profile_id=PROFILE,
+        unit_campaign_id=UNIT_CAMPAIGN,
+        approved_amount_cents=100,
+        version=1,
+        updated_at=NOW,
+    )
+    assert total["campaignId"] == long_campaign_id
+
+    # Over-length orderId (221) and campaignId (181) still fail with INVALID_INPUT.
+    for fn in (
+        lambda: ofm.fulfillment_partition_key(too_long_order_id),
+        lambda: _fulfillment(order_id=too_long_order_id),
+        lambda: inv.build_inventory_movement_item(
+            movement_id=MOVEMENT,
+            unit_campaign_id=UNIT_CAMPAIGN,
+            product_id=PRODUCT,
+            movement_type=inv.INDIVIDUAL_FULFILL,
+            actor_account_id="acct-1",
+            occurred_at=NOW,
+            idempotency_key="idem-mov",
+            order_id=too_long_order_id,
+            fulfillment_id=FULFILLMENT,
+            kernel_physical_delta=-1,
+        ),
+        lambda: _fulfillment(campaign_id=too_long_campaign_id),
+        lambda: inv.build_scout_custody_balance_item(
+            unit_campaign_id=UNIT_CAMPAIGN,
+            product_id=PRODUCT,
+            profile_id=PROFILE,
+            campaign_id=too_long_campaign_id,
+            with_scout_qty=1,
+            now_iso=NOW,
+        ),
+        lambda: ucm.build_membership_item(
+            unit_campaign_id=UNIT_CAMPAIGN,
+            unit_id=UNIT,
+            campaign_id=too_long_campaign_id,
+            profile_id=PROFILE,
+            joined_by_account_id="acct-1",
+            now_iso=NOW,
+        ),
+        lambda: ucm.build_membership_guard_item(
+            campaign_id=too_long_campaign_id,
+            profile_id=PROFILE,
+            active_unit_campaign_id=UNIT_CAMPAIGN,
+            unit_id=UNIT,
+            membership_version=1,
+            now_iso=NOW,
+        ),
+        lambda: ssm.build_show_and_sell_signup_item(
+            event={"showAndSellId": "ev-1", "unitCampaignId": UNIT_CAMPAIGN},
+            slot_id="slot-1",
+            profile_id=PROFILE,
+            campaign_id=too_long_campaign_id,
+            signed_up_by_account_id="acct-1",
+            now_iso=NOW,
+        ),
+        lambda: fm.total_key(UNIT_CAMPAIGN, too_long_campaign_id),
+        lambda: fm.build_work_snapshot_row(
+            finalization_id="fin-1",
+            show_and_sell_id="ev-1",
+            slot_id="slot-1",
+            profile_id=PROFILE,
+            campaign_id=too_long_campaign_id,
+            actual_minutes=30,
+            source_signup_version=1,
+        ),
+        lambda: fm.build_credit_row(
+            finalization={"finalizationId": "fin-1", "showAndSellId": "ev-1", "unitCampaignId": UNIT_CAMPAIGN},
+            campaign_id=too_long_campaign_id,
+            profile_id=PROFILE,
+            actual_minutes=30,
+            base_amount_cents=100,
+            rounding_credit_cents=0,
+            created_at=NOW,
+            updated_at=NOW,
+        ),
+        lambda: fm.build_total_row(
+            campaign_id=too_long_campaign_id,
+            profile_id=PROFILE,
+            unit_campaign_id=UNIT_CAMPAIGN,
+            approved_amount_cents=100,
+            version=1,
+            updated_at=NOW,
+        ),
+        # Non-order/non-campaign IDs stay capped at MAX_ID_LENGTH (100).
+        lambda: _fulfillment(profile_id=too_long_other_id),
+        lambda: _fulfillment(product_id=too_long_other_id),
+        lambda: _fulfillment(line_item_id=too_long_other_id),
+        lambda: _fulfillment(fulfillment_id=too_long_other_id),
+        lambda: _fulfillment(unit_campaign_id=too_long_other_id),
+        lambda: inv.build_scout_custody_balance_item(
+            unit_campaign_id=UNIT_CAMPAIGN,
+            product_id=PRODUCT,
+            profile_id=too_long_other_id,
+            campaign_id=CAMPAIGN,
+            with_scout_qty=1,
+            now_iso=NOW,
+        ),
+        lambda: inv.build_inventory_movement_item(
+            movement_id=MOVEMENT,
+            unit_campaign_id=UNIT_CAMPAIGN,
+            product_id=PRODUCT,
+            movement_type=inv.INDIVIDUAL_FULFILL,
+            actor_account_id="acct-1",
+            occurred_at=NOW,
+            idempotency_key="idem-mov",
+            order_id=ORDER,
+            fulfillment_id=too_long_other_id,
+            kernel_physical_delta=-1,
+        ),
+        lambda: ucm.build_membership_item(
+            unit_campaign_id=too_long_other_id,
+            unit_id=UNIT,
+            campaign_id=CAMPAIGN,
+            profile_id=PROFILE,
+            joined_by_account_id="acct-1",
+            now_iso=NOW,
+        ),
+        lambda: ssm.build_show_and_sell_signup_item(
+            event={"showAndSellId": "ev-1", "unitCampaignId": UNIT_CAMPAIGN},
+            slot_id="slot-1",
+            profile_id=too_long_other_id,
+            campaign_id=CAMPAIGN,
+            signed_up_by_account_id="acct-1",
+            now_iso=NOW,
+        ),
+        lambda: fm.total_key(too_long_other_id, CAMPAIGN),
+    ):
+        with pytest.raises(AppError) as exc:
+            fn()
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT

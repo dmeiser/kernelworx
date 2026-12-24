@@ -24,12 +24,14 @@ import {
   REVOKE_UNIT_INVITE,
 } from '../lib/graphql';
 import { ConfirmDialog } from './ConfirmDialog';
-import { ErrorAlert } from './ErrorAlert';
+import { ErrorAlert, ErrorNote } from './ErrorAlert';
 import { LoadingState } from './LoadingState';
 import { QueryGate } from './QueryGate';
 import { ConnectionRestNotice } from './ConnectionRestNotice';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
-import { UNIT_PAGE_SIZE, bareAccountId, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
+import { formatDate } from '../lib/api-utils';
+import { stripPrefix } from '../lib/ids';
+import { UNIT_PAGE_SIZE, isStaleVersionError, newIdempotencyKey, refreshQuery } from '../lib/units';
 import type {
   GqlListUnitAdminsQuery,
   GqlListUnitInvitesQuery,
@@ -77,16 +79,29 @@ export const UnitAccessPanel: React.FC<UnitAccessPanelProps> = ({ unit, callerAc
 
   const grantList = completeAdmins.items;
   const inviteList = completeInvites.items;
-  const caller = bareAccountId(callerAccountId);
-  const pendingAccountId = bareAccountId(readPendingAccount(pendingGrant));
+  const caller = stripPrefix(callerAccountId);
+  const pendingAccountId = stripPrefix(readPendingAccount(pendingGrant));
+
+  const refreshAdminsConn = completeAdmins.refresh;
+  const refreshInvitesConn = completeInvites.refresh;
+  const refetchAdminsQuery = admins.refetch;
+  const refetchInvitesQuery = invites.refetch;
+  const refreshAdmins = useCallback(
+    () => refreshAdminsConn(() => refetchAdminsQuery()),
+    [refreshAdminsConn, refetchAdminsQuery],
+  );
+  const refreshInvites = useCallback(
+    () => refreshInvitesConn(() => refetchInvitesQuery()),
+    [refreshInvitesConn, refetchInvitesQuery],
+  );
 
   const { handleCreateInvite, handleRevokeInvite, handleRevokeGrant, creatingInvite } = useAccessMutations({
     unitId: unit.unitId,
     unitVersion: unit.version,
     revokeInviteCode,
     pendingGrant,
-    invites,
-    admins,
+    refetchInvites: refreshInvites,
+    refetchAdmins: refreshAdmins,
     onUnitChanged,
     setActionError,
     setCreatedCode,
@@ -159,8 +174,8 @@ interface AccessMutationArgs {
   unitVersion: number;
   revokeInviteCode: string | null;
   pendingGrant: PendingGrantRevocation | null;
-  invites: { refetch: () => Promise<unknown> };
-  admins: { refetch: () => Promise<unknown> };
+  refetchInvites: () => Promise<unknown>;
+  refetchAdmins: () => Promise<unknown>;
   onUnitChanged: () => Promise<unknown> | void;
   setActionError: (message: string | null) => void;
   setCreatedCode: (code: string | null) => void;
@@ -170,61 +185,81 @@ interface AccessMutationArgs {
 }
 
 function useAccessMutations(args: AccessMutationArgs) {
+  const {
+    unitId,
+    unitVersion,
+    revokeInviteCode,
+    pendingGrant,
+    refetchInvites,
+    refetchAdmins,
+    onUnitChanged,
+    setActionError,
+    setCreatedCode,
+    setInviteError,
+    setRevokeInviteCode,
+    setPendingGrant,
+  } = args;
   const [createInvite, { loading: creatingInvite }] = useMutation(CREATE_UNIT_INVITE);
   const [revokeInvite] = useMutation(REVOKE_UNIT_INVITE);
   const [revokeGrant] = useMutation(REVOKE_UNIT_ACCESS_GRANT);
 
   const handleCreateInvite = useCallback(async () => {
-    args.setInviteError(null);
+    setInviteError(null);
     try {
       const result = await createInvite({
-        variables: { input: { unitId: args.unitId, idempotency: { idempotencyKey: newIdempotencyKey() } } },
+        variables: { input: { unitId, idempotency: { idempotencyKey: newIdempotencyKey() } } },
       });
-      args.setCreatedCode(readInviteCode(result));
+      setCreatedCode(readInviteCode(result));
     } catch (mutationError) {
-      args.setInviteError((mutationError as Error).message || 'Could not create an invite.');
+      setInviteError((mutationError as Error).message || 'Could not create an invite.');
     }
-    await refreshQuery(args.invites.refetch);
-  }, [args, createInvite]);
+    await refreshQuery(refetchInvites);
+  }, [createInvite, refetchInvites, setCreatedCode, setInviteError, unitId]);
 
   const handleRevokeInvite = useCallback(async () => {
-    const inviteCode = args.revokeInviteCode;
-    args.setRevokeInviteCode(null);
-    if (!inviteCode) return;
+    setRevokeInviteCode(null);
+    if (!revokeInviteCode) return;
     try {
       await revokeInvite({
-        variables: { input: { unitId: args.unitId, inviteCode, idempotency: { idempotencyKey: newIdempotencyKey() } } },
+        variables: {
+          input: { unitId, inviteCode: revokeInviteCode, idempotency: { idempotencyKey: newIdempotencyKey() } },
+        },
       });
     } catch (mutationError) {
-      args.setActionError((mutationError as Error).message || 'That invite could not be revoked.');
+      setActionError((mutationError as Error).message || 'That invite could not be revoked.');
     }
-    await refreshQuery(args.invites.refetch);
-  }, [args, revokeInvite]);
+    await refreshQuery(refetchInvites);
+  }, [refetchInvites, revokeInvite, revokeInviteCode, setActionError, setRevokeInviteCode, unitId]);
 
   const handleRevokeGrant = useCallback(async () => {
-    const pending = args.pendingGrant;
-    args.setPendingGrant(null);
-    if (!pending) return;
+    setPendingGrant(null);
+    if (!pendingGrant) return;
     try {
       await revokeGrant({
         variables: {
           input: {
-            unitId: args.unitId,
-            accountId: pending.grant.accountId,
-            version: { expectedVersion: args.unitVersion },
-            idempotency: { idempotencyKey: pending.idempotencyKey },
+            unitId,
+            accountId: pendingGrant.grant.accountId,
+            version: { expectedVersion: unitVersion },
+            idempotency: { idempotencyKey: pendingGrant.idempotencyKey },
           },
         },
       });
     } catch (mutationError) {
-      args.setActionError(describeGrantFailure(mutationError));
+      setActionError(describeGrantFailure(mutationError));
     }
-    await Promise.all([
-      refreshQuery(args.admins.refetch),
-      refreshQuery(args.invites.refetch),
-      refreshQuery(args.onUnitChanged),
-    ]);
-  }, [args, revokeGrant]);
+    await Promise.all([refreshQuery(refetchAdmins), refreshQuery(refetchInvites), refreshQuery(onUnitChanged)]);
+  }, [
+    onUnitChanged,
+    pendingGrant,
+    refetchAdmins,
+    refetchInvites,
+    revokeGrant,
+    setActionError,
+    setPendingGrant,
+    unitId,
+    unitVersion,
+  ]);
 
   return { handleCreateInvite, handleRevokeInvite, handleRevokeGrant, creatingInvite };
 }
@@ -244,11 +279,6 @@ function describeGrantFailure(mutationError: unknown): string {
   return (mutationError as Error).message || 'That admin could not be removed.';
 }
 
-const ErrorNote: React.FC<{ message: string | null }> = ({ message }) => {
-  if (!message) return null;
-  return <ErrorAlert message={message} />;
-};
-
 const AdminSection: React.FC<{
   grants: GqlUnitAccessGrant[];
   callerAccountId: string;
@@ -260,8 +290,7 @@ const AdminSection: React.FC<{
       Unit admins
     </Typography>
     <Typography color="text.secondary" sx={{ mb: 2 }}>
-      Every Unit admin is equal: the same settings, invites, roster, and campaigns. No per-admin permission levels are
-      offered because none exist.
+      All Unit admins have the same access to settings, invites, roster, and campaigns.
     </Typography>
     <Card variant="outlined">
       <Table size="small">
@@ -277,7 +306,7 @@ const AdminSection: React.FC<{
             <AdminRow
               key={grant.accountId}
               grant={grant}
-              isSelf={bareAccountId(grant.accountId) === callerAccountId}
+              isSelf={stripPrefix(grant.accountId) === callerAccountId}
               removeBlocked={lastAdmin}
               onRequestRevoke={onRequestRevoke}
             />
@@ -414,7 +443,7 @@ const InviteRow: React.FC<{ invite: GqlUnitInvite; onRequestRevoke: (code: strin
   <TableRow data-testid={`invite-row-${invite.inviteCode}`}>
     <TableCell>{invite.inviteCode}</TableCell>
     <TableCell>{invite.createdByAccountId}</TableCell>
-    <TableCell>{formatDate(invite.expiresAt)}</TableCell>
+    <TableCell>{formatDate(invite.expiresAt, 'local') || invite.expiresAt}</TableCell>
     <TableCell align="right">
       <Button
         size="small"
@@ -446,10 +475,4 @@ const NewInviteCode: React.FC<{ code: string | null }> = ({ code }) => {
 
 function copyText(value: string): Promise<void> | undefined {
   return navigator.clipboard?.writeText(value);
-}
-
-function formatDate(value: string): string {
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleDateString();
 }

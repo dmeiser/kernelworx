@@ -5,8 +5,11 @@ import { Box, Button, LinearProgress, Stack, Typography } from '@mui/material';
 import {
   LIST_MY_PROFILES,
   LIST_MY_SHARES,
+  LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS,
   LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS,
+  LIST_SCOUT_CAMPAIGN_ORDER_LINE_WATERMARKS,
   LIST_SCOUT_CAMPAIGN_ORDER_LINES,
+  LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
   LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
   MY_SCOUT_CUSTODY,
   MY_SCOUT_CUSTODY_SCOPES,
@@ -16,6 +19,7 @@ import {
   orderLineIdentity,
   reportRead,
   verifyVersionPicture,
+  type LoadedRead,
   type ReportRead,
   type ReportWalkResult,
 } from '../lib/reportScreen';
@@ -43,7 +47,8 @@ import { useReportScreen } from '../hooks/useReportScreen';
 import { ReportScreenView, type ReportScreenSection } from '../components/ReportScreenView';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { getErrorMessage } from '../lib/api-utils';
-import { SHOW_SELL_BASE } from '../lib/units';
+import { ensureProfileId } from '../lib/ids';
+import { scoutReportPath, scoutSignupsPath } from '../lib/units';
 import type {
   GqlListMyProfilesQuery,
   GqlListMySharesQuery,
@@ -59,7 +64,7 @@ import type {
 export const ScoutReportPage: React.FC = () => {
   const params = useParams<{ unitCampaignId: string; profileId: string }>();
   const unitCampaignId = params.unitCampaignId || null;
-  const profileId = params.profileId || null;
+  const profileId = ensureProfileId(params.profileId?.trim() || null);
   return <ScoutScopeGate unitCampaignId={unitCampaignId} profileId={profileId} />;
 };
 
@@ -243,14 +248,14 @@ const ScoutPicker: React.FC<{
       Which Scout?
     </Typography>
     <Typography variant="body2" color="text.secondary">
-      This account holds more than one Scout profile, and a Scout report counts one Scout: its sales, its credit, its
-      stock. Choose the one to report on.
+      This account holds more than one Scout profile, and each report covers one Scout — their sales, credit, and
+      stock. Choose the Scout to report on.
     </Typography>
     {subjects.map((subject) => (
       <Button
         key={subject}
         component={Link}
-        to={reportPath(unitCampaignId, subject)}
+        to={scoutReportPath({ unitCampaignId, profileId: subject })}
         variant="outlined"
         sx={{ minHeight: 44, justifyContent: 'flex-start' }}
         data-testid={`scout-report-choice-${subject}`}
@@ -260,11 +265,6 @@ const ScoutPicker: React.FC<{
     ))}
   </Stack>
 );
-
-function reportPath(unitCampaignId: string | null, profileId: string): string {
-  const scope = unitCampaignId === null ? 'scout/report' : `campaigns/${unitCampaignId}/scout-report`;
-  return `${SHOW_SELL_BASE}/${scope}/${encodeURIComponent(profileId)}`;
-}
 
 function labelOf(scopes: readonly ScoutScope[], profileId: string): string {
   const scope = scopes.find((candidate) => candidate.profileId === profileId);
@@ -290,10 +290,7 @@ const ScoutReportBody: React.FC<{
   );
   const assemble = useCallback(
     async (walk: ReportWalkResult, generatedAt: string, signal: AbortSignal): Promise<ScoutReportResult> => {
-      const grouped = groupRows(walk.reads);
-      const orderLines = grouped.lines.map(orderLineFact);
-      const creditRows = grouped.credits.map(creditFact);
-      const pendingAllocations = grouped.pending.map(pendingFact);
+      const { lines: orderLines, credits: creditRows, pending: pendingAllocations } = groupRows(walk.reads);
       const custody = await readCustody(client, profileId, own, orderLines, creditRows, unitCampaignId, signal);
       const custodyVersions = await verifyCustodySnapshot(
         client,
@@ -354,30 +351,38 @@ const ScoutReportBody: React.FC<{
   );
 };
 
-function readsFor(scopes: readonly ScoutScope[], unitCampaignId: string | null): ReportRead[] {
-  const reads: ReportRead[] = [];
+type ScoutReadKind = 'orderLines' | 'credits' | 'pending';
+
+function readsFor(scopes: readonly ScoutScope[], unitCampaignId: string | null): ReportRead<ScoutReadKind>[] {
+  const reads: ReportRead<ScoutReadKind>[] = [];
   for (const scope of scopes) {
     const variables = { campaignId: scope.campaignId, unitCampaignId };
     reads.push(
-      reportRead<GqlParticipantOrderLineFact>({
+      reportRead<GqlParticipantOrderLineFact, ScoutReadKind>({
+        kind: 'orderLines',
         label: `Order lines — ${scope.campaignId}`,
         query: LIST_SCOUT_CAMPAIGN_ORDER_LINES,
+        watermarkQuery: LIST_SCOUT_CAMPAIGN_ORDER_LINE_WATERMARKS,
         field: 'scoutCampaignOrderLines',
         variables: { ...variables, productId: undefined, fulfilled: undefined },
         createIdentity: () => orderLineIdentity('line:'),
         versions: orderLineSource,
       }),
-      reportRead<GqlParticipantSalesCredit>({
+      reportRead<GqlParticipantSalesCredit, ScoutReadKind>({
+        kind: 'credits',
         label: `Credit — ${scope.campaignId}`,
         query: LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS,
+        watermarkQuery: LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS,
         field: 'scoutCampaignCreditAllocations',
         variables: { ...variables, creditState: undefined },
         identity: (row) => `credit:${row.showAndSellId}:${row.profileId}:${row.unitCampaignId}`,
         versions: participantCreditSource,
       }),
-      reportRead<GqlParticipantPendingAllocation>({
+      reportRead<GqlParticipantPendingAllocation, ScoutReadKind>({
+        kind: 'pending',
         label: `Pending — ${scope.campaignId}`,
         query: LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
+        watermarkQuery: LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
         field: 'scoutCampaignPendingAllocations',
         variables,
         identity: (row) => `pending:${row.showAndSellId}:${row.profileId}:${row.unitCampaignId}`,
@@ -388,64 +393,115 @@ function readsFor(scopes: readonly ScoutScope[], unitCampaignId: string | null):
   return reads;
 }
 
-function groupRows(reads: readonly { rows: readonly unknown[] }[]): {
-  lines: readonly unknown[];
-  credits: readonly unknown[];
-  pending: readonly unknown[];
-} {
-  const lines: unknown[] = [];
-  const credits: unknown[] = [];
-  const pending: unknown[] = [];
-  reads.forEach((read, index) => {
-    const bucket = index % 3 === 0 ? lines : index % 3 === 1 ? credits : pending;
-    bucket.push(...read.rows);
-  });
-  return { lines, credits, pending };
+interface GroupedScoutRows {
+  lines: ScoutOrderLineFact[];
+  credits: ScoutCreditFact[];
+  pending: ScoutPendingFact[];
 }
 
-function orderLineFact(row: unknown): ScoutOrderLineFact {
-  const line = row as GqlParticipantOrderLineFact;
+function appendReadRows(read: LoadedRead<unknown>, grouped: GroupedScoutRows): void {
+  switch (read.kind) {
+    case 'orderLines':
+      grouped.lines.push(...read.rows.map((row) => orderLineFact(row, read.label)));
+      return;
+    case 'credits':
+      grouped.credits.push(...read.rows.map((row) => creditFact(row, read.label)));
+      return;
+    case 'pending':
+      grouped.pending.push(...read.rows.map((row) => pendingFact(row, read.label)));
+      return;
+    default:
+      throw new Error(`Unexpected Scout report read kind "${String(read.kind)}" for "${read.label}".`);
+  }
+}
+
+function groupRows(reads: readonly LoadedRead<unknown>[]): GroupedScoutRows {
+  const grouped: GroupedScoutRows = { lines: [], credits: [], pending: [] };
+  for (const read of reads) {
+    appendReadRows(read, grouped);
+  }
+  return grouped;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function readRow(row: unknown, label: string): Record<string, unknown> {
+  if (!isRecord(row)) {
+    throw new Error(`Invalid row in "${label}": expected an object.`);
+  }
+  return row;
+}
+
+function requireString(record: Record<string, unknown>, field: string, label: string): string {
+  const value = record[field];
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid row in "${label}": expected string "${field}".`);
+  }
+  return value;
+}
+
+function optionalString(record: Record<string, unknown>, field: string, label: string): string | null | undefined {
+  const value = record[field];
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid row in "${label}": expected string or null "${field}".`);
+  }
+  return value;
+}
+
+function requireNumber(record: Record<string, unknown>, field: string, label: string): number {
+  const value = record[field];
+  if (typeof value !== 'number') {
+    throw new Error(`Invalid row in "${label}": expected number "${field}".`);
+  }
+  return value;
+}
+
+function orderLineFact(row: unknown, label: string): ScoutOrderLineFact {
+  const line = readRow(row, label);
   return {
-    orderId: line.orderId,
-    lineItemId: line.lineItemId,
-    campaignId: line.campaignId,
-    profileId: line.profileId,
-    unitCampaignId: line.unitCampaignId,
-    productId: line.productId,
-    productName: line.productName,
-    quantity: line.quantity,
-    fulfilledQuantity: line.fulfilledQuantity,
-    pricePerUnitCents: line.pricePerUnitCents,
-    subtotalCents: line.subtotalCents,
-    orderDate: line.orderDate,
+    orderId: requireString(line, 'orderId', label),
+    lineItemId: optionalString(line, 'lineItemId', label),
+    campaignId: requireString(line, 'campaignId', label),
+    profileId: requireString(line, 'profileId', label),
+    unitCampaignId: optionalString(line, 'unitCampaignId', label),
+    productId: requireString(line, 'productId', label),
+    productName: requireString(line, 'productName', label),
+    quantity: requireNumber(line, 'quantity', label),
+    fulfilledQuantity: requireNumber(line, 'fulfilledQuantity', label),
+    pricePerUnitCents: requireNumber(line, 'pricePerUnitCents', label),
+    subtotalCents: requireNumber(line, 'subtotalCents', label),
+    orderDate: requireString(line, 'orderDate', label),
   };
 }
 
-function creditFact(row: unknown): ScoutCreditFact {
-  const credit = row as GqlParticipantSalesCredit;
+function creditFact(row: unknown, label: string): ScoutCreditFact {
+  const credit = readRow(row, label);
   return {
-    showAndSellId: credit.showAndSellId,
-    campaignId: credit.campaignId,
-    profileId: credit.profileId,
-    unitCampaignId: credit.unitCampaignId,
-    amountCents: credit.amountCents,
-    actualMinutes: credit.actualMinutes,
-    creditState: credit.creditState,
-    eventVersion: credit.eventVersion,
-    updatedAt: credit.updatedAt,
+    showAndSellId: requireString(credit, 'showAndSellId', label),
+    campaignId: requireString(credit, 'campaignId', label),
+    profileId: requireString(credit, 'profileId', label),
+    unitCampaignId: requireString(credit, 'unitCampaignId', label),
+    amountCents: requireNumber(credit, 'amountCents', label),
+    actualMinutes: requireNumber(credit, 'actualMinutes', label),
+    creditState: requireString(credit, 'creditState', label),
+    eventVersion: requireNumber(credit, 'eventVersion', label),
+    updatedAt: requireString(credit, 'updatedAt', label),
   };
 }
 
-function pendingFact(row: unknown): ScoutPendingFact {
-  const pending = row as GqlParticipantPendingAllocation;
+function pendingFact(row: unknown, label: string): ScoutPendingFact {
+  const pending = readRow(row, label);
   return {
-    showAndSellId: pending.showAndSellId,
-    campaignId: pending.campaignId,
-    profileId: pending.profileId,
-    unitCampaignId: pending.unitCampaignId,
-    pendingAmountCents: pending.pendingAmountCents,
-    eventVersion: pending.eventVersion,
-    computedAt: pending.computedAt,
+    showAndSellId: requireString(pending, 'showAndSellId', label),
+    campaignId: requireString(pending, 'campaignId', label),
+    profileId: requireString(pending, 'profileId', label),
+    unitCampaignId: requireString(pending, 'unitCampaignId', label),
+    pendingAmountCents: requireNumber(pending, 'pendingAmountCents', label),
+    eventVersion: requireNumber(pending, 'eventVersion', label),
+    computedAt: requireString(pending, 'computedAt', label),
   };
 }
 
@@ -493,6 +549,7 @@ async function custodyScopeRows(
     query: MY_SCOUT_CUSTODY_SCOPES,
     variables: { profileId },
     fetchPolicy: 'no-cache',
+    errorPolicy: 'none',
     context: abortContext(signal),
   });
   if (signal.aborted) throw new Error('The report was cancelled.');
@@ -509,6 +566,7 @@ async function custodyOf(
     query: MY_SCOUT_CUSTODY,
     variables: pair,
     fetchPolicy: 'no-cache',
+    errorPolicy: 'none',
     context: abortContext(signal),
   });
   if (signal.aborted) throw new Error('The report was cancelled.');
@@ -603,8 +661,10 @@ function filterLabels(unitCampaignId: string | null, profileId: string): string[
 }
 
 function backToOf(unitCampaignId: string | null): { to: string; label: string } {
-  if (unitCampaignId === null) return { to: `${SHOW_SELL_BASE}/scout/report`, label: 'My Scout reports' };
-  return { to: `${SHOW_SELL_BASE}/campaigns/${unitCampaignId}/opportunities`, label: 'My signups' };
+  const signups = scoutSignupsPath({ unitCampaignId });
+  return signups === null
+    ? { to: scoutReportPath(), label: 'My Scout reports' }
+    : { to: signups, label: 'My signups' };
 }
 
 function screenSections(report: ScoutReportResult): readonly ReportScreenSection[] {
@@ -630,3 +690,12 @@ const ScoutNotes: React.FC<{ report: ScoutReportResult }> = ({ report }) => {
     </Typography>
   );
 };
+
+/* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
+export {
+  custodyScopeRows,
+  custodyOf,
+  readsFor,
+  groupRows,
+};
+/* eslint-enable react-refresh/only-export-components */

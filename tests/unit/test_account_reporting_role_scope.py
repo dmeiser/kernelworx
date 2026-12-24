@@ -11,9 +11,19 @@ SHARES_TABLE = "kernelworx-shares-ue1-dev"
 CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
 ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
 CATALOGS_TABLE = "kernelworx-catalogs-ue1-dev"
+UNITS_TABLE = "kernelworx-units-ue1-dev"
+UNIT_CAMPAIGNS_TABLE = "kernelworx-unit-campaigns-ue1-dev"
 EXPORTS_BUCKET = "kernelworx-exports-ue1-dev"
 
-DOMAIN_TABLES = {PROFILES_TABLE, SHARES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, CATALOGS_TABLE}
+DOMAIN_TABLES = {
+    PROFILES_TABLE,
+    SHARES_TABLE,
+    CAMPAIGNS_TABLE,
+    ORDERS_TABLE,
+    CATALOGS_TABLE,
+    UNITS_TABLE,
+    UNIT_CAMPAIGNS_TABLE,
+}
 
 ALLOWED_DYNAMODB_ACTIONS = {"GetItem", "Query", "BatchGetItem"}
 
@@ -186,12 +196,23 @@ class TestListCatalogsInUseScope:
 
     @staticmethod
     def _tables_by_name(
-        calls: List[Tuple[str, str]], share: Dict[str, Any], profiles_items: List[Dict[str, Any]]
+        calls: List[Tuple[str, str]],
+        share: Dict[str, Any],
+        profiles_items: List[Dict[str, Any]],
+        *,
+        catalogs_items: Optional[List[Dict[str, Any]]] = None,
+        units_items: Optional[List[Dict[str, Any]]] = None,
+        unit_campaigns_items: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, RecordingAsyncTable]:
         return {
             "kernelworx-profiles-v2-ue1-dev": RecordingAsyncTable(PROFILES_TABLE, profiles_items, calls),
             "kernelworx-shares-ue1-dev": RecordingAsyncTable(SHARES_TABLE, [share], calls),
             "kernelworx-campaigns-v2-ue1-dev": RecordingAsyncTable(CAMPAIGNS_TABLE, [{"catalogId": CATALOG_ID}], calls),
+            "kernelworx-catalogs-ue1-dev": RecordingAsyncTable(CATALOGS_TABLE, catalogs_items or [], calls),
+            "kernelworx-units-ue1-dev": RecordingAsyncTable(UNITS_TABLE, units_items or [], calls),
+            "kernelworx-unit-campaigns-ue1-dev": RecordingAsyncTable(
+                UNIT_CAMPAIGNS_TABLE, unit_campaigns_items or [], calls
+            ),
         }
 
     @pytest.mark.asyncio
@@ -244,4 +265,33 @@ class TestListCatalogsInUseScope:
             "a share without ownerAccountId must not trigger the profiles GetItem"
         )
         assert ("Query", PROFILES_TABLE) in calls
+        assert_async_reads_within_role_scope(calls)
+
+    @pytest.mark.asyncio
+    async def test_unit_campaign_reads_revalidate_grants_and_stay_within_role_scope(self) -> None:
+        calls: List[Tuple[str, str]] = []
+        share = {"profileId": "PROFILE#shared-1", "permissions": ["READ"]}
+        tables_by_name = self._tables_by_name(
+            calls,
+            share,
+            [{"ownerAccountId": f"ACCOUNT#{OWNER_SUB}", "profileId": PROFILE_ID}],
+            catalogs_items=[{"catalogId": "CATALOG#owned-uc", "unitCampaignCount": 1}],
+            units_items=[
+                {"pk": "UNIT#unit-1", "sk": f"GRANT#{OWNER_SUB}", "unitId": "unit-1"},
+            ],
+            unit_campaigns_items=[{"catalogId": "CATALOG#unit-pub"}],
+        )
+
+        owned, shared_profiles, shared_catalogs = await self._orchestrate(tables_by_name)
+
+        assert owned == {CATALOG_ID, "CATALOG#owned-uc", "CATALOG#unit-pub"}
+        assert shared_profiles == ["PROFILE#shared-1"]
+        assert shared_catalogs == {CATALOG_ID}
+        assert ("Query", CATALOGS_TABLE) in calls
+        assert ("Query", UNITS_TABLE) in calls
+        assert ("GetItem", UNITS_TABLE) in calls
+        assert ("Query", UNIT_CAMPAIGNS_TABLE) in calls
+        units_table = tables_by_name[UNITS_TABLE]
+        assert units_table.last_get_item is not None
+        assert units_table.last_get_item.get("ConsistentRead") is True
         assert_async_reads_within_role_scope(calls)

@@ -1,4 +1,5 @@
 
+import type { ComponentProps } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -18,6 +19,20 @@ import { grantFixture, inviteFixture, unitFixture } from './helpers/unitFixtures
 const UNIT_ID = 'UNIT#pack-3149';
 const CALLER = 'ACCOUNT#avery';
 const ADMIN_PAGE = { unitId: UNIT_ID, page: { limit: UNIT_PAGE_SIZE } };
+
+const confirmDialogOnConfirm = vi.hoisted(() => [] as Array<() => Promise<void> | void>);
+
+vi.mock('../src/components/ConfirmDialog', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/components/ConfirmDialog')>();
+  const ReactModule = await import('react');
+  return {
+    ...actual,
+    ConfirmDialog: (props: ComponentProps<typeof actual.ConfirmDialog>) => {
+      confirmDialogOnConfirm.push(props.onConfirm);
+      return ReactModule.createElement(actual.ConfirmDialog, props);
+    },
+  };
+});
 
 let keySequence = 0;
 
@@ -74,6 +89,40 @@ describe('UnitAccessPanel', () => {
 
     expect(document.querySelector('.MuiSelect-select')).toBeNull();
     expect(screen.queryByText(/READ|WRITE|view only|read only/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText('All Unit admins have the same access to settings, invites, roster, and campaigns.'),
+    ).toBeInTheDocument();
+  });
+
+  it('preserves mutation callback identities across unrelated re-renders', async () => {
+    const grants = [grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()];
+    const unit = unitFixture({ adminCount: 2 });
+    const onUnitChanged = vi.fn();
+    const { rerender } = render(
+      <MockedProvider mocks={[adminsQuery(grants), invitesQuery([])]}>
+        <UnitAccessPanel unit={unit} callerAccountId={CALLER} onUnitChanged={onUnitChanged} />
+      </MockedProvider>,
+    );
+    await screen.findByTestId('admin-row-account-casey');
+
+    confirmDialogOnConfirm.length = 0;
+    rerender(
+      <MockedProvider mocks={[adminsQuery(grants), invitesQuery([])]}>
+        <UnitAccessPanel unit={{ ...unit }} callerAccountId={CALLER} onUnitChanged={onUnitChanged} />
+      </MockedProvider>,
+    );
+    const afterRerender = confirmDialogOnConfirm.slice(-2);
+
+    confirmDialogOnConfirm.length = 0;
+    rerender(
+      <MockedProvider mocks={[adminsQuery(grants), invitesQuery([])]}>
+        <UnitAccessPanel unit={{ ...unit }} callerAccountId={CALLER} onUnitChanged={onUnitChanged} />
+      </MockedProvider>,
+    );
+    const afterSecondRerender = confirmDialogOnConfirm.slice(-2);
+    expect(afterRerender).toHaveLength(2);
+    expect(afterSecondRerender[0]).toBe(afterRerender[0]);
+    expect(afterSecondRerender[1]).toBe(afterRerender[1]);
   });
 
   it('will not let the last remaining admin be removed from here', async () => {
@@ -204,7 +253,9 @@ describe('UnitAccessPanel', () => {
             },
           },
         },
-        error: new GraphQLError('The Unit changed underneath this write.', { extensions: { code: 'CONFLICT' } }),
+        error: new GraphQLError('The Unit changed underneath this write.', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       adminsQuery(grants),
       invitesQuery([]),
@@ -240,6 +291,18 @@ describe('UnitAccessPanel', () => {
 
     expect(screen.getByTestId('invite-code-value')).toHaveTextContent('TESTCODE123456789');
     expect(await screen.findByText('not a date')).toBeInTheDocument();
+  });
+
+  it('renders a valid invite expiry using the browser default locale date format', async () => {
+    const expiresAt = '2026-01-18T12:00:00Z';
+    renderPanel([
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([inviteFixture({ inviteCode: 'LOCAL-DATE-1', expiresAt })]),
+    ]);
+
+    const row = await screen.findByTestId('invite-row-LOCAL-DATE-1');
+    expect(row).toHaveTextContent(new Date(expiresAt).toLocaleDateString());
+    expect(row).not.toHaveTextContent('Jan 18, 2026');
   });
 
   it('names each admin by whatever the grant carries', async () => {

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { apolloClient, mapErrorCodeToMessage, getAuthContext, handleApolloError } from '../../src/lib/apollo';
 import { fetchAuthSession } from 'aws-amplify/auth';
-import { CombinedGraphQLErrors } from '@apollo/client/errors';
+import { CombinedGraphQLErrors, CombinedProtocolErrors, ServerError } from '@apollo/client/errors';
 import { ApolloClient, gql, InMemoryCache } from '@apollo/client';
 import { MockLink } from '@apollo/client/testing';
 
@@ -208,6 +208,244 @@ describe('lib/apollo', () => {
       expect(ev.detail.message).toBe('You do not have permission to perform this action.');
 
       window.removeEventListener('graphql-error', handler as any);
+    });
+
+    it('flags AppSync FieldUndefined schema-validation errors for reload without swallowing them', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      try {
+        const validationMessage =
+          "Validation error of type FieldUndefined: Field 'getUnitReport' in type 'Query' is undefined @ 'getUnitReport'";
+        const error = new CombinedGraphQLErrors({
+          errors: [{ message: validationMessage, locations: [{ line: 1, column: 3 }] }],
+        });
+
+        handleApolloError({
+          error,
+          operation: { operationName: 'GetUnitReport' },
+        } as any);
+
+        expect(handler).toHaveBeenCalledTimes(1);
+        const ev = (handler.mock.calls[0] as any)[0];
+        expect(ev.detail).toEqual({
+          errorCode: undefined,
+          message: validationMessage,
+          operation: 'GetUnitReport',
+          reloadRequired: true,
+        });
+      } finally {
+        window.removeEventListener('graphql-error', handler as any);
+      }
+    });
+
+    it('flags AppSync FieldUndefined errors even when extensions carry VALIDATION_ERROR', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      try {
+        const validationMessage =
+          "Validation error of type FieldUndefined: Field 'getUnitReport' in type 'Query' is undefined";
+        const error = new CombinedGraphQLErrors({
+          errors: [{ message: validationMessage, extensions: { errorCode: 'VALIDATION_ERROR' } }],
+        });
+
+        handleApolloError({
+          error,
+          operation: { operationName: 'GetUnitReport' },
+        } as any);
+
+        expect(handler).toHaveBeenCalledTimes(1);
+        const ev = (handler.mock.calls[0] as any)[0];
+        expect(ev.detail).toEqual({
+          errorCode: 'VALIDATION_ERROR',
+          message: validationMessage,
+          operation: 'GetUnitReport',
+          reloadRequired: true,
+        });
+      } finally {
+        window.removeEventListener('graphql-error', handler as any);
+      }
+    });
+
+    it('does not flag ordinary VALIDATION_ERROR responses for reload', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      try {
+        const error = new CombinedGraphQLErrors({
+          errors: [{ message: 'Field email is invalid', extensions: { errorCode: 'VALIDATION_ERROR' } }],
+        });
+
+        handleApolloError({
+          error,
+          operation: { operationName: 'UpdateProfile' },
+        } as any);
+
+        expect(handler).toHaveBeenCalledTimes(1);
+        const ev = (handler.mock.calls[0] as any)[0];
+        expect(ev.detail).toEqual({
+          errorCode: 'VALIDATION_ERROR',
+          message: 'Please check your input and try again.',
+          operation: 'UpdateProfile',
+        });
+        expect(ev.detail.reloadRequired).toBeUndefined();
+      } finally {
+        window.removeEventListener('graphql-error', handler as any);
+      }
+    });
+
+    it('flags structured FieldUndefined errors via errorType even without the message regex', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      try {
+        const error = new CombinedGraphQLErrors({
+          errors: [{ message: 'Unknown field requested', errorType: 'FieldUndefined' } as any],
+        });
+
+        handleApolloError({
+          error,
+          operation: { operationName: 'GetUnitReport' },
+        } as any);
+
+        expect(handler).toHaveBeenCalledTimes(1);
+        expect((handler.mock.calls[0] as any)[0].detail).toEqual({
+          errorCode: 'FieldUndefined',
+          message: 'Unknown field requested',
+          operation: 'GetUnitReport',
+          reloadRequired: true,
+        });
+      } finally {
+        window.removeEventListener('graphql-error', handler as any);
+      }
+    });
+
+    it('flags HTTP 400 ServerError payloads containing AppSync FieldUndefined errors instead of NETWORK_ERROR', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      try {
+        const validationMessage =
+          "Validation error of type FieldUndefined: Field 'getUnitReport' in type 'Query' is undefined @ 'getUnitReport'";
+        const bodyText = JSON.stringify({ errors: [{ message: validationMessage }] });
+        const error = new ServerError('Response not successful: Received status code 400', {
+          response: new Response(bodyText, { status: 400, headers: { 'content-type': 'application/json' } }),
+          bodyText,
+        });
+
+        handleApolloError({
+          error,
+          operation: { operationName: 'GetUnitReport' },
+        } as any);
+
+        expect(handler).toHaveBeenCalledTimes(1);
+        expect((handler.mock.calls[0] as any)[0].detail).toEqual({
+          errorCode: undefined,
+          message: validationMessage,
+          operation: 'GetUnitReport',
+          reloadRequired: true,
+        });
+      } finally {
+        window.removeEventListener('graphql-error', handler as any);
+      }
+    });
+
+    it('flags HTTP 400 ServerError payloads with structured errorType FieldUndefined', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      try {
+        const bodyText = JSON.stringify({
+          errors: [{ message: 'Schema field removed', errorType: 'FieldUndefined' }],
+        });
+        const error = new ServerError('Response not successful: Received status code 400', {
+          response: new Response(bodyText, { status: 400, headers: { 'content-type': 'application/json' } }),
+          bodyText,
+        });
+
+        handleApolloError({
+          error,
+          operation: { operationName: 'GetUnitReport' },
+        } as any);
+
+        expect(handler).toHaveBeenCalledTimes(1);
+        expect((handler.mock.calls[0] as any)[0].detail).toEqual({
+          errorCode: 'FieldUndefined',
+          message: 'Schema field removed',
+          operation: 'GetUnitReport',
+          reloadRequired: true,
+        });
+      } finally {
+        window.removeEventListener('graphql-error', handler as any);
+      }
+    });
+
+    it('flags CombinedProtocolErrors containing FieldUndefined errors instead of NETWORK_ERROR', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      try {
+        const validationMessage =
+          "Validation error of type FieldUndefined: Field 'getUnitReport' in type 'Query' is undefined";
+        const error = new CombinedProtocolErrors([{ message: validationMessage }]);
+
+        handleApolloError({
+          error,
+          operation: { operationName: 'GetUnitReport' },
+        } as any);
+
+        expect(handler).toHaveBeenCalledTimes(1);
+        expect((handler.mock.calls[0] as any)[0].detail).toEqual({
+          errorCode: undefined,
+          message: validationMessage,
+          operation: 'GetUnitReport',
+          reloadRequired: true,
+        });
+      } finally {
+        window.removeEventListener('graphql-error', handler as any);
+      }
+    });
+
+    it('falls back to NETWORK_ERROR for ServerError and CombinedProtocolErrors without FieldUndefined', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      try {
+        const cases = [
+          new ServerError('Response not successful: Received status code 400', {
+            response: new Response('{}', { status: 400 }),
+            bodyText: JSON.stringify({ errors: [{ message: 'Bad request' }, null] }),
+          }),
+          new ServerError('Response not successful: Received status code 502', {
+            response: new Response('<html>bad gateway</html>', { status: 502 }),
+            bodyText: '<html>bad gateway</html>',
+          }),
+          new ServerError('Response not successful: Received status code 400', {
+            response: new Response('null', { status: 400 }),
+            bodyText: 'null',
+          }),
+          new CombinedProtocolErrors([{ message: 'Transport error' }]),
+        ];
+
+        for (const error of cases) {
+          handleApolloError({
+            error,
+            operation: { operationName: 'FetchStuff' },
+          } as any);
+        }
+
+        expect(handler).toHaveBeenCalledTimes(cases.length);
+        for (const call of handler.mock.calls) {
+          expect((call as any)[0].detail).toMatchObject({
+            errorCode: 'NETWORK_ERROR',
+            operation: 'FetchStuff',
+          });
+          expect((call as any)[0].detail.reloadRequired).toBeUndefined();
+        }
+      } finally {
+        window.removeEventListener('graphql-error', handler as any);
+      }
     });
 
     it('dispatches mfa-required event when GraphQL error message is "MFA required"', () => {

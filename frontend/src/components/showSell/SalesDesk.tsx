@@ -7,8 +7,6 @@ import {
   Card,
   CardContent,
   Divider,
-  MenuItem,
-  Select,
   Stack,
   Table,
   TableBody,
@@ -33,17 +31,12 @@ import {
   defaultSaleAt,
   formatCents,
   isDraftOnly,
-  isOtherMethodOption,
   noticesOf,
+  otherDetailsError,
   paymentMethodOptions,
   saleAtWindowError,
   salePlan,
   weOweLineError,
-  BUYER_EMAIL_MAX_CHARS,
-  BUYER_NAME_MAX_CHARS,
-  BUYER_PHONE_MAX_CHARS,
-  OTHER_DETAILS_MAX_CHARS,
-  SPLIT_PAYMENT_TOOLTIP,
   type PaymentMethodOption,
   type SalePlan,
 } from '../../lib/saleDesk';
@@ -59,7 +52,9 @@ import { ConnectionRestNotice } from '../ConnectionRestNotice';
 import { ErrorNote } from '../ErrorAlert';
 import { LoadingState } from '../LoadingState';
 import { useCompleteConnection } from '../../hooks/useCompleteConnection';
+import { SaleBuyerFields } from './SaleBuyerFields';
 import { SaleLineTable } from './SaleLineEditor';
+import { SalePaymentFields } from './SalePaymentFields';
 import { emptyLineRow, type CatalogProduct, type LineRowDraft } from './saleLines';
 import { SaleCorrectionPanel, SaleVoidPanel } from './SaleCorrectionForms';
 import type {
@@ -96,29 +91,18 @@ function trimmedOrUndefined(value: string): string | undefined {
   return value.trim() || undefined;
 }
 
-function otherDetailsAfterMethod(options: readonly PaymentMethodOption[], value: string, current: string): string {
-  return isOtherMethodOption(options, value) ? current : '';
-}
-
 function methodError(option: PaymentMethodOption | undefined): string | null {
   return option === undefined ? 'Choose a payment method the Unit still offers.' : null;
-}
-
-function otherDetailsError(option: PaymentMethodOption | undefined, otherDetails: string): string | null {
-  if (otherDetails.length > OTHER_DETAILS_MAX_CHARS)
-    return `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`;
-  if (option?.isOther === true && otherDetails === '') return 'Say what makes this payment an Other one.';
-  return null;
 }
 
 function entryError(
   plan: SalePlan,
   windowError: string | null,
   option: PaymentMethodOption | undefined,
-  otherDetails: string,
+  detailsError: string | null,
   buyerError: string | null,
 ): string | null {
-  return plan.error ?? windowError ?? methodError(option) ?? otherDetailsError(option, otherDetails) ?? buyerError;
+  return plan.error ?? windowError ?? methodError(option) ?? detailsError ?? buyerError;
 }
 
 function createBody(
@@ -204,33 +188,20 @@ export const SalesDesk: React.FC<{
 
   const products = useMemo(() => productsOf(catalog.data), [catalog.data]);
   const options = useMemo(() => paymentMethodOptions(methods.data?.unitPaymentMethods ?? []), [methods.data]);
-  const [form, setForm] = useState<FormState>(() => emptyForm(event, timezone));
   const [correctionSale, setCorrectionSale] = useState<Sale | null>(null);
   const [voidSale, setVoidSale] = useState<Sale | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notices, setNotices] = useState<string[]>([]);
-  const intent = useRef(createWriteIntent());
   const [createSale, { loading: creating }] = useMutation<GqlCreateShowAndSellSaleMutation>(CREATE_SHOW_AND_SELL_SALE);
 
   const editable = acceptsSaleEntry(event.status);
   const draftOnly = isDraftOnly(event.status);
 
-  const openCreate = () => {
-    setCorrectionSale(null);
-    setVoidSale(null);
-    setForm(emptyForm(event, timezone));
-    setError(null);
-    setNotices([]);
-    intent.current = createWriteIntent();
-  };
-
   const reset = () => {
     setCorrectionSale(null);
     setVoidSale(null);
-    setForm(emptyForm(event, timezone));
     setError(null);
     setNotices([]);
-    intent.current = createWriteIntent();
   };
 
   const retrySales = () => {
@@ -244,50 +215,22 @@ export const SalesDesk: React.FC<{
   };
 
   const refetchDesk = async () => {
-    await sales.refetch();
-    await obligations.refetch();
+    await allSales.refresh(() => sales.refetch());
+    await allObligations.refresh(() => obligations.refetch());
   };
 
-  const submitSale = async (body: Record<string, unknown>) => {
+  const submitSale = async (body: Record<string, unknown>, onSuccess: () => void) => {
     try {
       const result = await createSale({ variables: { input: body } });
       setNotices(noticesOf(result.data?.createShowAndSellSale?.warnings));
-      setForm(emptyForm(event, timezone));
+      onSuccess();
       setError(null);
-      intent.current = createWriteIntent();
       await refreshQuery(onChanged);
       await refetchDesk();
     } catch (mutationError) {
       setError(describeShowAndSellFailure(mutationError, 'Could not save the sale.'));
       if (isStaleVersionError(mutationError)) await refreshQuery(onChanged);
     }
-  };
-
-  const submitCreate = async () => {
-    const saleInstant = zonedWallClockToUtc(form.saleAt, timezone);
-    const plan = salePlan(form.rows.map(rowToDraft), products);
-    const windowError = saleAtWindowError(saleInstant, event);
-    const method = options.find((option) => option.value === form.paymentMethod);
-    const otherDetails = form.otherDetails.trim();
-    const buyerError = weOweLineError(plan.lines, form.buyerName, event.weOweEnabled);
-    const validationError = entryError(plan, windowError, method, otherDetails, buyerError);
-    /* v8 ignore start -- the button is disabled by this same sentence; the write-side check is what
-       keeps a body the screen never approved from being sent if the click ever reaches here */
-    if (validationError !== null) {
-      setError(validationError);
-      return;
-    }
-    /* v8 ignore stop */
-    const body = createBody(
-      plan,
-      event,
-      form,
-      method as PaymentMethodOption,
-      saleInstant as Date,
-      otherDetails,
-      intent.current,
-    );
-    await submitSale(body);
   };
 
   const salesError = describeQueryError(sales.error, 'Could not load sales for this event.');
@@ -308,11 +251,11 @@ export const SalesDesk: React.FC<{
         editable={editable}
         onRetry={retrySales}
         onCorrect={(sale) => {
-          openCreate();
+          reset();
           setCorrectionSale(sale);
         }}
         onVoid={(sale) => {
-          openCreate();
+          reset();
           setVoidSale(sale);
         }}
       />
@@ -333,15 +276,13 @@ export const SalesDesk: React.FC<{
         timezone={timezone}
         products={products}
         options={options}
-        form={form}
-        setForm={setForm}
         loading={creating}
         editable={editable}
         obligations={allObligations.items}
         onChanged={onChanged}
         onRefetch={refetchDesk}
         onClose={reset}
-        onSubmit={() => void submitCreate()}
+        onSubmit={submitSale}
       />
     </Box>
   );
@@ -354,15 +295,13 @@ const DeskPanel: React.FC<{
   timezone: string;
   products: readonly CatalogProduct[];
   options: ReturnType<typeof paymentMethodOptions>;
-  form: FormState;
-  setForm: React.Dispatch<React.SetStateAction<FormState>>;
   loading: boolean;
   editable: boolean;
   obligations: readonly GqlWeOweObligationFieldsFragment[];
   onChanged: () => Promise<unknown>;
   onRefetch: () => Promise<void>;
   onClose: () => void;
-  onSubmit: () => void;
+  onSubmit: (body: Record<string, unknown>, onSuccess: () => void) => Promise<void>;
 }> = ({
   correctionSale,
   voidSale,
@@ -370,8 +309,6 @@ const DeskPanel: React.FC<{
   timezone,
   products,
   options,
-  form,
-  setForm,
   loading,
   editable,
   obligations,
@@ -413,8 +350,6 @@ const DeskPanel: React.FC<{
       timezone={timezone}
       products={products}
       options={options}
-      form={form}
-      setForm={setForm}
       loading={loading}
       editable={editable}
       onSubmit={onSubmit}
@@ -583,7 +518,7 @@ const OverageNotices: React.FC<{ notices: string[] }> = ({ notices }) => {
           Saved, with a warning
         </Typography>
         <Typography color="text.secondary">
-          Stock assigned to this event may exceed what the campaign holds. Nothing was clamped; the write stands.
+          Stock assigned to this event may exceed what the campaign holds. Your sale was saved as entered.
         </Typography>
         <Stack spacing={1}>
           {notices.map((notice) => (
@@ -602,21 +537,45 @@ const SaleEntryForm: React.FC<{
   timezone: string;
   products: readonly CatalogProduct[];
   options: ReturnType<typeof paymentMethodOptions>;
-  form: FormState;
-  setForm: React.Dispatch<React.SetStateAction<FormState>>;
   loading: boolean;
   editable: boolean;
-  onSubmit: () => void;
-}> = ({ event, timezone, products, options, form, setForm, loading, editable, onSubmit }) => {
+  onSubmit: (body: Record<string, unknown>, onSuccess: () => void) => Promise<void>;
+}> = ({ event, timezone, products, options, loading, editable, onSubmit }) => {
+  const [form, setForm] = useState<FormState>(() => emptyForm(event, timezone));
+  const intent = useRef(createWriteIntent());
+  const saleInstant = zonedWallClockToUtc(form.saleAt, timezone);
   const plan = salePlan(form.rows.map(rowToDraft), products);
-  const windowError = saleAtWindowError(zonedWallClockToUtc(form.saleAt, timezone), event);
+  const windowError = saleAtWindowError(saleInstant, event);
   const option = options.find((entry) => entry.value === form.paymentMethod);
   const otherDetails = form.otherDetails.trim();
-  const buyerError = weOweLineError(plan.lines, form.buyerName, event.weOweEnabled);
-  const error = entryError(plan, windowError, option, otherDetails, buyerError);
   const otherDetailsRequired = option?.isOther === true;
+  const otherDetailsErr = otherDetailsError(otherDetailsRequired, otherDetails);
+  const buyerError = weOweLineError(plan.lines, form.buyerName, event.weOweEnabled);
+  const error = entryError(plan, windowError, option, otherDetailsErr, buyerError);
   const disabled = !editable || loading;
   const canSubmit = editable && !loading && error === null;
+
+  const resetForm = () => {
+    setForm(emptyForm(event, timezone));
+    intent.current = createWriteIntent();
+  };
+
+  const handleSubmit = () => {
+    /* v8 ignore start -- the button is disabled by this same sentence; the write-side check is what
+       keeps a body the screen never approved from being sent if the click ever reaches here */
+    if (error !== null) return;
+    /* v8 ignore stop */
+    const body = createBody(
+      plan,
+      event,
+      form,
+      option as PaymentMethodOption,
+      saleInstant as Date,
+      otherDetails,
+      intent.current,
+    );
+    void onSubmit(body, resetForm);
+  };
 
   return (
     <SaleEntryFormView
@@ -631,7 +590,7 @@ const SaleEntryForm: React.FC<{
       error={error}
       otherDetailsRequired={otherDetailsRequired}
       totalCents={plan.totalCents}
-      onSubmit={onSubmit}
+      onSubmit={handleSubmit}
     />
   );
 };
@@ -687,99 +646,39 @@ const SaleEntryFormView: React.FC<{
       />
       <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
         <TextField
-          label="When the sale happened"
+          label="Sale time"
           type="datetime-local"
           size="small"
           value={form.saleAt}
           onChange={(change) => setForm((current) => ({ ...current, saleAt: change.target.value }))}
           disabled={disabled}
-          inputProps={{ 'aria-label': 'When the sale happened', 'data-testid': 'sale-at' }}
+          inputProps={{ 'aria-label': 'Sale time', 'data-testid': 'sale-at' }}
         />
-        <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 220 }}>
-          <Select
-            size="small"
-            label="Payment method"
-            value={form.paymentMethod}
-            displayEmpty
-            onChange={(change) =>
-              setForm((current) => ({
-                ...current,
-                paymentMethod: change.target.value,
-                otherDetails: otherDetailsAfterMethod(options, change.target.value, current.otherDetails),
-              }))
-            }
-            disabled={disabled}
-            data-testid="sale-payment-method"
-            inputProps={{ 'aria-label': 'Payment method' }}
-            sx={{ minWidth: 220, flex: 1 }}
-          >
-            <MenuItem value="">Choose a payment method</MenuItem>
-            {options.map((entry) => (
-              <MenuItem key={entry.value} value={entry.value} data-testid={`payment-method-${entry.value}`}>
-                {entry.label}
-              </MenuItem>
-            ))}
-          </Select>
-          <Tooltip title={SPLIT_PAYMENT_TOOLTIP} describeChild>
-            <IconButton
-              size="small"
-              aria-label="How split payments are recorded"
-              data-testid="sale-payment-help"
-              disabled={disabled}
-            >
-              <HelpOutlineIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
-        </Stack>
-        {otherDetailsRequired ? (
-          <TextField
-            label="Other details (required)"
-            value={form.otherDetails}
-            onChange={(change) => setForm((current) => ({ ...current, otherDetails: change.target.value }))}
-            disabled={disabled}
-            inputProps={{
-              'aria-label': 'Other payment details',
-              'data-testid': 'sale-other-details',
-              maxLength: OTHER_DETAILS_MAX_CHARS,
-            }}
-            sx={{ minWidth: 220 }}
-          />
-        ) : null}
-      </Stack>
-      <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
-        <TextField
-          label="Buyer name"
-          value={form.buyerName}
-          onChange={(change) => setForm((current) => ({ ...current, buyerName: change.target.value }))}
+        <SalePaymentFields
+          idPrefix="sale"
+          optionTestIdPrefix="payment-method"
+          options={options}
+          method={form.paymentMethod}
+          onMethodChange={(paymentMethod, otherDetails) =>
+            setForm((current) => ({ ...current, paymentMethod, otherDetails }))
+          }
+          otherSelected={otherDetailsRequired}
+          otherDetails={form.otherDetails}
+          onOtherDetailsChange={(otherDetails) => setForm((current) => ({ ...current, otherDetails }))}
+          otherDetailsLabel="Other details (required)"
           disabled={disabled}
-          inputProps={{ 'aria-label': 'Buyer name', 'data-testid': 'sale-buyer-name', maxLength: BUYER_NAME_MAX_CHARS }}
-          sx={{ minWidth: 200 }}
-        />
-        <TextField
-          label="Buyer phone"
-          value={form.buyerPhone}
-          onChange={(change) => setForm((current) => ({ ...current, buyerPhone: change.target.value }))}
-          disabled={disabled}
-          inputProps={{
-            'aria-label': 'Buyer phone',
-            'data-testid': 'sale-buyer-phone',
-            maxLength: BUYER_PHONE_MAX_CHARS,
-          }}
-          sx={{ minWidth: 160 }}
-        />
-        <TextField
-          label="Buyer email"
-          value={form.buyerEmail}
-          onChange={(change) => setForm((current) => ({ ...current, buyerEmail: change.target.value }))}
-          disabled={disabled}
-          inputProps={{
-            'aria-label': 'Buyer email',
-            'data-testid': 'sale-buyer-email',
-            maxLength: BUYER_EMAIL_MAX_CHARS,
-          }}
-          sx={{ minWidth: 200 }}
         />
       </Stack>
+      <SaleBuyerFields
+        idPrefix="sale"
+        buyerName={form.buyerName}
+        onBuyerNameChange={(buyerName) => setForm((current) => ({ ...current, buyerName }))}
+        buyerPhone={form.buyerPhone}
+        onBuyerPhoneChange={(buyerPhone) => setForm((current) => ({ ...current, buyerPhone }))}
+        buyerEmail={form.buyerEmail}
+        onBuyerEmailChange={(buyerEmail) => setForm((current) => ({ ...current, buyerEmail }))}
+        disabled={disabled}
+      />
       <Typography variant="body2" color="text.secondary" data-testid="sale-draft-total" sx={{ mt: 2 }}>
         Draft total: {formatCents(totalCents)} — the server prices the lines from the catalog; this is what the typed
         quantities add up to

@@ -1274,6 +1274,15 @@ class TestEphemeralEnvTableExports:
             assert per_block["up"][f"{resource.upper()}_TABLE_NAME"] == match.group(1)
             assert per_block["env"][f"{resource.upper()}_TABLE_NAME"] == match.group(1)
 
+    def test_env_example_and_e2e_readme_document_table_override_placeholders(self, repo_root: Path) -> None:
+        missing_by_file: dict[str, list[str]] = {}
+        for rel_path in (".env.example", "tests/e2e/README.md"):
+            content = (repo_root / rel_path).read_text(encoding="utf-8")
+            missing = [key for key in self.EXPECTED_TABLES if re.search(rf"^# {key}=$", content, re.MULTILINE) is None]
+            if missing:
+                missing_by_file[rel_path] = missing
+        assert not missing_by_file, f"Missing commented table override placeholders: {missing_by_file}"
+
 
 class TestWorkflowDispatchSurface:
     def _load_workflow(self, repo_root: Path, filename: str = "ephemeral-test.yml") -> dict:
@@ -1331,6 +1340,24 @@ class TestWorkflowDispatchSurface:
         assert up_step.get("env", {}).get("PR_NUMBER") == "${{ github.event.pull_request.number }}", (
             "PR number must be bound via env, not interpolated into the shell"
         )
+
+    def test_ephemeral_workflow_triggers_match_adr_claims(self, repo_root: Path) -> None:
+        workflow = self._load_workflow(repo_root)
+        triggers = workflow.get("on") or {}
+        adr = (repo_root / "docs" / "adr" / "0011-ephemeral-environments-and-iac-recovery.md").read_text()
+
+        if "pull_request" not in triggers:
+            assert "schedule" in triggers
+            assert "deploys same-repo PRs" not in adr
+            assert "Pull requests deploy isolated ephemeral stacks" not in adr
+            assert "WORK-76" in adr
+            assert re.search(r"per-PR (?:ephemeral )?(?:provisioning|deployment)s?[^\n.]*disabled", adr, re.IGNORECASE)
+            assert re.search(r"nightly `sweep`[^\n.]*active", adr, re.IGNORECASE)
+            assert re.search(r"restoring the `pull_request` block", adr, re.IGNORECASE)
+        else:
+            assert not re.search(
+                r"per-PR (?:ephemeral )?(?:provisioning|deployment)s?[^\n.]*disabled", adr, re.IGNORECASE
+            )
 
     def test_sweep_job_has_ephemeral_environment(self, repo_root: Path) -> None:
         workflow = self._load_workflow(repo_root)

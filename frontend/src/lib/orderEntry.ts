@@ -3,6 +3,7 @@
  */
 
 import type { OrderFormState, LineItemInput } from '../hooks/useOrderForm';
+import { MAX_QUANTITY } from './inventory';
 
 /** The product fields an Order-entry line prices against. */
 export interface OrderEntryProduct {
@@ -38,18 +39,40 @@ export function calculateTotal(lineItems: readonly LineItemInput[], products: re
   }, 0);
 }
 
+function belowFulfilledFloor(item: LineItemInput): string | null {
+  const fulfilled = item.fulfilledQuantity ?? 0;
+  if (item.quantity > 0 && item.quantity < fulfilled) {
+    const min = fulfilled.toLocaleString('en-US');
+    return `Quantity must be at least ${min} (cannot be reduced below the fulfilled quantity of ${min}).`;
+  }
+  return null;
+}
+
+function lineQuantityRangeError(item: LineItemInput): string | null {
+  if (!item.productId || item.quantity === 0) {
+    return null;
+  }
+  if (item.quantity < 0 || item.quantity > MAX_QUANTITY) {
+    return `Quantity must be between 1 and ${MAX_QUANTITY.toLocaleString('en-US')}.`;
+  }
+  return belowFulfilledFloor(item);
+}
+
 export function validateOrderForm(customerName: string, lineItems: LineItemInput[]): ValidationResult {
-  /* v8 ignore start -- Submit button is disabled when customer name is empty; defensive guard */
   if (!customerName.trim()) {
     return { isValid: false, error: 'Customer name is required', validLineItems: [] };
   }
-  /* v8 ignore stop */
 
-  // Enforce the fulfilled floor and the mutation ceiling (1,000,000) at
-  // validation rather than rewriting each keystroke in onChange.
-  const validLineItems = lineItems.filter(
-    (item) => item.productId && item.quantity > 0 && item.quantity >= (item.fulfilledQuantity ?? 0) && item.quantity <= 1_000_000,
-  );
+  // Reject any selected line that violates the fulfilled floor or MAX_QUANTITY
+  // instead of filtering it out and silently dropping it on updateOrder.
+  for (const item of lineItems) {
+    const rangeError = lineQuantityRangeError(item);
+    if (rangeError) {
+      return { isValid: false, error: rangeError, validLineItems: [] };
+    }
+  }
+
+  const validLineItems = lineItems.filter((item) => item.productId && item.quantity > 0);
   if (validLineItems.length === 0) {
     return { isValid: false, error: 'At least one product is required', validLineItems: [] };
   }

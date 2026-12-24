@@ -40,18 +40,30 @@ import type {
   GqlSplitMethod,
 } from '../../types/graphql-generated';
 
+export type EventDialogFields = Pick<
+  GqlShowAndSellAdminFieldsFragment,
+  | 'showAndSellId'
+  | 'locationName'
+  | 'address'
+  | 'startAt'
+  | 'endAt'
+  | 'splitMethod'
+  | 'weOweEnabled'
+  | 'status'
+  | 'version'
+>;
+
 export type PendingEventAction =
   | { kind: 'create' }
-  | { kind: 'recreate'; from: GqlShowAndSellAdminFieldsFragment }
-  | { kind: 'edit'; event: GqlShowAndSellAdminFieldsFragment }
-  | { kind: 'cancel'; event: GqlShowAndSellAdminFieldsFragment }
+  | { kind: 'recreate'; from: EventDialogFields }
+  | { kind: 'edit'; event: EventDialogFields }
+  | { kind: 'cancel'; event: EventDialogFields }
   | null;
 
 export interface EventUnitContext {
   unitCampaignId: string;
   timezone: string;
   splitDefault: GqlSplitMethod;
-  campaignName: string;
 }
 
 export interface CancelSummary {
@@ -75,7 +87,7 @@ export const EventActionDialogs: React.FC<{
   onClose: () => void;
   onRefresh: () => Promise<unknown> | void;
   onCancelled: (summary: CancelSummary) => void;
-  liveEvent?: (showAndSellId: string) => GqlShowAndSellAdminFieldsFragment | null;
+  liveEvent?: (showAndSellId: string) => EventDialogFields | null;
 }> = ({ pending, context, onClose, onRefresh, onCancelled, liveEvent }) => {
   const current = refreshedPending(pending, liveEvent);
   return (
@@ -98,7 +110,7 @@ export const EventActionDialogs: React.FC<{
 
 function refreshedPending(
   pending: PendingEventAction,
-  liveEvent?: (id: string) => GqlShowAndSellAdminFieldsFragment | null,
+  liveEvent?: (id: string) => EventDialogFields | null,
 ): PendingEventAction {
   if (!pending || (pending.kind !== 'edit' && pending.kind !== 'cancel')) return pending;
   const fresh = movedRow(pending.event, liveEvent);
@@ -106,9 +118,9 @@ function refreshedPending(
 }
 
 function movedRow(
-  event: GqlShowAndSellAdminFieldsFragment,
-  liveEvent?: (id: string) => GqlShowAndSellAdminFieldsFragment | null,
-): GqlShowAndSellAdminFieldsFragment | null {
+  event: EventDialogFields,
+  liveEvent?: (id: string) => EventDialogFields | null,
+): EventDialogFields | null {
   if (!liveEvent) return null;
   const fresh = liveEvent(event.showAndSellId);
   return fresh === null || fresh === event ? null : fresh;
@@ -129,9 +141,7 @@ function cancelPending(pending: PendingEventAction) {
   return null;
 }
 
-function eventOf(
-  pending: { event: GqlShowAndSellAdminFieldsFragment } | null,
-): GqlShowAndSellAdminFieldsFragment | null {
+function eventOf(pending: { event: EventDialogFields } | null): EventDialogFields | null {
   return pending?.event ?? null;
 }
 
@@ -155,7 +165,7 @@ function emptyForm(): FormValues {
   return { locationName: '', address: '', startAt: '', endAt: '', splitMethod: '', weOweEnabled: false };
 }
 
-function formOf(event: GqlShowAndSellAdminFieldsFragment, timezone: string): FormValues {
+function formOf(event: EventDialogFields, timezone: string): FormValues {
   return {
     locationName: event.locationName,
     address: event.address ?? '',
@@ -280,7 +290,7 @@ const EventFormFields: React.FC<{
 }> = ({ form, unit, timesEditable, disabled, onChange }) => (
   <>
     <TextField
-      label="Where is it"
+      label="Location name"
       value={form.locationName}
       onChange={(event) => onChange({ locationName: event.target.value })}
       helperText="Required, short: the name a Scout reads, such as “Kroger on Monroe”."
@@ -434,10 +444,7 @@ export const EventEditDialog: React.FC<{
   );
 };
 
-const CancelEventWhen: React.FC<{ event: GqlShowAndSellAdminFieldsFragment | null; timezone: string }> = ({
-  event,
-  timezone,
-}) => (
+const CancelEventWhen: React.FC<{ event: EventDialogFields | null; timezone: string }> = ({ event, timezone }) => (
   <Typography sx={{ mt: 2 }} data-testid="cancel-event-when">
     {event === null ? '' : intervalLabel(event.startAt, event.endAt, timezone)}
   </Typography>
@@ -449,7 +456,7 @@ function reasonHelp(reasonError: string | null): string {
 }
 
 function cancelSummary(
-  event: GqlShowAndSellAdminFieldsFragment,
+  event: EventDialogFields,
   result: unknown,
 ): { locationName: string; released: number; signups: number } {
   const payload = (
@@ -467,14 +474,14 @@ function countOf(items: unknown[] | undefined): number {
 }
 
 const EditEventTimes: React.FC<{
-  event: GqlShowAndSellAdminFieldsFragment | null;
+  event: EventDialogFields | null;
   timezone: string;
 }> = ({ event, timezone }) => {
   if (event === null) return null;
   return <Typography data-testid="edit-event-times">{intervalLabel(event.startAt, event.endAt, timezone)}</Typography>;
 };
 
-function editBody(unit: EventUnitContext, event: GqlShowAndSellAdminFieldsFragment, form: FormValues) {
+function editBody(unit: EventUnitContext, event: EventDialogFields, form: FormValues) {
   return {
     showAndSellId: event.showAndSellId,
     locationName: form.locationName.trim(),
@@ -489,7 +496,7 @@ function editSplitMethod(value: GqlSplitMethod | '', unitDefault: GqlSplitMethod
   return value === '' ? unitDefault : value;
 }
 
-function editAccepts(event: GqlShowAndSellAdminFieldsFragment | null): boolean {
+function editAccepts(event: EventDialogFields | null): boolean {
   if (event === null) return false;
   return acceptsEventEdits(event.status);
 }
@@ -551,14 +558,14 @@ export const EventCancelDialog: React.FC<{
         <Box sx={{ pt: 1 }}>
           <Alert severity="warning" data-testid="cancel-consequence">
             Cancelling releases every stock allocation this event still holds back to the campaign, and cancels every
-            Scout signup with it. Downloaded calendar invites are snapshots and are not updated. Nothing is deleted: the
-            event keeps its reason and who cancelled it, and sales and obligations stay as history. This cannot be
-            undone.
+            Scout signup with it. Downloaded calendar files won't update automatically if the event changes. Nothing is
+            deleted: the event keeps its reason and who cancelled it, and sales and obligations stay as history. This
+            cannot be undone.
           </Alert>
           <CancelEventWhen event={event} timezone={unit.timezone} />
           <TextField
             sx={{ mt: 2 }}
-            label="Why is it being cancelled"
+            label="Cancellation reason"
             value={reason}
             onChange={(event) => setReason(event.target.value)}
             error={reasonError !== null}

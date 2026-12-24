@@ -101,27 +101,26 @@ def test_product_ids_keep_their_hash_because_that_is_how_they_are_spelled() -> N
 
 
 def test_movement_sort_key_orders_by_instant_then_identity() -> None:
-    first = inv.movement_sk(PRODUCT, "2026-11-07T08:00:00+00:00", "mov-a")
-    same_instant = inv.movement_sk(PRODUCT, "2026-11-07T08:00:00+00:00", "mov-b")
-    later = inv.movement_sk(PRODUCT, "2026-11-07T08:00:01+00:00", "mov-z")
+    first = inv.movement_sk("2026-11-07T08:00:00+00:00", "mov-a")
+    same_instant = inv.movement_sk("2026-11-07T08:00:00+00:00", "mov-b")
+    later = inv.movement_sk("2026-11-07T08:00:01+00:00", "mov-z")
+    assert first.startswith(inv.MOVEMENT_SK_PREFIX)
+    assert not first.startswith(inv.PRODUCT_KEY_PREFIX)
     assert first != same_instant
     assert first < same_instant < later
 
 
 def test_sort_key_spelling_is_fixed_so_lexicographic_order_is_chronological() -> None:
-    assert inv.movement_sk(PRODUCT, "2026-11-07T08:00:00Z", "mov-a") == inv.movement_sk(
-        PRODUCT, "2026-11-07T08:00:00+00:00", "mov-a"
-    )
-    offset = inv.movement_sk(PRODUCT, "2026-11-07T03:00:00-05:00", "mov-a")
-    assert offset == inv.movement_sk(PRODUCT, "2026-11-07T08:00:00+00:00", "mov-a")
+    assert inv.movement_sk("2026-11-07T08:00:00Z", "mov-a") == inv.movement_sk("2026-11-07T08:00:00+00:00", "mov-a")
+    offset = inv.movement_sk("2026-11-07T03:00:00-05:00", "mov-a")
+    assert offset == inv.movement_sk("2026-11-07T08:00:00+00:00", "mov-a")
 
 
 def test_a_product_prefix_cannot_reach_a_sibling_product() -> None:
     prefix = inv.product_scope_prefix(PRODUCT)
     assert prefix == f"PRODUCT#{PRODUCT}#"
     assert not SIBLING.startswith(f"{PRODUCT}#")
-    assert not inv.product_movement_prefix(PRODUCT).startswith(inv.product_movement_prefix(SIBLING))
-    assert inv.product_movement_prefix(PRODUCT) == f"{prefix}MOVEMENT#"
+    assert not inv.MOVEMENT_SK_PREFIX.startswith(inv.PRODUCT_KEY_PREFIX)
 
 
 def test_a_balance_row_stores_every_quantity_including_zero() -> None:
@@ -289,6 +288,35 @@ def test_a_custody_movement_needs_the_scout_and_never_an_event_it_did_not_happen
         with pytest.raises(AppError) as caught:
             _movement(kind, kernel_physical_delta=-1, with_scout_delta=1)
         assert "profileId" in str(caught.value.message)
+
+
+def test_scout_sale_consume_links_profile_order_and_fulfillment_without_sale_id() -> None:
+    row = _movement(
+        inv.SCOUT_SALE_CONSUME,
+        with_scout_delta=-3,
+        profile_id=SCOUT,
+        order_id="ORDER#camp#order-1",
+        fulfillment_id="ful-1",
+    )
+    assert row["movementType"] == inv.SCOUT_SALE_CONSUME
+    assert row["withScoutDelta"] == -3 and row["kernelPhysicalDelta"] == 0
+    assert row["profileId"] == SCOUT and row["orderId"] == "ORDER#camp#order-1" and row["fulfillmentId"] == "ful-1"
+    assert "saleId" not in row and "showAndSellId" not in row
+    for missing_kw, link_name in (
+        ("profile_id", "profileId"),
+        ("order_id", "orderId"),
+        ("fulfillment_id", "fulfillmentId"),
+    ):
+        kwargs: Dict[str, Any] = {
+            "with_scout_delta": -3,
+            "profile_id": SCOUT,
+            "order_id": "ORDER#camp#order-1",
+            "fulfillment_id": "ful-1",
+        }
+        kwargs[missing_kw] = None
+        with pytest.raises(AppError) as caught:
+            _movement(inv.SCOUT_SALE_CONSUME, **kwargs)
+        assert link_name in str(caught.value.message)
 
 
 def test_quantity_and_delta_rules_reject_what_a_form_should_not_send() -> None:
@@ -943,3 +971,46 @@ def test_a_campaign_custody_read_sees_only_custody_rows_and_the_filter_it_asked_
     assert inv.campaign_custody_rows(CAMPAIGN, profile_id=SCOUT, product_id=SIBLING)[0]["withScoutQty"] == 2
     assert inv.campaign_custody_rows(CAMPAIGN, profile_id="PROFILE#prof-nobody") == []
     assert inv.campaign_custody_rows("uc-nothing-here") == []
+
+
+def test_custody_keys_and_builders_normalize_bare_profile_and_campaign_ids(inventory_table: Any) -> None:
+    bare_scout = SCOUT.removeprefix("PROFILE#")
+    assert inv.custody_sk(PRODUCT, bare_scout) == inv.custody_sk(PRODUCT, SCOUT)
+    assert inv.custody_key(CAMPAIGN, PRODUCT, bare_scout) == inv.custody_key(CAMPAIGN, PRODUCT, SCOUT)
+
+    item = inv.build_scout_custody_balance_item(
+        unit_campaign_id=CAMPAIGN,
+        product_id=PRODUCT,
+        profile_id=bare_scout,
+        campaign_id="devon-fixture",
+        with_scout_qty=2,
+        now_iso=NOW,
+    )
+    assert item["sk"] == inv.custody_sk(PRODUCT, SCOUT)
+    assert item["profileId"] == SCOUT
+    assert item["campaignId"] == "CAMPAIGN#devon-fixture"
+    _put(inventory_table, item)
+    assert inv.read_scout_custody(CAMPAIGN, PRODUCT, bare_scout) is not None
+
+
+def test_custody_and_movement_query_helpers_accept_bare_profile_ids(inventory_table: Any) -> None:
+    bare = SCOUT.removeprefix("PROFILE#")
+    for product, qty in ((PRODUCT, 4), (SIBLING, 2)):
+        _put(
+            inventory_table,
+            inv.build_scout_custody_balance_item(
+                unit_campaign_id=CAMPAIGN,
+                product_id=product,
+                profile_id=bare,
+                campaign_id="devon-fixture",
+                with_scout_qty=qty,
+                now_iso=NOW,
+            ),
+        )
+    _put(inventory_table, _movement(inv.SCOUT_ISSUE, kernel_physical_delta=-4, with_scout_delta=4, profile_id=SCOUT))
+
+    assert len(inv.campaign_custody_rows(CAMPAIGN, profile_id=bare)) == 2
+    assert len(inv.campaign_custody_rows(CAMPAIGN, profile_id=bare, consistent=False)) == 2
+    assert inv.scout_custody_scopes(bare) == inv.scout_custody_scopes(SCOUT)
+    assert len(inv.list_inventory_movements_page(CAMPAIGN, profile_id=bare, limit=10)[0]) == 1
+    assert len(inv.list_inventory_movements_page(CAMPAIGN, profile_id=bare, product_id=PRODUCT, limit=10)[0]) == 1

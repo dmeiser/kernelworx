@@ -9,6 +9,7 @@ import {
   TextField,
   Button,
   FormControl,
+  FormHelperText,
   InputLabel,
   Select,
   MenuItem,
@@ -38,6 +39,8 @@ import { PublicSettingsMethodChecklist } from '../components/public/PublicSettin
 import { PublicSettingsActions } from '../components/public/PublicSettingsActions';
 import { ensureCampaignId, ensureCatalogId, ensureProfileId, toUrlId } from '../lib/ids';
 import { dateToISO } from '../lib/date-utils';
+import { getErrorMessage } from '../lib/api-utils';
+import { notifyScoutCampaignJoinsChanged } from '../lib/units';
 import type { GqlCampaign, GqlCatalog } from '../types';
 const PUBLIC_ORDER_CAP = 500;
 
@@ -355,16 +358,19 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
     refetchQueries: dbProfileId ? [{ query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: dbProfileId } }] : [],
     onCompleted: () => {
       refetch().catch(() => {});
+      notifyScoutCampaignJoinsChanged();
     },
   });
 
   const [deleteCampaign] = useMutation(DELETE_CAMPAIGN, {
     onCompleted: () => {
+      notifyScoutCampaignJoinsChanged();
       void navigate(`/scouts/${toUrlId(profileId)}/campaigns`);
     },
   });
 
   const campaign = getCampaign(campaignData);
+  const isJoinedToUnitCampaign = Boolean(campaign?.activeUnitCampaignId);
 
   const hasUnitRelatedChanges = hasUnitFieldsChanged(
     campaign,
@@ -419,7 +425,7 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
       if (import.meta.env.DEV) {
         console.error('Error saving campaign:', err);
       }
-      setSaveError('Failed to save campaign changes. Please try again.');
+      setSaveError(getErrorMessage(err, 'Failed to save campaign changes. Please try again.'));
       setUnitChangeConfirmOpen(false);
     }
   };
@@ -507,7 +513,7 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
             disabled={updating}
             InputLabelProps={{ shrink: true }}
           />
-          <FormControl fullWidth disabled={updating}>
+          <FormControl fullWidth disabled={updating || isJoinedToUnitCampaign}>
             <InputLabel id="product-catalog-label">Product Catalog</InputLabel>
             <Select
               labelId="product-catalog-label"
@@ -522,6 +528,9 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
                 </MenuItem>
               ))}
             </Select>
+            {isJoinedToUnitCampaign && (
+              <FormHelperText>Leave the Unit Campaign roster before changing the catalog.</FormHelperText>
+            )}
           </FormControl>
           <FormControlLabel
             control={<Switch checked={isActive} onChange={(e) => setIsActive(e.target.checked)} disabled={updating} />}

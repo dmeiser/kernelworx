@@ -13,10 +13,16 @@ from .inventory_models import (
     normalize_quantity,
     normalize_signed_delta,
 )
-from .mutations import wire_key, wire_value
+from .mutations import put_new_item_action, wire_key, wire_value
 from .order_keys import ORDER_ID_PREFIX, ORDER_SORT_KEY_ATTRIBUTE, build_order_sort_key, parse_order_id
 from .pagination import _call_with_retry, query_all_items, query_all_items_iter
-from .unit_models import MAX_ID_LENGTH, normalize_required_text
+from .unit_models import (
+    MAX_CAMPAIGN_ID_LENGTH,
+    MAX_ID_LENGTH,
+    MAX_ORDER_ID_LENGTH,
+    invalid_input,
+    normalize_required_text,
+)
 
 PK_PREFIX: str = ORDER_ID_PREFIX
 
@@ -64,19 +70,15 @@ FULFILLMENT_VERSION_ATTRIBUTE = "fulfillmentVersion"
 ADMIN_ONLY_FULFILLMENT_FIELDS: frozenset[str] = frozenset({ACTOR_ACCOUNT_ID_ATTRIBUTE, INVENTORY_MOVEMENT_ID_ATTRIBUTE})
 
 
-def _invalid(field: str, rule: str) -> AppError:
-    return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
-
-
 def normalize_fulfillment_record_type(value: Any, field: str = RECORD_TYPE_ATTRIBUTE) -> str:
     if not isinstance(value, str) or value not in FULFILLMENT_RECORD_TYPES:
-        raise _invalid(field, "must be FULFILL or REVERSAL")
+        raise invalid_input(field, "must be FULFILL or REVERSAL")
     return value
 
 
 def normalize_fulfillment_source(value: Any, field: str = SOURCE_ATTRIBUTE) -> str:
     if not isinstance(value, str) or value not in FULFILLMENT_SOURCES:
-        raise _invalid(field, "must be KERNEL_STOCK, SCOUT_CUSTODY, or EXTERNAL_COUNCIL")
+        raise invalid_input(field, "must be KERNEL_STOCK, SCOUT_CUSTODY, or EXTERNAL_COUNCIL")
     return value
 
 
@@ -86,12 +88,12 @@ def _optional_id(value: Any, field: str) -> Optional[str]:
 
 def _movement_link_rule(source: str, inventory_movement_id: Optional[str]) -> None:
     if source in SOURCE_MOVES_STOCK and inventory_movement_id is None:
-        raise _invalid(
+        raise invalid_input(
             INVENTORY_MOVEMENT_ID_ATTRIBUTE,
             f"a {source} fulfillment must name the inventory movement that moved the stock",
         )
     if source == SOURCE_EXTERNAL_COUNCIL and inventory_movement_id is not None:
-        raise _invalid(
+        raise invalid_input(
             INVENTORY_MOVEMENT_ID_ATTRIBUTE,
             "an EXTERNAL_COUNCIL fulfillment moves no Kernel balance, so it has no movement to name",
         )
@@ -99,13 +101,13 @@ def _movement_link_rule(source: str, inventory_movement_id: Optional[str]) -> No
 
 def _reversal_link_rule(record_type: str, reversal_of_fulfillment_id: Optional[str]) -> None:
     if record_type == RECORD_TYPE_REVERSAL and reversal_of_fulfillment_id is None:
-        raise _invalid(REVERSAL_OF_FULFILLMENT_ID_ATTRIBUTE, "a REVERSAL must name the fulfillment it reverses")
+        raise invalid_input(REVERSAL_OF_FULFILLMENT_ID_ATTRIBUTE, "a REVERSAL must name the fulfillment it reverses")
     if record_type == RECORD_TYPE_FULFILL and reversal_of_fulfillment_id is not None:
-        raise _invalid(REVERSAL_OF_FULFILLMENT_ID_ATTRIBUTE, "only a REVERSAL names the fulfillment it reverses")
+        raise invalid_input(REVERSAL_OF_FULFILLMENT_ID_ATTRIBUTE, "only a REVERSAL names the fulfillment it reverses")
 
 
 def fulfillment_partition_key(order_id: str) -> str:
-    identifier = normalize_inventory_id(order_id, ORDER_ID_ATTRIBUTE)
+    identifier = normalize_inventory_id(order_id, ORDER_ID_ATTRIBUTE, MAX_ORDER_ID_LENGTH)
     if identifier.startswith(f"{PK_PREFIX}#"):
         return identifier
     return f"{PK_PREFIX}#{identifier}"
@@ -160,8 +162,8 @@ def build_fulfillment_item(
         "sk": sort_key,
         ENTITY_TYPE_ATTRIBUTE: FULFILLMENT_ENTITY_TYPE,
         FULFILLMENT_ID_ATTRIBUTE: identifier,
-        ORDER_ID_ATTRIBUTE: normalize_inventory_id(order_id, ORDER_ID_ATTRIBUTE),
-        CAMPAIGN_ID_ATTRIBUTE: normalize_inventory_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE),
+        ORDER_ID_ATTRIBUTE: normalize_inventory_id(order_id, ORDER_ID_ATTRIBUTE, MAX_ORDER_ID_LENGTH),
+        CAMPAIGN_ID_ATTRIBUTE: normalize_inventory_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH),
         PROFILE_ID_ATTRIBUTE: normalize_inventory_id(profile_id, PROFILE_ID_ATTRIBUTE),
         LINE_ITEM_ID_ATTRIBUTE: normalize_inventory_id(line_item_id, LINE_ITEM_ID_ATTRIBUTE),
         PRODUCT_ID_ATTRIBUTE: normalize_inventory_id(product_id, PRODUCT_ID_ATTRIBUTE),
@@ -448,22 +450,6 @@ def iter_unit_campaign_order_rows(
     yield from query_all_items_iter(tables.orders, query_kwargs)
 
 
-def wire_line_item_value(value: Any) -> Dict[str, Any]:
-    if isinstance(value, bool):
-        return {"BOOL": value}
-    if isinstance(value, (int, Decimal)):
-        return {"N": str(value)}
-    if isinstance(value, float):
-        return {"N": repr(value)}
-    if value is None:
-        return {"NULL": True}
-    return {"S": str(value)}
-
-
-def wire_line_items(lines: List[Mapping[str, Any]]) -> Dict[str, Any]:
-    return {"L": [{"M": {name: wire_line_item_value(value) for name, value in line.items()}} for line in lines]}
-
-
 def order_fulfillment_update_action(
     *, order: Mapping[str, Any], line_items: List[Mapping[str, Any]], expected_version: int, occurred_at: str
 ) -> tuple[str, Dict[str, Any]]:
@@ -474,6 +460,7 @@ def order_fulfillment_update_action(
         raise AppError(
             ErrorCode.CONFLICT,
             f"the Order changed since it was read: expected fulfillmentVersion {expected_version}, read {read_version}",
+            details={"subcode": "VERSION_MISMATCH"},
         )
 
     condition = fulfillment_version_condition(expected_version)
@@ -482,7 +469,7 @@ def order_fulfillment_update_action(
     names["#" + FULFILLMENT_VERSION_ATTRIBUTE] = FULFILLMENT_VERSION_ATTRIBUTE
     names["#updatedAt"] = "updatedAt"
     values = dict(condition["ExpressionAttributeValues"])
-    values[":lineItems"] = wire_line_items(line_items)
+    values[":lineItems"] = wire_value(line_items)
     values[":nextFulfillmentVersion"] = wire_value(expected_version + 1)
     values[":updatedAt"] = wire_value(normalize_moment(occurred_at, "updatedAt"))
     update_expression = (
@@ -512,13 +499,4 @@ def order_fulfillment_update_action(
 
 
 def put_fulfillment_action(item: Mapping[str, Any]) -> tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.order_fulfillments.table_name,
-            "Item": {name: wire_value(value) for name, value in item.items()},
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.order_fulfillments.table_name, item)

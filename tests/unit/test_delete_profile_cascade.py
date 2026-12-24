@@ -24,6 +24,17 @@ def reset_tables() -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_unit_dependencies() -> Any:
+    """Keep legacy cascade tests off the optional inventory and Show & Sell tables."""
+    with (
+        patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+        patch("src.utils.unit_deletion._assert_no_active_commitments"),
+        patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def exports_bucket(dynamodb_table: Any) -> None:
     s3 = boto3.client("s3", region_name="us-east-1")
     s3.create_bucket(Bucket=os.environ["EXPORTS_BUCKET"])
@@ -311,6 +322,11 @@ class TestDeleteProfileCascade:
         _create_profile(profiles_table, owner_id, profile_id)
         _create_campaign(campaigns_table, profile_id, campaign_id)
         _create_order(orders_table, profile_id, campaign_id, "ORDER#1")
+        orders_table.update_item(
+            Key=order_key,
+            UpdateExpression="SET fulfillmentVersion = :v",
+            ExpressionAttributeValues={":v": 1},
+        )
 
         real_query = _query_order_fulfillment_keys_bounded
         injections = {"count": 0}
@@ -334,7 +350,7 @@ class TestDeleteProfileCascade:
                 orders_table.update_item(
                     Key=order_key,
                     UpdateExpression="SET fulfillmentVersion = :v",
-                    ExpressionAttributeValues={":v": 1},
+                    ExpressionAttributeValues={":v": 2},
                 )
             return keys
 
@@ -359,9 +375,17 @@ class TestDeleteProfileCascade:
 
         second = lambda_handler(event, None)
 
-        assert second is True
-        assert orders_table.scan()["Items"] == []
-        assert order_fulfillments_table.scan()["Items"] == [], "the retry left fulfillment history orphaned"
+        assert isinstance(second, dict) and second.get("__isError") is True, f"expected a CONFLICT payload: {second!r}"
+        assert second["errorCode"] == ErrorCode.CONFLICT
+        assert orders_table.get_item(Key=order_key).get("Item") is not None
+        assert (
+            campaigns_table.get_item(Key={"profileId": profile_id, "campaignId": campaign_id}).get("Item") is not None
+        )
+        assert (
+            profiles_table.get_item(Key={"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}).get("Item")
+            is not None
+        )
+        assert len(order_fulfillments_table.scan()["Items"]) == 1
 
     def test_an_order_a_concurrent_path_removed_first_is_not_counted_and_does_not_abort(
         self, profiles_table: Any, campaigns_table: Any, orders_table: Any, order_fulfillments_table: Any
@@ -375,31 +399,26 @@ class TestDeleteProfileCascade:
         _create_campaign(campaigns_table, profile_id, campaign_id)
         _create_order(orders_table, profile_id, campaign_id, "ORDER#1")
         _create_order(orders_table, profile_id, campaign_id, "ORDER#2")
-        for order_id, fulfillment_id in (("ORDER#1", "ful-1"), ("ORDER#2", "ful-2")):
-            order_fulfillments_table.put_item(
-                Item={
-                    "pk": order_id,
-                    "sk": f"FULFILLMENT#2024-10-02T00:00:00+00:00#{fulfillment_id}",
-                    "entityType": "OrderFulfillment",
-                    "orderId": order_id,
-                    "campaignId": campaign_id,
-                    "fulfillmentId": fulfillment_id,
-                    "quantity": 2,
-                    "createdAt": "2024-10-02T00:00:00+00:00",
-                }
+        for order_id in ("ORDER#1", "ORDER#2"):
+            orders_table.update_item(
+                Key={"campaignId": campaign_id, "orderId": order_id},
+                UpdateExpression="SET fulfillmentVersion = :v",
+                ExpressionAttributeValues={":v": 1},
             )
 
         wins = {"count": 0}
 
-        def delete_one_order_first(campaign_id_arg: str, order_id: str, *, logger: Any = None) -> Any:
+        def delete_one_order_first(
+            campaign_id_arg: str, order_id: str, *, order: Any = None, logger: Any = None
+        ) -> Any:
             if wins["count"] == 0 and order_id == "ORDER#1":
                 wins["count"] = 1
                 delete_order_and_history(campaign_id_arg, "ORDER#2", logger=logger)
-            return delete_order_and_history(campaign_id_arg, order_id, logger=logger)
+            return delete_order_and_history(campaign_id_arg, order_id, order=order, logger=logger)
 
         event = {"arguments": {"profileId": profile_id}, "identity": {"sub": owner_id}}
         with patch(
-            "src.handlers.delete_profile_cascade.delete_order_and_fulfillments",
+            "src.handlers.campaign_operations.delete_order_and_fulfillments",
             side_effect=delete_one_order_first,
         ):
             assert lambda_handler(event, None) is True
@@ -502,6 +521,53 @@ class TestDeleteProfileCascade:
             ExpressionAttributeValues={":cid": campaign_id},
         )
         assert len(orders_response.get("Items", [])) == 0
+
+    def test_delete_500_unfulfilled_non_unit_orders_uses_batch_delete(
+        self, profiles_table: Any, campaigns_table: Any, orders_table: Any, order_fulfillments_table: Any
+    ) -> None:
+        owner_id = "owner-bulk"
+        profile_id = "PROFILE#bulk-500"
+        campaign_id = "CAMPAIGN#bulk-500"
+        _create_profile(profiles_table, owner_id, profile_id)
+        _create_campaign(campaigns_table, profile_id, campaign_id)
+        with orders_table.batch_writer() as writer:
+            for i in range(500):
+                writer.put_item(
+                    Item={
+                        "campaignId": campaign_id,
+                        "orderId": f"ORDER#{i:04d}",
+                        "profileId": profile_id,
+                        "customerName": f"Customer {i}",
+                        "totalAmount": Decimal("10.0"),
+                    }
+                )
+
+        import botocore.client
+
+        original_make_api_call = botocore.client.BaseClient._make_api_call
+        ops: List[tuple[str, str]] = []
+
+        def record_api_call(client_self: Any, operation_name: str, params: Any) -> Any:
+            if client_self.meta.service_model.service_name == "dynamodb" and isinstance(params, dict):
+                if isinstance(params.get("TableName"), str):
+                    ops.append((operation_name, params["TableName"]))
+                if isinstance(params.get("RequestItems"), dict):
+                    for tbl in params["RequestItems"]:
+                        ops.append((operation_name, tbl))
+            return original_make_api_call(client_self, operation_name, params)
+
+        with patch.object(botocore.client.BaseClient, "_make_api_call", record_api_call):
+            result = lambda_handler(
+                {"arguments": {"profileId": profile_id}, "identity": {"sub": owner_id}},
+                None,
+            )
+
+        assert result is True
+        assert ops.count(("BatchWriteItem", orders_table.name)) == 20
+        assert ("GetItem", orders_table.name) not in ops
+        assert ("DeleteItem", orders_table.name) not in ops
+        assert ("Query", order_fulfillments_table.name) not in ops
+        assert orders_table.scan()["Items"] == []
 
     def test_delete_accepts_unprefixed_profile_id(self, profiles_table: Any) -> None:
         owner_id = "owner-123"
@@ -704,21 +770,16 @@ class TestDeleteProfileCascade:
             mock_tables.shares.query.return_value = {"Items": []}
             mock_tables.invites.query.return_value = {"Items": []}
             mock_tables.campaigns.query.return_value = {"Items": [{"profileId": profile_id, "campaignId": campaign_id}]}
-            mock_tables.orders = mock_table
+            mock_campaign_tables.orders = mock_table
             accept_batch_deletes(
                 mock_tables.profiles,
                 mock_tables.shares,
                 mock_tables.invites,
                 mock_tables.campaigns,
+                mock_campaign_tables.orders,
             )
 
             mock_campaign_tables.campaigns.get_item.return_value = {}
-
-            def read_order(*, Key: Dict[str, str], ConsistentRead: bool) -> Dict[str, Any]:
-                assert ConsistentRead is True
-                return {"Item": {"campaignId": Key["campaignId"], "orderId": Key["orderId"]}}
-
-            mock_campaign_tables.orders.get_item.side_effect = read_order
 
             event = {
                 "arguments": {"profileId": profile_id},
@@ -726,13 +787,15 @@ class TestDeleteProfileCascade:
             }
             result = lambda_handler(event, None)
             assert result is True
+            mock_campaign_tables.orders.get_item.assert_not_called()
 
         assert mock_table.query.call_count == 2
         second_call_kwargs = mock_table.query.call_args_list[1][1]
         assert "ExclusiveStartKey" in second_call_kwargs
-        deletes = mock_campaign_tables.orders.delete_item.call_args_list
-        assert [call.kwargs["Key"]["orderId"] for call in deletes] == ["ORDER#0", "ORDER#1", "ORDER#2"]
-        assert all("ConditionExpression" in call.kwargs for call in deletes)
+        batch_calls = mock_campaign_tables.orders.meta.client.batch_write_item.call_args_list
+        assert len(batch_calls) == 1
+        requests = next(iter(batch_calls[0].kwargs["RequestItems"].values()))
+        assert [req["DeleteRequest"]["Key"]["orderId"] for req in requests] == ["ORDER#0", "ORDER#1", "ORDER#2"]
 
     def test_batch_write_error_raises_before_deleting_profile(
         self,
@@ -1048,3 +1111,37 @@ class TestDeleteProfileCascade:
         with patch("src.handlers.delete_profile_cascade.s3_client", mock_s3):
             count = _delete_s3_reports("p1")
             assert count == 1
+
+    def test_collect_order_keys_delegates_to_query_order_keys_for_campaign(self) -> None:
+        from src.handlers.delete_profile_cascade import _collect_order_keys
+
+        with patch(
+            "src.handlers.delete_profile_cascade._query_order_keys_for_campaign",
+            return_value=[{"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": 2}],
+        ) as mock_query:
+            result = _collect_order_keys([{"campaignId": "CAMPAIGN#c1"}, {"noId": True}])
+
+        mock_query.assert_called_once_with("CAMPAIGN#c1")
+        assert result == [{"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": 2}]
+
+    def test_delete_s3_reports_delegates_prefix_stripping_to_strip_prefix(self, monkeypatch: Any) -> None:
+        from src.handlers.delete_profile_cascade import _delete_s3_reports
+
+        monkeypatch.setenv("EXPORTS_BUCKET", "test-reports-bucket")
+        mock_s3 = MagicMock()
+        mock_paginator = MagicMock()
+        mock_paginator.paginate.return_value = [{"Versions": [], "DeleteMarkers": []}]
+        mock_s3.get_paginator.return_value = mock_paginator
+
+        with (
+            patch("src.handlers.delete_profile_cascade.s3_client", mock_s3),
+            patch(
+                "src.handlers.delete_profile_cascade.strip_prefix",
+                return_value="stripped-id",
+            ) as mock_strip,
+        ):
+            _delete_s3_reports("PROFILE#p1")
+
+        mock_strip.assert_called_once_with("PROFILE#p1")
+        prefixes = {call.kwargs["Prefix"] for call in mock_paginator.paginate.call_args_list}
+        assert prefixes == {"reports/PROFILE#p1/", "reports/stripped-id/"}

@@ -619,6 +619,20 @@ describe('reopen and re-finalization (§7.2.4, SPLIT-07, REOPEN-03)', () => {
     expect(printHtml).toContain('p-caramel');
   });
 
+  it('embeds a standalone CSP in report print HTML allowing only inline styles and data: images', () => {
+    const report = adjustedHistoricalReport();
+    const dataset = reportDataset(report);
+    const printHtml = reportPrintHtml(
+      'Show & Sell',
+      { header: report.header, table: report.allocations },
+      dataset.tables,
+    );
+    const doc = new DOMParser().parseFromString(printHtml, 'text/html');
+    expect(doc.querySelector('head meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content')).toBe(
+      "default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+    );
+  });
+
   it('orders a version of the return lines by product and totals the reconciliation', () => {
     const twoReturns = [
       {

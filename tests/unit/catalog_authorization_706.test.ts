@@ -315,3 +315,58 @@ describe('verify_update_catalog_access_fn: #706 updateCampaign catalog validatio
     expect(() => verifyUpdateCatalogAccess.response(ctx)).toThrow('NOT_FOUND');
   });
 });
+
+describe('verify_shared_campaign_catalog_fn: unit campaign join-code delegation (SEC-11)', () => {
+  const input = {
+    catalogId: 'CATALOG#abc',
+    unitCampaignJoinCode: 'JOIN1234CODE5678',
+    unitCampaignJoinId: 'uc-1'
+  };
+  const target = {
+    unitCampaignId: 'uc-1',
+    catalogId: 'CATALOG#abc',
+    joinCode: 'JOIN1234CODE5678',
+    isActive: true,
+    createdByAccountId: OTHER_ACCOUNT
+  };
+
+  test('allows a creator-owned private catalog for a non-owner joiner with a verified join target', () => {
+    const ctx = {
+      args: { input },
+      identity: { sub: CALLER_SUB },
+      stash: { unitCampaignJoinTarget: target },
+      result: privateCatalog()
+    } as any;
+    expect(verifySharedCampaignCatalog.response(ctx).catalogId).toBe('CATALOG#abc');
+  });
+
+  test('still rejects another users private catalog when the join target points at a different catalog', () => {
+    const ctx = {
+      args: { input },
+      identity: { sub: CALLER_SUB },
+      stash: { unitCampaignJoinTarget: { ...target, catalogId: 'CATALOG#other' } },
+      result: privateCatalog()
+    } as any;
+    expect(() => verifySharedCampaignCatalog.response(ctx)).toThrow('NOT_FOUND');
+  });
+
+  test('still rejects when the creator no longer owns the private catalog', () => {
+    const ctx = {
+      args: { input },
+      identity: { sub: CALLER_SUB },
+      stash: { unitCampaignJoinTarget: target },
+      result: privateCatalog({ ownerAccountId: 'ACCOUNT#third-party' })
+    } as any;
+    expect(() => verifySharedCampaignCatalog.response(ctx)).toThrow('NOT_FOUND');
+  });
+
+  test('rejects a soft-deleted private catalog even with a matching join target', () => {
+    const ctx = {
+      args: { input },
+      identity: { sub: CALLER_SUB },
+      stash: { unitCampaignJoinTarget: target },
+      result: privateCatalog({ isDeleted: true })
+    } as any;
+    expect(() => verifySharedCampaignCatalog.response(ctx)).toThrow('NOT_FOUND');
+  });
+});

@@ -18,6 +18,7 @@ from src.handlers.pre_token_generation import (
     lambda_handler,
 )
 from tests.unit.test_edge_security import TF_APP, block, first_resource, load_hcl
+from tests.unit.test_lambda_table_env_closure import workload_env
 
 
 @pytest.fixture
@@ -492,8 +493,8 @@ class TestRegionComesFromTheRuntimeEnvironment:
 
         injected = set(locals_["common_env"])
         for collection in ("functions", "trigger_functions"):
-            for spec in locals_.get(collection, {}).values():
-                injected |= set(spec.get("extra_env") or {})
+            for name in locals_.get(collection, {}):
+                injected |= set(workload_env(name))
 
         assert injected.isdisjoint(self.RESERVED_LAMBDA_ENV_KEYS), (
             f"Lambda reserved environment keys injected into functions: "

@@ -1,30 +1,15 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
-import {
-  Alert,
-  Button,
-  Card,
-  CardContent,
-  MenuItem,
-  Select,
-  Stack,
-  TextField,
-  Tooltip,
-  Typography,
-  IconButton,
-} from '@mui/material';
+import { Alert, Button, Card, CardContent, Stack, TextField, Tooltip, Typography, IconButton } from '@mui/material';
 import HelpOutlineIcon from '@mui/icons-material/HelpOutline';
 import { CORRECT_SHOW_AND_SELL_SALE, VOID_SHOW_AND_SELL_SALE } from '../../lib/graphql';
 import {
-  BUYER_NAME_MAX_CHARS,
-  BUYER_PHONE_MAX_CHARS,
-  BUYER_EMAIL_MAX_CHARS,
-  OTHER_DETAILS_MAX_CHARS,
-  SPLIT_PAYMENT_TOOLTIP,
+  SALE_REASON_MAX_CHARS,
   correctionPlan,
   formatCents,
-  isOtherMethodOption,
   noticesOf,
+  otherDetailsError,
+  saleReasonError,
   weOweLineError,
   type CorrectionLineDraft,
   type CorrectionPlan,
@@ -34,7 +19,9 @@ import {
 import { describeShowAndSellFailure, formatInstant } from '../../lib/showSell';
 import { createWriteIntent, isStaleVersionError, refreshQuery, type WriteIntent } from '../../lib/units';
 import { ErrorNote } from '../ErrorAlert';
+import { SaleBuyerFields } from './SaleBuyerFields';
 import { SaleLineTable } from './SaleLineEditor';
+import { SalePaymentFields } from './SalePaymentFields';
 import { emptyLineRow, linesOf, type CatalogProduct, type LineRowDraft } from './saleLines';
 import type {
   GqlCorrectShowAndSellSaleMutation,
@@ -48,8 +35,6 @@ type Event = GqlShowAndSellAdminFieldsFragment;
 type Sale = GqlShowAndSellSaleFieldsFragment;
 type MutationPayload = NonNullable<GqlCorrectShowAndSellSaleMutation['correctShowAndSellSale']>;
 type ArchivedRevision = MutationPayload['priorRevision'];
-
-const REASON_MAX_CHARS = 500;
 
 function existingOf(sale: Sale): ExistingLine[] {
   return sale.lineItems.map((line) => ({
@@ -92,12 +77,6 @@ function methodOptionsOf(
 
 type PaymentMethodSnapshot = Sale['paymentMethodSnapshot'];
 
-function reasonErrorOf(reasonTrimmed: string, act: string): string | null {
-  if (reasonTrimmed === '') return `Say why the sale is being ${act}.`;
-  if (reasonTrimmed.length > REASON_MAX_CHARS) return `The reason may not exceed ${REASON_MAX_CHARS} characters.`;
-  return null;
-}
-
 function buyerErrorOf(plan: CorrectionPlan, buyerName: string, weOweEnabled: boolean): string | null {
   return weOweLineError(
     plan.lines.map((line) => ({
@@ -111,21 +90,13 @@ function buyerErrorOf(plan: CorrectionPlan, buyerName: string, weOweEnabled: boo
   );
 }
 
-function otherDetailsErrorOf(otherSelected: boolean, otherDetails: string): string | null {
-  if (!otherSelected) return null;
-  if (otherDetails === '') return 'Say what makes this payment an Other one.';
-  if (otherDetails.length > OTHER_DETAILS_MAX_CHARS)
-    return `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`;
-  return null;
-}
-
 function correctionFormError(
   plan: CorrectionPlan,
   reasonError: string | null,
   buyerError: string | null,
-  otherDetailsError: string | null,
+  detailsError: string | null,
 ): string | null {
-  return plan.error ?? reasonError ?? buyerError ?? otherDetailsError;
+  return plan.error ?? reasonError ?? buyerError ?? detailsError;
 }
 
 function priorRevisionNoteOf(archived: ArchivedRevision): string {
@@ -206,9 +177,10 @@ function correctionBodyOf(fields: CorrectionFields): Record<string, unknown> {
 }
 
 function draftSummaryOf(draftKernels: number, lineCount: number, omittedCount: number): string {
+  const units = draftKernels === 1 ? 'unit' : 'units';
   const lines = lineCount === 1 ? 'line' : 'lines';
-  if (omittedCount === 0) return `Draft: ${draftKernels} Kernels across ${lineCount} ${lines}`;
-  return `Draft: ${draftKernels} Kernels across ${lineCount} ${lines} · ${omittedCount} line${omittedCount === 1 ? '' : 's'} omitted`;
+  if (omittedCount === 0) return `Draft: ${draftKernels} ${units} across ${lineCount} ${lines}`;
+  return `Draft: ${draftKernels} ${units} across ${lineCount} ${lines} · ${omittedCount} line${omittedCount === 1 ? '' : 's'} omitted`;
 }
 
 interface CorrectionFormState {
@@ -292,9 +264,9 @@ const SaleCorrectionPanelForm: React.FC<SaleCorrectionPanelProps> = ({
   const trimmedDetails = otherDetails.trim();
   const formError = correctionFormError(
     plan,
-    reasonErrorOf(reasonTrimmed, 'corrected'),
+    saleReasonError(reasonTrimmed, 'corrected'),
     buyerErrorOf(plan, buyerName, event.weOweEnabled),
-    otherDetailsErrorOf(otherSelected, trimmedDetails),
+    otherDetailsError(otherSelected, trimmedDetails),
   );
   const error = formError ?? serverError;
   const canSubmit = !loading && formError === null;
@@ -470,8 +442,7 @@ const CorrectionFormView: React.FC<{
       </Typography>
       <CorrectionSaleSummary sale={sale} timezone={timezone} />
       <Alert severity="info" sx={{ mb: 2 }} data-testid="sale-correction-note">
-        A correction replaces every line. The whole previous revision is archived, and the event’s version is what this
-        write is aimed at.
+        A correction replaces every line. The previous details are retained for audit purposes.
       </Alert>
       {omitted.length > 0 ? <OmittedLinesNotice omitted={omitted} /> : null}
       <SaleLineTable
@@ -484,33 +455,41 @@ const CorrectionFormView: React.FC<{
         onRemove={onRemoveRow}
         onAdd={onAddRow}
       />
-      <CorrectionPaymentFields
-        methodOptions={methodOptions}
-        method={method}
-        setMethod={setMethod}
-        otherSelected={otherSelected}
-        otherDetails={otherDetails}
-        setOtherDetails={setOtherDetails}
-        loading={loading}
-      />
-      <CorrectionBuyerFields
+      <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
+        <SalePaymentFields
+          idPrefix="correction"
+          optionTestIdPrefix="correction-payment-method"
+          options={methodOptions}
+          method={method}
+          onMethodChange={(nextMethod, nextOtherDetails) => {
+            setMethod(nextMethod);
+            setOtherDetails(nextOtherDetails);
+          }}
+          otherSelected={otherSelected}
+          otherDetails={otherDetails}
+          onOtherDetailsChange={setOtherDetails}
+          disabled={loading}
+        />
+      </Stack>
+      <SaleBuyerFields
+        idPrefix="correction"
         buyerName={buyerName}
-        setBuyerName={setBuyerName}
+        onBuyerNameChange={setBuyerName}
         buyerPhone={buyerPhone}
-        setBuyerPhone={setBuyerPhone}
+        onBuyerPhoneChange={setBuyerPhone}
         buyerEmail={buyerEmail}
-        setBuyerEmail={setBuyerEmail}
-        loading={loading}
+        onBuyerEmailChange={setBuyerEmail}
+        disabled={loading}
       />
       <TextField
-        label="Why the correction"
+        label="Reason for correction"
         value={reason}
         onChange={(change) => setReason(change.target.value)}
         disabled={loading}
         inputProps={{
-          'aria-label': 'Why the correction',
+          'aria-label': 'Reason for correction',
           'data-testid': 'correction-reason',
-          maxLength: REASON_MAX_CHARS,
+          maxLength: SALE_REASON_MAX_CHARS,
         }}
         sx={{ mt: 2, width: '100%' }}
       />
@@ -553,120 +532,10 @@ const CorrectionSaleSummary: React.FC<{ sale: Sale; timezone: string }> = ({ sal
 const OmittedLinesNotice: React.FC<{ omitted: readonly ExistingLine[] }> = ({ omitted }) => (
   <Alert severity="warning" sx={{ mb: 2 }} data-testid="correction-omission-warning">
     Leaving out{' '}
-    {omitted.map((line) => `${line.productNameSnapshot} (${line.immediateQty + line.weOweQty} Kernels)`).join(', ')}{' '}
+    {omitted.map((line) => `${line.productNameSnapshot} (${line.immediateQty + line.weOweQty} ${line.immediateQty + line.weOweQty === 1 ? 'unit' : 'units'})`).join(', ')}{' '}
     voids {omitted.length === 1 ? 'that line' : 'those lines'} — their We Owe obligations close as cancelled and any
     reservation is released.
   </Alert>
-);
-
-const CorrectionPaymentFields: React.FC<{
-  methodOptions: readonly PaymentMethodOption[];
-  method: string;
-  setMethod: (value: string) => void;
-  otherSelected: boolean;
-  otherDetails: string;
-  setOtherDetails: (value: string) => void;
-  loading: boolean;
-}> = ({ methodOptions, method, setMethod, otherSelected, otherDetails, setOtherDetails, loading }) => (
-  <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
-    <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 220 }}>
-      <Select
-        size="small"
-        label="Payment method"
-        value={method}
-        displayEmpty
-        onChange={(change) => {
-          const value = change.target.value;
-          setMethod(value);
-          if (!isOtherMethodOption(methodOptions, value)) setOtherDetails('');
-        }}
-        disabled={loading}
-        data-testid="correction-payment-method"
-        inputProps={{ 'aria-label': 'Payment method' }}
-        sx={{ minWidth: 220, flex: 1 }}
-      >
-        <MenuItem value="">Choose a payment method</MenuItem>
-        {methodOptions.map((option) => (
-          <MenuItem key={option.value} value={option.value} data-testid={`correction-payment-method-${option.value}`}>
-            {option.label}
-          </MenuItem>
-        ))}
-      </Select>
-      <Tooltip title={SPLIT_PAYMENT_TOOLTIP} describeChild>
-        <IconButton
-          size="small"
-          aria-label="How split payments are recorded"
-          data-testid="correction-payment-help"
-          disabled={loading}
-        >
-          <HelpOutlineIcon fontSize="small" />
-        </IconButton>
-      </Tooltip>
-    </Stack>
-    {otherSelected ? (
-      <TextField
-        label="Other details"
-        value={otherDetails}
-        onChange={(change) => setOtherDetails(change.target.value)}
-        disabled={loading}
-        inputProps={{
-          'aria-label': 'Other payment details',
-          'data-testid': 'correction-other-details',
-          maxLength: OTHER_DETAILS_MAX_CHARS,
-        }}
-        sx={{ minWidth: 220 }}
-      />
-    ) : null}
-  </Stack>
-);
-
-const CorrectionBuyerFields: React.FC<{
-  buyerName: string;
-  setBuyerName: (value: string) => void;
-  buyerPhone: string;
-  setBuyerPhone: (value: string) => void;
-  buyerEmail: string;
-  setBuyerEmail: (value: string) => void;
-  loading: boolean;
-}> = ({ buyerName, setBuyerName, buyerPhone, setBuyerPhone, buyerEmail, setBuyerEmail, loading }) => (
-  <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
-    <TextField
-      label="Buyer name"
-      value={buyerName}
-      onChange={(change) => setBuyerName(change.target.value)}
-      disabled={loading}
-      inputProps={{
-        'aria-label': 'Buyer name',
-        'data-testid': 'correction-buyer-name',
-        maxLength: BUYER_NAME_MAX_CHARS,
-      }}
-      sx={{ minWidth: 200 }}
-    />
-    <TextField
-      label="Buyer phone"
-      value={buyerPhone}
-      onChange={(change) => setBuyerPhone(change.target.value)}
-      disabled={loading}
-      inputProps={{
-        'aria-label': 'Buyer phone',
-        'data-testid': 'correction-buyer-phone',
-        maxLength: BUYER_PHONE_MAX_CHARS,
-      }}
-      sx={{ minWidth: 160 }}
-    />
-    <TextField
-      label="Buyer email"
-      value={buyerEmail}
-      onChange={(change) => setBuyerEmail(change.target.value)}
-      disabled={loading}
-      inputProps={{
-        'aria-label': 'Buyer email',
-        'data-testid': 'correction-buyer-email',
-        maxLength: BUYER_EMAIL_MAX_CHARS,
-      }}
-      sx={{ minWidth: 200 }}
-    />
-  </Stack>
 );
 
 const CorrectionOutcomes: React.FC<{ error: string | null; notices: string[]; priorRevisionNote: string | null }> = ({
@@ -720,7 +589,7 @@ const SaleVoidPanelForm: React.FC<SaleVoidPanelProps> = ({
   const [voidSale, { loading }] = useMutation<GqlVoidShowAndSellSaleMutation>(VOID_SHOW_AND_SELL_SALE);
 
   const reasonTrimmed = reason.trim();
-  const reasonError = reasonErrorOf(reasonTrimmed, 'voided');
+  const reasonError = saleReasonError(reasonTrimmed, 'voided');
   const canSubmit = !loading && reasonError === null;
 
   const submit = async () => {
@@ -770,11 +639,11 @@ const SaleVoidPanelForm: React.FC<SaleVoidPanelProps> = ({
           {sale.lineItems.length === 1 ? 'line' : 'lines'} · revision {sale.revision}
         </Typography>
         <TextField
-          label="Why the void"
+          label="Reason for voiding"
           value={reason}
           onChange={(change) => setReason(change.target.value)}
           disabled={loading}
-          inputProps={{ 'aria-label': 'Why the void', 'data-testid': 'void-reason', maxLength: REASON_MAX_CHARS }}
+          inputProps={{ 'aria-label': 'Reason for voiding', 'data-testid': 'void-reason', maxLength: SALE_REASON_MAX_CHARS }}
           sx={{ mt: 1, width: '100%' }}
         />
         {error ? <ErrorNote message={error} data-testid="sale-void-error" /> : null}

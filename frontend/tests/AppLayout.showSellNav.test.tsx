@@ -1,11 +1,16 @@
 
+import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ApolloClient, ApolloLink, InMemoryCache, Observable } from '@apollo/client';
+import { ApolloProvider } from '@apollo/client/react';
 import { MockedProvider } from '@apollo/client/testing/react';
-import { MemoryRouter } from 'react-router-dom';
+import { Link, MemoryRouter } from 'react-router-dom';
 import { AppLayout } from '../src/components/AppLayout';
-import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES, LIST_SCOUT_CAMPAIGN_JOINS } from '../src/lib/graphql';
+import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES_SUMMARY, LIST_SCOUT_CAMPAIGN_JOINS } from '../src/lib/graphql';
+import { REPORT_FOLLOWUP_CONCURRENCY } from '../src/lib/reportLoader';
+import { notifyScoutCampaignJoinsChanged } from '../src/lib/units';
 import type { Account } from '../src/types/auth';
 
 const navigate = vi.fn();
@@ -72,7 +77,7 @@ function profilesMock(profiles: unknown[]) {
 }
 
 function sharesMock(shares: unknown[] = []) {
-  return { request: { query: LIST_MY_SHARES, variables: {} }, result: { data: { listMyShares: shares } } };
+  return { request: { query: LIST_MY_SHARES_SUMMARY, variables: {} }, result: { data: { listMyShares: shares } } };
 }
 
 function joinsMock(profileId: string, campaigns: unknown[]) {
@@ -87,6 +92,12 @@ function joinsPage2(profileId: string, campaigns: unknown[]) {
     request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId, limit: 100, nextToken: 'PAGE2' } },
     result: { data: { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns, nextToken: null } } },
   };
+}
+
+function reportLinkCount(node: Node): number {
+  if (!(node instanceof HTMLElement)) return 0;
+  const selfCount = node.dataset.testid === 'nav-scout-report' ? 1 : 0;
+  return selfCount + node.querySelectorAll('[data-testid="nav-scout-report"]').length;
 }
 
 describe('AppLayout Show & Sell navigation', () => {
@@ -269,7 +280,7 @@ describe('AppLayout Show & Sell navigation', () => {
     expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
   });
 
-  it('shows the Scout report link for a READ-only shared Scout profile without signups nav', async () => {
+  it('shows the Scout report link for a READ-only shared Scout profile without signups nav when unjoined', async () => {
     renderLayout([
       profilesMock([]),
       sharesMock([
@@ -284,9 +295,9 @@ describe('AppLayout Show & Sell navigation', () => {
           updatedAt: '2026-01-01T00:00:00Z',
           isOwner: false,
           permissions: ['READ'],
-          latestCampaign: null,
         },
       ]),
+      joinsMock('PROFILE#read-only', []),
     ]);
 
     await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
@@ -294,10 +305,50 @@ describe('AppLayout Show & Sell navigation', () => {
     expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
   });
 
-  it('keeps owned-profile navigation working when LIST_MY_SHARES fails', async () => {
+  it('shows signups nav and scoped report link for a READ-only shared Scout with an active join', async () => {
+    renderLayout([
+      profilesMock([]),
+      sharesMock([
+        {
+          __typename: 'SharedProfile',
+          profileId: 'PROFILE#read-only',
+          ownerAccountId: 'ACCOUNT#other',
+          sellerName: 'Read-only Scout',
+          unitType: 'Pack',
+          unitNumber: 3149,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          isOwner: false,
+          permissions: ['READ'],
+        },
+      ]),
+      joinsMock('PROFILE#read-only', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#read-only',
+          campaignName: 'Read-only 2026',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#pack-3149-fall',
+        },
+      ]),
+    ]);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('nav-scout-signups'));
+    expect(navigate).toHaveBeenCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/opportunities?profile=PROFILE%23read-only',
+    );
+    await user.click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/scout-report/PROFILE%23read-only',
+    );
+  });
+
+  it('keeps owned-profile navigation working when LIST_MY_SHARES_SUMMARY fails', async () => {
     renderLayout([
       profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
-      { request: { query: LIST_MY_SHARES, variables: {} }, error: new Error('shares unavailable') },
+      { request: { query: LIST_MY_SHARES_SUMMARY, variables: {} }, error: new Error('shares unavailable') },
       joinsMock('PROFILE#devon', [
         {
           __typename: 'Campaign',
@@ -400,11 +451,83 @@ describe('AppLayout Show & Sell navigation', () => {
     );
   });
 
+  it('never emits an unscoped report link before joins page 2 finishes draining', async () => {
+    let page2Asked = false;
+    let reportLinkAppearances = 0;
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of Array.from(record.addedNodes)) {
+          reportLinkAppearances += reportLinkCount(node);
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    try {
+      renderLayout([
+        profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
+        sharesMock(),
+        {
+          request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon', limit: 100 } },
+          result: {
+            data: {
+              listCampaignsByProfile: {
+                __typename: 'CampaignConnection',
+                campaigns: [
+                  {
+                    __typename: 'Campaign',
+                    campaignId: 'CAMPAIGN#unscoped',
+                    campaignName: 'Unscoped 2024',
+                    campaignYear: 2024,
+                    isActive: true,
+                    unitCampaignId: null,
+                  },
+                ],
+                nextToken: 'PAGE2',
+              },
+            },
+          },
+        },
+        {
+          request: {
+            query: LIST_SCOUT_CAMPAIGN_JOINS,
+            variables: { profileId: 'PROFILE#devon', limit: 100, nextToken: 'PAGE2' },
+          },
+          delay: () => {
+            page2Asked = true;
+            return 60000;
+          },
+          result: {
+            data: {
+              listCampaignsByProfile: {
+                __typename: 'CampaignConnection',
+                campaigns: [],
+                nextToken: null,
+              },
+            },
+          },
+        },
+      ]);
+
+      await waitFor(() => expect(page2Asked).toBe(true));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(reportLinkAppearances).toBe(0);
+      expect(screen.queryByTestId('nav-scout-report')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it('shows no signups nav and unscoped report when the joins read fails', async () => {
     renderLayout([
       profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
       sharesMock(),
-      { request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon', limit: 100 } }, error: new Error('joins down') },
+      {
+        request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon', limit: 100 } },
+        error: new Error('joins down'),
+      },
     ]);
 
     await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
@@ -429,7 +552,10 @@ describe('AppLayout Show & Sell navigation', () => {
         },
       },
       {
-        request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon', limit: 100, nextToken: 'PAGE2' } },
+        request: {
+          query: LIST_SCOUT_CAMPAIGN_JOINS,
+          variables: { profileId: 'PROFILE#devon', limit: 100, nextToken: 'PAGE2' },
+        },
         error: new Error('page 2 down'),
       },
     ]);
@@ -437,5 +563,545 @@ describe('AppLayout Show & Sell navigation', () => {
     await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
     expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report/PROFILE%23devon');
     expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
+  });
+
+  function deferredJoinsHarness(profileIds: readonly string[]) {
+    type Deferred = {
+      resolve: (campaigns: unknown[]) => void;
+      failGraphQL: (message: string, code: string) => void;
+    };
+    const started: string[] = [];
+    const pending = new Map<string, Deferred>();
+    const signals = new Map<string, AbortSignal | undefined>();
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    function immediate(result: unknown): Observable<ApolloLink.Result> {
+      return new Observable((observer) => {
+        queueMicrotask(() => {
+          observer.next(result as ApolloLink.Result);
+          observer.complete();
+        });
+      });
+    }
+
+    const handleJoins = (operation: ApolloLink.Operation): Observable<ApolloLink.Result> => {
+      const profileId = String(operation.variables.profileId);
+      const context = operation.getContext() as { fetchOptions?: { signal?: AbortSignal } };
+      const signal = context.fetchOptions?.signal;
+      signals.set(profileId, signal);
+      started.push(profileId);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Observable((observer) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          inFlight -= 1;
+          pending.delete(profileId);
+        };
+        const onAbort = () => {
+          finish();
+          observer.error(new DOMException('The operation was aborted.', 'AbortError'));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        pending.set(profileId, {
+          resolve: (campaigns) => {
+            signal?.removeEventListener('abort', onAbort);
+            finish();
+            observer.next({
+              data: { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns, nextToken: null } },
+            });
+            observer.complete();
+          },
+          failGraphQL: (message, code) => {
+            signal?.removeEventListener('abort', onAbort);
+            finish();
+            observer.next({ errors: [{ message, extensions: { code } }] });
+            observer.complete();
+          },
+        });
+        return () => {
+          signal?.removeEventListener('abort', onAbort);
+          finish();
+        };
+      });
+    };
+
+    const staticResponses = (): Record<string, ApolloLink.Result> => ({
+      ListMySharedCampaigns: { data: { listMySharedCampaigns: [] } },
+      ListMyProfiles: {
+        data: {
+          listMyProfiles: {
+            __typename: 'ProfileConnection',
+            profiles: profileIds.map((id) => profile(id, id)),
+            nextToken: null,
+          },
+        },
+      },
+      ListMySharesSummary: { data: { listMyShares: [] } },
+    });
+
+    const producerRows: Record<string, unknown[]> = {};
+    const handleProducerJoins = (operation: ApolloLink.Operation): Observable<ApolloLink.Result> => {
+      const profileId = String(operation.variables.profileId);
+      return immediate({
+        data: {
+          listCampaignsByProfile: {
+            __typename: 'CampaignConnection',
+            campaigns: producerRows[profileId] ?? [],
+            nextToken: null,
+          },
+        },
+      });
+    };
+    const link = new ApolloLink((operation) => {
+      const name = operation.operationName ?? '';
+      if (name === 'ListScoutCampaignJoins') {
+        return operation.variables.limit === undefined ? handleProducerJoins(operation) : handleJoins(operation);
+      }
+      const response = staticResponses()[name];
+      if (response) return immediate(response);
+      throw new Error(`Unexpected operation ${name}`);
+    });
+
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link,
+      defaultOptions: {
+        query: { errorPolicy: 'all' },
+        watchQuery: { errorPolicy: 'all' },
+      } as unknown as NonNullable<ConstructorParameters<typeof ApolloClient>[0]['defaultOptions']>,
+    });
+
+    return {
+      client,
+      started,
+      pending,
+      signals,
+      getMaxInFlight: () => maxInFlight,
+      producerRows,
+    };
+  }
+
+  function joinCampaign(index: number) {
+    return {
+      __typename: 'Campaign',
+      campaignId: `CAMPAIGN#${index}`,
+      campaignName: `Pack ${index} Fall`,
+      campaignYear: 2026,
+      isActive: true,
+      unitCampaignId: `UNITCAMP#pack-${index}`,
+    };
+  }
+
+  it('fetches Scout campaign joins with bounded concurrency and commits one batched nav update', async () => {
+    const profileIds = [1, 2, 3, 4, 5, 6].map((n) => `PROFILE#${n}`);
+    const harness = deferredJoinsHarness(profileIds);
+
+    render(
+      <ApolloProvider client={harness.client}>
+        <MemoryRouter initialEntries={['/home']}>
+          <AppLayout>
+            <p>Page</p>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => {
+      expect(harness.started).toHaveLength(REPORT_FOLLOWUP_CONCURRENCY);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(harness.getMaxInFlight()).toBe(REPORT_FOLLOWUP_CONCURRENCY);
+    expect(harness.started).toEqual(profileIds.slice(0, REPORT_FOLLOWUP_CONCURRENCY));
+
+    harness.pending.get('PROFILE#1')!.resolve([joinCampaign(1)]);
+    harness.pending.get('PROFILE#2')!.resolve([joinCampaign(2)]);
+
+    await waitFor(() => {
+      expect(harness.started).toHaveLength(profileIds.length);
+    });
+    expect(harness.getMaxInFlight()).toBeLessThanOrEqual(REPORT_FOLLOWUP_CONCURRENCY);
+    expect(screen.queryByTestId('nav-scout-signups-UNITCAMP#pack-1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('nav-scout-signups-UNITCAMP#pack-2')).not.toBeInTheDocument();
+
+    for (const index of [3, 4, 5, 6]) {
+      harness.pending.get(`PROFILE#${index}`)!.resolve([joinCampaign(index)]);
+    }
+
+    for (const index of [1, 2, 3, 4, 5, 6]) {
+      expect(await screen.findByTestId(`nav-scout-signups-UNITCAMP#pack-${index}`)).toBeInTheDocument();
+    }
+  });
+
+  it('isolates a failing profile join under errorPolicy all when more than four profiles are loaded', async () => {
+    const profileIds = [1, 2, 3, 4, 5, 6].map((n) => `PROFILE#${n}`);
+    const harness = deferredJoinsHarness(profileIds);
+
+    render(
+      <ApolloProvider client={harness.client}>
+        <MemoryRouter initialEntries={['/home']}>
+          <AppLayout>
+            <p>Page</p>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    for (const index of [1, 2, 3, 4, 5, 6]) {
+      await waitFor(() => {
+        expect(harness.pending.has(`PROFILE#${index}`)).toBe(true);
+      });
+      if (index === 2) {
+        harness.pending.get(`PROFILE#${index}`)!.failGraphQL('forbidden', 'FORBIDDEN');
+      } else {
+        harness.pending.get(`PROFILE#${index}`)!.resolve([joinCampaign(index)]);
+      }
+    }
+
+    expect(await screen.findByTestId('nav-scout-signups-UNITCAMP#pack-1')).toBeInTheDocument();
+    for (const index of [3, 4, 5, 6]) {
+      expect(screen.getByTestId(`nav-scout-signups-UNITCAMP#pack-${index}`)).toBeInTheDocument();
+    }
+    expect(screen.queryByTestId('nav-scout-signups-UNITCAMP#pack-2')).not.toBeInTheDocument();
+  });
+
+  it('aborts in-flight join queries and stops queuing remaining profiles on unmount', async () => {
+    const profileIds = [1, 2, 3, 4, 5, 6].map((n) => `PROFILE#${n}`);
+    const harness = deferredJoinsHarness(profileIds);
+
+    const view = render(
+      <ApolloProvider client={harness.client}>
+        <MemoryRouter initialEntries={['/home']}>
+          <AppLayout>
+            <p>Page</p>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => {
+      expect(harness.started).toHaveLength(REPORT_FOLLOWUP_CONCURRENCY);
+    });
+    const activeSignals = profileIds.slice(0, REPORT_FOLLOWUP_CONCURRENCY).map((id) => harness.signals.get(id));
+
+    view.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    for (const signal of activeSignals) {
+      expect(signal?.aborted).toBe(true);
+    }
+    expect(harness.started).toHaveLength(REPORT_FOLLOWUP_CONCURRENCY);
+  });
+
+  it('refreshes joins with bounded concurrency on join invalidation without per-profile fan-out', async () => {
+    const profileIds = [1, 2, 3, 4, 5, 6].map((n) => `PROFILE#${n}`);
+    const harness = deferredJoinsHarness(profileIds);
+
+    render(
+      <ApolloProvider client={harness.client}>
+        <MemoryRouter initialEntries={['/show-sell/join']}>
+          <AppLayout>
+            <p>Page</p>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    for (const id of profileIds) {
+      await waitFor(() => expect(harness.pending.has(id)).toBe(true));
+      harness.pending.get(id)!.resolve([]);
+    }
+    expect(await screen.findByTestId('nav-scout-report')).toBeInTheDocument();
+    expect(screen.queryByTestId('nav-scout-signups-UNITCAMP#pack-2')).not.toBeInTheDocument();
+
+    harness.started.length = 0;
+    act(() => {
+      notifyScoutCampaignJoinsChanged();
+    });
+
+    await waitFor(() => {
+      expect(harness.started).toHaveLength(REPORT_FOLLOWUP_CONCURRENCY);
+    });
+    expect(harness.getMaxInFlight()).toBe(REPORT_FOLLOWUP_CONCURRENCY);
+
+    for (const index of [1, 2, 3, 4, 5, 6]) {
+      const id = `PROFILE#${index}`;
+      await waitFor(() => expect(harness.pending.has(id)).toBe(true));
+      harness.pending.get(id)!.resolve(index === 2 ? [joinCampaign(2)] : []);
+    }
+
+    await userEvent.setup().click(await screen.findByTestId('nav-scout-signups'));
+    expect(navigate).toHaveBeenCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23pack-2/opportunities?profile=PROFILE%232',
+    );
+    expect(harness.started).toHaveLength(profileIds.length);
+  });
+
+  it('refreshes once in a batch when real producer cache reads ({ profileId }) update', async () => {
+    const profileIds = ['PROFILE#1', 'PROFILE#2'];
+    const harness = deferredJoinsHarness(profileIds);
+
+    render(
+      <ApolloProvider client={harness.client}>
+        <MemoryRouter initialEntries={['/home']}>
+          <AppLayout>
+            <p>Page</p>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    for (const id of profileIds) {
+      await waitFor(() => expect(harness.pending.has(id)).toBe(true));
+      harness.pending.get(id)!.resolve([]);
+    }
+    expect(await screen.findByTestId('nav-scout-report')).toBeInTheDocument();
+
+    await act(async () => {
+      for (const profileId of profileIds) {
+        await harness.client.query({
+          query: LIST_SCOUT_CAMPAIGN_JOINS,
+          variables: { profileId },
+        });
+      }
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    for (const id of profileIds) {
+      if (harness.pending.has(id)) harness.pending.get(id)!.resolve([]);
+    }
+    await waitFor(() => expect(screen.getByTestId('nav-scout-report')).toBeInTheDocument());
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    harness.started.length = 0;
+    for (const profileId of profileIds) {
+      harness.producerRows[profileId] = [joinCampaign(Number(profileId.split('#')[1]))];
+    }
+    await act(async () => {
+      await Promise.all(
+        profileIds.map((profileId) =>
+          harness.client.query({
+            query: LIST_SCOUT_CAMPAIGN_JOINS,
+            variables: { profileId },
+            fetchPolicy: 'network-only',
+          }),
+        ),
+      );
+    });
+
+    await waitFor(() => {
+      expect(harness.started).toEqual(profileIds);
+    });
+    harness.pending.get('PROFILE#1')!.resolve(harness.producerRows['PROFILE#1']);
+    expect(screen.queryByTestId('nav-scout-signups-UNITCAMP#pack-1')).not.toBeInTheDocument();
+    harness.pending.get('PROFILE#2')!.resolve(harness.producerRows['PROFILE#2']);
+
+    expect(await screen.findByTestId('nav-scout-signups-UNITCAMP#pack-1')).toBeInTheDocument();
+    expect(screen.getByTestId('nav-scout-signups-UNITCAMP#pack-2')).toBeInTheDocument();
+    expect(harness.started).toEqual(profileIds);
+  });
+
+  it('hides a single-profile Scout report link until a refresh batch settles', async () => {
+    const profileIds = ['PROFILE#1'];
+    const harness = deferredJoinsHarness(profileIds);
+
+    render(
+      <ApolloProvider client={harness.client}>
+        <MemoryRouter initialEntries={['/home']}>
+          <AppLayout>
+            <p>Page</p>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => expect(harness.pending.has('PROFILE#1')).toBe(true));
+    harness.pending.get('PROFILE#1')!.resolve([]);
+
+    await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report/PROFILE%231');
+
+    harness.started.length = 0;
+    act(() => {
+      notifyScoutCampaignJoinsChanged();
+    });
+
+    await waitFor(() => expect(harness.pending.has('PROFILE#1')).toBe(true));
+    await waitFor(() => expect(screen.queryByTestId('nav-scout-report')).not.toBeInTheDocument());
+
+    harness.pending.get('PROFILE#1')!.resolve([joinCampaign(1)]);
+
+    await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenLastCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23pack-1/scout-report/PROFILE%231',
+    );
+    expect(harness.started).toEqual(['PROFILE#1']);
+  });
+
+  it('keeps the multi-profile report picker link visible while joins load and refresh', async () => {
+    const profileIds = ['PROFILE#1', 'PROFILE#2'];
+    const harness = deferredJoinsHarness(profileIds);
+
+    render(
+      <ApolloProvider client={harness.client}>
+        <MemoryRouter initialEntries={['/home']}>
+          <AppLayout>
+            <p>Page</p>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
+
+    for (const id of profileIds) {
+      await waitFor(() => expect(harness.pending.has(id)).toBe(true));
+      harness.pending.get(id)!.resolve([]);
+    }
+    expect(screen.getByTestId('nav-scout-report')).toBeInTheDocument();
+
+    act(() => {
+      notifyScoutCampaignJoinsChanged();
+    });
+    await waitFor(() => {
+      expect(harness.pending.has('PROFILE#1') || harness.pending.has('PROFILE#2')).toBe(true);
+    });
+    expect(screen.getByTestId('nav-scout-report')).toBeInTheDocument();
+  });
+
+  it('keeps an unreadable single-profile report link without readable joins', async () => {
+    renderLayout([
+      profilesMock([]),
+      sharesMock([
+        {
+          __typename: 'SharedProfile',
+          profileId: 'PROFILE#no-access',
+          ownerAccountId: 'ACCOUNT#other',
+          sellerName: 'No Access Scout',
+          unitType: 'Pack',
+          unitNumber: 3149,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          isOwner: false,
+          permissions: [],
+        },
+      ]),
+    ]);
+
+    await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report/PROFILE%23no-access');
+    expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
+  });
+
+  function isEmptyBatchInitial(initial: unknown): boolean {
+    if (!initial || typeof initial !== 'object') return false;
+    return 'key' in initial && 'joins' in initial && (initial as { key: string }).key === '';
+  }
+
+  it('bails out of the empty-batch state update when joins are already empty', async () => {
+    const batchUpdates: boolean[] = [];
+    const originalUseState = React.useState;
+    const applyAction = (prev: unknown, action: unknown): unknown =>
+      typeof action === 'function' ? (action as (p: unknown) => unknown)(prev) : action;
+    const useStateSpy = vi.spyOn(React, 'useState').mockImplementation(((initial: unknown) => {
+      const pair = originalUseState(initial as never);
+      if (!isEmptyBatchInitial(initial)) return pair;
+      const setState = pair[1] as React.Dispatch<unknown>;
+      return [
+        pair[0],
+        (action: unknown) => {
+          setState((prev: unknown) => {
+            const next = applyAction(prev, action);
+            batchUpdates.push(next === prev);
+            return next;
+          });
+        },
+      ];
+    }) as unknown as typeof React.useState);
+    try {
+      renderLayout([profilesMock([]), sharesMock()]);
+      expect(await screen.findByTestId('nav-units')).toBeInTheDocument();
+      await waitFor(() => expect(batchUpdates).toEqual([true]));
+    } finally {
+      useStateSpy.mockRestore();
+    }
+  });
+
+  it('retries a failed joins load on route navigation without re-firing healthy joins', async () => {
+    const user = userEvent.setup();
+    let joinsCalls = 0;
+    const answers: Record<string, Record<string, unknown>> = {
+      ListMySharedCampaigns: { listMySharedCampaigns: [] },
+      ListMySharesSummary: { listMyShares: [] },
+      ListMyProfiles: {
+        listMyProfiles: {
+          __typename: 'ProfileConnection',
+          profiles: [profile('PROFILE#devon', 'Devon Scout')],
+          nextToken: null,
+        },
+      },
+    };
+    const link = new ApolloLink(
+      (operation) =>
+        new Observable<ApolloLink.Result>((observer) => {
+          const name = operation.operationName ?? '';
+          if (name === 'ListScoutCampaignJoins') {
+            joinsCalls += 1;
+            if (joinsCalls === 1) {
+              observer.error(new Error('transient joins failure'));
+              return;
+            }
+            observer.next({
+              data: {
+                listCampaignsByProfile: {
+                  __typename: 'CampaignConnection',
+                  campaigns: [
+                    {
+                      __typename: 'Campaign',
+                      campaignId: 'CAMPAIGN#devon',
+                      campaignName: 'Devon 2026',
+                      campaignYear: 2026,
+                      isActive: true,
+                      unitCampaignId: 'UNITCAMP#pack-3149-fall',
+                    },
+                  ],
+                  nextToken: null,
+                },
+              },
+            });
+            observer.complete();
+            return;
+          }
+          observer.next({ data: answers[name] ?? {} });
+          observer.complete();
+        }),
+    );
+    const client = new ApolloClient({ link, cache: new InMemoryCache() });
+
+    render(
+      <ApolloProvider client={client}>
+        <MemoryRouter initialEntries={['/home']}>
+          <AppLayout>
+            <Link to="/settings">To settings</Link>
+            <Link to="/scouts">To scouts</Link>
+          </AppLayout>
+        </MemoryRouter>
+      </ApolloProvider>,
+    );
+
+    await waitFor(() => expect(joinsCalls).toBe(1));
+    expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
+
+    await user.click(screen.getByText('To settings'));
+    expect(await screen.findByTestId('nav-scout-signups')).toBeInTheDocument();
+    expect(joinsCalls).toBe(2);
+
+    await user.click(screen.getByText('To scouts'));
+    expect(screen.getByTestId('nav-scout-signups')).toBeInTheDocument();
+    expect(joinsCalls).toBe(2);
   });
 });

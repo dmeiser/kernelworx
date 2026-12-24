@@ -11,10 +11,6 @@ import {
   Alert,
   Box,
   Button,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   Divider,
   FormControl,
   IconButton,
@@ -32,7 +28,7 @@ import {
   Typography,
 } from '@mui/material';
 import { Add as AddIcon, Delete as DeleteIcon, QrCode as QrCodeIcon } from '@mui/icons-material';
-import { QrCodeImage } from './QrCodeImage';
+import { QrPreviewModal } from './QrPreviewModal';
 import { StateAutocomplete } from './StateAutocomplete';
 import { formatCurrency, formatPhoneNumber } from '../lib/api-utils';
 import {
@@ -45,27 +41,9 @@ import {
   type PaymentMethodOption,
 } from '../lib/orderEntry';
 import type { OrderFormState, LineItemInput } from '../hooks/useOrderForm';
+import { MAX_QUANTITY } from '../lib/inventory';
 
 export type { OrderEntryTestIds, PaymentMethodOption } from '../lib/orderEntry';
-
-interface QRPreviewModalProps {
-  open: boolean;
-  onClose: () => void;
-  qrCodeUrl: string | null;
-  methodName: string;
-}
-
-const QRPreviewModal: React.FC<QRPreviewModalProps> = ({ open, onClose, qrCodeUrl, methodName }) => (
-  <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
-    <DialogTitle>Payment QR Code - {methodName}</DialogTitle>
-    <DialogContent>
-      <QrCodeImage qrCodeUrl={qrCodeUrl} methodName={methodName} maxHeight={300} />
-    </DialogContent>
-    <DialogActions>
-      <Button onClick={onClose}>Close</Button>
-    </DialogActions>
-  </Dialog>
-);
 
 const QRButtonWithModal: React.FC<{ selectedMethod: PaymentMethodOption | null; canViewQR: boolean }> = ({
   selectedMethod,
@@ -76,10 +54,10 @@ const QRButtonWithModal: React.FC<{ selectedMethod: PaymentMethodOption | null; 
   if (!canViewQR || qrCodeUrl === null) return null;
   return (
     <>
-      <IconButton onClick={() => setQrModalOpen(true)} color="primary" aria-label="View QR code" sx={{ mt: 1 }}>
+      <IconButton onClick={() => setQrModalOpen(true)} color="primary" aria-label="View QR code" type="button" sx={{ mt: 1 }}>
         <QrCodeIcon />
       </IconButton>
-      <QRPreviewModal
+      <QrPreviewModal
         open={qrModalOpen}
         onClose={() => setQrModalOpen(false)}
         qrCodeUrl={qrCodeUrl}
@@ -263,7 +241,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           disabled={loading}
           size="small"
           sx={{ width: 80 }}
-          inputProps={{ min: quantityFloor(item), max: 1_000_000, step: 1 }}
+          inputProps={{ min: quantityFloor(item), max: MAX_QUANTITY, step: 1 }}
           data-testid={testIds.lineQuantity(index)}
         />
       </TableCell>
@@ -276,6 +254,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           disabled={removeDisabled(loading, canRemove, item)}
           color="error"
           aria-label="Remove product"
+          type="button"
           data-testid={testIds.removeLine(index)}
         >
           <DeleteIcon fontSize="small" />
@@ -311,7 +290,7 @@ const LineItemsTable: React.FC<LineItemsTableProps> = ({
     <Paper sx={{ p: 3, mb: 3 }}>
       <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1} mb={2}>
         <Typography variant="h6">Products</Typography>
-        <Button startIcon={<AddIcon />} onClick={onAddItem} disabled={loading} data-testid={testIds.addLine}>
+        <Button startIcon={<AddIcon />} onClick={onAddItem} disabled={loading} type="button" data-testid={testIds.addLine}>
           Add Product
         </Button>
       </Stack>

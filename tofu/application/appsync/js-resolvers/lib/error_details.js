@@ -7,6 +7,9 @@ const AUTHORIZED_ERROR_DETAILS = {
         DUPLICATE_PAYMENT_METHOD_NAME: ['subcode'],
         PAYMENT_METHOD_LIMIT_REACHED: ['subcode'],
         ORDER_INDEX_INCOMPLETE: ['subcode'],
+        VERSION_MISMATCH: ['subcode'],
+        STALE_SALE_REVISION: ['subcode'],
+        WE_OWE_VERSION_STALE: ['subcode'],
     },
     INVALID_INPUT: {
         DUPLICATE_UNIT_METADATA: ['subcode'],

@@ -1,3 +1,4 @@
+import { MAX_QUANTITY } from './inventory';
 import type {
   GqlShowAndSellStatus,
   GqlUnitPaymentMethod,
@@ -13,23 +14,21 @@ export interface CatalogEntry {
 
 export const OTHER_METHOD_CODE = 'OTHER';
 
-export const BUILTIN_METHOD_CODES = ['CASH', 'CHECK', 'OTHER'] as const;
-
 export const OTHER_DETAILS_MAX_CHARS = 250;
 export const BUYER_NAME_MAX_CHARS = 200;
 export const BUYER_PHONE_MAX_CHARS = 40;
 export const BUYER_EMAIL_MAX_CHARS = 254;
 export const SALE_REASON_MAX_CHARS = 500;
+// Aligned with backend MAX_MONEY_CENTS (src/utils/show_and_sell_sale_models.py)
+// and MAX_NAME_LENGTH / MAX_ID_LENGTH (src/utils/unit_models.py).
+export const MAX_MONEY_CENTS = 100_000_000;
+export const MAX_PRODUCT_NAME_LENGTH = 100;
+const MAX_MONEY_CENTS_DIGITS = 9;
+const POW10 = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000] as const;
 
 export const SPLIT_PAYMENT_TOOLTIP = 'For split payments, select Other and enter each payment method and amount.';
 
-export function formatCents(cents: number): string {
-  const sign = cents < 0 ? '-' : '';
-  const abs = Math.abs(cents);
-  const dollars = Math.floor(abs / 100);
-  const remainder = abs % 100;
-  return `${sign}$${dollars.toLocaleString('en-US')}.${String(remainder).padStart(2, '0')}`;
-}
+export { formatCents } from './api-utils';
 
 export interface PaymentMethodOption {
   value: string;
@@ -68,6 +67,25 @@ export function paymentMethodCode(options: readonly PaymentMethodOption[], value
 
 export function isOtherMethodOption(options: readonly PaymentMethodOption[], value: string | undefined): boolean {
   return options.some((option) => option.value === value && option.isOther === true);
+}
+
+export function otherDetailsError(otherSelected: boolean, otherDetails: string): string | null {
+  if (!otherSelected) return null;
+  const trimmed = otherDetails.trim();
+  if (trimmed === '') return 'Describe how the buyer paid';
+  if (trimmed.length > OTHER_DETAILS_MAX_CHARS) {
+    return `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`;
+  }
+  return null;
+}
+
+export function saleReasonError(reason: string, act: string): string | null {
+  const trimmed = reason.trim();
+  if (trimmed === '') return `Say why the sale is being ${act}.`;
+  if (trimmed.length > SALE_REASON_MAX_CHARS) {
+    return `The reason may not exceed ${SALE_REASON_MAX_CHARS} characters.`;
+  }
+  return null;
 }
 
 export function acceptsSaleEntry(status: GqlShowAndSellStatus): boolean {
@@ -130,25 +148,80 @@ function wholeQuantity(raw: string): number | null {
   return WHOLE_NUMBER.test(text) ? Number(text) : null;
 }
 
-type QuantityResult = { immediateQty: number; weOweQty: number } | { badField: 'immediate' | 'weOwe' | 'empty' };
+type QuantityResult =
+  | { immediateQty: number; weOweQty: number }
+  | { badField: 'immediate' | 'weOwe' | 'empty' | 'quantityCap' };
+
+function overQuantityLimit(immediateQty: number, weOweQty: number): boolean {
+  return immediateQty > MAX_QUANTITY || weOweQty > MAX_QUANTITY;
+}
 
 function lineQuantities(immediateRaw: string, weOweRaw: string): QuantityResult {
   const immediateQty = wholeQuantity(immediateRaw);
   if (immediateQty === null) return { badField: 'immediate' };
   const weOweQty = wholeQuantity(weOweRaw);
   if (weOweQty === null) return { badField: 'weOwe' };
+  if (overQuantityLimit(immediateQty, weOweQty)) return { badField: 'quantityCap' };
   if (immediateQty + weOweQty < 1) return { badField: 'empty' };
   return { immediateQty, weOweQty };
 }
 
-function quantityErrorMessage(badField: 'immediate' | 'weOwe' | 'empty', productName: string): string {
-  if (badField === 'immediate') return `Enter a whole number of Kernels handed over at the table for ${productName}.`;
-  if (badField === 'weOwe') return `Enter a whole number of Kernels owed later for ${productName}.`;
+function quantityErrorMessage(badField: 'immediate' | 'weOwe' | 'empty' | 'quantityCap', productName: string): string {
+  if (badField === 'immediate') return `Enter a whole number of units handed over at the table for ${productName}.`;
+  if (badField === 'weOwe') return `Enter a whole number of units owed later for ${productName}.`;
+  if (badField === 'quantityCap') {
+    return `Each quantity for ${productName} must be at most ${MAX_QUANTITY.toLocaleString('en-US')} units.`;
+  }
   return `${productName} needs at least one item, handed over or owed later.`;
 }
 
-function subtotalCents(immediateQty: number, weOweQty: number, price: number): number {
-  return Math.round((immediateQty + weOweQty) * price * 100);
+function clampCents(cents: number): number | null {
+  return Number.isFinite(cents) && cents <= MAX_MONEY_CENTS ? cents : null;
+}
+
+function parseBoundedDigits(text: string): number {
+  const trimmed = text.replace(/^0+/, '');
+  if (trimmed === '') return 0;
+  if (!/^\d+$/.test(trimmed) || trimmed.length > MAX_MONEY_CENTS_DIGITS) return Number.NaN;
+  return Number(trimmed);
+}
+
+function parseDecimalParts(price: number): { digits: string; shift: number } {
+  const raw = String(price);
+  const expIndex = raw.indexOf('e');
+  const mantissa = expIndex >= 0 ? raw.slice(0, expIndex) : raw;
+  const exponent = expIndex >= 0 ? Number(raw.slice(expIndex + 1)) : 0;
+  const [intPart, fracPart = ''] = mantissa.split('.');
+  return { digits: intPart + fracPart, shift: exponent + 2 - fracPart.length };
+}
+
+function shiftedCents(digits: string, shift: number): number | null {
+  if (shift >= POW10.length) return null;
+  return clampCents(parseBoundedDigits(digits) * POW10[shift]);
+}
+
+function roundedCents(digits: string, drop: number): number | null {
+  if (drop > digits.length) return 0;
+  const cut = digits.length - drop;
+  const whole = parseBoundedDigits(digits.slice(0, cut));
+  const roundUp = digits.charCodeAt(cut) >= 53;
+  return clampCents(roundUp ? whole + 1 : whole);
+}
+
+function isValidUnitPrice(price: number): boolean {
+  return typeof price === 'number' && Number.isFinite(price) && price >= 0;
+}
+
+/**
+ * Converts a dollar price to integer cents using ROUND_HALF_UP on its decimal
+ * representation, matching backend `unit_price_cents` and AppSync `unitPriceCents`.
+ * Returns `null` when non-finite, negative, or above `MAX_MONEY_CENTS`.
+ */
+export function unitPriceCents(price: number): number | null {
+  if (!isValidUnitPrice(price)) return null;
+  if (price === 0) return 0;
+  const { digits, shift } = parseDecimalParts(price);
+  return shift >= 0 ? shiftedCents(digits, shift) : roundedCents(digits, -shift);
 }
 
 export function validateSaleLine(
@@ -163,12 +236,22 @@ export function validateSaleLine(
   if ('badField' in quantities) {
     return { error: quantityErrorMessage(quantities.badField, product.productName) };
   }
+  const unitCents = unitPriceCents(product.price);
+  if (unitCents === null) {
+    return { error: `${product.productName} has a price outside the allowed range.` };
+  }
+  const subtotal = clampCents((quantities.immediateQty + quantities.weOweQty) * unitCents);
+  if (subtotal === null) {
+    return {
+      error: `${product.productName} line total must be ${MAX_MONEY_CENTS.toLocaleString('en-US')} cents or less.`,
+    };
+  }
   return {
     line: {
       productId: product.productId,
       immediateQty: quantities.immediateQty,
       weOweQty: quantities.weOweQty,
-      subtotalCents: subtotalCents(quantities.immediateQty, quantities.weOweQty, product.price),
+      subtotalCents: subtotal,
     },
   };
 }
@@ -181,15 +264,19 @@ export function salePlan(drafts: readonly SaleLineDraft[], catalog: readonly Cat
     if ('error' in result) return { lines: [], error: result.error, totalCents: 0 };
     lines.push(result.line);
   }
-  return {
-    lines,
-    error: null,
-    totalCents: lines.reduce((sum, line) => sum + line.subtotalCents, 0),
-  };
+  const totalCents = lines.reduce((sum, line) => sum + line.subtotalCents, 0);
+  if (clampCents(totalCents) === null) {
+    return {
+      lines: [],
+      error: `The sale total must be ${MAX_MONEY_CENTS.toLocaleString('en-US')} cents or less.`,
+      totalCents: 0,
+    };
+  }
+  return { lines, error: null, totalCents };
 }
 
 export function emptySalePlan(): SalePlan {
-  return { lines: [], error: 'Add at least one line — a sale with nothing on it is not a sale.', totalCents: 0 };
+  return { lines: [], error: 'Add at least one line to record a sale.', totalCents: 0 };
 }
 
 export interface ExistingLine {
@@ -272,7 +359,7 @@ function keptLine(
   const fulfilled = fulfilledQtyOf(draft.lineItemId, obligations);
   if (quantities.weOweQty < fulfilled) {
     return {
-      error: `${original.productNameSnapshot}: ${fulfilled} Kernels are already fulfilled; a correction cannot take back stock the buyer has (SALE-M-03-02).`,
+      error: `${original.productNameSnapshot}: ${fulfilled} ${fulfilled === 1 ? 'unit is' : 'units are'} already fulfilled; a correction cannot take back stock the buyer has.`,
     };
   }
   if (quantities.weOweQty > original.weOweQty) {
@@ -318,31 +405,68 @@ function correctionOutcome(
   return correctionLine(original, draft, catalog, obligations);
 }
 
+function correctionRefusal(
+  drafts: readonly CorrectionLineDraft[],
+  omitted: readonly ExistingLine[],
+  obligations: readonly GqlWeOweObligationFieldsFragment[],
+): string | null {
+  if (drafts.length === 0) return 'A correction needs at least one line.';
+  for (const line of omitted) {
+    const fulfilled = fulfilledQtyOf(line.lineItemId, obligations);
+    if (fulfilled > 0) {
+      return `${line.productNameSnapshot}: ${fulfilled} ${fulfilled === 1 ? 'unit is' : 'units are'} already fulfilled; a correction cannot cancel a We Owe the buyer holds.`;
+    }
+  }
+  return null;
+}
+
+function correctionLines(
+  existing: readonly ExistingLine[],
+  drafts: readonly CorrectionLineDraft[],
+  catalog: readonly CatalogEntry[],
+  obligations: readonly GqlWeOweObligationFieldsFragment[],
+): { lines: CorrectionPlan['lines'][number][]; kept: Set<string> } | { error: string } {
+  const lines: CorrectionPlan['lines'][number][] = [];
+  const kept = new Set<string>();
+  for (const draft of drafts) {
+    const outcome = correctionOutcome(existing, draft, catalog, obligations);
+    if ('error' in outcome) return { error: outcome.error };
+    if (outcome.line.lineItemId != null) kept.add(outcome.line.lineItemId);
+    lines.push(outcome.line);
+  }
+  return { lines, kept };
+}
+
 export function correctionPlan(
   existing: readonly ExistingLine[],
   drafts: readonly CorrectionLineDraft[],
   catalog: readonly CatalogEntry[],
   obligations: readonly GqlWeOweObligationFieldsFragment[] = [],
 ): CorrectionPlan {
-  const lines: CorrectionPlan['lines'] = [];
-  const kept = new Set<string>();
-  for (const draft of drafts) {
-    const outcome = correctionOutcome(existing, draft, catalog, obligations);
-    if ('error' in outcome) return { lines: [], omitted: [], error: outcome.error };
-    if (outcome.line.lineItemId != null) kept.add(outcome.line.lineItemId);
-    lines.push(outcome.line);
+  const built = correctionLines(existing, drafts, catalog, obligations);
+  if ('error' in built) return { lines: [], omitted: [], error: built.error };
+  const omitted = existing.filter((line) => !built.kept.has(line.lineItemId));
+  const refusal = correctionRefusal(drafts, omitted, obligations);
+  if (refusal !== null) return { lines: [], omitted: [], error: refusal };
+  return { lines: built.lines, omitted, error: null };
+}
+
+type ParsedReservationTarget = { target: number } | { error: string };
+
+function parseReservationTarget(raw: string, obligation: GqlWeOweObligationFieldsFragment): ParsedReservationTarget {
+  const text = raw.trim();
+  if (text === '') return { target: obligation.reservedQty };
+  if (!WHOLE_NUMBER.test(text)) return { error: 'Enter a whole number of units.' };
+  const target = Number(text);
+  if (target > obligation.remainingQty) {
+    return { error: `This obligation owes ${obligation.remainingQty} more; a reservation may not exceed that.` };
   }
-  const omitted = existing.filter((line) => !kept.has(line.lineItemId));
-  return { lines, omitted, error: null };
+  return { target };
 }
 
 export function reservationTargetOf(raw: string, obligation: GqlWeOweObligationFieldsFragment): number | null {
-  const text = raw.trim();
-  if (text === '') return obligation.reservedQty;
-  if (!WHOLE_NUMBER.test(text)) return null;
-  const target = Number(text);
-  if (target < 0 || target > obligation.remainingQty) return null;
-  return target;
+  const parsed = parseReservationTarget(raw, obligation);
+  return 'target' in parsed ? parsed.target : null;
 }
 
 export interface ReservationPlan {
@@ -352,28 +476,13 @@ export interface ReservationPlan {
   isRelease: boolean;
 }
 
-function reservationErrorOf(raw: string, obligation: GqlWeOweObligationFieldsFragment): string | null {
-  const text = raw.trim();
-  if (text === '') return null;
-  if (!WHOLE_NUMBER.test(text)) return 'Enter a whole number of Kernels.';
-  if (Number(text) > obligation.remainingQty) {
-    return `This obligation owes ${obligation.remainingQty} more; a reservation may not exceed that.`;
-  }
-  return null;
-}
-
 export function reservationPlan(raw: string, obligation: GqlWeOweObligationFieldsFragment): ReservationPlan {
   const current = obligation.reservedQty;
-  const error = reservationErrorOf(raw, obligation);
-  if (error !== null) {
-    return { target: null, error, current, isRelease: false };
+  const parsed = parseReservationTarget(raw, obligation);
+  if ('error' in parsed) {
+    return { target: null, error: parsed.error, current, isRelease: false };
   }
-  const target = reservationTargetOf(raw, obligation);
-  /* v8 ignore next 3 -- reservationErrorOf above has already refused everything this second read calls bad; the null target is the belt on the braces */
-  if (target === null) {
-    return { target: null, error: 'Enter a whole number of Kernels.', current, isRelease: false };
-  }
-  return { target, error: null, current, isRelease: target < current };
+  return { target: parsed.target, error: null, current, isRelease: parsed.target < current };
 }
 
 export interface FulfillmentPlan {
@@ -390,7 +499,7 @@ function sourceCapacityOf(source: GqlWeOweFulfillmentSource, obligation: GqlWeOw
 
 function overSourceError(source: GqlWeOweFulfillmentSource, obligation: GqlWeOweObligationFieldsFragment): string {
   if (source === 'KERNEL_STOCK') {
-    return `Only ${obligation.reservedQty} Kernels are reserved for this obligation; release the reservation first or record the rest as EXTERNAL_COUNCIL.`;
+    return `Only ${obligation.reservedQty} ${obligation.reservedQty === 1 ? 'unit is' : 'units are'} reserved for this obligation; release the reservation first or record the rest as EXTERNAL_COUNCIL.`;
   }
   return `Only ${obligation.uncoveredQty} is uncovered; release the reservation on the covered portion before a Council supplies it.`;
 }
@@ -404,7 +513,7 @@ export function fulfillmentPlan(
   if (!WHOLE_NUMBER.test(text)) {
     return {
       quantity: null,
-      error: 'Enter a whole number of Kernels to fulfill.',
+      error: 'Enter a whole number of units to fulfill.',
       maxBySource: 0,
       source,
       blocked: false,
@@ -415,7 +524,7 @@ export function fulfillmentPlan(
   if (quantity < 1) {
     return {
       quantity: null,
-      error: 'Enter at least one Kernel to fulfill.',
+      error: 'Enter at least one unit to fulfill.',
       maxBySource,
       source,
       blocked: maxBySource < 1,
@@ -458,11 +567,6 @@ export function closeReasonLabel(reason?: string | null): string {
   if (reason === 'CANCELLED') return 'Cancelled';
   return '';
 }
-
-export const WE_OWE_STATUS_OPTIONS: { value: 'OPEN' | 'CLOSED'; label: string }[] = [
-  { value: 'OPEN', label: 'Open' },
-  { value: 'CLOSED', label: 'Closed' },
-];
 
 export function noticesOf(warnings: readonly { productId: string; message: string }[] | undefined): string[] {
   return (warnings ?? []).map((warning) => `${warning.productId}: ${warning.message}`);

@@ -27,6 +27,7 @@ import {
   minutesUntil,
   showAndSellStatusLabel,
   splitMethodLabel,
+  statusChipColor,
 } from '../lib/showSell';
 import { SHOW_SELL_BASE, unitDisplayName } from '../lib/units';
 import { ConnectionRestNotice } from '../components/ConnectionRestNotice';
@@ -35,7 +36,7 @@ import { ErrorAlert } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
 import { QueryGate } from '../components/QueryGate';
-import { ReportAccessGate } from '../components/ReportAccessGate';
+import { UnitCampaignAccessGate } from '../components/UnitCampaignAccessGate';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import {
   EventActionDialogs,
@@ -46,12 +47,11 @@ import {
 import type {
   GqlGetUnitQuery,
   GqlListShowAndSellsQuery,
-  GqlShowAndSellAdminFieldsFragment,
   GqlShowAndSellStatus,
   GqlUnitCampaignAdmin,
 } from '../types/graphql-generated';
 
-type Event = GqlShowAndSellAdminFieldsFragment;
+type Event = GqlListShowAndSellsQuery['showAndSells']['items'][number];
 type Unit = NonNullable<GqlGetUnitQuery['unit']>;
 type UnitCampaign = GqlUnitCampaignAdmin;
 
@@ -74,9 +74,9 @@ function useRouteIds(): { unitId: string; unitCampaignId: string } {
 export const ShowSellEventListPage: React.FC = () => {
   const { unitId, unitCampaignId } = useRouteIds();
   return (
-    <ReportAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
+    <UnitCampaignAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
       {(campaign) => <EventListUnitGate campaign={campaign} />}
-    </ReportAccessGate>
+    </UnitCampaignAccessGate>
   );
 };
 
@@ -110,14 +110,13 @@ const EventListBody: React.FC<{ unit: Unit; campaign: UnitCampaign }> = ({ unit,
     unitCampaignId,
     timezone: unit.timezone,
     splitDefault: unit.splitDefault,
-    campaignName,
   };
   const eventsPath = `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}/show-sell`;
 
   return (
     <>
       <PageHeader
-        title={`Show & Sell — ${context.campaignName}`}
+        title={`Show & Sell — ${campaignName}`}
         subtitle={`${unitDisplayName(unit)} · times shown in ${unit.timezone}`}
         backButton={{
           onClick: () => void navigate(`${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}`),
@@ -157,7 +156,7 @@ const EventListBody: React.FC<{ unit: Unit; campaign: UnitCampaign }> = ({ unit,
         pending={pending}
         context={context}
         onClose={() => setPending(null)}
-        onRefresh={() => eventsQuery.refetch()}
+        onRefresh={() => events.refresh(() => eventsQuery.refetch())}
         onCancelled={setCancelled}
         liveEvent={(target) => events.items.find((item) => item.showAndSellId === target) ?? null}
       />
@@ -225,12 +224,6 @@ const EventStanding: React.FC<{ event: Event }> = ({ event }) => {
   );
 };
 
-function statusChipColor(status: GqlShowAndSellStatus): 'default' | 'success' | 'info' {
-  if (status === 'CANCELLED') return 'default';
-  if (status === 'ACTIVE') return 'success';
-  return 'info';
-}
-
 const EventTable: React.FC<{
   events: Event[];
   timezone: string;
@@ -288,8 +281,8 @@ const EventRow: React.FC<{
     <TableCell>
       <EventStanding event={event} />
     </TableCell>
-    <TableCell data-testid={`event-slots-${event.showAndSellId}`}>{event.slots.length}</TableCell>
-    <TableCell data-testid={`event-stock-${event.showAndSellId}`}>{openAllocationCount(event)} products</TableCell>
+    <TableCell data-testid={`event-slots-${event.showAndSellId}`}>{event.slotCount}</TableCell>
+    <TableCell data-testid={`event-stock-${event.showAndSellId}`}>{event.openAllocationCount} products</TableCell>
     <TableCell>
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
         <Button size="small" onClick={() => onEdit(event)} data-testid={`edit-event-${event.showAndSellId}`}>
@@ -335,10 +328,6 @@ const EventAddress: React.FC<{ event: Event }> = ({ event }) => {
     </Typography>
   );
 };
-
-function openAllocationCount(event: Event): number {
-  return event.allocations.filter((allocation) => allocation.status === 'OPEN').length;
-}
 
 const EventCancelAction: React.FC<{ event: Event; onCancel: (event: Event) => void }> = ({ event, onCancel }) => {
   if (!isCancellable(event.status)) return <StartedEventNotice event={event} />;

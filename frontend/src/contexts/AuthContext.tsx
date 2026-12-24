@@ -89,10 +89,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
   const fetchAccountData = useCallback(async (): Promise<Account | null> => {
     try {
-      const { data } = await apolloClient.query<{ getMyAccount: Account }>({
+      const { data, error } = await apolloClient.query<{ getMyAccount: Account }>({
         query: GET_MY_ACCOUNT,
         fetchPolicy: 'network-only',
       });
+      if (error) throw error;
       return data?.getMyAccount ?? null;
     } catch {
       return null;

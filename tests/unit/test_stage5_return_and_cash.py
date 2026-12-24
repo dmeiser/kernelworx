@@ -46,7 +46,7 @@ CASH_RULE_REFUSALS = (
     ),
     (
         {"actual_cash_cents": 4700},
-        "a nonzero cash discrepancy must carry an explanation before approval (CASH-04)",
+        "a nonzero cash discrepancy must carry an explanation before approval",
     ),
     (
         {"actual_cash_cents": 5000, "discrepancy_explanation": "nothing actually moved"},

@@ -16,6 +16,7 @@ import {
 } from '@mui/material';
 import HelpOutlineIcon from '@mui/icons-material/HelpOutline';
 import { FULFILL_WE_OWE, LIST_WE_OWE_OBLIGATIONS, SET_WE_OWE_RESERVATION } from '../../lib/graphql';
+import { MAX_QUANTITY } from '../../lib/inventory';
 import {
   closeReasonLabel,
   fulfillmentPlan,
@@ -506,8 +507,8 @@ const ReleaseHint: React.FC<{ obligation: Obligation; plannedTarget: number; isR
 }) => (
   <Typography variant="caption" color="text.secondary" data-testid={`we-owe-release-hint-${obligation.weOweId}`}>
     {isRelease
-      ? `Releases ${obligation.reservedQty - plannedTarget} Kernel${obligation.reservedQty - plannedTarget === 1 ? '' : 's'} back to sellable stock.`
-      : `Holds ${plannedTarget} Kernel${plannedTarget === 1 ? '' : 's'} against this obligation.`}
+      ? `Releases ${obligation.reservedQty - plannedTarget} unit${obligation.reservedQty - plannedTarget === 1 ? '' : 's'} back to sellable stock.`
+      : `Holds ${plannedTarget} unit${plannedTarget === 1 ? '' : 's'} against this obligation.`}
   </Typography>
 );
 
@@ -558,7 +559,7 @@ const ReservationRow: React.FC<{
         inputProps={{
           'aria-label': 'Reservation target',
           'data-testid': `we-owe-reserve-target-${obligation.weOweId}`,
-          maxLength: 4,
+          maxLength: String(MAX_QUANTITY).length,
         }}
         sx={{ width: 130 }}
       />
@@ -612,7 +613,7 @@ const FulfillmentRow: React.FC<{
       inputProps={{
         'aria-label': 'Quantity to fulfill',
         'data-testid': `we-owe-fulfill-qty-${obligation.weOweId}`,
-        maxLength: 4,
+        maxLength: String(MAX_QUANTITY).length,
       }}
       sx={{ width: 120 }}
     />

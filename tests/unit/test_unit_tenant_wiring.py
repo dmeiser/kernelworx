@@ -98,6 +98,7 @@ QUERY_FIELDS = {
     "showAndSellFinalizationReturnLines",
     "showAndSellFinalizationCredits",
     "unitCampaignCreditAllocations",
+    "unitCampaignPendingAllocations",
     "scoutCampaignCreditAllocations",
     "scoutCampaignPendingAllocations",
     "unitCampaignOrderLines",
@@ -285,11 +286,29 @@ def test_every_environment_assigns_each_scoped_domain_role(env_name: str) -> Non
             if name != "lambda":
                 continue
             body = block(bodies)
-            roles = body["lambda_domain_role_arns"]
+            raw_roles = body["lambda_domain_role_arns"]
+            if isinstance(raw_roles, dict):
+                roles = raw_roles
+            else:
+                assert str(raw_roles) == "${module.iam.lambda_domain_role_arns}"
+                roles = next(
+                    block(out["lambda_domain_role_arns"]["value"])
+                    for out in load_hcl(IAM_MODULE).get("output", [])
+                    if "lambda_domain_role_arns" in out
+                )
             for function_key, (_, _, _, role_label, _) in DOMAIN_LAMBDAS.items():
                 assert function_key in roles, f"{env_name}: {function_key} has no execution role entry"
                 assert role_label in str(roles[function_key]), f"{env_name}: {function_key} must run on {role_label}"
-            table_names = body["table_names"]
+            raw_tables = body["table_names"]
+            if isinstance(raw_tables, dict):
+                table_names = raw_tables
+            else:
+                assert str(raw_tables) == "${module.dynamodb.table_names}"
+                table_names = next(
+                    block(out["table_names"]["value"])
+                    for out in load_hcl(MODULES / "dynamodb" / "main.tf").get("output", [])
+                    if "table_names" in out
+                )
             assert "units" in table_names and "unit_campaigns" in table_names
 
 
@@ -319,7 +338,7 @@ def test_all_eighty_unit_fields_are_resolved_on_their_domain_datasources() -> No
         **{field: "show_and_sell_operations" for field in _SHOW_AND_SELL_RESOLVERS},
         **{field: "participant_data" for field in _PARTICIPANT_DATA_RESOLVERS},
     }
-    assert len(expected_field_ds) == 82
+    assert len(expected_field_ds) == 83
     assert set(expected_field_ds) == QUERY_FIELDS | MUTATION_FIELDS
 
     bound: dict[str, str] = {}
@@ -343,7 +362,7 @@ def test_all_eighty_unit_fields_are_resolved_on_their_domain_datasources() -> No
         assert bound.get(f"Mutation:{field}") == f"${{aws_appsync_datasource.{expected_field_ds[field]}.name}}", (
             f"Mutation.{field} is bound to {bound.get(f'Mutation:{field}')}"
         )
-    assert len(bound) == 82, f"expected exactly 82 Unit-tenant resolvers, got {sorted(bound)}"
+    assert len(bound) == 83, f"expected exactly 83 Unit-tenant resolvers, got {sorted(bound)}"
 
 
 def test_iam_module_declares_unique_output_names() -> None:

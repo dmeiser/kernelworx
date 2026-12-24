@@ -46,8 +46,10 @@ jobs:
       - name: Sync Python dependencies
         run: uv sync --locked --dev
 
-      - name: Ruff (lint)
-        run: uv run ruff check src/ tests/
+      - name: Ruff (lint and format)
+        run: |
+          uv run ruff check src/ tests/ scripts/
+          uv run ruff format --check src/ tests/ scripts/
 
       - name: Mypy (type check)
         run: uv run mypy src/
@@ -71,7 +73,7 @@ jobs:
         run: |
           echo "## ✅ Backend Quality Checks Passed" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- Ruff (linting)" >> $GITHUB_STEP_SUMMARY
+          echo "- Ruff (linting + format --check)" >> $GITHUB_STEP_SUMMARY
           echo "- Mypy (type checking - strict mode)" >> $GITHUB_STEP_SUMMARY
           echo "- Xenon (complexity gate)" >> $GITHUB_STEP_SUMMARY
           echo "- Pytest (100% coverage required)" >> $GITHUB_STEP_SUMMARY
@@ -79,7 +81,14 @@ jobs:
   frontend:
     name: frontend
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Observed frontend job durations with Vitest coverage run 8-15 minutes
+    # (7.9 to 14.7 minutes across recent green runs), so under concurrent load a
+    # healthy run hits a 15-minute ceiling and is cancelled mid-Vitest with no
+    # failing test behind it (e.g. run 51241658777 cancelled twice after 15 min
+    # 15 sec and 15 min 16 sec). The ceiling guards a hung job, not a quality bar;
+    # the Vitest step below still enforces the coverage thresholds in
+    # frontend/vite.config.ts.
+    timeout-minutes: 30
     permissions:
       contents: read
       checks: write

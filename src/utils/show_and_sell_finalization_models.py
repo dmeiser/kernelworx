@@ -1,20 +1,34 @@
 from __future__ import annotations
 
+import base64
 import copy
+import json
+import re
+import time
 import uuid
-from typing import Any, Dict, List, Mapping, NoReturn, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
 from . import inventory_models
 from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
 from .mutations import wire_key, wire_value
-from .pagination import query_all_items
+from .pagination import (
+    _call_with_retry,
+    decode_page_cursor,
+    encode_page_cursor,
+    paginate_page,
+    parse_page_cursor,
+    parse_page_limit,
+    query_all_items,
+)
 from .show_and_sell_models import (
     CREDIT_SK_PREFIX,
     FINALIZATION_SK_PREFIX,
+    SHOW_AND_SELL_PK_PREFIX,
     SPLIT_METHOD_EQUAL,
     SPLIT_METHOD_TIME_WORKED,
     query_partition_prefix_rows,
+    query_partition_prefix_rows_page,
     show_and_sell_pk,
 )
 from .show_and_sell_sale_models import (
@@ -35,7 +49,14 @@ from .show_and_sell_sale_models import (
     sale_line_payload,
 )
 from .unit_campaign_models import SCOUT_CAMPAIGN_PK_PREFIX, UNIT_CAMPAIGN_PK_PREFIX
-from .unit_models import MAX_ID_LENGTH, normalize_optional_text, normalize_required_text
+from .unit_models import (
+    MAX_CAMPAIGN_ID_LENGTH,
+    MAX_ID_LENGTH,
+    invalid_input,
+    normalize_enum,
+    normalize_optional_text,
+    normalize_required_text,
+)
 
 FINALIZATION_ENTITY_TYPE = "ShowAndSellFinalization"
 RETURN_LINE_ENTITY_TYPE = "ShowAndSellFinalizationReturnLine"
@@ -260,10 +281,6 @@ DETAIL_TOTAL_MISMATCH = "DETAIL_TOTAL_MISMATCH"
 FINALIZATION_STATE_INVALID = "FINALIZATION_STATE_INVALID"
 
 
-def _invalid(field: str, rule: str) -> AppError:
-    return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
-
-
 def _refuse(code: str, message: str, **details: Any) -> NoReturn:
     raise AppError(ErrorCode.CONFLICT, message, details={"subcode": code, **details})
 
@@ -279,26 +296,20 @@ def new_allocation_id() -> str:
 def normalize_finalization_id(value: Any, field: str = FINALIZATION_ID_ATTRIBUTE) -> str:
     text = normalize_required_text(value, field, MAX_ID_LENGTH)
     if "#" in text:
-        raise _invalid(field, "must not contain #")
+        raise invalid_input(field, "must not contain #")
     return text
 
 
 def normalize_finalization_status(value: Any, field: str = STATUS_ATTRIBUTE) -> str:
-    if not isinstance(value, str) or value not in FINALIZATION_STATUSES:
-        raise _invalid(field, f"must be one of {', '.join(sorted(FINALIZATION_STATUSES))}")
-    return value
+    return normalize_enum(value, field, FINALIZATION_STATUSES)
 
 
 def normalize_allocation_status(value: Any, field: str = STATUS_ATTRIBUTE) -> str:
-    if not isinstance(value, str) or value not in ALLOCATION_STATUSES:
-        raise _invalid(field, f"must be one of {', '.join(sorted(ALLOCATION_STATUSES))}")
-    return value
+    return normalize_enum(value, field, ALLOCATION_STATUSES)
 
 
 def normalize_split_method(value: Any, field: str = SPLIT_METHOD_ATTRIBUTE) -> str:
-    if not isinstance(value, str) or value not in {SPLIT_METHOD_EQUAL, SPLIT_METHOD_TIME_WORKED}:
-        raise _invalid(field, f"must be one of {SPLIT_METHOD_EQUAL}, {SPLIT_METHOD_TIME_WORKED}")
-    return value
+    return normalize_enum(value, field, frozenset({SPLIT_METHOD_EQUAL, SPLIT_METHOD_TIME_WORKED}))
 
 
 def normalize_version_number(value: Any, field: str = VERSION_NUMBER_ATTRIBUTE) -> int:
@@ -313,9 +324,9 @@ def normalize_version_number(value: Any, field: str = VERSION_NUMBER_ATTRIBUTE) 
 
 def normalize_signed_cents(value: Any, field: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
-        raise _invalid(field, "must be an integer number of cents")
+        raise invalid_input(field, "must be an integer number of cents")
     if value > MAX_MONEY_CENTS or value < -MAX_MONEY_CENTS:
-        raise _invalid(field, f"must be between {-MAX_MONEY_CENTS} and {MAX_MONEY_CENTS} cents")
+        raise invalid_input(field, f"must be between {-MAX_MONEY_CENTS} and {MAX_MONEY_CENTS} cents")
     return value
 
 
@@ -366,7 +377,7 @@ def credit_key(show_and_sell_id: str, finalization_id: str, profile_id: str) -> 
 
 def total_key(unit_campaign_id: str, campaign_id: str) -> Dict[str, str]:
     unit = normalize_sale_key_id(unit_campaign_id, UNIT_CAMPAIGN_ID_ATTRIBUTE)
-    campaign = normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE)
+    campaign = normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH)
     return {
         "pk": f"{UNIT_CAMPAIGN_PK_PREFIX}#{unit}#{SCOUT_CAMPAIGN_PK_PREFIX}#{campaign}",
         "sk": SHOW_AND_SELL_TOTAL_SK,
@@ -406,7 +417,7 @@ def cash_reconciliation(
     if discrepancy != 0 and explanation is None:
         _refuse(
             CASH_DISCREPANCY_EXPLANATION_REQUIRED,
-            "a nonzero cash discrepancy must carry an explanation before approval (CASH-04)",
+            "a nonzero cash discrepancy must carry an explanation before approval",
             discrepancyCents=discrepancy,
         )
     if discrepancy == 0 and explanation is not None:
@@ -424,7 +435,7 @@ def cash_reconciliation(
 
 def validate_cash_reconciliation(cash: Mapping[str, Any]) -> Dict[str, Any]:
     if set(cash) != set(CASH_MAP_KEYS):
-        raise _invalid(CASH_ATTRIBUTE, f"must carry exactly {', '.join(sorted(CASH_MAP_KEYS))}")
+        raise invalid_input(CASH_ATTRIBUTE, f"must carry exactly {', '.join(sorted(CASH_MAP_KEYS))}")
     recomputed = cash_reconciliation(
         calculated_expected_cents=cash[CALCULATED_EXPECTED_CENTS_ATTRIBUTE],
         manual_adjustment_cents=cash[MANUAL_ADJUSTMENT_CENTS_ATTRIBUTE],
@@ -466,7 +477,7 @@ def _validate_stock_adjustment_link(
     if not informational_variance and movement_id is None and varied:
         _refuse(
             RETURN_VARIANCE_UNADJUSTED,
-            "a return variance changes stock only through a linked stock-only adjustment with a reason (FIN-03)",
+            "a return variance changes stock only through a linked stock-only adjustment with a reason",
             productId=product_id,
             varianceQty=variance,
         )
@@ -477,7 +488,7 @@ def _validate_stock_adjustment_link(
             productId=product_id,
         )
     if movement_id is not None and line_reason is None:
-        raise _invalid(REASON_ATTRIBUTE, "is required with a stock-only adjustment (INV-03)")
+        raise invalid_input(REASON_ATTRIBUTE, "is required with a stock-only adjustment")
 
 
 def build_return_line_row(
@@ -574,7 +585,7 @@ def _require_snapshot_sale_shape(sale: Mapping[str, Any]) -> None:
     if snapshot_missing:
         _refuse(
             SNAPSHOT_INPUT_INCOMPLETE,
-            "the payment snapshot must carry its methodCode and displayName; a later rename never reaches this version (PAY-06)",
+            "the payment snapshot must carry its methodCode and displayName; a later rename never reaches this version",
             saleId=sale[SALE_ID_ATTRIBUTE],
             missing=snapshot_missing,
         )
@@ -653,7 +664,7 @@ def build_work_snapshot_row(
         FINALIZATION_ID_ATTRIBUTE: fid,
         SLOT_ID_ATTRIBUTE: normalize_sale_key_id(slot_id, SLOT_ID_ATTRIBUTE),
         PROFILE_ID_ATTRIBUTE: normalize_required_text(profile_id, PROFILE_ID_ATTRIBUTE, MAX_ID_LENGTH),
-        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE),
+        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH),
         ACTUAL_MINUTES_ATTRIBUTE: minutes,
         SOURCE_SIGNUP_VERSION_ATTRIBUTE: version,
     }
@@ -961,7 +972,7 @@ def build_credit_row(
         FINALIZATION_ID_ATTRIBUTE: fid,
         SHOW_AND_SELL_ID_ATTRIBUTE: finalization[SHOW_AND_SELL_ID_ATTRIBUTE],
         UNIT_CAMPAIGN_ID_ATTRIBUTE: finalization[UNIT_CAMPAIGN_ID_ATTRIBUTE],
-        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE),
+        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH),
         PROFILE_ID_ATTRIBUTE: profile,
         ACTUAL_MINUTES_ATTRIBUTE: minutes,
         BASE_AMOUNT_CENTS_ATTRIBUTE: base,
@@ -991,7 +1002,7 @@ def validate_credit_set(finalization: Mapping[str, Any], credit_rows: Sequence[M
     if total != pool:
         _refuse(
             CREDIT_POOL_MISMATCH,
-            "approved allocations must equal the whole-event pool exactly (SPLIT-09)",
+            "approved allocations must equal the whole-event pool exactly",
             wholePoolCents=pool,
             allocationTotalCents=total,
         )
@@ -1009,7 +1020,7 @@ def build_total_row(
     row: Dict[str, Any] = {
         **total_key(str(unit_campaign_id), str(campaign_id)),
         "entityType": TOTAL_ENTITY_TYPE,
-        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE),
+        CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH),
         PROFILE_ID_ATTRIBUTE: normalize_required_text(profile_id, PROFILE_ID_ATTRIBUTE, MAX_ID_LENGTH),
         UNIT_CAMPAIGN_ID_ATTRIBUTE: normalize_sale_key_id(unit_campaign_id, UNIT_CAMPAIGN_ID_ATTRIBUTE),
         APPROVED_AMOUNT_CENTS_ATTRIBUTE: normalize_money_cents(approved_amount_cents, APPROVED_AMOUNT_CENTS_ATTRIBUTE),
@@ -1128,12 +1139,44 @@ def finalization_return_line_rows(show_and_sell_id: str, finalization_id: str) -
     )
 
 
+def finalization_return_line_rows_page(
+    show_and_sell_id: str,
+    finalization_id: str,
+    *,
+    limit: int,
+    start_sk: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    return query_partition_prefix_rows_page(
+        tables.show_and_sells,
+        show_and_sell_pk(show_and_sell_id),
+        f"{finalization_sk(finalization_id)}{RETURN_SK_MARKER}",
+        limit=limit,
+        start_sk=start_sk,
+    )
+
+
 def finalization_sale_snapshot_rows(show_and_sell_id: str, finalization_id: str) -> List[Dict[str, Any]]:
     return query_partition_prefix_rows(
         tables.show_and_sells,
         show_and_sell_pk(show_and_sell_id),
         f"{finalization_sk(finalization_id)}{SALE_SNAPSHOT_SK_MARKER}",
         entity_type=SALE_SNAPSHOT_ENTITY_TYPE,
+    )
+
+
+def finalization_sale_snapshot_rows_page(
+    show_and_sell_id: str,
+    finalization_id: str,
+    *,
+    limit: int,
+    start_sk: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    return query_partition_prefix_rows_page(
+        tables.show_and_sells,
+        show_and_sell_pk(show_and_sell_id),
+        f"{finalization_sk(finalization_id)}{SALE_SNAPSHOT_SK_MARKER}",
+        limit=limit,
+        start_sk=start_sk,
     )
 
 
@@ -1146,12 +1189,44 @@ def finalization_work_snapshot_rows(show_and_sell_id: str, finalization_id: str)
     )
 
 
+def finalization_work_snapshot_rows_page(
+    show_and_sell_id: str,
+    finalization_id: str,
+    *,
+    limit: int,
+    start_sk: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    return query_partition_prefix_rows_page(
+        tables.show_and_sells,
+        show_and_sell_pk(show_and_sell_id),
+        f"{finalization_sk(finalization_id)}{WORK_SNAPSHOT_SK_MARKER}",
+        limit=limit,
+        start_sk=start_sk,
+    )
+
+
 def finalization_credit_rows(show_and_sell_id: str, finalization_id: str) -> List[Dict[str, Any]]:
     return query_partition_prefix_rows(
         tables.show_and_sells,
         show_and_sell_pk(show_and_sell_id),
         f"{CREDIT_SK_PREFIX}#{normalize_finalization_id(finalization_id)}#",
         entity_type=CREDIT_ENTITY_TYPE,
+    )
+
+
+def finalization_credit_rows_page(
+    show_and_sell_id: str,
+    finalization_id: str,
+    *,
+    limit: int,
+    start_sk: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    return query_partition_prefix_rows_page(
+        tables.show_and_sells,
+        show_and_sell_pk(show_and_sell_id),
+        f"{CREDIT_SK_PREFIX}#{normalize_finalization_id(finalization_id)}#",
+        limit=limit,
+        start_sk=start_sk,
     )
 
 
@@ -1326,6 +1401,305 @@ def _credit_identity(row: Mapping[str, Any]) -> Tuple[str, str, str]:
     )
 
 
+def _credit_item_entry(row: Mapping[str, Any]) -> Optional[Tuple[Tuple[str, str], Dict[str, str], Optional[str]]]:
+    event_id = str(row.get(SHOW_AND_SELL_ID_ATTRIBUTE) or "")
+    finalization = str(row.get(FINALIZATION_ID_ATTRIBUTE) or "")
+    profile = str(row.get(PROFILE_ID_ATTRIBUTE) or "")
+    if not (event_id and finalization and profile):
+        return None
+    key = credit_key(event_id, finalization, profile)
+    raw_status = row.get(STATUS_ATTRIBUTE)
+    return (key["pk"], key["sk"]), key, (None if raw_status is None else str(raw_status))
+
+
+def _ordered_credit_entries(
+    items: Sequence[Mapping[str, Any]],
+) -> List[Tuple[Tuple[str, str], Dict[str, str], Optional[str]]]:
+    ordered: List[Tuple[Tuple[str, str], Dict[str, str], Optional[str]]] = []
+    seen: set[Tuple[str, str]] = set()
+    for item in items:
+        entry = _credit_item_entry(item)
+        if entry is None or entry[0] in seen:
+            continue
+        seen.add(entry[0])
+        ordered.append(entry)
+    return ordered
+
+
+def _credit_page_start_key(
+    scope_attribute: str,
+    scope_id: str,
+    status: Optional[str],
+    cursor_pk: Optional[str],
+    cursor_sk: Optional[str],
+    cursor_status: Optional[str] = None,
+) -> Optional[Dict[str, str]]:
+    if cursor_pk is None or cursor_sk is None:
+        return None
+    if not cursor_pk.startswith(f"{SHOW_AND_SELL_PK_PREFIX}#") or not cursor_sk.startswith(f"{CREDIT_SK_PREFIX}#"):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    key_status = status if status is not None else cursor_status
+    if key_status is None:
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    return {
+        scope_attribute: scope_id,
+        "status": normalize_allocation_status(key_status),
+        "pk": cursor_pk,
+        "sk": cursor_sk,
+    }
+
+
+def _credit_query_kwargs(
+    index: str,
+    scope_attribute: str,
+    scope_id: str,
+    status: Optional[str],
+) -> Dict[str, Any]:
+    names = {"#scope": scope_attribute, "#entityType": "entityType"}
+    values: Dict[str, Any] = {":scope": scope_id, ":creditType": CREDIT_ENTITY_TYPE}
+    key_condition = "#scope = :scope"
+    if status is not None:
+        names["#status"] = STATUS_ATTRIBUTE
+        values[":status"] = status
+        key_condition = f"{key_condition} AND #status = :status"
+    return {
+        "IndexName": index,
+        "KeyConditionExpression": key_condition,
+        "FilterExpression": "#entityType = :creditType",
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
+    }
+
+
+def _credit_status_allowed(
+    row_status: str,
+    gsi_status: Optional[str],
+    wanted: Optional[str],
+    allowed: Optional[frozenset[str]],
+    authoritative_status: bool = False,
+) -> bool:
+    if not authoritative_status and gsi_status is not None and row_status != gsi_status:
+        return False
+    if wanted is not None and row_status != wanted:
+        return False
+    return allowed is None or row_status in allowed
+
+
+def _credit_row_matches(
+    row: Optional[Dict[str, Any]],
+    gsi_status: Optional[str],
+    wanted: Optional[str],
+    allowed: Optional[frozenset[str]],
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]],
+    authoritative_status: bool = False,
+) -> bool:
+    if row is None or row.get("entityType") != CREDIT_ENTITY_TYPE:
+        return False
+    if not _credit_status_allowed(
+        str(row.get(STATUS_ATTRIBUTE) or ""), gsi_status, wanted, allowed, authoritative_status
+    ):
+        return False
+    return row_filter is None or row_filter(row)
+
+
+def _credit_cursor_boundary(identity: Tuple[str, str], gsi_status: Optional[str], row: Mapping[str, Any]) -> List[str]:
+    return [identity[0], identity[1], gsi_status or str(row.get(STATUS_ATTRIBUTE) or "")]
+
+
+def _collect_credit_chunk(
+    items: Sequence[Mapping[str, Any]],
+    wanted: Optional[str],
+    allowed: Optional[frozenset[str]],
+    matched: List[Dict[str, Any]],
+    limit: int,
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]],
+    *,
+    matched_cursors: Optional[List[List[str]]] = None,
+    authoritative_status: bool = False,
+) -> bool:
+    offset = 0
+    while offset < len(items):
+        batch_size = min(100, max(limit + 1 - len(matched), 25))
+        ordered = _ordered_credit_entries(items[offset : offset + batch_size])
+        offset += batch_size
+        fetched: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        if ordered:
+            batch_get_chunked(
+                tables.show_and_sells.table_name,
+                [entry[1] for entry in ordered],
+                lambda row: fetched.__setitem__((str(row["pk"]), str(row["sk"])), row),
+                consistent_read=True,
+            )
+        # Preserve GSI physical order so ExclusiveStartKey resumes without omitting rows.
+        for identity, _key, gsi_status in ordered:
+            row = fetched.get(identity)
+            if _credit_row_matches(row, gsi_status, wanted, allowed, row_filter, authoritative_status):
+                matched.append(row)  # type: ignore[arg-type]
+                if matched_cursors is not None:
+                    matched_cursors.append(_credit_cursor_boundary(identity, gsi_status, row))  # type: ignore[arg-type]
+                if len(matched) > limit:
+                    return True
+    return False
+
+
+def _drain_credit_partition(
+    method: Callable[..., Dict[str, Any]],
+    kwargs: Dict[str, Any],
+    wanted: Optional[str],
+    allowed: Optional[frozenset[str]],
+    matched: List[Dict[str, Any]],
+    limit: int,
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]],
+    *,
+    matched_cursors: Optional[List[List[str]]] = None,
+    authoritative_status: bool = False,
+) -> bool:
+    while True:
+        remaining = limit + 1 - len(matched)
+        kwargs["Limit"] = max(remaining * 4, 100)
+        response = _call_with_retry(method, kwargs, "query")
+        if _collect_credit_chunk(
+            response.get("Items", []),
+            wanted,
+            allowed,
+            matched,
+            limit,
+            row_filter,
+            matched_cursors=matched_cursors,
+            authoritative_status=authoritative_status,
+        ):
+            return True
+        last_evaluated_key = response.get("LastEvaluatedKey")
+        if last_evaluated_key is None:
+            return False
+        kwargs["ExclusiveStartKey"] = last_evaluated_key
+
+
+def _credit_status_walk_plan(
+    wanted: Optional[str],
+    allowed: Optional[frozenset[str]],
+    start_key: Optional[Dict[str, str]],
+) -> List[Optional[str]]:
+    if wanted is not None:
+        return [wanted]
+    if allowed is None:
+        return [None]
+    ordered_states = sorted(allowed)
+    if start_key is None:
+        return list(ordered_states)
+    resume_status = start_key["status"]
+    if resume_status not in ordered_states:
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    return [state for state in ordered_states if state >= resume_status]
+
+
+def _store_credit_cursor(cursor_out: Optional[List[str]], matched_cursors: Sequence[List[str]], limit: int) -> None:
+    if cursor_out is not None and limit > 0:
+        cursor_out[:] = matched_cursors[limit - 1]
+
+
+def _scoped_credit_rows_page(
+    index: str,
+    scope_attribute: str,
+    scope_id: str,
+    status: Optional[str],
+    *,
+    limit: int,
+    cursor_pk: Optional[str] = None,
+    cursor_sk: Optional[str] = None,
+    cursor_status: Optional[str] = None,
+    allowed_statuses: Optional[Sequence[str]] = None,
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    authoritative_status: bool = False,
+    cursor_out: Optional[List[str]] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    wanted = None if status is None else normalize_allocation_status(status)
+    allowed = None if allowed_statuses is None else frozenset(normalize_allocation_status(s) for s in allowed_statuses)
+    start_key = _credit_page_start_key(scope_attribute, scope_id, wanted, cursor_pk, cursor_sk, cursor_status)
+    walk_states = _credit_status_walk_plan(wanted, allowed, start_key)
+    matched: List[Dict[str, Any]] = []
+    matched_cursors: List[List[str]] = []
+    method = getattr(tables.show_and_sells, "query")
+    # DynamoDB forbids indexing sort key attributes in FilterExpression; query each
+    # allowed status via KeyConditionExpression and track resume state per partition.
+    for state in walk_states:
+        kwargs = _credit_query_kwargs(index, scope_attribute, scope_id, state)
+        if start_key is not None and (state is None or state == start_key["status"]):
+            kwargs["ExclusiveStartKey"] = start_key
+        if _drain_credit_partition(
+            method,
+            kwargs,
+            wanted,
+            allowed,
+            matched,
+            limit,
+            row_filter,
+            matched_cursors=matched_cursors,
+            authoritative_status=authoritative_status,
+        ):
+            _store_credit_cursor(cursor_out, matched_cursors, limit)
+            return matched[:limit], True
+    return matched, False
+
+
+def unit_campaign_credit_rows_page(
+    unit_campaign_id: str,
+    status: Optional[str],
+    *,
+    limit: int,
+    cursor_pk: Optional[str] = None,
+    cursor_sk: Optional[str] = None,
+    cursor_status: Optional[str] = None,
+    allowed_statuses: Optional[Sequence[str]] = None,
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    authoritative_status: bool = False,
+    cursor_out: Optional[List[str]] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    return _scoped_credit_rows_page(
+        CREDIT_UNIT_CAMPAIGN_INDEX,
+        UNIT_CAMPAIGN_ID_ATTRIBUTE,
+        unit_campaign_id,
+        status,
+        limit=limit,
+        cursor_pk=cursor_pk,
+        cursor_sk=cursor_sk,
+        cursor_status=cursor_status,
+        allowed_statuses=allowed_statuses,
+        row_filter=row_filter,
+        authoritative_status=authoritative_status,
+        cursor_out=cursor_out,
+    )
+
+
+def campaign_credit_rows_page(
+    campaign_id: str,
+    status: Optional[str],
+    *,
+    limit: int,
+    cursor_pk: Optional[str] = None,
+    cursor_sk: Optional[str] = None,
+    cursor_status: Optional[str] = None,
+    allowed_statuses: Optional[Sequence[str]] = None,
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    authoritative_status: bool = False,
+    cursor_out: Optional[List[str]] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    return _scoped_credit_rows_page(
+        CREDIT_CAMPAIGN_INDEX,
+        CAMPAIGN_ID_ATTRIBUTE,
+        campaign_id,
+        status,
+        limit=limit,
+        cursor_pk=cursor_pk,
+        cursor_sk=cursor_sk,
+        cursor_status=cursor_status,
+        allowed_statuses=allowed_statuses,
+        row_filter=row_filter,
+        authoritative_status=authoritative_status,
+        cursor_out=cursor_out,
+    )
+
+
 def unit_campaign_credit_rows(unit_campaign_id: str, status: Optional[str] = None) -> List[Dict[str, Any]]:
     return _scoped_credit_rows(CREDIT_UNIT_CAMPAIGN_INDEX, UNIT_CAMPAIGN_ID_ATTRIBUTE, unit_campaign_id, status)
 
@@ -1367,3 +1741,160 @@ def pending_allocation_payload(
         "eventVersion": event_version,
         "computedAt": computed_at,
     }
+
+
+UNIT_PENDING_SNAPSHOT_PK_PREFIX = "UNIT_PENDING_SNAPSHOT"
+UNIT_PENDING_SNAPSHOT_ENTITY_TYPE = "UnitCampaignPendingSnapshot"
+UNIT_PENDING_SNAPSHOT_TTL_SECONDS = 900
+UNIT_PENDING_SNAPSHOT_CHUNK_SIZE = 50
+_SNAPSHOT_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
+
+
+def _epoch_now() -> int:
+    return int(time.time())
+
+
+def _unit_pending_snapshot_sk(chunk_index: int) -> str:
+    return f"CHUNK#{chunk_index:08d}"
+
+
+def _write_unit_pending_snapshot(
+    unit_campaign_id: str, snapshot_id: str, rows: Sequence[Mapping[str, Any]], now_epoch: int
+) -> None:
+    pk = f"{UNIT_PENDING_SNAPSHOT_PK_PREFIX}#{snapshot_id}"
+    expires_at_epoch = now_epoch + UNIT_PENDING_SNAPSHOT_TTL_SECONDS
+    for chunk_index, start in enumerate(range(0, len(rows), UNIT_PENDING_SNAPSHOT_CHUNK_SIZE)):
+        chunk = [dict(row) for row in rows[start : start + UNIT_PENDING_SNAPSHOT_CHUNK_SIZE]]
+        tables.show_and_sells.put_item(
+            Item={
+                "pk": pk,
+                "sk": _unit_pending_snapshot_sk(chunk_index),
+                "entityType": UNIT_PENDING_SNAPSHOT_ENTITY_TYPE,
+                UNIT_CAMPAIGN_ID_ATTRIBUTE: unit_campaign_id,
+                "totalRows": len(rows),
+                "rows": chunk,
+                "expiresAtEpoch": expires_at_epoch,
+            }
+        )
+
+
+def _stale_snapshot_cursor() -> NoReturn:
+    raise AppError(
+        ErrorCode.INVALID_INPUT,
+        "page.cursor snapshot is no longer available; start the report again",
+        details={"subcode": "CURSOR_STALE"},
+    )
+
+
+def _snapshot_cursor_scope(cursor: str) -> str:
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(cursor.encode("utf-8")).decode("utf-8"))
+    except ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor") from None
+    if not isinstance(payload, dict) or not isinstance(payload.get("s"), str):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    return str(payload["s"])
+
+
+def _unit_pending_cursor_position(scope_base: str, cursor: str) -> Tuple[str, str, int]:
+    cursor_scope = _snapshot_cursor_scope(cursor)
+    prefix = f"{scope_base}#"
+    if not cursor_scope.startswith(prefix):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor was issued for a different request")
+    snapshot_id = cursor_scope[len(prefix) :]
+    if _SNAPSHOT_ID_PATTERN.fullmatch(snapshot_id) is None:
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor was issued for a different request")
+    return cursor_scope, snapshot_id, decode_page_cursor(cursor_scope, cursor)
+
+
+def _query_unit_pending_chunks(snapshot_id: str, first_chunk: int, last_chunk: int) -> List[Dict[str, Any]]:
+    return query_all_items(
+        tables.show_and_sells,
+        {
+            "KeyConditionExpression": "#pk = :pk AND #sk BETWEEN :start_sk AND :end_sk",
+            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
+            "ExpressionAttributeValues": {
+                ":pk": f"{UNIT_PENDING_SNAPSHOT_PK_PREFIX}#{snapshot_id}",
+                ":start_sk": _unit_pending_snapshot_sk(first_chunk),
+                ":end_sk": _unit_pending_snapshot_sk(last_chunk),
+            },
+            "ConsistentRead": True,
+        },
+    )
+
+
+def _require_snapshot_chunk(item: Mapping[str, Any], unit_campaign_id: str, now_epoch: int) -> None:
+    if str(item[UNIT_CAMPAIGN_ID_ATTRIBUTE]) != unit_campaign_id:
+        _stale_snapshot_cursor()
+    if int(item["expiresAtEpoch"]) < now_epoch:
+        _stale_snapshot_cursor()
+
+
+def _unit_pending_row_from_snapshot(row: Mapping[str, Any]) -> Dict[str, Any]:
+    return {
+        SHOW_AND_SELL_ID_ATTRIBUTE: str(row[SHOW_AND_SELL_ID_ATTRIBUTE]),
+        UNIT_CAMPAIGN_ID_ATTRIBUTE: str(row[UNIT_CAMPAIGN_ID_ATTRIBUTE]),
+        CAMPAIGN_ID_ATTRIBUTE: str(row[CAMPAIGN_ID_ATTRIBUTE]),
+        PROFILE_ID_ATTRIBUTE: str(row[PROFILE_ID_ATTRIBUTE]),
+        "pendingAmountCents": int(row["pendingAmountCents"]),
+        "eventVersion": int(row["eventVersion"]),
+        "computedAt": str(row["computedAt"]),
+    }
+
+
+def _read_unit_pending_snapshot_page(
+    scope_base: str, unit_campaign_id: str, page: Optional[Mapping[str, Any]], now_epoch: int
+) -> Optional[Dict[str, Any]]:
+    raw_cursor = parse_page_cursor(page)
+    if raw_cursor is None:
+        return None
+    limit = parse_page_limit(page)
+    cursor_scope, snapshot_id, offset = _unit_pending_cursor_position(scope_base, raw_cursor)
+    first_chunk = offset // UNIT_PENDING_SNAPSHOT_CHUNK_SIZE
+    last_chunk = (offset + limit - 1) // UNIT_PENDING_SNAPSHOT_CHUNK_SIZE
+    found = _query_unit_pending_chunks(snapshot_id, first_chunk, last_chunk)
+    for item in found:
+        _require_snapshot_chunk(item, unit_campaign_id, now_epoch)
+    by_sk = {str(item["sk"]): item for item in found}
+    first_item = by_sk.get(_unit_pending_snapshot_sk(first_chunk))
+    if first_item is None:
+        _stale_snapshot_cursor()
+    total_rows = int(first_item["totalRows"])
+    combined: List[Dict[str, Any]] = []
+    for index in range(first_chunk, last_chunk + 1):
+        chunk_item = by_sk.get(_unit_pending_snapshot_sk(index))
+        if chunk_item is None:
+            break
+        combined.extend(chunk_item["rows"])
+    start = offset - first_chunk * UNIT_PENDING_SNAPSHOT_CHUNK_SIZE
+    window = combined[start : start + limit]
+    if len(window) != max(0, min(limit, total_rows - offset)):
+        _stale_snapshot_cursor()
+    items = [_unit_pending_row_from_snapshot(row) for row in window]
+    has_more = offset + len(items) < total_rows
+    return {
+        "items": items,
+        "pageInfo": {
+            "endCursor": encode_page_cursor(cursor_scope, offset + len(items)) if has_more else None,
+            "hasNextPage": has_more,
+        },
+    }
+
+
+def paginate_unit_campaign_pending(
+    scope_base: str,
+    unit_campaign_id: str,
+    page: Optional[Mapping[str, Any]],
+    compute_rows: Callable[[], List[Dict[str, Any]]],
+) -> Dict[str, Any]:
+    now_epoch = _epoch_now()
+    snapshot_page = _read_unit_pending_snapshot_page(scope_base, unit_campaign_id, page, now_epoch)
+    if snapshot_page is not None:
+        return snapshot_page
+    rows = compute_rows()
+    snapshot_id = uuid.uuid4().hex
+    cursor_scope = f"{scope_base}#{snapshot_id}"
+    result = dict(paginate_page(rows, cursor_scope, page))
+    if result["pageInfo"]["hasNextPage"]:
+        _write_unit_pending_snapshot(unit_campaign_id, snapshot_id, rows, now_epoch)
+    return result

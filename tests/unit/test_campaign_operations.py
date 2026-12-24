@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from src.handlers.campaign_operations import (
-    _fulfillment_version_delete_condition,
+    _delete_order_pinned,
     _order_fulfillment_version,
     _query_order_fulfillment_keys_bounded,
     _query_order_keys_for_campaign,
@@ -86,7 +86,7 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 5}
+        assert result["deletedCount"] == 5 and result["claimToken"]
         remaining = orders_table.query(
             KeyConditionExpression="campaignId = :cid",
             ExpressionAttributeValues={":cid": campaign_id},
@@ -111,6 +111,7 @@ class TestDeleteCampaignOrders:
                 "orderId": "ORDER#1",
                 "customerName": "Customer 1",
                 "totalAmount": Decimal("4.0"),
+                "fulfillmentVersion": 1,
             }
         )
 
@@ -136,7 +137,7 @@ class TestDeleteCampaignOrders:
                 orders_table.update_item(
                     Key=order_key,
                     UpdateExpression="SET fulfillmentVersion = :v",
-                    ExpressionAttributeValues={":v": 1},
+                    ExpressionAttributeValues={":v": 2},
                 )
             return keys
 
@@ -153,9 +154,10 @@ class TestDeleteCampaignOrders:
 
         second = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert second == {"deletedCount": 1}
-        assert orders_table.scan()["Items"] == [], "the retry left the Order behind"
-        assert order_fulfillments_table.scan()["Items"] == [], "the retry left fulfillment history orphaned"
+        assert second["__isError"] is True
+        assert second["errorCode"] == "CONFLICT"
+        assert orders_table.get_item(Key=order_key).get("Item") is not None
+        assert len(order_fulfillments_table.scan()["Items"]) == 1
 
     def test_a_concurrent_update_with_existing_history_commits_nothing(
         self,
@@ -272,7 +274,7 @@ class TestDeleteCampaignOrders:
         assert orders_table.get_item(Key=order_key).get("Item") is not None
         assert len(order_fulfillments_table.scan()["Items"]) == 100
 
-    def test_a_history_of_exactly_99_records_deletes_in_one_transaction(
+    def test_a_history_of_exactly_99_records_is_refused_before_any_write(
         self,
         orders_table: Any,
         campaigns_table: Any,
@@ -282,6 +284,7 @@ class TestDeleteCampaignOrders:
     ) -> None:
         campaign_id = "CAMPAIGN#campaign-exact-99"
         profile_id = "PROFILE#profile-exact-99"
+        order_key = {"campaignId": campaign_id, "orderId": "ORDER#1"}
         self._seed_owned_campaign(profiles_table, campaigns_table, profile_id, campaign_id, self._OWNER_SUB)
         orders_table.put_item(
             Item={
@@ -289,6 +292,7 @@ class TestDeleteCampaignOrders:
                 "orderId": "ORDER#1",
                 "customerName": "Customer 1",
                 "totalAmount": Decimal("4.0"),
+                "fulfillmentVersion": 1,
             }
         )
         for i in range(99):
@@ -307,9 +311,10 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
-        assert orders_table.scan()["Items"] == []
-        assert order_fulfillments_table.scan()["Items"] == []
+        assert result["__isError"] is True
+        assert result["errorCode"] == "CONFLICT"
+        assert orders_table.get_item(Key=order_key).get("Item") is not None
+        assert len(order_fulfillments_table.scan()["Items"]) == 99
 
     def test_an_interrupted_history_read_leaves_the_order_and_its_history_in_place(
         self,
@@ -329,6 +334,7 @@ class TestDeleteCampaignOrders:
                 "orderId": "ORDER#1",
                 "customerName": "Customer 1",
                 "totalAmount": Decimal("4.0"),
+                "fulfillmentVersion": 1,
             }
         )
         order_fulfillments_table.put_item(
@@ -364,9 +370,10 @@ class TestDeleteCampaignOrders:
 
             second = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert second == {"deletedCount": 1}
-        assert orders_table.scan()["Items"] == []
-        assert order_fulfillments_table.scan()["Items"] == []
+        assert second["__isError"] is True
+        assert second["errorCode"] == "CONFLICT"
+        assert orders_table.get_item(Key=order_key).get("Item") is not None
+        assert len(order_fulfillments_table.scan()["Items"]) == 1
 
     def test_delete_campaign_orders_chunks_batches(
         self,
@@ -391,7 +398,7 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 30}
+        assert result["deletedCount"] == 30 and result["claimToken"]
         remaining = orders_table.query(
             KeyConditionExpression="campaignId = :cid",
             ExpressionAttributeValues={":cid": campaign_id},
@@ -410,7 +417,7 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 0}
+        assert result["deletedCount"] == 0 and result["claimToken"]
 
     def test_delete_campaign_orders_unprefixed_id(
         self,
@@ -434,7 +441,7 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event("campaign-raw", self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
 
     def test_delete_campaign_orders_missing_campaign_id(
         self,
@@ -477,7 +484,7 @@ class TestDeleteCampaignOrders:
     ) -> None:
         campaign_id = "CAMPAIGN#no-profile"
         with patch(
-            "src.handlers.campaign_operations._get_campaign_by_id",
+            "src.handlers.campaign_operations.unit_campaign_models.read_scout_campaign",
             return_value={"campaignId": campaign_id, "campaignName": "Orphan"},
         ):
             result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
@@ -549,7 +556,7 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event(target_campaign, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
         assert (
             orders_table.get_item(Key={"campaignId": other_campaign, "orderId": "ORDER#other"}).get("Item") is not None
         )
@@ -595,9 +602,9 @@ class TestDeleteCampaignOrders:
             }
         )
 
-        with patch("src.handlers.campaign_operations.tables.orders.meta.client.delete_item") as mock_delete:
+        with patch("src.handlers.campaign_operations.tables.orders.meta.client.batch_write_item") as mock_delete:
             error_response = {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "Throttled"}}
-            mock_delete.side_effect = ClientError(error_response, "DeleteItem")
+            mock_delete.side_effect = ClientError(error_response, "BatchWriteItem")
 
             result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
@@ -631,7 +638,7 @@ class TestDeleteCampaignOrders:
 
         result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 3}
+        assert result["deletedCount"] == 3 and result["claimToken"]
         for order_id in order_ids:
             gsi_response = orders_table.query(
                 IndexName="orderId-index",
@@ -882,40 +889,136 @@ class TestDeleteOrderAndFulfillments:
         mock_tables.order_fulfillments.name = "kernelworx-order-fulfillments-ue1-dev"
         return mock_tables
 
-    def test_reads_the_order_strongly_and_deletes_children_and_order_in_one_transaction(self) -> None:
+    def test_refuses_with_conflict_when_child_fulfillment_rows_exist(self) -> None:
         order_item = {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": Decimal("3")}
         child_keys = [
             {"pk": "ORDER#1", "sk": "FULFILLMENT#a"},
             {"pk": "ORDER#1", "sk": "REVERSAL#a"},
         ]
         mock_tables = self._tables(order_item)
-        mock_client = MagicMock()
         with (
             patch("src.handlers.campaign_operations.tables", mock_tables),
             patch("src.handlers.campaign_operations._query_order_fulfillment_keys_bounded", return_value=child_keys),
-            patch("src.handlers.campaign_operations.get_dynamodb_client", return_value=mock_client),
+            pytest.raises(AppError) as excinfo,
         ):
-            deleted, records = delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1")
+            delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1")
 
-        assert (deleted, records) == (True, 2)
+        assert excinfo.value.error_code == ErrorCode.CONFLICT
+        assert "fulfillment history" in excinfo.value.message
         mock_tables.orders.get_item.assert_called_once_with(
             Key={"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1"}, ConsistentRead=True
         )
         mock_tables.orders.delete_item.assert_not_called()
-        tx_items = mock_client.transact_write_items.call_args.kwargs["TransactItems"]
-        assert len(tx_items) == 3
-        assert tx_items[0]["Delete"]["TableName"] == "kernelworx-order-fulfillments-ue1-dev"
-        assert tx_items[0]["Delete"]["Key"] == {"pk": {"S": "ORDER#1"}, "sk": {"S": "FULFILLMENT#a"}}
-        assert tx_items[1]["Delete"]["TableName"] == "kernelworx-order-fulfillments-ue1-dev"
-        assert tx_items[1]["Delete"]["Key"] == {"pk": {"S": "ORDER#1"}, "sk": {"S": "REVERSAL#a"}}
-        order_delete = tx_items[2]["Delete"]
-        assert order_delete["TableName"] == "kernelworx-orders-v2-ue1-dev"
-        assert order_delete["Key"] == {"campaignId": {"S": "CAMPAIGN#c1"}, "orderId": {"S": "ORDER#1"}}
-        assert (
-            order_delete["ConditionExpression"]
-            == "#fulfillmentVersion = :expectedFulfillmentVersion AND attribute_exists(#orderId)"
-        )
-        assert order_delete["ExpressionAttributeValues"] == {":expectedFulfillmentVersion": {"N": "3"}}
+
+    @pytest.mark.parametrize("field,value", [("unitId", "UNIT#u1"), ("unitId", True), ("unitCampaignId", "uc-1")])
+    def test_refuses_with_conflict_when_unit_link_is_set(self, field: str, value: Any) -> None:
+        order_item = {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", field: value}
+        mock_tables = self._tables(order_item)
+        with (
+            patch("src.handlers.campaign_operations.tables", mock_tables),
+            patch("src.handlers.campaign_operations._query_order_fulfillment_keys_bounded") as mock_query,
+            pytest.raises(AppError) as excinfo,
+        ):
+            delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1")
+
+        assert excinfo.value.error_code == ErrorCode.CONFLICT
+        assert "Unit or Unit Campaign" in excinfo.value.message
+        mock_query.assert_not_called()
+        mock_tables.orders.delete_item.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "qty",
+        [
+            Decimal("1"),
+            Decimal("NaN"),
+            Decimal("Infinity"),
+            2,
+            0.5,
+            float("inf"),
+            float("-inf"),
+            float("nan"),
+            "2",
+            "0.5",
+            "+1",
+            ".5",
+            "5.",
+            "1e2",
+            "1E2",
+            "1e+2",
+            "1e-2",
+            "+0.5E-10",
+            "1e99999",
+            "Infinity",
+            "-Infinity",
+            "NaN",
+            "abc",
+            "1.2.3",
+            "e2",
+            ".e2",
+            "1e",
+            "1e+",
+            "1e-",
+            "1ea",
+            "1e2.3",
+            ".",
+            "+",
+            "-",
+        ],
+    )
+    def test_refuses_with_conflict_when_any_line_item_is_fulfilled_or_invalid(self, qty: Any) -> None:
+        order_item = {
+            "campaignId": "CAMPAIGN#c1",
+            "orderId": "ORDER#1",
+            "lineItems": [{"productId": "PROD#1", "quantity": 2, "fulfilledQuantity": qty}],
+        }
+        mock_tables = self._tables(order_item)
+        with (
+            patch("src.handlers.campaign_operations.tables", mock_tables),
+            patch("src.handlers.campaign_operations._query_order_fulfillment_keys_bounded") as mock_query,
+            pytest.raises(AppError) as excinfo,
+        ):
+            delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1")
+
+        assert excinfo.value.error_code == ErrorCode.CONFLICT
+        assert "fulfilled line items" in excinfo.value.message
+        mock_query.assert_not_called()
+        mock_tables.orders.delete_item.assert_not_called()
+
+    def test_allows_delete_for_blank_unit_fields_and_unfulfilled_or_malformed_lines(self) -> None:
+        order_item = {
+            "campaignId": "CAMPAIGN#c1",
+            "orderId": "ORDER#1",
+            "unitId": "   ",
+            "unitCampaignId": None,
+            "lineItems": [
+                "not-a-dict",
+                {"productId": "PROD#1", "fulfilledQuantity": None},
+                {"productId": "PROD#2", "fulfilledQuantity": ""},
+                {"productId": "PROD#3", "fulfilledQuantity": "   "},
+                {"productId": "PROD#4", "fulfilledQuantity": True},
+                {"productId": "PROD#5", "fulfilledQuantity": 0},
+                {"productId": "PROD#6", "fulfilledQuantity": -1},
+                {"productId": "PROD#7", "fulfilledQuantity": Decimal("0")},
+                {"productId": "PROD#8", "fulfilledQuantity": 0.0},
+                {"productId": "PROD#9", "fulfilledQuantity": "0"},
+                {"productId": "PROD#10", "fulfilledQuantity": "0.0"},
+                {"productId": "PROD#11", "fulfilledQuantity": "-0"},
+                {"productId": "PROD#12", "fulfilledQuantity": ".0"},
+                {"productId": "PROD#13", "fulfilledQuantity": "0."},
+                {"productId": "PROD#14", "fulfilledQuantity": "0e5"},
+                {"productId": "PROD#15", "fulfilledQuantity": "0E-3"},
+                {"productId": "PROD#16", "fulfilledQuantity": "-1"},
+                {"productId": "PROD#17", "fulfilledQuantity": "-1e2"},
+            ],
+        }
+        mock_tables = self._tables(order_item)
+        with (
+            patch("src.handlers.campaign_operations.tables", mock_tables),
+            patch("src.handlers.campaign_operations._query_order_fulfillment_keys_bounded", return_value=[]),
+        ):
+            assert delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1") == (True, 0)
+
+        mock_tables.orders.delete_item.assert_called_once()
 
     def test_a_pre_wave_3_order_that_carries_no_version_is_pinned_at_zero(self) -> None:
         order_item = {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1"}
@@ -980,6 +1083,7 @@ class TestDeleteOrderAndFulfillments:
             delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1", logger=mock_logger)
 
         assert excinfo.value.error_code == ErrorCode.CONFLICT
+        assert excinfo.value.details == {"subcode": "VERSION_MISMATCH"}
         assert "ORDER#1 was fulfilled while its delete was in flight" in excinfo.value.message
         mock_logger.warning.assert_called_once()
 
@@ -1000,121 +1104,6 @@ class TestDeleteOrderAndFulfillments:
             delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1")
 
         assert excinfo.value.error_code == ErrorCode.RESOURCE_BUSY
-
-    @pytest.mark.parametrize(
-        "reason_code",
-        ["ThrottlingError", "ProvisionedThroughputExceeded", "TransactionConflict", "RequestLimitExceeded"],
-    )
-    def test_a_transaction_cancellation_with_retryable_reason_raises_resource_busy(self, reason_code: str) -> None:
-        from botocore.exceptions import ClientError
-
-        order_item = {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": Decimal("2")}
-        mock_tables = self._tables(order_item)
-        mock_client = MagicMock()
-        mock_client.transact_write_items.side_effect = ClientError(
-            {
-                "Error": {"Code": "TransactionCanceledException", "Message": "Cancelled"},
-                "CancellationReasons": [{"Code": reason_code}],
-            },
-            "TransactWriteItems",
-        )
-        with (
-            patch("src.handlers.campaign_operations.tables", mock_tables),
-            patch(
-                "src.handlers.campaign_operations._query_order_fulfillment_keys_bounded",
-                return_value=[{"pk": "ORDER#1", "sk": "FULFILLMENT#a"}],
-            ),
-            patch("src.handlers.campaign_operations.get_dynamodb_client", return_value=mock_client),
-            pytest.raises(AppError) as excinfo,
-        ):
-            delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1")
-
-        assert excinfo.value.error_code == ErrorCode.RESOURCE_BUSY
-
-    @pytest.mark.parametrize(
-        "error_code",
-        [
-            "TransactionInProgressException",
-            "TransactionConflictException",
-            "ProvisionedThroughputExceededException",
-            "ThrottlingException",
-            "TooManyRequestsException",
-            "RequestLimitExceeded",
-        ],
-    )
-    def test_top_level_transaction_contention_raises_resource_busy(self, error_code: str) -> None:
-        from botocore.exceptions import ClientError
-
-        order_item = {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": Decimal("2")}
-        mock_tables = self._tables(order_item)
-        mock_client = MagicMock()
-        mock_client.transact_write_items.side_effect = ClientError(
-            {"Error": {"Code": error_code, "Message": "Contention"}},
-            "TransactWriteItems",
-        )
-        with (
-            patch("src.handlers.campaign_operations.tables", mock_tables),
-            patch(
-                "src.handlers.campaign_operations._query_order_fulfillment_keys_bounded",
-                return_value=[{"pk": "ORDER#1", "sk": "FULFILLMENT#a"}],
-            ),
-            patch("src.handlers.campaign_operations.get_dynamodb_client", return_value=mock_client),
-            pytest.raises(AppError) as excinfo,
-        ):
-            delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1")
-
-        assert excinfo.value.error_code == ErrorCode.RESOURCE_BUSY
-
-    def test_a_transaction_cancellation_without_condition_failure_delegates_to_delete_error(self) -> None:
-        from botocore.exceptions import ClientError
-
-        order_item = {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": Decimal("2")}
-        mock_tables = self._tables(order_item)
-        mock_client = MagicMock()
-        mock_client.transact_write_items.side_effect = ClientError(
-            {
-                "Error": {"Code": "TransactionCanceledException", "Message": "Cancelled"},
-                "CancellationReasons": [{"Code": "ValidationError"}],
-            },
-            "TransactWriteItems",
-        )
-        mock_logger = MagicMock()
-        with (
-            patch("src.handlers.campaign_operations.tables", mock_tables),
-            patch(
-                "src.handlers.campaign_operations._query_order_fulfillment_keys_bounded",
-                return_value=[{"pk": "ORDER#1", "sk": "FULFILLMENT#a"}],
-            ),
-            patch("src.handlers.campaign_operations.get_dynamodb_client", return_value=mock_client),
-            pytest.raises(AppError) as excinfo,
-        ):
-            delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1", logger=mock_logger)
-
-        assert excinfo.value.error_code == ErrorCode.INTERNAL_ERROR
-        mock_logger.warning.assert_called_once()
-
-    def test_a_transaction_internal_error_delegates_to_shared_classifier(self) -> None:
-        from botocore.exceptions import ClientError
-
-        order_item = {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": Decimal("2")}
-        mock_tables = self._tables(order_item)
-        mock_client = MagicMock()
-        mock_client.transact_write_items.side_effect = ClientError(
-            {"Error": {"Code": "InternalServerError", "Message": "Boom"}},
-            "TransactWriteItems",
-        )
-        with (
-            patch("src.handlers.campaign_operations.tables", mock_tables),
-            patch(
-                "src.handlers.campaign_operations._query_order_fulfillment_keys_bounded",
-                return_value=[{"pk": "ORDER#1", "sk": "FULFILLMENT#a"}],
-            ),
-            patch("src.handlers.campaign_operations.get_dynamodb_client", return_value=mock_client),
-            pytest.raises(AppError) as excinfo,
-        ):
-            delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1")
-
-        assert excinfo.value.error_code == ErrorCode.INTERNAL_ERROR
 
     def test_bounded_query_paginates_across_pages(self) -> None:
         mock_tables = self._tables(None)
@@ -1152,25 +1141,25 @@ class TestDeleteOrderAndFulfillments:
         assert _order_fulfillment_version({}) == 0
 
 
-class TestDeleteConditionMatchesTheFulfillmentWriteOwner:
-    @staticmethod
-    def _wire_to_python(values: Dict[str, Any]) -> Dict[str, int]:
-        return {name: int(value["N"]) for name, value in values.items()}
+class TestDeleteConditionUsesFulfillmentWriteOwner:
+    def test_pinned_delete_uses_shared_fulfillment_version_condition_with_native_values(self) -> None:
+        mock_tables = MagicMock()
+        mock_tables.orders.name = "orders-tbl"
+        with (
+            patch("src.handlers.campaign_operations.tables", mock_tables),
+            patch(
+                "src.handlers.campaign_operations.order_fulfillment_models.fulfillment_version_condition",
+                wraps=fulfillment_version_condition,
+            ) as mock_condition,
+        ):
+            _delete_order_pinned("CAMPAIGN#c1", "ORDER#1", 0, MagicMock())
 
-    def test_every_version_spells_the_same_guard(self) -> None:
-        for version in (0, 1, 2, 99):
-            owner = fulfillment_version_condition(version)
-            cascade = _fulfillment_version_delete_condition(version)
-
-            assert cascade["ConditionExpression"] == owner["ConditionExpression"], f"version {version}"
-            assert cascade["ExpressionAttributeNames"] == owner["ExpressionAttributeNames"], f"version {version}"
-            assert self._wire_to_python(owner["ExpressionAttributeValues"]) == cascade["ExpressionAttributeValues"], (
-                f"version {version}"
-            )
-
-    def test_the_guard_still_requires_the_row_itself(self) -> None:
-        for version in (0, 3):
-            assert "attribute_exists(#orderId)" in _fulfillment_version_delete_condition(version)["ConditionExpression"]
+        mock_condition.assert_called_once_with(0)
+        expected = fulfillment_version_condition(0)
+        call_kwargs = mock_tables.orders.delete_item.call_args.kwargs
+        assert call_kwargs["ConditionExpression"] == expected["ConditionExpression"]
+        assert call_kwargs["ExpressionAttributeNames"] == expected["ExpressionAttributeNames"]
+        assert call_kwargs["ExpressionAttributeValues"] == {":expectedFulfillmentVersion": Decimal("0")}
 
 
 class TestBatchDeleteKeys:
@@ -1266,8 +1255,8 @@ class TestBatchDeleteKeys:
 class TestDeleteOrdersForCampaign:
     def test_each_order_is_swept_then_deleted_pinned_and_the_set_is_verified(self) -> None:
         orders = [
-            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1"},
-            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#2"},
+            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": 1},
+            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#2", "fulfillmentVersion": 2},
         ]
         mock_logger = MagicMock()
         with (
@@ -1285,15 +1274,15 @@ class TestDeleteOrdersForCampaign:
             ("CAMPAIGN#c1", "ORDER#1"),
             ("CAMPAIGN#c1", "ORDER#2"),
         ]
-        for call in mock_delete.call_args_list:
-            assert call.kwargs == {"logger": mock_logger}
+        for order, call in zip(orders, mock_delete.call_args_list, strict=True):
+            assert call.kwargs == {"order": order, "logger": mock_logger}
         mock_verify.assert_called_once_with(orders)
         mock_logger.info.assert_called_once()
 
     def test_an_order_another_path_already_removed_is_not_counted_as_deleted(self) -> None:
         orders = [
-            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1"},
-            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#2"},
+            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": 1},
+            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#2", "fulfillmentVersion": 1},
         ]
         with (
             patch("src.handlers.campaign_operations._query_order_keys_for_campaign", return_value=orders),
@@ -1306,8 +1295,8 @@ class TestDeleteOrdersForCampaign:
 
     def test_a_pinned_delete_that_fails_stops_the_campaign_delete(self) -> None:
         orders = [
-            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1"},
-            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#2"},
+            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": 1},
+            {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#2", "fulfillmentVersion": 1},
         ]
         with (
             patch("src.handlers.campaign_operations._query_order_keys_for_campaign", return_value=orders),
@@ -1335,6 +1324,125 @@ class TestDeleteOrdersForCampaign:
             assert delete_orders_for_campaign("CAMPAIGN#empty") == 0
 
         mock_delete.assert_not_called()
+
+    def test_delete_order_rows_empty_returns_zero(self) -> None:
+        from src.handlers.campaign_operations import delete_order_rows
+
+        assert delete_order_rows([]) == (0, 0)
+
+    def test_500_unfulfilled_non_unit_orders_batch_delete_without_get_item_or_fulfillment_queries(
+        self,
+        orders_table: Any,
+        campaigns_table: Any,
+        profiles_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        campaign_id = "CAMPAIGN#bulk-500"
+        profile_id = "PROFILE#bulk-500"
+        profiles_table.put_item(
+            Item={"ownerAccountId": "ACCOUNT#owner-bulk", "profileId": profile_id, "sellerName": "Scout"}
+        )
+        campaigns_table.put_item(
+            Item={"profileId": profile_id, "campaignId": campaign_id, "campaignName": "Fall", "campaignYear": 2026}
+        )
+        with orders_table.batch_writer() as writer:
+            for i in range(500):
+                writer.put_item(
+                    Item={
+                        "campaignId": campaign_id,
+                        "orderId": f"ORDER#{i:04d}",
+                        "customerName": f"Customer {i}",
+                        "totalAmount": Decimal("10.0"),
+                    }
+                )
+
+        import botocore.client
+
+        original_make_api_call = botocore.client.BaseClient._make_api_call
+        ops: List[tuple[str, str]] = []
+
+        def record_api_call(client_self: Any, operation_name: str, params: Any) -> Any:
+            if client_self.meta.service_model.service_name == "dynamodb" and isinstance(params, dict):
+                if isinstance(params.get("TableName"), str):
+                    ops.append((operation_name, params["TableName"]))
+                if isinstance(params.get("RequestItems"), dict):
+                    for tbl in params["RequestItems"]:
+                        ops.append((operation_name, tbl))
+            return original_make_api_call(client_self, operation_name, params)
+
+        with (
+            patch.object(botocore.client.BaseClient, "_make_api_call", record_api_call),
+            patch("src.handlers.campaign_operations._assert_no_commitments_or_credit") as mock_commitments,
+            patch("src.handlers.campaign_operations._assert_no_custody_or_totals") as mock_custody,
+        ):
+            result = delete_campaign_orders(
+                {"arguments": {"campaignId": campaign_id}, "identity": {"sub": "owner-bulk"}},
+                lambda_context,
+            )
+
+        assert result["deletedCount"] == 500 and result["claimToken"]
+        assert ops.count(("BatchWriteItem", orders_table.name)) == 20
+        assert ("GetItem", orders_table.name) not in ops
+        assert ("DeleteItem", orders_table.name) not in ops
+        assert ("Query", order_fulfillments_table.name) not in ops
+        assert mock_commitments.call_count == 1
+        assert mock_custody.call_count == 1
+        assert orders_table.scan()["Items"] == []
+
+    def test_mixed_orders_batch_delete_unfulfilled_and_reuse_queried_rows_for_pinned(
+        self,
+        orders_table: Any,
+        campaigns_table: Any,
+        profiles_table: Any,
+        order_fulfillments_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        campaign_id = "CAMPAIGN#mixed"
+        profile_id = "PROFILE#mixed"
+        profiles_table.put_item(
+            Item={"ownerAccountId": "ACCOUNT#owner-mixed", "profileId": profile_id, "sellerName": "Scout"}
+        )
+        campaigns_table.put_item(
+            Item={"profileId": profile_id, "campaignId": campaign_id, "campaignName": "Fall", "campaignYear": 2026}
+        )
+        orders_table.put_item(
+            Item={"campaignId": campaign_id, "orderId": "ORDER#plain", "customerName": "Plain", "totalAmount": 5}
+        )
+        orders_table.put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#fulfilled",
+                "customerName": "Fulfilled",
+                "totalAmount": 10,
+                "fulfillmentVersion": 1,
+            }
+        )
+        order_fulfillments_table.put_item(
+            Item={
+                "pk": "ORDER#fulfilled",
+                "sk": "FULFILLMENT#2026-10-02T00:00:00+00:00#ful-1",
+                "entityType": "OrderFulfillment",
+                "orderId": "ORDER#fulfilled",
+                "campaignId": campaign_id,
+                "fulfillmentId": "ful-1",
+                "quantity": 1,
+                "createdAt": "2026-10-02T00:00:00+00:00",
+            }
+        )
+
+        with patch.object(orders_table, "get_item", wraps=orders_table.get_item) as mock_get_order:
+            result = delete_campaign_orders(
+                {"arguments": {"campaignId": campaign_id}, "identity": {"sub": "owner-mixed"}},
+                lambda_context,
+            )
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == "CONFLICT"
+        mock_get_order.assert_not_called()
+        assert len(orders_table.scan()["Items"]) == 2
+        assert len(order_fulfillments_table.scan()["Items"]) == 1
 
 
 class TestFulfillmentKeysForOrders:
@@ -1590,7 +1698,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
         assert (
             orders_table.get_item(Key={"campaignId": self._CAMPAIGN_ID, "orderId": "ORDER#preflight-1"}).get("Item")
             is None
@@ -1721,7 +1829,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
         ):
             result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
 
     def test_commitment_projection_refuses_delete(
         self,
@@ -1898,7 +2006,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
         assert (
             unit_campaigns_table.get_item(
                 Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)
@@ -1949,7 +2057,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
             result = delete_campaign_orders(self._event(campaign_a, self._OWNER_SUB), lambda_context)
 
-            assert result == {"deletedCount": 1}
+            assert result["deletedCount"] == 1 and result["claimToken"]
             surviving = unit_campaigns_table.get_item(
                 Key=unit_campaign_models.membership_key(unit_campaign_id, self._PROFILE_ID)
             ).get("Item")
@@ -2008,6 +2116,11 @@ class TestDeleteCampaignOrdersUnitPreflight:
         """Finding 3: Unit-fulfilled Order (OrderFulfillment with unitCampaignId) blocks delete."""
         self._seed_campaign(profiles_table, campaigns_table, orders_table)
         self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+        orders_table.update_item(
+            Key={"campaignId": self._CAMPAIGN_ID, "orderId": "ORDER#preflight-1"},
+            UpdateExpression="SET fulfillmentVersion = :v",
+            ExpressionAttributeValues={":v": 1},
+        )
         order_fulfillments_table.put_item(
             Item={
                 "pk": "ORDER#preflight-1",
@@ -2048,12 +2161,12 @@ class TestDeleteCampaignOrdersUnitPreflight:
         )
 
         result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
 
         claimed = campaigns_table.get_item(Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID}).get(
             "Item"
         )
-        assert claimed is not None and claimed["deletionPending"] is True
+        assert claimed is not None and isinstance(claimed["deletionPending"], str) and claimed["deletionPending"]
 
         # A concurrent joinUnitCampaign running after preflight fails campaign_latest_link_action.
         _, link_action = unit_campaign_models.campaign_latest_link_action(
@@ -2164,7 +2277,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
 
     def test_other_campaign_custody_does_not_block_delete(
         self,
@@ -2191,7 +2304,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
 
     def test_oversized_inert_membership_cleanup_refuses_with_operation_too_large(
         self,
@@ -2234,11 +2347,11 @@ class TestDeleteCampaignOrdersUnitPreflight:
 
         assert first["__isError"] is True
         assert first["errorCode"] == ErrorCode.RESOURCE_BUSY
-        # Claim is recorded, yet inert membership + guard remain durable for the retry.
+        # The failed attempt releases its claim so the retry can re-claim; inert membership + guard remain durable.
         claimed = campaigns_table.get_item(Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID}).get(
             "Item"
         )
-        assert claimed is not None and claimed["deletionPending"] is True
+        assert claimed is not None and "deletionPending" not in claimed
         assert (
             unit_campaigns_table.get_item(
                 Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)
@@ -2250,7 +2363,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
         )
 
         second = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
-        assert second == {"deletedCount": 1}
+        assert second["deletedCount"] == 1 and second["claimToken"]
         assert (
             unit_campaigns_table.get_item(
                 Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)
@@ -2321,7 +2434,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
         ):
             result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
 
-        assert result == {"deletedCount": 1}
+        assert result["deletedCount"] == 1 and result["claimToken"]
 
     def test_unit_order_created_during_order_sweep_refuses_phase3_cleanup(
         self,

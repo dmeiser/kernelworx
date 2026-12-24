@@ -13,6 +13,7 @@ import {
   remainingQuantity,
   filterRows,
   formatCell,
+  formatReportScope,
   qtyTotal,
   rowSheetCells,
   rowTextCells,
@@ -263,5 +264,23 @@ describe('the shared quantity arithmetic (third verdict)', () => {
     expect(isQuantityRowOpen(0, 2)).toBe(true);
     expect(isQuantityRowOpen(0, 0)).toBe(false);
     expect(isQuantityRowOpen(4, 0)).toBe(true);
+  });
+});
+
+describe('formatReportScope', () => {
+  it('joins present scope fields in canonical order and returns empty when none are set', () => {
+    const base = {
+      report: 'inventory',
+      filters: [],
+      generatedAt: '2026-03-04T15:00:00.000Z',
+      sourceVersions: {},
+    };
+    expect(formatReportScope({ ...base, scope: {} })).toBe('');
+    expect(
+      formatReportScope({
+        ...base,
+        scope: { unitId: 'u-1', unitCampaignId: 'uc-1', profileId: 'p-1', showAndSellId: 'ss-1' },
+      }),
+    ).toBe('Unit u-1 · Unit Campaign uc-1 · Profile p-1 · Show & Sell ss-1');
   });
 });

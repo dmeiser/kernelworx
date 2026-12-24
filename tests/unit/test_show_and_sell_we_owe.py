@@ -8,15 +8,15 @@ import pytest
 from src.handlers.inventory_operations import (
     RECORD_RECEIPT_FIELD,
 )
+from src.handlers.show_and_sell_common import sale_sections
 from src.handlers.show_and_sell_operations import (
     CREATE_SALE_FIELD,
     FULFILL_WE_OWE_FIELD,
     SET_WE_OWE_RESERVATION_FIELD,
     WE_OWE_OBLIGATION_FIELD,
     WE_OWE_OBLIGATIONS_FIELD,
-    _sale_sections,
-    _stage_reservation_writes,
 )
+from src.handlers.show_and_sell_we_owe import _stage_reservation_writes
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
@@ -506,7 +506,7 @@ def test_a_no_op_reservation_loses_the_whole_transaction_when_the_obligation_mov
     now_iso = utc_now_iso()
 
     target = sm.we_owe_reservation_targets(row, 1, unassigned_qty=2)
-    sections = _sale_sections(CAMPAIGN, [PRODUCT])
+    sections = sale_sections(CAMPAIGN, [PRODUCT])
     runner = IdempotentMutationRunner()
     real_keys = marker_keys(
         table_key="show_and_sells",

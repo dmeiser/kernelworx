@@ -396,11 +396,21 @@ describe('resolveOrderEntryTestIds', () => {
 
 describe('validateOrderForm', () => {
   test('rejects a line whose quantity is below its fulfilledQuantity floor', () => {
-    // Only the below-floor line — no other valid line to carry the form.
     const lineItems = [{ productId: 'PROD~A', quantity: 1, fulfilledQuantity: 2 }];
     const result = validateOrderForm('Jane Smith', lineItems);
     expect(result.isValid).toBe(false);
-    expect(result.error).toContain('At least one product');
+    expect(result.error).toContain('at least 2');
+    expect(result.validLineItems).toHaveLength(0);
+  });
+
+  test('rejects the whole form when one line is below its fulfilledQuantity floor alongside a valid line', () => {
+    const lineItems = [
+      { productId: 'PROD~A', quantity: 1, fulfilledQuantity: 2 },
+      { productId: 'PROD~B', quantity: 3 },
+    ];
+    const result = validateOrderForm('Jane Smith', lineItems);
+    expect(result.isValid).toBe(false);
+    expect(result.error).toContain('at least 2');
     expect(result.validLineItems).toHaveLength(0);
   });
 
@@ -414,10 +424,33 @@ describe('validateOrderForm', () => {
     expect(result.validLineItems).toHaveLength(2);
   });
 
-  test('rejects a quantity above the mutation ceiling (1,000,000)', () => {
+  test('rejects a quantity above the mutation ceiling (1,000,000) with an actionable range message', () => {
     const lineItems = [{ productId: 'PROD~A', quantity: 1_500_000 }];
     const result = validateOrderForm('Jane Smith', lineItems);
     expect(result.isValid).toBe(false);
+    expect(result.error).toContain('1,000,000');
+    expect(result.validLineItems).toHaveLength(0);
+  });
+
+  test('rejects the whole form when one line exceeds the ceiling alongside a valid line', () => {
+    const lineItems = [
+      { productId: 'PROD~A', quantity: 1_000_001 },
+      { productId: 'PROD~B', quantity: 2 },
+    ];
+    const result = validateOrderForm('Jane Smith', lineItems);
+    expect(result.isValid).toBe(false);
+    expect(result.error).toContain('1,000,000');
+    expect(result.validLineItems).toHaveLength(0);
+  });
+
+  test('rejects a negative quantity alongside a valid line', () => {
+    const lineItems = [
+      { productId: 'PROD~A', quantity: -3 },
+      { productId: 'PROD~B', quantity: 2 },
+    ];
+    const result = validateOrderForm('Jane Smith', lineItems);
+    expect(result.isValid).toBe(false);
+    expect(result.error).toContain('between 1 and 1,000,000');
     expect(result.validLineItems).toHaveLength(0);
   });
 

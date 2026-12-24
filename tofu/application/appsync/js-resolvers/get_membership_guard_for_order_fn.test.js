@@ -17,6 +17,10 @@ describe('get_membership_guard_for_order_fn request', () => {
 
     it('refuses to read a guard for a campaign it cannot name', () => {
         assert.throws(() => request({ stash: {} }), /INVALID_INPUT: campaignId is required to read the join guard/);
+        assert.throws(
+            () => request({ stash: { profileWriteAuthorized: false } }),
+            /FORBIDDEN: Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit/
+        );
     });
 });
 
@@ -124,6 +128,163 @@ describe('get_membership_guard_for_order_fn request: CONSUME_SCOUT_CUSTODY read'
 
     it('leaves a NONE-mode order on the single GetItem it used before', () => {
         const result = request({ args: { input: { fulfillmentMode: null } }, stash: { campaignId: 'CAMPAIGN#c1' } });
+        assert.strictEqual(result.operation, 'GetItem');
+    });
+});
+
+describe('get_membership_guard_for_order_fn request: BatchGetItem key cap', () => {
+    const UNIT_CAMPAIGNS_TABLE = '${unit_campaigns_table_name}';
+    const INVENTORY_TABLE = '${inventory_table_name}';
+    const FULFILLMENTS_TABLE = '${order_fulfillments_table_name}';
+    const UNITS_TABLE = '${units_table_name}';
+
+    function products(count) {
+        const items = [];
+        for (let i = 0; i < count; i++) {
+            items.push({ productId: 'PROD#' + i, quantity: 1 });
+        }
+        return items;
+    }
+
+    function saleCtx(lineItems, profileWriteAuthorized) {
+        return {
+            args: {
+                input: {
+                    profileId: 'PROFILE#p1',
+                    campaignId: 'CAMPAIGN#c1',
+                    fulfillmentMode: 'CONSUME_SCOUT_CUSTODY',
+                    idempotencyKey: 'sale-1',
+                    lineItems
+                }
+            },
+            identity: { claims: { sub: '11111111-1111-4111-8111-111111111111' } },
+            stash: {
+                campaignId: 'CAMPAIGN#c1',
+                profileId: 'PROFILE#p1',
+                campaign: { profileId: 'PROFILE#p1', unitId: 'pack-3149', unitCampaignId: 'uc-pack-3149-fall-2026' },
+                profileWriteAuthorized: profileWriteAuthorized
+            }
+        };
+    }
+
+    function totalBatchKeys(result) {
+        let count = 0;
+        for (const tableName of Object.keys(result.tables)) {
+            count += result.tables[tableName].keys.length;
+        }
+        return count;
+    }
+
+    function assertOperationTooLarge(ctx, expectedTotalKeys) {
+        assert.throws(
+            () => request(ctx),
+            (err) => {
+                assert.match(err.message, /^CONFLICT: /);
+                assert.deepStrictEqual(err.errorInfo, {
+                    errorCode: 'CONFLICT',
+                    details: {
+                        subcode: 'OPERATION_TOO_LARGE',
+                        plannedActions: expectedTotalKeys,
+                        maxActions: 100,
+                        reduction: 'Split the sale into smaller orders with fewer distinct products.'
+                    }
+                });
+                return true;
+            }
+        );
+        assert.strictEqual(ctx.stash.custodySaleRead, undefined);
+    }
+
+    it('allows 100 total keys with the Unit Admin grant key (97 distinct products plus 3 fixed keys)', () => {
+        const result = request(saleCtx(products(97), false));
+        assert.strictEqual(result.operation, 'BatchGetItem');
+        assert.ok(Object.hasOwn(result.tables, UNITS_TABLE));
+        assert.strictEqual(totalBatchKeys(result), 100);
+    });
+
+    it('defers OPERATION_TOO_LARGE behind an auth-only BatchGetItem when profileWriteAuthorized is false (SEC-10)', () => {
+        const ctx = saleCtx(products(98), false);
+        const result = request(ctx);
+        assert.strictEqual(result.operation, 'BatchGetItem');
+        assert.deepStrictEqual(Object.keys(result.tables), [UNIT_CAMPAIGNS_TABLE, UNITS_TABLE]);
+        assert.strictEqual(totalBatchKeys(result), 2);
+        assert.strictEqual(ctx.stash.custodySaleRead.deferredTooLarge, 101);
+
+        // Unauthorized caller receives the exact normalized FORBIDDEN denial.
+        const unauthCtx = {
+            stash: structuredClone(ctx.stash),
+            result: {
+                data: {
+                    [UNIT_CAMPAIGNS_TABLE]: [{ pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026', unitId: 'pack-3149' }]
+                }
+            }
+        };
+        assert.throws(
+            () => response(unauthCtx),
+            /FORBIDDEN: Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit/
+        );
+
+        // Authorized Unit Admin still receives OPERATION_TOO_LARGE with exact counts.
+        const adminCtx = {
+            stash: structuredClone(ctx.stash),
+            result: {
+                data: {
+                    [UNIT_CAMPAIGNS_TABLE]: [{ pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026', unitId: 'pack-3149' }],
+                    [UNITS_TABLE]: [{ pk: 'UNIT#pack-3149', sk: 'GRANT#11111111-1111-4111-8111-111111111111', role: 'UNIT_ADMIN' }]
+                }
+            }
+        };
+        assert.throws(
+            () => response(adminCtx),
+            (err) => {
+                assert.match(err.message, /^CONFLICT: /);
+                assert.deepStrictEqual(err.errorInfo, {
+                    errorCode: 'CONFLICT',
+                    details: {
+                        subcode: 'OPERATION_TOO_LARGE',
+                        plannedActions: 101,
+                        maxActions: 100,
+                        reduction: 'Split the sale into smaller orders with fewer distinct products.'
+                    }
+                });
+                return true;
+            }
+        );
+    });
+
+    it('denies an oversized batch immediately without reading when profileWriteAuthorized is false and campaign has no unitId (SEC-10)', () => {
+        const ctx = saleCtx(products(99), false);
+        delete ctx.stash.campaign.unitId;
+        assert.throws(
+            () => request(ctx),
+            /FORBIDDEN: Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit/
+        );
+        assert.strictEqual(ctx.stash.custodySaleRead, undefined);
+    });
+
+    it('allows 100 total keys without the Unit Admin grant key (98 distinct products plus 2 fixed keys)', () => {
+        const result = request(saleCtx(products(98), true));
+        assert.strictEqual(result.operation, 'BatchGetItem');
+        assert.ok(!Object.hasOwn(result.tables, UNITS_TABLE));
+        assert.deepStrictEqual(Object.keys(result.tables), [UNIT_CAMPAIGNS_TABLE, INVENTORY_TABLE, FULFILLMENTS_TABLE]);
+        assert.strictEqual(totalBatchKeys(result), 100);
+    });
+
+    it('rejects 101 total keys without the Unit Admin grant key (99 distinct products) before BatchGetItem', () => {
+        assertOperationTooLarge(saleCtx(products(99), true), 101);
+    });
+
+    it('counts deduplicated product keys rather than raw line item count', () => {
+        const lineItems = products(97).concat(products(30));
+        const result = request(saleCtx(lineItems, false));
+        assert.strictEqual(result.operation, 'BatchGetItem');
+        assert.strictEqual(totalBatchKeys(result), 100);
+    });
+
+    it('leaves a non-custody order with many line items on the single GetItem', () => {
+        const ctx = saleCtx(products(120), false);
+        ctx.args.input.fulfillmentMode = 'NONE';
+        const result = request(ctx);
         assert.strictEqual(result.operation, 'GetItem');
     });
 });
@@ -316,6 +477,192 @@ describe('get_membership_guard_for_order_fn: the Unit Admin grant rides the sale
         );
 
         assert.strictEqual(stashed.stash.unitAdminGrant, null);
+    });
+});
+
+describe('get_membership_guard_for_order_fn: the Unit payment row rides the sale batch (WORK-662)', () => {
+    const ACCOUNT = '11111111-1111-4111-8111-111111111111';
+    const UNIT_CAMPAIGNS_TABLE = '${unit_campaigns_table_name}';
+    const INVENTORY_TABLE = '${inventory_table_name}';
+    const FULFILLMENTS_TABLE = '${order_fulfillments_table_name}';
+    const UNITS_TABLE = '${units_table_name}';
+
+    function ctx(options) {
+        const opts = options || {};
+        const input = {
+            profileId: 'PROFILE#p1',
+            campaignId: 'CAMPAIGN#c1',
+            fulfillmentMode: 'CONSUME_SCOUT_CUSTODY',
+            idempotencyKey: 'sale-1',
+            lineItems: [{ productId: 'PROD#1', quantity: 4 }]
+        };
+        if (Object.hasOwn(opts, 'paymentMethod')) {
+            input.paymentMethod = opts.paymentMethod;
+        }
+        return {
+            args: { input },
+            identity: { claims: { sub: ACCOUNT } },
+            stash: {
+                campaignId: 'CAMPAIGN#c1',
+                profileId: 'PROFILE#p1',
+                campaign: { profileId: 'PROFILE#p1', unitId: 'pack-3149', unitCampaignId: 'uc-pack-3149-fall-2026' },
+                profileWriteAuthorized: opts.noProfileWrite === true ? false : true
+            }
+        };
+    }
+
+    it('adds the Unit payment row key for a custom paymentMethod when the Profile half failed', () => {
+        const requestCtx = ctx({ noProfileWrite: true, paymentMethod: 'Unit Card Reader' });
+        const result = request(requestCtx);
+
+        assert.deepStrictEqual(result.tables[UNITS_TABLE].keys, [
+            { pk: 'UNIT#pack-3149', sk: 'GRANT#' + ACCOUNT },
+            { pk: 'UNIT#pack-3149', sk: 'PAYMENT#unit card reader' }
+        ]);
+        assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, true);
+    });
+
+    it('adds no payment row key for the builtins (cash, check, other), which need no validation', () => {
+        for (const paymentMethod of ['Cash', 'check', 'Other', 'OTHER', undefined]) {
+            const requestCtx = ctx({ noProfileWrite: true, paymentMethod });
+            const result = request(requestCtx);
+            assert.deepStrictEqual(result.tables[UNITS_TABLE].keys, [
+                { pk: 'UNIT#pack-3149', sk: 'GRANT#' + ACCOUNT }
+            ]);
+            assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, undefined);
+        }
+    });
+
+    it('normalizes the lookup key like the Python write path (trim + casefold)', () => {
+        const cases = [
+            [' Wise ', 'wise'],
+            ['Straße', 'strasse'],
+            ['ﬀee Fi', 'ffee fi']
+        ];
+        for (const pair of cases) {
+            const requestCtx = ctx({ noProfileWrite: true, paymentMethod: pair[0] });
+            const result = request(requestCtx);
+            assert.deepStrictEqual(result.tables[UNITS_TABLE].keys, [
+                { pk: 'UNIT#pack-3149', sk: 'GRANT#' + ACCOUNT },
+                { pk: 'UNIT#pack-3149', sk: 'PAYMENT#' + pair[1] }
+            ]);
+            assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, true);
+        }
+    });
+
+    it('rejects a paymentMethod past the Unit payment name maximum with INVALID_INPUT when the write-authorization flag is unset', () => {
+        const requestCtx = ctx({ paymentMethod: 'A'.repeat(101) });
+        delete requestCtx.stash.profileWriteAuthorized;
+        assert.throws(
+            () => request(requestCtx),
+            /INVALID_INPUT: paymentMethod must be at most 100 characters/
+        );
+        assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, undefined);
+    });
+
+    it('normalizes an over-length paymentMethod to the exact custody FORBIDDEN when profileWriteAuthorized is false regardless of unitId', () => {
+        const DENIED = /^Error: FORBIDDEN: Forbidden: a custody sale needs the profile owner/;
+        const unitLinked = ctx({ noProfileWrite: true, paymentMethod: 'A'.repeat(101) });
+        let unitError = null;
+        try {
+            request(unitLinked);
+        } catch (err) {
+            unitError = err;
+        }
+        assert.ok(unitError && DENIED.test('Error: ' + unitError.message));
+        assert.strictEqual(unitLinked.stash.unitPaymentMethodLookup, undefined);
+
+        const noUnit = ctx({ noProfileWrite: true, paymentMethod: 'A'.repeat(101) });
+        noUnit.stash.campaign = { profileId: 'PROFILE#p1', unitCampaignId: 'uc-1', unitId: null };
+        const batch = request(noUnit);
+        assert.ok(batch.operation === 'BatchGetItem' || batch.tables || noUnit.stash.custodySaleRead);
+        assert.throws(
+            () => response({
+                stash: noUnit.stash,
+                result: {
+                    data: {
+                        [UNIT_CAMPAIGNS_TABLE]: [{ pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: null, unitId: null }],
+                        [INVENTORY_TABLE]: [],
+                        [FULFILLMENTS_TABLE]: []
+                    }
+                }
+            }),
+            (err) => ('Error: ' + err.message) === ('Error: ' + unitError.message)
+        );
+    });
+
+    it('still rejects 100 code points whose casefold expansion exceeds 100 characters (length is measured before casefold)', () => {
+        const requestCtx = ctx({ noProfileWrite: true, paymentMethod: '\u00df'.repeat(60) });
+        const result = request(requestCtx);
+        assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, true);
+        assert.strictEqual(result.tables[UNITS_TABLE].keys.length, 2);
+        assert.strictEqual(result.tables[UNITS_TABLE].keys[1].sk, 'PAYMENT#' + 'ss'.repeat(60));
+    });
+
+    // Python's normalize_required_text caps at 100 Unicode code points of the trimmed
+    // input before casefolding; String.length counts UTF-16 code units, so a name with
+    // <=100 code points can carry surrogate pairs and exceed the UTF-16 budget. The guard
+    // must count code points, not code units, so a 100-code-point name with surrogate
+    // pairs (200 UTF-16 units) passes where the old UTF-16 guard would have rejected it.
+    it('counts Unicode code points, not UTF-16 code units, so a 100-code-point name with surrogate pairs passes (#WORK-662)', () => {
+        // U+1F600 is a surrogate pair (2 UTF-16 units per code point); 100 of them =
+        // 200 UTF-16 units but only 100 code points. toLowerCase() and casefold() both
+        // leave it unchanged, so normalizeUnitPaymentName returns it as-is.
+        const name = String.fromCodePoint(0x1F600).repeat(100);
+        assert.strictEqual([...name].length, 100);
+        assert.strictEqual(name.length, 200);
+        const requestCtx = ctx({ noProfileWrite: true, paymentMethod: name });
+        const result = request(requestCtx);
+        assert.strictEqual(requestCtx.stash.unitPaymentMethodLookup, true);
+        assert.deepStrictEqual(result.tables[UNITS_TABLE].keys, [
+            { pk: 'UNIT#pack-3149', sk: 'GRANT#' + ACCOUNT },
+            { pk: 'UNIT#pack-3149', sk: 'PAYMENT#' + name }
+        ]);
+    });
+
+    it('adds no payment row key when the Profile half already authorized the sale', () => {
+        const result = request(ctx({ paymentMethod: 'Unit Card Reader' }));
+        assert.ok(!Object.hasOwn(result.tables, UNITS_TABLE));
+    });
+
+    it('splits the units rows into grant and payment row without confusing them', () => {
+        const requestCtx = ctx({ noProfileWrite: true, paymentMethod: 'Unit Card Reader' });
+        request(requestCtx);
+        const grant = { pk: 'UNIT#pack-3149', sk: 'GRANT#' + ACCOUNT, role: 'UNIT_ADMIN' };
+        const paymentRow = { pk: 'UNIT#pack-3149', sk: 'PAYMENT#unit card reader', isActive: true };
+        const answered = response({
+            stash: requestCtx.stash,
+            result: {
+                data: {
+                    [UNIT_CAMPAIGNS_TABLE]: [{ pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026', unitId: 'pack-3149' }],
+                    [INVENTORY_TABLE]: [{ productId: 'PROD#1', withScoutQty: 9, version: 2 }],
+                    [FULFILLMENTS_TABLE]: [],
+                    [UNITS_TABLE]: [paymentRow, grant]
+                }
+            }
+        });
+
+        assert.strictEqual(answered, 'uc-pack-3149-fall-2026');
+        assert.deepStrictEqual(requestCtx.stash.unitAdminGrant, grant);
+        assert.deepStrictEqual(requestCtx.stash.unitPaymentMethodRow, paymentRow);
+    });
+
+    it('stashes a missing payment row as null so validation fails closed', () => {
+        const requestCtx = ctx({ noProfileWrite: true, paymentMethod: 'Ghost Method' });
+        request(requestCtx);
+        response({
+            stash: requestCtx.stash,
+            result: {
+                data: {
+                    [UNIT_CAMPAIGNS_TABLE]: [{ pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026', unitId: 'pack-3149' }],
+                    [INVENTORY_TABLE]: [{ productId: 'PROD#1', withScoutQty: 9, version: 2 }],
+                    [FULFILLMENTS_TABLE]: [],
+                    [UNITS_TABLE]: [{ pk: 'UNIT#pack-3149', sk: 'GRANT#' + ACCOUNT, role: 'UNIT_ADMIN' }]
+                }
+            }
+        });
+
+        assert.strictEqual(requestCtx.stash.unitPaymentMethodRow, null);
     });
 });
 

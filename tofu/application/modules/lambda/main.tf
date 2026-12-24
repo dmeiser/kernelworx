@@ -91,19 +91,26 @@ locals {
   payload_dir = var.lambda_payload_dir != "" ? var.lambda_payload_dir : "${path.module}/../../../.build/lambda"
 
   common_env = {
-    EXPORTS_BUCKET              = var.exports_bucket_name
-    POWERTOOLS_SERVICE_NAME     = var.name_prefix
-    LOG_LEVEL                   = "INFO"
-    ACCOUNTS_TABLE_NAME         = var.table_names.accounts
-    CATALOGS_TABLE_NAME         = var.table_names.catalogs
-    PROFILES_TABLE_NAME         = var.table_names.profiles
-    CAMPAIGNS_TABLE_NAME        = var.table_names.campaigns
-    ORDERS_TABLE_NAME           = var.table_names.orders
-    SHARES_TABLE_NAME           = var.table_names.shares
-    INVITES_TABLE_NAME          = var.table_names.invites
-    SHARED_CAMPAIGNS_TABLE_NAME = var.table_names.shared_campaigns
-    ORDER_FULFILLMENTS_TABLE_NAME = var.table_names.order_fulfillments
+    EXPORTS_BUCKET                    = var.exports_bucket_name
+    POWERTOOLS_SERVICE_NAME           = var.name_prefix
+    LOG_LEVEL                         = "INFO"
+    ACCOUNTS_TABLE_NAME               = var.table_names.accounts
+    CATALOGS_TABLE_NAME               = var.table_names.catalogs
+    PROFILES_TABLE_NAME               = var.table_names.profiles
+    CAMPAIGNS_TABLE_NAME              = var.table_names.campaigns
+    ORDERS_TABLE_NAME                 = var.table_names.orders
+    SHARES_TABLE_NAME                 = var.table_names.shares
+    INVITES_TABLE_NAME                = var.table_names.invites
+    SHARED_CAMPAIGNS_TABLE_NAME       = var.table_names.shared_campaigns
+    ORDER_FULFILLMENTS_TABLE_NAME     = var.table_names.order_fulfillments
     PUBLIC_ORDER_THROTTLES_TABLE_NAME = var.table_names.public_order_throttles
+  }
+
+  unit_tables_env = {
+    UNITS_TABLE_NAME          = var.table_names.units
+    UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
+    INVENTORY_TABLE_NAME      = var.table_names.inventory
+    SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
   }
 
   functions = {
@@ -111,101 +118,57 @@ locals {
       handler     = "handlers.list_catalogs_in_use.handler"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "unit-operations" = {
       handler     = "handlers.unit_operations.handle_unit_operation"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "unit-campaign-operations" = {
       handler     = "handlers.unit_campaign_operations.handle_unit_campaign_operation"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "inventory-operations" = {
       handler     = "handlers.inventory_operations.handle_inventory_operation"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "show-and-sell-operations" = {
       handler     = "handlers.show_and_sell_operations.handle_show_and_sell_operation"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "participant-data" = {
       handler     = "handlers.participant_data.handle_participant_data"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "delete-campaign-orders" = {
       handler     = "handlers.campaign_operations.delete_campaign_orders"
       timeout     = 60
       memory_size = 512
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "delete-profile-cascade" = {
       handler     = "handlers.delete_profile_cascade.lambda_handler"
       timeout     = 60
       memory_size = 512
-      extra_env = {
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env   = local.unit_tables_env
     }
     "delete-account" = {
       handler     = "handlers.account_operations.delete_my_account"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        USER_POOL_ID              = var.user_pool_id
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env = merge(local.unit_tables_env, {
+        USER_POOL_ID = var.user_pool_id
+      })
     }
     "transfer-ownership" = {
       handler     = "handlers.transfer_profile_ownership.lambda_handler"
@@ -236,13 +199,9 @@ locals {
       handler     = "handlers.admin_operations.lambda_handler"
       timeout     = 30
       memory_size = 256
-      extra_env = {
-        USER_POOL_ID              = var.user_pool_id
-        UNITS_TABLE_NAME          = var.table_names.units
-        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
-        INVENTORY_TABLE_NAME      = var.table_names.inventory
-        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
-      }
+      extra_env = merge(local.unit_tables_env, {
+        USER_POOL_ID = var.user_pool_id
+      })
     }
     "public-orders" = {
       handler     = "handlers.public_orders_offer.handler"
@@ -402,6 +361,11 @@ output "function_arns" {
 output "function_names" {
   description = "Map of app Lambda function logical names to their function names (AppSync-invokable only; excludes Cognito trigger functions)"
   value       = { for k, v in aws_lambda_function.functions : k => v.function_name }
+}
+
+output "function_log_group_names" {
+  description = "Map of app Lambda function logical names to their CloudWatch log group names (AppSync-invokable only; excludes Cognito trigger functions)"
+  value       = { for k, v in aws_cloudwatch_log_group.functions : k => v.name }
 }
 
 output "trigger_function_arns" {

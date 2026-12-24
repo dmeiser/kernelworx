@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, Dict, List
 
 from src.handlers.unit_operations import (
@@ -498,7 +499,18 @@ def test_settings_only_update_skips_the_geography_work(units_table: Any) -> None
 
 def test_a_non_integer_expected_version_is_rejected(units_table: Any) -> None:
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
-    for bad in (True, "abc", 1.5, None, {"nested": 1}):
+    for bad in (
+        True,
+        False,
+        "abc",
+        1.5,
+        1.0,
+        Decimal("1.9"),
+        Decimal("NaN"),
+        Decimal("Infinity"),
+        None,
+        {"nested": 1},
+    ):
         payload = handle_unit_operation(
             unit_operation_event(
                 UPDATE_UNIT_FIELD,
@@ -515,6 +527,18 @@ def test_a_non_integer_expected_version_is_rejected(units_table: Any) -> None:
         assert_is_error(payload, ErrorCode.INVALID_INPUT)
     stored = [row for row in _rows(units_table) if row["sk"] == "METADATA"][0]
     assert stored["version"] == 1 and stored["city"] == "Aurora"
+
+    import pytest
+
+    from src.handlers.unit_common import read_expected_version
+    from src.utils.errors import AppError
+
+    for bad_decimal in (Decimal("1.9"), Decimal("NaN"), Decimal("Infinity")):
+        with pytest.raises(AppError) as raised:
+            read_expected_version({"version": {"expectedVersion": bad_decimal}}, "version")
+        assert raised.value.error_code == ErrorCode.INVALID_INPUT
+        assert raised.value.message == "version.expectedVersion must be an integer"
+    assert read_expected_version({"version": {"expectedVersion": Decimal("2.0")}}, "version") == 2
 
 
 def test_a_replay_answers_from_the_marker_not_from_the_rows_it_consumed(units_table: Any, monkeypatch: Any) -> None:
@@ -637,6 +661,49 @@ def test_replayed_execute_returns_committed_result(units_table: Any, monkeypatch
     assert _update(units_table, AVERY, PACK_ID, 1, city="Boulder", key="u-replay") == sentinel
     _seed_unit(units_table, "UNIT#two-admins", admins=[AVERY, "22222222-2222-4222-8222-222222222222"])
     assert (
-        _revoke(units_table, AVERY, "UNIT#two-admins", "22222222-2222-4222-8222-222222222222", expected_version=1, key="r-replay")
+        _revoke(
+            units_table,
+            AVERY,
+            "UNIT#two-admins",
+            "22222222-2222-4222-8222-222222222222",
+            expected_version=1,
+            key="r-replay",
+        )
         == sentinel
     )
+
+
+def test_revoking_a_grant_accepts_prefixed_account_id(units_table: Any) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY])
+
+    payload = _revoke(units_table, AVERY, PACK_ID, f"ACCOUNT#{CASEY}", 1, key="revoke-prefixed")
+
+    assert payload["adminCount"] == 1
+    assert payload["version"] == 2
+    rows = _rows(units_table)
+    assert (f"UNIT#{PACK_ID}", f"GRANT#{CASEY}") not in {(row["pk"], row["sk"]) for row in rows}
+    assert (f"UNIT#{PACK_ID}", f"GRANT#{AVERY}") in {(row["pk"], row["sk"]) for row in rows}
+
+
+def test_revoking_a_grant_rejects_bare_account_prefix(units_table: Any) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY])
+
+    denied = _revoke(units_table, AVERY, PACK_ID, "ACCOUNT#", 1, key="revoke-empty-prefix")
+    assert_is_error(denied, ErrorCode.INVALID_INPUT)
+
+
+def test_remember_account_delegates_to_strip_prefix(monkeypatch: Any) -> None:
+    from src.handlers import unit_operations
+
+    calls: list[str] = []
+
+    def _fake_strip(value: str | None) -> str:
+        calls.append(str(value))
+        return "bare-acct"
+
+    monkeypatch.setattr(unit_operations, "strip_prefix", _fake_strip)
+    directory: dict[str, dict[str, Any]] = {}
+    unit_operations._remember_account(directory, {"accountId": "ACCOUNT#acct-1", "givenName": "Ada"})
+
+    assert calls == ["ACCOUNT#acct-1"]
+    assert directory == {"bare-acct": {"accountId": "ACCOUNT#acct-1", "givenName": "Ada"}}

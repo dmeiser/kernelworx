@@ -149,7 +149,9 @@ export const ScoutCustodyPanel: React.FC<{ unitCampaignId: string }> = ({ unitCa
   const groups = useMemo(() => groupByScout(lines), [lines]);
   const totalWithScout = totalHeld(balances.data);
 
-  const writes = useCustodyWrites(unitCampaignId, balances.refetch, positions.refetch);
+  const refreshBalances = () => completeBalances.refresh(() => balances.refetch());
+  const refreshPositions = () => completePositions.refresh(() => positions.refetch());
+  const writes = useCustodyWrites(unitCampaignId, refreshBalances, refreshPositions);
   const [pending, setPending] = useState<PendingAction>(null);
 
   return (
@@ -236,7 +238,7 @@ const CustodyDialogs: React.FC<{
 
 const CustodyTotal: React.FC<{ total: number; groups: number }> = ({ total, groups }) => (
   <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }} data-testid="custody-total">
-    {`${total} ${total === 1 ? 'Kernel is' : 'Kernels are'} held by ${groups} ${groups === 1 ? 'Scout' : 'Scouts'} in this campaign.`}
+    {`${total} ${total === 1 ? 'unit is' : 'units are'} held by ${groups} ${groups === 1 ? 'Scout' : 'Scouts'} in this campaign.`}
   </Typography>
 );
 
@@ -269,7 +271,7 @@ const ScoutSummary: React.FC<{
               <TableCell>Scout</TableCell>
               <TableCell>Scout Campaign</TableCell>
               <TableCell>Products held</TableCell>
-              <TableCell align="right">Kernels held</TableCell>
+              <TableCell align="right">Units held</TableCell>
               <TableCell align="right">Return</TableCell>
             </TableRow>
           </TableHead>
@@ -318,7 +320,7 @@ const CustodyLines: React.FC<{
   <Card variant="outlined">
     <CardContent>
       <Typography variant="h6" gutterBottom>
-        Custody by product
+        Stock with Scouts by product
       </Typography>
       <Box sx={{ overflowX: 'auto' }}>
         <Table size="small">
@@ -339,7 +341,7 @@ const CustodyLines: React.FC<{
         </Table>
       </Box>
       <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }} data-testid="custody-line-count">
-        {`${lines.length} ${lines.length === 1 ? 'custody line' : 'custody lines'} shown`}
+        {`${lines.length} ${lines.length === 1 ? 'product line' : 'product lines'} shown`}
       </Typography>
     </CardContent>
   </Card>
@@ -516,7 +518,7 @@ const IssueDialog: React.FC<{
           onChange={(event) => setState({ ...state, productId: event.target.value, fieldError: null })}
           helperText={
             state.productId && unassigned.has(state.productId)
-              ? `${unassigned.get(state.productId)} unassigned Kernels of this product.`
+              ? `${unassigned.get(state.productId)} unassigned ${unassigned.get(state.productId) === 1 ? 'unit' : 'units'} of this product.`
               : 'Only unassigned Kernel stock can be issued.'
           }
           data-testid="custody-product"

@@ -490,6 +490,48 @@ def test_the_finalization_floor_is_the_documented_three_baseline_plus_four_per_p
     assert am.minimum_finalization_action_count(22) == 92
 
 
+def test_finalization_floor_excludes_pre_written_snapshots_and_counts_competing_reductions() -> None:
+    assert am.minimum_finalization_action_count(16, sale_count=100, confirmed_work_rows=20) == 68
+    assert am.minimum_finalization_action_count(10, later_reduction_count=2, competing_event_count=3) == 51
+    assert am.minimum_finalization_action_count(20, later_reduction_count=2, competing_event_count=2) == 90
+    am.require_finalization_feasible(20, 90, later_reduction_count=2, competing_event_count=2)
+
+    with pytest.raises(AppError) as refused:
+        am.require_finalization_feasible(20, 90, later_reduction_count=2, competing_event_count=3)
+    assert refused.value.error_code == ErrorCode.CONFLICT
+    assert refused.value.details is not None
+    assert refused.value.details["subcode"] == ErrorCode.OPERATION_TOO_LARGE
+    assert refused.value.details["plannedActions"] == 91
+    assert refused.value.details["laterReductionCount"] == 2
+    assert refused.value.details["competingEventCount"] == 3
+
+
+def test_re_finalization_obligation_actions_are_charged_without_charging_cash_sales() -> None:
+    assert (
+        am.minimum_finalization_action_count(
+            20,
+            participating_scouts=1,
+            sale_count=50,
+            we_owe_count=3,
+            re_approval_credit_count=1,
+            re_finalization_obligation_actions=3,
+        )
+        == 93
+    )
+    with pytest.raises(AppError) as refused:
+        am.require_finalization_feasible(
+            20,
+            90,
+            participating_scouts=1,
+            we_owe_count=3,
+            re_approval_credit_count=1,
+            re_finalization_obligation_actions=3,
+        )
+    assert refused.value.details is not None
+    assert refused.value.details["plannedActions"] == 93
+    assert refused.value.details["reFinalizationObligationActions"] == 3
+
+
 def test_an_event_that_could_no_longer_finalize_is_refused_within_the_same_budget() -> None:
     am.require_finalization_feasible(21, 90)
 

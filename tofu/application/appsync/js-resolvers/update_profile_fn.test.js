@@ -66,7 +66,7 @@ describe('update_profile_fn request', () => {
     it('rejects a unitType outside the whitelist', () => {
         assert.throws(
             () => request(makeCtx({ profileId: 'PROFILE#p1', sellerName: 'New Name', unitType: 'Den' })),
-            /INVALID_INPUT: unitType must be one of: Crew, Pack, Post, Ship, Troop/
+            /INVALID_INPUT: unitType must be one of: Club, Crew, Pack, Post, Ship, Troop/
         );
     });
 

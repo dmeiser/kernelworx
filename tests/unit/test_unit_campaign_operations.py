@@ -503,15 +503,38 @@ def test_any_signed_in_account_sees_only_the_preview_fields(seeded: Dict[str, An
     assert not {"unitId", "unitCampaignId", "catalogId", "joinCode", "version"} & set(result)
 
 
-def test_preview_names_a_unit_with_no_chosen_display_name(seeded: Dict[str, Any], units_table: Any) -> None:
-    units_table.update_item(
-        Key={"pk": f"UNIT#{PACK_3149}", "sk": "METADATA"},
-        UpdateExpression="REMOVE #displayName",
-        ExpressionAttributeNames={"#displayName": "displayName"},
-    )
+@pytest.mark.parametrize(
+    ("update_expression", "expression_values"),
+    [
+        ("REMOVE #displayName", None),
+        ("SET #displayName = :empty", {":empty": ""}),
+    ],
+)
+def test_preview_names_a_unit_with_no_chosen_display_name(
+    seeded: Dict[str, Any],
+    units_table: Any,
+    update_expression: str,
+    expression_values: Dict[str, Any] | None,
+) -> None:
+    update_kwargs: Dict[str, Any] = {
+        "Key": {"pk": f"UNIT#{PACK_3149}", "sk": "METADATA"},
+        "UpdateExpression": update_expression,
+        "ExpressionAttributeNames": {"#displayName": "displayName"},
+    }
+    if expression_values is not None:
+        update_kwargs["ExpressionAttributeValues"] = expression_values
+    units_table.update_item(**update_kwargs)
     unit = unit_models.read_unit(PACK_3149)
+    assert unit is not None
     result = _call(JOIN_PREVIEW_FIELD, "Blake", arguments={"joinCode": FALL_CODE})
-    assert result["unitDisplayName"] == f"{unit['unitType']} {unit['unitNumber']} ({unit['city']}, {unit['state']})"
+    expected = unit_models.generated_display_name(
+        str(unit["unitType"]),
+        int(unit["unitNumber"]),
+        str(unit["city"]),
+        str(unit["state"]),
+    )
+    assert result["unitDisplayName"] == expected
+    assert result["unitDisplayName"] == "Pack 3149 - Aurora, CO"
 
 
 def test_unknown_inactive_and_dangling_codes_answer_alike(seeded: Dict[str, Any], unit_campaigns_table: Any) -> None:
@@ -550,6 +573,7 @@ def test_join_context_resolves_exact_catalog_and_unit_defaults_with_custom_name(
         arguments={"joinCode": FALL_CODE, "profileId": _PROFILE_OF["Blake"]},
     )
     assert result == {
+        "unitCampaignId": str(ucm.resolve_join_code(FALL_CODE)["unitCampaignId"]),
         "catalogId": DEFAULT_CATALOG,
         "unitType": "Pack",
         "unitNumber": 3149,
@@ -1318,9 +1342,7 @@ def test_roster_enriches_and_batch_reads_guards_only_for_visible_page(
     visible_campaign_ids = [item["campaignId"] for item in page["items"]]
 
     profile_index_queries = [
-        params
-        for op, params in calls
-        if op == "Query" and params.get("IndexName") == "profileId-index"
+        params for op, params in calls if op == "Query" and params.get("IndexName") == "profileId-index"
     ]
     assert len(profile_index_queries) == 2
 
@@ -1350,13 +1372,9 @@ def test_roster_enriches_and_batch_reads_guards_only_for_visible_page(
     ]
     assert guard_get_items == []
 
-    expected_batch_campaign_ids = {
-        key["campaignId"] for key in campaign_batch_gets[0]["Keys"]
-    }
+    expected_batch_campaign_ids = {key["campaignId"] for key in campaign_batch_gets[0]["Keys"]}
     assert expected_batch_campaign_ids == set(visible_campaign_ids)
-    expected_batch_profile_ids = {
-        key["profileId"] for key in campaign_batch_gets[0]["Keys"]
-    }
+    expected_batch_profile_ids = {key["profileId"] for key in campaign_batch_gets[0]["Keys"]}
     assert expected_batch_profile_ids == set(visible_profile_ids)
     assert {item["guardVersion"] for item in page["items"]} <= {1, 3}
     assert all(item["scoutName"] for item in page["items"])
@@ -1384,3 +1402,60 @@ def test_replayed_campaign_execute_returns_committed_result(
     _set_campaign_catalog(unit_campaigns_table, CREW_529_SPRING, DEFAULT_CATALOG)
     assert _join("Blake", SPRING_CODE, _CAMPAIGN_OF["Blake"], key="uc-j-replay") == sentinel
     assert _remove("Avery", PACK_3149_FALL, _CAMPAIGN_OF["Devon"], 1, 1, key="uc-r-replay") == sentinel
+
+
+def test_join_unit_campaign_accepts_js_minted_179_char_campaign_id(
+    seeded: Dict[str, Any], campaigns_table: Any
+) -> None:
+    profile_uuid = "u" * 36
+    safe_key = "k" * 128
+    long_campaign_id = f"CAMPAIGN#IDEM-{profile_uuid}-{safe_key}"  # 179 chars
+    campaigns_table.put_item(
+        Item={
+            "profileId": _PROFILE_OF["Blake"],
+            "campaignId": long_campaign_id,
+            "campaignName": "Long Key Campaign",
+            "campaignYear": 2026,
+            "catalogId": DEFAULT_CATALOG,
+            "isActive": True,
+        }
+    )
+    result = _join("Blake", FALL_CODE, long_campaign_id, key="join-long-key")
+    assert result["campaignId"] == long_campaign_id
+    assert result["status"] == "ACTIVE"
+    guard = ucm.read_membership_guard(long_campaign_id)
+    assert guard is not None and ucm.guard_active_unit_campaign_id(guard) == PACK_3149_FALL
+
+
+def test_create_join_and_remove_accept_bare_catalog_and_campaign_ids(
+    seeded: Dict[str, Any], unit_campaigns_table: Any
+) -> None:
+    bare_catalog = DEFAULT_CATALOG.removeprefix("CATALOG#")
+    created = _call(
+        CREATE_UNIT_CAMPAIGN_FIELD, "Avery", input=_create_input(catalog_id=bare_catalog, key="uc-bare-cat")
+    )
+    assert created["catalogId"] == DEFAULT_CATALOG
+
+    bare_campaign = _CAMPAIGN_OF["Blake"].removeprefix("CAMPAIGN#")
+    joined = _join("Blake", FALL_CODE, bare_campaign, key="uc-bare-join")
+    assert joined["campaignId"] == _CAMPAIGN_OF["Blake"]
+    assert joined["status"] == "ACTIVE"
+
+    removed = _remove("Avery", PACK_3149_FALL, bare_campaign, 1, 1, key="uc-bare-remove")
+    assert removed["campaignId"] == _CAMPAIGN_OF["Blake"]
+    assert removed["status"] == "REMOVED"
+
+
+def test_scout_campaign_owner_profile_ids_uses_read_scout_campaign(monkeypatch: Any) -> None:
+    from src.handlers import unit_common
+
+    calls: List[str] = []
+
+    def _fake_read(campaign_id: str) -> Dict[str, Any] | None:
+        calls.append(campaign_id)
+        return {"campaignId": campaign_id, "profileId": "PROFILE#owner-1"} if campaign_id == "CAMPAIGN#hit" else None
+
+    monkeypatch.setattr(unit_common.unit_campaign_models, "read_scout_campaign", _fake_read)
+    assert unit_common._scout_campaign_owner_profile_ids("hit") == ["PROFILE#owner-1"]
+    assert unit_common._scout_campaign_owner_profile_ids("CAMPAIGN#miss") == []
+    assert calls == ["CAMPAIGN#hit", "CAMPAIGN#miss"]

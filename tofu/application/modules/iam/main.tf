@@ -63,7 +63,7 @@ locals {
   role_suffix         = "-${var.region_abbrev}-${var.environment}"
   dynamodb_table_arns = values(var.dynamodb_table_arns)
   dynamodb_index_arns = [for arn in values(var.dynamodb_table_arns) : "${arn}/index/*"]
-  lambda_invoke_arns = flatten([for arn in values(var.lambda_function_arns) : [arn, "${arn}:*"]])
+  lambda_invoke_arns  = flatten([for arn in values(var.lambda_function_arns) : [arn, "${arn}:*"]])
 }
 
 data "aws_iam_policy_document" "lambda_assume_role" {
@@ -100,6 +100,7 @@ data "aws_iam_policy_document" "lambda_dynamodb" {
     resources = [
       var.dynamodb_table_arns["orders"],
       var.dynamodb_table_arns["order_fulfillments"],
+      var.dynamodb_table_arns["units"],
     ]
   }
 }
@@ -248,12 +249,19 @@ data "aws_iam_policy_document" "lambda_campaign_dynamodb" {
     effect = "Allow"
     actions = [
       "dynamodb:DeleteItem",
+      "dynamodb:BatchWriteItem",
       "dynamodb:TransactWriteItems",
     ]
-    resources = [
-      var.dynamodb_table_arns["orders"],
-      var.dynamodb_table_arns["order_fulfillments"],
+    resources = [var.dynamodb_table_arns["orders"]]
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:DeleteItem",
+      "dynamodb:TransactWriteItems",
     ]
+    resources = [var.dynamodb_table_arns["order_fulfillments"]]
   }
 
   # §7.2 (FUNC-2): claim deletionPending on the Campaign row and remove any
@@ -293,7 +301,7 @@ locals {
   profile_sharing_index_arns = [for arn in local.profile_sharing_table_arns : "${arn}/index/*"]
 
   profile_sharing_batch_write_table_arns = [
-    for k in ["shares", "invites", "campaigns"] : var.dynamodb_table_arns[k]
+    for k in ["shares", "invites", "campaigns", "orders"] : var.dynamodb_table_arns[k]
   ]
 }
 
@@ -356,8 +364,48 @@ data "aws_iam_policy_document" "lambda_profile_sharing_dynamodb" {
 
   statement {
     effect    = "Allow"
+    actions   = ["dynamodb:DeleteItem"]
+    resources = [var.dynamodb_table_arns["campaigns"]]
+  }
+
+  # delete-profile-cascade marks an unjoined Scout Campaign deletionPending
+  # before removing Orders/S3 reports so a concurrent Unit join cannot commit
+  # mid-cascade (ARCH-4). Scoped to campaigns only.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:UpdateItem"]
+    resources = [var.dynamodb_table_arns["campaigns"]]
+  }
+
+  statement {
+    effect    = "Allow"
     actions   = ["dynamodb:BatchWriteItem"]
     resources = local.profile_sharing_batch_write_table_arns
+  }
+
+  # delete-profile-cascade preflights Unit-domain dependencies (roster
+  # membership/join guard, commitments, custody, and credit) before deleting a
+  # Profile (ARCH-4). It reads base tables consistently, never writes them.
+  # Scan is only used on the unit_campaigns and show_and_sells base tables
+  # (consistent membership/credit reads in unit_deletion.py); the units table
+  # is never read by this Lambda and inventory is read via Query/GetItem.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:Scan"]
+    resources = [var.dynamodb_table_arns["unit_campaigns"], var.dynamodb_table_arns["show_and_sells"]]
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(
+      [for k in ["unit_campaigns", "inventory", "show_and_sells"] : var.dynamodb_table_arns[k]],
+      [for k in ["unit_campaigns", "inventory", "show_and_sells"] : "${var.dynamodb_table_arns[k]}/index/*"],
+    )
   }
 }
 
@@ -451,6 +499,17 @@ data "aws_iam_policy_document" "lambda_payment_s3" {
     ]
     resources = ["${var.exports_bucket_arn}/payment-qr-codes/*"]
   }
+
+  statement {
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [var.exports_bucket_arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["payment-qr-codes/*"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "lambda_payment_s3" {
@@ -460,7 +519,7 @@ resource "aws_iam_role_policy" "lambda_payment_s3" {
 }
 
 locals {
-  account_reporting_table_keys = ["profiles", "shares", "campaigns", "orders", "catalogs"]
+  account_reporting_table_keys = ["profiles", "shares", "campaigns", "orders", "catalogs", "units", "unit_campaigns"]
   account_reporting_table_arns = [for k in local.account_reporting_table_keys : var.dynamodb_table_arns[k]]
   account_reporting_index_arns = [for arn in local.account_reporting_table_arns : "${arn}/index/*"]
 }
@@ -945,8 +1004,8 @@ data "aws_iam_policy_document" "lambda_public_orders_ses" {
   count = var.ses_order_emails_enabled ? 1 : 0
 
   statement {
-    effect  = "Allow"
-    actions = ["ses:SendTemplatedEmail"]
+    effect    = "Allow"
+    actions   = ["ses:SendTemplatedEmail"]
     resources = concat([var.ses_order_identity_arn], var.ses_order_template_arns)
   }
 }
@@ -1009,8 +1068,8 @@ data "aws_iam_policy_document" "appsync_lambda" {
   count = length(local.lambda_invoke_arns) > 0 ? 1 : 0
 
   statement {
-    effect  = "Allow"
-    actions = ["lambda:InvokeFunction"]
+    effect    = "Allow"
+    actions   = ["lambda:InvokeFunction"]
     resources = local.lambda_invoke_arns
   }
 }
@@ -1066,7 +1125,7 @@ resource "aws_iam_role_policy" "cognito_sms" {
 }
 
 output "lambda_post_auth_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the Cognito post-auth account-bootstrap trigger (accounts table only). Added in #355 (chunk 5 of the #326 per-domain role split) when the monolithic shared role was retired; wired via lambda_domain_role_arns with key post-auth."
+  description = "ARN of the scoped Lambda execution role for the Cognito post-auth account-bootstrap trigger (accounts table only)"
   value       = aws_iam_role.lambda_post_auth_execution.arn
 }
 
@@ -1081,53 +1140,74 @@ output "lambda_admin_execution_role_name" {
 }
 
 output "lambda_account_reporting_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the account/reporting domain (list-catalogs-in-use). Chunk 4 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the account/reporting domain"
   value       = aws_iam_role.lambda_account_reporting_execution.arn
 }
 
 output "lambda_campaign_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the campaign domain (delete-campaign-orders). First entry of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the campaign domain"
   value       = aws_iam_role.lambda_campaign_execution.arn
 }
 
 output "lambda_payment_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the payment domain (request-qr-upload, confirm-qr-upload, generate-qr-code-presigned-url, delete-qr-code). Chunk 3 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the payment domain"
   value       = aws_iam_role.lambda_payment_execution.arn
 }
 
 output "lambda_profile_sharing_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the profile/sharing domain (transfer-ownership, delete-profile-cascade). Chunk 2 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the profile/sharing domain"
   value       = aws_iam_role.lambda_profile_sharing_execution.arn
 }
 
 output "lambda_unit_tenant_execution_role_arn" {
-  description = "Scoped execution role for the unit-operations Lambda (Unit tenant, Wave 2)."
+  description = "Scoped execution role for the unit-operations Lambda (Unit tenant)"
   value       = aws_iam_role.lambda_unit_tenant_execution.arn
 }
 
 output "lambda_unit_campaign_execution_role_arn" {
-  description = "Scoped execution role for the unit-campaign-operations Lambda (WORK-575)."
+  description = "Scoped execution role for the unit-campaign-operations Lambda"
   value       = aws_iam_role.lambda_unit_campaign_execution.arn
 }
 
 output "lambda_inventory_execution_role_arn" {
-  description = "Scoped execution role for the inventory-operations Lambda (WORK-575)."
+  description = "Scoped execution role for the inventory-operations Lambda"
   value       = aws_iam_role.lambda_inventory_execution.arn
 }
 
 output "lambda_show_and_sell_execution_role_arn" {
-  description = "Scoped execution role for the show-and-sell-operations Lambda (WORK-575)."
+  description = "Scoped execution role for the show-and-sell-operations Lambda"
   value       = aws_iam_role.lambda_show_and_sell_execution.arn
 }
 
 output "lambda_participant_data_execution_role_arn" {
-  description = "Scoped read-only execution role for the participant-data Lambda (WORK-575)."
+  description = "Scoped read-only execution role for the participant-data Lambda"
   value       = aws_iam_role.lambda_participant_data_execution.arn
 }
 
 output "lambda_public_orders_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the public-orders domain (public-orders). #679 public-orders offer slice; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the public-orders domain"
   value       = aws_iam_role.lambda_public_orders_execution.arn
+}
+
+output "lambda_domain_role_arns" {
+  description = "Map of Lambda function key to its scoped domain execution role ARN, wired into modules/lambda lambda_domain_role_arns"
+  value = {
+    "delete-campaign-orders"         = aws_iam_role.lambda_campaign_execution.arn
+    "transfer-ownership"             = aws_iam_role.lambda_profile_sharing_execution.arn
+    "delete-profile-cascade"         = aws_iam_role.lambda_profile_sharing_execution.arn
+    "request-qr-upload"              = aws_iam_role.lambda_payment_execution.arn
+    "confirm-qr-upload"              = aws_iam_role.lambda_payment_execution.arn
+    "generate-qr-code-presigned-url" = aws_iam_role.lambda_payment_execution.arn
+    "delete-qr-code"                 = aws_iam_role.lambda_payment_execution.arn
+    "list-catalogs-in-use"           = aws_iam_role.lambda_account_reporting_execution.arn
+    "post-auth"                      = aws_iam_role.lambda_post_auth_execution.arn
+    "public-orders"                  = aws_iam_role.lambda_public_orders_execution.arn
+    "unit-operations"                = aws_iam_role.lambda_unit_tenant_execution.arn
+    "unit-campaign-operations"       = aws_iam_role.lambda_unit_campaign_execution.arn
+    "inventory-operations"           = aws_iam_role.lambda_inventory_execution.arn
+    "show-and-sell-operations"       = aws_iam_role.lambda_show_and_sell_execution.arn
+    "participant-data"               = aws_iam_role.lambda_participant_data_execution.arn
+  }
 }
 
 output "appsync_service_role_arn" {

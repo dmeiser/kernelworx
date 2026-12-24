@@ -36,6 +36,9 @@ describe('lib/errorCodes', () => {
       expect(mapErrorCodeToMessage('RESOURCE_BUSY', 'default')).toBe(
         'This operation could not be completed right now. Please try again.',
       );
+      expect(mapErrorCodeToMessage('RATE_LIMIT_EXCEEDED', 'default')).toBe(
+        'Too many attempts. Please try again later.',
+      );
     });
 
     it('returns the default message when the code is undefined or unknown', () => {

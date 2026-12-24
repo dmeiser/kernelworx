@@ -206,6 +206,21 @@ def test_unit_price_cents_rounds_half_up_through_decimal_str() -> None:
     assert sm.unit_price_cents(Decimal("0.1")) == 10
 
 
+def test_dollars_to_cents_handles_empty_rounding_and_uncapped_amounts() -> None:
+    assert sm.dollars_to_cents(None) == 0
+    assert sm.dollars_to_cents("") == 0
+    assert sm.dollars_to_cents(0) == 0
+    assert sm.dollars_to_cents(5.005) == 501
+    assert sm.dollars_to_cents(Decimal("19.99")) == 1999
+    assert sm.dollars_to_cents("1000000.01") == 100_000_001
+    with pytest.raises(AppError) as raised:
+        sm.unit_price_cents(None)
+    assert raised.value.error_code == ErrorCode.INVALID_INPUT
+    with pytest.raises(AppError) as raised:
+        sm.unit_price_cents("1000000.01")
+    assert raised.value.error_code == ErrorCode.INVALID_INPUT
+
+
 def test_unit_price_cents_matches_shared_cross_runtime_vectors() -> None:
     """Shared Python/JS price-to-cents vectors agree on ROUND_HALF_UP (DRY-1)."""
     vectors_path = Path(__file__).resolve().parent / "fixtures" / "price_to_cents_vectors.json"
@@ -232,6 +247,19 @@ def test_sale_line_input_rejects_zero_total_and_non_object_lines() -> None:
         sm.normalize_sale_lines(None)
     with pytest.raises(AppError):
         sm.normalize_sale_lines([])
+
+
+def test_sale_line_input_enforces_max_line_items() -> None:
+    at_limit = [{"productId": PRODUCT, "immediateQty": 1, "weOweQty": 0} for _ in range(sm.MAX_LINE_ITEMS)]
+    assert len(sm.normalize_sale_lines(at_limit)) == sm.MAX_LINE_ITEMS
+    assert len(sm.normalize_correction_lines(at_limit)) == sm.MAX_LINE_ITEMS
+
+    over_limit = at_limit + [{"productId": PRODUCT, "immediateQty": 1, "weOweQty": 0}]
+    for fn in (sm.normalize_sale_lines, sm.normalize_correction_lines):
+        with pytest.raises(AppError) as raised:
+            fn(over_limit)
+        assert raised.value.error_code == ErrorCode.INVALID_INPUT
+        assert f"at most {sm.MAX_LINE_ITEMS} items" in raised.value.message
 
 
 def test_correction_lines_address_one_line_once_and_may_name_a_new_line() -> None:
@@ -875,6 +903,10 @@ def test_sale_invariants_cover_empty_lines_revision_and_the_payment_snapshot() -
     assert "lineItems must not be empty" in violations
     assert "totalCents must equal the sum of the line subtotals" in violations
 
+    over_limit = dict(item)
+    over_limit[sm.LINE_ITEMS_ATTRIBUTE] = [item[sm.LINE_ITEMS_ATTRIBUTE][0]] * (sm.MAX_LINE_ITEMS + 1)
+    assert f"lineItems must contain at most {sm.MAX_LINE_ITEMS} items" in sm.sale_invariant_violations(over_limit)
+
     no_revision = dict(item)
     no_revision[sm.REVISION_ATTRIBUTE] = 0
     assert "revision must be a positive integer" in sm.sale_invariant_violations(no_revision)
@@ -1036,17 +1068,31 @@ def test_the_planner_refuses_a_cancelled_allocation_and_a_product_with_no_shelf(
 
 
 def test_a_null_set_becomes_a_remove_because_dynamodb_cannot_bind_a_null() -> None:
+    from src.utils.mutations import _build_update_expression
+
     names: Dict[str, str] = {}
     values: Dict[str, Any] = {}
-    expression = sm._sets_expression(
-        {sm.STATUS_ATTRIBUTE: sm.WE_OWE_STATUS_OPEN, sm.CLOSE_REASON_ATTRIBUTE: None}, [], names, values
+    expression = _build_update_expression(
+        {sm.STATUS_ATTRIBUTE: sm.WE_OWE_STATUS_OPEN, sm.CLOSE_REASON_ATTRIBUTE: None},
+        [],
+        names,
+        values,
+        increment_version=False,
+        allow_none_as_remove=True,
     )
     assert expression == f"SET #{sm.STATUS_ATTRIBUTE} = :{sm.STATUS_ATTRIBUTE} REMOVE #{sm.CLOSE_REASON_ATTRIBUTE}"
     assert values[f":{sm.STATUS_ATTRIBUTE}"] == sm.WE_OWE_STATUS_OPEN
     assert f":{sm.CLOSE_REASON_ATTRIBUTE}" not in values
     cleared_names: Dict[str, str] = {}
     cleared_values: Dict[str, Any] = {}
-    cleared = sm._sets_expression({sm.CLOSE_REASON_ATTRIBUTE: None}, [], cleared_names, cleared_values)
+    cleared = _build_update_expression(
+        {sm.CLOSE_REASON_ATTRIBUTE: None},
+        [],
+        cleared_names,
+        cleared_values,
+        increment_version=False,
+        allow_none_as_remove=True,
+    )
     assert cleared == f"REMOVE #{sm.CLOSE_REASON_ATTRIBUTE}"
 
 

@@ -69,6 +69,18 @@ describe('validate_public_token_step2 response', () => {
         assert.throws(() => response(make(false)), /NOT_FOUND: Order could not be placed/);
     });
 
+    it('refuses a campaign whose deletion is pending as unavailable without stashing it', () => {
+        for (const claim of [true, 'tok-123']) {
+            const stash = { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1' };
+            assert.throws(
+                () => response({ args: { input: validInput }, stash, result: makeCampaign({ deletionPending: claim }) }),
+                /NOT_FOUND: Order could not be placed/
+            );
+            assert.strictEqual(stash.campaign, undefined);
+            assert.strictEqual(stash.publicOrder, undefined);
+        }
+    });
+
     it('refuses a campaign at its cap with the limit error', () => {
         const ctx = { args: { input: validInput }, stash: {}, result: makeCampaign({ publicOrderCount: 500 }) };
         assert.throws(() => response(ctx), /PUBLIC_ORDER_LIMIT_EXCEEDED: This campaign has reached its public order limit/);

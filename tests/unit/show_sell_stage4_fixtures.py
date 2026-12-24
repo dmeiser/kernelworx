@@ -631,7 +631,7 @@ def _of_type(rows: Iterable[Dict[str, Any]], entity_type: str) -> List[Dict[str,
 
 
 def product_rows(inventory_table: Any, unit_campaign_id: str, product_id: str) -> List[Dict[str, Any]]:
-    return _paged(
+    state = _paged(
         inventory_table,
         KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
         ExpressionAttributeValues={
@@ -639,6 +639,8 @@ def product_rows(inventory_table: Any, unit_campaign_id: str, product_id: str) -
             ":prefix": inv.product_scope_prefix(product_id),
         },
     )
+    movements = inv.list_inventory_movements(unit_campaign_id, product_id=product_id, consistent=True)
+    return [*state, *movements]
 
 
 def stock_picture(inventory_table: Any, unit_campaign_id: str, product_id: str) -> Dict[str, Any]:

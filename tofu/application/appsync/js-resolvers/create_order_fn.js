@@ -1,10 +1,10 @@
 import { util, runtime } from '@aws-appsync/utils';
-import { validatePhone, validateAddress } from './lib/validation.js';
+import { validatePhone, validateAddress, validateOrderDate } from './lib/validation.js';
 import { normalizeId } from './lib/ids.js';
-import { enrichLineItems } from './lib/line_items.js';
+import { enrichLineItems, checkLineItemCount } from './lib/line_items.js';
 import { buildOrderKey } from './lib/order_keys.js';
 import { buildOrderSortKey } from './lib/order_sort_key.js';
-import { orderOrigin, membershipGuardCurrencyCheck, cancelledTransactIndexes } from './lib/order_origin.js';
+import { orderOrigin, membershipGuardCurrencyCheck, cancelledTransactIndexes, isRetryableTransactError } from './lib/order_origin.js';
 import {
     MODE_CONSUME_SCOUT_CUSTODY,
     MAX_SALE_TRANSACT_ACTIONS,
@@ -14,6 +14,7 @@ import {
     markerKeysFor,
     requestFingerprint,
     authorizeCustodySale,
+    denyCustodySaleOr,
     replayDecision,
     canonicalMoment,
     planLineConsumption,
@@ -60,13 +61,6 @@ function validateCustomer(input) {
     return { customerPhone };
 }
 
-function validateOrderDate(orderDate) {
-    if (!orderDate || typeof orderDate !== 'string' || !orderDate.trim()) {
-        util.error('Order date is required', 'INVALID_INPUT');
-        return;
-    }
-}
-
 function callerAccount(ctx) {
     const claims = ctx && ctx.identity ? ctx.identity.claims : null;
     return claims && typeof claims.sub === 'string' && claims.sub !== '' ? claims.sub : null;
@@ -95,6 +89,7 @@ function replayAnswer(ctx, fingerprint) {
 function saleCustodyScope(ctx, unitCampaignId) {
     const read = ctx.stash.custodySaleRead || null;
     if (unitCampaignId === null) {
+        util.error('Active Unit Campaign membership required', 'CONFLICT');
         return null;
     }
     if (read === null || read.unitCampaignId !== unitCampaignId) {
@@ -115,7 +110,8 @@ function campaignTotalsAction(profileId, campaignId, revenue) {
             expressionValues: util.dynamodb.toMapValues({ ':count': 1, ':revenue': revenue })
         },
         condition: {
-            expression: 'attribute_exists(campaignId)'
+            expression: 'attribute_exists(campaignId) AND attribute_not_exists(#deletionPending)',
+            expressionNames: { '#deletionPending': 'deletionPending' }
         }
     };
 }
@@ -190,27 +186,24 @@ export function request(ctx) {
         util.error('Invalid campaignId', 'INVALID_INPUT');
     }
 
-    const idempotencyKey = idempotencyKeyFor(mode, input);
-    const actorAccountId = callerAccount(ctx);
-    if (idempotencyKey !== null && actorAccountId === null) {
+    const idemKey = idempotencyKeyFor(mode, input);
+    const actorId = callerAccount(ctx);
+    if (idemKey !== null && actorId === null) {
         util.error('A signed-in account is required to place a custody sale', 'UNAUTHORIZED');
     }
 
     if (!campaign || !campaign.profileId) {
-        util.error('Campaign profile association missing', 'INVALID_INPUT');
+        denyCustodySaleOr(ctx.stash, 'Campaign profile association missing', 'INVALID_INPUT');
     }
-    const normalizedCampaignProfileId = normalizeId(campaign.profileId, 'PROFILE#');
-    if (normalizedCampaignProfileId !== profileId) {
-        util.error('Campaign does not belong to the specified profile', 'UNAUTHORIZED');
+    if (normalizeId(campaign.profileId, 'PROFILE#') !== profileId) {
+        denyCustodySaleOr(ctx.stash, 'Campaign does not belong to the specified profile', 'FORBIDDEN');
     }
 
-    if (!input.lineItems || input.lineItems.length === 0) {
-        util.error('Order must have at least one line item', 'INVALID_INPUT');
-    }
+    checkLineItemCount(input.lineItems);
 
     const origin = orderOrigin(ctx.stash.membershipGuard);
     if (mode === MODE_CONSUME_SCOUT_CUSTODY) {
-        authorizeCustodySale(ctx.stash, origin, actorAccountId);
+        authorizeCustodySale(ctx.stash, origin, actorId);
     }
 
     const fingerprint = requestFingerprint({
@@ -226,7 +219,7 @@ export function request(ctx) {
         lineItems: input.lineItems
     });
 
-    if (idempotencyKey !== null) {
+    if (idemKey !== null) {
         const replayed = replayAnswer(ctx, fingerprint);
         if (replayed !== null) {
             return runtime.earlyReturn(replayed);
@@ -273,6 +266,9 @@ export function request(ctx) {
     if (input.notes) {
         orderItem.notes = input.notes;
     }
+    if (actorId !== null) {
+        orderItem.createdByAccountId = actorId;
+    }
 
     if (!campaignId || typeof campaignId !== 'string') {
         util.error('Invalid campaignId for PutItem: ' + campaignId, 'INVALID_INPUT');
@@ -299,16 +295,16 @@ export function request(ctx) {
                 profileId: profileId,
                 unitId: origin.unitId,
                 unitCampaignId: origin.unitCampaignId,
-                actorAccountId: actorAccountId,
-                idempotencyKey: idempotencyKey,
+                actorAccountId: actorId,
+                idempotencyKey: idemKey,
                 occurredAt: canonicalMoment(now)
             });
         }
     }
 
     let markerAction = null;
-    if (idempotencyKey !== null) {
-        markerAction = saleMarkerAction(orderFulfillmentsTableName, markerKeysFor(actorAccountId, campaignId, idempotencyKey), {
+    if (idemKey !== null) {
+        markerAction = saleMarkerAction(orderFulfillmentsTableName, markerKeysFor(actorId, campaignId, idemKey), {
             fingerprint: fingerprint,
             expiresAtEpoch: util.time.nowEpochSeconds() + MARKER_TTL_SECONDS,
             orderId: orderId,
@@ -316,12 +312,7 @@ export function request(ctx) {
         });
     }
 
-    let totalsAction = null;
-    if (mode === MODE_CONSUME_SCOUT_CUSTODY) {
-        totalsAction = campaignTotalsAction(profileId, campaignId, totalAmount);
-    } else {
-        ctx.stash.totalsDelta = { profileId: profileId, campaignId: campaignId, count: 1, revenue: totalAmount };
-    }
+    const campaignAction = campaignTotalsAction(profileId, campaignId, totalAmount);
 
     const guardPin = membershipGuardCurrencyCheck(unitCampaignsTableName, campaignId, ctx.stash.membershipGuard);
 
@@ -339,10 +330,8 @@ export function request(ctx) {
     if (guardPin !== null) {
         transactItems.push(guardPin);
     }
-    const totalsIndex = totalsAction === null ? -1 : transactItems.length;
-    if (totalsAction !== null) {
-        transactItems.push(totalsAction);
-    }
+    const totalsIndex = transactItems.length;
+    transactItems.push(campaignAction);
     const custodyOffset = transactItems.length;
     if (sale !== null) {
         for (const action of sale.actions) {
@@ -367,6 +356,10 @@ export function request(ctx) {
 
 export function response(ctx) {
     if (ctx.error) {
+        if (isRetryableTransactError(ctx.error)) {
+            util.error('Order temporarily unavailable; please retry', 'RESOURCE_BUSY');
+            return null;
+        }
         if (ctx.error.type === 'DynamoDB:TransactionCanceledException') {
             const indexes = cancelledTransactIndexes(ctx.error);
             const written = (ctx.stash && ctx.stash.orderWriteIndexes) || { marker: -1, custody: [], totals: -1 };

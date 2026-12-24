@@ -6,13 +6,18 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import { Button, MenuItem, TextField, Typography } from '@mui/material';
 import {
+  GET_INVENTORY_POSITION_WATERMARKS,
   GET_INVENTORY_POSITIONS,
+  GET_SCOUT_CUSTODY_BALANCE_WATERMARKS,
   GET_SCOUT_CUSTODY_BALANCES,
   GET_UNIT,
   GET_UNIT_CAMPAIGN_CATALOG,
+  LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS,
   LIST_EVENT_INVENTORY_ALLOCATIONS,
+  LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS,
   LIST_UNIT_CAMPAIGN_ORDER_LINES,
   LIST_UNIT_CAMPAIGN_ROSTER,
+  LIST_WE_OWE_OBLIGATION_WATERMARKS,
   LIST_WE_OWE_OBLIGATIONS,
 } from '../lib/graphql';
 import {
@@ -64,6 +69,7 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
     reportRead<GqlInventoryPosition>({
       label: 'Stock balances',
       query: GET_INVENTORY_POSITIONS,
+      watermarkQuery: GET_INVENTORY_POSITION_WATERMARKS,
       field: 'inventoryPositions',
       variables: { unitCampaignId, productIds: product === undefined ? undefined : [product] },
       identity: (row) => `balance:${row.unitCampaignId}:${row.productId}`,
@@ -72,6 +78,7 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
     reportRead<GqlScoutCustodyBalance>({
       label: 'Scout custody',
       query: GET_SCOUT_CUSTODY_BALANCES,
+      watermarkQuery: GET_SCOUT_CUSTODY_BALANCE_WATERMARKS,
       field: 'scoutCustodyBalances',
       variables: byProduct,
       identity: (row) => `custody:${row.unitCampaignId}:${row.productId}:${row.profileId}`,
@@ -80,6 +87,7 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
     reportRead<GqlShowAndSellAllocation>({
       label: 'Event allocations',
       query: LIST_EVENT_INVENTORY_ALLOCATIONS,
+      watermarkQuery: LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS,
       field: 'eventInventoryAllocations',
       variables: byProduct,
       identity: (row) => `allocation:${row.unitCampaignId}:${row.productId}:${row.showAndSellId}`,
@@ -88,6 +96,7 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
     reportRead<GqlWeOweObligation>({
       label: 'We Owe obligations',
       query: LIST_WE_OWE_OBLIGATIONS,
+      watermarkQuery: LIST_WE_OWE_OBLIGATION_WATERMARKS,
       field: 'weOweObligations',
       variables: byProduct,
       identity: (row) => `obligation:${row.weOweId}`,
@@ -96,6 +105,7 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
     reportRead<GqlAdminOrderLineFact>({
       label: 'Order lines',
       query: LIST_UNIT_CAMPAIGN_ORDER_LINES,
+      watermarkQuery: LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS,
       field: 'unitCampaignOrderLines',
       variables: byProduct,
       createIdentity: () => orderLineIdentity(''),

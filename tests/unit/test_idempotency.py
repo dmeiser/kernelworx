@@ -130,6 +130,13 @@ class TestFingerprint:
     def test_null_valued_mapping_stays_distinguishable_from_an_empty_one(self) -> None:
         assert normalized_fingerprint({"b": None}) != normalized_fingerprint({})
 
+    def test_drop_none_with_only_null_fields_canonicalizes_to_an_empty_mapping(self) -> None:
+        assert normalized_fingerprint({"opt": None}, drop_none=True) == normalized_fingerprint({}, drop_none=True)
+        assert normalized_fingerprint({"a": None, "b": None}, drop_none=True) == normalized_fingerprint(
+            {}, drop_none=True
+        )
+        assert normalized_fingerprint({"opt": None}, drop_none=False) != normalized_fingerprint({}, drop_none=False)
+
     def test_integral_floats_match_ints_and_meaningful_changes_differ(self) -> None:
         assert normalized_fingerprint({"q": 2}) == normalized_fingerprint({"q": 2.0})
         assert normalized_fingerprint({"q": 2}) != normalized_fingerprint({"q": 3})
@@ -922,11 +929,166 @@ class TestExecute:
                 operation="createUnit",
                 fingerprint=fingerprint,
                 result_id="UNIT#u-1",
+                result_payload=lambda: {"unitId": "UNIT#u-1"},
                 backfill_marker=False,
             )
-            assert _get(client, keys)["status"] == {"S": MARKER_STATUS_IN_FLIGHT}
-            runner.complete_marker(keys, fingerprint=fingerprint, result_id="UNIT#u-1")
-            assert _get(client, keys)["status"] == {"S": MARKER_STATUS_COMPLETED}
+            deferred = _get(client, keys)
+            assert deferred["status"] == {"S": MARKER_STATUS_COMPLETED}
+            assert "resultPayload" not in deferred
+            runner.complete_marker(
+                keys, fingerprint=fingerprint, result_id="UNIT#u-1", result_payload='{"unitId": "UNIT#u-1"}'
+            )
+            completed = _get(client, keys)
+            assert completed["status"] == {"S": MARKER_STATUS_COMPLETED}
+            assert json.loads(completed["resultPayload"]["S"]) == {"unitId": "UNIT#u-1"}
+
+    def test_committed_marker_is_completed_and_throttled_backfill_is_non_fatal_with_loader(self) -> None:
+        class ThrottledBackfillClient:
+            def __init__(self, inner: Any) -> None:
+                self._inner = inner
+                self.marker_statuses: list[str] = []
+                self.update_calls = 0
+
+            def transact_write_items(self, **kwargs: Any) -> dict[str, Any]:
+                self.marker_statuses.append(kwargs["TransactItems"][0]["Put"]["Item"]["status"]["S"])
+                return cast("dict[str, Any]", self._inner.transact_write_items(**kwargs))
+
+            def update_item(self, **kwargs: Any) -> dict[str, Any]:
+                self.update_calls += 1
+                raise _client_error("ProvisionedThroughputExceededException")
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._inner, name)
+
+        with mock_aws():
+            inner = _client()
+            flaky = ThrottledBackfillClient(inner)
+            runner = IdempotentMutationRunner(flaky)
+            keys = _keys()
+            fingerprint = normalized_fingerprint(_payload())
+            outcome = runner.execute(
+                keys,
+                _staged_plan(inner, keys, fingerprint, extra=[_unit_put("u-1")]),
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-1",
+                load_result=lambda r: {"unitId": r, "from": "loader"},
+                result_payload=lambda: {"unitId": "UNIT#u-1"},
+            )
+            assert outcome == MutationOutcome(replayed=False, result_id="UNIT#u-1")
+            assert flaky.marker_statuses == [MARKER_STATUS_COMPLETED]
+            assert flaky.update_calls == 1
+            stored = _get(inner, keys)
+            assert stored["status"] == {"S": MARKER_STATUS_COMPLETED}
+            assert stored["resultId"] == {"S": "UNIT#u-1"}
+            assert "resultPayload" not in stored
+
+            healthy = IdempotentMutationRunner(inner)
+            replayed = healthy.execute(
+                keys,
+                _staged_plan(inner, keys, fingerprint, extra=[_unit_put("u-1")]),
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-1",
+                load_result=lambda r: {"unitId": r, "from": "loader"},
+            )
+            assert replayed == MutationOutcome(replayed=True, result={"unitId": "UNIT#u-1", "from": "loader"})
+            assert inner.scan(TableName=UNITS_TABLE)["Count"] == 2
+
+    def test_throttled_backfill_without_loader_still_raises(self) -> None:
+        class ThrottledBackfillClient:
+            def __init__(self, inner: Any) -> None:
+                self._inner = inner
+
+            def update_item(self, **kwargs: Any) -> dict[str, Any]:
+                raise _client_error("ThrottlingException")
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._inner, name)
+
+        with mock_aws():
+            inner = _client()
+            runner = IdempotentMutationRunner(ThrottledBackfillClient(inner))
+            keys = _keys()
+            fingerprint = normalized_fingerprint(_payload())
+            with pytest.raises(AppError) as exc:
+                runner.execute(
+                    keys,
+                    _staged_plan(inner, keys, fingerprint, extra=[_unit_put("u-1")]),
+                    operation="createUnit",
+                    fingerprint=fingerprint,
+                    result_id="UNIT#u-1",
+                    result_payload=lambda: {"unitId": "UNIT#u-1"},
+                )
+            assert exc.value.error_code == ErrorCode.RESOURCE_BUSY
+
+    @pytest.mark.parametrize("boto_error", [False, True])
+    def test_backfill_payload_render_aws_fault_is_non_fatal_with_loader(self, boto_error: bool) -> None:
+        fault = (
+            EndpointConnectionError(endpoint_url="https://dynamodb.us-east-1.amazonaws.com")
+            if boto_error
+            else _client_error("ThrottlingException")
+        )
+
+        def broken_builder() -> dict[str, Any]:
+            raise fault
+
+        with mock_aws():
+            client = _client()
+            runner = IdempotentMutationRunner(client)
+            keys = _keys()
+            fingerprint = normalized_fingerprint(_payload())
+            outcome = runner.execute(
+                keys,
+                _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")]),
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-1",
+                load_result=lambda r: f"loaded:{r}",
+                result_payload=broken_builder,
+            )
+            assert outcome == MutationOutcome(replayed=False, result_id="UNIT#u-1")
+            stored = _get(client, keys)
+            assert stored["status"] == {"S": MARKER_STATUS_COMPLETED}
+            assert stored["resultId"] == {"S": "UNIT#u-1"}
+            assert "resultPayload" not in stored
+
+            replayed = runner.execute(
+                keys,
+                _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")]),
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-1",
+                load_result=lambda r: f"loaded:{r}",
+            )
+            assert replayed == MutationOutcome(replayed=True, result="loaded:UNIT#u-1")
+            assert client.scan(TableName=UNITS_TABLE)["Count"] == 2
+
+    @pytest.mark.parametrize("boto_error", [False, True])
+    def test_backfill_payload_render_aws_fault_without_loader_raises(self, boto_error: bool) -> None:
+        fault = (
+            EndpointConnectionError(endpoint_url="https://dynamodb.us-east-1.amazonaws.com")
+            if boto_error
+            else _client_error("ThrottlingException")
+        )
+
+        def broken_builder() -> dict[str, Any]:
+            raise fault
+
+        with mock_aws():
+            client = _client()
+            runner = IdempotentMutationRunner(client)
+            keys = _keys()
+            fingerprint = normalized_fingerprint(_payload())
+            with pytest.raises(type(fault)):
+                runner.execute(
+                    keys,
+                    _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")]),
+                    operation="createUnit",
+                    fingerprint=fingerprint,
+                    result_id="UNIT#u-1",
+                    result_payload=broken_builder,
+                )
 
     def test_back_fill_refuses_to_overwrite_a_different_marker(self) -> None:
         with mock_aws():
@@ -1001,10 +1163,12 @@ class TestErrorClassification:
             operation="createUnit",
         )
         assert exc.error_code == ErrorCode.CONFLICT
+        assert exc.details == {"subcode": "VERSION_MISMATCH"}
 
     def test_transaction_without_reasons_still_classifies(self) -> None:
         exc = classify_transaction_error(_client_error("TransactionCanceledException"), operation="createUnit")
         assert exc.error_code == ErrorCode.CONFLICT
+        assert exc.details == {"subcode": "VERSION_MISMATCH"}
 
     def test_non_list_cancellation_reasons_are_ignored(self) -> None:
         error = ClientError({"Error": {"Code": "TransactionCanceledException"}, "CancellationReasons": "junk"}, "x")
@@ -1140,11 +1304,46 @@ class TestErrorClassification:
             runner.load_marker(_keys())
         assert exc.value.error_code == ErrorCode.RESOURCE_BUSY
 
+    def test_skip_replay_execute_skips_upfront_marker_read_but_replays_on_race(self) -> None:
+        with mock_aws():
+            client = _client()
+            spy = MagicMock(wraps=client)
+            runner = IdempotentMutationRunner(spy)
+            keys = _keys()
+            fingerprint = normalized_fingerprint(_payload())
+            plan = _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")])
+            first = runner.execute(
+                keys,
+                plan,
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-1",
+                skip_replay=True,
+            )
+            assert first == MutationOutcome(replayed=False, result_id="UNIT#u-1")
+            assert spy.get_item.call_count == 0
+
+            spy.get_item.reset_mock()
+            retry_plan = _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")])
+            replayed = runner.execute(
+                keys,
+                retry_plan,
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-1",
+                load_result=lambda stored: f"replayed:{stored}",
+                skip_replay=True,
+            )
+            assert replayed == MutationOutcome(replayed=True, result="replayed:UNIT#u-1")
+            assert spy.get_item.call_count == 1
+
 
 def test_the_shared_wire_encoder_is_the_only_wire_translation() -> None:
     assert wire_value("unit-1") == {"S": "unit-1"}
     assert wire_value(7) == {"N": "7"}
     assert wire_value(Decimal("7")) == {"N": "7"}
+    assert wire_value(1.5) == {"N": "1.5"}
     assert wire_value(True) == {"BOOL": True}
     assert wire_value(None) == {"NULL": True}
+    assert wire_value(["a", {"b": 2}]) == {"L": [{"S": "a"}, {"M": {"b": {"N": "2"}}}]}
     assert wire_key({"pk": "UNIT#u", "sk": "METADATA"}) == {"pk": {"S": "UNIT#u"}, "sk": {"S": "METADATA"}}

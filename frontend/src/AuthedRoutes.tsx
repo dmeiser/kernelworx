@@ -1,5 +1,5 @@
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
-import { Suspense, lazy, useEffect } from 'react';
+import { Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
+import { Suspense, useEffect } from 'react';
 import { ApolloProvider } from '@apollo/client/react';
 import { Box, CircularProgress } from '@mui/material';
 import { AuthProvider } from './contexts/AuthContext';
@@ -9,18 +9,7 @@ import { DevFooter } from './components/DevFooter';
 import { publicApolloClient } from './lib/publicApollo';
 import './lib/amplify';
 import { AppLayout } from './components/AppLayout';
-import { RouteErrorBoundary } from './components/RouteErrorBoundary';
-
-function lazyRoute(factory: () => Promise<{ default: React.ComponentType }>): React.FC {
-  const LazyComponent = lazy(factory);
-  return function LazyRouteWrapper() {
-    return (
-      <RouteErrorBoundary>
-        <LazyComponent />
-      </RouteErrorBoundary>
-    );
-  };
-}
+import { lazyRoute } from './components/lazyRoute';
 
 const LandingPage = lazyRoute(() => import('./pages/LandingPage').then((m) => ({ default: m.LandingPage })));
 const LoginPage = lazyRoute(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
@@ -119,12 +108,14 @@ function PublicRoute({ children }: { children: React.ReactNode }) {
   return <ErrorBoundary resetKey={pathname}>{children}</ErrorBoundary>;
 }
 
-function ProtectedAppRoute({ children, requireAdmin }: { children: React.ReactNode; requireAdmin?: boolean }) {
+function ProtectedAppLayout({ requireAdmin = false }: { requireAdmin?: boolean }) {
   const { pathname } = useLocation();
   return (
     <ProtectedRoute requireAdmin={requireAdmin}>
       <AppLayout>
-        <ErrorBoundary resetKey={pathname}>{children}</ErrorBoundary>
+        <ErrorBoundary resetKey={pathname}>
+          <Outlet />
+        </ErrorBoundary>
       </AppLayout>
     </ProtectedRoute>
   );
@@ -186,33 +177,6 @@ function AuthedRoutes() {
           />
 
           <Route
-            path="/c/:sharedCampaignCode"
-            element={
-              <ProtectedAppRoute>
-                <CreateCampaignPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/create-campaign"
-            element={
-              <ProtectedAppRoute>
-                <CreateCampaignPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/accept-invite"
-            element={
-              <ProtectedAppRoute>
-                <AcceptInvitePage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
             path="/o/:campaignId/:token"
             element={
               <PublicRoute>
@@ -233,149 +197,29 @@ function AuthedRoutes() {
             }
           />
 
-          <Route
-            path="/home"
-            element={
-              <ProtectedAppRoute>
-                <HomePage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/show-sell/*"
-            element={
-              <ProtectedAppRoute>
-                <ShowSellRoutes />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/scouts"
-            element={
-              <ProtectedAppRoute>
-                <ScoutsPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/scouts/:profileId/campaigns"
-            element={
-              <ProtectedAppRoute>
-                <ScoutCampaignsPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/scouts/:profileId/manage"
-            element={
-              <ProtectedAppRoute>
-                <ScoutManagementPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/scouts/:profileId/campaigns/:campaignId/*"
-            element={
-              <ProtectedAppRoute>
-                <CampaignLayout />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/settings"
-            element={
-              <ProtectedAppRoute>
-                <SettingsPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/account/settings"
-            element={
-              <ProtectedAppRoute>
-                <UserSettingsPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/catalogs/:catalogId/preview"
-            element={
-              <ProtectedAppRoute>
-                <CatalogPreviewPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/catalogs"
-            element={
-              <ProtectedAppRoute>
-                <CatalogsPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/campaign-reports"
-            element={
-              <ProtectedAppRoute>
-                <CampaignReportsPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/shared-campaigns"
-            element={
-              <ProtectedAppRoute>
-                <SharedCampaignsPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/shared-campaigns/create"
-            element={
-              <ProtectedAppRoute>
-                <CreateSharedCampaignPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/payment-methods"
-            element={
-              <ProtectedAppRoute>
-                <PaymentMethodsPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/admin"
-            element={
-              <ProtectedAppRoute requireAdmin>
-                <AdminPage />
-              </ProtectedAppRoute>
-            }
-          />
-
-          <Route
-            path="/admin/user-data/:accountId"
-            element={
-              <ProtectedAppRoute requireAdmin>
-                <UserDataPage />
-              </ProtectedAppRoute>
-            }
-          />
+          <Route element={<ProtectedAppLayout />}>
+            <Route path="/c/:sharedCampaignCode" element={<CreateCampaignPage />} />
+            <Route path="/create-campaign" element={<CreateCampaignPage />} />
+            <Route path="/accept-invite" element={<AcceptInvitePage />} />
+            <Route path="/home" element={<HomePage />} />
+            <Route path="/show-sell/*" element={<ShowSellRoutes />} />
+            <Route path="/scouts" element={<ScoutsPage />} />
+            <Route path="/scouts/:profileId/campaigns" element={<ScoutCampaignsPage />} />
+            <Route path="/scouts/:profileId/manage" element={<ScoutManagementPage />} />
+            <Route path="/scouts/:profileId/campaigns/:campaignId/*" element={<CampaignLayout />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/account/settings" element={<UserSettingsPage />} />
+            <Route path="/catalogs/:catalogId/preview" element={<CatalogPreviewPage />} />
+            <Route path="/catalogs" element={<CatalogsPage />} />
+            <Route path="/campaign-reports" element={<CampaignReportsPage />} />
+            <Route path="/shared-campaigns" element={<SharedCampaignsPage />} />
+            <Route path="/shared-campaigns/create" element={<CreateSharedCampaignPage />} />
+            <Route path="/payment-methods" element={<PaymentMethodsPage />} />
+          </Route>
+          <Route element={<ProtectedAppLayout requireAdmin />}>
+            <Route path="/admin" element={<AdminPage />} />
+            <Route path="/admin/user-data/:accountId" element={<UserDataPage />} />
+          </Route>
 
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

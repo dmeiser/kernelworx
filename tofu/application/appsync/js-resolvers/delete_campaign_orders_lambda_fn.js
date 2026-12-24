@@ -31,5 +31,6 @@ export function response(ctx) {
 
     const result = ctx.result || {};
     ctx.stash.deletedOrdersCount = result.deletedCount || 0;
+    ctx.stash.claimToken = result.claimToken;
     return result;
 }

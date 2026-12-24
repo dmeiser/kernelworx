@@ -1,15 +1,16 @@
 from __future__ import annotations
 
-import re
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeGuard
+from typing import AbstractSet, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeGuard
+
+from botocore.exceptions import ClientError
 
 from . import inventory_models
 from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
-from .ids import ensure_profile_id
+from .ids import ensure_campaign_id, ensure_profile_id
 from .inventory_models import (
     ALLOCATED_QTY,
     ALLOCATION_CANCELLED,
@@ -25,9 +26,18 @@ from .inventory_models import (
 from .inventory_models import (
     normalize_moment as normalize_moment,
 )
-from .mutations import wire_key, wire_value
-from .pagination import query_all_items
-from .unit_models import MAX_ID_LENGTH, METADATA_SK, normalize_enum, normalize_optional_text, normalize_required_text
+from .mutations import put_new_item_action, versioned_update_action, wire_item, wire_key
+from .pagination import _call_with_retry, query_all_items, query_keyset_page
+from .unit_models import (
+    MAX_CAMPAIGN_ID_LENGTH,
+    MAX_ID_LENGTH,
+    METADATA_SK,
+    invalid_input,
+    normalize_enum,
+    normalize_key_id,
+    normalize_optional_text,
+    normalize_required_text,
+)
 
 SHOW_AND_SELL_PK_PREFIX = "SHOW_AND_SELL"
 SLOT_SK_PREFIX = "SLOT"
@@ -120,6 +130,7 @@ CAMPAIGN_ID_ATTRIBUTE = "campaignId"
 LABEL_ATTRIBUTE = "label"
 CAPACITY_ATTRIBUTE = "capacity"
 ACTIVE_SIGNUP_COUNT_ATTRIBUTE = "activeSignupCount"
+SLOT_COUNT_ATTRIBUTE = "slotCount"
 
 ACTUAL_MINUTES_ATTRIBUTE = "actualMinutes"
 SIGNED_UP_BY_ATTRIBUTE = "signedUpByAccountId"
@@ -149,6 +160,7 @@ EVENT_ROW_ATTRIBUTES: frozenset[str] = frozenset(
         SPLIT_METHOD_ATTRIBUTE,
         WE_OWE_ENABLED_ATTRIBUTE,
         PRODUCT_IDS_ATTRIBUTE,
+        SLOT_COUNT_ATTRIBUTE,
         ROUNDING_DRAFT_ATTRIBUTE,
         ALLOCATION_DRAFT_ATTRIBUTE,
         APPROVED_FINALIZATION_ID_ATTRIBUTE,
@@ -264,10 +276,6 @@ MAX_SLOTS_PER_EVENT = 20
 MAX_SLOT_LABEL_LENGTH = 100
 
 
-def _invalid(field: str, rule: str) -> AppError:
-    return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
-
-
 def new_show_and_sell_id() -> str:
     return str(uuid.uuid4())
 
@@ -276,11 +284,8 @@ def new_slot_id() -> str:
     return str(uuid.uuid4())
 
 
-def normalize_event_id(value: Any, field: str = SHOW_AND_SELL_ID_ATTRIBUTE) -> str:
-    text = normalize_required_text(value, field, MAX_ID_LENGTH)
-    if "#" in text and (text.startswith("#") or text.endswith("#") or "##" in text):
-        raise _invalid(field, "must not contain an empty # segment")
-    return text
+def normalize_event_id(value: Any, field: str = SHOW_AND_SELL_ID_ATTRIBUTE, max_length: int = MAX_ID_LENGTH) -> str:
+    return normalize_key_id(value, field, max_length)
 
 
 def normalize_location_name(value: Any, field: str = LOCATION_NAME_ATTRIBUTE) -> str:
@@ -299,7 +304,7 @@ def normalize_interval(start_at: Any, end_at: Any) -> Tuple[str, str]:
     start = normalize_moment(start_at, START_AT_ATTRIBUTE)
     end = normalize_moment(end_at, END_AT_ATTRIBUTE)
     if end <= start:
-        raise _invalid(END_AT_ATTRIBUTE, "must be after startAt")
+        raise invalid_input(END_AT_ATTRIBUTE, "must be after startAt")
     return (start, end)
 
 
@@ -316,14 +321,14 @@ def normalize_we_owe_enabled(value: Any) -> bool:
     if value is None:
         return False
     if not isinstance(value, bool):
-        raise _invalid(WE_OWE_ENABLED_ATTRIBUTE, "must be a boolean")
+        raise invalid_input(WE_OWE_ENABLED_ATTRIBUTE, "must be a boolean")
     return value
 
 
 def normalize_event_status(value: Any, field: str = STATUS_ATTRIBUTE) -> str:
     text = normalize_required_text(value, field, 32).upper()
     if text not in EVENT_STATUSES:
-        raise _invalid(field, f"must be one of {', '.join(sorted(EVENT_STATUSES))}")
+        raise invalid_input(field, f"must be one of {', '.join(sorted(EVENT_STATUSES))}")
     return text
 
 
@@ -331,7 +336,7 @@ def normalize_product_ids(value: Any, field: str = PRODUCT_IDS_ATTRIBUTE) -> Lis
     if value is None:
         return []
     if not isinstance(value, (list, tuple, set)):
-        raise _invalid(field, "must be a list of product ids")
+        raise invalid_input(field, "must be a list of product ids")
     seen: List[str] = []
     for entry in value:
         product_id = normalize_event_id(entry, f"{field}[]")
@@ -358,19 +363,19 @@ def normalize_label(value: Any, field: str = LABEL_ATTRIBUTE) -> Optional[str]:
 
 def normalize_capacity(value: Any, field: str = CAPACITY_ATTRIBUTE) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
-        raise _invalid(field, "must be an integer")
+        raise invalid_input(field, "must be an integer")
     number = int(value)
     if number < MIN_SLOT_CAPACITY or number > MAX_SLOT_CAPACITY:
-        raise _invalid(field, f"must be between {MIN_SLOT_CAPACITY} and {MAX_SLOT_CAPACITY}")
+        raise invalid_input(field, f"must be between {MIN_SLOT_CAPACITY} and {MAX_SLOT_CAPACITY}")
     return number
 
 
 def normalize_active_count(value: Any, field: str = ACTIVE_SIGNUP_COUNT_ATTRIBUTE) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
-        raise _invalid(field, "must be an integer")
+        raise invalid_input(field, "must be an integer")
     number = int(value)
     if number < 0:
-        raise _invalid(field, "must not be negative")
+        raise invalid_input(field, "must not be negative")
     return number
 
 
@@ -395,7 +400,7 @@ def slot_key(show_and_sell_id: str, slot_id: str) -> Dict[str, str]:
 
 
 def signup_sk(slot_id: str, profile_id: str) -> str:
-    return f"{SIGNUP_SK_PREFIX}#{slot_id}#{profile_id}"
+    return f"{SIGNUP_SK_PREFIX}#{slot_id}#{ensure_profile_id(profile_id)}"
 
 
 def build_show_and_sell_item(
@@ -432,6 +437,7 @@ def build_show_and_sell_item(
         SPLIT_METHOD_ATTRIBUTE: normalize_split_method(split_method),
         WE_OWE_ENABLED_ATTRIBUTE: normalize_we_owe_enabled(we_owe_enabled),
         PRODUCT_IDS_ATTRIBUTE: normalize_product_ids(product_ids),
+        SLOT_COUNT_ATTRIBUTE: 0,
         APPROVED_FINALIZATION_ID_ATTRIBUTE: None,
         LATEST_FINALIZATION_ID_ATTRIBUTE: None,
         VERSION_ATTRIBUTE: normalize_required_version(version),
@@ -447,16 +453,16 @@ def build_show_and_sell_item(
         item[ADDRESS_ATTRIBUTE] = normalize_address(address)
     violations = event_invariant_violations(item)
     if violations:
-        raise _invalid(SHOW_AND_SELL_ID_ATTRIBUTE, f"would break the event invariants: {'; '.join(violations)}")
+        raise invalid_input(SHOW_AND_SELL_ID_ATTRIBUTE, f"would break the event invariants: {'; '.join(violations)}")
     return item
 
 
 def normalize_required_version(value: Any, field: str = VERSION_ATTRIBUTE) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
-        raise _invalid(field, "must be an integer")
+        raise invalid_input(field, "must be an integer")
     number = int(value)
     if number < 1:
-        raise _invalid(field, "must be a positive integer")
+        raise invalid_input(field, "must be a positive integer")
     return number
 
 
@@ -510,7 +516,7 @@ def event_invariant_violations(item: Mapping[str, Any]) -> List[str]:
 def writable_changes(changes: Mapping[str, Any]) -> Dict[str, Any]:
     refused = sorted(key for key in changes if key not in WRITABLE_FIELDS)
     if refused:
-        raise _invalid(
+        raise invalid_input(
             refused[0],
             f"cannot be changed after the event is created; only {', '.join(sorted(WRITABLE_FIELDS))} are writable",
         )
@@ -643,6 +649,139 @@ def load_events_by_ids(show_and_sell_ids: Iterable[str]) -> List[Dict[str, Any]]
     return events
 
 
+def _start_at_condition(
+    names: Dict[str, str],
+    values: Dict[str, Any],
+    start_at: Optional[str],
+    end_at: Optional[str],
+) -> str:
+    condition = "#unitCampaignId = :unitCampaignId"
+    if start_at is not None and end_at is not None:
+        names["#startAt"] = START_AT_ATTRIBUTE
+        values[":startAt"] = start_at
+        values[":endAt"] = end_at
+        return f"{condition} AND #startAt BETWEEN :startAt AND :endAt"
+    if start_at is not None:
+        names["#startAt"] = START_AT_ATTRIBUTE
+        values[":startAt"] = start_at
+        return f"{condition} AND #startAt >= :startAt"
+    if end_at is not None:
+        names["#startAt"] = START_AT_ATTRIBUTE
+        values[":endAt"] = end_at
+        return f"{condition} AND #startAt <= :endAt"
+    return condition
+
+
+def _event_page_start_key(
+    unit_campaign_id: str, cursor_start_at: Optional[str], cursor_pk: Optional[str]
+) -> Optional[Dict[str, str]]:
+    if cursor_start_at is None or cursor_pk is None:
+        return None
+    if not cursor_pk.startswith(f"{SHOW_AND_SELL_PK_PREFIX}#"):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    return {
+        "unitCampaignId": unit_campaign_id,
+        "startAt": cursor_start_at,
+        "pk": cursor_pk,
+        "sk": METADATA_SK,
+    }
+
+
+def _event_gsi_cursor(event_row: Mapping[str, Any], gsi_item: Mapping[str, Any]) -> List[str]:
+    gsi_start = gsi_item.get(START_AT_ATTRIBUTE)
+    gsi_pk = gsi_item.get("pk")
+    return [
+        str(gsi_start if gsi_start is not None else event_row.get(START_AT_ATTRIBUTE) or ""),
+        str(gsi_pk if gsi_pk is not None else event_row.get("pk") or ""),
+    ]
+
+
+def _ordered_event_entries(items: Sequence[Mapping[str, Any]], seen: set[str]) -> List[Tuple[str, Mapping[str, Any]]]:
+    entries: List[Tuple[str, Mapping[str, Any]]] = []
+    for row in items:
+        event_id = str(row.get(SHOW_AND_SELL_ID_ATTRIBUTE) or "")
+        if not event_id or event_id in seen:
+            continue
+        seen.add(event_id)
+        entries.append((event_id, row))
+    return entries
+
+
+def _collect_event_chunk(
+    items: Sequence[Mapping[str, Any]],
+    matched: List[Any],
+    matched_cursors: List[List[str]],
+    seen: set[str],
+    limit: int,
+    select: Optional[Callable[[Dict[str, Any]], Optional[Any]]],
+) -> bool:
+    offset = 0
+    while offset < len(items):
+        batch_size = min(100, max(limit + 1 - len(matched), 25))
+        entries = _ordered_event_entries(items[offset : offset + batch_size], seen)
+        offset += batch_size
+        if not entries:
+            continue
+        fetched = {
+            str(row[SHOW_AND_SELL_ID_ATTRIBUTE]): row
+            for row in load_events_by_ids([event_id for event_id, _ in entries])
+        }
+        # Preserve GSI physical order and record the GSI entry key so tied startAt
+        # rows and lagging-index reschedules cannot cause ExclusiveStartKey omissions.
+        for event_id, gsi_item in entries:
+            event_row = fetched.get(event_id)
+            if event_row is None:
+                continue
+            selected = event_row if select is None else select(event_row)
+            if selected is not None:
+                matched.append(selected)
+                matched_cursors.append(_event_gsi_cursor(event_row, gsi_item))
+                if len(matched) > limit:
+                    return True
+    return False
+
+
+def list_campaign_events_page(
+    unit_campaign_id: str,
+    *,
+    limit: int,
+    start_at: Optional[str] = None,
+    end_at: Optional[str] = None,
+    cursor_start_at: Optional[str] = None,
+    cursor_pk: Optional[str] = None,
+    select: Optional[Callable[[Dict[str, Any]], Optional[Any]]] = None,
+    cursor_out: Optional[List[str]] = None,
+) -> tuple[List[Any], bool]:
+    names: Dict[str, str] = {"#unitCampaignId": UNIT_CAMPAIGN_ID_ATTRIBUTE, "#entityType": "entityType"}
+    values: Dict[str, Any] = {":unitCampaignId": unit_campaign_id, ":eventType": ENTITY_TYPE_EVENT}
+    kwargs: Dict[str, Any] = {
+        "IndexName": "unitCampaignId-startAt-index",
+        "KeyConditionExpression": _start_at_condition(names, values, start_at, end_at),
+        "FilterExpression": "#entityType = :eventType",
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
+    }
+    start_key = _event_page_start_key(unit_campaign_id, cursor_start_at, cursor_pk)
+    if start_key is not None:
+        kwargs["ExclusiveStartKey"] = start_key
+    matched: List[Any] = []
+    matched_cursors: List[List[str]] = []
+    seen: set[str] = set()
+    method = getattr(tables.show_and_sells, "query")
+    while True:
+        remaining = limit + 1 - len(matched)
+        kwargs["Limit"] = max(remaining * 4, 100)
+        response = _call_with_retry(method, kwargs, "query")
+        if _collect_event_chunk(response.get("Items", []), matched, matched_cursors, seen, limit, select):
+            if cursor_out is not None and limit > 0:
+                cursor_out[:] = matched_cursors[limit - 1]
+            return matched[:limit], True
+        last_evaluated_key = response.get("LastEvaluatedKey")
+        if last_evaluated_key is None:
+            return matched, False
+        kwargs["ExclusiveStartKey"] = last_evaluated_key
+
+
 def list_campaign_events(unit_campaign_id: str) -> List[Dict[str, Any]]:
     found = query_all_items(
         tables.show_and_sells,
@@ -684,6 +823,62 @@ def event_allocations(event: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return [row for row in rows if row.get("entityType") == ALLOCATION_ENTITY_TYPE]
 
 
+def batch_event_allocations(events: Sequence[Mapping[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    keys: List[Dict[str, str]] = []
+    for event in events:
+        event_id = str(event[SHOW_AND_SELL_ID_ATTRIBUTE])
+        unit_campaign_id = str(event[UNIT_CAMPAIGN_ID_ATTRIBUTE])
+        grouped[event_id] = []
+        for product_id in normalize_product_ids(event.get(PRODUCT_IDS_ATTRIBUTE)):
+            keys.append(event_allocation_key(unit_campaign_id, product_id, event_id))
+    if not keys:
+        return grouped
+    rows: List[Dict[str, Any]] = []
+    batch_get_chunked(tables.inventory.table_name, keys, rows.append, consistent_read=True)
+    for row in rows:
+        if row.get("entityType") == ALLOCATION_ENTITY_TYPE:
+            grouped[str(row[SHOW_AND_SELL_ID_ATTRIBUTE])].append(row)
+    return grouped
+
+
+def count_event_slots(show_and_sell_id: str) -> int:
+    total = 0
+    query_kwargs: Dict[str, Any] = {
+        "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
+        "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
+        "ExpressionAttributeValues": {":pk": show_and_sell_pk(show_and_sell_id), ":prefix": f"{SLOT_SK_PREFIX}#"},
+        "ConsistentRead": True,
+        "Select": "COUNT",
+    }
+    while True:
+        page = tables.show_and_sells.query(**query_kwargs)
+        total += int(page.get("Count") or 0)
+        last_key = page.get("LastEvaluatedKey")
+        if not last_key:
+            return total
+        query_kwargs["ExclusiveStartKey"] = last_key
+
+
+def backfill_event_slot_count(show_and_sell_id: str, slot_count: int, expected_version: int) -> bool:
+    try:
+        tables.show_and_sells.update_item(
+            Key=event_metadata_key(show_and_sell_id),
+            UpdateExpression="SET #slotCount = :slotCount",
+            ConditionExpression="attribute_not_exists(#slotCount) AND #version = :expectedVersion",
+            ExpressionAttributeNames={"#slotCount": SLOT_COUNT_ATTRIBUTE, "#version": VERSION_ATTRIBUTE},
+            ExpressionAttributeValues={
+                ":slotCount": max(0, int(slot_count)),
+                ":expectedVersion": expected_version,
+            },
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code", "") == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True
+
+
 def query_partition_prefix_rows(
     table: Any,
     pk: str,
@@ -717,8 +912,75 @@ def event_slot_rows(show_and_sell_id: str) -> List[Dict[str, Any]]:
     return _partition_rows(show_and_sell_id, SLOT_SK_PREFIX)
 
 
+def query_partition_prefix_rows_page(
+    table: Any,
+    pk: str,
+    sk_prefix: str,
+    *,
+    limit: int,
+    start_sk: Optional[str] = None,
+    filter_expression: Optional[str] = None,
+    expression_attribute_names: Optional[Dict[str, str]] = None,
+    expression_attribute_values: Optional[Dict[str, Any]] = None,
+    row_filter: Optional[Callable[[Dict[str, Any]], bool]] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    start_key: Optional[Dict[str, str]] = None
+    if start_sk is not None:
+        if not start_sk.startswith(sk_prefix):
+            raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+        start_key = {"pk": pk, "sk": start_sk}
+    names: Dict[str, str] = {"#pk": "pk", "#sk": "sk"}
+    values: Dict[str, Any] = {":pk": pk, ":prefix": sk_prefix}
+    if expression_attribute_names:
+        names.update(expression_attribute_names)
+    if expression_attribute_values:
+        values.update(expression_attribute_values)
+    query_kwargs: Dict[str, Any] = {
+        "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
+        "ConsistentRead": True,
+    }
+    if filter_expression is not None:
+        query_kwargs["FilterExpression"] = filter_expression
+    return query_keyset_page(
+        table,
+        query_kwargs,
+        limit=limit,
+        start_key=start_key,
+        row_filter=row_filter,
+    )
+
+
 def event_signup_rows(show_and_sell_id: str) -> List[Dict[str, Any]]:
     return _partition_rows(show_and_sell_id, SIGNUP_SK_PREFIX)
+
+
+def event_signup_rows_page(
+    show_and_sell_id: str,
+    *,
+    status: Optional[str] = None,
+    limit: int,
+    start_sk: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    if status is not None:
+        return query_partition_prefix_rows_page(
+            tables.show_and_sells,
+            show_and_sell_pk(show_and_sell_id),
+            f"{SIGNUP_SK_PREFIX}#",
+            limit=limit,
+            start_sk=start_sk,
+            filter_expression="#status = :status",
+            expression_attribute_names={"#status": STATUS_ATTRIBUTE},
+            expression_attribute_values={":status": status},
+        )
+    return query_partition_prefix_rows_page(
+        tables.show_and_sells,
+        show_and_sell_pk(show_and_sell_id),
+        f"{SIGNUP_SK_PREFIX}#",
+        limit=limit,
+        start_sk=start_sk,
+    )
 
 
 def event_we_owe_rows(show_and_sell_id: str) -> List[Dict[str, Any]]:
@@ -734,6 +996,39 @@ def we_owe_fulfillment_rows(show_and_sell_id: str, we_owe_id: str) -> List[Dict[
         tables.show_and_sells,
         show_and_sell_pk(show_and_sell_id),
         f"{WE_OWE_SK_PREFIX}#{we_owe_id}{WE_OWE_FULFILLMENT_SK_MARKER}",
+    )
+
+
+def commitment_rows_page(
+    profile_id: str,
+    *,
+    limit: int,
+    start_sk: Optional[str] = None,
+    include_cancelled: bool = False,
+    campaign_ids: Optional[AbstractSet[str]] = None,
+) -> tuple[List[Dict[str, Any]], bool]:
+    row_filter = (
+        None if campaign_ids is None else (lambda row: str(row.get(UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") in campaign_ids)
+    )
+    if not include_cancelled:
+        return query_partition_prefix_rows_page(
+            tables.unit_campaigns,
+            commitment_pk(profile_id),
+            f"{COMMITMENT_SK_PREFIX}#",
+            limit=limit,
+            start_sk=start_sk,
+            filter_expression="#status = :status",
+            expression_attribute_names={"#status": STATUS_ATTRIBUTE},
+            expression_attribute_values={":status": SIGNUP_ACTIVE},
+            row_filter=row_filter,
+        )
+    return query_partition_prefix_rows_page(
+        tables.unit_campaigns,
+        commitment_pk(profile_id),
+        f"{COMMITMENT_SK_PREFIX}#",
+        limit=limit,
+        start_sk=start_sk,
+        row_filter=row_filter,
     )
 
 
@@ -783,87 +1078,7 @@ def slots_holding_signups(show_and_sell_id: str) -> List[Dict[str, Any]]:
 
 
 def put_show_and_sell_action(item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.show_and_sells.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
-
-
-def wire_values(values: Mapping[str, Any]) -> Dict[str, Any]:
-    return {name: wire_value(value) for name, value in values.items()}
-
-
-def wire_item_value(value: Any) -> Dict[str, Any]:
-    if isinstance(value, bool):
-        return {"BOOL": value}
-    if isinstance(value, (int, Decimal)):
-        return {"N": str(value)}
-    if value is None:
-        return {"NULL": True}
-    if isinstance(value, (list, tuple)):
-        return {"L": [wire_item_value(entry) for entry in value]}
-    if isinstance(value, Mapping):
-        return {"M": {str(name): wire_item_value(entry) for name, entry in value.items()}}
-    return {"S": str(value)}
-
-
-def wire_item(item: Mapping[str, Any]) -> Dict[str, Any]:
-    return {name: wire_item_value(value) for name, value in item.items()}
-
-
-_ALIAS_PATTERN = re.compile(r"#[A-Za-z0-9_]+")
-
-
-def _register_aliases(names: Dict[str, str], expression: str) -> None:
-    for token in _ALIAS_PATTERN.findall(expression):
-        names.setdefault(token, token[1:])
-
-
-def _conditioned_update(
-    key: Mapping[str, str],
-    table_name: str,
-    *,
-    expected_version: int,
-    sets: Mapping[str, Any],
-    extra_conditions: Sequence[Tuple[str, str, Any]] = (),
-    version_attribute: str = VERSION_ATTRIBUTE,
-    removes: Sequence[str] = (),
-) -> Tuple[str, Dict[str, Any]]:
-    names: Dict[str, str] = {"#version": VERSION_ATTRIBUTE}
-    values: Dict[str, Any] = {":expectedVersion": expected_version}
-    set_parts: List[str] = []
-    for attribute, value in sets.items():
-        names[f"#{attribute}"] = attribute
-        values[f":{attribute}"] = value
-        set_parts.append(f"#{attribute} = :{attribute}")
-    update_expression = "SET " + ", ".join(set_parts)
-    if removes:
-        for attribute in removes:
-            names[f"#{attribute}"] = attribute
-        update_expression += " REMOVE " + ", ".join(f"#{attribute}" for attribute in removes)
-    condition_parts: List[str] = ["#version = :expectedVersion"]
-    for placeholder, expression, value in extra_conditions:
-        _register_aliases(names, expression)
-        values[placeholder] = value
-        condition_parts.append(expression)
-    return (
-        "Update",
-        {
-            "TableName": table_name,
-            "Key": wire_key(key),
-            "UpdateExpression": update_expression,
-            "ConditionExpression": " AND ".join(condition_parts),
-            "ExpressionAttributeNames": names,
-            "ExpressionAttributeValues": {name: wire_value(value) for name, value in values.items()},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.show_and_sells.table_name, item, encoder=wire_item)
 
 
 def update_event_settings_action(
@@ -880,9 +1095,9 @@ def update_event_settings_action(
         UPDATED_BY_ATTRIBUTE: updated_by_account_id,
         UPDATED_AT_ATTRIBUTE: updated_at,
     }
-    return _conditioned_update(
-        event_metadata_key(show_and_sell_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
         sets=sets,
     )
@@ -895,9 +1110,9 @@ def reopen_event_action(
     updated_by_account_id: str,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        event_metadata_key(show_and_sell_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
         sets={
             STATUS_ATTRIBUTE: STATUS_REOPENED,
@@ -919,20 +1134,22 @@ def update_rounding_draft_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     if not draft:
-        return _assignment_event_update(
-            show_and_sell_id,
-            expected_version,
-            {
+        return versioned_update_action(
+            tables.show_and_sells.table_name,
+            event_metadata_key(show_and_sell_id),
+            expected_version=expected_version,
+            sets={
                 VERSION_ATTRIBUTE: expected_version + 1,
                 UPDATED_BY_ATTRIBUTE: updated_by_account_id,
                 UPDATED_AT_ATTRIBUTE: updated_at,
             },
             removes=(ROUNDING_DRAFT_ATTRIBUTE,),
         )
-    return _assignment_event_update(
-        show_and_sell_id,
-        expected_version,
-        {
+    return versioned_update_action(
+        tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
+        expected_version=expected_version,
+        sets={
             ROUNDING_DRAFT_ATTRIBUTE: dict(draft),
             VERSION_ATTRIBUTE: expected_version + 1,
             UPDATED_BY_ATTRIBUTE: updated_by_account_id,
@@ -958,9 +1175,9 @@ def cancel_event_action(
         CANCELLED_AT_ATTRIBUTE: cancelled_at,
         CANCELLATION_REASON_ATTRIBUTE: reason,
     }
-    return _conditioned_update(
-        event_metadata_key(show_and_sell_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
         sets=sets,
         extra_conditions=((":stateCondition", "#status = :stateCondition", STATUS_SCHEDULED),),
@@ -974,9 +1191,9 @@ def cancel_allocation_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     require_allocation_transition(allocation.get(STATUS_ATTRIBUTE), ALLOCATION_CANCELLED)
-    return _conditioned_update(
-        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
+    return versioned_update_action(
         tables.inventory.table_name,
+        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
         expected_version=normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1)),
         sets={
             VERSION_ATTRIBUTE: normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1)) + 1,
@@ -996,9 +1213,9 @@ def release_allocation_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     require_allocation_transition(allocation.get(STATUS_ATTRIBUTE), ALLOCATION_RELEASED)
-    return _conditioned_update(
-        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
+    return versioned_update_action(
         tables.inventory.table_name,
+        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
         expected_version=normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1)),
         sets={
             VERSION_ATTRIBUTE: normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1)) + 1,
@@ -1020,9 +1237,9 @@ def re_finalize_allocation_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     current_version = normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1))
-    return _conditioned_update(
-        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
+    return versioned_update_action(
         tables.inventory.table_name,
+        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
         expected_version=current_version,
         sets={
             ALLOCATED_QTY: allocated_qty,
@@ -1060,16 +1277,7 @@ def event_release_movement_action(
 
 
 def put_allocation_action(allocation: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.inventory.table_name,
-            "Item": wire_item(allocation),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.inventory.table_name, allocation, encoder=wire_item)
 
 
 def assignment_allocation_action(
@@ -1080,9 +1288,9 @@ def assignment_allocation_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     current_version = normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1))
-    return _conditioned_update(
-        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
+    return versioned_update_action(
         tables.inventory.table_name,
+        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
         expected_version=current_version,
         sets={
             ALLOCATED_QTY: allocated_qty,
@@ -1120,38 +1328,6 @@ def event_assignment_movement_action(
     return inventory_models.put_inventory_movement_action(item)
 
 
-def _assignment_event_update(
-    show_and_sell_id: str,
-    expected_version: int,
-    sets: Mapping[str, Any],
-    removes: Sequence[str] = (),
-) -> Tuple[str, Dict[str, Any]]:
-    values: Dict[str, Any] = {":expectedVersion": expected_version}
-    names: Dict[str, str] = {"#version": VERSION_ATTRIBUTE}
-    set_parts: List[str] = []
-    for attribute, value in sets.items():
-        names[f"#{attribute}"] = attribute
-        values[f":{attribute}"] = value
-        set_parts.append(f"#{attribute} = :{attribute}")
-    update_expression = "SET " + ", ".join(set_parts)
-    if removes:
-        for attribute in removes:
-            names[f"#{attribute}"] = attribute
-        update_expression += " REMOVE " + ", ".join(f"#{attribute}" for attribute in removes)
-    return (
-        "Update",
-        {
-            "TableName": tables.show_and_sells.table_name,
-            "Key": wire_key(event_metadata_key(show_and_sell_id)),
-            "UpdateExpression": update_expression,
-            "ConditionExpression": "#version = :expectedVersion",
-            "ExpressionAttributeNames": names,
-            "ExpressionAttributeValues": {name: wire_item_value(value) for name, value in values.items()},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
-
-
 def assignment_event_action(
     *,
     show_and_sell_id: str,
@@ -1160,10 +1336,11 @@ def assignment_event_action(
     updated_by_account_id: str,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _assignment_event_update(
-        show_and_sell_id,
-        expected_version,
-        {
+    return versioned_update_action(
+        tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
+        expected_version=expected_version,
+        sets={
             PRODUCT_IDS_ATTRIBUTE: list(product_ids),
             VERSION_ATTRIBUTE: expected_version + 1,
             UPDATED_BY_ATTRIBUTE: updated_by_account_id,
@@ -1181,10 +1358,11 @@ def assignment_draft_action(
     updated_by_account_id: str,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _assignment_event_update(
-        show_and_sell_id,
-        expected_version,
-        {
+    return versioned_update_action(
+        tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
+        expected_version=expected_version,
+        sets={
             PRODUCT_IDS_ATTRIBUTE: list(product_ids),
             ALLOCATION_DRAFT_ATTRIBUTE: dict(draft),
             VERSION_ATTRIBUTE: expected_version + 1,
@@ -1195,16 +1373,7 @@ def assignment_draft_action(
 
 
 def put_signup_action(*, item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.show_and_sells.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.show_and_sells.table_name, item, encoder=wire_item)
 
 
 def zero_slot_counter_action(
@@ -1214,9 +1383,9 @@ def zero_slot_counter_action(
     expected_version: int,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        slot_key(show_and_sell_id, slot_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        slot_key(show_and_sell_id, slot_id),
         expected_version=expected_version,
         sets={
             ACTIVE_SIGNUP_COUNT_ATTRIBUTE: 0,
@@ -1235,9 +1404,9 @@ def cancel_signup_action(
     new_version: int,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        {"pk": show_and_sell_pk(show_and_sell_id), "sk": signup_sk(slot_id, profile_id)},
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        {"pk": show_and_sell_pk(show_and_sell_id), "sk": signup_sk(slot_id, profile_id)},
         expected_version=expected_version,
         sets={
             STATUS_ATTRIBUTE: SIGNUP_CANCELLED,
@@ -1252,7 +1421,7 @@ def require_signup_transition(current: Any, target: Any) -> None:
     from_status = str(current or "")
     to_status = str(target or "")
     if from_status not in SIGNUP_TRANSITIONS or to_status not in SIGNUP_TRANSITIONS[from_status]:
-        raise _invalid(STATUS_ATTRIBUTE, f"cannot move a signup or commitment from {from_status} to {to_status}")
+        raise invalid_input(STATUS_ATTRIBUTE, f"cannot move a signup or commitment from {from_status} to {to_status}")
 
 
 def commitment_pk(profile_id: str) -> str:
@@ -1278,9 +1447,9 @@ def cancel_commitment_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     require_signup_transition(commitment.get(STATUS_ATTRIBUTE), SIGNUP_CANCELLED)
-    return _conditioned_update(
-        {"pk": str(commitment["pk"]), "sk": str(commitment["sk"])},
+    return versioned_update_action(
         tables.unit_campaigns.table_name,
+        {"pk": str(commitment["pk"]), "sk": str(commitment["sk"])},
         expected_version=normalize_required_version(commitment.get(VERSION_ATTRIBUTE, 1)),
         sets={
             STATUS_ATTRIBUTE: SIGNUP_CANCELLED,
@@ -1302,7 +1471,7 @@ def move_commitment_action(
             "Key": wire_key({"pk": str(commitment["pk"]), "sk": str(commitment["sk"])}),
             "ConditionExpression": "attribute_exists(#pk) AND #version = :expectedVersion",
             "ExpressionAttributeNames": {"#pk": "pk", "#version": VERSION_ATTRIBUTE},
-            "ExpressionAttributeValues": wire_values(
+            "ExpressionAttributeValues": wire_item(
                 {":expectedVersion": normalize_required_version(commitment.get(VERSION_ATTRIBUTE, 1))}
             ),
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
@@ -1311,16 +1480,7 @@ def move_commitment_action(
 
 
 def put_commitment_action(*, item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.unit_campaigns.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.unit_campaigns.table_name, item, encoder=wire_item)
 
 
 def bump_commitment_guard_action(
@@ -1351,7 +1511,7 @@ def bump_commitment_guard_action(
                 "#updatedAt": UPDATED_AT_ATTRIBUTE,
                 "#pk": "pk",
             },
-            "ExpressionAttributeValues": wire_values(values),
+            "ExpressionAttributeValues": wire_item(values),
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         },
     )
@@ -1401,7 +1561,7 @@ def build_show_and_sell_slot_item(
     }
     violations = slot_invariant_violations(item, event)
     if violations:
-        raise _invalid(SLOT_ID_ATTRIBUTE, f"would break the slot invariants: {'; '.join(violations)}")
+        raise invalid_input(SLOT_ID_ATTRIBUTE, f"would break the slot invariants: {'; '.join(violations)}")
     return item
 
 
@@ -1465,7 +1625,7 @@ def slot_invariant_violations(item: Mapping[str, Any], event: Optional[Mapping[s
 def normalize_signup_status(value: Any, field: str = STATUS_ATTRIBUTE) -> str:
     text = normalize_required_text(value, field, 32).upper()
     if text not in {SIGNUP_ACTIVE, SIGNUP_CANCELLED}:
-        raise _invalid(field, f"must be one of {SIGNUP_ACTIVE}, {SIGNUP_CANCELLED}")
+        raise invalid_input(field, f"must be one of {SIGNUP_ACTIVE}, {SIGNUP_CANCELLED}")
     return text
 
 
@@ -1485,18 +1645,24 @@ def build_show_and_sell_signup_item(
 ) -> Dict[str, Any]:
     event_id = normalize_event_id(event.get(SHOW_AND_SELL_ID_ATTRIBUTE))
     sid = normalize_slot_id(slot_id)
+    profile = str(ensure_profile_id(normalize_event_id(profile_id, PROFILE_ID_ATTRIBUTE)))
+    campaign = normalize_event_id(
+        ensure_campaign_id(normalize_event_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE, MAX_CAMPAIGN_ID_LENGTH)),
+        CAMPAIGN_ID_ATTRIBUTE,
+        MAX_CAMPAIGN_ID_LENGTH,
+    )
     stamp = normalize_moment(now_iso, UPDATED_AT_ATTRIBUTE)
     item: Dict[str, Any] = {
         "pk": show_and_sell_pk(event_id),
-        "sk": signup_sk(sid, normalize_event_id(profile_id, PROFILE_ID_ATTRIBUTE)),
+        "sk": signup_sk(sid, profile),
         "entityType": ENTITY_TYPE_SIGNUP,
         SHOW_AND_SELL_ID_ATTRIBUTE: event_id,
         SLOT_ID_ATTRIBUTE: sid,
-        PROFILE_ID_ATTRIBUTE: normalize_event_id(profile_id, PROFILE_ID_ATTRIBUTE),
+        PROFILE_ID_ATTRIBUTE: profile,
         UNIT_CAMPAIGN_ID_ATTRIBUTE: normalize_event_id(
             event.get(UNIT_CAMPAIGN_ID_ATTRIBUTE), UNIT_CAMPAIGN_ID_ATTRIBUTE
         ),
-        CAMPAIGN_ID_ATTRIBUTE: normalize_event_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE),
+        CAMPAIGN_ID_ATTRIBUTE: campaign,
         STATUS_ATTRIBUTE: normalize_signup_status(status),
         ACTUAL_MINUTES_ATTRIBUTE: normalize_actual_minutes(actual_minutes),
         SIGNED_UP_BY_ATTRIBUTE: normalize_event_id(signed_up_by_account_id, SIGNED_UP_BY_ATTRIBUTE),
@@ -1514,7 +1680,7 @@ def build_show_and_sell_signup_item(
     }
     violations = signup_invariant_violations(item)
     if violations:
-        raise _invalid(SLOT_ID_ATTRIBUTE, f"would break the signup invariants: {'; '.join(violations)}")
+        raise invalid_input(SLOT_ID_ATTRIBUTE, f"would break the signup invariants: {'; '.join(violations)}")
     return item
 
 
@@ -1547,7 +1713,7 @@ def build_scout_commitment_item(
     start, end = normalize_interval(start_at, end_at)
     stamp = normalize_moment(now_iso, UPDATED_AT_ATTRIBUTE)
     sid = normalize_slot_id(slot_id)
-    profile = normalize_event_id(profile_id, PROFILE_ID_ATTRIBUTE)
+    profile = str(ensure_profile_id(normalize_event_id(profile_id, PROFILE_ID_ATTRIBUTE)))
     item: Dict[str, Any] = {
         "pk": commitment_pk(profile),
         "sk": commitment_sk(start, normalize_event_id(unit_campaign_id, UNIT_CAMPAIGN_ID_ATTRIBUTE), sid),
@@ -1589,16 +1755,7 @@ def build_commitment_guard_item(*, profile_id: Any, commitment_version: Any, now
 
 
 def put_slot_action(item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.show_and_sells.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.show_and_sells.table_name, item, encoder=wire_item)
 
 
 def update_slot_action(
@@ -1612,9 +1769,9 @@ def update_slot_action(
     capacity: int,
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        slot_key(show_and_sell_id, slot_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        slot_key(show_and_sell_id, slot_id),
         expected_version=expected_version,
         sets={
             LABEL_ATTRIBUTE: label,
@@ -1647,7 +1804,7 @@ def delete_slot_action(
                 "#version": VERSION_ATTRIBUTE,
                 "#activeSignupCount": ACTIVE_SIGNUP_COUNT_ATTRIBUTE,
             },
-            "ExpressionAttributeValues": wire_values({":expectedVersion": expected_version, ":zeroCondition": 0}),
+            "ExpressionAttributeValues": wire_item({":expectedVersion": expected_version, ":zeroCondition": 0}),
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         },
     )
@@ -1659,16 +1816,20 @@ def bump_event_version_action(
     expected_version: int,
     updated_by_account_id: str,
     updated_at: str,
+    slot_count: Optional[int] = None,
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        event_metadata_key(show_and_sell_id),
+    sets: Dict[str, Any] = {
+        VERSION_ATTRIBUTE: expected_version + 1,
+        UPDATED_BY_ATTRIBUTE: updated_by_account_id,
+        UPDATED_AT_ATTRIBUTE: updated_at,
+    }
+    if slot_count is not None:
+        sets[SLOT_COUNT_ATTRIBUTE] = max(0, int(slot_count))
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
-        sets={
-            VERSION_ATTRIBUTE: expected_version + 1,
-            UPDATED_BY_ATTRIBUTE: updated_by_account_id,
-            UPDATED_AT_ATTRIBUTE: updated_at,
-        },
+        sets=sets,
         extra_conditions=((":stateCondition", "#status = :stateCondition", STATUS_SCHEDULED),),
     )
 
@@ -1965,7 +2126,7 @@ def require_signup_cancellable(item: Mapping[str, Any], *, admin: bool, now_iso:
     if state == STATUS_FINALIZED:
         raise AppError(
             ErrorCode.CONFLICT,
-            "This event is finalized. Reopen it before correcting a signup, so the approved set is never changed underneath itself.",
+            "This event is finalized. Reopen it before correcting a signup.",
             details={"subcode": "EVENT_STATE", "status": state},
         )
     if not admin and state != STATUS_SCHEDULED:
@@ -1982,8 +2143,7 @@ def require_work_confirmable(item: Mapping[str, Any], *, now_iso: Optional[str] 
     if state not in WORK_CONFIRMABLE_STATUSES:
         raise AppError(
             ErrorCode.CONFLICT,
-            "Work can only be confirmed while the event is active, ended, or reopened. This event is "
-            f"{state}, so there is no shift here that a Kernel could have watched.",
+            f"Work can only be confirmed while the event is active, ended, or reopened. This event is {state}.",
             details={"subcode": "EVENT_STATE", "status": state},
         )
     return state
@@ -2010,10 +2170,10 @@ def slot_signup_count_action(
     updated_at: str,
 ) -> Tuple[str, Dict[str, Any]]:
     if new_count < 0:
-        raise _invalid(ACTIVE_SIGNUP_COUNT_ATTRIBUTE, "cannot fall below zero")
-    return _conditioned_update(
-        slot_key(show_and_sell_id, slot_id),
+        raise invalid_input(ACTIVE_SIGNUP_COUNT_ATTRIBUTE, "cannot fall below zero")
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        slot_key(show_and_sell_id, slot_id),
         expected_version=expected_version,
         sets={
             ACTIVE_SIGNUP_COUNT_ATTRIBUTE: new_count,
@@ -2025,24 +2185,15 @@ def slot_signup_count_action(
 
 
 def put_commitment_guard_action(*, item: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    return (
-        "Put",
-        {
-            "TableName": tables.unit_campaigns.table_name,
-            "Item": wire_item(item),
-            "ConditionExpression": "attribute_not_exists(#pk) AND attribute_not_exists(#sk)",
-            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        },
-    )
+    return put_new_item_action(tables.unit_campaigns.table_name, item, encoder=wire_item)
 
 
 def signup_event_version_action(
     *, show_and_sell_id: str, expected_version: int, updated_at: str
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        event_metadata_key(show_and_sell_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
         sets={VERSION_ATTRIBUTE: expected_version + 1, UPDATED_AT_ATTRIBUTE: updated_at},
         extra_conditions=((":stateCondition", "#status = :stateCondition", STATUS_SCHEDULED),),
@@ -2052,9 +2203,9 @@ def signup_event_version_action(
 def signup_correction_event_version_action(
     *, show_and_sell_id: str, expected_version: int, updated_at: str
 ) -> Tuple[str, Dict[str, Any]]:
-    return _conditioned_update(
-        event_metadata_key(show_and_sell_id),
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        event_metadata_key(show_and_sell_id),
         expected_version=expected_version,
         sets={VERSION_ATTRIBUTE: expected_version + 1, UPDATED_AT_ATTRIBUTE: updated_at},
         extra_conditions=(
@@ -2086,9 +2237,9 @@ def confirm_signup_work_action(
         sets[CONFIRMED_AT_ATTRIBUTE] = normalize_moment(updated_at, CONFIRMED_AT_ATTRIBUTE)
     else:
         removes = [CONFIRMED_BY_ATTRIBUTE, CONFIRMED_AT_ATTRIBUTE]
-    return _conditioned_update(
-        {"pk": show_and_sell_pk(show_and_sell_id), "sk": signup_sk(slot_id, profile_id)},
+    return versioned_update_action(
         tables.show_and_sells.table_name,
+        {"pk": show_and_sell_pk(show_and_sell_id), "sk": signup_sk(slot_id, profile_id)},
         expected_version=expected_version,
         sets=sets,
         extra_conditions=condition_parts,

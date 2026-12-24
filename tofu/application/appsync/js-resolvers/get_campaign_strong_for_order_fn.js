@@ -1,10 +1,12 @@
 import { util } from '@aws-appsync/utils';
-import { normalizeId, normalizeIdOrPrefix } from './lib/ids.js';
+import { normalizeId } from './lib/ids.js';
+import { denyCustodySaleOr } from './lib/custody_sale.js';
+import { stashCampaignForOrder } from './lib/order_campaign.js';
 
 export function request(ctx) {
     const located = (ctx.stash || {}).campaign;
     if (!located || !located.profileId || !located.campaignId) {
-        util.error('Campaign not found', 'NOT_FOUND');
+        denyCustodySaleOr(ctx.stash, 'Campaign not found', 'NOT_FOUND');
     }
     return {
         operation: 'GetItem',
@@ -22,7 +24,7 @@ export function response(ctx) {
         util.error(ctx.error.message, ctx.error.type);
     }
     if (!ctx.result) {
-        util.error('Campaign not found', 'NOT_FOUND');
+        denyCustodySaleOr(ctx.stash, 'Campaign not found', 'NOT_FOUND');
     }
     const campaign = ctx.result;
     // SEC-2: verify the strongly read campaign belongs to the requested profile
@@ -37,20 +39,16 @@ export function response(ctx) {
     const requestedProfileId = normalizeId(requestedProfileIdRaw, 'PROFILE#');
     if (requestedProfileId) {
         if (!campaign.profileId) {
-            util.error('Campaign profile association missing', 'INVALID_INPUT');
+            denyCustodySaleOr(ctx.stash, 'Campaign profile association missing', 'INVALID_INPUT');
         }
         if (normalizeId(campaign.profileId, 'PROFILE#') !== requestedProfileId) {
-            util.error('Campaign does not belong to the specified profile', 'UNAUTHORIZED');
+            denyCustodySaleOr(ctx.stash, 'Campaign does not belong to the specified profile', 'FORBIDDEN');
         }
     }
-    if (campaign.isActive == null) {
-        campaign.isActive = true;
+    if (campaign.deletionPending != null && campaign.deletionPending !== false) {
+        denyCustodySaleOr(ctx.stash, 'Campaign is being deleted', 'CONFLICT');
     }
-    if (!campaign.catalogId) {
-        util.error('Campaign has no catalog assigned', 'INVALID_INPUT');
-    }
-    ctx.stash.campaign = campaign;
-    ctx.stash.catalogId = normalizeIdOrPrefix(campaign.catalogId, 'CATALOG#');
+    stashCampaignForOrder(ctx, campaign);
     ctx.stash.campaignId = campaign.campaignId + '';
     return campaign;
 }

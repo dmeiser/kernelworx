@@ -127,7 +127,7 @@ export const AllocationEditor: React.FC<{
       setError(describeShowAndSellFailure(mutationError, 'Could not save the stock assigned to this event.'));
     }
     await refreshQuery(onChanged);
-    await refreshQuery(() => allocations.refetch());
+    await refreshQuery(() => campaignAllocations.refresh(() => allocations.refetch()));
   };
 
   const dirty = hasAllocationChanges(held, mergeDrafts(rows, held, drafts));
@@ -139,7 +139,7 @@ export const AllocationEditor: React.FC<{
   return (
     <Box sx={{ pt: 2 }}>
       <Alert severity="info" sx={{ mb: 2 }} data-testid="allocation-note">
-        Enter how many Kernels this event should hold for each product. A product you leave alone keeps what it holds, a
+        Enter how many units this event should hold for each product. A product you leave alone keeps what it holds, a
         target of zero releases what it still holds, and what the event has already sold is never taken back. Assigning
         more than the campaign holds at the same moment is refused and writes nothing.
       </Alert>
@@ -179,7 +179,7 @@ export const AllocationEditor: React.FC<{
       <Stack direction="row" spacing={2} sx={{ pt: 2 }} alignItems="center">
         <AllocationSaveButton editable={editable} loading={loading} dirty={dirty} onSave={() => void save()} />
         <Typography variant="body2" color="text.secondary" data-testid="allocation-event-version">
-          Saved against event version {event.version}. Physical stock does not move: this reserves stock for the event.
+          Physical stock does not move: this reserves stock for the event.
         </Typography>
       </Stack>
     </Box>
@@ -264,7 +264,7 @@ const AllocationRow: React.FC<{
         disabled={!editable || loading}
         inputProps={{
           'data-testid': `allocation-target-${line.productId}`,
-          'aria-label': `Kernels this event should hold for ${line.name}`,
+          'aria-label': `Units this event should hold for ${line.name}`,
         }}
         sx={{ width: 110 }}
       />
@@ -297,8 +297,8 @@ const OverageWarnings: React.FC<{ warnings: GqlAllocationWarning[] }> = ({ warni
         </Typography>
         <Typography color="text.secondary" gutterBottom>
           This campaign’s open allocations promise more than it holds for {warnings.length}{' '}
-          {warnings.length === 1 ? 'product' : 'products'}. Nothing was clamped, and the write stands: a campaign may
-          hold events at different times against the same stock.
+          {warnings.length === 1 ? 'product' : 'products'}. Your changes were saved as entered: a campaign may hold
+          events at different times against the same stock.
         </Typography>
         <Stack spacing={1}>
           {warnings.map((warning) => (

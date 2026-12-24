@@ -2,23 +2,22 @@ import React, { useCallback, useMemo } from 'react';
 import { useApolloClient } from '@apollo/client/react';
 import { Typography } from '@mui/material';
 import {
-  LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
+  LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS,
   LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS,
+  LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS,
   LIST_UNIT_CAMPAIGN_ORDER_LINES,
+  LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
+  LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS,
   LIST_UNIT_CAMPAIGN_ROSTER,
+  LIST_UNIT_CAMPAIGN_ROSTER_WATERMARKS,
 } from '../lib/graphql';
-import { loadReportDataset, mapBounded, reportPageFetcher } from '../lib/reportLoader';
 import {
   orderLineIdentity,
   reportRead,
-  verifyVersionPicture,
   type ReportRead,
   type ReportWalkResult,
 } from '../lib/reportScreen';
 import {
-  assertVersionPictureUnchanged,
-  collectVersions,
-  mergeVersionPictures,
   orderLineSource,
   participantPendingSource,
   sellerCreditSource,
@@ -55,6 +54,7 @@ function sellerReads(unitCampaignId: string): ReportRead[] {
     reportRead<GqlUnitCampaignMembership>({
       label: 'Roster',
       query: LIST_UNIT_CAMPAIGN_ROSTER,
+      watermarkQuery: LIST_UNIT_CAMPAIGN_ROSTER_WATERMARKS,
       field: 'unitCampaignRoster',
       variables: { unitCampaignId, status: undefined },
       identity: (row) => `roster:${row.unitCampaignId}:${row.campaignId}:${row.profileId}`,
@@ -63,6 +63,7 @@ function sellerReads(unitCampaignId: string): ReportRead[] {
     reportRead<GqlAdminOrderLineFact>({
       label: 'Order lines',
       query: LIST_UNIT_CAMPAIGN_ORDER_LINES,
+      watermarkQuery: LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS,
       field: 'unitCampaignOrderLines',
       variables: { unitCampaignId },
       createIdentity: () => orderLineIdentity('line:'),
@@ -71,10 +72,20 @@ function sellerReads(unitCampaignId: string): ReportRead[] {
     reportRead<GqlScoutSalesAllocation>({
       label: 'Show & Sell credit',
       query: LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS,
+      watermarkQuery: LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS,
       field: 'unitCampaignCreditAllocations',
       variables: { unitCampaignId },
       identity: (row) => `credit:${row.allocationId}`,
       versions: sellerCreditSource,
+    }),
+    reportRead<GqlParticipantPendingAllocation>({
+      label: 'Pending Show & Sell shares',
+      query: LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS,
+      watermarkQuery: LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
+      field: 'unitCampaignPendingAllocations',
+      variables: { unitCampaignId },
+      identity: (row) => `pending:${row.showAndSellId}:${row.profileId}:${row.campaignId}`,
+      versions: participantPendingSource,
     }),
   ];
 }
@@ -125,46 +136,14 @@ function creditFacts(rows: readonly unknown[]): SellerCreditFact[] {
   }));
 }
 
-function pendingFact(row: GqlParticipantPendingAllocation): SellerPendingFact {
-  return {
+function pendingFacts(rows: readonly unknown[]): SellerPendingFact[] {
+  return (rows as readonly GqlParticipantPendingAllocation[]).map((row) => ({
     showAndSellId: row.showAndSellId,
     unitCampaignId: row.unitCampaignId,
     campaignId: row.campaignId,
     profileId: row.profileId,
     pendingAmountCents: row.pendingAmountCents,
-  };
-}
-
-function campaignIdsOf(roster: readonly RosterFact[]): string[] {
-  return [...new Set(roster.map((row) => row.campaignId))].sort();
-}
-
-async function pendingFacts(
-  client: ReturnType<typeof useApolloClient>,
-  unitCampaignId: string,
-  roster: readonly RosterFact[],
-  signal: AbortSignal,
-): Promise<{ rows: SellerPendingFact[]; versions: Record<string, number> }> {
-  const pictures: Record<string, number>[] = [];
-  const rows = await mapBounded(
-    campaignIdsOf(roster),
-    async (campaignId) => {
-      const dataset = await loadReportDataset<GqlParticipantPendingAllocation>(
-        reportPageFetcher<GqlParticipantPendingAllocation>({
-          client,
-          query: LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
-          field: 'scoutCampaignPendingAllocations',
-          variables: { campaignId, unitCampaignId },
-          signal,
-        }),
-        { signal },
-      );
-      pictures.push(collectVersions(dataset.rows, participantPendingSource));
-      return dataset.rows.map(pendingFact);
-    },
-    { signal },
-  );
-  return { rows, versions: mergeVersionPictures(pictures) };
+  }));
 }
 
 export const SellerReportPage: React.FC = () => {
@@ -187,25 +166,20 @@ const SellerReportBody: React.FC<{ unitId: string; unitCampaignId: string; campa
   const reads = useMemo(() => sellerReads(unitCampaignId), [unitCampaignId]);
 
   const assemble = useCallback(
-    async (walk: ReportWalkResult, generatedAt: string, signal: AbortSignal): Promise<SellerReportResult> => {
-      const [rosterRows, lineRows, creditRows] = walk.reads.map((read) => read.rows);
-      const roster = rosterFacts(rosterRows);
-      const pending = await pendingFacts(client, unitCampaignId, roster, signal);
-      const recheckedPending = await pendingFacts(client, unitCampaignId, roster, signal);
-      assertVersionPictureUnchanged(pending.versions, recheckedPending.versions);
-      await verifyVersionPicture(client, reads, walk.versions, { scope: { unitCampaignId }, signal });
+    (walk: ReportWalkResult, generatedAt: string): SellerReportResult => {
+      const [rosterRows, lineRows, creditRows, pendingRows] = walk.reads.map((read) => read.rows);
       return assembleSellerReport(
         {
           unitCampaignId,
           orderLines: orderLineFacts(lineRows),
           creditRows: creditFacts(creditRows),
-          pendingAllocations: pending.rows,
-          roster,
+          pendingAllocations: pendingFacts(pendingRows),
+          roster: rosterFacts(rosterRows),
         },
-        { filters: [], generatedAt, sourceVersions: mergeVersionPictures([walk.versions, pending.versions]) },
+        { filters: [], generatedAt, sourceVersions: walk.versions },
       );
     },
-    [client, reads, unitCampaignId],
+    [unitCampaignId],
   );
 
   const screen = useReportScreen<SellerReportResult>({
@@ -213,6 +187,7 @@ const SellerReportBody: React.FC<{ unitId: string; unitCampaignId: string; campa
     scope: { unitCampaignId },
     reads,
     walkKey: unitCampaignId,
+    verifyConsistency: true,
     assemble,
   });
 
@@ -220,7 +195,7 @@ const SellerReportBody: React.FC<{ unitId: string; unitCampaignId: string; campa
   return (
     <ReportScreenView<SellerReportResult>
       title="Unit sellers"
-      subtitle={`${campaignName} — each Scout Campaign and Scout, with sales, credit by state, and the SPLIT-08 total`}
+      subtitle={`${campaignName} — each Scout Campaign and Scout, with sales, credit by state, and the approved-only total`}
       backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}?tab=reports`, label: 'Campaign' }}
       offered={['csv', 'xlsx', 'print']}
       note={report === undefined ? undefined : <DeduplicationNote deduplication={report.deduplication} />}

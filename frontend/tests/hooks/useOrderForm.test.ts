@@ -124,6 +124,8 @@ describe('useOrderForm', () => {
       const { result } = renderHook(() => useOrderForm());
       act(() => result.current.updateLineItem(0, 'quantity', '100000'));
       expect(result.current.lineItems[0].quantity).toBe(100000);
+      act(() => result.current.updateLineItem(0, 'quantity', '1000001'));
+      expect(result.current.lineItems[0].quantity).toBe(1000001);
     });
 
     test('updateLineItem defaults quantity to 1 on non-numeric input', () => {
@@ -240,15 +242,19 @@ describe('useOrderForm', () => {
     test('retains raw text and marks invalid quantities as 0 instead of coercing', () => {
       const { result } = renderHook(() => useOrderForm({ preserveRawQuantity: true }));
 
-      for (const bad of ['2.5', '0', '-3', '', '100000', 'abc']) {
+      for (const bad of ['2.5', '0', '-3', '', '1000001', 'abc']) {
         act(() => result.current.updateLineItem(0, 'quantity', bad));
         expect(result.current.lineItems[0].rawQuantity).toBe(bad);
         expect(result.current.lineItems[0].quantity).toBe(0);
       }
 
-      act(() => result.current.updateLineItem(0, 'quantity', '7'));
-      expect(result.current.lineItems[0].rawQuantity).toBe('7');
-      expect(result.current.lineItems[0].quantity).toBe(7);
+      act(() => result.current.updateLineItem(0, 'quantity', '100000'));
+      expect(result.current.lineItems[0].rawQuantity).toBe('100000');
+      expect(result.current.lineItems[0].quantity).toBe(100000);
+
+      act(() => result.current.updateLineItem(0, 'quantity', '1000000'));
+      expect(result.current.lineItems[0].rawQuantity).toBe('1000000');
+      expect(result.current.lineItems[0].quantity).toBe(1000000);
     });
   });
 });

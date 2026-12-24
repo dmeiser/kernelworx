@@ -75,7 +75,26 @@ export function response(ctx) {
 
     const callerAccountId = normalizeIdOrPrefix(ctx.identity.sub, 'ACCOUNT#');
     if (!(catalog.isPublic === true || catalog.catalogType === 'ADMIN_MANAGED' || catalog.ownerAccountId === callerAccountId)) {
-        util.error('Catalog not found', 'NOT_FOUND');
+        const unitCampaign = ctx.stash && ctx.stash.unitCampaignJoinTarget;
+        const joinCatalogId = unitCampaign && unitCampaign.catalogId
+            ? normalizeIdOrPrefix(unitCampaign.catalogId, 'CATALOG#')
+            : '';
+        const joinOwnerId = unitCampaign && unitCampaign.createdByAccountId
+            ? normalizeIdOrPrefix(unitCampaign.createdByAccountId, 'ACCOUNT#')
+            : '';
+        const catalogOwnerId = catalog.ownerAccountId
+            ? normalizeIdOrPrefix(catalog.ownerAccountId, 'ACCOUNT#')
+            : '';
+        if (
+            !unitCampaign
+            || unitCampaign.isActive !== true
+            || joinCatalogId === ''
+            || joinCatalogId !== normalizeIdOrPrefix(input.catalogId, 'CATALOG#')
+            || joinOwnerId === ''
+            || joinOwnerId !== catalogOwnerId
+        ) {
+            util.error('Catalog not found', 'NOT_FOUND');
+        }
     }
 
     return catalog;

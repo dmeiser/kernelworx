@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import { gql } from '@apollo/client';
 import type { ApolloClient, DocumentNode } from '@apollo/client';
-import { ReportLoadError } from '../src/lib/reportLoader';
-import { orderLineIdentity, reportRead, walkReportReads } from '../src/lib/reportScreen';
+import { ReportLoadError, REPORT_FOLLOWUP_CONCURRENCY, REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
+import { orderLineIdentity, reportRead, verifyVersionPicture, walkReportReads } from '../src/lib/reportScreen';
 import { ReportValidationError, custodyBalanceSource, inventoryBalanceSource } from '../src/lib/reportValidation';
 
 const CAMPAIGN = 'UNITCAMP#pack-3149-fall';
@@ -197,5 +197,119 @@ describe('walkReportReads', () => {
     await expect(
       walkReportReads(clientOf(pages, 'bal-2'), [readOf('balances')], { scope: { unitCampaignId: CAMPAIGN } }),
     ).rejects.toBeInstanceOf(ReportLoadError);
+  });
+
+  it('preserves an explicit kind discriminant on loaded reads and omits it when absent', async () => {
+    const pages = new Map<DocumentNode, Readonly<Record<string, unknown>>>([
+      [BALANCES, { first: page([{ unitCampaignId: CAMPAIGN, productId: 'PROD#cheese', version: 3 }]) }],
+      [CUSTODY, { first: page([{ unitCampaignId: CAMPAIGN, productId: 'PROD#cheese', profileId: 'PROFILE#devon', version: 1 }]) }],
+    ]);
+    const tagged = reportRead<Record<string, string | number>, 'balances' | 'custody'>({
+      kind: 'balances',
+      label: 'balances',
+      query: BALANCES,
+      field: 'conn',
+      variables: { unitCampaignId: CAMPAIGN, read: 'balances' },
+      identity: (row) => `balances:${String(row.productId)}`,
+    });
+    const untagged = readOf('custody');
+
+    const walk = await walkReportReads(clientOf(pages), [tagged, untagged], { scope: { unitCampaignId: CAMPAIGN } });
+
+    expect(walk.reads[0].kind).toBe('balances');
+    expect('kind' in walk.reads[1]).toBe(false);
+  });
+
+  it('walks independent reads concurrently with bounded concurrency and preserves read order', async () => {
+    const labels = Array.from({ length: REPORT_FOLLOWUP_CONCURRENCY + 2 }, (_, index) => `read-${index}`);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const resolvers: Array<() => void> = [];
+    const client = {
+      query: ({ variables }: { variables: Record<string, unknown> }) =>
+        new Promise((resolve) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          const label = String(variables.label);
+          resolvers.push(() => {
+            inFlight -= 1;
+            resolve({
+              data: {
+                conn: page([{ unitCampaignId: CAMPAIGN, productId: label, version: 1 }]),
+              },
+            });
+          });
+        }),
+    } as unknown as ApolloClient;
+    const reads = labels.map((label) =>
+      reportRead<Record<string, string | number>>({
+        label,
+        query: BALANCES,
+        field: 'conn',
+        variables: { label },
+        identity: (row) => String(row.productId),
+      }),
+    );
+
+    const walkPromise = walkReportReads(client, reads, { scope: { unitCampaignId: CAMPAIGN } });
+    // Flush queued microtasks until the bounded pool fills.
+    await Promise.resolve();
+    expect(maxInFlight).toBe(REPORT_FOLLOWUP_CONCURRENCY);
+    while (resolvers.length > 0) {
+      const next = resolvers.shift();
+      next?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    const result = await walkPromise;
+    expect(result.reads.map((entry) => entry.label)).toEqual(labels);
+    expect(maxInFlight).toBe(REPORT_FOLLOWUP_CONCURRENCY);
+  });
+
+  it('verifies version pictures through watermarkQuery using REPORT_MAX_PAGE_SIZE instead of re-walking full payloads', async () => {
+    const WATERMARKS = gql`
+      query BalanceWatermarks($unitCampaignId: ID!, $page: PageInput) {
+        conn {
+          items {
+            unitCampaignId
+            productId
+            version
+          }
+          pageInfo {
+            endCursor
+            hasNextPage
+          }
+        }
+      }
+    `;
+    const calls: Array<{ query: DocumentNode; limit: number | undefined }> = [];
+    const client = {
+      query: async ({ query, variables }: { query: DocumentNode; variables: Record<string, unknown> }) => {
+        calls.push({ query, limit: (variables.page as { limit?: number } | undefined)?.limit });
+        return {
+          data: {
+            conn: page([{ unitCampaignId: CAMPAIGN, productId: 'PROD#cheese', version: 3 }]),
+          },
+        };
+      },
+    } as unknown as ApolloClient;
+    const spec = reportRead<{ unitCampaignId: string; productId: string; version: number }>({
+      label: 'balances',
+      query: BALANCES,
+      watermarkQuery: WATERMARKS,
+      field: 'conn',
+      variables: { unitCampaignId: CAMPAIGN },
+      identity: (row) => row.productId,
+      versions: inventoryBalanceSource,
+    });
+
+    await verifyVersionPicture(
+      client,
+      [spec],
+      { [`balance:${CAMPAIGN}:PROD#cheese`]: 3 },
+      { scope: { unitCampaignId: CAMPAIGN } },
+    );
+
+    expect(calls).toEqual([{ query: WATERMARKS, limit: REPORT_MAX_PAGE_SIZE }]);
   });
 });

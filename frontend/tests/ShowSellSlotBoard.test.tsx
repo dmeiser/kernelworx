@@ -118,6 +118,7 @@ async function fillSlotDialog(
   capacity: string,
 ) {
   await user.click(await screen.findByTestId('add-slot'));
+  expect(screen.getByLabelText('Max Scouts')).toHaveAttribute('data-testid', 'slot-capacity-input');
   if (label !== '') await typeInto('slot-label-input', label, user);
   await clearAndType('slot-start-input', startAt, user);
   await clearAndType('slot-end-input', endAt, user);
@@ -152,6 +153,8 @@ describe('SlotBoard', () => {
     expect(within(screen.getByTestId('slot-row-SLOT#sweep')).getByTestId('slot-label-SLOT#sweep')).toHaveTextContent('—');
     expect(screen.getByRole('button', { name: 'Delete slot SLOT#sweep' })).toBeEnabled();
 
+    expect(screen.getByRole('columnheader', { name: 'Scouts signed up' })).toBeInTheDocument();
+    expect(screen.getByTestId('slot-note')).toHaveTextContent('Scouts may sign up for more than one slot');
     expect(screen.getByTestId('slot-count')).toHaveTextContent('4 of 20 slots used');
     expect(screen.queryByTestId('slot-limit-note')).not.toBeInTheDocument();
   });
@@ -231,6 +234,9 @@ describe('SlotBoard', () => {
     const onChanged = renderBoard(eventFixture([]));
 
     await fillSlotDialog(user, '', '2026-03-28T09:00', '2026-03-28T10:30', '0');
+    expect(
+      screen.getByText('Between 1 and 100. Capacity cannot go below the number of Scouts already signed up.'),
+    ).toBeInTheDocument();
     expect(await screen.findByText(CAPACITY_SENTENCE)).toBeInTheDocument();
 
     await clearAndType('slot-capacity-input', '101', user);
@@ -266,7 +272,7 @@ describe('SlotBoard', () => {
     ]);
 
     await fillSlotDialog(user, '', '2026-03-28T09:00', '2026-03-28T12:30', '1');
-    expect(await screen.findByText('The server refused what was entered. Check the values and try again.')).toBeInTheDocument();
+    expect(await screen.findByText('an event holds at most 20 slots')).toBeInTheDocument();
     expect(onChanged).not.toHaveBeenCalled();
     expect(screen.getByTestId('submit-slot')).toBeInTheDocument();
   });
@@ -324,7 +330,9 @@ describe('SlotBoard', () => {
     const onChanged = renderBoard(eventFixture([slotFixture()]), [
       {
         request: { query: UPSERT_SHOW_AND_SELL_SLOT, variables: { input: stale } },
-        error: new GraphQLError('expectedVersion 7 does not match 11', { extensions: { code: 'CONFLICT' } }),
+        error: new GraphQLError('expectedVersion 7 does not match 11', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
     ]);
 
@@ -413,7 +421,9 @@ describe('SlotBoard', () => {
             },
           },
         },
-        error: new GraphQLError('a signup moved under this slot', { extensions: { code: 'CONFLICT' } }),
+        error: new GraphQLError('a signup moved under this slot', {
+          extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
     ]);
 
@@ -452,7 +462,7 @@ describe('SlotBoard', () => {
     renderBoard(eventFixture([slotFixture({ activeSignupCount: 1 }), slotFixture({ slotId: 'SLOT#midday', label: 'Midday' })], { status: 'ACTIVE' }));
 
     expect(await screen.findByTestId('slot-locked-note')).toHaveTextContent(
-      'The slot board closes when the event starts. Scouts already signed up keep their places; correct their records on the signup board instead.',
+      'The slot board closes when the event starts. Scouts already signed up keep their spots; correct their records on the signup board instead.',
     );
     expect(screen.getByTestId('add-slot')).toBeDisabled();
     expect(screen.getByTestId('edit-slot-SLOT#first')).toBeDisabled();

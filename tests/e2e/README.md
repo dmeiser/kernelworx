@@ -59,6 +59,11 @@ TEST_REGION=us-east-1
 # CATALOGS_TABLE_NAME=
 # INVITES_TABLE_NAME=
 # SHARED_CAMPAIGNS_TABLE_NAME=
+# UNITS_TABLE_NAME=
+# UNIT_CAMPAIGNS_TABLE_NAME=
+# INVENTORY_TABLE_NAME=
+# ORDER_FULFILLMENTS_TABLE_NAME=
+# SHOW_AND_SELLS_TABLE_NAME=
 ```
 
 ### 3. Test users in Cognito
@@ -195,7 +200,7 @@ ffmpeg -i <in>.webm -c:v libx264 -pix_fmt yuv420p -movflags +faststart <out>.mp4
 
 `test_smoke_show_sell.py` drives the Stage 1 journey from
 `docs/specs/show_sell/SHOW_AND_SELL_SMOKE_TEST_PLAN.md` in a real browser against
-a deployed stack: the wave-7 reveal (the routes open for a signed-in account that
+a deployed stack: open route access (the routes open for a signed-in account that
 holds no `show-sell-preview` membership), Unit create, invite and redemption, Unit
 Campaign with its join code, Scout join, roster read and removal, Unit Campaign
 close, the teardown of the second admin grant, and the server-side refusal for an
@@ -215,8 +220,8 @@ fixture rows. Nothing in CI runs it, and no workflow holds its passwords.
 
 ### The identities are standing fixtures, and they are not provisioned here
 
-The journey signs in as four fixture accounts that already exist on the dev pool
-(`us-east-1_sDiuCOarb`):
+The fixture script provisions **five** fixture accounts on the dev pool
+(`us-east-1_sDiuCOarb`); this journey signs in as four of them:
 
 | Persona | Username | `show-sell-preview` | Role in the journey |
 | --- | --- | --- | --- |
@@ -226,27 +231,25 @@ The journey signs in as four fixture accounts that already exist on the dev pool
 | `outside` | `qa-show-sell-outside@dev.kernelworx.app` | **no** | reaches both routes with no group, and carries the no-grant refusal probe |
 
 `scripts/qa_fixture.py` is the **only** thing that creates, refreshes, or deletes
-those identities and their group membership — it lands with WORK-201. The four
+those identities and their group membership — it lands with WORK-201. The five
 accounts exist on the dev pool; this harness only reads what the environment
 gives it. It never calls a Cognito admin API and holds no AWS
 credentials — that is structural, not a style choice: a second script provisioning
 the same accounts is how the dev pool accumulated eighteen app clients named
-`KernelWorx-Web`, only one of which allows `USER_PASSWORD_AUTH`.
+`KernelWorx-Web`, only one of which allows `USER_PASSWORD_AUTH`. The fifth identity,
+`qa-show-sell-api@dev.kernelworx.app`, is the Stage 6 security lane's API identity
+(a share target for authorization probes) and is not a participant in this journey.
 
-No persona needs the group. Since the wave-7 reveal (WORK-183),
-`frontend/src/ShowSellRoutes.tsx` gates nothing: every signed-in account opens
+No persona needs the group. `frontend/src/ShowSellRoutes.tsx` does not gate
+`/show-sell/*` on `show-sell-preview`: every signed-in account opens
 `/show-sell/units` and `/show-sell/join`, and the Unit grant behind each resolver
 decides what is on the page. `outside` therefore reaches the Units list and sees
-its empty state — no grant names it — and step 7 is the same account refused
-Unit data at the API. That is the reveal's live evidence.
+its empty state — no grant names it — and step 7 verifies the same account is
+refused Unit data at the API.
 
-**Historical (superseded by the reveal, kept as the record):** that table used to
-place `qa-show-sell-scout` **outside** `show-sell-preview`, and that is the state
-the pool held when this journey was first run — the Scout was redirected off
-`/show-sell/join`, `outside` was redirected off it too. `up` then asserted the
-Scout as a member and kept only `outside` out, because the gate made membership a
-precondition of step 2. WORK-183 removed the gate and the precondition with it;
-`up` now asserts no membership for any identity and clears a leftover one.
+Previously, `qa-show-sell-scout` required `show-sell-preview` membership to reach
+`/show-sell/join`; that gate has been removed, and `up` now asserts no membership
+for any fixture identity and clears any leftover membership.
 
 ### Environment
 
@@ -256,6 +259,7 @@ precondition of step 2. WORK-183 removed the gate and the precondition with it;
 | `TEST_QA_SHOW_SELL_ADMIN2_EMAIL`, `TEST_QA_SHOW_SELL_ADMIN2_PASSWORD` | the `admin2` persona |
 | `TEST_QA_SHOW_SELL_SCOUT_EMAIL`, `TEST_QA_SHOW_SELL_SCOUT_PASSWORD` | the `scout` persona |
 | `TEST_QA_SHOW_SELL_OUTSIDE_EMAIL`, `TEST_QA_SHOW_SELL_OUTSIDE_PASSWORD` | the `outside` persona |
+| `TEST_QA_SHOW_SELL_API_EMAIL`, `TEST_QA_SHOW_SELL_API_PASSWORD` | the `api` identity — consumed by the Stage 6 security lane, not by this journey |
 | `TEST_USER_POOL_CLIENT_ID` | the app client to sign in as (`USER_PASSWORD_AUTH` must be enabled on it). Required — the run never looks the client up by name |
 | `TEST_QA_SHOW_SELL_BASE_URL` | the deployed app the journey drives. `target_origin` publishes it into `E2E_BASE_URL`, which is the variable the page objects actually navigate; `E2E_BASE_URL` on its own works too, and this key wins when both are set |
 | `TEST_USER_POOL_ID` | recorded in the evidence only; nothing signs in with it |
@@ -269,7 +273,8 @@ password, and none is ever taken from a command line.
 ### Run it
 
 The QA runtime is the single source of these variables: the platform writes the
-eight identity pairs, the base URL, and the app client id into every QA run. For
+five identity pairs (ten values), the base URL, and the app client id into every
+QA run. For
 that path the command is the whole recipe — nothing to find, nothing to source:
 
 ```bash
@@ -280,7 +285,7 @@ A human runner holds the same variables in the `0600` file `scripts/qa_fixture.p
 writes. That file is **JSON, not shell**: `write_secrets()` ends in `json.dump`, so
 it has to be read by a JSON parser. Sourcing it is the failure a reader hits first —
 `.` hands each `"KEY": "value"` line to bash as a command, which answers `command
-not found` nine times, exports nothing, and the journey then stops with `the
+not found` eleven times, exports nothing, and the journey then stops with `the
 acceptance run needs the deployed app URL`. A `jq` expression works too; what never
 works is treating JSON as a shell script.
 
@@ -312,15 +317,17 @@ uv run pytest tests/e2e/test_smoke_show_sell.py -v
 ```
 
 Either way the run needs three things and stops naming the key when one is
-missing: the eight `TEST_QA_SHOW_SELL_*` identity values, a base URL, and
-`TEST_USER_POOL_CLIENT_ID`. The fixture file carries the first two — its nine keys
-include `TEST_QA_SHOW_SELL_BASE_URL` — and the client id is the one id
+missing: the eight `TEST_QA_SHOW_SELL_*` identity values for its four personas
+(`admin`, `admin2`, `scout`, `outside`), a base URL, and
+`TEST_USER_POOL_CLIENT_ID`. The fixture file carries the first two — its eleven
+keys hold all five identity pairs (ten values, including the Stage 6 `API` pair)
+plus `TEST_QA_SHOW_SELL_BASE_URL` — and the client id is the one id
 `uv run python scripts/qa_fixture.py up` prints in its sign-in proof. Nothing in
 that list is a repository secret, and nothing needs AWS credentials to run the
 journey itself.
 
-`TEST_USER_POOL_CLIENT_ID` sits outside the card's nine-key list and has to be
-written into the QA environment alongside them. The dev pool has many clients
+`TEST_USER_POOL_CLIENT_ID` is not stored in the fixture secrets file and has to be
+written into the QA environment alongside the eleven keys above. The dev pool has many clients
 named `KernelWorx-Web` and only one enables `USER_PASSWORD_AUTH`, so guessing it
 by name is not an option — see [ADR-0005](../../docs/adr/0005-cognito-auth-mfa-passkeys-and-listusers-filtering.md).
 
@@ -358,8 +365,8 @@ by name is not an option — see [ADR-0005](../../docs/adr/0005-cognito-auth-mfa
   on 2026-11-16 is a UUID equal to that user's `sub` (the pool's one exception is a
   `Google_<id>` federated row). Sign-in and Cognito admin lookups take the address
   and resolve it, but code that treats the stored `Username` as an address matches
-  nothing. Group membership is what the retired `show-sell-preview` gate used to
-  read (`cognito:groups`); since the wave-7 reveal no Show & Sell screen reads it,
+  nothing. Group membership was read by the retired `show-sell-preview` gate
+  (`cognito:groups`); no Show & Sell screen reads it today.
 - **Ids come back in two spellings.** `listMyProfiles` answers `PROFILE#<uuid>`,
   `getMyAccount` answers `ACCOUNT#<sub>`, Unit ids are bare UUIDs. The page object
   compares them through `profile_key` and `show_sell_evidence.bare_account_id`;
@@ -417,8 +424,8 @@ SS_DATA_ID=stage2-1118013 uv run pytest tests/e2e/test_smoke_show_sell_stage2.py
 | `SS_DATA_ID` | the lane's `DATA_ID`. The Unit number, campaign name, seller name and every idempotency key are derived from it. Unset, the run generates one — which is what a run meant as fresh evidence needs, because the keys mean a pinned re-run *replays* the writes (the idempotency layer answers the original payload) instead of performing them |
 | `SS_SHARED_CATALOG` | the admin-managed catalog both Campaigns are created on, by name. Unset, the run takes the first `ADMIN_MANAGED` catalog that carries products |
 | `SS_ACCEPTANCE_EVIDENCE_DIR` | where `evidence.json`, `evidence.md`, the traces and the masked screenshots go (default `test-results/show-sell-stage2-<SS_DATA_ID>`) |
-| `SS_SWEEP_PRIOR` | comma-separated `DATA_ID`s of earlier runs of this lane whose leftovers should be taken back before the record is written. Selection is by that lane's own naming templates — the Unit number derived from the id, the campaign name, the seller name — so a row the lane did not create cannot be caught by it, and the current run's id is excluded by the caller and again inside the sweep. That derivation is the lane's own rule, so a sibling lane whose Unit number does not follow it (the canary's Unit is the lane's number plus one) is not a valid value. The tokens handed to the sweeper come from reads of that run: its Unit from `myUnits`, its Unit Campaigns from `unitCampaigns`, those Campaigns' Scout Campaign ids from `unitCampaignRoster` (the active-join guard rule needs that exact id — a `profile` token names only one of the four shared fixture identities, and that identity has a guard per Campaign), and its seller profile from `listMyProfiles`. Each named id is reported as found / removed / left, and every one of them is handed to `scripts/qa_fixture.py sweep` even when those reads answer nothing, because that run's idempotency markers are keyed on its `DATA_ID` alone and are reachable after its Unit row is gone; a `DATA_ID` that turns out to have left nothing says so and counts as swept, one whose rows are still there fails the run, a sweep that left a row it could not attribute fails the run, and a sweep that could not read a table is recorded as blocked, naming the permission that table is missing, rather than as cleaned. An earlier run gets no residue census — its Unit Campaign rows are already gone, so no Stage 2 read can count what it left in an unreadable table — and its record says that plainly instead of claiming the residue is gone |
-| `SS_STRICT_CLEANUP` | `1` reverses the two residues checklist §2.8.7 accepts as amended (WORK-162, Amendment B) and makes them fail the run: the lane's own retained append-only movement rows (`HISTORY`, which the product has no path to delete), and a `BLOCKED <table>: <action> is not granted to this identity …` whose rows the record counted through a product read instead of a scan. `LEFT`, `FAILED` and `UNKNOWN` fail the run either way. Off by default on shared `dev`, where no supported path deletes an inventory balance or an audit movement and `kernelworx-qa-ue1-dev` is denied `dynamodb:Scan` on the Stage 2 tables; the acceptance is a switch rather than a default, so a reviewer can see it taken back |
+| `SS_SWEEP_PRIOR` | comma-separated `DATA_ID`s of earlier runs of this lane whose leftovers should be taken back before the record is written. Selection is by that lane's own naming templates — the Unit number derived from the id, the campaign name, the seller name — so a row the lane did not create cannot be caught by it, and the current run's id is excluded by the caller and again inside the sweep. That derivation is the lane's own rule, so a sibling lane whose Unit number does not follow it (the canary's Unit is the lane's number plus one) is not a valid value. The tokens handed to the sweeper come from reads of that run: its Unit from `myUnits`, its Unit Campaigns from `unitCampaigns`, those Campaigns' Scout Campaign ids from `unitCampaignRoster` (the active-join guard rule needs that exact id — a `profile` token names only one of the five shared fixture identities, and that identity has a guard per Campaign), and its seller profile from `listMyProfiles`. Each named id is reported as found / removed / left, and every one of them is handed to `scripts/qa_fixture.py sweep` even when those reads answer nothing, because that run's idempotency markers are keyed on its `DATA_ID` alone and are reachable after its Unit row is gone; a `DATA_ID` that turns out to have left nothing says so and counts as swept, one whose rows are still there fails the run, a sweep that left a row it could not attribute fails the run, and a sweep that could not read a table is recorded as blocked, naming the permission that table is missing, rather than as cleaned. An earlier run gets no residue census — its Unit Campaign rows are already gone, so no Stage 2 read can count what it left in an unreadable table — and its record says that plainly instead of claiming the residue is gone |
+| `SS_STRICT_CLEANUP` | `1` reverses the two residues accepted under checklist §2.8.7 and makes them fail the run: the lane's own retained append-only movement rows (`HISTORY`, which the product has no path to delete), and a `BLOCKED <table>: <action> is not granted to this identity …` whose rows the record counted through a product read instead of a scan. `LEFT`, `FAILED` and `UNKNOWN` fail the run either way. Off by default on shared `dev`, where no supported path deletes an inventory balance or an audit movement and `kernelworx-qa-ue1-dev` is denied `dynamodb:Scan` on the Stage 2 tables; the acceptance is a switch rather than a default, so a reviewer can see it taken back |
 
 **One catalog has to serve both Campaigns, and only an app admin can create it.** Unit Campaign
 balances key on the Unit Campaign's own `catalogId` while `createOrder` prices the sale in the Scout
@@ -433,9 +440,9 @@ lane uses the managed catalog the stack already carries — on dev, `E2E Test Ca
 **Line identities belong to the write.** `createOrder` mints each line's `lineItemId` (§5.19) and
 dev answers the sale with one; every fulfillment, reversal and screen row keys on that value, so the
 lane reads it out of the answer instead of naming its own. The same is true of the door-to-door
-sale's place in the trail: the custody it consumed is traced by an `INDIVIDUAL_FULFILL` movement
-naming the Order and its `SCOUT_CUSTODY` fulfillment, because the `SCOUT_SALE_CONSUME` type requires
-a Show & Sell event `saleId` the door-to-door path does not have.
+sale's place in the trail: the custody it consumed is traced by a `SCOUT_SALE_CONSUME` movement
+naming the Order, its `SCOUT_CUSTODY` fulfillment and the Scout, and moving only `withScoutDelta`
+out of custody.
 
 **Cleanup is a gate, not a log.** Every step runs in the `finally` and reports a verdict, the evidence is
 written first, and only then does `assert_cleanup_clean` turn an unmet step into a failed run. A mutation the
@@ -443,7 +450,7 @@ server refused, a read-back that still answers the row it was meant to remove, o
 is recorded as `failed` and always fails the run: before this shape a refused `deleteOrder` was filed as an
 ordinary observation and the suite exited 0, which is how a mandatory cleanup gate stops meaning anything. A
 step the *environment* made impossible is recorded as `blocked`, with the error that says why — the sweep's
-`BLOCKED <table>: …` line — and under checklist §2.8.7 as amended (WORK-162, Amendment B) that is accepted rather
+`BLOCKED <table>: …` line — and under checklist §2.8.7 that is accepted rather
 than fixed, because shared `dev` gives no path to delete a balance or an audit movement: the row still stands in
 the record with its counts, and `SS_STRICT_CLEANUP=1` turns it back into a failure. Either way a cleanup the run
 did not achieve is never presented as one it achieved. The sweep's survivors are judged by which class they belong
@@ -486,7 +493,7 @@ applies the same rules, because a `delete_item` that returned without an error i
 `BLOCKED <table>: …` and fails the sweep: measured on dev on 2026-11-19, `kernelworx-qa-ue1-dev` is denied
 `dynamodb:Scan` on `kernelworx-inventory-ue1-dev`, `kernelworx-orders-ue1-dev` and
 `kernelworx-order-fulfillments-ue1-dev`, and no `iam:` call that would read or change its own policies is granted
-either, so no lane run can wait on a grant. Checklist §2.8.7 as amended (WORK-162, Amendment B) therefore accepts
+either, so no automated run can wait on a grant. Checklist §2.8.7 therefore accepts
 those three tables as residue the record must *name*: the lane counts its own rows in them through the
 application's reads (`inventoryPositions`, `scoutCustodyBalances`, `inventoryMovements`,
 `unitScoutCampaignOrders`, `orderFulfillments`) before the teardown and the sweep hide them, and a blocked table no
@@ -539,8 +546,8 @@ Two output sources, recorded under `outputsProvenance`:
   `scripts/generate_integration_env.py` reads, so both the integration and the
   frontend env files are generated from the same document.
 - `--from-deployed-app <origin>` — the same names read back out of the JavaScript
-  the deployed app already serves.  No lane holds the state passphrase or the
-  state bucket, so this is the only capture a lane can take; it is a public read,
+  the deployed app already serves.  Use this when the caller does not hold the state
+  passphrase or the state bucket; it is a public read,
   it opens no Cognito or AppSync administration, and it names no client looked up
   by name.  A capture taken this way names no `cognito_domain`, so the frontend
   env file is skipped and the integration file still lands.
@@ -591,7 +598,7 @@ re-finalization. `pages/show_sell_event_page.py` is the page object for those
 screens — `ShowSellEventPage` follows the list's own `open-event-<id>` link, opens
 the six detail tabs, and reports what the panel answered instead of trusting a
 toast: `detail_version()` for the optimistic-concurrency number, `history_versions()`
-for the two finalization ids the card requires a run to retain, and
+for the two finalization ids the run retains, and
 `notes(("sale-locked-note", "slot-locked-note", ...))` for a refusal the UI states
 in words.
 
@@ -647,34 +654,31 @@ fixture passwords are read from the private `qa_fixture.py` file and never
 printed; the browser opens in the Unit's zone so a `datetime-local` field means
 the same wall clock to the page and to the product.
 
-Live status at this head: the whole ladder — `unit` through
-`outsider` — runs green against `https://dev.kernelworx.app` (~33 min, three events). The
-money oracles come back from the credit rows the approved version wrote
-(`baseAmountCents` / `roundingCreditCents` / `amountCents`), not from the screen: the $60
-event splits **3750 / 2250** under the *Split by worked time* the dialog is asked for (the
-Unit's equal default divides it 3000/3000 whatever anybody worked), the $100 event over three
-Scouts answers **3333 each plus one placed cent — 3334 on Avery at v1, 3334 on Blake at v2**,
-and the $400 whole-event pool answers **one row, base 40000, rounding 0** for the Scout who
-worked it. Two facts the walk reads from the stack instead of
-assuming: the create-Unit dialog leaves the Unit's `timezone` at
-`America/Chicago`, and the event dialog's `datetime-local` value becomes an
-instant in *that* zone — so `step_unit` records `unit.timezone` and the walk
-types its wall clocks in it. `listMyProfiles` answers one page of 100, so the
-profile reads page: on a fixture identity other lanes have used too, one page
-is not the answer. The join page fills its profile picker from an asynchronous read, so a
-join attempted the instant its Scout Campaign was written can answer "no Scout
-profiles found"; the walk waits for the page's own option and re-reads before it
-calls that a defect. The finalization ladder is green too: Morning goes
-FINALIZED → REOPENED → sale correction → FINALIZED with both finalization ids
-retained in the id/version manifest, Afternoon reaches one APPROVED version, the
-outside identity is refused on the administrative reads of the event, and the
-run audits its own teardown — the owed cleanup manifest (13 product steps, 55
-typed sweep tokens) and what the stack still answers afterwards. A stopped walk
-still tears down. `--keep` leaves the rows for a
-live diagnosis and says so in the record. The walk records every GraphQL call
-the screens made (operation, status, error codes, data answer): a step whose
-write never left the browser and a step whose write was refused look identical
-in a screenshot.
+The full walk covers `unit` through `outsider` against
+`https://dev.kernelworx.app` (~33 min, three events). The money oracles are
+checked against the credit rows the approved version writes
+(`baseAmountCents` / `roundingCreditCents` / `amountCents`), not from the
+screen: the $60 event splits **3750 / 2250** under *Split by worked time* (the
+Unit's equal default divides it 3000/3000 regardless of worked time), the $100
+event over three Scouts produces **3333 each plus one placed cent — 3334 on
+Avery at v1, 3334 on Blake at v2**, and the $400 whole-event pool produces **one
+row, base 40000, rounding 0** for the Scout who worked it. Two runtime
+behaviors are read from the stack instead of assumed: the create-Unit dialog
+defaults `timezone` to `America/Chicago`, and the event dialog's
+`datetime-local` value becomes an instant in that zone, so `step_unit` records
+`unit.timezone` and the walk enters wall clocks in it; and `listMyProfiles`
+pages at 100, so profile reads follow pagination. The join page populates its
+profile picker asynchronously, so the walk waits for the option and re-reads
+before treating a missing Scout profile as a failure. For finalization, Morning
+runs FINALIZED → REOPENED → sale correction → FINALIZED with both finalization
+ids retained in the id/version manifest, Afternoon reaches one APPROVED version,
+the outside identity is refused on administrative reads of the event, and the
+run audits its own teardown (the owed cleanup manifest: 13 product steps, 55
+typed sweep tokens) and verifies the stack state afterward. A stopped walk
+still runs teardown. `--keep` leaves the rows for live diagnosis and records
+that choice. The walk records every GraphQL call the screens made (operation,
+status, error codes, data answer) so a write that never left the browser is
+distinguishable from one the server refused.
 
 Its selectors are pinned by `tests/unit/test_show_sell_event_page.py`: every test id
 the page object names has to appear in `frontend/src/pages/ShowSell*Page.tsx` or

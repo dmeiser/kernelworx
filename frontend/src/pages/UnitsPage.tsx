@@ -36,6 +36,7 @@ export const UnitsPage: React.FC = () => {
     limit: UNIT_PAGE_SIZE,
   });
   const openCreate = () => setCreateOpen(true);
+  const refreshUnits = () => completeUnits.refresh(() => unitList.refetch());
 
   return (
     <>
@@ -50,11 +51,11 @@ export const UnitsPage: React.FC = () => {
         }
       />
 
-      <RedeemInviteCard onRedeemed={unitList.refetch} />
+      <RedeemInviteCard onRedeemed={refreshUnits} />
 
       <UnitListSection result={unitList} units={completeUnits.items} rest={completeUnits} onCreate={openCreate} />
 
-      {createOpen && <CreateUnitDialog onClose={() => setCreateOpen(false)} onCreated={unitList.refetch} />}
+      {createOpen && <CreateUnitDialog onClose={() => setCreateOpen(false)} onCreated={refreshUnits} />}
     </>
   );
 };

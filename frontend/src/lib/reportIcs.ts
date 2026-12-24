@@ -17,8 +17,21 @@ export class IcsBuildError extends Error {
   }
 }
 
+const ICS_TEXT_ENCODER = new TextEncoder();
+
 function icsOctets(value: string): number {
-  return new TextEncoder().encode(value).length;
+  return ICS_TEXT_ENCODER.encode(value).length;
+}
+
+function codePointUtf8Octets(codePoint: number): number {
+  if (codePoint <= 0x7f) return 1;
+  if (codePoint <= 0x7ff) return 2;
+  if (codePoint <= 0xffff) return 3;
+  return 4;
+}
+
+function shouldFoldBefore(octets: number, charOctets: number): boolean {
+  return octets > 0 && octets + charOctets > ICS_FOLD_OCTETS;
 }
 
 function printableIcsCharacter(code: number): boolean {
@@ -38,13 +51,24 @@ function escapeIcsText(value: string): string {
 }
 
 function foldIcsLine(line: string): string {
-  if (icsOctets(line) <= ICS_FOLD_OCTETS) return line;
-  let head = '';
-  for (const character of line) {
-    if (icsOctets(`${head}${character}`) > ICS_FOLD_OCTETS) break;
-    head += character;
+  const parts: string[] = [];
+  let start = 0;
+  let octets = 0;
+  let index = 0;
+  while (index < line.length) {
+    const codePoint = line.codePointAt(index)!;
+    const charOctets = codePointUtf8Octets(codePoint);
+    if (shouldFoldBefore(octets, charOctets)) {
+      parts.push(line.slice(start, index));
+      start = index;
+      octets = 0;
+    }
+    octets += charOctets;
+    index += codePoint > 0xffff ? 2 : 1;
   }
-  return `${head}\r\n ${foldIcsLine(line.slice(head.length))}`;
+  if (start === 0) return line;
+  parts.push(line.slice(start));
+  return parts.join('\r\n ');
 }
 
 export function icsUtc(instant: string): string {
@@ -101,7 +125,7 @@ function eventLines(data: GqlCalendarInviteData, stamp: string): string[] {
     );
   return [
     'BEGIN:VEVENT',
-    `UID:${inviteUid(data)}`,
+    `UID:${escapeIcsText(inviteUid(data))}`,
     `DTSTAMP:${stamp}`,
     `DTSTART:${start}`,
     `DTEND:${end}`,
@@ -134,7 +158,7 @@ function assertFits(text: string, eventCount: number): void {
   if (octets > ICS_MAX_OCTETS) {
     throw new IcsBuildError(
       'oversize',
-      `These ${String(eventCount)} invites would make a ${String(octets)}-octet file, over the ${String(ICS_MAX_OCTETS)}-octet limit. Fewer slots at a time.`,
+      `These ${String(eventCount)} invites exceed the maximum calendar file size. Select fewer slots at a time.`,
     );
   }
 }

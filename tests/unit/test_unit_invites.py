@@ -964,7 +964,9 @@ def _slot_rows(units_table: Any, unit_id: str) -> List[Dict[str, Any]]:
 
 def test_redeem_and_revoke_release_invite_slots_for_new_invites(units_table: Any) -> None:
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
-    created = [_invite_call(CREATE_INVITE_FIELD, AVERY, key=f"fill-{index}") for index in range(MAX_ACTIVE_UNIT_INVITES)]
+    created = [
+        _invite_call(CREATE_INVITE_FIELD, AVERY, key=f"fill-{index}") for index in range(MAX_ACTIVE_UNIT_INVITES)
+    ]
     assert len(_slot_rows(units_table, PACK_ID)) == MAX_ACTIVE_UNIT_INVITES
     assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="full-1"), ErrorCode.CONFLICT)
 
@@ -1039,9 +1041,7 @@ def test_concurrent_invite_creation_stops_at_twenty_and_refuses_overflow(
     assert len(_slot_rows(units_table, PACK_ID)) == MAX_ACTIVE_UNIT_INVITES
 
 
-def test_slot_contention_retries_and_acquires_next_free_slot(
-    units_table: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_slot_contention_retries_and_acquires_next_free_slot(units_table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     real_execute = unit_operations.IdempotentMutationRunner.execute
     contended = False
@@ -1072,9 +1072,7 @@ def test_slot_contention_retries_and_acquires_next_free_slot(
     assert len(_invite_pks(units_table)) == 1
 
 
-def test_slot_contention_exhausted_returns_resource_busy(
-    units_table: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_slot_contention_exhausted_returns_resource_busy(units_table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
 
     def always_contend(self: Any, *args: Any, **kwargs: Any) -> Any:
@@ -1122,9 +1120,7 @@ def test_slot_contention_retries_on_resource_busy_but_not_idempotency_key_race(
     def idem_race(self: Any, *args: Any, **kwargs: Any) -> Any:
         nonlocal calls
         calls += 1
-        raise unit_operations.AppError(
-            ErrorCode.RESOURCE_BUSY, "key race", details={"subcode": "IDEMPOTENCY_KEY_RACE"}
-        )
+        raise unit_operations.AppError(ErrorCode.RESOURCE_BUSY, "key race", details={"subcode": "IDEMPOTENCY_KEY_RACE"})
 
     monkeypatch.setattr(unit_operations.IdempotentMutationRunner, "execute", idem_race)
     error = assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="idem-race"), ErrorCode.RESOURCE_BUSY)
@@ -1238,3 +1234,168 @@ def test_replayed_invite_execute_returns_committed_result(units_table: Any, monk
         )
         is True
     )
+
+
+def test_redeem_throttle_logs_warning_once_without_raw_invite_code(
+    throttles_table: Any, units_table: Any, capsys: Any
+) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    bad_code = CODE_NOT_ISSUED
+
+    for index in range(INVITE_FAILURES_PER_HOUR):
+        assert_is_error(_redeem(CASEY, bad_code, f"warn-miss-{index}"), ErrorCode.NOT_FOUND)
+    assert capsys.readouterr().out == ""
+
+    # Path 1: _record_failed_redemption counter crosses INVITE_FAILURES_PER_HOUR
+    assert_is_error(_redeem(CASEY, bad_code, "warn-over"), ErrorCode.RATE_LIMIT_EXCEEDED)
+    raw = capsys.readouterr().out
+    assert bad_code not in raw
+    records = [json.loads(line) for line in raw.splitlines() if line.strip().startswith("{")]
+    throttle_records = [r for r in records if r.get("subcode") == "INVITE_REDEMPTION_THROTTLE"]
+    assert len(throttle_records) == 1
+    assert raw.count("INVITE_REDEMPTION_THROTTLE") == 1
+    assert throttle_records[0]["level"] == "WARNING"
+    assert throttle_records[0]["account_id"] == CASEY
+    assert throttle_records[0]["reason"] == "failed_attempt_exceeded_limit"
+    assert throttle_records[0]["attempts"] == INVITE_FAILURES_PER_HOUR + 1
+    assert throttle_records[0]["window"]
+
+    # Path 2: _enforce_redemption_window blocks before transaction
+    assert_is_error(_redeem(CASEY, CODE_A, "warn-blocked"), ErrorCode.RATE_LIMIT_EXCEEDED)
+    raw = capsys.readouterr().out
+    assert CODE_A not in raw
+    records = [json.loads(line) for line in raw.splitlines() if line.strip().startswith("{")]
+    throttle_records = [r for r in records if r.get("subcode") == "INVITE_REDEMPTION_THROTTLE"]
+    assert len(throttle_records) == 1
+    assert raw.count("INVITE_REDEMPTION_THROTTLE") == 1
+    assert throttle_records[0]["level"] == "WARNING"
+    assert throttle_records[0]["account_id"] == CASEY
+    assert throttle_records[0]["reason"] == "window_exhausted"
+    assert throttle_records[0]["attempts"] == INVITE_FAILURES_PER_HOUR + 1
+    assert throttle_records[0]["window"]
+
+
+def test_redeem_throttle_race_logs_warning_once_without_raw_invite_code(
+    throttles_table: Any, units_table: Any, monkeypatch: Any, capsys: Any
+) -> None:
+    from src.utils import mutations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    for index in range(INVITE_FAILURES_PER_HOUR - 1):
+        assert_is_error(_redeem(CASEY, CODE_NOT_ISSUED, f"race-warn-{index}"), ErrorCode.NOT_FOUND)
+    capsys.readouterr()
+
+    real_client = unit_operations.get_dynamodb_client()
+    tenth_written = False
+
+    class RacingWriter:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def update_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.update_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            nonlocal tenth_written
+            if not tenth_written:
+                tenth_written = True
+                unit_operations._record_failed_redemption(CASEY)
+            return real_client.transact_write_items(**kwargs)
+
+    writer = RacingWriter()
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: writer)
+    monkeypatch.setattr(mutations, "_get_client", lambda: writer)
+
+    assert_is_error(_redeem(CASEY, CODE_A, "race-warn-valid"), ErrorCode.RATE_LIMIT_EXCEEDED)
+    raw = capsys.readouterr().out
+    assert CODE_A not in raw
+    records = [json.loads(line) for line in raw.splitlines() if line.strip().startswith("{")]
+    throttle_records = [r for r in records if r.get("subcode") == "INVITE_REDEMPTION_THROTTLE"]
+    assert len(throttle_records) == 1
+    assert raw.count("INVITE_REDEMPTION_THROTTLE") == 1
+    assert throttle_records[0]["level"] == "WARNING"
+    assert throttle_records[0]["account_id"] == CASEY
+    assert throttle_records[0]["reason"] == "window_race_exhausted"
+    assert throttle_records[0]["window"]
+    assert "attempts" not in throttle_records[0]
+
+
+def test_my_units_paginates_before_batch_reading_units(units_table: Any, monkeypatch: Any) -> None:
+    from src.utils import dynamodb
+
+    seeded = ["unit-a-1", "unit-b-2", "unit-c-3", "unit-d-4"]
+    for unit_id, city in zip(seeded, ("Aurora", "Boulder", "Denver", "Erie"), strict=True):
+        _seed_unit(units_table, unit_id, admins=[AVERY], city=city)
+
+    batch_calls: list[Dict[str, Any]] = []
+    real_resource = dynamodb.get_dynamodb_resource()
+    real_batch_get = real_resource.batch_get_item
+
+    def _recording_batch_get(**kwargs: Any) -> Dict[str, Any]:
+        batch_calls.append(kwargs)
+        return real_batch_get(**kwargs)
+
+    get_item_calls: list[Dict[str, Any]] = []
+    real_get_item = units_table.get_item
+
+    def _recording_get_item(**kwargs: Any) -> Dict[str, Any]:
+        get_item_calls.append(kwargs)
+        return real_get_item(**kwargs)
+
+    monkeypatch.setattr(real_resource, "batch_get_item", _recording_batch_get)
+    monkeypatch.setattr(units_table, "get_item", _recording_get_item)
+
+    first = _call(MY_UNITS_FIELD, AVERY, arguments={"page": {"limit": 2}})
+    assert [item["unitId"] for item in first["items"]] == ["unit-a-1", "unit-b-2"]
+    assert first["pageInfo"]["hasNextPage"] is True
+    assert get_item_calls == []
+    assert len(batch_calls) == 2
+    unit_metadata_keys = batch_calls[1]["RequestItems"][units_table.table_name]["Keys"]
+    assert [key["pk"] for key in unit_metadata_keys] == ["UNIT#unit-a-1", "UNIT#unit-b-2"]
+
+    second = _call(MY_UNITS_FIELD, AVERY, arguments={"page": {"limit": 2, "cursor": first["pageInfo"]["endCursor"]}})
+    assert [item["unitId"] for item in second["items"]] == ["unit-c-3", "unit-d-4"]
+    assert second["pageInfo"]["hasNextPage"] is False
+
+
+def test_list_admins_paginates_before_batch_reading_accounts(
+    units_table: Any, accounts_table: Any, monkeypatch: Any
+) -> None:
+    from src.utils import dynamodb
+
+    admins = [
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333",
+        "44444444-4444-4444-8444-444444444444",
+    ]
+    _seed_unit(units_table, PACK_ID, admins=admins)
+    for admin_id in admins:
+        accounts_table.put_item(Item={"accountId": f"ACCOUNT#{admin_id}", "email": f"{admin_id[:4]}@example.com"})
+
+    batch_calls: list[Dict[str, Any]] = []
+    real_resource = dynamodb.get_dynamodb_resource()
+    real_batch_get = real_resource.batch_get_item
+
+    def _recording_batch_get(**kwargs: Any) -> Dict[str, Any]:
+        batch_calls.append(kwargs)
+        return real_batch_get(**kwargs)
+
+    monkeypatch.setattr(real_resource, "batch_get_item", _recording_batch_get)
+
+    first = _call(UNIT_ADMINS_FIELD, admins[0], arguments={"unitId": PACK_ID, "page": {"limit": 2}})
+    assert [item["accountId"] for item in first["items"]] == admins[:2]
+    assert first["pageInfo"]["hasNextPage"] is True
+    assert len(batch_calls) == 1
+    account_keys = batch_calls[0]["RequestItems"][accounts_table.table_name]["Keys"]
+    assert len(account_keys) == 2
+
+    second = _call(
+        UNIT_ADMINS_FIELD,
+        admins[0],
+        arguments={"unitId": PACK_ID, "page": {"limit": 2, "cursor": first["pageInfo"]["endCursor"]}},
+    )
+    assert [item["accountId"] for item in second["items"]] == admins[2:]
+    assert second["pageInfo"]["hasNextPage"] is False
