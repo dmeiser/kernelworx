@@ -567,9 +567,9 @@ describe('the session leaves nothing behind (§7.5.6)', () => {
     expect(screen.getByTestId('report-ready')).toHaveTextContent('Data checked. Choose a format.');
   });
 
-  it('a report session leaves no scenario data in the shared store, and the other lane’s row is untouched', async () => {
+  it('a report session leaves no scenario data in the shared store, and an unrelated cache entry is untouched', async () => {
     const client = scriptedClient({ signals: [] });
-    const canary = { canaryLane: { __typename: 'LaneCanary', id: 'LANE#other-lane', label: 'another lane owns this row' } };
+    const canary = { cacheCanary: { __typename: 'CacheCanary', id: 'CANARY#unrelated-entry', label: 'an unrelated entry owns this row' } };
     client.cache.writeQuery({ query: CANARY_QUERY, data: canary });
 
     const view = renderReport(client);
@@ -591,7 +591,7 @@ describe('the session leaves nothing behind (§7.5.6)', () => {
 
     const store = client.cache.extract() as Record<string, Record<string, unknown>>;
     const rootFields = Object.keys(store.ROOT_QUERY ?? {}).filter((field) => !field.startsWith('__'));
-    expect(rootFields, 'the store holds no report read at all').toEqual(['canaryLane']);
+    expect(rootFields, 'the store holds no report read at all').toEqual(['cacheCanary']);
 
     const snapshot = JSON.stringify(store);
     for (const marker of [
@@ -612,7 +612,7 @@ describe('the session leaves nothing behind (§7.5.6)', () => {
     }
 
     expect(client.readQuery({ query: CANARY_QUERY })).toEqual(canary);
-    expect(snapshot).toContain('another lane owns this row');
+    expect(snapshot).toContain('an unrelated entry owns this row');
   });
 
   it('every read a report screen owns is cache-free at its call site', async () => {
@@ -640,7 +640,7 @@ describe('the session leaves nothing behind (§7.5.6)', () => {
 
   it('the pre-signed QR link leaves no address behind in the store', async () => {
     const client = scriptedClient({ signals: [] });
-    const canary = { canaryLane: { __typename: 'LaneCanary', id: 'LANE#other-lane', label: 'another lane owns this row' } };
+    const canary = { cacheCanary: { __typename: 'CacheCanary', id: 'CANARY#unrelated-entry', label: 'an unrelated entry owns this row' } };
     client.cache.writeQuery({ query: CANARY_QUERY, data: canary });
     const answer = await apolloQrDownloadReader(client as never)(FIXTURE_SCOPE.unitId, 'PM#qr');
     expect(answer?.downloadUrl).toBe('https://example.invalid/qr.png');
@@ -649,9 +649,9 @@ describe('the session leaves nothing behind (§7.5.6)', () => {
     expect(client.readQuery({ query: CANARY_QUERY })).toEqual(canary);
   });
 
-  it('the unrelated lane’s canary comes back byte for byte', async () => {
+  it('an unrelated cache canary comes back byte for byte', async () => {
     const client = scriptedClient({ signals: [] });
-    const canary = { canaryLane: { __typename: 'LaneCanary', id: 'LANE#other-lane', label: 'another lane owns this row' } };
+    const canary = { cacheCanary: { __typename: 'CacheCanary', id: 'CANARY#unrelated-entry', label: 'an unrelated entry owns this row' } };
     client.cache.writeQuery({ query: CANARY_QUERY, data: canary });
     const view = renderReport(client);
     await screen.findByTestId('inventory-table');
@@ -675,8 +675,8 @@ function callSites(source: string, patterns: readonly string[] = ['useQuery<', '
 }
 
 const CANARY_QUERY = gql`
-  query UnrelatedLaneCanary {
-    canaryLane {
+  query UnrelatedCacheCanary {
+    cacheCanary {
       __typename
       id
       label

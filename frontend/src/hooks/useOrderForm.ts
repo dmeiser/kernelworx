@@ -5,14 +5,12 @@ import { MAX_QUANTITY } from '../lib/inventory';
 export interface LineItemInput {
   productId: string;
   quantity: number;
-  /** Raw text entered for quantity when the caller validates instead of coercing. */
   rawQuantity?: string;
   lineItemId?: string;
   fulfilledQuantity?: number;
 }
 
 export interface UseOrderFormOptions {
-  /** Keep raw quantity input so callers can reject fractional, blank, or zero entries. */
   preserveRawQuantity?: boolean;
 }
 

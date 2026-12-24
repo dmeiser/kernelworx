@@ -212,11 +212,7 @@ function isValidUnitPrice(price: number): boolean {
   return typeof price === 'number' && Number.isFinite(price) && price >= 0;
 }
 
-/**
- * Converts a dollar price to integer cents using ROUND_HALF_UP on its decimal
- * representation, matching backend `unit_price_cents` and AppSync `unitPriceCents`.
- * Returns `null` when non-finite, negative, or above `MAX_MONEY_CENTS`.
- */
+// Uses decimal ROUND_HALF_UP to match backend unit_price_cents and AppSync unitPriceCents.
 export function unitPriceCents(price: number): number | null {
   if (!isValidUnitPrice(price)) return null;
   if (price === 0) return 0;

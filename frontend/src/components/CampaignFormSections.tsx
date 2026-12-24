@@ -1,8 +1,3 @@
-/**
- * Shared campaign-creation form sections used by both the standalone
- * CreateCampaignPage and the Unit Campaign join flow's create-and-join step.
- */
-
 import React from 'react';
 import { Box, Typography, Stack, TextField, Divider } from '@mui/material';
 import { CampaignYearField } from './CampaignYearField';

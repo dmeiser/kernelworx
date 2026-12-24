@@ -1,13 +1,3 @@
-/**
- * The browser unit report end to end over the raw reads (§8.2.6, `WEB-MIG-01`).
- *
- * Every record here comes through the same three reads the page will issue —
- * `listMyProfiles` + `listMyShares`, `listCampaignsByProfile`, and
- * `listOrdersByCampaign` — and the assembled summary is held to the recorded
- * `getUnitReport` answer for the same records. Revoked and cross-tenant Scouts
- * prove the boundary: they are neither read nor reported.
- */
-
 import { describe, it, expect } from 'vitest';
 import { loadSharedCampaignUnitReport, sharedCampaignScopeOfCampaign } from './sharedCampaignUnitReport';
 import { SharedCampaignAccessRevokedError } from './sharedCampaignReportLoader';
@@ -47,7 +37,6 @@ function campaignRowsFor(profileId: string, deniedProfileIds?: readonly string[]
   return [...(legacyCampaignsByProfile[profileId] ?? []), ...(legacyUnauthorizedCampaigns[profileId] ?? [])];
 }
 
-/** A fake Apollo client over the fixture records, recording which profiles were read. */
 function fixtureClient(overrides: {
   shares?: typeof legacyShareRows;
   onOrderPage?: (campaignId: string) => void;

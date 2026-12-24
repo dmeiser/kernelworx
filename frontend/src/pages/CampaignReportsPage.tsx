@@ -1,12 +1,3 @@
-/**
- * UnitReportsPage - Generate and view shared campaign sales reports
- *
- * Provides three report views:
- * 1. Campaign Summary - Overall campaign totals
- * 2. Seller Report - Totals by seller with product breakdown
- * 3. Order Details - Each seller with all their orders
- */
-
 import React, { useMemo, useState, useEffect, useCallback } from 'react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import {
@@ -543,7 +534,6 @@ type SharedCampaignUnitReportScope = Parameters<typeof loadSharedCampaignUnitRep
 const scopeFromKey = (scopeKey: string): SharedCampaignUnitReportScope | undefined =>
   scopeKey ? (JSON.parse(scopeKey) as SharedCampaignUnitReportScope) : undefined;
 
-/** Run one scope's browser load and publish only if it was not superseded or aborted. */
 const runUnitReportLoad = async (
   client: ReturnType<typeof useApolloClient>,
   scope: SharedCampaignUnitReportScope,
@@ -579,9 +569,7 @@ const useUnitReport = (selectedCampaign: GqlSharedCampaign | undefined, canGener
   const client = useApolloClient();
   const scopeKey = selectedCampaign ? JSON.stringify(sharedCampaignScopeOfCampaign(selectedCampaign)) : '';
   const scope = useMemo(() => scopeFromKey(scopeKey), [scopeKey]);
-  // Tag the result with the scope it was assembled for: a campaign switch hides
-  // the previous unit's report (and export buttons) while the new scope loads,
-  // while a same-scope refetch keeps the current rows on screen.
+  // Tag results by scopeKey so campaign switches hide stale reports while same-scope refetches keep current rows.
   const [loadedState, setLoadedState] = useState<LoadedReportState>({ scopeKey: '' });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
@@ -614,14 +602,11 @@ const createGenerateHandler = (canGenerate: boolean, refetch: () => void) => {
   refetch();
 };
 
-/** Write one assembled legacy workbook to the browser as a download. */
 const downloadSharedCampaignTable = async (table: Parameters<typeof writeSharedCampaignWorkbook>[0]) => {
   const bytes = await writeSharedCampaignWorkbook(table);
   downloadBlob(xlsxBlob(bytes), table.fileName);
 };
 
-/** Surface a workbook refusal to the user: the budget message for a budget error,
- *  or the generic retry message for anything else. */
 const reportDownloadFailure = (err: unknown, label: string, showSnackbar: (message: string) => void): void => {
   if (err instanceof ReportBudgetError) {
     showSnackbar(err.message);

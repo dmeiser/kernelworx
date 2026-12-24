@@ -1,7 +1,3 @@
-/**
- * OrderEditorPage - Page for creating or editing an order
- */
-
 import React, { useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@apollo/client/react';

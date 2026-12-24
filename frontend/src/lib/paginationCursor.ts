@@ -2,12 +2,6 @@ export type NextCursorResult =
   | { ok: true; cursor: string }
   | { ok: false; reason: 'no-cursor' | 'stalled-cursor' };
 
-/**
- * Validate a continuation cursor and record it in `seenCursors`.
- *
- * Rejects missing, empty, or non-string cursors as `no-cursor`, and rejects
- * immediate self-loops or any previously visited cursor as `stalled-cursor`.
- */
 export function claimNextCursor(
   endCursor: unknown,
   currentCursor: string | null,

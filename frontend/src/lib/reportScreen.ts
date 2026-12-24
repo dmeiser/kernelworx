@@ -20,7 +20,6 @@ export interface ReportReadSpec<T, K extends string = string> {
   kind?: K;
   label: string;
   query: DocumentNode;
-  /** Optional minimal selection query used by verifyVersionPicture instead of re-walking full payloads. */
   watermarkQuery?: DocumentNode;
   field: string;
   variables?: Record<string, unknown>;

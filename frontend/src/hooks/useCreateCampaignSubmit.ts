@@ -52,11 +52,6 @@ export interface ManualCampaignFieldsInput {
   state: string;
 }
 
-/**
- * The manual-mode campaign fields shared by CreateCampaignPage and the Unit
- * Campaign join flow's create-and-join step: catalog/name/year plus unit details
- * when all four unit fields are present.
- */
 export const buildManualCampaignFields = ({
   campaignName,
   campaignYear,
