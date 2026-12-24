@@ -1,35 +1,57 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import { runtime } from '@aws-appsync/utils';
 import { request, response } from './get_unit_campaign_catalog_for_update_order_fn.js';
 import { request as fetchCatalogRequest, response as fetchCatalogResponse } from './fetch_catalog_for_update_fn.js';
 
 describe('get_unit_campaign_catalog_for_update_order_fn request', () => {
-    it('returns a no-op GetItem when skipCatalog is true', () => {
+    it('early-returns ctx.prev.result without a GetItem when skipCatalog is true', (t) => {
+        const earlyReturnSpy = t.mock.method(runtime, 'earlyReturn');
         const ctx = {
             stash: { skipCatalog: true, order: { campaignId: 'CAMPAIGN#c1', unitCampaignId: 'uc-1' } },
+            prev: { result: null },
         };
 
         const result = request(ctx);
 
-        assert.strictEqual(result.operation, 'GetItem');
-        assert.deepStrictEqual(result.key, { pk: 'UNIT_CAMPAIGN#NOOP', sk: 'METADATA' });
-        assert.strictEqual(result.consistentRead, undefined);
+        assert.strictEqual(earlyReturnSpy.mock.callCount(), 1);
+        assert.strictEqual(result, null);
     });
 
-    it('returns a no-op GetItem for an independent order with no unitCampaignId', () => {
+    it('early-returns ctx.prev.result without a GetItem for an independent order with no unitCampaignId', (t) => {
+        const earlyReturnSpy = t.mock.method(runtime, 'earlyReturn');
+        const campaign = { campaignId: 'CAMPAIGN#c1', catalogId: 'CATALOG#scout-cat' };
         for (const unitCampaignId of [undefined, null, '', '   ']) {
             const ctx = {
                 stash: {
                     catalogId: 'CATALOG#scout-cat',
                     order: { campaignId: 'CAMPAIGN#c1', unitCampaignId },
                 },
+                prev: { result: campaign },
             };
 
             const result = request(ctx);
 
-            assert.deepStrictEqual(result.key, { pk: 'UNIT_CAMPAIGN#NOOP', sk: 'METADATA' });
-            assert.strictEqual(result.consistentRead, undefined);
+            assert.strictEqual(result.operation, undefined);
+            assert.deepStrictEqual(result, campaign);
+
+            // Next step in updateOrder pipeline reads ctx.stash.catalogId directly.
+            const fetchReq = fetchCatalogRequest(ctx);
+            assert.deepStrictEqual(fetchReq.key, { catalogId: 'CATALOG#scout-cat' });
         }
+        assert.strictEqual(earlyReturnSpy.mock.callCount(), 4);
+    });
+
+    it('early-returns null without a GetItem when skipped and ctx.prev is absent', (t) => {
+        const earlyReturnSpy = t.mock.method(runtime, 'earlyReturn');
+        const ctx = {
+            stash: { order: { campaignId: 'CAMPAIGN#c1' } },
+        };
+
+        const result = request(ctx);
+
+        assert.strictEqual(earlyReturnSpy.mock.callCount(), 1);
+        assert.strictEqual(result, null);
     });
 
     it('reads the originating Unit Campaign metadata row strongly consistently', () => {
