@@ -37,8 +37,9 @@ export const SHOW_AND_SELL_STATUS_LABELS: Record<GqlShowAndSellStatus, string> =
   REOPENED: 'Reopened for correction',
 };
 
-export function showAndSellStatusLabel(status: GqlShowAndSellStatus): string {
-  return SHOW_AND_SELL_STATUS_LABELS[status] ?? status;
+export function showAndSellStatusLabel(status: string): string {
+  const labels: Record<string, string> = SHOW_AND_SELL_STATUS_LABELS;
+  return labels[status] ?? status;
 }
 
 export function statusChipColor(status: GqlShowAndSellStatus): 'default' | 'success' | 'info' {
@@ -68,8 +69,9 @@ export const SPLIT_METHOD_LABELS: Record<GqlSplitMethod, string> = {
   TIME_WORKED: 'Split by worked time',
 };
 
-export function splitMethodLabel(splitMethod: GqlSplitMethod): string {
-  return SPLIT_METHOD_LABELS[splitMethod] ?? splitMethod;
+export function splitMethodLabel(splitMethod: string): string {
+  const labels: Record<string, string> = SPLIT_METHOD_LABELS;
+  return labels[splitMethod] ?? splitMethod;
 }
 
 export function acceptsSignups(status: GqlShowAndSellStatus): boolean {

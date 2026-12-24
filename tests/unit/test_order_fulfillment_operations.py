@@ -391,7 +391,12 @@ def test_inv_m_06_06_scout_custody_is_not_a_choice_this_mutation_gets_to_make(
 ) -> None:
     refused = assert_is_error(_fulfill(source="SCOUT_CUSTODY"), "INVALID_INPUT")
 
-    assert "SCOUT_CUSTODY" in refused["message"]
+    assert "SCOUT_CUSTODY" not in refused["message"]
+    assert "KERNEL_STOCK" not in refused["message"]
+    assert "EXTERNAL_COUNCIL" not in refused["message"]
+    assert "Stock with Scouts" in refused["message"]
+    assert "Unit stock" in refused["message"]
+    assert "direct from Council" in refused["message"]
     assert _fulfillment_rows(order_fulfillments_table) == []
     assert _movement_rows(inventory_table) == []
 

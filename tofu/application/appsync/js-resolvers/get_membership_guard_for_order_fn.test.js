@@ -117,7 +117,7 @@ describe('get_membership_guard_for_order_fn request: CONSUME_SCOUT_CUSTODY read'
     });
 
     it('refuses a sale with no key, before reading a marker it cannot name', () => {
-        assert.throws(() => request(saleCtx({ input: { idempotencyKey: null } })), /INVALID_INPUT: idempotencyKey is required when fulfillmentMode = CONSUME_SCOUT_CUSTODY/);
+        assert.throws(() => request(saleCtx({ input: { idempotencyKey: null } })), /INVALID_INPUT: A request key is required when consuming stock with the Scout/);
     });
 
     it('refuses a sale with no session, because the marker is keyed by the caller', () => {

@@ -36,6 +36,7 @@ import {
   paymentMethodOptions,
   saleAtWindowError,
   salePlan,
+  saleStatusLabel,
   weOweLineError,
   type PaymentMethodOption,
   type SalePlan,
@@ -44,6 +45,7 @@ import {
   SHOW_AND_SELL_PAGE_SIZE,
   describeShowAndSellFailure,
   formatInstant,
+  showAndSellStatusLabel,
   utcToZonedWallClock,
   zonedWallClockToUtc,
 } from '../../lib/showSell';
@@ -379,8 +381,8 @@ const SalesNotices: React.FC<{ event: Event; editable: boolean; draftOnly: boole
     ) : null}
     {!editable ? (
       <Alert severity="warning" sx={{ mb: 2 }} data-testid="sale-locked-note">
-        Pooled sales are entered while an event is ACTIVE, ENDED or REOPENED; this event is {event.status}. Its sales
-        stand as the history they were entered with.
+        Pooled sales are entered while an event is running, ended, or reopened; this event is{' '}
+        {showAndSellStatusLabel(event.status).toLowerCase()}. Its sales stand as the history they were entered with.
       </Alert>
     ) : null}
     {!event.weOweEnabled ? (
@@ -464,7 +466,7 @@ const SaleList: React.FC<{
                   {formatCents(sale.expectedCashCents)}
                 </TableCell>
                 <TableCell>{sale.buyerName ?? '—'}</TableCell>
-                <TableCell>{sale.status}</TableCell>
+                <TableCell>{saleStatusLabel(sale.status)}</TableCell>
                 <TableCell>
                   <SaleActions sale={sale} editable={editable} onCorrect={onCorrect} onVoid={onVoid} />
                 </TableCell>

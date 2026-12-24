@@ -86,7 +86,7 @@ describe('createOrder custody-sale pipeline steps 4-6 (SEC-10)', () => {
         );
 
         assert.ok(missingErr && existingErr);
-        assert.match(missingErr.message, /^INVALID_INPUT: idempotencyKey is required/);
+        assert.match(missingErr.message, /^INVALID_INPUT: A request key is required when consuming stock with the Scout/);
         assert.strictEqual(existingErr.message, missingErr.message);
     });
 

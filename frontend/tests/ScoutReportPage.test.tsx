@@ -26,7 +26,7 @@ import {
   PARTICIPANT_SALES_CREDIT_FRAGMENT,
 } from '../src/lib/graphql';
 import { assembleScoutReport, type ScoutReportInput, type ScoutReportResult } from '../src/lib/scoutReport';
-import { formatCell, type ReportColumn, type ReportRowData } from '../src/lib/reportModel';
+import { formatCell, formatColumnCell, type ReportColumn, type ReportRowData } from '../src/lib/reportModel';
 import { REPORT_DEFAULT_PAGE_SIZE, REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
 import type {
   GqlParticipantOrderLineFact,
@@ -315,7 +315,7 @@ function expectRowCells(testId: string, columns: readonly ReportColumn[], expect
   for (const column of columns) {
     const value = expected[column.key];
     if (value === undefined) continue;
-    expect(screen.getByTestId(`${testId}-cell-${column.key}-${String(rowIndex)}`).textContent).toBe(formatCell(column.kind, value));
+    expect(screen.getByTestId(`${testId}-cell-${column.key}-${String(rowIndex)}`).textContent).toBe(formatColumnCell(column, value));
   }
 }
 
@@ -453,7 +453,7 @@ describe('ScoutReportPage', () => {
     expect(screen.getAllByTestId(/^scouts-row-\d+$/)).toHaveLength(1);
     expect(screen.getByTestId('scouts-cell-individualSalesCents-0').textContent).toBe(formatCell('cents', 1000));
     expect(screen.getByTestId('scouts-cell-orderLineCount-0').textContent).toBe('2');
-    expect(screen.getByTestId('scouts-cell-membershipState-0').textContent).toBe('UNKNOWN');
+    expect(screen.getByTestId('scouts-cell-membershipState-0').textContent).toBe('Unknown');
   });
 
   it('counts a line with no stable id, and says how many lines name no originating campaign', async () => {
@@ -512,8 +512,8 @@ describe('ScoutReportPage', () => {
     expect(notesText()).toMatch(/1 pending share\(s\) were retired/);
 
     const creditTable = screen.getByTestId('credit-table');
-    expect(within(creditTable).getByText('SUSPENDED')).toBeInTheDocument();
-    expect(within(creditTable).getByText('APPROVED')).toBeInTheDocument();
+    expect(within(creditTable).getByText('Suspended')).toBeInTheDocument();
+    expect(within(creditTable).getByText('Approved')).toBeInTheDocument();
     expect(screen.getByTestId('scouts-cell-suspendedAllocationCents-0').textContent).toBe(formatCell('cents', 400));
     expect(screen.getByTestId('scouts-cell-approvedAllocationCents-0').textContent).toBe(formatCell('cents', 400));
   });
@@ -618,7 +618,7 @@ describe('ScoutReportPage', () => {
     expect(screen.getByTestId('scouts-cell-profileId-0').textContent).toBe(SHARED);
     expect(screen.getByTestId('scouts-cell-scoutName-0').textContent).toBe(SHARED);
     expect(screen.getByTestId('scouts-cell-campaignName-0').textContent).toBe(CAMPAIGN);
-    expect(screen.getByTestId('scouts-cell-membershipState-0').textContent).toBe('UNKNOWN');
+    expect(screen.getByTestId('scouts-cell-membershipState-0').textContent).toBe('Unknown');
   });
 
   it('excludes a Scout whose share was revoked: the live share list is the authority', async () => {
@@ -837,11 +837,11 @@ describe('ScoutReportPage', () => {
       profileCampaigns(SHARED, []),
     ]);
     const picker = await screen.findByTestId('scout-report-picker');
-    expect(within(picker).getByText(`Ana Scout — ${CAMPAIGN} (OWNER)`)).toBeInTheDocument();
+    expect(within(picker).getByText(`Ana Scout — ${CAMPAIGN} (Owner)`)).toBeInTheDocument();
     expect(within(picker).getByTestId(`scout-report-choice-${PROFILE}`).closest('a')?.getAttribute('href')).toBe(
       `/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report/${encodeURIComponent(PROFILE)}`,
     );
-    expect(within(picker).getByText(`Bo Scout — ${CAMPAIGN} (OWNER)`)).toBeInTheDocument();
+    expect(within(picker).getByText(`Bo Scout — ${CAMPAIGN} (Owner)`)).toBeInTheDocument();
   });
 
   it('treats a share it cannot name as read-only, and never widens an unknown permission', async () => {

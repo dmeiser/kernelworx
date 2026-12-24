@@ -58,6 +58,8 @@ import { ReportScreenView, type ReportScreenSection } from '../components/Report
 import { ReportAccessGate } from '../components/ReportAccessGate';
 import { useReportParams } from '../lib/reportScope';
 import { ErrorAlert } from '../components/ErrorAlert';
+import { finalizationStateLabel } from '../lib/finalization';
+import { showAndSellStatusLabel } from '../lib/showSell';
 import { SHOW_SELL_BASE } from '../lib/units';
 import type {
   GqlFinalizationSaleSnapshot,
@@ -710,7 +712,7 @@ const VersionPicker: React.FC<{
       <MenuItem value={CURRENT}>Current operational facts</MenuItem>
       {versions.map((version) => (
         <MenuItem key={version.finalizationId} value={version.finalizationId}>
-          {`Version ${String(version.versionNumber)} — ${version.status}, approved ${version.approvedAt}`}
+          {`Version ${String(version.versionNumber)} — ${finalizationStateLabel(version.status)}, approved ${version.approvedAt}`}
         </MenuItem>
       ))}
       {loading && (
@@ -782,10 +784,10 @@ const ReportNote: React.FC<{
 
 function modeNote(event: GqlShowAndSellAdminFieldsFragment, finalizationId: string | null, report: ShowAndSellReportResult): string {
   if (finalizationId !== null) {
-    return `Assembled only from the rows frozen at version ${String(report.summary.versionNumber ?? '')} (${report.summary.state}). Live corrections and voids are not part of this report.`;
+    return `Assembled only from the rows frozen at version ${String(report.summary.versionNumber ?? '')} (${finalizationStateLabel(typeof report.summary.state === 'string' ? report.summary.state : null)}). Live corrections and voids are not part of this report.`;
   }
   if (NO_PENDING_PICTURE.includes(event.status)) {
-    return `This event is ${event.status}, so no pending share is computed; its approved figures live in a finalization version below.`;
+    return `This event is ${showAndSellStatusLabel(event.status).toLowerCase()}, so no pending share is computed; its approved figures live in a finalization version below.`;
   }
   return 'The shares below are what a finalization would compute. None of them is approved credit.';
 }

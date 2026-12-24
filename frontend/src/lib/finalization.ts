@@ -11,6 +11,7 @@ export const MAX_CASH_CENTS = 100_000_000;
 export const MAX_FINALIZATION_REASON_LENGTH = 500;
 
 export const FINALIZATION_STATUS_LABELS: Record<string, string> = {
+  PENDING: 'Pending',
   APPROVED: 'Approved',
   SUSPENDED: 'Suspended',
   SUPERSEDED: 'Superseded',

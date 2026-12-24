@@ -447,6 +447,11 @@ def test_ss_sm_10_both_needs_survive_a_kernel_fulfillment_and_move_on_an_externa
 
     refused_source = fulfill_line(order_id, COUNCIL_LINE_ID, 1, "SCOUT_CUSTODY", version=0, key="sm10-custody")
     assert_is_error(refused_source, "INVALID_INPUT")
+    refused_message = refused_source["message"]
+    assert "SCOUT_CUSTODY" not in refused_message
+    assert "KERNEL_STOCK" not in refused_message
+    assert "EXTERNAL_COUNCIL" not in refused_message
+    assert "Stock with Scouts" in refused_message
 
     kernel = _ok(fulfill_line(order_id, COUNCIL_LINE_ID, 1, "KERNEL_STOCK", version=0, key="sm10-kernel"))
     assert kernel["inventoryPosition"]["unassignedKernelQty"] == 1

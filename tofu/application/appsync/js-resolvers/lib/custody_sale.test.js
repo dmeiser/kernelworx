@@ -40,7 +40,7 @@ describe('parseFulfillmentMode', () => {
     });
 
     it('refuses a mode that is not one of the two, rather than reading it as NONE', () => {
-        assert.throws(() => parseFulfillmentMode({ fulfillmentMode: 'CONSUME_KERNEL' }), /INVALID_INPUT: Unknown fulfillmentMode: CONSUME_KERNEL/);
+        assert.throws(() => parseFulfillmentMode({ fulfillmentMode: 'CONSUME_KERNEL' }), /INVALID_INPUT: Unknown fulfillment mode: CONSUME_KERNEL/);
     });
 });
 
@@ -72,13 +72,13 @@ describe('idempotencyKeyFor', () => {
     it('requires a key for a custody sale, which is the mode that consumes stock', () => {
         assert.throws(
             () => idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, {}),
-            /INVALID_INPUT: idempotencyKey is required when fulfillmentMode = CONSUME_SCOUT_CUSTODY/
+            /INVALID_INPUT: A request key is required when consuming stock with the Scout/
         );
     });
 
     it('trims the key and refuses an empty, oversized, or unsafe one', () => {
         assert.strictEqual(idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, { idempotencyKey: '  sale-7  ' }), 'sale-7');
-        assert.throws(() => idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, { idempotencyKey: '   ' }), /idempotencyKey is required/);
+        assert.throws(() => idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, { idempotencyKey: '   ' }), /A request key is required/);
         assert.throws(() => idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, { idempotencyKey: 'a'.repeat(129) }), /1-128 characters/);
         assert.throws(() => idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, { idempotencyKey: 'sale 7' }), /1-128 characters/);
         assert.strictEqual(idempotencyKeyFor(MODE_CONSUME_SCOUT_CUSTODY, { idempotencyKey: 'a#b:c_d-e.f1' }), 'a#b:c_d-e.f1');

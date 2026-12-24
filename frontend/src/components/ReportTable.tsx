@@ -2,6 +2,7 @@ import React from 'react';
 import { Alert, Table, TableBody, TableCell, TableContainer, TableFooter, TableHead, TableRow, Paper } from '@mui/material';
 import {
   formatCell,
+  formatColumnCell,
   measureReportTable,
   reportBudgetMessage,
   type ReportColumn,
@@ -91,7 +92,7 @@ export const ReportTable: React.FC<{ table: ReportTableModel; testId: string; ca
             <TableRow key={index} data-testid={`${testId}-row-${String(index)}`}>
               {table.columns.map((column) => (
                 <TableCell key={column.key} data-testid={`${testId}-cell-${column.key}-${String(index)}`}>
-                  {formatCell(column.kind, row[column.key] ?? null)}
+                  {formatColumnCell(column, row[column.key] ?? null)}
                 </TableCell>
               ))}
             </TableRow>

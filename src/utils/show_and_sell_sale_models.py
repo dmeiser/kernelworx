@@ -1441,8 +1441,8 @@ def we_owe_fulfillment_targets(row: Mapping[str, Any], quantity: Any, source: An
         if amount > reserved:
             _refuse(
                 FULFILLMENT_ABOVE_RESERVED,
-                f"Only {reserved} units are reserved for this obligation; fulfill Kernel stock up to that "
-                "or record the rest as EXTERNAL_COUNCIL.",
+                f"Only {reserved} units are reserved for this obligation; fulfill Unit stock up to that "
+                "or record the rest as direct from Council.",
                 we_owe_id=obligation_id,
                 reservedQty=reserved,
                 requestedQty=amount,
