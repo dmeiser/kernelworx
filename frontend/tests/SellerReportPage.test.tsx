@@ -400,7 +400,7 @@ describe('SellerReportPage', () => {
     renderSellers([gateMock(), ...walkReads(), ...verifyReads()]);
 
     await screen.findByTestId('sellers-table');
-    expect(screen.getByTestId('report-deduplication')).toHaveTextContent('0 repeated pending share(s)');
+    expect(screen.queryByTestId('report-deduplication')).toBeNull();
   }, 60000);
   it('counts a line written before stable line ids without folding it', async () => {
     const legacy = { ...orderLineRows[0], lineItemId: null };
