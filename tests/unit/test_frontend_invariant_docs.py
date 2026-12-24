@@ -13,7 +13,7 @@ def test_payment_method_choice_security_invariants_documented() -> None:
     source = _read("frontend/src/components/public/PaymentMethodChoice.tsx")
     assert "tainted-canvas" in source
     assert "getImageData" in source
-    assert "/o/<profileId>/<token>" in source
+    assert "/o/<campaignId>/<token>" in source
     assert "Referer" in source
     assert "noreferrer" in source
 
@@ -25,7 +25,7 @@ def test_payment_method_choice_security_invariants_documented() -> None:
         "getImageData",
         'referrerPolicy="no-referrer"',
         "Referrer-Policy: strict-origin-when-cross-origin",
-        "/o/<profileId>/<token>",
+        "/o/<campaignId>/<token>",
         'rel="noopener noreferrer"',
     ):
         assert needle in adr, f"ADR-0004 missing {needle!r}"
