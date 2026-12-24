@@ -306,12 +306,13 @@ function rosterLabelsOf(items: readonly GqlUnitCampaignMembershipFieldsFragment[
 } {
   const scoutNames = new Map<string, string>();
   for (const member of items) {
-    if (member.scoutName) scoutNames.set(member.profileId, member.scoutName);
+    const name = member.scoutName.trim();
+    if (name) scoutNames.set(member.profileId, name);
   }
   const scouts = [...new Map(
     items.map((member) => [
       member.profileId,
-      { profileId: member.profileId, label: member.scoutName || 'Unknown Scout' },
+      { profileId: member.profileId, label: scoutNames.get(member.profileId) || 'Unknown Scout' },
     ]),
   ).values()].sort((a, b) => a.label.localeCompare(b.label));
   return { scoutNames, scouts };

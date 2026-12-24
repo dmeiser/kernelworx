@@ -577,12 +577,12 @@ def _assert_no_commitments_or_credit(campaign_id: str, profile_id: str, unit_cam
 def _unit_campaign_label(unit_campaign_id: str) -> str:
     campaign = unit_campaign_models.read_unit_campaign(unit_campaign_id)
     if campaign is None:
-        return unit_campaign_id
-    return str(campaign.get("campaignName") or "").strip() or unit_campaign_id
+        return "this Unit Campaign"
+    return str(campaign.get("campaignName") or "").strip() or "this Unit Campaign"
 
 
 def _event_label(event: Dict[str, Any], event_id: str) -> str:
-    return str(event.get(show_and_sell_models.LOCATION_NAME_ATTRIBUTE) or "").strip() or event_id
+    return str(event.get(show_and_sell_models.LOCATION_NAME_ATTRIBUTE) or "").strip() or "this event"
 
 
 def _assert_no_event_work(campaign_id: str, profile_id: str, unit_campaign_id: str) -> None:

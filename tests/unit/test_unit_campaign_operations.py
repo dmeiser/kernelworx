@@ -991,6 +991,10 @@ def test_campaigns_are_newest_first_and_filterable(seeded: Dict[str, Any]) -> No
     assert all("joinCode" in item for item in everything["items"])
     assert all(item["catalogName"] for item in everything["items"])
     assert all(not str(item["catalogName"]).startswith("CATALOG#") for item in everything["items"])
+    active = _call(UNIT_CAMPAIGNS_FIELD, "Avery", arguments={"unitId": PACK_3149, "isActive": True})
+    assert [item["unitCampaignId"] for item in active["items"]] == [PACK_3149_FALL]
+    inactive = _call(UNIT_CAMPAIGNS_FIELD, "Avery", arguments={"unitId": PACK_3149, "isActive": False})
+    assert [item["unitCampaignId"] for item in inactive["items"]] == [PACK_3149_OLD]
 
 
 def test_catalog_name_helpers_handle_missing_or_blank_catalog_names(seeded: Dict[str, Any]) -> None:
@@ -1001,11 +1005,6 @@ def test_catalog_name_helpers_handle_missing_or_blank_catalog_names(seeded: Dict
     tables.catalogs.put_item(Item={"catalogId": "CATALOG#blank-name", "catalogName": "   "})
     assert _read_catalog_name("CATALOG#blank-name") is None
     assert _catalog_names_by_id([{"catalogId": "CATALOG#blank-name"}]) == {}
-
-    active = _call(UNIT_CAMPAIGNS_FIELD, "Avery", arguments={"unitId": PACK_3149, "isActive": True})
-    assert [item["unitCampaignId"] for item in active["items"]] == [PACK_3149_FALL]
-    inactive = _call(UNIT_CAMPAIGNS_FIELD, "Avery", arguments={"unitId": PACK_3149, "isActive": False})
-    assert [item["unitCampaignId"] for item in inactive["items"]] == [PACK_3149_OLD]
 
 
 def test_campaign_listing_is_denied_and_never_crosses_units(seeded: Dict[str, Any]) -> None:
