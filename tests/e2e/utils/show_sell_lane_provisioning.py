@@ -63,6 +63,12 @@ PERSONA_DISPLAY_TEMPLATES: dict[str, str] = {
 
 _PASSWORD_ALPHABET = string.ascii_letters + string.digits + "!@#$%^&*-_+="
 _SECRET_KEY_NAMES: frozenset[str] = frozenset({"password", "secret", "id_token", "access_token", "refresh_token"})
+# Names that merely embed a secret word (temporaryPassword, clientSecret, bearerToken,
+# user_password) or carry an authorization header leak secrets just like the exact names above.
+_SECRET_KEY_SUFFIXES: tuple[str, ...] = ("password", "secret", "token", "authorization")
+# Pagination cursors are not credentials, and boolean flags (rotateToken: False/True) carry no
+# capability either: neither may be flagged as a leaked secret.
+_NON_SECRET_KEY_NAMES: frozenset[str] = frozenset({"next_token", "pagination_token"})
 _CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
 
 
@@ -364,7 +370,7 @@ def load_credentials_from_secrets_file(path: Path) -> dict[str, str]:
         raise LaneProvisioningError(f"secrets file {resolved} must contain a JSON object")
     credentials: dict[str, str] = {}
     for username, password in raw.items():
-        if not isinstance(username, str) or not isinstance(password, str) or not password:
+        if not isinstance(username, str) or not isinstance(password, str) or not password.strip():
             raise LaneProvisioningError(f"invalid credential entry for {username!r}")
         credentials[username] = password
     return credentials
@@ -374,7 +380,13 @@ def _scan_node(node: Any, secret_values: tuple[str, ...], path: str) -> None:
     if isinstance(node, Mapping):
         for key, value in node.items():
             normalized_key = _CAMEL_BOUNDARY.sub(r"\1_\2", str(key)).lower()
-            if normalized_key in _SECRET_KEY_NAMES and value not in (None, "", "***"):
+            is_secret_key = normalized_key in _SECRET_KEY_NAMES or normalized_key.endswith(_SECRET_KEY_SUFFIXES)
+            if (
+                is_secret_key
+                and normalized_key not in _NON_SECRET_KEY_NAMES
+                and not isinstance(value, bool)
+                and value not in (None, "", "***")
+            ):
                 raise SecretLeakError(f"secret key {key!r} exposed at {path}.{key}")
             _scan_node(value, secret_values, f"{path}.{key}")
         return
@@ -408,16 +420,21 @@ def assert_no_global_admin(
     usernames: Sequence[str],
 ) -> None:
     for username in usernames:
-        response = cognito_client.admin_list_groups_for_user(
-            UserPoolId=user_pool_id,
-            Username=username,
-        )
-        groups = [str(group.get("GroupName", "")) for group in response.get("Groups") or []]
-        if GLOBAL_ADMIN_GROUP in groups:
-            raise LaneProvisioningError(
-                f"lane user {username!r} belongs to global {GLOBAL_ADMIN_GROUP} group; "
-                "lane personas must never carry global ADMIN privileges"
-            )
+        next_token: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {"UserPoolId": user_pool_id, "Username": username}
+            if next_token:
+                kwargs["NextToken"] = next_token
+            response = cognito_client.admin_list_groups_for_user(**kwargs)
+            groups = [str(group.get("GroupName", "")) for group in response.get("Groups") or []]
+            if GLOBAL_ADMIN_GROUP in groups:
+                raise LaneProvisioningError(
+                    f"lane user {username!r} belongs to global {GLOBAL_ADMIN_GROUP} group; "
+                    "lane personas must never carry global ADMIN privileges"
+                )
+            next_token = response.get("NextToken")
+            if not next_token:
+                break
 
 
 def _provision_single_user(
@@ -487,6 +504,18 @@ def provision_lane_pool(
         run_id=run_id,
         domain=domain,
     )
+    # Validate every required credential before touching Cognito: a partial pool is residue.
+    missing_credentials = [
+        lane.accounts[persona].username
+        for lane in sorted(specs.values(), key=lambda item: item.lane_index)
+        for persona in LANE_PERSONAS
+        if not credentials.get(lane.accounts[persona].username, "")
+    ]
+    if missing_credentials:
+        raise LaneProvisioningError(
+            "missing secret credential for lane accounts: "
+            + ", ".join(repr(username) for username in missing_credentials)
+        )
     provisioned_lanes: dict[str, ProvisionedLane] = {}
     used_credentials: dict[str, str] = {}
     usernames: list[str] = []

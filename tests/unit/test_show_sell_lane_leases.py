@@ -135,6 +135,12 @@ class TestRetryCollisionAndQuarantine:
         retry_lease = mgr.acquire("1735420800-a1b2c3", "SS-SM-05", "87654321")
         assert retry_lease.attempt_id == "87654321"
 
+    def test_pipe_separator_in_ids_does_not_collide_attempt_keys(self) -> None:
+        mgr = LaneLeaseManager(lane_count=2)
+        first = mgr.acquire("run|a", "b", "c")
+        second = mgr.acquire("run", "a|b", "c")
+        assert first.lane_id != second.lane_id
+
     def test_failed_cleanup_moves_lane_to_quarantined_and_never_releases(self) -> None:
         clock = _ManualClock()
         mgr = LaneLeaseManager(lane_count=2, default_ttl_seconds=30.0, clock=clock)

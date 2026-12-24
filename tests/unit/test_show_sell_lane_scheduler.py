@@ -21,6 +21,7 @@ from tests.e2e.utils.show_sell_lane_provisioning import (
 )
 from tests.e2e.utils.show_sell_lane_scheduler import (
     CrossLaneRequestError,
+    CrossLaneRequestGuard,
     LaneScheduler,
     LaneWorkerResources,
     ScheduledScenario,
@@ -76,8 +77,9 @@ class _FakeBrowser:
 
 
 class _FakePage:
-    def __init__(self, label: str) -> None:
+    def __init__(self, label: str, context: _FakeContext | None = None) -> None:
         self.label = label
+        self.context = context
         self.listeners: dict[str, list[Any]] = {}
 
     def on(self, event: str, handler: Any) -> None:
@@ -85,6 +87,9 @@ class _FakePage:
 
     def emit_request(self, url: str, headers: dict[str, str] | None = None, post_data: str | None = None) -> None:
         req = type("Req", (), {"url": url, "headers": headers or {}, "post_data": post_data})()
+        # Mirror Playwright: a page request also surfaces on the owning context's listeners.
+        if self.context is not None:
+            self.context.emit_request(url, headers, post_data)
         for handler in self.listeners.get("request", []):
             handler(req)
 
@@ -129,7 +134,8 @@ def _api_session_factory(pool: Any, lane_id: str) -> dict[str, LaneApiSession]:
 def _fresh_context_factory(
     _browser: Any, persona: str, worker_name: str, lane_id: str
 ) -> tuple[_FakeContext, _FakePage]:
-    return _FakeContext(f"{worker_name}:{lane_id}:{persona}"), _FakePage(f"{worker_name}:{lane_id}:{persona}")
+    ctx = _FakeContext(f"{worker_name}:{lane_id}:{persona}")
+    return ctx, _FakePage(f"{worker_name}:{lane_id}:{persona}", context=ctx)
 
 
 class TestFourWorkerDisjointContexts:
@@ -324,6 +330,53 @@ class TestNoSharedPageAndCrossLaneGuard:
         summary = scheduler.run([ScheduledScenario("SS-SM-01", scenario_fn)])
         assert summary.results[0].ok is False
         assert "CrossLaneRequestError" in summary.results[0].error
+
+    def _pool_guard(self, pool: Any, run_id: str) -> CrossLaneRequestGuard:
+        return CrossLaneRequestGuard(
+            lane_id="L01",
+            data_id=f"{run_id}-SS-SM-01-L01-11111111",
+            allowed_emails=frozenset({"ss-lane-01-alex@example.com"}),
+            all_pool_emails=frozenset(
+                account.username for lane in pool.lanes.values() for account in lane.accounts.values()
+            ),
+        )
+
+    def test_guard_blocks_uppercase_and_url_encoded_foreign_emails(self) -> None:
+        guard = self._pool_guard(_make_pool(2), generate_run_id(1_735_420_800))
+        with pytest.raises(CrossLaneRequestError, match="foreign lane identity"):
+            guard.check('{"targetAccountEmail": "SS-LANE-02-ALEX@EXAMPLE.COM"}')
+        with pytest.raises(CrossLaneRequestError, match="foreign lane identity"):
+            guard.check("https://dev.kernelworx.app/invite?email=ss-lane-02-alex%40example.com")
+        # The lane's own identity in any casing stays allowed.
+        guard.check('{"targetAccountEmail": "SS-LANE-01-ALEX@EXAMPLE.COM"}')
+
+    def test_guard_allows_opaque_auth_tokens_with_lane_shape(self) -> None:
+        guard = self._pool_guard(_make_pool(2), generate_run_id(1_735_420_800))
+        # base64url JWT segments glue with "_", "." and "-"; the embedded L02 is not a lane reference.
+        guard.check('https://api.example/graphql {"Authorization": "Bearer eyJ.foo_L02_bar.sig"} {}')
+        guard.check('https://api.example/graphql {"Authorization": "Bearer eyJ.foo-L02-bar.sig"} {}')
+        # A genuine lane reference is still caught.
+        with pytest.raises(CrossLaneRequestError, match="foreign lane token"):
+            guard.check("header X-Lane=L02")
+
+    def test_identity_page_request_is_checked_once(self, tmp_path: Path) -> None:
+        scheduler = LaneScheduler(
+            lease_manager=LaneLeaseManager(lane_count=1),
+            pool=_make_pool(1),
+            run_id=generate_run_id(1_735_420_800),
+            artifact_root=tmp_path,
+            worker_count=1,
+            api_session_factory=_api_session_factory,
+            context_factory=_fresh_context_factory,
+        )
+
+        def scenario_fn(resources: LaneWorkerResources) -> None:
+            _ctx, page = resources.open_identity_page("alex")
+            page.emit_request("https://dev.kernelworx.app/lanes?tab=slots")
+            assert len(resources.request_guard.checked_requests) == 1
+
+        summary = scheduler.run([ScheduledScenario("SS-SM-01", scenario_fn)])
+        assert summary.results[0].ok is True
 
 
 class TestLaneAffinityResilienceAndHeartbeat:

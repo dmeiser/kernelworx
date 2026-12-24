@@ -285,7 +285,9 @@ class FileLeaseStore:
 
 
 def _attempt_key(run_id: str, scenario_id: str, attempt_id: str) -> str:
-    return f"{run_id}|{scenario_id}|{attempt_id}"
+    # Length-prefixed segments: an ID containing the "|" separator cannot shift another
+    # field and collide with a different (run_id, scenario_id, attempt_id) tuple.
+    return f"{len(run_id)}:{run_id}|{len(scenario_id)}:{scenario_id}|{len(attempt_id)}:{attempt_id}"
 
 
 def _require_non_empty(name: str, value: str) -> str:

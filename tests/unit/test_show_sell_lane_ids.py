@@ -122,6 +122,12 @@ class TestLeftoverCleanupAndCrossLaneNames:
         assert belongs_to_data_id(f"Venmo {prefixed_extra}", target) is False
         assert belongs_to_data_id(f"x{target}", target) is False
 
+    def test_belongs_to_data_id_rejects_underscore_glued_prefixes_and_suffixes(self) -> None:
+        target = "1735420800-a1b2c3-SS-SM-05-L01-11111111"
+        assert belongs_to_data_id(f"other_{target}", target) is False
+        assert belongs_to_data_id(f"{target}_copy", target) is False
+        assert belongs_to_data_id(f"Denver-{target}", target) is True
+
     def test_cross_lane_entity_names_never_collide(self) -> None:
         run_id = "1735420800-a1b2c3"
         lane_contexts = [
