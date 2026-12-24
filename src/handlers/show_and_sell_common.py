@@ -16,6 +16,7 @@ inventory_models = _uc.inventory_models
 show_and_sell_finalization_models = _uc.show_and_sell_finalization_models
 show_and_sell_models = _uc.show_and_sell_models
 show_and_sell_sale_models = _uc.show_and_sell_sale_models
+unit_campaign_models = _uc.unit_campaign_models
 
 
 FINALIZATION_ID_ARGUMENT = "finalizationId"
@@ -190,12 +191,30 @@ def sold_qty_by_product(active_sales: Sequence[Mapping[str, Any]]) -> Dict[str, 
     return totals
 
 
+def campaign_product_names(unit_campaign_id: str) -> Dict[str, str]:
+    campaign = unit_campaign_models.read_unit_campaign(unit_campaign_id)
+    catalog_id = campaign.get("catalogId") if campaign else None
+    catalog = unit_campaign_models.read_catalog(str(catalog_id)) if catalog_id else None
+    if not catalog:
+        return {}
+    return {
+        str(product["productId"]): str(product["productName"]).strip()
+        for product in catalog.get("products") or ()
+        if isinstance(product, Mapping) and product.get("productId") and str(product.get("productName") or "").strip()
+    }
+
+
+def re_finalization_product_label(product_id: str, product_name: Optional[str]) -> str:
+    return (product_name or "").strip() or product_id
+
+
 def re_finalization_targets(
     product_id: str,
     event_id: str,
     allocation: Optional[Mapping[str, Any]],
     draft_targets: Mapping[str, Any],
     sold: int,
+    product_name: Optional[str] = None,
 ) -> Tuple[int, int]:
     draft = draft_targets.get(product_id)
     if allocation is not None:
@@ -213,9 +232,10 @@ def re_finalization_targets(
     else:
         allocated = sold
     if sold > allocated:
+        label = re_finalization_product_label(product_id, product_name)
         raise AppError(
             ErrorCode.CONFLICT,
-            f"{product_id}: the corrected sales sell {sold} of a product this event holds {allocated} for",
+            f"{label}: the corrected sales sell {sold} of a product this event holds {allocated} for",
             details={
                 "subcode": show_and_sell_sale_models.INSUFFICIENT_EVENT_STOCK,
                 "productId": product_id,

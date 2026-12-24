@@ -573,8 +573,33 @@ export function closeReasonLabel(reason?: string | null): string {
   return '';
 }
 
-export function noticesOf(warnings: readonly { productId: string; message: string }[] | undefined): string[] {
-  return (warnings ?? []).map((warning) => `${warning.productId}: ${warning.message}`);
+function stripRawProductPrefix(message: string, productId: string): { body: string; stripped: boolean } {
+  const rawPrefix = `${productId}: `;
+  return message.startsWith(rawPrefix)
+    ? { body: message.slice(rawPrefix.length), stripped: true }
+    : { body: message, stripped: false };
+}
+
+function labelWarningBody(body: string, name: string, stripped: boolean): string {
+  if (body.startsWith(`${name}: `)) return body;
+  if (stripped || !body.includes(': ')) return `${name}: ${body}`;
+  return body;
+}
+
+function formatWarningNotice(
+  warning: { productId: string; message: string },
+  productNames?: ReadonlyMap<string, string>,
+): string {
+  const { body, stripped } = stripRawProductPrefix(warning.message, warning.productId);
+  const name = productNames?.get(warning.productId)?.trim();
+  return name ? labelWarningBody(body, name, stripped) : body;
+}
+
+export function noticesOf(
+  warnings: readonly { productId: string; message: string }[] | undefined,
+  productNames?: ReadonlyMap<string, string>,
+): string[] {
+  return (warnings ?? []).map((warning) => formatWarningNotice(warning, productNames));
 }
 
 export function weOweLineError(

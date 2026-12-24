@@ -108,12 +108,28 @@ describe('whole-number entry', () => {
 });
 
 describe('the return count', () => {
-  it('refuses an uncounted product instead of reading it as zero', () => {
-    const plan = returnPlan([returnLine(CARAMEL, 4)], new Map());
+  const productNames = new Map([
+    [CARAMEL, 'Caramel Corn'],
+    [BUTTER, 'Butter Popcorn'],
+  ]);
+
+  it('refuses an uncounted product with its display name and never a raw product ID', () => {
+    const plan = returnPlan([returnLine(CARAMEL, 4)], new Map(), productNames);
     expect(plan.returns).toEqual([]);
     expect(plan.error).toBe(
-      `Units returned for ${CARAMEL} is missing. Enter the number actually handed back, including zero.`,
+      'Units returned for Caramel Corn is missing. Enter the number actually handed back, including zero.',
     );
+    const staleDraft = new Map<string, ReturnDraft>([[CARAMEL, emptyReturnOf(returnLine(CARAMEL, 4))]]);
+    expect(returnPlan([returnLine(CARAMEL, 4)], staleDraft, productNames).error).toContain('Caramel Corn');
+  });
+
+  it('falls back to a non-key label when no product name is known', () => {
+    const plan = returnPlan([returnLine(CARAMEL, 4)], new Map());
+    expect(plan.error).toBe(
+      'Units returned for this product is missing. Enter the number actually handed back, including zero.',
+    );
+    expect(plan.error).not.toContain(CARAMEL);
+    expect(emptyReturnOf(returnLine(CARAMEL, 4), '   ').name).toBe('this product');
   });
 
   it('refuses a decimal without discarding the other lines typed', () => {
@@ -121,17 +137,17 @@ describe('the return count', () => {
       [CARAMEL, draft({ actual: '4' })],
       [BUTTER, draft({ productId: BUTTER, name: BUTTER, actual: '2.5' })],
     ]);
-    const plan = returnPlan([returnLine(CARAMEL, 4), returnLine(BUTTER, 2)], drafts);
+    const plan = returnPlan([returnLine(CARAMEL, 4), returnLine(BUTTER, 2)], drafts, productNames);
     expect(plan.returns).toEqual([]);
     expect(plan.error).toBe(
-      `Units returned for ${BUTTER} must be a whole number, 0 or more — enter digits only.`,
+      'Units returned for Butter Popcorn must be a whole number, 0 or more — enter digits only.',
     );
   });
 
   it('requires the reason exactly where the count differs', () => {
     const withoutReason = new Map<string, ReturnDraft>([[CARAMEL, draft({ actual: '3' })]]);
-    expect(returnPlan([returnLine(CARAMEL, 4)], withoutReason).error).toBe(
-      `Units returned for ${CARAMEL} differs from the expected 4. Say why so the stock-only adjustment is explained.`,
+    expect(returnPlan([returnLine(CARAMEL, 4)], withoutReason, productNames).error).toBe(
+      'Units returned for Caramel Corn differs from the expected 4. Say why so the stock-only adjustment is explained.',
     );
 
     const withReason = new Map<string, ReturnDraft>([[CARAMEL, draft({ actual: '3', reason: 'Crushed in transit' })]]);
@@ -173,7 +189,12 @@ describe('the rounding answer, at $100.00 across three Scouts', () => {
   });
 
   it('refuses one Scout asking for more than the residue', () => {
-    const plan = roundingPlan(shares, unassigned, new Map([[BRIDGE, '2']]));
+    const plan = roundingPlan(
+      shares,
+      unassigned,
+      new Map([[BRIDGE, '2']]),
+      new Map([[BRIDGE, 'Bridge Scout']]),
+    );
     expect(plan.assignments).toEqual([]);
     expect(plan.error).toMatch(/Rounding cents for Scout .* cannot be more than 1/);
   });
@@ -198,6 +219,16 @@ describe('the rounding answer, at $100.00 across three Scouts', () => {
 
   it('refuses a fractional cent before anything is written', () => {
     expect(roundingPlan(shares, unassigned, new Map([[BRIDGE, '0.5']])).error).toMatch(/whole number/);
+  });
+
+  it('labels invalid rounding amounts with Scout display names and never raw profile IDs', () => {
+    const named = roundingPlan(shares, unassigned, new Map([[BRIDGE, '0.5']]), new Map([[BRIDGE, 'Bridge Scout']]));
+    expect(named.error).toContain('Rounding cents for Scout Bridge Scout');
+    expect(named.error).not.toContain(BRIDGE);
+
+    const unnamed = roundingPlan(shares, unassigned, new Map([[BRIDGE, '0.5']]));
+    expect(unnamed.error).toContain('Rounding cents for this Scout');
+    expect(unnamed.error).not.toContain(BRIDGE);
   });
 });
 

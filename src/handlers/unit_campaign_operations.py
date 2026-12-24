@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, Dict, Mapping, Optional, cast
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, cast
 
 from . import unit_common as _uc
 
@@ -15,6 +15,7 @@ IdempotentMutationRunner = _uc.IdempotentMutationRunner
 WritePlan = _uc.WritePlan
 campaign_admin_guard = _uc.campaign_admin_guard
 catalog_products = _uc.catalog_products
+batch_get_chunked = _uc.batch_get_chunked
 idempotency_key = _uc.idempotency_key
 loaded_or_internal = _uc.loaded_or_internal
 number = _uc.number
@@ -75,13 +76,39 @@ UNIT_CAMPAIGN_CATALOG_FIELD = "unitCampaignCatalog"
 UNIT_CAMPAIGN_ROSTER_FIELD = "unitCampaignRoster"
 
 
-def campaign_payload(campaign: Mapping[str, Any]) -> Dict[str, Any]:
+def _read_catalog_name(catalog_id: str) -> Optional[str]:
+    catalog = unit_campaign_models.read_catalog(catalog_id)
+    if catalog is None:
+        return None
+    name = str(catalog.get("catalogName") or "").strip()
+    return name or None
+
+
+def _catalog_names_by_id(campaigns: List[Mapping[str, Any]]) -> Dict[str, str]:
+    catalog_ids = sorted({str(campaign["catalogId"]) for campaign in campaigns if campaign.get("catalogId")})
+    if not catalog_ids:
+        return {}
+    names: Dict[str, str] = {}
+
+    def _remember(item: Dict[str, Any]) -> None:
+        catalog_id = item.get("catalogId")
+        name = str(item.get("catalogName") or "").strip()
+        if catalog_id and name:
+            names[str(catalog_id)] = name
+
+    keys = [{"catalogId": catalog_id} for catalog_id in catalog_ids]
+    batch_get_chunked(tables.catalogs.table_name, keys, on_item=_remember)
+    return names
+
+
+def campaign_payload(campaign: Mapping[str, Any], *, catalog_name: Optional[str] = None) -> Dict[str, Any]:
     return {
         "unitCampaignId": campaign["unitCampaignId"],
         "unitId": campaign["unitId"],
         "campaignName": campaign["campaignName"],
         "campaignYear": number(campaign["campaignYear"]),
         "catalogId": campaign["catalogId"],
+        "catalogName": catalog_name,
         "joinCode": campaign["joinCode"],
         "isActive": bool(campaign["isActive"]),
         "version": number(campaign["version"]),
@@ -142,7 +169,7 @@ def _created_campaign_payload(unit_campaign_id: str) -> Dict[str, Any]:
     campaign = loaded_or_internal(
         unit_campaign_models.read_unit_campaign(unit_campaign_id), "created Unit Campaign could not be loaded"
     )
-    return campaign_payload(campaign)
+    return campaign_payload(campaign, catalog_name=_read_catalog_name(str(campaign["catalogId"])))
 
 
 def _create_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -626,7 +653,8 @@ def _remove_membership(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
 
 def _get_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    return campaign_payload(campaign_admin_guard(event, caller_id, "unitCampaignId"))
+    campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
+    return campaign_payload(campaign, catalog_name=_read_catalog_name(str(campaign["catalogId"])))
 
 
 def _list_campaigns(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -653,7 +681,11 @@ def _list_campaigns(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
             boundary_of=lambda campaign: [str(campaign["createdAt"]), str(campaign["pk"])],
         )
     )
-    result["items"] = [campaign_payload(campaign) for campaign in result["items"]]
+    catalog_names = _catalog_names_by_id(result["items"])
+    result["items"] = [
+        campaign_payload(campaign, catalog_name=catalog_names.get(str(campaign["catalogId"])))
+        for campaign in result["items"]
+    ]
     return result
 
 

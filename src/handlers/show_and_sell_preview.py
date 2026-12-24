@@ -3,7 +3,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Sequence, Tuple
 
 from . import unit_common as _uc
-from .show_and_sell_common import event_admin_guard, event_allocation_row, re_finalization_targets, sold_qty_by_product
+from .show_and_sell_common import (
+    campaign_product_names,
+    event_admin_guard,
+    event_allocation_row,
+    re_finalization_targets,
+    sold_qty_by_product,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     from .unit_common import AppErrorType
@@ -220,13 +226,16 @@ def _re_finalization_preview_returns(
     sold_by_product = sold_qty_by_product(active_sales)
     draft_targets = event_row.get(show_and_sell_models.ALLOCATION_DRAFT_ATTRIBUTE) or {}
     sections = inventory_models.campaign_product_sections(campaign_id, product_ids)
+    product_names = campaign_product_names(campaign_id)
     return_lines: List[Dict[str, Any]] = []
     blockers: List[Dict[str, Any]] = []
     for product_id in product_ids:
         allocation = event_allocation_row(sections[product_id]["allocations"], event_id)
         sold = sold_by_product.get(product_id, 0)
         try:
-            allocated, expected = re_finalization_targets(product_id, event_id, allocation, draft_targets, sold)
+            allocated, expected = re_finalization_targets(
+                product_id, event_id, allocation, draft_targets, sold, product_name=product_names.get(product_id)
+            )
         except AppError as shortage:
             blockers.append(_return_settlement_blocker(product_id, shortage))
             continue

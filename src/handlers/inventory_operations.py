@@ -9,6 +9,8 @@ from . import unit_common as _uc
 with_error_handling = _uc.with_error_handling
 AppError = _uc.AppError
 ErrorCode = _uc.ErrorCode
+batch_get_chunked = _uc.batch_get_chunked
+ensure_account_id = _uc.ensure_account_id
 IdempotentMutationRunner = _uc.IdempotentMutationRunner
 WritePlan = _uc.WritePlan
 campaign_admin_guard = _uc.campaign_admin_guard
@@ -177,7 +179,34 @@ def _written_position(unit_campaign_id: str, product_id: str) -> Dict[str, Any]:
     return position_payload(unit_campaign_id, product_id)
 
 
-def _movement_payload(movement: Mapping[str, Any]) -> Dict[str, Any]:
+def _account_display_name(account: Mapping[str, Any]) -> Optional[str]:
+    parts = [str(part).strip() for part in (account.get("givenName"), account.get("familyName")) if part]
+    full_name = " ".join(part for part in parts if part)
+    if full_name:
+        return full_name
+    email = str(account.get("email") or "").strip()
+    return email or None
+
+
+def _account_display_names(account_ids: List[str]) -> Dict[str, str]:
+    normalized = sorted({ensured for raw in account_ids if (ensured := ensure_account_id(raw))})
+    if not normalized:
+        return {}
+    names: Dict[str, str] = {}
+
+    def _remember(item: Dict[str, Any]) -> None:
+        raw_id = str(item.get("accountId") or "")
+        display = _account_display_name(item)
+        if raw_id and display:
+            names[raw_id] = display
+            names[raw_id.split("#", 1)[-1]] = display
+
+    keys = [{"accountId": account_id} for account_id in normalized]
+    batch_get_chunked(tables.accounts.table_name, keys, on_item=_remember)
+    return names
+
+
+def _movement_payload(movement: Mapping[str, Any], *, actor_display_name: Optional[str] = None) -> Dict[str, Any]:
     version = movement.get(inventory_models.INVENTORY_VERSION_ATTRIBUTE)
     return {
         "movementId": str(movement[inventory_models.MOVEMENT_ID_ATTRIBUTE]),
@@ -198,6 +227,7 @@ def _movement_payload(movement: Mapping[str, Any]) -> Dict[str, Any]:
         "finalizationId": movement.get(inventory_models.FINALIZATION_ID_ATTRIBUTE),
         "reason": movement.get(inventory_models.REASON_ATTRIBUTE),
         "actorAccountId": str(movement[inventory_models.ACTOR_ACCOUNT_ID_ATTRIBUTE]),
+        "actorDisplayName": actor_display_name,
         "occurredAt": str(movement[inventory_models.OCCURRED_AT_ATTRIBUTE]),
         "inventoryVersion": None if version is None else number(version),
         "idempotencyKey": str(movement[inventory_models.IDEMPOTENCY_KEY_ATTRIBUTE]),
@@ -433,7 +463,21 @@ def _inventory_movements(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
         limit=limit,
         cursor_boundary=cursor_boundary,
     )
-    items = [_movement_payload(row) for row in rows]
+    actor_names = _account_display_names(
+        [
+            str(row[inventory_models.ACTOR_ACCOUNT_ID_ATTRIBUTE])
+            for row in rows
+            if row.get(inventory_models.ACTOR_ACCOUNT_ID_ATTRIBUTE)
+        ]
+    )
+    items = [
+        _movement_payload(
+            row,
+            actor_display_name=actor_names.get(str(row[inventory_models.ACTOR_ACCOUNT_ID_ATTRIBUTE]))
+            or actor_names.get(str(row[inventory_models.ACTOR_ACCOUNT_ID_ATTRIBUTE]).split("#", 1)[-1]),
+        )
+        for row in rows
+    ]
     end_cursor = (
         encode_keyset_cursor(scope, [items[-1]["occurredAt"], items[-1]["movementId"]]) if has_more and items else None
     )

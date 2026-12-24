@@ -56,6 +56,7 @@ export function campaignFixture(overrides: Record<string, unknown> = {}) {
     campaignName: 'Fall Popcorn',
     campaignYear: 2026,
     catalogId: 'CATALOG#popcorn-2026',
+    catalogName: 'Popcorn 2026',
     joinCode: 'JOIN1234CODE5678',
     isActive: true,
     version: 1,

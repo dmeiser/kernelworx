@@ -363,7 +363,6 @@ const EventGate: React.FC<{ unitId: string; unitCampaignId: string; showAndSellI
       event={data?.showAndSell ?? null}
       unitId={unitId}
       unitCampaignId={unitCampaignId}
-      showAndSellId={showAndSellId}
       campaignName={campaignName}
       refetchEvent={refetchEvent}
     />
@@ -376,7 +375,6 @@ interface EventGateBodyProps {
   event: GqlShowAndSellAdminFieldsFragment | null;
   unitId: string;
   unitCampaignId: string;
-  showAndSellId: string;
   campaignName: string;
   refetchEvent: () => Promise<{ data?: GqlGetShowAndSellQuery }>;
 }
@@ -387,11 +385,10 @@ const EventGateBody: React.FC<EventGateBodyProps> = ({
   event,
   unitId,
   unitCampaignId,
-  showAndSellId,
   campaignName,
   refetchEvent,
 }) => {
-  const gate = gateStateOf(loading, error, event, unitCampaignId, showAndSellId);
+  const gate = gateStateOf(loading, error, event, unitCampaignId, campaignName);
   if (gate.kind === 'loading') return <EventLoading />;
   if (gate.kind === 'refused') return <ErrorAlert message={gate.message} />;
   return (
@@ -410,11 +407,11 @@ function gateStateOf(
   error: Error | undefined,
   event: GqlShowAndSellAdminFieldsFragment | null,
   unitCampaignId: string,
-  showAndSellId: string,
+  campaignName: string,
 ): { kind: 'loading' } | { kind: 'refused'; message: string } | { kind: 'ready'; event: GqlShowAndSellAdminFieldsFragment } {
   if (loading && event === null) return { kind: 'loading' };
   if (event === null) return { kind: 'refused', message: 'This event is not readable.' };
-  const refusal = eventRefusal(error, event, unitCampaignId, showAndSellId);
+  const refusal = eventRefusal(error, event, unitCampaignId, campaignName);
   if (refusal !== null) return { kind: 'refused', message: refusal };
   return { kind: 'ready', event };
 }
@@ -430,12 +427,12 @@ function eventRefusal(
   error: Error | undefined,
   event: GqlShowAndSellAdminFieldsFragment | null,
   unitCampaignId: string,
-  showAndSellId: string,
+  campaignName: string,
 ): string | null {
   if (error !== undefined) return `This event is not readable. ${error.message}`;
   if (event === null) return 'This event is not readable. No Show & Sell event answers that address.';
   if (event.unitCampaignId !== unitCampaignId) {
-    return `This event belongs to another campaign. Show & Sell ${showAndSellId} is held by ${event.unitCampaignId}, not ${unitCampaignId}.`;
+    return `This event belongs to another campaign. Show & Sell “${event.locationName}” does not belong to ${campaignName}.`;
   }
   return null;
 }

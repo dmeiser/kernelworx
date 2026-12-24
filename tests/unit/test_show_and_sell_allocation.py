@@ -327,11 +327,18 @@ def test_evt_m_04_01_a_non_overlapping_second_event_saves_with_the_overage_warni
     assert warning["code"] == am.SEQUENTIAL_OVER_ASSIGNMENT
     assert warning["productId"] == PRODUCT
     assert (warning["currentStockQty"], warning["assignedQty"], warning["overageQty"]) == (4, 6, 2)
-    for fact in (PRODUCT, "4", "6", "2"):
+    for fact in ("Fixture Default Catalog Product 1", "4", "6", "2"):
         assert fact in warning["message"], "the tooltip states the numbers, not only a sentence"
+    assert PRODUCT not in warning["message"]
 
     assert _stored_balance(world["inventory"])[inv.KERNEL_PHYSICAL_QTY] == 4
     assert sum(row[inv.REMAINING_QTY] for row in _allocations(world["inventory"])) == 6
+
+
+def test_campaign_product_names_returns_empty_when_campaign_is_missing(world: Dict[str, Any]) -> None:
+    from src.handlers.show_and_sell_common import campaign_product_names
+
+    assert campaign_product_names("UNITCAMP#does-not-exist") == {}
 
 
 def test_evt_m_04_01_two_overlapping_events_cannot_each_hold_three_of_four_boxes(

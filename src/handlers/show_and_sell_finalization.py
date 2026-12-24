@@ -5,11 +5,13 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 from . import unit_common as _uc
 from .show_and_sell_common import (
     backfill_event_counts,
+    campaign_product_names,
     competing_allocations,
     event_allocation_row,
     event_allocations_payload,
     event_detail,
     event_slots_payload,
+    re_finalization_product_label,
     re_finalization_targets,
     require_read_version,
     section_balance,
@@ -524,6 +526,7 @@ def _suspended_prior_version(event_row: Mapping[str, Any]) -> Dict[str, Any]:
 def _re_finalization_adjustment(
     *,
     product_id: str,
+    product_name: Optional[str] = None,
     event_id: str,
     campaign_id: str,
     balance: Optional[Dict[str, Any]],
@@ -540,9 +543,10 @@ def _re_finalization_adjustment(
 ) -> Optional[Dict[str, Any]]:
     available = max(0, inventory_models.sellable_kernel_qty(balance) + reservation_released - earlier_claim)
     if physical_delta < 0 and -physical_delta > available:
+        label = re_finalization_product_label(product_id, product_name)
         raise AppError(
             ErrorCode.CONFLICT,
-            f"{product_id}: re-finalizing needs {int(-physical_delta)} more {product_id} than this Unit holds",
+            f"{label}: re-finalizing needs {int(-physical_delta)} more than this Unit holds",
             details={"subcode": "INSUFFICIENT_STOCK", "productId": product_id, "showAndSellId": event_id},
         )
     if not physical_delta and not assigned_delta:
@@ -596,19 +600,23 @@ def _re_finalization_plan(
     caller_id: str,
     idempotency_key: str,
     now_iso: str,
+    product_name: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Tuple[Optional[Dict[str, Any]], int]]:
     fm = show_and_sell_finalization_models
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     if product_id not in returns:
+        label = re_finalization_product_label(product_id, product_name)
         raise AppError(
             ErrorCode.INVALID_INPUT,
-            f"returns must name every product of the new version; {product_id} is missing",
+            f"returns must name every product of the new version; {label} is missing",
             details={"subcode": "RETURN_INPUT_INCOMPLETE", "productId": product_id},
         )
     allocation = event_allocation_row(section["allocations"], event_id)
     actual, reason = returns[product_id]
-    allocated, expected = re_finalization_targets(product_id, event_id, allocation, draft_targets, sold)
+    allocated, expected = re_finalization_targets(
+        product_id, event_id, allocation, draft_targets, sold, product_name=product_name
+    )
     previous_allocated = int(previous[fm.ALLOCATED_QTY_ATTRIBUTE]) if previous else 0
     previous_expected = int(previous[fm.EXPECTED_QTY_ATTRIBUTE]) if previous else 0
     previous_actual = int(previous[fm.ACTUAL_QTY_ATTRIBUTE]) if previous else 0
@@ -629,6 +637,7 @@ def _re_finalization_plan(
         "physicalDelta": physical_delta,
         "movement": _re_finalization_adjustment(
             product_id=product_id,
+            product_name=product_name,
             event_id=event_id,
             campaign_id=campaign_id,
             balance=balance,
@@ -702,11 +711,13 @@ def _re_finalization_plans(
         balance = section_balance(sections[product_id])
         balances[product_id] = (balance, int(balance["version"]) + 1 if balance is not None else 1)
     _, _, earlier = competing_allocations(event_row, balances, sections)
+    product_names = campaign_product_names(str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]))
     plans: List[Dict[str, Any]] = []
     for product_id in product_ids:
         plan_entry, _ = _re_finalization_plan(
             event_row=event_row,
             product_id=product_id,
+            product_name=product_names.get(product_id),
             section=sections[product_id],
             previous=baseline.get(product_id),
             returns=returns,

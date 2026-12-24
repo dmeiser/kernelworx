@@ -99,10 +99,11 @@ export interface ReturnAnswer {
 export function returnPlan(
   lines: readonly GqlFinalizationReturnLineFieldsFragment[],
   drafts: ReadonlyMap<string, ReturnDraft>,
+  productNames?: ReadonlyMap<string, string>,
 ): ReturnAnswer {
   const returns: ReturnAnswer['returns'] = [];
   for (const line of lines) {
-    const draft = drafts.get(line.productId) ?? emptyReturnOf(line);
+    const draft = namedReturnDraft(line, drafts, productNames);
     const answer = returnAnswerForLine(line, draft);
     if (!answer.ok) return { returns: [], error: answer.error };
     returns.push(answer.entry);
@@ -110,8 +111,23 @@ export function returnPlan(
   return { returns, error: null };
 }
 
-export function emptyReturnOf(line: GqlFinalizationReturnLineFieldsFragment): ReturnDraft {
-  return { productId: line.productId, name: line.productId, expectedQty: line.expectedQty, actual: '', reason: '' };
+function namedReturnDraft(
+  line: GqlFinalizationReturnLineFieldsFragment,
+  drafts: ReadonlyMap<string, ReturnDraft>,
+  productNames?: ReadonlyMap<string, string>,
+): ReturnDraft {
+  const name = productNames?.get(line.productId)?.trim() || 'this product';
+  return { ...(drafts.get(line.productId) ?? emptyReturnOf(line, name)), name };
+}
+
+export function emptyReturnOf(line: GqlFinalizationReturnLineFieldsFragment, productName?: string): ReturnDraft {
+  return {
+    productId: line.productId,
+    name: productName?.trim() || 'this product',
+    expectedQty: line.expectedQty,
+    actual: '',
+    reason: '',
+  };
 }
 
 type LineAnswer = { ok: true; entry: ReturnEntry } | { ok: false; error: string };
@@ -165,8 +181,9 @@ export function roundingPlan(
   shares: readonly GqlFinalizationBaseAllocationFieldsFragment[],
   unassignedCents: number,
   drafts: ReadonlyMap<string, string>,
+  scoutNames?: ReadonlyMap<string, string>,
 ): RoundingAnswer {
-  const rows = roundingRows(shares, unassignedCents, drafts);
+  const rows = roundingRows(shares, unassignedCents, drafts, scoutNames);
   const applied = rows.rows.reduce((total, row) => total + row.cents, 0);
   if (rows.error !== null) {
     return { assignments: [], remainingCents: unassignedCents - applied, error: rows.error };
@@ -185,15 +202,22 @@ function roundingRows(
   shares: readonly GqlFinalizationBaseAllocationFieldsFragment[],
   unassignedCents: number,
   drafts: ReadonlyMap<string, string>,
+  scoutNames?: ReadonlyMap<string, string>,
 ): { rows: { profileId: string; cents: number }[]; error: string | null } {
   const rows: { profileId: string; cents: number }[] = [];
   for (const share of shares) {
     const raw = drafts.get(share.profileId) ?? String(share.roundingCreditCents);
-    const parsed = parseWholeNumber(raw, `Rounding cents for Scout ${share.profileId}`, unassignedCents);
+    const label = roundingLabelFor(share.profileId, scoutNames);
+    const parsed = parseWholeNumber(raw, label, unassignedCents);
     if (parsed.value === null) return { rows: [], error: parsed.error };
     if (parsed.value > 0) rows.push({ profileId: share.profileId, cents: parsed.value });
   }
   return { rows, error: null };
+}
+
+function roundingLabelFor(profileId: string, scoutNames?: ReadonlyMap<string, string>): string {
+  const name = scoutNames?.get(profileId)?.trim();
+  return name ? `Rounding cents for Scout ${name}` : 'Rounding cents for this Scout';
 }
 
 export interface CashDraft {

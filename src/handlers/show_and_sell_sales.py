@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, 
 from . import unit_common as _uc
 from .show_and_sell_common import (
     active_event_sales,
+    campaign_product_names,
     event_allocation_row,
     require_event_finalization_feasible,
     require_read_version,
@@ -566,6 +567,7 @@ def _sale_touched_products(
 
 def _sale_stock_answer(answer: Dict[str, Any], campaign_id: str, event_id: str, product_ids: Sequence[str]) -> None:
     sections = sale_sections(campaign_id, product_ids)
+    product_names = campaign_product_names(campaign_id)
     for product_id in product_ids:
         section = sections[product_id]
         answer["allocations"].extend(
@@ -578,6 +580,7 @@ def _sale_stock_answer(answer: Dict[str, Any], campaign_id: str, event_id: str, 
             product_id=product_id,
             sellable_qty=inventory_models.sellable_kernel_qty(section_balance(section)),
             allocations=section["allocations"],
+            product_name=product_names.get(product_id),
         )
         if warning is not None:
             answer["warnings"].append(warning)

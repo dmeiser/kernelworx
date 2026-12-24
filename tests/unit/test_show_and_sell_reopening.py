@@ -927,7 +927,8 @@ def test_a_new_product_the_unit_cannot_cover_refuses_the_whole_re_finalization(w
         cash=_cash(6000),
         key="approve-2",
     )
-    _refused(error, "needs 1 more", names=OTHER_PRODUCT)
+    _refused(error, "needs 1 more", names="Caramel 2")
+    assert OTHER_PRODUCT not in error["message"]
 
     event = _stored_event(world["show_and_sells"], ENDED_EVENT)
     assert event[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED
@@ -949,7 +950,8 @@ def test_a_re_finalization_may_not_sell_past_the_stock_the_event_holds(world: Di
     error = _finalize(
         world, returns=[_return(actual=0)], cash=_cash(6500), rounding=[_assign(A_SCOUT, 1)], key="approve-2"
     )
-    _refused(error, "sell 13", names=PRODUCT)
+    denied = _refused(error, "sell 13", names="Caramel 1")
+    assert PRODUCT not in denied["message"]
     assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED
 
 
@@ -1994,7 +1996,8 @@ def test_a_sale_added_while_reopened_cannot_sell_past_the_stock_a_new_product_ho
         cash=_cash(9000),
         key="approve-2",
     )
-    _refused(error, "needs 6 more", names=OTHER_PRODUCT)
+    _refused(error, "needs 6 more", names="Caramel 2")
+    assert OTHER_PRODUCT not in error["message"]
     assert int(_balance_of(world, OTHER_PRODUCT)[inv.KERNEL_PHYSICAL_QTY]) == 5, "the Unit's five boxes are untouched"
     assert _allocation_rows(world, OTHER_PRODUCT) == []
 
@@ -2091,7 +2094,8 @@ def test_a_re_approval_refuses_to_take_stock_that_surviving_earlier_claims_still
     _ok(_reopen(world))
     _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 8}], key="target-eight"))
     refused = _finalize(world, returns=[_return(actual=0)], cash=_cash(2000), key="approve-eight")
-    _refused(refused, "needs 4 more", names=PRODUCT)
+    _refused(refused, "needs 4 more", names="Caramel 1")
+    assert PRODUCT not in refused["message"]
     assert _physical_of(world) == 6
 
     _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 6}], key="target-six"))

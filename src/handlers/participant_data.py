@@ -44,6 +44,9 @@ MY_SCOUT_CUSTODY_SCOPES_FIELD = "myScoutCustodyScopes"
 UNIT_CAMPAIGN_OPPORTUNITIES_FIELD = "unitCampaignOpportunities"
 
 
+UNIT_CAMPAIGN_SCOPE_NAME_FIELD = "unitCampaignScopeName"
+
+
 SHOW_AND_SELL_OPPORTUNITY_FIELD = "showAndSellOpportunity"
 
 
@@ -59,13 +62,19 @@ MY_COMMITMENTS_FIELD = "myScoutCommitments"
 SIGNUP_CALENDAR_FIELD = "showAndSellSignupCalendarData"
 
 
-def _my_scout_custody(event: Dict[str, Any], caller_id: str) -> List[Dict[str, Any]]:
-    profile_id = str(
-        ensure_profile_id(inventory_models.normalize_inventory_id(query_argument(event, "profileId"), "profileId"))
-    )
-    campaign: Dict[str, Any] = dict(
-        unit_campaign_models.load_unit_campaign_or_not_found(query_argument(event, "unitCampaignId"))
-    )
+def _profile_linked_to_unit_campaign(campaign: Mapping[str, Any], profile_id: str, caller_id: str) -> bool:
+    """True when the profile has a recorded association with the Unit Campaign."""
+    unit_campaign_id = str(campaign["unitCampaignId"])
+    if unit_campaign_models.read_membership(unit_campaign_id, profile_id) is not None:
+        return True
+    if inventory_models.campaign_custody_rows(unit_campaign_id, profile_id=profile_id, consistent=False):
+        return True
+    return bool(_eligible_scout_ids(caller_id, unit_campaign_id))
+
+
+def _require_unit_or_profile_access(
+    campaign: Mapping[str, Any], profile_id: str, caller_id: str, *, require_campaign_link: bool = False
+) -> None:
     try:
         unit_auth.require_unit_admin(caller_id, str(campaign["unitId"]))
     except AppError as admin_refused:
@@ -77,6 +86,29 @@ def _my_scout_custody(event: Dict[str, Any], caller_id: str) -> List[Dict[str, A
             if refused.error_code in (ErrorCode.FORBIDDEN, ErrorCode.NOT_FOUND):
                 raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found") from None
             raise
+        if require_campaign_link and not _profile_linked_to_unit_campaign(campaign, profile_id, caller_id):
+            raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found") from None
+
+
+def _unit_campaign_scope_name(event: Dict[str, Any], caller_id: str) -> str:
+    campaign: Dict[str, Any] = dict(
+        unit_campaign_models.load_unit_campaign_or_not_found(query_argument(event, "unitCampaignId"))
+    )
+    profile_id = str(
+        ensure_profile_id(inventory_models.normalize_inventory_id(query_argument(event, "profileId"), "profileId"))
+    )
+    _require_unit_or_profile_access(campaign, profile_id, caller_id, require_campaign_link=True)
+    return str(campaign["campaignName"])
+
+
+def _my_scout_custody(event: Dict[str, Any], caller_id: str) -> List[Dict[str, Any]]:
+    profile_id = str(
+        ensure_profile_id(inventory_models.normalize_inventory_id(query_argument(event, "profileId"), "profileId"))
+    )
+    campaign: Dict[str, Any] = dict(
+        unit_campaign_models.load_unit_campaign_or_not_found(query_argument(event, "unitCampaignId"))
+    )
+    _require_unit_or_profile_access(campaign, profile_id, caller_id)
     rows = inventory_models.campaign_custody_rows(
         str(campaign["unitCampaignId"]), profile_id=profile_id, consistent=False
     )
@@ -550,6 +582,7 @@ def _commitment_read_scope(caller_id: str, profile_id: str, unit_id: Any) -> Opt
 _PARTICIPANT_DATA_RESOLVERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     MY_SCOUT_CUSTODY_FIELD: _my_scout_custody,
     MY_SCOUT_CUSTODY_SCOPES_FIELD: _my_scout_custody_scopes,
+    UNIT_CAMPAIGN_SCOPE_NAME_FIELD: _unit_campaign_scope_name,
     UNIT_CAMPAIGN_OPPORTUNITIES_FIELD: _unit_campaign_opportunities,
     SHOW_AND_SELL_OPPORTUNITY_FIELD: _show_and_sell_opportunity,
     SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD: _scout_campaign_credit_allocations,
