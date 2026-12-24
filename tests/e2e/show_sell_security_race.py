@@ -76,8 +76,9 @@ def _race(calls: Sequence[Callable[[], dict[str, Any]]], timeout: float = 90.0) 
         thread.start()
     for thread in threads:
         thread.join(timeout=timeout + 60)
-    if errors:
-        raise AssertionError(f"a racer never answered: {errors}")
+    hung = [i for i, thread in enumerate(threads) if thread.is_alive()]
+    if errors or hung:
+        raise AssertionError(f"a racer never answered: {errors}; timed-out calls: {hung}")
     return [body if body is not None else {} for body in bodies]
 
 
@@ -847,13 +848,25 @@ def _race_probes(
         persisted_ok,
     )
     if not finalize_won:
-        stale = finalize_call("race-finalize-stale")
+        stale = api.gql_raw(
+            alex,
+            RACE_DOCUMENTS["finalizeShowAndSell"],
+            {
+                "input": _finalize_input(
+                    race_event,
+                    returns,
+                    int(ctx.get("raceSaleCents") or 0),
+                    int(race_view["version"]),
+                    key_of("finalizeShowAndSell", "race-finalize-stale"),
+                )
+            },
+        )
         verdict(
             "R7 finalization versus source changes",
             "finalizeShowAndSell with the pre-race plan after the sale moved stock",
             "refused: the read event version no longer matches",
             ",".join(_codes(stale)) if not _won(stale) else "W (the stale plan answered - version guard not proven)",
-            not _won(stale),
+            not _won(stale) and "CONFLICT" in _codes(stale),
         )
         fresh_view = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": race_event})[
             "showAndSell"
@@ -1001,6 +1014,6 @@ def _race_probes(
         "R3 membership removal versus signup",
         "removeUnitCampaignMembership vs signupScoutForShowAndSellSlot (same roster row)",
         "never both refused; at most one ACTIVE signup for the removed Scout",
-        f"remove={'W' if remove_won else _codes(bodies_r3[0])}, signup={'W' if signup_won else _codes(bodies_r3[1])}, {blake_rows} ACTIVE rows",
-        remove_won != signup_won and blake_rows <= 1,
+        f"remove={'W' if remove_won else _codes(bodies_r3[0])}, signup={'W' if _won(bodies_r3[1]) else _codes(bodies_r3[1])}, {blake_rows} ACTIVE rows",
+        (remove_won or signup_won) and blake_rows <= 1,
     )

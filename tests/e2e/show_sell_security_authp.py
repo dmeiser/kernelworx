@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import contextlib
 import datetime as dt
 import json
 import os
@@ -913,44 +912,53 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
         ("6.3.2 revoke the Taylor shares", blake_profile, _token_sub(tokens["taylor"])),
         ("6.3.2 revoke the Riley share", str(ctx.get("profileId") or ""), _token_sub(tokens["riley"])),
     ):
-        with contextlib.suppress(api.GraphQLError):
-            cleanup.append(
-                stage3.run_cleanup_step(
-                    acceptance,
-                    lambda profile_id=profile_id, account=account: (
-                        api.gql(
-                            tokens["morgan"],
-                            stage2.STAGE_TWO_SUPPORT_DOCUMENTS["revokeShare"],
-                            {"input": stage2.revoke_share_input(profile_id, account)},
-                        )
-                        and "revoked"
-                    ),
+
+        def _revoke_share_tolerating_absent(profile_id: str, account: str) -> str:
+            try:
+                api.gql(
+                    tokens["morgan"],
+                    stage2.STAGE_TWO_SUPPORT_DOCUMENTS["revokeShare"],
+                    {"input": stage2.revoke_share_input(profile_id, account)},
                 )
-            )
-    if blake:
+            except api.GraphQLError:
+                return "share already absent"
+            return "revoked"
+
         cleanup.append(
             stage3.run_cleanup_step(
-                "6.3.2 remove the second roster join",
-                lambda: (
-                    api.gql(
-                        tokens["alex"],
-                        DOCUMENTS["removeUnitCampaignMembership"],
-                        {
-                            "input": stage2.remove_membership_input(
-                                str(ctx["unitCampaignId"]),
-                                blake,
-                                int((ctx["membership2"] or {}).get("version") or 1),
-                                1,
-                                idempotency_key=stage3.idempotency_key_for(
-                                    "removeUnitCampaignMembership", data_id, "remove-second"
-                                ),
-                            )
-                        },
-                    )
-                    and "removed"
-                ),
+                acceptance,
+                lambda profile_id=profile_id, account=account: _revoke_share_tolerating_absent(profile_id, account),
             )
         )
+    if blake:
+
+        def _remove_blake_membership() -> str:
+            roster = api.gql(
+                tokens["alex"],
+                stage2.STAGE_TWO_SUPPORT_DOCUMENTS["roster"],
+                {"unitCampaignId": str(ctx["unitCampaignId"])},
+            )["unitCampaignRoster"]["items"]
+            row = next((r for r in roster if str(r.get("campaignId")) == blake), None)
+            if row is None or str(row.get("status")) == "REMOVED":
+                return "second roster join already removed"
+            api.gql(
+                tokens["alex"],
+                DOCUMENTS["removeUnitCampaignMembership"],
+                {
+                    "input": stage2.remove_membership_input(
+                        str(ctx["unitCampaignId"]),
+                        blake,
+                        int(row.get("version") or 1),
+                        int(row.get("guardVersion") or 1),
+                        idempotency_key=stage3.idempotency_key_for(
+                            "removeUnitCampaignMembership", data_id, "remove-second"
+                        ),
+                    )
+                },
+            )
+            return "removed"
+
+        cleanup.append(stage3.run_cleanup_step("6.3.2 remove the second roster join", _remove_blake_membership))
     if blake:
         if ctx.get("blakeOrder"):
             cleanup.append(
@@ -999,7 +1007,7 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
                 ("createOrder", "sale-blake"),
             )
         ]
-        + [f"campaign={blake.split('#', 1)[-1]}"]
+        + ([f"campaign={blake.split('#', 1)[-1]}"] if blake else [])
     )
     code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
     classes = lane3.classify_sweep(lines)
@@ -1007,14 +1015,7 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
         cleanup.append(
             stage3.run_cleanup_step(
                 "6.3.2 delete the second Scout Campaign after collaborator Order sweep",
-                lambda: (
-                    api.gql(
-                        tokens["morgan"],
-                        stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"],
-                        {"campaignId": blake},
-                    )
-                    and "deleted"
-                ),
+                lambda: lane3._remove_scout_campaign(tokens["morgan"], {**ctx["lane"], "scoutCampaignId": blake}),
             )
         )
     if has_retained_main_order and ctx["lane"].get("scoutCampaignId"):

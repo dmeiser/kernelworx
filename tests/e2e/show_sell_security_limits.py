@@ -1510,7 +1510,7 @@ def _limits_probes(
         lines = [
             {"productId": w2_sale_ids[i % len(w2_sale_ids)], "immediateQty": 1, "weOweQty": 0} for i in range(count)
         ]
-        if mixed:
+        if mixed and lines:
             lines[0] = {"productId": p_bnd, "immediateQty": 0, "weOweQty": 1}
         return lines
 
@@ -2166,20 +2166,34 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
         + [
             f"idem={stage3.idempotency_key_for(op, data_id, step)}"
             for op, step in (
-                ("cancelShowAndSell", "limits-cancel-G"),
-                ("cancelShowAndSell", "limits-cancel-F"),
+                *[
+                    ("cancelShowAndSell", f"limits-close-{tag}")
+                    for tag in ("W4", "W3", "W2", "R2", "R1", "W", "G", "F")
+                ],
+                *[
+                    ("finalizeShowAndSell", f"limits-close-{tag}-close-{shape}")
+                    for tag in ("W4", "W3", "W2", "R2", "R1", "W", "G", "F")
+                    for shape in ("remaining", "allocated")
+                ],
                 ("reopenShowAndSell", "limits-reopen-F"),
-                ("finalizeShowAndSell", "limits-close-W3"),
-                ("finalizeShowAndSell", "limits-close-W2"),
-                ("finalizeShowAndSell", "limits-close-R2"),
-                ("finalizeShowAndSell", "limits-close-R1"),
-                ("finalizeShowAndSell", "limits-close-W"),
-                ("finalizeShowAndSell", "limits-close-G"),
-                ("finalizeShowAndSell", "limits-close-F"),
                 ("removeUnitCampaignMembership", "limits-remove-sc3"),
                 ("removeUnitCampaignMembership", "limits-remove-scw"),
                 ("removeUnitCampaignMembership", "limits-remove-second"),
             )
+        ]
+        + [
+            f"show-and-sell={str(ctx.get(event_key) or '').split('#', 1)[-1]}"
+            for event_key in (
+                "limitsEventW4",
+                "limitsEventW3",
+                "limitsEventW2",
+                "limitsEventR2",
+                "limitsEventR1",
+                "limitsEventW",
+                "limitsEventG",
+                "limitsEventF",
+            )
+            if ctx.get(event_key)
         ]
         + ([f"unit-campaign={limits_uc.split('#', 1)[-1]}" for _ in [0] if limits_uc] if limits_uc else [])
         + (
