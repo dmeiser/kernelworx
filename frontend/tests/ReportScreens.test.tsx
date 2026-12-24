@@ -530,7 +530,8 @@ describe('InventoryReportPage', () => {
     );
 
     await waitFor(() => {
-      expect(started.filter((name) => name === 'GetInventoryPositions')).toHaveLength(2);
+      expect(started.filter((name) => name === 'GetInventoryPositions')).toHaveLength(1);
+      expect(started.filter((name) => name === 'GetInventoryPositionWatermarks')).toHaveLength(1);
     });
     expect(screen.queryByTestId('inventory-table')).toBeNull();
 
@@ -538,7 +539,8 @@ describe('InventoryReportPage', () => {
 
     expect(await screen.findByTestId('inventory-table')).toBeInTheDocument();
     expect(screen.getByTestId('report-council-need-basis')).toHaveTextContent('after-assignments need');
-    expect(started.filter((name) => name === 'GetInventoryPositions')).toHaveLength(2);
+    expect(started.filter((name) => name === 'GetInventoryPositions')).toHaveLength(1);
+    expect(started.filter((name) => name === 'GetInventoryPositionWatermarks')).toHaveLength(1);
   }, 60000);
 
   it('recovers when GetUnitCampaign and GetUnit fail together and gate retry is clicked', async () => {
@@ -607,12 +609,26 @@ describe('InventoryReportPage', () => {
       read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: otherCampaign, productId: undefined, page: PAGE }, connection('weOweObligations', [])),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: otherCampaign, productId: undefined, page: PAGE }, connection('unitCampaignOrderLines', [])),
     ];
+    const otherVerifyPass = () => [
+      read(GET_INVENTORY_POSITION_WATERMARKS, { unitCampaignId: otherCampaign, productIds: undefined, page: WATERMARK_PAGE }, connection('inventoryPositions', [{ ...balance('PROD#cheese', 10, 0, 1), unitCampaignId: otherCampaign }])),
+      read(GET_SCOUT_CUSTODY_BALANCE_WATERMARKS, { unitCampaignId: otherCampaign, productId: undefined, page: WATERMARK_PAGE }, connection('scoutCustodyBalances', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS, { unitCampaignId: otherCampaign, productId: undefined, page: WATERMARK_PAGE }, connection('eventInventoryAllocations', [])),
+      read(LIST_WE_OWE_OBLIGATION_WATERMARKS, { unitCampaignId: otherCampaign, productId: undefined, page: WATERMARK_PAGE }, connection('weOweObligations', [])),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS, { unitCampaignId: otherCampaign, productId: undefined, page: WATERMARK_PAGE }, connection('unitCampaignOrderLines', [])),
+    ];
     const filtered = [
       read(GET_INVENTORY_POSITIONS, { unitCampaignId: CAMPAIGN_ID, productIds: ['PROD#caramel'], page: PAGE }, connection('inventoryPositions', [balance('PROD#caramel', 12, 0, 1)])),
       read(GET_SCOUT_CUSTODY_BALANCES, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('scoutCustodyBalances', [])),
       read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('eventInventoryAllocations', [])),
       read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('weOweObligations', [])),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('unitCampaignOrderLines', [])),
+    ];
+    const filteredVerify = [
+      read(GET_INVENTORY_POSITION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productIds: ['PROD#caramel'], page: WATERMARK_PAGE }, connection('inventoryPositions', [balance('PROD#caramel', 12, 0, 1)])),
+      read(GET_SCOUT_CUSTODY_BALANCE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: WATERMARK_PAGE }, connection('scoutCustodyBalances', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: WATERMARK_PAGE }, connection('eventInventoryAllocations', [])),
+      read(LIST_WE_OWE_OBLIGATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: WATERMARK_PAGE }, connection('weOweObligations', [])),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: WATERMARK_PAGE }, connection('unitCampaignOrderLines', [])),
     ];
     const client = new ApolloClient({
       cache: new InMemoryCache(),
@@ -621,13 +637,13 @@ describe('InventoryReportPage', () => {
           ...contextMocks(),
           ...inventoryReadMocks(),
           ...filtered,
-          ...filtered,
+          ...filteredVerify,
           read(GET_UNIT_CAMPAIGN, { unitCampaignId: otherCampaign }, { unitCampaign: campaignFixture({ unitCampaignId: otherCampaign, unitId: UNIT_ID, campaignName: 'Spring 2026' }) }),
           read(GET_UNIT, { unitId: UNIT_ID }, { unit: unitFixture({ unitId: UNIT_ID, councilNeedBasis: 'AFTER_ASSIGNMENTS' }) }),
           read(GET_UNIT_CAMPAIGN_CATALOG, { unitCampaignId: otherCampaign }, { unitCampaignCatalog: catalogViewFixture() }),
           read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: otherCampaign, status: undefined, page: { limit: 100 } }, connection('unitCampaignRoster', [])),
           ...otherPass(),
-          ...otherPass(),
+          ...otherVerifyPass(),
         ] as never),
       ),
     });
@@ -674,7 +690,10 @@ describe('InventoryReportPage', () => {
     const releases: Array<(result: FetchResult) => void> = [];
     const holdLink = new ApolloLink((operation, forward) => {
       const vars = operation.variables as { productIds?: string[] };
-      if (operation.operationName === 'GetInventoryPositions' && vars.productIds?.[0] === 'PROD#caramel') {
+      const isHeldPositions =
+        operation.operationName === 'GetInventoryPositions' ||
+        operation.operationName === 'GetInventoryPositionWatermarks';
+      if (isHeldPositions && vars.productIds?.[0] === 'PROD#caramel') {
         return new Observable<FetchResult>((observer) => {
           releases.push((result) => {
             observer.next(result);
@@ -691,9 +710,16 @@ describe('InventoryReportPage', () => {
       read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('weOweObligations', [])),
       read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: PAGE }, connection('unitCampaignOrderLines', [])),
     ];
+    const filteredVerify = [
+      read(GET_INVENTORY_POSITION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productIds: ['PROD#caramel'], page: WATERMARK_PAGE }, connection('inventoryPositions', [balance('PROD#caramel', 12, 0, 1)])),
+      read(GET_SCOUT_CUSTODY_BALANCE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: WATERMARK_PAGE }, connection('scoutCustodyBalances', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: WATERMARK_PAGE }, connection('eventInventoryAllocations', [])),
+      read(LIST_WE_OWE_OBLIGATION_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: WATERMARK_PAGE }, connection('weOweObligations', [])),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS, { unitCampaignId: CAMPAIGN_ID, productId: 'PROD#caramel', page: WATERMARK_PAGE }, connection('unitCampaignOrderLines', [])),
+    ];
     const client = new ApolloClient({
       cache: new InMemoryCache(),
-      link: holdLink.concat(new MockLink([...contextMocks(), ...inventoryReadMocks(), ...filtered, ...filtered] as never)),
+      link: holdLink.concat(new MockLink([...contextMocks(), ...inventoryReadMocks(), ...filtered, ...filteredVerify] as never)),
     });
 
     render(
