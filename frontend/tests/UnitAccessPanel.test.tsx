@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
+import { ApolloClient, ApolloLink, InMemoryCache } from '@apollo/client';
+import { ApolloProvider } from '@apollo/client/react';
+import { MockLink } from '@apollo/client/testing';
 import { GraphQLError } from 'graphql';
 import { UnitAccessPanel } from '../src/components/UnitAccessPanel';
 import {
@@ -555,20 +558,43 @@ describe('UnitAccessPanel', () => {
       },
       invitesQuery([]),
     ];
-    renderPanel(mocks);
+    const sent: Array<{ inviteCode: string; key: string }> = [];
+    const recording = new ApolloLink((operation, forward) => {
+      if (operation.operationName === 'RevokeUnitInvite') {
+        const input = operation.variables.input as { inviteCode: string; idempotency: { idempotencyKey: string } };
+        sent.push({ inviteCode: input.inviteCode, key: input.idempotency.idempotencyKey });
+      }
+      return forward(operation);
+    });
+    const client = new ApolloClient({ link: recording.concat(new MockLink(mocks as never)), cache: new InMemoryCache() });
+    render(
+      <ApolloProvider client={client}>
+        <UnitAccessPanel unit={unitFixture()} callerAccountId={CALLER} onUnitChanged={vi.fn()} />
+      </ApolloProvider>,
+    );
     const user = userEvent.setup();
 
     await user.click(await screen.findByTestId(`revoke-invite-${inviteA.inviteCode}`));
     await user.click(await screen.findByRole('button', { name: 'Revoke invite' }));
     expect(await screen.findByText('network dropped')).toBeInTheDocument();
+    await waitFor(() => expect(sent).toHaveLength(1));
 
     await user.click(screen.getByTestId(`revoke-invite-${inviteB.inviteCode}`));
     await user.click(await screen.findByRole('button', { name: 'Revoke invite' }));
     await waitFor(() => expect(screen.queryByTestId(`invite-row-${inviteB.inviteCode}`)).not.toBeInTheDocument());
+    await waitFor(() => expect(sent).toHaveLength(2));
 
     await user.click(screen.getByTestId(`revoke-invite-${inviteA.inviteCode}`));
     await user.click(await screen.findByRole('button', { name: 'Revoke invite' }));
     expect(await screen.findByText('No invites are waiting.')).toBeInTheDocument();
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent).toEqual([
+      { inviteCode: inviteA.inviteCode, key: 'test-idem-1' },
+      { inviteCode: inviteB.inviteCode, key: 'test-idem-2' },
+      { inviteCode: inviteA.inviteCode, key: 'test-idem-1' },
+    ]);
+    const errorAlerts = [...document.querySelectorAll('.MuiAlert-standardError')].map((el) => el.textContent);
+    expect(errorAlerts).toEqual(['network dropped']);
   });
 
   it('names a stale Unit version as a reload, not a retry', async () => {

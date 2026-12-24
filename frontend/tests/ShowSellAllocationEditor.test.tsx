@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
+import { ApolloClient, ApolloLink, InMemoryCache } from '@apollo/client';
+import { ApolloProvider } from '@apollo/client/react';
+import { MockLink } from '@apollo/client/testing';
 import { GraphQLError } from 'graphql';
 import { AllocationEditor } from '../src/components/showSell/AllocationEditor';
 import {
@@ -176,6 +179,22 @@ function assignMock(items: unknown[], warnings?: unknown[], keyIndex = 1, expect
       },
     },
   };
+}
+
+function renderEditorRecording(mocks: unknown[], record: (variables: Record<string, unknown>) => void, event = eventFixture()) {
+  const onChanged = vi.fn(async () => undefined);
+  const recording = new ApolloLink((operation, forward) => {
+    if (operation.operationName === 'AssignShowAndSellInventory') record(operation.variables as Record<string, unknown>);
+    return forward(operation);
+  });
+  const client = new ApolloClient({ link: recording.concat(new MockLink(mocks as never)), cache: new InMemoryCache() });
+  const view = (ev: GqlShowAndSellAdminFieldsFragment) => (
+    <ApolloProvider client={client}>
+      <AllocationEditor event={ev} onChanged={onChanged} />
+    </ApolloProvider>
+  );
+  const rendered = render(view(event));
+  return { onChanged, rerenderEvent: (ev: GqlShowAndSellAdminFieldsFragment) => rendered.rerender(view(ev)) };
 }
 
 describe('AllocationEditor', () => {
@@ -527,29 +546,41 @@ describe('AllocationEditor', () => {
 
   it('ARCH-4: saving again after a confirmed success mints a new idempotency key', async () => {
     const user = userEvent.setup();
-    const onChanged = renderEditor([
-      catalogQuery(),
-      allocationsQuery(CAMPAIGN_ROWS),
-      assignMock([{ productId: CARAMEL, quantity: 6 }], undefined, 1),
-      allocationsQuery(CAMPAIGN_ROWS),
-      assignMock([{ productId: CARAMEL, quantity: 6 }], undefined, 2),
-      allocationsQuery(CAMPAIGN_ROWS),
-    ]);
+    const keys: string[] = [];
+    renderEditorRecording(
+      [
+        catalogQuery(),
+        allocationsQuery(CAMPAIGN_ROWS),
+        assignMock([{ productId: CARAMEL, quantity: 6 }], undefined, 1),
+        allocationsQuery(CAMPAIGN_ROWS),
+        assignMock([{ productId: CARAMEL, quantity: 6 }], undefined, 2),
+        allocationsQuery(CAMPAIGN_ROWS),
+      ],
+      (variables) => {
+        const input = variables.input as { idempotency: { idempotencyKey: string } };
+        keys.push(input.idempotency.idempotencyKey);
+      },
+    );
 
     await clearAndType(`allocation-target-${CARAMEL}`, '6', user);
     await waitFor(() => expect(screen.getByTestId('save-allocations')).toBeEnabled());
     await user.click(screen.getByTestId('save-allocations'));
-    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(keys).toHaveLength(1));
+    expect(keys).toEqual(['test-idem-1']);
+    expect(document.querySelectorAll('.MuiAlert-standardError')).toHaveLength(0);
+    await waitFor(() => expect(screen.getByTestId(`allocation-target-${CARAMEL}`)).toBeEnabled());
 
     await clearAndType(`allocation-target-${CARAMEL}`, '6', user);
     await waitFor(() => expect(screen.getByTestId('save-allocations')).toBeEnabled());
     await user.click(screen.getByTestId('save-allocations'));
-    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(keys).toHaveLength(2));
+    expect(keys).toEqual(['test-idem-1', 'test-idem-2']);
+    expect(document.querySelectorAll('.MuiAlert-standardError')).toHaveLength(0);
   });
 
   it('ARCH-4: saving the same items after an event version bump mints a new idempotency key', async () => {
     const user = userEvent.setup();
-    const onChanged = vi.fn(async () => undefined);
+    const sent: Array<{ key: string; expectedVersion: number }> = [];
     const mocks = [
       catalogQuery(),
       allocationsQuery(CAMPAIGN_ROWS),
@@ -573,24 +604,34 @@ describe('AllocationEditor', () => {
       assignMock([{ productId: CARAMEL, quantity: 6 }], undefined, 2, 8),
       allocationsQuery(CAMPAIGN_ROWS),
     ];
-    const { rerender } = render(
-      <MockedProvider mocks={mocks as never}>
-        <AllocationEditor event={eventFixture({ version: 7 })} onChanged={onChanged} />
-      </MockedProvider>,
+    const { rerenderEvent } = renderEditorRecording(
+      mocks,
+      (variables) => {
+        const input = variables.input as {
+          idempotency: { idempotencyKey: string };
+          version: { expectedVersion: number };
+        };
+        sent.push({ key: input.idempotency.idempotencyKey, expectedVersion: input.version.expectedVersion });
+      },
+      eventFixture({ version: 7 }),
     );
 
     await clearAndType(`allocation-target-${CARAMEL}`, '6', user);
     await waitFor(() => expect(screen.getByTestId('save-allocations')).toBeEnabled());
     await user.click(screen.getByTestId('save-allocations'));
-    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent).toEqual([{ key: 'test-idem-1', expectedVersion: 7 }]);
+    expect(screen.queryByText(/No more mocked responses/)).not.toBeInTheDocument();
     expect(screen.getByTestId(`allocation-target-${CARAMEL}`)).toHaveValue('6');
 
-    rerender(
-      <MockedProvider mocks={mocks as never}>
-        <AllocationEditor event={eventFixture({ version: 8 })} onChanged={onChanged} />
-      </MockedProvider>,
-    );
+    rerenderEvent(eventFixture({ version: 8 }));
+    await waitFor(() => expect(screen.getByTestId('save-allocations')).toBeEnabled());
     await user.click(screen.getByTestId('save-allocations'));
-    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent).toEqual([
+      { key: 'test-idem-1', expectedVersion: 7 },
+      { key: 'test-idem-2', expectedVersion: 8 },
+    ]);
+    expect(screen.queryByText(/No more mocked responses/)).not.toBeInTheDocument();
   });
 });

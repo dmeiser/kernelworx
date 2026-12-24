@@ -124,6 +124,22 @@ function renderPanelRecording(mocks: unknown[]): string[] {
   return renderPanelWithCache(mocks).operations;
 }
 
+function renderPanelRecordingVariables(
+  mocks: unknown[],
+  record: (operationName: string | undefined, variables: Record<string, unknown>) => void,
+) {
+  const recording = new ApolloLink((operation, forward) => {
+    record(operation.operationName, operation.variables as Record<string, unknown>);
+    return forward(operation);
+  });
+  const client = new ApolloClient({ link: recording.concat(new MockLink(mocks as never)), cache: new InMemoryCache() });
+  render(
+    <ApolloProvider client={client}>
+      <UnitPaymentMethodsPanel unit={unitFixture()} />
+    </ApolloProvider>,
+  );
+}
+
 async function rowControls(paymentMethodId: string) {
   const rename = await screen.findByTestId(`rename-${paymentMethodId}`);
   return {
@@ -309,46 +325,59 @@ describe('UnitPaymentMethodsPanel', () => {
 
   it('ARCH-4: retiring a method replays its key across reopening the confirm dialog', async () => {
     const user = userEvent.setup();
-    renderPanel([
-      listRead([customMethod({ version: 2 })]),
-      {
-        request: {
-          query: DEACTIVATE_UNIT_PAYMENT_METHOD,
-          variables: {
-            input: {
-              unitId: UNIT_ID,
-              paymentMethodId: WISE,
-              version: { expectedVersion: 2 },
-              idempotency: { idempotencyKey: 'test-idem-1' },
+    const sent: string[] = [];
+    renderPanelRecordingVariables(
+      [
+        listRead([customMethod({ version: 2 })]),
+        {
+          request: {
+            query: DEACTIVATE_UNIT_PAYMENT_METHOD,
+            variables: {
+              input: {
+                unitId: UNIT_ID,
+                paymentMethodId: WISE,
+                version: { expectedVersion: 2 },
+                idempotency: { idempotencyKey: 'test-idem-1' },
+              },
             },
           },
+          error: new Error('network dropped'),
         },
-        error: new Error('network dropped'),
-      },
-      listRead([customMethod({ version: 2 })]),
-      {
-        request: {
-          query: DEACTIVATE_UNIT_PAYMENT_METHOD,
-          variables: {
-            input: {
-              unitId: UNIT_ID,
-              paymentMethodId: WISE,
-              version: { expectedVersion: 2 },
-              idempotency: { idempotencyKey: 'test-idem-1' },
+        listRead([customMethod({ version: 2 })]),
+        {
+          request: {
+            query: DEACTIVATE_UNIT_PAYMENT_METHOD,
+            variables: {
+              input: {
+                unitId: UNIT_ID,
+                paymentMethodId: WISE,
+                version: { expectedVersion: 2 },
+                idempotency: { idempotencyKey: 'test-idem-1' },
+              },
             },
           },
+          result: { data: { deactivateUnitPaymentMethod: customMethod({ isActive: false, version: 3 }) } },
         },
-        result: { data: { deactivateUnitPaymentMethod: customMethod({ isActive: false, version: 3 }) } },
+        listRead([]),
+      ],
+      (operationName, variables) => {
+        if (operationName === 'DeactivateUnitPaymentMethod') {
+          const input = variables.input as { idempotency: { idempotencyKey: string } };
+          sent.push(input.idempotency.idempotencyKey);
+        }
       },
-      listRead([]),
-    ]);
+    );
 
     await user.click(await screen.findByTestId(`deactivate-${WISE}`));
     await user.click(screen.getByRole('button', { name: 'Retire method' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('network dropped');
+    await waitFor(() => expect(sent).toHaveLength(1));
 
     await user.click(screen.getByTestId(`deactivate-${WISE}`));
     await user.click(screen.getByRole('button', { name: 'Retire method' }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent).toEqual(['test-idem-1', 'test-idem-1']);
+    expect(screen.queryByText(/No more mocked responses/)).not.toBeInTheDocument();
     await waitFor(() => expect(screen.queryByTestId(`method-row-${WISE}`)).not.toBeInTheDocument());
   });
 
@@ -437,68 +466,210 @@ describe('UnitPaymentMethodsPanel', () => {
     expect(fetchPost).toHaveBeenCalledTimes(2);
   });
 
+  it('ARCH-4: uploading a QR for a second method does not evict a pending QR upload replay key', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
+    const ALPHA = 'PM#alpha';
+    const BETA = 'PM#beta';
+    const ALPHA_QR_KEY = 'payment-qr-codes/units/pack-3149/PM#alpha/alpha.png';
+    const BETA_QR_KEY = 'payment-qr-codes/units/pack-3149/PM#beta/beta.png';
+    const alpha = customMethod({ paymentMethodId: ALPHA, displayName: 'AlphaPay', version: 3 });
+    const beta = customMethod({ paymentMethodId: BETA, displayName: 'BetaPay', version: 3 });
+
+    const askMock = (methodId: string, s3Key: string, key: string) => ({
+      request: {
+        query: REQUEST_UNIT_PAYMENT_METHOD_QR_UPLOAD,
+        variables: {
+          input: {
+            unitId: UNIT_ID,
+            paymentMethodId: methodId,
+            contentType: 'image/png',
+            sha256: '0'.repeat(64),
+            idempotency: { idempotencyKey: key },
+          },
+        },
+      },
+      result: {
+        data: {
+          requestUnitPaymentMethodQrUpload: {
+            __typename: 'S3UploadInfo',
+            uploadUrl: 'https://kernelworx-exports-ue1-dev.s3.amazonaws.com',
+            fields: JSON.stringify({ key: s3Key }),
+            s3Key,
+          },
+        },
+      },
+    });
+    const confirmMock = (methodId: string, s3Key: string, key: string, error?: Error) => ({
+      request: {
+        query: CONFIRM_UNIT_PAYMENT_METHOD_QR_UPLOAD,
+        variables: {
+          input: {
+            unitId: UNIT_ID,
+            paymentMethodId: methodId,
+            s3Key,
+            version: { expectedVersion: 3 },
+            idempotency: { idempotencyKey: key },
+          },
+        },
+      },
+      ...(error
+        ? { error }
+        : { result: { data: { confirmUnitPaymentMethodQrUpload: customMethod({ paymentMethodId: methodId, displayName: methodId, qrCodeS3Key: s3Key, version: 3 }) } } }),
+    });
+
+    const reqSent: Array<{ methodId: string; key: string }> = [];
+    const confSent: Array<{ methodId: string; key: string }> = [];
+    renderPanelRecordingVariables(
+      [
+        listRead([alpha, beta]),
+        askMock(ALPHA, ALPHA_QR_KEY, 'test-idem-1'),
+        confirmMock(ALPHA, ALPHA_QR_KEY, 'test-idem-2', new Error('alpha confirm dropped')),
+        askMock(BETA, BETA_QR_KEY, 'test-idem-3'),
+        confirmMock(BETA, BETA_QR_KEY, 'test-idem-4', new Error('beta confirm dropped')),
+        askMock(ALPHA, ALPHA_QR_KEY, 'test-idem-1'),
+        confirmMock(ALPHA, ALPHA_QR_KEY, 'test-idem-2'),
+        listRead([customMethod({ ...alpha, qrCodeS3Key: ALPHA_QR_KEY }), beta]),
+        askMock(BETA, BETA_QR_KEY, 'test-idem-3'),
+        confirmMock(BETA, BETA_QR_KEY, 'test-idem-4'),
+        listRead([customMethod({ ...alpha, qrCodeS3Key: ALPHA_QR_KEY }), customMethod({ ...beta, qrCodeS3Key: BETA_QR_KEY })]),
+      ],
+      (operationName, variables) => {
+        const input = variables.input as { paymentMethodId: string; idempotency: { idempotencyKey: string } };
+        if (operationName === 'RequestUnitPaymentMethodQrUpload') {
+          reqSent.push({ methodId: input.paymentMethodId, key: input.idempotency.idempotencyKey });
+        }
+        if (operationName === 'ConfirmUnitPaymentMethodQrUpload') {
+          confSent.push({ methodId: input.paymentMethodId, key: input.idempotency.idempotencyKey });
+        }
+      },
+    );
+
+    const closeDialog = async () => {
+      await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    };
+
+    await user.click(await screen.findByTestId(`qr-${ALPHA}`));
+    await chooseAndUpload(user);
+    expect(await within(await screen.findByRole('dialog')).findByRole('alert')).toHaveTextContent('alpha confirm dropped');
+    await closeDialog();
+
+    await user.click(screen.getByTestId(`qr-${BETA}`));
+    await chooseAndUpload(user);
+    expect(await within(await screen.findByRole('dialog')).findByRole('alert')).toHaveTextContent('beta confirm dropped');
+    await closeDialog();
+
+    await user.click(screen.getByTestId(`qr-${ALPHA}`));
+    await chooseAndUpload(user);
+    await waitFor(() => expect(reqSent).toHaveLength(3));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(screen.getByTestId(`qr-${BETA}`));
+    await chooseAndUpload(user);
+    await waitFor(() => expect(reqSent).toHaveLength(4));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    expect(reqSent).toEqual([
+      { methodId: ALPHA, key: 'test-idem-1' },
+      { methodId: BETA, key: 'test-idem-3' },
+      { methodId: ALPHA, key: 'test-idem-1' },
+      { methodId: BETA, key: 'test-idem-3' },
+    ]);
+    expect(confSent).toEqual([
+      { methodId: ALPHA, key: 'test-idem-2' },
+      { methodId: BETA, key: 'test-idem-4' },
+      { methodId: ALPHA, key: 'test-idem-2' },
+      { methodId: BETA, key: 'test-idem-4' },
+    ]);
+    expect(await screen.findByTestId(`view-qr-${ALPHA}`)).toBeInTheDocument();
+    expect(await screen.findByTestId(`view-qr-${BETA}`)).toBeInTheDocument();
+    expect(document.querySelectorAll('.MuiAlert-standardError')).toHaveLength(0);
+  });
+
   it('ARCH-4: retiring a second method does not evict a pending deactivate replay key', async () => {
     const user = userEvent.setup();
     const venmo = customMethod({ paymentMethodId: 'PM#venmo', displayName: 'Venmo', version: 2 });
-    renderPanel([
-      listRead([customMethod({ version: 2 }), venmo]),
-      {
-        request: {
-          query: DEACTIVATE_UNIT_PAYMENT_METHOD,
-          variables: {
-            input: {
-              unitId: UNIT_ID,
-              paymentMethodId: WISE,
-              version: { expectedVersion: 2 },
-              idempotency: { idempotencyKey: 'test-idem-1' },
+    const sent: Array<{ methodId: string; key: string }> = [];
+    renderPanelRecordingVariables(
+      [
+        listRead([customMethod({ version: 2 }), venmo]),
+        {
+          request: {
+            query: DEACTIVATE_UNIT_PAYMENT_METHOD,
+            variables: {
+              input: {
+                unitId: UNIT_ID,
+                paymentMethodId: WISE,
+                version: { expectedVersion: 2 },
+                idempotency: { idempotencyKey: 'test-idem-1' },
+              },
             },
           },
+          error: new Error('network dropped'),
         },
-        error: new Error('network dropped'),
-      },
-      listRead([customMethod({ version: 2 }), venmo]),
-      {
-        request: {
-          query: DEACTIVATE_UNIT_PAYMENT_METHOD,
-          variables: {
-            input: {
-              unitId: UNIT_ID,
-              paymentMethodId: 'PM#venmo',
-              version: { expectedVersion: 2 },
-              idempotency: { idempotencyKey: 'test-idem-2' },
+        listRead([customMethod({ version: 2 }), venmo]),
+        {
+          request: {
+            query: DEACTIVATE_UNIT_PAYMENT_METHOD,
+            variables: {
+              input: {
+                unitId: UNIT_ID,
+                paymentMethodId: 'PM#venmo',
+                version: { expectedVersion: 2 },
+                idempotency: { idempotencyKey: 'test-idem-2' },
+              },
             },
           },
+          result: { data: { deactivateUnitPaymentMethod: customMethod({ paymentMethodId: 'PM#venmo', displayName: 'Venmo', isActive: false, version: 3 }) } },
         },
-        result: { data: { deactivateUnitPaymentMethod: customMethod({ paymentMethodId: 'PM#venmo', displayName: 'Venmo', isActive: false, version: 3 }) } },
-      },
-      listRead([customMethod({ version: 2 })]),
-      {
-        request: {
-          query: DEACTIVATE_UNIT_PAYMENT_METHOD,
-          variables: {
-            input: {
-              unitId: UNIT_ID,
-              paymentMethodId: WISE,
-              version: { expectedVersion: 2 },
-              idempotency: { idempotencyKey: 'test-idem-1' },
+        listRead([customMethod({ version: 2 })]),
+        {
+          request: {
+            query: DEACTIVATE_UNIT_PAYMENT_METHOD,
+            variables: {
+              input: {
+                unitId: UNIT_ID,
+                paymentMethodId: WISE,
+                version: { expectedVersion: 2 },
+                idempotency: { idempotencyKey: 'test-idem-1' },
+              },
             },
           },
+          result: { data: { deactivateUnitPaymentMethod: customMethod({ isActive: false, version: 3 }) } },
         },
-        result: { data: { deactivateUnitPaymentMethod: customMethod({ isActive: false, version: 3 }) } },
+        listRead([]),
+      ],
+      (operationName, variables) => {
+        if (operationName === 'DeactivateUnitPaymentMethod') {
+          const input = variables.input as {
+            paymentMethodId: string;
+            idempotency: { idempotencyKey: string };
+          };
+          sent.push({ methodId: input.paymentMethodId, key: input.idempotency.idempotencyKey });
+        }
       },
-      listRead([]),
-    ]);
+    );
 
     await user.click(await screen.findByTestId(`deactivate-${WISE}`));
     await user.click(screen.getByRole('button', { name: 'Retire method' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('network dropped');
+    await waitFor(() => expect(sent).toHaveLength(1));
 
     await user.click(screen.getByTestId('deactivate-PM#venmo'));
     await user.click(screen.getByRole('button', { name: 'Retire method' }));
     await waitFor(() => expect(screen.queryByTestId('method-row-PM#venmo')).not.toBeInTheDocument());
+    await waitFor(() => expect(sent).toHaveLength(2));
 
     await user.click(screen.getByTestId(`deactivate-${WISE}`));
     await user.click(screen.getByRole('button', { name: 'Retire method' }));
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent).toEqual([
+      { methodId: WISE, key: 'test-idem-1' },
+      { methodId: 'PM#venmo', key: 'test-idem-2' },
+      { methodId: WISE, key: 'test-idem-1' },
+    ]);
+    expect(screen.queryByText(/No more mocked responses/)).not.toBeInTheDocument();
     await waitFor(() => expect(screen.queryByTestId(`method-row-${WISE}`)).not.toBeInTheDocument());
   });
 
