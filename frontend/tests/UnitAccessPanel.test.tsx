@@ -409,6 +409,107 @@ describe('UnitAccessPanel', () => {
     expect(await screen.findByTestId('invite-code-value')).toHaveTextContent('TESTCODE222222222');
   });
 
+  it('ARCH-4: a later post-baseline invite does not pin K1 after the dropped create invite disappears', async () => {
+    const existing = inviteFixture({ inviteCode: 'TESTCODE999999999' });
+    const committed = inviteFixture({ inviteCode: 'TESTCODE111111111' });
+    const concurrent = inviteFixture({ inviteCode: 'TESTCODE555555555' });
+    const fresh = inviteFixture({ inviteCode: 'TESTCODE333333333' });
+    const mocks = [
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([existing]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: new Error('network dropped'),
+      },
+      invitesQuery([existing, committed]),
+      {
+        request: {
+          query: REVOKE_UNIT_INVITE,
+          variables: {
+            input: { unitId: UNIT_ID, inviteCode: existing.inviteCode, idempotency: { idempotencyKey: 'test-idem-2' } },
+          },
+        },
+        result: { data: { revokeUnitInvite: true } },
+      },
+      invitesQuery([concurrent]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-3' } } },
+        },
+        result: { data: { createUnitInvite: fresh } },
+      },
+      invitesQuery([concurrent, fresh]),
+    ];
+    renderPanel(mocks);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId('create-invite'));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+    expect(await screen.findByTestId(`invite-row-${committed.inviteCode}`)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId(`revoke-invite-${existing.inviteCode}`));
+    await user.click(await screen.findByRole('button', { name: 'Revoke invite' }));
+    await waitFor(() => expect(screen.queryByTestId(`invite-row-${committed.inviteCode}`)).not.toBeInTheDocument());
+    expect(screen.getByTestId(`invite-row-${concurrent.inviteCode}`)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('create-invite'));
+    expect(await screen.findByTestId('invite-code-value')).toHaveTextContent(fresh.inviteCode);
+    expect(await screen.findByTestId(`invite-row-${fresh.inviteCode}`)).toBeInTheDocument();
+  });
+
+  it('ARCH-4: locally revoking the committed invite resets K1 even when refetch still echoes it', async () => {
+    const committed = inviteFixture({ inviteCode: 'TESTCODE111111111' });
+    const fresh = inviteFixture({ inviteCode: 'TESTCODE222222222' });
+    const mocks = [
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: new Error('network dropped'),
+      },
+      invitesQuery([committed]),
+      {
+        request: {
+          query: REVOKE_UNIT_INVITE,
+          variables: {
+            input: { unitId: UNIT_ID, inviteCode: committed.inviteCode, idempotency: { idempotencyKey: 'test-idem-2' } },
+          },
+        },
+        result: { data: { revokeUnitInvite: true } },
+      },
+      invitesQuery([committed]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-3' } } },
+        },
+        result: { data: { createUnitInvite: fresh } },
+      },
+      invitesQuery([fresh]),
+    ];
+    renderPanel(mocks);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId('create-invite'));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+    expect(await screen.findByTestId(`invite-row-${committed.inviteCode}`)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId(`revoke-invite-${committed.inviteCode}`));
+    await user.click(await screen.findByRole('button', { name: 'Revoke invite' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(screen.getByTestId('create-invite'));
+    expect(await screen.findByTestId('invite-code-value')).toHaveTextContent(fresh.inviteCode);
+    await waitFor(() => expect(screen.getByTestId(`invite-row-${fresh.inviteCode}`)).toBeInTheDocument());
+  });
+
   it('ARCH-4: revoking a second invite does not evict a pending revokeInvite replay key', async () => {
     const inviteA = inviteFixture({ inviteCode: 'TESTCODE111111111' });
     const inviteB = inviteFixture({ inviteCode: 'TESTCODE222222222' });

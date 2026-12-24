@@ -196,6 +196,28 @@ function observedNewCodes(pending: PendingCreateWindow, codes: string[]): string
   return [...new Set([...pending.appeared, ...codes.filter((code) => !pending.baseline.has(code))])];
 }
 
+function forgetRevokedInviteFromCreate(
+  pending: PendingCreateWindow,
+  revokedCode: string,
+  activeCodes: string[],
+): PendingCreateWindow | null {
+  if (pending.appeared.length === 0) return pending;
+  const remaining = pending.appeared.filter((code) => code !== revokedCode && activeCodes.includes(code));
+  return remaining.length > 0 ? { ...pending, appeared: remaining } : null;
+}
+
+function applyLocalRevokeToCreateWindow(
+  pendingRef: { current: PendingCreateWindow | null },
+  intentRef: { current: WriteIntent },
+  revokedCode: string,
+  activeCodes: string[],
+): void {
+  if (pendingRef.current === null) return;
+  const next = forgetRevokedInviteFromCreate(pendingRef.current, revokedCode, activeCodes);
+  pendingRef.current = next;
+  if (next === null) intentRef.current.reset();
+}
+
 function useAccessMutations(args: AccessMutationArgs) {
   const {
     unitId,
@@ -225,7 +247,7 @@ function useAccessMutations(args: AccessMutationArgs) {
     inviteCodesRef.current = codes;
     const pending = createPending.current;
     if (!pending) return;
-    const appeared = observedNewCodes(pending, codes);
+    const appeared = pending.appeared.length > 0 ? pending.appeared : observedNewCodes(pending, codes);
     if (appeared.length > 0 && !appeared.some((code) => codes.includes(code))) {
       createInviteIntent.current.reset();
       createPending.current = null;
@@ -274,6 +296,7 @@ function useAccessMutations(args: AccessMutationArgs) {
       });
       intent.reset();
       revokeInviteIntents.current.delete(revokeInviteCode);
+      applyLocalRevokeToCreateWindow(createPending, createInviteIntent, revokeInviteCode, inviteCodesRef.current);
     } catch (mutationError) {
       setActionError((mutationError as Error).message || 'That invite could not be revoked.');
     }
