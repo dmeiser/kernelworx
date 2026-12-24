@@ -1220,11 +1220,12 @@ class Journey:
     def _confirm_cash_counted(page: Page) -> int:
         expected_text = page.get_by_test_id("cash-expected").inner_text()
         figure = re.search(r"[-+]?\d[\d,]*\.\d{2}", expected_text)
-        counted = int(round(float(figure.group(0).replace(",", "")) * 100)) if figure else 0
-        page.get_by_test_id("cash-actual").fill(str(counted))
-        if page.get_by_test_id("cash-actual").input_value() != str(counted):
+        dollars = figure.group(0).replace(",", "") if figure else "0.00"
+        counted = int(round(float(dollars) * 100))
+        page.get_by_test_id("cash-actual").fill(dollars)
+        if page.get_by_test_id("cash-actual").input_value() != dollars:
             raise JourneyError(
-                f"the cash card kept {page.get_by_test_id('cash-actual').input_value()!r}, the walk typed {counted}"
+                f"the cash card kept {page.get_by_test_id('cash-actual').input_value()!r}, the walk typed {dollars}"
             )
         return counted
 

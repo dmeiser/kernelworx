@@ -797,7 +797,7 @@ const CashForm: React.FC<{
       <Stack direction="row" spacing={2} sx={{ pt: 1 }} flexWrap="wrap" useFlexGap>
         <CashField
           testId="cash-actual"
-          label="Cash counted, in whole cents"
+          label="Cash counted ($)"
           value={draft.actual}
           width={140}
           numeric
@@ -805,7 +805,7 @@ const CashForm: React.FC<{
         />
         <CashField
           testId="cash-adjustment"
-          label="Manual cash adjustment, in whole cents"
+          label="Cash adjustment ($)"
           value={draft.adjustment}
           width={140}
           numeric
@@ -813,23 +813,23 @@ const CashForm: React.FC<{
         />
         <CashField
           testId="cash-adjustment-reason"
-          label="Reason for the manual cash adjustment"
+          label="Reason for adjustment"
           value={draft.adjustmentReason}
           width={240}
           onChange={(value) => onDraft({ ...draft, adjustmentReason: value })}
         />
         <CashField
           testId="cash-explanation"
-          label="Explanation of the cash difference"
+          label="Explanation for difference"
           value={draft.explanation}
           width={280}
           onChange={(value) => onDraft({ ...draft, explanation: value })}
         />
       </Stack>
       <Typography variant="body2" color="text.secondary" data-testid="cash-guidance">
-        Counted cash is whole cents, up to {MAX_CASH_CENTS.toLocaleString('en-US')} cents. An adjustment needs its
-        reason, and any difference between counted and expected needs an explanation — both are kept on the approved
-        version.
+        Enter amounts in dollars, like 125.50 — counted cash can be up to {centsLabel(MAX_CASH_CENTS)}. An adjustment
+        needs its reason, and any difference between counted and expected needs an explanation — both are kept on the
+        approved version.
       </Typography>
     </CardContent>
   </Card>
@@ -845,10 +845,11 @@ const CashField: React.FC<{
 }> = ({ testId, label, value, width, numeric, onChange }) => (
   <TextField
     size="small"
-    inputMode={numeric ? 'numeric' : undefined}
+    label={label}
+    inputMode={numeric ? 'decimal' : undefined}
     value={value}
     onChange={(input) => onChange(input.target.value)}
-    inputProps={{ 'data-testid': testId, 'aria-label': label }}
+    inputProps={{ 'data-testid': testId }}
     sx={{ width }}
   />
 );

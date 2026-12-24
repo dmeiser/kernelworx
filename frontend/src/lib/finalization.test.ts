@@ -7,7 +7,7 @@ import {
   centsLabel,
   emptyReturnOf,
   finalizationStateLabel,
-  parseSignedNumber,
+  parseDollarAmount,
   parseWholeNumber,
   returnPlan,
   roundingPlan,
@@ -56,7 +56,7 @@ function draft(overrides: Partial<ReturnDraft> = {}): ReturnDraft {
 }
 
 function cashDraft(overrides: Partial<CashDraft> = {}): CashDraft {
-  return { actual: '12000', adjustment: '', adjustmentReason: '', explanation: '', ...overrides };
+  return { actual: '120.00', adjustment: '', adjustmentReason: '', explanation: '', ...overrides };
 }
 
 describe('cents labels', () => {
@@ -97,20 +97,6 @@ describe('whole-number entry', () => {
     const answer = parseWholeNumber(String(MAX_RETURN_QUANTITY + 1), 'Boxes returned', MAX_RETURN_QUANTITY);
     expect(answer.value).toBeNull();
     expect(answer.error).toMatch(/cannot be more than/);
-  });
-
-  it('bounds a signed figure in both directions, and past the last safe integer', () => {
-    expect(MAX_CASH_CENTS).toBe(100_000_000);
-    expect(parseSignedNumber('-500', 'Manual cash adjustment', MAX_CASH_CENTS).value).toBe(-500);
-    expect(parseSignedNumber(String(-MAX_CASH_CENTS), 'Manual cash adjustment', MAX_CASH_CENTS).value).toBe(
-      -MAX_CASH_CENTS,
-    );
-    expect(parseSignedNumber(String(-(MAX_CASH_CENTS + 1)), 'Manual cash adjustment', MAX_CASH_CENTS).error).toMatch(
-      /must be between/,
-    );
-    expect(parseSignedNumber('99999999999999999999', 'Manual cash adjustment', MAX_CASH_CENTS).error).toMatch(
-      /must be between/,
-    );
   });
 
   it('takes a figure inside the bound as a number', () => {
@@ -215,13 +201,59 @@ describe('the rounding answer, at $100.00 across three Scouts', () => {
   });
 });
 
+describe('dollar amount entry', () => {
+  it('parses standard dollar inputs to whole cents without floating point', () => {
+    expect(parseDollarAmount('125.50', 'Cash counted', MAX_CASH_CENTS).value).toBe(12550);
+    expect(parseDollarAmount('125', 'Cash counted', MAX_CASH_CENTS).value).toBe(12500);
+    expect(parseDollarAmount('.75', 'Cash counted', MAX_CASH_CENTS).value).toBe(75);
+    expect(parseDollarAmount('$125.50', 'Cash counted', MAX_CASH_CENTS).value).toBe(12550);
+    expect(parseDollarAmount('-$5.00', 'Cash adjustment', MAX_CASH_CENTS).value).toBe(-500);
+  });
+
+  it('refuses anything that is not a dollar amount, naming the shape it wanted', () => {
+    expect(parseDollarAmount('', 'Cash counted', MAX_CASH_CENTS).error).toMatch(/dollar amount, like 125\.50/);
+    expect(parseDollarAmount('abc', 'Cash counted', MAX_CASH_CENTS).error).toMatch(/dollar amount/);
+    expect(parseDollarAmount('125.555', 'Cash counted', MAX_CASH_CENTS).error).toMatch(/dollar amount/);
+    expect(parseDollarAmount('1,250.50', 'Cash counted', MAX_CASH_CENTS).error).toMatch(/dollar amount/);
+  });
+
+  it('bounds a figure past the cash ceiling in both directions', () => {
+    expect(MAX_CASH_CENTS).toBe(100_000_000);
+    expect(parseDollarAmount('1000000.00', 'Cash counted', MAX_CASH_CENTS).value).toBe(MAX_CASH_CENTS);
+    expect(parseDollarAmount('-1000000.00', 'Cash adjustment', MAX_CASH_CENTS).value).toBe(-MAX_CASH_CENTS);
+    expect(parseDollarAmount('1000000.01', 'Cash counted', MAX_CASH_CENTS).error).toMatch(
+      /must be between -\$1,000,000\.00 and \$1,000,000\.00/,
+    );
+    expect(parseDollarAmount('-1000000.01', 'Cash adjustment', MAX_CASH_CENTS).error).toMatch(/must be between/);
+    expect(parseDollarAmount('99999999999999999999.99', 'Cash counted', MAX_CASH_CENTS).error).toMatch(
+      /must be between/,
+    );
+  });
+
+  it('records the dollars the Kernel counted, not cents read as dollars', () => {
+    const plan = cashPlan(12550, cashDraft({ actual: '125.50' }));
+    expect(plan.error).toBeNull();
+    expect(plan.cash.actualCashCents).toBe(12550);
+    expect(plan.discrepancyCents).toBe(0);
+  });
+
+  it('refuses a negative counted cash, and keeps the signed adjustment', () => {
+    expect(parseDollarAmount('-50.00', 'Cash counted', MAX_CASH_CENTS, false).error).toMatch(/non-negative/);
+    expect(cashPlan(12000, cashDraft({ actual: '-50.00' })).error).toMatch(/non-negative/);
+    expect(parseDollarAmount('-5.00', 'Cash adjustment', MAX_CASH_CENTS).value).toBe(-500);
+  });
+});
+
 describe('the cash count', () => {
   it('requires an explanation exactly when the count differs from the expected', () => {
-    const differing = cashPlan(12000, cashDraft({ actual: '11850' }));
+    const differing = cashPlan(12000, cashDraft({ actual: '118.50' }));
     expect(differing.error).toMatch(/differs from the expected \$120\.00/);
     expect(differing.discrepancyCents).toBe(-150);
 
-    const explained = cashPlan(12000, cashDraft({ actual: '11850', explanation: 'Two $0.75 sales were cash refunds' }));
+    const explained = cashPlan(
+      12000,
+      cashDraft({ actual: '118.50', explanation: 'Two $0.75 sales were cash refunds' }),
+    );
     expect(explained.error).toBeNull();
     expect(explained.cash).toEqual({
       actualCashCents: 11850,
@@ -230,21 +262,21 @@ describe('the cash count', () => {
   });
 
   it('requires a reason for an adjustment, and carries both figures', () => {
-    expect(cashPlan(12000, cashDraft({ adjustment: '-500' })).error).toMatch(/needs a reason/);
+    expect(cashPlan(12000, cashDraft({ adjustment: '-5.00' })).error).toMatch(/needs a reason/);
     const answer = cashPlan(
       12000,
-      cashDraft({ actual: '11500', adjustment: '-500', adjustmentReason: 'Float returned to the Unit' }),
+      cashDraft({ actual: '115.00', adjustment: '-5.00', adjustmentReason: 'Float returned to the Unit' }),
     );
     expect(answer.error).toBeNull();
     expect(answer.cash.manualAdjustmentCents).toBe(-500);
     expect(answer.cash.manualAdjustmentReason).toBe('Float returned to the Unit');
   });
 
-  it('refuses a non-integer count, and one past the input ceiling', () => {
-    expect(cashPlan(12000, cashDraft({ actual: '120.5' })).error).toMatch(/whole number/);
-    expect(cashPlan(15_000_000, cashDraft({ actual: '15000000' })).error).toBeNull();
-    expect(cashPlan(MAX_CASH_CENTS, cashDraft({ actual: String(MAX_CASH_CENTS) })).error).toBeNull();
-    expect(cashPlan(12000, cashDraft({ actual: String(MAX_CASH_CENTS + 1) })).error).toMatch(/cannot be more than/);
+  it('refuses a non-dollar count, and one past the input ceiling', () => {
+    expect(cashPlan(12000, cashDraft({ actual: '120.5x' })).error).toMatch(/dollar amount/);
+    expect(cashPlan(15_000_000, cashDraft({ actual: '150000.00' })).error).toBeNull();
+    expect(cashPlan(MAX_CASH_CENTS, cashDraft({ actual: '1000000.00' })).error).toBeNull();
+    expect(cashPlan(12000, cashDraft({ actual: '1000000.01' })).error).toMatch(/must be between/);
   });
 
   it('sends a matching count with no explanation fields at all', () => {
