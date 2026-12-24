@@ -330,7 +330,7 @@ Finalization-specific rules:
 
 ## 9. Reporting data resolvers
 
-All report assembly, rendering, CSV/XLSX generation, printable-document generation, and ICS generation happens in the browser under `docs/BROWSER_REPORTING_ARCHITECTURE.md`. There are no report/export/print-file resolvers and no S3/pre-signed report URLs.
+All report assembly, rendering, CSV/XLSX generation, printable-document generation, and ICS generation happens in the browser under `docs/specs/show_sell/BROWSER_REPORTING_ARCHITECTURE.md`. There are no report/export/print-file resolvers and no S3/pre-signed report URLs.
 
 The following resolvers supply authorized, paginated domain facts. They do not aggregate a report or generate a file.
 

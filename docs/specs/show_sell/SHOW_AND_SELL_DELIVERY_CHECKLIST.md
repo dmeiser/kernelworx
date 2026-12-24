@@ -6,7 +6,7 @@
 
 **Evidence-source rule:** Evidence must come from an environment this repository can actually produce; a requirement on a retired path (such as the former per-PR ephemeral stack) is a defect in the checklist, not a delivery blocker.
 
-**Leaf-item standard:** Each leaf item defines one bounded deliverable with its contract and acceptance evidence. Parent items are coordination structure. Leaves in one stage may run in parallel only when they do not edit the same GraphQL SDL block, infrastructure block, frontend route, fixture module, or aggregate write path. Unit grants, inventory balances, event aggregates, and finalization writes each require a single named write owner. Existing-file integration work is mapped in `docs/SHOW_AND_SELL_EXISTING_APPLICATION_IMPACT.md`.
+**Leaf-item standard:** Each leaf item defines one bounded deliverable with its contract and acceptance evidence. Parent items are coordination structure. Leaves in one stage may run in parallel only when they do not edit the same GraphQL SDL block, infrastructure block, frontend route, fixture module, or aggregate write path. Unit grants, inventory balances, event aggregates, and finalization writes each require a single named write owner. Existing-file integration work is mapped in `docs/specs/show_sell/SHOW_AND_SELL_EXISTING_APPLICATION_IMPACT.md`.
 
 - [ ] 1. Stage: Standalone Unit and Unit Campaign foundation
   - [ ] 1.1. Implement Unit persistence and bootstrap authorization.
