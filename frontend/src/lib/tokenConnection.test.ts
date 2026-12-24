@@ -141,7 +141,11 @@ describe('a legacy connection in the walker shape', () => {
     const client = { query: async () => ({ data: {}, error: new Error('the API refused the page') }) };
     await expect(
       loadReportDataset(tokenConnectionFetcher({ client: client as never, query: {} as never, ...read })),
-    ).rejects.toThrow('the API refused the page');
+    ).rejects.toMatchObject({
+      failure: 'failed-page',
+      message: 'Could not load the report. Please reload and try again.',
+      cause: expect.objectContaining({ message: 'the API refused the page' }),
+    });
   });
 
   it('carries the caller signal through cancellation', async () => {

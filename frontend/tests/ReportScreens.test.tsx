@@ -405,8 +405,9 @@ describe('InventoryReportPage', () => {
     const secondWalk = inventoryReadMocks();
     renderInventory([...contextMocks(), ...firstWalk, ...attempts, ...secondWalk]);
 
-    const waiting = await screen.findByText(/the network went away/);
+    const waiting = await screen.findByText(/Could not load the report\. Please reload and try again\./);
     expect(within(screen.getByTestId('report-waiting')).getByText(waiting.textContent as string)).toBeInTheDocument();
+    expect(waiting.textContent).not.toContain('the network went away');
     expect(screen.getByTestId('report-csv')).toBeDisabled();
 
     const user = userEvent.setup();

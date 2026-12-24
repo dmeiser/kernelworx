@@ -12,6 +12,7 @@ import {
   LIST_UNIT_CAMPAIGN_ROSTER_WATERMARKS,
 } from '../lib/graphql';
 import {
+  countNotesText,
   orderLineIdentity,
   reportRead,
   type ReportRead,
@@ -228,11 +229,11 @@ const DeduplicationNote: React.FC<{ deduplication: DeduplicationReport }> = ({ d
       `${String(deduplication.unidentifiedOrderLines)} Order line(s) carry no stable line id and are counted without being combined.`,
     ],
   ];
-  const parts = entries.filter(([count]) => count > 0).map(([, text]) => text);
-  if (parts.length === 0) return null;
+  const text = countNotesText(entries);
+  if (text === null) return null;
   return (
     <Typography variant="body2" color="text.secondary" data-testid="report-deduplication">
-      {parts.join(' ')}
+      {text}
     </Typography>
   );
 };

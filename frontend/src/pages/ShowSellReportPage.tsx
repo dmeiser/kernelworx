@@ -744,7 +744,7 @@ function walkScopeOf(finalizationId: string | null, unitCampaignId: string, show
 }
 
 function filterLabel(finalizationId: string | null): string {
-  return finalizationId === null ? 'Live event totals' : `finalization ${finalizationId} only`;
+  return finalizationId === null ? 'Live event totals' : 'Saved finalization version';
 }
 
 function screenSections(report: ShowAndSellReportResult): readonly ReportScreenSection[] {

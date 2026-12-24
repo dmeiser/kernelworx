@@ -17,6 +17,7 @@ import {
 } from '../lib/graphql';
 import { abortContext, mapBounded } from '../lib/reportLoader';
 import {
+  countNotesText,
   orderLineIdentity,
   reportRead,
   verifyVersionPicture,
@@ -148,9 +149,9 @@ function useScoutScopes(
         if (cancelled) return;
         setDiscovery({ scopes });
       },
-      (error: unknown) => {
+      () => {
         if (cancelled || controller.signal.aborted) return;
-        setDiscovery({ failure: error instanceof Error ? error.message : String(error) });
+        setDiscovery({ failure: 'Please reload and try again.' });
       },
     );
     return () => {
@@ -234,7 +235,7 @@ const UnknownSubject: React.FC<{
   scopes: readonly ScoutScope[];
 }> = ({ profileId, scopes }) => (
   <Typography role="alert" data-testid="scout-report-unknown-subject">
-    {`This screen cannot report on Scout ${profileId}. The Scout campaigns this account can report on are `}
+    {`This screen cannot report on Scout ${profileId}. This account can report on these Scouts and Scout campaigns: `}
     {heldScopesOf(scopes)}
     {'. Change the Scout in the link, or open the report from a page that already names one.'}
   </Typography>
@@ -713,8 +714,7 @@ function scoutNotesText(notes: ScoutReportResult['notes']): string | null {
       `${String(notes.unattributedOrderLines)} Order line(s) name no originating Unit Campaign.`,
     ],
   ];
-  const parts = entries.filter(([count]) => count > 0).map(([, text]) => text);
-  return parts.length === 0 ? null : parts.join(' ');
+  return countNotesText(entries);
 }
 
 const ScoutNotes: React.FC<{ report: ScoutReportResult }> = ({ report }) => {

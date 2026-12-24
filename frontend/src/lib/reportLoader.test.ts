@@ -476,7 +476,9 @@ describe('loadReportDataset survives a transient page and stops on a refusal', (
     );
 
     expect(failure.failure).toBe('failed-page');
-    expect(failure.message).toContain('connection closed');
+    expect(failure.message).toBe('Could not load the report. Please reload and try again.');
+    expect(failure.message).not.toContain('connection closed');
+    expect(failure.cause).toBe('connection closed');
   });
 
   it('extracts the nested Apollo v4 GraphQL message instead of the wrapper or object tag', async () => {

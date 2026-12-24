@@ -1,6 +1,6 @@
 import type { DocumentNode } from '@apollo/client';
 import type { ApolloClient } from '@apollo/client';
-import { getErrorCode, getErrorMessage } from './api-utils';
+import { getErrorCode } from './api-utils';
 import { claimNextCursor } from './paginationCursor';
 
 export const REPORT_DEFAULT_PAGE_SIZE = 100;
@@ -83,8 +83,13 @@ export class ReportLoadError<T = unknown> extends Error {
   readonly rows: T[];
   readonly cursor: string | null;
 
-  constructor(failure: ReportLoadFailure, message: string, walk: { pages: number; rows: T[]; cursor: string | null }) {
-    super(message);
+  constructor(
+    failure: ReportLoadFailure,
+    message: string,
+    walk: { pages: number; rows: T[]; cursor: string | null },
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
     this.name = 'ReportLoadError';
     this.failure = failure;
     this.pages = walk.pages;
@@ -149,8 +154,13 @@ class Walk<T> {
     rows.forEach((row, position) => this.seen.add(identity(row, position)));
   }
 
-  fail(failure: ReportLoadFailure, message: string): never {
-    throw new ReportLoadError<T>(failure, message, { pages: this.pages, rows: this.rows, cursor: this.cursor });
+  fail(failure: ReportLoadFailure, message: string, cause?: unknown): never {
+    throw new ReportLoadError<T>(
+      failure,
+      message,
+      { pages: this.pages, rows: this.rows, cursor: this.cursor },
+      cause === undefined ? undefined : { cause },
+    );
   }
 
   checkAbort(): void {
@@ -320,7 +330,7 @@ async function fetchPageWithRetry<T>(walk: Walk<T>, fetchPage: ReportPageFetcher
     if (!policy.isRetryable(lastError) || round + 1 >= policy.attempts) break;
     await policy.sleep(policy.baseDelayMs * 2 ** round, walk.options.signal);
   }
-  return walk.fail('failed-page', `Could not load the report: ${getErrorMessage(lastError)}. Please reload and try again.`);
+  return walk.fail('failed-page', 'Could not load the report. Please reload and try again.', lastError);
 }
 
 export async function loadReportDataset<T>(

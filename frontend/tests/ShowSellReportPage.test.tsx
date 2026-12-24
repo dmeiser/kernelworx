@@ -507,6 +507,8 @@ describe('ShowSellReportPage', () => {
     expect(screen.queryByTestId('report-source-versions')).toBeNull();
     expect(screen.getByTestId('report-meta')).toHaveTextContent('Last updated');
     expect(screen.getByTestId('report-meta')).not.toHaveTextContent('Assembled from');
+    expect(screen.getByTestId('report-filters')).toHaveTextContent('Saved finalization version');
+    expect(screen.getByTestId('report-filters')).not.toHaveTextContent('finalization FINAL#2 only');
 
     const captured: Blob[] = [];
     const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((object) => {

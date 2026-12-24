@@ -16,6 +16,11 @@ import {
   type VersionSource,
 } from './reportValidation';
 
+export function countNotesText(entries: readonly (readonly [number, string])[]): string | null {
+  const parts = entries.filter(([count]) => count > 0).map(([, text]) => text);
+  return parts.length === 0 ? null : parts.join(' ');
+}
+
 export interface ReportReadSpec<T extends RowScope, K extends string = string> {
   kind?: K;
   label: string;

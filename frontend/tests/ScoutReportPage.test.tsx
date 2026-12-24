@@ -511,6 +511,8 @@ describe('ScoutReportPage', () => {
     expect(screen.queryByText(/Folded|repeated Order line/)).toBeNull();
     expect(screen.getByTestId('report-meta')).not.toHaveTextContent('Assembled from');
     expect(screen.getByTestId('report-meta')).toHaveTextContent('Last updated');
+    expect(screen.getByTestId('report-filters')).toHaveTextContent('all Scout campaigns for this Scout');
+    expect(screen.getByTestId('report-filters')).not.toHaveTextContent('all Scout campaigns this account holds');
     expect(document.body.textContent).not.toContain('Scout scopes');
   });
 
@@ -721,7 +723,7 @@ describe('ScoutReportPage', () => {
   it('refuses a report about a Scout this account cannot report on, and says what it does hold', async () => {
     renderAt(`/show-sell/scout/report/${encodeURIComponent('PROFILE#stranger')}`, oneScout({ lines: [line()], credits: [], pending: [] }));
     const alert = await screen.findByText(/cannot report on Scout/);
-    expect(alert.textContent).toContain('Scout campaigns');
+    expect(alert.textContent).toContain('This account can report on these Scouts and Scout campaigns:');
     expect(alert.textContent).not.toContain('Scout scopes');
     expect(alert.textContent).toContain('PROFILE#stranger');
     expect(alert.textContent).toContain(PROFILE);
@@ -979,7 +981,8 @@ describe('ScoutReportPage', () => {
       },
     ]);
     const alert = await screen.findByText(/could not be read/);
-    expect(alert.textContent).toContain('The campaign list is not answering.');
+    expect(alert.textContent).toContain('Please reload and try again.');
+    expect(alert.textContent).not.toContain('The campaign list is not answering.');
     expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
   });
 
@@ -1304,8 +1307,9 @@ describe('ScoutReportPage', () => {
       custodyRead(PROFILE, UC_ONE, []),
     ], operations);
 
-    const waiting = await screen.findByText(/the network went away/);
+    const waiting = await screen.findByText(/Could not load the report\. Please reload and try again\./);
     expect(within(screen.getByTestId('report-waiting')).getByText(waiting.textContent as string)).toBeInTheDocument();
+    expect(waiting.textContent).not.toContain('the network went away');
     const retry = screen.getByTestId('report-retry');
     expectNoReportOrDownloads();
     await userEvent.click(retry);
