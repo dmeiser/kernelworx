@@ -11,6 +11,7 @@ acks
 Actions
 actuals
 addext
+addoption
 addopts
 Admin
 AdminDeleteUser
@@ -185,6 +186,7 @@ Frontend
 fullname
 fullWidth
 getfail
+getgroup
 getobject
 getsizeof
 getters
@@ -635,6 +637,7 @@ vtimezone
 vtodo
 waitlist
 wcag
+weakref
 webauthn
 webp
 weowe
