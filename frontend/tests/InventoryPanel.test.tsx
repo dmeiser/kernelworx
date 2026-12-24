@@ -438,7 +438,12 @@ describe('InventoryPanel', () => {
     const user = userEvent.setup();
     renderPanel([catalogQuery, positionsQuery([caramel()]), movementsQuery([])]);
 
-    expect(await screen.findByRole('columnheader', { name: 'Unit stock on hand' })).toBeInTheDocument();
+    // The position table renders only after the catalog resolves and the chunked
+    // positions query drains; under full-suite parallelism that chain can exceed
+    // the 1000ms findByRole default (observed 1423ms in-suite, green in isolation).
+    expect(
+      await screen.findByRole('columnheader', { name: 'Unit stock on hand' }, { timeout: 5000 }),
+    ).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Stock with Scouts' })).toBeInTheDocument();
     await openAction('adjust-stock', user);
     expect(screen.getByRole('dialog', { name: 'Adjust Unit stock' })).toBeInTheDocument();
