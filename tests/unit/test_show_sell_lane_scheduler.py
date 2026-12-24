@@ -480,6 +480,87 @@ class TestLaneAffinityResilienceAndHeartbeat:
         assert summary.results[0].quarantined is True
         assert "CrossLaneRequestError" in summary.results[0].error
 
+    def test_scenario_time_violation_with_clean_cleanup_does_not_quarantine(self, tmp_path: Path) -> None:
+        run_id = generate_run_id(1_735_420_800)
+        pool = _make_pool(1)
+        lease_mgr = LaneLeaseManager(lane_count=1)
+
+        def scenario_emits_foreign(resources: LaneWorkerResources) -> None:
+            _ctx, page = resources.open_identity_page("alex")
+            try:
+                page.emit_request("https://dev.kernelworx.app/lanes?lane=L02&tab=slots")
+            except CrossLaneRequestError:
+                pass
+
+        def clean_cleanup(resources: LaneWorkerResources) -> bool:
+            return True
+
+        scheduler = LaneScheduler(
+            lease_manager=lease_mgr,
+            pool=pool,
+            run_id=run_id,
+            artifact_root=tmp_path,
+            worker_count=1,
+            context_factory=_fresh_context_factory,
+            cleanup_fn=clean_cleanup,
+        )
+        summary = scheduler.run([ScheduledScenario("SS-SM-01", scenario_emits_foreign)])
+        assert summary.results[0].ok is False
+        assert summary.results[0].cleanup_ok is True
+        assert summary.results[0].quarantined is False
+        assert "CrossLaneRequestError" in summary.results[0].error
+        # The lane returns to the pool: a later scenario is not starved by it.
+        assert lease_mgr.snapshot()["lanes"]["L01"]["state"] == LaneState.AVAILABLE.value
+
+        followup = LaneScheduler(
+            lease_manager=lease_mgr,
+            pool=pool,
+            run_id=run_id,
+            artifact_root=tmp_path,
+            worker_count=1,
+            context_factory=_fresh_context_factory,
+        )
+        followup_summary = followup.run([ScheduledScenario("SS-SM-02", lambda _r: "still healthy")])
+        assert followup_summary.results[0].ok is True
+        assert followup_summary.results[0].lane_id == "L01"
+
+    def test_cleanup_time_violation_is_reported_after_scenario_time_one(self, tmp_path: Path) -> None:
+        run_id = generate_run_id(1_735_420_800)
+        pool = _make_pool(1)
+        foreign_data_id = f"{run_id}-SS-SM-02-L02-99990000"
+
+        def scenario_emits_foreign(resources: LaneWorkerResources) -> None:
+            _ctx, page = resources.open_identity_page("alex")
+            try:
+                page.emit_request("https://dev.kernelworx.app/lanes?lane=L02&tab=slots")
+            except CrossLaneRequestError:
+                pass
+
+        def cleanup_emits_foreign_data_id(resources: LaneWorkerResources) -> bool:
+            try:
+                resources.check_request(f'{{"dataId":"{foreign_data_id}"}}')
+            except CrossLaneRequestError:
+                pass
+            return True
+
+        scheduler = LaneScheduler(
+            lease_manager=LaneLeaseManager(lane_count=1),
+            pool=pool,
+            run_id=run_id,
+            artifact_root=tmp_path,
+            worker_count=1,
+            context_factory=_fresh_context_factory,
+            cleanup_fn=cleanup_emits_foreign_data_id,
+        )
+        summary = scheduler.run([ScheduledScenario("SS-SM-01", scenario_emits_foreign)])
+        result = summary.results[0]
+        assert result.ok is False
+        assert result.cleanup_ok is False
+        assert result.quarantined is True
+        # Both violations are reported: the scenario-time one first, the cleanup-time one appended.
+        assert result.error.count("CrossLaneRequestError") == 2
+        assert result.error.index("foreign lane token") < result.error.index("foreign DATA_ID")
+
     def test_browser_closed_when_resource_construction_fails(self, tmp_path: Path) -> None:
         blocker_file = tmp_path / "not-a-directory"
         blocker_file.write_text("file", encoding="utf-8")

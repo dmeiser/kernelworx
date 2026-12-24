@@ -645,6 +645,12 @@ class LaneScheduler:
                             f"SetupFailedWithoutCleanup: lane {lease.lane_id} setup failed before resources completed",
                         )
                     else:
+                        # Baseline of violations already raised during the scenario itself. Only
+                        # violations added from here on are cleanup/teardown-time ones: a
+                        # scenario-time violation must not quarantine a lane whose cleanup
+                        # succeeded, and a cleanup-time one must still be reported even when
+                        # an earlier scenario-time violation sits at index 0.
+                        violations_before_cleanup = len(resources.request_guard.violations)
                         if self._cleanup_fn is not None:
                             try:
                                 cleanup_ok = bool(self._cleanup_fn(resources)) and cleanup_ok
@@ -661,8 +667,8 @@ class LaneScheduler:
                             error_text = self._append_error(error_text, f"ResourceCloseError: {exc}")
 
                         # Re-check guard violations emitted asynchronously during cleanup or teardown.
-                        if resources.request_guard.violations:
-                            violation = resources.request_guard.violations[0]
+                        new_violations = resources.request_guard.violations[violations_before_cleanup:]
+                        for violation in new_violations:
                             violation_text = f"{type(violation).__name__}: {violation}"
                             ok = False
                             cleanup_ok = False
