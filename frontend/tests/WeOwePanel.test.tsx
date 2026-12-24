@@ -230,7 +230,7 @@ describe('the obligation rows', () => {
 
     await userEvent.setup().hover(screen.getByTestId('we-owe-help-WEOWE#1'));
     const tooltip = await screen.findByRole('tooltip');
-    expect(tooltip).toHaveTextContent('Kernel stock may only reach what is reserved');
+    expect(tooltip).toHaveTextContent('Unit stock may only reach what is reserved');
     expect(tooltip).toHaveTextContent('Direct from Council');
     expect(tooltip).not.toHaveTextContent(/KERNEL_STOCK|EXTERNAL_COUNCIL/);
   });
