@@ -866,8 +866,8 @@ def test_after_the_race_the_winner_replays_a_changed_body_is_refused_and_the_los
     assert ledger(race_world["inventory"], lane.lane_campaign) == ledger_after
     assert campaign_balances(lane.lane_campaign) == balances_after
     assert campaign_total(lane.lane_campaign, SCOUT_CAMPAIGN) == totals_before
-    assert [row["status"] for row in _markers(race_world, "finalizeShowAndSell")] == ["IN_FLIGHT"], (
-        "the winner's marker rode inside its transaction, so it is IN_FLIGHT; the retries added none"
+    assert [row["status"] for row in _markers(race_world, "finalizeShowAndSell")] == ["COMPLETED"], (
+        "the winner's marker rode inside its transaction as COMPLETED; the retries added none"
     )
     assert _event_state(event_id) == state_after
     assert [_event_state(event_id)["approvedFinalizationId"]] == [str(committed[0][fm.FINALIZATION_ID_ATTRIBUTE])]

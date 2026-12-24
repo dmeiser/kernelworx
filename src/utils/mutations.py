@@ -82,7 +82,7 @@ def _canonical_mapping(value: Mapping[Any, Any], *, drop_none: bool) -> str:
         if not (drop_none and item is None)
     ]
     if not parts:
-        return "{}" if not entries else '{"":null}'
+        return "{}"
     return "{" + ",".join(parts) + "}"
 
 
@@ -672,14 +672,46 @@ class IdempotentMutationRunner:
                     details={"subcode": "IDEMPOTENCY_KEY_RACE"},
                 ) from exc
             raise classified from exc
-        if backfill_marker and result_id is not None:
+        self._backfill_marker_result(
+            keys,
+            operation=operation,
+            fingerprint=fingerprint,
+            result_id=result_id,
+            load_result=load_result,
+            result_payload=result_payload,
+            backfill_marker=backfill_marker,
+        )
+        return MutationOutcome(replayed=False, result_id=result_id)
+
+    def _backfill_marker_result(
+        self,
+        keys: MarkerKeys,
+        *,
+        operation: str,
+        fingerprint: str,
+        result_id: Optional[str],
+        load_result: Optional[Callable[[str], Any]],
+        result_payload: Optional[Callable[[], Any]],
+        backfill_marker: bool,
+    ) -> None:
+        if not (backfill_marker and result_id is not None):
+            return
+        try:
             self.complete_marker(
                 keys,
                 fingerprint=fingerprint,
                 result_id=result_id,
                 result_payload=_render_result_payload(result_payload, operation=operation, keys=keys),
             )
-        return MutationOutcome(replayed=False, result_id=result_id)
+        except (AppError, ClientError, BotoCoreError) as exc:
+            if load_result is None:
+                raise
+            logger.warning(
+                "Idempotency result payload backfill failed after commit; replay falls back to result loader",
+                operation=operation,
+                table_name=keys.table_name,
+                error_code=exc.error_code if isinstance(exc, AppError) else type(exc).__name__,
+            )
 
     def stage_marker(
         self,
@@ -697,7 +729,11 @@ class IdempotentMutationRunner:
             {
                 "TableName": keys.table_name,
                 "Item": build_marker_item(
-                    keys, fingerprint=fingerprint, result_id=result_id, result_payload=result_payload
+                    keys,
+                    fingerprint=fingerprint,
+                    result_id=result_id,
+                    status=MARKER_STATUS_COMPLETED,
+                    result_payload=result_payload,
                 ),
                 "ConditionExpression": MARKER_PUT_CONDITION,
                 "ExpressionAttributeNames": {"#pk": MARKER_GUARD_ATTRIBUTE},
@@ -733,7 +769,7 @@ class IdempotentMutationRunner:
                     ":fingerprint": {"S": fingerprint},
                     **({":payload": {"S": result_payload}} if result_payload is not None else {}),
                 },
-                ConditionExpression="#fingerprint = :fingerprint AND #status = :in_flight",
+                ConditionExpression="#fingerprint = :fingerprint AND (#status = :in_flight OR #status = :completed)",
             )
         except (ClientError, BotoCoreError) as exc:
             raise classify_transaction_error(exc, operation="completeIdempotencyMarker") from exc
