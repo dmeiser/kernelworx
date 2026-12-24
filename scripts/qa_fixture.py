@@ -17,10 +17,10 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 REGION = "us-east-1"
-POOL = "us-east-1_sDiuCOarb"
+POOL = os.environ.get("TEST_USER_POOL_ID") or "us-east-1_sDiuCOarb"
 GROUP = "show-sell-preview"
-DOMAIN = "dev.kernelworx.app"
-BASE_URL = "https://dev.kernelworx.app"
+DOMAIN = os.environ.get("QA_FIXTURE_DOMAIN") or "dev.kernelworx.app"
+BASE_URL = os.environ.get("E2E_BASE_URL") or "https://dev.kernelworx.app"
 CLIENT_NAME = "KernelWorx-Web"
 
 IDENTS: dict[str, tuple[str, bool]] = {
@@ -32,9 +32,13 @@ IDENTS: dict[str, tuple[str, bool]] = {
 }
 
 TABLES: dict[str, tuple[str, tuple[str, ...], str]] = {
-    "accounts": ("kernelworx-accounts-ue1-dev", ("accountId",), "accountId"),
-    "units": ("kernelworx-units-ue1-dev", ("pk", "sk"), "createdByAccountId"),
-    "unit-campaigns": ("kernelworx-unit-campaigns-ue1-dev", ("pk", "sk"), "createdByAccountId"),
+    "accounts": (os.environ.get("ACCOUNTS_TABLE_NAME") or "kernelworx-accounts-ue1-dev", ("accountId",), "accountId"),
+    "units": (os.environ.get("UNITS_TABLE_NAME") or "kernelworx-units-ue1-dev", ("pk", "sk"), "createdByAccountId"),
+    "unit-campaigns": (
+        os.environ.get("UNIT_CAMPAIGNS_TABLE_NAME") or "kernelworx-unit-campaigns-ue1-dev",
+        ("pk", "sk"),
+        "createdByAccountId",
+    ),
 }
 
 LANE_TABLES: dict[str, tuple[str, tuple[str, ...], str]] = {

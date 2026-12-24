@@ -228,19 +228,28 @@ describe('planLineConsumption', () => {
         assert.deepStrictEqual(plan.custody[0], { productId: 'P1', expectedVersion: 5, delta: -3 });
     });
 
-    it('writes the consumed amount onto the line, which is what every later read starts from', () => {
+    it('returns newly constructed line objects with fulfilledQuantity without mutating input lines', () => {
         const enriched = lines();
-        planLineConsumption(enriched, rows);
-        assert.strictEqual(enriched[0].fulfilledQuantity, 3);
-        assert.strictEqual(enriched[0].quantity, 4);
+        const plan = planLineConsumption(enriched, rows);
+        assert.strictEqual(enriched[0].fulfilledQuantity, 0);
+        assert.strictEqual(enriched[1].fulfilledQuantity, 0);
+        assert.notStrictEqual(plan.lineItems, enriched);
+        assert.notStrictEqual(plan.lineItems[0], enriched[0]);
+        assert.notStrictEqual(plan.lineItems[1], enriched[1]);
+        assert.strictEqual(plan.lineItems[0].fulfilledQuantity, 3);
+        assert.strictEqual(plan.lineItems[0].quantity, 4);
+        assert.strictEqual(plan.lineItems[1].fulfilledQuantity, 2);
+        assert.strictEqual(plan.lineItems[1].quantity, 2);
     });
 
-    it('never blocks on insufficient custody: no row, no consumption, no writes', () => {
+    it('never blocks on insufficient custody: no row, no consumption, no writes, and returns fresh line copies', () => {
         const enriched = lines();
         const plan = planLineConsumption(enriched, []);
         assert.deepStrictEqual(plan.consumed, []);
         assert.deepStrictEqual(plan.custody, []);
         assert.strictEqual(enriched[0].fulfilledQuantity, 0);
+        assert.notStrictEqual(plan.lineItems[0], enriched[0]);
+        assert.deepStrictEqual(plan.lineItems, enriched);
     });
 
     it('draws two lines of one product on one shared availability', () => {

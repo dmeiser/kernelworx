@@ -2569,3 +2569,71 @@ def test_commitment_guard_strongly_consistent_recheck_paginates_and_fails_closed
     d_denied = DeniedQueryDynamo({"kernelworx-unit-campaigns-ue1-dev": [_guard_row()]})
     assert mod.sweep_lane_rows(d_denied, {_ADMIN_SUB}, tokens, io.StringIO()) == 1
     assert d_denied.deleted == []
+
+
+def _load_qa_fixture() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("qa_fixture_env_test", SCRIPT_REL)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_env_constants_default_to_dev_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "TEST_USER_POOL_ID",
+        "QA_FIXTURE_DOMAIN",
+        "E2E_BASE_URL",
+        "ACCOUNTS_TABLE_NAME",
+        "UNITS_TABLE_NAME",
+        "UNIT_CAMPAIGNS_TABLE_NAME",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    loaded = _load_qa_fixture()
+
+    assert loaded.POOL == "us-east-1_sDiuCOarb"
+    assert loaded.DOMAIN == "dev.kernelworx.app"
+    assert loaded.BASE_URL == "https://dev.kernelworx.app"
+    assert loaded.TABLES["accounts"][0] == "kernelworx-accounts-ue1-dev"
+    assert loaded.TABLES["units"][0] == "kernelworx-units-ue1-dev"
+    assert loaded.TABLES["unit-campaigns"][0] == "kernelworx-unit-campaigns-ue1-dev"
+    assert loaded.SWEEP_TABLES["accounts"][0] == "kernelworx-accounts-ue1-dev"
+
+
+def test_env_constants_accept_overrides_and_ignore_empty_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEST_USER_POOL_ID", "us-east-1_customPool")
+    monkeypatch.setenv("QA_FIXTURE_DOMAIN", "staging.example.test")
+    monkeypatch.setenv("E2E_BASE_URL", "https://staging.example.test")
+    monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "accounts-custom")
+    monkeypatch.setenv("UNITS_TABLE_NAME", "units-custom")
+    monkeypatch.setenv("UNIT_CAMPAIGNS_TABLE_NAME", "unit-campaigns-custom")
+
+    loaded = _load_qa_fixture()
+
+    assert loaded.POOL == "us-east-1_customPool"
+    assert loaded.DOMAIN == "staging.example.test"
+    assert loaded.BASE_URL == "https://staging.example.test"
+    assert loaded.TABLES["accounts"][0] == "accounts-custom"
+    assert loaded.TABLES["units"][0] == "units-custom"
+    assert loaded.TABLES["unit-campaigns"][0] == "unit-campaigns-custom"
+    assert loaded.SWEEP_TABLES["unit-campaigns"][0] == "unit-campaigns-custom"
+
+    for name in (
+        "TEST_USER_POOL_ID",
+        "QA_FIXTURE_DOMAIN",
+        "E2E_BASE_URL",
+        "ACCOUNTS_TABLE_NAME",
+        "UNITS_TABLE_NAME",
+        "UNIT_CAMPAIGNS_TABLE_NAME",
+    ):
+        monkeypatch.setenv(name, "")
+
+    fallback = _load_qa_fixture()
+
+    assert fallback.POOL == "us-east-1_sDiuCOarb"
+    assert fallback.DOMAIN == "dev.kernelworx.app"
+    assert fallback.BASE_URL == "https://dev.kernelworx.app"
+    assert fallback.TABLES["accounts"][0] == "kernelworx-accounts-ue1-dev"
+    assert fallback.TABLES["units"][0] == "kernelworx-units-ue1-dev"
+    assert fallback.TABLES["unit-campaigns"][0] == "kernelworx-unit-campaigns-ue1-dev"
