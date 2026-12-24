@@ -961,8 +961,8 @@ describe('ScoutReportPage', () => {
     renderAt(
       ALL_SCOPES_URL,
       [
-        myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
-        { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+        { ...myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]), delay: 0 },
+        { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.'), delay: 20 },
         myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
         myShares([]),
         profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1017,8 +1017,10 @@ describe('ScoutReportPage', () => {
     ]);
 
     const alert = await screen.findByRole('alert');
-    await waitFor(() => expect(alert.textContent).toContain('Shared Scout profiles could not be read'));
-    expect(alert.textContent).toContain('Own Scout profiles could not be read');
+    await waitFor(() => {
+      expect(alert.textContent).toContain('Shared Scout profiles could not be read');
+      expect(alert.textContent).toContain('Own Scout profiles could not be read');
+    });
     expect(alert.textContent).not.toContain('holds no Scout profile');
   });
 
@@ -1134,8 +1136,8 @@ describe('ScoutReportPage', () => {
   it('stays on the failure screen when a retry answers with the same failed identity read', async () => {
     const operations: RecordedOperation[] = [];
     renderAt(ALL_SCOPES_URL, [
-      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
-      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      { ...myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]), delay: 0 },
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.'), delay: 20 },
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1185,8 +1187,8 @@ describe('ScoutReportPage', () => {
   it('asks one pair of identity reads however often the scopes are tried again', async () => {
     const operations: RecordedOperation[] = [];
     renderAt(ALL_SCOPES_URL, [
-      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
-      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      { ...myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]), delay: 0 },
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.'), delay: 20 },
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       { ...myShares([]), delay: 700 },
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1298,7 +1300,11 @@ describe('ScoutReportPage', () => {
       custodyRead(PROFILE, UC_ONE, []),
     ]);
 
-    await screen.findByText(/could not be read/);
+    const alert = await screen.findByRole('alert');
+    await waitFor(() => {
+      expect(alert.textContent).toContain('Own Scout profiles could not be read');
+      expect(alert.textContent).toContain('Shared Scout profiles could not be read');
+    });
     await userEvent.click(screen.getByTestId('scout-scopes-retry'));
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
