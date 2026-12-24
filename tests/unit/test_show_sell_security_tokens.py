@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.e2e import show_sell_security as sec
+from tests.e2e import show_sell_security_core as sec
 from tests.e2e.utils import show_sell_graphql as api
 
 
