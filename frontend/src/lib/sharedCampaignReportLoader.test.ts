@@ -639,9 +639,11 @@ describe('loading every Order page of every scoped Campaign', () => {
       { listCampaignsByProfile: { campaigns: adaCampaigns.slice(0, 2), nextToken: 't2' } },
       { listCampaignsByProfile: { campaigns: adaCampaigns.slice(2) } },
     ]);
-    await expect(loadSharedCampaigns(scoutOf('PROFILE#ada'), () => fetch(), legacyScope, opts())).rejects.toThrow(
-      'answered a page with no nextToken field',
-    );
+    await expect(loadSharedCampaigns(scoutOf('PROFILE#ada'), () => fetch(), legacyScope, opts())).rejects.toMatchObject({
+      failure: 'failed-page',
+      message: 'Could not load the report. Please reload and try again.',
+      cause: expect.objectContaining({ message: expect.stringContaining('answered a page with no nextToken field') }),
+    });
   });
 
   it('refuses an Order page that answered rows but omitted the selected token', async () => {
@@ -651,9 +653,11 @@ describe('loading every Order page of every scoped Campaign', () => {
       { listOrdersByCampaign: { orders: pages[0] ?? [], nextToken: 't2' } },
       { listOrdersByCampaign: { orders: pages[1] ?? [] } },
     ]);
-    await expect(loadSharedCampaignOrders([campaign], () => fetch(), opts())).rejects.toThrow(
-      'answered a page with no nextToken field',
-    );
+    await expect(loadSharedCampaignOrders([campaign], () => fetch(), opts())).rejects.toMatchObject({
+      failure: 'failed-page',
+      message: 'Could not load the report. Please reload and try again.',
+      cause: expect.objectContaining({ message: expect.stringContaining('answered a page with no nextToken field') }),
+    });
   });
 
   it('an Order page that answers no rows for a campaign ends the load', async () => {

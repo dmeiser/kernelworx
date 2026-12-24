@@ -473,7 +473,9 @@ describe('CampaignReportsPage browser reports and workbook sanitization', () => 
       campaigns: { 'PROFILE#profile-a': [scopedCampaign('PROFILE#profile-a', 'CAMPAIGN#a-fall')] },
       failOrders: true,
     }, asked));
-    expect(await screen.findByText(/Error loading report:/i)).toHaveTextContent('Backend failed to generate report');
+    const alert = await screen.findByText(/Error loading report:/i);
+    expect(alert).toHaveTextContent('Could not load the report. Please reload and try again.');
+    expect(alert).not.toHaveTextContent('Backend failed to generate report');
     expect(asked).not.toContain('GetUnitReport');
   });
 

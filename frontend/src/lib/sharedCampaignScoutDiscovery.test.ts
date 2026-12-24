@@ -300,9 +300,11 @@ describe('the shipped reads behind discovery', () => {
 
   it('a `listMyProfiles` page that answers no row list fails visibly instead of ending the walk', async () => {
     const client = { query: async () => ({ data: { listMyProfiles: { nextToken: null } } }) };
-    await expect(discoverSharedCampaignScouts(sharedCampaignDiscoveryReads(client as never))).rejects.toThrow(
-      'listMyProfiles read answered no profiles list',
-    );
+    await expect(discoverSharedCampaignScouts(sharedCampaignDiscoveryReads(client as never))).rejects.toMatchObject({
+      failure: 'failed-page',
+      message: 'Could not load the report. Please reload and try again.',
+      cause: expect.objectContaining({ message: expect.stringContaining('listMyProfiles read answered no profiles list') }),
+    });
   });
 
   it('requests LIST_MY_SHARES_SUMMARY without selecting latestCampaign', async () => {

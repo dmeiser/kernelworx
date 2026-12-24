@@ -558,7 +558,10 @@ describe('OrdersPage row and header actions', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText(/Failed to load orders:.*Page two boom/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Failed to load orders: Could not load the report\. Please reload and try again\./i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Page two boom/i)).not.toBeInTheDocument();
     expect(screen.queryByText('Public Buyer')).not.toBeInTheDocument();
     ui.unmount();
   });

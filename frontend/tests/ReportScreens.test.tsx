@@ -523,15 +523,35 @@ describe('InventoryReportPage', () => {
 
     const table = await screen.findByTestId('inventory-table');
     expect(within(table).queryAllByTestId(/^inventory-row-\d+/)).toHaveLength(0);
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('Assembled from 0 source records');
-    expect(screen.getByTestId('report-source-versions')).not.toHaveTextContent('v0');
+    expect(screen.queryByTestId('report-source-versions')).toBeNull();
+    expect(screen.getByTestId('report-meta')).toHaveTextContent('Last updated');
     expect(screen.getByTestId('report-csv')).toBeEnabled();
 
-    await chooseOptionByName('Product', 'Caramel', userEvent.setup());
-    const filteredTable = await screen.findByTestId('inventory-table');
-    expect(within(filteredTable).queryAllByTestId(/^inventory-row-\d+/)).toHaveLength(0);
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('Assembled from 0 source records');
-    expect(screen.getByTestId('report-source-versions')).not.toHaveTextContent('v0');
+    const user = userEvent.setup();
+    const captured: Blob[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((object) => {
+      if (object instanceof Blob) captured.push(object);
+      return 'blob:test-inventory';
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    try {
+      await user.click(screen.getByTestId('report-csv'));
+      await waitFor(() => expect(captured).toHaveLength(1));
+      const initialCsv = new TextDecoder().decode(await captured[0].arrayBuffer());
+      expect(initialCsv).not.toContain('"Source version"');
+
+      await chooseOptionByName('Product', 'Caramel', user);
+      const filteredTable = await screen.findByTestId('inventory-table');
+      expect(within(filteredTable).queryAllByTestId(/^inventory-row-\d+/)).toHaveLength(0);
+      expect(screen.queryByTestId('report-source-versions')).toBeNull();
+      await user.click(screen.getByTestId('report-csv'));
+      await waitFor(() => expect(captured).toHaveLength(2));
+      const filteredCsv = new TextDecoder().decode(await captured[1].arrayBuffer());
+      expect(filteredCsv).not.toContain('"Source version"');
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
   }, 60000);
 
   it('omits spurious v0 balance records when a product has custody without a stored balance', async () => {
@@ -557,10 +577,25 @@ describe('InventoryReportPage', () => {
     expect(within(table).getAllByTestId(/^inventory-row-\d+/)).toHaveLength(1);
     expect(within(table).getByTestId('inventory-total-kernelPhysicalQty')).toHaveTextContent('0');
     expect(within(table).getByTestId('inventory-total-withScoutQty')).toHaveTextContent('3');
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent(
-      `Assembled from 1 source record: custody:${CAMPAIGN_ID}:PROD#cheese:PROFILE-devon v2`,
-    );
-    expect(screen.getByTestId('report-source-versions')).not.toHaveTextContent('balance:');
+    expect(screen.queryByTestId('report-source-versions')).toBeNull();
+    expect(screen.getByTestId('report-meta')).toHaveTextContent('Last updated');
+
+    const captured: Blob[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((object) => {
+      if (object instanceof Blob) captured.push(object);
+      return 'blob:test-inventory-custody';
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    try {
+      await userEvent.setup().click(screen.getByTestId('report-csv'));
+      await waitFor(() => expect(captured).toHaveLength(1));
+      const csv = new TextDecoder().decode(await captured[0].arrayBuffer());
+      expect(csv).toContain(`"Source version","custody:${CAMPAIGN_ID}:PROD#cheese:PROFILE-devon=2"`);
+      expect(csv).not.toContain('balance:');
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
   }, 60000);
 });
 

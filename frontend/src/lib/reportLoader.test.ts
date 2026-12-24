@@ -494,7 +494,11 @@ describe('loadReportDataset survives a transient page and stops on a refusal', (
     );
 
     expect(withoutTopLevel.failure).toBe('failed-page');
-    expect(withoutTopLevel.message).toContain('Catalog read rejected');
+    expect(withoutTopLevel.message).toBe('Could not load the report. Please reload and try again.');
+    expect(withoutTopLevel.message).not.toContain('Catalog read rejected');
+    expect(withoutTopLevel.cause).toEqual({
+      errors: [{ message: 'Catalog read rejected', extensions: { code: 'FORBIDDEN' } }],
+    });
 
     const withDifferentWrapper = await failureOf(() =>
       loadReportDataset(
@@ -509,7 +513,12 @@ describe('loadReportDataset survives a transient page and stops on a refusal', (
     );
 
     expect(withDifferentWrapper.failure).toBe('failed-page');
-    expect(withDifferentWrapper.message).toContain('Rate limited upstream');
+    expect(withDifferentWrapper.message).toBe('Could not load the report. Please reload and try again.');
+    expect(withDifferentWrapper.message).not.toContain('Rate limited upstream');
+    expect(withDifferentWrapper.cause).toEqual({
+      message: 'Response not successful',
+      errors: [{ message: 'Rate limited upstream', extensions: { code: 'INTERNAL_ERROR' } }],
+    });
   });
 
   it('honours a retry policy that allows more attempts', async () => {

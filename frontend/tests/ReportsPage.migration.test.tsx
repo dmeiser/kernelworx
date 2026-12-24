@@ -111,7 +111,9 @@ describe('WEB-MIG-02: ReportsPage reads every order page and writes the same fil
   it('says so when a page fails, and offers neither an empty state nor downloads over the failure', async () => {
     const asked: Asked[] = [];
     renderPage(failingClient(asked));
-    expect(await screen.findByRole('alert')).toHaveTextContent('FORBIDDEN');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not load the report. Please reload and try again.');
+    expect(alert).not.toHaveTextContent('FORBIDDEN');
     expect(screen.queryByText('No orders found for this campaign.')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'CSV' })).not.toBeInTheDocument();
   });

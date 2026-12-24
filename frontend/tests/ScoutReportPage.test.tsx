@@ -1222,7 +1222,7 @@ describe('ScoutReportPage', () => {
       'Unit Campaign Pack 3149 Fall Popcorn',
     ]);
     expect(filterLabels(scopes, UC_ONE, PROFILE, null)).toEqual(['Scout Ana Scout', 'this Unit Campaign']);
-    expect(filterLabels(scopes, null, PROFILE, null)).toEqual(['Scout Ana Scout', 'all scopes this account holds']);
+    expect(filterLabels(scopes, null, PROFILE, null)).toEqual(['Scout Ana Scout', 'all Scout campaigns for this Scout']);
     expect(scopeLabelOf('  Pack 3149  ', UC_ONE)).toBe('Unit Campaign Pack 3149');
     expect(scopeLabelOf('   ', UC_ONE)).toBe('this Unit Campaign');
     expect(scopeLabelOf('Pack 3149', null)).toBe('every Scout Campaign this account can report on');
