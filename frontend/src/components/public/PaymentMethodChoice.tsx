@@ -21,9 +21,8 @@ const QrImageBlock: React.FC<QrImageBlockProps> = ({ methodName, qrCodeUrl, onQr
 
   return (
     <Box sx={{ pl: 3 }}>
-      {/* crossOrigin="anonymous" avoids tainted-canvas getImageData failures in qrDecode;
-          referrerPolicy="no-referrer" suppresses Referer as defense-in-depth beyond CloudFront's
-          strict-origin-when-cross-origin, so /o/<profileId>/<token> never leaks to S3 access logs. */}
+      {/* crossOrigin avoids tainted-canvas getImageData failures in qrDecode;
+          referrerPolicy adds defense-in-depth so Referer never exposes /o/<profileId>/<token> to S3 logs. */}
       <Box
         ref={imageRef}
         component="img"
