@@ -11,6 +11,7 @@ import {
   LIST_SCOUT_CAMPAIGN_ORDER_LINES,
   LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
   LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
+  GET_UNIT_CAMPAIGN_SCOPE_NAME,
   MY_SCOUT_CUSTODY,
   MY_SCOUT_CUSTODY_SCOPES,
 } from '../lib/graphql';
@@ -35,7 +36,10 @@ import {
 import { discoverScopes, SCOUT_IDENTITY_PAGE_SIZE, type ScoutScope } from '../lib/scoutScopes';
 import {
   assembleScoutReport,
+  filterLabels,
+  scopeLabelOf,
   scoutAccessLabel,
+  scoutScopeLabelOf,
   type ScoutCreditFact,
   type ScoutCustodyFact,
   type ScoutOrderLineFact,
@@ -51,6 +55,7 @@ import { getErrorMessage } from '../lib/api-utils';
 import { ensureProfileId } from '../lib/ids';
 import { scoutReportPath, scoutSignupsPath } from '../lib/units';
 import type {
+  GqlGetUnitCampaignScopeNameQuery,
   GqlListMyProfilesQuery,
   GqlListMySharesQuery,
   GqlMyScoutCustodyQuery,
@@ -281,6 +286,7 @@ const ScoutReportBody: React.FC<{
 }> = ({ unitCampaignId, profileId, scopes, retryScopes }) => {
   const client = useApolloClient();
   const own = useMemo(() => scopes.filter((scope) => scope.profileId === profileId), [scopes, profileId]);
+  const unitCampaignName = useUnitCampaignName(unitCampaignId);
   const reads = useMemo(() => readsFor(own, unitCampaignId), [own, unitCampaignId]);
   const scopeKey = own.map((scope) => `${scope.campaignId}:${scope.access}:${scope.unitCampaignId ?? ''}`).join(',');
   const walkKey = walkKeyOf(unitCampaignId, profileId, scopeKey);
@@ -315,13 +321,13 @@ const ScoutReportBody: React.FC<{
           joinProductNames(custody, orderLines),
         ),
         {
-          filters: filterLabels(unitCampaignId, profileId),
+          filters: filterLabels(own, unitCampaignId, profileId, unitCampaignName),
           generatedAt,
           sourceVersions: mergeVersionPictures([walk.versions, custodyVersions]),
         },
       );
     },
-    [client, own, profileId, reads, scope, unitCampaignId],
+    [client, own, profileId, reads, scope, unitCampaignId, unitCampaignName],
   );
 
   const screen = useReportScreen<ScoutReportResult>({
@@ -336,7 +342,7 @@ const ScoutReportBody: React.FC<{
   return (
     <ReportScreenView<ScoutReportResult>
       title="Scout report"
-      subtitle={`One Scout: ${profileId} — ${unitCampaignId === null ? 'every Scout Campaign this account can report on' : unitCampaignId}`}
+      subtitle={`One Scout: ${scoutLabelOf(own, profileId)} — ${scopeLabelOf(unitCampaignName, unitCampaignId)}`}
       backTo={backToOf(unitCampaignId)}
       offered={['csv', 'xlsx', 'print']}
       note={report === undefined ? undefined : <ScoutNotes report={report} />}
@@ -655,10 +661,18 @@ function scopeRequests(scopes: readonly ScoutScope[], unitCampaignId: string | n
   return [...requests.values()];
 }
 
-function filterLabels(unitCampaignId: string | null, profileId: string): string[] {
-  return unitCampaignId === null
-    ? [`Scout ${profileId}`, 'all scopes this account holds']
-    : [`Scout ${profileId}`, `Unit Campaign ${unitCampaignId}`];
+function useUnitCampaignName(unitCampaignId: string | null): string | null {
+  const read = useQuery<GqlGetUnitCampaignScopeNameQuery>(GET_UNIT_CAMPAIGN_SCOPE_NAME, {
+    variables: { unitCampaignId },
+    skip: unitCampaignId === null,
+    errorPolicy: 'ignore',
+    fetchPolicy: 'no-cache',
+  });
+  return read.data?.unitCampaignOpportunities?.unitCampaignName ?? null;
+}
+
+function scoutLabelOf(scopes: readonly ScoutScope[], profileId: string): string {
+  return scoutScopeLabelOf(scopes, profileId);
 }
 
 function backToOf(unitCampaignId: string | null): { to: string; label: string } {

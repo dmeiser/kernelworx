@@ -440,10 +440,29 @@ describe('We Owe rules', () => {
     expect(saleStatusLabel('OTHER')).toBe('OTHER');
   });
 
-  it('shows the server’s over-assignment warnings as its own sentences', () => {
+  it('shows the server’s over-assignment warnings without duplicating or leaking raw product IDs', () => {
+    const names = new Map([['PROD#caramel', 'Caramel Corn']]);
     expect(noticesOf([{ productId: 'PROD#caramel', message: '3 more Kernels sold than were allocated' }])).toEqual([
-      'PROD#caramel: 3 more Kernels sold than were allocated',
+      '3 more Kernels sold than were allocated',
     ]);
+    expect(noticesOf([{ productId: 'PRODUCT#1', message: 'Caramel Corn: 6 units are assigned' }])).toEqual([
+      'Caramel Corn: 6 units are assigned',
+    ]);
+    expect(
+      noticesOf([{ productId: 'PROD#caramel', message: 'Caramel Corn: 6 Kernels are assigned' }], names),
+    ).toEqual(['Caramel Corn: 6 Kernels are assigned']);
+    expect(
+      noticesOf([{ productId: 'PROD#caramel', message: 'PROD#caramel: 6 Kernels are assigned' }], names),
+    ).toEqual(['Caramel Corn: 6 Kernels are assigned']);
+    expect(noticesOf([{ productId: 'PROD#caramel', message: 'Over-assigned.' }], names)).toEqual([
+      'Caramel Corn: Over-assigned.',
+    ]);
+    expect(
+      noticesOf([{ productId: 'PROD#caramel', message: 'Caramel: 6 Kernels are assigned' }], names),
+    ).toEqual(['Caramel: 6 Kernels are assigned']);
+    expect(
+      noticesOf([{ productId: 'PROD#caramel', message: 'PROD#caramel: 6 Kernels are assigned' }]),
+    ).toEqual(['6 Kernels are assigned']);
     expect(noticesOf(undefined)).toEqual([]);
     expect(noticesOf([])).toEqual([]);
   });

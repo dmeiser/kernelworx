@@ -990,6 +990,7 @@ export const UNIT_CAMPAIGN_FRAGMENT = gql`
     campaignName
     campaignYear
     catalogId
+    catalogName
     joinCode
     isActive
     version
@@ -1093,6 +1094,14 @@ export const GET_UNIT_CAMPAIGN = gql`
   query GetUnitCampaign($unitCampaignId: ID!) {
     unitCampaign(unitCampaignId: $unitCampaignId) {
       ...UnitCampaignFields
+    }
+  }
+`;
+
+export const GET_UNIT_CAMPAIGN_SCOPE_NAME = gql`
+  query GetUnitCampaignScopeName($unitCampaignId: ID!) {
+    unitCampaignOpportunities(unitCampaignId: $unitCampaignId, includePast: true, page: { limit: 1 }) {
+      unitCampaignName
     }
   }
 `;
@@ -1394,6 +1403,7 @@ export const INVENTORY_MOVEMENT_FRAGMENT = gql`
     fulfillmentId
     reason
     actorAccountId
+    actorDisplayName
     occurredAt
     idempotencyKey
     inventoryVersion

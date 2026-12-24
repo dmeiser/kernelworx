@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, 
 
 from . import unit_common as _uc
 from .show_and_sell_common import (
+    campaign_product_names,
     event_allocation_row,
     require_event_finalization_feasible,
     require_read_version,
@@ -200,6 +201,7 @@ def _assignment_answer(event_row: Mapping[str, Any]) -> Dict[str, Any]:
     unit_campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     product_ids = show_and_sell_models.normalize_product_ids(event_row.get(show_and_sell_models.PRODUCT_IDS_ATTRIBUTE))
     sections = inventory_models.campaign_product_sections(unit_campaign_id, product_ids)
+    product_names = campaign_product_names(unit_campaign_id)
     allocations: List[Dict[str, Any]] = []
     positions: List[Dict[str, Any]] = []
     warnings: List[Dict[str, Any]] = []
@@ -215,6 +217,7 @@ def _assignment_answer(event_row: Mapping[str, Any]) -> Dict[str, Any]:
             product_id=product_id,
             sellable_qty=inventory_models.sellable_kernel_qty(section_balance(section)),
             allocations=section["allocations"],
+            product_name=product_names.get(product_id),
         )
         if warning is not None:
             warnings.append(warning)

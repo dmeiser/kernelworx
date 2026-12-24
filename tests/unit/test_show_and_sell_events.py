@@ -1080,7 +1080,8 @@ def test_evt_q_02_01_a_joined_scout_reads_only_participant_safe_fields(world: Di
     for caller in ("Devon", "Taylor"):
         answer = _ok(_opportunities(caller=caller))
         assert [item["showAndSellId"] for item in answer["items"]] == [event_id]
-        assert set(answer) == {"items", "pageInfo"}
+        assert set(answer) == {"items", "pageInfo", "unitCampaignName"}
+        assert answer["unitCampaignName"] == "Pack 3149 Fall Show & Sell"
         only = answer["items"][0]
         assert set(only) == {
             "showAndSellId",

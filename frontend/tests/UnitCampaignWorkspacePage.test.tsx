@@ -156,7 +156,8 @@ describe('UnitCampaignWorkspacePage', () => {
 
       expect(await screen.findByText('Fall Popcorn')).toBeInTheDocument();
       expect(screen.getByTestId('campaign-status')).toHaveTextContent('Active');
-      expect(screen.getByTestId('catalog-id')).toHaveTextContent('CATALOG#popcorn-2026');
+      expect(screen.getByTestId('catalog-id')).toHaveTextContent('Popcorn 2026');
+      expect(screen.getByTestId('catalog-id')).not.toHaveTextContent('CATALOG#popcorn-2026');
       expect(screen.getByTestId('catalog-immutable-note')).toHaveTextContent('cannot change after creation');
     });
 
@@ -203,7 +204,7 @@ describe('UnitCampaignWorkspacePage', () => {
       await user.type(name, 'Winter Popcorn');
       await user.click(screen.getByTestId('save-campaign'));
 
-      await waitFor(() => expect(screen.getByTestId('catalog-id')).toHaveTextContent('CATALOG#popcorn-2026'));
+      await waitFor(() => expect(screen.getByTestId('catalog-id')).toHaveTextContent('Popcorn 2026'));
       expect(await screen.findByText('Winter Popcorn')).toBeInTheDocument();
     });
 

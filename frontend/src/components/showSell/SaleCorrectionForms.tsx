@@ -287,7 +287,9 @@ const SaleCorrectionPanelForm: React.FC<SaleCorrectionPanelProps> = ({
   };
 
   const applyPayload = (payload: MutationPayload | undefined) => {
-    setNotices(noticesOf(payload?.warnings));
+    const productNames = new Map(sale.lineItems.map((line) => [line.productId, line.productNameSnapshot]));
+    for (const product of products) productNames.set(product.productId, product.productName);
+    setNotices(noticesOf(payload?.warnings, productNames));
     setPriorRevisionNote(priorRevisionNoteOf(payload?.priorRevision));
     setServerError(null);
   };

@@ -332,7 +332,7 @@ const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promis
               data-testid="campaign-year"
             />
           </Stack>
-          <CatalogIsFixedNote catalogId={campaign.catalogId} />
+          <CatalogIsFixedNote catalogLabel={campaign.catalogName || campaign.catalogId} />
           <ErrorNote message={error} />
           <Stack direction="row" spacing={2}>
             <SaveSettingsButton loading={loading} disabled={!draft.canSave} onSave={save} />
@@ -402,9 +402,9 @@ function describeUpdateFailure(mutationError: unknown, fallback: string): string
   return (mutationError as Error).message || fallback;
 }
 
-const CatalogIsFixedNote: React.FC<{ catalogId: string }> = ({ catalogId }) => (
+const CatalogIsFixedNote: React.FC<{ catalogLabel: string }> = ({ catalogLabel }) => (
   <Alert severity="info" data-testid="catalog-immutable-note">
-    Catalog: <strong data-testid="catalog-id">{catalogId}</strong>. This cannot change after creation — to sell from
+    Catalog: <strong data-testid="catalog-id">{catalogLabel}</strong>. This cannot change after creation — to sell from
     another catalog, create another campaign.
   </Alert>
 );

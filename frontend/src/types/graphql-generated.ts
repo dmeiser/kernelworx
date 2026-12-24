@@ -1008,6 +1008,8 @@ export type GqlInventoryMovement = {
   __typename?: 'InventoryMovement';
   /** The account that performed the action. */
   actorAccountId: Scalars['ID']['output'];
+  /** The acting account's display name (or email fallback), read at read time; null when unreadable. */
+  actorDisplayName?: Maybe<Scalars['String']['output']>;
   /** Explanation of an allocation change; allocations stay authoritative; 0 when not applicable. */
   assignedDelta: Scalars['Int']['output'];
   /** Signed change to the separate Council-on-order balance; 0 when not applicable. */
@@ -3597,6 +3599,8 @@ export type GqlShowAndSellOpportunityConnection = {
   items: Array<GqlShowAndSellOpportunity>;
   /** Cursor state for this page. */
   pageInfo: GqlPageInfo;
+  /** The Unit Campaign's display name, so participant pages can label the scope without admin reads. */
+  unitCampaignName: Scalars['String']['output'];
 };
 
 /** One slot a Scout can choose: when it runs, what it is called, how many places it has, and how many are left. `openCapacity` is computed server-side so the browser cannot do its own arithmetic against a capacity it hopes for. */
@@ -3931,6 +3935,8 @@ export type GqlUnitCampaignAdmin = {
   campaignYear: Scalars['Int']['output'];
   /** The existing catalog used by this campaign (immutable after creation). */
   catalogId: Scalars['ID']['output'];
+  /** The catalog's display name, read from the catalog row at read time; null when unreadable. */
+  catalogName?: Maybe<Scalars['String']['output']>;
   /** When the campaign was created. */
   createdAt: Scalars['AWSDateTime']['output'];
   /** The Unit Admin who created the campaign. */
@@ -6005,6 +6011,7 @@ export type GqlUnitCampaignFieldsFragment = {
   campaignName: string;
   campaignYear: number;
   catalogId: string;
+  catalogName?: string | null | undefined;
   joinCode: string;
   isActive: boolean;
   version: number;
@@ -6150,6 +6157,7 @@ export type GqlListUnitCampaignsQuery = {
       campaignName: string;
       campaignYear: number;
       catalogId: string;
+      catalogName?: string | null | undefined;
       joinCode: string;
       isActive: boolean;
       version: number;
@@ -6176,6 +6184,7 @@ export type GqlGetUnitCampaignQuery = {
         campaignName: string;
         campaignYear: number;
         catalogId: string;
+        catalogName?: string | null | undefined;
         joinCode: string;
         isActive: boolean;
         version: number;
@@ -6186,6 +6195,15 @@ export type GqlGetUnitCampaignQuery = {
       }
     | null
     | undefined;
+};
+
+export type GqlGetUnitCampaignScopeNameQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+}>;
+
+export type GqlGetUnitCampaignScopeNameQuery = {
+  __typename?: 'Query';
+  unitCampaignOpportunities: { __typename?: 'ShowAndSellOpportunityConnection'; unitCampaignName: string };
 };
 
 export type GqlGetUnitCampaignCatalogQueryVariables = Exact<{
@@ -6569,6 +6587,7 @@ export type GqlCreateUnitCampaignMutation = {
     campaignName: string;
     campaignYear: number;
     catalogId: string;
+    catalogName?: string | null | undefined;
     joinCode: string;
     isActive: boolean;
     version: number;
@@ -6592,6 +6611,7 @@ export type GqlUpdateUnitCampaignMutation = {
     campaignName: string;
     campaignYear: number;
     catalogId: string;
+    catalogName?: string | null | undefined;
     joinCode: string;
     isActive: boolean;
     version: number;
@@ -6687,6 +6707,7 @@ export type GqlInventoryMovementFieldsFragment = {
   fulfillmentId?: string | null | undefined;
   reason?: string | null | undefined;
   actorAccountId: string;
+  actorDisplayName?: string | null | undefined;
   occurredAt: string;
   idempotencyKey: string;
   inventoryVersion?: number | null | undefined;
@@ -6805,6 +6826,7 @@ export type GqlGetInventoryMovementsQuery = {
       fulfillmentId?: string | null | undefined;
       reason?: string | null | undefined;
       actorAccountId: string;
+      actorDisplayName?: string | null | undefined;
       occurredAt: string;
       idempotencyKey: string;
       inventoryVersion?: number | null | undefined;

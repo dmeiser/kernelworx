@@ -8,12 +8,15 @@ import {
   FINALIZE_SHOW_AND_SELL,
   GET_SHOW_AND_SELL_FINALIZATION,
   GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
+  GET_UNIT_CAMPAIGN_CATALOG,
   LIST_SHOW_AND_SELL_FINALIZATIONS,
+  LIST_UNIT_CAMPAIGN_ROSTER,
   REOPEN_SHOW_AND_SELL,
   UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT,
 } from '../src/lib/graphql';
 import { FinalizationPanel } from '../src/components/showSell/FinalizationPanel';
 import { SHOW_AND_SELL_PAGE_SIZE } from '../src/lib/showSell';
+import { UNIT_PAGE_SIZE } from '../src/lib/units';
 import { clearField, focusByTab, scrollContainerOf, typeInto, withViewport } from './helpers/unitUi';
 import type {
   GqlFinalizationBaseAllocationFieldsFragment,
@@ -317,10 +320,101 @@ function reopenMock(reason: string, suspended: GqlShowAndSellFinalizationFieldsF
   };
 }
 
+function displayNameMocks() {
+  return [
+    {
+      request: { query: GET_UNIT_CAMPAIGN_CATALOG, variables: { unitCampaignId: UC } },
+      result: {
+        data: {
+          unitCampaignCatalog: {
+            __typename: 'UnitCampaignCatalog',
+            catalogId: 'CATALOG#fall',
+            catalogName: 'Fall Catalog',
+            products: [
+              {
+                __typename: 'CatalogProduct',
+                productId: CARAMEL,
+                productName: 'Caramel Corn',
+                description: null,
+                price: 6,
+                sortOrder: 1,
+              },
+            ],
+          },
+        },
+      },
+    },
+    {
+      request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE } } },
+      result: {
+        data: {
+          unitCampaignRoster: {
+            __typename: 'UnitCampaignMembershipConnection',
+            items: [
+              {
+                __typename: 'UnitCampaignMembership',
+                unitCampaignId: UC,
+                unitId: UNIT,
+                campaignId: 'CAMPAIGN#avery',
+                profileId: AVERY,
+                scoutName: 'Avery Scout',
+                campaignName: 'Avery Fall',
+                scoutCampaignCatalogId: 'CATALOG#fall',
+                status: 'ACTIVE',
+                joinedByAccountId: 'ACCOUNT#avery',
+                joinedAt: '2026-01-10T15:00:00Z',
+                removedByAccountId: null,
+                removedAt: null,
+                version: 1,
+                guardVersion: 1,
+              },
+              {
+                __typename: 'UnitCampaignMembership',
+                unitCampaignId: UC,
+                unitId: UNIT,
+                campaignId: 'CAMPAIGN#bridge',
+                profileId: BRIDGE,
+                scoutName: 'Bridge Scout',
+                campaignName: 'Bridge Fall',
+                scoutCampaignCatalogId: 'CATALOG#fall',
+                status: 'ACTIVE',
+                joinedByAccountId: 'ACCOUNT#bridge',
+                joinedAt: '2026-01-10T15:00:00Z',
+                removedByAccountId: null,
+                removedAt: null,
+                version: 1,
+                guardVersion: 1,
+              },
+              {
+                __typename: 'UnitCampaignMembership',
+                unitCampaignId: UC,
+                unitId: UNIT,
+                campaignId: 'CAMPAIGN#chen',
+                profileId: CHEN,
+                scoutName: 'Chen Scout',
+                campaignName: 'Chen Fall',
+                scoutCampaignCatalogId: 'CATALOG#fall',
+                status: 'ACTIVE',
+                joinedByAccountId: 'ACCOUNT#chen',
+                joinedAt: '2026-01-10T15:00:00Z',
+                removedByAccountId: null,
+                removedAt: null,
+                version: 1,
+                guardVersion: 1,
+              },
+            ],
+            pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+          },
+        },
+      },
+    },
+  ];
+}
+
 function renderPanel(mocks: unknown[], event: GqlShowAndSellAdminFieldsFragment = eventOf()) {
   const onChanged = vi.fn(async () => undefined);
   render(
-    <MockedProvider mocks={mocks as never[]}>
+    <MockedProvider mocks={[...displayNameMocks(), ...mocks] as never[]}>
       <FinalizationPanel event={event} timezone={ZONE} onChanged={onChanged} />
     </MockedProvider>,
   );
@@ -354,6 +448,11 @@ describe('the pending picture', () => {
     );
     expect(screen.getByTestId('finalize-event')).toBeDisabled();
     expect(screen.getByTestId('finalization-state-chip').textContent).toBe('Pending');
+    await waitFor(() => expect(screen.getByTestId(`rounding-scout-${AVERY}`)).toHaveTextContent('Avery Scout'));
+    expect(screen.getByTestId(`rounding-scout-${AVERY}`)).not.toHaveTextContent(AVERY);
+    expect(screen.getByTestId(`rounding-cents-${AVERY}`).getAttribute('aria-label')).toBe(
+      'Rounding cents for Scout Avery Scout',
+    );
   });
 
   it('counts one Scout in the singular, because a one-Scout event is a real event', async () => {
@@ -425,7 +524,8 @@ describe('the leftover cent, at $100.00 across three Scouts', () => {
     await typeInto(`rounding-cents-${BRIDGE}`, '0.5', user);
     await user.click(screen.getByTestId('save-rounding-draft'));
 
-    expect(await screen.findByText(/whole number/)).toBeTruthy();
+    const roundingNote = await screen.findByText(/Rounding cents for Scout Bridge Scout.*whole number/);
+    expect(roundingNote.textContent).not.toContain(BRIDGE);
     expect(sent.rounding).toHaveLength(0);
   });
 });
@@ -443,17 +543,22 @@ describe('the answer that approval carries', () => {
     await screen.findByTestId('return-card');
 
     expect(screen.getByTestId(`return-expected-${CARAMEL}`).textContent).toBe('4');
+    await waitFor(() => expect(screen.getByTestId(`return-product-${CARAMEL}`)).toHaveTextContent('Caramel Corn'));
+    expect(screen.getByTestId(`return-product-${CARAMEL}`)).not.toHaveTextContent(CARAMEL);
     expect(screen.getByTestId(`return-actual-${CARAMEL}`)).toHaveAttribute(
       'aria-label',
-      `Units actually returned for ${CARAMEL}`,
+      'Units actually returned for Caramel Corn',
+    );
+    expect(screen.getByTestId(`return-reason-${CARAMEL}`)).toHaveAttribute(
+      'aria-label',
+      'Why the returned count differs for Caramel Corn',
     );
     await user.click(screen.getByTestId('finalize-event'));
 
-    expect(
-      await screen.findByText(
-        `Units returned for ${CARAMEL} is missing. Enter the number actually handed back, including zero.`,
-      ),
-    ).toBeTruthy();
+    const missingNote = await screen.findByText(
+      'Units returned for Caramel Corn is missing. Enter the number actually handed back, including zero.',
+    );
+    expect(missingNote.textContent).not.toContain(CARAMEL);
     expect(sent.finalize).toHaveLength(0);
   });
 
@@ -479,7 +584,7 @@ describe('the answer that approval carries', () => {
     await user.click(screen.getByTestId('finalize-event'));
     expect(
       await screen.findByText(
-        `Units returned for ${CARAMEL} differs from the expected 4. Say why so the stock-only adjustment is explained.`,
+        'Units returned for Caramel Corn differs from the expected 4. Say why so the stock-only adjustment is explained.',
       ),
     ).toBeTruthy();
 

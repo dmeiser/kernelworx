@@ -20,7 +20,9 @@ import {
   FINALIZE_SHOW_AND_SELL,
   GET_SHOW_AND_SELL_FINALIZATION,
   GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
+  GET_UNIT_CAMPAIGN_CATALOG,
   LIST_SHOW_AND_SELL_FINALIZATIONS,
+  LIST_UNIT_CAMPAIGN_ROSTER,
   REOPEN_SHOW_AND_SELL,
   UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT,
 } from '../../lib/graphql';
@@ -36,8 +38,9 @@ import {
   type CashDraft,
   type ReturnDraft,
 } from '../../lib/finalization';
+import { productLabel, scoutLabel } from '../../lib/inventory';
 import { SHOW_AND_SELL_PAGE_SIZE, formatInstant, splitMethodLabel } from '../../lib/showSell';
-import { createWriteIntent, isOversizedWriteError, isStaleVersionError, refreshQuery } from '../../lib/units';
+import { UNIT_PAGE_SIZE, createWriteIntent, isOversizedWriteError, isStaleVersionError, refreshQuery } from '../../lib/units';
 import { ConnectionRestNotice } from '../ConnectionRestNotice';
 import { ErrorAlert, ErrorNote } from '../ErrorAlert';
 import { LoadingState } from '../LoadingState';
@@ -48,14 +51,17 @@ import type {
   GqlFinalizeShowAndSellMutation,
   GqlFinalizeShowAndSellMutationVariables,
   GqlGetShowAndSellFinalizationPreviewQuery,
+  GqlGetUnitCampaignCatalogQuery,
   GqlUpdateShowAndSellRoundingDraftMutation,
   GqlListShowAndSellFinalizationsQuery,
+  GqlListUnitCampaignRosterQuery,
   GqlReopenShowAndSellMutation,
   GqlReopenShowAndSellMutationVariables,
   GqlShowAndSellAdminFieldsFragment,
   GqlShowAndSellFinalizationFieldsFragment,
   GqlShowAndSellFinalizationSummaryFieldsFragment,
   GqlShowAndSellStatus,
+  GqlUnitCampaignMembershipFieldsFragment,
 } from '../../types/graphql-generated';
 
 type Event = GqlShowAndSellAdminFieldsFragment;
@@ -244,12 +250,39 @@ const ApprovalForm: React.FC<{
     setPicture(preview);
   }, [preview]);
   const intent = React.useRef(createWriteIntent());
+  const catalog = useQuery<GqlGetUnitCampaignCatalogQuery>(GET_UNIT_CAMPAIGN_CATALOG, {
+    variables: { unitCampaignId: event.unitCampaignId },
+  });
+  const rosterVariables = { unitCampaignId: event.unitCampaignId, page: { limit: UNIT_PAGE_SIZE } };
+  const roster = useQuery<GqlListUnitCampaignRosterQuery>(LIST_UNIT_CAMPAIGN_ROSTER, {
+    variables: rosterVariables,
+  });
+  const completeRoster = useCompleteConnection<GqlUnitCampaignMembershipFieldsFragment>(
+    roster.data?.unitCampaignRoster,
+    {
+      query: LIST_UNIT_CAMPAIGN_ROSTER,
+      field: 'unitCampaignRoster',
+      limit: UNIT_PAGE_SIZE,
+      variables: { unitCampaignId: event.unitCampaignId },
+    },
+  );
+  const productNames = React.useMemo(() => {
+    const products = catalog.data?.unitCampaignCatalog?.products ?? [];
+    return new Map(products.map((product) => [product.productId, product.productName]));
+  }, [catalog.data]);
+  const scoutNames = React.useMemo(() => {
+    const names = new Map<string, string>();
+    for (const member of completeRoster.items) {
+      if (member.scoutName) names.set(member.profileId, member.scoutName);
+    }
+    return names;
+  }, [completeRoster.items]);
   const [saveRounding, { loading: roundingSaving }] = useMutation(UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT);
   const [finalize, { loading: approving }] = useMutation<
     GqlFinalizeShowAndSellMutation,
     GqlFinalizeShowAndSellMutationVariables
   >(FINALIZE_SHOW_AND_SELL);
-  const plans = useApprovalPlans(picture, returnDrafts, roundingDrafts, cash);
+  const plans = useApprovalPlans(picture, returnDrafts, roundingDrafts, cash, productNames, scoutNames);
   const expectedVersion = picture.eventVersion;
   const pictureIsStale = picture.eventVersion < event.version;
 
@@ -343,6 +376,7 @@ const ApprovalForm: React.FC<{
       <MovedPictureNotice version={pictureMoved} />
       <RoundingTable
         shares={picture.baseAllocations}
+        scoutNames={scoutNames}
         unassignedCents={picture.unassignedCents}
         drafts={roundingDrafts}
         remainingCents={plans.rounding.remainingCents}
@@ -352,6 +386,7 @@ const ApprovalForm: React.FC<{
       />
       <ReturnTable
         lines={picture.returnLines}
+        productNames={productNames}
         drafts={returnDrafts}
         onDraft={(productId, draft) => setReturnDrafts((current) => new Map(current).set(productId, draft))}
       />
@@ -377,9 +412,11 @@ function useApprovalPlans(
   returnDrafts: Map<string, ReturnDraft>,
   roundingDrafts: Map<string, string>,
   cash: CashDraft,
+  productNames: ReadonlyMap<string, string>,
+  scoutNames: ReadonlyMap<string, string>,
 ) {
-  const returns = returnPlan(preview.returnLines, returnDrafts);
-  const rounding = roundingPlan(preview.baseAllocations, preview.unassignedCents, roundingDrafts);
+  const returns = returnPlan(preview.returnLines, returnDrafts, productNames);
+  const rounding = roundingPlan(preview.baseAllocations, preview.unassignedCents, roundingDrafts, scoutNames);
   const answer = cashPlan(preview.cashPreview.calculatedExpectedCents, cash);
   return {
     returns,
@@ -594,13 +631,14 @@ const ApproveButton: React.FC<{ approving: boolean; blocked: boolean; onApprove:
 
 const RoundingTable: React.FC<{
   shares: readonly Share[];
+  scoutNames: ReadonlyMap<string, string>;
   unassignedCents: number;
   drafts: ReadonlyMap<string, string>;
   remainingCents: number;
   saving: boolean;
   onDraft: (profileId: string, value: string) => void;
   onSave: () => void;
-}> = ({ shares, unassignedCents, drafts, remainingCents, saving, onDraft, onSave }) => {
+}> = ({ shares, scoutNames, unassignedCents, drafts, remainingCents, saving, onDraft, onSave }) => {
   const [help, setHelp] = useState(false);
   return (
     <Card variant="outlined" data-testid="rounding-card">
@@ -634,6 +672,7 @@ const RoundingTable: React.FC<{
                 <RoundingRow
                   key={share.profileId}
                   share={share}
+                  scoutName={scoutLabel({ profileId: share.profileId, scoutName: scoutNames.get(share.profileId) })}
                   value={drafts.get(share.profileId) ?? String(share.roundingCreditCents)}
                   saving={saving}
                   onDraft={onDraft}
@@ -666,12 +705,13 @@ const RoundingHelp: React.FC = () => (
 
 const RoundingRow: React.FC<{
   share: Share;
+  scoutName: string;
   value: string;
   saving: boolean;
   onDraft: (profileId: string, value: string) => void;
-}> = ({ share, value, saving, onDraft }) => (
+}> = ({ share, scoutName, value, saving, onDraft }) => (
   <TableRow data-testid={`rounding-row-${share.profileId}`}>
-    <TableCell data-testid={`rounding-scout-${share.profileId}`}>{share.profileId}</TableCell>
+    <TableCell data-testid={`rounding-scout-${share.profileId}`}>{scoutName}</TableCell>
     <TableCell data-testid={`rounding-minutes-${share.profileId}`}>{share.actualMinutes}</TableCell>
     <TableCell data-testid={`rounding-base-${share.profileId}`}>{centsLabel(share.baseAmountCents)}</TableCell>
     <TableCell>
@@ -683,7 +723,7 @@ const RoundingRow: React.FC<{
         disabled={saving}
         inputProps={{
           'data-testid': `rounding-cents-${share.profileId}`,
-          'aria-label': `Rounding cents for Scout ${share.profileId}`,
+          'aria-label': `Rounding cents for Scout ${scoutName}`,
         }}
         sx={{ width: 90 }}
       />
@@ -694,9 +734,10 @@ const RoundingRow: React.FC<{
 
 const ReturnTable: React.FC<{
   lines: Preview['returnLines'];
+  productNames: ReadonlyMap<string, string>;
   drafts: ReadonlyMap<string, ReturnDraft>;
   onDraft: (productId: string, draft: ReturnDraft) => void;
-}> = ({ lines, drafts, onDraft }) => {
+}> = ({ lines, productNames, drafts, onDraft }) => {
   if (lines.length === 0) {
     return (
       <Alert severity="info" data-testid="return-nothing-note">
@@ -727,7 +768,8 @@ const ReturnTable: React.FC<{
                 <ReturnRow
                   key={line.productId}
                   line={line}
-                  draft={drafts.get(line.productId) ?? emptyReturnOf(line)}
+                  productName={productLabel(productNames, line.productId)}
+                  draft={drafts.get(line.productId) ?? emptyReturnOf(line, productNames.get(line.productId))}
                   onDraft={onDraft}
                 />
               ))}
@@ -741,11 +783,12 @@ const ReturnTable: React.FC<{
 
 const ReturnRow: React.FC<{
   line: Preview['returnLines'][number];
+  productName: string;
   draft: ReturnDraft;
   onDraft: (productId: string, draft: ReturnDraft) => void;
-}> = ({ line, draft, onDraft }) => (
+}> = ({ line, productName, draft, onDraft }) => (
   <TableRow data-testid={`return-row-${line.productId}`}>
-    <TableCell data-testid={`return-product-${line.productId}`}>{line.productId}</TableCell>
+    <TableCell data-testid={`return-product-${line.productId}`}>{productName}</TableCell>
     <TableCell>{line.allocatedQty}</TableCell>
     <TableCell>{line.soldQty}</TableCell>
     <TableCell data-testid={`return-expected-${line.productId}`}>{line.expectedQty}</TableCell>
@@ -757,7 +800,7 @@ const ReturnRow: React.FC<{
         onChange={(input) => onDraft(line.productId, { ...draft, actual: input.target.value })}
         inputProps={{
           'data-testid': `return-actual-${line.productId}`,
-          'aria-label': `Units actually returned for ${line.productId}`,
+          'aria-label': `Units actually returned for ${productName}`,
         }}
         sx={{ width: 90 }}
       />
@@ -769,7 +812,7 @@ const ReturnRow: React.FC<{
         onChange={(input) => onDraft(line.productId, { ...draft, reason: input.target.value })}
         inputProps={{
           'data-testid': `return-reason-${line.productId}`,
-          'aria-label': `Why the returned count differs for ${line.productId}`,
+          'aria-label': `Why the returned count differs for ${productName}`,
         }}
         sx={{ width: 220 }}
       />

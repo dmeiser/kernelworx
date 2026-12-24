@@ -15,7 +15,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { GET_INVENTORY_MOVEMENTS } from '../lib/graphql';
+import { GET_INVENTORY_MOVEMENTS, LIST_UNIT_CAMPAIGN_ROSTER } from '../lib/graphql';
 import { formatMoment } from '../lib/api-utils';
 import {
   INVENTORY_PAGE_SIZE,
@@ -28,7 +28,9 @@ import {
   productLabel,
 } from '../lib/inventory';
 import { claimNextCursor } from '../lib/paginationCursor';
-import { refreshQuery } from '../lib/units';
+import { UNIT_PAGE_SIZE, refreshQuery } from '../lib/units';
+import { ConnectionRestNotice } from './ConnectionRestNotice';
+import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { ErrorNote } from './ErrorAlert';
 import { LoadingState } from './LoadingState';
 import { QueryGate } from './QueryGate';
@@ -36,9 +38,12 @@ import type {
   GqlGetInventoryMovementsQuery,
   GqlInventoryMovementFieldsFragment,
   GqlInventoryMovementType,
+  GqlListUnitCampaignRosterQuery,
+  GqlUnitCampaignMembershipFieldsFragment,
 } from '../types/graphql-generated';
 
 type CatalogProduct = { productId: string; productName: string };
+type ScoutOption = { profileId: string; label: string };
 
 interface MovementFilters {
   productId: string;
@@ -227,9 +232,22 @@ export const InventoryMovementHistory: React.FC<{
 
   const variables = useMemo(() => filterVariables(unitCampaignId, applied), [unitCampaignId, applied]);
   const movements = useQuery<GqlGetInventoryMovementsQuery>(GET_INVENTORY_MOVEMENTS, { variables });
+  const roster = useQuery<GqlListUnitCampaignRosterQuery>(LIST_UNIT_CAMPAIGN_ROSTER, {
+    variables: { unitCampaignId, page: { limit: UNIT_PAGE_SIZE } },
+  });
+  const completeRoster = useCompleteConnection<GqlUnitCampaignMembershipFieldsFragment>(
+    roster.data?.unitCampaignRoster,
+    {
+      query: LIST_UNIT_CAMPAIGN_ROSTER,
+      field: 'unitCampaignRoster',
+      limit: UNIT_PAGE_SIZE,
+      variables: { unitCampaignId },
+    },
+  );
   const { rows, more, loadMore, reset } = useMovementPages(movements.data?.inventoryMovements, variables);
   useTrailRefresh(movements, refreshToken, reset);
   const names = new Map(products.map((product) => [product.productId, product.productName]));
+  const { scoutNames, scouts } = rosterLabelsOf(completeRoster.items);
 
   const apply = () => {
     const range = parseDateRange(draft.from, draft.to);
@@ -247,7 +265,21 @@ export const InventoryMovementHistory: React.FC<{
         <Typography variant="h6" gutterBottom>
           Movement history
         </Typography>
-        <FilterRow draft={draft} products={products} error={filterError} onChange={setDraft} onApply={apply} />
+        <FilterRow
+          draft={draft}
+          products={products}
+          scouts={scouts}
+          scoutsLoading={roster.loading || completeRoster.loadingRest}
+          error={filterError}
+          onChange={setDraft}
+          onApply={apply}
+        />
+        <RosterNotices
+          error={roster.error}
+          loadingRest={completeRoster.loadingRest}
+          failedRest={completeRoster.failedRest}
+          onRetry={completeRoster.retry}
+        />
         <QueryGate
           query={movements}
           loading={<LoadingState minHeight="200px" />}
@@ -255,7 +287,7 @@ export const InventoryMovementHistory: React.FC<{
             <ErrorNote message={describeInventoryFailure(movements.error, 'Could not load the movement history.')} />
           }
         >
-          <MovementTable rows={rows} names={names} hasMore={more.hasMore} />
+          <MovementTable rows={rows} names={names} scoutNames={scoutNames} hasMore={more.hasMore} />
           <LoadMoreFooter
             hasMore={more.hasMore}
             loading={more.loading}
@@ -267,6 +299,43 @@ export const InventoryMovementHistory: React.FC<{
     </Card>
   );
 };
+
+function rosterLabelsOf(items: readonly GqlUnitCampaignMembershipFieldsFragment[]): {
+  scoutNames: Map<string, string>;
+  scouts: ScoutOption[];
+} {
+  const scoutNames = new Map<string, string>();
+  for (const member of items) {
+    if (member.scoutName) scoutNames.set(member.profileId, member.scoutName);
+  }
+  const scouts = [...new Map(
+    items.map((member) => [
+      member.profileId,
+      { profileId: member.profileId, label: member.scoutName || 'Unknown Scout' },
+    ]),
+  ).values()].sort((a, b) => a.label.localeCompare(b.label));
+  return { scoutNames, scouts };
+}
+
+const RosterNotices: React.FC<{
+  error: unknown;
+  loadingRest: boolean;
+  failedRest: boolean;
+  onRetry: () => void;
+}> = ({ error, loadingRest, failedRest, onRetry }) => (
+  <>
+    <ErrorNote
+      message={error ? describeInventoryFailure(error, 'Could not load the Scout list.') : null}
+      data-testid="movement-roster-error"
+    />
+    <ConnectionRestNotice loading={loadingRest} failed={failedRest} />
+    {failedRest ? (
+      <Button size="small" onClick={onRetry} data-testid="movement-roster-retry">
+        Retry loading Scouts
+      </Button>
+    ) : null}
+  </>
+);
 
 function useTrailRefresh(movements: { refetch: () => Promise<unknown> }, refreshToken: number, reset: () => void): void {
   const seen = useRef(0);
@@ -297,10 +366,12 @@ const LoadMoreFooter: React.FC<{
 const FilterRow: React.FC<{
   draft: MovementFilters;
   products: readonly CatalogProduct[];
+  scouts: readonly ScoutOption[];
+  scoutsLoading: boolean;
   error: string | null;
   onChange: (filters: MovementFilters) => void;
   onApply: () => void;
-}> = ({ draft, products, error, onChange, onApply }) => (
+}> = ({ draft, products, scouts, scoutsLoading, error, onChange, onApply }) => (
   <Box sx={{ mb: 2 }}>
     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ mb: 1 }} alignItems="flex-end">
       <TextField
@@ -334,13 +405,22 @@ const FilterRow: React.FC<{
         ))}
       </TextField>
       <TextField
+        select
         label="Scout"
         value={draft.profileId}
         onChange={(event) => onChange({ ...draft, profileId: event.target.value })}
         size="small"
-        helperText="Profile id, for one Scout's custody and sales."
+        disabled={scoutsLoading}
+        helperText={scoutsLoading ? 'Loading Scouts…' : undefined}
         data-testid="movement-filter-scout"
-      />
+      >
+        <MenuItem value="">Every Scout</MenuItem>
+        {scouts.map((scout) => (
+          <MenuItem key={scout.profileId} value={scout.profileId}>
+            {scout.label}
+          </MenuItem>
+        ))}
+      </TextField>
       <TextField
         label="From"
         value={draft.from}
@@ -368,8 +448,9 @@ const FilterRow: React.FC<{
 const MovementTable: React.FC<{
   rows: GqlInventoryMovementFieldsFragment[];
   names: ReadonlyMap<string, string>;
+  scoutNames: ReadonlyMap<string, string>;
   hasMore: boolean;
-}> = ({ rows, names, hasMore }) => (
+}> = ({ rows, names, scoutNames, hasMore }) => (
   <Box sx={{ overflowX: 'auto' }}>
     <Table size="small">
       <TableHead>
@@ -385,7 +466,7 @@ const MovementTable: React.FC<{
       </TableHead>
       <TableBody>
         {rows.map((movement) => (
-          <MovementRow key={movement.movementId} movement={movement} names={names} />
+          <MovementRow key={movement.movementId} movement={movement} names={names} scoutNames={scoutNames} />
         ))}
         {rows.length === 0 ? <NoMovementsRow /> : null}
       </TableBody>
@@ -396,10 +477,11 @@ const MovementTable: React.FC<{
   </Box>
 );
 
-const MovementRow: React.FC<{ movement: GqlInventoryMovementFieldsFragment; names: ReadonlyMap<string, string> }> = ({
-  movement,
-  names,
-}) => (
+const MovementRow: React.FC<{
+  movement: GqlInventoryMovementFieldsFragment;
+  names: ReadonlyMap<string, string>;
+  scoutNames: ReadonlyMap<string, string>;
+}> = ({ movement, names, scoutNames }) => (
   <TableRow data-testid={`movement-row-${movement.movementId}`}>
     <TableCell data-testid={`movement-when-${movement.movementId}`}>{formatMoment(movement.occurredAt)}</TableCell>
     <TableCell>{productLabel(names, movement.productId)}</TableCell>
@@ -408,8 +490,12 @@ const MovementRow: React.FC<{ movement: GqlInventoryMovementFieldsFragment; name
     </TableCell>
     <TableCell data-testid={`movement-delta-${movement.movementId}`}>{movementDeltas(movement)}</TableCell>
     <TableCell data-testid={`movement-reason-${movement.movementId}`}>{movement.reason ?? '—'}</TableCell>
-    <TableCell>{movement.profileId ?? '—'}</TableCell>
-    <TableCell data-testid={`movement-actor-${movement.movementId}`}>{movement.actorAccountId}</TableCell>
+    <TableCell>
+      {movement.profileId ? scoutNames.get(movement.profileId) || 'Unknown Scout' : '—'}
+    </TableCell>
+    <TableCell data-testid={`movement-actor-${movement.movementId}`}>
+      {movement.actorDisplayName || 'Unknown account'}
+    </TableCell>
   </TableRow>
 );
 

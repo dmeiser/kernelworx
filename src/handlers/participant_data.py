@@ -141,6 +141,7 @@ def _unit_campaign_opportunities(event: Dict[str, Any], caller_id: str) -> Dict[
         _opportunity_answer(event_row, timezone_name=timezone_name, signups=signups)
         for event_row, signups in page["items"]
     ]
+    page["unitCampaignName"] = str(campaign["campaignName"])
     return page
 
 

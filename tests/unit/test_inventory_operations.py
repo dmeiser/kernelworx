@@ -737,6 +737,34 @@ def test_inv_q_02_01_history_comes_back_newest_first_with_the_audit_fields(
     assert issue["idempotencyKey"] == "seed-issue-1"
 
 
+def test_movements_resolve_actor_display_name_with_email_and_none_fallbacks(
+    world: Dict[str, Any], inventory_table: Any
+) -> None:
+    from src.utils.dynamodb import tables
+    from src.utils.ids import ensure_account_id
+
+    accounts_table = tables.accounts
+    _seed_movements(inventory_table)
+    avery_key = str(ensure_account_id(account_id("Avery")))
+    accounts_table.put_item(Item={"accountId": avery_key, "givenName": "Avery", "familyName": "Kernel"})
+    items = _ok(_movements())["items"]
+    assert items[0]["actorDisplayName"] == "Avery Kernel"
+
+    accounts_table.put_item(Item={"accountId": avery_key, "email": "avery@example.com"})
+    items = _ok(_movements())["items"]
+    assert items[0]["actorDisplayName"] == "avery@example.com"
+
+    accounts_table.put_item(Item={"accountId": avery_key})
+    items = _ok(_movements())["items"]
+    assert items[0]["actorDisplayName"] is None
+
+    accounts_table.delete_item(Key={"accountId": avery_key})
+    items = _ok(_movements())["items"]
+    assert items[0]["actorDisplayName"] is None
+
+    assert _ok(_movements(productId="PROD#nonexistent"))["items"] == []
+
+
 def test_inv_q_02_02_every_filter_selects_its_own_slice(world: Dict[str, Any], inventory_table: Any) -> None:
     _seed_movements(inventory_table)
 

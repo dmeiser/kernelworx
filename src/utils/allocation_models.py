@@ -321,11 +321,13 @@ def sequential_warning(
     product_id: str,
     sellable_qty: int,
     allocations: Iterable[Mapping[str, Any]],
+    product_name: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     assigned = assigned_open_qty(allocations)
     if assigned <= sellable_qty:
         return None
     overage = assigned - sellable_qty
+    label = (product_name or "").strip() or product_id
     return {
         "code": SEQUENTIAL_OVER_ASSIGNMENT,
         "productId": product_id,
@@ -333,7 +335,7 @@ def sequential_warning(
         "assignedQty": assigned,
         "overageQty": overage,
         "message": (
-            f"{product_id}: {assigned} units are assigned to Show & Sells of this campaign, but only "
+            f"{label}: {assigned} units are assigned to Show & Sells of this campaign, but only "
             f"{sellable_qty} are sellable right now — {overage} more are assigned than the campaign holds."
         ),
     }
