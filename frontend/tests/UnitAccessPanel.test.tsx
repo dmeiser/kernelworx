@@ -280,6 +280,53 @@ describe('UnitAccessPanel', () => {
     await waitFor(() => expect(screen.getByTestId('invite-code-value')).toHaveTextContent('TESTCODE222222222'));
   });
 
+  it('ARCH-4: revoking an invite does not evict a pending createInvite replay key', async () => {
+    const existing = inviteFixture({ inviteCode: 'TESTCODE999999999' });
+    const created = inviteFixture({ inviteCode: 'TESTCODE111111111' });
+    const mocks = [
+      adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
+      invitesQuery([existing]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        error: new Error('network dropped'),
+      },
+      invitesQuery([existing]),
+      {
+        request: {
+          query: REVOKE_UNIT_INVITE,
+          variables: {
+            input: { unitId: UNIT_ID, inviteCode: existing.inviteCode, idempotency: { idempotencyKey: 'test-idem-2' } },
+          },
+        },
+        result: { data: { revokeUnitInvite: true } },
+      },
+      invitesQuery([]),
+      {
+        request: {
+          query: CREATE_UNIT_INVITE,
+          variables: { input: { unitId: UNIT_ID, idempotency: { idempotencyKey: 'test-idem-1' } } },
+        },
+        result: { data: { createUnitInvite: created } },
+      },
+      invitesQuery([created]),
+    ];
+    renderPanel(mocks);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId('create-invite'));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId(`revoke-invite-${existing.inviteCode}`));
+    await user.click(await screen.findByRole('button', { name: 'Revoke invite' }));
+    expect(await screen.findByText('No invites are waiting.')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('create-invite'));
+    expect(await screen.findByTestId('invite-code-value')).toHaveTextContent('TESTCODE111111111');
+  });
+
   it('names a stale Unit version as a reload, not a retry', async () => {
     const grants = [grantFixture({ accountId: 'ACCOUNT#avery', name: 'Avery Admin' }), grantFixture()];
     const onUnitChanged = renderPanel([

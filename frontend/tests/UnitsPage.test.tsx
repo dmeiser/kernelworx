@@ -317,6 +317,52 @@ describe('UnitsPage', () => {
     expect(await screen.findByTestId('redeem-success')).toHaveTextContent('Invite redeemed');
   });
 
+  it('ARCH-4: trying another invite code does not evict a pending replay key, and success clears it', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      listMock(emptyUnitsResult),
+      {
+        request: { query: REDEEM_UNIT_INVITE, variables: redeemInput('ABCD1234EFGH5678', 1) },
+        error: new Error('network dropped'),
+      },
+      {
+        request: { query: REDEEM_UNIT_INVITE, variables: redeemInput('WXYZ9876ABCD5432', 2) },
+        error: new GraphQLError('Invite not found', { extensions: { errorCode: 'NOT_FOUND' } }),
+      },
+      {
+        request: { query: REDEEM_UNIT_INVITE, variables: redeemInput('ABCD1234EFGH5678', 1) },
+        result: REDEEMED,
+      },
+      listMock(unitsResult),
+      {
+        request: { query: REDEEM_UNIT_INVITE, variables: redeemInput('ABCD1234EFGH5678', 3) },
+        result: REDEEMED,
+      },
+      listMock(unitsResult),
+    ]);
+
+    const field = await screen.findByTestId('invite-code');
+    const input = (field.tagName === 'INPUT' ? field : field.querySelector('input')) as HTMLElement;
+
+    await user.type(input, 'ABCD1234EFGH5678');
+    await user.click(screen.getByTestId('redeem-invite'));
+    expect(await screen.findByText('network dropped')).toBeInTheDocument();
+
+    await user.clear(input);
+    await user.type(input, 'WXYZ9876ABCD5432');
+    await user.click(screen.getByTestId('redeem-invite'));
+    expect(await screen.findByText('Invite not found')).toBeInTheDocument();
+
+    await user.clear(input);
+    await user.type(input, 'ABCD1234EFGH5678');
+    await user.click(screen.getByTestId('redeem-invite'));
+    expect(await screen.findByTestId('redeem-success')).toHaveTextContent('Invite redeemed');
+
+    await user.type(input, 'ABCD1234EFGH5678');
+    await user.click(screen.getByTestId('redeem-invite'));
+    await waitFor(() => expect(screen.getByTestId('redeem-success')).toHaveTextContent('Invite redeemed'));
+  });
+
   it('asks for a code before calling the server', async () => {
     const user = userEvent.setup();
     renderPage([listMock(emptyUnitsResult)]);

@@ -25,6 +25,7 @@ import {
   refreshQuery,
   unitDisplayName,
 } from '../lib/units';
+import type { WriteIntent } from '../lib/units';
 import type { GqlMyUnitsQuery, GqlUnit } from '../types/graphql-generated';
 
 export const UnitsPage: React.FC = () => {
@@ -123,7 +124,7 @@ const RedeemInviteCard: React.FC<{ onRedeemed: () => Promise<unknown> }> = ({ on
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [redeemInvite, { loading }] = useMutation(REDEEM_UNIT_INVITE);
-  const intent = React.useRef(createWriteIntent());
+  const intents = React.useRef(new Map<string, WriteIntent>());
 
   const redeem = async () => {
     const inviteCode = code.trim();
@@ -131,13 +132,16 @@ const RedeemInviteCard: React.FC<{ onRedeemed: () => Promise<unknown> }> = ({ on
       setError('Enter the invite code you were given.');
       return;
     }
+    const intent = intents.current.get(inviteCode) ?? createWriteIntent();
+    intents.current.set(inviteCode, intent);
     setError(null);
     setMessage(null);
     try {
       await redeemInvite({
-        variables: { input: { inviteCode, idempotency: { idempotencyKey: intent.current.keyFor({ inviteCode }) } } },
+        variables: { input: { inviteCode, idempotency: { idempotencyKey: intent.keyFor({ inviteCode }) } } },
       });
-      intent.current.reset();
+      intent.reset();
+      intents.current.delete(inviteCode);
       setCode('');
       setMessage('Invite redeemed. The Unit now appears in your list.');
       await refreshQuery(onRedeemed);

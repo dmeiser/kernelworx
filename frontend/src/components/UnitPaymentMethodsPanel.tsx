@@ -34,7 +34,6 @@ import {
   createWriteIntent,
   isPaymentMethodTakenError,
   isStaleVersionError,
-  newIdempotencyKey,
   refreshQuery,
 } from '../lib/units';
 import type { WriteIntent } from '../lib/units';
@@ -109,7 +108,6 @@ type NameDialog = { kind: 'create' } | { kind: 'rename'; method: GqlUnitPaymentM
 interface PendingWrite {
   kind: 'deactivate' | 'remove-qr';
   method: GqlUnitPaymentMethod;
-  idempotencyKey: string;
 }
 
 function liveRow(method: GqlUnitPaymentMethod | null, listed: GqlUnitPaymentMethod[]): GqlUnitPaymentMethod | null {
@@ -151,11 +149,11 @@ export const UnitPaymentMethodsPanel: React.FC<UnitPaymentMethodsPanelProps> = (
   }, []);
 
   const askToRetire = useCallback((method: GqlUnitPaymentMethod) => {
-    setPending({ kind: 'deactivate', method, idempotencyKey: newIdempotencyKey() });
+    setPending({ kind: 'deactivate', method });
   }, []);
 
   const askToRemoveQr = useCallback((method: GqlUnitPaymentMethod) => {
-    setPending({ kind: 'remove-qr', method, idempotencyKey: newIdempotencyKey() });
+    setPending({ kind: 'remove-qr', method });
   }, []);
 
   const openPreview = useCallback(
@@ -286,7 +284,12 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
   );
   const [confirmQr] = useMutation(CONFIRM_UNIT_PAYMENT_METHOD_QR_UPLOAD);
   const [deleteQr] = useMutation(DELETE_UNIT_PAYMENT_METHOD_QR_CODE);
-  const intent = React.useRef(createWriteIntent());
+  const createIntent = React.useRef(createWriteIntent());
+  const renameIntent = React.useRef(createWriteIntent());
+  const deactivateIntent = React.useRef(createWriteIntent());
+  const removeQrIntent = React.useRef(createWriteIntent());
+  const requestQrIntent = React.useRef(createWriteIntent());
+  const confirmQrIntent = React.useRef(createWriteIntent());
 
   const failed = useCallback(
     async (error: unknown, fallback: string): Promise<string> => {
@@ -302,26 +305,32 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
   const submitName = useCallback(
     async (dialog: NameDialog, targetUnitId: string, displayName: string): Promise<string | null> => {
       try {
-        if (dialog.kind === 'create')
-          await createMethod({ variables: { input: createInput(targetUnitId, displayName, intent.current) } });
-        else
-          await renameMethod({ variables: { input: renameInput(dialog, targetUnitId, displayName, intent.current) } });
-        intent.current.reset();
+        if (dialog.kind === 'create') {
+          await createMethod({ variables: { input: createInput(targetUnitId, displayName, createIntent.current) } });
+          createIntent.current.reset();
+        } else {
+          await renameMethod({
+            variables: { input: renameInput(dialog, targetUnitId, displayName, renameIntent.current) },
+          });
+          renameIntent.current.reset();
+        }
       } catch (error) {
         return failed(error, 'That payment method could not be saved.');
       }
       await refreshQuery(refetch);
       return null;
     },
-    [createMethod, renameMethod, refetch, failed, intent],
+    [createMethod, renameMethod, refetch, failed],
   );
 
   const runPending = useCallback(
     async (write: PendingWrite): Promise<void> => {
-      const input = versionedInput(unitId, write);
+      const intent = write.kind === 'deactivate' ? deactivateIntent.current : removeQrIntent.current;
+      const input = versionedInput(unitId, write, intent);
       try {
         if (write.kind === 'deactivate') await deactivateMethod({ variables: { input } });
         else await deleteQr({ variables: { input } });
+        intent.reset();
       } catch (error) {
         setActionError(await failed(error, 'That change could not be made.'));
       }
@@ -332,14 +341,21 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
 
   const uploadQr = useCallback(
     async (method: GqlUnitPaymentMethod, file: File): Promise<void> => {
-      const requested = await requestQr({ variables: { input: await uploadRequestInput(unitId, method, file) } });
+      const requestInput = await uploadRequestInput(unitId, method, file, requestQrIntent.current);
+      const requested = await requestQr({ variables: { input: requestInput } });
       const target = requested.data?.requestUnitPaymentMethodQrUpload;
       if (!target) throw new Error('The upload target could not be prepared.');
       await uploadToS3(target.uploadUrl, target.fields, file, 'The image could not be sent to storage.');
       try {
-        await confirmQr({ variables: { input: confirmInput(unitId, method, target.s3Key) } });
+        await confirmQr({ variables: { input: confirmInput(unitId, method, target.s3Key, confirmQrIntent.current) } });
+        confirmQrIntent.current.reset();
+        requestQrIntent.current.reset();
       } catch (error) {
-        if (isStaleWrite(error)) await refreshQuery(refetch);
+        if (isStaleWrite(error)) {
+          requestQrIntent.current.reset();
+          confirmQrIntent.current.reset();
+          await refreshQuery(refetch);
+        }
         throw error;
       }
       await refreshQuery(refetch);
@@ -373,27 +389,28 @@ function renameInput(
   return { ...body, idempotency: { idempotencyKey: intent.keyFor(body) } };
 }
 
-function versionedInput(unitId: string, write: PendingWrite): Record<string, unknown> {
-  return {
+function versionedInput(unitId: string, write: PendingWrite, intent: WriteIntent): Record<string, unknown> {
+  const body = {
     unitId,
     paymentMethodId: write.method.paymentMethodId,
     version: { expectedVersion: write.method.version },
-    idempotency: { idempotencyKey: write.idempotencyKey },
   };
+  return { ...body, idempotency: { idempotencyKey: intent.keyFor(body) } };
 }
 
 async function uploadRequestInput(
   unitId: string,
   method: GqlUnitPaymentMethod,
   file: File,
+  intent: WriteIntent,
 ): Promise<Record<string, unknown>> {
-  return {
+  const body = {
     unitId,
     paymentMethodId: method.paymentMethodId,
     contentType: file.type,
     sha256: await sha256Hex(file),
-    idempotency: { idempotencyKey: newIdempotencyKey() },
   };
+  return { ...body, idempotency: { idempotencyKey: intent.keyFor(body) } };
 }
 
 async function sha256Hex(file: File): Promise<string> {
@@ -403,14 +420,19 @@ async function sha256Hex(file: File): Promise<string> {
     .join('');
 }
 
-function confirmInput(unitId: string, method: GqlUnitPaymentMethod, s3Key: string): Record<string, unknown> {
-  return {
+function confirmInput(
+  unitId: string,
+  method: GqlUnitPaymentMethod,
+  s3Key: string,
+  intent: WriteIntent,
+): Record<string, unknown> {
+  const body = {
     unitId,
     paymentMethodId: method.paymentMethodId,
     s3Key,
     version: { expectedVersion: method.version },
-    idempotency: { idempotencyKey: newIdempotencyKey() },
   };
+  return { ...body, idempotency: { idempotencyKey: intent.keyFor(body) } };
 }
 
 function isStaleWrite(error: unknown): boolean {

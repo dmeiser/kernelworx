@@ -202,7 +202,8 @@ function useAccessMutations(args: AccessMutationArgs) {
   const [createInvite, { loading: creatingInvite }] = useMutation(CREATE_UNIT_INVITE);
   const [revokeInvite] = useMutation(REVOKE_UNIT_INVITE);
   const [revokeGrant] = useMutation(REVOKE_UNIT_ACCESS_GRANT);
-  const intent = React.useRef(createWriteIntent());
+  const createInviteIntent = React.useRef(createWriteIntent());
+  const revokeInviteIntent = React.useRef(createWriteIntent());
 
   const handleCreateInvite = useCallback(async () => {
     setInviteError(null);
@@ -211,11 +212,11 @@ function useAccessMutations(args: AccessMutationArgs) {
         variables: {
           input: {
             unitId,
-            idempotency: { idempotencyKey: intent.current.keyFor({ unitId }) },
+            idempotency: { idempotencyKey: createInviteIntent.current.keyFor({ unitId }) },
           },
         },
       });
-      intent.current.reset();
+      createInviteIntent.current.reset();
       setCreatedCode(readInviteCode(result));
     } catch (mutationError) {
       setInviteError((mutationError as Error).message || 'Could not create an invite.');
@@ -232,11 +233,11 @@ function useAccessMutations(args: AccessMutationArgs) {
           input: {
             unitId,
             inviteCode: revokeInviteCode,
-            idempotency: { idempotencyKey: intent.current.keyFor({ unitId, inviteCode: revokeInviteCode }) },
+            idempotency: { idempotencyKey: revokeInviteIntent.current.keyFor({ unitId, inviteCode: revokeInviteCode }) },
           },
         },
       });
-      intent.current.reset();
+      revokeInviteIntent.current.reset();
     } catch (mutationError) {
       setActionError((mutationError as Error).message || 'That invite could not be revoked.');
     }
