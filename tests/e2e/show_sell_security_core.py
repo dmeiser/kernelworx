@@ -346,6 +346,8 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
     catalog_id, product_ids = _shared_catalog(alex)
     products = list(product_ids[:2])
     progress: dict[str, Any] = {}
+    ctx["dataId"] = data_id
+    ctx["progress"] = progress
     lane = build_lane(alex, morgan, names, catalog_id, progress)
     ok("AUTH-U-01", "createUnit/createUnitCampaign/joinUnitCampaign", "alex+morgan", lane["unitCampaignId"])
     profiles = api.my_profiles(morgan)
@@ -724,7 +726,6 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
         "revoked": invite_two["inviteCode"],
         "active": invite_three["inviteCode"],
     }
-    ctx["progress"] = progress
     return rows
 
 

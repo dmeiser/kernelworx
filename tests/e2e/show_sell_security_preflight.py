@@ -26,6 +26,7 @@ from tests.e2e.show_sell_security_core import (
     _key,
     _positions,
     _release_signups_direct,
+    _run_lane_teardown_deferring_campaign_delete,
     _sweep_gate,
     _wait_until,
     _won,
@@ -211,7 +212,7 @@ def _preflight_probes(
         stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
         {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
     )["eventInventoryAllocations"]["items"]
-    refused_big = not _won(big) and bool(_codes(big))
+    refused_big = not _won(big) and "CONFLICT" in _codes(big)
     verdict(
         "91-product assignment: refused pre-write with zero partials",
         "an over-90-action plan answers CONFLICT with zero allocation rows written",
@@ -348,7 +349,9 @@ def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
 
     census = residue_census(tokens, ctx)
 
-    data_id = str(ctx["dataId"])
+    data_id = str(ctx.get("dataId") or "")
+    lane = ctx.get("lane") or {}
+    has_retained_order = bool(ctx.get("orderCreated") or (ctx.get("order") or {}).get("orderId"))
     cleanup: list[dict[str, str]] = []
     event_h = str(ctx.get("preflightEventH") or "")
     if event_h:
@@ -378,7 +381,17 @@ def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                     lambda: _close_event_step(tokens["alex"], event_h, data_id, "pf-close-h"),
                 )
             )
-    cleanup.extend(lane3.teardown(tokens["alex"], tokens["morgan"], ctx["lane"], ctx.get("progress") or {}))
+    if lane:
+        cleanup.extend(
+            _run_lane_teardown_deferring_campaign_delete(
+                lane3,
+                tokens["alex"],
+                tokens["morgan"],
+                lane,
+                ctx.get("progress") or {},
+                has_retained_order=has_retained_order,
+            )
+        )
     membership2 = ctx.get("membership2") or {}
     blake_campaign = str(membership2.get("campaignId") or "")
     if blake_campaign and not ctx.get("membership2Removed"):
@@ -423,7 +436,7 @@ def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
             )
     uc3 = str(ctx.get("preflightUnitCampaignId") or "")
     tokens_for_sweep = (
-        sweep_tokens(ctx["lane"], ctx.get("progress") or {})
+        (sweep_tokens(lane, ctx.get("progress") or {}) if lane.get("dataId") else [])
         + extra_sweep_tokens(ctx, tokens)
         + [f"idem={stage3.idempotency_key_for(op, data_id, step)}" for op, step in (ctx.get("raceKeys") or [])]
         + [
@@ -449,6 +462,13 @@ def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
             )
         )
     classes = lane3.classify_sweep(lines)
+    if has_retained_order and lane.get("scoutCampaignId"):
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "6.4.1 delete the lane's Scout Campaign after order sweep",
+                lambda: lane3._remove_scout_campaign(tokens["morgan"], lane),
+            )
+        )
     return {
         "exitCode": code,
         "rows": cleanup,
