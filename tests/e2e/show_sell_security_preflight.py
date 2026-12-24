@@ -372,15 +372,12 @@ def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                         }
                     },
                 )
-                view = api.gql(tokens["alex"], stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_h})[
-                    "showAndSell"
-                ]
-            cleanup.append(
-                stage3.run_cleanup_step(
-                    "6.4.1 close the preflight event",
-                    lambda: _close_event_step(tokens["alex"], event_h, data_id, "pf-close-h"),
-                )
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "6.4.1 close the preflight event",
+                lambda: _close_event_step(tokens["alex"], event_h, data_id, "pf-close-h"),
             )
+        )
     if lane:
         cleanup.extend(
             _run_lane_teardown_deferring_campaign_delete(

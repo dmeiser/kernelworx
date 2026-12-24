@@ -2905,10 +2905,10 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                                 )
                             },
                         )
-                        if wave_membership.get("joined")
-                        else None
+                        and "removed"
                     )
-                    and "removed"
+                    if wave_membership.get("joined")
+                    else "skipped: the wave Scout never joined the roster"
                 ),
             )
         )
