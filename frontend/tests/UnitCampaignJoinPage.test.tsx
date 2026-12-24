@@ -217,6 +217,11 @@ describe('UnitCampaignJoinPage', () => {
     const preview = await screen.findByTestId('join-preview');
     expect(within(preview).getByText('Closed')).toBeInTheDocument();
     expect(within(preview).queryByText('Open')).not.toBeInTheDocument();
+    // A Closed campaign cannot be joined (the backend refuses it), so the join
+    // flow is never offered: wait out the mount window, then assert no controls.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.queryByTestId('join-profile')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('join-campaign')).not.toBeInTheDocument();
   });
 
   it('Devon joins Avery’s Unit Campaign with his own Scout profile', async () => {

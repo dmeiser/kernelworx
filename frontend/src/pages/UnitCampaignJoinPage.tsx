@@ -144,7 +144,7 @@ export const UnitCampaignJoinPage: React.FC = () => {
       />
 
       <JoinPreviewCard preview={preview} />
-      {preview && (
+      {preview && preview.isActive && (
         <JoinProfileSection
           preview={preview}
           joined={joined}
