@@ -594,7 +594,7 @@ def _assert_no_event_work(campaign_id: str, profile_id: str, unit_campaign_id: s
             same_scout = signup.get(show_and_sell_models.PROFILE_ID_ATTRIBUTE) == profile_id
             same_campaign = signup.get(show_and_sell_models.CAMPAIGN_ID_ATTRIBUTE, campaign_id) == campaign_id
             if is_active and same_scout and same_campaign:
-                _refuse_campaign_delete(f"Show & Sell signup on event {event_label} still references it.")
+                _refuse_campaign_delete(f"Show & Sell signup on {event_label} still references it.")
         for finalization in show_and_sell_finalization_models.finalization_rows(event_id):
             work_rows = show_and_sell_finalization_models.finalization_work_snapshot_rows(
                 event_id, str(finalization[show_and_sell_finalization_models.FINALIZATION_ID_ATTRIBUTE])
@@ -602,7 +602,7 @@ def _assert_no_event_work(campaign_id: str, profile_id: str, unit_campaign_id: s
             if any(
                 row.get(show_and_sell_finalization_models.CAMPAIGN_ID_ATTRIBUTE) == campaign_id for row in work_rows
             ):
-                _refuse_campaign_delete(f"finalized Show & Sell work on event {event_label} still references it.")
+                _refuse_campaign_delete(f"finalized Show & Sell work on {event_label} still references it.")
 
 
 def _assert_no_custody_or_totals(campaign_id: str, profile_id: str, unit_campaign_ids: Set[str]) -> None:
@@ -610,12 +610,10 @@ def _assert_no_custody_or_totals(campaign_id: str, profile_id: str, unit_campaig
         for custody in inventory_models.campaign_custody_rows(unit_campaign_id, profile_id=profile_id):
             same_campaign = str(custody.get(inventory_models.CAMPAIGN_ID_ATTRIBUTE)) == campaign_id
             if same_campaign and int(custody.get(inventory_models.WITH_SCOUT_QTY) or 0) > 0:
-                _refuse_campaign_delete(
-                    f"Scout still holds stock on Unit Campaign {_unit_campaign_label(unit_campaign_id)}."
-                )
+                _refuse_campaign_delete(f"Scout still holds stock on {_unit_campaign_label(unit_campaign_id)}.")
         if show_and_sell_finalization_models.load_campaign_total(unit_campaign_id, campaign_id) is not None:
             _refuse_campaign_delete(
-                f"a Show & Sell credit total still exists on Unit Campaign {_unit_campaign_label(unit_campaign_id)}."
+                f"a Show & Sell credit total still exists on {_unit_campaign_label(unit_campaign_id)}."
             )
         _assert_no_event_work(campaign_id, profile_id, unit_campaign_id)
 
@@ -759,9 +757,7 @@ def preflight_campaign_unit_dependencies(
     guard = unit_campaign_models.read_membership_guard(campaign_id)
     active_unit_campaign_id = unit_campaign_models.guard_active_unit_campaign_id(guard)
     if active_unit_campaign_id is not None:
-        _refuse_campaign_delete(
-            f"Scout Campaign is joined to Unit Campaign {_unit_campaign_label(active_unit_campaign_id)}."
-        )
+        _refuse_campaign_delete(f"Scout Campaign is joined to {_unit_campaign_label(active_unit_campaign_id)}.")
 
     memberships, discovered_scope_ids = _verified_memberships_for_campaign(campaign, campaign_id, profile_id)
     inert_memberships: List[Dict[str, Any]] = []
@@ -770,9 +766,7 @@ def preflight_campaign_unit_dependencies(
         unit_campaign_id = str(membership["unitCampaignId"])
         unit_campaign_ids.add(unit_campaign_id)
         if membership.get("status") != unit_campaign_models.MEMBERSHIP_STATUS_REMOVED:
-            _refuse_campaign_delete(
-                f"Scout Campaign is still active on Unit Campaign {_unit_campaign_label(unit_campaign_id)}."
-            )
+            _refuse_campaign_delete(f"Scout Campaign is still active on {_unit_campaign_label(unit_campaign_id)}.")
         inert_memberships.append(membership)
     legacy_unit_campaign_id = campaign.get("unitCampaignId")
     if legacy_unit_campaign_id:
