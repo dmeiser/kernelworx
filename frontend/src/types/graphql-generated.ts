@@ -2477,7 +2477,7 @@ export type GqlQuery = {
   unitCampaignPendingAllocations: GqlParticipantPendingAllocationConnection;
   /** A Unit Campaign's roster, including removed history. Unit Admin for the parent Unit. */
   unitCampaignRoster: GqlUnitCampaignMembershipConnection;
-  /** The Unit Campaign's display name for a caller with Unit Admin on its Unit or Profile READ access to `profileId`; NOT_FOUND otherwise. */
+  /** The Unit Campaign's display name for a caller with Unit Admin on its Unit, or Profile READ access to `profileId` that is linked to this Unit Campaign (membership, custody, or an eligible Scout); NOT_FOUND otherwise. */
   unitCampaignScopeName: Scalars['String']['output'];
   /** A Unit's campaigns. Unit Admin for the parent Unit. */
   unitCampaigns: GqlUnitCampaignConnection;

@@ -240,7 +240,7 @@ const CampaignRow: React.FC<{ campaign: GqlUnitCampaignAdmin; onAskToggle: (pend
         <JoinCodeCell campaign={campaign} revealed={revealed} onToggle={() => setRevealed((value) => !value)} />
       </TableCell>
       <TableCell data-testid={`catalog-${campaign.unitCampaignId}`}>
-        {campaign.catalogName || campaign.catalogId}
+        {campaign.catalogName || 'Catalog unavailable'}
       </TableCell>
       <TableCell align="right">
         <Stack direction="row" spacing={1} justifyContent="flex-end">

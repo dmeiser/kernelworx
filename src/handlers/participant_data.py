@@ -62,7 +62,19 @@ MY_COMMITMENTS_FIELD = "myScoutCommitments"
 SIGNUP_CALENDAR_FIELD = "showAndSellSignupCalendarData"
 
 
-def _require_unit_or_profile_access(campaign: Mapping[str, Any], profile_id: str, caller_id: str) -> None:
+def _profile_linked_to_unit_campaign(campaign: Mapping[str, Any], profile_id: str, caller_id: str) -> bool:
+    """True when the profile has a recorded association with the Unit Campaign."""
+    unit_campaign_id = str(campaign["unitCampaignId"])
+    if unit_campaign_models.read_membership(unit_campaign_id, profile_id) is not None:
+        return True
+    if inventory_models.campaign_custody_rows(unit_campaign_id, profile_id=profile_id, consistent=False):
+        return True
+    return bool(_eligible_scout_ids(caller_id, unit_campaign_id))
+
+
+def _require_unit_or_profile_access(
+    campaign: Mapping[str, Any], profile_id: str, caller_id: str, *, require_campaign_link: bool = False
+) -> None:
     try:
         unit_auth.require_unit_admin(caller_id, str(campaign["unitId"]))
     except AppError as admin_refused:
@@ -74,6 +86,8 @@ def _require_unit_or_profile_access(campaign: Mapping[str, Any], profile_id: str
             if refused.error_code in (ErrorCode.FORBIDDEN, ErrorCode.NOT_FOUND):
                 raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found") from None
             raise
+        if require_campaign_link and not _profile_linked_to_unit_campaign(campaign, profile_id, caller_id):
+            raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found") from None
 
 
 def _unit_campaign_scope_name(event: Dict[str, Any], caller_id: str) -> str:
@@ -83,7 +97,7 @@ def _unit_campaign_scope_name(event: Dict[str, Any], caller_id: str) -> str:
     profile_id = str(
         ensure_profile_id(inventory_models.normalize_inventory_id(query_argument(event, "profileId"), "profileId"))
     )
-    _require_unit_or_profile_access(campaign, profile_id, caller_id)
+    _require_unit_or_profile_access(campaign, profile_id, caller_id, require_campaign_link=True)
     return str(campaign["campaignName"])
 
 

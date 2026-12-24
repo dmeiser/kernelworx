@@ -1101,20 +1101,48 @@ def test_evt_q_02_01_a_joined_scout_reads_only_participant_safe_fields(world: Di
         assert [signup["slotId"] for signup in only["mySignups"]] == ["slot-1"]
 
 
-def test_unit_campaign_scope_name_authorizes_unit_admin_or_profile_read(world: Dict[str, Any]) -> None:
+def test_unit_campaign_scope_name_requires_admin_or_a_linked_profile(world: Dict[str, Any]) -> None:
     field = "unitCampaignScopeName"
     assert _ok(_call(field, "Avery", arguments={"unitCampaignId": CAMPAIGN, "profileId": _profile("Devon")})) == (
         "Pack 3149 Fall Show & Sell"
     )
-    assert _ok(_call(field, "Riley", arguments={"unitCampaignId": CAMPAIGN, "profileId": _profile("Avery")})) == (
+    assert _ok(_call(field, "Devon", arguments={"unitCampaignId": CAMPAIGN, "profileId": _profile("Devon")})) == (
         "Pack 3149 Fall Show & Sell"
     )
-    assert_is_error(
-        _call(field, "Emery", arguments={"unitCampaignId": CAMPAIGN, "profileId": _profile("Devon")}), "NOT_FOUND"
+    assert _ok(_call(field, "Taylor", arguments={"unitCampaignId": CAMPAIGN, "profileId": _profile("Devon")})) == (
+        "Pack 3149 Fall Show & Sell"
     )
-    assert_is_error(
+    # Cross-Scout navigation: reading a roster member is a link, so the caller's own profile passes too.
+    assert _ok(_call(field, "Taylor", arguments={"unitCampaignId": CAMPAIGN, "profileId": _profile("Taylor")})) == (
+        "Pack 3149 Fall Show & Sell"
+    )
+    # Custody without membership is a link too.
+    world["inventory"].put_item(
+        Item=inv.build_scout_custody_balance_item(
+            unit_campaign_id=CAMPAIGN,
+            product_id=PRODUCT,
+            profile_id=_profile("Blake"),
+            campaign_id=_scout_campaign("Blake"),
+            with_scout_qty=1,
+            now_iso=_shift(1),
+        )
+    )
+    assert _ok(_call(field, "Blake", arguments={"unitCampaignId": CAMPAIGN, "profileId": _profile("Blake")})) == (
+        "Pack 3149 Fall Show & Sell"
+    )
+    # Outsiders holding their own readable profile are indistinguishable from a missing campaign.
+    missing = assert_is_error(
         _call(field, "Devon", arguments={"unitCampaignId": "uc-missing", "profileId": _profile("Devon")}), "NOT_FOUND"
     )
+    for caller, profile, campaign_id in (
+        ("Emery", "Emery", CAMPAIGN),
+        ("Emery", "Emery", OTHER_UNIT_CAMPAIGN),
+        ("Riley", "Avery", CAMPAIGN),
+    ):
+        refused = assert_is_error(
+            _call(field, caller, arguments={"unitCampaignId": campaign_id, "profileId": _profile(profile)}), "NOT_FOUND"
+        )
+        assert refused["message"] == missing["message"], (caller, profile, campaign_id)
 
 
 def test_evt_q_02_01_no_stock_sale_buyer_or_actor_field_reaches_a_participant(

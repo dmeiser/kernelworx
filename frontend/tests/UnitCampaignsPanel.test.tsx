@@ -96,6 +96,14 @@ describe('UnitCampaignsPanel', () => {
     expect(within(row).getByTestId(`join-code-${CAMPAIGN_ID}`)).toHaveTextContent('JOIN1234CODE5678');
   });
 
+  it('shows a placeholder instead of the raw catalog id when the catalog name is unreadable', async () => {
+    renderPanel([campaignsQuery([campaignFixture({ catalogName: null })])]);
+
+    const row = await screen.findByTestId(`campaign-row-${CAMPAIGN_ID}`);
+    expect(within(row).getByTestId(`catalog-${CAMPAIGN_ID}`)).toHaveTextContent('Catalog unavailable');
+    expect(within(row).getByTestId(`catalog-${CAMPAIGN_ID}`)).not.toHaveTextContent('CATALOG#');
+  });
+
   it('offers no way to change an existing campaign’s catalog, and says the catalog is fixed at creation', async () => {
     renderPanel([campaignsQuery([campaignFixture()])]);
 

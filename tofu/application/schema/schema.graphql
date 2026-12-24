@@ -2976,7 +2976,7 @@ type Query {
     """The Unit Campaign ID."""
     unitCampaignId: ID!
   ): UnitCampaignAdmin
-  """The Unit Campaign's display name for a caller with Unit Admin on its Unit or Profile READ access to `profileId`; NOT_FOUND otherwise."""
+  """The Unit Campaign's display name for a caller with Unit Admin on its Unit, or Profile READ access to `profileId` that is linked to this Unit Campaign (membership, custody, or an eligible Scout); NOT_FOUND otherwise."""
   unitCampaignScopeName(
     """The Unit Campaign ID."""
     unitCampaignId: ID!
