@@ -49,19 +49,30 @@ function updateLineItemInArray(
 ): LineItemInput[] {
   const newItems = [...items];
   const updatedItem = { ...newItems[index] };
-  if (field === 'quantity') {
-    if (preserveRawQuantity) {
-      updatedItem.rawQuantity = value;
-      updatedItem.quantity = parseStrictQuantity(value);
-    } else {
-      const parsed = parseInt(value, 10) || 1;
-      updatedItem.quantity = Math.min(Math.max(1, parsed), MAX_QUANTITY);
-    }
-  } else {
+  // Extracted into a helper to keep this function's eslint complexity <= 5.
+  const quantityUpdate = field === 'quantity' ? updateQuantity : () => {};
+  quantityUpdate(updatedItem, value, preserveRawQuantity);
+  if (field !== 'quantity') {
     updatedItem[field] = value;
   }
   newItems[index] = updatedItem;
   return newItems;
+}
+
+function updateQuantity(
+  updatedItem: LineItemInput,
+  value: string,
+  preserveRawQuantity: boolean,
+): void {
+  if (preserveRawQuantity) {
+    updatedItem.rawQuantity = value;
+    updatedItem.quantity = parseStrictQuantity(value);
+    return;
+  }
+  // Preserve the in-progress typed input; the fulfilled floor and the mutation
+  // ceiling (MAX_QUANTITY) are enforced at validation, not rewritten per keystroke.
+  const parsed = parseInt(value, 10) || 1;
+  updatedItem.quantity = parsed;
 }
 
 function loadCustomerInfo(

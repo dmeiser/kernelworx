@@ -161,6 +161,14 @@ const mockExistingOrder = {
         subtotal: 20,
       },
     ],
+    // The edit screen now prices against Order.catalog, so the mock carries the
+    // originating catalog; without it the gate would send the page to load-error.
+    catalog: {
+      __typename: 'Catalog',
+      catalogId: 'CAT~origin',
+      catalogName: 'Origin Catalog',
+      products: [PRODUCT_A],
+    },
     totalAmount: 20,
     createdAt: '2025-10-01T00:00:00Z',
     updatedAt: '2025-10-01T00:00:00Z',
@@ -1769,6 +1777,224 @@ describe('OrderEditorPage - Edit Order', () => {
       },
       { timeout: 5000 },
     );
+  }, 25000);
+
+  // WORK-666 regression: a joined Order priced against the originating
+  // Unit Campaign catalog must render its line's price from `Order.catalog`,
+  // not from the Scout Campaign's current catalog after the Scout left the
+  // Unit Campaign and switched catalogs. Pre-fix this renders '—'/$0.00;
+  // post-fix it renders the originating price.
+  test('renders pricing from the Order originating catalog after a Scout catalog switch', async () => {
+    const joinedOrder = {
+      getOrder: {
+        ...mockExistingOrder.getOrder,
+        catalog: {
+          __typename: 'Catalog',
+          catalogId: 'CAT~origin',
+          catalogName: 'Origin Catalog',
+          products: [PRODUCT_A],
+        },
+      },
+    };
+    const switchedCampaign = {
+      getCampaign: {
+        ...mockCampaign.getCampaign,
+        catalog: {
+          __typename: 'Catalog',
+          catalogId: 'CAT~switched',
+          catalogName: 'Switched Catalog',
+          products: [PRODUCT_B],
+        },
+      },
+    };
+    const mocks: MockedResponse[] = [
+      { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: switchedCampaign } },
+      { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+      { request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockPaymentMethods } },
+      { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: { data: joinedOrder } },
+    ];
+    renderEditOrder(mocks);
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /edit order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    expect(screen.getByText('$10.00')).toBeInTheDocument();
+    expect(screen.getAllByText('$20.00').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('—')).not.toBeInTheDocument();
+    expect(screen.queryByText('$0.00')).not.toBeInTheDocument();
+  }, 20000);
+
+  test('locks the remove button for a fulfilled line and leaves it enabled for an unfulfilled line', async () => {
+    const fulfilledOrder = {
+      getOrder: {
+        ...mockExistingOrder.getOrder,
+        lineItems: [
+          { __typename: 'LineItem', productId: 'PROD~A', productName: 'Caramel Corn', quantity: 5, pricePerUnit: 10, subtotal: 50, lineItemId: 'LINE#1', fulfilledQuantity: 2 },
+          { __typename: 'LineItem', productId: 'PROD~B', productName: 'Butter Popcorn', quantity: 3, pricePerUnit: 20, subtotal: 60, lineItemId: 'LINE#2', fulfilledQuantity: 0 },
+        ],
+        totalAmount: 110,
+      },
+    };
+    const mocks: MockedResponse[] = [
+      { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: mockCampaign } },
+      { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+      { request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockPaymentMethods } },
+      { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: { data: fulfilledOrder } },
+    ];
+    renderEditOrder(mocks);
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /edit order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    const removeButtons = screen.getAllByRole('button', { name: /remove product/i });
+    expect(removeButtons[0]).toBeDisabled();
+    expect(removeButtons[1]).not.toBeDisabled();
+  }, 20000);
+
+  test('locks the product Select for a fulfilled line and leaves it enabled for an unfulfilled line', async () => {
+    const fulfilledOrder = {
+      getOrder: {
+        ...mockExistingOrder.getOrder,
+        lineItems: [
+          { __typename: 'LineItem', productId: 'PROD~A', productName: 'Caramel Corn', quantity: 5, pricePerUnit: 10, subtotal: 50, lineItemId: 'LINE#1', fulfilledQuantity: 2 },
+          { __typename: 'LineItem', productId: 'PROD~B', productName: 'Butter Popcorn', quantity: 3, pricePerUnit: 20, subtotal: 60, lineItemId: 'LINE#2', fulfilledQuantity: 0 },
+        ],
+        totalAmount: 110,
+      },
+    };
+    const mocks: MockedResponse[] = [
+      { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: mockCampaign } },
+      { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+      { request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockPaymentMethods } },
+      { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: { data: fulfilledOrder } },
+    ];
+    renderEditOrder(mocks);
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /edit order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    // The product Select (role=combobox) for the fulfilled line is locked;
+    // the unfulfilled line's Select stays enabled.
+    // The first combobox is the state Autocomplete; the product Selects follow.
+    const productSelects = screen.getAllByRole('combobox').slice(1);
+    expect(productSelects[0]).toBeDisabled();
+    expect(productSelects[1]).not.toBeDisabled();
+  }, 20000);
+
+  test('rejects a fulfilled line whose typed quantity falls below the fulfilled floor', async () => {
+    const fulfilledOrder = {
+      getOrder: {
+        ...mockExistingOrder.getOrder,
+        lineItems: [
+          { __typename: 'LineItem', productId: 'PROD~A', productName: 'Caramel Corn', quantity: 5, pricePerUnit: 10, subtotal: 50, lineItemId: 'LINE#1', fulfilledQuantity: 2 },
+        ],
+        totalAmount: 50,
+      },
+    };
+    let updateInput: Record<string, unknown> | undefined;
+    const updateMock: MockedResponse = {
+      request: {
+        query: UPDATE_ORDER,
+        variables: (vars: Record<string, unknown>) => {
+          updateInput = vars.input as Record<string, unknown>;
+          return true;
+        },
+      },
+      result: { data: { updateOrder: { ...fulfilledOrder.getOrder } } },
+    };
+    const mocks: MockedResponse[] = [
+      { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: mockCampaign } },
+      { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+      { request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockPaymentMethods } },
+      { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: { data: fulfilledOrder } },
+      updateMock,
+    ];
+    renderEditOrder(mocks);
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /edit order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    // Type a below-floor quantity (1 < fulfilledQuantity 2) into the only line,
+    // then submit. validateOrderForm rejects it with a floor error and the mutation never fires.
+    const quantityInput = screen.getAllByRole('spinbutton')[0];
+    fireEvent.change(quantityInput, { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: /update order/i }));
+
+    await waitFor(
+      () => {
+        expect(updateInput).toBeUndefined();
+      },
+      { timeout: 5000 },
+    );
+    // The form shows an actionable floor error rather than submitting.
+    expect(screen.queryByText(/at least 2/i)).toBeInTheDocument();
+  }, 25000);
+
+  test('rejects a multi-line update when one unfulfilled line exceeds MAX_QUANTITY instead of dropping it', async () => {
+    const twoLineOrder = {
+      getOrder: {
+        ...mockExistingOrder.getOrder,
+        lineItems: [
+          { __typename: 'LineItem', productId: 'PROD~A', productName: 'Caramel Corn', quantity: 2, pricePerUnit: 10, subtotal: 20, lineItemId: 'LINE#1', fulfilledQuantity: 0 },
+          { __typename: 'LineItem', productId: 'PROD~B', productName: 'Butter Popcorn', quantity: 3, pricePerUnit: 20, subtotal: 60, lineItemId: 'LINE#2', fulfilledQuantity: 0 },
+        ],
+        totalAmount: 80,
+      },
+    };
+    let updateInput: Record<string, unknown> | undefined;
+    const updateMock: MockedResponse = {
+      request: {
+        query: UPDATE_ORDER,
+        variables: (vars: Record<string, unknown>) => {
+          updateInput = vars.input as Record<string, unknown>;
+          return true;
+        },
+      },
+      result: { data: { updateOrder: { ...twoLineOrder.getOrder } } },
+    };
+    const mocks: MockedResponse[] = [
+      { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: mockCampaign } },
+      { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+      { request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockPaymentMethods } },
+      { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: { data: twoLineOrder } },
+      updateMock,
+    ];
+    renderEditOrder(mocks);
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /edit order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    const quantityInput = screen.getAllByRole('spinbutton')[0];
+    fireEvent.change(quantityInput, { target: { value: '1000001' } });
+    fireEvent.click(screen.getByRole('button', { name: /update order/i }));
+
+    await waitFor(
+      () => {
+        expect(screen.queryByText(/between 1 and 1,000,000/i)).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+    expect(updateInput).toBeUndefined();
   }, 25000);
 });
 

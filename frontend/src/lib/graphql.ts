@@ -92,6 +92,21 @@ export const ORDER_FRAGMENT = gql`
   }
 `;
 
+// The Order's originating catalog is projected separately so list and mutation
+// operations spreading OrderFields do not resolve the catalog pipeline per order;
+// only GET_ORDER (the edit screen) carries it.
+export const ORDER_CATALOG_FRAGMENT = gql`
+  fragment OrderCatalogFields on Order {
+    catalog {
+      products {
+        productId
+        productName
+        price
+      }
+    }
+  }
+`;
+
 export const CATALOG_FRAGMENT = gql`
   fragment CatalogFields on Catalog {
     catalogId
@@ -286,9 +301,11 @@ export const LIST_ORDERS_BY_CAMPAIGN = gql`
 
 export const GET_ORDER = gql`
   ${ORDER_FRAGMENT}
+  ${ORDER_CATALOG_FRAGMENT}
   query GetOrder($orderId: ID!) {
     getOrder(orderId: $orderId) {
       ...OrderFields
+      ...OrderCatalogFields
     }
   }
 `;

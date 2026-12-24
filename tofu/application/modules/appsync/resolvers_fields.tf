@@ -183,6 +183,33 @@ resource "aws_appsync_resolver" "order_fulfillments" {
   code = file("${local.js_resolvers_dir}/order_fulfillments_field_resolver.js")
 }
 
+# FUNC-6 read projection (ADR-0008 §3): Order.catalog resolves the Order's
+# immutable originating catalog — the Unit Campaign catalog for a joined Order,
+# the Scout Campaign catalog for an independent one. A joined Order priced
+# against the Scout Campaign's current catalog after a removal would stale; this
+# pipeline reads the originating catalog strongly consistently instead.
+resource "aws_appsync_resolver" "order_catalog" {
+  api_id = aws_appsync_graphql_api.main.id
+  type   = "Order"
+  field  = "catalog"
+  kind   = "PIPELINE"
+
+  pipeline_config {
+    functions = [
+      aws_appsync_function.resolve_order_unit_campaign_catalog.function_id,
+      aws_appsync_function.resolve_order_scout_campaign_catalog.function_id,
+      aws_appsync_function.fetch_order_catalog.function_id,
+    ]
+  }
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/order_catalog_pipeline_resolver.js")
+}
+
 resource "aws_appsync_resolver" "share_target_account" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Share"
