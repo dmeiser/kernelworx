@@ -68,30 +68,30 @@ def _is_blank_or_hash(text: str) -> bool:
     return not stripped or stripped.startswith("#")
 
 
+def _scan_vtl_step(line: str, pos: int, in_block: bool) -> tuple[bool, int, bool, bool]:
+    if in_block:
+        end = line.find("*#", pos)
+        if end == -1:
+            return False, len(line), True, True
+        return False, end + 2, False, False
+    hash_idx = line.find("##", pos)
+    block_idx = line.find("#*", pos)
+    if hash_idx != -1 and (block_idx == -1 or hash_idx < block_idx):
+        return bool(line[pos:hash_idx].strip()), len(line), False, True
+    if block_idx != -1:
+        return bool(line[pos:block_idx].strip()), block_idx + 2, True, False
+    return bool(line[pos:].strip()), len(line), False, True
+
+
 def _scan_vtl_line(line: str, in_block: bool) -> tuple[bool, bool]:
     has_code = False
     pos = 0
     length = len(line)
     while pos < length:
-        if in_block:
-            end = line.find("*#", pos)
-            if end == -1:
-                return (not has_code), True
-            pos = end + 2
-            in_block = False
-            continue
-        hash_idx = line.find("##", pos)
-        block_idx = line.find("#*", pos)
-        if hash_idx != -1 and (block_idx == -1 or hash_idx < block_idx):
-            has_code = has_code or bool(line[pos:hash_idx].strip())
-            return (not has_code), False
-        if block_idx != -1:
-            has_code = has_code or bool(line[pos:block_idx].strip())
-            pos = block_idx + 2
-            in_block = True
-            continue
-        has_code = has_code or bool(line[pos:].strip())
-        return (not has_code), False
+        step_code, pos, in_block, done = _scan_vtl_step(line, pos, in_block)
+        has_code = has_code or step_code
+        if done:
+            break
     return (not has_code), in_block
 
 
@@ -103,6 +103,15 @@ def _vtl_comment_only_lines(source: str) -> set[int]:
         if is_comment:
             comment_lines.add(lineno)
     return comment_lines
+
+
+def _generic_comment_line(suffix: str, stripped: str) -> bool:
+    if suffix in JS_SUFFIXES:
+        return stripped.startswith(("//", "/*", "*")) or stripped.endswith("*/")
+    if suffix in MARKUP_SUFFIXES:
+        return stripped.startswith("<!--") and stripped.endswith("-->")
+    prefixes = LINE_COMMENT_PREFIXES.get(suffix)
+    return stripped.startswith(prefixes) if prefixes is not None else False
 
 
 def line_is_comment_or_prose(path: str, text: str) -> bool:
@@ -117,14 +126,7 @@ def line_is_comment_or_prose(path: str, text: str) -> bool:
     if suffix in VTL_SUFFIXES:
         is_comment, still_open = _scan_vtl_line(stripped, False)
         return is_comment and not still_open
-    if suffix in JS_SUFFIXES:
-        return stripped.startswith(("//", "/*", "*")) or stripped.endswith("*/")
-    if suffix in MARKUP_SUFFIXES:
-        return stripped.startswith("<!--") and stripped.endswith("-->")
-    prefixes = LINE_COMMENT_PREFIXES.get(suffix)
-    if prefixes is not None:
-        return stripped.startswith(prefixes)
-    return False
+    return _generic_comment_line(suffix, stripped)
 
 
 class _PyDocstringTracker:
@@ -154,6 +156,32 @@ class _PyDocstringTracker:
 _ByteSpan = tuple[int, int | None]
 
 
+def _docstring_expr(node: ast.AST) -> ast.Expr | None:
+    if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) or not node.body:
+        return None
+    first = node.body[0]
+    if (
+        isinstance(first, ast.Expr)
+        and isinstance(first.value, ast.Constant)
+        and isinstance(first.value.value, str)
+        and first.end_lineno is not None
+        and first.end_col_offset is not None
+    ):
+        return first
+    return None
+
+
+def _record_docstring_span(spans: dict[int, list[_ByteSpan]], first: ast.Expr) -> None:
+    assert first.end_lineno is not None
+    if first.lineno == first.end_lineno:
+        spans.setdefault(first.lineno, []).append((first.col_offset, first.end_col_offset))
+        return
+    spans.setdefault(first.lineno, []).append((first.col_offset, None))
+    for middle in range(first.lineno + 1, first.end_lineno):
+        spans.setdefault(middle, []).append((0, None))
+    spans.setdefault(first.end_lineno, []).append((0, first.end_col_offset))
+
+
 def _docstring_spans(source: str) -> dict[int, list[_ByteSpan]] | None:
     try:
         tree = ast.parse(source)
@@ -161,25 +189,9 @@ def _docstring_spans(source: str) -> dict[int, list[_ByteSpan]] | None:
         return None
     spans: dict[int, list[_ByteSpan]] = {}
     for node in ast.walk(tree):
-        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        if not node.body:
-            continue
-        first = node.body[0]
-        if (
-            isinstance(first, ast.Expr)
-            and isinstance(first.value, ast.Constant)
-            and isinstance(first.value.value, str)
-            and first.end_lineno is not None
-            and first.end_col_offset is not None
-        ):
-            if first.lineno == first.end_lineno:
-                spans.setdefault(first.lineno, []).append((first.col_offset, first.end_col_offset))
-            else:
-                spans.setdefault(first.lineno, []).append((first.col_offset, None))
-                for middle in range(first.lineno + 1, first.end_lineno):
-                    spans.setdefault(middle, []).append((0, None))
-                spans.setdefault(first.end_lineno, []).append((0, first.end_col_offset))
+        first = _docstring_expr(node)
+        if first is not None:
+            _record_docstring_span(spans, first)
     return spans
 
 
@@ -196,19 +208,20 @@ def _strip_byte_spans(text: str, spans: list[_ByteSpan]) -> str:
     return out.decode("utf-8", errors="replace")
 
 
-def _python_non_comment_lines(entries: list[tuple[int, str]], source: str | None) -> int:
-    doc_spans = _docstring_spans(source) if source is not None else None
+def _python_non_comment_with_spans(entries: list[tuple[int, str]], doc_spans: dict[int, list[_ByteSpan]]) -> int:
     count = 0
-    if doc_spans is not None:
-        for lineno, text in entries:
-            line_spans = doc_spans.get(lineno)
-            remainder = _strip_byte_spans(text, line_spans) if line_spans is not None else text
-            if not _is_blank_or_hash(remainder):
-                count += 1
-        return count
+    for lineno, text in entries:
+        line_spans = doc_spans.get(lineno)
+        remainder = _strip_byte_spans(text, line_spans) if line_spans is not None else text
+        if not _is_blank_or_hash(remainder):
+            count += 1
+    return count
 
+
+def _python_non_comment_with_tracker(entries: list[tuple[int, str]]) -> int:
     tracker = _PyDocstringTracker()
     prev_lineno: int | None = None
+    count = 0
     for lineno, text in entries:
         if prev_lineno is None or lineno != prev_lineno + 1:
             tracker = _PyDocstringTracker()
@@ -216,6 +229,13 @@ def _python_non_comment_lines(entries: list[tuple[int, str]], source: str | None
         if not tracker.is_docstring(text) and not _is_blank_or_hash(text):
             count += 1
     return count
+
+
+def _python_non_comment_lines(entries: list[tuple[int, str]], source: str | None) -> int:
+    doc_spans = _docstring_spans(source) if source is not None else None
+    if doc_spans is not None:
+        return _python_non_comment_with_spans(entries, doc_spans)
+    return _python_non_comment_with_tracker(entries)
 
 
 def _vtl_non_comment_lines(entries: list[tuple[int, str]], source: str | None) -> int:
@@ -278,81 +298,116 @@ def _b_side(diff_header: str) -> str:
     return rest[marker + 3 :] if marker != -1 else ""
 
 
-def assess(
-    diff_text: str,
-    *,
-    labels: list[str],
-    body: str,
-    base_file: Callable[[str], str | None] | None = None,
-    head_file: Callable[[str], str | None] | None = None,
-) -> Verdict:
-    sections: list[_Section] = []
+_STRUCTURAL_DIFF_PREFIXES = (
+    "rename from ",
+    "rename to ",
+    "copy from ",
+    "copy to ",
+    "old mode ",
+    "new mode ",
+    "Binary files ",
+)
+
+
+@dataclass
+class _DiffCursor:
     current: _Section | None = None
-    old_lineno = 0
-    new_lineno = 0
-    old_remaining = 0
-    new_remaining = 0
+    old_lineno: int = 0
+    new_lineno: int = 0
+    old_remaining: int = 0
+    new_remaining: int = 0
+
+    def reset_hunk(self) -> None:
+        self.old_lineno = 0
+        self.new_lineno = 0
+        self.old_remaining = 0
+        self.new_remaining = 0
+
+    def in_hunk(self) -> bool:
+        return self.current is not None and (self.old_remaining > 0 or self.new_remaining > 0)
+
+
+def _apply_hunk_line(cursor: _DiffCursor, raw: str) -> None:
+    assert cursor.current is not None
+    if raw.startswith("+"):
+        cursor.current.added.append((cursor.new_lineno, raw[1:]))
+        cursor.new_lineno += 1
+        cursor.new_remaining -= 1
+    elif raw.startswith("-"):
+        cursor.current.removed.append((cursor.old_lineno, raw[1:]))
+        cursor.old_lineno += 1
+        cursor.old_remaining -= 1
+    elif raw.startswith(" "):
+        cursor.old_lineno += 1
+        cursor.new_lineno += 1
+        cursor.old_remaining -= 1
+        cursor.new_remaining -= 1
+
+
+def _apply_hunk_header(cursor: _DiffCursor, raw: str) -> None:
+    match = HUNK_HEADER.match(raw)
+    if match is None:
+        return
+    cursor.old_lineno = int(match.group(1))
+    cursor.old_remaining = int(match.group(2)) if match.group(2) is not None else 1
+    cursor.new_lineno = int(match.group(3))
+    cursor.new_remaining = int(match.group(4)) if match.group(4) is not None else 1
+
+
+def _apply_header_line(cursor: _DiffCursor, raw: str) -> None:
+    assert cursor.current is not None
+    if raw.startswith("@@"):
+        _apply_hunk_header(cursor, raw)
+        return
+    if raw.startswith(_STRUCTURAL_DIFF_PREFIXES):
+        cursor.current.structural = True
+        return
+    if raw.startswith("+++ "):
+        side = raw[4:]
+        if side != "/dev/null":
+            cursor.current.path = _strip_side(_unquote(side))
+        return
+    if raw.startswith("--- "):
+        side = raw[4:]
+        if cursor.current.path == "" and side != "/dev/null":
+            cursor.current.path = _strip_side(_unquote(side))
+
+
+def _parse_sections(diff_text: str) -> list[_Section]:
+    sections: list[_Section] = []
+    cursor = _DiffCursor()
     for raw in diff_text.split("\n"):
-        if current is not None and (old_remaining > 0 or new_remaining > 0):
-            if raw.startswith("+"):
-                current.added.append((new_lineno, raw[1:]))
-                new_lineno += 1
-                new_remaining -= 1
-            elif raw.startswith("-"):
-                current.removed.append((old_lineno, raw[1:]))
-                old_lineno += 1
-                old_remaining -= 1
-            elif raw.startswith(" "):
-                old_lineno += 1
-                new_lineno += 1
-                old_remaining -= 1
-                new_remaining -= 1
+        if cursor.in_hunk():
+            _apply_hunk_line(cursor, raw)
             continue
         if raw.startswith("diff --git "):
-            current = _Section(path=_b_side(raw))
-            sections.append(current)
-            old_lineno = 0
-            new_lineno = 0
-            old_remaining = 0
-            new_remaining = 0
+            cursor.current = _Section(path=_b_side(raw))
+            sections.append(cursor.current)
+            cursor.reset_hunk()
             continue
-        if current is None:
-            continue
-        if raw.startswith("@@"):
-            match = HUNK_HEADER.match(raw)
-            if match is not None:
-                old_lineno = int(match.group(1))
-                old_remaining = int(match.group(2)) if match.group(2) is not None else 1
-                new_lineno = int(match.group(3))
-                new_remaining = int(match.group(4)) if match.group(4) is not None else 1
-            continue
-        if raw.startswith(
-            (
-                "rename from ",
-                "rename to ",
-                "copy from ",
-                "copy to ",
-                "old mode ",
-                "new mode ",
-                "Binary files ",
-            )
-        ):
-            current.structural = True
-            continue
-        if raw.startswith("+++ "):
-            side = raw[4:]
-            if side != "/dev/null":
-                current.path = _strip_side(_unquote(side))
-            continue
-        if raw.startswith("--- "):
-            side = raw[4:]
-            if current.path == "" and side != "/dev/null":
-                current.path = _strip_side(_unquote(side))
-            continue
+        if cursor.current is not None:
+            _apply_header_line(cursor, raw)
+    return sections
 
-    if not sections:
-        return Verdict(True, "comment-only check: the diff touches no files; nothing to judge.")
 
+def _section_content_lines(
+    section: _Section,
+    base_file: Callable[[str], str | None] | None,
+    head_file: Callable[[str], str | None] | None,
+) -> int:
+    needs_source = _suffix(section.path) in SOURCE_AWARE_SUFFIXES
+    removed_source = base_file(section.path) if needs_source and section.removed and base_file is not None else None
+    added_source = head_file(section.path) if needs_source and section.added and head_file is not None else None
+    return _non_comment_lines(section.path, section.removed, removed_source) + _non_comment_lines(
+        section.path, section.added, added_source
+    )
+
+
+def _first_non_comment_verdict(
+    sections: list[_Section],
+    base_file: Callable[[str], str | None] | None,
+    head_file: Callable[[str], str | None] | None,
+) -> Verdict | None:
     for section in sections:
         if section.structural:
             return Verdict(
@@ -360,25 +415,16 @@ def assess(
                 f"comment-only check: not comment-only — {section.path or '(renamed path)'} "
                 "is a rename, mode change, or binary change.",
             )
-        needs_source = _suffix(section.path) in SOURCE_AWARE_SUFFIXES
-        removed_source = base_file(section.path) if needs_source and section.removed and base_file is not None else None
-        added_source = head_file(section.path) if needs_source and section.added and head_file is not None else None
-        content_lines = _non_comment_lines(section.path, section.removed, removed_source) + _non_comment_lines(
-            section.path, section.added, added_source
-        )
+        content_lines = _section_content_lines(section, base_file, head_file)
         if content_lines:
             return Verdict(
                 True,
                 f"comment-only check: not comment-only — {section.path} changes {content_lines} non-comment line(s).",
             )
+    return None
 
-    if COMMENT_ONLY_LABEL in labels and CLAIM_LINE.search(body):
-        return Verdict(
-            True,
-            "comment-only check: comment-only diff, accepted — the `comment-only` label is "
-            "present and the description states the wrong reader-facing claim being corrected.",
-        )
 
+def _rejection_message(sections: list[_Section], labels: list[str], body: str) -> str:
     listed = "\n".join(
         f"    {section.path or '(unknown path)'}  {len(section.removed) + len(section.added)} changed line(s)"
         for section in sections
@@ -390,14 +436,39 @@ def assess(
         missing.append(
             "add a description line starting with `Claim:` naming the wrong reader-facing claim corrected here"
         )
-    return Verdict(
-        False,
+    return (
         "comment-only diff: every added and removed line in this pull request is a comment, "
         "a blank line, or docs prose.\n\n"
         f"{RULE}\n\n"
         f"Changed files (no code line survives stripping comments):\n{listed}\n\n"
-        "To pass: " + "; and ".join(missing) + ".",
+        "To pass: " + "; and ".join(missing) + "."
     )
+
+
+def assess(
+    diff_text: str,
+    *,
+    labels: list[str],
+    body: str,
+    base_file: Callable[[str], str | None] | None = None,
+    head_file: Callable[[str], str | None] | None = None,
+) -> Verdict:
+    sections = _parse_sections(diff_text)
+    if not sections:
+        return Verdict(True, "comment-only check: the diff touches no files; nothing to judge.")
+
+    non_comment = _first_non_comment_verdict(sections, base_file, head_file)
+    if non_comment is not None:
+        return non_comment
+
+    if COMMENT_ONLY_LABEL in labels and CLAIM_LINE.search(body):
+        return Verdict(
+            True,
+            "comment-only check: comment-only diff, accepted — the `comment-only` label is "
+            "present and the description states the wrong reader-facing claim being corrected.",
+        )
+
+    return Verdict(False, _rejection_message(sections, labels, body))
 
 
 def _git(*args: str) -> str:

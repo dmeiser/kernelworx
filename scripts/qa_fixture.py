@@ -76,15 +76,22 @@ def ddb() -> Any:
     return boto3.Session().client("dynamodb", region_name=REGION)
 
 
+_PASSWORD_CHECKS: tuple[Callable[[str], bool], ...] = (
+    str.islower,
+    str.isupper,
+    str.isdigit,
+    lambda c: not c.isalnum(),
+)
+
+
+def _has_all_password_classes(pw: str) -> bool:
+    return all(any(check(c) for c in pw) for check in _PASSWORD_CHECKS)
+
+
 def password(n: int = 24) -> str:
     while True:
         pw = "".join(secrets.choice(ALPHABET) for _ in range(n))
-        if (
-            any(c.islower() for c in pw)
-            and any(c.isupper() for c in pw)
-            and any(c.isdigit() for c in pw)
-            and any(not c.isalnum() for c in pw)
-        ):
+        if _has_all_password_classes(pw):
             return pw
 
 
@@ -359,27 +366,22 @@ def _rule_unit_invite(flat: dict[str, str], tokens: dict[str, set[str]], subs: s
     )
 
 
-def _rule_units(item: dict[str, Any], tokens: dict[str, set[str]], subs: set[str]) -> tuple[str, str] | None:
-    flat = _strings(item)
-    pk, sk = flat.get("pk", ""), flat.get("sk", "")
-    if pk.startswith("INVITE#"):
-        return _rule_unit_invite(flat, tokens, subs)
-    if not pk.startswith("UNIT#"):
-        return None
-    unit = pk[len("UNIT#") :]
-    if unit not in tokens["unit"]:
-        return None
+def _rule_unit_grant(unit: str, sk: str, subs: set[str]) -> tuple[str, str]:
+    named = {p for p in _owner_ids(sk) if p not in {"GRANT", "ACCOUNT"}}
+    foreign = sorted(p for p in named if p not in subs)
+    if named and not foreign:
+        return "delete", f"Unit Admin grant held by a fixture identity on lane Unit {unit}"
+    who = ", ".join(foreign) or _mask_secret(sk)
+    return "keep", f"grant on lane Unit {unit} names {who}: not a fixture identity"
+
+
+def _rule_unit_row(unit: str, sk: str, flat: dict[str, str], subs: set[str]) -> tuple[str, str]:
     if sk == "METADATA":
         if _owner_ids(flat.get("createdByAccountId", "")) & subs:
             return "delete", f"Unit metadata row for lane Unit {unit}, created by a fixture identity"
         return "keep", f"Unit {unit} carries no createdByAccountId naming a fixture identity"
     if sk.startswith("GRANT#"):
-        named = {p for p in _owner_ids(sk) if p not in {"GRANT", "ACCOUNT"}}
-        foreign = sorted(p for p in named if p not in subs)
-        if named and not foreign:
-            return "delete", f"Unit Admin grant held by a fixture identity on lane Unit {unit}"
-        who = ", ".join(foreign) or _mask_secret(sk)
-        return "keep", f"grant on lane Unit {unit} names {who}: not a fixture identity"
+        return _rule_unit_grant(unit, sk, subs)
     if sk == "PAYMENT-CAPACITY":
         return "delete", f"payment-method ceiling counter of lane Unit {unit}"
     if sk.startswith("INVITE-SLOT#"):
@@ -393,6 +395,19 @@ def _rule_units(item: dict[str, Any], tokens: dict[str, set[str]], subs: set[str
             f"payment method row {sk} on lane Unit {unit} carries no createdByAccountId naming a fixture identity",
         )
     return "unknown", f"row shape {sk!r} on lane Unit {unit} is not described by any rule"
+
+
+def _rule_units(item: dict[str, Any], tokens: dict[str, set[str]], subs: set[str]) -> tuple[str, str] | None:
+    flat = _strings(item)
+    pk, sk = flat.get("pk", ""), flat.get("sk", "")
+    if pk.startswith("INVITE#"):
+        return _rule_unit_invite(flat, tokens, subs)
+    if not pk.startswith("UNIT#"):
+        return None
+    unit = pk[len("UNIT#") :]
+    if unit not in tokens["unit"]:
+        return None
+    return _rule_unit_row(unit, sk, flat, subs)
 
 
 def _rule_marker(pk: str, sk: str, tokens: dict[str, set[str]], subs: set[str]) -> tuple[str, str] | None:
@@ -456,42 +471,78 @@ def _rule_scoped_total(
     )
 
 
-def _rule_profile_commitment(flat: dict[str, str], tokens: dict[str, set[str]]) -> tuple[str, str] | None:
-    pk, sk = flat.get("pk", ""), flat.get("sk", "")
-    profile = pk[len("PROFILE#") :]
-    profile_attr = _bare(flat.get("profileId", ""), "PROFILE")
-    entity_type = flat.get("entityType", "")
+def _commitment_unit_campaign(flat: dict[str, str], sk: str) -> str:
     unit_campaign = _bare(flat.get("unitCampaignId", ""), "CAMPAIGN")
-    if not unit_campaign:
-        parts = sk.split("#")
-        unit_campaign = _bare(parts[2], "CAMPAIGN") if len(parts) >= 4 else ""
-    event = _bare(flat.get("showAndSellId", ""), "SHOW_AND_SELL")
-    profile_named = profile in tokens["profile"]
-    uc_match = bool(unit_campaign) and unit_campaign in tokens["unit-campaign"]
-    event_match = bool(event) and event in tokens["show-and-sell"]
-    if not (profile_named or profile_attr in tokens["profile"] or uc_match or event_match):
-        return None
-    if profile_attr and profile_attr != profile:
-        return "unknown", f"commitment row {sk!r} names profile {profile} in pk but profile {profile_attr} in profileId"
-    if entity_type and entity_type != "ScoutCommitment":
-        return "unknown", f"row shape {sk!r} (entityType {entity_type!r}) on profile {profile} is not a ScoutCommitment"
+    if unit_campaign:
+        return unit_campaign
+    parts = sk.split("#")
+    return _bare(parts[2], "CAMPAIGN") if len(parts) >= 4 else ""
+
+
+def _commitment_verdict(
+    profile: str,
+    sk: str,
+    unit_campaign: str,
+    event: str,
+    profile_named: bool,
+    uc_match: bool,
+    event_match: bool,
+    tokens: dict[str, set[str]],
+) -> tuple[str, str]:
     target = f"event {event}" if event_match else f"Unit Campaign {unit_campaign}"
     if not profile_named:
-        if not tokens["profile"]:
-            return (
-                "delete",
-                f"Scout commitment on lane {target} for profile {profile}, named by a lane unit-campaign/show-and-sell token",
-            )
-        return "keep", f"commitment on lane {target} belongs to profile {profile}: that profile is not this lane's"
-    uc_ok = uc_match if tokens["unit-campaign"] else True
-    event_ok = event_match if tokens["show-and-sell"] else True
-    if (uc_match or event_match) and uc_ok and event_ok:
+        return _commitment_unnamed_profile_verdict(profile, target, bool(tokens["profile"]))
+    if _commitment_matches_named_filters(uc_match, event_match, tokens):
         return "delete", f"Scout commitment of lane profile {profile} for {target}"
     return (
         "unknown",
         f"commitment {sk!r} of profile {profile} (Unit Campaign {unit_campaign or '?'}, "
         f"event {event or '?'}) is not uniquely named by this lane's unit-campaign/show-and-sell tokens",
     )
+
+
+def _commitment_unnamed_profile_verdict(profile: str, target: str, has_profile_tokens: bool) -> tuple[str, str]:
+    if not has_profile_tokens:
+        return (
+            "delete",
+            f"Scout commitment on lane {target} for profile {profile}, named by a lane unit-campaign/show-and-sell token",
+        )
+    return "keep", f"commitment on lane {target} belongs to profile {profile}: that profile is not this lane's"
+
+
+def _commitment_matches_named_filters(uc_match: bool, event_match: bool, tokens: dict[str, set[str]]) -> bool:
+    uc_ok = uc_match if tokens["unit-campaign"] else True
+    event_ok = event_match if tokens["show-and-sell"] else True
+    return (uc_match or event_match) and uc_ok and event_ok
+
+
+def _commitment_is_relevant(
+    profile_named: bool,
+    profile_attr: str,
+    uc_match: bool,
+    event_match: bool,
+    tokens: dict[str, set[str]],
+) -> bool:
+    return profile_named or profile_attr in tokens["profile"] or uc_match or event_match
+
+
+def _rule_profile_commitment(flat: dict[str, str], tokens: dict[str, set[str]]) -> tuple[str, str] | None:
+    pk, sk = flat.get("pk", ""), flat.get("sk", "")
+    profile = pk[len("PROFILE#") :]
+    profile_attr = _bare(flat.get("profileId", ""), "PROFILE")
+    entity_type = flat.get("entityType", "")
+    unit_campaign = _commitment_unit_campaign(flat, sk)
+    event = _bare(flat.get("showAndSellId", ""), "SHOW_AND_SELL")
+    profile_named = profile in tokens["profile"]
+    uc_match = bool(unit_campaign) and unit_campaign in tokens["unit-campaign"]
+    event_match = bool(event) and event in tokens["show-and-sell"]
+    if not _commitment_is_relevant(profile_named, profile_attr, uc_match, event_match, tokens):
+        return None
+    if profile_attr and profile_attr != profile:
+        return "unknown", f"commitment row {sk!r} names profile {profile} in pk but profile {profile_attr} in profileId"
+    if entity_type and entity_type != "ScoutCommitment":
+        return "unknown", f"row shape {sk!r} (entityType {entity_type!r}) on profile {profile} is not a ScoutCommitment"
+    return _commitment_verdict(profile, sk, unit_campaign, event, profile_named, uc_match, event_match, tokens)
 
 
 def _rule_profile(flat: dict[str, str], tokens: dict[str, set[str]]) -> tuple[str, str] | None:
@@ -515,50 +566,66 @@ def _rule_profile(flat: dict[str, str], tokens: dict[str, set[str]]) -> tuple[st
     return "unknown", f"row shape {sk!r} on lane profile {profile} is not described by any rule"
 
 
+def _rule_unit_campaign_pk(
+    pk: str, sk: str, flat: dict[str, str], tokens: dict[str, set[str]], subs: set[str]
+) -> tuple[str, str] | None:
+    suffix = pk[len("UNIT_CAMPAIGN#") :]
+    unit_campaign, marker, scoped_campaign = suffix.partition(SCOPED_TOTAL_PARTITION_MARKER)
+    if marker:
+        return _rule_scoped_total(unit_campaign, _bare(scoped_campaign, "CAMPAIGN"), sk, tokens)
+    campaign = _bare(suffix, "CAMPAIGN")
+    if campaign not in tokens["unit-campaign"]:
+        return None
+    if sk == "METADATA":
+        if _owner_ids(flat.get("createdByAccountId", "")) & subs:
+            return "delete", f"Unit Campaign metadata row for lane Unit Campaign {campaign}"
+        return "keep", f"Unit Campaign {campaign} carries no createdByAccountId naming a fixture identity"
+    if sk.startswith("MEMBERSHIP#"):
+        profile = _bare(flat.get("profileId") or sk[len("MEMBERSHIP#") :], "PROFILE")
+        if profile in tokens["profile"]:
+            return "delete", f"roster membership of the lane's own Scout profile on Unit Campaign {campaign}"
+        return (
+            "keep",
+            f"membership of profile {profile} on lane Unit Campaign {campaign}: that profile is not this lane's",
+        )
+    return "unknown", f"row shape {sk!r} on lane Unit Campaign {campaign} is not described by any rule"
+
+
+def _rule_scout_campaign_pk(
+    pk: str, sk: str, flat: dict[str, str], tokens: dict[str, set[str]]
+) -> tuple[str, str] | None:
+    campaign = _bare(pk[len("SCOUT_CAMPAIGN#") :], "CAMPAIGN")
+    profile = _bare(flat.get("profileId", ""), "PROFILE")
+    if campaign not in tokens["campaign"] and profile not in tokens["profile"]:
+        return None
+    if sk == "MEMBERSHIP_GUARD":
+        if campaign not in tokens["campaign"]:
+            return (
+                "unknown",
+                f"active-join guard of profile {profile}'s Scout Campaign {campaign}: that Campaign is not "
+                "named, and one profile holds a guard per Campaign, so a profile token cannot say which is joined",
+            )
+        return "delete", f"active-join guard of lane Scout Campaign {campaign}"
+    return "unknown", f"row shape {sk!r} for lane Scout Campaign {campaign} is not described by any rule"
+
+
+def _rule_join_code_pk(pk: str, sk: str, flat: dict[str, str], tokens: dict[str, set[str]]) -> tuple[str, str] | None:
+    code = pk[len("JOIN_CODE#") :]
+    unit_campaign = _bare(flat.get("unitCampaignId", ""), "CAMPAIGN")
+    if sk == "POINTER" and (code in tokens["join-code"] or unit_campaign in tokens["unit-campaign"]):
+        return "delete", f"join-code pointer for lane Unit Campaign {unit_campaign or code}"
+    return None
+
+
 def _rule_unit_campaigns(item: dict[str, Any], tokens: dict[str, set[str]], subs: set[str]) -> tuple[str, str] | None:
     flat = _strings(item)
     pk, sk = flat.get("pk", ""), flat.get("sk", "")
     if pk.startswith("UNIT_CAMPAIGN#"):
-        suffix = pk[len("UNIT_CAMPAIGN#") :]
-        unit_campaign, marker, scoped_campaign = suffix.partition(SCOPED_TOTAL_PARTITION_MARKER)
-        if marker:
-            return _rule_scoped_total(unit_campaign, _bare(scoped_campaign, "CAMPAIGN"), sk, tokens)
-        campaign = _bare(suffix, "CAMPAIGN")
-        if campaign not in tokens["unit-campaign"]:
-            return None
-        if sk == "METADATA":
-            if _owner_ids(flat.get("createdByAccountId", "")) & subs:
-                return "delete", f"Unit Campaign metadata row for lane Unit Campaign {campaign}"
-            return "keep", f"Unit Campaign {campaign} carries no createdByAccountId naming a fixture identity"
-        if sk.startswith("MEMBERSHIP#"):
-            profile = _bare(flat.get("profileId") or sk[len("MEMBERSHIP#") :], "PROFILE")
-            if profile in tokens["profile"]:
-                return "delete", f"roster membership of the lane's own Scout profile on Unit Campaign {campaign}"
-            return (
-                "keep",
-                f"membership of profile {profile} on lane Unit Campaign {campaign}: that profile is not this lane's",
-            )
-        return "unknown", f"row shape {sk!r} on lane Unit Campaign {campaign} is not described by any rule"
+        return _rule_unit_campaign_pk(pk, sk, flat, tokens, subs)
     if pk.startswith("SCOUT_CAMPAIGN#"):
-        campaign = _bare(pk[len("SCOUT_CAMPAIGN#") :], "CAMPAIGN")
-        profile = _bare(flat.get("profileId", ""), "PROFILE")
-        if campaign not in tokens["campaign"] and profile not in tokens["profile"]:
-            return None
-        if sk == "MEMBERSHIP_GUARD":
-            if campaign not in tokens["campaign"]:
-                return (
-                    "unknown",
-                    f"active-join guard of profile {profile}'s Scout Campaign {campaign}: that Campaign is not "
-                    "named, and one profile holds a guard per Campaign, so a profile token cannot say which is joined",
-                )
-            return "delete", f"active-join guard of lane Scout Campaign {campaign}"
-        return "unknown", f"row shape {sk!r} for lane Scout Campaign {campaign} is not described by any rule"
+        return _rule_scout_campaign_pk(pk, sk, flat, tokens)
     if pk.startswith("JOIN_CODE#"):
-        code = pk[len("JOIN_CODE#") :]
-        unit_campaign = _bare(flat.get("unitCampaignId", ""), "CAMPAIGN")
-        if sk == "POINTER" and (code in tokens["join-code"] or unit_campaign in tokens["unit-campaign"]):
-            return "delete", f"join-code pointer for lane Unit Campaign {unit_campaign or code}"
-        return None
+        return _rule_join_code_pk(pk, sk, flat, tokens)
     if pk.startswith("PROFILE#"):
         return _rule_profile(flat, tokens)
     if pk.startswith("IDEM#"):
@@ -584,6 +651,24 @@ SHOW_AND_SELL_ROW_SHAPES: frozenset[str] = frozenset(
 )
 
 
+_SHOW_AND_SELL_ACTOR_KEYS: tuple[str, ...] = (
+    "signedUpByAccountId",
+    "confirmedByAccountId",
+    "enteredByAccountId",
+    "correctedByAccountId",
+    "voidedByAccountId",
+    "createdByAccountId",
+    "actorAccountId",
+    "approvedByAccountId",
+    "suspendedByAccountId",
+)
+
+
+def _outsider_actors(flat: dict[str, str], subs: set[str]) -> list[str]:
+    actors = [flat[key] for key in _SHOW_AND_SELL_ACTOR_KEYS if flat.get(key)]
+    return sorted({actor for actor in actors if not (_owner_ids(actor) & subs)})
+
+
 def _rule_show_and_sells(item: dict[str, Any], tokens: dict[str, set[str]], subs: set[str]) -> tuple[str, str] | None:
     flat = _strings(item)
     pk, sk = flat.get("pk", ""), flat.get("sk", "")
@@ -600,22 +685,7 @@ def _rule_show_and_sells(item: dict[str, Any], tokens: dict[str, set[str]], subs
             "keep",
             f"row {sk!r} in lane Show & Sell {event} for profile {profile}: that profile is not this lane's",
         )
-    actors = [
-        flat[key]
-        for key in (
-            "signedUpByAccountId",
-            "confirmedByAccountId",
-            "enteredByAccountId",
-            "correctedByAccountId",
-            "voidedByAccountId",
-            "createdByAccountId",
-            "actorAccountId",
-            "approvedByAccountId",
-            "suspendedByAccountId",
-        )
-        if flat.get(key)
-    ]
-    outsiders = sorted({actor for actor in actors if not (_owner_ids(actor) & subs)})
+    outsiders = _outsider_actors(flat, subs)
     if outsiders:
         return (
             "keep",
@@ -629,6 +699,11 @@ def _rule_show_and_sells(item: dict[str, Any], tokens: dict[str, set[str]], subs
             "shapes the Show & Sell, sale and finalization builders mint",
         )
     return "delete", f"{what} row in lane Show & Sell event {event}"
+
+
+def _is_inventory_movement(flat: dict[str, str]) -> bool:
+    sk = flat.get("sk", "")
+    return flat.get("entityType") == "InventoryMovement" or sk.startswith("MOVEMENT#") or "#MOVEMENT#" in sk
 
 
 def _rule_inventory(item: dict[str, Any], tokens: dict[str, set[str]], subs: set[str]) -> tuple[str, str] | None:
@@ -648,8 +723,7 @@ def _rule_inventory(item: dict[str, Any], tokens: dict[str, set[str]], subs: set
     actor = flat.get("actorAccountId", "")
     if actor and not (_owner_ids(actor) & subs):
         return "keep", f"inventory row in lane Unit Campaign {campaign} written by {actor}, not a fixture identity"
-    sk = flat.get("sk", "")
-    if flat.get("entityType") == "InventoryMovement" or sk.startswith("MOVEMENT#") or "#MOVEMENT#" in sk:
+    if _is_inventory_movement(flat):
         return (
             "history",
             f"append-only inventory movement history in lane Unit Campaign {campaign}: immutable audit record, "
@@ -704,6 +778,36 @@ def _lane_rule(label: str, item: dict[str, Any], tokens: dict[str, set[str]], su
     return None
 
 
+def _scan_owned_table(
+    d: Any,
+    label: str,
+    table: str,
+    key_names: tuple[str, ...],
+    owner_attr: str,
+    wanted: set[str],
+    mails: set[str],
+) -> tuple[list[tuple[str, str, dict[str, str], str]], list[tuple[str, str]]]:
+    skipped: list[tuple[str, str]] = []
+    scan_kw: dict[str, Any] = {"TableName": table, "ConsistentRead": False}
+    rows: list[tuple[dict[str, str], str]] = []
+    while True:
+        page = d.scan(**scan_kw)
+        for item in page.get("Items", []):
+            found = _attribution(item, key_names, owner_attr, wanted, mails)
+            if found is None:
+                flat = _flatten(item)
+                skipped.append((label, "/".join(flat.get(k, "") for k in key_names)))
+            else:
+                rows.append(found)
+        if "LastEvaluatedKey" not in page:
+            break
+        scan_kw["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    deletable = [
+        (label, "/".join(key_vals.values()), {k: key_vals[k] for k in key_names}, reason) for key_vals, reason in rows
+    ]
+    return deletable, skipped
+
+
 def owned_rows(d: Any, subs: Iterable[str]) -> tuple[list[tuple[str, str, dict[str, str], str]], list[tuple[str, str]]]:
     wanted = {s for s in subs if s}
     mails = set(emails().values())
@@ -712,25 +816,9 @@ def owned_rows(d: Any, subs: Iterable[str]) -> tuple[list[tuple[str, str, dict[s
     if not wanted:
         return deletable, unattributed
     for label, (table, key_names, owner_attr) in TABLES.items():
-        skipped: list[tuple[str, str]] = []
-        scan_kw: dict[str, Any] = {"TableName": table, "ConsistentRead": False}
-        rows: list[tuple[dict[str, str], str]] = []
-        while True:
-            page = d.scan(**scan_kw)
-            for item in page.get("Items", []):
-                found = _attribution(item, key_names, owner_attr, wanted, mails)
-                if found is None:
-                    flat = _flatten(item)
-                    skipped.append((label, "/".join(flat.get(k, "") for k in key_names)))
-                else:
-                    rows.append(found)
-            if "LastEvaluatedKey" not in page:
-                break
-            scan_kw["ExclusiveStartKey"] = page["LastEvaluatedKey"]
-        for key_vals, reason in rows:
-            deletable.append((label, "/".join(key_vals.values()), {k: key_vals[k] for k in key_names}, reason))
-        for label_skipped, key in skipped:
-            unattributed.append((label_skipped, key))
+        table_deletable, table_skipped = _scan_owned_table(d, label, table, key_names, owner_attr, wanted, mails)
+        deletable.extend(table_deletable)
+        unattributed.extend(table_skipped)
     return deletable, unattributed
 
 
@@ -740,21 +828,18 @@ def _remove_secrets(secrets_file: str, out: TextIO) -> None:
         print(f"removed {secrets_file}", file=out)
 
 
-def apply_down(
-    c: Any,
-    d: Any,
-    assume_yes: bool,
-    out: TextIO,
-    confirm: Callable[[str], str] = input,
-    secrets_file: str = SECRETS_FILE,
-) -> int:
-    mails = emails()
-    have = pool_users(c)
-    mem = group_members(c)
-    present = [m for m in mails.values() if m in have]
+def _present_fixture_users(have: dict[str, dict[str, Any]]) -> tuple[list[str], set[str]]:
+    present = [m for m in emails().values() if m in have]
     subs = {s for s in (_attrs(have[m]).get("sub") for m in present) if s}
-    rows, unattributed = owned_rows(d, subs)
+    return present, subs
 
+
+def _print_down_plan(
+    present: list[str],
+    rows: list[tuple[str, str, dict[str, str], str]],
+    unattributed: list[tuple[str, str]],
+    out: TextIO,
+) -> None:
     print(f"plan: delete {len(present)} fixture users", file=out)
     for mail in present:
         print(f"  user   {mail}", file=out)
@@ -771,41 +856,103 @@ def apply_down(
         file=out,
     )
 
-    if not present and not rows:
-        print("nothing to delete", file=out)
-        _remove_secrets(secrets_file, out)
-        return 0
-    if not assume_yes:
-        if confirm("proceed? [y/N] ").strip().lower() != "y":
-            print("aborted", file=out)
-            return 1
 
+def _delete_single_row(
+    d: Any, table: str, label: str, key_doc: dict[str, str], catalog_rows: dict[str, list[str]]
+) -> None:
+    if label == "unit-campaigns" and key_doc.get("sk") == "METADATA":
+        _delete_unit_campaign_metadata(d, key_doc, catalog_rows)
+    else:
+        d.delete_item(TableName=table, Key={k: {"S": v} for k, v in key_doc.items()})
+
+
+def _report_catalog_claim_denied(
+    label: str,
+    key: str,
+    width: int,
+    exc: _CatalogClaimDenied,
+    blocked_catalog: list[str],
+    denied_catalog: list[str] | None,
+    out: TextIO,
+) -> None:
+    action = _denied_action(exc.cause)
+    blocked_line = _blocked_line(CATALOGS_TABLE, exc.cause)
+    if blocked_line not in blocked_catalog:
+        blocked_catalog.append(blocked_line)
+        if denied_catalog is not None:
+            denied_catalog.append(f"{CATALOGS_TABLE}: {action}")
+        print(f"  {blocked_line}", file=out)
+    print(
+        f"  FAILED row   {label:<{width}} {key}  "
+        f"kept as residue ({CATALOGS_TABLE} denied {action}; catalog claim not released)",
+        file=out,
+    )
+
+
+def _delete_down_rows(d: Any, rows: list[tuple[str, str, dict[str, str], str]], out: TextIO) -> int:
     row_failures = 0
     blocked_catalog: list[str] = []
     catalog_rows: dict[str, list[str]] = {}
     for label, key, key_doc, _reason in rows:
         table = TABLES[label][0]
         try:
-            if label == "unit-campaigns" and key_doc.get("sk") == "METADATA":
-                _delete_unit_campaign_metadata(d, key_doc, catalog_rows)
-            else:
-                d.delete_item(TableName=table, Key={k: {"S": v} for k, v in key_doc.items()})
+            _delete_single_row(d, table, label, key_doc, catalog_rows)
             print(f"  deleted row  {label:<14} {key}", file=out)
         except _CatalogClaimDenied as exc:
             row_failures += 1
-            action = _denied_action(exc.cause)
-            blocked_line = _blocked_line(CATALOGS_TABLE, exc.cause)
-            if blocked_line not in blocked_catalog:
-                blocked_catalog.append(blocked_line)
-                print(f"  {blocked_line}", file=out)
-            print(
-                f"  FAILED row   {label:<14} {key}  "
-                f"kept as residue ({CATALOGS_TABLE} denied {action}; catalog claim not released)",
-                file=out,
-            )
+            _report_catalog_claim_denied(label, key, 14, exc, blocked_catalog, None, out)
         except (BotoCoreError, ClientError, ValueError) as exc:
             row_failures += 1
             print(f"  FAILED row   {label:<14} {key}  {type(exc).__name__}", file=out)
+    return row_failures
+
+
+def _delete_single_user(c: Any, mail: str, mem: set[str], out: TextIO) -> bool:
+    try:
+        c.admin_user_global_sign_out(UserPoolId=POOL, Username=mail)
+    except BotoCoreError, ClientError:
+        pass
+    try:
+        if mail in mem:
+            c.admin_remove_user_from_group(UserPoolId=POOL, Username=mail, GroupName=GROUP)
+    except BotoCoreError, ClientError:
+        pass
+    try:
+        c.admin_delete_user(UserPoolId=POOL, Username=mail)
+        print(f"  deleted user {mail}", file=out)
+        return True
+    except (BotoCoreError, ClientError) as exc:
+        print(f"  FAILED user  {mail}  {type(exc).__name__}", file=out)
+        return False
+
+
+def _delete_down_users(c: Any, present: list[str], mem: set[str], out: TextIO) -> int:
+    return sum(1 for mail in present if not _delete_single_user(c, mail, mem, out))
+
+
+def apply_down(
+    c: Any,
+    d: Any,
+    assume_yes: bool,
+    out: TextIO,
+    confirm: Callable[[str], str] = input,
+    secrets_file: str = SECRETS_FILE,
+) -> int:
+    have = pool_users(c)
+    mem = group_members(c)
+    present, subs = _present_fixture_users(have)
+    rows, unattributed = owned_rows(d, subs)
+    _print_down_plan(present, rows, unattributed, out)
+
+    if not present and not rows:
+        print("nothing to delete", file=out)
+        _remove_secrets(secrets_file, out)
+        return 0
+    if not assume_yes and confirm("proceed? [y/N] ").strip().lower() != "y":
+        print("aborted", file=out)
+        return 1
+
+    row_failures = _delete_down_rows(d, rows, out)
     if row_failures:
         print(
             f"  {row_failures} row delete(s) failed: the fixture users are kept so their rows "
@@ -814,28 +961,96 @@ def apply_down(
         )
         return 1
 
-    user_failures = 0
-    for mail in present:
-        try:
-            c.admin_user_global_sign_out(UserPoolId=POOL, Username=mail)
-        except BotoCoreError, ClientError:
-            pass
-        try:
-            if mail in mem:
-                c.admin_remove_user_from_group(UserPoolId=POOL, Username=mail, GroupName=GROUP)
-        except BotoCoreError, ClientError:
-            pass
-        try:
-            c.admin_delete_user(UserPoolId=POOL, Username=mail)
-            print(f"  deleted user {mail}", file=out)
-        except (BotoCoreError, ClientError) as exc:
-            user_failures += 1
-            print(f"  FAILED user  {mail}  {type(exc).__name__}", file=out)
+    user_failures = _delete_down_users(c, present, mem, out)
     _remove_secrets(secrets_file, out)
     if user_failures:
         print(f"  {user_failures} user delete(s) failed; their rows are already gone — re-run `down`", file=out)
         return 1
     return 0
+
+
+def _is_unclaimed_guard(pk: str, flat: dict[str, str]) -> str | None:
+    profile = pk[len("PROFILE#") :]
+    profile_attr = _bare(flat.get("profileId", ""), "PROFILE")
+    entity_type = flat.get("entityType", "")
+    if (not profile_attr or profile_attr == profile) and entity_type in ("", "ScoutCommitmentGuard"):
+        return f"Scout commitment guard for lane profile {profile}"
+    return None
+
+
+def _finalize_profile_guard_hits(
+    hits: list[tuple[dict[str, str], str, str]],
+    unclaimed_guards: list[tuple[dict[str, str], str]],
+    deleted_profile_pks: set[str],
+    surviving_profile_rows: set[str],
+) -> list[tuple[dict[str, str], str, str]]:
+    for key_vals, reason in unclaimed_guards:
+        if key_vals.get("pk", "") in deleted_profile_pks:
+            hits.append((key_vals, "delete", reason))
+    if not surviving_profile_rows:
+        return hits
+    return [
+        (
+            key_vals,
+            "keep",
+            f"Scout commitment guard for lane profile {key_vals['pk'][len('PROFILE#') :]} cannot be deleted "
+            "while other rows remain on that profile partition",
+        )
+        if (
+            key_vals.get("pk", "") in surviving_profile_rows
+            and key_vals.get("sk", "") == "COMMITMENT_GUARD"
+            and decision == "delete"
+        )
+        else (key_vals, decision, reason)
+        for key_vals, decision, reason in hits
+    ]
+
+
+def _record_profile_guard_state(
+    pk: str,
+    sk: str,
+    flat: dict[str, str],
+    found: tuple[str, str] | None,
+    key_vals: dict[str, str],
+    unclaimed_guards: list[tuple[dict[str, str], str]],
+    surviving_profile_rows: set[str],
+    deleted_profile_pks: set[str],
+) -> bool:
+    if sk != "COMMITMENT_GUARD":
+        target = deleted_profile_pks if found is not None and found[0] == "delete" else surviving_profile_rows
+        target.add(pk)
+        return False
+    if found is not None:
+        return False
+    reason = _is_unclaimed_guard(pk, flat)
+    if reason is not None:
+        unclaimed_guards.append((key_vals, reason))
+    return True
+
+
+def _scan_lane_item(
+    label: str,
+    item: dict[str, Any],
+    key_names: tuple[str, ...],
+    tokens: dict[str, set[str]],
+    subs: set[str],
+    hits: list[tuple[dict[str, str], str, str]],
+    unclaimed_guards: list[tuple[dict[str, str], str]],
+    surviving_profile_rows: set[str],
+    deleted_profile_pks: set[str],
+) -> None:
+    flat = _strings(item)
+    pk, sk = flat.get("pk", ""), flat.get("sk", "")
+    found = _lane_rule(label, item, tokens, subs)
+    key_vals = {k: flat.get(k, "") for k in key_names}
+    if label == "unit-campaigns" and pk.startswith("PROFILE#"):
+        handled = _record_profile_guard_state(
+            pk, sk, flat, found, key_vals, unclaimed_guards, surviving_profile_rows, deleted_profile_pks
+        )
+        if handled:
+            return
+    if found is not None:
+        hits.append((key_vals, found[0], found[1]))
 
 
 def _scan_lane_rows(
@@ -850,50 +1065,21 @@ def _scan_lane_rows(
     while True:
         page = d.scan(**scan_kw)
         for item in page.get("Items", []):
-            flat = _strings(item)
-            pk, sk = flat.get("pk", ""), flat.get("sk", "")
-            found = _lane_rule(label, item, tokens, subs)
-            is_profile_partition = label == "unit-campaigns" and pk.startswith("PROFILE#")
-            if is_profile_partition and sk != "COMMITMENT_GUARD":
-                if found is None or found[0] != "delete":
-                    surviving_profile_rows.add(pk)
-                else:
-                    deleted_profile_pks.add(pk)
-            key_vals = {k: flat.get(k, "") for k in key_names}
-            if is_profile_partition and sk == "COMMITMENT_GUARD" and found is None:
-                profile = pk[len("PROFILE#") :]
-                profile_attr = _bare(flat.get("profileId", ""), "PROFILE")
-                entity_type = flat.get("entityType", "")
-                if (not profile_attr or profile_attr == profile) and entity_type in ("", "ScoutCommitmentGuard"):
-                    unclaimed_guards.append((key_vals, f"Scout commitment guard for lane profile {profile}"))
-                continue
-            if found is None:
-                continue
-            decision, reason = found
-            hits.append((key_vals, decision, reason))
+            _scan_lane_item(
+                label,
+                item,
+                key_names,
+                tokens,
+                subs,
+                hits,
+                unclaimed_guards,
+                surviving_profile_rows,
+                deleted_profile_pks,
+            )
         if "LastEvaluatedKey" not in page:
             break
         scan_kw["ExclusiveStartKey"] = page["LastEvaluatedKey"]
-    for key_vals, reason in unclaimed_guards:
-        if key_vals.get("pk", "") in deleted_profile_pks:
-            hits.append((key_vals, "delete", reason))
-    if surviving_profile_rows:
-        hits = [
-            (
-                key_vals,
-                "keep",
-                f"Scout commitment guard for lane profile {key_vals['pk'][len('PROFILE#') :]} cannot be deleted "
-                "while other rows remain on that profile partition",
-            )
-            if (
-                key_vals.get("pk", "") in surviving_profile_rows
-                and key_vals.get("sk", "") == "COMMITMENT_GUARD"
-                and decision == "delete"
-            )
-            else (key_vals, decision, reason)
-            for key_vals, decision, reason in hits
-        ]
-    return hits
+    return _finalize_profile_guard_hits(hits, unclaimed_guards, deleted_profile_pks, surviving_profile_rows)
 
 
 def _profile_partition_has_other_rows(d: Any, table: str, pk: str) -> bool:
@@ -937,6 +1123,57 @@ class _CatalogClaimDenied(RuntimeError):
         self.cause = cause
 
 
+def _fetch_catalog_item(d: Any, catalog_id: str) -> dict[str, Any]:
+    try:
+        return (
+            d.get_item(TableName=CATALOGS_TABLE, Key={"catalogId": {"S": catalog_id}}, ConsistentRead=True).get("Item")
+            or {}
+        )
+    except Exception as exc:
+        if _denied_action(exc) != type(exc).__name__:
+            raise _CatalogClaimDenied(exc) from exc
+        raise
+
+
+def _transact_delete_unit_campaign_metadata(d: Any, table: str, key: dict[str, Any], catalog_id: str) -> None:
+    try:
+        d.transact_write_items(
+            TransactItems=[
+                {
+                    "Delete": {
+                        "TableName": table,
+                        "Key": key,
+                        "ConditionExpression": "attribute_exists(pk) AND catalogId = :catalogId",
+                        "ExpressionAttributeValues": {":catalogId": {"S": catalog_id}},
+                    }
+                },
+                {
+                    "Update": {
+                        "TableName": CATALOGS_TABLE,
+                        "Key": {"catalogId": {"S": catalog_id}},
+                        "UpdateExpression": "SET unitCampaignCount = unitCampaignCount - :one",
+                        "ConditionExpression": "unitCampaignCount > :zero",
+                        "ExpressionAttributeValues": {":one": {"N": "1"}, ":zero": {"N": "0"}},
+                    }
+                },
+            ]
+        )
+    except Exception as exc:
+        if _denied_action(exc) != type(exc).__name__ and CATALOGS_TABLE in str(exc):
+            raise _CatalogClaimDenied(exc) from exc
+        raise
+
+
+def _should_decrement_catalog(d: Any, catalog_id: str, pk: str, catalog_rows: dict[str, list[str]]) -> bool:
+    catalog = _fetch_catalog_item(d, catalog_id)
+    raw_count = (catalog.get("unitCampaignCount") or {}).get("N")
+    count = int(raw_count) if raw_count is not None else 0
+    if catalog_id not in catalog_rows:
+        catalog_rows[catalog_id] = _catalog_metadata_pks(d, catalog_id)
+    remaining = sum(1 for row_pk in catalog_rows[catalog_id] if row_pk != pk)
+    return count > remaining
+
+
 def _delete_unit_campaign_metadata(d: Any, key_doc: dict[str, str], catalog_rows: dict[str, list[str]]) -> None:
     table = SWEEP_TABLES["unit-campaigns"][0]
     key = {k: {"S": v} for k, v in key_doc.items()}
@@ -945,66 +1182,47 @@ def _delete_unit_campaign_metadata(d: Any, key_doc: dict[str, str], catalog_rows
     if not catalog_id:
         d.delete_item(TableName=table, Key=key)
         return
-    try:
-        catalog = (
-            d.get_item(TableName=CATALOGS_TABLE, Key={"catalogId": {"S": catalog_id}}, ConsistentRead=True).get("Item")
-            or {}
-        )
-    except Exception as exc:
-        if _denied_action(exc) != type(exc).__name__:
-            raise _CatalogClaimDenied(exc) from exc
-        raise
-    raw_count = (catalog.get("unitCampaignCount") or {}).get("N")
-    count = int(raw_count) if raw_count is not None else 0
-    if catalog_id not in catalog_rows:
-        catalog_rows[catalog_id] = _catalog_metadata_pks(d, catalog_id)
-    remaining = sum(1 for pk in catalog_rows[catalog_id] if pk != key["pk"]["S"])
-    if count > remaining:
-        try:
-            d.transact_write_items(
-                TransactItems=[
-                    {
-                        "Delete": {
-                            "TableName": table,
-                            "Key": key,
-                            "ConditionExpression": "attribute_exists(pk) AND catalogId = :catalogId",
-                            "ExpressionAttributeValues": {":catalogId": {"S": catalog_id}},
-                        }
-                    },
-                    {
-                        "Update": {
-                            "TableName": CATALOGS_TABLE,
-                            "Key": {"catalogId": {"S": catalog_id}},
-                            "UpdateExpression": "SET unitCampaignCount = unitCampaignCount - :one",
-                            "ConditionExpression": "unitCampaignCount > :zero",
-                            "ExpressionAttributeValues": {":one": {"N": "1"}, ":zero": {"N": "0"}},
-                        }
-                    },
-                ]
-            )
-        except Exception as exc:
-            if _denied_action(exc) != type(exc).__name__ and CATALOGS_TABLE in str(exc):
-                raise _CatalogClaimDenied(exc) from exc
-            raise
+    if _should_decrement_catalog(d, catalog_id, key["pk"]["S"], catalog_rows):
+        _transact_delete_unit_campaign_metadata(d, table, key, catalog_id)
     else:
         d.delete_item(TableName=table, Key=key)
     catalog_rows[catalog_id].remove(key["pk"]["S"])
 
 
-def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], out: TextIO) -> int:
-    wanted = {s for s in subs if s}
-    if not wanted:
-        print("sweep: no fixture subs to attribute rows to; nothing deleted", file=out)
-        return 1
-    named = sum(len(values) for values in tokens.values())
-    if not named:
-        print(
-            "sweep: refusing to run without a typed --lane <kind>=<value> token; an unbounded "
-            "sweep would reach another run's rows",
-            file=out,
-        )
-        return 1
+def _classify_lane_hit(
+    label: str,
+    key_vals: dict[str, str],
+    decision: str,
+    reason: str,
+    plan: list[tuple[str, str, dict[str, str], str]],
+    kept: list[str],
+    unknown: list[str],
+    history: list[str],
+) -> None:
+    key = _mask_secret("/".join(key_vals.values()))
+    if decision == "delete":
+        plan.append((label, key, dict(key_vals), reason))
+    elif decision == "unknown":
+        unknown.append(f"UNKNOWN  {label:<18} {key}  [{reason}]")
+    elif decision == "history":
+        history.append(f"HISTORY  {label:<18} {key}  [{reason}]")
+    elif decision == "keep":
+        kept.append(f"kept   {label:<18} {key}  [{reason}]")
+    else:
+        unknown.append(f"UNKNOWN  {label:<18} {key}  [rule verdict {decision!r} is not one of {LANE_VERDICTS}]")
 
+
+def _collect_sweep_plan(
+    d: Any, tokens: dict[str, set[str]], wanted: set[str]
+) -> tuple[
+    list[tuple[str, str, dict[str, str], str]],
+    list[str],
+    list[str],
+    list[str],
+    list[str],
+    list[str],
+    list[str],
+]:
     plan: list[tuple[str, str, dict[str, str], str]] = []
     kept: list[str] = []
     unknown: list[str] = []
@@ -1021,18 +1239,20 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
             continue
         scanned.append(f"reach {table:<34} scanned, {len(found)} row(s) named by these tokens")
         for key_vals, decision, reason in found:
-            key = _mask_secret("/".join(key_vals.values()))
-            if decision == "delete":
-                plan.append((label, key, dict(key_vals), reason))
-            elif decision == "unknown":
-                unknown.append(f"UNKNOWN  {label:<18} {key}  [{reason}]")
-            elif decision == "history":
-                history.append(f"HISTORY  {label:<18} {key}  [{reason}]")
-            elif decision == "keep":
-                kept.append(f"kept   {label:<18} {key}  [{reason}]")
-            else:
-                unknown.append(f"UNKNOWN  {label:<18} {key}  [rule verdict {decision!r} is not one of {LANE_VERDICTS}]")
+            _classify_lane_hit(label, key_vals, decision, reason, plan, kept, unknown, history)
+    return plan, kept, unknown, history, blocked, denied, scanned
 
+
+def _print_sweep_plan(
+    named: int,
+    scanned: list[str],
+    blocked: list[str],
+    plan: list[tuple[str, str, dict[str, str], str]],
+    unknown: list[str],
+    history: list[str],
+    kept: list[str],
+    out: TextIO,
+) -> None:
     print(f"plan: sweep {named} lane token(s) over {len(SWEEP_TABLES)} table(s)", file=out)
     for line in scanned:
         print(f"  {line}", file=out)
@@ -1049,6 +1269,51 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
     if not plan:
         print("  row    (no row names these lane tokens in a shape a rule deletes)", file=out)
 
+
+def _try_delete_sweep_row(
+    d: Any,
+    label: str,
+    key: str,
+    key_doc: dict[str, str],
+    catalog_rows: dict[str, list[str]],
+    failed_profile_pks: set[str],
+    blocked_catalog: list[str],
+    denied_catalog: list[str],
+    out: TextIO,
+) -> int:
+    is_guard = label == "unit-campaigns" and key_doc.get("sk") == "COMMITMENT_GUARD"
+    if is_guard and key_doc.get("pk", "") in failed_profile_pks:
+        print(
+            f"  FAILED row   {label:<18} {key}  kept because another row on this profile partition failed to delete",
+            file=out,
+        )
+        return 1
+    table = SWEEP_TABLES[label][0]
+    try:
+        if is_guard and _profile_partition_has_other_rows(d, table, key_doc.get("pk", "")):
+            failed_profile_pks.add(key_doc["pk"])
+            print(
+                f"  FAILED row   {label:<18} {key}  "
+                "kept because a strongly consistent check found other rows on this profile partition",
+                file=out,
+            )
+            return 1
+        _delete_single_row(d, table, label, key_doc, catalog_rows)
+        print(f"  deleted row  {label:<18} {key}", file=out)
+        return 0
+    except _CatalogClaimDenied as exc:
+        _report_catalog_claim_denied(label, key, 18, exc, blocked_catalog, denied_catalog, out)
+        return 1
+    except (BotoCoreError, ClientError, ValueError) as exc:
+        if label == "unit-campaigns" and key_doc.get("pk", "").startswith("PROFILE#"):
+            failed_profile_pks.add(key_doc["pk"])
+        print(f"  FAILED row   {label:<18} {key}  {type(exc).__name__}", file=out)
+        return 1
+
+
+def _execute_sweep_plan(
+    d: Any, plan: list[tuple[str, str, dict[str, str], str]], out: TextIO
+) -> tuple[int, list[str], list[str]]:
     plan.sort(key=lambda entry: entry[0] == "unit-campaigns" and entry[2].get("sk") == "COMMITMENT_GUARD")
     failures = 0
     blocked_catalog: list[str] = []
@@ -1056,54 +1321,14 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
     catalog_rows: dict[str, list[str]] = {}
     failed_profile_pks: set[str] = set()
     for label, key, key_doc, _reason in plan:
-        if (
-            label == "unit-campaigns"
-            and key_doc.get("sk") == "COMMITMENT_GUARD"
-            and key_doc.get("pk", "") in failed_profile_pks
-        ):
-            failures += 1
-            print(
-                f"  FAILED row   {label:<18} {key}  "
-                "kept because another row on this profile partition failed to delete",
-                file=out,
-            )
-            continue
-        table = SWEEP_TABLES[label][0]
-        try:
-            if label == "unit-campaigns" and key_doc.get("sk") == "COMMITMENT_GUARD":
-                if _profile_partition_has_other_rows(d, table, key_doc.get("pk", "")):
-                    failures += 1
-                    failed_profile_pks.add(key_doc["pk"])
-                    print(
-                        f"  FAILED row   {label:<18} {key}  "
-                        "kept because a strongly consistent check found other rows on this profile partition",
-                        file=out,
-                    )
-                    continue
-            if label == "unit-campaigns" and key_doc.get("sk") == "METADATA":
-                _delete_unit_campaign_metadata(d, key_doc, catalog_rows)
-            else:
-                d.delete_item(TableName=table, Key={k: {"S": v} for k, v in key_doc.items()})
-            print(f"  deleted row  {label:<18} {key}", file=out)
-        except _CatalogClaimDenied as exc:
-            failures += 1
-            action = _denied_action(exc.cause)
-            blocked_line = _blocked_line(CATALOGS_TABLE, exc.cause)
-            if blocked_line not in blocked_catalog:
-                blocked_catalog.append(blocked_line)
-                denied_catalog.append(f"{CATALOGS_TABLE}: {action}")
-                print(f"  {blocked_line}", file=out)
-            print(
-                f"  FAILED row   {label:<18} {key}  "
-                f"kept as residue ({CATALOGS_TABLE} denied {action}; catalog claim not released)",
-                file=out,
-            )
-        except (BotoCoreError, ClientError, ValueError) as exc:
-            failures += 1
-            if label == "unit-campaigns" and key_doc.get("pk", "").startswith("PROFILE#"):
-                failed_profile_pks.add(key_doc["pk"])
-            print(f"  FAILED row   {label:<18} {key}  {type(exc).__name__}", file=out)
+        failures += _try_delete_sweep_row(
+            d, label, key, key_doc, catalog_rows, failed_profile_pks, blocked_catalog, denied_catalog, out
+        )
+    return failures, blocked_catalog, denied_catalog
 
+
+def _re_scan_sweep_rows(d: Any, tokens: dict[str, set[str]], wanted: set[str], blocked: list[str], out: TextIO) -> int:
+    failures = 0
     for label, (table, _key_names, _owner_attr) in SWEEP_TABLES.items():
         if any(line.startswith(f"BLOCKED {table}") for line in blocked):
             continue
@@ -1114,10 +1339,22 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
             print(f"  FAILED scan  {table}  {type(exc).__name__}", file=out)
             continue
         for key_vals, decision, reason in still:
-            key = _mask_secret("/".join(key_vals.values()))
             if decision == "delete":
                 failures += 1
-                print(f"  LEFT   {label:<18} {key}  [{reason}]", file=out)
+                print(f"  LEFT   {label:<18} {_mask_secret('/'.join(key_vals.values()))}  [{reason}]", file=out)
+    return failures
+
+
+def _report_sweep_summary(
+    kept: list[str],
+    unknown: list[str],
+    history: list[str],
+    blocked: list[str],
+    denied: list[str],
+    blocked_catalog: list[str],
+    denied_catalog: list[str],
+    out: TextIO,
+) -> None:
     if kept:
         print(
             f"  {len(kept)} row(s) a rule reviewed and left: another tenant's row on a lane partition, "
@@ -1149,6 +1386,27 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
             "above were kept as residue, and the permission named there is what to ask for",
             file=out,
         )
+
+
+def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], out: TextIO) -> int:
+    wanted = {s for s in subs if s}
+    if not wanted:
+        print("sweep: no fixture subs to attribute rows to; nothing deleted", file=out)
+        return 1
+    named = sum(len(values) for values in tokens.values())
+    if not named:
+        print(
+            "sweep: refusing to run without a typed --lane <kind>=<value> token; an unbounded "
+            "sweep would reach another run's rows",
+            file=out,
+        )
+        return 1
+
+    plan, kept, unknown, history, blocked, denied, scanned = _collect_sweep_plan(d, tokens, wanted)
+    _print_sweep_plan(named, scanned, blocked, plan, unknown, history, kept, out)
+    failures, blocked_catalog, denied_catalog = _execute_sweep_plan(d, plan, out)
+    failures += _re_scan_sweep_rows(d, tokens, wanted, blocked, out)
+    _report_sweep_summary(kept, unknown, history, blocked, denied, blocked_catalog, denied_catalog, out)
     if failures or blocked or unknown or history:
         return 1
     print(
@@ -1156,6 +1414,30 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
         file=out,
     )
     return 0
+
+
+def _extract_lane_tokens(argv: list[str]) -> tuple[str, ...]:
+    return tuple(v for i, v in enumerate(argv) if i > 1 and argv[i - 1] == "--lane" and v)
+
+
+def _run_sweep_cli(argv: list[str], cognito: Any, out: TextIO) -> int:
+    tokens, problems = parse_lane_tokens(_extract_lane_tokens(argv))
+    for problem in problems:
+        print(f"sweep: refused — {problem}", file=out)
+    if problems:
+        return 2
+    if not any(tokens.values()):
+        print(
+            "sweep: pass at least one --lane <kind>=<value> token "
+            f"({', '.join(sorted(TOKEN_SHAPES))}); an unbounded sweep would reach another run's rows",
+            file=out,
+        )
+        return 2
+    if "--yes" not in argv:
+        print("sweep: refusing to delete without --yes (this sweep is not interactive)", file=out)
+        return 2
+    _present, subs = _present_fixture_users(pool_users(cognito))
+    return sweep_lane_rows(ddb(), subs, tokens, out)
 
 
 def main(argv: list[str], out: TextIO = sys.stdout) -> int:
@@ -1168,25 +1450,7 @@ def main(argv: list[str], out: TextIO = sys.stdout) -> int:
         render_status(cognito, out)
         return 0
     if action == "sweep":
-        raw_tokens = tuple(v for i, v in enumerate(argv) if i > 1 and argv[i - 1] == "--lane" and v)
-        tokens, problems = parse_lane_tokens(raw_tokens)
-        for problem in problems:
-            print(f"sweep: refused — {problem}", file=out)
-        if problems:
-            return 2
-        if not any(tokens.values()):
-            print(
-                "sweep: pass at least one --lane <kind>=<value> token "
-                f"({', '.join(sorted(TOKEN_SHAPES))}); an unbounded sweep would reach another run's rows",
-                file=out,
-            )
-            return 2
-        if "--yes" not in argv:
-            print("sweep: refusing to delete without --yes (this sweep is not interactive)", file=out)
-            return 2
-        have = pool_users(cognito)
-        subs = {s for s in (_attrs(have[m]).get("sub") for m in emails().values() if m in have) if s}
-        return sweep_lane_rows(ddb(), subs, tokens, out)
+        return _run_sweep_cli(argv, cognito, out)
     if action == "up":
         values = apply_up(cognito, out)
         sign_in_proof(cognito, values, out)

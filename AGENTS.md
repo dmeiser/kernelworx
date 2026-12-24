@@ -17,7 +17,8 @@ uv run ruff check --select I --fix src/ tests/ scripts/
 uv run ruff format src/ tests/ scripts/
 uv run ruff check src/ tests/ scripts/
 uv run mypy src/
-uv run xenon --max-average A --max-absolute B --exclude '*payment_methods.py,*logging.py' src/
+uv run xenon --max-average A --max-absolute B --exclude '*logging.py' src/
+uv run xenon --max-average A --max-absolute B --exclude '*generate_integration_env.py,*dev_deploy_gate.py,*delete-test-catalogs.py' scripts/
 uv run pytest tests/unit --cov=src --cov-fail-under=100
 
 # Frontend (React / TypeScript)
