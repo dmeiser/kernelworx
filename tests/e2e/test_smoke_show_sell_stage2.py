@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import http.client
 import json
 import os
 import time
@@ -422,7 +423,15 @@ def _residue_probe(
             if not signed_in:
                 signed_in.append(_token_for(identities["admin"]))
             payload = api.gql_raw(signed_in[0], stage2.STAGE_TWO_DOCUMENTS[document], variables)
-        except api.GraphQLError, OSError, RuntimeError, ValueError, KeyError, TypeError:
+        except (
+            api.GraphQLError,
+            http.client.HTTPException,
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ):
             return "", []
         if api.error_summaries(payload):
             return "", []

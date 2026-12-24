@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import functools
+import http.client
 import importlib.util
 import json
 import re
@@ -1896,7 +1897,15 @@ def run_cleanup_steps(
         event_id = str(written.get("showAndSellId") or "")
         try:
             rows, standing = retained_commitment_rows(scout, [event_id])
-        except (api.GraphQLError, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+        except (
+            api.GraphQLError,
+            http.client.HTTPException,
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ) as exc:
             rows, standing = [], 0
             cleanup.append(
                 stage3.cleanup_row(
@@ -1957,12 +1966,28 @@ def _gone(
         reads["unitCampaigns"] = f"answers {len(items)} Unit Campaign row(s) for Unit {canary['unitId']}"
         if items:
             return {"removed": False, "readError": "its Unit still answers its Unit Campaign rows", "reads": reads}
-    except (api.GraphQLError, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+    except (
+        api.GraphQLError,
+        http.client.HTTPException,
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ) as exc:
         campaign_error = f"{type(exc).__name__}: {exc.args[0] if exc.args else exc}"
         reads["unitCampaigns"] = f"answered {campaign_error!r} for Unit {canary['unitId']}"
     try:
         listed = _unit_answers(admin, str(canary["unitId"]))
-    except (api.GraphQLError, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+    except (
+        api.GraphQLError,
+        http.client.HTTPException,
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ) as exc:
         error = f"{type(exc).__name__}: {exc.args[0] if exc.args else exc}"
         reads["myUnits"] = f"answered {error!r}"
         return {

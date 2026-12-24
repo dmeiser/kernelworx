@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -2234,7 +2235,15 @@ def stage_three_residue_probe(
     def read_rows(document: str, variables: Mapping[str, Any]) -> tuple[str, list[dict[str, Any]]]:
         try:
             body = transport(document, variables)
-        except show_sell_graphql.GraphQLError, OSError, RuntimeError, ValueError, KeyError, TypeError:
+        except (
+            show_sell_graphql.GraphQLError,
+            http.client.HTTPException,
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ):
             return "", []
         if summarize(body):
             return "", []

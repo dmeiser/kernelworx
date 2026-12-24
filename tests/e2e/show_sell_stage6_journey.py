@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import http.client
 import json
 import os
 import re
@@ -544,7 +545,7 @@ class Journey:
     def _join_after_a_re_read(self, joiner: ShowSellPage, scout: str) -> str:
         last = ""
         for attempt in range(5):
-            joiner.goto_join()  # noqa: PLR0401
+            joiner.goto_join()
             self._wait_for_join_option(joiner, scout)
             try:
                 return str(
@@ -648,7 +649,7 @@ class Journey:
                 )
             except JourneyError:
                 raise
-            except (api.GraphQLError, RuntimeError, OSError, ValueError) as exc:
+            except (api.GraphQLError, http.client.HTTPException, RuntimeError, OSError, ValueError) as exc:
                 self.record(
                     "custody.overIssuedRefused",
                     profile=entry["profile"],
@@ -1409,7 +1410,7 @@ class Journey:
             return {"quantity": slice6.COUNCIL_ON_ORDER_QTY, "detail": f"adjusted to {row.get('councilOnOrderQty')}"}
         except JourneyError:
             raise
-        except (api.GraphQLError, RuntimeError, OSError, ValueError) as exc:
+        except (api.GraphQLError, http.client.HTTPException, RuntimeError, OSError, ValueError) as exc:
             raise JourneyError(
                 f"the Council Needs ladder needs a non-zero councilOnOrderQty to test RPT-09 with; "
                 f"adjustCouncilOnOrder refused it: {exc}"
@@ -2229,7 +2230,7 @@ class Journey:
                     ) from exc
                 refused[name] = str(exc)[:200]
                 continue
-            except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            except (http.client.HTTPException, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
                 raise JourneyError(
                     f"{name} did not answer the outside identity with a refusal at all: {type(exc).__name__}: {exc}"
                 ) from exc
@@ -2712,7 +2713,7 @@ class Journey:
                     },
                 )
                 revoked += 1
-            except (api.GraphQLError, OSError, RuntimeError, ValueError, KeyError) as exc:
+            except (api.GraphQLError, http.client.HTTPException, OSError, RuntimeError, ValueError, KeyError) as exc:
                 refused.append(f"{key}: {str(exc)[:120]}")
         return f"revoked={revoked} refused={refused}"
 
@@ -2726,7 +2727,7 @@ class Journey:
             try:
                 api.gql(token, "mutation Delete($id: ID!) { deleteSellerProfile(profileId: $id) }", {"id": profile_id})
                 deleted += 1
-            except api.GraphQLError, OSError, RuntimeError, ValueError, KeyError:
+            except api.GraphQLError, http.client.HTTPException, OSError, RuntimeError, ValueError, KeyError:
                 refused += 1
         return f"deleted={deleted} refused={refused}"
 

@@ -5,6 +5,7 @@ import base64
 import contextlib
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -2433,7 +2434,15 @@ def census(tokens: Mapping[str, str]) -> dict[str, Any]:
                         f":s{position.get('soldInPossessionQty')}:c{position.get('councilOnOrderQty')}"
                         f":a{position.get('assignedOpenQty')}:u{position.get('unassignedKernelQty')}"
                     )
-            except (api.GraphQLError, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            except (
+                api.GraphQLError,
+                http.client.HTTPException,
+                OSError,
+                RuntimeError,
+                ValueError,
+                KeyError,
+                TypeError,
+            ) as exc:
                 positions.append(f"{campaign_id}:position-read-error:{type(exc).__name__}")
     return {
         "alexUnits": sorted(str(row.get("displayName") or "") for row in units["myUnits"]["items"]),
