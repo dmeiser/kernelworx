@@ -1,5 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { useMutation, useQuery } from '@apollo/client/react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
+import type { ApolloClient } from '@apollo/client';
 import {
   Alert,
   Box,
@@ -17,7 +18,6 @@ import {
   Typography,
 } from '@mui/material';
 import {
-  GET_INVENTORY_POSITIONS,
   GET_SCOUT_CUSTODY_BALANCES,
   GET_UNIT_CAMPAIGN_CATALOG,
   ISSUE_STOCK_TO_SCOUT,
@@ -27,11 +27,13 @@ import {
 import {
   campaignLabel,
   describeInventoryFailure,
+  fetchInventoryPositions,
   page,
   parseQuantity,
   productLabel,
   scoutLabel,
 } from '../lib/inventory';
+import type { InventoryPositionRow } from '../lib/inventory';
 import { UNIT_PAGE_SIZE, createWriteIntent } from '../lib/units';
 import { ConnectionRestNotice } from './ConnectionRestNotice';
 import { ErrorAlert } from './ErrorAlert';
@@ -40,10 +42,8 @@ import { LoadingState } from './LoadingState';
 import { QueryGate } from './QueryGate';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import type {
-  GqlGetInventoryPositionsQuery,
   GqlGetScoutCustodyBalancesQuery,
   GqlGetUnitCampaignCatalogQuery,
-  GqlInventoryPositionFieldsFragment,
   GqlListUnitCampaignRosterQuery,
   GqlScoutCustodyBalanceFieldsFragment,
   GqlUnitCampaignMembershipFieldsFragment,
@@ -82,6 +82,7 @@ type PendingAction = { kind: 'issue' } | { kind: 'return'; group: CustodyGroup }
 const BALANCE_VARIABLES = (unitCampaignId: string) => ({ unitCampaignId, page: page() });
 
 export const ScoutCustodyPanel: React.FC<{ unitCampaignId: string }> = ({ unitCampaignId }) => {
+  const client = useApolloClient();
   const catalog = useQuery<GqlGetUnitCampaignCatalogQuery>(GET_UNIT_CAMPAIGN_CATALOG, {
     variables: { unitCampaignId },
   });
@@ -90,9 +91,6 @@ export const ScoutCustodyPanel: React.FC<{ unitCampaignId: string }> = ({ unitCa
   });
   const roster = useQuery<GqlListUnitCampaignRosterQuery>(LIST_UNIT_CAMPAIGN_ROSTER, {
     variables: { unitCampaignId, page: { limit: UNIT_PAGE_SIZE } },
-  });
-  const positions = useQuery<GqlGetInventoryPositionsQuery>(GET_INVENTORY_POSITIONS, {
-    variables: BALANCE_VARIABLES(unitCampaignId),
   });
 
   const completeBalances = useCompleteConnection<Balance>(balances.data?.scoutCustodyBalances, {
@@ -110,24 +108,17 @@ export const ScoutCustodyPanel: React.FC<{ unitCampaignId: string }> = ({ unitCa
       variables: { unitCampaignId },
     },
   );
-  const completePositions = useCompleteConnection<GqlInventoryPositionFieldsFragment>(
-    positions.data?.inventoryPositions,
-    {
-      query: GET_INVENTORY_POSITIONS,
-      field: 'inventoryPositions',
-      limit: page().limit as number,
-      variables: BALANCE_VARIABLES(unitCampaignId),
-    },
-  );
 
   const products = useMemo(() => productsOf(catalog.data), [catalog.data]);
+  const productIds = useMemo(() => products.map((product) => product.productId), [products]);
+  const positions = useCatalogPositions(client, unitCampaignId, productIds, catalog.data !== undefined);
   const names = useMemo<ProductNames>(
     () => new Map(products.map((product) => [product.productId, product.productName])),
     [products],
   );
   const unassigned = useMemo<Map<string, number>>(
-    () => new Map(completePositions.items.map((position) => [position.productId, position.unassignedKernelQty])),
-    [completePositions.items],
+    () => new Map(positions.rows.map((position) => [position.productId, position.unassignedKernelQty])),
+    [positions.rows],
   );
   const eligible = useMemo<EligibleScout[]>(
     () =>
@@ -150,7 +141,7 @@ export const ScoutCustodyPanel: React.FC<{ unitCampaignId: string }> = ({ unitCa
   const totalWithScout = totalHeld(balances.data);
 
   const refreshBalances = () => completeBalances.refresh(() => balances.refetch());
-  const refreshPositions = () => completePositions.refresh(() => positions.refetch());
+  const refreshPositions = () => positions.refetch();
   const writes = useCustodyWrites(unitCampaignId, refreshBalances, refreshPositions);
   const [pending, setPending] = useState<PendingAction>(null);
 
@@ -378,6 +369,44 @@ const NoCustodyRow: React.FC = () => (
 
 function productsOf(data?: GqlGetUnitCampaignCatalogQuery): CatalogProduct[] {
   return data?.unitCampaignCatalog?.products ?? [];
+}
+
+function useCatalogPositions(
+  client: ApolloClient,
+  unitCampaignId: string,
+  productIds: readonly string[],
+  catalogAnswered: boolean,
+) {
+  const [state, setState] = useState<{ unitCampaignId: string; rows: InventoryPositionRow[] }>({
+    unitCampaignId,
+    rows: [],
+  });
+  const activeRun = useRef(0);
+
+  const load = useCallback(async () => {
+    if (!catalogAnswered) return;
+    const runId = ++activeRun.current;
+    if (productIds.length === 0) {
+      setState({ unitCampaignId, rows: [] });
+      return;
+    }
+    try {
+      const next = await fetchInventoryPositions(client, unitCampaignId, productIds);
+      if (activeRun.current === runId) setState({ unitCampaignId, rows: next });
+    } catch {
+      // Unassigned helper text is advisory; balance errors are handled by the balances query.
+    }
+  }, [client, unitCampaignId, productIds, catalogAnswered]);
+
+  useEffect(() => {
+    void load();
+    return () => {
+      activeRun.current += 1;
+    };
+  }, [load]);
+
+  const rows = state.unitCampaignId === unitCampaignId ? state.rows : [];
+  return { rows, refetch: load };
 }
 
 function totalHeld(data?: GqlGetScoutCustodyBalancesQuery): number {
