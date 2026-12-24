@@ -116,7 +116,7 @@ describe('ADR-0001 frontend comment hygiene', () => {
   });
 
   it('uses no factory lane labels in the stage7 access and cleanup test fixtures', () => {
-    const source = readFileSync(join(FRONTEND_ROOT, 'tests/stage7AccessAndCleanup.test.tsx'), 'utf8');
+    const source = readFileSync(join(FRONTEND_ROOT, 'tests/reportAccessAndCleanup.test.tsx'), 'utf8');
     expect(source).not.toMatch(/lane/i);
   });
 });

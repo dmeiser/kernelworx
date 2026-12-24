@@ -543,7 +543,7 @@ function reportResponseData(operation: ApolloLink.Operation): FetchResult['data'
   const name = operation.operationName || 'AnonymousOperation';
   const build = REPORT_RESPONSE_BUILDERS[name];
   if (build === undefined) {
-    throw new Error(`Unmocked Apollo operation in stage7NoServerReporting.test.ts: ${name}`);
+    throw new Error(`Unmocked Apollo operation in reportNoServerReporting.test.ts: ${name}`);
   }
   return build();
 }
