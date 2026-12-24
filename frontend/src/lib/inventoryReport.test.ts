@@ -4,6 +4,7 @@ import {
   assembleInventoryReport,
   councilNeeds,
   CUSTODY_COLUMNS,
+  INVENTORY_COLUMNS,
   openAllocationQuantity,
   obligationRemaining,
   type InventoryReportInput,
@@ -422,5 +423,14 @@ describe('openness read from quantities, not the stored word (third verdict)', (
     const row = assembleInventoryReport(baseInput({ obligations: [closed] }), HEADER).table.rows[0];
     expect(row.coveredWeOweQty).toBe(0);
     expect(row.uncoveredWeOweQty).toBe(0);
+  });
+
+  it('uses standardized Unit stock and Stock with Scouts column labels', () => {
+    const labels = INVENTORY_COLUMNS.map((col) => col.label);
+    expect(labels).toContain('Unit stock physical on hand');
+    expect(labels).toContain('Sellable Unit stock');
+    expect(labels).toContain('Unassigned Unit stock');
+    expect(labels).toContain('Stock with Scouts');
+    expect(CUSTODY_COLUMNS.map((col) => col.label)).toContain('Stock with Scouts');
   });
 });

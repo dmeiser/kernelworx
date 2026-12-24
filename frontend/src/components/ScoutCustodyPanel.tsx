@@ -548,7 +548,7 @@ const IssueDialog: React.FC<{
           helperText={
             state.productId && unassigned.has(state.productId)
               ? `${unassigned.get(state.productId)} unassigned ${unassigned.get(state.productId) === 1 ? 'unit' : 'units'} of this product.`
-              : 'Only unassigned Kernel stock can be issued.'
+              : 'Only unassigned Unit stock can be issued.'
           }
           data-testid="custody-product"
         >

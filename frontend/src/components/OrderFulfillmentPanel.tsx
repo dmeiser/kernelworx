@@ -90,7 +90,7 @@ interface ScoutCampaign {
 }
 
 const ORDER_NOTE =
-  'A door-to-door sale consumes the stock this Scout is holding first. What it cannot consume is not an error: it stays unfulfilled on the line until Kernel stock or a direct Council supply covers it.';
+  'A door-to-door sale consumes the stock this Scout is holding first. What it cannot consume is not an error: it stays unfulfilled on the line until Unit stock or a direct Council supply covers it.';
 
 const CATALOG_MISMATCH_NOTE =
   "This Scout Campaign uses a different catalog than this campaign's stock, so sales recorded here cannot draw from it. The Scout's campaign must use this campaign's catalog to fulfill from this stock.";
@@ -744,8 +744,8 @@ const FulfillDialog: React.FC<{
         </TextField>
         <Typography variant="body2" color="text.secondary" data-testid="fulfill-source-note">
           {state.source === 'EXTERNAL_COUNCIL'
-            ? 'A direct Council supply leaves Kernel stock where it is and records no balance movement.'
-            : 'Kernel stock moves out of unassigned stock for this line.'}
+            ? 'A direct Council supply leaves Unit stock where it is and records no balance movement.'
+            : 'Unit stock moves out of unassigned stock for this line.'}
         </Typography>
       </Stack>
     </FormDialog>

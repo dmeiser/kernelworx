@@ -235,7 +235,7 @@ export const SCOUT_PENDING_COLUMNS: readonly ReportColumn[] = [
 export const SCOUT_CUSTODY_COLUMNS: readonly ReportColumn[] = [
   { key: 'productId', label: 'Product', kind: 'id' },
   { key: 'productName', label: 'Product name', kind: 'text' },
-  { key: 'withScoutQty', label: 'With Scout', kind: 'qty' },
+  { key: 'withScoutQty', label: 'Stock with Scouts', kind: 'qty' },
   { key: 'version', label: 'Custody version', kind: 'qty' },
   { key: 'campaignId', label: 'Scout Campaign', kind: 'id' },
   { key: 'unitCampaignId', label: 'Unit Campaign', kind: 'id' },

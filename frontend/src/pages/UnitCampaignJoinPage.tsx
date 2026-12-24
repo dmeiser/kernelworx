@@ -35,6 +35,7 @@ import {
   refreshQuery,
   scoutReportPath,
   scoutSignupsPath,
+  unitCampaignStatusLabel,
 } from '../lib/units';
 import type {
   GqlGetUnitCampaignJoinContextQuery,
@@ -143,7 +144,7 @@ export const UnitCampaignJoinPage: React.FC = () => {
       />
 
       <JoinPreviewCard preview={preview} />
-      {preview && (
+      {preview && preview.isActive && (
         <JoinProfileSection
           preview={preview}
           joined={joined}
@@ -275,7 +276,11 @@ const JoinPreviewCard: React.FC<{ preview: JoinPreview | null }> = ({ preview })
       <CardContent>
         <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 1 }}>
           <Typography variant="h6">{preview.campaignName}</Typography>
-          <Chip size="small" color="success" label="Open" />
+          <Chip
+            size="small"
+            color={preview.isActive ? 'success' : 'default'}
+            label={unitCampaignStatusLabel(preview.isActive)}
+          />
         </Stack>
         <Typography color="text.secondary">
           {preview.unitDisplayName} · {preview.campaignYear} · {preview.catalogName}

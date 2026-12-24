@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ReportColumn, ReportHeader, ReportRowData } from './reportModel';
 import type { RosterFact } from './sellerReport';
 import {
+  SCOUT_CUSTODY_COLUMNS,
   ScoutAccessError,
   ScoutDatasetError,
   SCOUT_COLUMNS,
@@ -713,6 +714,10 @@ describe('indexed lookups during assembly (PERF-7)', () => {
       rosterFilterSpy.mockRestore();
       includesSpy.mockRestore();
     }
+  });
+
+  it('labels Stock with Scouts consistently', () => {
+    expect(SCOUT_CUSTODY_COLUMNS.find((col) => col.key === 'withScoutQty')?.label).toBe('Stock with Scouts');
   });
 });
 

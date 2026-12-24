@@ -99,6 +99,7 @@ describe('UnitCampaignWorkspacePage', () => {
         expect(scroller, `${id} sits outside the scrolling tab strip`).toContainElement(screen.getByTestId(id));
         expect(screen.getByTestId(id)).toBeVisible();
       }
+      expect(screen.getByTestId('tab-inventory')).toHaveTextContent('Unit stock');
       expect(screen.getByTestId('tab-custody')).toHaveTextContent('Stock with Scouts');
 
       await user.click(screen.getByTestId('tab-reports'));

@@ -198,8 +198,30 @@ describe('UnitCampaignJoinPage', () => {
 
     const preview = await screen.findByTestId('join-preview');
     expect(within(preview).getByText('Pack 3149 (Springfield, IL) · 2026 · Popcorn 2026')).toBeInTheDocument();
+    expect(within(preview).getByText('Active')).toBeInTheDocument();
+    expect(within(preview).queryByText('Open')).not.toBeInTheDocument();
     expect(preview.textContent).not.toContain('PROFILE#');
     expect(preview.textContent).not.toContain('ACCOUNT#');
+  });
+
+  it('renders Closed on the join preview chip when the campaign is inactive', async () => {
+    const closedPreviewQuery = {
+      request: { query: GET_UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: JOIN_CODE } },
+      result: { data: { unitCampaignJoinInfo: joinPreviewFixture({ isActive: false }) } },
+    };
+    renderPage([profilesQuery([devon, emery]), closedPreviewQuery]);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+
+    const preview = await screen.findByTestId('join-preview');
+    expect(within(preview).getByText('Closed')).toBeInTheDocument();
+    expect(within(preview).queryByText('Open')).not.toBeInTheDocument();
+    // A Closed campaign cannot be joined (the backend refuses it), so the join
+    // flow is never offered: wait out the mount window, then assert no controls.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.queryByTestId('join-profile')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('join-campaign')).not.toBeInTheDocument();
   });
 
   it('Devon joins Avery’s Unit Campaign with his own Scout profile', async () => {

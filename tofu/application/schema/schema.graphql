@@ -348,13 +348,13 @@ type LineItem {
   subtotal: Float!
   """Stable identity of this line inside its Order. Assigned when the Order is written and never rewritten, so a fulfillment can name the line it belongs to even after a later edit re-orders the list. Absent when the line has no recorded stable identity."""
   lineItemId: ID
-  """How much of this line has been fulfilled, from Kernel stock, Scout custody, or an external Council. It never exceeds quantity; null when no fulfillment quantity was recorded."""
+  """How much of this line has been fulfilled, from Unit stock, Stock with Scouts, or an external Council. It never exceeds quantity; null when no fulfillment quantity was recorded."""
   fulfilledQuantity: Int
 }
 
 """Where the stock consumed by an Order line fulfillment came from."""
 enum OrderFulfillmentSource {
-  """Physical stock held by the Unit Campaign (the Kernel)."""
+  """Unit stock: physical stock held by the Unit Campaign."""
   KERNEL_STOCK
   """Stock a Scout carries on the Unit's behalf."""
   SCOUT_CUSTODY
@@ -362,11 +362,11 @@ enum OrderFulfillmentSource {
   EXTERNAL_COUNCIL
 }
 
-"""How a new individual Order draws on Scout custody at creation. Absent means NONE."""
+"""How a new individual Order draws on Stock with Scouts at creation. Absent means NONE."""
 enum OrderFulfillmentMode {
-  """An ordinary order: no custody is consumed and no fulfillment record is written."""
+  """An ordinary order: no Stock with Scouts balance is consumed and no fulfillment record is written."""
   NONE
-  """A door-to-door sale: consume min(orderedQty, availableWithScoutQty) per line out of the Scout's custody, never blocking for insufficient custody and never decrementing Kernel stock."""
+  """A door-to-door sale: consume min(orderedQty, availableWithScoutQty) per line out of Stock with Scouts, never blocking for insufficient Stock with Scouts balance and never decrementing Unit stock."""
   CONSUME_SCOUT_CUSTODY
 }
 
@@ -750,7 +750,7 @@ input CreateOrderInput {
   lineItems: [LineItemInput!]!
   """Free-text notes about the order."""
   notes: String
-  """How this order draws on Scout custody. Absent means NONE: an ordinary order that consumes no custody and writes no fulfillment record. CONSUME_SCOUT_CUSTODY is a door-to-door sale, and insufficient custody never blocks it."""
+  """How this order draws on Stock with Scouts. Absent means NONE: an ordinary order that consumes no Stock with Scouts balance and writes no fulfillment record. CONSUME_SCOUT_CUSTODY is a door-to-door sale, and insufficient Stock with Scouts balance never blocks it."""
   fulfillmentMode: OrderFulfillmentMode
   """1-128 character key that makes a retried request one request. Required when fulfillmentMode is CONSUME_SCOUT_CUSTODY, because that is the only mode that moves stock; a NONE order accepts the field and records nothing for it, because it has no stock effect to replay."""
   idempotencyKey: String
@@ -988,7 +988,7 @@ enum SplitMethod {
 
 """Primary presentation basis for a unit's needs report."""
 enum CouncilNeedBasis {
-  """Present on physical stock held in the kernel."""
+  """Present on physical Unit stock."""
   PHYSICAL_STOCK
   """Present after applying assignments."""
   AFTER_ASSIGNMENTS
@@ -1465,9 +1465,9 @@ input RemoveUnitCampaignMembershipInput {
 
 """How one product's stock or custody moved. Closed set; a movement row is append-only and corrections are new linked movements."""
 enum InventoryMovementType {
-  """Stock received into the campaign's central Kernel balance."""
+  """Stock received into the campaign's central Unit stock balance."""
   RECEIPT
-  """Manual signed change to central Kernel stock; always carries a reason."""
+  """Manual signed change to central Unit stock; always carries a reason."""
   STOCK_ADJUSTMENT
   """Manual signed change to the separate Council-on-order balance."""
   COUNCIL_ON_ORDER_ADJUST
@@ -1485,7 +1485,7 @@ enum InventoryMovementType {
   EVENT_RETURN_RECONCILE
   """Balance correction made when a finalized event is re-opened."""
   EVENT_RE_FINALIZE_ADJUST
-  """Stock issued into one Scout's custody."""
+  """Unit stock issued into Stock with Scouts for one Scout."""
   SCOUT_ISSUE
   """Custody consumed by the Scout's own sale."""
   SCOUT_SALE_CONSUME
@@ -1509,7 +1509,7 @@ type InventoryPosition {
   unitCampaignId: ID!
   """The catalog product this balance is for."""
   productId: ID!
-  """Central physical Kernel stock, including assigned and We Owe-reserved units."""
+  """Central physical Unit stock, including assigned and We Owe-reserved units."""
   kernelPhysicalQty: Int!
   """Portion of physical stock reserved for We Owe obligations."""
   soldInPossessionQty: Int!
@@ -1529,7 +1529,7 @@ type InventoryPosition {
   unassignedKernelQty: Int!
   """Open allocations exceeding sellable stock: max(0, assignedOpen - sellable). A shortage, never a negative unassigned value."""
   assignmentOverageQty: Int!
-  """Units physically in Scout custody for this product."""
+  """Units physically in Stock with Scouts for this product."""
   withScoutQty: Int!
   """Everything the campaign owns for this product and has not delivered: kernelPhysicalQty + withScoutQty."""
   totalUnitOwnedUndeliveredQty: Int!
@@ -1553,11 +1553,11 @@ type InventoryMovement {
   productId: ID!
   """What kind of change this was."""
   movementType: InventoryMovementType!
-  """Signed change to central physical Kernel stock; 0 when not applicable."""
+  """Signed change to central physical Unit stock; 0 when not applicable."""
   kernelPhysicalDelta: Int!
   """Signed change to We Owe-reserved central stock; 0 when not applicable."""
   soldPossessionDelta: Int!
-  """Signed change to one Scout's custody; 0 when not applicable."""
+  """Signed change to Stock with Scouts for one Scout; 0 when not applicable."""
   withScoutDelta: Int!
   """Explanation of an allocation change; allocations stay authoritative; 0 when not applicable."""
   assignedDelta: Int!
@@ -1625,7 +1625,7 @@ input RecordInventoryReceiptInput {
 input AdjustInventoryInput {
   """The Unit Campaign whose stock is changing."""
   unitCampaignId: ID!
-  """The product whose central Kernel stock is changing."""
+  """The product whose central Unit stock is changing."""
   productId: ID!
   """Signed change to central physical stock; the result must keep kernelPhysicalQty >= soldInPossessionQty >= 0."""
   quantityDelta: Int!
@@ -1637,7 +1637,7 @@ input AdjustInventoryInput {
   idempotency: IdempotencyInput!
 }
 
-"""Input for adjustCouncilOnOrder. Changes the separate on-order balance only, never Kernel stock."""
+"""Input for adjustCouncilOnOrder. Changes the separate on-order balance only, never Unit stock."""
 input AdjustCouncilOnOrderInput {
   """The Unit Campaign whose on-order balance is changing."""
   unitCampaignId: ID!
@@ -1653,7 +1653,7 @@ input AdjustCouncilOnOrderInput {
   idempotency: IdempotencyInput!
 }
 
-"""One Scout's custody of one product in one Unit Campaign: unsold unit-owned stock issued for individual sales. Stock with a Scout is not sellable Kernel stock until it is returned or consumed by a sale; it still counts in total unit-owned stock."""
+"""Stock with Scouts for one Scout and one product in one Unit Campaign: unsold unit-owned stock issued for individual sales. Stock with Scouts is not sellable Unit stock until it is returned or consumed by a sale; it still counts in total unit-owned stock."""
 type ScoutCustodyBalance {
   """The Unit Campaign the custody belongs to."""
   unitCampaignId: ID!
@@ -1683,13 +1683,13 @@ type ScoutCustodyScope {
   campaignId: ID!
 }
 
-"""A page of Scout custody balances, ordered by product then Scout. Carries the aggregate the inventory board needs alongside the per-Scout rows."""
+"""A page of Stock with Scouts balances, ordered by product then Scout. Carries the aggregate the inventory board needs alongside the per-Scout rows."""
 type ScoutCustodyBalanceConnection {
   """The custody rows on this page."""
   items: [ScoutCustodyBalance!]!
   """Cursor state for this page."""
   pageInfo: PageInfo!
-  """Total With Scout quantity across the whole filtered set, not just this page."""
+  """Total Stock with Scouts quantity across the whole filtered set, not just this page."""
   totalWithScoutQty: Int!
 }
 
@@ -1701,7 +1701,7 @@ input ProductQuantityInput {
   quantity: Int!
 }
 
-"""Input for issueStockToScout. Moves unassigned Kernel stock into one Scout's custody; never sells anything."""
+"""Input for issueStockToScout. Moves unassigned Unit stock into Stock with Scouts for one Scout; never sells anything."""
 input IssueStockToScoutInput {
   """The Unit Campaign issuing the stock."""
   unitCampaignId: ID!
@@ -1725,7 +1725,7 @@ input ReturnStockFromScoutInput {
   unitCampaignId: ID!
   """The Scout Campaign the custody was issued under; must match the custody rows."""
   campaignId: ID!
-  """The Scout returning the stock. A removed Scout's custody still returns."""
+  """The Scout returning the stock. A removed Scout's Stock with Scouts balance still returns."""
   profileId: ID!
   """Non-empty, at most one entry per product; the batch must fit the 90-action write plan."""
   items: [ProductQuantityInput!]!
@@ -1735,17 +1735,17 @@ input ReturnStockFromScoutInput {
   idempotency: IdempotencyInput!
 }
 
-"""What one issue produced: the product's stock position and the Scout's custody."""
+"""What one issue produced: the product's stock position and the Scout's Stock with Scouts balance."""
 type IssueStockToScoutPayload {
-  """The product's position after the issue: Kernel stock down, With Scout up."""
+  """The product's position after the issue: Unit stock down, Stock with Scouts up."""
   inventoryPosition: InventoryPosition!
-  """The Scout's custody row after the issue."""
+  """The Scout's Stock with Scouts row after the issue."""
   custodyBalance: ScoutCustodyBalance!
 }
 
 """What one return batch produced, in the order the request named its products."""
 type ReturnStockFromScoutPayload {
-  """Each returned product's position, with Kernel stock back up."""
+  """Each returned product's position, with Unit stock back up."""
   inventoryPositions: [InventoryPosition!]!
   """Each returned product's custody row for that Scout."""
   custodyBalances: [ScoutCustodyBalance!]!
@@ -1759,7 +1759,7 @@ input FulfillIndividualOrderLineInput {
   lineItemId: ID!
   """Units fulfilled on this line; cannot exceed the line's still-unfulfilled quantity."""
   quantity: Int!
-  """KERNEL_STOCK consumes unassigned Kernel stock; EXTERNAL_COUNCIL consumes no Kernel stock at all. SCOUT_CUSTODY is consumed by the sale itself, so it is not a choice here."""
+  """KERNEL_STOCK consumes unassigned Unit stock; EXTERNAL_COUNCIL consumes no Unit stock at all. SCOUT_CUSTODY is consumed by the sale itself, so it is not a choice here."""
   source: OrderFulfillmentSource!
   """The Order.fulfillmentVersion this caller read. A stale value conflicts instead of double-fulfilling one line."""
   fulfillmentVersion: VersionedInput!
@@ -1779,7 +1779,7 @@ input ReverseIndividualOrderFulfillmentInput {
   idempotency: IdempotencyInput!
 }
 
-"""What one fulfillment produced. `inventoryPosition` is absent exactly when the source moved no Kernel stock."""
+"""What one fulfillment produced. `inventoryPosition` is absent exactly when the source moved no Unit stock."""
 type FulfillIndividualOrderLinePayload {
   """The Order after the fulfillment as the allowlisted `UnitOrder` projection, with the line's fulfilledQuantity and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields."""
   order: UnitOrder!
@@ -1789,7 +1789,7 @@ type FulfillIndividualOrderLinePayload {
   inventoryPosition: InventoryPosition
 }
 
-"""What one reversal produced. `inventoryPosition` is absent exactly when the reversed source moved no Kernel stock."""
+"""What one reversal produced. `inventoryPosition` is absent exactly when the reversed source moved no Unit stock."""
 type ReverseIndividualOrderFulfillmentPayload {
   """The Order after the reversal as the allowlisted `UnitOrder` projection, with the line's fulfilledQuantity back down and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields."""
   order: UnitOrder!
@@ -2273,7 +2273,7 @@ type AllocationWarning {
   code: String!
   """The product the warning is about."""
   productId: ID!
-  """Sellable Kernel stock for that product right now."""
+  """Sellable Unit stock for that product right now."""
   currentStockQty: Int!
   """What every open allocation of this campaign holds for that product, this write included."""
   assignedQty: Int!
@@ -3026,7 +3026,7 @@ type Query {
     movementType: InventoryMovementType
     """Filter to one Show & Sell event's movements."""
     showAndSellId: ID
-    """Filter to one Scout's custody and fulfillment movements."""
+    """Filter to one Scout's Stock with Scouts and fulfillment movements."""
     profileId: ID
     """Inclusive window of business moments; at most 366 days wide."""
     dateRange: DateRangeFilter
@@ -3037,7 +3037,7 @@ type Query {
   scoutCustodyBalances(
     """The Unit Campaign ID."""
     unitCampaignId: ID!
-    """Filter to one Scout's custody rows."""
+    """Filter to one Scout's Stock with Scouts rows."""
     profileId: ID
     """Filter to one product's custody rows."""
     productId: ID
@@ -3120,7 +3120,7 @@ type Query {
     page: PageInput
   ): EventInventoryAllocationConnection!
 
-  """One We Owe obligation with its full fulfillment history: the quantities each source covered, the inventory movement a kernel fulfillment consumed, and the versions a follow-up write conditions on. `NOT_FOUND` for another Unit's obligation or an unknown id. Unit Admin only."""
+  """One We Owe obligation with its full fulfillment history: the quantities each source covered, the inventory movement a Unit stock fulfillment consumed, and the versions a follow-up write conditions on. `NOT_FOUND` for another Unit's obligation or an unknown id. Unit Admin only."""
   weOweObligation(
     """The obligation ID."""
     weOweId: ID!
@@ -3684,7 +3684,7 @@ input FulfillWeOweInput {
   weOweId: ID!
   """Items fulfilled on this record; partial fulfillment is allowed."""
   quantity: Int!
-  """Which stock source the fulfillment draws on; KERNEL_STOCK moves reserved Kernel stock, EXTERNAL_COUNCIL closes an uncovered quantity and changes no stock."""
+  """Which stock source the fulfillment draws on; KERNEL_STOCK moves reserved Unit stock, EXTERNAL_COUNCIL closes an uncovered quantity and changes no stock."""
   source: WeOweFulfillmentSource!
   """The obligation's version this caller read."""
   version: VersionedInput!
@@ -3893,27 +3893,27 @@ type Mutation {
     """The receipt."""
     input: RecordInventoryReceiptInput!
   ): InventoryPosition!
-  """Adjust a product's central Kernel stock by a signed amount, with a mandatory reason. Unit Admin for the parent Unit."""
+  """Adjust a product's central Unit stock by a signed amount, with a mandatory reason. Unit Admin for the parent Unit."""
   adjustInventory(
     """The adjustment."""
     input: AdjustInventoryInput!
   ): InventoryPosition!
-  """Adjust the separate Council-on-order balance by a signed amount. Unit Admin for the parent Unit; never changes Kernel stock."""
+  """Adjust the separate Council-on-order balance by a signed amount. Unit Admin for the parent Unit; never changes Unit stock."""
   adjustCouncilOnOrder(
     """The on-order adjustment."""
     input: AdjustCouncilOnOrderInput!
   ): InventoryPosition!
-  """Issue unassigned Kernel stock to an ACTIVE Scout on this campaign's roster. Unit Admin for the parent Unit; Kernel stock down, With Scout up, total unit-owned stock unchanged, and no Order, sale, credit, or We Owe effect."""
+  """Issue unassigned Unit stock to an ACTIVE Scout on this campaign's roster. Unit Admin for the parent Unit; Unit stock down, Stock with Scouts up, total unit-owned stock unchanged, and no Order, sale, credit, or We Owe effect."""
   issueStockToScout(
     """The issue."""
     input: IssueStockToScoutInput!
   ): IssueStockToScoutPayload!
-  """Return one Scout's unsold custody to Kernel stock as one atomic batch: any over-return or oversized batch refuses the whole request. Unit Admin for the parent Unit."""
+  """Return one Scout's unsold Stock with Scouts to Unit stock as one atomic batch: any over-return or oversized batch refuses the whole request. Unit Admin for the parent Unit."""
   returnStockFromScout(
     """The return batch."""
     input: ReturnStockFromScoutInput!
   ): ReturnStockFromScoutPayload!
-  """Fulfill part or all of one individual Order line from Kernel stock or an external Council supply. Unit Admin for the Order's immutable originating Unit. Kernel stock is taken only for KERNEL_STOCK, and never more than the line still owes."""
+  """Fulfill part or all of one individual Order line from Unit stock or an external Council supply. Unit Admin for the Order's immutable originating Unit. Unit stock is taken only for KERNEL_STOCK, and never more than the line still owes."""
   fulfillIndividualOrderLine(
     """The fulfillment."""
     input: FulfillIndividualOrderLineInput!
@@ -3976,12 +3976,12 @@ type Mutation {
     input: VoidShowAndSellSaleInput!
   ): ShowAndSellSalePayload!
 
-  """Set how much of a We Owe obligation Kernel stock is currently held against. Reserving leaves sellable/unassigned stock without moving anything physically; the target may be zero, which releases the whole reservation, and it may never exceed what the obligation still owes or what the campaign has unassigned. Unit Admin only."""
+  """Set how much of a We Owe obligation Unit stock is currently held against. Reserving leaves sellable/unassigned stock without moving anything physically; the target may be zero, which releases the whole reservation, and it may never exceed what the obligation still owes or what the campaign has unassigned. Unit Admin only."""
   setWeOweReservation(
     """The reservation."""
     input: SetWeOweReservationInput!
   ): SetWeOweReservationPayload!
-  """Record that part of a We Owe obligation was delivered, from one stock source. `KERNEL_STOCK` may only reach the reserved quantity and moves Kernel physical on hand and sold product in our possession together; `EXTERNAL_COUNCIL` may only reach the uncovered quantity and moves no Unit stock. Partial fulfillment is allowed, and the obligation closes only when nothing is owed and nothing is held. Unit Admin only."""
+  """Record that part of a We Owe obligation was delivered, from one stock source. `KERNEL_STOCK` may only reach the reserved quantity and moves physical Unit stock on hand and sold product in our possession together; `EXTERNAL_COUNCIL` may only reach the uncovered quantity and moves no Unit stock. Partial fulfillment is allowed, and the obligation closes only when nothing is owed and nothing is held. Unit Admin only."""
   fulfillWeOwe(
     """The fulfillment."""
     input: FulfillWeOweInput!

@@ -367,4 +367,8 @@ describe('outstanding value scales the snapshot to what is still owed (FUNC-8)',
       ['OPEN', ''],
     ]);
   });
+
+  it('labels Unit stock fulfillment consistently', () => {
+    expect(WE_OWE_COLUMNS.find((col) => col.key === 'kernelFulfilledQty')?.label).toBe('Fulfilled from Unit stock');
+  });
 });

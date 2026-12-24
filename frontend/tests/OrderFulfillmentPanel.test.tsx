@@ -758,7 +758,7 @@ describe('OrderFulfillmentPanel', () => {
     await openOrders(user);
     await openFulfill(user);
     expect(screen.getByTestId('fulfill-owed-note')).toHaveTextContent('2 of 3 still owed on this line.');
-    expect(screen.getByTestId('fulfill-source-note')).toHaveTextContent('Kernel stock moves out of unassigned stock');
+    expect(screen.getByTestId('fulfill-source-note')).toHaveTextContent('Unit stock moves out of unassigned stock');
     await clearAndType('fulfill-quantity', '2', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
 
@@ -854,7 +854,7 @@ describe('OrderFulfillmentPanel', () => {
     const sourceField = await screen.findByTestId('fulfill-source');
     await user.click(sourceField.querySelector('.MuiSelect-select') as HTMLElement);
     const sources = await screen.findAllByRole('option');
-    expect(sources.map((option) => option.textContent)).toEqual(['Kernel stock', 'Direct from Council']);
+    expect(sources.map((option) => option.textContent)).toEqual(['Unit stock', 'Direct from Council']);
   });
 
   it('stale-version: a refused write re-reads the Order, and the next attempt carries the version that read brought back', async () => {
@@ -1059,7 +1059,7 @@ describe('OrderFulfillmentPanel', () => {
       expect(screen.getByTestId('reversal-state-FUL#custody-1')).toHaveTextContent('Already reversed'),
     );
     expect(screen.getByTestId('fulfillment-source-REV#custody-1')).toHaveTextContent(
-      "Scout's custody · Kernel stock moved",
+      'Stock with Scouts · No Unit stock changed',
     );
 
     await waitFor(() =>
@@ -1069,7 +1069,7 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(await screen.findByTestId('reverse-FUL#kernel-1'));
     const kernelConfirm = screen.getByRole('dialog', { name: 'Reverse this fulfillment' });
     expect(within(kernelConfirm).getByTestId('reversal-copy')).toHaveTextContent(
-      'Reversing returns 2 units to Kernel stock',
+      'Reversing returns 2 units to Unit stock',
     );
     await user.click(within(kernelConfirm).getByRole('button', { name: 'Reverse' }));
 
@@ -1206,13 +1206,13 @@ describe('OrderFulfillmentPanel', () => {
       "Preview of what the Scout's family sees: the same records without the admin account or stock movement details.",
     );
     expect(within(view).getByTestId('participant-row-FUL#custody-1')).toHaveTextContent(
-      "Fulfilled · Caramel Corn · 1 · Scout's custody",
+      'Fulfilled · Caramel Corn · 1 · Stock with Scouts',
     );
     expect(within(view).getByTestId('participant-row-FUL#kernel-1')).toHaveTextContent(
-      'Fulfilled · Caramel Corn · 2 · Kernel stock',
+      'Fulfilled · Caramel Corn · 2 · Unit stock',
     );
     expect(within(view).getByTestId('participant-row-REV#custody-1')).toHaveTextContent(
-      "Reversal · Caramel Corn · 1 · Scout's custody",
+      'Reversal · Caramel Corn · 1 · Stock with Scouts',
     );
     expect(within(view).queryByText(/ACCOUNT#/)).not.toBeInTheDocument();
     expect(within(view).queryByText(/MOVE#/)).not.toBeInTheDocument();
@@ -1257,7 +1257,7 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(await screen.findByTestId('order-history-ORDER#legacy-9'));
     expect(await screen.findByTestId('fulfillment-actor-FUL#ext-1')).toHaveTextContent('ACCOUNT#avery · no movement');
     expect(screen.getByTestId('fulfillment-source-FUL#ext-1')).toHaveTextContent(
-      'Direct from Council · No Kernel stock changed',
+      'Direct from Council · No Unit stock changed',
     );
   });
 

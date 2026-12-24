@@ -639,7 +639,7 @@ def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     balance = sections["balance"][0] if sections["balance"] else None
     custody = _custody_row_for_profile(sections["custody"], profile_id)
     if custody is not None and str(custody[inventory_models.CAMPAIGN_ID_ATTRIBUTE]) != campaign_id:
-        raise AppError(ErrorCode.CONFLICT, "This Scout's custody of that product belongs to a different Scout Campaign")
+        raise AppError(ErrorCode.CONFLICT, "Stock with Scouts for that product belongs to a different Scout Campaign")
     _require_unassigned_stock(balance, sections["allocations"], quantity)
 
     plan = WritePlan()
@@ -714,7 +714,9 @@ def _returned_custody(
         if custody is None:
             raise AppError(ErrorCode.INVALID_INPUT, "That Scout holds none of that product to return")
         if str(custody[inventory_models.CAMPAIGN_ID_ATTRIBUTE]) != campaign_id:
-            raise AppError(ErrorCode.CONFLICT, "That custody belongs to a different Scout Campaign")
+            raise AppError(
+                ErrorCode.CONFLICT, "Stock with Scouts for that product belongs to a different Scout Campaign"
+            )
         held = number(custody.get(inventory_models.WITH_SCOUT_QTY, 0))
         if quantity > held:
             raise AppError(

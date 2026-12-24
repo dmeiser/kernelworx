@@ -82,7 +82,7 @@ export type GqlAddressInput = {
   zipCode?: InputMaybe<Scalars['String']['input']>;
 };
 
-/** Input for adjustCouncilOnOrder. Changes the separate on-order balance only, never Kernel stock. */
+/** Input for adjustCouncilOnOrder. Changes the separate on-order balance only, never Unit stock. */
 export type GqlAdjustCouncilOnOrderInput = {
   /** Idempotency for the mutation. */
   idempotency: GqlIdempotencyInput;
@@ -104,7 +104,7 @@ export type GqlAdjustInventoryInput = {
   idempotency: GqlIdempotencyInput;
   /** Business moment of the change; defaults to now. */
   occurredAt?: InputMaybe<Scalars['AWSDateTime']['input']>;
-  /** The product whose central Kernel stock is changing. */
+  /** The product whose central Unit stock is changing. */
   productId: Scalars['ID']['input'];
   /** Signed change to central physical stock; the result must keep kernelPhysicalQty >= soldInPossessionQty >= 0. */
   quantityDelta: Scalars['Int']['input'];
@@ -231,7 +231,7 @@ export type GqlAllocationWarning = {
   assignedQty: Scalars['Int']['output'];
   /** What the warning is: `SEQUENTIAL_OVER_ASSIGNMENT`. */
   code: Scalars['String']['output'];
-  /** Sellable Kernel stock for that product right now. */
+  /** Sellable Unit stock for that product right now. */
   currentStockQty: Scalars['Int']['output'];
   /** The sentence for the tooltip, carrying the product, the stock, the assigned total, and the overage. */
   message: Scalars['String']['output'];
@@ -501,7 +501,7 @@ export type GqlCorrectShowAndSellSaleInput = {
 export type GqlCouncilNeedBasis =
   /** Present after applying assignments. */
   | 'AFTER_ASSIGNMENTS'
-  /** Present on physical stock held in the kernel. */
+  /** Present on physical Unit stock. */
   | 'PHYSICAL_STOCK';
 
 /**
@@ -562,7 +562,7 @@ export type GqlCreateOrderInput = {
   customerName: Scalars['String']['input'];
   /** The customer's phone number. */
   customerPhone?: InputMaybe<Scalars['String']['input']>;
-  /** How this order draws on Scout custody. Absent means NONE: an ordinary order that consumes no custody and writes no fulfillment record. CONSUME_SCOUT_CUSTODY is a door-to-door sale, and insufficient custody never blocks it. */
+  /** How this order draws on Stock with Scouts. Absent means NONE: an ordinary order that consumes no Stock with Scouts balance and writes no fulfillment record. CONSUME_SCOUT_CUSTODY is a door-to-door sale, and insufficient Stock with Scouts balance never blocks it. */
   fulfillmentMode?: InputMaybe<GqlOrderFulfillmentMode>;
   /** 1-128 character key that makes a retried request one request. Required when fulfillmentMode is CONSUME_SCOUT_CUSTODY, because that is the only mode that moves stock; a NONE order accepts the field and records nothing for it, because it has no stock effect to replay. */
   idempotencyKey?: InputMaybe<Scalars['String']['input']>;
@@ -957,11 +957,11 @@ export type GqlFulfillIndividualOrderLineInput = {
   orderId: Scalars['ID']['input'];
   /** Units fulfilled on this line; cannot exceed the line's still-unfulfilled quantity. */
   quantity: Scalars['Int']['input'];
-  /** KERNEL_STOCK consumes unassigned Kernel stock; EXTERNAL_COUNCIL consumes no Kernel stock at all. SCOUT_CUSTODY is consumed by the sale itself, so it is not a choice here. */
+  /** KERNEL_STOCK consumes unassigned Unit stock; EXTERNAL_COUNCIL consumes no Unit stock at all. SCOUT_CUSTODY is consumed by the sale itself, so it is not a choice here. */
   source: GqlOrderFulfillmentSource;
 };
 
-/** What one fulfillment produced. `inventoryPosition` is absent exactly when the source moved no Kernel stock. */
+/** What one fulfillment produced. `inventoryPosition` is absent exactly when the source moved no Unit stock. */
 export type GqlFulfillIndividualOrderLinePayload = {
   __typename?: 'FulfillIndividualOrderLinePayload';
   /** The append-only FULFILL record this request wrote. */
@@ -978,7 +978,7 @@ export type GqlFulfillWeOweInput = {
   idempotency: GqlIdempotencyInput;
   /** Items fulfilled on this record; partial fulfillment is allowed. */
   quantity: Scalars['Int']['input'];
-  /** Which stock source the fulfillment draws on; KERNEL_STOCK moves reserved Kernel stock, EXTERNAL_COUNCIL closes an uncovered quantity and changes no stock. */
+  /** Which stock source the fulfillment draws on; KERNEL_STOCK moves reserved Unit stock, EXTERNAL_COUNCIL closes an uncovered quantity and changes no stock. */
   source: GqlWeOweFulfillmentSource;
   /** The obligation's version this caller read. */
   version: GqlVersionedInput;
@@ -1022,7 +1022,7 @@ export type GqlInventoryMovement = {
   idempotencyKey: Scalars['String']['output'];
   /** The InventoryBalance version this movement produced, or null for a movement that changed no balance. */
   inventoryVersion?: Maybe<Scalars['Int']['output']>;
-  /** Signed change to central physical Kernel stock; 0 when not applicable. */
+  /** Signed change to central physical Unit stock; 0 when not applicable. */
   kernelPhysicalDelta: Scalars['Int']['output'];
   /** The movement's own ID. */
   movementId: Scalars['ID']['output'];
@@ -1048,7 +1048,7 @@ export type GqlInventoryMovement = {
   unitCampaignId: Scalars['ID']['output'];
   /** The We Owe obligation this movement belongs to, when applicable. */
   weOweId?: Maybe<Scalars['ID']['output']>;
-  /** Signed change to one Scout's custody; 0 when not applicable. */
+  /** Signed change to Stock with Scouts for one Scout; 0 when not applicable. */
   withScoutDelta: Scalars['Int']['output'];
 };
 
@@ -1081,17 +1081,17 @@ export type GqlInventoryMovementType =
   | 'EVENT_RE_FINALIZE_ADJUST'
   /** Stock consumed by an individual Order fulfillment. */
   | 'INDIVIDUAL_FULFILL'
-  /** Stock received into the campaign's central Kernel balance. */
+  /** Stock received into the campaign's central Unit stock balance. */
   | 'RECEIPT'
   /** Reversal of an earlier movement; mirrors the deltas of what it reverses. */
   | 'REVERSAL'
-  /** Stock issued into one Scout's custody. */
+  /** Unit stock issued into Stock with Scouts for one Scout. */
   | 'SCOUT_ISSUE'
   /** Custody returned by the Scout to central stock. */
   | 'SCOUT_RETURN'
   /** Custody consumed by the Scout's own sale. */
   | 'SCOUT_SALE_CONSUME'
-  /** Manual signed change to central Kernel stock; always carries a reason. */
+  /** Manual signed change to central Unit stock; always carries a reason. */
   | 'STOCK_ADJUSTMENT'
   /** Stock consumed by fulfilling a We Owe obligation. */
   | 'WE_OWE_FULFILL'
@@ -1111,7 +1111,7 @@ export type GqlInventoryPosition = {
   councilOnOrderQty: Scalars['Int']['output'];
   /** When the balance row was created, or null before the first receipt. */
   createdAt?: Maybe<Scalars['AWSDateTime']['output']>;
-  /** Central physical Kernel stock, including assigned and We Owe-reserved units. */
+  /** Central physical Unit stock, including assigned and We Owe-reserved units. */
   kernelPhysicalQty: Scalars['Int']['output'];
   /** The catalog product this balance is for. */
   productId: Scalars['ID']['output'];
@@ -1129,7 +1129,7 @@ export type GqlInventoryPosition = {
   updatedAt?: Maybe<Scalars['AWSDateTime']['output']>;
   /** Balance version, incremented by every stock write; 0 when no balance row exists yet. */
   version: Scalars['Int']['output'];
-  /** Units physically in Scout custody for this product. */
+  /** Units physically in Stock with Scouts for this product. */
   withScoutQty: Scalars['Int']['output'];
 };
 
@@ -1142,7 +1142,7 @@ export type GqlInventoryPositionConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** Input for issueStockToScout. Moves unassigned Kernel stock into one Scout's custody; never sells anything. */
+/** Input for issueStockToScout. Moves unassigned Unit stock into Stock with Scouts for one Scout; never sells anything. */
 export type GqlIssueStockToScoutInput = {
   /** The Scout Campaign of the roster identity being issued to; must match the roster row. */
   campaignId: Scalars['ID']['input'];
@@ -1160,12 +1160,12 @@ export type GqlIssueStockToScoutInput = {
   unitCampaignId: Scalars['ID']['input'];
 };
 
-/** What one issue produced: the product's stock position and the Scout's custody. */
+/** What one issue produced: the product's stock position and the Scout's Stock with Scouts balance. */
 export type GqlIssueStockToScoutPayload = {
   __typename?: 'IssueStockToScoutPayload';
-  /** The Scout's custody row after the issue. */
+  /** The Scout's Stock with Scouts row after the issue. */
   custodyBalance: GqlScoutCustodyBalance;
-  /** The product's position after the issue: Kernel stock down, With Scout up. */
+  /** The product's position after the issue: Unit stock down, Stock with Scouts up. */
   inventoryPosition: GqlInventoryPosition;
 };
 
@@ -1182,7 +1182,7 @@ export type GqlJoinUnitCampaignInput = {
 /** A single product line within an order. */
 export type GqlLineItem = {
   __typename?: 'LineItem';
-  /** How much of this line has been fulfilled, from Kernel stock, Scout custody, or an external Council. It never exceeds quantity; null when no fulfillment quantity was recorded. */
+  /** How much of this line has been fulfilled, from Unit stock, Stock with Scouts, or an external Council. It never exceeds quantity; null when no fulfillment quantity was recorded. */
   fulfilledQuantity?: Maybe<Scalars['Int']['output']>;
   /** Stable identity of this line inside its Order. Assigned when the Order is written and never rewritten, so a fulfillment can name the line it belongs to even after a later edit re-orders the list. Absent when the line has no recorded stable identity. */
   lineItemId?: Maybe<Scalars['ID']['output']>;
@@ -1218,9 +1218,9 @@ export type GqlMembershipStatus =
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation = {
   __typename?: 'Mutation';
-  /** Adjust the separate Council-on-order balance by a signed amount. Unit Admin for the parent Unit; never changes Kernel stock. */
+  /** Adjust the separate Council-on-order balance by a signed amount. Unit Admin for the parent Unit; never changes Unit stock. */
   adjustCouncilOnOrder: GqlInventoryPosition;
-  /** Adjust a product's central Kernel stock by a signed amount, with a mandatory reason. Unit Admin for the parent Unit. */
+  /** Adjust a product's central Unit stock by a signed amount, with a mandatory reason. Unit Admin for the parent Unit. */
   adjustInventory: GqlInventoryPosition;
   /** Delete a specific share, revoking that account's access to a profile (admin only). Returns true on success. */
   adminDeleteShare: Scalars['Boolean']['output'];
@@ -1306,11 +1306,11 @@ export type GqlMutation = {
   deleteUnitPaymentMethodQrCode: GqlUnitPaymentMethod;
   /** Approve an ended event in one atomic write: freeze the sale/work/return inputs, publish Scout credit and scoped totals, release this event's remaining allocation, reconcile returned stock, reduce later open allocations by earlier-event priority, and move the event to FINALIZED with approved/latest pointers. Every return, every leftover cent, the counted cash and its explanations, and the read event version are required; a stale source fails the whole plan. A return line whose variance changes stock is a stock-only adjustment: it carries the required reason and names the movement that moved the stock. The same mutation approves a REOPENED event: the version the reopen suspended and its Scout credits are superseded, the new version's allocation targets are written from the corrected sale set AND from any allocation target the drafts saved for a product the event already held, and stock and later allocations move by the net difference against that version's return baseline only — never by a second full reallocation. Stock that difference frees includes a We Owe reservation the drafts cancelled, and a later event is served from that larger pool. A positive net difference for a product this Unit has no stock row for creates that row. That same approval writes the We Owe reconciliation the drafts deferred: corrected, cancelled and closed quantities, the reservation no longer owed released against the corrected remainder, and a supplemental obligation for any added quantity — a fulfilled quantity is never rewritten. Unit Admin for the event's Unit. */
   finalizeShowAndSell: GqlFinalizationResult;
-  /** Fulfill part or all of one individual Order line from Kernel stock or an external Council supply. Unit Admin for the Order's immutable originating Unit. Kernel stock is taken only for KERNEL_STOCK, and never more than the line still owes. */
+  /** Fulfill part or all of one individual Order line from Unit stock or an external Council supply. Unit Admin for the Order's immutable originating Unit. Unit stock is taken only for KERNEL_STOCK, and never more than the line still owes. */
   fulfillIndividualOrderLine: GqlFulfillIndividualOrderLinePayload;
-  /** Record that part of a We Owe obligation was delivered, from one stock source. `KERNEL_STOCK` may only reach the reserved quantity and moves Kernel physical on hand and sold product in our possession together; `EXTERNAL_COUNCIL` may only reach the uncovered quantity and moves no Unit stock. Partial fulfillment is allowed, and the obligation closes only when nothing is owed and nothing is held. Unit Admin only. */
+  /** Record that part of a We Owe obligation was delivered, from one stock source. `KERNEL_STOCK` may only reach the reserved quantity and moves physical Unit stock on hand and sold product in our possession together; `EXTERNAL_COUNCIL` may only reach the uncovered quantity and moves no Unit stock. Partial fulfillment is allowed, and the obligation closes only when nothing is owed and nothing is held. Unit Admin only. */
   fulfillWeOwe: GqlFulfillWeOwePayload;
-  /** Issue unassigned Kernel stock to an ACTIVE Scout on this campaign's roster. Unit Admin for the parent Unit; Kernel stock down, With Scout up, total unit-owned stock unchanged, and no Order, sale, credit, or We Owe effect. */
+  /** Issue unassigned Unit stock to an ACTIVE Scout on this campaign's roster. Unit Admin for the parent Unit; Unit stock down, Stock with Scouts up, total unit-owned stock unchanged, and no Order, sale, credit, or We Owe effect. */
   issueStockToScout: GqlIssueStockToScoutPayload;
   /** Join a Unit Campaign with a join code. Any authenticated account with Owner or WRITE on the Scout. */
   joinUnitCampaign: GqlUnitCampaignMembership;
@@ -1330,7 +1330,7 @@ export type GqlMutation = {
   requestPaymentMethodQRCodeUpload: GqlS3UploadInfo;
   /** Pre-sign a scoped S3 POST for one payment method's shared QR image. Unit Admin; PNG/JPEG/WebP up to 5 MB. */
   requestUnitPaymentMethodQrUpload: GqlS3UploadInfo;
-  /** Return one Scout's unsold custody to Kernel stock as one atomic batch: any over-return or oversized batch refuses the whole request. Unit Admin for the parent Unit. */
+  /** Return one Scout's unsold Stock with Scouts to Unit stock as one atomic batch: any over-return or oversized batch refuses the whole request. Unit Admin for the parent Unit. */
   returnStockFromScout: GqlReturnStockFromScoutPayload;
   /** Undo one fulfillment, restoring the line's unfulfilled quantity and only the stock source that fulfillment took. Unit Admin for the Order's immutable originating Unit. At most one reversal exists per fulfillment, and the deterministic key is what enforces it. */
   reverseIndividualOrderFulfillment: GqlReverseIndividualOrderFulfillmentPayload;
@@ -1340,7 +1340,7 @@ export type GqlMutation = {
   revokeUnitAccessGrant: GqlUnit;
   /** Revoke an unused unit invite. Unit Admin for that Unit. */
   revokeUnitInvite: Scalars['Boolean']['output'];
-  /** Set how much of a We Owe obligation Kernel stock is currently held against. Reserving leaves sellable/unassigned stock without moving anything physically; the target may be zero, which releases the whole reservation, and it may never exceed what the obligation still owes or what the campaign has unassigned. Unit Admin only. */
+  /** Set how much of a We Owe obligation Unit stock is currently held against. Reserving leaves sellable/unassigned stock without moving anything physically; the target may be zero, which releases the whole reservation, and it may never exceed what the obligation still owes or what the campaign has unassigned. Unit Admin only. */
   setWeOweReservation: GqlSetWeOweReservationPayload;
   /** Share a profile the caller owns directly with another account by email. Returns the created share. */
   shareProfileDirect: GqlShare;
@@ -1894,11 +1894,11 @@ export type GqlOrderFulfillmentConnection = {
   pageInfo: GqlPageInfo;
 };
 
-/** How a new individual Order draws on Scout custody at creation. Absent means NONE. */
+/** How a new individual Order draws on Stock with Scouts at creation. Absent means NONE. */
 export type GqlOrderFulfillmentMode =
-  /** A door-to-door sale: consume min(orderedQty, availableWithScoutQty) per line out of the Scout's custody, never blocking for insufficient custody and never decrementing Kernel stock. */
+  /** A door-to-door sale: consume min(orderedQty, availableWithScoutQty) per line out of Stock with Scouts, never blocking for insufficient Stock with Scouts balance and never decrementing Unit stock. */
   | 'CONSUME_SCOUT_CUSTODY'
-  /** An ordinary order: no custody is consumed and no fulfillment record is written. */
+  /** An ordinary order: no Stock with Scouts balance is consumed and no fulfillment record is written. */
   | 'NONE';
 
 /** Direction of an OrderFulfillment record: a fulfillment or its reversal. Quantity is always positive; this field carries the direction. */
@@ -1912,7 +1912,7 @@ export type GqlOrderFulfillmentRecordType =
 export type GqlOrderFulfillmentSource =
   /** Council demand consumed without moving Unit stock. */
   | 'EXTERNAL_COUNCIL'
-  /** Physical stock held by the Unit Campaign (the Kernel). */
+  /** Unit stock: physical stock held by the Unit Campaign. */
   | 'KERNEL_STOCK'
   /** Stock a Scout carries on the Unit's behalf. */
   | 'SCOUT_CUSTODY';
@@ -2489,7 +2489,7 @@ export type GqlQuery = {
   unitPaymentMethods: Array<GqlUnitPaymentMethod>;
   /** The individual Orders one Scout Campaign holds for this Unit Campaign, newest first, in the projection a fulfillment write needs: origin scope, the stable line identity, each line's fulfilled quantity, and the version the next fulfillment conditions on. Unit Admin for the Unit Campaign, which is the Order's immutable origin; Orders another Unit took under the same Scout Campaign are not answered here, and no customer contact detail is. */
   unitScoutCampaignOrders: GqlUnitOrderConnection;
-  /** One We Owe obligation with its full fulfillment history: the quantities each source covered, the inventory movement a kernel fulfillment consumed, and the versions a follow-up write conditions on. `NOT_FOUND` for another Unit's obligation or an unknown id. Unit Admin only. */
+  /** One We Owe obligation with its full fulfillment history: the quantities each source covered, the inventory movement a Unit stock fulfillment consumed, and the versions a follow-up write conditions on. `NOT_FOUND` for another Unit's obligation or an unknown id. Unit Admin only. */
   weOweObligation: GqlWeOweObligationDetail;
   /** One Unit Campaign's We Owe obligations, open obligations first then newest first: filter by event, product, or state. `status` filters by `OPEN` or `CLOSED`. Obligations have no due date, aging, or assignee fields to filter on. Buyer-name filters match the snapshot the obligation carries, exactly or by prefix. Unit Admin only. */
   weOweObligations: GqlWeOweObligationConnection;
@@ -3040,7 +3040,7 @@ export type GqlReturnStockFromScoutInput = {
   items: Array<GqlProductQuantityInput>;
   /** Business moment of the return; defaults to now. */
   occurredAt?: InputMaybe<Scalars['AWSDateTime']['input']>;
-  /** The Scout returning the stock. A removed Scout's custody still returns. */
+  /** The Scout returning the stock. A removed Scout's Stock with Scouts balance still returns. */
   profileId: Scalars['ID']['input'];
   /** The Unit Campaign taking the stock back. */
   unitCampaignId: Scalars['ID']['input'];
@@ -3051,7 +3051,7 @@ export type GqlReturnStockFromScoutPayload = {
   __typename?: 'ReturnStockFromScoutPayload';
   /** Each returned product's custody row for that Scout. */
   custodyBalances: Array<GqlScoutCustodyBalance>;
-  /** Each returned product's position, with Kernel stock back up. */
+  /** Each returned product's position, with Unit stock back up. */
   inventoryPositions: Array<GqlInventoryPosition>;
 };
 
@@ -3067,7 +3067,7 @@ export type GqlReverseIndividualOrderFulfillmentInput = {
   orderId: Scalars['ID']['input'];
 };
 
-/** What one reversal produced. `inventoryPosition` is absent exactly when the reversed source moved no Kernel stock. */
+/** What one reversal produced. `inventoryPosition` is absent exactly when the reversed source moved no Unit stock. */
 export type GqlReverseIndividualOrderFulfillmentPayload = {
   __typename?: 'ReverseIndividualOrderFulfillmentPayload';
   /** The product's stock position, present only when the reversed source was KERNEL_STOCK. */
@@ -3145,7 +3145,7 @@ export type GqlSaleStatus =
   /** Voided sale kept as history. */
   | 'VOIDED';
 
-/** One Scout's custody of one product in one Unit Campaign: unsold unit-owned stock issued for individual sales. Stock with a Scout is not sellable Kernel stock until it is returned or consumed by a sale; it still counts in total unit-owned stock. */
+/** Stock with Scouts for one Scout and one product in one Unit Campaign: unsold unit-owned stock issued for individual sales. Stock with Scouts is not sellable Unit stock until it is returned or consumed by a sale; it still counts in total unit-owned stock. */
 export type GqlScoutCustodyBalance = {
   __typename?: 'ScoutCustodyBalance';
   /** The Scout Campaign used for this Scout's individual sales. */
@@ -3166,14 +3166,14 @@ export type GqlScoutCustodyBalance = {
   withScoutQty: Scalars['Int']['output'];
 };
 
-/** A page of Scout custody balances, ordered by product then Scout. Carries the aggregate the inventory board needs alongside the per-Scout rows. */
+/** A page of Stock with Scouts balances, ordered by product then Scout. Carries the aggregate the inventory board needs alongside the per-Scout rows. */
 export type GqlScoutCustodyBalanceConnection = {
   __typename?: 'ScoutCustodyBalanceConnection';
   /** The custody rows on this page. */
   items: Array<GqlScoutCustodyBalance>;
   /** Cursor state for this page. */
   pageInfo: GqlPageInfo;
-  /** Total With Scout quantity across the whole filtered set, not just this page. */
+  /** Total Stock with Scouts quantity across the whole filtered set, not just this page. */
   totalWithScoutQty: Scalars['Int']['output'];
 };
 

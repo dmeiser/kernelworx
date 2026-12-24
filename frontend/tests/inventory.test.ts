@@ -195,8 +195,10 @@ describe('movement wording', () => {
   it('names only the quantities that actually moved', () => {
     const zero = { kernelPhysicalDelta: 0, soldPossessionDelta: 0, withScoutDelta: 0, assignedDelta: 0, councilOnOrderDelta: 0 };
     expect(movementDeltas(zero)).toBe('—');
-    expect(movementDeltas({ ...zero, kernelPhysicalDelta: 14 })).toBe('+14 Kernel');
-    expect(movementDeltas({ ...zero, kernelPhysicalDelta: -2, withScoutDelta: 4 })).toBe('-2 Kernel · +4 With Scout');
+    expect(movementDeltas({ ...zero, kernelPhysicalDelta: 14 })).toBe('+14 Unit stock');
+    expect(movementDeltas({ ...zero, kernelPhysicalDelta: -2, withScoutDelta: 4 })).toBe(
+      '-2 Unit stock · +4 Stock with Scouts',
+    );
     expect(movementDeltas({ ...zero, soldPossessionDelta: 1, assignedDelta: -3, councilOnOrderDelta: 8 })).toBe(
       '+1 We Owe held · -3 Assigned · +8 Council on order',
     );
@@ -254,10 +256,12 @@ describe('Order fulfillment rules', () => {
 
   it('says which stock a record moved, because an external supply moved none', () => {
     expect(fulfillmentSourceLabel('EXTERNAL_COUNCIL')).toBe('Direct from Council');
-    expect(fulfillmentSourceLabel('SCOUT_CUSTODY')).toBe("Scout's custody");
+    expect(fulfillmentSourceLabel('KERNEL_STOCK')).toBe('Unit stock');
+    expect(fulfillmentSourceLabel('SCOUT_CUSTODY')).toBe('Stock with Scouts');
     expect(fulfillmentSourceLabel('MYSTERY')).toBe('MYSTERY');
-    expect(fulfillmentStockNote({ source: 'EXTERNAL_COUNCIL' } as never)).toBe('No Kernel stock changed');
-    expect(fulfillmentStockNote({ source: 'KERNEL_STOCK' } as never)).toBe('Kernel stock moved');
+    expect(fulfillmentStockNote({ source: 'EXTERNAL_COUNCIL' } as never)).toBe('No Unit stock changed');
+    expect(fulfillmentStockNote({ source: 'SCOUT_CUSTODY' } as never)).toBe('No Unit stock changed');
+    expect(fulfillmentStockNote({ source: 'KERNEL_STOCK' } as never)).toBe('Unit stock moved');
   });
 });
 
