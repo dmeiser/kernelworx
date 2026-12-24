@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from tests.e2e.utils import show_sell_lane_scheduler as scheduler_module
 from tests.e2e.utils.show_sell_lane_ids import generate_run_id
 from tests.e2e.utils.show_sell_lane_leases import LaneLeaseManager, LaneState, LeaseError
 from tests.e2e.utils.show_sell_lane_provisioning import (
@@ -560,6 +561,93 @@ class TestLaneAffinityResilienceAndHeartbeat:
         # Both violations are reported: the scenario-time one first, the cleanup-time one appended.
         assert result.error.count("CrossLaneRequestError") == 2
         assert result.error.index("foreign lane token") < result.error.index("foreign DATA_ID")
+
+    def test_async_violation_after_scenario_return_fails_and_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        run_id = generate_run_id(1_735_420_800)
+        pool = _make_pool(1)
+        lease_mgr = LaneLeaseManager(lane_count=1)
+        foreign_data_id = f"{run_id}-SS-SM-02-L02-99990000"
+        go = threading.Event()
+        done = threading.Event()
+
+        def scenario_spawns_helper(resources: LaneWorkerResources) -> None:
+            def helper() -> None:
+                if go.wait(10):
+                    try:
+                        resources.check_request(f'{{"dataId":"{foreign_data_id}"}}')
+                    except CrossLaneRequestError:
+                        pass
+                    done.set()
+
+            thread = threading.Thread(target=helper, name="ss-async-violation-helper", daemon=True)
+            thread.start()
+
+        original_stop = scheduler_module._LeaseHeartbeat.stop
+
+        def gated_stop(self: Any) -> None:
+            go.set()
+            done.wait(10)
+            original_stop(self)
+
+        # The barrier: the helper's forbidden request lands after the scenario check
+        # (which sees an empty list, ok=True) but before heartbeat.stop() returns,
+        # so it is inside the window the cleanup baseline used to swallow.
+        monkeypatch.setattr(scheduler_module._LeaseHeartbeat, "stop", gated_stop)
+        scheduler = LaneScheduler(
+            lease_manager=lease_mgr,
+            pool=pool,
+            run_id=run_id,
+            artifact_root=tmp_path,
+            worker_count=1,
+            context_factory=_fresh_context_factory,
+            cleanup_fn=lambda _resources: True,
+        )
+        summary = scheduler.run([ScheduledScenario("SS-SM-01", scenario_spawns_helper)])
+        assert done.is_set()
+        assert summary.results[0].ok is False
+        assert "CrossLaneRequestError" in summary.results[0].error
+        # Scenario-time policy: the lane is not quarantined and returns to the pool.
+        assert summary.results[0].cleanup_ok is True
+        assert summary.results[0].quarantined is False
+        assert lease_mgr.snapshot()["lanes"]["L01"]["state"] == LaneState.AVAILABLE.value
+
+    def test_non_guard_exception_after_violation_keeps_both_in_error(self, tmp_path: Path) -> None:
+        run_id = generate_run_id(1_735_420_800)
+        pool = _make_pool(1)
+        lease_mgr = LaneLeaseManager(lane_count=1)
+
+        def scenario_violates_then_raises(resources: LaneWorkerResources) -> None:
+            _ctx, page = resources.open_identity_page("alex")
+            try:
+                page.emit_request("https://dev.kernelworx.app/lanes?lane=L02&tab=slots")
+            except CrossLaneRequestError:
+                pass
+            raise RuntimeError("boom")
+
+        def clean_cleanup(resources: LaneWorkerResources) -> bool:
+            return True
+
+        scheduler = LaneScheduler(
+            lease_manager=lease_mgr,
+            pool=pool,
+            run_id=run_id,
+            artifact_root=tmp_path,
+            worker_count=1,
+            context_factory=_fresh_context_factory,
+            cleanup_fn=clean_cleanup,
+        )
+        summary = scheduler.run([ScheduledScenario("SS-SM-01", scenario_violates_then_raises)])
+        result = summary.results[0]
+        assert result.ok is False
+        # The non-guard exception is reported, and the caught guard violation is not lost.
+        assert "RuntimeError: boom" in result.error
+        assert "CrossLaneRequestError" in result.error
+        assert "foreign lane token" in result.error
+        assert result.cleanup_ok is True
+        assert result.quarantined is False
+        assert lease_mgr.snapshot()["lanes"]["L01"]["state"] == LaneState.AVAILABLE.value
 
     def test_browser_closed_when_resource_construction_fails(self, tmp_path: Path) -> None:
         blocker_file = tmp_path / "not-a-directory"

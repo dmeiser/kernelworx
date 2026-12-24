@@ -645,12 +645,20 @@ class LaneScheduler:
                             f"SetupFailedWithoutCleanup: lane {lease.lane_id} setup failed before resources completed",
                         )
                     else:
-                        # Baseline of violations already raised during the scenario itself. Only
-                        # violations added from here on are cleanup/teardown-time ones: a
-                        # scenario-time violation must not quarantine a lane whose cleanup
-                        # succeeded, and a cleanup-time one must still be reported even when
-                        # an earlier scenario-time violation sits at index 0.
-                        violations_before_cleanup = len(resources.request_guard.violations)
+                        # Reconcile every violation recorded up to cleanup entry. The scenario
+                        # check above reports only violations[0], and only when the scenario
+                        # returns normally: an async callback landing after it, or a non-guard
+                        # exception that skipped it, would otherwise vanish from ok/error while
+                        # the lane is released as healthy. These fail the scenario but do not
+                        # quarantine a lane whose cleanup succeeds; only violations added after
+                        # this snapshot drive cleanup-failure handling.
+                        scenario_violations = resources.request_guard.violations[:]
+                        violations_before_cleanup = len(scenario_violations)
+                        for violation in scenario_violations:
+                            violation_text = f"{type(violation).__name__}: {violation}"
+                            ok = False
+                            if violation_text not in error_text:
+                                error_text = self._append_error(error_text, violation_text)
                         if self._cleanup_fn is not None:
                             try:
                                 cleanup_ok = bool(self._cleanup_fn(resources)) and cleanup_ok
