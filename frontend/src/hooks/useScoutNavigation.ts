@@ -249,11 +249,6 @@ function resolveScoutReportPath(
   );
 }
 
-// Best-effort partial navigation is intentional: when one identity source
-// fails without cached data, rows from the other source still drive
-// navigation (e.g. owned signups survive a shares failure), except the
-// single-profile report fast path, which isIdentityComplete gates to the
-// generic picker route. Cached rows are kept on revalidation errors.
 function usableIdentityRows(
   profiles: { data?: GqlListMyProfilesQuery },
   shares: { data?: GqlListMySharesSummaryQuery },
