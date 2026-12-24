@@ -224,11 +224,26 @@ export const GET_PROFILE = gql`
 `;
 
 export const LIST_CAMPAIGNS_BY_PROFILE = gql`
-  ${CAMPAIGN_FRAGMENT}
   query ListCampaignsByProfile($profileId: ID!, $limit: Int, $nextToken: String) {
     listCampaignsByProfile(profileId: $profileId, limit: $limit, nextToken: $nextToken) {
       campaigns {
-        ...CampaignFields
+        campaignId
+        profileId
+        campaignName
+        campaignYear
+        startDate
+        endDate
+        catalogId
+        unitType
+        unitNumber
+        city
+        state
+        sharedCampaignCode
+        isActive
+        createdAt
+        updatedAt
+        totalOrders
+        totalRevenue
         unitCampaignId
       }
       nextToken
@@ -1114,6 +1129,7 @@ export const GET_UNIT_CAMPAIGN_JOIN_INFO = gql`
 export const GET_UNIT_CAMPAIGN_JOIN_CONTEXT = gql`
   query GetUnitCampaignJoinContext($joinCode: String!, $profileId: ID!) {
     unitCampaignJoinContext(joinCode: $joinCode, profileId: $profileId) {
+      unitCampaignId
       catalogId
       unitType
       unitNumber
@@ -1565,14 +1581,6 @@ export const ADMIN_ORDER_LINE_FACT_FRAGMENT = gql`
     profileId
     unitId
     unitCampaignId
-    customerName
-    customerPhone
-    customerAddress {
-      street
-      city
-      state
-      zipCode
-    }
     productId
     productName
     lineItemId
@@ -1662,6 +1670,21 @@ export const PARTICIPANT_PENDING_ALLOCATION_FRAGMENT = gql`
     pendingAmountCents
     eventVersion
     computedAt
+  }
+`;
+
+export const LIST_UNIT_CAMPAIGN_PENDING_ALLOCATIONS = gql`
+  ${PARTICIPANT_PENDING_ALLOCATION_FRAGMENT}
+  query ListUnitCampaignPendingAllocations($unitCampaignId: ID!, $page: PageInput) {
+    unitCampaignPendingAllocations(unitCampaignId: $unitCampaignId, page: $page) {
+      items {
+        ...ParticipantPendingAllocationFields
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
   }
 `;
 
@@ -2138,7 +2161,6 @@ export const GET_SHOW_AND_SELL = gql`
 `;
 
 export const LIST_SHOW_AND_SELLS = gql`
-  ${SHOW_AND_SELL_ADMIN_FRAGMENT}
   query ListShowAndSells(
     $unitCampaignId: ID!
     $status: ShowAndSellStatus
@@ -2147,7 +2169,19 @@ export const LIST_SHOW_AND_SELLS = gql`
   ) {
     showAndSells(unitCampaignId: $unitCampaignId, status: $status, dateRange: $dateRange, page: $page) {
       items {
-        ...ShowAndSellAdminFields
+        showAndSellId
+        unitId
+        unitCampaignId
+        locationName
+        address
+        startAt
+        endAt
+        status
+        splitMethod
+        weOweEnabled
+        openAllocationCount
+        slotCount
+        version
       }
       pageInfo {
         endCursor
@@ -3061,6 +3095,313 @@ export const REOPEN_SHOW_AND_SELL = gql`
       }
       scoutAllocations {
         ...ScoutSalesAllocationFields
+      }
+    }
+  }
+`;
+
+// Minimal watermark projections for verifyVersionPicture: scope, identity, and
+// version fields only (no PII, line items, quantities, or timestamps).
+export const GET_INVENTORY_POSITION_WATERMARKS = gql`
+  query GetInventoryPositionWatermarks($unitCampaignId: ID!, $productIds: [ID!], $page: PageInput) {
+    inventoryPositions(unitCampaignId: $unitCampaignId, productIds: $productIds, page: $page) {
+      items {
+        unitCampaignId
+        productId
+        version
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const GET_SCOUT_CUSTODY_BALANCE_WATERMARKS = gql`
+  query GetScoutCustodyBalanceWatermarks($unitCampaignId: ID!, $profileId: ID, $productId: ID, $page: PageInput) {
+    scoutCustodyBalances(unitCampaignId: $unitCampaignId, profileId: $profileId, productId: $productId, page: $page) {
+      items {
+        unitCampaignId
+        productId
+        profileId
+        version
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS = gql`
+  query ListEventInventoryAllocationWatermarks(
+    $unitCampaignId: ID!
+    $productId: ID
+    $showAndSellId: ID
+    $status: AllocationStatus
+    $page: PageInput
+  ) {
+    eventInventoryAllocations(
+      unitCampaignId: $unitCampaignId
+      productId: $productId
+      showAndSellId: $showAndSellId
+      status: $status
+      page: $page
+    ) {
+      items {
+        unitCampaignId
+        productId
+        showAndSellId
+        version
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const LIST_WE_OWE_OBLIGATION_WATERMARKS = gql`
+  query ListWeOweObligationWatermarks(
+    $unitCampaignId: ID!
+    $showAndSellId: ID
+    $productId: ID
+    $status: WeOweStatus
+    $page: PageInput
+  ) {
+    weOweObligations(
+      unitCampaignId: $unitCampaignId
+      showAndSellId: $showAndSellId
+      productId: $productId
+      status: $status
+      page: $page
+    ) {
+      items {
+        unitCampaignId
+        weOweId
+        version
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const LIST_UNIT_CAMPAIGN_ORDER_LINE_WATERMARKS = gql`
+  query ListUnitCampaignOrderLineWatermarks(
+    $unitCampaignId: ID!
+    $campaignId: ID
+    $profileId: ID
+    $productId: ID
+    $fulfilled: Boolean
+    $dateRange: DateRangeFilter
+    $page: PageInput
+  ) {
+    unitCampaignOrderLines(
+      unitCampaignId: $unitCampaignId
+      campaignId: $campaignId
+      profileId: $profileId
+      productId: $productId
+      fulfilled: $fulfilled
+      dateRange: $dateRange
+      page: $page
+    ) {
+      items {
+        unitCampaignId
+        orderId
+        lineItemId
+        productId
+        orderDate
+        fulfillmentVersion
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const LIST_UNIT_CAMPAIGN_ROSTER_WATERMARKS = gql`
+  query ListUnitCampaignRosterWatermarks($unitCampaignId: ID!, $status: MembershipStatus, $page: PageInput) {
+    unitCampaignRoster(unitCampaignId: $unitCampaignId, status: $status, page: $page) {
+      items {
+        unitCampaignId
+        campaignId
+        profileId
+        version
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS = gql`
+  query ListUnitCampaignCreditAllocationWatermarks(
+    $unitCampaignId: ID!
+    $campaignId: ID
+    $profileId: ID
+    $status: String
+    $showAndSellId: ID
+    $page: PageInput
+  ) {
+    unitCampaignCreditAllocations(
+      unitCampaignId: $unitCampaignId
+      campaignId: $campaignId
+      profileId: $profileId
+      status: $status
+      showAndSellId: $showAndSellId
+      page: $page
+    ) {
+      items {
+        unitCampaignId
+        allocationId
+        versionNumber
+        status
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const LIST_SCOUT_CAMPAIGN_ORDER_LINE_WATERMARKS = gql`
+  query ListScoutCampaignOrderLineWatermarks(
+    $campaignId: ID!
+    $unitCampaignId: ID
+    $productId: ID
+    $fulfilled: Boolean
+    $page: PageInput
+  ) {
+    scoutCampaignOrderLines(
+      campaignId: $campaignId
+      unitCampaignId: $unitCampaignId
+      productId: $productId
+      fulfilled: $fulfilled
+      page: $page
+    ) {
+      items {
+        profileId
+        unitCampaignId
+        orderId
+        lineItemId
+        productId
+        orderDate
+        fulfillmentVersion
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS = gql`
+  query ListScoutCampaignCreditAllocationWatermarks(
+    $campaignId: ID!
+    $unitCampaignId: ID
+    $creditState: String
+    $page: PageInput
+  ) {
+    scoutCampaignCreditAllocations(
+      campaignId: $campaignId
+      unitCampaignId: $unitCampaignId
+      creditState: $creditState
+      page: $page
+    ) {
+      items {
+        showAndSellId
+        campaignId
+        profileId
+        unitCampaignId
+        eventVersion
+        creditState
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const LIST_UNIT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS = gql`
+  query ListUnitCampaignPendingAllocationWatermarks($unitCampaignId: ID!, $page: PageInput) {
+    unitCampaignPendingAllocations(unitCampaignId: $unitCampaignId, page: $page) {
+      items {
+        showAndSellId
+        campaignId
+        profileId
+        unitCampaignId
+        eventVersion
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS = gql`
+  query ListScoutCampaignPendingAllocationWatermarks($campaignId: ID!, $unitCampaignId: ID, $page: PageInput) {
+    scoutCampaignPendingAllocations(campaignId: $campaignId, unitCampaignId: $unitCampaignId, page: $page) {
+      items {
+        showAndSellId
+        campaignId
+        profileId
+        unitCampaignId
+        eventVersion
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const LIST_SHOW_AND_SELL_SALE_WATERMARKS = gql`
+  query ListShowAndSellSaleWatermarks($showAndSellId: ID!, $status: String, $page: PageInput) {
+    showAndSellSales(showAndSellId: $showAndSellId, status: $status, page: $page) {
+      items {
+        unitCampaignId
+        showAndSellId
+        saleId
+        revision
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const LIST_SHOW_AND_SELL_SIGNUP_WATERMARKS = gql`
+  query ListShowAndSellSignupWatermarks($showAndSellId: ID!, $status: SignupStatus, $page: PageInput) {
+    showAndSellSignups(showAndSellId: $showAndSellId, status: $status, page: $page) {
+      items {
+        unitCampaignId
+        showAndSellId
+        slotId
+        profileId
+        version
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
       }
     }
   }

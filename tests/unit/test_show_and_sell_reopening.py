@@ -7,6 +7,7 @@ import botocore.client
 import pytest
 from botocore.exceptions import ClientError
 
+from src.handlers import show_and_sell_common, show_and_sell_finalization, show_and_sell_reopening, unit_common
 from src.handlers import show_and_sell_operations as uo
 from src.handlers.inventory_operations import RECORD_RECEIPT_FIELD
 from src.handlers.show_and_sell_operations import (
@@ -204,7 +205,7 @@ def test_finalize_and_reopen_return_the_full_event_detail_with_allocations_and_s
         ),
         (REOPEN_SHOW_AND_SELL_FIELD, "reopen-1", lambda: _reopen(world, version=reopen_version)),
     ):
-        marker = uo._show_and_sell_marker(
+        marker = unit_common.show_and_sell_marker(
             caller_id=account_id("Avery"), operation=operation, scope=ENDED_EVENT, idempotency_key=key
         )
         world["show_and_sells"].update_item(
@@ -238,7 +239,7 @@ def test_a_retry_of_a_pre_fix_marker_fills_missing_allocations_and_slots_without
     ):
         legacy_event = ssm.event_admin_payload(_stored_event(world["show_and_sells"], ENDED_EVENT))
         legacy_payload = json.dumps({**answer, "event": legacy_event})
-        marker = uo._show_and_sell_marker(
+        marker = unit_common.show_and_sell_marker(
             caller_id=account_id("Avery"), operation=operation, scope=ENDED_EVENT, idempotency_key=key
         )
         world["show_and_sells"].update_item(
@@ -255,14 +256,17 @@ def test_a_retry_of_a_pre_fix_marker_fills_missing_allocations_and_slots_without
 
     stored_event = _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.SHOW_AND_SELL_ID_ATTRIBUTE]
     partial_allocations = {"event": {"showAndSellId": stored_event, "slots": []}}
-    assert uo._enrich_replayed_answer(partial_allocations)["event"]["allocations"][0]["productId"] == PRODUCT
-    assert uo._enrich_replayed_answer(partial_allocations)["event"]["slots"] == []
+    assert (
+        show_and_sell_finalization.enrich_replayed_answer(partial_allocations)["event"]["allocations"][0]["productId"]
+        == PRODUCT
+    )
+    assert show_and_sell_finalization.enrich_replayed_answer(partial_allocations)["event"]["slots"] == []
     partial_slots = {"event": {"showAndSellId": stored_event, "allocations": []}}
-    assert uo._enrich_replayed_answer(partial_slots)["event"]["slots"][0]["slotId"] == "slot-1"
-    assert uo._enrich_replayed_answer(partial_slots)["event"]["allocations"] == []
+    assert show_and_sell_finalization.enrich_replayed_answer(partial_slots)["event"]["slots"][0]["slotId"] == "slot-1"
+    assert show_and_sell_finalization.enrich_replayed_answer(partial_slots)["event"]["allocations"] == []
     for odd_event in ("not-a-dict", {}, {"showAndSellId": ""}):
         odd = {"event": odd_event}
-        assert uo._enrich_replayed_answer(odd) == odd
+        assert show_and_sell_finalization.enrich_replayed_answer(odd) == odd
 
 
 def test_fin_m_03_02_a_non_finalized_event_cannot_be_reopened(world: Dict[str, Any]) -> None:
@@ -371,7 +375,7 @@ def test_reopen_replays_the_suspended_answer_without_a_marker_payload(world: Dic
     approved = _approved(world)
     version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
     answer = _ok(_reopen(world, version=version))
-    marker = uo._show_and_sell_marker(
+    marker = unit_common.show_and_sell_marker(
         caller_id=account_id("Avery"),
         operation=REOPEN_SHOW_AND_SELL_FIELD,
         scope=ENDED_EVENT,
@@ -393,7 +397,7 @@ def test_an_identical_retry_that_won_the_marker_race_returns_the_committed_id(
     standing_credits = fm.finalization_credit_rows(ENDED_EVENT, fid)
     standing_totals = {str(row[fm.CAMPAIGN_ID_ATTRIBUTE]): row for row in _totals(world)}
     first = _ok(_reopen(world, version=version))
-    monkeypatch.setattr(uo, "_replay", lambda *args, **kwargs: None)
+    monkeypatch.setattr(show_and_sell_reopening, "replay", lambda *args, **kwargs: None)
     monkeypatch.setattr(fm, "read_finalization", lambda *_args, **_kwargs: standing)
     monkeypatch.setattr(fm, "finalization_credit_rows", lambda *_args, **_kwargs: standing_credits)
     monkeypatch.setattr(fm, "load_campaign_total", lambda _unit, campaign: standing_totals[campaign])
@@ -1446,7 +1450,7 @@ def test_a_reservation_landing_mid_commit_rolls_back_the_whole_we_owe_reconcilia
     )
     obligations_before = _obligations(world)
     balance_before = _balance_of(world)
-    real_execute = uo.IdempotentMutationRunner.execute
+    real_execute = unit_common.IdempotentMutationRunner.execute
 
     def reserve_both(runner: Any, keys: Any, plan: Any, **kwargs: Any) -> Any:
         for row, extra in zip(_obligations(world), (1, 1)):
@@ -1461,7 +1465,7 @@ def test_a_reservation_landing_mid_commit_rolls_back_the_whole_we_owe_reconcilia
             )
         return real_execute(runner, keys, plan, **kwargs)
 
-    monkeypatch.setattr(uo.IdempotentMutationRunner, "execute", reserve_both)
+    monkeypatch.setattr(unit_common.IdempotentMutationRunner, "execute", reserve_both)
 
     error = _finalize(world, returns=[_return(actual=8)], cash=_cash(3000), key="approve-2")
     assert_is_error(error, "CONFLICT")
@@ -1771,10 +1775,10 @@ def test_a_returned_box_of_a_product_with_no_stock_row_creates_that_row(world: D
 
 def test_a_reopened_event_is_priced_with_the_re_approval_it_is_about_to_commit(world: Dict[str, Any]) -> None:
     _approved(world)
-    estimate = uo._re_approval_credit_count(_stored_event(world["show_and_sells"], ENDED_EVENT))
+    estimate = show_and_sell_common.re_approval_credit_count(_stored_event(world["show_and_sells"], ENDED_EVENT))
     _ok(_reopen(world))
     assert estimate is None, "a FINALIZED event prices its approval as a first approval"
-    assert uo._re_approval_credit_count(_stored_event(world["show_and_sells"], ENDED_EVENT)) == 2, (
+    assert show_and_sell_common.re_approval_credit_count(_stored_event(world["show_and_sells"], ENDED_EVENT)) == 2, (
         "a reopened event is priced with the version and the credits its approval retires"
     )
 
@@ -1904,10 +1908,10 @@ def test_a_reopen_retry_after_the_event_was_approved_again_replays_the_reopen_an
 ) -> None:
     _approved(world)
     version = _version_of(world)
-    marker = uo._show_and_sell_marker(
+    marker = unit_common.show_and_sell_marker(
         caller_id=AVERY, operation=REOPEN_SHOW_AND_SELL_FIELD, scope=ENDED_EVENT, idempotency_key="reopen-1"
     )
-    monkeypatch.setattr(uo.IdempotentMutationRunner, "complete_marker", lambda *args, **kwargs: None)
+    monkeypatch.setattr(unit_common.IdempotentMutationRunner, "complete_marker", lambda *args, **kwargs: None)
 
     answer = _ok(_reopen(world, version=version))
     staged = world["show_and_sells"].get_item(Key={"pk": marker.pk, "sk": marker.sk})["Item"]
@@ -2254,7 +2258,8 @@ def test_a_sale_joined_while_reopened_pays_for_the_re_approval_it_brought(world:
             event_id=ENDED_EVENT,
             version=_version_of(world),
             sale_at=ENDED_SALE_AT,
-            lines=[_line(PRODUCT, immediate=1, we_owe=0)],
+            lines=[_line(PRODUCT, immediate=0, we_owe=1)],
+            buyerName=_BUYER,
             key="joined-while-reopened",
         ),
         "CONFLICT",
@@ -2270,9 +2275,29 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
     third_later = f"{CATALOG_ID}#prod-9"
-    _ended(world, boxes=102, allocated=100)
+    products = _offer_products(world["catalogs"], _PRODUCTS_AT_THE_BOUNDARY)
+    _ended_over_products(world, products, boxes=102)
+    extra_returns_first = [_return(product_id, actual=102) for product_id in products if product_id != PRODUCT]
+    extra_returns_second = [
+        _return(product_id, actual=101, reason="one box short") for product_id in products if product_id != PRODUCT
+    ]
+    product_alloc = _allocation_of(world)
+    product_alloc[inv.ALLOCATED_QTY] = 100
+    product_alloc[inv.REMAINING_QTY] = 100
+    world["inventory"].put_item(Item=product_alloc)
     for index in range(_SCOUTS_AT_THE_BOUNDARY):
         _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=f"PROFILE#boundary-{index}")
+    # Put 5 scouts in distinct campaigns and 1 sharing the 5th (6 credits + 5 totals = 11) so the
+    # re-approval sits at 89 before reductions and crosses 90 when target=101 triggers a reduction.
+    signups = [
+        row
+        for row in _rows(world["show_and_sells"], ssm.ENTITY_TYPE_SIGNUP)
+        if row.get(ssm.SHOW_AND_SELL_ID_ATTRIBUTE) == ENDED_EVENT
+    ]
+    for index, row in enumerate(sorted(signups, key=lambda item: str(item[ssm.PROFILE_ID_ATTRIBUTE]))):
+        row[ssm.CAMPAIGN_ID_ATTRIBUTE] = f"SC#boundary-{min(index, 4)}"
+        world["show_and_sells"].put_item(Item=row)
+    rounding = [_assign(f"PROFILE#boundary-{index}", 1) for index in range(4)]
     for index in range(_SALES_AT_THE_BOUNDARY):
         _sell(world, boxes=1, key=f"boundary-{index}")
     _sell(world, boxes=1, we_owe=1, buyerName=_BUYER, key="boundary-owe")
@@ -2297,8 +2322,9 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
     first = _ok(
         _finalize(
             world,
-            returns=[_return(actual=0, reason="every box stayed in the trailer")],
+            returns=[_return(actual=0, reason="every box stayed in the trailer"), *extra_returns_first],
             cash=_cash((_SALES_AT_THE_BOUNDARY + 2) * 500),
+            rounding=rounding,
         )
     )
     assert [(m["productId"], int(m[inv.ASSIGNED_DELTA])) for m in _movements(world, inv.EVENT_AUTO_REDUCE)] == [
@@ -2310,8 +2336,9 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
     denied = assert_is_error(
         _finalize(
             world,
-            returns=[_return(actual=0, reason="every box stayed in the trailer")],
+            returns=[_return(actual=0, reason="every box stayed in the trailer"), *extra_returns_second],
             cash=_cash((_SALES_AT_THE_BOUNDARY + 2) * 500),
+            rounding=rounding,
             key="approve-2",
         ),
         "CONFLICT",
@@ -2340,8 +2367,9 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
     second = _ok(
         _finalize(
             world,
-            returns=[_return(actual=0, reason="every box stayed in the trailer")],
+            returns=[_return(actual=0, reason="every box stayed in the trailer"), *extra_returns_second],
             cash=_cash((_SALES_AT_THE_BOUNDARY + 2) * 500),
+            rounding=rounding,
             key="approve-3",
         )
     )
@@ -2361,23 +2389,24 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
     )
 
 
-_PRODUCTS_JOINED_WHILE_ENDED = 19
+_PRODUCTS_JOINED_WHILE_ENDED = 20
+_PRODUCTS_AT_THE_BOUNDARY = 16
 
 _SALES_AT_THE_BOUNDARY = 60
-_SCOUTS_AT_THE_BOUNDARY = 5
+_SCOUTS_AT_THE_BOUNDARY = 6
 
 _SCOUTS_AT_THE_CEILING = 20
 
 
 def _plan_sizes(world: Dict[str, Any], monkeypatch: Any) -> List[int]:
     sizes: List[int] = []
-    real_execute = uo.IdempotentMutationRunner.execute
+    real_execute = unit_common.IdempotentMutationRunner.execute
 
     def measured(self: Any, keys: Any, plan: Any, **kwargs: Any) -> Any:
         sizes.append(plan.action_count)
         return real_execute(self, keys, plan, **kwargs)
 
-    monkeypatch.setattr(uo.IdempotentMutationRunner, "execute", measured)
+    monkeypatch.setattr(unit_common.IdempotentMutationRunner, "execute", measured)
     return sizes
 
 
@@ -2403,7 +2432,7 @@ def _one_campaign_per_scout(world: Dict[str, Any]) -> None:
         world["show_and_sells"].put_item(Item=row)
 
 
-_SCOUTS_PAST_THE_CEILING = 27
+_SCOUTS_PAST_THE_CEILING = 28
 
 
 def test_an_event_too_wide_to_re_open_is_refused_while_it_is_still_editable(world: Dict[str, Any]) -> None:
@@ -2421,7 +2450,7 @@ def test_an_event_too_wide_to_re_open_is_refused_while_it_is_still_editable(worl
         key="over-wide-sale",
     )
     error = assert_is_error(refused, "CONFLICT")
-    assert "118 actions" in error["message"], error["message"]
+    assert "93 actions" in error["message"], error["message"]
     assert _rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE) == []
     assert _rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE) == []
     event = _stored_event(world["show_and_sells"], ENDED_EVENT)
@@ -2432,21 +2461,21 @@ def test_an_event_too_wide_to_re_open_is_refused_while_it_is_still_editable(worl
         row
         for row in _rows(world["show_and_sells"], ssm.ENTITY_TYPE_SIGNUP)
         if row.get(ssm.SHOW_AND_SELL_ID_ATTRIBUTE) == ENDED_EVENT
-    ][:7]:
+    ][:8]:
         row[ssm.ACTUAL_MINUTES_ATTRIBUTE] = 0
         world["show_and_sells"].put_item(Item=row)
     _ok(_sell(world, boxes=9, we_owe=9, buyerName=_BUYER, key="wide-sale-after-clearing"))
     assert len(_rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)) == 1
 
 
-_SCOUTS_IN_THE_GROWING_ORDER = 21
-_WORK_CONFIRMED_BEFORE_THE_REOPEN = 18
+_SCOUTS_IN_THE_GROWING_ORDER = 28
+_WORK_CONFIRMED_BEFORE_THE_REOPEN = 26
 
 
 def test_a_reopened_event_cannot_confirm_work_past_the_credit_set_its_successor_must_retire(
     world: Dict[str, Any],
 ) -> None:
-    _ended(world, boxes=18, split="TIME_WORKED")
+    _ended(world, boxes=26, split="TIME_WORKED")
     for index in range(_SCOUTS_IN_THE_GROWING_ORDER):
         _seed_signup(
             world["show_and_sells"],
@@ -2456,11 +2485,11 @@ def test_a_reopened_event_cannot_confirm_work_past_the_credit_set_its_successor_
         )
     _one_campaign_per_scout(world)
     _seed_work_slot(world, capacity=_SCOUTS_IN_THE_GROWING_ORDER)
-    _sell(world, boxes=18, key="grow-sale")
-    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(9000), key="grow-approve-1"))
+    _sell(world, boxes=26, key="grow-sale")
+    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(13000), key="grow-approve-1"))
     assert len(_rows(world["show_and_sells"], fm.CREDIT_ENTITY_TYPE)) == _WORK_CONFIRMED_BEFORE_THE_REOPEN
 
-    _ok(_reopen(world, reason="three more Scouts turned up after the pool closed"))
+    _ok(_reopen(world, reason="two more Scouts turned up after the pool closed"))
 
     refused = _call(
         uo.CONFIRM_WORK_FIELD,
@@ -2475,7 +2504,7 @@ def test_a_reopened_event_cannot_confirm_work_past_the_credit_set_its_successor_
         },
     )
     error = assert_is_error(refused, "CONFLICT")
-    assert "93 actions" in error["message"], error["message"]
+    assert "92 actions" in error["message"], error["message"]
     confirmed = [
         row
         for row in _rows(world["show_and_sells"], ssm.ENTITY_TYPE_SIGNUP)
@@ -2486,7 +2515,7 @@ def test_a_reopened_event_cannot_confirm_work_past_the_credit_set_its_successor_
         fm.FINALIZATION_STATUS_SUSPENDED
     ], "and it published no version either"
 
-    second = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(9000), key="grow-approve-2"))
+    second = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(13000), key="grow-approve-2"))
     assert second["finalization"]["versionNumber"] == 2
     approved = [
         row
@@ -2503,8 +2532,8 @@ def test_a_cash_only_correction_at_the_write_ceiling_publishes_a_second_version(
     first = _approval_at_the_write_ceiling(world)
     first_id = str(first["finalization"]["finalizationId"])
     first_plan = sizes[-1]
-    assert first_plan <= uo.MAX_TRANSACTION_ACTIONS, "the first approval fits the real budget"
-    assert first_plan == 69, "measured: 3 + 4 + 1 sale + 20 work snapshots + 20 credits + 20 totals + 1 obligation"
+    assert first_plan <= unit_common.MAX_TRANSACTION_ACTIONS, "the first approval fits the real budget"
+    assert first_plan == 48, "measured: 3 + 4 + 20 credits + 20 totals + 1 obligation (snapshots pre-written)"
 
     _ok(_reopen(world, reason="the till was counted twice"))
     reopen_plan = sizes[-1]
@@ -2519,7 +2548,7 @@ def test_a_cash_only_correction_at_the_write_ceiling_publishes_a_second_version(
     second_plan = sizes[-1]
     assert reopen_plan == 43, "the reopen suspends the version and its 20 credits, and moves no stock"
 
-    assert second_plan <= uo.MAX_TRANSACTION_ACTIONS, (
+    assert second_plan <= unit_common.MAX_TRANSACTION_ACTIONS, (
         f"a re-approval retires {first_plan} actions' worth of work and still fits: {second_plan}"
     )
     assert second_plan > first_plan, "the second version pays for the version and credits it retires"
@@ -2704,7 +2733,7 @@ def test_confirmed_work_moved_while_the_approval_was_planned_cancels_it_too(
 def test_re_finalize_loads_sections_and_signups_once_and_returns_post_commit_positions(
     world: Dict[str, Any], monkeypatch: Any
 ) -> None:
-    from src.handlers.inventory_operations import _position_payload
+    from src.handlers.unit_common import position_payload
     from src.utils.mutations import IdempotentMutationRunner
 
     _approved(world)
@@ -2749,4 +2778,62 @@ def test_re_finalize_loads_sections_and_signups_once_and_returns_post_commit_pos
     assert replay_calls == 1
 
     fresh = real_sections(CAMPAIGN, [PRODUCT])
-    assert answer["inventoryPositions"] == [_position_payload(CAMPAIGN, PRODUCT, fresh[PRODUCT])]
+    assert answer["inventoryPositions"] == [position_payload(CAMPAIGN, PRODUCT, fresh[PRODUCT])]
+
+
+def test_re_finalization_reads_event_we_owe_rows_once_across_multiple_sales(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    _approved_we_owe(world)
+    sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
+    _seed_we_owe_state(world["show_and_sells"], world["inventory"], ENDED_EVENT, sale_id, fulfilled=0, reserved=4)
+    _receive_more(world, quantity=5, key="stock-for-extra-sale")
+    _ok(_reopen(world))
+    _ok(
+        _new_sale(
+            world,
+            lines=[{"productId": PRODUCT, "immediateQty": 1, "weOweQty": 0}],
+            key="extra-sale-for-we-owe-count",
+        )
+    )
+    we_owe_calls = 0
+    real_we_owe_rows = ssm.event_we_owe_rows
+
+    def _counting_we_owe_rows(event_id: str) -> List[Dict[str, Any]]:
+        nonlocal we_owe_calls
+        we_owe_calls += 1
+        return real_we_owe_rows(event_id)
+
+    from src.utils.dynamodb import tables
+
+    monkeypatch.setattr(ssm, "event_we_owe_rows", _counting_we_owe_rows)
+    monkeypatch.setattr(sm, "event_we_owe_rows", _counting_we_owe_rows)
+    monkeypatch.setattr(
+        sm,
+        "sale_obligations",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unexpected per-sale obligation lookup")),
+    )
+    we_owe_queries = 0
+    table = tables.show_and_sells
+    real_query = table.query
+
+    def _counting_query(**kwargs: Any) -> Dict[str, Any]:
+        nonlocal we_owe_queries
+        values = kwargs.get("ExpressionAttributeValues") or {}
+        if str(values.get(":prefix") or "") == f"{ssm.WE_OWE_SK_PREFIX}#":
+            we_owe_queries += 1
+        return real_query(**kwargs)
+
+    monkeypatch.setattr(table, "query", _counting_query)
+    _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=0, reason="extra sale")],
+            cash=_cash(6500),
+            rounding=[_assign(A_SCOUT, 1)],
+            key="approve-we-owe-once",
+        )
+    )
+    # Re-finalization reads event_we_owe_rows once (never once per sale inside _re_finalization_obligations).
+    assert we_owe_calls == 1
+    assert we_owe_queries == 1

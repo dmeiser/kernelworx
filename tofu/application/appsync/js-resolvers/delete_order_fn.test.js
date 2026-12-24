@@ -2,9 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './delete_order_fn.js';
 
-const ORDERS_TABLE = '${orders_table_name}';
-const FULFILLMENTS_TABLE = '${order_fulfillments_table_name}';
-
 const ORDER = { campaignId: 'CAMPAIGN#c1', orderId: 'ORDER#c1#o1', profileId: 'PROFILE#p1', totalAmount: 5.97, fulfillmentVersion: 2 };
 
 function ctxFor(stash) {
@@ -111,7 +108,7 @@ describe('delete_order_fn version pin: no fulfillment slips into the gap', () =>
     });
 });
 
-describe('delete_order_fn request: the fulfillment children ride the delete', () => {
+describe('delete_order_fn request: refuses Unit-linked and fulfilled orders', () => {
     function childKeys(count) {
         const keys = [];
         for (let i = 0; i < count; i = i + 1) {
@@ -120,49 +117,156 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
         return keys;
     }
 
-    it('names the fulfillment table on every child action and the orders table on the Order action', () => {
+    it('refuses with CONFLICT when order.unitId is set, without setting totalsDelta or issuing a write', () => {
+        for (const unitId of ['UNIT#pack-3149', true]) {
+            const ctx = ctxFor({
+                order: Object.assign({}, ORDER, { unitId }),
+                fulfillmentKeys: [],
+                fulfillmentSweepIncomplete: false
+            });
+            assert.throws(
+                () => request(ctx),
+                /CONFLICT: Orders linked to a Unit or Unit Campaign cannot be hard-deleted; nothing was deleted/
+            );
+            assert.strictEqual(ctx.stash.totalsDelta, undefined);
+        }
+    });
+
+    it('refuses with CONFLICT when order.unitCampaignId is set, without setting totalsDelta or issuing a write', () => {
         const ctx = ctxFor({
-            order: ORDER,
-            fulfillmentKeys: [
+            order: Object.assign({}, ORDER, { unitCampaignId: 'uc-pack-3149-fall-2026' }),
+            fulfillmentKeys: [],
+            fulfillmentSweepIncomplete: false
+        });
+        assert.throws(
+            () => request(ctx),
+            /CONFLICT: Orders linked to a Unit or Unit Campaign cannot be hard-deleted; nothing was deleted/
+        );
+        assert.strictEqual(ctx.stash.totalsDelta, undefined);
+    });
+
+    it('allows deletion when unitId and unitCampaignId are null, empty, or whitespace-only', () => {
+        for (const blank of [null, '', '   ']) {
+            const ctx = ctxFor({
+                order: Object.assign({}, ORDER, { unitId: blank, unitCampaignId: blank }),
+                fulfillmentKeys: [],
+                fulfillmentSweepIncomplete: false
+            });
+            const result = request(ctx);
+            assert.strictEqual(result.operation, 'DeleteItem');
+        }
+    });
+
+    it('refuses with CONFLICT when any line item has positive, non-finite, or malformed fulfilledQuantity', () => {
+        for (const qty of [
+            1,
+            Infinity,
+            -Infinity,
+            NaN,
+            '2',
+            '0.5',
+            '+1',
+            '.5',
+            '5.',
+            '1e2',
+            '1E2',
+            '1e+2',
+            '1e-2',
+            '+0.5E-10',
+            '1e99999',
+            'Infinity',
+            '-Infinity',
+            'NaN',
+            'abc',
+            '1.2.3',
+            'e2',
+            '.e2',
+            '1e',
+            '1e+',
+            '1e-',
+            '1ea',
+            '1e2.3',
+            '.',
+            '+',
+            '-',
+        ]) {
+            const ctx = ctxFor({
+                order: Object.assign({}, ORDER, {
+                    lineItems: [{ productId: 'PROD#1', quantity: 2, fulfilledQuantity: qty }]
+                }),
+                fulfillmentKeys: [],
+                fulfillmentSweepIncomplete: false
+            });
+            assert.throws(
+                () => request(ctx),
+                /CONFLICT: Orders with fulfilled line items cannot be hard-deleted; nothing was deleted/,
+                `expected CONFLICT for fulfilledQuantity=${String(qty)}`
+            );
+            assert.strictEqual(ctx.stash.totalsDelta, undefined);
+        }
+    });
+
+    it('allows deletion when line items are malformed or have blank/non-positive numeric fulfilledQuantity', () => {
+        const ctx = ctxFor({
+            order: Object.assign({}, ORDER, {
+                lineItems: [
+                    null,
+                    { productId: 'PROD#1', quantity: 2, fulfilledQuantity: 0 },
+                    { productId: 'PROD#2', quantity: 1 },
+                    { productId: 'PROD#3', quantity: 1, fulfilledQuantity: '' },
+                    { productId: 'PROD#4', quantity: 1, fulfilledQuantity: '   ' },
+                    { productId: 'PROD#5', quantity: 1, fulfilledQuantity: '0' },
+                    { productId: 'PROD#6', quantity: 1, fulfilledQuantity: '0.0' },
+                    { productId: 'PROD#7', quantity: 1, fulfilledQuantity: '-0' },
+                    { productId: 'PROD#8', quantity: 1, fulfilledQuantity: '.0' },
+                    { productId: 'PROD#9', quantity: 1, fulfilledQuantity: '0.' },
+                    { productId: 'PROD#10', quantity: 1, fulfilledQuantity: '0e5' },
+                    { productId: 'PROD#11', quantity: 1, fulfilledQuantity: '0E-3' },
+                    { productId: 'PROD#12', quantity: 1, fulfilledQuantity: '-1' },
+                    { productId: 'PROD#13', quantity: 1, fulfilledQuantity: '-1e2' },
+                    { productId: 'PROD#14', quantity: 1, fulfilledQuantity: -1 }
+                ]
+            }),
+            fulfillmentKeys: [],
+            fulfillmentSweepIncomplete: false
+        });
+        const result = request(ctx);
+        assert.strictEqual(result.operation, 'DeleteItem');
+    });
+
+    it('refuses with CONFLICT when any child OrderFulfillment rows exist', () => {
+        for (const keys of [
+            [{ pk: 'ORDER#c1#o1', sk: 'FULFILLMENT#2026-11-01T10:00:00+00:00#f1' }],
+            [
                 { pk: 'ORDER#c1#o1', sk: 'FULFILLMENT#2026-11-01T10:00:00+00:00#f1' },
                 { pk: 'ORDER#c1#o1', sk: 'REVERSAL#f1' }
             ],
-            fulfillmentSweepIncomplete: false
-        });
-
-        const result = request(ctx);
-
-        assert.strictEqual(result.operation, 'TransactWriteItems');
-        assert.strictEqual(result.transactItems.length, 3);
-        for (const item of result.transactItems) {
-            assert.strictEqual(item.operation, 'DeleteItem', 'the transaction operation is DeleteItem');
-            assert.ok(item.table === FULFILLMENTS_TABLE || item.table === ORDERS_TABLE, 'every action names its table');
+            childKeys(99),
+            childKeys(100)
+        ]) {
+            const ctx = ctxFor({ order: ORDER, fulfillmentKeys: keys, fulfillmentSweepIncomplete: false });
+            assert.throws(
+                () => request(ctx),
+                /CONFLICT: Orders with fulfillment history cannot be hard-deleted; nothing was deleted/
+            );
+            assert.strictEqual(ctx.stash.totalsDelta, undefined);
         }
-        assert.deepStrictEqual(
-            result.transactItems.filter(function (item) { return item.table === FULFILLMENTS_TABLE; })
-                .map(function (item) { return item.key.sk; }),
-            ['FULFILLMENT#2026-11-01T10:00:00+00:00#f1', 'REVERSAL#f1']
-        );
-        const orderAction = result.transactItems[result.transactItems.length - 1];
-        assert.strictEqual(orderAction.table, ORDERS_TABLE);
-        assert.deepStrictEqual(orderAction.key, { campaignId: 'CAMPAIGN#c1', orderId: 'ORDER#c1#o1' });
-        assert.strictEqual(orderAction.condition.expressionValues[':expectedFulfillmentVersion'], 2);
     });
 
-    it('keeps the single DeleteItem for an Order with no history', () => {
+    it('refuses with CONFLICT when fulfillmentSweepIncomplete is true', () => {
+        const ctx = ctxFor({ order: ORDER, fulfillmentKeys: [], fulfillmentSweepIncomplete: true });
+        assert.throws(
+            () => request(ctx),
+            /CONFLICT: Orders with fulfillment history cannot be hard-deleted; nothing was deleted/
+        );
+        assert.strictEqual(ctx.stash.totalsDelta, undefined);
+    });
+
+    it('keeps the single DeleteItem for an unfulfilled non-Unit Order with no history', () => {
         const result = request(ctxFor({ order: ORDER, fulfillmentKeys: [], fulfillmentSweepIncomplete: false }));
 
         assert.strictEqual(result.operation, 'DeleteItem');
         assert.deepStrictEqual(result.key, { campaignId: 'CAMPAIGN#c1', orderId: 'ORDER#c1#o1' });
-    });
-
-    it('takes the exact window in one transaction: 99 children plus the Order is 100 actions', () => {
-        const result = request(ctxFor({ order: ORDER, fulfillmentKeys: childKeys(99), fulfillmentSweepIncomplete: false }));
-
-        assert.strictEqual(result.operation, 'TransactWriteItems');
-        assert.strictEqual(result.transactItems.length, 100, 'TransactWriteItems caps at 100 item operations');
-        assert.strictEqual(result.transactItems.filter(function (i) { return i.table === ORDERS_TABLE; }).length, 1);
-        assert.strictEqual(result.transactItems[99].operation, 'DeleteItem');
     });
 
     it('fails closed without writing when fulfillment read stash state is missing', () => {
@@ -177,51 +281,6 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
             );
             assert.strictEqual(ctx.stash.totalsDelta, undefined);
         }
-    });
-
-    it('refuses before any write with CONFLICT / OPERATION_TOO_LARGE when history continues past the window', () => {
-        const ctx = ctxFor({ order: ORDER, fulfillmentKeys: childKeys(99), fulfillmentSweepIncomplete: true });
-
-        assert.throws(
-            () => request(ctx),
-            (err) => {
-                assert.match(err.message, /CONFLICT: This order's fulfillment history could not be verified within one query page; nothing was deleted/);
-                assert.deepStrictEqual(err.errorInfo, {
-                    errorCode: 'CONFLICT',
-                    details: {
-                        subcode: 'OPERATION_TOO_LARGE',
-                        maxChildren: 99,
-                        maxActions: 100,
-                        historyIncomplete: true,
-                        reduction: 'Orders with more than 99 fulfillment records cannot be hard-deleted atomically.'
-                    }
-                });
-                return true;
-            }
-        );
-        assert.strictEqual(ctx.stash.totalsDelta, undefined, 'no write happens, so the campaign counters do not move');
-    });
-
-    it('refuses before any write if more than 99 children are supplied even without the incomplete flag', () => {
-        const ctx = ctxFor({ order: ORDER, fulfillmentKeys: childKeys(100), fulfillmentSweepIncomplete: false });
-
-        assert.throws(
-            () => request(ctx),
-            (err) => {
-                assert.match(err.message, /CONFLICT: This order has more than 99 fulfillment records/);
-                assert.deepStrictEqual(err.errorInfo, {
-                    errorCode: 'CONFLICT',
-                    details: {
-                        subcode: 'OPERATION_TOO_LARGE',
-                        maxChildren: 99,
-                        maxActions: 100,
-                        reduction: 'Orders with more than 99 fulfillment records cannot be hard-deleted atomically.'
-                    }
-                });
-                return true;
-            }
-        );
-        assert.strictEqual(ctx.stash.totalsDelta, undefined);
     });
 
     it('answers true once the Order is gone', () => {

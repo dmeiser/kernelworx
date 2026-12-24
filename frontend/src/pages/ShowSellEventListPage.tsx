@@ -27,6 +27,7 @@ import {
   minutesUntil,
   showAndSellStatusLabel,
   splitMethodLabel,
+  statusChipColor,
 } from '../lib/showSell';
 import { SHOW_SELL_BASE, unitDisplayName } from '../lib/units';
 import { ConnectionRestNotice } from '../components/ConnectionRestNotice';
@@ -46,12 +47,11 @@ import {
 import type {
   GqlGetUnitQuery,
   GqlListShowAndSellsQuery,
-  GqlShowAndSellAdminFieldsFragment,
   GqlShowAndSellStatus,
   GqlUnitCampaignAdmin,
 } from '../types/graphql-generated';
 
-type Event = GqlShowAndSellAdminFieldsFragment;
+type Event = GqlListShowAndSellsQuery['showAndSells']['items'][number];
 type Unit = NonNullable<GqlGetUnitQuery['unit']>;
 type UnitCampaign = GqlUnitCampaignAdmin;
 
@@ -156,7 +156,7 @@ const EventListBody: React.FC<{ unit: Unit; campaign: UnitCampaign }> = ({ unit,
         pending={pending}
         context={context}
         onClose={() => setPending(null)}
-        onRefresh={() => eventsQuery.refetch()}
+        onRefresh={() => events.refresh(() => eventsQuery.refetch())}
         onCancelled={setCancelled}
         liveEvent={(target) => events.items.find((item) => item.showAndSellId === target) ?? null}
       />
@@ -224,12 +224,6 @@ const EventStanding: React.FC<{ event: Event }> = ({ event }) => {
   );
 };
 
-function statusChipColor(status: GqlShowAndSellStatus): 'default' | 'success' | 'info' {
-  if (status === 'CANCELLED') return 'default';
-  if (status === 'ACTIVE') return 'success';
-  return 'info';
-}
-
 const EventTable: React.FC<{
   events: Event[];
   timezone: string;
@@ -287,8 +281,8 @@ const EventRow: React.FC<{
     <TableCell>
       <EventStanding event={event} />
     </TableCell>
-    <TableCell data-testid={`event-slots-${event.showAndSellId}`}>{event.slots.length}</TableCell>
-    <TableCell data-testid={`event-stock-${event.showAndSellId}`}>{openAllocationCount(event)} products</TableCell>
+    <TableCell data-testid={`event-slots-${event.showAndSellId}`}>{event.slotCount}</TableCell>
+    <TableCell data-testid={`event-stock-${event.showAndSellId}`}>{event.openAllocationCount} products</TableCell>
     <TableCell>
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
         <Button size="small" onClick={() => onEdit(event)} data-testid={`edit-event-${event.showAndSellId}`}>
@@ -334,10 +328,6 @@ const EventAddress: React.FC<{ event: Event }> = ({ event }) => {
     </Typography>
   );
 };
-
-function openAllocationCount(event: Event): number {
-  return event.allocations.filter((allocation) => allocation.status === 'OPEN').length;
-}
 
 const EventCancelAction: React.FC<{ event: Event; onCancel: (event: Event) => void }> = ({ event, onCancel }) => {
   if (!isCancellable(event.status)) return <StartedEventNotice event={event} />;

@@ -37,7 +37,7 @@ import { ErrorAlert } from './ErrorAlert';
 import { FormDialog } from './FormDialog';
 import { LoadingState } from './LoadingState';
 import { QueryGate } from './QueryGate';
-import { createWriteIntent } from '../lib/units';
+import { createWriteIntent, refreshQuery } from '../lib/units';
 import type { GqlGetUnitCampaignCatalogQuery } from '../types/graphql-generated';
 import { InventoryMovementHistory } from './InventoryMovementHistory';
 
@@ -159,7 +159,7 @@ function useStockWrites(unitCampaignId: string, refresh: () => unknown, refreshT
     }
     intent.current.reset();
     refreshTrail();
-    await refreshWith(refresh);
+    await refreshQuery(refresh);
   };
 
   return {
@@ -178,14 +178,6 @@ function useStockWrites(unitCampaignId: string, refresh: () => unknown, refreshT
         'The Council on-order change could not be recorded.',
       ),
   };
-}
-
-async function refreshWith(refresh: () => unknown): Promise<void> {
-  try {
-    await refresh();
-  } catch {
-    // intentionally ignored
-  }
 }
 
 const StockOnlyNote: React.FC = () => (
@@ -335,7 +327,7 @@ function actionWordings(action: StockAction): ActionWordings {
     quantityLabel: 'Change (use a minus to reduce)',
     helper:
       'Council on order is shown beside stock and is never subtracted from what is needed. It cannot go below zero, ' +
-      'and the change itself cannot be zero: a zero would write a movement that moves nothing.',
+      'and the change must be a non-zero number.',
     signed: true,
     zeroAllowed: false,
     reasonRequired: false,
@@ -466,8 +458,8 @@ const ReasonField: React.FC<{
     minRows={2}
     helperText={
       wordings.reasonRequired
-        ? 'Who it was for or why the count changed — this is what the audit trail answers with.'
-        : 'Say why the expectation changed, if you want the history to explain itself.'
+        ? 'Note who this was for or why the count changed for the audit trail.'
+        : 'Note why the expected quantity changed.'
     }
     data-testid="stock-reason"
   />

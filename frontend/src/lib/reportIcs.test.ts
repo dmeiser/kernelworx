@@ -332,7 +332,8 @@ describe('one calendar for several selected signups (BROWSER §6.3)', () => {
     expect(octets(fits)).toBeGreaterThan(0);
     expect(octets(fits)).toBeLessThanOrEqual(ICS_MAX_OCTETS);
     for (const line of fits.split('\r\n')) expect(octets(line)).toBeLessThanOrEqual(75);
-    expect(() => buildCalendar(wide(15), AT)).toThrow(/octet limit/);
+    expect(() => buildCalendar(wide(15), AT)).toThrow(/maximum calendar file size/);
+    expect(() => buildCalendar(wide(15), AT)).not.toThrow(/octet/i);
     try {
       buildCalendar(wide(15), AT);
     } catch (error) {

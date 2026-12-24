@@ -330,9 +330,35 @@ def _blocked_line(table: str, exc: BaseException) -> str:
     return f"BLOCKED {table}: {action} is not granted to this identity ({type(exc).__name__}: {message})"
 
 
+def _rule_unit_invite(flat: dict[str, str], tokens: dict[str, set[str]], subs: set[str]) -> tuple[str, str] | None:
+    pk, sk = flat.get("pk", ""), flat.get("sk", "")
+    unit_attr = _bare(flat.get("unitId", ""), "UNIT")
+    masked = _mask_secret(pk)
+    if not sk.startswith("UNIT#"):
+        if unit_attr in tokens["unit"]:
+            return (
+                "unknown",
+                f"row shape {sk!r} on invite {masked} for lane Unit {unit_attr} is not described by any rule",
+            )
+        return None
+    sk_unit = sk[len("UNIT#") :]
+    if sk_unit not in tokens["unit"] and unit_attr not in tokens["unit"]:
+        return None
+    if unit_attr and unit_attr != sk_unit:
+        return "unknown", f"invite row {masked} names Unit {sk_unit} in sk but Unit {unit_attr} in unitId"
+    if _owner_ids(flat.get("createdByAccountId", "")) & subs:
+        return "delete", f"Unit invite {masked} for lane Unit {sk_unit}, created by a fixture identity"
+    return (
+        "keep",
+        f"Unit invite {masked} for lane Unit {sk_unit} carries no createdByAccountId naming a fixture identity",
+    )
+
+
 def _rule_units(item: dict[str, Any], tokens: dict[str, set[str]], subs: set[str]) -> tuple[str, str] | None:
     flat = _strings(item)
     pk, sk = flat.get("pk", ""), flat.get("sk", "")
+    if pk.startswith("INVITE#"):
+        return _rule_unit_invite(flat, tokens, subs)
     if not pk.startswith("UNIT#"):
         return None
     unit = pk[len("UNIT#") :]
@@ -425,6 +451,65 @@ def _rule_scoped_total(
     )
 
 
+def _rule_profile_commitment(flat: dict[str, str], tokens: dict[str, set[str]]) -> tuple[str, str] | None:
+    pk, sk = flat.get("pk", ""), flat.get("sk", "")
+    profile = pk[len("PROFILE#") :]
+    profile_attr = _bare(flat.get("profileId", ""), "PROFILE")
+    entity_type = flat.get("entityType", "")
+    unit_campaign = _bare(flat.get("unitCampaignId", ""), "CAMPAIGN")
+    if not unit_campaign:
+        parts = sk.split("#")
+        unit_campaign = _bare(parts[2], "CAMPAIGN") if len(parts) >= 4 else ""
+    event = _bare(flat.get("showAndSellId", ""), "SHOW_AND_SELL")
+    profile_named = profile in tokens["profile"]
+    uc_match = bool(unit_campaign) and unit_campaign in tokens["unit-campaign"]
+    event_match = bool(event) and event in tokens["show-and-sell"]
+    if not (profile_named or profile_attr in tokens["profile"] or uc_match or event_match):
+        return None
+    if profile_attr and profile_attr != profile:
+        return "unknown", f"commitment row {sk!r} names profile {profile} in pk but profile {profile_attr} in profileId"
+    if entity_type and entity_type != "ScoutCommitment":
+        return "unknown", f"row shape {sk!r} (entityType {entity_type!r}) on profile {profile} is not a ScoutCommitment"
+    target = f"event {event}" if event_match else f"Unit Campaign {unit_campaign}"
+    if not profile_named:
+        if not tokens["profile"]:
+            return (
+                "delete",
+                f"Scout commitment on lane {target} for profile {profile}, named by a lane unit-campaign/show-and-sell token",
+            )
+        return "keep", f"commitment on lane {target} belongs to profile {profile}: that profile is not this lane's"
+    uc_ok = uc_match if tokens["unit-campaign"] else True
+    event_ok = event_match if tokens["show-and-sell"] else True
+    if (uc_match or event_match) and uc_ok and event_ok:
+        return "delete", f"Scout commitment of lane profile {profile} for {target}"
+    return (
+        "unknown",
+        f"commitment {sk!r} of profile {profile} (Unit Campaign {unit_campaign or '?'}, "
+        f"event {event or '?'}) is not uniquely named by this lane's unit-campaign/show-and-sell tokens",
+    )
+
+
+def _rule_profile(flat: dict[str, str], tokens: dict[str, set[str]]) -> tuple[str, str] | None:
+    pk, sk = flat.get("pk", ""), flat.get("sk", "")
+    if sk.startswith("COMMITMENT#"):
+        return _rule_profile_commitment(flat, tokens)
+    profile = pk[len("PROFILE#") :]
+    profile_attr = _bare(flat.get("profileId", ""), "PROFILE")
+    entity_type = flat.get("entityType", "")
+    if profile not in tokens["profile"] and profile_attr not in tokens["profile"]:
+        return None
+    if profile_attr and profile_attr != profile:
+        return "unknown", f"profile row {sk!r} names profile {profile} in pk but profile {profile_attr} in profileId"
+    if sk == "COMMITMENT_GUARD":
+        if entity_type and entity_type != "ScoutCommitmentGuard":
+            return (
+                "unknown",
+                f"row shape {sk!r} (entityType {entity_type!r}) on profile {profile} is not a ScoutCommitmentGuard",
+            )
+        return "delete", f"Scout commitment guard for lane profile {profile}"
+    return "unknown", f"row shape {sk!r} on lane profile {profile} is not described by any rule"
+
+
 def _rule_unit_campaigns(item: dict[str, Any], tokens: dict[str, set[str]], subs: set[str]) -> tuple[str, str] | None:
     flat = _strings(item)
     pk, sk = flat.get("pk", ""), flat.get("sk", "")
@@ -469,6 +554,8 @@ def _rule_unit_campaigns(item: dict[str, Any], tokens: dict[str, set[str]], subs
         if sk == "POINTER" and (code in tokens["join-code"] or unit_campaign in tokens["unit-campaign"]):
             return "delete", f"join-code pointer for lane Unit Campaign {unit_campaign or code}"
         return None
+    if pk.startswith("PROFILE#"):
+        return _rule_profile(flat, tokens)
     if pk.startswith("IDEM#"):
         return _rule_marker(pk, sk, tokens, subs)
     return None
@@ -556,7 +643,8 @@ def _rule_inventory(item: dict[str, Any], tokens: dict[str, set[str]], subs: set
     actor = flat.get("actorAccountId", "")
     if actor and not (_owner_ids(actor) & subs):
         return "keep", f"inventory row in lane Unit Campaign {campaign} written by {actor}, not a fixture identity"
-    if flat.get("entityType") == "InventoryMovement" or "#MOVEMENT#" in flat.get("sk", ""):
+    sk = flat.get("sk", "")
+    if flat.get("entityType") == "InventoryMovement" or sk.startswith("MOVEMENT#") or "#MOVEMENT#" in sk:
         return (
             "history",
             f"append-only inventory movement history in lane Unit Campaign {campaign}: immutable audit record, "
@@ -570,11 +658,13 @@ def _rule_orders(item: dict[str, Any], tokens: dict[str, set[str]]) -> tuple[str
     flat = _strings(item)
     campaign = _bare(flat.get("campaignId", ""), "CAMPAIGN")
     order = flat.get("orderId", "")
-    if campaign not in tokens["campaign"] and order not in tokens["order"]:
+    explicit_order = order in tokens["order"]
+    if campaign not in tokens["campaign"] and not explicit_order:
         return None
-    profile = _bare(flat.get("profileId", ""), "PROFILE")
-    if profile and profile not in tokens["profile"]:
-        return "keep", f"Order {order} on campaign {campaign} belongs to profile {profile}, not named by this lane"
+    if not explicit_order:
+        profile = _bare(flat.get("profileId", ""), "PROFILE")
+        if profile and profile not in tokens["profile"]:
+            return "keep", f"Order {order} on campaign {campaign} belongs to profile {profile}, not named by this lane"
     return "delete", f"Order row of lane Scout Campaign {campaign} ({order})"
 
 
@@ -748,19 +838,75 @@ def _scan_lane_rows(
 ) -> list[tuple[dict[str, str], str, str]]:
     key_names = SWEEP_TABLES[label][1]
     hits: list[tuple[dict[str, str], str, str]] = []
+    unclaimed_guards: list[tuple[dict[str, str], str]] = []
+    surviving_profile_rows: set[str] = set()
+    deleted_profile_pks: set[str] = set()
     scan_kw: dict[str, Any] = {"TableName": table, "ConsistentRead": False}
     while True:
         page = d.scan(**scan_kw)
         for item in page.get("Items", []):
+            flat = _strings(item)
+            pk, sk = flat.get("pk", ""), flat.get("sk", "")
             found = _lane_rule(label, item, tokens, subs)
+            is_profile_partition = label == "unit-campaigns" and pk.startswith("PROFILE#")
+            if is_profile_partition and sk != "COMMITMENT_GUARD":
+                if found is None or found[0] != "delete":
+                    surviving_profile_rows.add(pk)
+                else:
+                    deleted_profile_pks.add(pk)
+            key_vals = {k: flat.get(k, "") for k in key_names}
+            if is_profile_partition and sk == "COMMITMENT_GUARD" and found is None:
+                profile = pk[len("PROFILE#") :]
+                profile_attr = _bare(flat.get("profileId", ""), "PROFILE")
+                entity_type = flat.get("entityType", "")
+                if (not profile_attr or profile_attr == profile) and entity_type in ("", "ScoutCommitmentGuard"):
+                    unclaimed_guards.append((key_vals, f"Scout commitment guard for lane profile {profile}"))
+                continue
             if found is None:
                 continue
             decision, reason = found
-            flat = _strings(item)
-            hits.append(({k: flat.get(k, "") for k in key_names}, decision, reason))
+            hits.append((key_vals, decision, reason))
         if "LastEvaluatedKey" not in page:
-            return hits
+            break
         scan_kw["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    for key_vals, reason in unclaimed_guards:
+        if key_vals.get("pk", "") in deleted_profile_pks:
+            hits.append((key_vals, "delete", reason))
+    if surviving_profile_rows:
+        hits = [
+            (
+                key_vals,
+                "keep",
+                f"Scout commitment guard for lane profile {key_vals['pk'][len('PROFILE#') :]} cannot be deleted "
+                "while other rows remain on that profile partition",
+            )
+            if (
+                key_vals.get("pk", "") in surviving_profile_rows
+                and key_vals.get("sk", "") == "COMMITMENT_GUARD"
+                and decision == "delete"
+            )
+            else (key_vals, decision, reason)
+            for key_vals, decision, reason in hits
+        ]
+    return hits
+
+
+def _profile_partition_has_other_rows(d: Any, table: str, pk: str) -> bool:
+    query_kw: dict[str, Any] = {
+        "TableName": table,
+        "KeyConditionExpression": "pk = :pk",
+        "ExpressionAttributeValues": {":pk": {"S": pk}},
+        "ConsistentRead": True,
+    }
+    while True:
+        page = d.query(**query_kw)
+        for item in page.get("Items", []):
+            if _strings(item).get("sk") != "COMMITMENT_GUARD":
+                return True
+        last = page.get("LastEvaluatedKey")
+        if not last:
+            return False
+        query_kw["ExclusiveStartKey"] = last
 
 
 def _catalog_metadata_pks(d: Any, catalog_id: str) -> list[str]:
@@ -898,13 +1044,37 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
     if not plan:
         print("  row    (no row names these lane tokens in a shape a rule deletes)", file=out)
 
+    plan.sort(key=lambda entry: entry[0] == "unit-campaigns" and entry[2].get("sk") == "COMMITMENT_GUARD")
     failures = 0
     blocked_catalog: list[str] = []
     denied_catalog: list[str] = []
     catalog_rows: dict[str, list[str]] = {}
+    failed_profile_pks: set[str] = set()
     for label, key, key_doc, _reason in plan:
+        if (
+            label == "unit-campaigns"
+            and key_doc.get("sk") == "COMMITMENT_GUARD"
+            and key_doc.get("pk", "") in failed_profile_pks
+        ):
+            failures += 1
+            print(
+                f"  FAILED row   {label:<18} {key}  "
+                "kept because another row on this profile partition failed to delete",
+                file=out,
+            )
+            continue
         table = SWEEP_TABLES[label][0]
         try:
+            if label == "unit-campaigns" and key_doc.get("sk") == "COMMITMENT_GUARD":
+                if _profile_partition_has_other_rows(d, table, key_doc.get("pk", "")):
+                    failures += 1
+                    failed_profile_pks.add(key_doc["pk"])
+                    print(
+                        f"  FAILED row   {label:<18} {key}  "
+                        "kept because a strongly consistent check found other rows on this profile partition",
+                        file=out,
+                    )
+                    continue
             if label == "unit-campaigns" and key_doc.get("sk") == "METADATA":
                 _delete_unit_campaign_metadata(d, key_doc, catalog_rows)
             else:
@@ -925,6 +1095,8 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
             )
         except Exception as exc:  # noqa: BLE001 - report each row, keep sweeping the rest
             failures += 1
+            if label == "unit-campaigns" and key_doc.get("pk", "").startswith("PROFILE#"):
+                failed_profile_pks.add(key_doc["pk"])
             print(f"  FAILED row   {label:<18} {key}  {type(exc).__name__}", file=out)
 
     for label, (table, _key_names, _owner_attr) in SWEEP_TABLES.items():

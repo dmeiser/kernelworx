@@ -19,12 +19,16 @@ export function orderOrigin(guard) {
     return { unitId: unitId, unitCampaignId: unitCampaignId };
 }
 
+export function membershipGuardKey(campaignId) {
+    return util.dynamodb.toMapValues({ pk: 'SCOUT_CAMPAIGN#' + campaignId, sk: 'MEMBERSHIP_GUARD' });
+}
+
 export function membershipGuardCurrencyCheck(unitCampaignsTable, campaignId, guard) {
     const joinedTo = currentUnitCampaignId(guard);
     return {
         operation: 'ConditionCheck',
         table: unitCampaignsTable,
-        key: util.dynamodb.toMapValues({ pk: 'SCOUT_CAMPAIGN#' + campaignId, sk: 'MEMBERSHIP_GUARD' }),
+        key: membershipGuardKey(campaignId),
         condition:
             guard == null
                 ? {

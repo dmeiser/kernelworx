@@ -499,6 +499,17 @@ data "aws_iam_policy_document" "lambda_payment_s3" {
     ]
     resources = ["${var.exports_bucket_arn}/payment-qr-codes/*"]
   }
+
+  statement {
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [var.exports_bucket_arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["payment-qr-codes/*"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "lambda_payment_s3" {
@@ -1114,7 +1125,7 @@ resource "aws_iam_role_policy" "cognito_sms" {
 }
 
 output "lambda_post_auth_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the Cognito post-auth account-bootstrap trigger (accounts table only). Added in #355 (chunk 5 of the #326 per-domain role split) when the monolithic shared role was retired; wired via lambda_domain_role_arns with key post-auth."
+  description = "ARN of the scoped Lambda execution role for the Cognito post-auth account-bootstrap trigger (accounts table only)"
   value       = aws_iam_role.lambda_post_auth_execution.arn
 }
 
@@ -1129,52 +1140,52 @@ output "lambda_admin_execution_role_name" {
 }
 
 output "lambda_account_reporting_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the account/reporting domain (list-catalogs-in-use). Chunk 4 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the account/reporting domain"
   value       = aws_iam_role.lambda_account_reporting_execution.arn
 }
 
 output "lambda_campaign_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the campaign domain (delete-campaign-orders). First entry of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the campaign domain"
   value       = aws_iam_role.lambda_campaign_execution.arn
 }
 
 output "lambda_payment_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the payment domain (request-qr-upload, confirm-qr-upload, generate-qr-code-presigned-url, delete-qr-code). Chunk 3 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the payment domain"
   value       = aws_iam_role.lambda_payment_execution.arn
 }
 
 output "lambda_profile_sharing_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the profile/sharing domain (transfer-ownership, delete-profile-cascade). Chunk 2 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the profile/sharing domain"
   value       = aws_iam_role.lambda_profile_sharing_execution.arn
 }
 
 output "lambda_unit_tenant_execution_role_arn" {
-  description = "Scoped execution role for the unit-operations Lambda (Unit tenant, Wave 2)."
+  description = "Scoped execution role for the unit-operations Lambda (Unit tenant)"
   value       = aws_iam_role.lambda_unit_tenant_execution.arn
 }
 
 output "lambda_unit_campaign_execution_role_arn" {
-  description = "Scoped execution role for the unit-campaign-operations Lambda (WORK-575)."
+  description = "Scoped execution role for the unit-campaign-operations Lambda"
   value       = aws_iam_role.lambda_unit_campaign_execution.arn
 }
 
 output "lambda_inventory_execution_role_arn" {
-  description = "Scoped execution role for the inventory-operations Lambda (WORK-575)."
+  description = "Scoped execution role for the inventory-operations Lambda"
   value       = aws_iam_role.lambda_inventory_execution.arn
 }
 
 output "lambda_show_and_sell_execution_role_arn" {
-  description = "Scoped execution role for the show-and-sell-operations Lambda (WORK-575)."
+  description = "Scoped execution role for the show-and-sell-operations Lambda"
   value       = aws_iam_role.lambda_show_and_sell_execution.arn
 }
 
 output "lambda_participant_data_execution_role_arn" {
-  description = "Scoped read-only execution role for the participant-data Lambda (WORK-575)."
+  description = "Scoped read-only execution role for the participant-data Lambda"
   value       = aws_iam_role.lambda_participant_data_execution.arn
 }
 
 output "lambda_public_orders_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the public-orders domain (public-orders). #679 public-orders offer slice; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the public-orders domain"
   value       = aws_iam_role.lambda_public_orders_execution.arn
 }
 

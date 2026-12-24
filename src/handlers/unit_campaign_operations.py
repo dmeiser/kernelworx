@@ -1,134 +1,49 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Any, Callable, Dict, Mapping, Optional, cast
 
-if TYPE_CHECKING:  # pragma: no cover
-    from .unit_common import (
-        AppError,
-        ErrorCode,
-        IdempotentMutationRunner,
-        WritePlan,
-        _campaign_admin_guard,
-        _catalog_products,
-        _expected_version,
-        _fingerprint,
-        _idempotency_key,
-        _loaded_or_internal,
-        _number,
-        _once,
-        _optional_argument,
-        _optional_boolean,
-        _page_argument,
-        _positive_int,
-        _query_argument,
-        _replay,
-        _require_input,
-        _require_unit_admin_or_not_found,
-        _resource_id,
-        batch_check_profile_access,
-        ensure_catalog_id,
-        get_logger,
-        inventory_models,
-        marker_keys,
-        paginate_page,
-        require_profile_access,
-        route_unit_event,
-        tables,
-        unit_auth,
-        unit_campaign_models,
-        unit_models,
-        utc_now_iso,
-        wire_key,
-        wire_value,
-    )
-else:  # pragma: no cover
-    try:  # pragma: no cover
-        from handlers.unit_common import (
-            AppError,
-            ErrorCode,
-            IdempotentMutationRunner,
-            WritePlan,
-            _campaign_admin_guard,
-            _catalog_products,
-            _expected_version,
-            _fingerprint,
-            _idempotency_key,
-            _loaded_or_internal,
-            _number,
-            _once,
-            _optional_argument,
-            _optional_boolean,
-            _page_argument,
-            _positive_int,
-            _query_argument,
-            _replay,
-            _require_input,
-            _require_unit_admin_or_not_found,
-            _resource_id,
-            batch_check_profile_access,
-            ensure_catalog_id,
-            get_logger,
-            inventory_models,
-            marker_keys,
-            paginate_page,
-            require_profile_access,
-            route_unit_event,
-            tables,
-            unit_auth,
-            unit_campaign_models,
-            unit_models,
-            utc_now_iso,
-            wire_key,
-            wire_value,
-        )
-    except ModuleNotFoundError:  # pragma: no cover
-        from .unit_common import (
-            AppError,
-            ErrorCode,
-            IdempotentMutationRunner,
-            WritePlan,
-            _campaign_admin_guard,
-            _catalog_products,
-            _expected_version,
-            _fingerprint,
-            _idempotency_key,
-            _loaded_or_internal,
-            _number,
-            _once,
-            _optional_argument,
-            _optional_boolean,
-            _page_argument,
-            _positive_int,
-            _query_argument,
-            _replay,
-            _require_input,
-            _require_unit_admin_or_not_found,
-            _resource_id,
-            batch_check_profile_access,
-            ensure_catalog_id,
-            get_logger,
-            inventory_models,
-            marker_keys,
-            paginate_page,
-            require_profile_access,
-            route_unit_event,
-            tables,
-            unit_auth,
-            unit_campaign_models,
-            unit_models,
-            utc_now_iso,
-            wire_key,
-            wire_value,
-        )
-
+from . import unit_common as _uc
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.handlers import lambda_handler as with_error_handling
 else:  # pragma: no cover
-    try:
-        from utils.handlers import lambda_handler as with_error_handling
-    except ModuleNotFoundError:
-        from ..utils.handlers import lambda_handler as with_error_handling
+    with_error_handling = _uc.with_error_handling
+
+AppError = _uc.AppError
+ErrorCode = _uc.ErrorCode
+IdempotentMutationRunner = _uc.IdempotentMutationRunner
+WritePlan = _uc.WritePlan
+campaign_admin_guard = _uc.campaign_admin_guard
+catalog_products = _uc.catalog_products
+idempotency_key = _uc.idempotency_key
+loaded_or_internal = _uc.loaded_or_internal
+number = _uc.number
+once = _uc.once
+optional_boolean = _uc.optional_boolean
+positive_int = _uc.positive_int
+query_argument = _uc.query_argument
+replay = _uc.replay
+require_input = _uc.require_input
+require_unit_admin_or_not_found = _uc.require_unit_admin_or_not_found
+resource_id = _uc.resource_id
+ensure_campaign_id = _uc.ensure_campaign_id
+ensure_catalog_id = _uc.ensure_catalog_id
+get_logger = _uc.get_logger
+cursor_scope = _uc.cursor_scope
+decode_string_cursor = _uc.decode_string_cursor
+keyset_page_response = _uc.keyset_page_response
+parse_page_cursor = _uc.parse_page_cursor
+parse_page_limit = _uc.parse_page_limit
+require_profile_access = _uc.require_profile_access
+route_unit_event = _uc.route_unit_event
+table_marker = _uc.table_marker
+tables = _uc.tables
+unit_auth = _uc.unit_auth
+unit_campaign_models = _uc.unit_campaign_models
+unit_models = _uc.unit_models
+utc_now_iso = _uc.utc_now_iso
+versioned_update_action = _uc.versioned_update_action
+
 
 CREATE_UNIT_CAMPAIGN_FIELD = "createUnitCampaign"
 
@@ -165,11 +80,11 @@ def campaign_payload(campaign: Mapping[str, Any]) -> Dict[str, Any]:
         "unitCampaignId": campaign["unitCampaignId"],
         "unitId": campaign["unitId"],
         "campaignName": campaign["campaignName"],
-        "campaignYear": _number(campaign["campaignYear"]),
+        "campaignYear": number(campaign["campaignYear"]),
         "catalogId": campaign["catalogId"],
         "joinCode": campaign["joinCode"],
         "isActive": bool(campaign["isActive"]),
-        "version": _number(campaign["version"]),
+        "version": number(campaign["version"]),
         "createdAt": campaign["createdAt"],
         "updatedAt": campaign["updatedAt"],
         "createdByAccountId": campaign["createdByAccountId"],
@@ -193,19 +108,14 @@ def membership_payload(
         "joinedAt": membership["joinedAt"],
         "removedByAccountId": membership.get("removedByAccountId"),
         "removedAt": membership.get("removedAt"),
-        "version": _number(membership["version"]),
-        "guardVersion": None if guard_version is None else _number(guard_version),
+        "version": number(membership["version"]),
+        "guardVersion": None if guard_version is None else number(guard_version),
     }
 
 
 def _campaign_marker(*, caller_id: str, operation: str, scope: str, idempotency_key: str) -> Any:
-    return marker_keys(
-        table_key="unit_campaigns",
-        table_name=tables.unit_campaigns.table_name,
-        actor_id=caller_id,
-        operation=operation,
-        scope=scope,
-        idempotency_key=idempotency_key,
+    return table_marker(
+        "unit_campaigns", caller_id=caller_id, operation=operation, scope=scope, idempotency_key=idempotency_key
     )
 
 
@@ -229,7 +139,7 @@ def _require_usable_catalog(catalog_id: str, caller_id: str) -> None:
 
 
 def _created_campaign_payload(unit_campaign_id: str) -> Dict[str, Any]:
-    campaign = _loaded_or_internal(
+    campaign = loaded_or_internal(
         unit_campaign_models.read_unit_campaign(unit_campaign_id), "created Unit Campaign could not be loaded"
     )
     return campaign_payload(campaign)
@@ -237,11 +147,11 @@ def _created_campaign_payload(unit_campaign_id: str) -> Dict[str, Any]:
 
 def _create_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
-    unit_id = _resource_id(payload, "unitId")
-    catalog_id = _resource_id(payload, "catalogId")
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
+    unit_id = resource_id(payload, "unitId")
+    catalog_id = str(ensure_catalog_id(resource_id(payload, "catalogId")))
     runner = IdempotentMutationRunner()
 
     keys = _campaign_marker(
@@ -250,7 +160,7 @@ def _create_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     unit_auth.require_unit_admin(caller_id, unit_id)
     _require_usable_catalog(catalog_id, caller_id)
 
-    replayed = _replay(
+    replayed = replay(
         runner,
         keys,
         fingerprint,
@@ -280,7 +190,7 @@ def _create_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=unit_campaign_id)
     for action, body in unit_campaign_models.create_campaign_actions(campaign, pointer):
         plan.add(action, body)
-    build_result = _once(lambda: _created_campaign_payload(unit_campaign_id))
+    build_result = once(lambda: _created_campaign_payload(unit_campaign_id))
     outcome = runner.execute(
         keys,
         plan,
@@ -331,44 +241,31 @@ def _campaign_changes(payload: Mapping[str, Any]) -> Dict[str, Any]:
 def _versioned_campaign_update(
     unit_campaign_id: str, changes: Mapping[str, Any], *, expected_version: int, caller_id: str
 ) -> Dict[str, Any]:
-    names: Dict[str, str] = {"#version": "version", "#updatedAt": "updatedAt", "#updatedBy": "updatedByAccountId"}
-    values: Dict[str, Any] = {
-        ":expectedVersion": wire_value(expected_version),
-        ":one": wire_value(1),
-        ":updatedAt": wire_value(utc_now_iso()),
-        ":updatedBy": wire_value(caller_id),
-    }
-    sets: List[str] = ["#version = #version + :one", "#updatedAt = :updatedAt", "#updatedBy = :updatedBy"]
-    for field, value in changes.items():
-        names[f"#{field}"] = field
-        values[f":{field}"] = wire_value(value)
-        sets.append(f"#{field} = :{field}")
-    return {
-        "TableName": tables.unit_campaigns.table_name,
-        "Key": wire_key(unit_campaign_models.unit_campaign_metadata_key(unit_campaign_id)),
-        "UpdateExpression": "SET " + ", ".join(sets),
-        "ExpressionAttributeNames": names,
-        "ExpressionAttributeValues": values,
-        "ConditionExpression": "#version = :expectedVersion",
-        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-    }
+    _, action = versioned_update_action(
+        tables.unit_campaigns.table_name,
+        unit_campaign_models.unit_campaign_metadata_key(unit_campaign_id),
+        expected_version=expected_version,
+        sets={**changes, "updatedAt": utc_now_iso(), "updatedByAccountId": caller_id},
+        increment_version=True,
+    )
+    return cast(Dict[str, Any], action)
 
 
 def _update_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
-    unit_campaign_id = _resource_id(payload, "unitCampaignId")
-    expected_version = _expected_version(payload)
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
+    unit_campaign_id = resource_id(payload, "unitCampaignId")
+    expected_version = _uc.expected_version(payload)
     runner = IdempotentMutationRunner()
 
     keys = _campaign_marker(
         caller_id=caller_id, operation=UPDATE_UNIT_CAMPAIGN_FIELD, scope=unit_campaign_id, idempotency_key=key
     )
     campaign = unit_campaign_models.load_unit_campaign_or_not_found(unit_campaign_id)
-    _require_unit_admin_or_not_found(caller_id, str(campaign["unitId"]), "Unit Campaign not found")
-    replayed = _replay(
+    require_unit_admin_or_not_found(caller_id, str(campaign["unitId"]), "Unit Campaign not found")
+    replayed = replay(
         runner,
         keys,
         fingerprint,
@@ -386,7 +283,7 @@ def _update_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         "Update",
         _versioned_campaign_update(unit_campaign_id, changes, expected_version=expected_version, caller_id=caller_id),
     )
-    build_result = _once(lambda: _created_campaign_payload(unit_campaign_id))
+    build_result = once(lambda: _created_campaign_payload(unit_campaign_id))
     outcome = runner.execute(
         keys,
         plan,
@@ -420,7 +317,7 @@ def _display_name(unit: Mapping[str, Any]) -> str:
     return str(
         unit_models.generated_display_name(
             str(unit["unitType"]),
-            _number(unit["unitNumber"]),
+            number(unit["unitNumber"]),
             str(unit["city"]),
             str(unit["state"]),
         )
@@ -435,7 +332,7 @@ def _join_preview_payload(unit_campaign: Mapping[str, Any]) -> Dict[str, Any]:
     return {
         "unitDisplayName": _display_name(unit),
         "campaignName": unit_campaign["campaignName"],
-        "campaignYear": _number(unit_campaign["campaignYear"]),
+        "campaignYear": number(unit_campaign["campaignYear"]),
         "catalogName": str(catalog["catalogName"]),
         "isActive": bool(unit_campaign["isActive"]),
     }
@@ -443,7 +340,7 @@ def _join_preview_payload(unit_campaign: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _join_info(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     unit_campaign = unit_campaign_models.resolve_join_code(
-        unit_campaign_models.normalize_join_code(_query_argument(event, "joinCode"))
+        unit_campaign_models.normalize_join_code(query_argument(event, "joinCode"))
     )
     if unit_campaign is None:
         raise AppError(ErrorCode.NOT_FOUND, _JOIN_CODE_UNUSABLE)
@@ -457,16 +354,8 @@ def _join_info(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
 
 def _join_context(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    """Return the exact catalog and authoritative Unit defaults for a join create.
-
-    A bare join code buys only ``UnitCampaignJoinPreview``. A caller that also
-    proves Owner or WRITE on the Scout profile it intends to join with may read
-    the exact catalog ID the Unit Campaign requires (§8.2) and the Unit's
-    structured unit fields, so the creation form never guesses either from a
-    display label.
-    """
-    join_code = unit_campaign_models.normalize_join_code(_query_argument(event, "joinCode"))
-    profile_id = _query_argument(event, "profileId")
+    join_code = unit_campaign_models.normalize_join_code(query_argument(event, "joinCode"))
+    profile_id = query_argument(event, "profileId")
     require_profile_access(caller_id, profile_id, "WRITE")
     unit_campaign = _join_target_campaign(join_code)
     unit = unit_models.read_unit(str(unit_campaign["unitId"]))
@@ -474,9 +363,10 @@ def _join_context(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if unit is None or catalog is None:
         raise AppError(ErrorCode.NOT_FOUND, _JOIN_CODE_UNUSABLE)
     return {
+        "unitCampaignId": str(unit_campaign["unitCampaignId"]),
         "catalogId": str(unit_campaign["catalogId"]),
         "unitType": str(unit["unitType"]),
-        "unitNumber": _number(unit["unitNumber"]),
+        "unitNumber": number(unit["unitNumber"]),
         "city": str(unit["city"]),
         "state": str(unit["state"]),
     }
@@ -485,7 +375,7 @@ def _join_context(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 def _joined_membership_payload(unit_campaign_id: str, campaign_id: str) -> Dict[str, Any]:
     scout = unit_campaign_models.read_scout_campaign(campaign_id)
     membership = unit_campaign_models.read_membership(unit_campaign_id, str(scout["profileId"])) if scout else None
-    member = _loaded_or_internal(membership, "joined membership could not be loaded")
+    member = loaded_or_internal(membership, "joined membership could not be loaded")
     return membership_payload(
         member, display=unit_campaign_models.membership_display(str(member["profileId"]), campaign_id)
     )
@@ -553,14 +443,14 @@ def _stage_join_plan(
     plan.add(
         *unit_campaign_models.active_unit_campaign_check_action(
             unit_campaign_id=unit_campaign_id,
-            expected_version=_number(unit_campaign["version"]),
+            expected_version=number(unit_campaign["version"]),
         )
     )
     if membership is None:
         plan.add(*unit_campaign_models.put_membership_action(member))
     else:
         plan.add(
-            *unit_campaign_models.reactivate_membership_action(member, expected_version=_number(membership["version"]))
+            *unit_campaign_models.reactivate_membership_action(member, expected_version=number(membership["version"]))
         )
     plan.add(
         *unit_campaign_models.guard_claim_action(
@@ -568,7 +458,7 @@ def _stage_join_plan(
             profile_id=profile_id,
             active_unit_campaign_id=unit_campaign_id,
             unit_id=str(unit_campaign["unitId"]),
-            expected_membership_version=_number(guard["membershipVersion"]) if guard is not None else None,
+            expected_membership_version=number(guard["membershipVersion"]) if guard is not None else None,
             now_iso=now_iso,
         )
     )
@@ -586,11 +476,11 @@ def _stage_join_plan(
 
 def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
-    join_code = unit_campaign_models.normalize_join_code(_resource_id(payload, "joinCode"))
-    campaign_id = _resource_id(payload, "campaignId")
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
+    join_code = unit_campaign_models.normalize_join_code(resource_id(payload, "joinCode"))
+    campaign_id = str(ensure_campaign_id(resource_id(payload, "campaignId")))
     runner = IdempotentMutationRunner()
 
     keys = _campaign_marker(
@@ -598,7 +488,7 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     )
     scout = _join_scout_profile(caller_id, campaign_id)
     profile_id = str(scout["profileId"])
-    replayed = _replay(
+    replayed = replay(
         runner,
         keys,
         fingerprint,
@@ -637,7 +527,7 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         guard,
         now_iso,
     )
-    build_result = _once(lambda: _joined_membership_payload(unit_campaign_id, campaign_id))
+    build_result = once(lambda: _joined_membership_payload(unit_campaign_id, campaign_id))
     outcome = runner.execute(
         keys,
         plan,
@@ -662,21 +552,21 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
 def _remove_membership(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
-    unit_campaign_id = _resource_id(payload, "unitCampaignId")
-    campaign_id = _resource_id(payload, "campaignId")
-    membership_version = _positive_int(payload, "expectedMembershipVersion")
-    guard_version = _positive_int(payload, "expectedGuardVersion")
+    payload = require_input(event)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
+    unit_campaign_id = resource_id(payload, "unitCampaignId")
+    campaign_id = str(ensure_campaign_id(resource_id(payload, "campaignId")))
+    membership_version = positive_int(payload, "expectedMembershipVersion")
+    guard_version = positive_int(payload, "expectedGuardVersion")
     runner = IdempotentMutationRunner()
 
     keys = _campaign_marker(
         caller_id=caller_id, operation=REMOVE_MEMBERSHIP_FIELD, scope=unit_campaign_id, idempotency_key=key
     )
     campaign = unit_campaign_models.load_unit_campaign_or_not_found(unit_campaign_id)
-    _require_unit_admin_or_not_found(caller_id, str(campaign["unitId"]), "Unit Campaign not found")
-    replayed = _replay(
+    require_unit_admin_or_not_found(caller_id, str(campaign["unitId"]), "Unit Campaign not found")
+    replayed = replay(
         runner,
         keys,
         fingerprint,
@@ -713,7 +603,7 @@ def _remove_membership(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
             now_iso=now_iso,
         )
     )
-    build_result = _once(lambda: _joined_membership_payload(unit_campaign_id, campaign_id))
+    build_result = once(lambda: _joined_membership_payload(unit_campaign_id, campaign_id))
     outcome = runner.execute(
         keys,
         plan,
@@ -736,24 +626,39 @@ def _remove_membership(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
 
 def _get_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    return campaign_payload(_campaign_admin_guard(event, caller_id, "unitCampaignId"))
+    return campaign_payload(campaign_admin_guard(event, caller_id, "unitCampaignId"))
 
 
 def _list_campaigns(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    unit_id = _query_argument(event, "unitId")
+    unit_id = query_argument(event, "unitId")
     unit_auth.require_unit_admin(caller_id, unit_id)
-    is_active = _optional_boolean(event, "isActive")
-    items = [
-        campaign_payload(campaign)
-        for campaign in unit_campaign_models.list_unit_campaigns(unit_id)
-        if is_active is None or bool(campaign["isActive"]) == is_active
-    ]
+    is_active = optional_boolean(event, "isActive")
     filter_token = "all" if is_active is None else str(is_active).lower()
-    return dict(paginate_page(items, f"{UNIT_CAMPAIGNS_FIELD}#{unit_id}#{filter_token}", _page_argument(event)))
+    page = _uc.page_argument(event)
+    limit = parse_page_limit(page)
+    scope = cursor_scope(f"{UNIT_CAMPAIGNS_FIELD}#{unit_id}#{filter_token}")
+    boundary = decode_string_cursor(scope, parse_page_cursor(page), expected_count=2)
+    campaigns, has_more = unit_campaign_models.list_unit_campaigns_page(
+        unit_id,
+        is_active=is_active,
+        limit=limit,
+        start_created_at=boundary[0] if boundary else None,
+        start_pk=boundary[1] if boundary else None,
+    )
+    result = dict(
+        keyset_page_response(
+            campaigns,
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda campaign: [str(campaign["createdAt"]), str(campaign["pk"])],
+        )
+    )
+    result["items"] = [campaign_payload(campaign) for campaign in result["items"]]
+    return result
 
 
 def _campaign_catalog(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
+    campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
     catalog = unit_campaign_models.read_catalog(str(campaign["catalogId"]))
     if catalog is None or not unit_campaign_models.catalog_visible_to(
         catalog, str(campaign.get("createdByAccountId") or "")
@@ -762,19 +667,33 @@ def _campaign_catalog(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     return {
         "catalogId": str(catalog["catalogId"]),
         "catalogName": str(catalog["catalogName"]),
-        "products": _catalog_products(catalog),
+        "products": catalog_products(catalog),
     }
 
 
 def _list_roster(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
+    campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
     arguments = event.get("arguments")
     raw_status = arguments.get("status") if isinstance(arguments, Mapping) else None
     status = None if raw_status is None else unit_campaign_models.normalize_membership_status(raw_status)
     unit_campaign_id = str(campaign["unitCampaignId"])
-    members = unit_campaign_models.list_memberships(unit_campaign_id, status=status)
-    page = paginate_page(
-        members, f"{UNIT_CAMPAIGN_ROSTER_FIELD}#{unit_campaign_id}#{status or 'ALL'}", _page_argument(event)
+    page_arg = _uc.page_argument(event)
+    limit = parse_page_limit(page_arg)
+    scope = cursor_scope(f"{UNIT_CAMPAIGN_ROSTER_FIELD}#{unit_campaign_id}#{status or 'ALL'}")
+    boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=1)
+    members, has_more = unit_campaign_models.list_memberships_page(
+        unit_campaign_id,
+        status=status,
+        limit=limit,
+        start_sk=boundary[0] if boundary else None,
+    )
+    page = dict(
+        keyset_page_response(
+            members,
+            has_more=has_more,
+            scope=scope,
+            boundary_of=lambda membership: [str(membership["sk"])],
+        )
     )
     visible_members = page["items"]
     displays = unit_campaign_models.roster_display(visible_members)
@@ -790,7 +709,7 @@ def _list_roster(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         if str(membership["status"]) == unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE:
             guard = guards.get(str(membership["campaignId"]))
             if guard is not None:
-                guard_version = _number(guard["membershipVersion"])
+                guard_version = number(guard["membershipVersion"])
         items.append(
             membership_payload(
                 membership,
@@ -799,87 +718,6 @@ def _list_roster(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
             )
         )
     return {"items": items, "pageInfo": page["pageInfo"]}
-
-
-def _inventory_marker(*, caller_id: str, operation: str, scope: str, idempotency_key: str) -> Any:
-    return marker_keys(
-        table_key="inventory",
-        table_name=tables.inventory.table_name,
-        actor_id=caller_id,
-        operation=operation,
-        scope=scope,
-        idempotency_key=idempotency_key,
-    )
-
-
-def _scout_campaign_read_scope(
-    event: Dict[str, Any],
-    caller_id: str,
-    *,
-    subject: str = "credit",
-    allow_campaign_owner: bool = False,
-) -> Tuple[str, Optional[str], Optional[set[str]]]:
-    campaign_id = inventory_models.normalize_inventory_id(
-        _query_argument(event, "campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
-    )
-    raw_unit_campaign = _optional_argument(event, "unitCampaignId")
-    unit_campaign_id = (
-        None
-        if raw_unit_campaign is None
-        else inventory_models.normalize_inventory_id(raw_unit_campaign, "unitCampaignId")
-    )
-    if unit_campaign_id is None:
-        accessible = _campaign_roster_access(campaign_id, caller_id, allow_campaign_owner=allow_campaign_owner)
-        if not accessible:
-            raise AppError(
-                ErrorCode.FORBIDDEN,
-                f"Unit Admins must specify a unitCampaignId when reading {subject}.",
-                details={"subcode": "SCOPE_REQUIRED", "campaignId": campaign_id},
-            )
-        return campaign_id, None, accessible
-    campaign = dict(unit_campaign_models.load_unit_campaign_or_not_found(unit_campaign_id))
-    if unit_auth.is_unit_admin(caller_id, str(campaign["unitId"])):
-        return campaign_id, unit_campaign_id, None
-    accessible = _campaign_roster_access(campaign_id, caller_id, within_unit_campaign=unit_campaign_id)
-    if not accessible:
-        raise AppError(
-            ErrorCode.NOT_FOUND,
-            "Unit Campaign not found",
-            details={"subcode": "SCOPE_NOT_AUTHORIZED", "unitCampaignId": unit_campaign_id},
-        )
-    return campaign_id, unit_campaign_id, accessible
-
-
-def _campaign_roster_access(
-    campaign_id: str,
-    caller_id: str,
-    *,
-    within_unit_campaign: Optional[str] = None,
-    allow_campaign_owner: bool = False,
-) -> set[str]:
-    roster = unit_campaign_models.list_memberships_for_campaign(campaign_id)
-    profile_ids = sorted(
-        {
-            str(row["profileId"])
-            for row in roster
-            if within_unit_campaign is None or str(row.get("unitCampaignId") or "") == within_unit_campaign
-        }
-    )
-    if not profile_ids and within_unit_campaign is None and allow_campaign_owner:
-        profile_ids = _scout_campaign_owner_profile_ids(campaign_id)
-    return batch_check_profile_access(caller_id, profile_ids, "READ") if profile_ids else set()
-
-
-def _scout_campaign_owner_profile_ids(campaign_id: str) -> List[str]:
-    response = tables.campaigns.query(
-        IndexName="campaignId-index",
-        KeyConditionExpression="campaignId = :campaignId",
-        ExpressionAttributeValues={":campaignId": campaign_id},
-        Limit=1,
-    )
-    items = response.get("Items", [])
-    owner = items[0].get("profileId") if items else None
-    return [str(owner)] if owner else []
 
 
 _UNIT_CAMPAIGN_RESOLVERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {

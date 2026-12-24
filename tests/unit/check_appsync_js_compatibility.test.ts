@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
-import { renderArtifact } from '../../scripts/build-resolvers.mjs';
+import { MAX_TABLE_NAME_BYTES, renderArtifact } from '../../scripts/build-resolvers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = join(__dirname, '..', '..');
@@ -236,6 +238,8 @@ function stripNonCode(content: string): string[] {
                 }
                 i += 1;
             }
+            // Keep a separator so adjacent `+` in minified string concatenation does not fuse into `++`.
+            current += ' ';
             i += 1;
             continue;
         }
@@ -371,6 +375,11 @@ describe('the guard itself (#570-class miss)', () => {
         expect(found[0]).toContain('value.charCodeAt(0)-48');
         expect(found[0].length).toBeLessThan(500);
     });
+
+    it('does not confuse minified string concatenation with the ++ operator', () => {
+        const minified = 'if(e.quantity<s){I.error("Quantity of "+e.quantity+" is below "+s,"CONFLICT")}';
+        expect(scanCode('bundle:concat.js', minified)).toEqual([]);
+    });
 });
 
 describe('APPSYNC_JS resolver code avoids constructs the runtime rejects', () => {
@@ -424,11 +433,38 @@ describe('APPSYNC_JS resolver code avoids constructs the runtime rejects', () =>
     }
 });
 
+function templatefilePlaceholdersByEntry(): Map<string, Set<string>> {
+    const map = new Map<string, Set<string>>();
+    const call = /templatefile\(\s*"\$\{local\.js_resolvers_dir\}\/([^"]+?)"\s*,\s*\{([\s\S]*?)\}\s*\)/g;
+    for (const tfFile of moduleTerraformFiles(APPSYNC_MODULE_DIR)) {
+        for (const match of stripHclComments(readFileSync(tfFile, 'utf8')).matchAll(call)) {
+            const [, fileName, varsBody] = match;
+            const entry = join(SOURCE_DIR, fileName);
+            const names = map.get(entry) ?? new Set<string>();
+            for (const entryMatch of varsBody.matchAll(/(^|\n)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/g)) {
+                names.add(entryMatch[2]);
+            }
+            map.set(entry, names);
+        }
+    }
+    return map;
+}
+
+function expandDeclaredTemplatefile(code: string, placeholders?: Set<string>): string {
+    if (!placeholders || placeholders.size === 0) {
+        return code;
+    }
+    return code.replace(/(?<!\$)\$\{([^}]*)\}/g, (whole, rawName) =>
+        placeholders.has(String(rawName).trim()) ? 'x'.repeat(MAX_TABLE_NAME_BYTES) : whole,
+    );
+}
+
 describe('the rendered AppSync bundles avoid constructs the runtime rejects', () => {
     it(
-        'scans every esbuild artifact the module submits, including the three order writers',
+        'scans every esbuild artifact (with templatefile placeholders expanded) using the full APPSYNC_JS ruleset',
         async () => {
             const entries = resolverEntryFiles();
+            const placeholdersByEntry = templatefilePlaceholdersByEntry();
             const names = entries.map((entry) => relative(SOURCE_DIR, entry));
             for (const orderWriter of ['create_order_fn.js', 'update_order_fn.js', 'create_public_order_fn.js']) {
                 expect(names, `${orderWriter} must be declared in the AppSync module`).toContain(orderWriter);
@@ -436,18 +472,9 @@ describe('the rendered AppSync bundles avoid constructs the runtime rejects', ()
             const breaches: string[] = [];
             for (const entry of entries) {
                 const { code } = await renderArtifact(esbuild, entry);
+                const expanded = expandDeclaredTemplatefile(code, placeholdersByEntry.get(entry));
                 const label = `bundle:${relative(SOURCE_DIR, entry)}`;
-                stripNonCode(code).forEach((line, index) => {
-                    for (const rule of [UNSUPPORTED_METHODS, NUMBER_METHODS]) {
-                        const match = rule.pattern.exec(line);
-                        if (match) {
-                            breaches.push(
-                                `${label}:${index + 1}: ${rule.name} — use ${rule.instead} ` +
-                                    `(found: ${lineExcerpt(line, match.index)})`,
-                            );
-                        }
-                    }
-                });
+                breaches.push(...scanCode(label, expanded));
             }
             expect(
                 breaches,
@@ -458,4 +485,29 @@ describe('the rendered AppSync bundles avoid constructs the runtime rejects', ()
         },
         180000,
     );
+
+    it('executes the bundled and identifier-minified create_order_fn.js request/response exports against its unit tests', async () => {
+        const entry = join(SOURCE_DIR, 'create_order_fn.js');
+        const { code, minified, identifiersMinified } = await renderArtifact(esbuild, entry);
+        expect(minified).toBe(true);
+        expect(identifiersMinified).toBe(true);
+
+        const scratch = join(tmpdir(), `appsync-create-order-bundle-${process.pid}-${Date.now()}`);
+        mkdirSync(scratch, { recursive: true });
+        try {
+            for (const item of ['lib', '__mocks__', 'register-loader.mjs', 'test-loader.mjs', 'create_order_fn.test.js']) {
+                cpSync(join(SOURCE_DIR, item), join(scratch, item), { recursive: true });
+            }
+            writeFileSync(join(scratch, 'create_order_fn.js'), code);
+
+            const output = execFileSync(
+                'node',
+                ['--import', './register-loader.mjs', '--test', 'create_order_fn.test.js'],
+                { cwd: scratch, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+            );
+            expect(output).toContain('pass');
+        } finally {
+            rmSync(scratch, { recursive: true, force: true });
+        }
+    });
 });

@@ -116,7 +116,7 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
         const request = render(validInput());
 
         if (operation === 'PutItem') {
-          expect(request.version).toBe('2017-02-28');
+          expect(request.version).toBe('2018-05-29');
         }
         expect(request.operation).toBe(operation);
 
@@ -143,6 +143,18 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
         const input = validInput();
         input.products = [{ productName: 'Free Sample', price: 0.0, sortOrder: 1 }];
         expect(() => render(input)).not.toThrow();
+      });
+
+      test('accepts 100-char trimmed productName and boundary prices rounding to MAX_MONEY_CENTS', () => {
+        for (const [productName, price] of [
+          ['a'.repeat(100), 999999.995],
+          [`  ${'b'.repeat(100)}  `, 1000000],
+          ['Boundary', 1000000.004],
+        ] as const) {
+          const input = validInput();
+          input.products = [{ productName, price, sortOrder: 1 }];
+          expect(() => render(input)).not.toThrow();
+        }
       });
 
       if (operation === 'UpdateItem') {
@@ -271,6 +283,75 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
   }
 });
 
+describe('catalog and shared campaign unit resolver VTL request templates — 2018-05-29', () => {
+  const GET_CATALOG_TEMPLATE = readFileSync(
+    join(TEMPLATES_DIR, 'get_catalog_request.vtl'),
+    'utf8'
+  );
+  const GET_SHARED_CAMPAIGN_TEMPLATE = readFileSync(
+    join(TEMPLATES_DIR, 'get_shared_campaign_request.vtl'),
+    'utf8'
+  );
+
+  test('createCatalog renders version 2018-05-29 with PutItem and full field mapping', () => {
+    const request = renderCreate(validInput());
+    expect(request.version).toBe('2018-05-29');
+    expect(request.operation).toBe('PutItem');
+    expect(request.key.catalogId.S).toMatch(/^CATALOG#/);
+    expect(request.attributeValues.catalogName.S).toBe('Campfire Catalog');
+    expect(request.attributeValues.catalogType.S).toBe('USER_CREATED');
+    expect(request.attributeValues.ownerAccountId.S).toBe('ACCOUNT#user-sub-123');
+    expect(request.attributeValues.isPublic.BOOL).toBe(true);
+    expect(request.attributeValues.isPublicStr.S).toBe('true');
+    expect(request.attributeValues.createdAt.S).toBeDefined();
+    expect(request.attributeValues.updatedAt.S).toBe(request.attributeValues.createdAt.S);
+    expect(request.attributeValues.products.L).toHaveLength(1);
+    expect(request.attributeValues.products.L[0].M.productName.S).toBe('Popcorn');
+  });
+
+  test('getCatalog renders version 2018-05-29 with GetItem and catalogId key', () => {
+    const request = JSON.parse(
+      renderVtlTemplate(GET_CATALOG_TEMPLATE, {
+        args: { catalogId: 'CATALOG#lookup-1' },
+        identity: { sub: 'user-sub-123' },
+        stash: {},
+      })
+    );
+    expect(request.version).toBe('2018-05-29');
+    expect(request.operation).toBe('GetItem');
+    expect(request.key).toEqual({ catalogId: { S: 'CATALOG#lookup-1' } });
+  });
+
+  test('getSharedCampaign renders version 2018-05-29 with GetItem and sharedCampaignCode key for an authenticated caller', () => {
+    const request = JSON.parse(
+      renderVtlTemplate(GET_SHARED_CAMPAIGN_TEMPLATE, {
+        args: { sharedCampaignCode: 'SHARE-ABC' },
+        identity: { sub: 'user-sub-123' },
+        stash: {},
+      })
+    );
+    expect(request.version).toBe('2018-05-29');
+    expect(request.operation).toBe('GetItem');
+    expect(request.key).toEqual({ sharedCampaignCode: { S: 'SHARE-ABC' } });
+  });
+
+  test('getSharedCampaign denies callers without an identity via $util.unauthorized()', () => {
+    expect(() =>
+      renderVtlTemplate(GET_SHARED_CAMPAIGN_TEMPLATE, {
+        args: { sharedCampaignCode: 'SHARE-ABC' },
+        identity: null,
+        stash: {},
+      })
+    ).toThrowError(
+      expect.objectContaining({
+        name: 'VtlError',
+        message: 'Unauthorized',
+        errorType: 'Unauthorized',
+      }) as Error
+    );
+  });
+});
+
 describe('catalog request VTL templates — input validation behavior', () => {
   interface InvalidCase {
     name: string;
@@ -383,6 +464,27 @@ describe('catalog request VTL templates — input validation behavior', () => {
         input.products = [{ productName: 'Bad Item', price: 'not-a-number', sortOrder: 1 }];
       },
       message: 'Valid product price is required',
+    },
+    {
+      name: 'productName over 100 characters',
+      mutate: (input) => {
+        input.products = [{ productName: 'a'.repeat(101), price: 10.0, sortOrder: 1 }];
+      },
+      message: 'Product name must not exceed 100 characters',
+    },
+    {
+      name: 'price rounding above MAX_MONEY_CENTS (1000000.005)',
+      mutate: (input) => {
+        input.products = [{ productName: 'Too Expensive', price: 1000000.005, sortOrder: 1 }];
+      },
+      message: 'Product price must be a non-negative finite number within 100000000 cents',
+    },
+    {
+      name: 'price above $1M (1000001)',
+      mutate: (input) => {
+        input.products = [{ productName: 'Too Expensive', price: 1000001, sortOrder: 1 }];
+      },
+      message: 'Product price must be a non-negative finite number within 100000000 cents',
     },
     {
       name: 'null price',

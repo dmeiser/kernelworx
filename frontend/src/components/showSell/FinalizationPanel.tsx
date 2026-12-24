@@ -119,20 +119,21 @@ function usePreview(event: Event, open: boolean) {
 function useVersionHistory(showAndSellId: string, revision: number) {
   const variables = historyVariables(showAndSellId);
   const query = useQuery<GqlListShowAndSellFinalizationsQuery>(LIST_SHOW_AND_SELL_FINALIZATIONS, { variables });
-  const refetch = query.refetch;
-  const seen = React.useRef(revision);
-  React.useEffect(() => {
-    if (seen.current !== revision) {
-      seen.current = revision;
-      void refetch();
-    }
-  }, [revision, refetch]);
   const rest = useCompleteConnection<Version>(query.data?.showAndSellFinalizations, {
     query: LIST_SHOW_AND_SELL_FINALIZATIONS,
     field: 'showAndSellFinalizations',
     limit: SHOW_AND_SELL_PAGE_SIZE,
     variables,
   });
+  const refetch = query.refetch;
+  const refresh = rest.refresh;
+  const seen = React.useRef(revision);
+  React.useEffect(() => {
+    if (seen.current !== revision) {
+      seen.current = revision;
+      void refreshQuery(() => refresh(() => refetch()));
+    }
+  }, [revision, refetch, refresh]);
   return { query, rest };
 }
 
@@ -481,29 +482,30 @@ async function reloadAfter(onChanged: () => Promise<unknown>, refetchPreview: ()
   await refreshQuery(refetchPreview);
 }
 
-const WriteNotice: React.FC<{ notice: WriteNotice; eventVersion: number; pictureVersion?: number }> = ({
-  notice,
-  eventVersion,
-  pictureVersion,
-}) => {
+const WriteNotice: React.FC<{
+  notice: WriteNotice;
+  eventVersion: number;
+  pictureVersion?: number;
+  context?: 'approval' | 'reopen';
+}> = ({ notice, eventVersion, pictureVersion, context = 'approval' }) => {
   if (notice === 'oversized') return <OversizedWriteNotice />;
-  if (notice !== null) return <StaleWriteNotice eventVersion={eventVersion} />;
+  if (notice !== null) return <StaleWriteNotice context={context} />;
   return <PictureStaleNotice pictureVersion={pictureVersion} eventVersion={eventVersion} />;
 };
 
-const StaleWriteNotice: React.FC<{ eventVersion: number }> = ({ eventVersion }) => (
+const StaleWriteNotice: React.FC<{ context: 'approval' | 'reopen' }> = ({ context }) => (
   <Alert severity="warning" data-testid="finalization-stale-note">
-    This event changed after this screen read it (event version {eventVersion}). Nothing was written, and the returns,
-    rounding and cash answers on this screen have been cleared: the figures are reloaded, and the answer has to be
-    entered against them.
+    {context === 'reopen'
+      ? 'This event was updated by someone else while this screen was open. Nothing was saved, and the reopen reason you entered has been cleared. Review the updated event details and re-enter your reason to try again.'
+      : 'This event was updated by someone else while this screen was open. Nothing was saved, and your returns, rounding, and cash entries have been cleared. The latest figures are loaded below — please re-enter your answers and try again.'}
   </Alert>
 );
 
 const OversizedWriteNotice: React.FC = () => (
   <Alert severity="error" data-testid="finalization-oversized-note">
-    This write is too large for one atomic transaction, so nothing was written. Your figures are not out of date — the
-    event holds more rows than one write can carry. Re-reading it will not help: the event has to hold less (release
-    stock it no longer needs, or correct the sales) before an approval can land.
+    This event is too large to save all at once, so nothing was saved. Refreshing the page will not help — try
+    reducing its size (such as removing unused stock allocations, correcting or voiding unneeded sales or We Owe
+    obligations, or clearing unneeded signups and confirmed work) and try again.
   </Alert>
 );
 
@@ -511,9 +513,9 @@ const MovedPictureNotice: React.FC<{ version: number | null }> = ({ version }) =
   if (version === null) return null;
   return (
     <Alert severity="warning" data-testid="finalization-picture-moved">
-      The event moved to version {version} while this screen held its answers, so the returns, rounding and cash were
-      cleared rather than carried onto a picture nobody read. A rounding draft saved here may already be committed; the
-      approval has to be answered again against the figures above.
+      This event changed while this screen was open, so your returns, rounding, and cash entries have been cleared. A
+      rounding draft you saved may already be recorded — please review the updated figures above and re-enter your
+      answers before approving.
     </Alert>
   );
 };
@@ -525,9 +527,8 @@ const PictureStaleNotice: React.FC<{ pictureVersion: number | undefined; eventVe
   if (pictureVersion === undefined || pictureVersion >= eventVersion) return null;
   return (
     <Alert severity="warning" data-testid="finalization-picture-stale-note">
-      The picture on this screen was computed against event version {pictureVersion}, and the event is now at version{' '}
-      {eventVersion}. Nothing on it is approved until it is re-read; approving it would approve numbers this screen
-      never showed.
+      These figures are out of date because the event has changed since they loaded. Reload this page to load the
+      latest figures before approving. Any unsaved entries on this form will be cleared.
     </Alert>
   );
 };
@@ -789,7 +790,7 @@ const CashForm: React.FC<{
       </Typography>
       <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap alignItems="center">
         <Typography data-testid="cash-expected">
-          Expected from payment snapshots: {centsLabel(expectedCents)}
+          Expected cash from sales: {centsLabel(expectedCents)}
         </Typography>
         <Typography data-testid="cash-discrepancy">Counted differs by {centsLabel(discrepancyCents)}</Typography>
       </Stack>
@@ -923,7 +924,7 @@ const ReopenFinalization: React.FC<{
           Approved credit is suspended and every version is kept; sales, work, obligations and returned stock are
           untouched. A reopened event is corrected and approved again as a new version.
         </Typography>
-        <WriteNotice notice={notice} eventVersion={event.version} />
+        <WriteNotice notice={notice} eventVersion={event.version} context="reopen" />
         <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap alignItems="center">
           <TextField
             size="small"
@@ -1113,7 +1114,7 @@ const VersionDetailCard: React.FC<{ event: Event; selected: string | null; timez
   if (selected === null) {
     return (
       <Typography color="text.secondary" data-testid="history-prompt">
-        Choose a version to read exactly what that approval recorded: the pool, the cash reconciliation, and who acted.
+        Choose a version to read exactly what that approval recorded: the pool, the cash count, and who acted.
       </Typography>
     );
   }
@@ -1200,8 +1201,7 @@ const VersionCashExplanation: React.FC<{ version: VersionDetail }> = ({ version 
 
 const VersionActor: React.FC<{ version: VersionDetail; timezone: string }> = ({ version, timezone }) => (
   <Typography color="text.secondary" data-testid={`version-actor-${version.versionNumber}`}>
-    Approved by {version.approvedByAccountId} at {formatInstant(version.approvedAt, timezone)}, against event version{' '}
-    {version.sourceEventVersion}.
+    Approved by {version.approvedByAccountId} at {formatInstant(version.approvedAt, timezone)}.
   </Typography>
 );
 

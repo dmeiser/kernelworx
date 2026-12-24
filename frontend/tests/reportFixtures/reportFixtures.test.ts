@@ -105,7 +105,7 @@ describe('the dataset fixtures walk through the loader (§7.1.1, §7.4.7)', () =
       scope: { expected: 'UNITCAMP#fall-2026-fixture', actual: (row) => row.unitCampaignId ?? null },
     });
     expect(dataset.complete).toBe(true);
-    expect(dataset.pages).toBe(3);
+    expect(dataset.pages).toBe(2);
     expect(dataset.rows).toHaveLength(120);
     expect(new Set(dataset.rows.map((row) => row.lineItemId)).size).toBe(120);
   });

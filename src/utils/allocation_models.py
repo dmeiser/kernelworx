@@ -25,6 +25,7 @@ from .show_and_sell_models import (
     intervals_overlap,
     merge_product_ids,
 )
+from .unit_models import invalid_input
 
 SEQUENTIAL_OVER_ASSIGNMENT = "SEQUENTIAL_OVER_ASSIGNMENT"
 
@@ -33,18 +34,16 @@ CONCURRENT_OVER_ASSIGNMENT = "CONCURRENT_OVER_ASSIGNMENT"
 FINALIZATION_OVERHEAD_ACTIONS = 3
 FINALIZATION_ACTIONS_PER_ALLOCATED_PRODUCT = 4
 
-FINALIZATION_ACTIONS_PER_CONFIRMED_SIGNUP = 1
+FINALIZATION_ACTIONS_PER_CONFIRMED_SIGNUP = 0
 FINALIZATION_ACTIONS_PER_PARTICIPATING_SCOUT = 2
 FINALIZATION_ACTIONS_PER_WE_OWE_OBLIGATION = 1
-FINALIZATION_ACTIONS_PER_SALE = 1
+FINALIZATION_ACTIONS_PER_SALE = 0
+FINALIZATION_ACTIONS_PER_REDUCTION = 2
+FINALIZATION_ACTIONS_PER_COMPETING_EVENT = 1
 RE_FINALIZATION_ACTIONS_PER_VERSION = 1
 RE_FINALIZATION_ACTIONS_PER_CREDIT = 1
 
 MOVEMENT_TYPE_BY_SIGN: dict[bool, str] = {True: EVENT_ASSIGN, False: EVENT_MANUAL_REDUCE}
-
-
-def _invalid(field: str, rule: str) -> AppError:
-    return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
 
 
 @dataclass(frozen=True)
@@ -55,16 +54,16 @@ class AllocationTarget:
 
 def normalize_allocation_targets(value: Any) -> List[AllocationTarget]:
     if not isinstance(value, (list, tuple)) or not value:
-        raise _invalid("items", "must contain at least one product target")
+        raise invalid_input("items", "must contain at least one product target")
     targets: List[AllocationTarget] = []
     for entry in value:
         if not isinstance(entry, Mapping):
-            raise _invalid("items", "each item needs a productId and a quantity")
+            raise invalid_input("items", "each item needs a productId and a quantity")
         product_id = normalize_inventory_id(entry.get("productId"), "productId")
         quantity = normalize_quantity(entry.get("quantity"), "quantity", minimum=0)
         targets.append(AllocationTarget(product_id=product_id, quantity=quantity))
     if len({target.product_id for target in targets}) != len(targets):
-        raise _invalid("items", "must not repeat a product")
+        raise invalid_input("items", "must not repeat a product")
     return targets
 
 
@@ -105,7 +104,7 @@ def _target_against_floor(target: AllocationTarget, existing: Mapping[str, Any])
     if target.quantity == 0:
         return floor
     if target.quantity < floor:
-        raise _invalid(
+        raise invalid_input(
             "quantity",
             (
                 f"cannot take {target.product_id} below the {floor} units this event has already "
@@ -192,7 +191,7 @@ def draft_allocation_targets(event: Mapping[str, Any], targets: Iterable[Allocat
     draft: dict[str, int] = {}
     if stored is not None:
         if not isinstance(stored, Mapping):
-            raise _invalid(ALLOCATION_DRAFT_ATTRIBUTE, "must be a map of product id to quantity")
+            raise invalid_input(ALLOCATION_DRAFT_ATTRIBUTE, "must be a map of product id to quantity")
         draft = {str(name): int(value) for name, value in stored.items()}
     for target in targets:
         draft[target.product_id] = target.quantity
@@ -351,6 +350,9 @@ def minimum_finalization_action_count(
     participating_scouts: int = 0,
     sale_count: int = 0,
     we_owe_count: int = 0,
+    later_reduction_count: int = 0,
+    competing_event_count: int = 0,
+    re_finalization_obligation_actions: int = 0,
     re_approval_credit_count: Optional[int] = None,
 ) -> int:
     credits_to_retire = participating_scouts
@@ -364,6 +366,9 @@ def minimum_finalization_action_count(
         + FINALIZATION_ACTIONS_PER_PARTICIPATING_SCOUT * participating_scouts
         + FINALIZATION_ACTIONS_PER_SALE * sale_count
         + FINALIZATION_ACTIONS_PER_WE_OWE_OBLIGATION * we_owe_count
+        + FINALIZATION_ACTIONS_PER_REDUCTION * later_reduction_count
+        + FINALIZATION_ACTIONS_PER_COMPETING_EVENT * competing_event_count
+        + re_finalization_obligation_actions
         + re_approval
     )
 
@@ -376,6 +381,9 @@ def require_finalization_feasible(
     participating_scouts: int = 0,
     sale_count: int = 0,
     we_owe_count: int = 0,
+    later_reduction_count: int = 0,
+    competing_event_count: int = 0,
+    re_finalization_obligation_actions: int = 0,
     re_approval_credit_count: Optional[int] = None,
 ) -> None:
     planned = minimum_finalization_action_count(
@@ -384,6 +392,9 @@ def require_finalization_feasible(
         participating_scouts=participating_scouts,
         sale_count=sale_count,
         we_owe_count=we_owe_count,
+        later_reduction_count=later_reduction_count,
+        competing_event_count=competing_event_count,
+        re_finalization_obligation_actions=re_finalization_obligation_actions,
         re_approval_credit_count=re_approval_credit_count,
     )
     if planned <= max_actions:
@@ -402,6 +413,9 @@ def require_finalization_feasible(
             "allocatedProductCount": allocated_product_count,
             "confirmedWorkRows": confirmed_work_rows,
             "participatingScouts": participating_scouts,
+            "laterReductionCount": later_reduction_count,
+            "competingEventCount": competing_event_count,
+            "reFinalizationObligationActions": re_finalization_obligation_actions,
             "reduction": "remove allocated products from this event until finalization fits",
         },
     )

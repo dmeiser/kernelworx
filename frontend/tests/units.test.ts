@@ -2,18 +2,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLError } from 'graphql';
 import {
-  bareAccountId,
+  UNIT_PAGE_SIZE,
   createWriteIntent,
   drainConnection,
   isDuplicateUnitError,
   isStaleVersionError,
   joinableProfiles,
   newIdempotencyKey,
+  readableProfiles,
   refreshQuery,
   unitCampaignStatusLabel,
   unitDisplayName,
 } from '../src/lib/units';
 import { unitFixture } from './helpers/unitFixtures';
+
+describe('UNIT_PAGE_SIZE', () => {
+  it('requests the backend maximum page size of 100 for full-dataset drains', () => {
+    expect(UNIT_PAGE_SIZE).toBe(100);
+  });
+});
 
 describe('idempotency keys', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -52,10 +59,15 @@ describe('reading a refused write', () => {
   });
 
   it('keeps a stale version a separate answer from a duplicate', () => {
-    const stale = new GraphQLError('The row changed underneath this write', { extensions: { code: 'CONFLICT' } });
+    const stale = new GraphQLError('The row changed underneath this write', {
+      extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+    });
 
     expect(isStaleVersionError(stale)).toBe(true);
     expect(isDuplicateUnitError(stale)).toBe(false);
+
+    const bareConflict = new GraphQLError('Business rule refused this write', { extensions: { code: 'CONFLICT' } });
+    expect(isStaleVersionError(bareConflict)).toBe(false);
   });
 
   it('treats an error with no codes as neither', () => {
@@ -73,11 +85,6 @@ describe('naming', () => {
   it('shows the stored display name when there is one, and the generated name when there is not', () => {
     expect(unitDisplayName(unitFixture())).toBe('Pack 3149 (Springfield, IL)');
     expect(unitDisplayName(unitFixture({ displayName: 'Troop 12 Hall' }))).toBe('Troop 12 Hall');
-  });
-
-  it('compares accounts without the table prefix', () => {
-    expect(bareAccountId('ACCOUNT#avery')).toBe('avery');
-    expect(bareAccountId('avery')).toBe('avery');
   });
 
   it('reads a refusal that carries no GraphQL error at all', () => {
@@ -131,7 +138,7 @@ describe('naming', () => {
     expect(joinableProfiles(undefined, undefined)).toEqual([]);
   });
 
-  it('reads every continuation page with the policy its caller asked for, defaulting to network-only', async () => {
+  it('reads every continuation page with the policy its caller asked for, defaulting to no-cache', async () => {
     const policies: unknown[] = [];
     const client = {
       query: async (options: { fetchPolicy?: unknown; variables: { page: { cursor: string } } }) => {
@@ -148,15 +155,31 @@ describe('naming', () => {
       },
     };
 
-    await drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50, fetchPolicy: 'no-cache' }, 'cursor-1');
+    await drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50, fetchPolicy: 'network-only' }, 'cursor-1');
     await drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1');
 
-    expect(policies).toEqual(['no-cache', 'no-cache', 'network-only', 'network-only']);
+    expect(policies).toEqual(['network-only', 'network-only', 'no-cache', 'no-cache']);
   });
 
   it('treats a share with no permission list as not joinable', () => {
     const owned = [{ profileId: 'PROFILE#own', displayName: 'Owned' }];
     expect(joinableProfiles(owned, [{ profileId: 'PROFILE#share', permissions: null }])).toEqual(owned);
+  });
+
+  it('lists readable profiles: owned plus READ and WRITE shares once, excluding empty permissions', () => {
+    const owned = [{ profileId: 'PROFILE#devon' }];
+    const write = { profileId: 'PROFILE#writer', permissions: ['WRITE'] };
+    const read = { profileId: 'PROFILE#reader', permissions: ['READ'] };
+    const none = { profileId: 'PROFILE#none', permissions: [] as string[] };
+    const missing = { profileId: 'PROFILE#missing', permissions: null };
+    const duplicate = { profileId: 'PROFILE#devon', permissions: ['READ'] };
+
+    expect(readableProfiles(owned, [write, read, none, missing, duplicate]).map((profile) => profile.profileId)).toEqual([
+      'PROFILE#devon',
+      'PROFILE#writer',
+      'PROFILE#reader',
+    ]);
+    expect(readableProfiles(undefined, undefined)).toEqual([]);
   });
 
   it('walks a connection by cursor until the server stops handing one out', async () => {
@@ -320,5 +343,45 @@ describe('naming', () => {
       drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1', controller.signal),
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(cursors).toEqual(['cursor-1']);
+  });
+
+  it('enforces maxPages when finishing on maxPages passes and continuing past it rejects', async () => {
+    let calls = 0;
+    const exact = {
+      query: async () => {
+        calls += 1;
+        return {
+          data: {
+            myUnits: {
+              items: [calls],
+              pageInfo: calls === 2 ? { endCursor: null, hasNextPage: false } : { endCursor: `c${calls}`, hasNextPage: true },
+            },
+          },
+        };
+      },
+    };
+    await expect(
+      drainConnection(exact as never, { query: {} as never, field: 'myUnits', limit: 50, maxPages: 2 }, null),
+    ).resolves.toEqual([1, 2]);
+    expect(calls).toBe(2);
+
+    calls = 0;
+    const endless = {
+      query: async () => {
+        calls += 1;
+        return {
+          data: {
+            myUnits: {
+              items: [calls],
+              pageInfo: { endCursor: `c${calls}`, hasNextPage: true },
+            },
+          },
+        };
+      },
+    };
+    await expect(
+      drainConnection(endless as never, { query: {} as never, field: 'myUnits', limit: 50, maxPages: 2 }, null),
+    ).rejects.toThrow('did not finish within the page limit');
+    expect(calls).toBe(2);
   });
 });

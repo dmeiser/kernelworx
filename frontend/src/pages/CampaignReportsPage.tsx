@@ -34,7 +34,7 @@ import { useSnackbar } from '../hooks/useSnackbar';
 import { LIST_MY_SHARED_CAMPAIGNS } from '../lib/graphql';
 import { formatCurrency } from '../lib/api-utils';
 import { centsLabel } from '../lib/finalization';
-import { downloadBlob } from '../lib/reportExport';
+import { downloadBlob, xlsxBlob } from '../lib/reportExport';
 import {
   averageSalesPerSeller,
   sharedCampaignProductNames,
@@ -617,10 +617,7 @@ const createGenerateHandler = (canGenerate: boolean, refetch: () => void) => {
 /** Write one assembled legacy workbook to the browser as a download. */
 const downloadSharedCampaignTable = async (table: Parameters<typeof writeSharedCampaignWorkbook>[0]) => {
   const bytes = await writeSharedCampaignWorkbook(table);
-  downloadBlob(
-    new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
-    table.fileName,
-  );
+  downloadBlob(xlsxBlob(bytes), table.fileName);
 };
 
 /** Surface a workbook refusal to the user: the budget message for a budget error,

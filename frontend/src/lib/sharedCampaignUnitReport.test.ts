@@ -154,20 +154,42 @@ describe('loadSharedCampaignUnitReport', () => {
         if (profileId === 'PROFILE#beth' && !revoked) return;
       },
     });
-    const midWalkDenied = (name: string, profileId: unknown, isRevoked: boolean) => {
-      if (!isRevoked || profileId !== 'PROFILE#beth') return undefined;
-      if (name === 'ListCampaignsByProfile') return { data: { listCampaignsByProfile: { campaigns: [], nextToken: null } } };
-      if (name === 'GetProfileAccess') return { data: { getProfile: null } };
-      return undefined;
+    const bethDenials: Record<string, unknown> = {
+      ListCampaignsByProfile: { data: { listCampaignsByProfile: { campaigns: [], nextToken: null } } },
+      GetProfileAccess: { data: { getProfile: null } },
     };
+    const isBethCampaignCheck = (name: string, campaignId: unknown) =>
+      name === 'GetCampaignAccess' && campaignId === 'CAMPAIGN#beth-fall';
+    const deniedResponse = (name: string, variables: Record<string, unknown>) => {
+      if (variables.profileId === 'PROFILE#beth') return bethDenials[name];
+      return isBethCampaignCheck(name, variables.campaignId) ? { data: { getCampaign: null } } : undefined;
+    };
+    const midWalkDenied = (name: string, variables: Record<string, unknown> | undefined, isRevoked: boolean) =>
+      isRevoked ? deniedResponse(name, variables ?? {}) : undefined;
     const originalQuery = (client as { query: (r: unknown) => Promise<unknown> }).query.bind(client);
     const midWalkRevokedClient = {
       query: async (request: { query: Parameters<typeof operationNameOf>[0]; variables: Record<string, unknown> }) =>
         // Beth's share is revoked while Ada's orders load; listMyShares lags behind,
-        // and Beth's campaign read answers the deployed empty-page denial shape.
-        midWalkDenied(operationNameOf(request.query), request.variables?.profileId, revoked) ?? originalQuery(request),
+        // and Beth's campaign/profile reads answer the deployed denial shapes.
+        midWalkDenied(operationNameOf(request.query), request.variables, revoked) ?? originalQuery(request),
     } as never;
     await expect(loadSharedCampaignUnitReport(midWalkRevokedClient, legacyScope)).rejects.toBeInstanceOf(SharedCampaignAccessRevokedError);
+  });
+
+  it('still checks getProfile for a Scout whose campaign read returned an empty page', async () => {
+    const profileProbes: string[] = [];
+    const { client } = fixtureClient({ deniedProfileIds: ['PROFILE#beth'] });
+    const originalQuery = (client as { query: (r: unknown) => Promise<unknown> }).query.bind(client);
+    const spyingClient = {
+      query: async (request: { query: Parameters<typeof operationNameOf>[0]; variables: Record<string, unknown> }) => {
+        if (operationNameOf(request.query) === 'GetProfileAccess') {
+          profileProbes.push(String(request.variables.profileId));
+        }
+        return originalQuery(request);
+      },
+    } as never;
+    await expect(loadSharedCampaignUnitReport(spyingClient, legacyScope)).rejects.toBeInstanceOf(SharedCampaignAccessRevokedError);
+    expect(profileProbes).toContain('PROFILE#beth');
   });
 
   it('fails closed through getCampaign even when the eventually consistent listMyShares index still lists the share', async () => {
@@ -204,5 +226,67 @@ describe('loadSharedCampaignUnitReport', () => {
         catalogId: 'CATALOG#popcorn-2025',
       }),
     ).toEqual(legacyScope);
+  });
+
+  it('skips the intermediate discovery walk and redundant getProfile probes for covered Scouts', async () => {
+    const scoutCount = 50;
+    const profileIds = Array.from({ length: scoutCount }, (_, index) => `PROFILE#scout-${index}`);
+    const campaigns = profileIds.map((profileId, index) => ({
+      campaignId: `CAMPAIGN#scout-${index}`,
+      profileId,
+      campaignName: legacyScope.campaignName,
+      campaignYear: legacyScope.campaignYear,
+      catalogId: legacyScope.catalogId,
+      unitType: legacyScope.unitType,
+      unitNumber: legacyScope.unitNumber,
+      city: legacyScope.city,
+      state: legacyScope.state,
+      isActive: true,
+    }));
+    const counts: Record<string, number> = {};
+    const record = (name: string) => {
+      counts[name] = (counts[name] ?? 0) + 1;
+    };
+    const handlers: Record<string, (variables: Record<string, unknown>) => unknown> = {
+      ListMyProfiles: () => ({
+        listMyProfiles: {
+          profiles: profileIds.map((profileId) => ({
+            profileId,
+            ownerAccountId: 'ACCOUNT#me',
+            sellerName: profileId,
+            isOwner: true,
+            permissions: ['READ', 'WRITE'],
+          })),
+          nextToken: null,
+        },
+      }),
+      ListMySharesSummary: () => ({ listMyShares: [] }),
+      ListCampaignsByProfile: (variables) => ({
+        listCampaignsByProfile: {
+          campaigns: campaigns.filter((c) => c.profileId === variables.profileId),
+          nextToken: null,
+        },
+      }),
+      ListOrdersByCampaign: () => ({ listOrdersByCampaign: { orders: [], nextToken: null } }),
+      GetCampaignAccess: (variables) => ({ getCampaign: { campaignId: variables.campaignId } }),
+      GetProfileAccess: (variables) => ({ getProfile: { profileId: variables.profileId } }),
+    };
+    const client = {
+      query: async (request: { query: Parameters<typeof operationNameOf>[0]; variables: Record<string, unknown> }) => {
+        const name = operationNameOf(request.query);
+        record(name);
+        const handler = handlers[name];
+        if (!handler) throw new Error(`unexpected operation ${name}`);
+        return { data: handler(request.variables) };
+      },
+    } as never;
+
+    await loadSharedCampaignUnitReport(client, legacyScope);
+
+    expect(counts.ListMyProfiles).toBe(2);
+    expect(counts.ListMySharesSummary).toBe(2);
+    expect(counts.GetProfileAccess ?? 0).toBe(0);
+    expect(counts.GetCampaignAccess).toBe(scoutCount);
+    expect(Object.values(counts).reduce((sum, n) => sum + n, 0)).toBe(154);
   });
 });

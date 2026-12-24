@@ -1,6 +1,6 @@
 import { util } from '@aws-appsync/utils';
-import { validatePhone, validateAddress } from './lib/validation.js';
-import { enrichLineItems } from './lib/line_items.js';
+import { validatePhone, validateAddress, validateOrderDate } from './lib/validation.js';
+import { enrichLineItems, checkLineItemCount } from './lib/line_items.js';
 import { fulfillmentVersionGuard, currentFulfillmentVersion, nextFulfillmentVersion } from './lib/fulfillment_version.js';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 import { buildOrderSortKey } from './lib/order_sort_key.js';
@@ -40,14 +40,6 @@ function applyStatusUpdate(input, order, updates, exprValues, exprNames, ctx) {
     exprValues[':confirmedAt'] = util.time.nowISO8601();
     exprNames['#confirmedAt'] = 'confirmedAt';
     
-    return true;
-}
-
-function validateOrderDate(orderDate) {
-    if (!orderDate || typeof orderDate !== 'string' || !orderDate.trim()) {
-        util.error('Order date is required', 'INVALID_INPUT');
-        return false;
-    }
     return true;
 }
 
@@ -114,9 +106,7 @@ export function request(ctx) {
     }
 
     if (input.lineItems !== undefined) {
-        if (!Array.isArray(input.lineItems) || input.lineItems.length === 0) {
-            util.error('Order must have at least one line item', 'INVALID_INPUT');
-        }
+        checkLineItemCount(input.lineItems);
 
         if (!catalog) {
             util.error('Catalog not loaded for lineItems update', 'INTERNAL_ERROR');

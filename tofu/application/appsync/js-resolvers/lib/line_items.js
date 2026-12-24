@@ -2,62 +2,47 @@ import { util } from '@aws-appsync/utils';
 
 // Uses for-of + early return: APPSYNC_JS rejects continue/break/Set (ADR-0007).
 
-function hasExistingId(existingLineItems, lineItemId) {
-    for (const existing of (existingLineItems || [])) {
-        if (existing && typeof existing === 'object' && existing.lineItemId === lineItemId) {
-            return true;
-        }
-    }
-    return false;
-}
-
-function countByProduct(lines) {
-    const counts = {};
-    for (const line of lines || []) {
-        if (line && typeof line === 'object' && typeof line.productId === 'string') {
-            counts[line.productId] = (Object.hasOwn(counts, line.productId) ? counts[line.productId] : 0) + 1;
-        }
-    }
-    return counts;
+function has(obj, key) {
+    return Object.hasOwn(obj, key);
 }
 
 function fulfilledQuantityOf(line) {
     return typeof line.fulfilledQuantity === 'number' ? line.fulfilledQuantity : 0;
 }
 
-function matchExistingLine(lineItem, existingLineItems, consumed) {
-    for (const existing of (existingLineItems || [])) {
-        if (existing && typeof existing === 'object') {
-            if (typeof lineItem.lineItemId === 'string' && lineItem.lineItemId !== '') {
-                if (existing.lineItemId === lineItem.lineItemId && !Object.hasOwn(consumed, existing.lineItemId)) {
-                    return existing;
+function resolveLineIdentity(lineItem, maps, consumed, totals) {
+    let existing = null;
+    const id = lineItem.lineItemId;
+    const namedById = typeof id === 'string' && id !== '';
+    if (maps) {
+        if (namedById) {
+            const k = '$' + id;
+            existing = !consumed[k] && maps.byId[k] ? maps.byId[k] : null;
+        } else {
+            const p = '$' + lineItem.productId;
+            const list = maps.groups[p];
+            if (list) {
+                const pos = maps.next[p] || 0;
+                if (pos < list.length) {
+                    maps.next[p] = pos + 1;
+                    existing = list[pos];
                 }
-            } else if (existing.lineItemId !== undefined && existing.lineItemId !== null
-                && !Object.hasOwn(consumed, existing.lineItemId)
-                && existing.productId === lineItem.productId) {
-                return existing;
             }
         }
     }
-    return null;
-}
-
-function resolveLineIdentity(lineItem, existingLineItems, consumed, productCounts) {
-    const existing = matchExistingLine(lineItem, existingLineItems, consumed);
     if (existing) {
         const existingFulfilled = fulfilledQuantityOf(existing);
         const hasHistory = existingFulfilled > 0;
-        const namedById = typeof lineItem.lineItemId === 'string' && lineItem.lineItemId !== '';
 
         if (hasHistory) {
             if (namedById && existing.productId !== lineItem.productId) {
                 util.error(
-                    'lineItemId ' + lineItem.lineItemId + ' has already been fulfilled and cannot change product',
+                    'lineItemId ' + id + ' has already been fulfilled and cannot change product',
                     'INVALID_INPUT'
                 );
                 return null;
             }
-            const ambiguous = (productCounts.input[lineItem.productId] || 0) > 1 || (productCounts.existing[existing.productId] || 0) > 1;
+            const ambiguous = (totals.input['$' + lineItem.productId] || 0) > 1 || (totals.existing['$' + existing.productId] || 0) > 1;
             if (ambiguous && !namedById) {
                 util.error(
                     'lineItemId is required to change product ' + lineItem.productId + ': this order has more than one line for that product, and one of them already has fulfillment history',
@@ -73,18 +58,34 @@ function resolveLineIdentity(lineItem, existingLineItems, consumed, productCount
             );
             return { lineItemId: existing.lineItemId, fulfilledQuantity: existingFulfilled };
         }
-        consumed[existing.lineItemId] = true;
+        consumed['$' + existing.lineItemId] = true;
         return { lineItemId: existing.lineItemId, fulfilledQuantity: existingFulfilled };
     }
     return { lineItemId: util.autoId(), fulfilledQuantity: 0 };
 }
 
-// Must stay aligned with src/utils/show_and_sell_sale_models.py (MAX_MONEY_CENTS = 100_000_000)
-// and src/utils/inventory_models.py (MAX_QUANTITY = 1_000_000). Named MAX_ORDER_QUANTITY
-// here: lib/public_order.js exports a different MAX_QUANTITY = 999 for anonymous orders.
+// Must stay aligned with src/utils/show_and_sell_sale_models.py (MAX_MONEY_CENTS = 100_000_000,
+// MAX_LINE_ITEMS = 100) and src/utils/inventory_models.py (MAX_QUANTITY = 1_000_000).
+// Named MAX_ORDER_QUANTITY / MAX_ORDER_LINE_ITEMS here: lib/public_order.js exports
+// MAX_QUANTITY = 999 and MAX_LINE_ITEMS = 20 for anonymous orders.
 // POW10.length and MAX_MONEY_CENTS_DIGITS both match the 9 decimal digits of MAX_MONEY_CENTS.
 export const MAX_MONEY_CENTS = 100000000;
 export const MAX_ORDER_QUANTITY = 1000000;
+export const MAX_ORDER_LINE_ITEMS = 100;
+
+export function checkLineItemCount(lines) {
+    const n = Array.isArray(lines) ? lines.length : 0;
+    if (n === 0 || n > MAX_ORDER_LINE_ITEMS) {
+        util.error(
+            n === 0
+                ? 'Order must have at least one line item'
+                : 'Order must have at most ' + MAX_ORDER_LINE_ITEMS + ' line items',
+            'INVALID_INPUT'
+        );
+        return false;
+    }
+    return true;
+}
 const DIGITS = '0123456789';
 const POW10 = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000];
 const MAX_MONEY_CENTS_DIGITS = 9;
@@ -169,6 +170,9 @@ export function unitPriceCents(price) {
 }
 
 export function enrichLineItems(lineItems, catalog, existingLineItems) {
+    if (!checkLineItemCount(lineItems)) {
+        return { enrichedLineItems: [], totalAmountCents: 0 };
+    }
     const productsMap = {};
     for (const product of (catalog && catalog.products) || []) {
         if (product && typeof product.productId === 'string') {
@@ -176,31 +180,64 @@ export function enrichLineItems(lineItems, catalog, existingLineItems) {
         }
     }
 
-    if (existingLineItems) {
-        for (const lineItem of lineItems) {
-            if (typeof lineItem.lineItemId === 'string' && lineItem.lineItemId !== ''
-                && !hasExistingId(existingLineItems, lineItem.lineItemId)) {
-                util.error('Unknown lineItemId ' + lineItem.lineItemId + ' for this order', 'INVALID_INPUT');
-            }
-        }
-    }
-
-    const namedById = {};
-    for (const lineItem of lineItems) {
-        if (typeof lineItem.lineItemId === 'string' && lineItem.lineItemId !== '') {
-            if (Object.hasOwn(namedById, lineItem.lineItemId)) {
+    // Prefix map keys with '$' so "__proto__" creates an own property rather
+    // than hitting the inherited setter (APPSYNC_JS subset, ADR-0007).
+    const named = {};
+    const counts = {};
+    for (const line of lineItems) {
+        const id = line.lineItemId;
+        if (typeof id === 'string' && id !== '') {
+            const k = '$' + id;
+            if (named[k]) {
                 util.error(
-                    'lineItemId ' + lineItem.lineItemId + ' appears more than once in this update; one row replaces one stored line',
+                    'lineItemId ' + id + ' appears more than once in this update; one row replaces one stored line',
                     'INVALID_INPUT'
                 );
             }
-            namedById[lineItem.lineItemId] = true;
+            named[k] = true;
+        }
+        if (typeof line.productId === 'string') {
+            const p = '$' + line.productId;
+            counts[p] = (counts[p] || 0) + 1;
         }
     }
 
-    const productCounts = existingLineItems
-        ? { input: countByProduct(lineItems), existing: countByProduct(existingLineItems) }
-        : { input: {}, existing: {} };
+    let maps = null;
+    let totals = { input: {}, existing: {} };
+    if (existingLineItems) {
+        const byId = {};
+        const groups = {};
+        const stored = {};
+        for (const row of existingLineItems) {
+            if (row && typeof row === 'object') {
+                const id = row.lineItemId;
+                if (typeof id === 'string' && id !== '') {
+                    const k = '$' + id;
+                    if (!byId[k]) {
+                        byId[k] = row;
+                    }
+                }
+                if (typeof row.productId === 'string') {
+                    const p = '$' + row.productId;
+                    stored[p] = (stored[p] || 0) + 1;
+                    if (id !== null && id !== undefined && !named['$' + id]) {
+                        if (!groups[p]) {
+                            groups[p] = [];
+                        }
+                        groups[p].push(row);
+                    }
+                }
+            }
+        }
+        for (const line of lineItems) {
+            const id = line.lineItemId;
+            if (typeof id === 'string' && id !== '' && !byId['$' + id]) {
+                util.error('Unknown lineItemId ' + id + ' for this order', 'INVALID_INPUT');
+            }
+        }
+        maps = { byId, groups, next: {} };
+        totals = { input: counts, existing: stored };
+    }
 
     const enrichedLineItems = [];
     let totalAmountCents = 0;
@@ -221,7 +258,7 @@ export function enrichLineItems(lineItems, catalog, existingLineItems) {
             return { enrichedLineItems: [], totalAmountCents: 0 };
         }
 
-        if (!Object.hasOwn(productsMap, productId)) {
+        if (!has(productsMap, productId)) {
             util.error('Product ' + productId + ' not found in catalog', 'INVALID_INPUT');
             return { enrichedLineItems: [], totalAmountCents: 0 };
         }
@@ -245,7 +282,7 @@ export function enrichLineItems(lineItems, catalog, existingLineItems) {
         }
         const subtotal = subtotalCents / 100;
 
-        const identity = resolveLineIdentity(lineItem, existingLineItems, consumed, productCounts);
+        const identity = resolveLineIdentity(lineItem, maps, consumed, totals);
 
         enrichedLineItems.push({
             productId: productId,
@@ -261,7 +298,7 @@ export function enrichLineItems(lineItems, catalog, existingLineItems) {
     if (existingLineItems) {
         for (const existing of existingLineItems) {
             if (existing && typeof existing === 'object' && existing.lineItemId != null
-                && fulfilledQuantityOf(existing) > 0 && !Object.hasOwn(consumed, existing.lineItemId)) {
+                && fulfilledQuantityOf(existing) > 0 && !consumed['$' + existing.lineItemId]) {
                 util.error(
                     'lineItemId ' + existing.lineItemId + ' has ' + fulfilledQuantityOf(existing) + ' fulfilled item(s) and cannot be removed from the order; set its quantity instead',
                     'INVALID_INPUT'

@@ -1,14 +1,3 @@
-/**
- * Replay reader for keyed createCampaign calls.
- *
- * create_campaign_fn PutItems the deterministic campaignId and flags
- * ctx.stash.campaignReplayed on a ConditionalCheckFailedException. This step
- * reads the persisted campaign strongly consistently, rejects a same-key reuse
- * whose body differs from the committed campaign, and replaces the synthesized
- * stash item with the stored one so downstream steps (latestCampaignId stamp,
- * share grant, mutation response) see the original write.
- */
-
 import { util } from '@aws-appsync/utils';
 
 const REPLAYED_FIELDS = [

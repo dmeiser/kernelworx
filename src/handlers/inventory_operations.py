@@ -2,145 +2,54 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime, timezone
-from decimal import ROUND_HALF_UP, Decimal
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-if TYPE_CHECKING:  # pragma: no cover
-    from .unit_campaign_operations import (
-        _inventory_marker,
-        _scout_campaign_read_scope,
-    )
-    from .unit_common import (
-        AppError,
-        ErrorCode,
-        IdempotentMutationRunner,
-        WritePlan,
-        _campaign_admin_guard,
-        _fingerprint,
-        _idempotency_key,
-        _loaded_or_internal,
-        _number,
-        _once,
-        _optional_argument,
-        _optional_boolean,
-        _page_argument,
-        _positive_int,
-        _query_argument,
-        _replay,
-        _require_catalog_product,
-        _require_input,
-        _require_unit_admin_or_not_found,
-        _resource_id,
-        decode_keyset_cursor,
-        encode_keyset_cursor,
-        get_logger,
-        inventory_models,
-        marker_keys,
-        order_fulfillment_models,
-        paginate_keyset_page,
-        paginate_page,
-        parse_page_cursor,
-        parse_page_limit,
-        route_unit_event,
-        tables,
-        unit_campaign_models,
-        unit_models,
-        utc_now_iso,
-    )
-else:  # pragma: no cover
-    try:  # pragma: no cover
-        from handlers.unit_campaign_operations import (
-            _inventory_marker,
-            _scout_campaign_read_scope,
-        )
-        from handlers.unit_common import (
-            AppError,
-            ErrorCode,
-            IdempotentMutationRunner,
-            WritePlan,
-            _campaign_admin_guard,
-            _fingerprint,
-            _idempotency_key,
-            _loaded_or_internal,
-            _number,
-            _once,
-            _optional_argument,
-            _optional_boolean,
-            _page_argument,
-            _positive_int,
-            _query_argument,
-            _replay,
-            _require_catalog_product,
-            _require_input,
-            _require_unit_admin_or_not_found,
-            _resource_id,
-            decode_keyset_cursor,
-            encode_keyset_cursor,
-            get_logger,
-            inventory_models,
-            marker_keys,
-            order_fulfillment_models,
-            paginate_keyset_page,
-            paginate_page,
-            parse_page_cursor,
-            parse_page_limit,
-            route_unit_event,
-            tables,
-            unit_campaign_models,
-            unit_models,
-            utc_now_iso,
-        )
-    except ModuleNotFoundError:  # pragma: no cover
-        from .unit_campaign_operations import (
-            _inventory_marker,
-            _scout_campaign_read_scope,
-        )
-        from .unit_common import (
-            AppError,
-            ErrorCode,
-            IdempotentMutationRunner,
-            WritePlan,
-            _campaign_admin_guard,
-            _fingerprint,
-            _idempotency_key,
-            _loaded_or_internal,
-            _number,
-            _once,
-            _optional_argument,
-            _optional_boolean,
-            _page_argument,
-            _positive_int,
-            _query_argument,
-            _replay,
-            _require_catalog_product,
-            _require_input,
-            _require_unit_admin_or_not_found,
-            _resource_id,
-            decode_keyset_cursor,
-            encode_keyset_cursor,
-            get_logger,
-            inventory_models,
-            marker_keys,
-            order_fulfillment_models,
-            paginate_keyset_page,
-            paginate_page,
-            parse_page_cursor,
-            parse_page_limit,
-            route_unit_event,
-            tables,
-            unit_campaign_models,
-            unit_models,
-            utc_now_iso,
-        )
+from . import unit_common as _uc
 
-
-if TYPE_CHECKING:  # pragma: no cover
-    from ..utils.handlers import lambda_handler as with_error_handling
-else:  # pragma: no cover
-    try:
-        from utils.handlers import lambda_handler as with_error_handling
-    except ModuleNotFoundError:
-        from ..utils.handlers import lambda_handler as with_error_handling
+with_error_handling = _uc.with_error_handling
+AppError = _uc.AppError
+ErrorCode = _uc.ErrorCode
+IdempotentMutationRunner = _uc.IdempotentMutationRunner
+WritePlan = _uc.WritePlan
+campaign_admin_guard = _uc.campaign_admin_guard
+custody_payload = _uc.custody_payload
+decode_keyset_cursor = _uc.decode_keyset_cursor
+encode_keyset_cursor = _uc.encode_keyset_cursor
+ensure_campaign_id = _uc.ensure_campaign_id
+ensure_profile_id = _uc.ensure_profile_id
+get_logger = _uc.get_logger
+idempotency_key = _uc.idempotency_key
+inventory_marker = _uc.inventory_marker
+inventory_models = _uc.inventory_models
+loaded_or_internal = _uc.loaded_or_internal
+number = _uc.number
+once = _uc.once
+optional_argument = _uc.optional_argument
+optional_boolean = _uc.optional_boolean
+order_fulfillment_models = _uc.order_fulfillment_models
+cursor_scope = _uc.cursor_scope
+decode_string_cursor = _uc.decode_string_cursor
+keyset_page_response = _uc.keyset_page_response
+paginate_keyset_page = _uc.paginate_keyset_page
+parse_page_cursor = _uc.parse_page_cursor
+parse_page_limit = _uc.parse_page_limit
+position_payload = _uc.position_payload
+position_sections = _uc.position_sections
+positive_int = _uc.positive_int
+query_argument = _uc.query_argument
+replay = _uc.replay
+require_catalog_product = _uc.require_catalog_product
+require_input = _uc.require_input
+require_unit_admin_or_not_found = _uc.require_unit_admin_or_not_found
+resource_id = _uc.resource_id
+route_unit_event = _uc.route_unit_event
+show_and_sell_sale_models = _uc.show_and_sell_sale_models
+scout_campaign_read_scope = _uc.scout_campaign_read_scope
+table_marker = _uc.table_marker
+tables = _uc.tables
+unit_campaign_models = _uc.unit_campaign_models
+unit_models = _uc.unit_models
+utc_now_iso = _uc.utc_now_iso
 
 RECORD_RECEIPT_FIELD = "recordInventoryReceipt"
 
@@ -195,16 +104,16 @@ _MOVEMENT_FILTER_ORDER: tuple[str, ...] = (
 
 
 def _campaign_for_inventory_write(payload: Mapping[str, Any], caller_id: str) -> Dict[str, Any]:
-    unit_campaign_id = _resource_id(payload, "unitCampaignId")
+    unit_campaign_id = resource_id(payload, "unitCampaignId")
     campaign: Dict[str, Any] = dict(unit_campaign_models.load_unit_campaign_or_not_found(unit_campaign_id))
-    _require_unit_admin_or_not_found(caller_id, str(campaign["unitId"]), "Unit Campaign not found")
+    require_unit_admin_or_not_found(caller_id, str(campaign["unitId"]), "Unit Campaign not found")
     return campaign
 
 
 def _balance_quantity(existing: Optional[Mapping[str, Any]], attribute: str) -> int:
     if existing is None:
         return 0
-    return _number(existing.get(attribute, 0))
+    return number(existing.get(attribute, 0))
 
 
 def _require_balance_floor(existing: Optional[Mapping[str, Any]], delta: int) -> None:
@@ -247,7 +156,7 @@ def _stage_balance_change(
         )
         plan.add(*inventory_models.put_inventory_balance_action(item))
         return 1
-    current_version = _number(existing[inventory_models.VERSION_ATTRIBUTE])
+    current_version = number(existing[inventory_models.VERSION_ATTRIBUTE])
     plan.add(
         *inventory_models.inventory_balance_delta_action(
             unit_campaign_id=unit_campaign_id,
@@ -262,52 +171,10 @@ def _stage_balance_change(
     return current_version + 1
 
 
-def _position_sections(unit_campaign_id: str, product_id: str) -> Dict[str, List[Dict[str, Any]]]:
-    return dict(inventory_models.inventory_position_rows(unit_campaign_id, product_id))
-
-
-def _balance_payload(balance: Mapping[str, Any]) -> Dict[str, Any]:
-    return {
-        "unitCampaignId": str(balance["unitCampaignId"]),
-        "productId": str(balance["productId"]),
-        "kernelPhysicalQty": _number(balance[inventory_models.KERNEL_PHYSICAL_QTY]),
-        "soldInPossessionQty": _number(balance[inventory_models.SOLD_IN_POSSESSION_QTY]),
-        "councilOnOrderQty": _number(balance[inventory_models.COUNCIL_ON_ORDER_QTY]),
-        "version": _number(balance[inventory_models.VERSION_ATTRIBUTE]),
-        "createdAt": str(balance["createdAt"]),
-        "updatedAt": str(balance["updatedAt"]),
-    }
-
-
-def _zero_position(unit_campaign_id: str, product_id: str) -> Dict[str, Any]:
-    return {
-        "unitCampaignId": unit_campaign_id,
-        "productId": product_id,
-        "kernelPhysicalQty": 0,
-        "soldInPossessionQty": 0,
-        "councilOnOrderQty": 0,
-        "version": 0,
-        "createdAt": None,
-        "updatedAt": None,
-    }
-
-
-def _position_payload(
-    unit_campaign_id: str,
-    product_id: str,
-    sections: Optional[Mapping[str, List[Dict[str, Any]]]] = None,
-) -> Dict[str, Any]:
-    buckets = sections if sections is not None else _position_sections(unit_campaign_id, product_id)
-    balance = buckets["balance"][0] if buckets["balance"] else None
-    derived = inventory_models.derived_inventory_quantities(balance, buckets["allocations"], buckets["custody"])
-    stored = _balance_payload(balance) if balance is not None else _zero_position(unit_campaign_id, product_id)
-    return {**stored, **derived}
-
-
 def _written_position(unit_campaign_id: str, product_id: str) -> Dict[str, Any]:
-    if not _position_sections(unit_campaign_id, product_id)["balance"]:
+    if not position_sections(unit_campaign_id, product_id)["balance"]:
         raise AppError(ErrorCode.INTERNAL_ERROR, "updated inventory balance could not be loaded")
-    return _position_payload(unit_campaign_id, product_id)
+    return position_payload(unit_campaign_id, product_id)
 
 
 def _movement_payload(movement: Mapping[str, Any]) -> Dict[str, Any]:
@@ -317,11 +184,11 @@ def _movement_payload(movement: Mapping[str, Any]) -> Dict[str, Any]:
         "unitCampaignId": str(movement[inventory_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]),
         "productId": str(movement[inventory_models.PRODUCT_ID_ATTRIBUTE]),
         "movementType": str(movement[inventory_models.MOVEMENT_TYPE_ATTRIBUTE]),
-        "kernelPhysicalDelta": _number(movement.get(inventory_models.KERNEL_PHYSICAL_DELTA, 0)),
-        "soldPossessionDelta": _number(movement.get(inventory_models.SOLD_POSSESSION_DELTA, 0)),
-        "withScoutDelta": _number(movement.get(inventory_models.WITH_SCOUT_DELTA, 0)),
-        "assignedDelta": _number(movement.get(inventory_models.ASSIGNED_DELTA, 0)),
-        "councilOnOrderDelta": _number(movement.get(inventory_models.COUNCIL_ON_ORDER_DELTA, 0)),
+        "kernelPhysicalDelta": number(movement.get(inventory_models.KERNEL_PHYSICAL_DELTA, 0)),
+        "soldPossessionDelta": number(movement.get(inventory_models.SOLD_POSSESSION_DELTA, 0)),
+        "withScoutDelta": number(movement.get(inventory_models.WITH_SCOUT_DELTA, 0)),
+        "assignedDelta": number(movement.get(inventory_models.ASSIGNED_DELTA, 0)),
+        "councilOnOrderDelta": number(movement.get(inventory_models.COUNCIL_ON_ORDER_DELTA, 0)),
         "profileId": movement.get(inventory_models.PROFILE_ID_ATTRIBUTE),
         "showAndSellId": movement.get(inventory_models.SHOW_AND_SELL_ID_ATTRIBUTE),
         "saleId": movement.get(inventory_models.SALE_ID_ATTRIBUTE),
@@ -332,7 +199,7 @@ def _movement_payload(movement: Mapping[str, Any]) -> Dict[str, Any]:
         "reason": movement.get(inventory_models.REASON_ATTRIBUTE),
         "actorAccountId": str(movement[inventory_models.ACTOR_ACCOUNT_ID_ATTRIBUTE]),
         "occurredAt": str(movement[inventory_models.OCCURRED_AT_ATTRIBUTE]),
-        "inventoryVersion": None if version is None else _number(version),
+        "inventoryVersion": None if version is None else number(version),
         "idempotencyKey": str(movement[inventory_models.IDEMPOTENCY_KEY_ATTRIBUTE]),
     }
 
@@ -352,11 +219,11 @@ def _apply_balance_change(
 ) -> Dict[str, Any]:
     log = get_logger(__name__)
     unit_campaign_id = str(campaign["unitCampaignId"])
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
     runner = IdempotentMutationRunner()
-    keys = _inventory_marker(caller_id=caller_id, operation=field, scope=unit_campaign_id, idempotency_key=key)
-    replayed = _replay(
+    keys = inventory_marker(caller_id=caller_id, operation=field, scope=unit_campaign_id, idempotency_key=key)
+    replayed = replay(
         runner,
         keys,
         fingerprint,
@@ -401,7 +268,7 @@ def _apply_balance_change(
             )
         )
     )
-    build_result = _once(lambda: _written_position(unit_campaign_id, product_id))
+    build_result = once(lambda: _written_position(unit_campaign_id, product_id))
     outcome = runner.execute(
         keys,
         plan,
@@ -427,12 +294,12 @@ def _apply_balance_change(
 
 
 def _record_receipt(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    payload = _require_input(event)
+    payload = require_input(event)
     campaign = _campaign_for_inventory_write(payload, caller_id)
     product_id = inventory_models.normalize_inventory_id(payload.get("productId"), "productId")
     quantity = inventory_models.normalize_quantity(payload.get("quantity"), "quantity", minimum=1)
     occurred_at = inventory_models.normalize_moment(payload.get("occurredAt") or utc_now_iso(), "occurredAt")
-    _require_catalog_product(campaign, product_id)
+    require_catalog_product(campaign, product_id)
     return _apply_balance_change(
         payload,
         campaign,
@@ -448,7 +315,7 @@ def _record_receipt(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
 
 def _adjust_inventory(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    payload = _require_input(event)
+    payload = require_input(event)
     campaign = _campaign_for_inventory_write(payload, caller_id)
     product_id = inventory_models.normalize_inventory_id(payload.get("productId"), "productId")
     delta = inventory_models.normalize_signed_delta(payload.get("quantityDelta"), "quantityDelta", nonzero=True)
@@ -469,7 +336,7 @@ def _adjust_inventory(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
 
 def _adjust_council(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    payload = _require_input(event)
+    payload = require_input(event)
     campaign = _campaign_for_inventory_write(payload, caller_id)
     product_id = inventory_models.normalize_inventory_id(payload.get("productId"), "productId")
     delta = inventory_models.normalize_signed_delta(payload.get("quantityDelta"), "quantityDelta", nonzero=True)
@@ -490,25 +357,50 @@ def _adjust_council(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
 
 def _inventory_positions(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
+    campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
-    product_ids = inventory_models.normalize_product_ids(_optional_argument(event, "productIds"))
-    sections = inventory_models.campaign_product_sections(unit_campaign_id, product_ids or None)
+    product_ids = inventory_models.normalize_product_ids(optional_argument(event, "productIds"))
+    scope = cursor_scope(
+        f"{INVENTORY_POSITIONS_FIELD}#{unit_campaign_id}#{','.join(product_ids) if product_ids else 'ALL'}"
+    )
+    page_arg = _uc.page_argument(event)
     if product_ids:
-        positions = [_position_payload(unit_campaign_id, pid, sections[pid]) for pid in product_ids]
-    else:
-        positions = [_position_payload(unit_campaign_id, pid, bucket) for pid, bucket in sections.items()]
-    scope = f"{INVENTORY_POSITIONS_FIELD}#{unit_campaign_id}#{','.join(product_ids) if product_ids else 'ALL'}"
-    return dict(paginate_page(positions, scope, _page_argument(event)))
+        pid_page = paginate_keyset_page(
+            list(enumerate(product_ids)),
+            key_of=lambda pair: [pair[0], pair[1]],
+            scope=scope,
+            page=page_arg,
+            descending=False,
+        )
+        page_pids = [pid for _, pid in pid_page["items"]]
+        sections = inventory_models.campaign_product_sections(unit_campaign_id, page_pids) if page_pids else {}
+        pid_page["items"] = [position_payload(unit_campaign_id, pid, sections[pid]) for pid in page_pids]
+        return dict(pid_page)
+    # Uses keyset pagination over campaign_product_sections: product balance,
+    # allocation, and custody items share PK=UNIT_CAMPAIGN#<id> with SK=PRODUCT#<id>...
+    # and no product-summary item or GSI exists without schema changes.
+    sections = inventory_models.campaign_product_sections(unit_campaign_id, None)
+    positions = [position_payload(unit_campaign_id, pid, bucket) for pid, bucket in sorted(sections.items())]
+    return dict(
+        paginate_keyset_page(
+            positions,
+            key_of=lambda item: [str(item["productId"])],
+            scope=scope,
+            page=page_arg,
+            descending=False,
+        )
+    )
 
 
 def _movement_filters(event: Dict[str, Any]) -> Dict[str, Any]:
-    start_at, end_at = inventory_models.normalize_date_range(_optional_argument(event, "dateRange"))
+    start_at, end_at = inventory_models.normalize_date_range(optional_argument(event, "dateRange"))
     values: Dict[str, Any] = {"startAt": start_at, "endAt": end_at}
     for name in ("productId", "showAndSellId", "profileId"):
-        raw = _optional_argument(event, name)
+        raw = optional_argument(event, name)
         values[name] = None if raw is None else inventory_models.normalize_inventory_id(raw, name)
-    raw_type = _optional_argument(event, "movementType")
+    if values["profileId"] is not None:
+        values["profileId"] = str(ensure_profile_id(values["profileId"]))
+    raw_type = optional_argument(event, "movementType")
     values["movementType"] = None if raw_type is None else inventory_models.normalize_movement_type(raw_type)
     return values
 
@@ -522,12 +414,12 @@ def _movement_cursor_boundary(raw: Optional[List[Any]]) -> Optional[tuple[str, s
 
 
 def _inventory_movements(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
+    campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
     filters = _movement_filters(event)
     token = "#".join("" if filters[name] is None else str(filters[name]) for name in _MOVEMENT_FILTER_ORDER)
     scope = f"{INVENTORY_MOVEMENTS_FIELD}#{unit_campaign_id}#{token}"
-    page = _page_argument(event)
+    page = _uc.page_argument(event)
     limit = parse_page_limit(page)
     cursor_boundary = _movement_cursor_boundary(decode_keyset_cursor(scope, parse_page_cursor(page)))
     rows, has_more = inventory_models.list_inventory_movements_page(
@@ -546,19 +438,6 @@ def _inventory_movements(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
         encode_keyset_cursor(scope, [items[-1]["occurredAt"], items[-1]["movementId"]]) if has_more and items else None
     )
     return {"items": items, "pageInfo": {"endCursor": end_cursor, "hasNextPage": has_more}}
-
-
-def _custody_payload(custody: Mapping[str, Any]) -> Dict[str, Any]:
-    return {
-        "unitCampaignId": str(custody[inventory_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]),
-        "productId": str(custody[inventory_models.PRODUCT_ID_ATTRIBUTE]),
-        "profileId": str(custody[inventory_models.PROFILE_ID_ATTRIBUTE]),
-        "campaignId": str(custody[inventory_models.CAMPAIGN_ID_ATTRIBUTE]),
-        "withScoutQty": _number(custody.get(inventory_models.WITH_SCOUT_QTY, 0)),
-        "version": _number(custody[inventory_models.VERSION_ATTRIBUTE]),
-        "createdAt": str(custody[inventory_models.CREATED_AT_ATTRIBUTE]),
-        "updatedAt": str(custody[inventory_models.UPDATED_AT_ATTRIBUTE]),
-    }
 
 
 def _custody_row_for_profile(custody_rows: List[Dict[str, Any]], profile_id: str) -> Optional[Dict[str, Any]]:
@@ -612,7 +491,7 @@ def _stage_custody_change(
         )
         plan.add(*inventory_models.put_scout_custody_action(item))
         return 1
-    current_version = _number(existing[inventory_models.VERSION_ATTRIBUTE])
+    current_version = number(existing[inventory_models.VERSION_ATTRIBUTE])
     plan.add(
         *inventory_models.scout_custody_delta_action(
             unit_campaign_id=unit_campaign_id,
@@ -631,7 +510,7 @@ def _custody_position_and_balance(unit_campaign_id: str, product_id: str, profil
     custody = inventory_models.read_scout_custody(unit_campaign_id, product_id, profile_id)
     return {
         "inventoryPosition": _written_position(unit_campaign_id, product_id),
-        "custodyBalance": _custody_payload(_loaded_or_internal(custody, "updated custody balance could not be loaded")),
+        "custodyBalance": custody_payload(loaded_or_internal(custody, "updated custody balance could not be loaded")),
     }
 
 
@@ -639,9 +518,9 @@ def _custody_identity_payload(unit_campaign_id: str, profile_id: str) -> Dict[st
     rows = inventory_models.campaign_custody_rows(unit_campaign_id, profile_id=profile_id)
     return {
         "inventoryPositions": [
-            _position_payload(unit_campaign_id, str(row[inventory_models.PRODUCT_ID_ATTRIBUTE])) for row in rows
+            position_payload(unit_campaign_id, str(row[inventory_models.PRODUCT_ID_ATTRIBUTE])) for row in rows
         ],
-        "custodyBalances": [_custody_payload(row) for row in rows],
+        "custodyBalances": [custody_payload(row) for row in rows],
     }
 
 
@@ -678,24 +557,30 @@ def _write_custody_movements(
 
 def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
+    payload = require_input(event)
     campaign = _campaign_for_inventory_write(payload, caller_id)
     unit_campaign_id = str(campaign["unitCampaignId"])
     campaign_id = inventory_models.normalize_inventory_id(
-        payload.get("campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+        ensure_campaign_id(
+            inventory_models.normalize_inventory_id(
+                payload.get("campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+            )
+        ),
+        "campaignId",
+        unit_models.MAX_CAMPAIGN_ID_LENGTH,
     )
-    profile_id = inventory_models.normalize_inventory_id(payload.get("profileId"), "profileId")
+    profile_id = str(ensure_profile_id(inventory_models.normalize_inventory_id(payload.get("profileId"), "profileId")))
     product_id = inventory_models.normalize_inventory_id(payload.get("productId"), "productId")
     quantity = inventory_models.normalize_quantity(payload.get("quantity"), "quantity", minimum=1)
     occurred_at = inventory_models.normalize_moment(payload.get("occurredAt") or utc_now_iso(), "occurredAt")
 
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
     runner = IdempotentMutationRunner()
-    keys = _inventory_marker(
+    keys = inventory_marker(
         caller_id=caller_id, operation=ISSUE_STOCK_FIELD, scope=unit_campaign_id, idempotency_key=key
     )
-    replayed = _replay(
+    replayed = replay(
         runner,
         keys,
         fingerprint,
@@ -706,7 +591,7 @@ def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         return replayed
 
     membership = _issued_roster_identity(unit_campaign_id, campaign_id, profile_id)
-    sections = _position_sections(unit_campaign_id, product_id)
+    sections = position_sections(unit_campaign_id, product_id)
     balance = sections["balance"][0] if sections["balance"] else None
     custody = _custody_row_for_profile(sections["custody"], profile_id)
     if custody is not None and str(custody[inventory_models.CAMPAIGN_ID_ATTRIBUTE]) != campaign_id:
@@ -719,7 +604,7 @@ def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         *unit_campaign_models.active_membership_check_action(
             unit_campaign_id=unit_campaign_id,
             profile_id=profile_id,
-            expected_version=_number(membership["version"]),
+            expected_version=number(membership["version"]),
         )
     )
     version = _stage_balance_change(
@@ -751,7 +636,7 @@ def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         caller_id=caller_id,
         movements=[(product_id, -quantity, quantity, version)],
     )
-    build_result = _once(lambda: _custody_position_and_balance(unit_campaign_id, product_id, profile_id))
+    build_result = once(lambda: _custody_position_and_balance(unit_campaign_id, product_id, profile_id))
     outcome = runner.execute(
         keys,
         plan,
@@ -786,7 +671,7 @@ def _returned_custody(
             raise AppError(ErrorCode.INVALID_INPUT, "That Scout holds none of that product to return")
         if str(custody[inventory_models.CAMPAIGN_ID_ATTRIBUTE]) != campaign_id:
             raise AppError(ErrorCode.CONFLICT, "That custody belongs to a different Scout Campaign")
-        held = _number(custody.get(inventory_models.WITH_SCOUT_QTY, 0))
+        held = number(custody.get(inventory_models.WITH_SCOUT_QTY, 0))
         if quantity > held:
             raise AppError(
                 ErrorCode.INVALID_INPUT,
@@ -803,29 +688,35 @@ def _returned_positions(unit_campaign_id: str, profile_id: str, planned: List[Di
         product_id = str(entry["productId"])
         positions.append(_written_position(unit_campaign_id, product_id))
         custody = inventory_models.read_scout_custody(unit_campaign_id, product_id, profile_id)
-        balances.append(_custody_payload(_loaded_or_internal(custody, "returned custody balance could not be loaded")))
+        balances.append(custody_payload(loaded_or_internal(custody, "returned custody balance could not be loaded")))
     return {"inventoryPositions": positions, "custodyBalances": balances}
 
 
 def _return_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
+    payload = require_input(event)
     campaign = _campaign_for_inventory_write(payload, caller_id)
     unit_campaign_id = str(campaign["unitCampaignId"])
     campaign_id = inventory_models.normalize_inventory_id(
-        payload.get("campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+        ensure_campaign_id(
+            inventory_models.normalize_inventory_id(
+                payload.get("campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+            )
+        ),
+        "campaignId",
+        unit_models.MAX_CAMPAIGN_ID_LENGTH,
     )
-    profile_id = inventory_models.normalize_inventory_id(payload.get("profileId"), "profileId")
+    profile_id = str(ensure_profile_id(inventory_models.normalize_inventory_id(payload.get("profileId"), "profileId")))
     items = inventory_models.normalize_return_items(payload.get("items"))
     occurred_at = inventory_models.normalize_moment(payload.get("occurredAt") or utc_now_iso(), "occurredAt")
 
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
     runner = IdempotentMutationRunner()
-    keys = _inventory_marker(
+    keys = inventory_marker(
         caller_id=caller_id, operation=RETURN_STOCK_FIELD, scope=unit_campaign_id, idempotency_key=key
     )
-    replayed = _replay(
+    replayed = replay(
         runner,
         keys,
         fingerprint,
@@ -877,7 +768,7 @@ def _return_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         caller_id=caller_id,
         movements=movements,
     )
-    build_result = _once(lambda: _returned_positions(unit_campaign_id, profile_id, planned))
+    build_result = once(lambda: _returned_positions(unit_campaign_id, profile_id, planned))
     outcome = runner.execute(
         keys,
         plan,
@@ -901,33 +792,44 @@ def _return_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     return build_result()
 
 
+def _custody_key(item: Mapping[str, Any]) -> List[str]:
+    return [str(item.get("productId") or ""), str(item.get("profileId") or "")]
+
+
 def _scout_custody_balances(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
+    # Uses keyset pagination over campaign_custody_rows: the response contract
+    # requires totalWithScoutQty summed over all matching rows, and DynamoDB sk
+    # order diverges from [productId, profileId] when IDs contain '#' or '!'.
+    campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
-    raw_profile = _optional_argument(event, "profileId")
-    raw_product = _optional_argument(event, "productId")
-    profile_id = None if raw_profile is None else inventory_models.normalize_inventory_id(raw_profile, "profileId")
+    raw_profile = optional_argument(event, "profileId")
+    raw_product = optional_argument(event, "productId")
+    profile_id = (
+        None
+        if raw_profile is None
+        else str(ensure_profile_id(inventory_models.normalize_inventory_id(raw_profile, "profileId")))
+    )
     product_id = None if raw_product is None else inventory_models.normalize_inventory_id(raw_product, "productId")
     rows = inventory_models.campaign_custody_rows(unit_campaign_id, profile_id=profile_id, product_id=product_id)
+    items = [custody_payload(row) for row in rows]
+    items.sort(key=_custody_key)
+    scope = cursor_scope(f"{SCOUT_CUSTODY_FIELD}#{unit_campaign_id}#{profile_id or 'ALL'}#{product_id or 'ALL'}")
     page = dict(
-        paginate_page(
-            [_custody_payload(row) for row in rows],
-            f"{SCOUT_CUSTODY_FIELD}#{unit_campaign_id}#{profile_id or 'ALL'}#{product_id or 'ALL'}",
-            _page_argument(event),
+        paginate_keyset_page(
+            items,
+            key_of=_custody_key,
+            scope=scope,
+            page=_uc.page_argument(event),
+            descending=False,
         )
     )
-    page["totalWithScoutQty"] = sum(_number(row.get(inventory_models.WITH_SCOUT_QTY, 0)) for row in rows)
+    page["totalWithScoutQty"] = sum(number(row.get(inventory_models.WITH_SCOUT_QTY, 0)) for row in rows)
     return page
 
 
 def _order_fulfillment_marker(*, caller_id: str, operation: str, order_id: str, idempotency_key: str) -> Any:
-    return marker_keys(
-        table_key="order_fulfillments",
-        table_name=tables.order_fulfillments.table_name,
-        actor_id=caller_id,
-        operation=operation,
-        scope=order_id,
-        idempotency_key=idempotency_key,
+    return table_marker(
+        "order_fulfillments", caller_id=caller_id, operation=operation, scope=order_id, idempotency_key=idempotency_key
     )
 
 
@@ -959,7 +861,7 @@ def _order_for_fulfillment(order_id: str, caller_id: str, *, hide_missing_unit: 
             ErrorCode.FORBIDDEN,
             "this Order has no originating Unit, so no Unit Admin may fulfill or reverse its lines",
         )
-    _require_unit_admin_or_not_found(caller_id, str(unit_id), "Order not found")
+    require_unit_admin_or_not_found(caller_id, str(unit_id), "Order not found")
     return order
 
 
@@ -969,8 +871,8 @@ def _fulfillment_answer(order: Mapping[str, Any], record_field: str) -> Callable
 
     def answer(fulfillment_id: str) -> Dict[str, Any]:
         row = order_fulfillment_models.find_fulfillment(stored_order_id, fulfillment_id)
-        row = _loaded_or_internal(row, "the fulfillment record this request wrote could not be loaded")
-        order_row = _loaded_or_internal(_reload_order(key), "the fulfilled Order could not be loaded")
+        row = loaded_or_internal(row, "the fulfillment record this request wrote could not be loaded")
+        order_row = loaded_or_internal(_reload_order(key), "the fulfilled Order could not be loaded")
         payload: Dict[str, Any] = {
             "order": _unit_order_payload(order_row),
             record_field: order_fulfillment_models.fulfillment_payload(row),
@@ -1035,12 +937,12 @@ def _stage_fulfillment_movement(
 
 def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    order_id = _resource_id(payload, "orderId")
-    line_item_id = _resource_id(payload, "lineItemId")
+    payload = require_input(event)
+    order_id = resource_id(payload, "orderId")
+    line_item_id = resource_id(payload, "lineItemId")
     quantity = inventory_models.normalize_quantity(payload.get("quantity"), "quantity", minimum=1)
     source = order_fulfillment_models.normalize_fulfillment_source(payload.get("source"))
-    expected_version = _positive_int(payload, "expectedFulfillmentVersion", minimum=0)
+    expected_version = positive_int(payload, "expectedFulfillmentVersion", minimum=0)
     order = _order_for_fulfillment(order_id, caller_id)
     if source == order_fulfillment_models.SOURCE_SCOUT_CUSTODY:
         raise AppError(
@@ -1048,14 +950,14 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
             "SCOUT_CUSTODY is consumed by the sale itself; a fulfillment takes KERNEL_STOCK or EXTERNAL_COUNCIL",
         )
 
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
     runner = IdempotentMutationRunner()
     keys = _order_fulfillment_marker(
         caller_id=caller_id, operation=FULFILL_LINE_FIELD, order_id=order_id, idempotency_key=key
     )
     load_answer = _fulfillment_answer(order, "fulfillment")
-    replayed = _replay(runner, keys, fingerprint, FULFILL_LINE_FIELD, load_answer)
+    replayed = replay(runner, keys, fingerprint, FULFILL_LINE_FIELD, load_answer)
     if replayed is not None:
         return replayed
 
@@ -1065,7 +967,7 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
     balance: Optional[Dict[str, Any]] = None
     if moves_kernel_stock:
-        sections = _position_sections(unit_campaign_id, product_id)
+        sections = position_sections(unit_campaign_id, product_id)
         balance = sections["balance"][0] if sections["balance"] else None
         _require_unassigned_stock(balance, sections["allocations"], quantity)
 
@@ -1129,7 +1031,7 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
             inventory_version=version,
         )
 
-    build_result = _once(lambda: load_answer(fulfillment_id))
+    build_result = once(lambda: load_answer(fulfillment_id))
     outcome = runner.execute(
         keys,
         plan,
@@ -1244,30 +1146,38 @@ def _stage_reversal_stock_effect(
 
 def _reverse_fulfillment(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
-    payload = _require_input(event)
-    order_id = _resource_id(payload, "orderId")
-    fulfillment_id = _resource_id(payload, "fulfillmentId")
-    expected_version = _positive_int(payload, "expectedFulfillmentVersion", minimum=0)
+    payload = require_input(event)
+    order_id = resource_id(payload, "orderId")
+    fulfillment_id = resource_id(payload, "fulfillmentId")
+    expected_version = positive_int(payload, "expectedFulfillmentVersion", minimum=0)
     order = _order_for_fulfillment(order_id, caller_id)
 
-    key = _idempotency_key(payload)
-    fingerprint = _fingerprint(payload)
+    key = idempotency_key(payload)
+    fingerprint = _uc.fingerprint(payload)
     runner = IdempotentMutationRunner()
     keys = _order_fulfillment_marker(
         caller_id=caller_id, operation=REVERSE_FULFILLMENT_FIELD, order_id=order_id, idempotency_key=key
     )
     load_answer = _fulfillment_answer(order, "reversal")
-    replayed = _replay(runner, keys, fingerprint, REVERSE_FULFILLMENT_FIELD, load_answer)
+    replayed = replay(runner, keys, fingerprint, REVERSE_FULFILLMENT_FIELD, load_answer)
     if replayed is not None:
         return replayed
 
-    original = order_fulfillment_models.find_fulfillment(order_id, fulfillment_id)
+    wanted = inventory_models.normalize_inventory_id(fulfillment_id, order_fulfillment_models.FULFILLMENT_ID_ATTRIBUTE)
+    rows = order_fulfillment_models.fulfillment_rows(order_id)
+    original = next(
+        (row for row in rows if row.get(order_fulfillment_models.FULFILLMENT_ID_ATTRIBUTE) == wanted),
+        None,
+    )
     if original is None:
         raise AppError(ErrorCode.NOT_FOUND, "this Order has no fulfillment record with that fulfillmentId")
     if str(original[order_fulfillment_models.RECORD_TYPE_ATTRIBUTE]) != order_fulfillment_models.RECORD_TYPE_FULFILL:
         raise AppError(ErrorCode.INVALID_INPUT, "a REVERSAL record cannot itself be reversed")
+    reversal_sk = order_fulfillment_models.reversal_sort_key(wanted)
+    if any(row.get("sk") == reversal_sk for row in rows):
+        raise AppError(ErrorCode.CONFLICT, "This fulfillment record has already been reversed.")
     source = str(original[order_fulfillment_models.SOURCE_ATTRIBUTE])
-    quantity = _number(original[order_fulfillment_models.QUANTITY_ATTRIBUTE])
+    quantity = number(original[order_fulfillment_models.QUANTITY_ATTRIBUTE])
     line_item_id = str(original[order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE])
     product_id = str(original[order_fulfillment_models.PRODUCT_ID_ATTRIBUTE])
     profile_id = str(original[order_fulfillment_models.PROFILE_ID_ATTRIBUTE])
@@ -1325,7 +1235,7 @@ def _reverse_fulfillment(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
         fulfillment_id=fulfillment_id,
     )
 
-    build_result = _once(lambda: load_answer(reversal_id))
+    build_result = once(lambda: load_answer(reversal_id))
     outcome = runner.execute(
         keys,
         plan,
@@ -1352,7 +1262,10 @@ def _reverse_fulfillment(event: Dict[str, Any], caller_id: str) -> Dict[str, Any
 
 
 def _order_fulfillments(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    order_id = _query_argument(event, "orderId")
+    # Uses keyset pagination over fulfillment_rows: fulfillmentId is a random
+    # UUID and the contract requires (createdAt, fulfillmentId) ascending with
+    # no createdAt GSI on the order partition without schema changes.
+    order_id = query_argument(event, "orderId")
     order = _order_for_fulfillment(order_id, caller_id, hide_missing_unit=True)
     stored_order_id = str(order[order_fulfillment_models.ORDER_ID_ATTRIBUTE])
     rows = order_fulfillment_models.fulfillment_rows(stored_order_id)
@@ -1363,7 +1276,16 @@ def _order_fulfillments(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]
         )
     )
     items = [order_fulfillment_models.fulfillment_payload(row) for row in rows]
-    return dict(paginate_page(items, f"{ORDER_FULFILLMENTS_FIELD}#{stored_order_id}", _page_argument(event)))
+    scope = cursor_scope(f"{ORDER_FULFILLMENTS_FIELD}#{stored_order_id}")
+    return dict(
+        paginate_keyset_page(
+            items,
+            key_of=lambda item: [str(item.get("createdAt") or ""), str(item.get("fulfillmentId") or "")],
+            scope=scope,
+            page=_uc.page_argument(event),
+            descending=False,
+        )
+    )
 
 
 ORDER_CUSTOMER_NAME_ATTRIBUTE = "customerName"
@@ -1406,17 +1328,61 @@ def _unit_order_payload(order: Mapping[str, Any]) -> Dict[str, Any]:
         "unitCampaignId": str(order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE) or ""),
         "customerName": str(order.get(ORDER_CUSTOMER_NAME_ATTRIBUTE) or ""),
         "orderDate": str(order.get(ORDER_DATE_ATTRIBUTE) or order.get(ORDER_CREATED_AT_ATTRIBUTE) or ""),
-        "fulfillmentVersion": _number(order.get(order_fulfillment_models.FULFILLMENT_VERSION_ATTRIBUTE) or 0),
+        "fulfillmentVersion": number(order.get(order_fulfillment_models.FULFILLMENT_VERSION_ATTRIBUTE) or 0),
         "lineItems": [_unit_order_line_payload(line) for line in order_fulfillment_models.order_line_items(order)],
     }
 
 
-def _unit_scout_campaign_orders(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
-    unit_campaign_id = str(campaign["unitCampaignId"])
-    scout_campaign_id = inventory_models.normalize_inventory_id(
-        _query_argument(event, "campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+def _unit_order_key(order: Mapping[str, Any]) -> List[str]:
+    return [
+        _order_sort_instant(order["orderDate"]).astimezone(timezone.utc).isoformat(),
+        str(order["orderId"]),
+    ]
+
+
+def _unit_scout_orders_from_index(
+    unit_campaign_id: str,
+    scout_campaign_id: str,
+    *,
+    scope: str,
+    page_arg: Optional[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    limit = parse_page_limit(page_arg)
+    boundary = decode_string_cursor(scope, parse_page_cursor(page_arg), expected_count=2)
+    upper_key = None if boundary is None else order_fulfillment_models.build_order_sort_key(boundary[0], boundary[1])
+    collected: List[Dict[str, Any]] = []
+    for row in order_fulfillment_models.iter_unit_campaign_order_rows(
+        unit_campaign_id,
+        upper_sort_key=upper_key,
+        campaign_id=scout_campaign_id,
+        page_size=limit + 1,
+    ):
+        order = _unit_order_payload(row)
+        if boundary is not None and _unit_order_key(order) >= boundary:
+            continue
+        collected.append(order)
+        if len(collected) > limit:
+            break
+    return dict(
+        keyset_page_response(
+            collected[:limit],
+            has_more=len(collected) > limit,
+            scope=scope,
+            boundary_of=_unit_order_key,
+        )
     )
+
+
+def _unit_scout_orders_legacy(
+    unit_campaign_id: str,
+    scout_campaign_id: str,
+    *,
+    scope: str,
+    page_arg: Optional[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    # Legacy fallback entered only when page 1 detects joined orders missing
+    # orderSortKey (pinned by the #LEGACY cursor scope); indexed campaigns use
+    # iter_unit_campaign_order_rows over unitCampaignId-orderSortKey-index.
     rows = [
         row
         for row in order_fulfillment_models.scout_campaign_order_rows(scout_campaign_id)
@@ -1427,8 +1393,44 @@ def _unit_scout_campaign_orders(event: Dict[str, Any], caller_id: str) -> Dict[s
         key=lambda order: (_order_sort_instant(order["orderDate"]), order["orderId"]),
         reverse=True,
     )
-    scope = f"{UNIT_SCOUT_ORDERS_FIELD}#{unit_campaign_id}#{scout_campaign_id}"
-    return dict(paginate_page(orders, scope, _page_argument(event)))
+    return dict(paginate_keyset_page(orders, key_of=_unit_order_key, scope=scope, page=page_arg, descending=True))
+
+
+def _decode_unit_scout_order_scope(indexed_scope: str, legacy_scope: str, raw_cursor: str) -> bool:
+    try:
+        decode_string_cursor(indexed_scope, raw_cursor, expected_count=2)
+        return True
+    except AppError:
+        decode_string_cursor(legacy_scope, raw_cursor, expected_count=2)
+        return False
+
+
+def _unit_scout_campaign_orders(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
+    unit_campaign_id = str(campaign["unitCampaignId"])
+    scout_campaign_id = str(
+        ensure_campaign_id(
+            inventory_models.normalize_inventory_id(
+                query_argument(event, "campaignId"), "campaignId", unit_models.MAX_CAMPAIGN_ID_LENGTH
+            )
+        )
+    )
+    base_scope = f"{UNIT_SCOUT_ORDERS_FIELD}#{unit_campaign_id}#{scout_campaign_id}"
+    indexed_scope = cursor_scope(f"{base_scope}#INDEXED")
+    legacy_scope = cursor_scope(f"{base_scope}#LEGACY")
+    page_arg = _uc.page_argument(event)
+    raw_cursor = parse_page_cursor(page_arg)
+    if raw_cursor is None:
+        if order_fulfillment_models.scout_campaign_has_unindexed_joined_orders(scout_campaign_id, unit_campaign_id):
+            return _unit_scout_orders_legacy(unit_campaign_id, scout_campaign_id, scope=legacy_scope, page_arg=page_arg)
+        return _unit_scout_orders_from_index(
+            unit_campaign_id, scout_campaign_id, scope=indexed_scope, page_arg=page_arg
+        )
+    if _decode_unit_scout_order_scope(indexed_scope, legacy_scope, raw_cursor):
+        return _unit_scout_orders_from_index(
+            unit_campaign_id, scout_campaign_id, scope=indexed_scope, page_arg=page_arg
+        )
+    return _unit_scout_orders_legacy(unit_campaign_id, scout_campaign_id, scope=legacy_scope, page_arg=page_arg)
 
 
 ORDER_CUSTOMER_PHONE_ATTRIBUTE = "customerPhone"
@@ -1470,23 +1472,24 @@ _LINE_POSITION_STAMP = 4
 _LINE_POSITION_WIDTH = 5
 
 
-def _money_cents(value: Any) -> int:
-    return int((Decimal(str(value or 0)) * 100).to_integral_value(rounding=ROUND_HALF_UP))
-
-
 def _order_line_filters(event: Dict[str, Any]) -> Dict[str, Any]:
     values: Dict[str, Any] = {}
     for name in ("campaignId", "profileId", "productId"):
-        raw = _optional_argument(event, name)
-        values[name] = (
+        raw = optional_argument(event, name)
+        value = (
             None
             if raw is None
             else inventory_models.normalize_inventory_id(
                 raw, name, unit_models.MAX_CAMPAIGN_ID_LENGTH if name == "campaignId" else unit_models.MAX_ID_LENGTH
             )
         )
-    values["fulfilled"] = _optional_boolean(event, "fulfilled")
-    values["startAt"], values["endAt"] = inventory_models.normalize_date_range(_optional_argument(event, "dateRange"))
+        if value is not None and name == "campaignId":
+            value = str(ensure_campaign_id(value))
+        elif value is not None and name == "profileId":
+            value = str(ensure_profile_id(value))
+        values[name] = value
+    values["fulfilled"] = optional_boolean(event, "fulfilled")
+    values["startAt"], values["endAt"] = inventory_models.normalize_date_range(optional_argument(event, "dateRange"))
     return values
 
 
@@ -1589,14 +1592,14 @@ def _page_order_line_rows(rows: List[Dict[str, Any]], scope: str, event: Dict[st
     rows.sort(key=lambda row: row["sortKey"], reverse=True)
     _reject_stale_line_boundary(rows, scope, event)
     page: Dict[str, Any] = paginate_keyset_page(
-        rows, key_of=lambda row: row["sortKey"], scope=scope, page=_page_argument(event)
+        rows, key_of=lambda row: row["sortKey"], scope=scope, page=_uc.page_argument(event)
     )
     page["items"] = [row["fact"] for row in page["items"]]
     return page
 
 
 def _reject_stale_line_boundary(rows: List[Dict[str, Any]], scope: str, event: Dict[str, Any]) -> None:
-    cursor = parse_page_cursor(_page_argument(event))
+    cursor = parse_page_cursor(_uc.page_argument(event))
     if cursor is None:
         return
     boundary = decode_keyset_cursor(scope, cursor)
@@ -1624,11 +1627,11 @@ def _order_line_scope(order: Mapping[str, Any], line: Mapping[str, Any]) -> Dict
         "lineItemId": line.get(order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE),
         "quantity": _order_quantity(line, order_fulfillment_models.QUANTITY_ATTRIBUTE),
         "fulfilledQuantity": _order_quantity(line, order_fulfillment_models.FULFILLED_QUANTITY_ATTRIBUTE),
-        "pricePerUnitCents": _money_cents(line.get(LINE_PRICE_ATTRIBUTE)),
-        "subtotalCents": _money_cents(line.get(LINE_SUBTOTAL_ATTRIBUTE)),
-        "orderTotalCents": _money_cents(order.get(ORDER_TOTAL_ATTRIBUTE)),
+        "pricePerUnitCents": show_and_sell_sale_models.dollars_to_cents(line.get(LINE_PRICE_ATTRIBUTE)),
+        "subtotalCents": show_and_sell_sale_models.dollars_to_cents(line.get(LINE_SUBTOTAL_ATTRIBUTE)),
+        "orderTotalCents": show_and_sell_sale_models.dollars_to_cents(order.get(ORDER_TOTAL_ATTRIBUTE)),
         "orderDate": _text(order, ORDER_DATE_ATTRIBUTE, ORDER_CREATED_AT_ATTRIBUTE),
-        "fulfillmentVersion": _number(order.get(order_fulfillment_models.FULFILLMENT_VERSION_ATTRIBUTE) or 0),
+        "fulfillmentVersion": number(order.get(order_fulfillment_models.FULFILLMENT_VERSION_ATTRIBUTE) or 0),
     }
 
 
@@ -1639,7 +1642,7 @@ def _admin_order_line_payload(order: Mapping[str, Any], line: Mapping[str, Any])
         "customerPhone": order.get(ORDER_CUSTOMER_PHONE_ATTRIBUTE),
         "customerAddress": order.get(ORDER_CUSTOMER_ADDRESS_ATTRIBUTE),
         "paymentMethod": _text(order, ORDER_PAYMENT_METHOD_ATTRIBUTE),
-        "orderTotalCents": _money_cents(order.get(ORDER_TOTAL_ATTRIBUTE)),
+        "orderTotalCents": show_and_sell_sale_models.dollars_to_cents(order.get(ORDER_TOTAL_ATTRIBUTE)),
     }
 
 
@@ -1747,11 +1750,11 @@ def _validate_order_line_walk_start(
 
 
 def _unit_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
+    campaign = campaign_admin_guard(event, caller_id, "unitCampaignId")
     unit_campaign_id = str(campaign["unitCampaignId"])
     filters = _order_line_filters(event)
     scope = _order_line_cursor_scope(UNIT_CAMPAIGN_ORDER_LINES_FIELD, (unit_campaign_id,), filters)
-    page_argument = _page_argument(event)
+    page_argument = _uc.page_argument(event)
     limit = parse_page_limit(page_argument)
     boundary = _order_line_boundary(scope, page_argument)
     _validate_order_line_walk_start(unit_campaign_id, filters["campaignId"], boundary)
@@ -1781,7 +1784,7 @@ def _unit_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[st
 
 
 def _scout_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    campaign_id, unit_campaign_id, profiles = _scout_campaign_read_scope(
+    campaign_id, unit_campaign_id, profiles = scout_campaign_read_scope(
         event, caller_id, subject="these Order lines", allow_campaign_owner=True
     )
     filters = _order_line_filters(event)
@@ -1798,17 +1801,6 @@ def _scout_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[s
     rows = _order_line_rows(orders, filters, _participant_order_line_payload)
     scope = _order_line_cursor_scope(SCOUT_CAMPAIGN_ORDER_LINES_FIELD, (campaign_id, unit_campaign_id or ""), filters)
     return _page_order_line_rows(rows, scope, event)
-
-
-def _show_and_sell_marker(*, caller_id: str, operation: str, scope: str, idempotency_key: str) -> Any:
-    return marker_keys(
-        table_key="show_and_sells",
-        table_name=tables.show_and_sells.table_name,
-        actor_id=caller_id,
-        operation=operation,
-        scope=scope,
-        idempotency_key=idempotency_key,
-    )
 
 
 _INVENTORY_RESOLVERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {

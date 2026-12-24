@@ -7,6 +7,7 @@ import pytest
 
 from src.utils import order_fulfillment_models as ofm
 from src.utils.errors import AppError, ErrorCode
+from src.utils.mutations import wire_value
 
 CAMPAIGN = "CAMPAIGN#devon-fall-2026"
 ORDER = "ORDER#devon-fall-2026#ord-42"
@@ -294,6 +295,7 @@ def test_the_order_update_action_refuses_a_version_its_snapshot_does_not_carry()
     with pytest.raises(AppError) as caught:
         ofm.order_fulfillment_update_action(order=legacy_row, line_items=moved, expected_version=1, occurred_at=NOW)
     assert caught.value.error_code == ErrorCode.CONFLICT
+    assert caught.value.details == {"subcode": "VERSION_MISMATCH"}
 
     _, update = ofm.order_fulfillment_update_action(
         order=legacy_row, line_items=moved, expected_version=0, occurred_at=NOW
@@ -302,17 +304,17 @@ def test_the_order_update_action_refuses_a_version_its_snapshot_does_not_carry()
 
 
 def test_the_line_wire_encoder_keeps_every_type_the_js_write_path_stored() -> None:
-    assert ofm.wire_line_item_value(Decimal("3.50")) == {"N": "3.50"}
-    assert ofm.wire_line_item_value(4) == {"N": "4"}
-    assert ofm.wire_line_item_value(19.99) == {"N": "19.99"}
-    assert ofm.wire_line_item_value(0.0001) == {"N": "0.0001"}
-    assert ofm.wire_line_item_value(True) == {"BOOL": True}
-    assert ofm.wire_line_item_value(None) == {"NULL": True}
-    assert ofm.wire_line_item_value(LINE_FIRST) == {"S": LINE_FIRST}
+    assert wire_value(Decimal("3.50")) == {"N": "3.50"}
+    assert wire_value(4) == {"N": "4"}
+    assert wire_value(19.99) == {"N": "19.99"}
+    assert wire_value(0.0001) == {"N": "0.0001"}
+    assert wire_value(True) == {"BOOL": True}
+    assert wire_value(None) == {"NULL": True}
+    assert wire_value(LINE_FIRST) == {"S": LINE_FIRST}
 
 
 def test_the_line_list_is_a_list_of_maps_under_one_attribute() -> None:
-    encoded = ofm.wire_line_items(
+    encoded = wire_value(
         [{"lineItemId": LINE_FIRST, "quantity": 5, "pricePerUnit": Decimal("3.50"), "fulfilledQuantity": 1}]
     )
     assert list(encoded) == ["L"]

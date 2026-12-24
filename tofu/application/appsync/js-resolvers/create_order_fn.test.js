@@ -83,6 +83,23 @@ describe('create_order_fn request', () => {
     );
   });
 
+  it('rejects lineItems exceeding MAX_ORDER_LINE_ITEMS before building a write plan', () => {
+    const tooMany = Array.from({ length: 101 }, () => ({ productId: 'PROD#1', quantity: 1 }));
+    const ctx = {
+      ...baseCtx,
+      args: {
+        input: {
+          ...baseCtx.args.input,
+          lineItems: tooMany,
+        },
+      },
+    };
+    assert.throws(
+      () => request(ctx),
+      /INVALID_INPUT: Order must have at most 100 line items/
+    );
+  });
+
   it('rejects quantity less than 1', () => {
     const ctx = {
       ...baseCtx,
@@ -185,6 +202,14 @@ describe('create_order_fn request', () => {
     assert.strictEqual(Object.hasOwn(order, 'unitId'), false);
     assert.strictEqual(Object.hasOwn(order, 'unitCampaignId'), false);
     assert.strictEqual(Object.hasOwn(order, 'orderSortKey'), false);
+  });
+
+  it('stamps createdByAccountId when claims.sub is present and omits it when absent (WORK-772)', () => {
+    const withCaller = request({ ...baseCtx, identity: { claims: { sub: 'acct-123' } } });
+    assert.strictEqual(withCaller.transactItems[0].attributeValues.createdByAccountId, 'acct-123');
+
+    const withoutCaller = request(baseCtx);
+    assert.strictEqual(Object.hasOwn(withoutCaller.transactItems[0].attributeValues, 'createdByAccountId'), false);
   });
 
   it('pins the campaign against deletion in the same transaction as the order PutItem', () => {
@@ -843,6 +868,26 @@ describe('create_order_fn request: a sale is authorized by Profile WRITE or the 
         assert.strictEqual(itemsOnTable(result, ORDERS_TABLE).length, 1);
     });
 
+    it('stamps createdByAccountId on orderItem when a Unit Admin records a zero-custody sale (WORK-772)', () => {
+        const ctx = adminCtx({ profileWrite: false, grant: grantFor(UNIT, ADMIN), custodyRows: [] });
+
+        const result = request(ctx);
+
+        assert.deepStrictEqual(itemsOnTable(result, INVENTORY_TABLE), []);
+        const fulfillments = result.transactItems.filter(function (item) {
+            return item.attributeValues && item.attributeValues.entityType === 'OrderFulfillment';
+        });
+        assert.deepStrictEqual(fulfillments, []);
+        const order = itemsOnTable(result, ORDERS_TABLE)[0].attributeValues;
+        assert.strictEqual(order.createdByAccountId, ADMIN);
+        assert.strictEqual(order.lineItems[0].fulfilledQuantity, 0);
+        assert.strictEqual(ctx.stash.orderItem.createdByAccountId, ADMIN);
+        const marker = result.transactItems.find(function (item) {
+            return item.attributeValues && item.attributeValues.status === 'COMPLETED';
+        });
+        assert.strictEqual(JSON.parse(marker.attributeValues.resultPayload).createdByAccountId, ADMIN);
+    });
+
     it('refuses a grant on a different Unit, because the guard names whose custody this is', () => {
         const ctx = adminCtx({ grant: grantFor('other-unit', ADMIN) });
 
@@ -885,5 +930,31 @@ describe('create_order_fn request: a sale is authorized by Profile WRITE or the 
         const result = request(ctx);
 
         assert.strictEqual(itemsOnTable(result, ORDERS_TABLE).length, 1);
+    });
+
+    it('returns FORBIDDEN (not UNAUTHORIZED) on campaign-profile mismatch when profileWriteAuthorized is true (SEC-10)', () => {
+        const ctx = adminCtx({ profileWrite: true, grant: null });
+        ctx.stash.campaign.profileId = 'PROFILE#other';
+
+        assert.throws(() => request(ctx), /FORBIDDEN: Campaign does not belong to the specified profile/);
+    });
+
+    it('returns the normalized custody-sale FORBIDDEN error for missing or mismatched campaign.profileId when profileWriteAuthorized is false (SEC-10)', () => {
+        const expected =
+            'FORBIDDEN: Forbidden: a custody sale needs the profile owner, an account with WRITE permission on the profile, or an admin of the campaign Unit';
+        const mismatched = adminCtx({ profileWrite: false, grant: null });
+        mismatched.stash.campaign.profileId = 'PROFILE#other';
+        const missing = adminCtx({ profileWrite: false, grant: null });
+        delete missing.stash.campaign.profileId;
+
+        for (const ctx of [mismatched, missing]) {
+            assert.throws(
+                () => request(ctx),
+                (err) => {
+                    assert.strictEqual(err.message, expected);
+                    return true;
+                }
+            );
+        }
     });
 });

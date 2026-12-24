@@ -442,8 +442,7 @@ const CorrectionFormView: React.FC<{
       </Typography>
       <CorrectionSaleSummary sale={sale} timezone={timezone} />
       <Alert severity="info" sx={{ mb: 2 }} data-testid="sale-correction-note">
-        A correction replaces every line. The whole previous revision is archived, and the event’s version is what this
-        write is aimed at.
+        A correction replaces every line. The previous details are retained for audit purposes.
       </Alert>
       {omitted.length > 0 ? <OmittedLinesNotice omitted={omitted} /> : null}
       <SaleLineTable
@@ -483,12 +482,12 @@ const CorrectionFormView: React.FC<{
         disabled={loading}
       />
       <TextField
-        label="Why the correction"
+        label="Reason for correction"
         value={reason}
         onChange={(change) => setReason(change.target.value)}
         disabled={loading}
         inputProps={{
-          'aria-label': 'Why the correction',
+          'aria-label': 'Reason for correction',
           'data-testid': 'correction-reason',
           maxLength: SALE_REASON_MAX_CHARS,
         }}
@@ -640,11 +639,11 @@ const SaleVoidPanelForm: React.FC<SaleVoidPanelProps> = ({
           {sale.lineItems.length === 1 ? 'line' : 'lines'} · revision {sale.revision}
         </Typography>
         <TextField
-          label="Why the void"
+          label="Reason for voiding"
           value={reason}
           onChange={(change) => setReason(change.target.value)}
           disabled={loading}
-          inputProps={{ 'aria-label': 'Why the void', 'data-testid': 'void-reason', maxLength: SALE_REASON_MAX_CHARS }}
+          inputProps={{ 'aria-label': 'Reason for voiding', 'data-testid': 'void-reason', maxLength: SALE_REASON_MAX_CHARS }}
           sx={{ mt: 1, width: '100%' }}
         />
         {error ? <ErrorNote message={error} data-testid="sale-void-error" /> : null}

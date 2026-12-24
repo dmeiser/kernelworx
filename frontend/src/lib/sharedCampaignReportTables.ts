@@ -35,6 +35,7 @@
 
 import { assertReportDimensionsWithinBudget, type ReportDimensions } from './reportModel';
 import { sanitizeReportValue } from './reportExport';
+import { writeXlsxWorkbook } from './reportXlsx';
 import { keyedTotals } from './sharedCampaignReportLoader';
 import {
   SHARED_CAMPAIGN_ORDER_DETAILS_MANIFEST,
@@ -374,11 +375,8 @@ export async function writeSharedCampaignWorkbook(facts: SharedCampaignReportTab
   // the exact allocation cost this budget exists to avoid on an over-budget dataset.
   assertReportDimensionsWithinBudget(sharedCampaignReportTableDimensions(facts), 'workbook');
   const table = sharedCampaignRenderedTable(facts, 'workbook');
-  const XLSX = await import('xlsx');
-  const workbook = XLSX.utils.book_new();
-  const sheet = XLSX.utils.aoa_to_sheet([table.header, ...table.rows, table.totalsRow]);
-  XLSX.utils.book_append_sheet(workbook, sheet, table.sheetName);
-  // SheetJS hands back an ArrayBuffer for `type: 'array'`; the download seam and
-  // the tests both want bytes a `Uint8Array` can index.
-  return new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }));
+  const bytes = await writeXlsxWorkbook([
+    { name: table.sheetName, rows: [table.header, ...table.rows, table.totalsRow] },
+  ]);
+  return new Uint8Array(bytes);
 }

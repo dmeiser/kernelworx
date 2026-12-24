@@ -95,6 +95,18 @@ describe('reportPrintHtml', () => {
     expect(html).not.toContain('<script>');
   });
 
+  it('escapes single quotes along with HTML markup characters', () => {
+    const table = {
+      columns: [{ key: 'buyerName', label: 'Buyer', kind: 'text' as const }],
+      rows: [{ buyerName: "O'Brien & Co" }],
+      totals: [],
+    };
+
+    const html = reportPrintHtml('We Owe', { ...ENVELOPE, table }, [{ caption: 'Obligations', table }]);
+
+    expect(html).toContain('<td>O&#39;Brien &amp; Co</td>');
+  });
+
   it('prints no heading for a table with no caption', () => {
     const html = reportPrintHtml('We Owe', { ...ENVELOPE, table: ENVELOPE.table }, [{ caption: '', table: ENVELOPE.table }]);
 

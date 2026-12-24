@@ -35,6 +35,7 @@ describe('lib/ids', () => {
   describe('stripPrefix', () => {
     it('removes prefix from ID', () => {
       expect(stripPrefix('PROFILE#abc-123')).toBe('abc-123');
+      expect(stripPrefix('ACCOUNT#avery')).toBe('avery');
     });
 
     it('returns ID unchanged if no hash present', () => {

@@ -23,9 +23,6 @@ const CARAMEL = 'PROD#caramel';
 const BUTTER = 'PROD#butter';
 const RETIRED = 'PROD#retired';
 
-const STALE_SENTENCE =
-  'That was refused because the event, a slot, or a signup has already moved. Reload this screen and try again with what it now shows.';
-
 const ALLOC_VARIABLES = {
   unitCampaignId: UC,
   productId: undefined,
@@ -192,8 +189,9 @@ describe('AllocationEditor', () => {
     expect(screen.getByTestId(`allocation-name-${RETIRED}`)).toHaveTextContent(RETIRED);
 
     expect(screen.getByTestId('allocation-event-version')).toHaveTextContent(
-      'Saved against event version 7. Physical stock does not move: this reserves stock for the event.',
+      'Physical stock does not move: this reserves stock for the event.',
     );
+    expect(screen.getByTestId('allocation-event-version').textContent).not.toMatch(/version/i);
   });
 
   it('ALLOC-01: a target of zero for a product the event holds is sent as a zero row', async () => {
@@ -263,6 +261,8 @@ describe('AllocationEditor', () => {
     await waitFor(() => expect(screen.getByTestId('overage-warnings')).toBeInTheDocument());
     expect(screen.getByText('Saved, with a warning')).toBeInTheDocument();
     expect(screen.getByTestId('overage-warnings').textContent).toMatch(/promise more than it holds for 2 products/);
+    expect(screen.getByTestId('overage-warnings').textContent).toContain('Your changes were saved as entered');
+    expect(screen.getByTestId('overage-warnings').textContent).not.toMatch(/clamped|write/i);
     expect(screen.getByTestId(`overage-sentence-${CARAMEL}`)).toHaveTextContent(
       'Only 4 Caramel Corn are in stock right now; 6 are assigned across this campaign’s events, an overage of 2.',
     );
@@ -498,7 +498,9 @@ describe('AllocationEditor', () => {
     await waitFor(() => expect(screen.getByTestId('save-allocations')).toBeEnabled());
     await user.click(screen.getByTestId('save-allocations'));
 
-    expect(await screen.findByText(STALE_SENTENCE)).toBeInTheDocument();
+    expect(
+      await screen.findByText('the concurrent-stock rule refuses six assigned against four in stock for the same window'),
+    ).toBeInTheDocument();
     expect(screen.getByTestId(`allocation-target-${CARAMEL}`)).toHaveValue('3');
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });

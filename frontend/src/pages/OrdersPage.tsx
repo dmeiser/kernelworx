@@ -13,6 +13,7 @@ import {
   TableCell,
   TableContainer,
   TableHead,
+  TablePagination,
   TableRow,
   IconButton,
   Chip,
@@ -32,11 +33,12 @@ import { CampaignSummaryTiles } from '../components/CampaignSummaryTiles';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { LIST_ORDERS_BY_CAMPAIGN, DELETE_ORDER, GET_PROFILE, UPDATE_ORDER } from '../lib/graphql';
+import { DELETE_ORDER, GET_PROFILE, UPDATE_ORDER } from '../lib/graphql';
+import { useCampaignOrders } from '../hooks/useCampaignOrders';
 import { ensureProfileId, ensureCampaignId, ensureOrderId, toUrlId } from '../lib/ids';
 import { formatCurrency, formatPhoneNumber } from '../lib/api-utils';
 import { formatDisplayDate } from '../lib/date-utils';
-import { getOrderStatusPresentation } from '../lib/orderStatus';
+import { getOrderFulfillmentStatus, getOrderStatusPresentation } from '../lib/orderStatus';
 import type { GqlSellerProfile, GqlOrder, GqlLineItem } from '../types';
 
 type ProfilePermissions = Pick<GqlSellerProfile, 'profileId' | 'isOwner' | 'permissions'>;
@@ -67,10 +69,10 @@ const checkWritePermission = (profile: ProfilePermissions | undefined): boolean 
 interface SummarySectionProps {
   summaryExpanded: boolean;
   onToggle: () => void;
-  campaignId: string;
+  orders: GqlOrder[];
 }
 
-const SummarySection: React.FC<SummarySectionProps> = ({ summaryExpanded, onToggle, campaignId }) => (
+const SummarySection: React.FC<SummarySectionProps> = ({ summaryExpanded, onToggle, orders }) => (
   <Box mb={3}>
     <Button
       onClick={onToggle}
@@ -82,7 +84,7 @@ const SummarySection: React.FC<SummarySectionProps> = ({ summaryExpanded, onTogg
     </Button>
     <Collapse in={summaryExpanded}>
       <Box mb={2}>
-        <CampaignSummaryTiles campaignId={campaignId} />
+        <CampaignSummaryTiles orders={orders} />
       </Box>
     </Collapse>
   </Box>
@@ -151,6 +153,46 @@ const StatusCell: React.FC<{ order: GqlOrder }> = ({ order }) => (
   </TableCell>
 );
 
+const ItemsCell: React.FC<{ lineItems: GqlLineItem[] }> = ({ lineItems }) => {
+  const fulfillment = getOrderFulfillmentStatus(lineItems);
+  return (
+    <TableCell>
+      <Stack spacing={0.5} alignItems="flex-start">
+        <Typography variant="body2">{getTotalItems(lineItems)}</Typography>
+        {fulfillment && (
+          <Chip
+            label={fulfillment.label}
+            size="small"
+            color={fulfillment.color}
+            sx={{ display: { xs: 'inline-flex', md: 'none' } }}
+            data-testid="order-fulfillment-chip-mobile"
+          />
+        )}
+      </Stack>
+    </TableCell>
+  );
+};
+
+const FulfillmentCell: React.FC<{ lineItems: GqlLineItem[] }> = ({ lineItems }) => {
+  const fulfillment = getOrderFulfillmentStatus(lineItems);
+  return (
+    <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
+      {fulfillment ? (
+        <Chip
+          label={fulfillment.label}
+          size="small"
+          color={fulfillment.color}
+          data-testid="order-fulfillment-chip"
+        />
+      ) : (
+        <Typography variant="body2" color="text.secondary">
+          —
+        </Typography>
+      )}
+    </TableCell>
+  );
+};
+
 const OrderRow: React.FC<OrderRowProps> = ({ order, hasWritePermission, onEdit, onDelete, onConfirmPayment }) => (
   <TableRow key={order.orderId} hover>
     <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>
@@ -166,9 +208,7 @@ const OrderRow: React.FC<OrderRowProps> = ({ order, hasWritePermission, onEdit, 
         {order.customerPhone ? formatPhoneNumber(order.customerPhone) : '—'}
       </Typography>
     </TableCell>
-    <TableCell>
-      <Typography variant="body2">{getTotalItems(order.lineItems)}</Typography>
-    </TableCell>
+    <ItemsCell lineItems={order.lineItems} />
     <TableCell>
       <Chip
         label={order.paymentMethod.replace('_', ' ')}
@@ -177,6 +217,7 @@ const OrderRow: React.FC<OrderRowProps> = ({ order, hasWritePermission, onEdit, 
       />
     </TableCell>
     <StatusCell order={order} />
+    <FulfillmentCell lineItems={order.lineItems} />
     <TableCell align="right">
       <Typography variant="body2" fontWeight="medium">
         {formatCurrency(order.totalAmount)}
@@ -216,50 +257,79 @@ interface OrdersTableProps {
   onConfirmPayment: (order: GqlOrder) => void;
 }
 
+const DEFAULT_ORDERS_PER_PAGE = 50;
+const ORDERS_PAGE_SIZE_OPTIONS = [25, 50, 100];
+
 const OrdersTable: React.FC<OrdersTableProps> = ({
   orders,
   hasWritePermission,
   onEdit,
   onDelete,
   onConfirmPayment,
-}) => (
-  <TableContainer component={Paper}>
-    <Table
-      size="small"
-      sx={{
-        '& .MuiTableCell-root': {
-          px: { xs: 1, sm: 2 },
-          py: { xs: 0.75, sm: 1.5 },
-        },
-      }}
-    >
-      <TableHead>
-        <TableRow>
-          <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Date</TableCell>
-          <TableCell>Customer</TableCell>
-          <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Phone</TableCell>
-          <TableCell>Items</TableCell>
-          <TableCell>Payment</TableCell>
-          <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Status</TableCell>
-          <TableCell align="right">Total</TableCell>
-          {hasWritePermission && <TableCell align="right">Actions</TableCell>}
-        </TableRow>
-      </TableHead>
-      <TableBody>
-        {orders.map((order) => (
-          <OrderRow
-            key={order.orderId}
-            order={order}
-            hasWritePermission={hasWritePermission}
-            onEdit={onEdit}
-            onDelete={onDelete}
-            onConfirmPayment={onConfirmPayment}
-          />
-        ))}
-      </TableBody>
-    </Table>
-  </TableContainer>
-);
+}) => {
+  const [page, setPage] = React.useState(0);
+  const [rowsPerPage, setRowsPerPage] = React.useState(DEFAULT_ORDERS_PER_PAGE);
+
+  const maxPage = Math.max(0, Math.ceil(orders.length / rowsPerPage) - 1);
+  const currentPage = Math.min(page, maxPage);
+  const visibleOrders = orders.slice(currentPage * rowsPerPage, (currentPage + 1) * rowsPerPage);
+
+  return (
+    <Paper>
+      <TableContainer>
+        <Table
+          size="small"
+          sx={{
+            '& .MuiTableCell-root': {
+              px: { xs: 1, sm: 2 },
+              py: { xs: 0.75, sm: 1.5 },
+            },
+          }}
+        >
+          <TableHead>
+            <TableRow>
+              <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Date</TableCell>
+              <TableCell>Customer</TableCell>
+              <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Phone</TableCell>
+              <TableCell>Items</TableCell>
+              <TableCell>Payment</TableCell>
+              <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Status</TableCell>
+              <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Fulfillment</TableCell>
+              <TableCell align="right">Total</TableCell>
+              {hasWritePermission && <TableCell align="right">Actions</TableCell>}
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {visibleOrders.map((order) => (
+              <OrderRow
+                key={order.orderId}
+                order={order}
+                hasWritePermission={hasWritePermission}
+                onEdit={onEdit}
+                onDelete={onDelete}
+                onConfirmPayment={onConfirmPayment}
+              />
+            ))}
+          </TableBody>
+        </Table>
+      </TableContainer>
+      {orders.length > ORDERS_PAGE_SIZE_OPTIONS[0] && (
+        <TablePagination
+          component="div"
+          count={orders.length}
+          page={currentPage}
+          rowsPerPage={rowsPerPage}
+          rowsPerPageOptions={ORDERS_PAGE_SIZE_OPTIONS}
+          onPageChange={(_event, nextPage) => setPage(nextPage)}
+          onRowsPerPageChange={(event) => {
+            setRowsPerPage(Number(event.target.value));
+            setPage(0);
+          }}
+        />
+      )}
+    </Paper>
+  );
+};
 
 const decodeParam = (param: string | undefined): string => {
   return param ? decodeURIComponent(param) : '';
@@ -280,29 +350,26 @@ const useOrdersData = ({ profileId, campaignId }: UseOrdersDataParams) => {
   });
 
   const {
-    data: ordersData,
+    orders,
     loading: ordersLoading,
     error: ordersError,
     refetch: refetchOrders,
-  } = useQuery<{ listOrdersByCampaign: { orders: GqlOrder[] } }>(LIST_ORDERS_BY_CAMPAIGN, {
-    variables: { campaignId: dbCampaignId },
-    skip: !dbCampaignId,
-  });
+  } = useCampaignOrders(dbCampaignId, dbProfileId);
 
   const [deleteOrder] = useMutation(DELETE_ORDER, {
     onCompleted: () => {
-      void refetchOrders();
+      refetchOrders();
     },
   });
 
   const [updateOrder] = useMutation(UPDATE_ORDER, {
     onCompleted: () => {
-      void refetchOrders();
+      refetchOrders();
     },
   });
 
   return {
-    orders: ordersData?.listOrdersByCampaign.orders ?? [],
+    orders,
     profile: profileData?.getProfile,
     loading: ordersLoading,
     error: ordersError,
@@ -316,7 +383,6 @@ interface OrdersContentProps {
   hasWritePermission: boolean;
   summaryExpanded: boolean;
   onToggleSummary: () => void;
-  campaignId: string;
   onCreateOrder: () => void;
   onEditOrder: (orderId: string) => void;
   onDeleteOrder: (orderId: string) => void;
@@ -328,14 +394,13 @@ const OrdersContent: React.FC<OrdersContentProps> = ({
   hasWritePermission,
   summaryExpanded,
   onToggleSummary,
-  campaignId,
   onCreateOrder,
   onEditOrder,
   onDeleteOrder,
   onConfirmPayment,
 }) => (
   <Box>
-    <SummarySection summaryExpanded={summaryExpanded} onToggle={onToggleSummary} campaignId={campaignId} />
+    <SummarySection summaryExpanded={summaryExpanded} onToggle={onToggleSummary} orders={orders} />
     <OrdersHeader hasWritePermission={hasWritePermission} onCreateOrder={onCreateOrder} />
     {orders.length > 0 ? (
       <OrdersTable
@@ -422,7 +487,6 @@ export const OrdersPage: React.FC = () => {
         hasWritePermission={hasWritePermission}
         summaryExpanded={summaryExpanded}
         onToggleSummary={handleToggleSummary}
-        campaignId={campaignId}
         onCreateOrder={handleCreateOrder}
         onEditOrder={handleEditOrder}
         onDeleteOrder={(orderId) => {

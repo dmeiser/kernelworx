@@ -750,7 +750,7 @@ describe('the shipped reads behind the loader', () => {
       opts(),
     );
     expect(campaigns.asked.map((read) => read.name)).toEqual(['ListCampaignsByProfile']);
-    expect(campaigns.asked[0].variables).toMatchObject({ profileId: 'PROFILE#ada', limit: 50 });
+    expect(campaigns.asked[0].variables).toMatchObject({ profileId: 'PROFILE#ada', limit: 100 });
     expect(orders.asked.map((read) => read.name)).toEqual(['ListOrdersByCampaign']);
     expect(orders.asked[0].variables).toMatchObject({ campaignId: 'CAMPAIGN#ada-fall' });
   });

@@ -1,9 +1,4 @@
-# KernelWorx GraphQL Schema
-# Based on Planning Documents/graphql_schema_v1.md
 
-# ============================================================================
-# Scalars
-# ============================================================================
 
 """A timestamp with timezone in ISO-8601 format (for example 2025-01-15T12:30:00Z). Used for created/updated times and order/campaign event dates."""
 scalar AWSDateTime
@@ -17,10 +12,6 @@ scalar AWSPhone
 scalar AWSURL
 """An arbitrary JSON value (object, array, or scalar). Used for the Account preferences blob and S3 upload form fields."""
 scalar AWSJSON
-
-# ============================================================================
-# Enums
-# ============================================================================
 
 """The level of access a seller profile is granted to another account through a share. WRITE implies READ: a WRITE holder can view and modify, a READ holder can only view."""
 enum PermissionType {
@@ -45,10 +36,6 @@ enum CampaignState {
   """Public orders are disabled or the campaign is inactive."""
   INACTIVE
 }
-
-# ============================================================================
-# Core Types
-# ============================================================================
 
 """A named payment method a seller can assign to orders.
 
@@ -306,7 +293,7 @@ type Order {
   totalAmount: Float!
   """Free-text notes about the order."""
   notes: String
-  """The order's payment-verification state. Absent on pre-feature rows; the public path always writes NEW."""
+  """The order's payment-verification state. Absent when payment verification was never recorded; the public path always writes NEW."""
   status: OrderStatus
   """The account ID of the user who confirmed the order (for CONFIRMED orders)."""
   confirmedBy: ID
@@ -316,13 +303,13 @@ type Order {
   createdAt: AWSDateTime!
   """When the order was last updated."""
   updatedAt: AWSDateTime!
-  """The Unit the campaign was joined to when this order was created; null for an independent campaign. Captured immutably at order creation (API-FIX-05)."""
+  """The Unit the campaign was joined to when this order was created; null for an independent campaign. Captured immutably at order creation."""
   unitId: ID
-  """The Unit Campaign the campaign was joined to when this order was created; null for an independent campaign. Captured immutably at order creation (API-FIX-05)."""
+  """The Unit Campaign the campaign was joined to when this order was created; null for an independent campaign. Captured immutably at order creation."""
   unitCampaignId: ID
-  """Serialization version for fulfillment and reversal of this order's lines (§5.19). Every fulfillment and every reversal increments it, including an external-Council change that touches no inventory version. Rows written before Wave 3 carry no value, which reads as 0."""
+  """Serialization version for fulfillment and reversal of this order's lines. Every fulfillment and every reversal increments it, including an external-Council change that touches no inventory version. Null when no fulfillment version was recorded."""
   fulfillmentVersion: Int
-  """The fulfillment and reversal history of this order's lines, in the participant-safe projection: no actor account, no inventory movement id, no other administrative audit (§10.2). Paginated so a participant can reach her own whole history herself - no admin-only surface is needed to see what was omitted. A Unit Admin reads the full audit through `orderFulfillments`."""
+  """The fulfillment and reversal history of this order's lines, in the participant-safe projection: no actor account, no inventory movement id, no other administrative audit. Paginated so a participant can reach her own whole history herself - no admin-only surface is needed to see what was omitted. A Unit Admin reads the full audit through `orderFulfillments`."""
   fulfillments(
     """Pagination parameters. The newest records are on the first page."""
     page: PageInput
@@ -357,13 +344,13 @@ type LineItem {
   pricePerUnit: Float!
   """quantity times pricePerUnit."""
   subtotal: Float!
-  """Stable identity of this line inside its Order. Wave 3 mints it when the Order is written and never rewrites it, so a fulfillment can name the line it belongs to even after a later edit re-orders the list (§5.19). Rows written before Wave 3 carry none."""
+  """Stable identity of this line inside its Order. Assigned when the Order is written and never rewritten, so a fulfillment can name the line it belongs to even after a later edit re-orders the list. Absent when the line has no recorded stable identity."""
   lineItemId: ID
-  """How much of this line has been fulfilled, from Kernel stock, Scout custody, or an external Council. It never exceeds quantity; rows written before Wave 3 carry no value, which reads as 0."""
+  """How much of this line has been fulfilled, from Kernel stock, Scout custody, or an external Council. It never exceeds quantity; null when no fulfillment quantity was recorded."""
   fulfilledQuantity: Int
 }
 
-"""Where the stock consumed by an Order line fulfillment came from (§5.19)."""
+"""Where the stock consumed by an Order line fulfillment came from."""
 enum OrderFulfillmentSource {
   """Physical stock held by the Unit Campaign (the Kernel)."""
   KERNEL_STOCK
@@ -373,15 +360,15 @@ enum OrderFulfillmentSource {
   EXTERNAL_COUNCIL
 }
 
-"""How a new individual Order draws on Scout custody at creation (§10.1). Absent means NONE, which is every order written before Wave 3."""
+"""How a new individual Order draws on Scout custody at creation. Absent means NONE."""
 enum OrderFulfillmentMode {
   """An ordinary order: no custody is consumed and no fulfillment record is written."""
   NONE
-  """A door-to-door sale: consume min(orderedQty, availableWithScoutQty) per line out of the Scout's custody, never blocking for insufficient custody and never decrementing Kernel stock (§10.2)."""
+  """A door-to-door sale: consume min(orderedQty, availableWithScoutQty) per line out of the Scout's custody, never blocking for insufficient custody and never decrementing Kernel stock."""
   CONSUME_SCOUT_CUSTODY
 }
 
-"""Direction of an OrderFulfillment record: a fulfillment or its reversal (§5.19). Quantity is always positive; this field carries the direction."""
+"""Direction of an OrderFulfillment record: a fulfillment or its reversal. Quantity is always positive; this field carries the direction."""
 enum OrderFulfillmentRecordType {
   """Positive fulfillment of an Order line."""
   FULFILL
@@ -389,7 +376,7 @@ enum OrderFulfillmentRecordType {
   REVERSAL
 }
 
-"""One append-only fulfillment or reversal record for an Order's lines (§5.19). This is the full administrative audit - actor account and inventory movement id included - reachable only through the Unit-Admin `orderFulfillments` query, never through `Order.fulfillments` (§10.2)."""
+"""One append-only fulfillment or reversal record for an Order's lines. This is the full administrative audit - actor account and inventory movement id included - reachable only through the Unit-Admin `orderFulfillments` query, never through `Order.fulfillments`."""
 type OrderFulfillment {
   """Unique fulfillment/reversal identity."""
   fulfillmentId: ID!
@@ -403,7 +390,7 @@ type OrderFulfillment {
   unitId: ID
   """Originating Unit Campaign scope copied immutably from the Order; null for an independent campaign."""
   unitCampaignId: ID
-  """The fulfilled line inside the Order (§5.19)."""
+  """The fulfilled line inside the Order."""
   lineItemId: ID!
   """The product of the fulfilled line."""
   productId: ID!
@@ -423,7 +410,7 @@ type OrderFulfillment {
   createdAt: AWSDateTime!
 }
 
-"""The participant-safe projection of an OrderFulfillment (§10.2): the custody/quantity history of the caller's own Order lines, with no actor account, no inventory movement id, and no other administrative audit. The full audit is served only by the Unit-Admin `orderFulfillments` query."""
+"""The participant-safe projection of an OrderFulfillment: the custody/quantity history of the caller's own Order lines, with no actor account, no inventory movement id, and no other administrative audit. The full audit is served only by the Unit-Admin `orderFulfillments` query."""
 type ParticipantOrderFulfillment {
   """Unique fulfillment/reversal identity."""
   fulfillmentId: ID!
@@ -443,7 +430,7 @@ type ParticipantOrderFulfillment {
   createdAt: AWSDateTime!
 }
 
-"""A page of one Order's participant-safe fulfillment history (§10.2). Newest records first, each page oldest-first within itself; `pageInfo.endCursor` is null once the history is exhausted, so a participant pages through the whole of it without any administrative surface."""
+"""A page of one Order's participant-safe fulfillment history. Newest records first, each page oldest-first within itself; `pageInfo.endCursor` is null once the history is exhausted, so a participant pages through the whole of it without any administrative surface."""
 type ParticipantOrderFulfillmentConnection {
   """The records on this page, oldest first within the page."""
   items: [ParticipantOrderFulfillment!]!
@@ -529,28 +516,16 @@ type ProfileInvite {
   createdByAccountId: ID!
 }
 
-# ============================================================================
-# Public Order Placement Types
-# ============================================================================
-
-# Multi-auth rule: every object type reachable from an @aws_api_key root field
-# must itself carry @aws_api_key at type level; types with no directive are
-# reachable only through the API's default (Cognito) auth mode. Catalog and
-# Product carry type-level @aws_cognito_user_pools and can never be returned to
-# an API-key caller, so the offer exposes PublicProduct (field names verbatim).
-# Enums and input types need no directive. Slice 1 exposes the offer only: the
-# receipt types and their root fields arrive with the order write and receipt
-# slices, and a root field with no resolver would fail every query against it.
-
 """Owner-facing settings for one campaign's public order surface. Owner-only on read and write."""
 type PublicOrderSettings {
   enabled: Boolean!
   campaignId: ID!
   campaignName: String!
-  campaignState: CampaignState!      # "OK" | "INACTIVE"
+  campaignState: CampaignState!
   allowedPaymentMethods: [String!]!
-  shareToken: String                  # Exposed only to the profile owner
-  publicOrderCount: Int               # Lifetime count (includes deleted orders)
+  shareToken: String
+  """Lifetime count of public orders placed on this campaign, including orders that were later deleted; counts against the campaign's public order cap."""
+  publicOrderCount: Int
   acknowledgedAt: AWSDateTime
   ackVersion: Int
 }
@@ -621,7 +596,7 @@ type PublicLineItem @aws_api_key {
 type PublicOrderReceipt @aws_api_key {
   """The order's full ID (ORDER#...#... form), for display and support."""
   orderId: ID!
-  """The buyer's receipt link as a site-relative path (/r/<campaignId>/<orderSuffix>/<receiptToken>): a resolver has no site origin, so the success screen resolves it against its own origin. The emailed copy is composed absolutely in the email slice."""
+  """The buyer's receipt link as a site-relative path (/r/<campaignId>/<orderSuffix>/<receiptToken>): a resolver has no site origin, so the success screen resolves it against its own origin. The emailed copy is composed with an absolute origin."""
   receiptUrl: String
   """The order's total amount."""
   totalAmount: Float!
@@ -652,10 +627,6 @@ type PublicOrderReceiptLookup @aws_api_key {
   """The buyer's last name as submitted."""
   buyerLastName: String!
 }
-
-# ============================================================================
-# Input Types
-# ============================================================================
 
 """Input for createSellerProfile."""
 input CreateSellerProfileInput {
@@ -701,6 +672,10 @@ input CreateCampaignInput {
   shareWithCreator: Boolean
   """Optional key that makes creation replay-safe: retries and concurrent submissions for the same profile and key resolve to the original campaign instead of creating a duplicate."""
   idempotencyKey: String
+  """With unitCampaignJoinId: join code of the Unit Campaign whose catalog the new Scout Campaign will sell; authorizes attaching that catalog."""
+  unitCampaignJoinCode: String
+  """With unitCampaignJoinCode: the Unit Campaign's unitCampaignId from unitCampaignJoinContext, checked against its joinCode and catalogId."""
+  unitCampaignJoinId: ID
 }
 
 """Input for updateCampaign. Only the provided fields are changed. An explicit null is rejected with INVALID_INPUT for campaignName, campaignYear, isActive, and catalogId, which the Campaign type declares non-null."""
@@ -773,9 +748,9 @@ input CreateOrderInput {
   lineItems: [LineItemInput!]!
   """Free-text notes about the order."""
   notes: String
-  """How this order draws on Scout custody. Absent means NONE: an ordinary order that consumes no custody and writes no fulfillment record. CONSUME_SCOUT_CUSTODY is a door-to-door sale, and insufficient custody never blocks it (§10.1)."""
+  """How this order draws on Scout custody. Absent means NONE: an ordinary order that consumes no custody and writes no fulfillment record. CONSUME_SCOUT_CUSTODY is a door-to-door sale, and insufficient custody never blocks it."""
   fulfillmentMode: OrderFulfillmentMode
-  """1-128 character key that makes a retried request one request. Required when fulfillmentMode is CONSUME_SCOUT_CUSTODY, because that is the only mode that moves stock; a NONE order accepts the field and records nothing for it, because it has no stock effect to replay (§10.1)."""
+  """1-128 character key that makes a retried request one request. Required when fulfillmentMode is CONSUME_SCOUT_CUSTODY, because that is the only mode that moves stock; a NONE order accepts the field and records nothing for it, because it has no stock effect to replay."""
   idempotencyKey: String
 }
 
@@ -807,7 +782,7 @@ input LineItemInput {
   productId: ID!
   """The quantity to order (at least 1)."""
   quantity: Int!
-  """On an update, the `lineItemId` of the stored line this row stands for, so the edit changes that line without re-minting its identity (§5.19). A value that names no stored line is refused. Omitted, the row is matched by product - only sound when at most one line carries that product on both sides; otherwise the row must name its `lineItemId`. A line whose `fulfilledQuantity` is greater than zero may not be omitted, may not change product, and may not be reduced below what it has already fulfilled. Lines with no fulfillment history follow the previous rules unchanged."""
+  """On an update, the `lineItemId` of the stored line this row stands for, so the edit changes that line without re-minting its identity. A value that names no stored line is refused. Omitted, the row is matched by product - only sound when at most one line carries that product on both sides; otherwise the row must name its `lineItemId`. A line whose `fulfilledQuantity` is greater than zero may not be omitted, may not change product, and may not be reduced below what it has already fulfilled. Lines with no fulfillment history follow the previous rules unchanged."""
   lineItemId: ID
 }
 
@@ -935,36 +910,29 @@ input UpdateCampaignPublicOrderSettingsInput {
 
 """Input for publicCreateOrder, submitted anonymously from the public order page. Input types carry no auth directive: AppSync field-level authorization does not govern inputs."""
 input PublicCreateOrderInput {
-  campaignId: ID!                    # Bare ID; identifies the campaign
-  token: String!                     # Campaign's rotatable public share token
-  acknowledgementsAccepted: Boolean! # Must be true
-  firstName: String!                 # Max length 100
-  lastName: String!                  # Max length 100
-  phone: String                      # US 10-digit format
-  address: AddressInput              # All 4 fields if provided
-  email: AWSEmail                    # Valid format
-  paymentMethod: String!             # Must be on campaign's public allowlist
-  lineItems: [LineItemInput!]!       # 1..20 items, qty 1..999
-  notes: String                      # Max length 500
+  """The campaign's ID in bare (unprefixed) form."""
+  campaignId: ID!
+  """The campaign's rotatable public share token."""
+  token: String!
+  """Must be true; the order is refused otherwise."""
+  acknowledgementsAccepted: Boolean!
+  """The buyer's first name (up to 100 characters)."""
+  firstName: String!
+  """The buyer's last name (up to 100 characters)."""
+  lastName: String!
+  """The buyer's phone number (US 10-digit format). Either phone or address is required."""
+  phone: String
+  """The buyer's address; all four fields are required when provided. Either phone or address is required."""
+  address: AddressInput
+  """The buyer's email address."""
+  email: AWSEmail
+  """The payment method name; must be on the campaign's public allowlist."""
+  paymentMethod: String!
+  """The line items to order (1-20 items, each with quantity 1-999)."""
+  lineItems: [LineItemInput!]!
+  """Free-text notes about the order (up to 500 characters)."""
+  notes: String
 }
-
-# ============================================================================
-# Show & Sell and inventory — Stage 1: Units and Unit Campaigns
-#
-# Foundation SDL for the Show & Sell and inventory program. These types and
-# root fields define the binding surface for the Unit and Unit Campaign domain.
-# Every field here is Cognito-only: the API's Cognito user-pool auth mode
-# defaults to ALLOW and the API-key mode defaults to DENY, so a field with no
-# @aws_ directive is reachable only by an authenticated Cognito caller and never
-# by the public orders API key. No Show & Sell field carries @aws_api_key.
-# Authorization (Unit Admin / Profile access) is enforced in the resolvers, the
-# same resolver-only posture the rest of the schema relies on.
-#
-# Pagination, idempotency, and versioning use the shared contracts in section 3
-# of the Show & Sell GraphQL API spec: every new mutation embeds IdempotencyInput,
-# version-changing operations embed VersionedInput, and every list resolver takes
-# a PageInput and returns a connection of `items` plus `pageInfo`.
-# ============================================================================
 
 """Pagination parameters for a list resolver: a limit (default 50, max 100) and an opaque cursor."""
 input PageInput {
@@ -1258,9 +1226,7 @@ type UnitCampaignConnection {
   pageInfo: PageInfo!
 }
 
-# participant-safe: the 1.7.5 guard suite derives its participant-type set from
-# this marker; any type a bare join code or READ grant can see must carry it
-# and is then rejected if it exposes an administrative field.
+# participant-safe
 """The member-safe preview of a Unit Campaign, exposed to any authenticated account via the join code. Carries no join code, IDs, catalog ID, or settings."""
 type UnitCampaignJoinPreview {
   """The parent unit's display name."""
@@ -1277,6 +1243,8 @@ type UnitCampaignJoinPreview {
 
 """The exact catalog and authoritative Unit defaults for creating a Scout Campaign to join a Unit Campaign. Returned only to a caller holding Owner or WRITE on the target Scout profile; never exposed on the bare-code preview."""
 type UnitCampaignJoinContext {
+  """The ID of the Unit Campaign this join context belongs to, for createCampaign join authorization."""
+  unitCampaignId: ID!
   """The exact catalog ID the Unit Campaign sells from, which the Scout Campaign must match."""
   catalogId: ID!
   """The Scout unit type from the Unit record."""
@@ -1309,21 +1277,11 @@ type UnitCampaignMembership {
   campaignId: ID!
   """The Scout's profile identity."""
   profileId: ID!
-  """
-  The Scout's display name, read from the profile row at read time. A roster is acted on by
-  a person, so an id alone cannot tell two Scouts apart; the empty string means the profile
-  row cannot be read, which is when the caller shows the id it already has.
-  """
+  """The Scout's display name, read from the profile row at read time. A roster is acted on by a person, so an id alone cannot tell two Scouts apart; the empty string means the profile row cannot be read, which is when the caller shows the id it already has."""
   scoutName: String!
   """The joined Scout Campaign's display name, read at read time; empty when its row cannot be read."""
   campaignName: String!
-  """
-  The catalog the joined Scout Campaign sells from, or null when its row cannot be read. An
-  individual Order is priced in this catalog while this Unit Campaign's stock is keyed to
-  this campaign's own catalog, and product identity is catalog-scoped (`UNIT-06`, `CYCLE-01`),
-  so a door-to-door sale that consumes this campaign's stock is only possible when the two
-  catalogs are the same one.
-  """
+  """The catalog the joined Scout Campaign sells from, or null when its row cannot be read. An individual Order is priced in this catalog while this Unit Campaign's stock is keyed to this campaign's own catalog, and product identity is catalog-scoped, so a door-to-door sale that consumes this campaign's stock is only possible when the two catalogs are the same one."""
   scoutCampaignCatalogId: ID
   """ACTIVE allows new signups; REMOVED blocks them."""
   status: MembershipStatus!
@@ -1337,13 +1295,7 @@ type UnitCampaignMembership {
   removedAt: AWSDateTime
   """Optimistic-concurrency version for membership mutations and rejoin."""
   version: Int!
-  """
-  The Scout Campaign's membership-guard version that `removeUnitCampaignMembership`
-  must match. Returned here because removal moves two rows and both versions come
-  from the caller: a roster row the admin can act on answers its guard version, so
-  the client is never asked to supply a number no query gave it. Null on a REMOVED
-  row — its slot is already free and no removal starts from that row.
-  """
+  """The Scout Campaign's membership-guard version that `removeUnitCampaignMembership` must match. Returned here because removal moves two rows and both versions come from the caller: a roster row the admin can act on answers its guard version, so the client is never asked to supply a number no query gave it. Null on a REMOVED row — its slot is already free and no removal starts from that row."""
   guardVersion: Int
 }
 
@@ -1507,23 +1459,7 @@ input RemoveUnitCampaignMembershipInput {
   idempotency: IdempotencyInput!
 }
 
-# ============================================================================
-# Show & Sell and inventory — Stage 2: inventory balances, receipt, adjustment
-#
-# The §5.7 balance and §5.8 audit trail for one Unit Campaign's products. The
-# balance is one row per (unitCampaignId, productId); every change to it appends an
-# InventoryMovement that says which quantity moved, who moved it, and why. The
-# assigned/unassigned/overage/With-Scout numbers are never stored: a position is
-# computed server-side from the open event allocations and the custody rows, so a
-# page cannot display a counter some earlier write forgot to maintain (§7).
-#
-# Same posture as Stage 1: every field is Cognito-only (the API's Cognito mode
-# defaults to ALLOW and the API-key mode defaults to DENY, so a field with no
-# @aws_ directive is unreachable by the public orders key) and Unit Admin
-# authorization lives in the resolver.
-# ============================================================================
-
-"""How one product's stock or custody moved. Closed set (spec §5.8); a movement row is append-only and corrections are new linked movements."""
+"""How one product's stock or custody moved. Closed set; a movement row is append-only and corrections are new linked movements."""
 enum InventoryMovementType {
   """Stock received into the campaign's central Kernel balance."""
   RECEIPT
@@ -1563,7 +1499,7 @@ enum InventoryMovementType {
   REVERSAL
 }
 
-"""One product's stock position: the §5.7 balance row plus the §7 quantities derived from the open event allocations and custody rows. A product with no balance row yet answers as zeros at version 0."""
+"""One product's stock position: the stored balance plus the quantities derived from open event allocations and custody. A product with no balance row yet answers as zeros at version 0."""
 type InventoryPosition {
   """The Unit Campaign the balance belongs to."""
   unitCampaignId: ID!
@@ -1603,7 +1539,7 @@ type InventoryPositionConnection {
   pageInfo: PageInfo!
 }
 
-"""Append-only audit record of one inventory change (spec §5.8). Never edited: a correction is a new movement linked to the original."""
+"""Append-only audit record of one inventory change. Never edited: a correction is a new movement linked to the original."""
 type InventoryMovement {
   """The movement's own ID."""
   movementId: ID!
@@ -1711,11 +1647,7 @@ input AdjustCouncilOnOrderInput {
   idempotency: IdempotencyInput!
 }
 
-# ============================================================================
-# Show & Sell — Scout custody (delivery checklist §2.3, data model §5.9)
-# ============================================================================
-
-"""One Scout's custody of one product in one Unit Campaign: unsold unit-owned stock issued for individual sales. Stock with a Scout is not sellable Kernel stock until it is returned or consumed by a sale; it still counts in total unit-owned stock (spec CUST-01)."""
+"""One Scout's custody of one product in one Unit Campaign: unsold unit-owned stock issued for individual sales. Stock with a Scout is not sellable Kernel stock until it is returned or consumed by a sale; it still counts in total unit-owned stock."""
 type ScoutCustodyBalance {
   """The Unit Campaign the custody belongs to."""
   unitCampaignId: ID!
@@ -1813,17 +1745,11 @@ type ReturnStockFromScoutPayload {
   custodyBalances: [ScoutCustodyBalance!]!
 }
 
-# === Show & Sell — individual Order fulfillment (delivery checklist §2.4, data model §5.19) ===
-# Authorization lives in the resolver: Unit Admin for the Order's IMMUTABLE
-# originating Unit, read off the Order row itself, never off a Unit id the caller
-# supplies (AUTH-U). The Order's `fulfillmentVersion` is the serialization point
-# for fulfill, reverse, and a line edit against one Order.
-
 """Input for fulfillIndividualOrderLine. Fills part or all of one individual Order line from a Kernel-chosen source."""
 input FulfillIndividualOrderLineInput {
   """The Order whose line is fulfilled. Its own immutable Unit scope decides whose admin may act."""
   orderId: ID!
-  """The stable line identity (§5.19). A pre-Wave-3 line carries no identity, so nothing can name it."""
+  """The stable line identity. A line without a recorded stable identity cannot be named by id."""
   lineItemId: ID!
   """Units fulfilled on this line; cannot exceed the line's still-unfulfilled quantity."""
   quantity: Int!
@@ -1849,7 +1775,7 @@ input ReverseIndividualOrderFulfillmentInput {
 
 """What one fulfillment produced. `inventoryPosition` is absent exactly when the source moved no Kernel stock."""
 type FulfillIndividualOrderLinePayload {
-  """The Order after the fulfillment as the allowlisted `UnitOrder` projection (§10.3), with the line's fulfilledQuantity and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields."""
+  """The Order after the fulfillment as the allowlisted `UnitOrder` projection, with the line's fulfilledQuantity and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields."""
   order: UnitOrder!
   """The append-only FULFILL record this request wrote."""
   fulfillment: OrderFulfillment!
@@ -1859,7 +1785,7 @@ type FulfillIndividualOrderLinePayload {
 
 """What one reversal produced. `inventoryPosition` is absent exactly when the reversed source moved no Kernel stock."""
 type ReverseIndividualOrderFulfillmentPayload {
-  """The Order after the reversal as the allowlisted `UnitOrder` projection (§10.3), with the line's fulfilledQuantity back down and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields."""
+  """The Order after the reversal as the allowlisted `UnitOrder` projection, with the line's fulfilledQuantity back down and fulfillmentVersion moved. Carries no customer contact, payment, total, status, or note fields."""
   order: UnitOrder!
   """The append-only REVERSAL record this request wrote, linked to the fulfillment it undoes."""
   reversal: OrderFulfillment!
@@ -1875,7 +1801,7 @@ type OrderFulfillmentConnection {
   pageInfo: PageInfo!
 }
 
-"""One individual Order in the projection a Unit Admin fulfills (§2.4, §5.19): the Order, the immutable Unit scope it was taken under, and each line's stable identity with its fulfilled quantity. Deliberately not the legacy `Order` shape - customer contact details are not part of administering stock, and this projection carries none of them."""
+"""One individual Order in the projection a Unit Admin fulfills: the Order, the immutable Unit scope it was taken under, and each line's stable identity with its fulfilled quantity. Deliberately not the legacy `Order` shape - customer contact details are not part of administering stock, and this projection carries none of them."""
 type UnitOrder {
   """The Order ID."""
   orderId: ID!
@@ -1883,7 +1809,7 @@ type UnitOrder {
   profileId: ID!
   """The Scout Campaign the Order was placed under."""
   campaignId: ID!
-  """The Unit that owns the stock: the origin captured at sale time (API-FIX-05)."""
+  """The Unit that owns the stock: the origin captured at sale time."""
   unitId: ID!
   """The Unit Campaign that is this Order's immutable origin."""
   unitCampaignId: ID!
@@ -1891,7 +1817,7 @@ type UnitOrder {
   customerName: String!
   """Business moment of the Order."""
   orderDate: AWSDateTime!
-  """Serialization version for fulfilling and reversing this Order's lines (§5.19). Rows written before Wave 3 carry no value, which reads as 0."""
+  """Serialization version for fulfilling and reversing this Order's lines. Defaults to 0 when unset."""
   fulfillmentVersion: Int
   """The Order's lines, each with the identity a fulfillment names."""
   lineItems: [UnitOrderLine!]!
@@ -1899,7 +1825,7 @@ type UnitOrder {
 
 """One line of a Unit-scope Order: what was ordered, the stable id a fulfillment names, and how much of it is already fulfilled."""
 type UnitOrderLine {
-  """The stable line identity (§5.19). A row written before stable line ids carries none, and such a line cannot be fulfilled by name."""
+  """The stable line identity. Absent when no stable line identity is recorded; such a line cannot be fulfilled by name."""
   lineItemId: ID
   """The product this line names."""
   productId: ID!
@@ -1907,7 +1833,7 @@ type UnitOrderLine {
   productName: String!
   """Units ordered on this line."""
   quantity: Int!
-  """Units already fulfilled on this line. A row written before Wave 3 carries none, and is answered as 0."""
+  """Units already fulfilled on this line. Defaults to 0 when unset."""
   fulfilledQuantity: Int!
 }
 
@@ -1919,35 +1845,7 @@ type UnitOrderConnection {
   pageInfo: PageInfo!
 }
 
-# ============================================================================
-# Show & Sell and inventory — Stage 3.1: events, their lifecycle, and the
-# participant-facing opportunity read (delivery checklist §3.1)
-#
-# One event is the aggregate everything else in a Show & Sell hangs from: the
-# event row's `version` is what allocation, slot, signup, sale and finalization
-# writes all condition on, which is why §3.1.4 keeps every event-aggregate write
-# under one owner. Times are immutable after creation (spec SSE-07): the workflow
-# for a wrong time is cancel-and-recreate, never reschedule, and there is no
-# `RESCHEDULED` state. `status` answers where the event stands on the calendar
-# AND what a workflow has done to it — `SCHEDULED`, `ACTIVE` and `ENDED` are read
-# from the immutable interval, because nothing in this design advances a clock by
-# writing a row, while `CANCELLED`, `FINALIZED` and `REOPENED` are the three
-# states a mutation actually records (data model §9.1).
-#
-# The two halves of the read are deliberately different types. A Unit Admin sees
-# `ShowAndSellAdmin` with allocations, slots, stock quantities, audit actors and
-# the finalization pointers. A Scout sees `ShowAndSellOpportunity` — event facts,
-# the slots and the room left in them, and their own signups — with no inventory,
-# sale, buyer, cash, finalization or actor field anywhere on it (API contract
-# SEC-04). The three participant types carry the `# participant-safe` marker so
-# the schema guard keeps checking them as the surface grows.
-#
-# Same posture as Stages 1 and 2: every field is Cognito-authenticated at the
-# schema boundary, no field is API-key or public, and Unit Admin / SellerProfile
-# authorization lives in the resolver.
-# ============================================================================
-
-"""Where a Show & Sell event stands: the three calendar states read from the immutable interval, and the three a workflow records (data model §9.1). There is no rescheduled state, and an ended event is not a finalized one (spec SSE-04)."""
+"""Where a Show & Sell event stands: the three calendar states read from the immutable interval, and the three a workflow records. There is no rescheduled state, and an ended event is not a finalized one."""
 enum ShowAndSellStatus {
   """Before its startAt; cancellable by a Unit Admin."""
   SCHEDULED
@@ -1963,7 +1861,7 @@ enum ShowAndSellStatus {
   REOPENED
 }
 
-"""One event's reservation of one product's stock (data model §5.11). OPEN counts as assigned against the campaign balance; CANCELLED is an event cancellation and RELEASED is finalization, and both are terminal."""
+"""One event's reservation of one product's stock. OPEN counts as assigned against the campaign balance; CANCELLED is an event cancellation and RELEASED is finalization, and both are terminal."""
 enum AllocationStatus {
   """Still holding a reservation."""
   OPEN
@@ -1973,7 +1871,7 @@ enum AllocationStatus {
   CANCELLED
 }
 
-"""A Scout's signup for one slot: ACTIVE holds a place and counts against capacity, CANCELLED is history that is never deleted (data model §9.3, spec SSE-05)."""
+"""A Scout's signup for one slot: ACTIVE holds a place and counts against capacity, CANCELLED is history that is never deleted."""
 enum SignupStatus {
   """Holding a place in the slot."""
   ACTIVE
@@ -2011,7 +1909,7 @@ type ShowAndSellAllocation {
   updatedAt: AWSDateTime
 }
 
-"""A page of raw allocation facts for one Unit Campaign (data query §6.2, DATA-Q-03). It carries rows and never a total: assigned, unassigned, and overage totals are the browser's arithmetic, over every page it fetched."""
+"""A page of raw allocation facts for one Unit Campaign. It carries rows and never a total: assigned, unassigned, and overage totals are the browser's arithmetic, over every page it fetched."""
 type EventInventoryAllocationConnection {
   """The allocation rows on this page, ordered by product then event."""
   items: [ShowAndSellAllocation!]!
@@ -2019,7 +1917,7 @@ type EventInventoryAllocationConnection {
   pageInfo: PageInfo!
 }
 
-"""One working slot of an event (data model §5.12): an arbitrary interval inside the event's immutable interval, a capacity, and the counter every signup write maintains transactionally."""
+"""One working slot of an event: an arbitrary interval inside the event's immutable interval, a capacity, and the counter every signup write maintains transactionally."""
 type ShowAndSellSlot {
   """The event this slot belongs to."""
   showAndSellId: ID!
@@ -2043,7 +1941,7 @@ type ShowAndSellSlot {
   updatedAt: AWSDateTime
 }
 
-"""One Scout's signup for one slot, with its audit trail (data model §5.13). The actor fields are why this type is administrative: a Scout sees `ParticipantSignup` instead."""
+"""One Scout's signup for one slot, with its audit trail. The actor fields are why this type is administrative: a Scout sees `ParticipantSignup` instead."""
 type ShowAndSellSignup {
   """The event signed up for."""
   showAndSellId: ID!
@@ -2101,6 +1999,10 @@ type ShowAndSellAdmin {
   allocations: [ShowAndSellAllocation!]!
   """This event's working slots, soonest first."""
   slots: [ShowAndSellSlot!]!
+  """Number of this event's stock allocations currently in the OPEN state."""
+  openAllocationCount: Int!
+  """Number of working slots on this event."""
+  slotCount: Int!
   """The approved credit version, or null while credit is pending or the event is reopened."""
   approvedFinalizationId: ID
   """The most recent finalization version, for history."""
@@ -2131,8 +2033,8 @@ type ShowAndSellAdminConnection {
   pageInfo: PageInfo!
 }
 
-# participant-safe: what a Scout is offered, and nothing about the Unit's bookkeeping
-"""One event as a Scout sees it: where and when it runs, whether We Owe is offered, how the pool splits, the slots with room left, and this Scout's own signups. It carries no inventory, sale, buyer, cash, finalization, actor, or tenancy field (API contract SEC-04), and it hands the browser no stock number to do arithmetic against."""
+# participant-safe
+"""One event as a Scout sees it: where and when it runs, whether We Owe is offered, how the pool splits, the slots with room left, and this Scout's own signups. It carries no inventory, sale, buyer, cash, finalization, actor, or tenancy field, and it hands the browser no stock number to do arithmetic against."""
 type ShowAndSellOpportunity {
   """The event on offer."""
   showAndSellId: ID!
@@ -2160,8 +2062,8 @@ type ShowAndSellOpportunity {
   mySignups: [ParticipantSignup!]!
 }
 
-# participant-safe: a slot as an offer, not as a capacity record
-"""One slot a Scout can choose: when it runs, what it is called, how many places it has, and how many are left. `openCapacity` is computed server-side so the browser cannot do its own arithmetic against a capacity it hopes for (SEC-05)."""
+# participant-safe
+"""One slot a Scout can choose: when it runs, what it is called, how many places it has, and how many are left. `openCapacity` is computed server-side so the browser cannot do its own arithmetic against a capacity it hopes for."""
 type ShowAndSellOpportunitySlot {
   """The slot's stable ID."""
   slotId: ID!
@@ -2243,7 +2145,7 @@ input UpdateShowAndSellRoundingDraftInput {
   idempotency: IdempotencyInput!
 }
 
-"""One product's confirmed physical return at first finalization (FIN-02..04). Every OPEN allocation of the event must be answered; a variance needs a reason because it is a stock-only adjustment."""
+"""One product's confirmed physical return at first finalization. Every OPEN allocation of the event must be answered; a variance needs a reason because it is a stock-only adjustment."""
 input ProductReturnInput {
   """The allocated product being counted."""
   productId: ID!
@@ -2253,7 +2155,7 @@ input ProductReturnInput {
   reason: String
 }
 
-"""The Kernel's counted cash and the explanations behind it (CASH-01..04)."""
+"""The Kernel's counted cash and the explanations behind it."""
 input FinalizationCashInput {
   """Signed adjustment to calculated expected cash."""
   manualAdjustmentCents: Int
@@ -2315,7 +2217,7 @@ type CancelShowAndSellPayload {
   cancelledSignups: [ShowAndSellSignup!]!
 }
 
-"""One product's stock target for one event (checklist §3.2.1). A target, not a delta: the request says how many the event should hold, and the resolver works out what that changes."""
+"""One product's stock target for one event. A target, not a delta: the request says how many the event should hold, and the resolver works out what that changes."""
 input AllocationTargetInput {
   """The catalog product being assigned; it must be a product of this campaign's catalog."""
   productId: ID!
@@ -2323,7 +2225,7 @@ input AllocationTargetInput {
   quantity: Int!
 }
 
-"""Input for assignShowAndSellInventory. A batch is one atomic save: at most one target per product, no product-wide cap, and the batch is refused before any write when its computed plan could no longer be finalized (§8.10)."""
+"""Input for assignShowAndSellInventory. A batch is one atomic save: at most one target per product, no product-wide cap, and the batch is refused before any write when its computed plan could no longer be finalized."""
 input AssignShowAndSellInventoryInput {
   """The event whose stock is being set."""
   showAndSellId: ID!
@@ -2349,7 +2251,7 @@ type FinalizationResult {
   warnings: [AllocationWarning!]!
 }
 
-"""The reopened event, the version it suspended, and that version's now-suspended Scout credits. Returned stock, sales, work and obligations are untouched (REOPEN-02)."""
+"""The reopened event, the version it suspended, and that version's now-suspended Scout credits. Returned stock, sales, work and obligations are untouched."""
 type ReopenShowAndSellResult {
   """The event as it now stands: REOPENED with its approved pointer cleared and its history pointer retained."""
   event: ShowAndSellAdmin!
@@ -2359,7 +2261,7 @@ type ReopenShowAndSellResult {
   scoutAllocations: [ScoutSalesAllocation!]!
 }
 
-"""A save that was allowed and said: the campaign holds less than its open allocations promise. Reported, never clamped, and never a refusal — a campaign may hold a morning and an afternoon event against the same four units (spec ALLOC-03)."""
+"""A save that was allowed and said: the campaign holds less than its open allocations promise. Reported, never clamped, and never a refusal — a campaign may hold a morning and an afternoon event against the same four units."""
 type AllocationWarning {
   """What the warning is: `SEQUENTIAL_OVER_ASSIGNMENT`."""
   code: String!
@@ -2375,7 +2277,7 @@ type AllocationWarning {
   message: String!
 }
 
-"""What one assignment save did: the event's allocations, each product's position, and any over-assignment it is warning about (§6.2)."""
+"""What one assignment save did: the event's allocations, each product's position, and any over-assignment it is warning about."""
 type AssignShowAndSellInventoryPayload {
   """This event's allocation rows after the write, for the products the event lists."""
   allocations: [ShowAndSellAllocation!]!
@@ -2385,7 +2287,7 @@ type AssignShowAndSellInventoryPayload {
   warnings: [AllocationWarning!]!
 }
 
-"""Input for upsertShowAndSellSlot. A create names no slot and no slot version; an edit names both. Slot writes are allowed only while the event is scheduled (checklist §3.3.2)."""
+"""Input for upsertShowAndSellSlot. A create names no slot and no slot version; an edit names both. Slot writes are allowed only while the event is scheduled."""
 input UpsertShowAndSellSlotInput {
   """The event whose slot board is being edited; the parent is part of the slot's key."""
   showAndSellId: ID!
@@ -2407,7 +2309,7 @@ input UpsertShowAndSellSlotInput {
   idempotency: IdempotencyInput!
 }
 
-"""Input for deleteShowAndSellSlot. Allowed only while the slot holds nobody, so a deletion can never silently drop a participant (checklist §3.3.3)."""
+"""Input for deleteShowAndSellSlot. Allowed only while the slot holds nobody, so a deletion can never silently drop a participant."""
 input DeleteShowAndSellSlotInput {
   """The event that owns the slot; a slot id from another event is not found here."""
   showAndSellId: ID!
@@ -2419,28 +2321,7 @@ input DeleteShowAndSellSlotInput {
   idempotency: IdempotencyInput!
 }
 
-# ============================================================================
-# Show & Sell and inventory — Stage 3.4: signups, work, and the read surfaces
-# over them (delivery checklist §3.4)
-#
-# A signup is one Scout's place in one slot, and it is written as an aggregate:
-# the signup row, its cross-campaign commitment projection, the slot's active
-# counter, the Scout's commitment guard, and the event version all commit in one
-# transaction (data model §5.13, sequence §3). Every denial — duplicate, capacity,
-# overlapping times across any Unit Campaign, removed membership — is decided
-# against those authoritative rows, never an index (SEC-06).
-#
-# The read split follows SEC-04. An admin sees `ShowAndSellSignup` with the full
-# actor and confirmation audit; the Scout who holds the place sees
-# `ParticipantSignup` / `ParticipantCommitment` with none of it. `signupVersion`
-# is on the participant types because it is the caller's own concurrency token:
-# `cancelShowAndSellSignup` conditions on it, and a Scout who cannot read it
-# cannot cancel. `showAndSellSignupCalendarData` supplies the authorized facts a
-# browser needs to build an ICS itself — data only; no server generates or
-# stores a file (CAL-01/CAL-02, RPT-00).
-# ============================================================================
-
-"""Input for signupScoutForShowAndSellSlot. The Scout's identity arrives as the pair the roster keys on — the joined Scout Campaign and the SellerProfile — and both are consistency checks against the roster row, never the basis of access (§3.1 SEC-01)."""
+"""Input for signupScoutForShowAndSellSlot. The Scout's identity arrives as the pair the roster keys on — the joined Scout Campaign and the SellerProfile — and both are consistency checks against the roster row, never the basis of access."""
 input SignupShowAndSellSlotInput {
   """The event being signed up for; it must still be scheduled."""
   showAndSellId: ID!
@@ -2468,7 +2349,7 @@ input CancelShowAndSellSignupInput {
   idempotency: IdempotencyInput!
 }
 
-"""One Scout's confirmed work in one slot (checklist §3.4.3). `actualMinutes = 0` un-confirms; 1 through the slot's duration confirms."""
+"""One Scout's confirmed work in one slot. `actualMinutes = 0` un-confirms; 1 through the slot's duration confirms."""
 input ConfirmShowAndSellWorkLineInput {
   """The slot the work happened in."""
   slotId: ID!
@@ -2490,7 +2371,7 @@ input ConfirmShowAndSellWorkInput {
   idempotency: IdempotencyInput!
 }
 
-# participant-safe: the Scout's own signup, without the audit of who placed or confirmed it
+# participant-safe
 """One signup as the Scout who holds it sees it: which slot, whether it is still active, how much work was confirmed, and the signup version `cancelShowAndSellSignup` conditions on. The actor fields are administrative and appear on `ShowAndSellSignup` instead."""
 type ParticipantSignup {
   """The event signed up for."""
@@ -2509,8 +2390,8 @@ type ParticipantSignup {
   signupVersion: Int!
 }
 
-# participant-safe: one Scout's own commitment across every Unit Campaign
-"""One commitment as the Scout who holds it sees it: the interval it blocks, the event it belongs to, and the signup version its cancellation conditions on. It carries no actor, no account, and no other Unit's bookkeeping — a cross-Unit commitment list must not disclose which Unit owns the other one (INV-Q-06). Confirmed work minutes are deliberately absent: they belong to the signup, and a Scout reads them on `ParticipantSignup`."""
+# participant-safe
+"""One commitment as the Scout who holds it sees it: the interval it blocks, the event it belongs to, and the signup version its cancellation conditions on. It carries no actor, no account, and no other Unit's bookkeeping — a cross-Unit commitment list must not disclose which Unit owns the other one. Confirmed work minutes are deliberately absent: they belong to the signup, and a Scout reads them on `ParticipantSignup`."""
 type ParticipantCommitment {
   """The event the commitment belongs to."""
   showAndSellId: ID!
@@ -2534,7 +2415,7 @@ type ParticipantCommitmentConnection {
   pageInfo: PageInfo!
 }
 
-"""A page of an event's signups with their work and audit (checklist §3.4.4)."""
+"""A page of an event's signups with their work and audit."""
 type ShowAndSellSignupConnection {
   """The signup rows on this page, by slot then Scout."""
   items: [ShowAndSellSignup!]!
@@ -2542,7 +2423,7 @@ type ShowAndSellSignupConnection {
   pageInfo: PageInfo!
 }
 
-"""A page of one event's sales, raw (checklist §4.5.2)."""
+"""A page of one event's sales, raw."""
 type ShowAndSellSaleConnection {
   """The sale rows on this page, by sale time then sale id."""
   items: [ShowAndSellSale!]!
@@ -2564,7 +2445,7 @@ type ValidationIssue {
   profileId: ID
 }
 
-"""One eligible participant's computed share of the whole-event pool: the confirmed minutes used for this calculation, the round-down base share, the Kernel's draft rounding cents, and their sum. Computed — never approved credit (SPLIT-06)."""
+"""One eligible participant's computed share of the whole-event pool: the confirmed minutes used for this calculation, the round-down base share, the Kernel's draft rounding cents, and their sum. Computed — never approved credit."""
 type FinalizationBaseAllocation {
   """The Scout holding this share."""
   profileId: ID!
@@ -2572,7 +2453,7 @@ type FinalizationBaseAllocation {
   campaignId: ID!
   """Confirmed minutes across every slot of this event, summed per Scout."""
   actualMinutes: Int!
-  """The round-down base share of the whole-event pool (SPLIT-10)."""
+  """The round-down base share of the whole-event pool."""
   baseAmountCents: Int!
   """Cents the Kernel's rounding draft has assigned to this participant; zero until a draft says otherwise."""
   roundingCreditCents: Int!
@@ -2580,7 +2461,7 @@ type FinalizationBaseAllocation {
   amountCents: Int!
 }
 
-"""One product's expected return before approval (FIN-02): what the event holds, what it sold, and what should come back. The Kernel confirms or corrects the actual count at approval; a variance never touches sales, cash, or credit on its own (FIN-04)."""
+"""One product's expected return before approval: what the event holds, what it sold, and what should come back. The Kernel confirms or corrects the actual count at approval; a variance never touches sales, cash, or credit on its own."""
 type FinalizationReturnPreviewLine {
   """The product being returned."""
   productId: ID!
@@ -2592,7 +2473,7 @@ type FinalizationReturnPreviewLine {
   expectedQty: Int!
 }
 
-"""Expected cash from the payment snapshots alone: only a snapshot whose methodCode is CASH counts, and no display name or Other note is parsed for cash content (CASH-01). The manual adjustment and the counted amount belong to approval (CASH-02, CASH-03)."""
+"""Expected cash from the payment snapshots alone: only a snapshot whose methodCode is CASH counts, and no display name or Other note is parsed for cash content. The manual adjustment and the counted amount belong to approval."""
 type FinalizationCashPreview {
   """Sum of active sales whose snapshotted payment method is Cash."""
   calculatedExpectedCents: Int!
@@ -2600,15 +2481,15 @@ type FinalizationCashPreview {
 
 """The whole pending finalization picture for one event — pool, computed shares, unassigned cents, expected returns, expected cash, and the blockers to approval — computed on read and approved by nothing. Pending credit is never stored anywhere; approved answers live in the finalization, credit, and scoped-total records."""
 type FinalizationPreview {
-  """One whole-event sales pool from active sales, We Owe totals included (SPLIT-02, SPLIT-05)."""
+  """One whole-event sales pool from active sales, We Owe totals included."""
   wholePoolCents: Int!
   """One row per eligible confirmed participant, ordered by profileId."""
   baseAllocations: [FinalizationBaseAllocation!]!
-  """The cents the round-down left unassigned — before any draft, and the ceiling a rounding draft is bounded by (SPLIT-10, §7.2)."""
+  """The cents the round-down left unassigned — before any draft, and the ceiling a rounding draft is bounded by."""
   unassignedCents: Int!
-  """Expected return per product this version will settle a count for. A reopened product whose sales outgrew the target the Kernel saved is named in `issues` instead, until the target or the sale is corrected (§5.11)."""
+  """Expected return per product this version will settle a count for. A reopened product whose sales outgrew the target the Kernel saved is named in `issues` instead, until the target or the sale is corrected."""
   returnLines: [FinalizationReturnPreviewLine!]!
-  """Expected cash from the payment snapshots alone (CASH-01)."""
+  """Expected cash from the payment snapshots alone."""
   cashPreview: FinalizationCashPreview!
   """Why approval would currently be refused, empty when it would not."""
   issues: [ValidationIssue!]!
@@ -2616,13 +2497,13 @@ type FinalizationPreview {
   eventVersion: Int!
 }
 
-"""One Scout's credit under one finalization version (§5.17). The status is the version's: an approved version's credit is APPROVED, and a reopen suspends it as a unit — never a third, torn state. ``amountCents`` is always base plus rounding; the row carries its scope so a report never joins back to the version to know which Unit Campaign owns it."""
+"""One Scout's credit under one finalization version. The status is the version's: an approved version's credit is APPROVED, and a reopen suspends it as a unit — never a third, torn state. ``amountCents`` is always base plus rounding; the row carries its scope so a report never joins back to the version to know which Unit Campaign owns it."""
 type ScoutSalesAllocation {
   """Stable id of this credit row."""
   allocationId: ID!
   """The finalization version that approved this credit."""
   finalizationId: ID!
-  """Which approval of this event produced the version: 1, 2, 3 ... (§5.4.2). A credit row names its version by id; the number a report sorts and prints lives on the version itself."""
+  """Which approval of this event produced the version: 1, 2, 3 ... A credit row names its version by id; the number a report sorts and prints lives on the version itself."""
   versionNumber: Int!
   """The event finalized."""
   showAndSellId: ID!
@@ -2654,7 +2535,7 @@ type ScoutSalesAllocationConnection {
   pageInfo: PageInfo!
 }
 
-"""One Scout's own credit, in the projection a participant may see (§5.4.3): the amount, the minutes it was measured against, whether it still stands, and the event version it was approved against. There is deliberately no finalization identity, actor, cash, return, or buyer field anywhere on this type, and no way to name the version the row came from — answering what a Scout earned does not hand them the Unit's bookkeeping or another Scout's allocation (DATA-Q-04)."""
+"""One Scout's own credit, in the projection a participant may see: the amount, the minutes it was measured against, whether it still stands, and the event version it was approved against. There is deliberately no finalization identity, actor, cash, return, or buyer field anywhere on this type, and no way to name the version the row came from — answering what a Scout earned does not hand them the Unit's bookkeeping or another Scout's allocation."""
 type ParticipantSalesCredit {
   """The event that produced this credit."""
   showAndSellId: ID!
@@ -2682,7 +2563,7 @@ type ParticipantSalesCreditConnection {
   pageInfo: PageInfo!
 }
 
-"""One Scout's pending credit on an event nothing has approved (§5.4.4). Three facts and the identity they belong to: the pool, the expected cash, the returns, the blockers to approval, and every other Scout's share stay behind the admin preview, so a pending figure on a participant screen cannot be used to reconstruct them."""
+"""One Scout's pending credit on an event nothing has approved. Three facts and the identity they belong to: the pool, the expected cash, the returns, the blockers to approval, and every other Scout's share stay behind the admin preview, so a pending figure on a participant screen cannot be used to reconstruct them."""
 type ParticipantPendingAllocation {
   """The event whose credit is still pending."""
   showAndSellId: ID!
@@ -2706,9 +2587,9 @@ type ParticipantPendingAllocationConnection {
   pageInfo: PageInfo!
 }
 
-"""The CASH-03 record as approved: every number derived from the two the Kernel typed, each nonzero difference carrying its explanation (CASH-02, CASH-04)."""
+"""The cash reconciliation as approved: every number derived from the two the Kernel typed, each nonzero difference carrying its explanation."""
 type ShowAndSellCashReconciliation {
-  """Expected cash decided by the payment snapshots alone (CASH-01)."""
+  """Expected cash decided by the payment snapshots alone."""
   calculatedExpectedCents: Int!
   """The Kernel's signed adjustment to that expectation."""
   manualAdjustmentCents: Int!
@@ -2720,11 +2601,11 @@ type ShowAndSellCashReconciliation {
   actualCashCents: Int!
   """actualCashCents minus adjustedExpectedCents."""
   discrepancyCents: Int!
-  """Required exactly when the discrepancy is nonzero (CASH-04)."""
+  """Required exactly when the discrepancy is nonzero."""
   discrepancyExplanation: String
 }
 
-"""One finalization version's full record (§5.16). The audit fields answer their questions only once the version reached that state; the collections of rows the version froze come from the child reads, not from here."""
+"""One finalization version's full record. The audit fields answer their questions only once the version reached that state; the collections of rows the version froze come from the child reads, not from here."""
 type ShowAndSellFinalization {
   """Stable id of this finalization version."""
   finalizationId: ID!
@@ -2778,7 +2659,7 @@ type ShowAndSellFinalizationSummaryConnection {
   pageInfo: PageInfo!
 }
 
-"""One sale frozen as a finalization recorded it (§5.16): the immutable sale, payment and buyer facts the approval saw, reproduced by later reports even after corrections and voids moved the live sale."""
+"""One sale frozen as a finalization recorded it: the immutable sale, payment and buyer facts the approval saw, reproduced by later reports even after corrections and voids moved the live sale."""
 type FinalizationSaleSnapshot {
   """The finalization version holding this snapshot."""
   finalizationId: ID!
@@ -2798,7 +2679,7 @@ type FinalizationSaleSnapshot {
   lineItems: [ShowAndSellSaleLine!]!
   """The sale total in the pool."""
   totalCents: Int!
-  """The payment snapshot as snapshotted (PAY-06)."""
+  """The payment snapshot as snapshotted."""
   paymentMethodSnapshot: SalePaymentSnapshot!
   """The sale revision copied."""
   revision: Int!
@@ -2810,7 +2691,7 @@ type FinalizationSaleSnapshotConnection {
   pageInfo: PageInfo!
 }
 
-"""One participant's confirmed work for one slot, frozen at approval (§5.16) — minutes as the version saw them, immune to later corrections."""
+"""One participant's confirmed work for one slot, frozen at approval — minutes as the version saw them, immune to later corrections."""
 type FinalizationWorkSnapshot {
   """The finalization version holding this snapshot."""
   finalizationId: ID!
@@ -2832,7 +2713,7 @@ type FinalizationWorkSnapshotConnection {
   pageInfo: PageInfo!
 }
 
-"""One product's return reconciliation on a finalization version (§5.16): expected from the assignment and sales, actual as the Kernel confirmed, and the derived variance and net stock effect — with the stock-only adjustment linked whenever the variance changed stock (FIN-03)."""
+"""One product's return reconciliation on a finalization version: expected from the assignment and sales, actual as the Kernel confirmed, and the derived variance and net stock effect — with the stock-only adjustment linked whenever the variance changed stock."""
 type ReturnReconciliationLine {
   """The finalization version holding this line."""
   finalizationId: ID!
@@ -2860,7 +2741,7 @@ type ReturnReconciliationLineConnection {
   pageInfo: PageInfo!
 }
 
-"""The pending work picture after a confirmation batch, computed and never approved: the minutes Kernels have confirmed and the minimum finalization write set that picture implies (§8.10). Approving credit is finalization's job, not this read's."""
+"""The pending work picture after a confirmation batch, computed and never approved: the minutes Kernels have confirmed and the minimum finalization write set that picture implies. Approving credit is finalization's job, not this read's."""
 type ShowAndSellWorkPreview {
   """The event version this preview was computed against, moved by this batch."""
   eventVersion: Int!
@@ -2882,10 +2763,6 @@ type ConfirmShowAndSellWorkPayload {
   preview: ShowAndSellWorkPreview!
 }
 
-# The authorized inputs an ICS needs, never an ICS: the browser assembles, serializes, and
-# downloads the file itself (CAL-01, RPT-00). The identity fields are what make the ICS UID
-# stable across downloads of the same signup, which is why they are answered even though
-# nothing here is a report artifact.
 """The data one browser needs to generate a slot's calendar invite itself: stable identity for the Unit/Campaign/event/slot/signup, the location and address, the Unit's IANA timezone, and the slot's UTC interval. It contains no generated file, no download URL, and no notification."""
 type CalendarInviteData {
   """The owning Unit; identity for the invite description."""
@@ -2916,27 +2793,7 @@ type CalendarInviteData {
   slotEndAt: AWSDateTime!
 }
 
-# ============================================================================
-# Show & Sell and inventory — Wave 7.1: the raw Order-line reporting reads
-# (delivery checklist §2.5, spec §13 and BROWSER_REPORTING_ARCHITECTURE §4)
-#
-# These are fact rows, not reports. The browser fetches every page and does the
-# grouping, the per-seller totals and the Council arithmetic itself (§9 of the
-# architecture), so no aggregation, no seller summary and no per-campaign total
-# is answered here — a report that summed them server-side and a screen that
-# summed them client-side would drift the moment either changed. Money is whole
-# cents on both projections because the report engine does integer-cent arithmetic
-# and converts once, at presentation; the stored Order row keeps the decimal price
-# the legacy writers recorded, and the conversion happens here rather than in
-# every browser that reads it.
-#
-# The two projections differ by exactly what the caller may see, never by what the
-# caller may reach: the admin type carries the customer contact and payment detail
-# the Order Details screen already shows a Unit Admin, and the participant type
-# carries none of it (§10.2, DATA-Q-04).
-# ============================================================================
-
-"""One Order line in the full administrative projection (§2.5.1): everything the Unit Admin's Seller Report and Order Details screen shows about that line — Order and Campaign identity, the Scout who sold it, the customer contact the Scout recorded, the product as the Order captured it, both quantities, the money in whole cents, the payment the buyer used, the Order's business moment, and the immutable origin scope the sale was taken under. No per-seller or per-campaign total is here: the browser adds those up over every page (DATA-Q-01)."""
+"""One Order line in the full administrative projection: everything the Unit Admin's Seller Report and Order Details screen shows about that line — Order and Campaign identity, the Scout who sold it, the customer contact the Scout recorded, the product as the Order captured it, both quantities, the money in whole cents, the payment the buyer used, the Order's business moment, and the immutable origin scope the sale was taken under. No per-seller or per-campaign total is here: the browser adds those up over every page."""
 type AdminOrderLineFact {
   """The Order this line belongs to."""
   orderId: ID!
@@ -2944,9 +2801,9 @@ type AdminOrderLineFact {
   campaignId: ID!
   """The Scout who took the Order."""
   profileId: ID!
-  """The Unit the sale was taken under, captured immutably at Order creation (API-FIX-05); null for a row written before that capture."""
+  """The Unit the sale was taken under, captured immutably at Order creation; null when no origin scope was captured."""
   unitId: ID
-  """The Unit Campaign the sale was taken under, captured immutably at Order creation (API-FIX-05); null for a row written before that capture."""
+  """The Unit Campaign the sale was taken under, captured immutably at Order creation; null when no origin scope was captured."""
   unitCampaignId: ID
   """The customer name the Scout recorded."""
   customerName: String!
@@ -2958,11 +2815,11 @@ type AdminOrderLineFact {
   productId: ID!
   """The product's display name as the Order captured it."""
   productName: String!
-  """The stable line identity (§5.19). A row written before stable line ids carries none."""
+  """The stable line identity. Absent when no stable line identity is recorded."""
   lineItemId: ID
   """Units ordered on this line."""
   quantity: Int!
-  """Units already fulfilled against this line. A row written before Wave 3 carries none, and is answered as 0."""
+  """Units already fulfilled against this line. Defaults to 0 when unset."""
   fulfilledQuantity: Int!
   """The unit price the Order captured, in whole cents."""
   pricePerUnitCents: Int!
@@ -2974,7 +2831,7 @@ type AdminOrderLineFact {
   paymentMethod: String!
   """The Order's business moment."""
   orderDate: AWSDateTime!
-  """Serialization version for fulfilling and reversing this Order's lines (§5.19). Rows written before Wave 3 carry no value, which reads as 0."""
+  """Serialization version for fulfilling and reversing this Order's lines. Defaults to 0 when unset."""
   fulfillmentVersion: Int!
 }
 
@@ -2986,7 +2843,7 @@ type AdminOrderLineFactConnection {
   pageInfo: PageInfo!
 }
 
-"""One Order line in the projection the Scout who sold it may read (§2.5.2): the sale's own facts — what was ordered, at what price, how much of it was fulfilled, the Order total and date, and the scope it was taken under. There is deliberately no customer name, phone, address, payment method, actor, or administrative audit field anywhere on this type, and no aggregate summary: a Scout answering "what did I sell" is not handed the buyer's contact detail or the Unit's books (DATA-Q-04, §10.2)."""
+"""One Order line in the projection the Scout who sold it may read: the sale's own facts — what was ordered, at what price, how much of it was fulfilled, the Order total and date, and the scope it was taken under. There is deliberately no customer name, phone, address, payment method, actor, or administrative audit field anywhere on this type, and no aggregate summary: a Scout answering "what did I sell" is not handed the buyer's contact detail or the Unit's books."""
 type ParticipantOrderLineFact {
   """The Order this line belongs to."""
   orderId: ID!
@@ -2994,19 +2851,19 @@ type ParticipantOrderLineFact {
   campaignId: ID!
   """The Scout who took the Order — always a Scout the caller may read."""
   profileId: ID!
-  """The Unit the sale was taken under, captured immutably at Order creation; null for a row written before that capture."""
+  """The Unit the sale was taken under, captured immutably at Order creation; null when no origin scope was captured."""
   unitId: ID
-  """The Unit Campaign the sale was taken under, captured immutably at Order creation; null for a row written before that capture."""
+  """The Unit Campaign the sale was taken under, captured immutably at Order creation; null when no origin scope was captured."""
   unitCampaignId: ID
   """The product as the Order captured it."""
   productId: ID!
   """The product's display name as the Order captured it."""
   productName: String!
-  """The stable line identity (§5.19). A row written before stable line ids carries none."""
+  """The stable line identity. Absent when no stable line identity is recorded."""
   lineItemId: ID
   """Units ordered on this line."""
   quantity: Int!
-  """Units already fulfilled against this line. A row written before Wave 3 carries none, and is answered as 0."""
+  """Units already fulfilled against this line. Defaults to 0 when unset."""
   fulfilledQuantity: Int!
   """The unit price the Order captured, in whole cents."""
   pricePerUnitCents: Int!
@@ -3016,7 +2873,7 @@ type ParticipantOrderLineFact {
   orderTotalCents: Int!
   """The Order's business moment."""
   orderDate: AWSDateTime!
-  """Serialization version for fulfilling and reversing this Order's lines (§5.19). Rows written before Wave 3 carry no value, which reads as 0."""
+  """Serialization version for fulfilling and reversing this Order's lines. Defaults to 0 when unset."""
   fulfillmentVersion: Int!
 }
 
@@ -3028,13 +2885,8 @@ type ParticipantOrderLineFactConnection {
   pageInfo: PageInfo!
 }
 
-# ============================================================================
-# Query Root
-# ============================================================================
-
 """The root query object for the KernelWorx API."""
 type Query {
-  # Show & Sell — Units and Unit Campaigns (Stage 1)
   """The Units on which the caller holds a Unit Admin grant. No cross-Unit data."""
   myUnits(
     """Pagination parameters."""
@@ -3114,7 +2966,6 @@ type Query {
     page: PageInput
   ): UnitCampaignMembershipConnection!
 
-  # Show & Sell — inventory balances and audit (Stage 2)
   """What a Unit Campaign holds per product, with the derived quantities computed server-side. Unit Admin for the parent Unit."""
   inventoryPositions(
     """The Unit Campaign ID."""
@@ -3164,7 +3015,7 @@ type Query {
     """The Scout's profile ID."""
     profileId: ID!
   ): [ScoutCustodyScope!]!
-  """One Order's full fulfillment and reversal audit, oldest first, including who recorded each record and which inventory movement moved the stock. Unit Admin for the Order's immutable originating Unit; a participant reads the audit-free `Order.fulfillments` instead (§10.2)."""
+  """One Order's full fulfillment and reversal audit, oldest first, including who recorded each record and which inventory movement moved the stock. Unit Admin for the Order's immutable originating Unit; a participant reads the audit-free `Order.fulfillments` instead."""
   orderFulfillments(
     """The Order ID."""
     orderId: ID!
@@ -3181,7 +3032,6 @@ type Query {
     page: PageInput
   ): UnitOrderConnection!
 
-  # Show & Sell — events and opportunities (checklist §3.1)
   """One event as its Unit Admin manages it: identity, immutable times, split and We Owe settings, allocations, slots, status, and the version the next write conditions on. Unit Admin for the event's Unit."""
   showAndSell(
     """The event ID."""
@@ -3215,8 +3065,7 @@ type Query {
     profileId: ID!
   ): ShowAndSellOpportunity!
 
-  # Show & Sell — raw allocation facts (checklist §3.2.4, data query §6.2)
-  """One Unit Campaign's allocation rows, product then event: the interval each was decided on, and allocated/sold/released/remaining quantities with the row's version. Raw facts only — no assigned/unassigned/overage total is computed here, because the browser fetches every page and adds them up itself (DATA-Q-03). Unit Admin for the campaign's Unit."""
+  """One Unit Campaign's allocation rows, product then event: the interval each was decided on, and allocated/sold/released/remaining quantities with the row's version. Raw facts only — no assigned/unassigned/overage total is computed here, because the browser fetches every page and adds them up itself. Unit Admin for the campaign's Unit."""
   eventInventoryAllocations(
     """The Unit Campaign whose allocations are being read."""
     unitCampaignId: ID!
@@ -3230,13 +3079,12 @@ type Query {
     page: PageInput
   ): EventInventoryAllocationConnection!
 
-  # Show & Sell — We Owe obligation reads (checklist §4.4.4, spec §10)
-  """One We Owe obligation with its full fulfillment history: the quantities each source covered, the inventory movement a kernel fulfillment consumed, and the versions a follow-up write conditions on. `NOT_FOUND` for another Unit's obligation or an unknown id (OWE-Q-01). Unit Admin only (AUTH-U)."""
+  """One We Owe obligation with its full fulfillment history: the quantities each source covered, the inventory movement a kernel fulfillment consumed, and the versions a follow-up write conditions on. `NOT_FOUND` for another Unit's obligation or an unknown id. Unit Admin only."""
   weOweObligation(
     """The obligation ID."""
     weOweId: ID!
   ): WeOweObligationDetail!
-  """One Unit Campaign's We Owe obligations, open obligations first then newest first: filter by event, product, or state. Only OPEN and CLOSED are filterable, because the specification exposes no due date, aging, or assignee concept (OWE-10) — a caller filtering by any of those is asking for a state machine that does not exist. Buyer-name filters match the snapshot the obligation carries, exactly or by prefix. Unit Admin only (AUTH-U, OWE-Q-01)."""
+  """One Unit Campaign's We Owe obligations, open obligations first then newest first: filter by event, product, or state. `status` filters by `OPEN` or `CLOSED`. Obligations have no due date, aging, or assignee fields to filter on. Buyer-name filters match the snapshot the obligation carries, exactly or by prefix. Unit Admin only."""
   weOweObligations(
     """The Unit Campaign whose obligations are being read."""
     unitCampaignId: ID!
@@ -3254,7 +3102,6 @@ type Query {
     page: PageInput
   ): WeOweObligationConnection!
 
-  # Show & Sell — sale read (checklist §4.5.2)
   """An event's sales, raw and paginated: every buyer, line and payment detail an administrative screen needs, with the sale revision an optimistic-concurrency write conditions on. Unit Admin for the event's Unit; contains buyer/payment snapshots, never a participant projection."""
   showAndSellSales(
     """The event whose sales are being read."""
@@ -3265,15 +3112,13 @@ type Query {
     page: PageInput
   ): ShowAndSellSaleConnection!
 
-  # Show & Sell — finalization preview read (checklist §5.1.2)
-  """The whole pending finalization picture for one event, computed on every call and approved by none of them: one whole-event pool from active sales (a We Owe sale's total is already inside it), EQUAL or TIME_WORKED base shares from eligible confirmed work with the round-down residue reported as unassigned cents, the Kernel's rounding draft riding onto the participant rows, expected returns from the event's open allocations, expected cash classified by the snapshotted method code alone, and the named blockers that would stop approval. Nothing is persisted: no finalization, credit, total, or movement row, and the event version does not move (SPLIT-06, EVT-Q-06-02). A FINALIZED event refuses — its credit is approved and final, and that answer is read from the finalization rows, not recomputed beside them; a cancelled event has no pool to split. Unit Admin for the event's Unit."""
+  """The whole pending finalization picture for one event, computed on every call and approved by none of them: one whole-event pool from active sales (a We Owe sale's total is already inside it), EQUAL or TIME_WORKED base shares from eligible confirmed work with the round-down residue reported as unassigned cents, the Kernel's rounding draft riding onto the participant rows, expected returns from the event's open allocations, expected cash classified by the snapshotted method code alone, and the named blockers that would stop approval. Nothing is persisted: no finalization, credit, total, or movement row, and the event version does not move. A FINALIZED event refuses — its credit is approved and final, and that answer is read from the finalization rows, not recomputed beside them; a cancelled event has no pool to split. Unit Admin for the event's Unit."""
   showAndSellFinalizationPreview(
     """The event whose pending finalization picture is being computed."""
     showAndSellId: ID!
   ): FinalizationPreview!
 
-  # Show & Sell — finalization discovery and detail (checklist §5.1.4)
-  """One event's finalization history, oldest version first: every APPROVED, SUSPENDED and SUPERSEDED version with its number, approval time, and the version it replaced. Versions are appended, never replaced, which is what lets a historical report name the version it was assembled from. An event never finalized answers an empty page. Pagination per PAGE-01; the cursor is scoped to the event. Unit Admin for the event's Unit."""
+  """One event's finalization history, oldest version first: every APPROVED, SUSPENDED and SUPERSEDED version with its number, approval time, and the version it replaced. Versions are appended, never replaced, which is what lets a historical report name the version it was assembled from. An event never finalized answers an empty page. The cursor is scoped to the event. Unit Admin for the event's Unit."""
   showAndSellFinalizations(
     """The event whose finalization history is being read."""
     showAndSellId: ID!
@@ -3287,7 +3132,7 @@ type Query {
     """The version to read."""
     finalizationId: ID!
   ): ShowAndSellFinalization
-  """One version's frozen sales: buyer, lines, totals and payment snapshots exactly as the approval recorded them, after later corrections and voids moved the live rows. Refused for a finalization id that names nothing, so an empty page always means "this version held no such row". Pagination per PAGE-01; the cursor is scoped to event and version. Unit Admin for the event's Unit."""
+  """One version's frozen sales: buyer, lines, totals and payment snapshots exactly as the approval recorded them, after later corrections and voids moved the live rows. Refused for a finalization id that names nothing, so an empty page always means "this version held no such row". The cursor is scoped to event and version. Unit Admin for the event's Unit."""
   showAndSellFinalizationSaleSnapshots(
     """The event that owns the version."""
     showAndSellId: ID!
@@ -3296,7 +3141,7 @@ type Query {
     """Pagination parameters."""
     page: PageInput
   ): FinalizationSaleSnapshotConnection!
-  """One version's frozen per-slot work: participant, slot, campaign, confirmed minutes and the signup version copied — the minutes as the approval saw them, immune to later corrections. Refused for a finalization id that names nothing. Pagination per PAGE-01; the cursor is scoped to event and version. Unit Admin for the event's Unit."""
+  """One version's frozen per-slot work: participant, slot, campaign, confirmed minutes and the signup version copied — the minutes as the approval saw them, immune to later corrections. Refused for a finalization id that names nothing. The cursor is scoped to event and version. Unit Admin for the event's Unit."""
   showAndSellFinalizationWorkSnapshots(
     """The event that owns the version."""
     showAndSellId: ID!
@@ -3305,7 +3150,7 @@ type Query {
     """Pagination parameters."""
     page: PageInput
   ): FinalizationWorkSnapshotConnection!
-  """One version's return reconciliation per product: what was assigned, what was expected back, what came back, the variance, the net stock effect, and any linked stock-only adjustment with its reason. Refused for a finalization id that names nothing. Pagination per PAGE-01; the cursor is scoped to event and version. Unit Admin for the event's Unit."""
+  """One version's return reconciliation per product: what was assigned, what was expected back, what came back, the variance, the net stock effect, and any linked stock-only adjustment with its reason. Refused for a finalization id that names nothing. The cursor is scoped to event and version. Unit Admin for the event's Unit."""
   showAndSellFinalizationReturnLines(
     """The event that owns the version."""
     showAndSellId: ID!
@@ -3314,7 +3159,7 @@ type Query {
     """Pagination parameters."""
     page: PageInput
   ): ReturnReconciliationLineConnection!
-  """One version's Scout credit: base share, Kernel rounding cents, total, minutes and the version-derived status — approved, suspended, or superseded exactly as the version stands, never re-derived from live rows. Refused for a finalization id that names nothing. Pagination per PAGE-01; the cursor is scoped to event and version. Unit Admin for the event's Unit."""
+  """One version's Scout credit: base share, Kernel rounding cents, total, minutes and the version-derived status — approved, suspended, or superseded exactly as the version stands, never re-derived from live rows. Refused for a finalization id that names nothing. The cursor is scoped to event and version. Unit Admin for the event's Unit."""
   showAndSellFinalizationCredits(
     """The event that owns the version."""
     showAndSellId: ID!
@@ -3324,8 +3169,7 @@ type Query {
     page: PageInput
   ): ScoutSalesAllocationConnection!
 
-  # Show & Sell — scoped credit reads (checklist §5.4.2-§5.4.4)
-  """Every credit row this Unit Campaign's finalizations approved, raw and paginated: finalization, event, Scout, base share, Kernel rounding, total, minutes, status, and the version chain each row belongs to. No seller summary and no per-Scout total is computed here — the browser composes those over exactly these rows, so a report and this screen cannot drift apart by deriving the same number twice (DATA-Q-02). A Scout's not-yet-approved share is never mixed in: pending comes from `showAndSellFinalizationPreview`, never from an approved history (SPLIT-06). Filters are optional and each is part of the cursor scope. Unit Admin for the campaign's Unit."""
+  """Every credit row this Unit Campaign's finalizations approved, raw and paginated: finalization, event, Scout, base share, Kernel rounding, total, minutes, status, and the version chain each row belongs to. No seller summary and no per-Scout total is computed here — the browser composes those over exactly these rows, so a report and this screen cannot drift apart by deriving the same number twice. A Scout's not-yet-approved share is never mixed in: pending comes from `showAndSellFinalizationPreview`, never from an approved history. Filters are optional and each is part of the cursor scope. Unit Admin for the campaign's Unit."""
   unitCampaignCreditAllocations(
     """The Unit Campaign whose credit rows are being read."""
     unitCampaignId: ID!
@@ -3340,7 +3184,14 @@ type Query {
     """Pagination parameters."""
     page: PageInput
   ): ScoutSalesAllocationConnection!
-  """This Scout Campaign's own credit in the participant projection: amount, minutes, whether it stands, and the event version it was approved against — with no finalization identity, actor, cash, return, or buyer fact on the surface, and no other Scout's rows for a participant caller. Profile READ/Owner/WRITE for the Scout; a Unit Admin must name the `unitCampaignId` it is reading for and receives only that scope. Credit from two Scout Campaigns stays two answers, and the current approved total for one scope is the scoped total record, never a rollup computed here (§5.18)."""
+  """What each Scout is owed by this Unit Campaign's events that nothing has approved yet: pending amount, the event version it was computed against, and the moment it was computed. Computed from each open event's finalization preview once per cursor walk and served from a short-lived snapshot across its pages, so approving a version retires the pending rows, reopening brings them back, and approved credit stays in `unitCampaignCreditAllocations`. Unit Admin for the campaign's Unit."""
+  unitCampaignPendingAllocations(
+    """The Unit Campaign whose pending credit is being computed."""
+    unitCampaignId: ID!
+    """Pagination parameters."""
+    page: PageInput
+  ): ParticipantPendingAllocationConnection!
+  """This Scout Campaign's own credit in the participant projection: amount, minutes, whether it stands, and the event version it was approved against — with no finalization identity, actor, cash, return, or buyer fact on the surface, and no other Scout's rows for a participant caller. Profile READ/Owner/WRITE for the Scout; a Unit Admin must name the `unitCampaignId` it is reading for and receives only that scope. Credit from two Scout Campaigns stays two answers, and the current approved total for one scope is the scoped total record, never a rollup computed here."""
   scoutCampaignCreditAllocations(
     """The Scout Campaign whose credit is being read."""
     campaignId: ID!
@@ -3351,7 +3202,7 @@ type Query {
     """Pagination parameters."""
     page: PageInput
   ): ParticipantSalesCreditConnection!
-  """What the visible Scout is owed by events nothing has approved yet: pending amount, the event version it was computed against, and the moment it was computed — nothing else. Computed from the finalization preview on every call and stored nowhere, so approving a version retires the pending rows, reopening brings them back, and the approved credit itself is untouched in the other read (DATA-Q-04A, §5.17). Same scope rules as `scoutCampaignCreditAllocations`; the event's pool, cash, returns, and other Scouts' shares never cross."""
+  """What the visible Scout is owed by events nothing has approved yet: pending amount, the event version it was computed against, and the moment it was computed — nothing else. Computed from the finalization preview on every call and stored nowhere, so approving a version retires the pending rows, reopening brings them back, and the approved credit itself is untouched in the other read. Same scope rules as `scoutCampaignCreditAllocations`; the event's pool, cash, returns, and other Scouts' shares never cross."""
   scoutCampaignPendingAllocations(
     """The Scout Campaign whose pending credit is being computed."""
     campaignId: ID!
@@ -3361,8 +3212,7 @@ type Query {
     page: PageInput
   ): ParticipantPendingAllocationConnection!
 
-  # Show & Sell — raw Order-line reporting reads (checklist §2.5.1, §2.5.2)
-  """Every Order line this Unit Campaign holds, one row per line, newest first, with the customer contact, payment detail, and origin scope the Seller Report and Order Details screens show. Raw facts only — no per-seller, per-Scout, or per-campaign total is computed here, because the browser fetches every page and adds them up itself (DATA-Q-01). Orders another Unit took under the same Scout Campaign are not answered here, and neither is an independent sale that carries no Unit scope. Unit Admin for the campaign's Unit."""
+  """Every Order line this Unit Campaign holds, one row per line, newest first, with the customer contact, payment detail, and origin scope the Seller Report and Order Details screens show. Raw facts only — no per-seller, per-Scout, or per-campaign total is computed here, because the browser fetches every page and adds them up itself. Orders another Unit took under the same Scout Campaign are not answered here, and neither is an independent sale that carries no Unit scope. Unit Admin for the campaign's Unit."""
   unitCampaignOrderLines(
     """The Unit Campaign whose admin is asking, which is also the sale origin the rows are filtered to."""
     unitCampaignId: ID!
@@ -3379,7 +3229,7 @@ type Query {
     """Pagination parameters."""
     page: PageInput
   ): AdminOrderLineFactConnection!
-  """One Scout Campaign's Order lines in the participant projection: the sale's own facts, with no customer name, phone, address, payment method, actor, or administrative audit field, and no server-computed summary (DATA-Q-04). Profile READ/Owner/WRITE for the selling Scout answers only their own rows; a Unit Admin must supply an authorized `unitCampaignId` and receives only that scope, so the endpoint is never a window onto another Unit's sales or a buyer's contact detail (AUTH-P)."""
+  """One Scout Campaign's Order lines in the participant projection: the sale's own facts, with no customer name, phone, address, payment method, actor, or administrative audit field, and no server-computed summary. Profile READ/Owner/WRITE for the selling Scout answers only their own rows; a Unit Admin must supply an authorized `unitCampaignId` and receives only that scope, so the endpoint is never a window onto another Unit's sales or a buyer's contact detail."""
   scoutCampaignOrderLines(
     """The Scout Campaign whose Order lines are being read."""
     campaignId: ID!
@@ -3395,7 +3245,6 @@ type Query {
     page: PageInput
   ): ParticipantOrderLineFactConnection!
 
-  # Show & Sell — signup and commitment reads (checklist §3.4.4-§3.4.5)
   """An event's signups with the full actor and confirmation audit: who placed each, who confirmed the work, and the version each cancellation or confirmation conditions on. Unit Admin for the event's Unit."""
   showAndSellSignups(
     """The event whose signup board is being read."""
@@ -3405,7 +3254,7 @@ type Query {
     """Pagination parameters."""
     page: PageInput
   ): ShowAndSellSignupConnection!
-  """One Scout's commitments across every Unit Campaign, soonest first, with no actor or account field. Profile READ/Owner/WRITE for that Scout; a Unit Admin must supply an authorized `unitId` and then sees only that Unit's commitments, so the endpoint is never a window onto another Unit's schedule (INV-Q-06)."""
+  """One Scout's commitments across every Unit Campaign, soonest first, with no actor or account field. Profile READ/Owner/WRITE for that Scout; a Unit Admin must supply an authorized `unitId` and then sees only that Unit's commitments, so the endpoint is never a window onto another Unit's schedule."""
   myScoutCommitments(
     """The Scout whose commitments are being read."""
     profileId: ID!
@@ -3416,7 +3265,7 @@ type Query {
     """Pagination parameters."""
     page: PageInput
   ): ParticipantCommitmentConnection!
-  """The authorized facts one browser needs to generate a slot's calendar invite itself: identity, location, IANA timezone, and UTC times. Data only — no server generates, stores, or emails a file, and the READ-only collaborator's read surface stops short of it (CAL-01, AUTH-P-02). Unit Admin, or Profile Owner/WRITE for that exact Scout."""
+  """The authorized facts one browser needs to generate a slot's calendar invite itself: identity, location, IANA timezone, and UTC times. Data only — no server generates, stores, or emails a file, and the READ-only collaborator's read surface stops short of it. Unit Admin, or Profile Owner/WRITE for that exact Scout."""
   showAndSellSignupCalendarData(
     """The event."""
     showAndSellId: ID!
@@ -3426,11 +3275,9 @@ type Query {
     profileId: ID!
   ): CalendarInviteData!
 
-  # Account queries
   """The authenticated caller's account. The row is created automatically on first read if it does not yet exist."""
   getMyAccount: Account!
 
-  # Profile queries
   """Fetch a single seller profile by ID. Returns the profile if the caller owns it or has read access via a share, otherwise null."""
   getProfile(
     """The profile's ID."""
@@ -3451,7 +3298,6 @@ type Query {
     campaignId: ID!
   ): PublicOrderSettings @aws_cognito_user_pools
 
-  # Campaign queries
   """Fetch a single campaign by ID. Returns the campaign if the caller has read access to its profile, otherwise null."""
   getCampaign(
     """The campaign's ID."""
@@ -3467,7 +3313,6 @@ type Query {
     nextToken: String
   ): CampaignConnection!
 
-  # Catalog queries
   """Fetch a single catalog by ID. Returns the catalog only when it is public, admin-managed (ADMIN_MANAGED), or owned by the caller; returns null otherwise."""
   getCatalog(
     """The catalog's ID."""
@@ -3480,7 +3325,6 @@ type Query {
   """Return the IDs of every catalog used by a campaign the caller owns or has access to via a share."""
   listCatalogsInUse: [ID!]!
 
-  # Order queries
   """Fetch a single order by ID. Returns the order if the caller has read access to its profile, otherwise null."""
   getOrder(
     """The order's ID."""
@@ -3496,7 +3340,6 @@ type Query {
     nextToken: String
   ): OrderConnection!
 
-  # Public order queries (API key auth mode; the token argument is the authorization)
   """Fetch the public order page's offer: seller, campaign, catalog products, and allowed payment methods. A campaign that never enabled public orders, is disabled, or carries a token mismatch all return the same NOT_FOUND, so probing cannot distinguish them."""
   publicGetOrderOffer(
     """The campaign's ID in bare (unprefixed) form."""
@@ -3514,7 +3357,6 @@ type Query {
     receiptToken: String!
   ): PublicOrderReceiptLookup! @aws_api_key
 
-  # Share queries
   """List the shares (access grants) on a profile. The caller must have write access to the profile."""
   listSharesByProfile(
     """The profile's ID."""
@@ -3526,7 +3368,6 @@ type Query {
     profileId: ID!
   ): [ProfileInvite!]!
 
-  # Shared campaign queries
   """Fetch a single shared campaign by its bearer code. Returns null when the code is unknown or the shared campaign is inactive."""
   getSharedCampaign(
     """The shared campaign's code."""
@@ -3550,7 +3391,6 @@ type Query {
     campaignYear: Int!
   ): [SharedCampaign!]!
 
-  # Payment method queries
   """The payment methods available to the caller: the caller's stored custom methods plus the built-in "Cash" and "Check" methods, sorted by name."""
   myPaymentMethods: [PaymentMethod!]!
   """The payment methods stored for a profile's owner. The caller must have access to the profile; READ-only callers see the method names but not their QR codes (qrCodeUrl is null)."""
@@ -3559,7 +3399,6 @@ type Query {
     profileId: ID!
   ): [PaymentMethod!]!
 
-  # Admin queries (requires the ADMIN Cognito group)
   """List all Cognito users, merged with their stored Account data, with pagination (admin only)."""
   adminListUsers(
     """Maximum number of users to return in the page."""
@@ -3599,28 +3438,7 @@ type Query {
   ): [Share!]!
 }
 
-# ============================================================================
-# Show & Sell and inventory — Stage 4.2/4.3: pooled sales, their revisions, and
-# the We Owe obligations they create (delivery checklist §4.2, §4.3)
-#
-# A sale is entered by a Unit Admin at the table, for a buyer who may be nobody in
-# the system at all: the row therefore carries what was true when it was written —
-# the product's name and price as this campaign's catalog spelled them, the payment
-# method as this Unit named it — and nothing downstream re-derives those from live
-# rows (data model §5.14, PAY-06). Money is an integer number of cents on every
-# field here, and the price of a line is never an input: name, unit price, subtotal
-# and total are computed from the campaign's own catalog, so a caller cannot offer a
-# price (§7.1, SALE-M-01-04).
-#
-# A correction keeps the whole previous revision as an immutable child rather than
-# editing history away, and a line keeps a stable `lineItemId` across revisions so a
-# correction can say which line it means and a We Owe obligation can name the line it
-# came from (§8.6.1). An increase is a supplemental line, never a rewrite of an
-# original obligation's quantity upward; a reduction may take back only quantity that
-# has not already been handed to the buyer.
-# ============================================================================
-
-"""One line of a pooled sale, with the product's identity and price as this campaign's catalog carried them at the moment of the sale (§5.14). A later rename or price change never reaches a sale that already happened."""
+"""One line of a pooled sale, with the product's identity and price as this campaign's catalog carried them at the moment of the sale. A later rename or price change never reaches a sale that already happened."""
 type ShowAndSellSaleLine {
   """The line's stable identity, minted by the server at entry and kept across corrections; a correction addresses a line by it."""
   lineItemId: ID!
@@ -3638,7 +3456,7 @@ type ShowAndSellSaleLine {
   subtotalCents: Int!
 }
 
-"""How one sale was paid, snapshotted at entry (§5.14). Exactly one method per sale: a split is recorded as Other with an explanation, because two methods on one sale would leave the cash drawer with no single answer."""
+"""How one sale was paid, snapshotted at entry. Exactly one method per sale: a split is recorded as Other with an explanation, because two methods on one sale would leave the cash drawer with no single answer."""
 type SalePaymentSnapshot {
   """`CASH`, `CHECK`, `OTHER`, or `CUSTOM:<paymentMethodId>`; the only thing that decides whether this sale counts as expected cash."""
   methodCode: String!
@@ -3648,7 +3466,7 @@ type SalePaymentSnapshot {
   otherDetails: String
 }
 
-"""One pooled sale of a Show & Sell event, at its current revision (§5.14). Administrative only: buyer contact detail is never part of a participant-safe projection (SEC-04)."""
+"""One pooled sale of a Show & Sell event, at its current revision. Administrative only: buyer contact detail is never part of a participant-safe projection."""
 type ShowAndSellSale {
   saleId: ID!
   showAndSellId: ID!
@@ -3674,11 +3492,11 @@ type ShowAndSellSale {
   voidedAt: AWSDateTime
   createdAt: AWSDateTime
   updatedAt: AWSDateTime
-  """What this sale adds to the cash drawer: its total exactly when `methodCode` is `CASH`, and nothing otherwise — never inferred from a display name or an Other note (AC-31)."""
+  """What this sale adds to the cash drawer: its total exactly when `methodCode` is `CASH`, and nothing otherwise — never inferred from a display name or an Other note."""
   expectedCashCents: Int!
 }
 
-"""One whole previous revision of a sale, kept immutable by the correction that replaced it (§5.14, §8.6.1). It carries the line items, total, buyer fields, payment snapshot and sale time as they stood, plus who corrected them, when, and why."""
+"""One whole previous revision of a sale, kept immutable by the correction that replaced it. It carries the line items, total, buyer fields, payment snapshot and sale time as they stood, plus who corrected them, when, and why."""
 type ShowAndSellSaleRevision {
   saleId: ID!
   showAndSellId: ID!
@@ -3699,7 +3517,7 @@ type ShowAndSellSaleRevision {
   reason: String!
 }
 
-"""The two report states a We Owe obligation has (data model §4 vocabulary, OWE-06). There is no third state: a reason an obligation closed is audit detail on the CLOSED row, never another category a report has to bucket."""
+"""The two report states a We Owe obligation has. There is no third state: a reason an obligation closed is audit detail on the CLOSED row, never another category a report has to bucket."""
 enum WeOweStatus {
   """Something is still owed, or stock is still held against it."""
   OPEN
@@ -3707,7 +3525,7 @@ enum WeOweStatus {
   CLOSED
 }
 
-"""Why a We Owe obligation closed (§5.15): an audit detail on a CLOSED row, never a report-status category."""
+"""Why a We Owe obligation closed: an audit detail on a CLOSED row, never a report-status category."""
 enum WeOweCloseReason {
   """The buyer received the whole owed quantity."""
   FULFILLED
@@ -3715,7 +3533,7 @@ enum WeOweCloseReason {
   CANCELLED
 }
 
-"""One We Owe obligation a sale created (§5.15). The buyer is a name, not an Account: nothing here identifies or contacts a user of the system, and there is deliberately no due date, assignee, or aging field — a Unit prioritizes what it owes by looking at the list."""
+"""One We Owe obligation a sale created. The buyer is a name, not an Account: nothing here identifies or contacts a user of the system, and there is deliberately no due date, assignee, or aging field — a Unit prioritizes what it owes by looking at the list."""
 type WeOweObligation {
   weOweId: ID!
   unitCampaignId: ID!
@@ -3749,7 +3567,7 @@ type WeOweObligation {
   closedAt: AWSDateTime
 }
 
-"""Append-only audit record of one We Owe fulfillment (§5.15). Never edited: a mistake is corrected by a later fulfillment, never by rewriting this one. The record carries no obligation-state field — the obligation row is the aggregate it belongs to."""
+"""Append-only audit record of one We Owe fulfillment. Never edited: a mistake is corrected by a later fulfillment, never by rewriting this one. The record carries no obligation-state field — the obligation row is the aggregate it belongs to."""
 type WeOweFulfillment {
   """The fulfillment's stable identity, minted by the server at write time."""
   fulfillmentId: ID!
@@ -3759,7 +3577,7 @@ type WeOweFulfillment {
   quantity: Int!
   """Which stock source this fulfillment drew on."""
   source: WeOweFulfillmentSource!
-  """The inventory movement that moved the stock, required for KERNEL_STOCK and absent for EXTERNAL_COUNCIL — the same pairing the data model requires (§5.15)."""
+  """The inventory movement that moved the stock, required for KERNEL_STOCK and absent for EXTERNAL_COUNCIL — matching the stock source."""
   inventoryMovementId: ID
   """The Unit Admin who recorded the fulfillment."""
   actorAccountId: ID!
@@ -3767,7 +3585,7 @@ type WeOweFulfillment {
   createdAt: AWSDateTime!
 }
 
-"""Which stock source a We Owe fulfillment draws on. KERNEL_STOCK moves physical stock and sold-in-possession together; EXTERNAL_COUNCIL closes the supplied quantity and changes no Unit stock (§5.15, §10)."""
+"""Which stock source a We Owe fulfillment draws on. KERNEL_STOCK moves physical stock and sold-in-possession together; EXTERNAL_COUNCIL closes the supplied quantity and changes no Unit stock."""
 enum WeOweFulfillmentSource {
   """Physical stock the Unit holds against the obligation (reserved)."""
   KERNEL_STOCK
@@ -3775,7 +3593,7 @@ enum WeOweFulfillmentSource {
   EXTERNAL_COUNCIL
 }
 
-"""The direct We Owe read: one obligation and its full append-only fulfillment history, oldest first (§7.2)."""
+"""The direct We Owe read: one obligation and its full append-only fulfillment history, oldest first."""
 type WeOweObligationDetail {
   """The obligation as it stands."""
   obligation: WeOweObligation!
@@ -3783,7 +3601,7 @@ type WeOweObligationDetail {
   fulfillments: [WeOweFulfillment!]!
 }
 
-"""A page of We Owe obligations (§7.2). No due date, no aging, no assignee — the Unit prioritizes by looking at the list."""
+"""A page of We Owe obligations. No due date, no aging, no assignee — the Unit prioritizes by looking at the list."""
 type WeOweObligationConnection {
   """The obligations on this page: open obligations first, then newest first within each state."""
   items: [WeOweObligation!]!
@@ -3791,7 +3609,7 @@ type WeOweObligationConnection {
   pageInfo: PageInfo!
 }
 
-"""Input for setWeOweReservation (§4.4.2)."""
+"""Input for setWeOweReservation."""
 input SetWeOweReservationInput {
   """The obligation to reserve against."""
   weOweId: ID!
@@ -3803,7 +3621,7 @@ input SetWeOweReservationInput {
   idempotency: IdempotencyInput!
 }
 
-"""What one reservation write did: the obligation as it stands and the product's stock position (§7.2)."""
+"""What one reservation write did: the obligation as it stands and the product's stock position."""
 type SetWeOweReservationPayload {
   """The obligation after the write, with its reserved and uncovered quantities moved."""
   obligation: WeOweObligation!
@@ -3811,7 +3629,7 @@ type SetWeOweReservationPayload {
   inventoryPosition: InventoryPosition!
 }
 
-"""Input for fulfillWeOwe (§4.4.3)."""
+"""Input for fulfillWeOwe."""
 input FulfillWeOweInput {
   """The obligation to fulfill."""
   weOweId: ID!
@@ -3825,7 +3643,7 @@ input FulfillWeOweInput {
   idempotency: IdempotencyInput!
 }
 
-"""What one fulfillment wrote: the obligation after the write, the append-only record, and the product's position (present only when KERNEL_STOCK moved stock, §7.2)."""
+"""What one fulfillment wrote: the obligation after the write, the append-only record, and the product's position (present only when KERNEL_STOCK moved stock)."""
 type FulfillWeOwePayload {
   """The obligation after the write, with fulfilled/remaining/reserved quantities moved."""
   obligation: WeOweObligation!
@@ -3835,11 +3653,11 @@ type FulfillWeOwePayload {
   inventoryPosition: InventoryPosition
 }
 
-"""What one sale write did. Every quantity is read back from the rows the write committed, so the answer is the same one a later read gives (§8.9)."""
+"""What one sale write did. Every quantity is read back from the rows the write committed, so the answer is the same one a later read gives."""
 type ShowAndSellSalePayload {
   """The sale as this write left it, at its new revision."""
   sale: ShowAndSellSale!
-  """The whole revision this write replaced, exactly as it stood: the lines, total, buyer fields, payment snapshot and status the correction or void archived, plus who corrected them, when, and why. Null on a create, which had no previous revision — §7.1's correction answer includes the prior revision."""
+  """The whole revision this write replaced, exactly as it stood: the lines, total, buyer fields, payment snapshot and status the correction or void archived, plus who corrected them, when, and why. Null on a create, which had no previous revision — the prior revision is included on a correction."""
   priorRevision: ShowAndSellSaleRevision
   """This sale's We Owe obligations after the write, including any an obligation-target correction closed."""
   obligations: [WeOweObligation!]!
@@ -3849,13 +3667,13 @@ type ShowAndSellSalePayload {
   inventoryPositions: [InventoryPosition!]!
   """The event's version after this write, which is what makes an approved finalization stale."""
   eventVersion: Int!
-  """True when the event was reopened and only the draft sale was written: the stock effect belongs to re-finalization (§8.6)."""
+  """True when the event was reopened and only the draft sale was written: the stock effect belongs to re-finalization."""
   draftOnly: Boolean!
   """One warning per product whose sale left this campaign's open allocations above sellable stock; empty when nothing is over-assigned. A sale is never clamped to fit, so this is how a table learns the pool it sold from is thinner than the allocations promise."""
   warnings: [AllocationWarning!]!
 }
 
-"""One line as entered: the product and how much of it goes now versus on We Owe. Product name, unit price, subtotal and total are computed by the server from this campaign's catalog, so they are not inputs and cannot be offered (§7.1)."""
+"""One line as entered: the product and how much of it goes now versus on We Owe. Product name, unit price, subtotal and total are computed by the server from this campaign's catalog, so they are not inputs and cannot be offered."""
 input ShowAndSellSaleLineInput {
   """A product of this campaign's catalog; any other id is refused and writes nothing."""
   productId: ID!
@@ -3865,7 +3683,7 @@ input ShowAndSellSaleLineInput {
   weOweQty: Int!
 }
 
-"""One line of a correction: the same three numbers, plus the stable line id when the line already exists. A line that names no id is supplemental, and a line the correction leaves out is voided (§8.6.1)."""
+"""One line of a correction: the same three numbers, plus the stable line id when the line already exists. A line that names no id is supplemental, and a line the correction leaves out is voided."""
 input ShowAndSellCorrectionLineInput {
   """The line being corrected; omit for a new supplemental line. A line id from another sale is not found here."""
   lineItemId: ID
@@ -3876,7 +3694,7 @@ input ShowAndSellCorrectionLineInput {
   weOweQty: Int!
 }
 
-"""Input for createShowAndSellSale (§4.2.2)."""
+"""Input for createShowAndSellSale."""
 input CreateShowAndSellSaleInput {
   """The event the sale belongs to; the sale id is not an input, the server mints it."""
   showAndSellId: ID!
@@ -3897,7 +3715,7 @@ input CreateShowAndSellSaleInput {
   idempotency: IdempotencyInput!
 }
 
-"""Input for correctShowAndSellSale (§4.3.1). The corrected lines are whole quantities, and the whole previous revision is archived before any of them is written."""
+"""Input for correctShowAndSellSale. The corrected lines are whole quantities, and the whole previous revision is archived before any of them is written."""
 input CorrectShowAndSellSaleInput {
   """The event that owns the sale; a sale id from another event is not found here."""
   showAndSellId: ID!
@@ -3922,7 +3740,7 @@ input CorrectShowAndSellSaleInput {
   idempotency: IdempotencyInput!
 }
 
-"""Input for voidShowAndSellSale (§4.3.2). A void is whole-sale only: correcting one line is a correction, and a voided sale is history that a new sale replaces."""
+"""Input for voidShowAndSellSale. A void is whole-sale only: correcting one line is a correction, and a voided sale is history that a new sale replaces."""
 input VoidShowAndSellSaleInput {
   """The event that owns the sale."""
   showAndSellId: ID!
@@ -3938,13 +3756,8 @@ input VoidShowAndSellSaleInput {
   idempotency: IdempotencyInput!
 }
 
-# ============================================================================
-# Mutation Root
-# ============================================================================
-
 """The root mutation object for the KernelWorx API."""
 type Mutation {
-  # Show & Sell — Units and Unit Campaigns (Stage 1)
   """Create a unit; the caller becomes its initial Unit Admin. Returns the Unit and the creator grant."""
   createUnit(
     """The unit to create."""
@@ -4026,7 +3839,6 @@ type Mutation {
     input: RemoveUnitCampaignMembershipInput!
   ): UnitCampaignMembership!
 
-  # Show & Sell — inventory balances (Stage 2)
   """Receive stock for one catalog product. Unit Admin for the parent Unit; creates no Order, payment, credit, or We Owe obligation."""
   recordInventoryReceipt(
     """The receipt."""
@@ -4052,7 +3864,7 @@ type Mutation {
     """The return batch."""
     input: ReturnStockFromScoutInput!
   ): ReturnStockFromScoutPayload!
-  """Fulfill part or all of one individual Order line from Kernel stock or an external Council supply. Unit Admin for the Order's immutable originating Unit. Kernel stock is taken only for KERNEL_STOCK, and never more than the line still owes (§5.19)."""
+  """Fulfill part or all of one individual Order line from Kernel stock or an external Council supply. Unit Admin for the Order's immutable originating Unit. Kernel stock is taken only for KERNEL_STOCK, and never more than the line still owes."""
   fulfillIndividualOrderLine(
     """The fulfillment."""
     input: FulfillIndividualOrderLineInput!
@@ -4063,7 +3875,6 @@ type Mutation {
     input: ReverseIndividualOrderFulfillmentInput!
   ): ReverseIndividualOrderFulfillmentPayload!
 
-  # Show & Sell — event lifecycle (checklist §3.1)
   """Create a Show & Sell event on a Unit Campaign: required location, optional address, immutable UTC interval, the Unit's split default or an override, and We Owe off unless turned on. Overlapping events are allowed. Unit Admin for the campaign's Unit."""
   createShowAndSell(
     """The event."""
@@ -4079,12 +3890,12 @@ type Mutation {
     """The complete draft."""
     input: UpdateShowAndSellRoundingDraftInput!
   ): FinalizationPreview!
-  """Approve an ended event in one atomic write: freeze the sale/work/return inputs, publish Scout credit and scoped totals, release this event's remaining allocation, reconcile returned stock, reduce later open allocations by earlier-event priority, and move the event to FINALIZED with approved/latest pointers. Every return, every leftover cent, the counted cash and its explanations, and the read event version are required; a stale source fails the whole plan. A return line whose variance changes stock is a stock-only adjustment (FIN-03): it carries the required reason and names the movement that moved the stock. The same mutation approves a REOPENED event (§5.3.3): the version the reopen suspended and its Scout credits are superseded, the new version's allocation targets are written from the corrected sale set AND from any allocation target the drafts saved for a product the event already held, and stock and later allocations move by the net difference against that version's return baseline only — never by a second full reallocation. Stock that difference frees includes a We Owe reservation the drafts cancelled, and a later event is served from that larger pool. A positive net difference for a product this Unit has no stock row for creates that row. That same approval writes the We Owe reconciliation the drafts deferred (§5.3.4): corrected, cancelled and closed quantities, the reservation no longer owed released against the corrected remainder, and a supplemental obligation for any added quantity — a fulfilled quantity is never rewritten. Unit Admin for the event's Unit."""
+  """Approve an ended event in one atomic write: freeze the sale/work/return inputs, publish Scout credit and scoped totals, release this event's remaining allocation, reconcile returned stock, reduce later open allocations by earlier-event priority, and move the event to FINALIZED with approved/latest pointers. Every return, every leftover cent, the counted cash and its explanations, and the read event version are required; a stale source fails the whole plan. A return line whose variance changes stock is a stock-only adjustment: it carries the required reason and names the movement that moved the stock. The same mutation approves a REOPENED event: the version the reopen suspended and its Scout credits are superseded, the new version's allocation targets are written from the corrected sale set AND from any allocation target the drafts saved for a product the event already held, and stock and later allocations move by the net difference against that version's return baseline only — never by a second full reallocation. Stock that difference frees includes a We Owe reservation the drafts cancelled, and a later event is served from that larger pool. A positive net difference for a product this Unit has no stock row for creates that row. That same approval writes the We Owe reconciliation the drafts deferred: corrected, cancelled and closed quantities, the reservation no longer owed released against the corrected remainder, and a supplemental obligation for any added quantity — a fulfilled quantity is never rewritten. Unit Admin for the event's Unit."""
   finalizeShowAndSell(
     """The approval."""
     input: FinalizeShowAndSellInput!
   ): FinalizationResult!
-  """Reopen a finalized event so it can be corrected and approved again (§5.3.1): suspend the standing version and its Scout credit, subtract that credit from the Unit-Campaign-scoped totals, clear the approved pointer while retaining the latest/history pointer, and move the event to REOPENED with an incremented version. The reason is required and stays on the suspended version forever. No stock, allocation, sale, signup, work, or We Owe row moves — corrections take effect only at re-finalization. Unit Admin for the event's Unit."""
+  """Reopen a finalized event so it can be corrected and approved again: suspend the standing version and its Scout credit, subtract that credit from the Unit-Campaign-scoped totals, clear the approved pointer while retaining the latest/history pointer, and move the event to REOPENED with an incremented version. The reason is required and stays on the suspended version forever. No stock, allocation, sale, signup, work, or We Owe row moves — corrections take effect only at re-finalization. Unit Admin for the event's Unit."""
   reopenShowAndSell(
     """The reopen request."""
     input: ReopenShowAndSellInput!
@@ -4100,7 +3911,6 @@ type Mutation {
     input: AssignShowAndSellInventoryInput!
   ): AssignShowAndSellInventoryPayload!
 
-  # Show & Sell — pooled sales (checklist §4.2.2, §4.3.1, §4.3.2)
   """Record one sale at the table, as one atomic write: the sale row, the We Owe obligations its lines create, the per-product allocation and balance writes with one `EVENT_IMMEDIATE_SALE` movement each, the event's cumulative productIds, and the event version. Only `immediateQty` consumes stock — a We Owe quantity is owed, not sold, and reserves nothing. A line's product name, unit price, subtotal and the sale total are computed from this campaign's catalog, so no input carries money. Allowed while the event is active or ended; while it is reopened only the draft sale is written and re-finalization applies the effect. The plan is refused before anything is written when it would not fit one transaction or would leave the event no longer finalizable, and a retried request writes nothing twice. `buyerName` is required exactly when some line creates We Owe, because an obligation has no Account, only a name. Unit Admin for the event's Unit."""
   createShowAndSellSale(
     """The sale."""
@@ -4117,19 +3927,17 @@ type Mutation {
     input: VoidShowAndSellSaleInput!
   ): ShowAndSellSalePayload!
 
-  # Show & Sell — We Owe reservation and fulfillment (checklist §4.4.2-§4.4.3, spec §10)
-  """Set how much of a We Owe obligation Kernel stock is currently held against. Reserving leaves sellable/unassigned stock without moving anything physically (`OWE-04`); the target may be zero, which releases the whole reservation, and it may never exceed what the obligation still owes or what the campaign has unassigned. Unit Admin only."""
+  """Set how much of a We Owe obligation Kernel stock is currently held against. Reserving leaves sellable/unassigned stock without moving anything physically; the target may be zero, which releases the whole reservation, and it may never exceed what the obligation still owes or what the campaign has unassigned. Unit Admin only."""
   setWeOweReservation(
     """The reservation."""
     input: SetWeOweReservationInput!
   ): SetWeOweReservationPayload!
-  """Record that part of a We Owe obligation was delivered, from one stock source. `KERNEL_STOCK` may only reach the reserved quantity and moves Kernel physical on hand and sold product in our possession together; `EXTERNAL_COUNCIL` may only reach the uncovered quantity and moves no Unit stock (`OWE-07`). Partial fulfillment is allowed, and the obligation closes only when nothing is owed and nothing is held (`OWE-09`). Unit Admin only."""
+  """Record that part of a We Owe obligation was delivered, from one stock source. `KERNEL_STOCK` may only reach the reserved quantity and moves Kernel physical on hand and sold product in our possession together; `EXTERNAL_COUNCIL` may only reach the uncovered quantity and moves no Unit stock. Partial fulfillment is allowed, and the obligation closes only when nothing is owed and nothing is held. Unit Admin only."""
   fulfillWeOwe(
     """The fulfillment."""
     input: FulfillWeOweInput!
   ): FulfillWeOwePayload!
 
-  # Show & Sell — slot board (checklist §3.3)
   """Add or edit one working slot of an event: an interval inside the event's immutable interval, an optional label, and a capacity of 1-100. Any duration is legal — no hour or half-hour is assumed. Allowed only while the event is scheduled, at most 20 slots per event, and an edit revalidates the signups the slot already holds: a capacity below the active count, or a new time that would put an already-signed-up Scout into overlap with another slot of this event or with a commitment at any other Show & Sell, is refused and writes nothing. The slot row and the event version commit together, so a caller holding a stale event version writes nothing. Unit Admin for the event's Unit."""
   upsertShowAndSellSlot(
     """The slot."""
@@ -4141,8 +3949,7 @@ type Mutation {
     input: DeleteShowAndSellSlotInput!
   ): Boolean!
 
-  # Show & Sell — signup and work mutations (checklist §3.4.1-§3.4.3)
-  """Take a Scout's place in one slot of a scheduled event. The whole aggregate commits at once — signup, cross-campaign commitment projection, slot counter, the Scout's commitment guard, and the event version — so the row the next overlap check reads is never behind the signup it should block. Unit Admin of the event's Unit, or Owner/WRITE for that Scout; the Scout must hold ACTIVE membership of the event's Unit Campaign. A duplicate in the slot, a full slot, or a time that overlaps any commitment the Scout already holds — including at another Show & Sell — is refused and writes nothing (SLOT-02, SLOT-04)."""
+  """Take a Scout's place in one slot of a scheduled event. The whole aggregate commits at once — signup, cross-campaign commitment projection, slot counter, the Scout's commitment guard, and the event version — so the row the next overlap check reads is never behind the signup it should block. Unit Admin of the event's Unit, or Owner/WRITE for that Scout; the Scout must hold ACTIVE membership of the event's Unit Campaign. A duplicate in the slot, a full slot, or a time that overlaps any commitment the Scout already holds — including at another Show & Sell — is refused and writes nothing."""
   signupScoutForShowAndSellSlot(
     """The signup."""
     input: SignupShowAndSellSlotInput!
@@ -4158,7 +3965,6 @@ type Mutation {
     input: ConfirmShowAndSellWorkInput!
   ): ConfirmShowAndSellWorkPayload!
 
-  # Account mutations
   """Update profile fields on the caller's own account. At least one field must be provided. Returns the updated account."""
   updateMyAccount(
     """The fields to update."""
@@ -4172,7 +3978,6 @@ type Mutation {
   """Delete the caller's account and all associated data (profiles, campaigns, orders, shares, and invites; catalogs are preserved) and remove the user from Cognito. Returns true on success."""
   deleteMyAccount: Boolean!
 
-  # Profile mutations
   """Create a new seller profile owned by the caller. Returns the created profile."""
   createSellerProfile(
     """The new profile's details."""
@@ -4188,7 +3993,6 @@ type Mutation {
     """The profile's ID."""
     profileId: ID!
   ): Boolean!
-  # Campaign mutations
   """Create a new active campaign on a profile the caller has write access to. Returns the created campaign."""
   createCampaign(
     """The new campaign's details."""
@@ -4210,14 +4014,12 @@ type Mutation {
     input: UpdateCampaignPublicOrderSettingsInput!
   ): PublicOrderSettings! @aws_cognito_user_pools
 
-  # Public order mutations (API key auth mode; anonymous)
   """Place a public order on a campaign whose share token is in the request. Returns the buyer's receipt. A never-enabled campaign, a disabled campaign, and a bad token all return NOT_FOUND so probing cannot distinguish them; a campaign at its order cap returns PUBLIC_ORDER_LIMIT_EXCEEDED."""
   publicCreateOrder(
     """The anonymous order input, carrying the campaign's share token."""
     input: PublicCreateOrderInput!
   ): PublicOrderReceipt! @aws_api_key
 
-  # Catalog mutations
   """Create a catalog owned by the caller. Returns the created catalog."""
   createCatalog(
     """The new catalog's details and products."""
@@ -4236,7 +4038,6 @@ type Mutation {
     catalogId: ID!
   ): Boolean!
 
-  # Order mutations
   """Place a new order in a campaign on a profile the caller has write access to. Returns the created order."""
   createOrder(
     """The new order's details."""
@@ -4253,8 +4054,6 @@ type Mutation {
     orderId: ID!
   ): Boolean!
 
-
-  # Shared campaign mutations
   """Create a shared campaign so other units can find and clone it. Returns the created shared campaign."""
   createSharedCampaign(
     """The new shared campaign's details."""
@@ -4273,7 +4072,6 @@ type Mutation {
     sharedCampaignCode: String!
   ): Boolean!
 
-  # Sharing mutations
   """Create a redeemable invite to join a profile the caller owns. Returns the created invite."""
   createProfileInvite(
     """The new invite's details."""
@@ -4307,7 +4105,6 @@ type Mutation {
     input: TransferProfileOwnershipInput!
   ): SellerProfile!
 
-  # Payment method mutations
   """Create a new payment method for the caller. The name must be unique and not a reserved name (Cash or Check). Returns the created payment method."""
   createPaymentMethod(
     """The new payment method's name."""
@@ -4343,7 +4140,6 @@ type Mutation {
     paymentMethodName: String!
   ): Boolean!
 
-  # Admin mutations (requires the ADMIN Cognito group)
   """Send a password-reset email to a user by email (admin only). Returns true once the reset is initiated."""
   adminResetUserPassword(
     """The user's email address."""
@@ -4396,10 +4192,6 @@ type Mutation {
     input: CreateCatalogInput!
   ): Catalog!
 }
-
-# ============================================================================
-# Schema Root
-# ============================================================================
 
 schema {
   query: Query

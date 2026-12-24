@@ -1,5 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { isSafeKey, normalizeIdOrPrefix, stripIdPrefix } from './lib/ids.js';
+import { buildUnitCampaignKey, validateCampaignUnitFields } from './lib/validate_unit_fields.js';
 
 function parseIsoToMs(dateStr) {
     if (typeof dateStr !== 'string') {
@@ -101,34 +102,10 @@ export function request(ctx) {
         }
     }
 
-    let unitCampaignKey = null;
-    let validatedUnitNumber = null;
-    if (unitType) {
-        if (unitNumber === undefined || unitNumber === null || unitNumber === '') {
-            util.error('unitNumber is required when unitType is provided', 'INVALID_INPUT');
-        }
-        const num = typeof unitNumber === 'number' ? unitNumber : +unitNumber;
-        if (isNaN(num) || Math.floor(num) !== num) {
-            util.error('unitNumber must be a valid integer', 'INVALID_INPUT');
-        }
-        if (num < 1) {
-            util.error('unitNumber must be a positive integer', 'INVALID_INPUT');
-        }
-        validatedUnitNumber = num;
-        if (!city || (typeof city === 'string' && city.trim() === '')) {
-            util.error('city is required when unitType is provided', 'INVALID_INPUT');
-        }
-        if (!state || (typeof state === 'string' && state.trim() === '')) {
-            util.error('state is required when unitType is provided', 'INVALID_INPUT');
-        }
-        unitCampaignKey = unitType + '#' + ('' + validatedUnitNumber) + '#' + city + '#' + state + '#' + campaignName + '#' + ('' + yearNum);
-    } else if (
-        (unitNumber !== undefined && unitNumber !== null && unitNumber !== '') ||
-        (city !== undefined && city !== null && city !== '') ||
-        (state !== undefined && state !== null && state !== '')
-    ) {
-        util.error('unitType is required when unit fields are present', 'INVALID_INPUT');
-    }
+    validateCampaignUnitFields({ unitType, unitNumber, city, state });
+    const unitCampaignKey = unitType
+        ? buildUnitCampaignKey(unitType, unitNumber, city, state, campaignName, yearNum)
+        : null;
 
     const idempotencyKey = typeof input.idempotencyKey === 'string' && input.idempotencyKey.trim() !== ''
         ? input.idempotencyKey.trim()
@@ -165,7 +142,7 @@ export function request(ctx) {
     }
     if (unitType) {
         campaignItem.unitType = unitType;
-        campaignItem.unitNumber = validatedUnitNumber;
+        campaignItem.unitNumber = unitNumber;
         campaignItem.city = city;
         campaignItem.state = state;
         campaignItem.unitCampaignKey = unitCampaignKey;

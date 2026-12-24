@@ -7,13 +7,16 @@ import {
   GET_SHOW_AND_SELL,
   GET_SHOW_AND_SELL_FINALIZATION,
   GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
+  LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS,
   LIST_EVENT_INVENTORY_ALLOCATIONS,
   LIST_FINALIZATION_CREDITS,
   LIST_FINALIZATION_RETURN_LINES,
   LIST_FINALIZATION_SALE_SNAPSHOTS,
   LIST_FINALIZATION_WORK_SNAPSHOTS,
   LIST_SHOW_AND_SELL_FINALIZATIONS,
+  LIST_SHOW_AND_SELL_SALE_WATERMARKS,
   LIST_SHOW_AND_SELL_SALES,
+  LIST_SHOW_AND_SELL_SIGNUP_WATERMARKS,
   LIST_SHOW_AND_SELL_SIGNUPS,
 } from '../lib/graphql';
 import { abortContext, loadReportDataset, reportPageFetcher } from '../lib/reportLoader';
@@ -61,7 +64,7 @@ import type {
   GqlFinalizationWorkSnapshot,
   GqlReturnReconciliationLine,
   GqlScoutSalesAllocation,
-  GqlShowAndSellAdmin,
+  GqlShowAndSellAdminFieldsFragment,
   GqlShowAndSellAllocation,
   GqlShowAndSellFinalization,
   GqlShowAndSellSale,
@@ -75,7 +78,7 @@ const CURRENT = 'current';
 
 const NO_PENDING_PICTURE: readonly string[] = ['FINALIZED', 'CANCELLED'];
 
-function eventFact(event: GqlShowAndSellAdmin): ShowAndSellEventFact {
+function eventFact(event: GqlShowAndSellAdminFieldsFragment): ShowAndSellEventFact {
   return {
     showAndSellId: event.showAndSellId,
     unitCampaignId: event.unitCampaignId,
@@ -168,6 +171,7 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
       reportRead<GqlShowAndSellSale>({
         label: 'Sales',
         query: LIST_SHOW_AND_SELL_SALES,
+        watermarkQuery: LIST_SHOW_AND_SELL_SALE_WATERMARKS,
         field: 'showAndSellSales',
         variables: { showAndSellId, status: undefined },
         identity: (row) => `sale:${row.saleId}`,
@@ -176,6 +180,7 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
       reportRead<GqlShowAndSellSignup>({
         label: 'Signups',
         query: LIST_SHOW_AND_SELL_SIGNUPS,
+        watermarkQuery: LIST_SHOW_AND_SELL_SIGNUP_WATERMARKS,
         field: 'showAndSellSignups',
         variables: { showAndSellId, status: undefined },
         identity: (row) => `signup:${row.showAndSellId}:${row.slotId}:${row.profileId}`,
@@ -187,6 +192,7 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
       reportRead<GqlShowAndSellAllocation>({
         label: 'Allocations',
         query: LIST_EVENT_INVENTORY_ALLOCATIONS,
+        watermarkQuery: LIST_EVENT_INVENTORY_ALLOCATION_WATERMARKS,
         field: 'eventInventoryAllocations',
         variables: { unitCampaignId, showAndSellId },
         identity: (row) => `allocation:${row.showAndSellId}:${row.productId}`,
@@ -230,7 +236,7 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
   ];
 }
 
-const FINALIZATION_PAGE_SIZE = 50;
+const FINALIZATION_PAGE_SIZE = 100;
 
 async function readRecord<T>(
   client: ReturnType<typeof useApolloClient>,
@@ -276,10 +282,10 @@ async function recoverLiveReport(
 
 async function verifyLiveEventUnchanged(
   client: ReturnType<typeof useApolloClient>,
-  event: GqlShowAndSellAdmin,
+  event: GqlShowAndSellAdminFieldsFragment,
   signal: AbortSignal,
 ): Promise<void> {
-  const rechecked = await readRecord<GqlShowAndSellAdmin>(
+  const rechecked = await readRecord<GqlShowAndSellAdminFieldsFragment>(
     client,
     GET_SHOW_AND_SELL,
     { showAndSellId: event.showAndSellId },
@@ -367,7 +373,7 @@ const EventGate: React.FC<{ unitId: string; unitCampaignId: string; showAndSellI
 interface EventGateBodyProps {
   loading: boolean;
   error: Error | undefined;
-  event: GqlShowAndSellAdmin | null;
+  event: GqlShowAndSellAdminFieldsFragment | null;
   unitId: string;
   unitCampaignId: string;
   showAndSellId: string;
@@ -402,10 +408,10 @@ const EventGateBody: React.FC<EventGateBodyProps> = ({
 function gateStateOf(
   loading: boolean,
   error: Error | undefined,
-  event: GqlShowAndSellAdmin | null,
+  event: GqlShowAndSellAdminFieldsFragment | null,
   unitCampaignId: string,
   showAndSellId: string,
-): { kind: 'loading' } | { kind: 'refused'; message: string } | { kind: 'ready'; event: GqlShowAndSellAdmin } {
+): { kind: 'loading' } | { kind: 'refused'; message: string } | { kind: 'ready'; event: GqlShowAndSellAdminFieldsFragment } {
   if (loading && event === null) return { kind: 'loading' };
   if (event === null) return { kind: 'refused', message: 'This event is not readable.' };
   const refusal = eventRefusal(error, event, unitCampaignId, showAndSellId);
@@ -422,7 +428,7 @@ const EventLoading: React.FC = () => (
 
 function eventRefusal(
   error: Error | undefined,
-  event: GqlShowAndSellAdmin | null,
+  event: GqlShowAndSellAdminFieldsFragment | null,
   unitCampaignId: string,
   showAndSellId: string,
 ): string | null {
@@ -437,7 +443,7 @@ function eventRefusal(
 const ShowSellReportBody: React.FC<{
   unitId: string;
   campaignName: string;
-  event: GqlShowAndSellAdmin;
+  event: GqlShowAndSellAdminFieldsFragment;
   refetchEvent: () => Promise<{ data?: GqlGetShowAndSellQuery }>;
 }> = ({ unitId, campaignName, event, refetchEvent }) => {
   const client = useApolloClient();
@@ -477,7 +483,7 @@ const ShowSellReportBody: React.FC<{
       const [first, second, third] = walk.reads.map((read) => read.rows);
       const header = { filters: [filterLabel(finalizationId)], generatedAt, sourceVersions: walk.versions };
       if (finalizationId === null) {
-        const freshEvent = await readRecord<GqlShowAndSellAdmin>(
+        const freshEvent = await readRecord<GqlShowAndSellAdminFieldsFragment>(
           client,
           GET_SHOW_AND_SELL,
           { showAndSellId },
@@ -599,7 +605,7 @@ async function readFinalizationChain(
 async function assembleHistorical(
   finalizationId: string,
   reads: readonly LoadedRead<unknown>[],
-  event: GqlShowAndSellAdmin,
+  event: GqlShowAndSellAdminFieldsFragment,
   client: ReturnType<typeof useApolloClient>,
   signal: AbortSignal,
   header: { filters: string[]; generatedAt: string; sourceVersions: Record<string, number> },
@@ -765,7 +771,7 @@ function summaryTable(report: ShowAndSellReportResult): ReportTable {
 }
 
 const ReportNote: React.FC<{
-  event: GqlShowAndSellAdmin;
+  event: GqlShowAndSellAdminFieldsFragment;
   finalizationId: string | null;
   report: ShowAndSellReportResult;
 }> = ({ event, finalizationId, report }) => (
@@ -774,7 +780,7 @@ const ReportNote: React.FC<{
   </Typography>
 );
 
-function modeNote(event: GqlShowAndSellAdmin, finalizationId: string | null, report: ShowAndSellReportResult): string {
+function modeNote(event: GqlShowAndSellAdminFieldsFragment, finalizationId: string | null, report: ShowAndSellReportResult): string {
   if (finalizationId !== null) {
     return `Assembled only from the rows frozen at version ${String(report.summary.versionNumber ?? '')} (${report.summary.state}). Live corrections and voids are not part of this report.`;
   }

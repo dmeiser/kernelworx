@@ -480,7 +480,11 @@ describe('reservation', () => {
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         obligation,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     ]);
 
@@ -609,7 +613,11 @@ describe('fulfillment', () => {
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         obligation,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     ]);
 
@@ -879,7 +887,11 @@ describe('FUNC-15: unified connection refresh across writes and conflicts', () =
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         stale,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     );
 
@@ -908,7 +920,11 @@ describe('FUNC-15: unified connection refresh across writes and conflicts', () =
           idempotency: { idempotencyKey: 'test-idem-1' },
         },
         stale,
-        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+        {
+          error: new GraphQLError('expectedVersion 1 does not match 3', {
+            extensions: { code: 'CONFLICT', details: { subcode: 'WE_OWE_VERSION_STALE' } },
+          }),
+        },
       ),
     );
 
@@ -919,5 +935,14 @@ describe('FUNC-15: unified connection refresh across writes and conflicts', () =
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     await waitFor(() => expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('fulfilled 1'));
     expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('remaining 3');
+  });
+
+  it('allows up to 7 digits (1,000,000) in reserve and fulfill quantity inputs', async () => {
+    renderPanel([obligationFixture({ weOweId: 'WEOWE#1', remainingQty: 1_000_000, uncoveredQty: 1_000_000 })]);
+
+    const reserveInput = await screen.findByTestId('we-owe-reserve-target-WEOWE#1');
+    const fulfillInput = screen.getByTestId('we-owe-fulfill-qty-WEOWE#1');
+    expect(reserveInput).toHaveAttribute('maxlength', '7');
+    expect(fulfillInput).toHaveAttribute('maxlength', '7');
   });
 });

@@ -87,6 +87,8 @@ function eventFixture(overrides: Record<string, unknown> = {}) {
     splitMethod: 'EQUAL',
     weOweEnabled: true,
     productIds: ['PROD#caramel'],
+    openAllocationCount: 1,
+    slotCount: 1,
     allocations: [
       {
         __typename: 'ShowAndSellAllocation',
@@ -139,7 +141,7 @@ const listMock = (events: unknown[], status?: string) => ({
       unitCampaignId: UC,
       status,
       dateRange: undefined,
-      page: { limit: 50 },
+      page: { limit: 100 },
     },
   },
   result: {

@@ -298,7 +298,12 @@ function ownedScoutIds(data: Record<string, unknown>): string[] {
 
 function sharedScoutIds(data: Record<string, unknown>): string[] {
   const shares = (data.listMyShares ?? []) as { profileId: string; permissions?: string[] }[];
-  return shares.filter((share) => (share.permissions ?? []).includes('WRITE')).map((share) => share.profileId);
+  return shares
+    .filter((share) => {
+      const permissions = share.permissions ?? [];
+      return permissions.includes('READ') || permissions.includes('WRITE');
+    })
+    .map((share) => share.profileId);
 }
 
 function scoutViewQuery(showAndSellId: string, profileId: string, event: unknown): Mock {
@@ -361,6 +366,12 @@ describe('ShowSellOpportunitiesPage', () => {
     ]);
 
     expect(await screen.findByText('Show & Sell signups')).toBeInTheDocument();
+    expect(screen.getByText('Show & Sell shifts for your Scouts, and their current signups')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Your own Scouts and Scouts shared with you. Read-only shares can view shifts and signups, but cannot sign up, cancel signups, or download calendar invites.',
+      ),
+    ).toBeInTheDocument();
     const library = await screen.findByTestId(`opportunity-${SSE}`);
     await scoutViewReady(SSE);
     expect(within(library).getByTestId(`opportunity-location-${SSE}`)).toHaveTextContent('Library on Main');
@@ -368,10 +379,11 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(within(library).getByTestId('opportunity-address')).toHaveTextContent('200 Main St');
 
     expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('This slot is full');
-    expect(screen.getByTestId('slot-availability-SLOT#midday')).toHaveTextContent('1 place left');
-    expect(screen.getByTestId('slot-availability-SLOT#booth')).toHaveTextContent('2 places left');
+    expect(screen.getByTestId('slot-availability-SLOT#midday')).toHaveTextContent('1 spot left');
+    expect(screen.getByTestId('slot-availability-SLOT#booth')).toHaveTextContent('2 spots left');
     expect(screen.getByTestId('take-SLOT#first')).toBeDisabled();
     expect(screen.getByTestId('take-SLOT#midday')).toBeEnabled();
+    expect(screen.getByTestId('take-SLOT#midday')).toHaveTextContent('Sign up');
 
     const grove = screen.getByTestId('opportunity-SSE#grove');
     expect(within(grove).getByTestId('no-slots-offered')).toHaveTextContent(
@@ -380,7 +392,8 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(within(grove).queryByTestId('opportunity-we-owe')).not.toBeInTheDocument();
     expect(screen.getAllByTestId('opportunity-address')).toHaveLength(1);
 
-    expect(screen.getByTestId('commitment-panel')).toHaveTextContent('No Show & Sell places right now.');
+    expect(screen.getByTestId('commitment-panel')).toHaveTextContent('Your shifts');
+    expect(screen.getByTestId('commitment-panel')).toHaveTextContent('No Show & Sell shifts right now.');
   });
 
   it('SLOT-04 (SS-SM-06 step 5): Full Booth against Avery’s two existing places is refused with the collision named', async () => {
@@ -414,12 +427,13 @@ describe('ShowSellOpportunitiesPage', () => {
     await scoutViewReady(SSE);
     const booth = screen.getByTestId('slot-offer-SLOT#booth');
     expect(within(booth).getByTestId('slot-conflict-SLOT#booth')).toHaveTextContent(
-      'This overlaps a place you already hold (2 commitments), at this or another Show & Sell.',
+      'This overlaps a shift you are already signed up for (2 commitments), at this or another Show & Sell.',
     );
     const first = screen.getByTestId('slot-offer-SLOT#first');
     expect(within(first).getByTestId('slot-conflict-SLOT#first')).toHaveTextContent('1 commitment');
 
     expect(screen.getByTestId('give-SLOT#first')).toBeDisabled();
+    expect(screen.getByTestId('give-SLOT#first')).toHaveTextContent('Cancel signup');
 
     await user.click(screen.getByTestId('commitment-invite-SLOT#grove-am'));
     await waitFor(() => expect(download.anchors).toHaveLength(1));
@@ -452,7 +466,7 @@ describe('ShowSellOpportunitiesPage', () => {
     await scoutViewReady(SSE);
     await user.click(await enabledTake('SLOT#first'));
 
-    expect(await screen.findByText(STALE_SENTENCE)).toBeInTheDocument();
+    expect(await screen.findByText('capacity: this slot is now full')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('This slot is full'));
     expect(screen.getByTestId('take-SLOT#first')).toBeDisabled();
     expect(screen.queryByTestId('signup-notice')).not.toBeInTheDocument();
@@ -489,8 +503,8 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await scoutViewReady(SSE);
     await user.click(await screen.findByTestId('give-SLOT#first'));
-    expect(await screen.findByText('You gave this place back. Anyone else may now take it.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('You gave this place back'));
+    expect(await screen.findByText('Signup cancelled.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('Signup cancelled'));
   });
 
   it('VER-01: a give-back the server refuses says why, keeps the place, and re-reads what it showed', async () => {
@@ -512,7 +526,9 @@ describe('ShowSellOpportunitiesPage', () => {
             input: { showAndSellId: SSE, slotId: 'SLOT#first', profileId: AVERY, version: { expectedVersion: 4 }, idempotency: { idempotencyKey: 'test-idem-1' } },
           },
         },
-        error: new GraphQLError('the signup moved', { extensions: { code: 'CONFLICT', errorCode: 'CONFLICT' } }),
+        error: new GraphQLError('the signup moved', {
+          extensions: { code: 'CONFLICT', errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+        }),
       },
       {
         request: { query: LIST_UNIT_CAMPAIGN_OPPORTUNITIES, variables: OPPORTUNITY_READ },
@@ -551,7 +567,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await user.click(await enabledTake('SLOT#first'));
     expect(
-      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+      await screen.findByText('You are signed up for this shift. Download the calendar invite if you want it on your calendar.'),
     ).toBeInTheDocument();
 
     await user.click(await screen.findByTestId('invite-new-SLOT#first'));
@@ -632,7 +648,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     const first = await screen.findByTestId('slot-offer-SLOT#first');
     await scoutViewReady(SSE);
-    expect(within(first).getByTestId('slot-availability-SLOT#first')).toHaveTextContent('You gave this place back');
+    expect(within(first).getByTestId('slot-availability-SLOT#first')).toHaveTextContent('Signup cancelled');
     expect(within(first).getByTestId('take-SLOT#first')).toBeDisabled();
 
     const library = screen.getByTestId(`opportunity-${SSE}`);
@@ -658,7 +674,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await user.click(await enabledTake('SLOT#first'));
     expect(
-      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+      await screen.findByText('You are signed up for this shift. Download the calendar invite if you want it on your calendar.'),
     ).toBeInTheDocument();
     await screen.findByTestId('invite-new-SLOT#first');
   });
@@ -682,7 +698,7 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(screen.queryByTestId(`opportunity-${SSE}`)).not.toBeInTheDocument();
   });
 
-  it('§3.5.3: the picker names every Scout this account may write as, and a WRITE share can take a place', async () => {
+  it('§3.5.3: the picker names owned, WRITE, and READ Scouts, and a WRITE share can take a place', async () => {
     const user = userEvent.setup();
     renderPage([
       profilesQuery([profileFixture()]),
@@ -705,13 +721,13 @@ describe('ShowSellOpportunitiesPage', () => {
 
     const picker = await screen.findByTestId('profile-picker');
     expect(picker.textContent).toContain('Avery Scout');
-    expect(picker.textContent).not.toContain('Read Only Scout');
 
     const option = await findOption('profile-picker', 'Shared Scout', user);
+    expect(screen.getByRole('option', { name: 'Read Only Scout' })).toBeInTheDocument();
     await user.click(option);
     await user.click(await enabledTake('SLOT#first'));
     expect(
-      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+      await screen.findByText('You are signed up for this shift. Download the calendar invite if you want it on your calendar.'),
     ).toBeInTheDocument();
     await screen.findByTestId('invite-new-SLOT#first');
   });
@@ -731,7 +747,7 @@ describe('ShowSellOpportunitiesPage', () => {
     ]);
 
     await user.click(await screen.findByTestId('invite-SLOT#first'));
-    expect(await screen.findByText('The server answered no calendar data for this place.')).toBeInTheDocument();
+    expect(await screen.findByText('The server answered no calendar data for this shift.')).toBeInTheDocument();
     expect(download.anchors).toHaveLength(0);
     vi.unstubAllGlobals();
   });
@@ -760,7 +776,7 @@ describe('ShowSellOpportunitiesPage', () => {
       opportunitiesQuery([]),
     ]);
 
-    await screen.findByText('Nothing is on offer here right now');
+    await screen.findByText('No Show & Sell shifts open right now');
     expect(screen.queryByTestId(`opportunity-${SSE}`)).toBeNull();
   });
 
@@ -816,7 +832,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await screen.findByTestId('slot-offer-SLOT#first');
     await scoutViewReady(SSE);
-    expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('1 place left');
+    expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('1 spot left');
     expect(await screen.findByTestId('take-SLOT#first')).toBeEnabled();
     expect(screen.queryByTestId('give-SLOT#first')).toBeNull();
 
@@ -826,8 +842,8 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(screen.queryByTestId('take-SLOT#first')).toBeNull();
 
     await user.click(screen.getByTestId('give-SLOT#first'));
-    expect(await screen.findByText('You gave this place back. Anyone else may now take it.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('You gave this place back'));
+    expect(await screen.findByText('Signup cancelled.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('Signup cancelled'));
   });
 
   it('§3.5.3: a Scout the campaign cannot be offered to gets a closed row, not another Scout’s actions', async () => {
@@ -854,38 +870,75 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await user.click(await findOption('profile-picker', 'Sibling Scout', user));
     expect(await screen.findByTestId(`scout-view-refused-${SSE}`)).toHaveTextContent(
-      'This Scout cannot be offered this Show & Sell, so no places are shown for it.',
+      'This Scout cannot sign up for this Show & Sell, so signup actions are unavailable.',
     );
     expect(screen.queryByTestId('take-SLOT#first')).toBeNull();
     expect(screen.queryByTestId('give-SLOT#first')).toBeNull();
     expect(screen.getByTestId('not-on-roster')).toBeInTheDocument();
   });
 
-  it('§3.5.3: a place held by a READ-only shared Scout is stated, never made actionable', async () => {
+  it('SEC-16: a READ-only shared Scout can view opportunities and commitments with write and calendar buttons disabled', async () => {
     const user = userEvent.setup();
     const READ_ONLY = 'PROFILE#read-only';
     const offered = opportunityFixture({
-      slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 2, openCapacity: 1 })],
+      slots: [
+        opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 2, openCapacity: 1 }),
+        opportunitySlot('SLOT#open', { label: 'Open Shift', capacity: 2, openCapacity: 2 }),
+      ],
       mySignups: [participantSignup('SLOT#first', { signupVersion: 3 })],
     });
     renderPage([
       profilesQuery([profileFixture()]),
       sharesQuery([shareFixture({ profileId: READ_ONLY, sellerName: 'Read-only Scout', permissions: ['READ'] })]),
       joinsQuery(AVERY, [campaignJoin()]),
+      joinsQuery(READ_ONLY, [campaignJoin({ campaignId: 'CAMP#read-only-fall', campaignName: 'Read-only 2026' })]),
       commitmentsQuery(AVERY, []),
+      commitmentsQuery(READ_ONLY, [commitmentFixture(SSE, 'SLOT#first', { signupVersion: 3 })]),
       opportunitiesQuery([offered]),
       scoutViewQuery(SSE, AVERY, { ...offered, mySignups: [] }),
+      scoutViewQuery(SSE, READ_ONLY, offered),
     ]);
 
     const first = await screen.findByTestId('slot-offer-SLOT#first');
     await scoutViewReady(SSE);
-    expect(within(first).getByTestId('slot-availability-SLOT#first')).toHaveTextContent('1 place left');
+    expect(within(first).getByTestId('slot-availability-SLOT#first')).toHaveTextContent('1 spot left');
     expect(await within(first).findByTestId('take-SLOT#first')).toBeEnabled();
     expect(screen.queryByTestId('give-SLOT#first')).toBeNull();
     expect(screen.queryByTestId('invite-new-SLOT#first')).toBeNull();
 
-    await findOption('profile-picker', 'Avery Scout', user);
-    expect(screen.queryByRole('option', { name: 'Read-only Scout' })).toBeNull();
+    await user.click(await findOption('profile-picker', 'Read-only Scout', user));
+    await scoutViewReady(SSE);
+
+    expect(await screen.findByTestId(`commitment-${SSE}-SLOT#first`)).toBeInTheDocument();
+    expect(screen.getByTestId('commitment-invite-SLOT#first')).toBeDisabled();
+    expect(screen.getByTestId('invite-SLOT#first')).toBeDisabled();
+    expect(screen.getByTestId('give-SLOT#first')).toBeDisabled();
+    expect(screen.getByTestId('take-SLOT#open')).toBeDisabled();
+    expect(screen.getByTestId('scout-report-link')).not.toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('SEC-16: an account with only a READ-only share views opportunities and commitments without write access', async () => {
+    const READ_ONLY = 'PROFILE#read-only';
+    const offered = opportunityFixture({
+      slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 2, openCapacity: 1 })],
+      mySignups: [participantSignup('SLOT#first', { signupVersion: 3 })],
+    });
+    renderPage([
+      profilesQuery([]),
+      sharesQuery([shareFixture({ profileId: READ_ONLY, sellerName: 'Read-only Scout', permissions: ['READ'] })]),
+      joinsQuery(READ_ONLY, [campaignJoin({ campaignId: 'CAMP#read-only-fall', campaignName: 'Read-only 2026' })]),
+      commitmentsQuery(READ_ONLY, [commitmentFixture(SSE, 'SLOT#first', { signupVersion: 3 })]),
+      opportunitiesQuery([offered]),
+      scoutViewQuery(SSE, READ_ONLY, offered),
+    ]);
+
+    expect(await screen.findByTestId('profile-picker')).toHaveTextContent('Read-only Scout');
+    await screen.findByTestId(`opportunity-${SSE}`);
+    await scoutViewReady(SSE);
+    expect(await screen.findByTestId(`commitment-${SSE}-SLOT#first`)).toBeInTheDocument();
+    expect(screen.getByTestId('commitment-invite-SLOT#first')).toBeDisabled();
+    expect(screen.getByTestId('invite-SLOT#first')).toBeDisabled();
+    expect(screen.getByTestId('give-SLOT#first')).toBeDisabled();
   });
 
   it('SS-SM-06 step 5: the overlapping Take is really submitted, and the server’s refusal is what closes it', async () => {
@@ -913,11 +966,11 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await scoutViewReady(SSE);
     const take = await enabledTake('SLOT#booth');
-    expect(screen.getByTestId('slot-conflict-SLOT#booth')).toHaveTextContent('This overlaps a place you already hold (1 commitment)');
+    expect(screen.getByTestId('slot-conflict-SLOT#booth')).toHaveTextContent('This overlaps a shift you are already signed up for (1 commitment)');
 
     await user.click(take);
 
-    expect(await screen.findByText(STALE_SENTENCE)).toBeInTheDocument();
+    expect(await screen.findByText('SLOT#grove-pm overlaps a signup this Scout already holds')).toBeInTheDocument();
     expect(screen.queryByTestId('signup-notice')).toBeNull();
     expect(screen.getByTestId('slot-conflict-SLOT#booth')).toBeInTheDocument();
   });
@@ -1000,7 +1053,7 @@ describe('ShowSellOpportunitiesPage', () => {
     await scoutViewReady(SSE_GROVE);
     await user.click(await enabledTake('SLOT#grove-1'));
     expect(
-      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+      await screen.findByText('You are signed up for this shift. Download the calendar invite if you want it on your calendar.'),
     ).toBeInTheDocument();
   });
 
@@ -1086,7 +1139,7 @@ describe('ShowSellOpportunitiesPage', () => {
     await scoutViewReady(SSE);
     await user.click(await enabledTake('SLOT#first'));
     expect(
-      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+      await screen.findByText('You are signed up for this shift. Download the calendar invite if you want it on your calendar.'),
     ).toBeInTheDocument();
     expect(screen.queryByTestId('not-on-roster')).not.toBeInTheDocument();
   });
@@ -1274,7 +1327,7 @@ describe('ShowSellOpportunitiesPage', () => {
 
     await user.click(await enabledTake('SLOT#first'));
     expect(
-      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+      await screen.findByText('You are signed up for this shift. Download the calendar invite if you want it on your calendar.'),
     ).toBeInTheDocument();
     await waitFor(() => expect(libraryCalls).toBe(2));
     await waitFor(() => expect(screen.getByTestId('give-SLOT#first')).toBeEnabled());
@@ -1348,9 +1401,56 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(libraryCalls).toBe(1);
 
     await user.click(await screen.findByTestId('give-SLOT#first'));
-    expect(await screen.findByText('You gave this place back. Anyone else may now take it.')).toBeInTheDocument();
+    expect(await screen.findByText('Signup cancelled.')).toBeInTheDocument();
     await waitFor(() => expect(libraryCalls).toBe(2));
-    await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('You gave this place back'));
+    await waitFor(() => expect(screen.getByTestId('slot-availability-SLOT#first')).toHaveTextContent('Signup cancelled'));
     expect(groveCalls).toBe(1);
+  });
+
+  it('shows participant-accurate FORBIDDEN copy on signup refusal instead of Unit-Admin-only wording', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      profilesQuery([profileFixture()]),
+      sharesQuery([]),
+      joinsQuery(AVERY, [campaignJoin()]),
+      commitmentsQuery(AVERY, []),
+      opportunitiesQuery([
+        opportunityFixture({ slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 1, openCapacity: 1 })] }),
+      ]),
+      {
+        request: {
+          query: SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
+          variables: {
+            input: { showAndSellId: SSE, slotId: 'SLOT#first', campaignId: CAMP_AVERY, profileId: AVERY, idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        error: new GraphQLError('forbidden', { extensions: { code: 'FORBIDDEN' } }),
+      },
+    ]);
+
+    await scoutViewReady(SSE);
+    await user.click(await enabledTake('SLOT#first'));
+
+    const message = await screen.findByText(
+      'Only a Unit Admin of this Unit or someone with write access to this Scout profile can make this change.',
+    );
+    expect(message).toBeInTheDocument();
+    expect(screen.queryByText('Only a Unit Admin of this Unit can make this change.')).toBeNull();
+  });
+
+  it('normalizes a bare profile query parameter to the matching prefixed Scout option', async () => {
+    renderPage(
+      [
+        profilesQuery([profileFixture(), profileFixture({ profileId: SHARED, sellerName: 'Shared Scout' })]),
+        sharesQuery([]),
+        joinsQuery(SHARED, [campaignJoin()]),
+        commitmentsQuery(SHARED, []),
+        opportunitiesQuery([opportunityFixture()]),
+      ],
+      '?profile=shared',
+    );
+    expect(await screen.findByTestId(`opportunity-${SSE}`)).toBeInTheDocument();
+    const picker = screen.getByTestId('profile-picker');
+    expect(picker).toHaveTextContent('Shared Scout');
   });
 });

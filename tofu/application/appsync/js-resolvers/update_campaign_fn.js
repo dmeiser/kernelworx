@@ -1,14 +1,10 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
+import { membershipGuardKey } from './lib/order_origin.js';
+import { buildUnitCampaignKey, validateCampaignUnitFields } from './lib/validate_unit_fields.js';
 
 const campaignsTableName = '${campaigns_table_name}';
 const unitCampaignsTableName = '${unit_campaigns_table_name}';
-
-function buildUnitCampaignKey(unitType, unitNumber, city, state, campaignName, campaignYear) {
-    const unitNumStr = '' + unitNumber;
-    const yearStr = '' + campaignYear;
-    return unitType + '#' + unitNumStr + '#' + (city || '') + '#' + (state || '') + '#' + campaignName + '#' + yearStr;
-}
 
 function normalizeCatalogId(catalogId) {
     if (catalogId === null || catalogId === undefined) {
@@ -26,10 +22,6 @@ function hasUnitUpdate(input) {
     );
 }
 
-function isNonEmptyUnitField(value) {
-    return value !== undefined && value !== null && value !== '';
-}
-
 function validateUnitUpdate(input, campaign) {
     if (!hasUnitUpdate(input)) {
         return;
@@ -45,27 +37,7 @@ function validateUnitUpdate(input, campaign) {
     const city = input.city !== undefined ? input.city : campaign.city;
     const state = input.state !== undefined ? input.state : campaign.state;
 
-    if (unitType) {
-        if (!isNonEmptyUnitField(unitNumber)) {
-            util.error('unitNumber is required when unitType is provided', 'INVALID_INPUT');
-            return;
-        }
-        if (unitNumber < 1 || Math.floor(unitNumber) !== unitNumber) {
-            util.error('unitNumber must be a positive integer', 'INVALID_INPUT');
-            return;
-        }
-        if (!isNonEmptyUnitField(city)) {
-            util.error('city is required when unitType is provided', 'INVALID_INPUT');
-            return;
-        }
-        if (!isNonEmptyUnitField(state)) {
-            util.error('state is required when unitType is provided', 'INVALID_INPUT');
-            return;
-        }
-    } else if (isNonEmptyUnitField(unitNumber) || isNonEmptyUnitField(city) || isNonEmptyUnitField(state)) {
-        util.error('unitType is required when unit fields are present', 'INVALID_INPUT');
-        return;
-    }
+    validateCampaignUnitFields({ unitType, unitNumber, city, state });
 }
 
 function getUpdatedUnitField(input, campaign, field) {
@@ -237,10 +209,7 @@ export function request(ctx) {
                 {
                     operation: 'ConditionCheck',
                     table: unitCampaignsTableName,
-                    key: util.dynamodb.toMapValues({
-                        pk: 'SCOUT_CAMPAIGN#' + campaignId,
-                        sk: 'MEMBERSHIP_GUARD'
-                    }),
+                    key: membershipGuardKey(campaignId),
                     condition: { expression: 'attribute_not_exists(activeUnitCampaignId)' }
                 }
             ]

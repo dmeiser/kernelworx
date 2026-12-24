@@ -1,5 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
+import { membershipGuardKey } from './lib/order_origin.js';
 
 function catalogChangeRequested(ctx) {
     const input = (ctx.args && ctx.args.input) || {};
@@ -22,10 +23,7 @@ export function request(ctx) {
     const campaignId = normalizeIdOrPrefix(campaign.campaignId, 'CAMPAIGN#');
     return {
         operation: 'GetItem',
-        key: util.dynamodb.toMapValues({
-            pk: 'SCOUT_CAMPAIGN#' + campaignId,
-            sk: 'MEMBERSHIP_GUARD'
-        }),
+        key: membershipGuardKey(campaignId),
         consistentRead: true
     };
 }

@@ -132,6 +132,24 @@ describe('describeInventoryFailure', () => {
     expect(describeInventoryFailure(asError('NOT_FOUND'), 'unused')).toContain('not one you can reach');
   });
 
+  it('preserves a buyer-facing CONFLICT sentence and masks infrastructure details', () => {
+    expect(describeInventoryFailure({ message: 'Stock cannot go negative.', extensions: { code: 'CONFLICT' } }, 'unused')).toBe(
+      'Stock cannot go negative.',
+    );
+    expect(
+      describeInventoryFailure(
+        { message: 'version moved', extensions: { code: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } } },
+        'unused',
+      ),
+    ).toContain('already moved');
+    expect(
+      describeInventoryFailure(
+        { message: 'DynamoDB ConditionalCheckFailedException', extensions: { code: 'CONFLICT' } },
+        'unused',
+      ),
+    ).toContain('already moved');
+  });
+
   it('names an oversized write instead of stale-version copy', () => {
     const oversized = {
       message: 'too large',
@@ -179,7 +197,8 @@ describe('movement wording', () => {
 });
 
 describe('page', () => {
-  it('asks for the page size every Show & Sell list uses', () => {
+  it('asks for the maximum page size every Show & Sell drain uses', () => {
+    expect(INVENTORY_PAGE_SIZE).toBe(100);
     expect(page()).toEqual({ limit: INVENTORY_PAGE_SIZE });
     expect(page(25)).toEqual({ limit: 25 });
   });
@@ -281,7 +300,7 @@ describe('fetchUnitScoutCampaignOrders', () => {
       limit: INVENTORY_PAGE_SIZE,
       cursor: 'C2',
     });
-    expect(first.fetchPolicy).toBe('network-only');
+    expect(first.fetchPolicy).toBe('no-cache');
   });
 
   it('refuses a list that never ends, rather than returning a prefix', async () => {
@@ -340,7 +359,7 @@ describe('fetchUnitScoutCampaignOrders', () => {
 
   it('refuses an answer that carries no Order payload', async () => {
     await expect(fetchUnitScoutCampaignOrders(fakeClient([{}]), UNIT_CAMPAIGN, 'CAMPAIGN#devon')).rejects.toThrow(
-      'answered no payload',
+      'returned no unitScoutCampaignOrders payload',
     );
   });
 
@@ -474,5 +493,7 @@ describe('the position board reads every catalog product', () => {
     expect(variables[0].productIds).toEqual(ids.slice(0, MAX_POSITION_PRODUCT_IDS));
     expect(variables[1].productIds).toEqual(ids.slice(MAX_POSITION_PRODUCT_IDS));
     expect((seen[0] as { query: unknown }).query).toBe(GET_INVENTORY_POSITIONS);
+    expect((seen[0] as { fetchPolicy: string }).fetchPolicy).toBe('no-cache');
+    expect((seen[1] as { fetchPolicy: string }).fetchPolicy).toBe('no-cache');
   });
 });

@@ -5,8 +5,11 @@ import { Box, Button, LinearProgress, Stack, Typography } from '@mui/material';
 import {
   LIST_MY_PROFILES,
   LIST_MY_SHARES,
+  LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS,
   LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS,
+  LIST_SCOUT_CAMPAIGN_ORDER_LINE_WATERMARKS,
   LIST_SCOUT_CAMPAIGN_ORDER_LINES,
+  LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
   LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
   MY_SCOUT_CUSTODY,
   MY_SCOUT_CUSTODY_SCOPES,
@@ -44,6 +47,7 @@ import { useReportScreen } from '../hooks/useReportScreen';
 import { ReportScreenView, type ReportScreenSection } from '../components/ReportScreenView';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { getErrorMessage } from '../lib/api-utils';
+import { ensureProfileId } from '../lib/ids';
 import { scoutReportPath, scoutSignupsPath } from '../lib/units';
 import type {
   GqlListMyProfilesQuery,
@@ -60,7 +64,7 @@ import type {
 export const ScoutReportPage: React.FC = () => {
   const params = useParams<{ unitCampaignId: string; profileId: string }>();
   const unitCampaignId = params.unitCampaignId || null;
-  const profileId = params.profileId || null;
+  const profileId = ensureProfileId(params.profileId?.trim() || null);
   return <ScoutScopeGate unitCampaignId={unitCampaignId} profileId={profileId} />;
 };
 
@@ -244,8 +248,8 @@ const ScoutPicker: React.FC<{
       Which Scout?
     </Typography>
     <Typography variant="body2" color="text.secondary">
-      This account holds more than one Scout profile, and a Scout report counts one Scout: its sales, its credit, its
-      stock. Choose the one to report on.
+      This account holds more than one Scout profile, and each report covers one Scout — their sales, credit, and
+      stock. Choose the Scout to report on.
     </Typography>
     {subjects.map((subject) => (
       <Button
@@ -358,6 +362,7 @@ function readsFor(scopes: readonly ScoutScope[], unitCampaignId: string | null):
         kind: 'orderLines',
         label: `Order lines — ${scope.campaignId}`,
         query: LIST_SCOUT_CAMPAIGN_ORDER_LINES,
+        watermarkQuery: LIST_SCOUT_CAMPAIGN_ORDER_LINE_WATERMARKS,
         field: 'scoutCampaignOrderLines',
         variables: { ...variables, productId: undefined, fulfilled: undefined },
         createIdentity: () => orderLineIdentity('line:'),
@@ -367,6 +372,7 @@ function readsFor(scopes: readonly ScoutScope[], unitCampaignId: string | null):
         kind: 'credits',
         label: `Credit — ${scope.campaignId}`,
         query: LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS,
+        watermarkQuery: LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS,
         field: 'scoutCampaignCreditAllocations',
         variables: { ...variables, creditState: undefined },
         identity: (row) => `credit:${row.showAndSellId}:${row.profileId}:${row.unitCampaignId}`,
@@ -376,6 +382,7 @@ function readsFor(scopes: readonly ScoutScope[], unitCampaignId: string | null):
         kind: 'pending',
         label: `Pending — ${scope.campaignId}`,
         query: LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
+        watermarkQuery: LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
         field: 'scoutCampaignPendingAllocations',
         variables,
         identity: (row) => `pending:${row.showAndSellId}:${row.profileId}:${row.unitCampaignId}`,

@@ -306,19 +306,11 @@ class TestDeleteProfileCascadeScope:
             lambda_context,
         )
 
-        assert result is True
+        assert isinstance(result, dict) and result.get("__isError") is True
+        assert result["errorCode"] == "CONFLICT"
         assert_within_profile_sharing_role_scope(api_calls)
 
-        remaining = order_fulfillments_table.scan()
-        assert remaining["Items"] == [], "the cascade left fulfillment history behind its Order"
-
-        calls = api_calls.dynamodb_calls
-        sweep = next(i for i, (op, table) in enumerate(calls) if table == ORDER_FULFILLMENTS_TABLE and op == "Query")
-        tx_delete = next(
-            i for i, (op, table) in enumerate(calls) if table == ORDERS_TABLE and op == "TransactWriteItems"
-        )
-        assert sweep < tx_delete, "the cascade deleted the Order before reading its fulfillment history"
-        assert (
-            "TransactWriteItems",
-            ORDER_FULFILLMENTS_TABLE,
-        ) in calls, "the cascade must delete fulfillment history in the same transaction as the Order"
+        assert len(order_fulfillments_table.scan()["Items"]) == 1
+        assert len(orders_table.scan()["Items"]) == 1
+        assert len(profiles_table.scan()["Items"]) == 1
+        assert ("DeleteItem", ORDERS_TABLE) not in api_calls.dynamodb_calls

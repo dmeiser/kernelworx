@@ -40,6 +40,7 @@ import {
   parseSlotLabel,
   parseWorkMinutes,
   productQuantityOf,
+  readSignupCalendarData,
   reportWriteFailure,
   signupForSlot,
   showAndSellStatusLabel,
@@ -49,6 +50,7 @@ import {
   slotNameOf,
   sortBy,
   sortSlots,
+  statusChipColor,
   trimmedOrNull,
   warningSentence,
   withIdempotency,
@@ -79,7 +81,7 @@ function withBrowserZone<T>(zone: string, run: () => T): T {
 
 describe('Show & Sell state gates', () => {
   it('names every state in words an operator already uses', () => {
-    expect(SHOW_AND_SELL_PAGE_SIZE).toBe(50);
+    expect(SHOW_AND_SELL_PAGE_SIZE).toBe(100);
     expect(acceptsSignups('SCHEDULED')).toBe(true);
     expect(acceptsSignups('ACTIVE')).toBe(false);
     expect(acceptsSlotEdits('SCHEDULED')).toBe(true);
@@ -148,9 +150,9 @@ describe('interval parsing', () => {
 
   it('refuses an end that is not after the start', () => {
     const same = parseInterval(wall('2026-03-14', '09:00'), wall('2026-03-14', '09:00'), ZONE);
-    expect(same.error).toContain('The end must be after the start');
+    expect(same.error).toBe('The end must be after the start.');
     const backwards = parseInterval(wall('2026-03-14', '12:00'), wall('2026-03-14', '09:00'), ZONE);
-    expect(backwards.error).toContain('The end must be after the start');
+    expect(backwards.error).toBe('The end must be after the start.');
   });
 
   it('accepts an instant the server already stored, so an unedited row can be saved', () => {
@@ -324,7 +326,9 @@ describe('write shape', () => {
 
   it('reloads after a version conflict and still names the refusal', () => {
     const reload = vi.fn(async () => undefined);
-    const conflict = new GraphQLError('version', { extensions: { errorCode: 'CONFLICT' } });
+    const conflict = new GraphQLError('version', {
+      extensions: { errorCode: 'CONFLICT', details: { subcode: 'VERSION_MISMATCH' } },
+    });
     return reportWriteFailure(conflict, 'fallback', reload).then((message) => {
       expect(reload).toHaveBeenCalled();
       expect(message).toContain('has already moved');
@@ -468,15 +472,15 @@ describe('slot availability', () => {
 
   it('says why a place is not on offer', () => {
     expect(slotAvailabilityLabel(slot, 'SCHEDULED')).toBe('This slot is full');
-    expect(slotAvailabilityLabel({ ...slot, openCapacity: 2 }, 'SCHEDULED')).toBe('2 places left');
-    expect(slotAvailabilityLabel({ ...slot, openCapacity: 1 }, 'SCHEDULED')).toBe('1 place left');
-    expect(slotAvailabilityLabel({ ...slot, openCapacity: 5 }, 'ENDED')).toBe('This event is no longer taking places');
+    expect(slotAvailabilityLabel({ ...slot, openCapacity: 2 }, 'SCHEDULED')).toBe('2 spots left');
+    expect(slotAvailabilityLabel({ ...slot, openCapacity: 1 }, 'SCHEDULED')).toBe('1 spot left');
+    expect(slotAvailabilityLabel({ ...slot, openCapacity: 5 }, 'ENDED')).toBe('This event is no longer accepting signups');
     expect(
       slotAvailabilityLabel({ ...slot, openCapacity: 5 }, 'SCHEDULED', { status: 'ACTIVE' } as never),
     ).toBe('You are signed up for this slot');
     expect(
       slotAvailabilityLabel({ ...slot, openCapacity: 5 }, 'SCHEDULED', { status: 'CANCELLED' } as never),
-    ).toBe('You gave this place back');
+    ).toBe('Signup cancelled');
   });
 
   it('finds the signup this Scout holds for a slot', () => {
@@ -566,13 +570,24 @@ describe('work rows', () => {
 });
 
 describe('failure copy', () => {
-  it('names each Show & Sell refusal, and falls back to the transport sentence', () => {
-    const coded = (errorCode: string) => new GraphQLError('server said', { extensions: { errorCode } });
-    expect(describeShowAndSellFailure(coded('CONFLICT'), 'fallback')).toContain('already moved');
+  it('names each Show & Sell refusal, preserves domain CONFLICT/INVALID_INPUT messages, and falls back to the transport sentence', () => {
+    const coded = (errorCode: string, message = 'server said', details?: Record<string, unknown>) =>
+      new GraphQLError(message, { extensions: { errorCode, ...(details ? { details } : {}) } });
+    expect(describeShowAndSellFailure(coded('CONFLICT', 'server said', { subcode: 'VERSION_MISMATCH' }), 'fallback')).toContain(
+      'already moved',
+    );
+    expect(describeShowAndSellFailure(coded('CONFLICT', 'Slot is now full.'), 'fallback')).toBe('Slot is now full.');
+    expect(describeShowAndSellFailure(coded('CONFLICT', ''), 'fallback')).toContain('already moved');
+    expect(describeShowAndSellFailure(coded('CONFLICT', 'DynamoDB ConditionalCheckFailedException'), 'fallback')).toContain(
+      'already moved',
+    );
     expect(describeShowAndSellFailure(coded('RESOURCE_BUSY'), 'fallback')).toContain('nothing was changed');
     expect(describeShowAndSellFailure(coded('FORBIDDEN'), 'fallback')).toContain('Unit Admin');
     expect(describeShowAndSellFailure(coded('NOT_FOUND'), 'fallback')).toContain('not one you can reach');
-    expect(describeShowAndSellFailure(coded('INVALID_INPUT'), 'fallback')).toContain('refused what was entered');
+    expect(describeShowAndSellFailure(coded('INVALID_INPUT', 'An event holds at most 20 slots.'), 'fallback')).toBe(
+      'An event holds at most 20 slots.',
+    );
+    expect(describeShowAndSellFailure(coded('INVALID_INPUT', ''), 'fallback')).toContain('refused what was entered');
     expect(describeShowAndSellFailure(coded('SOMETHING_NEW'), 'fallback')).toBe('server said');
     expect(describeShowAndSellFailure(new Error('plain'), 'fallback')).toBe('plain');
     expect(describeShowAndSellFailure(undefined, 'fallback')).toBe('fallback');
@@ -596,6 +611,72 @@ describe('failure copy', () => {
     const stale = new GraphQLError('expectedVersion 4 does not match 7', { extensions: { errorCode: 'CONFLICT' } });
     expect(isSignupConflictError(stale)).toBe(false);
     expect(isSignupConflictError(undefined)).toBe(false);
+  });
+});
+
+describe('statusChipColor', () => {
+  it('maps Show & Sell statuses to chip colors', () => {
+    expect(statusChipColor('CANCELLED')).toBe('default');
+    expect(statusChipColor('ACTIVE')).toBe('success');
+    expect(statusChipColor('SCHEDULED')).toBe('info');
+    expect(statusChipColor('ENDED')).toBe('info');
+    expect(statusChipColor('FINALIZED')).toBe('info');
+    expect(statusChipColor('REOPENED')).toBe('info');
+  });
+});
+
+describe('readSignupCalendarData', () => {
+  it('returns calendar data when present and uses the caller fallback message when absent', async () => {
+    const payload = { showAndSellId: 'SHOW#1', slotId: 'SLOT#1' };
+    const presentClient = {
+      query: vi.fn().mockResolvedValue({ data: { showAndSellSignupCalendarData: payload } }),
+    };
+
+    const result = await readSignupCalendarData(presentClient as never, {
+      showAndSellId: 'SHOW#1',
+      slotId: 'SLOT#1',
+      profileId: 'PROFILE#1',
+    });
+    expect(result).toEqual(payload);
+    expect(presentClient.query).toHaveBeenCalledWith(
+      expect.objectContaining({
+        variables: { showAndSellId: 'SHOW#1', slotId: 'SLOT#1', profileId: 'PROFILE#1' },
+        fetchPolicy: 'network-only',
+      }),
+    );
+
+    const emptyClient = {
+      query: vi.fn().mockResolvedValue({ data: { showAndSellSignupCalendarData: null } }),
+    };
+    await expect(
+      readSignupCalendarData(
+        emptyClient as never,
+        { showAndSellId: 'SHOW#1', slotId: 'SLOT#1', profileId: 'PROFILE#1' },
+        'The server answered no calendar data for this shift.',
+      ),
+    ).rejects.toThrow('The server answered no calendar data for this shift.');
+    await expect(
+      readSignupCalendarData(emptyClient as never, {
+        showAndSellId: 'SHOW#1',
+        slotId: 'SLOT#1',
+        profileId: 'PROFILE#1',
+      }),
+    ).rejects.toThrow('The server answered no calendar data for this signup.');
+  });
+
+  it('throws the GraphQL error returned by client.query', async () => {
+    const error = new GraphQLError('denied', { extensions: { errorCode: 'FORBIDDEN' } });
+    const failingClient = {
+      query: vi.fn().mockResolvedValue({ data: undefined, error }),
+    };
+
+    await expect(
+      readSignupCalendarData(failingClient as never, {
+        showAndSellId: 'SHOW#1',
+        slotId: 'SLOT#1',
+        profileId: 'PROFILE#1',
+      }),
+    ).rejects.toBe(error);
   });
 });
 

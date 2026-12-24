@@ -13,8 +13,11 @@ import {
   LIST_CAMPAIGNS_BY_PROFILE,
   LIST_MY_PROFILES,
   LIST_MY_SHARES,
+  LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS,
   LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS,
+  LIST_SCOUT_CAMPAIGN_ORDER_LINE_WATERMARKS,
   LIST_SCOUT_CAMPAIGN_ORDER_LINES,
+  LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS,
   LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
   MY_SCOUT_CUSTODY,
   MY_SCOUT_CUSTODY_SCOPES,
@@ -24,7 +27,7 @@ import {
 } from '../src/lib/graphql';
 import { assembleScoutReport, type ScoutReportInput, type ScoutReportResult } from '../src/lib/scoutReport';
 import { formatCell, type ReportColumn, type ReportRowData } from '../src/lib/reportModel';
-import { REPORT_DEFAULT_PAGE_SIZE } from '../src/lib/reportLoader';
+import { REPORT_DEFAULT_PAGE_SIZE, REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
 import type {
   GqlParticipantOrderLineFact,
   GqlParticipantPendingAllocation,
@@ -41,6 +44,7 @@ const CAMPAIGN = 'CAMPAIGN#pack';
 const UC_ONE = 'UNITCAMP-one';
 const UC_TWO = 'UNITCAMP-two';
 const PAGE = { limit: REPORT_DEFAULT_PAGE_SIZE };
+const WATERMARK_PAGE = { limit: REPORT_MAX_PAGE_SIZE };
 const ALL_SCOPES_URL = '/show-sell/scout/report';
 
 beforeEach(() => {
@@ -225,7 +229,12 @@ function scopeReads(
     read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { ...scope, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', rows.credits ?? [])),
     read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { ...scope, page: PAGE }, connection('scoutCampaignPendingAllocations', rows.pending ?? [])),
   ];
-  return [...pass(), ...pass()];
+  const verifyPass = () => [
+    read(LIST_SCOUT_CAMPAIGN_ORDER_LINE_WATERMARKS, { ...scope, productId: undefined, fulfilled: undefined, page: WATERMARK_PAGE }, connection('scoutCampaignOrderLines', rows.lines ?? [])),
+    read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATION_WATERMARKS, { ...scope, creditState: undefined, page: WATERMARK_PAGE }, connection('scoutCampaignCreditAllocations', rows.credits ?? [])),
+    read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATION_WATERMARKS, { ...scope, page: WATERMARK_PAGE }, connection('scoutCampaignPendingAllocations', rows.pending ?? [])),
+  ];
+  return [...pass(), ...verifyPass()];
 }
 
 function custodyRead(profileId: string, unitCampaignId: string, balances: readonly GqlScoutCustodyBalance[]) {
@@ -641,6 +650,8 @@ describe('ScoutReportPage', () => {
     ];
     const first = renderAt(ALL_SCOPES_URL, identities);
     const picker = await first.findByTestId('scout-report-picker');
+    expect(within(picker).getByText(/their sales, credit, and stock/)).toBeInTheDocument();
+    expect(within(picker).queryByText(/its sales/i)).not.toBeInTheDocument();
     expect(within(picker).getByText(/Ana Scout/)).toBeInTheDocument();
     expect(within(picker).getByText(/Bo Scout/)).toBeInTheDocument();
     expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
@@ -950,8 +961,8 @@ describe('ScoutReportPage', () => {
     renderAt(
       ALL_SCOPES_URL,
       [
-        myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
-        { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+        { ...myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]), delay: 0 },
+        { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.'), delay: 20 },
         myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
         myShares([]),
         profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1006,8 +1017,10 @@ describe('ScoutReportPage', () => {
     ]);
 
     const alert = await screen.findByRole('alert');
-    await waitFor(() => expect(alert.textContent).toContain('Shared Scout profiles could not be read'));
-    expect(alert.textContent).toContain('Own Scout profiles could not be read');
+    await waitFor(() => {
+      expect(alert.textContent).toContain('Shared Scout profiles could not be read');
+      expect(alert.textContent).toContain('Own Scout profiles could not be read');
+    });
     expect(alert.textContent).not.toContain('holds no Scout profile');
   });
 
@@ -1123,8 +1136,8 @@ describe('ScoutReportPage', () => {
   it('stays on the failure screen when a retry answers with the same failed identity read', async () => {
     const operations: RecordedOperation[] = [];
     renderAt(ALL_SCOPES_URL, [
-      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
-      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      { ...myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]), delay: 0 },
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.'), delay: 20 },
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1148,6 +1161,9 @@ describe('ScoutReportPage', () => {
     renderAt(ALL_SCOPES_URL, [
       ...oneScout({ lines: [line()], credits: [], pending: [] }).slice(0, 3),
       ...linesFailures(CAMPAIGN, null),
+      // Sibling reads run in parallel with order lines under mapBounded.
+      read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { campaignId: CAMPAIGN, unitCampaignId: null, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', [])),
+      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: CAMPAIGN, unitCampaignId: null, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       myShares([]),
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1162,7 +1178,8 @@ describe('ScoutReportPage', () => {
     await userEvent.click(retry);
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
-    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(5);
+    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(4);
+    expect(asked(operations, 'query ListScoutCampaignOrderLineWatermarks')).toBe(1);
     expect(asked(operations, 'query ListMyShares')).toBe(2);
     for (const kind of ['csv', 'xlsx', 'print']) expect(screen.getByTestId(`report-${kind}`)).toBeEnabled();
   }, 60000);
@@ -1170,8 +1187,8 @@ describe('ScoutReportPage', () => {
   it('asks one pair of identity reads however often the scopes are tried again', async () => {
     const operations: RecordedOperation[] = [];
     renderAt(ALL_SCOPES_URL, [
-      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
-      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      { ...myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]), delay: 0 },
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.'), delay: 20 },
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       { ...myShares([]), delay: 700 },
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1210,7 +1227,8 @@ describe('ScoutReportPage', () => {
     await userEvent.click(screen.getByTestId('report-refresh'));
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
-    await waitFor(() => expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(4));
+    await waitFor(() => expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(2));
+    expect(asked(operations, 'query ListScoutCampaignOrderLineWatermarks')).toBe(2);
     expect(asked(operations, 'query ListMyShares')).toBe(2);
   }, 60000);
 
@@ -1221,6 +1239,9 @@ describe('ScoutReportPage', () => {
       myShares([]),
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
       read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { campaignId: CAMPAIGN, unitCampaignId: UC_ONE, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', [line({ unitCampaignId: UC_TWO })])),
+      // Sibling reads run in parallel with order lines under mapBounded.
+      read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { campaignId: CAMPAIGN, unitCampaignId: UC_ONE, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', [])),
+      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: CAMPAIGN, unitCampaignId: UC_ONE, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       myShares([]),
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1233,7 +1254,8 @@ describe('ScoutReportPage', () => {
     await userEvent.click(retry);
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
-    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(3);
+    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(2);
+    expect(asked(operations, 'query ListScoutCampaignOrderLineWatermarks')).toBe(1);
   }, 60000);
 
   it('offers every Scout when both identity reads answer the picker', async () => {
@@ -1278,7 +1300,11 @@ describe('ScoutReportPage', () => {
       custodyRead(PROFILE, UC_ONE, []),
     ]);
 
-    await screen.findByText(/could not be read/);
+    const alert = await screen.findByRole('alert');
+    await waitFor(() => {
+      expect(alert.textContent).toContain('Own Scout profiles could not be read');
+      expect(alert.textContent).toContain('Shared Scout profiles could not be read');
+    });
     await userEvent.click(screen.getByTestId('scout-scopes-retry'));
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
@@ -1367,5 +1393,14 @@ describe('ScoutReportPage', () => {
     expect(() => groupRows([{ kind: 'pending', label: 'Pending', rows: [{ ...pending(), showAndSellId: null }], pages: 1 }])).toThrow(
       /expected string "showAndSellId"/,
     );
+  });
+
+  it('normalizes a bare :profileId route param to the prefixed Scout scope', async () => {
+    renderAt('/show-sell/scout/report/ana', [
+      ...oneScout({ lines: [line()], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, [custody()]),
+    ]);
+    expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
+    expect(screen.queryByTestId('scout-report-unknown-subject')).toBeNull();
   });
 });

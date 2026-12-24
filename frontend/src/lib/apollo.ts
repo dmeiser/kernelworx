@@ -9,12 +9,13 @@ import {
 } from '@apollo/client';
 import { setContext } from '@apollo/client/link/context';
 import { ErrorLink } from '@apollo/client/link/error';
-import { CombinedGraphQLErrors } from '@apollo/client/errors';
+import { CombinedGraphQLErrors, CombinedProtocolErrors, ServerError } from '@apollo/client/errors';
 import type { GraphQLFormattedError } from 'graphql';
 import { fetchAuthSession } from 'aws-amplify/auth';
 import { isMfaRequiredError, MFA_REQUIRED_ERROR_CODE } from './mfaErrors';
 import { mapErrorCodeToMessage as mapSharedErrorCodeToMessage } from './errorCodes';
 import { getErrorCode } from './api-utils';
+import { isSchemaValidationError } from './graphql-error-handler';
 import type { GraphQLErrorExtensions } from './errorCodes';
 
 const httpLink = createHttpLink({
@@ -68,22 +69,26 @@ const dispatchGraphQLErrorEvent = (
   errorCode: string | undefined,
   message: string,
   operationName: string | undefined,
+  reloadRequired?: boolean,
 ): void => {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(
-      new CustomEvent('graphql-error', {
-        detail: {
-          errorCode,
-          message,
-          operation: operationName,
-        },
-      }),
-    );
+    const detail = reloadRequired
+      ? { errorCode, message, operation: operationName, reloadRequired: true }
+      : { errorCode, message, operation: operationName };
+    window.dispatchEvent(new CustomEvent('graphql-error', { detail }));
   }
 };
 
 const shouldSuppressErrorToast = (operation: Operation, errorCode: string | undefined): boolean =>
   operation.getContext?.()?.suppressErrorToast === true && errorCode === 'FORBIDDEN';
+
+const resolveGraphQLErrorToast = (
+  errorCode: string | undefined,
+  message: string,
+): { message: string; reloadRequired: boolean } =>
+  isSchemaValidationError(message, errorCode)
+    ? { message, reloadRequired: true }
+    : { message: mapErrorCodeToMessage(errorCode, message), reloadRequired: false };
 
 const processGraphQLError = (err: GraphQLFormattedError, operation: Operation): void => {
   const typedErr = err as GraphQLErrorWithExtensions;
@@ -105,8 +110,8 @@ const processGraphQLError = (err: GraphQLFormattedError, operation: Operation): 
   // MFA handling, and network/5xx errors still run.
   if (shouldSuppressErrorToast(operation, errorCode)) return;
 
-  const userMessage = mapErrorCodeToMessage(errorCode, message);
-  dispatchGraphQLErrorEvent(errorCode, userMessage, operationName);
+  const toast = resolveGraphQLErrorToast(errorCode, message);
+  dispatchGraphQLErrorEvent(errorCode, toast.message, operationName, toast.reloadRequired);
 };
 
 const processNetworkError = (networkError: ErrorLike, operationName: string | undefined): void => {
@@ -139,13 +144,42 @@ const isAbortedOperation = (operation: Operation, error: unknown): boolean => {
   return (signal !== undefined && signal.aborted) || isAbortError(error);
 };
 
+const isErrorPayload = (value: unknown): value is { errors: ReadonlyArray<GraphQLFormattedError> } =>
+  typeof value === 'object' && value !== null && Array.isArray((value as { errors?: unknown }).errors);
+
+const parseServerErrorBodyErrors = (bodyText: string): ReadonlyArray<GraphQLFormattedError> => {
+  try {
+    const parsed: unknown = JSON.parse(bodyText);
+    return isErrorPayload(parsed) ? parsed.errors : [];
+  } catch {
+    return [];
+  }
+};
+
+const extractNonGraphQLErrorItems = (error: unknown): ReadonlyArray<GraphQLFormattedError> => {
+  if (CombinedProtocolErrors.is(error)) return error.errors;
+  if (ServerError.is(error)) return parseServerErrorBodyErrors(error.bodyText);
+  return [];
+};
+
+const isEmbeddedSchemaValidationError = (err: unknown): err is GraphQLErrorWithExtensions => {
+  if (typeof err !== 'object' || err === null) return false;
+  const typedErr = err as GraphQLErrorWithExtensions;
+  return isSchemaValidationError(typedErr.message, getErrorCode({ errors: [typedErr] }));
+};
+
 export const handleApolloError = ({ operation, error }: ErrorLink.ErrorHandlerOptions) => {
   if (isAbortedOperation(operation, error)) return;
   if (CombinedGraphQLErrors.is(error)) {
     error.errors.forEach((err) => processGraphQLError(err, operation));
-  } else {
-    processNetworkError(error as ErrorLike, operation.operationName);
+    return;
   }
+  const schemaErrors = extractNonGraphQLErrorItems(error).filter(isEmbeddedSchemaValidationError);
+  if (schemaErrors.length > 0) {
+    schemaErrors.forEach((err) => processGraphQLError(err, operation));
+    return;
+  }
+  processNetworkError(error as ErrorLike, operation.operationName);
 };
 
 const errorLink = new ErrorLink(handleApolloError);

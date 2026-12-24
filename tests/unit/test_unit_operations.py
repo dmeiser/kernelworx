@@ -530,15 +530,15 @@ def test_a_non_integer_expected_version_is_rejected(units_table: Any) -> None:
 
     import pytest
 
-    from src.handlers.unit_common import _read_expected_version
+    from src.handlers.unit_common import read_expected_version
     from src.utils.errors import AppError
 
     for bad_decimal in (Decimal("1.9"), Decimal("NaN"), Decimal("Infinity")):
         with pytest.raises(AppError) as raised:
-            _read_expected_version({"version": {"expectedVersion": bad_decimal}}, "version")
+            read_expected_version({"version": {"expectedVersion": bad_decimal}}, "version")
         assert raised.value.error_code == ErrorCode.INVALID_INPUT
         assert raised.value.message == "version.expectedVersion must be an integer"
-    assert _read_expected_version({"version": {"expectedVersion": Decimal("2.0")}}, "version") == 2
+    assert read_expected_version({"version": {"expectedVersion": Decimal("2.0")}}, "version") == 2
 
 
 def test_a_replay_answers_from_the_marker_not_from_the_rows_it_consumed(units_table: Any, monkeypatch: Any) -> None:
@@ -671,3 +671,22 @@ def test_replayed_execute_returns_committed_result(units_table: Any, monkeypatch
         )
         == sentinel
     )
+
+
+def test_revoking_a_grant_accepts_prefixed_account_id(units_table: Any) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY])
+
+    payload = _revoke(units_table, AVERY, PACK_ID, f"ACCOUNT#{CASEY}", 1, key="revoke-prefixed")
+
+    assert payload["adminCount"] == 1
+    assert payload["version"] == 2
+    rows = _rows(units_table)
+    assert (f"UNIT#{PACK_ID}", f"GRANT#{CASEY}") not in {(row["pk"], row["sk"]) for row in rows}
+    assert (f"UNIT#{PACK_ID}", f"GRANT#{AVERY}") in {(row["pk"], row["sk"]) for row in rows}
+
+
+def test_revoking_a_grant_rejects_bare_account_prefix(units_table: Any) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY])
+
+    denied = _revoke(units_table, AVERY, PACK_ID, "ACCOUNT#", 1, key="revoke-empty-prefix")
+    assert_is_error(denied, ErrorCode.INVALID_INPUT)

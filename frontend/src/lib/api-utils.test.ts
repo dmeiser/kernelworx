@@ -13,6 +13,7 @@ import {
   isNotFoundError,
   isValidationError,
   formatDate,
+  formatMoment,
   formatCurrency,
   formatCents,
   formatPhoneNumber,
@@ -562,6 +563,11 @@ describe('formatDate', () => {
     expect(result).toBe('2025-01-15');
   });
 
+  it('should format date using the browser default locale in local format', () => {
+    const iso = '2025-01-15T12:00:00Z';
+    expect(formatDate(iso, 'local')).toBe(new Date(iso).toLocaleDateString());
+  });
+
   it('should return empty string for null', () => {
     expect(formatDate(null)).toBe('');
   });
@@ -576,6 +582,19 @@ describe('formatDate', () => {
 
   it('should return empty string for invalid date', () => {
     expect(formatDate('not-a-date')).toBe('');
+  });
+});
+
+describe('formatMoment', () => {
+  it('formats a valid timestamp with date and time', () => {
+    const iso = '2025-01-15T15:30:00Z';
+    const parsed = new Date(iso);
+    const expected = `${parsed.toLocaleDateString()} ${parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    expect(formatMoment(iso)).toBe(expected);
+  });
+
+  it('returns the raw input when the timestamp cannot be parsed', () => {
+    expect(formatMoment('when the snowplow came')).toBe('when the snowplow came');
   });
 });
 

@@ -15,11 +15,10 @@ import {
 import { readOwnProfiles, readProfileCampaigns } from '../../src/lib/scoutScopes';
 import { custodyScopeRows, custodyOf } from '../../src/pages/ScoutReportPage';
 import { readRecord } from '../../src/pages/ShowSellReportPage';
-import { readCalendarData } from '../../src/components/showSell/SignupWorkBoard';
-import { readInvite } from '../../src/pages/ShowSellOpportunitiesPage';
+import { readSignupCalendarData } from '../../src/lib/showSell';
 import { loadSharedProfilesWithErrorHandling } from '../../src/pages/ScoutsPage';
 import type { MyProfile } from '../../src/lib/myProfiles';
-import type { GqlListMyProfilesQuery, GqlShowAndSellSignupFieldsFragment } from '../../src/types/graphql-generated';
+import type { GqlListMyProfilesQuery } from '../../src/types/graphql-generated';
 
 describe('imperative client.query under errorPolicy "all"', () => {
   // apolloClient.defaultOptions runs every imperative query under errorPolicy 'all',
@@ -150,20 +149,7 @@ describe('imperative client.query under errorPolicy "all"', () => {
     await assertRejected(() => readRecord(client, GET_SHOW_AND_SELL, { showAndSellId: 'SHOW#one' }, 'showAndSell', new AbortController().signal), 'Show & Sell event service is down', 'INTERNAL_ERROR');
   });
 
-  it('readCalendarData throws the GraphQL error with its error code instead of the generic no-calendar error', async () => {
-    const signup = {
-      __typename: 'ShowAndSellSignup',
-      showAndSellId: 'SHOW#one',
-      slotId: 'SLOT#1',
-      profileId: 'PROFILE#ana',
-      unitCampaignId: 'UNIT#one',
-      campaignId: 'CAMPAIGN#one',
-      status: 'ACTIVE',
-      actualMinutes: 0,
-      signedUpByAccountId: 'ACCOUNT#1',
-      version: 1,
-    } as GqlShowAndSellSignupFieldsFragment;
-
+  it('readSignupCalendarData throws the GraphQL error with its error code instead of the generic no-calendar error', async () => {
     const link = new MockLink([
       {
         request: { query: GET_SIGNUP_CALENDAR_DATA, variables: { showAndSellId: 'SHOW#one', slotId: 'SLOT#1', profileId: 'PROFILE#ana' } },
@@ -179,26 +165,16 @@ describe('imperative client.query under errorPolicy "all"', () => {
       defaultOptions: apolloClient.defaultOptions,
     });
 
-    await assertRejected(() => readCalendarData(client, signup), 'Show & Sell calendar service is down', 'FORBIDDEN');
-  });
-
-  it('readInvite throws the GraphQL error with its error code instead of the generic no-calendar error', async () => {
-    const link = new MockLink([
-      {
-        request: { query: GET_SIGNUP_CALENDAR_DATA, variables: { showAndSellId: 'SHOW#one', slotId: 'SLOT#1', profileId: 'PROFILE#ana' } },
-        result: {
-          errors: [new GraphQLError('Show & Sell calendar service is down', { extensions: { errorCode: 'FORBIDDEN' } })],
-        },
-      },
-    ]);
-
-    const client = new ApolloClient({
-      link,
-      cache: new InMemoryCache(),
-      defaultOptions: apolloClient.defaultOptions,
-    });
-
-    await assertRejected(() => readInvite(client, 'SHOW#one', 'SLOT#1', 'PROFILE#ana'), 'Show & Sell calendar service is down', 'FORBIDDEN');
+    await assertRejected(
+      () =>
+        readSignupCalendarData(
+          client,
+          { showAndSellId: 'SHOW#one', slotId: 'SLOT#1', profileId: 'PROFILE#ana' },
+          'The server answered no calendar data for this signup.',
+        ),
+      'Show & Sell calendar service is down',
+      'FORBIDDEN',
+    );
   });
 
   it('loadSharedProfilesWithErrorHandling surfaces the GraphQL error instead of answering an empty shared-profile page', async () => {

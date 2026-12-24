@@ -140,7 +140,9 @@ export const ScoutCustodyPanel: React.FC<{ unitCampaignId: string }> = ({ unitCa
   const groups = useMemo(() => groupByScout(lines), [lines]);
   const totalWithScout = totalHeld(balances.data);
 
-  const writes = useCustodyWrites(unitCampaignId, balances.refetch, positions.refetch);
+  const refreshBalances = () => completeBalances.refresh(() => balances.refetch());
+  const refreshPositions = () => positions.refetch();
+  const writes = useCustodyWrites(unitCampaignId, refreshBalances, refreshPositions);
   const [pending, setPending] = useState<PendingAction>(null);
 
   return (
@@ -309,7 +311,7 @@ const CustodyLines: React.FC<{
   <Card variant="outlined">
     <CardContent>
       <Typography variant="h6" gutterBottom>
-        Custody by product
+        Stock with Scouts by product
       </Typography>
       <Box sx={{ overflowX: 'auto' }}>
         <Table size="small">
@@ -330,7 +332,7 @@ const CustodyLines: React.FC<{
         </Table>
       </Box>
       <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }} data-testid="custody-line-count">
-        {`${lines.length} ${lines.length === 1 ? 'custody line' : 'custody lines'} shown`}
+        {`${lines.length} ${lines.length === 1 ? 'product line' : 'product lines'} shown`}
       </Typography>
     </CardContent>
   </Card>

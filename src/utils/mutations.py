@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, cast
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence, cast
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -42,6 +42,7 @@ MARKER_STATUS_IN_FLIGHT = "IN_FLIGHT"
 MARKER_STATUS_COMPLETED = "COMPLETED"
 
 MARKER_PUT_CONDITION: str = "attribute_not_exists(#pk)"
+NEW_ITEM_PUT_CONDITION: str = "attribute_not_exists(#pk) AND attribute_not_exists(#sk)"
 MARKER_GUARD_ATTRIBUTE: str = "pk"
 
 MARKER_PK_PREFIX = "IDEM"
@@ -81,7 +82,7 @@ def _canonical_mapping(value: Mapping[Any, Any], *, drop_none: bool) -> str:
         if not (drop_none and item is None)
     ]
     if not parts:
-        return "{}" if not entries else '{"":null}'
+        return "{}"
     return "{" + ",".join(parts) + "}"
 
 
@@ -185,20 +186,135 @@ def marker_ttl_epoch(now_epoch: Optional[int] = None) -> int:
     return base + MARKER_TTL_SECONDS
 
 
-def wire_value(value: Any) -> dict[str, Any]:
+_EXPRESSION_ALIAS_PATTERN = re.compile(r"#[A-Za-z0-9_]+")
+
+
+def _wire_scalar(value: Any) -> Optional[dict[str, Any]]:
     if isinstance(value, bool):
         return {"BOOL": value}
     if isinstance(value, (int, Decimal)):
         return {"N": str(value)}
+    if isinstance(value, float):
+        return {"N": repr(value)}
     if value is None:
         return {"NULL": True}
+    return None
+
+
+def wire_value(value: Any) -> dict[str, Any]:
+    scalar = _wire_scalar(value)
+    if scalar is not None:
+        return scalar
     if isinstance(value, (set, frozenset)):
         return {"SS": sorted(str(member) for member in value)}
+    if isinstance(value, (list, tuple)):
+        return {"L": [wire_value(entry) for entry in value]}
+    if isinstance(value, Mapping):
+        return {"M": {str(name): wire_value(entry) for name, entry in value.items()}}
     return {"S": str(value)}
 
 
+def wire_item(item: Mapping[str, Any]) -> dict[str, Any]:
+    return {name: wire_value(value) for name, value in item.items()}
+
+
 def wire_key(key: Mapping[str, Any]) -> dict[str, Any]:
-    return {name: wire_value(value) for name, value in key.items()}
+    return wire_item(key)
+
+
+def _register_expression_aliases(names: dict[str, str], expression: str) -> None:
+    for token in _EXPRESSION_ALIAS_PATTERN.findall(expression):
+        names.setdefault(token, token[1:])
+
+
+def _build_update_expression(
+    sets: Mapping[str, Any],
+    removes: Sequence[str],
+    names: dict[str, str],
+    values: dict[str, Any],
+    *,
+    increment_version: bool,
+    allow_none_as_remove: bool,
+) -> str:
+    set_parts: list[str] = []
+    removed = list(removes)
+    if increment_version:
+        values[":one"] = 1
+        set_parts.append("#version = #version + :one")
+    for attribute, value in sets.items():
+        if allow_none_as_remove and value is None:
+            removed.append(attribute)
+            continue
+        names[f"#{attribute}"] = attribute
+        values[f":{attribute}"] = value
+        set_parts.append(f"#{attribute} = :{attribute}")
+    parts: list[str] = []
+    if set_parts:
+        parts.append("SET " + ", ".join(set_parts))
+    if removed:
+        for attribute in removed:
+            names[f"#{attribute}"] = attribute
+        parts.append("REMOVE " + ", ".join(f"#{attribute}" for attribute in removed))
+    return " ".join(parts)
+
+
+def versioned_update_action(
+    table_name: str,
+    key: Mapping[str, Any],
+    *,
+    expected_version: int,
+    sets: Optional[Mapping[str, Any]] = None,
+    removes: Sequence[str] = (),
+    extra_conditions: Sequence[tuple[str, str, Any]] = (),
+    version_attribute: str = "version",
+    increment_version: bool = False,
+    allow_none_as_remove: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    names: dict[str, str] = {"#version": version_attribute}
+    values: dict[str, Any] = {":expectedVersion": expected_version}
+    update_expression = _build_update_expression(
+        sets or {},
+        removes,
+        names,
+        values,
+        increment_version=increment_version,
+        allow_none_as_remove=allow_none_as_remove,
+    )
+    condition_parts = ["#version = :expectedVersion"]
+    for placeholder, expression, value in extra_conditions:
+        _register_expression_aliases(names, expression)
+        values[placeholder] = value
+        condition_parts.append(expression)
+    return (
+        "Update",
+        {
+            "TableName": table_name,
+            "Key": wire_key(key),
+            "UpdateExpression": update_expression,
+            "ConditionExpression": " AND ".join(condition_parts),
+            "ExpressionAttributeNames": names,
+            "ExpressionAttributeValues": wire_item(values),
+            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+        },
+    )
+
+
+def put_new_item_action(
+    table_name: str,
+    item: Mapping[str, Any],
+    *,
+    encoder: Callable[[Mapping[str, Any]], dict[str, Any]] = wire_item,
+) -> tuple[str, dict[str, Any]]:
+    return (
+        "Put",
+        {
+            "TableName": table_name,
+            "Item": encoder(item),
+            "ConditionExpression": NEW_ITEM_PUT_CONDITION,
+            "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
+            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+        },
+    )
 
 
 def build_marker_item(
@@ -299,7 +415,11 @@ def _contention_or_conflict_batch_error(exc: ClientError, operation: str) -> App
         operation=operation,
         cancellation_reasons=cancellation_codes(exc),
     )
-    return AppError(ErrorCode.CONFLICT, "The resource changed underneath this request. Re-read and try again.")
+    return AppError(
+        ErrorCode.CONFLICT,
+        "The resource changed underneath this request. Re-read and try again.",
+        details={"subcode": "VERSION_MISMATCH"},
+    )
 
 
 def _is_oversize_validation_exception(exc: ClientError, code: str) -> bool:
@@ -552,14 +672,46 @@ class IdempotentMutationRunner:
                     details={"subcode": "IDEMPOTENCY_KEY_RACE"},
                 ) from exc
             raise classified from exc
-        if backfill_marker and result_id is not None:
+        self._backfill_marker_result(
+            keys,
+            operation=operation,
+            fingerprint=fingerprint,
+            result_id=result_id,
+            load_result=load_result,
+            result_payload=result_payload,
+            backfill_marker=backfill_marker,
+        )
+        return MutationOutcome(replayed=False, result_id=result_id)
+
+    def _backfill_marker_result(
+        self,
+        keys: MarkerKeys,
+        *,
+        operation: str,
+        fingerprint: str,
+        result_id: Optional[str],
+        load_result: Optional[Callable[[str], Any]],
+        result_payload: Optional[Callable[[], Any]],
+        backfill_marker: bool,
+    ) -> None:
+        if not (backfill_marker and result_id is not None):
+            return
+        try:
             self.complete_marker(
                 keys,
                 fingerprint=fingerprint,
                 result_id=result_id,
                 result_payload=_render_result_payload(result_payload, operation=operation, keys=keys),
             )
-        return MutationOutcome(replayed=False, result_id=result_id)
+        except (AppError, ClientError, BotoCoreError) as exc:
+            if load_result is None:
+                raise
+            logger.warning(
+                "Idempotency result payload backfill failed after commit; replay falls back to result loader",
+                operation=operation,
+                table_name=keys.table_name,
+                error_code=exc.error_code if isinstance(exc, AppError) else type(exc).__name__,
+            )
 
     def stage_marker(
         self,
@@ -577,7 +729,11 @@ class IdempotentMutationRunner:
             {
                 "TableName": keys.table_name,
                 "Item": build_marker_item(
-                    keys, fingerprint=fingerprint, result_id=result_id, result_payload=result_payload
+                    keys,
+                    fingerprint=fingerprint,
+                    result_id=result_id,
+                    status=MARKER_STATUS_COMPLETED,
+                    result_payload=result_payload,
                 ),
                 "ConditionExpression": MARKER_PUT_CONDITION,
                 "ExpressionAttributeNames": {"#pk": MARKER_GUARD_ATTRIBUTE},
@@ -613,7 +769,7 @@ class IdempotentMutationRunner:
                     ":fingerprint": {"S": fingerprint},
                     **({":payload": {"S": result_payload}} if result_payload is not None else {}),
                 },
-                ConditionExpression="#fingerprint = :fingerprint AND #status = :in_flight",
+                ConditionExpression="#fingerprint = :fingerprint AND (#status = :in_flight OR #status = :completed)",
             )
         except (ClientError, BotoCoreError) as exc:
             raise classify_transaction_error(exc, operation="completeIdempotencyMarker") from exc

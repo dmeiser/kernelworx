@@ -1,5 +1,8 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
+import { unitPriceCents } from './lib/line_items.js';
+
+const MAX_PRODUCT_NAME_LENGTH = 100;
 
 function isNonBlankString(value) {
     return typeof value === 'string' && value.trim().length > 0;
@@ -31,9 +34,13 @@ export function request(ctx) {
         if (!product || !isNonBlankString(product.productName)) {
             util.error('Product name is required', 'INVALID_INPUT');
         }
+        if (product.productName.trim().length > MAX_PRODUCT_NAME_LENGTH) {
+            util.error('Product name must not exceed ' + MAX_PRODUCT_NAME_LENGTH + ' characters', 'INVALID_INPUT');
+        }
         if (!isValidPrice(product.price)) {
             util.error('Valid product price is required', 'INVALID_INPUT');
         }
+        unitPriceCents(product.price);
 
         let productId;
         if (product.productId !== undefined && product.productId !== null) {

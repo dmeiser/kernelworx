@@ -215,8 +215,8 @@ export const SalesDesk: React.FC<{
   };
 
   const refetchDesk = async () => {
-    await sales.refetch();
-    await obligations.refetch();
+    await allSales.refresh(() => sales.refetch());
+    await allObligations.refresh(() => obligations.refetch());
   };
 
   const submitSale = async (body: Record<string, unknown>, onSuccess: () => void) => {
@@ -518,7 +518,7 @@ const OverageNotices: React.FC<{ notices: string[] }> = ({ notices }) => {
           Saved, with a warning
         </Typography>
         <Typography color="text.secondary">
-          Stock assigned to this event may exceed what the campaign holds. Nothing was clamped; the write stands.
+          Stock assigned to this event may exceed what the campaign holds. Your sale was saved as entered.
         </Typography>
         <Stack spacing={1}>
           {notices.map((notice) => (
@@ -646,13 +646,13 @@ const SaleEntryFormView: React.FC<{
       />
       <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
         <TextField
-          label="When the sale happened"
+          label="Sale time"
           type="datetime-local"
           size="small"
           value={form.saleAt}
           onChange={(change) => setForm((current) => ({ ...current, saleAt: change.target.value }))}
           disabled={disabled}
-          inputProps={{ 'aria-label': 'When the sale happened', 'data-testid': 'sale-at' }}
+          inputProps={{ 'aria-label': 'Sale time', 'data-testid': 'sale-at' }}
         />
         <SalePaymentFields
           idPrefix="sale"

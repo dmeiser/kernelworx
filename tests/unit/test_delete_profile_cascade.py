@@ -375,9 +375,17 @@ class TestDeleteProfileCascade:
 
         second = lambda_handler(event, None)
 
-        assert second is True
-        assert orders_table.scan()["Items"] == []
-        assert order_fulfillments_table.scan()["Items"] == [], "the retry left fulfillment history orphaned"
+        assert isinstance(second, dict) and second.get("__isError") is True, f"expected a CONFLICT payload: {second!r}"
+        assert second["errorCode"] == ErrorCode.CONFLICT
+        assert orders_table.get_item(Key=order_key).get("Item") is not None
+        assert (
+            campaigns_table.get_item(Key={"profileId": profile_id, "campaignId": campaign_id}).get("Item") is not None
+        )
+        assert (
+            profiles_table.get_item(Key={"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}).get("Item")
+            is not None
+        )
+        assert len(order_fulfillments_table.scan()["Items"]) == 1
 
     def test_an_order_a_concurrent_path_removed_first_is_not_counted_and_does_not_abort(
         self, profiles_table: Any, campaigns_table: Any, orders_table: Any, order_fulfillments_table: Any
@@ -391,23 +399,11 @@ class TestDeleteProfileCascade:
         _create_campaign(campaigns_table, profile_id, campaign_id)
         _create_order(orders_table, profile_id, campaign_id, "ORDER#1")
         _create_order(orders_table, profile_id, campaign_id, "ORDER#2")
-        for order_id, fulfillment_id in (("ORDER#1", "ful-1"), ("ORDER#2", "ful-2")):
+        for order_id in ("ORDER#1", "ORDER#2"):
             orders_table.update_item(
                 Key={"campaignId": campaign_id, "orderId": order_id},
                 UpdateExpression="SET fulfillmentVersion = :v",
                 ExpressionAttributeValues={":v": 1},
-            )
-            order_fulfillments_table.put_item(
-                Item={
-                    "pk": order_id,
-                    "sk": f"FULFILLMENT#2024-10-02T00:00:00+00:00#{fulfillment_id}",
-                    "entityType": "OrderFulfillment",
-                    "orderId": order_id,
-                    "campaignId": campaign_id,
-                    "fulfillmentId": fulfillment_id,
-                    "quantity": 2,
-                    "createdAt": "2024-10-02T00:00:00+00:00",
-                }
             )
 
         wins = {"count": 0}
