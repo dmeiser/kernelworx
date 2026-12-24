@@ -499,7 +499,7 @@ function sourceCapacityOf(source: GqlWeOweFulfillmentSource, obligation: GqlWeOw
 
 function overSourceError(source: GqlWeOweFulfillmentSource, obligation: GqlWeOweObligationFieldsFragment): string {
   if (source === 'KERNEL_STOCK') {
-    return `Only ${obligation.reservedQty} ${obligation.reservedQty === 1 ? 'unit is' : 'units are'} reserved for this obligation; release the reservation first or select "${fulfillmentSourceLabel('EXTERNAL_COUNCIL')}" for the rest.`;
+    return `Only ${obligation.reservedQty} ${obligation.reservedQty === 1 ? 'unit is' : 'units are'} reserved for this obligation; release the reservation first or enter the uncovered portion as a separate fulfillment using "${fulfillmentSourceLabel('EXTERNAL_COUNCIL')} (uncovered)".`;
   }
   return `Only ${obligation.uncoveredQty} is uncovered; release the reservation on the covered portion before a Council supplies it.`;
 }

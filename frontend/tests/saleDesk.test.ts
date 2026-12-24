@@ -410,11 +410,11 @@ describe('We Owe rules', () => {
     const reserved = obligation({ reservedQty: 2, remainingQty: 3, uncoveredQty: 1 });
     expect(fulfillmentPlan('2', 'KERNEL_STOCK', reserved)).toMatchObject({ quantity: 2, maxBySource: 2, blocked: false });
     expect(fulfillmentPlan('3', 'KERNEL_STOCK', reserved).error).toBe(
-      'Only 2 units are reserved for this obligation; release the reservation first or select "Direct from Council" for the rest.',
+      'Only 2 units are reserved for this obligation; release the reservation first or enter the uncovered portion as a separate fulfillment using "Direct from Council (uncovered)".',
     );
     const singleReserved = obligation({ reservedQty: 1, remainingQty: 3, uncoveredQty: 2 });
     expect(fulfillmentPlan('2', 'KERNEL_STOCK', singleReserved).error).toBe(
-      'Only 1 unit is reserved for this obligation; release the reservation first or select "Direct from Council" for the rest.',
+      'Only 1 unit is reserved for this obligation; release the reservation first or enter the uncovered portion as a separate fulfillment using "Direct from Council (uncovered)".',
     );
     expect(fulfillmentPlan('1', 'EXTERNAL_COUNCIL', reserved).quantity).toBe(1);
     expect(fulfillmentPlan('2', 'EXTERNAL_COUNCIL', reserved).error).toContain('Only 1 is uncovered');
