@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import secrets
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -304,13 +304,3 @@ def validate_unique_data_ids(contexts: Sequence[ScenarioRunContext]) -> None:
             if owner is not None and owner != ctx.data_id:
                 raise LaneIdError(f"cross-lane entity name collision on {name!r}: {owner} vs {ctx.data_id}")
             seen_names[name] = ctx.data_id
-
-
-def flatten_entity_names(mapping: Mapping[str, Any]) -> tuple[str, ...]:
-    names: list[str] = []
-    for value in mapping.values():
-        if isinstance(value, str):
-            names.append(value)
-        elif isinstance(value, Mapping):
-            names.extend(flatten_entity_names(value))
-    return tuple(names)

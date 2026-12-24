@@ -23,6 +23,37 @@ from tests.e2e.pages.dashboard_page import DashboardPage
 from tests.e2e.pages.share_page import SharePage
 from tests.e2e.utils.auth import login_as_contributor, login_as_owner, login_as_readonly
 from tests.e2e.utils.public_orders import setup_public_orders
+from tests.e2e.utils.show_sell_lane_leases import LaneLeaseManager
+from tests.e2e.utils.show_sell_lane_scheduler import (
+    LaneSchedulerConfig,
+)
+from tests.e2e.utils.show_sell_lane_scheduler import (
+    pytest_addoption as _scheduler_pytest_addoption,
+)
+from tests.e2e.utils.show_sell_lane_scheduler import (
+    pytest_configure as _scheduler_pytest_configure,
+)
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    _scheduler_pytest_addoption(parser)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    _scheduler_pytest_configure(config)
+
+
+@pytest.fixture(scope="session")
+def ss_lane_config(request: pytest.FixtureRequest) -> LaneSchedulerConfig:
+    return getattr(request.config, "_ss_lane_config", LaneSchedulerConfig())
+
+
+@pytest.fixture(scope="session")
+def ss_lane_lease_manager(ss_lane_config: LaneSchedulerConfig) -> LaneLeaseManager | None:
+    if not ss_lane_config.enabled:
+        return None
+    return LaneLeaseManager(lane_count=ss_lane_config.worker_count)
+
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 load_dotenv(dotenv_path=_REPO_ROOT / ".env")

@@ -228,22 +228,47 @@ class TestApiSessionsAndRevocableShares:
 
         def fake_gql(token: str, query: str, variables: dict[str, Any] | None) -> dict[str, Any]:
             payload = (variables or {}).get("input") or {}
-            if "createShare" in query:
+            # Validate against tofu/application/schema/schema.graphql contracts.
+            if "shareProfileDirect" in query:
+                assert "ShareProfileDirectInput!" in query
+                assert "createShare" not in query
+                assert set(payload.keys()) == {"profileId", "targetAccountEmail", "permissions"}
+                assert isinstance(payload["permissions"], list)
+                assert all(perm in ("READ", "WRITE") for perm in payload["permissions"])
                 counter[0] += 1
                 sid = f"SHARE#{counter[0]}"
+                target_account_id = f"ACCOUNT#{payload['targetAccountEmail']}"
                 share_table[sid] = {
                     "token": token,
                     "profileId": payload["profileId"],
-                    "targetEmail": payload["targetEmail"],
-                    "permissions": payload["permissions"],
+                    "targetAccountId": target_account_id,
+                    "targetAccountEmail": payload["targetAccountEmail"],
+                    "permissions": list(payload["permissions"]),
                     "revoked": False,
                 }
-                return {"createShare": {"shareId": sid, **payload}}
+                return {
+                    "shareProfileDirect": {
+                        "shareId": sid,
+                        "profileId": payload["profileId"],
+                        "targetAccountId": target_account_id,
+                        "permissions": list(payload["permissions"]),
+                    }
+                }
             if "revokeShare" in query:
-                sid = payload["shareId"]
-                share_table[sid]["revoked"] = True
-                return {"revokeShare": {"shareId": sid, "revoked": True}}
-            return {}
+                assert "RevokeShareInput!" in query
+                assert set(payload.keys()) == {"profileId", "targetAccountId"}
+                # revokeShare returns Boolean! so no subfield selection set is valid.
+                after_call = query.split("revokeShare(input: $input)", 1)[1].strip()
+                assert not after_call.startswith("{")
+                matched = [
+                    sid
+                    for sid, row in share_table.items()
+                    if row["profileId"] == payload["profileId"] and row["targetAccountId"] == payload["targetAccountId"]
+                ]
+                assert len(matched) == 1
+                share_table[matched[0]]["revoked"] = True
+                return {"revokeShare": True}
+            raise AssertionError(f"unexpected GraphQL operation: {query}")
 
         l1 = authenticate_lane_sessions(pool, "L01", auth_fn=lambda u, _p: f"tok:{u}", gql_fn=fake_gql)
         l2 = authenticate_lane_sessions(pool, "L02", auth_fn=lambda u, _p: f"tok:{u}", gql_fn=fake_gql)
@@ -260,8 +285,10 @@ class TestApiSessionsAndRevocableShares:
             profile_id="PROFILE#blake",
             permission=SharePermission.WRITE,
         )
-        assert share_table[read_handle.share_id]["permissions"] == "READ"
-        assert share_table[write_handle.share_id]["permissions"] == "WRITE"
+        assert share_table[read_handle.share_id]["permissions"] == ["READ"]
+        assert share_table[write_handle.share_id]["permissions"] == ["WRITE"]
+        assert read_handle.target_account_id == "ACCOUNT#ss-lane-01-riley@example.com"
+        assert write_handle.target_account_id == "ACCOUNT#ss-lane-01-taylor@example.com"
 
         with pytest.raises(LaneProvisioningError, match="cross-lane share"):
             setup_revocable_share(
@@ -273,7 +300,7 @@ class TestApiSessionsAndRevocableShares:
 
         first = read_handle.revoke()
         second = read_handle.revoke()
-        assert first["revokeShare"]["revoked"] is True
+        assert first == {"revokeShare": True, "shareId": read_handle.share_id}
         assert second["alreadyRevoked"] is True
         assert read_handle.revocation_count == 1
         assert share_table[read_handle.share_id]["revoked"] is True

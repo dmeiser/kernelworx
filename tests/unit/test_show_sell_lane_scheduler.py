@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from tests.e2e.utils.show_sell_lane_ids import generate_run_id
-from tests.e2e.utils.show_sell_lane_leases import LaneLeaseManager, LaneState
+from tests.e2e.utils.show_sell_lane_leases import LaneLeaseManager, LaneState, LeaseError
 from tests.e2e.utils.show_sell_lane_provisioning import (
     LANE_PERSONAS,
     LaneApiSession,
@@ -42,6 +42,27 @@ class _FakeCognito:
 
 
 class _FakeContext:
+    def __init__(self, label: str, *, fail_close: bool = False) -> None:
+        self.label = label
+        self.closed = False
+        self.fail_close = fail_close
+        self.listeners: dict[str, list[Any]] = {}
+
+    def on(self, event: str, handler: Any) -> None:
+        self.listeners.setdefault(event, []).append(handler)
+
+    def emit_request(self, url: str, headers: dict[str, str] | None = None, post_data: str | None = None) -> None:
+        req = type("Req", (), {"url": url, "headers": headers or {}, "post_data": post_data})()
+        for handler in self.listeners.get("request", []):
+            handler(req)
+
+    def close(self) -> None:
+        self.closed = True
+        if self.fail_close:
+            raise RuntimeError(f"disconnect closing {self.label}")
+
+
+class _FakeBrowser:
     def __init__(self, label: str) -> None:
         self.label = label
         self.closed = False
@@ -53,10 +74,25 @@ class _FakeContext:
 class _FakePage:
     def __init__(self, label: str) -> None:
         self.label = label
+        self.listeners: dict[str, list[Any]] = {}
+
+    def on(self, event: str, handler: Any) -> None:
+        self.listeners.setdefault(event, []).append(handler)
+
+    def emit_request(self, url: str, headers: dict[str, str] | None = None, post_data: str | None = None) -> None:
+        req = type("Req", (), {"url": url, "headers": headers or {}, "post_data": post_data})()
+        for handler in self.listeners.get("request", []):
+            handler(req)
 
 
-def _make_pool(lane_count: int = 4, *, provisioned: bool = True) -> Any:
-    specs = build_lane_specs(lane_count=lane_count, pool_mode=PoolMode.PERSISTENT_DEV)
+def _make_pool(
+    lane_count: int = 4,
+    *,
+    provisioned: bool = True,
+    pool_mode: PoolMode = PoolMode.PERSISTENT_DEV,
+    run_id: str | None = None,
+) -> Any:
+    specs = build_lane_specs(lane_count=lane_count, pool_mode=pool_mode, run_id=run_id)
     credentials = {
         acct.username: generate_strong_password() for lane in specs.values() for acct in lane.accounts.values()
     }
@@ -65,6 +101,8 @@ def _make_pool(lane_count: int = 4, *, provisioned: bool = True) -> Any:
         user_pool_id="us-east-1_Pool123",
         credentials=credentials,
         lane_count=lane_count,
+        pool_mode=pool_mode,
+        run_id=run_id,
     )
     pool.provisioned_before_workers = provisioned
     return pool
@@ -84,8 +122,10 @@ def _api_session_factory(pool: Any, lane_id: str) -> dict[str, LaneApiSession]:
     }
 
 
-def _fresh_context_factory(_browser: Any, persona: str, worker_name: str) -> tuple[_FakeContext, _FakePage]:
-    return _FakeContext(f"{worker_name}:{persona}"), _FakePage(f"{worker_name}:{persona}")
+def _fresh_context_factory(
+    _browser: Any, persona: str, worker_name: str, lane_id: str
+) -> tuple[_FakeContext, _FakePage]:
+    return _FakeContext(f"{worker_name}:{lane_id}:{persona}"), _FakePage(f"{worker_name}:{lane_id}:{persona}")
 
 
 class TestFourWorkerDisjointContexts:
@@ -98,11 +138,18 @@ class TestFourWorkerDisjointContexts:
         capture_lock = threading.Lock()
         opened_contexts: list[_FakeContext] = []
         opened_pages: list[_FakePage] = []
+        opened_browsers: list[_FakeBrowser] = []
+
+        def browser_factory(worker: str) -> _FakeBrowser:
+            browser = _FakeBrowser(worker)
+            opened_browsers.append(browser)
+            return browser
 
         def scenario_fn(resources: LaneWorkerResources) -> str:
             barrier.wait()
             alex_ctx, alex_page = resources.open_identity_page("alex")
             morgan_ctx, morgan_page = resources.open_identity_page("morgan")
+            assert alex_ctx.label.startswith(f"{resources.worker_name}:{resources.lane_id}:alex")
             with capture_lock:
                 opened_contexts.extend([alex_ctx, morgan_ctx])
                 opened_pages.extend([alex_page, morgan_page])
@@ -127,7 +174,7 @@ class TestFourWorkerDisjointContexts:
             artifact_root=tmp_path,
             worker_count=4,
             api_session_factory=_api_session_factory,
-            browser_factory=lambda worker: {"browser": worker},
+            browser_factory=browser_factory,
             context_factory=_fresh_context_factory,
         )
         scenarios = [ScheduledScenario(f"SS-SM-{idx:02d}", scenario_fn) for idx in range(1, 5)]
@@ -142,6 +189,7 @@ class TestFourWorkerDisjointContexts:
         assert all(path.is_dir() for path in summary.distinct_artifact_dirs)
         assert all((path / "traces").is_dir() for path in summary.distinct_artifact_dirs)
         assert all(ctx.closed for ctx in opened_contexts)
+        assert all(browser.closed for browser in opened_browsers)
 
         records = list(captured.values())
         assert len({r["owner_token"] for r in records}) == 4
@@ -155,14 +203,18 @@ class TestFourWorkerDisjointContexts:
 
 
 class TestNoSharedPageAndCrossLaneGuard:
-    def test_reusing_page_or_context_across_identities_raises_shared_page_error(self, tmp_path: Path) -> None:
+    def test_reusing_page_or_context_across_identities_or_workers_raises_shared_page_error(
+        self, tmp_path: Path
+    ) -> None:
         shared_ctx = _FakeContext("shared")
         shared_page = _FakePage("shared")
 
-        def bad_page_factory(_browser: Any, persona: str, _worker: str) -> tuple[_FakeContext, _FakePage]:
+        def bad_page_factory(
+            _browser: Any, persona: str, _worker: str, _lane_id: str
+        ) -> tuple[_FakeContext, _FakePage]:
             return _FakeContext(persona), shared_page
 
-        def bad_ctx_factory(_browser: Any, persona: str, _worker: str) -> tuple[_FakeContext, _FakePage]:
+        def bad_ctx_factory(_browser: Any, persona: str, _worker: str, _lane_id: str) -> tuple[_FakeContext, _FakePage]:
             return shared_ctx, _FakePage(persona)
 
         for label, factory, expected in (
@@ -188,7 +240,27 @@ class TestNoSharedPageAndCrossLaneGuard:
             assert expected in summary.results[0].error
             assert "SharedPageError" in summary.results[0].error
 
-    def test_cross_lane_request_guard_blocks_foreign_data_id_lane_and_email(self, tmp_path: Path) -> None:
+        # Cross-worker sharing is also rejected by the scheduler-wide identity registry.
+        cross_ctx = _FakeContext("cross")
+        cross_page = _FakePage("cross")
+        pool2 = _make_pool(2)
+        scheduler2 = LaneScheduler(
+            lease_manager=LaneLeaseManager(lane_count=2),
+            pool=pool2,
+            run_id=generate_run_id(1_735_420_800),
+            artifact_root=tmp_path / "cross-worker",
+            worker_count=2,
+            context_factory=lambda _b, _p, _w, _l: (cross_ctx, cross_page),
+        )
+        summary2 = scheduler2.run(
+            [
+                ScheduledScenario("SS-SM-01", lambda r: r.open_identity_page("alex")),
+                ScheduledScenario("SS-SM-02", lambda r: r.open_identity_page("alex")),
+            ]
+        )
+        assert any(not res.ok and "SharedPageError" in res.error for res in summary2.results)
+
+    def test_cross_lane_request_guard_enforced_on_api_clients_and_browser_requests(self, tmp_path: Path) -> None:
         pool = _make_pool(2)
         run_id = generate_run_id(1_735_420_800)
         foreign_data_id = f"{run_id}-SS-SM-02-L02-99990000"
@@ -200,6 +272,7 @@ class TestNoSharedPageAndCrossLaneGuard:
             artifact_root=tmp_path,
             worker_count=1,
             api_session_factory=_api_session_factory,
+            context_factory=_fresh_context_factory,
         )
 
         def scenario_fn(resources: LaneWorkerResources) -> None:
@@ -208,13 +281,192 @@ class TestNoSharedPageAndCrossLaneGuard:
                 resources.check_request(f'{{"dataId":"{foreign_data_id}"}}')
             with pytest.raises(CrossLaneRequestError, match="foreign DATA_ID"):
                 resources.check_request(f'{{"city":"Denver-{foreign_data_id}"}}')
+            with pytest.raises(CrossLaneRequestError, match="foreign DATA_ID"):
+                resources.check_request(f'{{"idempotencyKey":"stage3-{foreign_data_id}-createUnit-unit"}}')
             with pytest.raises(CrossLaneRequestError, match="foreign lane identity"):
                 resources.check_request("invite ss-lane-02-morgan@example.com")
             with pytest.raises(CrossLaneRequestError, match="foreign lane token"):
                 resources.check_request("header X-Lane=L02")
+            for url in ("/lanes/L02?tab=slots", "/lanes?lane=L02&tab=slots", "/lanes#L02"):
+                with pytest.raises(CrossLaneRequestError, match="foreign lane token"):
+                    resources.check_request(url)
+
+            # Real API client transport is wrapped automatically.
+            with pytest.raises(CrossLaneRequestError, match="foreign DATA_ID"):
+                resources.api_clients["alex"].query(
+                    "mutation Test($input: TestInput!) { ok }",
+                    {"input": {"idempotencyKey": f"stage3-{foreign_data_id}-createUnit-unit"}},
+                )
+
+            # Real browser request listener is attached automatically.
+            _ctx, page = resources.open_identity_page("alex")
+            with pytest.raises(CrossLaneRequestError, match="foreign lane token"):
+                page.emit_request("https://dev.kernelworx.app/lanes?lane=L02&tab=slots")
 
         summary = scheduler.run([ScheduledScenario("SS-SM-01", scenario_fn)])
+        assert summary.results[0].ok is False
+        assert "CrossLaneRequestError" in summary.results[0].error
+
+
+class TestLaneAffinityResilienceAndHeartbeat:
+    def test_fixed_workers_keep_lane_affinity_across_queued_scenarios(self, tmp_path: Path) -> None:
+        pool = _make_pool(4)
+        scheduler = LaneScheduler(
+            lease_manager=LaneLeaseManager(lane_count=4),
+            pool=pool,
+            run_id=generate_run_id(1_735_420_800),
+            artifact_root=tmp_path,
+            worker_count=4,
+        )
+        scenarios = [ScheduledScenario(f"SS-SM-{idx:02d}", lambda r: r.lane_id) for idx in range(1, 9)]
+        summary = scheduler.run(scenarios)
+        assert all(res.ok for res in summary.results)
+        worker_lanes: dict[str, set[str]] = {}
+        for res in summary.results:
+            worker_lanes.setdefault(res.worker_name, set()).add(res.lane_id)
+        assert all(len(lanes) == 1 for lanes in worker_lanes.values())
+
+    def test_acquire_exhaustion_on_retry_does_not_abort_sibling_scenarios(self, tmp_path: Path) -> None:
+        pool = _make_pool(1)
+        lease_mgr = LaneLeaseManager(lane_count=1)
+        scheduler = LaneScheduler(
+            lease_manager=lease_mgr,
+            pool=pool,
+            run_id=generate_run_id(1_735_420_800),
+            artifact_root=tmp_path,
+            worker_count=1,
+            cleanup_fn=lambda _r: False,
+        )
+        summary = scheduler.run(
+            [
+                ScheduledScenario("SS-SM-01", lambda _r: "ok", max_retries=1),
+                ScheduledScenario("SS-SM-02", lambda _r: "never"),
+            ]
+        )
+        assert len(summary.results) == 2
+        assert summary.results[0].ok is False
+        assert summary.results[0].quarantined is True
+        assert "CleanupFailed" in summary.results[0].error
+        assert "RetryAcquireFailed" in summary.results[0].error
+        assert summary.results[1].ok is False
+        assert summary.results[1].lane_id == ""
+        assert "LeaseUnavailableError" in summary.results[1].error
+
+    def test_close_error_closes_remaining_contexts_and_still_releases_lane(self, tmp_path: Path) -> None:
+        pool = _make_pool(1)
+        lease_mgr = LaneLeaseManager(lane_count=1)
+        contexts: list[_FakeContext] = []
+
+        def ctx_factory(_b: Any, persona: str, _w: str, _l: str) -> tuple[_FakeContext, _FakePage]:
+            ctx = _FakeContext(persona, fail_close=(persona == "alex"))
+            contexts.append(ctx)
+            return ctx, _FakePage(persona)
+
+        scheduler = LaneScheduler(
+            lease_manager=lease_mgr,
+            pool=pool,
+            run_id=generate_run_id(1_735_420_800),
+            artifact_root=tmp_path,
+            worker_count=1,
+            context_factory=ctx_factory,
+        )
+
+        def scenario_fn(resources: LaneWorkerResources) -> None:
+            resources.open_identity_page("alex")
+            resources.open_identity_page("casey")
+
+        summary = scheduler.run([ScheduledScenario("SS-SM-01", scenario_fn)])
+        assert all(ctx.closed for ctx in contexts)
+        assert summary.results[0].ok is False
+        assert summary.results[0].quarantined is True
+        assert "ResourceCloseError" in summary.results[0].error
+        assert lease_mgr.quarantined_lanes()[0].lane_id == "L01"
+
+    def test_setup_failure_quarantines_lane_instead_of_releasing_available(self, tmp_path: Path) -> None:
+        pool = _make_pool(1)
+        lease_mgr = LaneLeaseManager(lane_count=1)
+
+        def exploding_sessions(_pool: Any, _lane_id: str) -> dict[str, LaneApiSession]:
+            raise RuntimeError("Cognito timeout during setup")
+
+        scheduler = LaneScheduler(
+            lease_manager=lease_mgr,
+            pool=pool,
+            run_id=generate_run_id(1_735_420_800),
+            artifact_root=tmp_path,
+            worker_count=1,
+            api_session_factory=exploding_sessions,
+        )
+        summary = scheduler.run([ScheduledScenario("SS-SM-01", lambda _r: "ok")])
+        assert summary.results[0].ok is False
+        assert summary.results[0].cleanup_ok is False
+        assert summary.results[0].quarantined is True
+        assert "SetupFailedWithoutCleanup" in summary.results[0].error
+        assert lease_mgr.snapshot()["lanes"]["L01"]["state"] == LaneState.QUARANTINED.value
+
+    def test_heartbeat_renews_lease_and_quarantines_on_lost_ownership(self, tmp_path: Path) -> None:
+        pool = _make_pool(1)
+        lease_mgr = LaneLeaseManager(lane_count=1, default_ttl_seconds=60.0)
+        scheduler = LaneScheduler(
+            lease_manager=lease_mgr,
+            pool=pool,
+            run_id=generate_run_id(1_735_420_800),
+            artifact_root=tmp_path,
+            worker_count=1,
+            heartbeat_interval_seconds=0.02,
+        )
+
+        def slow_scenario(_res: LaneWorkerResources) -> str:
+            threading.Event().wait(0.08)
+            return "done"
+
+        summary = scheduler.run([ScheduledScenario("SS-SM-01", slow_scenario)])
         assert summary.results[0].ok is True
+        renews = [entry for entry in lease_mgr.snapshot()["audit"] if entry["action"] == "RENEW"]
+        assert len(renews) >= 1
+
+        # Lost ownership during heartbeat marks attempt failed and quarantined.
+        lease_mgr2 = LaneLeaseManager(lane_count=1, default_ttl_seconds=60.0)
+        scheduler2 = LaneScheduler(
+            lease_manager=lease_mgr2,
+            pool=_make_pool(1),
+            run_id=generate_run_id(1_735_420_800),
+            artifact_root=tmp_path / "lost-hb",
+            worker_count=1,
+            heartbeat_interval_seconds=0.02,
+        )
+
+        def steal_during_run(resources: LaneWorkerResources) -> str:
+            lease_mgr2.override_release(resources.lane_id, operator="ops", reason="simulate steal", force=True)
+            threading.Event().wait(0.08)
+            return "done"
+
+        summary2 = scheduler2.run([ScheduledScenario("SS-SM-01", steal_during_run)])
+        assert summary2.results[0].ok is False
+        assert "HeartbeatFailed" in summary2.results[0].error
+        assert summary2.results[0].quarantined is True
+
+    def test_mismatched_pool_lanes_or_ephemeral_run_id_rejected(self, tmp_path: Path) -> None:
+        with pytest.raises(LeaseError, match="do not match provisioned pool lanes"):
+            LaneScheduler(
+                lease_manager=LaneLeaseManager(lane_count=4),
+                pool=_make_pool(2),
+                run_id=generate_run_id(1_735_420_800),
+                artifact_root=tmp_path,
+                worker_count=2,
+            )
+
+        run_a = generate_run_id(1_735_420_800)
+        run_b = generate_run_id(1_735_420_801)
+        eph_pool = _make_pool(2, pool_mode=PoolMode.EPHEMERAL, run_id=run_a)
+        with pytest.raises(LeaseError, match="does not match scheduler run_id"):
+            LaneScheduler(
+                lease_manager=LaneLeaseManager(lane_count=2),
+                pool=eph_pool,
+                run_id=run_b,
+                artifact_root=tmp_path,
+                worker_count=2,
+            )
 
 
 class TestLegacySerialBehaviorAndQuarantine:
@@ -326,3 +578,11 @@ class TestLegacySerialBehaviorAndQuarantine:
         pytest_configure(opt_in_cfg)
         assert opt_in_cfg._ss_lane_config.enabled is True
         assert opt_in_cfg._ss_lane_config.worker_count == 4
+
+        # Verify tests/e2e/conftest.py registers the hooks and fixtures for pytest discovery.
+        from tests.e2e import conftest as e2e_conftest
+
+        assert callable(e2e_conftest.pytest_addoption)
+        assert callable(e2e_conftest.pytest_configure)
+        assert callable(e2e_conftest.ss_lane_config)
+        assert callable(e2e_conftest.ss_lane_lease_manager)

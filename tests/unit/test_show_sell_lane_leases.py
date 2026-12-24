@@ -41,6 +41,14 @@ class TestDefaultsAndBounds:
             with pytest.raises(LeaseError, match="lane_count must be between"):
                 LaneLeaseManager(lane_count=bad)
 
+        for bad_ttl in (0, -5.0, float("nan"), float("inf"), float("-inf"), True, "60"):
+            with pytest.raises(LeaseError, match="finite positive number"):
+                LaneLeaseManager(default_ttl_seconds=bad_ttl)  # type: ignore[arg-type]
+
+        mismatched = LaneLeaseManager(lane_count=2)
+        with pytest.raises(LeaseError, match="does not match manager lane_count"):
+            LaneLeaseManager(store=mismatched._store, lane_count=4)
+
 
 class TestCompetingAcquisition:
     def test_eight_threads_competing_for_four_lanes_get_disjoint_leases(self) -> None:
@@ -138,8 +146,15 @@ class TestRetryCollisionAndQuarantine:
         record = mgr.release(lease.lane_id, lease.owner_token, cleanup_ok=False, failure_reason="residue left")
         assert record.state == LaneState.QUARANTINED
         assert record.quarantine_reason == "residue left"
-        assert record.lease is None
+        # FIX-AC-10: quarantined lane retains its active lease for owner tracking.
+        assert record.lease is not None
+        assert record.lease.owner_token == lease.owner_token
         assert [rec.lane_id for rec in mgr.quarantined_lanes()] == [lease.lane_id]
+
+        # Owner can still renew while holding the quarantined lane (before expiry).
+        clock.advance(10.0)
+        renewed_q = mgr.renew(lease.lane_id, lease.owner_token)
+        assert renewed_q.heartbeat_at == clock.now
 
         clock.advance(10_000.0)
         retry = mgr.acquire(
@@ -153,6 +168,13 @@ class TestRetryCollisionAndQuarantine:
         mgr.release(retry.lane_id, retry.owner_token, cleanup_ok=False, failure_reason="second failure")
         with pytest.raises(LeaseUnavailableError):
             mgr.acquire("1735420800-a1b2c3", "SS-SM-08", "3333cccc")
+
+        # Once deletion is verified, the owner token can release its quarantined lane.
+        with pytest.raises(LeaseError, match="owner token mismatch"):
+            mgr.release(retry.lane_id, "wrong-token", cleanup_ok=True)
+        released = mgr.release(retry.lane_id, retry.owner_token, cleanup_ok=True)
+        assert released.state == LaneState.AVAILABLE
+        assert released.lease is None
 
 
 class TestOverride:
@@ -179,6 +201,11 @@ class TestOverride:
         assert restored.state == LaneState.AVAILABLE
 
         snap = mgr.snapshot()
+        acquires = [entry for entry in snap["audit"] if entry["action"] == "ACQUIRE"]
+        assert acquires[0]["prior_state"] == "AVAILABLE"
+        assert acquires[0]["prior_run_id"] == ""
+        assert acquires[0]["prior_scenario_id"] == ""
+        assert acquires[0]["prior_attempt_id"] == ""
         overrides = [entry for entry in snap["audit"] if entry["action"] == "OVERRIDE_RELEASE"]
         assert len(overrides) == 2
         assert overrides[0]["prior_state"] == "LEASED"

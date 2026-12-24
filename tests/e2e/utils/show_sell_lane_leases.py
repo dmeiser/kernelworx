@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import secrets
 import threading
@@ -185,8 +186,13 @@ def _validate_lane_count(lane_count: int) -> None:
 
 
 def _validate_ttl(ttl_seconds: float) -> None:
-    if isinstance(ttl_seconds, bool) or ttl_seconds <= 0:
-        raise LeaseError(f"ttl_seconds must be positive, got {ttl_seconds!r}")
+    if (
+        isinstance(ttl_seconds, bool)
+        or not isinstance(ttl_seconds, (int, float))
+        or not math.isfinite(ttl_seconds)
+        or ttl_seconds <= 0
+    ):
+        raise LeaseError(f"ttl_seconds must be a finite positive number, got {ttl_seconds!r}")
 
 
 class InMemoryLeaseStore:
@@ -304,10 +310,19 @@ class LaneLeaseManager:
         self._default_ttl_seconds = default_ttl_seconds
         self._clock: Callable[[], float] = time.time if clock is None else clock
         self._store: LeaseStore = InMemoryLeaseStore(lane_count) if store is None else store
+        records, _ = self._store.read()
+        if len(records) != lane_count:
+            raise LeaseError(
+                f"lease store lane count ({len(records)}) does not match manager lane_count ({lane_count})"
+            )
 
     @property
     def lane_count(self) -> int:
         return self._lane_count
+
+    def lane_ids(self) -> tuple[str, ...]:
+        records, _ = self._store.read()
+        return tuple(sorted(records.keys(), key=lambda key: records[key].lane_index))
 
     @property
     def default_ttl_seconds(self) -> float:
@@ -398,9 +413,6 @@ class LaneLeaseManager:
                     lane_id=chosen.lane_id,
                     at=now,
                     prior_state=chosen.state.value,
-                    prior_run_id=run_id,
-                    prior_scenario_id=scenario_id,
-                    prior_attempt_id=attempt_id,
                 )
             )
             return lease
@@ -425,7 +437,7 @@ class LaneLeaseManager:
             rec = records.get(lane_id)
             if rec is None:
                 raise LeaseError(f"unknown lane {lane_id!r}")
-            if rec.state != LaneState.LEASED or rec.lease is None:
+            if rec.state not in (LaneState.LEASED, LaneState.QUARANTINED) or rec.lease is None:
                 raise LeaseError(f"cannot renew lane {lane_id!r}: state is {rec.state.value}")
             if not secrets.compare_digest(rec.lease.owner_token, owner_token):
                 raise LeaseError(f"owner token mismatch on lane {lane_id!r}")
@@ -446,8 +458,13 @@ class LaneLeaseManager:
             records[lane_id] = LaneRecord(
                 lane_id=rec.lane_id,
                 lane_index=rec.lane_index,
-                state=LaneState.LEASED,
+                state=rec.state,
                 lease=renewed,
+                quarantine_reason=rec.quarantine_reason,
+                quarantined_at=rec.quarantined_at,
+                quarantined_run_id=rec.quarantined_run_id,
+                quarantined_scenario_id=rec.quarantined_scenario_id,
+                quarantined_attempt_id=rec.quarantined_attempt_id,
                 version=rec.version + 1,
             )
             audit.append(
@@ -481,7 +498,7 @@ class LaneLeaseManager:
             rec = records.get(lane_id)
             if rec is None:
                 raise LeaseError(f"unknown lane {lane_id!r}")
-            if rec.state != LaneState.LEASED or rec.lease is None:
+            if rec.state not in (LaneState.LEASED, LaneState.QUARANTINED) or rec.lease is None:
                 raise LeaseError(f"cannot release lane {lane_id!r}: state is {rec.state.value}")
             if not secrets.compare_digest(rec.lease.owner_token, owner_token):
                 raise LeaseError(f"owner token mismatch on lane {lane_id!r}")
@@ -493,7 +510,8 @@ class LaneLeaseManager:
                     lane_id=rec.lane_id,
                     lane_index=rec.lane_index,
                     state=LaneState.QUARANTINED,
-                    lease=None,
+                    # Retain the active lease so the lane stays leased and quarantined per FIX-AC-10.
+                    lease=lease,
                     quarantine_reason=reason,
                     quarantined_at=now,
                     quarantined_run_id=lease.run_id,

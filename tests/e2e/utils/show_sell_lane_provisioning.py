@@ -227,6 +227,7 @@ class RevocableShareHandle:
     lane_id: str
     owner_persona: str
     target_persona: str
+    target_account_id: str
     profile_id: str
     permission: SharePermission
     share_id: str
@@ -578,36 +579,39 @@ def setup_revocable_share(
         raise LaneProvisioningError("profile_id must be non-empty")
 
     create_data = owner_session.query(
-        """mutation CreateShare($input: CreateShareInput!) {
-            createShare(input: $input) { shareId profileId permissions }
+        """mutation ShareProfileDirect($input: ShareProfileDirectInput!) {
+            shareProfileDirect(input: $input) { shareId profileId targetAccountId permissions }
           }""",
         {
             "input": {
                 "profileId": profile_id,
-                "targetEmail": target_session.username,
-                "permissions": permission.value,
+                "targetAccountEmail": target_session.username,
+                "permissions": [permission.value],
             }
         },
     )
-    share_payload = create_data.get("createShare") or {}
+    share_payload = create_data.get("shareProfileDirect") or {}
     share_id = str(share_payload.get("shareId") or "")
-    if not share_id:
+    target_account_id = str(share_payload.get("targetAccountId") or "")
+    if not share_id or not target_account_id:
         raise LaneProvisioningError(
-            f"createShare returned no shareId for {owner_session.lane_id}/{target_session.persona}"
+            f"shareProfileDirect returned incomplete share for {owner_session.lane_id}/{target_session.persona}"
         )
 
     def _revoke() -> dict[str, Any]:
-        return owner_session.query(
+        result = owner_session.query(
             """mutation RevokeShare($input: RevokeShareInput!) {
-                revokeShare(input: $input) { shareId revoked }
+                revokeShare(input: $input)
               }""",
-            {"input": {"shareId": share_id, "profileId": profile_id}},
+            {"input": {"targetAccountId": target_account_id, "profileId": profile_id}},
         )
+        return {"revokeShare": result.get("revokeShare"), "shareId": share_id}
 
     return RevocableShareHandle(
         lane_id=owner_session.lane_id,
         owner_persona=owner_session.persona,
         target_persona=target_session.persona,
+        target_account_id=target_account_id,
         profile_id=profile_id,
         permission=permission,
         share_id=share_id,
