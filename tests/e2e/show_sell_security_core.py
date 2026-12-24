@@ -1133,7 +1133,7 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     scout_campaign = str(ctx["scoutCampaignId"])
     outsider = ctx["outsider"]
     wave = (ctx.get("progress") or {}).get("wave") or {}
-    wave_membership = ctx.get("membershipWave") or {}
+    wave_membership = ctx.get("membershipWave") or ctx.get("membership2") or {}
 
     def key(operation: str, actor: str) -> dict[str, Any]:
         return _key(stage3.idempotency_key_for(operation, data_id, f"deny-{actor}"))
@@ -2209,13 +2209,13 @@ def _sweep_gate(
 def residue_census(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, str]:
     from tests.e2e import show_sell_signup_lane as lane3
 
-    campaigns = [str(ctx["unitCampaignId"])]
+    campaigns = [str(ctx["unitCampaignId"])] if ctx.get("unitCampaignId") else []
     for extra in ("limitsUnitCampaignId", "preflightUnitCampaignId"):
         if ctx.get(extra):
             campaigns.append(str(ctx[extra]))
-    if ctx.get("outsider"):
+    if ctx.get("outsider") and ctx["outsider"].get("unitCampaignId"):
         campaigns.append(str(ctx["outsider"]["unitCampaignId"]))
-    scouts = [str(ctx["scoutCampaignId"])]
+    scouts = [str(ctx["scoutCampaignId"])] if ctx.get("scoutCampaignId") else []
     if ctx.get("membership2"):
         scouts.append(str(ctx["membership2"]["scoutCampaignId"]))
     if ctx.get("limitsScoutCampaign"):
@@ -2285,17 +2285,14 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
         body = api.gql_raw(
             str(tokens["casey"]), DOCUMENTS["getCampaign"], {"campaignId": str(wave_membership["scoutCampaignId"])}
         )
+        cleared = gone(body)
         rows.append(
             {
                 "table": "scout-campaigns",
                 "read": "getCampaign (wave Scout campaign, read by its own owner)",
                 "names": {"campaignId": str(wave_membership["scoutCampaignId"])[:36]},
-                "observed": "gone"
-                if not (body.get("data") or {}).get("getCampaign")
-                and (not _codes(body) or all(code == "NOT_FOUND" for code in _codes(body)))
-                else ("DATA" if (body.get("data") or {}).get("getCampaign") else ",".join(_codes(body))),
-                "pass": not (body.get("data") or {}).get("getCampaign")
-                and (not _codes(body) or all(code == "NOT_FOUND" for code in _codes(body))),
+                "observed": "gone" if cleared else ("DATA" if (body.get("data") or {}) else ",".join(_codes(body))),
+                "pass": cleared,
             }
         )
     for event in events:
@@ -2345,12 +2342,12 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
 
 
 def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> list[str]:
-    data_id = str(ctx["dataId"])
+    data_id = str(ctx.get("dataId") or "")
 
     def bare(value: Any) -> str:
         return str(value).split("#", 1)[1] if "#" in str(value) else str(value)
 
-    tokens = [f"data-id={data_id}"]
+    tokens = [f"data-id={data_id}"] if data_id else []
     answered_events = [str(ctx["showAndSellId"])] if ctx.get("showAndSellId") else []
     for key in ("wave", "authpWave"):
         entry = (ctx.get("progress") or {}).get(key) or ctx.get(key) or {}
@@ -2679,18 +2676,22 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
     from tests.e2e import show_sell_signup_lane as lane3
 
     census = residue_census(tokens, ctx)
-    lane = ctx["lane"]
+    lane = ctx.get("lane") or {}
     progress = ctx.get("progress") or {}
-    data_id = str(ctx["dataId"])
+    data_id = str(ctx.get("dataId") or "")
     has_retained_order = bool(ctx.get("orderCreated") or (ctx.get("order") or {}).get("orderId"))
-    cleanup_rows = _run_lane_teardown_deferring_campaign_delete(
-        lane3,
-        tokens["alex"],
-        tokens["morgan"],
-        lane,
-        progress,
-        has_retained_order=has_retained_order,
-    )
+    cleanup_rows = []
+    if lane:
+        cleanup_rows.extend(
+            _run_lane_teardown_deferring_campaign_delete(
+                lane3,
+                tokens["alex"],
+                tokens["morgan"],
+                lane,
+                progress,
+                has_retained_order=has_retained_order,
+            )
+        )
     wave = progress.get("wave") or {}
     if wave:
         wave_event = str(wave["showAndSellId"])
@@ -2978,7 +2979,7 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                 ),
             )
         )
-    tokens_for_sweep = sweep_tokens(lane, progress) + extra_sweep_tokens(ctx, tokens)
+    tokens_for_sweep = (sweep_tokens(lane, progress) if lane.get("dataId") else []) + extra_sweep_tokens(ctx, tokens)
     code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
     classes = lane3.classify_sweep(lines)
     if has_retained_order and lane.get("scoutCampaignId"):
@@ -3201,7 +3202,9 @@ def race_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str
     from tests.e2e import show_sell_signup_lane as lane3
 
     census = residue_census(tokens, ctx)
-    data_id = str(ctx["dataId"])
+    data_id = str(ctx.get("dataId") or "")
+    lane = ctx.get("lane") or {}
+    has_retained_order = bool(ctx.get("orderCreated") or (ctx.get("order") or {}).get("orderId"))
     cleanup: list[dict[str, str]] = []
     membership2 = ctx.get("membership2") or {}
     blake_campaign = str(membership2.get("campaignId") or "")
@@ -3299,9 +3302,19 @@ def race_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str
                     ),
                 )
             )
-    cleanup.extend(lane3.teardown(tokens["alex"], tokens["morgan"], ctx["lane"], ctx.get("progress") or {}))
+    if lane:
+        cleanup.extend(
+            _run_lane_teardown_deferring_campaign_delete(
+                lane3,
+                tokens["alex"],
+                tokens["morgan"],
+                lane,
+                ctx.get("progress") or {},
+                has_retained_order=has_retained_order,
+            )
+        )
     tokens_for_sweep = (
-        sweep_tokens(ctx["lane"], ctx.get("progress") or {})
+        (sweep_tokens(lane, ctx.get("progress") or {}) if lane.get("dataId") else [])
         + extra_sweep_tokens(ctx, tokens)
         + [f"idem={stage3.idempotency_key_for(op, data_id, step)}" for op, step in (ctx.get("raceKeys") or [])]
         + [
@@ -3317,6 +3330,13 @@ def race_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str
     )
     code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
     classes = lane3.classify_sweep(lines)
+    if has_retained_order and lane.get("scoutCampaignId"):
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "§3.7.7 delete the lane's Scout Campaign after order sweep",
+                lambda: lane3._remove_scout_campaign(tokens["morgan"], lane),
+            )
+        )
     return {
         "exitCode": code,
         "rows": cleanup,

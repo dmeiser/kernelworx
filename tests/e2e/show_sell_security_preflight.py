@@ -429,11 +429,14 @@ def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
         + [
             f"idem={stage3.idempotency_key_for(op, data_id, step)}"
             for op, step in (
-                ("cancelShowAndSell", "pf-cancel-h"),
+                ("cancelShowAndSell", "pf-close-h"),
                 ("reopenShowAndSell", "pf-reopen-h"),
                 ("removeUnitCampaignMembership", "pf-remove-second"),
+                ("finalizeShowAndSell", "pf-close-h-close-remaining"),
+                ("finalizeShowAndSell", "pf-close-h-close-allocated"),
             )
         ]
+        + ([f"show-and-sell={event_h.split('#', 1)[-1]}" for _ in [0] if event_h] if event_h else [])
         + ([f"unit-campaign={uc3.split('#', 1)[-1]}" for _ in [0] if uc3] if uc3 else [])
         + ([f"campaign={blake_campaign.split('#', 1)[-1]}"] if blake_campaign else [])
     )
