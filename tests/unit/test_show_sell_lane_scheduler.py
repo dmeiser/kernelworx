@@ -57,11 +57,13 @@ class _FakePage:
 
 def _make_pool(lane_count: int = 4, *, provisioned: bool = True) -> Any:
     specs = build_lane_specs(lane_count=lane_count, pool_mode=PoolMode.PERSISTENT_DEV)
-    creds = {acct.username: generate_strong_password() for lane in specs.values() for acct in lane.accounts.values()}
+    credentials = {
+        acct.username: generate_strong_password() for lane in specs.values() for acct in lane.accounts.values()
+    }
     pool = provision_lane_pool(
         cognito_client=_FakeCognito(),
         user_pool_id="us-east-1_Pool123",
-        credentials=creds,
+        credentials=credentials,
         lane_count=lane_count,
     )
     pool.provisioned_before_workers = provisioned

@@ -80,12 +80,12 @@ def _build_credentials(pool_mode: PoolMode, lane_count: int = 4, run_id: str | N
 class TestAuthenticationAndProvisioning:
     def test_persistent_dev_pool_provisions_all_five_personas_with_display_names(self) -> None:
         cognito = _FakeCognitoClient()
-        creds = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=4)
+        credentials = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=4)
 
         pool = provision_lane_pool(
             cognito_client=cognito,
             user_pool_id="us-east-1_Pool123",
-            credentials=creds,
+            credentials=credentials,
             lane_count=4,
             pool_mode=PoolMode.PERSISTENT_DEV,
         )
@@ -118,12 +118,12 @@ class TestAuthenticationAndProvisioning:
             build_lane_specs(lane_count=2, pool_mode=PoolMode.EPHEMERAL, run_id="bad-run-id")
 
         run_id = generate_run_id(1_735_420_800)
-        creds = _build_credentials(PoolMode.EPHEMERAL, lane_count=2, run_id=run_id)
+        credentials = _build_credentials(PoolMode.EPHEMERAL, lane_count=2, run_id=run_id)
         cognito = _FakeCognitoClient()
         pool = provision_lane_pool(
             cognito_client=cognito,
             user_pool_id="us-east-1_EphPool",
-            credentials=creds,
+            credentials=credentials,
             lane_count=2,
             pool_mode=PoolMode.EPHEMERAL,
             run_id=run_id,
@@ -134,25 +134,25 @@ class TestAuthenticationAndProvisioning:
     def test_repeat_provisioning_is_idempotent_on_username_exists(self) -> None:
         specs = build_lane_specs(lane_count=1, pool_mode=PoolMode.PERSISTENT_DEV)
         existing = {acct.username for acct in specs["L01"].accounts.values()}
-        creds = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=1)
+        credentials = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=1)
         cognito = _FakeCognitoClient(existing=existing)
 
         pool = provision_lane_pool(
             cognito_client=cognito,
             user_pool_id="us-east-1_Pool123",
-            credentials=creds,
+            credentials=credentials,
             lane_count=1,
         )
         assert all(acct.confirmed for acct in pool.lanes["L01"].accounts.values())
 
     def test_non_exists_create_error_fails_closed(self) -> None:
-        creds = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=1)
+        credentials = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=1)
         cognito = _FakeCognitoClient(create_error=RuntimeError("TooManyRequestsException"))
         with pytest.raises(LaneProvisioningError, match="failed to create lane user"):
             provision_lane_pool(
                 cognito_client=cognito,
                 user_pool_id="us-east-1_Pool123",
-                credentials=creds,
+                credentials=credentials,
                 lane_count=1,
             )
 
@@ -176,13 +176,13 @@ class TestNoGlobalAdmin:
             assert_no_global_admin(cognito, "us-east-1_Pool123", ["ss-lane-01-alex@example.com"])
 
     def test_provisioning_fails_if_any_lane_persona_is_in_admin_group(self) -> None:
-        creds = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=1)
+        credentials = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=1)
         cognito = _FakeCognitoClient(groups={"ss-lane-01-casey@example.com": ["show-sell-preview", "ADMIN"]})
         with pytest.raises(LaneProvisioningError, match="ss-lane-01-casey@example.com"):
             provision_lane_pool(
                 cognito_client=cognito,
                 user_pool_id="us-east-1_Pool123",
-                credentials=creds,
+                credentials=credentials,
                 lane_count=1,
             )
         assert not any(op == "admin_add_user_to_group" for op, _ in cognito.calls)
@@ -190,17 +190,17 @@ class TestNoGlobalAdmin:
 
 class TestApiSessionsAndRevocableShares:
     def test_authenticate_lane_sessions_binds_distinct_tokens_per_persona(self) -> None:
-        creds = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=2)
+        credentials = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=2)
         pool = provision_lane_pool(
             cognito_client=_FakeCognitoClient(),
             user_pool_id="us-east-1_Pool123",
-            credentials=creds,
+            credentials=credentials,
             lane_count=2,
         )
         observed_calls: list[tuple[str, str]] = []
 
         def fake_auth(username: str, password: str) -> str:
-            assert password == creds[username]
+            assert password == credentials[username]
             return f"jwt-for-{username}"
 
         def fake_gql(token: str, query: str, variables: dict[str, Any] | None) -> dict[str, Any]:
@@ -216,11 +216,11 @@ class TestApiSessionsAndRevocableShares:
         assert "jwt-for-" not in repr(sessions["morgan"])
 
     def test_revocable_read_and_write_shares_setup_and_revoke_idempotently(self) -> None:
-        creds = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=2)
+        credentials = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=2)
         pool = provision_lane_pool(
             cognito_client=_FakeCognitoClient(),
             user_pool_id="us-east-1_Pool123",
-            credentials=creds,
+            credentials=credentials,
             lane_count=2,
         )
         share_table: dict[str, dict[str, Any]] = {}
@@ -284,14 +284,14 @@ class TestStartupBottleneck:
     def test_provisioning_completes_before_any_worker_starts(self) -> None:
         timeline: list[str] = []
         cognito = _FakeCognitoClient()
-        creds = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=2)
+        credentials = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=2)
 
         def provision_fn() -> Any:
             timeline.append("provision_start")
             pool = provision_lane_pool(
                 cognito_client=cognito,
                 user_pool_id="us-east-1_Pool123",
-                credentials=creds,
+                credentials=credentials,
                 lane_count=2,
             )
             timeline.append("provision_done")
@@ -315,17 +315,17 @@ class TestStartupBottleneck:
 
 class TestSecretScanAndCredentialHandling:
     def test_manifest_and_repr_never_expose_credentials(self) -> None:
-        creds = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=1)
+        credentials = _build_credentials(PoolMode.PERSISTENT_DEV, lane_count=1)
         pool = provision_lane_pool(
             cognito_client=_FakeCognitoClient(),
             user_pool_id="us-east-1_Pool123",
-            credentials=creds,
+            credentials=credentials,
             lane_count=1,
         )
         manifest = pool.public_manifest()
         serialized = json.dumps(manifest)
         repr_text = repr(pool)
-        for secret in creds.values():
+        for secret in credentials.values():
             assert secret not in serialized
             assert secret not in repr_text
 

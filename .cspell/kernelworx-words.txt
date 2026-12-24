@@ -11,6 +11,7 @@ acks
 Actions
 actuals
 addext
+addoption
 addopts
 Admin
 AdminDeleteUser
@@ -185,6 +186,7 @@ Frontend
 fullname
 fullWidth
 getfail
+getgroup
 getobject
 getsizeof
 getters

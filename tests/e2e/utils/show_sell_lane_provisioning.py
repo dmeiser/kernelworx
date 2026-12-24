@@ -361,12 +361,12 @@ def load_credentials_from_secrets_file(path: Path) -> dict[str, str]:
     raw = json.loads(resolved.read_text(encoding="utf-8"))
     if not isinstance(raw, Mapping):
         raise LaneProvisioningError(f"secrets file {resolved} must contain a JSON object")
-    creds: dict[str, str] = {}
+    credentials: dict[str, str] = {}
     for username, password in raw.items():
         if not isinstance(username, str) or not isinstance(password, str) or not password:
             raise LaneProvisioningError(f"invalid credential entry for {username!r}")
-        creds[username] = password
-    return creds
+        credentials[username] = password
+    return credentials
 
 
 def _scan_node(node: Any, secret_values: tuple[str, ...], path: str) -> None:

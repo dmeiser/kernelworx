@@ -250,7 +250,7 @@ class FileLeaseStore:
             "audit": [entry.to_dict() for entry in audit],
             "seen_attempts": sorted(seen_attempts),
         }
-        tmp_path = self._path.with_name(f".{self._path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        tmp_path = self._path.with_name(f".{self._path.name}.{secrets.token_hex(8)}.tmp")
         tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp_path, self._path)
 
