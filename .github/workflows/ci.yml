@@ -81,7 +81,14 @@ jobs:
   frontend:
     name: frontend
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Observed frontend job durations with Vitest coverage run 8-15 minutes
+    # (7.9 to 14.7 minutes across recent green runs), so under concurrent load a
+    # healthy run hits a 15-minute ceiling and is cancelled mid-Vitest with no
+    # failing test behind it (e.g. run 51241658777 cancelled twice after 15 min
+    # 15 sec and 15 min 16 sec). The ceiling guards a hung job, not a quality bar;
+    # the Vitest step below still enforces the coverage thresholds in
+    # frontend/vite.config.ts.
+    timeout-minutes: 30
     permissions:
       contents: read
       checks: write
