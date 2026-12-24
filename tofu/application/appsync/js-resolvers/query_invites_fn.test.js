@@ -94,7 +94,7 @@ describe('query_invites_fn response', () => {
             inviteCode: 'CODE-1',
             profileId: 'PROFILE#prof-1',
             permissions: ['WRITE'],
-            expiresAt: new Date(1804067200 * 1000).toISOString(),
+            expiresAt: new Date(1804067200 * 1000).toISOString().replace('.000Z', 'Z'),
             createdAt: '2024-01-01T00:00:00Z',
             createdByAccountId: 'ACCOUNT#owner-1'
         }]);

@@ -111,8 +111,9 @@ export function normalizeOrderInstantIso(value) {
     if (ms < MIN_EPOCH_MS || ms > MAX_EPOCH_MS) {
         return MIN_ORDER_INSTANT_ISO;
     }
-    const iso = util.time.epochMilliSecondsToISO8601(ms);
-    return iso.substring(0, iso.length - 1) + subMilliseconds(shape.iso) + 'Z';
+    const body = util.time.epochMilliSecondsToISO8601(ms).slice(0, -1);
+    const dot = body.indexOf('.', 10);
+    return (dot === -1 ? body + '.000' : body.slice(0, dot) + '.' + padThree(body.slice(dot + 1))) + subMilliseconds(shape.iso) + 'Z';
 }
 
 export function buildOrderSortKey(orderDate, createdAt, orderId) {
