@@ -409,9 +409,14 @@ describe('ShowSellReportPage', () => {
   it('labels the operational shares as pending, and says so in words', async () => {
     renderReport(liveReadMocks());
 
-    const expected = assembleCurrentShowAndSellReport(currentAssemblerInput(), { filters: [], generatedAt: 'unused', sourceVersions: {} });
     const shares = await screen.findByTestId('shares-table');
-    expect(within(shares).getByTestId('shares-cell-status-0')).toHaveTextContent(String(expected.shares.rows[0].status));
+    expect(within(shares).getByTestId('shares-cell-status-0')).toHaveTextContent('Pending');
+    expect(within(shares).getByTestId('shares-cell-status-0')).not.toHaveTextContent('PENDING');
+    expect(screen.getByTestId('summary-cell-status-0')).toHaveTextContent('Ended, awaiting finalization');
+    expect(screen.getByTestId('summary-cell-status-0')).not.toHaveTextContent('ENDED');
+    expect(screen.getByTestId('summary-cell-splitMethod-0')).toHaveTextContent('Split by worked time');
+    expect(screen.getByTestId('summary-cell-state-0')).toHaveTextContent('Pending');
+    expect(screen.getByTestId('sales-cell-status-0')).toHaveTextContent('Active');
     expect(screen.getByTestId('report-mode-note')).toHaveTextContent('None of them is approved credit.');
   }, 60000);
 
@@ -442,8 +447,11 @@ describe('ShowSellReportPage', () => {
     await user.click(await screen.findByText('Version 1 — Approved, approved 2026-03-08T15:00:00Z'));
 
     const shares = await screen.findByTestId('shares-table');
-    expect(within(shares).getAllByText('APPROVED')).toHaveLength(1);
-    expect(within(shares).getAllByText('SUSPENDED')).toHaveLength(1);
+    expect(within(shares).getAllByText('Approved')).toHaveLength(1);
+    expect(within(shares).getAllByText('Suspended')).toHaveLength(1);
+    expect(within(shares).queryByText('APPROVED')).toBeNull();
+    expect(within(shares).queryByText('SUSPENDED')).toBeNull();
+    expect(screen.getByTestId('summary-cell-state-0')).toHaveTextContent('Approved');
     expect(within(shares).getByTestId('shares-total-amountCents')).toHaveTextContent('$62.00');
     expect(screen.getByTestId('summary-cell-approvedCreditCents-0')).toHaveTextContent('$50.00');
   }, 60000);
@@ -688,6 +696,6 @@ describe('ShowSellReportPage', () => {
 
     expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Which report to show' })).toHaveTextContent('Version 1');
-    expect(screen.getByTestId('report-mode-note')).toHaveTextContent(/frozen at version 1/i);
+    expect(screen.getByTestId('report-mode-note')).toHaveTextContent(/frozen at version 1 \(Approved\)/);
   }, 60000);
 });

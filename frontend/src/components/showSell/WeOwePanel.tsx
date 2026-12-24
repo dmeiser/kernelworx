@@ -712,7 +712,7 @@ const OpenObligation: React.FC<{
     />
     {sources.length === 0 ? <NoSourceNote obligation={obligation} /> : null}
     <Tooltip
-      title={`${fulfillmentSourceLabel('KERNEL_STOCK')} may only reach what is reserved; ${fulfillmentSourceLabel('EXTERNAL_COUNCIL')} may only reach what is not covered. A covered portion must be released first.`}
+      title={`${fulfillmentSourceLabel('KERNEL_STOCK')} may only reach what is reserved; the "${fulfillmentSourceLabel('EXTERNAL_COUNCIL')}" source may only reach what is not covered. A covered portion must be released first.`}
       describeChild
     >
       <IconButton

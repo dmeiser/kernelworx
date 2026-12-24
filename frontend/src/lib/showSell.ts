@@ -37,8 +37,9 @@ export const SHOW_AND_SELL_STATUS_LABELS: Record<GqlShowAndSellStatus, string> =
   REOPENED: 'Reopened for correction',
 };
 
-export function showAndSellStatusLabel(status: GqlShowAndSellStatus): string {
-  return SHOW_AND_SELL_STATUS_LABELS[status] ?? status;
+export function showAndSellStatusLabel(status: string): string {
+  const labels: Record<string, string> = SHOW_AND_SELL_STATUS_LABELS;
+  return labels[status] ?? status;
 }
 
 export function statusChipColor(status: GqlShowAndSellStatus): 'default' | 'success' | 'info' {
