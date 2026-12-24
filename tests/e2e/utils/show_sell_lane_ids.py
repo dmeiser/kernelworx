@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from tests.e2e.utils.show_sell_stage3_support import UNIT_TIMEZONE, ScenarioClock
+from tests.e2e.utils.show_sell_signup_support import UNIT_TIMEZONE, ScenarioClock
 
 __all__ = [
     "DEFAULT_WORKERS",

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from tests.e2e.show_sell_stage6_run_manifest import RUN_ID_PATTERN as MANIFEST_RUN_ID_PATTERN
+from tests.e2e.show_sell_run_manifest import RUN_ID_PATTERN as MANIFEST_RUN_ID_PATTERN
 from tests.e2e.utils.show_sell_lane_ids import (
     ATTEMPT_ID_PATTERN,
     LANE_ID_PATTERN,
