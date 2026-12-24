@@ -1,30 +1,16 @@
 import {
   assertReportWithinBudget,
   formatCell,
-  REPORT_SCOPE_FIELDS,
+  formatReportScope,
   type ReportEnvelope,
   type ReportHeader,
   type ReportTable,
 } from './reportModel';
+import { escapeHtml } from './reportExport';
 
 export interface ReportPrintSection {
   caption: string;
   table: ReportTable;
-}
-
-const ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"]/g, (character) => ESCAPES[character] ?? character);
-}
-
-function scopeLine(header: ReportHeader): string {
-  const parts: string[] = [];
-  for (const [label, key] of REPORT_SCOPE_FIELDS) {
-    const value = header.scope[key];
-    if (value) parts.push(`${label} ${value}`);
-  }
-  return parts.join(' · ');
 }
 
 function headerHtml(title: string, header: ReportHeader): string {
@@ -33,7 +19,7 @@ function headerHtml(title: string, header: ReportHeader): string {
   const finalization =
     header.finalizationId === undefined ? '' : `<li>Finalization ${escapeHtml(header.finalizationId)}</li>`;
   return `<header><h1>${escapeHtml(title)}</h1><ul>
-<li>Scope ${escapeHtml(scopeLine(header))}</li>
+<li>Scope ${escapeHtml(formatReportScope(header))}</li>
 <li>Filters ${escapeHtml(filters)}</li>
 <li>Generated ${escapeHtml(header.generatedAt)}</li>
 <li>Assembled from ${sourceCount} source records</li>

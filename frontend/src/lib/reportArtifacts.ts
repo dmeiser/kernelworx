@@ -8,7 +8,7 @@ import {
 } from './reportModel';
 import { csvFileName, downloadCsv } from './reportCsv';
 import { buildWorkbookBytes, ReportWorkbookError, xlsxFileName } from './reportXlsx';
-import { downloadBlob } from './reportExport';
+import { downloadBlob, xlsxBlob } from './reportExport';
 import { printDocument } from './printDocuments';
 import type { GqlCalendarInviteData } from '../types/graphql-generated';
 
@@ -22,8 +22,6 @@ const ARTIFACT_LABELS: Readonly<Record<ReportArtifactKind, string>> = {
   print: 'Print',
   ics: 'Calendar (.ics)',
 };
-
-const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 export interface ReportArtifactSource {
   report: () => ReportEnvelope | ReportDataset;
@@ -92,10 +90,6 @@ function calendarRows(source: ReportArtifactSource): readonly GqlCalendarInviteD
   const events = source.calendarEvents?.();
   if (events === undefined) throw new IcsBuildError('empty', 'This screen has no selected signup to invite.');
   return events;
-}
-
-function xlsxBlob(bytes: ArrayBuffer): Blob {
-  return new Blob([bytes], { type: XLSX_MIME });
 }
 
 export async function writeReportArtifact(request: {

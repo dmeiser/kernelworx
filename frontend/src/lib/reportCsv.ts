@@ -1,4 +1,4 @@
-import { downloadBlob, sanitizeReportValue } from './reportExport';
+import { downloadBlob, quoteCsvCell, sanitizeReportValue } from './reportExport';
 import {
   assertReportWithinBudget,
   datasetTables,
@@ -37,12 +37,8 @@ function sanitizeText(value: string): string {
   return String(sanitizeReportValue(value));
 }
 
-function quoteField(value: string): string {
-  return `"${value.replace(/"/g, '""')}"`;
-}
-
 function csvLine(fields: readonly string[]): string {
-  return fields.map(quoteField).join(',');
+  return fields.map(quoteCsvCell).join(',');
 }
 
 function headerLines(header: ReportHeader): string[] {
