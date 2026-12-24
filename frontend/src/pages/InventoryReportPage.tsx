@@ -77,6 +77,12 @@ const storedBalanceSource: VersionSource<GqlInventoryPosition> = {
 function inventoryReads(unitCampaignId: string, productId: string): ReportRead<InventoryReadKind>[] {
   const product = productId === '' ? undefined : productId;
   const byProduct = { unitCampaignId, productId: product };
+  // WORK-789 scope reconciliation: productIds is intentionally undefined in
+  // all-products mode. The campaign catalog is not the product universe
+  // (updateCatalog has no in-use guard), so filtering to catalog IDs would
+  // silently drop stored balances for removed-catalog products. WORK-732
+  // re-keyed InventoryMovement under MOVEMENT#, bounding this unfiltered read
+  // to state rows; it never scans movement history.
   const productIds = product === undefined ? undefined : [product];
   return [
     reportRead<GqlInventoryPosition, InventoryReadKind>({
