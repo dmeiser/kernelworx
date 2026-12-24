@@ -581,14 +581,14 @@ def _unit_campaign_label(unit_campaign_id: str) -> str:
     return str(campaign.get("campaignName") or "").strip() or "this Unit Campaign"
 
 
-def _event_label(event: Dict[str, Any], event_id: str) -> str:
+def _event_label(event: Dict[str, Any]) -> str:
     return str(event.get(show_and_sell_models.LOCATION_NAME_ATTRIBUTE) or "").strip() or "this event"
 
 
 def _assert_no_event_work(campaign_id: str, profile_id: str, unit_campaign_id: str) -> None:
     for event in show_and_sell_models.list_campaign_events(unit_campaign_id):
         event_id = str(event[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
-        event_label = _event_label(event, event_id)
+        event_label = _event_label(event)
         for signup in show_and_sell_models.event_signup_rows(event_id):
             is_active = signup.get(show_and_sell_models.STATUS_ATTRIBUTE) == show_and_sell_models.SIGNUP_ACTIVE
             same_scout = signup.get(show_and_sell_models.PROFILE_ID_ATTRIBUTE) == profile_id
