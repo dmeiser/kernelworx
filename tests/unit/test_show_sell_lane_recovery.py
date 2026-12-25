@@ -334,8 +334,45 @@ class TestStaleProofsAndMultiLaneRuns:
         outcome = ExpiredRunJanitor(mgr, store, clock=clock).clean()
         assert outcome.deleted == ()
         assert len(outcome.skipped) == 1
-        assert "still live on another lane" in outcome.skipped[0].reason
+        assert "still held on another lane" in outcome.skipped[0].reason
         assert store.row_keys(RUN_A) == ("row:signup-1",)  # the in-flight data survived
+
+    def test_an_unreclaimed_quarantine_stays_protected_past_its_original_expiry(self) -> None:
+        # ocr-gate round 2: a quarantined lane keeps its original lease — with
+        # its original expires_at — and only override_release reclaims it;
+        # expiry never returns it to AVAILABLE. Once the retained lease's
+        # expiry passes, the guard must still refuse run-wide deletion while
+        # the quarantine stands: those rows belong to the retry/operator path.
+        clock = _ManualClock()
+        mgr = LaneLeaseManager(lane_count=4, clock=clock)
+        store = InMemoryRunDataStore()
+        store.seed(RUN_A, ("row:signup-1", "row:quarantined-residue"))
+
+        # L01 fails cleanup at t=50 and quarantines, keeping its lease with
+        # the original expires_at (t=100).
+        first = mgr.acquire(RUN_A, "SS-SM-01", "aaaaaaaa", ttl_seconds=100.0)
+        clock.advance(50.0)
+        mgr.release(
+            first.lane_id,
+            first.owner_token,
+            cleanup_ok=False,
+            failure_reason="CleanupFailed: residue survived the sweep",
+        )
+
+        # The retry of the same RUN_ID lands on L02 at t=50 (lease expires
+        # t=150), dies, and never releases.
+        mgr.acquire(RUN_A, "SS-SM-02", "bbbbbbbb", ttl_seconds=100.0)
+        clock.advance(150.0)  # t=200: the quarantine's lease (t=100) and the
+        # retry's lease (t=150) are both past their original expiries
+
+        outcome = ExpiredRunJanitor(mgr, store, clock=clock).clean()
+        assert outcome.deleted == ()
+        assert len(outcome.skipped) == 1
+        assert "still held on another lane" in outcome.skipped[0].reason
+        # The quarantine stands, unreclaimed — and its residue survived the
+        # pass that the old expiry-only guard would have wiped.
+        assert mgr.snapshot()["lanes"]["L01"]["state"] == LaneState.QUARANTINED.value
+        assert store.row_keys(RUN_A) == ("row:signup-1", "row:quarantined-residue")
 
     def test_duplicate_candidates_for_one_run_delete_once_and_report_once(self) -> None:
         # Two expired lanes, one RUN_ID: both candidates pass the checks, but

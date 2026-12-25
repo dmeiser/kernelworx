@@ -21,9 +21,11 @@ runs that died mid-flight:
   or quarantined is refused even when the same ``RUN_ID`` holds another
   expired lease elsewhere (one ``RUN_ID`` spans multiple lanes). Run-wide
   deletion happens only while no other lane holds a lease for the run that
-  has not expired: a live lease means the run's data is not all residue, and
-  deleting it would wipe that lane's in-flight or retained rows. Duplicate
-  candidates for one run delete once and report once.
+  has not expired and no other lane sits unreclaimed in ``QUARANTINED`` for
+  the run: a live lease means the run's data is not all residue, and a
+  quarantine's retained rows belong to the retry/operator path until an
+  operator reclaims the lane. Duplicate candidates for one run delete once
+  and report once.
 
 The janitor never mutates lease records: it deletes data, and lane
 reclamation stays on the owner and operator paths (``release`` /
@@ -279,10 +281,11 @@ class ExpiredRunJanitor:
                     SkippedRun(
                         run_id=proof.run_id,
                         reason=(
-                            f"run {proof.run_id} is still live on another lane at {ran_at}: "
-                            "run-wide deletion would wipe that lane's in-flight or retained "
-                            "rows; deferred until every lease for the run has expired or been "
-                            "reclaimed"
+                            f"run {proof.run_id} is still held on another lane at {ran_at} "
+                            "(a live lease or an unreclaimed quarantine): run-wide deletion "
+                            "would wipe that lane's in-flight or retained rows; deferred "
+                            "until every other lane for the run is reclaimed or holds only "
+                            "an expired lease"
                         ),
                     )
                 )
@@ -328,13 +331,17 @@ class ExpiredRunJanitor:
         return None
 
     def _run_has_live_lease_elsewhere(self, run_id: str, proved_lane_id: str, now: float) -> bool:
-        """True while another lane holds a lease for this run that has not expired.
+        """True while another lane still holds this run's data under protection.
 
-        A live lease — whether ``LEASED`` (the run is still running there) or
-        ``QUARANTINED`` (a completed run whose lane no operator has reclaimed
-        yet) — means the run's data is not all residue: deleting run-wide
-        would wipe that lane's in-flight or retained rows. The janitor defers
-        until every lease for the run has expired or been reclaimed.
+        A ``QUARANTINED`` lane keeps its original lease — with its original
+        ``expires_at`` — and only ``override_release`` reclaims it: expiry
+        never returns it to ``AVAILABLE``. Those retained rows belong to the
+        retry/operator path, so an unreclaimed quarantine blocks run-wide
+        deletion whether or not its lease's expiry has passed. A ``LEASED``
+        lane blocks while its lease is live (the run is still running there);
+        an expired ``LEASED`` lease is the janitor's own kind of residue and
+        does not block. The janitor defers until every other lane for the run
+        is reclaimed or holds only an expired lease.
         """
         for record in self._manager.snapshot()["lanes"].values():
             lease = record.get("lease")
@@ -343,7 +350,7 @@ class ExpiredRunJanitor:
             if (
                 lease.get("run_id") == run_id
                 and lease.get("lane_id") != proved_lane_id
-                and float(lease.get("expires_at") or 0.0) > now
+                and (record.get("state") == LaneState.QUARANTINED.value or float(lease.get("expires_at") or 0.0) > now)
             ):
                 return True
         return False
