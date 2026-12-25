@@ -6,7 +6,6 @@ import shutil
 import subprocess
 import time
 import urllib.parse
-import warnings
 from collections.abc import Generator
 from pathlib import Path
 from typing import Any
@@ -32,6 +31,11 @@ from tests.e2e.utils.show_sell_lane_scheduler import (
 )
 from tests.e2e.utils.show_sell_lane_scheduler import (
     pytest_configure as _scheduler_pytest_configure,
+)
+from tests.e2e.utils.show_sell_session_cleanup import (
+    CleanupAction,
+    GlobalCleanupGate,
+    run_global_cleanup,
 )
 
 
@@ -142,14 +146,6 @@ def video_retention(pytestconfig: pytest.Config, request: pytest.FixtureRequest)
 
 
 _OWNER_ENSURE_PROFILE_NAME: str = "Test Scout"
-
-
-def _handle_cleanup_error(message: str, exc: Exception) -> None:
-    strict = os.getenv("E2E_FAIL_ON_CLEANUP_ERROR", "").lower() in ("1", "true", "yes")
-    formatted = f"{message}: {exc}"
-    if strict:
-        raise RuntimeError(formatted) from exc
-    warnings.warn(formatted, stacklevel=2)
 
 
 def _run_typescript_cleanup() -> None:
@@ -453,47 +449,51 @@ def readonly_page(page: Page, request: pytest.FixtureRequest) -> Generator[Page,
         _dump_console_log_on_failure(request, console_log)
 
 
-@pytest.fixture(scope="session", autouse=True)
-def global_setup() -> Generator[None, None, None]:
-    try:
-        _run_typescript_cleanup()
-    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
-        _handle_cleanup_error(
-            "E2E pre-suite TypeScript cleanup failed (AWS credentials or Node.js runtime may be unavailable)",
-            exc,
-        )
+@pytest.fixture(scope="session")
+def global_cleanup_gate(request: pytest.FixtureRequest) -> GlobalCleanupGate:
+    return GlobalCleanupGate(request.session.items)
 
+
+def _global_cleanup_actions(phase: str) -> tuple[CleanupAction, ...]:
+    """The global cleanup steps for one phase, in the order they always ran.
+
+    The signup sweep only exists when a user pool is configured — exactly the
+    condition the pre-bypass fixtures checked inline. Every action's failure
+    is routed through the shared strict-mode policy (``handle_cleanup_error``)
+    rather than a narrow exception tuple: a cleanup error of any kind is a
+    warning in a normal run and fatal in strict CI, as the policy intends.
+    """
+    actions: list[CleanupAction] = [
+        CleanupAction(
+            name="typescript-cleanup",
+            message=f"E2E {phase}-suite TypeScript cleanup failed (AWS credentials or Node.js runtime may be unavailable)",
+            run=_run_typescript_cleanup,
+        )
+    ]
     user_pool_id = os.getenv("TEST_USER_POOL_ID")
     if user_pool_id:
-        try:
-            _cleanup_unconfirmed_smoke_users(user_pool_id)
-        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
-            _handle_cleanup_error(
-                "E2E pre-suite signup cleanup failed (AWS credentials may be unavailable)",
-                exc,
+        actions.append(
+            CleanupAction(
+                name="signup-cleanup",
+                message=f"E2E {phase}-suite signup cleanup failed (AWS credentials may be unavailable)",
+                run=lambda: _cleanup_unconfirmed_smoke_users(user_pool_id),
             )
+        )
+    return tuple(actions)
 
+
+@pytest.fixture(scope="session", autouse=True)
+def global_setup(global_cleanup_gate: GlobalCleanupGate) -> Generator[None, None, None]:
+    # A marked lane-aware suite opts out of the global sweep: it removes what
+    # it wrote through its own scenario-scoped cleanup, and the global sweep
+    # would delete other lanes' in-flight rows.
+    if global_cleanup_gate.should_run_global_cleanup():
+        run_global_cleanup(_global_cleanup_actions("pre"), gate=global_cleanup_gate)
     yield
 
 
 @pytest.fixture(scope="session", autouse=True)
-def global_cleanup() -> Generator[None, None, None]:
+def global_cleanup(global_cleanup_gate: GlobalCleanupGate) -> Generator[None, None, None]:
+    if global_cleanup_gate.should_run_global_cleanup():
+        run_global_cleanup(_global_cleanup_actions("post"), gate=global_cleanup_gate)
     yield
-
-    try:
-        _run_typescript_cleanup()
-    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
-        _handle_cleanup_error(
-            "E2E post-suite TypeScript cleanup failed (AWS credentials or Node.js runtime may be unavailable)",
-            exc,
-        )
-
-    user_pool_id = os.getenv("TEST_USER_POOL_ID")
-    if user_pool_id:
-        try:
-            _cleanup_unconfirmed_smoke_users(user_pool_id)
-        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
-            _handle_cleanup_error(
-                "E2E post-suite signup cleanup failed (AWS credentials may be unavailable)",
-                exc,
-            )
