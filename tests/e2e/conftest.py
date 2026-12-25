@@ -494,6 +494,9 @@ def global_setup(global_cleanup_gate: GlobalCleanupGate) -> Generator[None, None
 
 @pytest.fixture(scope="session", autouse=True)
 def global_cleanup(global_cleanup_gate: GlobalCleanupGate) -> Generator[None, None, None]:
+    # Post-suite cleanup runs after the tests, as the legacy fixture did:
+    # yield first, or the "post" sweep would run during setup and nothing
+    # would clean the rows the tests wrote.
+    yield
     if global_cleanup_gate.should_run_global_cleanup():
         run_global_cleanup(_global_cleanup_actions("post"), gate=global_cleanup_gate)
-    yield

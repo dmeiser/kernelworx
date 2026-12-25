@@ -8,6 +8,9 @@ cleanup, and the strict-mode error policy is untouched by the bypass.
 
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
 
 from tests.e2e.utils.show_sell_session_cleanup import (
@@ -195,3 +198,50 @@ class TestStrictCleanupErrors:
         assert outcome.ran is True
         assert outcome.actions_attempted == ("typescript-cleanup", "signup-cleanup")
         assert recorder.calls == ["signup-cleanup"]  # the second action still ran
+
+
+_CONFTEST = Path(__file__).resolve().parents[1] / "e2e" / "conftest.py"
+
+
+def _fixture_function(name: str) -> ast.FunctionDef:
+    """The conftest fixture function named ``name``, parsed from source."""
+    tree = ast.parse(_CONFTEST.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            return node
+    raise AssertionError(f"tests/e2e/conftest.py defines no {name!r} fixture")
+
+
+def _yield_lines(func: ast.FunctionDef) -> list[int]:
+    return [node.lineno for node in ast.walk(func) if isinstance(node, (ast.Yield, ast.YieldFrom))]
+
+
+def _run_global_cleanup_lines(func: ast.FunctionDef) -> list[int]:
+    return [
+        node.lineno
+        for node in ast.walk(func)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "run_global_cleanup"
+    ]
+
+
+class TestConftestFixtureOrdering:
+    """The gate decides *whether* the global cleanup runs; the fixture shape
+    decides *when*. ocr-gate round 1 caught a ``global_cleanup`` whose yield
+    had moved before the post sweep — the "post" cleanup would then run during
+    setup and nothing would clean the rows the tests wrote. These source-level
+    guards pin both fixtures' phase order."""
+
+    def test_global_setup_sweeps_before_the_yield(self) -> None:
+        # Setup-phase cleanup must run before the tests: yield last.
+        func = _fixture_function("global_setup")
+        cleanup_lines = _run_global_cleanup_lines(func)
+        assert cleanup_lines, "global_setup must run the global cleanup pass"
+        assert max(cleanup_lines) < min(_yield_lines(func))
+
+    def test_global_cleanup_sweeps_after_the_yield(self) -> None:
+        # Post-suite cleanup must run after the tests — the legacy fixture's
+        # shape: yield first, then the "post" sweep.
+        func = _fixture_function("global_cleanup")
+        cleanup_lines = _run_global_cleanup_lines(func)
+        assert cleanup_lines, "global_cleanup must run the global cleanup pass"
+        assert max(cleanup_lines) > min(_yield_lines(func))

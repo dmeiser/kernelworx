@@ -14,10 +14,16 @@ runs that died mid-flight:
 - ``ExpiredRunJanitor`` — deletes run data only for ``RUN_ID``s whose lease
   is provably expired and whose run was interrupted: a ``LEASED`` record
   whose heartbeat stopped past its TTL and that was never released. Each
-  proof names the lane, the expiry and the state it was read from, and every
-  deletion is re-validated against the lease store at delete time — a run
-  whose record changed between proof and delete (a late release beating the
-  janitor, a quarantine, an operator override) is skipped, never deleted.
+  proof names the lane, the expiry and the state it was read from, and pins
+  the lease's owner token; every deletion re-reads the lease store
+  immediately before deleting and matches the full identity — run, lane, and
+  owner token — so a proof whose lease was released, overridden, re-acquired,
+  or quarantined is refused even when the same ``RUN_ID`` holds another
+  expired lease elsewhere (one ``RUN_ID`` spans multiple lanes). Run-wide
+  deletion happens only while no other lane holds a lease for the run that
+  has not expired: a live lease means the run's data is not all residue, and
+  deleting it would wipe that lane's in-flight or retained rows. Duplicate
+  candidates for one run delete once and report once.
 
 The janitor never mutates lease records: it deletes data, and lane
 reclamation stays on the owner and operator paths (``release`` /
@@ -141,10 +147,16 @@ def retry_acquire(
 
 @dataclass(frozen=True)
 class ExpiredRunProof:
-    """Why one ``RUN_ID`` is provably expired and interrupted."""
+    """Why one ``RUN_ID`` is provably expired and interrupted.
+
+    ``owner_token`` pins the exact lease: a proof is refused at delete time
+    unless the lane still holds *this* lease — a released, overridden,
+    re-acquired (fresh token), or quarantined proof is all refused.
+    """
 
     run_id: str
     lane_id: str
+    owner_token: str
     lease_expires_at: float
     heartbeat_at: float
     state: str
@@ -179,6 +191,16 @@ class JanitorOutcome:
     skipped: tuple[SkippedRun, ...]
 
 
+def _interrupted_proof_text(lease: LaneLease) -> str:
+    """The proof text for a lease the manager reports as expired and unreleased."""
+    return (
+        f"lease on lane {lease.lane_id} for run {lease.run_id} expired at "
+        f"{lease.expires_at} (last heartbeat {lease.heartbeat_at}); the "
+        "record is still LEASED and was never released: the run was "
+        "interrupted mid-flight"
+    )
+
+
 class ExpiredRunJanitor:
     """Deletes the data of provably expired, interrupted runs. On demand only."""
 
@@ -206,15 +228,11 @@ class ExpiredRunJanitor:
             ExpiredRunProof(
                 run_id=lease.run_id,
                 lane_id=lease.lane_id,
+                owner_token=lease.owner_token,
                 lease_expires_at=lease.expires_at,
                 heartbeat_at=lease.heartbeat_at,
                 state=LaneState.LEASED.value,
-                proof=(
-                    f"lease on lane {lease.lane_id} for run {lease.run_id} expired at "
-                    f"{lease.expires_at} (last heartbeat {lease.heartbeat_at}); the "
-                    "record is still LEASED and was never released: the run was "
-                    "interrupted mid-flight"
-                ),
+                proof=_interrupted_proof_text(lease),
             )
             for lease in self._manager.expired_leases()
         )
@@ -222,28 +240,58 @@ class ExpiredRunJanitor:
     def clean(self, proofs: Sequence[ExpiredRunProof] | None = None) -> JanitorOutcome:
         """Delete provably expired interrupted runs' data, re-validating at delete time.
 
-        ``proofs`` may be a caller-held list: every proof is re-checked against
-        the lease store at the start of this pass, so a run whose record
-        changed between proof and delete — renewed, released, quarantined, or
-        overridden — is skipped rather than deleted. Lease records are never
-        mutated here: the janitor deletes data, and lane reclamation stays on
-        the owner and operator paths.
+        ``proofs`` may be a caller-held list. Every proof is re-read from the
+        lease store immediately before its deletion and matched on the full
+        identity — run, lane, and owner token — so a proof whose lease was
+        released, overridden, re-acquired, or quarantined is refused even when
+        the same ``RUN_ID`` holds another expired lease elsewhere; one
+        ``RUN_ID`` spans multiple lanes, and the run id alone is not an
+        identity. A run's data is deleted only while no other lane holds a
+        lease for it that has not expired: run-wide deletion while another
+        lane is live (or quarantined and unreclaimed) would wipe that lane's
+        in-flight or retained rows. Duplicate candidates for one run delete
+        once and report once. Lease records are never mutated here: the
+        janitor deletes data, and lane reclamation stays on the owner and
+        operator paths.
         """
         ran_at = self._clock()
         candidates = self.prove_expired_interrupted() if proofs is None else tuple(proofs)
-        still_expired = {lease.run_id for lease in self._manager.expired_leases()}
         known_runs = set(self._store.run_ids())
+        processed: set[str] = set()
         deleted: list[DeletedRun] = []
         skipped: list[SkippedRun] = []
         for proof in candidates:
-            if proof.run_id not in still_expired:
+            current = self._revalidated_lease(proof)
+            if current is None:
                 skipped.append(
                     SkippedRun(
                         run_id=proof.run_id,
                         reason=(
-                            f"lease no longer expired at {ran_at}: the run renewed, "
-                            "released, was quarantined, or was overridden since the proof"
+                            f"lane {proof.lane_id} for run {proof.run_id} no longer holds an "
+                            "expired, never-released lease at delete time: it was released, "
+                            "overridden, re-acquired, or quarantined since the proof"
                         ),
+                    )
+                )
+                continue
+            if self._run_has_live_lease_elsewhere(proof.run_id, proof.lane_id, ran_at):
+                skipped.append(
+                    SkippedRun(
+                        run_id=proof.run_id,
+                        reason=(
+                            f"run {proof.run_id} is still live on another lane at {ran_at}: "
+                            "run-wide deletion would wipe that lane's in-flight or retained "
+                            "rows; deferred until every lease for the run has expired or been "
+                            "reclaimed"
+                        ),
+                    )
+                )
+                continue
+            if proof.run_id in processed:
+                skipped.append(
+                    SkippedRun(
+                        run_id=proof.run_id,
+                        reason=f"run {proof.run_id}'s data was already deleted by an earlier candidate in this pass",
                     )
                 )
                 continue
@@ -251,13 +299,51 @@ class ExpiredRunJanitor:
                 skipped.append(SkippedRun(run_id=proof.run_id, reason="run holds no data in the store"))
                 continue
             keys = self._store.delete_run(proof.run_id)
+            processed.add(proof.run_id)
             deleted.append(
                 DeletedRun(
-                    run_id=proof.run_id,
-                    lane_id=proof.lane_id,
-                    lease_expires_at=proof.lease_expires_at,
-                    proof=proof.proof,
+                    run_id=current.run_id,
+                    lane_id=current.lane_id,
+                    lease_expires_at=current.expires_at,
+                    proof=_interrupted_proof_text(current),
                     deleted_row_keys=keys,
                 )
             )
         return JanitorOutcome(ran_at=ran_at, deleted=tuple(deleted), skipped=tuple(skipped))
+
+    def _revalidated_lease(self, proof: ExpiredRunProof) -> LaneLease | None:
+        """The proof's lease, re-read from the manager at delete time.
+
+        Matched on the full identity — run, lane, and owner token — so a proof
+        cannot ride on a different lane's lease, and a lease that was
+        released, overridden, or re-acquired (a fresh token) is refused.
+        """
+        for lease in self._manager.expired_leases():
+            if (
+                lease.run_id == proof.run_id
+                and lease.lane_id == proof.lane_id
+                and lease.owner_token == proof.owner_token
+            ):
+                return lease
+        return None
+
+    def _run_has_live_lease_elsewhere(self, run_id: str, proved_lane_id: str, now: float) -> bool:
+        """True while another lane holds a lease for this run that has not expired.
+
+        A live lease — whether ``LEASED`` (the run is still running there) or
+        ``QUARANTINED`` (a completed run whose lane no operator has reclaimed
+        yet) — means the run's data is not all residue: deleting run-wide
+        would wipe that lane's in-flight or retained rows. The janitor defers
+        until every lease for the run has expired or been reclaimed.
+        """
+        for record in self._manager.snapshot()["lanes"].values():
+            lease = record.get("lease")
+            if not isinstance(lease, dict):
+                continue
+            if (
+                lease.get("run_id") == run_id
+                and lease.get("lane_id") != proved_lane_id
+                and float(lease.get("expires_at") or 0.0) > now
+            ):
+                return True
+        return False

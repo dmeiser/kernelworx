@@ -201,7 +201,7 @@ class TestExpiredRunJanitor:
         outcome = janitor.clean(proofs=proofs)
         assert outcome.deleted == ()
         assert {skipped.run_id for skipped in outcome.skipped} == {RUN_A, RUN_B}
-        assert all("no longer expired" in skipped.reason for skipped in outcome.skipped)
+        assert all("no longer holds an expired" in skipped.reason for skipped in outcome.skipped)
 
         # Both runs' data survived the stale proofs.
         assert store.row_keys(RUN_A) == rows_a
@@ -281,3 +281,100 @@ class TestRunDataStore:
         assert store.deleted_run_ids == [RUN_A]
         assert store.delete_run("never-seen") == ()
         assert store.deleted_run_ids == [RUN_A]
+
+
+class TestStaleProofsAndMultiLaneRuns:
+    """ocr-gate round 1: one RUN_ID spans multiple lanes, so the janitor must
+    revalidate the proof's exact lease at delete time, defer run-wide deletion
+    while another lane's lease is live, and delete/report a run only once."""
+
+    def test_a_proof_from_a_released_lane_is_refused_even_when_the_run_expired_elsewhere(self) -> None:
+        # Revalidation matched run_id alone, so a proof for L01 rode on L02's
+        # expired lease after L01 was released. The proof pins its lane and
+        # owner token: a lane that no longer holds that exact lease refuses
+        # the proof, and the deletion evidence names the lane whose lease was
+        # actually revalidated — not the stale proof's.
+        clock = _ManualClock()
+        mgr = LaneLeaseManager(lane_count=4, clock=clock)
+        store = InMemoryRunDataStore()
+        store.seed(RUN_A, ("row:signup-1", "row:sale-2"))
+        lease_l01 = mgr.acquire(RUN_A, "SS-SM-01", "aaaaaaaa", ttl_seconds=100.0)
+        lease_l02 = mgr.acquire(RUN_A, "SS-SM-02", "bbbbbbbb", ttl_seconds=100.0)
+        clock.advance(150.0)  # both leases expired
+
+        janitor = ExpiredRunJanitor(mgr, store, clock=clock)
+        proofs = janitor.prove_expired_interrupted()
+        assert {proof.lane_id for proof in proofs} == {"L01", "L02"}
+
+        # L01's owner releases late; L02's lease stays expired and unreleased.
+        mgr.release(lease_l01.lane_id, lease_l01.owner_token, cleanup_ok=True)
+
+        outcome = janitor.clean(proofs=proofs)
+        assert len(outcome.deleted) == 1
+        assert outcome.deleted[0].run_id == RUN_A
+        assert outcome.deleted[0].lane_id == "L02"  # the revalidated lane, not the stale L01 proof
+        assert outcome.deleted[0].lease_expires_at == lease_l02.expires_at
+        assert len(outcome.skipped) == 1
+        assert "L01" in outcome.skipped[0].reason
+        assert store.deleted_run_ids == [RUN_A]
+
+    def test_a_live_lease_on_another_lane_defers_run_wide_deletion(self) -> None:
+        # delete_run(run_id) wipes the whole RUN_ID, but while another lane's
+        # lease is live that run's data is not all residue — the in-flight
+        # rows would be destroyed. The janitor defers until every lease for
+        # the run has expired or been reclaimed.
+        clock = _ManualClock()
+        mgr = LaneLeaseManager(lane_count=4, clock=clock)
+        store = InMemoryRunDataStore()
+        store.seed(RUN_A, ("row:signup-1",))
+        mgr.acquire(RUN_A, "SS-SM-01", "aaaaaaaa", ttl_seconds=100.0)  # L01, will expire
+        clock.advance(150.0)
+        mgr.acquire(RUN_A, "SS-SM-02", "bbbbbbbb", ttl_seconds=900.0)  # L02, same run, live
+
+        outcome = ExpiredRunJanitor(mgr, store, clock=clock).clean()
+        assert outcome.deleted == ()
+        assert len(outcome.skipped) == 1
+        assert "still live on another lane" in outcome.skipped[0].reason
+        assert store.row_keys(RUN_A) == ("row:signup-1",)  # the in-flight data survived
+
+    def test_duplicate_candidates_for_one_run_delete_once_and_report_once(self) -> None:
+        # Two expired lanes, one RUN_ID: both candidates pass the checks, but
+        # the pass tracks processed runs — one deletion, one report, and no
+        # duplicate DeletedRun with empty keys.
+        clock = _ManualClock()
+        mgr = LaneLeaseManager(lane_count=4, clock=clock)
+        store = InMemoryRunDataStore()
+        store.seed(RUN_A, ("row:signup-1", "row:sale-2"))
+        mgr.acquire(RUN_A, "SS-SM-01", "aaaaaaaa", ttl_seconds=100.0)  # L01
+        mgr.acquire(RUN_A, "SS-SM-02", "bbbbbbbb", ttl_seconds=100.0)  # L02
+        clock.advance(150.0)  # both expired
+
+        outcome = ExpiredRunJanitor(mgr, store, clock=clock).clean()
+        assert len(outcome.deleted) == 1
+        assert outcome.deleted[0].deleted_row_keys == ("row:signup-1", "row:sale-2")
+        assert store.deleted_run_ids == [RUN_A]  # delete_run ran exactly once
+        assert len(outcome.skipped) == 1
+        assert "already deleted" in outcome.skipped[0].reason
+
+    def test_an_override_and_reacquisition_refuses_the_stale_proof(self) -> None:
+        # The proof carries the owner token: after an operator override and a
+        # re-acquisition, the lane holds a fresh lease — the stale proof is
+        # refused even though run and lane match.
+        clock = _ManualClock()
+        mgr = LaneLeaseManager(lane_count=4, clock=clock)
+        store = InMemoryRunDataStore()
+        store.seed(RUN_A, ("row:signup-1",))
+        lease = mgr.acquire(RUN_A, "SS-SM-01", "aaaaaaaa", ttl_seconds=100.0)
+        clock.advance(150.0)  # expired
+
+        proof = ExpiredRunJanitor(mgr, store, clock=clock).prove_expired_interrupted()[0]
+
+        mgr.override_release(lease.lane_id, operator="qa-lead", reason="dead runner; lane reclaimed")
+        mgr.acquire(RUN_A, "SS-SM-01", "cccccccc", ttl_seconds=100.0)  # L01 again, fresh token
+        clock.advance(150.0)  # the fresh lease expired too
+
+        outcome = ExpiredRunJanitor(mgr, store, clock=clock).clean(proofs=(proof,))
+        assert outcome.deleted == ()
+        assert len(outcome.skipped) == 1
+        assert "L01" in outcome.skipped[0].reason
+        assert store.row_keys(RUN_A) == ("row:signup-1",)

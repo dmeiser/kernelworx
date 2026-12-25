@@ -48,6 +48,7 @@ from botocore.exceptions import ClientError
 
 from src.utils import unit_auth, unit_deletion, unit_models
 from src.utils.dynamodb import get_dynamodb_client, tables
+from src.utils.dynamodb_errors import cancellation_codes
 from src.utils.errors import AppError
 from src.utils.mutations import WritePlan, wire_key
 from tests.e2e.utils import show_sell_inventory_support as stage2
@@ -79,11 +80,32 @@ class UnitCascadeOutcome:
 
 
 def _delete_item(key: Mapping[str, str]) -> dict[str, Any]:
+    """Existence-conditioned delete — the shape grant rows take."""
     return {
         "TableName": tables.units.table_name,
         "Key": wire_key(dict(key)),
         "ConditionExpression": "attribute_exists(#pk) AND attribute_exists(#sk)",
         "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
+        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+    }
+
+
+def _delete_metadata_item(key: Mapping[str, str], *, expected_version: int) -> dict[str, Any]:
+    """Metadata delete pinned to the version the cascade read.
+
+    Grant creation (invite redemption) and revocation bump ``version`` in the
+    same transaction that writes or removes the grant row, so pinning the
+    metadata condition to the read version makes any concurrent grant/revoke
+    activity abort the whole cascade instead of half-deleting the Unit and
+    orphaning a grant row added after the list — the same pin
+    ``unit_deletion._decrement_admin_action`` uses.
+    """
+    return {
+        "TableName": tables.units.table_name,
+        "Key": wire_key(dict(key)),
+        "ConditionExpression": "attribute_exists(#pk) AND attribute_exists(#sk) AND #version = :expectedVersion",
+        "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk", "#version": "version"},
+        "ExpressionAttributeValues": {":expectedVersion": {"N": str(expected_version)}},
         "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
     }
 
@@ -95,8 +117,10 @@ def cascade_fixture_unit(unit_id: str, *, fixture_subs: Sequence[str]) -> UnitCa
     names one of ``fixture_subs``); anything else is refused with
     ``CleanupBlocked`` and nothing is deleted. A Unit that is already absent is
     observed, not failed — the cascade is idempotent. Rows are removed in one
-    transaction conditioned on each key still existing, so a concurrent change
-    fails the whole cascade rather than leaving a half-deleted Unit.
+    transaction conditioned on each key still existing and, for the metadata
+    row, on the version the cascade read, so a concurrent grant or revoke
+    activity fails the whole cascade rather than leaving a half-deleted Unit
+    or orphaning a grant row added after the list.
     """
     unit = unit_models.read_unit(unit_id)
     if unit is None:
@@ -116,7 +140,12 @@ def cascade_fixture_unit(unit_id: str, *, fixture_subs: Sequence[str]) -> UnitCa
     grants = unit_auth.list_unit_grants(unit_id)
     plan = WritePlan()
     try:
-        plan.add("Delete", _delete_item(unit_models.unit_metadata_key(unit_id)))
+        plan.add(
+            "Delete",
+            _delete_metadata_item(
+                unit_models.unit_metadata_key(unit_id), expected_version=int(unit.get("version") or 1)
+            ),
+        )
         for grant in grants:
             plan.add("Delete", _delete_item({"pk": str(grant["pk"]), "sk": str(grant["sk"])}))
     except AppError as exc:
@@ -128,13 +157,27 @@ def cascade_fixture_unit(unit_id: str, *, fixture_subs: Sequence[str]) -> UnitCa
     try:
         get_dynamodb_client().transact_write_items(TransactItems=cast(Any, plan.transact_items()))
     except Exception as exc:
+        # transact_write_items reports a failed condition as a top-level
+        # TransactionCanceledException with per-item CancellationReasons —
+        # never as ConditionalCheckFailedException, which is the single-item
+        # shape. Matching the wrong code would let every real condition
+        # failure fall through to the generic message and lose the retry
+        # guidance.
         code = ""
+        cancelled: list[str] = []
         if isinstance(exc, ClientError):
             code = str(exc.response.get("Error", {}).get("Code") or "")
-        if code == "ConditionalCheckFailedException":
+            if code == "TransactionCanceledException":
+                cancelled = cancellation_codes(exc)
+        if code == "TransactionCanceledException" and "ConditionalCheckFailed" in cancelled:
             raise UnitCascadeError(
                 f"Unit {unit_id} or one of its {len(grants)} grant row(s) changed while the cascade "
                 "was building; the transaction deleted nothing — retry the cascade"
+            ) from exc
+        if code == "TransactionCanceledException":
+            raise UnitCascadeError(
+                f"the Unit cascade for {unit_id} was canceled without a condition failure "
+                f"(items: {cancelled}); the transaction deleted nothing"
             ) from exc
         raise UnitCascadeError(f"the Unit cascade for {unit_id} failed: {type(exc).__name__}: {exc}") from exc
     return UnitCascadeOutcome(

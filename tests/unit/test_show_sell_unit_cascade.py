@@ -18,6 +18,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from src.handlers.unit_operations import REVOKE_GRANT_FIELD, handle_unit_operation
+from src.utils import unit_auth
 from src.utils.errors import ErrorCode
 from tests.e2e.utils import show_sell_inventory_support as stage2
 from tests.e2e.utils.show_sell_cleanup import ScenarioCleanup
@@ -200,12 +201,37 @@ def test_a_failed_transaction_leaves_the_unit_intact(units_table: Any) -> None:
     before = _keys(units_table, UNIT_A)
 
     denied_client = MagicMock()
+    # transact_write_items reports a failed condition as a top-level
+    # TransactionCanceledException with per-item CancellationReasons — the
+    # shape real DynamoDB returns, not the single-item
+    # ConditionalCheckFailedException.
     denied_client.transact_write_items.side_effect = ClientError(
-        {"Error": {"Code": "ConditionalCheckFailedException", "Message": "a row changed mid-cascade"}},
+        {
+            "Error": {
+                "Code": "TransactionCanceledException",
+                "Message": "Transaction cancelled, please refer cancellation reasons for specific reasons",
+            },
+            "CancellationReasons": [{"Code": "ConditionalCheckFailed", "ItemIndex": 0}],
+        },
         "TransactWriteItems",
     )
     with patch("tests.e2e.utils.show_sell_unit_cascade.get_dynamodb_client", return_value=denied_client):
-        with pytest.raises(UnitCascadeError, match="deleted nothing"):
+        with pytest.raises(UnitCascadeError, match="retry the cascade"):
+            cascade_fixture_unit(UNIT_A, fixture_subs=FIXTURE_SUBS)
+    assert _keys(units_table, UNIT_A) == before
+
+    # Canceled without a condition failure (contention on another item, an
+    # internal fault): still nothing was deleted, and the message says so.
+    canceled_client = MagicMock()
+    canceled_client.transact_write_items.side_effect = ClientError(
+        {
+            "Error": {"Code": "TransactionCanceledException", "Message": "Transaction cancelled"},
+            "CancellationReasons": [{"Code": "InternalError", "ItemIndex": 0}],
+        },
+        "TransactWriteItems",
+    )
+    with patch("tests.e2e.utils.show_sell_unit_cascade.get_dynamodb_client", return_value=canceled_client):
+        with pytest.raises(UnitCascadeError, match="canceled without a condition failure"):
             cascade_fixture_unit(UNIT_A, fixture_subs=FIXTURE_SUBS)
     assert _keys(units_table, UNIT_A) == before
 
@@ -217,6 +243,41 @@ def test_a_failed_transaction_leaves_the_unit_intact(units_table: Any) -> None:
         with pytest.raises(UnitCascadeError, match="failed"):
             cascade_fixture_unit(UNIT_A, fixture_subs=FIXTURE_SUBS)
     assert _keys(units_table, UNIT_A) == before
+
+
+def test_a_concurrent_grant_aborts_the_cascade_instead_of_orphaning_it(units_table: Any) -> None:
+    # A grant committed between the list and the transaction was invisible to
+    # an existence-only condition — the cascade would delete the metadata and
+    # the listed grants and orphan the new grant row under a deleted Unit.
+    # Grant creation bumps the metadata version in the same transaction, and
+    # the metadata delete is pinned to the version the cascade read, so the
+    # race aborts the whole cascade.
+    _seed(units_table, UNIT_A, creator=AVERY, admins=(AVERY,))
+    before = _keys(units_table, UNIT_A)
+    new_grant_key = (f"UNIT#{UNIT_A}", f"GRANT#{DEVON}")
+
+    real_list = unit_auth.list_unit_grants
+
+    def racing_list(unit_id: str) -> list[dict[str, Any]]:
+        grants = real_list(unit_id)
+        # An invite redemption commits a new grant and bumps the metadata
+        # version in one transaction — after our list, before our cascade.
+        units_table.put_item(Item=grant_item(UNIT_A, DEVON, created_by=AVERY))
+        units_table.update_item(
+            Key={"pk": f"UNIT#{UNIT_A}", "sk": "METADATA"},
+            UpdateExpression="SET #version = :two",
+            ExpressionAttributeNames={"#version": "version"},
+            ExpressionAttributeValues={":two": 2},
+        )
+        return grants
+
+    with patch("src.utils.unit_auth.list_unit_grants", side_effect=racing_list):
+        with pytest.raises(UnitCascadeError, match="retry the cascade"):
+            cascade_fixture_unit(UNIT_A, fixture_subs=FIXTURE_SUBS)
+
+    # Nothing was deleted: the metadata, the listed grant, and the racing
+    # grant are all still there.
+    assert _keys(units_table, UNIT_A) == before | {new_grant_key}
 
 
 def test_the_cascade_fits_the_scenario_cleanup_step_contract(units_table: Any) -> None:
