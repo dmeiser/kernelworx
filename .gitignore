@@ -308,6 +308,7 @@ logs/
 *password*
 !tests/e2e/pages/forgot_password_page.py
 !tests/unit/test_ephemeral_password_generator.py
+!tests/visual/baselines/**
 *credentials*
 *api-key*
 *apikey*
