@@ -1,0 +1,55 @@
+{
+  "key": "scouts-order-new__populated__1440x900",
+  "route": "/scouts/prof-1/campaigns/camp-1/orders/new",
+  "state": "populated",
+  "viewport": "1440x900",
+  "violations": [
+    {
+      "id": "aria-input-field-name",
+      "impact": "serious",
+      "help": "ARIA input fields must have an accessible name",
+      "nodeCount": 2,
+      "targets": [
+        [
+          ".css-1c5re70"
+        ],
+        [
+          ".css-1vcc4wj"
+        ]
+      ]
+    },
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".Mui-selected.MuiTab-root.MuiTab-labelIcon"
+        ]
+      ]
+    },
+    {
+      "id": "label",
+      "impact": "critical",
+      "help": "Form elements must have labels",
+      "nodeCount": 1,
+      "targets": [
+        [
+          "#_r_h_"
+        ]
+      ]
+    },
+    {
+      "id": "list",
+      "impact": "serious",
+      "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",
+      "nodeCount": 1,
+      "targets": [
+        [
+          "ul"
+        ]
+      ]
+    }
+  ]
+}

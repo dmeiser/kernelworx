@@ -1,0 +1,253 @@
+{
+  "urlPath": "/scouts/prof-1/manage",
+  "viewport": {
+    "width": 360,
+    "height": 800
+  },
+  "elementCount": 9,
+  "elements": {
+    "banner|header|KernelWorxSign out#0": {
+      "tag": "header",
+      "role": "banner",
+      "testId": null,
+      "text": "KernelWorxSign out",
+      "selectorHint": "header",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 360,
+        "height": 64
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "rgb(243, 243, 243) 0px 1px 0px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(255, 255, 255, 0.86)"
+      }
+    },
+    "button|button|open drawer#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "open drawer",
+      "selectorHint": "button",
+      "rect": {
+        "x": -4,
+        "y": 12,
+        "width": 40,
+        "height": 40
+      },
+      "styles": {
+        "fontSize": "24px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "8px",
+        "paddingRight": "8px",
+        "paddingBottom": "8px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "50%",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|KernelWorx#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "KernelWorx",
+      "selectorHint": "button",
+      "rect": {
+        "x": 48,
+        "y": 18,
+        "width": 248,
+        "height": 28
+      },
+      "styles": {
+        "fontSize": "13.3333px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "8px",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(0, 0, 0)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Sign out#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Sign out",
+      "selectorHint": "button",
+      "rect": {
+        "x": 304,
+        "y": 16,
+        "width": 48,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "main|main|Profile not found#0": {
+      "tag": "main",
+      "role": "main",
+      "testId": null,
+      "text": "Profile not found",
+      "selectorHint": "main",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 360,
+        "height": 800
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(247, 247, 247)"
+      }
+    },
+    "alert|div|Profile not found#0": {
+      "tag": "div",
+      "role": "alert",
+      "testId": null,
+      "text": "Profile not found",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 80,
+        "width": 344,
+        "height": 50.42
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "400",
+        "lineHeight": "20.4286px",
+        "paddingTop": "6px",
+        "paddingRight": "16px",
+        "paddingBottom": "6px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(158, 0, 54)",
+        "backgroundColor": "rgb(255, 230, 234)"
+      }
+    },
+    "alert|div|An internal error occurred. Please try again.#0": {
+      "tag": "div",
+      "role": "alert",
+      "testId": null,
+      "text": "An internal error occurred. Please try again.",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 721.16,
+        "width": 344,
+        "height": 70.84
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "400",
+        "lineHeight": "20.4286px",
+        "paddingTop": "6px",
+        "paddingRight": "16px",
+        "paddingBottom": "6px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(158, 0, 54)",
+        "backgroundColor": "rgb(255, 230, 234)"
+      }
+    },
+    "button|button|Close#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Close",
+      "selectorHint": "button",
+      "rect": {
+        "x": 307,
+        "y": 732.16,
+        "width": 36,
+        "height": 36
+      },
+      "styles": {
+        "fontSize": "18px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "8px",
+        "paddingRight": "8px",
+        "paddingBottom": "8px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "50%",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+      "tag": "footer",
+      "role": "contentinfo",
+      "testId": null,
+      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "selectorHint": "footer",
+      "rect": {
+        "x": 0,
+        "y": 816,
+        "width": 360,
+        "height": 55.13
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "4px",
+        "paddingRight": "16px",
+        "paddingBottom": "4px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0.7)"
+      }
+    }
+  }
+}

@@ -1,0 +1,334 @@
+{
+  "urlPath": "/payment-methods",
+  "viewport": {
+    "width": 360,
+    "height": 800
+  },
+  "elementCount": 12,
+  "elements": {
+    "banner|header|KernelWorxSign out#0": {
+      "tag": "header",
+      "role": "banner",
+      "testId": null,
+      "text": "KernelWorxSign out",
+      "selectorHint": "header",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 360,
+        "height": 64
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "rgb(243, 243, 243) 0px 1px 0px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(255, 255, 255, 0.86)"
+      }
+    },
+    "button|button|open drawer#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "open drawer",
+      "selectorHint": "button",
+      "rect": {
+        "x": -4,
+        "y": 12,
+        "width": 40,
+        "height": 40
+      },
+      "styles": {
+        "fontSize": "24px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "8px",
+        "paddingRight": "8px",
+        "paddingBottom": "8px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "50%",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|KernelWorx#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "KernelWorx",
+      "selectorHint": "button",
+      "rect": {
+        "x": 48,
+        "y": 18,
+        "width": 248,
+        "height": 28
+      },
+      "styles": {
+        "fontSize": "13.3333px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "8px",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(0, 0, 0)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Sign out#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Sign out",
+      "selectorHint": "button",
+      "rect": {
+        "x": 304,
+        "y": 16,
+        "width": 48,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "main|main|BackPayment MethodsCash and Check are always available. Create c#0": {
+      "tag": "main",
+      "role": "main",
+      "testId": null,
+      "text": "BackPayment MethodsCash and Check are always available. Create c",
+      "selectorHint": "main",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 360,
+        "height": 800
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(247, 247, 247)"
+      }
+    },
+    "card|div|BackPayment MethodsCash and Check are always available. Create c#0": {
+      "tag": "div",
+      "role": "card",
+      "testId": null,
+      "text": "BackPayment MethodsCash and Check are always available. Create c",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 80,
+        "width": 344,
+        "height": 184.19
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "6px",
+        "boxShadow": "rgba(0, 0, 0, 0.2) 0px 2px 1px -1px, rgba(0, 0, 0, 0.14) 0px 1px 1px 0px, rgba(0, 0, 0, 0.12) 0px 1px 3px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "button|button|Back to settings#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Back to settings",
+      "selectorHint": "button",
+      "rect": {
+        "x": 28,
+        "y": 98.75,
+        "width": 69.45,
+        "height": 24
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "8px",
+        "paddingBottom": "0px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(0, 90, 156)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h1|Payment Methods#0": {
+      "tag": "h1",
+      "role": "heading",
+      "testId": null,
+      "text": "Payment Methods",
+      "selectorHint": "h1",
+      "rect": {
+        "x": 105.45,
+        "y": 97,
+        "width": 194.31,
+        "height": 27.5
+      },
+      "styles": {
+        "fontSize": "22px",
+        "fontWeight": "600",
+        "lineHeight": "27.5px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Add Payment Method#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Add Payment Method",
+      "selectorHint": "button",
+      "rect": {
+        "x": 28,
+        "y": 215.19,
+        "width": 181.39,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "rgb(235, 248, 255) 0px 2px 0px 0px",
+        "color": "rgb(255, 255, 255)",
+        "backgroundColor": "rgb(12, 87, 171)"
+      }
+    },
+    "card|div|No Payment Methods YetCash and Check are always available. Add c#0": {
+      "tag": "div",
+      "role": "card",
+      "testId": null,
+      "text": "No Payment Methods YetCash and Check are always available. Add c",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 288.19,
+        "width": 344,
+        "height": 147.88
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "6px",
+        "boxShadow": "rgb(251, 251, 251) 0px 1px 2px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "heading|h6|No Payment Methods Yet#0": {
+      "tag": "h6",
+      "role": "heading",
+      "testId": null,
+      "text": "No Payment Methods Yet",
+      "selectorHint": "h6",
+      "rect": {
+        "x": 33,
+        "y": 313.19,
+        "width": 294,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+      "tag": "footer",
+      "role": "contentinfo",
+      "testId": null,
+      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "selectorHint": "footer",
+      "rect": {
+        "x": 0,
+        "y": 816,
+        "width": 360,
+        "height": 55.13
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "4px",
+        "paddingRight": "16px",
+        "paddingBottom": "4px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0.7)"
+      }
+    }
+  }
+}

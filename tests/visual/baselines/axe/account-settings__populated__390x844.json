@@ -1,0 +1,33 @@
+{
+  "key": "account-settings__populated__390x844",
+  "route": "/account/settings",
+  "state": "populated",
+  "viewport": "390x844",
+  "violations": [
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "nodeCount": 2,
+      "targets": [
+        [
+          ".css-1gyyarp"
+        ],
+        [
+          ".css-1opwpat"
+        ]
+      ]
+    },
+    {
+      "id": "list",
+      "impact": "serious",
+      "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".css-1nb1fb6.MuiPaper-elevation1.MuiPaper-rounded:nth-child(2) > .css-1wduhak"
+        ]
+      ]
+    }
+  ]
+}

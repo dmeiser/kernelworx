@@ -1,0 +1,22 @@
+{
+  "key": "scouts-orders__populated__390x844",
+  "route": "/scouts/prof-1/campaigns/camp-1/orders",
+  "state": "populated",
+  "viewport": "390x844",
+  "violations": [
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "nodeCount": 2,
+      "targets": [
+        [
+          ".Mui-selected.MuiTab-root.MuiTab-labelIcon"
+        ],
+        [
+          ".css-1v8royw:nth-child(5) > .MuiChip-colorSuccess.MuiChip-filledSuccess.css-108srpz > .MuiChip-label.MuiChip-labelSmall.css-4y436t"
+        ]
+      ]
+    }
+  ]
+}

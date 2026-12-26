@@ -1,0 +1,30 @@
+{
+  "key": "settings__populated__1440x900",
+  "route": "/settings",
+  "state": "populated",
+  "viewport": "1440x900",
+  "violations": [
+    {
+      "id": "link-in-text-block",
+      "impact": "serious",
+      "help": "Links must be distinguishable without relying on color",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".css-1ea2uj:nth-child(4) > a"
+        ]
+      ]
+    },
+    {
+      "id": "list",
+      "impact": "serious",
+      "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",
+      "nodeCount": 1,
+      "targets": [
+        [
+          "ul"
+        ]
+      ]
+    }
+  ]
+}

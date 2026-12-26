@@ -1,0 +1,631 @@
+{
+  "urlPath": "/home",
+  "viewport": {
+    "width": 820,
+    "height": 1180
+  },
+  "elementCount": 23,
+  "elements": {
+    "banner|header|KernelWorxSign out#0": {
+      "tag": "header",
+      "role": "banner",
+      "testId": null,
+      "text": "KernelWorxSign out",
+      "selectorHint": "header",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 820,
+        "height": 64
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "rgb(243, 243, 243) 0px 1px 0px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(255, 255, 255, 0.86)"
+      }
+    },
+    "button|button|open drawer#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "open drawer",
+      "selectorHint": "button",
+      "rect": {
+        "x": 4,
+        "y": 12,
+        "width": 40,
+        "height": 40
+      },
+      "styles": {
+        "fontSize": "24px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "8px",
+        "paddingRight": "8px",
+        "paddingBottom": "8px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "50%",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|KernelWorx#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "KernelWorx",
+      "selectorHint": "button",
+      "rect": {
+        "x": 56,
+        "y": 16,
+        "width": 636.34,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "13.3333px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "8px",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(0, 0, 0)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Sign out#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Sign out",
+      "selectorHint": "button",
+      "rect": {
+        "x": 700.34,
+        "y": 16,
+        "width": 103.66,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "14px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "main|main|Welcome back, AlexHere's what's happening with your popcorn sale#0": {
+      "tag": "main",
+      "role": "main",
+      "testId": null,
+      "text": "Welcome back, AlexHere's what's happening with your popcorn sale",
+      "selectorHint": "main",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 820,
+        "height": 1180
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(247, 247, 247)"
+      }
+    },
+    "card|div|Welcome back, AlexHere's what's happening with your popcorn sale#0": {
+      "tag": "div",
+      "role": "card",
+      "testId": null,
+      "text": "Welcome back, AlexHere's what's happening with your popcorn sale",
+      "selectorHint": "div",
+      "rect": {
+        "x": 16,
+        "y": 88,
+        "width": 788,
+        "height": 106.64
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "6px",
+        "boxShadow": "rgba(0, 0, 0, 0.2) 0px 2px 1px -1px, rgba(0, 0, 0, 0.14) 0px 1px 1px 0px, rgba(0, 0, 0, 0.12) 0px 1px 3px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "heading|h1|Welcome back, Alex#0": {
+      "tag": "h1",
+      "role": "heading",
+      "testId": null,
+      "text": "Welcome back, Alex",
+      "selectorHint": "h1",
+      "rect": {
+        "x": 44,
+        "y": 113,
+        "width": 209.78,
+        "height": 27.5
+      },
+      "styles": {
+        "fontSize": "22px",
+        "fontWeight": "600",
+        "lineHeight": "27.5px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "card|div|News & UpdatesWelcome to KernelWorx. Watch this space for announ#0": {
+      "tag": "div",
+      "role": "card",
+      "testId": null,
+      "text": "News & UpdatesWelcome to KernelWorx. Watch this space for announ",
+      "selectorHint": "div",
+      "rect": {
+        "x": 16,
+        "y": 226.64,
+        "width": 788,
+        "height": 129.97
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "24px",
+        "paddingRight": "24px",
+        "paddingBottom": "24px",
+        "paddingLeft": "24px",
+        "gap": "normal",
+        "borderRadius": "8px",
+        "boxShadow": "rgb(251, 251, 251) 0px 1px 2px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "heading|h2|News & Updates#0": {
+      "tag": "h2",
+      "role": "heading",
+      "testId": null,
+      "text": "News & Updates",
+      "selectorHint": "h2",
+      "rect": {
+        "x": 41,
+        "y": 251.64,
+        "width": 738,
+        "height": 23.39
+      },
+      "styles": {
+        "fontSize": "18px",
+        "fontWeight": "600",
+        "lineHeight": "23.4px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h2|Quick Actions#0": {
+      "tag": "h2",
+      "role": "heading",
+      "testId": null,
+      "text": "Quick Actions",
+      "selectorHint": "h2",
+      "rect": {
+        "x": 16,
+        "y": 388.61,
+        "width": 788,
+        "height": 23.39
+      },
+      "styles": {
+        "fontSize": "18px",
+        "fontWeight": "600",
+        "lineHeight": "23.4px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "card|div|My ScoutsView and manage your seller profiles.#0": {
+      "tag": "div",
+      "role": "card",
+      "testId": null,
+      "text": "My ScoutsView and manage your seller profiles.",
+      "selectorHint": "div",
+      "rect": {
+        "x": 16,
+        "y": 418.3,
+        "width": 382,
+        "height": 155.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "6px",
+        "boxShadow": "rgb(251, 251, 251) 0px 1px 2px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "button|button|My ScoutsView and manage your seller profiles.#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "My ScoutsView and manage your seller profiles.",
+      "selectorHint": "button",
+      "rect": {
+        "x": 17,
+        "y": 419.3,
+        "width": 380,
+        "height": 153.59
+      },
+      "styles": {
+        "fontSize": "13.3333px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "8px",
+        "paddingRight": "8px",
+        "paddingBottom": "8px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "6px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h2|My Scouts#0": {
+      "tag": "h2",
+      "role": "heading",
+      "testId": null,
+      "text": "My Scouts",
+      "selectorHint": "h2",
+      "rect": {
+        "x": 41,
+        "y": 493.3,
+        "width": 81.78,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "card|div|Payment MethodsSet up how buyers can pay you.#0": {
+      "tag": "div",
+      "role": "card",
+      "testId": null,
+      "text": "Payment MethodsSet up how buyers can pay you.",
+      "selectorHint": "div",
+      "rect": {
+        "x": 422,
+        "y": 418.3,
+        "width": 382,
+        "height": 155.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "6px",
+        "boxShadow": "rgb(251, 251, 251) 0px 1px 2px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "button|button|Payment MethodsSet up how buyers can pay you.#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Payment MethodsSet up how buyers can pay you.",
+      "selectorHint": "button",
+      "rect": {
+        "x": 423,
+        "y": 419.3,
+        "width": 380,
+        "height": 153.59
+      },
+      "styles": {
+        "fontSize": "13.3333px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "8px",
+        "paddingRight": "8px",
+        "paddingBottom": "8px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "6px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h2|Payment Methods#0": {
+      "tag": "h2",
+      "role": "heading",
+      "testId": null,
+      "text": "Payment Methods",
+      "selectorHint": "h2",
+      "rect": {
+        "x": 447,
+        "y": 493.3,
+        "width": 141.31,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "card|div|CatalogsBrowse available product catalogs.#0": {
+      "tag": "div",
+      "role": "card",
+      "testId": null,
+      "text": "CatalogsBrowse available product catalogs.",
+      "selectorHint": "div",
+      "rect": {
+        "x": 16,
+        "y": 597.89,
+        "width": 382,
+        "height": 155.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "6px",
+        "boxShadow": "rgb(251, 251, 251) 0px 1px 2px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "button|button|CatalogsBrowse available product catalogs.#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "CatalogsBrowse available product catalogs.",
+      "selectorHint": "button",
+      "rect": {
+        "x": 17,
+        "y": 598.89,
+        "width": 380,
+        "height": 153.59
+      },
+      "styles": {
+        "fontSize": "13.3333px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "8px",
+        "paddingRight": "8px",
+        "paddingBottom": "8px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "6px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h2|Catalogs#0": {
+      "tag": "h2",
+      "role": "heading",
+      "testId": null,
+      "text": "Catalogs",
+      "selectorHint": "h2",
+      "rect": {
+        "x": 41,
+        "y": 672.89,
+        "width": 67.61,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "card|div|Shared CampaignsJoin or manage shared fundraising campaigns.#0": {
+      "tag": "div",
+      "role": "card",
+      "testId": null,
+      "text": "Shared CampaignsJoin or manage shared fundraising campaigns.",
+      "selectorHint": "div",
+      "rect": {
+        "x": 422,
+        "y": 597.89,
+        "width": 382,
+        "height": 155.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "6px",
+        "boxShadow": "rgb(251, 251, 251) 0px 1px 2px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "button|button|Shared CampaignsJoin or manage shared fundraising campaigns.#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Shared CampaignsJoin or manage shared fundraising campaigns.",
+      "selectorHint": "button",
+      "rect": {
+        "x": 423,
+        "y": 598.89,
+        "width": 380,
+        "height": 153.59
+      },
+      "styles": {
+        "fontSize": "13.3333px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "8px",
+        "paddingRight": "8px",
+        "paddingBottom": "8px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "6px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h2|Shared Campaigns#0": {
+      "tag": "h2",
+      "role": "heading",
+      "testId": null,
+      "text": "Shared Campaigns",
+      "selectorHint": "h2",
+      "rect": {
+        "x": 447,
+        "y": 672.89,
+        "width": 145.84,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+      "tag": "footer",
+      "role": "contentinfo",
+      "testId": null,
+      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "selectorHint": "footer",
+      "rect": {
+        "x": 0,
+        "y": 1146.86,
+        "width": 820,
+        "height": 33.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "4px",
+        "paddingRight": "16px",
+        "paddingBottom": "4px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0.7)"
+      }
+    }
+  }
+}

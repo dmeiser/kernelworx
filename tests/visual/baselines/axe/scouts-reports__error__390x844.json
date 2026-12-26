@@ -1,0 +1,25 @@
+{
+  "key": "scouts-reports__error__390x844",
+  "route": "/scouts/prof-1/campaigns/camp-1/reports",
+  "state": "error",
+  "viewport": "390x844",
+  "violations": [
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "nodeCount": 3,
+      "targets": [
+        [
+          ".Mui-selected.MuiTab-root.MuiTab-labelIcon"
+        ],
+        [
+          ".css-px7d3x"
+        ],
+        [
+          ".css-px7d3x > strong"
+        ]
+      ]
+    }
+  ]
+}

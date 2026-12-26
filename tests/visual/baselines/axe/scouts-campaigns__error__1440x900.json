@@ -1,0 +1,19 @@
+{
+  "key": "scouts-campaigns__error__1440x900",
+  "route": "/scouts/prof-1/campaigns",
+  "state": "error",
+  "viewport": "1440x900",
+  "violations": [
+    {
+      "id": "list",
+      "impact": "serious",
+      "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",
+      "nodeCount": 1,
+      "targets": [
+        [
+          "ul"
+        ]
+      ]
+    }
+  ]
+}

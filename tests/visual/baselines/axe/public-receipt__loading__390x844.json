@@ -1,0 +1,19 @@
+{
+  "key": "public-receipt__loading__390x844",
+  "route": "/r/camp-1/ord-1/rtok-1",
+  "state": "loading",
+  "viewport": "390x844",
+  "violations": [
+    {
+      "id": "aria-progressbar-name",
+      "impact": "serious",
+      "help": "ARIA progressbar nodes must have an accessible name",
+      "nodeCount": 1,
+      "targets": [
+        [
+          "span"
+        ]
+      ]
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "key": "scouts-order-edit__loading__1440x900",
+  "route": "/scouts/prof-1/campaigns/camp-1/orders/ord-1/edit",
+  "state": "loading",
+  "viewport": "1440x900",
+  "violations": [
+    {
+      "id": "aria-progressbar-name",
+      "impact": "serious",
+      "help": "ARIA progressbar nodes must have an accessible name",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".MuiCircularProgress-root"
+        ]
+      ]
+    },
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".Mui-selected.MuiTab-root.MuiTab-labelIcon"
+        ]
+      ]
+    },
+    {
+      "id": "list",
+      "impact": "serious",
+      "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",
+      "nodeCount": 1,
+      "targets": [
+        [
+          "ul"
+        ]
+      ]
+    }
+  ]
+}

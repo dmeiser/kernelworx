@@ -1,0 +1,30 @@
+{
+  "key": "scouts__loading__1440x900",
+  "route": "/scouts",
+  "state": "loading",
+  "viewport": "1440x900",
+  "violations": [
+    {
+      "id": "aria-progressbar-name",
+      "impact": "serious",
+      "help": "ARIA progressbar nodes must have an accessible name",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".MuiCircularProgress-root"
+        ]
+      ]
+    },
+    {
+      "id": "list",
+      "impact": "serious",
+      "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",
+      "nodeCount": 1,
+      "targets": [
+        [
+          "ul"
+        ]
+      ]
+    }
+  ]
+}

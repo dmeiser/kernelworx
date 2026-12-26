@@ -1,0 +1,901 @@
+{
+  "urlPath": "/admin/user-data/acc-1",
+  "viewport": {
+    "width": 1024,
+    "height": 768
+  },
+  "elementCount": 33,
+  "elements": {
+    "banner|header|KernelWorxSign out#0": {
+      "tag": "header",
+      "role": "banner",
+      "testId": null,
+      "text": "KernelWorxSign out",
+      "selectorHint": "header",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1024,
+        "height": 64
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "rgb(243, 243, 243) 0px 1px 0px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(255, 255, 255, 0.86)"
+      }
+    },
+    "button|button|KernelWorx#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "KernelWorx",
+      "selectorHint": "button",
+      "rect": {
+        "x": 24,
+        "y": 14,
+        "width": 864.34,
+        "height": 36
+      },
+      "styles": {
+        "fontSize": "13.3333px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "8px",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(0, 0, 0)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Sign out#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Sign out",
+      "selectorHint": "button",
+      "rect": {
+        "x": 896.34,
+        "y": 16,
+        "width": 103.66,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "14px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|div|Home#0": {
+      "tag": "div",
+      "role": "button",
+      "testId": null,
+      "text": "Home",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 73,
+        "width": 223,
+        "height": 49.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "8px",
+        "paddingRight": "12px",
+        "paddingBottom": "8px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|div|My Scouts#0": {
+      "tag": "div",
+      "role": "button",
+      "testId": null,
+      "text": "My Scouts",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 122.14,
+        "width": 223,
+        "height": 49.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "8px",
+        "paddingRight": "12px",
+        "paddingBottom": "8px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|div|Catalogs#0": {
+      "tag": "div",
+      "role": "button",
+      "testId": null,
+      "text": "Catalogs",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 171.28,
+        "width": 223,
+        "height": 49.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "8px",
+        "paddingRight": "12px",
+        "paddingBottom": "8px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|div|Payment Methods#0": {
+      "tag": "div",
+      "role": "button",
+      "testId": null,
+      "text": "Payment Methods",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 220.42,
+        "width": 223,
+        "height": 49.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "8px",
+        "paddingRight": "12px",
+        "paddingBottom": "8px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|div|Shared Campaigns#0": {
+      "tag": "div",
+      "role": "button",
+      "testId": null,
+      "text": "Shared Campaigns",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 294.56,
+        "width": 223,
+        "height": 49.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "8px",
+        "paddingRight": "12px",
+        "paddingBottom": "8px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|div|Campaign Reports#0": {
+      "tag": "div",
+      "role": "button",
+      "testId": null,
+      "text": "Campaign Reports",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 343.7,
+        "width": 223,
+        "height": 49.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "8px",
+        "paddingRight": "12px",
+        "paddingBottom": "8px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|div|Accept Invite#0": {
+      "tag": "div",
+      "role": "button",
+      "testId": null,
+      "text": "Accept Invite",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 392.84,
+        "width": 223,
+        "height": 49.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "8px",
+        "paddingRight": "12px",
+        "paddingBottom": "8px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|div|Settings#0": {
+      "tag": "div",
+      "role": "button",
+      "testId": null,
+      "text": "Settings",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 466.98,
+        "width": 223,
+        "height": 49.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "8px",
+        "paddingRight": "12px",
+        "paddingBottom": "8px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|div|Admin Console#0": {
+      "tag": "div",
+      "role": "button",
+      "testId": null,
+      "text": "Admin Console",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 541.13,
+        "width": 223,
+        "height": 49.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "8px",
+        "paddingRight": "12px",
+        "paddingBottom": "8px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(158, 0, 54)",
+        "backgroundColor": "rgb(255, 230, 234)"
+      }
+    },
+    "button|div|Sign outJordan Taylor#0": {
+      "tag": "div",
+      "role": "button",
+      "testId": null,
+      "text": "Sign outJordan Taylor",
+      "selectorHint": "div",
+      "rect": {
+        "x": 16,
+        "y": 676.86,
+        "width": 207,
+        "height": 75.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "8px",
+        "paddingRight": "12px",
+        "paddingBottom": "8px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "main|main|Admin Console/User Data: acc-1User Data ManagementAccount ID: ac#0": {
+      "tag": "main",
+      "role": "main",
+      "testId": null,
+      "text": "Admin Console/User Data: acc-1User Data ManagementAccount ID: ac",
+      "selectorHint": "main",
+      "rect": {
+        "x": 240,
+        "y": 0,
+        "width": 784,
+        "height": 768
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(247, 247, 247)"
+      }
+    },
+    "navigation|nav|Admin Console/User Data: acc-1#0": {
+      "tag": "nav",
+      "role": "navigation",
+      "testId": null,
+      "text": "Admin Console/User Data: acc-1",
+      "selectorHint": "nav",
+      "rect": {
+        "x": 264,
+        "y": 96,
+        "width": 736,
+        "height": 25.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Admin Console#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Admin Console",
+      "selectorHint": "button",
+      "rect": {
+        "x": 264,
+        "y": 96.45,
+        "width": 138.44,
+        "height": 25.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(0, 90, 156)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h5|User Data Management#0": {
+      "tag": "h5",
+      "role": "heading",
+      "testId": null,
+      "text": "User Data Management",
+      "selectorHint": "h5",
+      "rect": {
+        "x": 288,
+        "y": 161.59,
+        "width": 688,
+        "height": 23.39
+      },
+      "styles": {
+        "fontSize": "18px",
+        "fontWeight": "600",
+        "lineHeight": "23.4px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "tab|button|Profiles (1)#0": {
+      "tag": "button",
+      "role": "tab",
+      "testId": null,
+      "text": "Profiles (1)",
+      "selectorHint": "button#user-data-tab-0",
+      "rect": {
+        "x": 264,
+        "y": 261.28,
+        "width": 104.56,
+        "height": 48
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "17.5px",
+        "paddingTop": "12px",
+        "paddingRight": "16px",
+        "paddingBottom": "12px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(25, 118, 210)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "tab|button|Catalogs (2)#0": {
+      "tag": "button",
+      "role": "tab",
+      "testId": null,
+      "text": "Catalogs (2)",
+      "selectorHint": "button#user-data-tab-1",
+      "rect": {
+        "x": 368.56,
+        "y": 261.28,
+        "width": 113.41,
+        "height": 48
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "17.5px",
+        "paddingTop": "12px",
+        "paddingRight": "16px",
+        "paddingBottom": "12px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "tab|button|Campaigns (0)#0": {
+      "tag": "button",
+      "role": "tab",
+      "testId": null,
+      "text": "Campaigns (0)",
+      "selectorHint": "button#user-data-tab-2",
+      "rect": {
+        "x": 481.97,
+        "y": 261.28,
+        "width": 129.77,
+        "height": 48
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "17.5px",
+        "paddingTop": "12px",
+        "paddingRight": "16px",
+        "paddingBottom": "12px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "tab|button|Shared Campaigns (1)#0": {
+      "tag": "button",
+      "role": "tab",
+      "testId": null,
+      "text": "Shared Campaigns (1)",
+      "selectorHint": "button#user-data-tab-3",
+      "rect": {
+        "x": 611.73,
+        "y": 261.28,
+        "width": 177.52,
+        "height": 48
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "17.5px",
+        "paddingTop": "12px",
+        "paddingRight": "16px",
+        "paddingBottom": "12px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "tab|button|Shares#0": {
+      "tag": "button",
+      "role": "tab",
+      "testId": null,
+      "text": "Shares",
+      "selectorHint": "button#user-data-tab-4",
+      "rect": {
+        "x": 789.25,
+        "y": 261.28,
+        "width": 90,
+        "height": 48
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "17.5px",
+        "paddingTop": "12px",
+        "paddingRight": "16px",
+        "paddingBottom": "12px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h6|Seller Profiles#0": {
+      "tag": "h6",
+      "role": "heading",
+      "testId": null,
+      "text": "Seller Profiles",
+      "selectorHint": "h6",
+      "rect": {
+        "x": 288,
+        "y": 381.28,
+        "width": 688,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "columnheader|th|Profile ID#0": {
+      "tag": "th",
+      "role": "columnheader",
+      "testId": null,
+      "text": "Profile ID",
+      "selectorHint": "th",
+      "rect": {
+        "x": 288,
+        "y": 408.47,
+        "width": 214.72,
+        "height": 56.5
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "24px",
+        "paddingTop": "16px",
+        "paddingRight": "16px",
+        "paddingBottom": "16px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "columnheader|th|Seller Name#0": {
+      "tag": "th",
+      "role": "columnheader",
+      "testId": null,
+      "text": "Seller Name",
+      "selectorHint": "th",
+      "rect": {
+        "x": 502.72,
+        "y": 408.47,
+        "width": 161.41,
+        "height": 56.5
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "24px",
+        "paddingTop": "16px",
+        "paddingRight": "16px",
+        "paddingBottom": "16px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "columnheader|th|Created#0": {
+      "tag": "th",
+      "role": "columnheader",
+      "testId": null,
+      "text": "Created",
+      "selectorHint": "th",
+      "rect": {
+        "x": 664.13,
+        "y": 408.47,
+        "width": 139.58,
+        "height": 56.5
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "24px",
+        "paddingTop": "16px",
+        "paddingRight": "16px",
+        "paddingBottom": "16px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "columnheader|th|Actions#0": {
+      "tag": "th",
+      "role": "columnheader",
+      "testId": null,
+      "text": "Actions",
+      "selectorHint": "th",
+      "rect": {
+        "x": 803.7,
+        "y": 408.47,
+        "width": 172.3,
+        "height": 56.5
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "24px",
+        "paddingTop": "16px",
+        "paddingRight": "16px",
+        "paddingBottom": "16px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "cell|td|PROFILE#prof-1#0": {
+      "tag": "td",
+      "role": "cell",
+      "testId": null,
+      "text": "PROFILE#prof-1",
+      "selectorHint": "td",
+      "rect": {
+        "x": 288,
+        "y": 464.97,
+        "width": 214.72,
+        "height": 57
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "22px",
+        "paddingTop": "16px",
+        "paddingRight": "16px",
+        "paddingBottom": "16px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "cell|td|Avery Rivera#0": {
+      "tag": "td",
+      "role": "cell",
+      "testId": null,
+      "text": "Avery Rivera",
+      "selectorHint": "td",
+      "rect": {
+        "x": 502.72,
+        "y": 464.97,
+        "width": 161.41,
+        "height": 57
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "22px",
+        "paddingTop": "16px",
+        "paddingRight": "16px",
+        "paddingBottom": "16px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "cell|td|8/15/2026#0": {
+      "tag": "td",
+      "role": "cell",
+      "testId": null,
+      "text": "8/15/2026",
+      "selectorHint": "td",
+      "rect": {
+        "x": 664.13,
+        "y": 464.97,
+        "width": 139.58,
+        "height": 57
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "22px",
+        "paddingTop": "16px",
+        "paddingRight": "16px",
+        "paddingBottom": "16px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "cell|td|Transfer#0": {
+      "tag": "td",
+      "role": "cell",
+      "testId": null,
+      "text": "Transfer",
+      "selectorHint": "td",
+      "rect": {
+        "x": 803.7,
+        "y": 464.97,
+        "width": 172.3,
+        "height": 57
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "22px",
+        "paddingTop": "16px",
+        "paddingRight": "16px",
+        "paddingBottom": "16px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Transfer#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Transfer",
+      "selectorHint": "button",
+      "rect": {
+        "x": 871.64,
+        "y": 481.47,
+        "width": 88.36,
+        "height": 24
+      },
+      "styles": {
+        "fontSize": "12px",
+        "fontWeight": "600",
+        "lineHeight": "12px",
+        "paddingTop": "0px",
+        "paddingRight": "8px",
+        "paddingBottom": "0px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(0, 90, 156)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+      "tag": "footer",
+      "role": "contentinfo",
+      "testId": null,
+      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "selectorHint": "footer",
+      "rect": {
+        "x": 0,
+        "y": 734.86,
+        "width": 1024,
+        "height": 33.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "4px",
+        "paddingRight": "16px",
+        "paddingBottom": "4px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0.7)"
+      }
+    }
+  }
+}

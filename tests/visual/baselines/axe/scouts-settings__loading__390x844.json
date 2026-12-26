@@ -1,0 +1,41 @@
+{
+  "key": "scouts-settings__loading__390x844",
+  "route": "/scouts/prof-1/campaigns/camp-1/settings",
+  "state": "loading",
+  "viewport": "390x844",
+  "violations": [
+    {
+      "id": "aria-input-field-name",
+      "impact": "serious",
+      "help": "ARIA input fields must have an accessible name",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".css-yvxf5u.MuiStack-root:nth-child(2) > .css-17qa0m8.MuiFormControl-root.MuiFormControl-fullWidth > .MuiSelect-root.css-9075ek.MuiInputBase-root > .MuiSelect-select.MuiSelect-outlined.css-1vcc4wj"
+        ]
+      ]
+    },
+    {
+      "id": "aria-progressbar-name",
+      "impact": "serious",
+      "help": "ARIA progressbar nodes must have an accessible name",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".MuiCircularProgress-root"
+        ]
+      ]
+    },
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".Mui-selected.MuiTab-root.MuiTab-labelIcon"
+        ]
+      ]
+    }
+  ]
+}

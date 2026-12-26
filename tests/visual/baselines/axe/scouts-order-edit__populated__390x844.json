@@ -1,0 +1,44 @@
+{
+  "key": "scouts-order-edit__populated__390x844",
+  "route": "/scouts/prof-1/campaigns/camp-1/orders/ord-1/edit",
+  "state": "populated",
+  "viewport": "390x844",
+  "violations": [
+    {
+      "id": "aria-input-field-name",
+      "impact": "serious",
+      "help": "ARIA input fields must have an accessible name",
+      "nodeCount": 2,
+      "targets": [
+        [
+          ".css-1c5re70"
+        ],
+        [
+          ".css-1vcc4wj"
+        ]
+      ]
+    },
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".Mui-selected.MuiTab-root.MuiTab-labelIcon"
+        ]
+      ]
+    },
+    {
+      "id": "label",
+      "impact": "critical",
+      "help": "Form elements must have labels",
+      "nodeCount": 1,
+      "targets": [
+        [
+          "#_r_k_"
+        ]
+      ]
+    }
+  ]
+}

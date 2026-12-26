@@ -1,0 +1,30 @@
+{
+  "key": "scouts-reports__empty__1440x900",
+  "route": "/scouts/prof-1/campaigns/camp-1/reports",
+  "state": "empty",
+  "viewport": "1440x900",
+  "violations": [
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".Mui-selected.MuiTab-root.MuiTab-labelIcon"
+        ]
+      ]
+    },
+    {
+      "id": "list",
+      "impact": "serious",
+      "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".MuiList-root"
+        ]
+      ]
+    }
+  ]
+}

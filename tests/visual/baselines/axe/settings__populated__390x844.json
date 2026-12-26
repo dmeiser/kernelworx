@@ -1,0 +1,19 @@
+{
+  "key": "settings__populated__390x844",
+  "route": "/settings",
+  "state": "populated",
+  "viewport": "390x844",
+  "violations": [
+    {
+      "id": "link-in-text-block",
+      "impact": "serious",
+      "help": "Links must be distinguishable without relying on color",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".css-1ea2uj:nth-child(4) > a"
+        ]
+      ]
+    }
+  ]
+}

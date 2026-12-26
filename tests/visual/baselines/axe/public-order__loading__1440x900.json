@@ -1,0 +1,19 @@
+{
+  "key": "public-order__loading__1440x900",
+  "route": "/o/camp-1/tok-1",
+  "state": "loading",
+  "viewport": "1440x900",
+  "violations": [
+    {
+      "id": "aria-progressbar-name",
+      "impact": "serious",
+      "help": "ARIA progressbar nodes must have an accessible name",
+      "nodeCount": 1,
+      "targets": [
+        [
+          "span"
+        ]
+      ]
+    }
+  ]
+}

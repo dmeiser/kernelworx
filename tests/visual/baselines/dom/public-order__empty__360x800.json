@@ -1,0 +1,415 @@
+{
+  "urlPath": "/o/camp-1/tok-1",
+  "viewport": {
+    "width": 360,
+    "height": 800
+  },
+  "elementCount": 15,
+  "elements": {
+    "heading|h4|Avery Rivera#0": {
+      "tag": "h4",
+      "role": "heading",
+      "testId": null,
+      "text": "Avery Rivera",
+      "selectorHint": "h4",
+      "rect": {
+        "x": 32,
+        "y": 32,
+        "width": 296,
+        "height": 27.5
+      },
+      "styles": {
+        "fontSize": "22px",
+        "fontWeight": "600",
+        "lineHeight": "27.5px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "testid:no-methods-alert#0": {
+      "tag": "div",
+      "role": "alert",
+      "testId": "no-methods-alert",
+      "text": "This seller has no payment methods available right now. Please c",
+      "selectorHint": "[data-testid=\"no-methods-alert\"]",
+      "rect": {
+        "x": 32,
+        "y": 96,
+        "width": 296,
+        "height": 91.27
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "400",
+        "lineHeight": "20.4286px",
+        "paddingTop": "6px",
+        "paddingRight": "16px",
+        "paddingBottom": "6px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(0, 38, 94)",
+        "backgroundColor": "rgb(235, 248, 255)"
+      }
+    },
+    "textbox|input|-#0": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_1_",
+      "rect": {
+        "x": 32,
+        "y": 245.63,
+        "width": 296,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#1": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_2_",
+      "rect": {
+        "x": 32,
+        "y": 315.63,
+        "width": 296,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#2": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_3_",
+      "rect": {
+        "x": 32,
+        "y": 385.63,
+        "width": 296,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#3": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_4_",
+      "rect": {
+        "x": 32,
+        "y": 473.63,
+        "width": 296,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#4": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_5_",
+      "rect": {
+        "x": 32,
+        "y": 561.63,
+        "width": 296,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#5": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_6_",
+      "rect": {
+        "x": 32,
+        "y": 649.63,
+        "width": 296,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#6": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_7_",
+      "rect": {
+        "x": 32,
+        "y": 697.63,
+        "width": 296,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#7": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_8_",
+      "rect": {
+        "x": 32,
+        "y": 745.63,
+        "width": 296,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h6|Products#0": {
+      "tag": "h6",
+      "role": "heading",
+      "testId": null,
+      "text": "Products",
+      "selectorHint": "h6",
+      "rect": {
+        "x": 32,
+        "y": 842.69,
+        "width": 296,
+        "height": 27
+      },
+      "styles": {
+        "fontSize": "18px",
+        "fontWeight": "600",
+        "lineHeight": "27px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "alert|div|This seller has no products listed right now.#0": {
+      "tag": "div",
+      "role": "alert",
+      "testId": null,
+      "text": "This seller has no products listed right now.",
+      "selectorHint": "div",
+      "rect": {
+        "x": 32,
+        "y": 875.98,
+        "width": 296,
+        "height": 70.84
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "400",
+        "lineHeight": "20.4286px",
+        "paddingTop": "6px",
+        "paddingRight": "16px",
+        "paddingBottom": "6px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(0, 38, 94)",
+        "backgroundColor": "rgb(235, 248, 255)"
+      }
+    },
+    "heading|h6|Payment method#0": {
+      "tag": "h6",
+      "role": "heading",
+      "testId": null,
+      "text": "Payment method",
+      "selectorHint": "h6",
+      "rect": {
+        "x": 32,
+        "y": 1032.25,
+        "width": 296,
+        "height": 27
+      },
+      "styles": {
+        "fontSize": "18px",
+        "fontWeight": "600",
+        "lineHeight": "27px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|textarea|-#0": {
+      "tag": "textarea",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "textarea#_r_9_",
+      "rect": {
+        "x": 46,
+        "y": 1090.05,
+        "width": 268,
+        "height": 44
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "testid:submit-order#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": "submit-order",
+      "text": "Place order",
+      "selectorHint": "[data-testid=\"submit-order\"]",
+      "rect": {
+        "x": 32,
+        "y": 1214.55,
+        "width": 120.2,
+        "height": 40
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "24px",
+        "paddingBottom": "0px",
+        "paddingLeft": "24px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgb(224, 224, 224)"
+      }
+    }
+  }
+}

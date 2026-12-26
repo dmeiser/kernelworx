@@ -1,0 +1,22 @@
+{
+  "key": "dialog-admin-purge__populated__390x844",
+  "route": "/admin",
+  "state": "populated",
+  "viewport": "390x844",
+  "violations": [
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "nodeCount": 2,
+      "targets": [
+        [
+          ".MuiTableRow-hover.css-1h476y:nth-child(1) > .css-135t76z:nth-child(3) > .MuiChip-filled.MuiChip-colorSuccess.MuiChip-filledSuccess > .css-4y436t.MuiChip-label.MuiChip-labelSmall"
+        ],
+        [
+          ".MuiTableRow-hover.css-1h476y:nth-child(2) > .css-135t76z:nth-child(3) > .MuiChip-filled.MuiChip-colorSuccess.MuiChip-filledSuccess > .css-4y436t.MuiChip-label.MuiChip-labelSmall"
+        ]
+      ]
+    }
+  ]
+}

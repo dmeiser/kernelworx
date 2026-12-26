@@ -1,0 +1,1279 @@
+{
+  "urlPath": "/scouts/prof-1/campaigns/camp-1/settings",
+  "viewport": {
+    "width": 390,
+    "height": 844
+  },
+  "elementCount": 47,
+  "elements": {
+    "banner|header|KernelWorxSign out#0": {
+      "tag": "header",
+      "role": "banner",
+      "testId": null,
+      "text": "KernelWorxSign out",
+      "selectorHint": "header",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 390,
+        "height": 64
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "rgb(243, 243, 243) 0px 1px 0px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(255, 255, 255, 0.86)"
+      }
+    },
+    "button|button|open drawer#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "open drawer",
+      "selectorHint": "button",
+      "rect": {
+        "x": -4,
+        "y": 12,
+        "width": 40,
+        "height": 40
+      },
+      "styles": {
+        "fontSize": "24px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "8px",
+        "paddingRight": "8px",
+        "paddingBottom": "8px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "50%",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|KernelWorx#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "KernelWorx",
+      "selectorHint": "button",
+      "rect": {
+        "x": 48,
+        "y": 18,
+        "width": 278,
+        "height": 28
+      },
+      "styles": {
+        "fontSize": "13.3333px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "8px",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(0, 0, 0)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Sign out#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Sign out",
+      "selectorHint": "button",
+      "rect": {
+        "x": 334,
+        "y": 16,
+        "width": 48,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "main|main|Scouts/Avery Rivera/Fall 2026 Popcorn 2026Fall 2026 Popcorn 2026#0": {
+      "tag": "main",
+      "role": "main",
+      "testId": null,
+      "text": "Scouts/Avery Rivera/Fall 2026 Popcorn 2026Fall 2026 Popcorn 2026",
+      "selectorHint": "main",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 390,
+        "height": 2858.05
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(247, 247, 247)"
+      }
+    },
+    "navigation|nav|Scouts/Avery Rivera/Fall 2026 Popcorn 2026#0": {
+      "tag": "nav",
+      "role": "navigation",
+      "testId": null,
+      "text": "Scouts/Avery Rivera/Fall 2026 Popcorn 2026",
+      "selectorHint": "nav",
+      "rect": {
+        "x": 8,
+        "y": 80,
+        "width": 374,
+        "height": 24.06
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Scouts#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Scouts",
+      "selectorHint": "button",
+      "rect": {
+        "x": 8,
+        "y": 80.5,
+        "width": 47.94,
+        "height": 23.56
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "600",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(0, 90, 156)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Avery Rivera#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Avery Rivera",
+      "selectorHint": "button",
+      "rect": {
+        "x": 77.59,
+        "y": 80.5,
+        "width": 88.97,
+        "height": 23.56
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "600",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(0, 90, 156)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "card|div|Fall 2026 Popcorn 2026September 1, 2026 - November 30, 2026#0": {
+      "tag": "div",
+      "role": "card",
+      "testId": null,
+      "text": "Fall 2026 Popcorn 2026September 1, 2026 - November 30, 2026",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 120.06,
+        "width": 374,
+        "height": 101.56
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "6px",
+        "boxShadow": "rgba(0, 0, 0, 0.2) 0px 2px 1px -1px, rgba(0, 0, 0, 0.14) 0px 1px 1px 0px, rgba(0, 0, 0, 0.12) 0px 1px 3px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "button|button|Back to campaigns#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Back to campaigns",
+      "selectorHint": "button",
+      "rect": {
+        "x": 28,
+        "y": 137.06,
+        "width": 40,
+        "height": 40
+      },
+      "styles": {
+        "fontSize": "18px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "8px",
+        "paddingRight": "8px",
+        "paddingBottom": "8px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "50%",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h1|Fall 2026 Popcorn 2026#0": {
+      "tag": "h1",
+      "role": "heading",
+      "testId": null,
+      "text": "Fall 2026 Popcorn 2026",
+      "selectorHint": "h1",
+      "rect": {
+        "x": 76,
+        "y": 143.31,
+        "width": 251.41,
+        "height": 27.5
+      },
+      "styles": {
+        "fontSize": "22px",
+        "fontWeight": "600",
+        "lineHeight": "27.5px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "tab|button|Orders#0": {
+      "tag": "button",
+      "role": "tab",
+      "testId": null,
+      "text": "Orders",
+      "selectorHint": "button",
+      "rect": {
+        "x": -73,
+        "y": 245.63,
+        "width": 105.66,
+        "height": 72
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "16.25px",
+        "paddingTop": "9px",
+        "paddingRight": "16px",
+        "paddingBottom": "9px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "tab|button|Summary#0": {
+      "tag": "button",
+      "role": "tab",
+      "testId": null,
+      "text": "Summary",
+      "selectorHint": "button",
+      "rect": {
+        "x": 32.66,
+        "y": 245.63,
+        "width": 121.59,
+        "height": 72
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "16.25px",
+        "paddingTop": "9px",
+        "paddingRight": "16px",
+        "paddingBottom": "9px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "tab|button|Reports#0": {
+      "tag": "button",
+      "role": "tab",
+      "testId": null,
+      "text": "Reports",
+      "selectorHint": "button",
+      "rect": {
+        "x": 154.25,
+        "y": 245.63,
+        "width": 111.98,
+        "height": 72
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "16.25px",
+        "paddingTop": "9px",
+        "paddingRight": "16px",
+        "paddingBottom": "9px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "tab|button|Settings#0": {
+      "tag": "button",
+      "role": "tab",
+      "testId": null,
+      "text": "Settings",
+      "selectorHint": "button",
+      "rect": {
+        "x": 266.23,
+        "y": 245.63,
+        "width": 115.5,
+        "height": 72
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "16.25px",
+        "paddingTop": "9px",
+        "paddingRight": "16px",
+        "paddingBottom": "9px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(25, 118, 210)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h5|Campaign Settings#0": {
+      "tag": "h5",
+      "role": "heading",
+      "testId": null,
+      "text": "Campaign Settings",
+      "selectorHint": "h5",
+      "rect": {
+        "x": 8,
+        "y": 346.92,
+        "width": 164.59,
+        "height": 23.39
+      },
+      "styles": {
+        "fontSize": "18px",
+        "fontWeight": "600",
+        "lineHeight": "23.4px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Manage Scout#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Manage Scout",
+      "selectorHint": "button",
+      "rect": {
+        "x": 271.36,
+        "y": 342.63,
+        "width": 110.64,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(0, 90, 156)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h6|Basic Information#0": {
+      "tag": "h6",
+      "role": "heading",
+      "testId": null,
+      "text": "Basic Information",
+      "selectorHint": "h6",
+      "rect": {
+        "x": 32,
+        "y": 422.63,
+        "width": 326,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "alert|div|Shared CampaignThis campaign was created from a shared campaign #0": {
+      "tag": "div",
+      "role": "alert",
+      "testId": null,
+      "text": "Shared CampaignThis campaign was created from a shared campaign ",
+      "selectorHint": "div",
+      "rect": {
+        "x": 32,
+        "y": 449.81,
+        "width": 326,
+        "height": 158.92
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "400",
+        "lineHeight": "20.4286px",
+        "paddingTop": "6px",
+        "paddingRight": "16px",
+        "paddingBottom": "6px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(138, 66, 0)",
+        "backgroundColor": "rgb(255, 247, 230)"
+      }
+    },
+    "textbox|input|-#0": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_a_",
+      "rect": {
+        "x": 32,
+        "y": 638.67,
+        "width": 326,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#1": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_b_",
+      "rect": {
+        "x": 32,
+        "y": 694.67,
+        "width": 326,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#2": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_c_",
+      "rect": {
+        "x": 32,
+        "y": 750.67,
+        "width": 326,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "combobox|div|2026 Council Popcorn Catalog (Official)#0": {
+      "tag": "div",
+      "role": "combobox",
+      "testId": null,
+      "text": "2026 Council Popcorn Catalog (Official)",
+      "selectorHint": "div",
+      "rect": {
+        "x": 32,
+        "y": 805.95,
+        "width": 326,
+        "height": 21.56
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "32px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Save Changes#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Save Changes",
+      "selectorHint": "button",
+      "rect": {
+        "x": 32,
+        "y": 918.73,
+        "width": 326,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgb(224, 224, 224)"
+      }
+    },
+    "heading|h6|Unit Information#0": {
+      "tag": "h6",
+      "role": "heading",
+      "testId": null,
+      "text": "Unit Information",
+      "selectorHint": "h6",
+      "rect": {
+        "x": 32,
+        "y": 1022.73,
+        "width": 326,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h3|Unit Information (Optional) - Pack 3149#0": {
+      "tag": "h3",
+      "role": "heading",
+      "testId": null,
+      "text": "Unit Information (Optional) - Pack 3149",
+      "selectorHint": "h3",
+      "rect": {
+        "x": 32,
+        "y": 1049.92,
+        "width": 326,
+        "height": 64
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Unit Information (Optional) - Pack 3149#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Unit Information (Optional) - Pack 3149",
+      "selectorHint": "button",
+      "rect": {
+        "x": 32,
+        "y": 1049.92,
+        "width": 326,
+        "height": 64
+      },
+      "styles": {
+        "fontSize": "13.3333px",
+        "fontWeight": "400",
+        "lineHeight": "normal",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "alert|div|Unit information cannot be changed for campaigns created from a #0": {
+      "tag": "div",
+      "role": "alert",
+      "testId": null,
+      "text": "Unit information cannot be changed for campaigns created from a ",
+      "selectorHint": "div",
+      "rect": {
+        "x": 32,
+        "y": 1113.92,
+        "width": 326,
+        "height": 91.27
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "400",
+        "lineHeight": "20.4286px",
+        "paddingTop": "6px",
+        "paddingRight": "16px",
+        "paddingBottom": "6px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(0, 38, 94)",
+        "backgroundColor": "rgb(235, 248, 255)"
+      }
+    },
+    "combobox|div|Pack#0": {
+      "tag": "div",
+      "role": "combobox",
+      "testId": null,
+      "text": "Pack",
+      "selectorHint": "div",
+      "rect": {
+        "x": 32,
+        "y": 1226.41,
+        "width": 326,
+        "height": 21.56
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "32px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#3": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_g_",
+      "rect": {
+        "x": 32,
+        "y": 1275.13,
+        "width": 326,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#4": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_h_",
+      "rect": {
+        "x": 32,
+        "y": 1345.13,
+        "width": 326,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "combobox|input|-#0": {
+      "tag": "input",
+      "role": "combobox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_i_",
+      "rect": {
+        "x": 41,
+        "y": 1407.63,
+        "width": 308,
+        "height": 35.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "21.5625px",
+        "paddingTop": "7.5px",
+        "paddingRight": "4px",
+        "paddingBottom": "7.5px",
+        "paddingLeft": "5px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h6|Public Orders#0": {
+      "tag": "h6",
+      "role": "heading",
+      "testId": null,
+      "text": "Public Orders",
+      "selectorHint": "h6",
+      "rect": {
+        "x": 32,
+        "y": 1534.19,
+        "width": 326,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h6|Share Link for Fall 2026 Popcorn#0": {
+      "tag": "h6",
+      "role": "heading",
+      "testId": null,
+      "text": "Share Link for Fall 2026 Popcorn",
+      "selectorHint": "h6",
+      "rect": {
+        "x": 32,
+        "y": 1561.38,
+        "width": 326,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Copy Link#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Copy Link",
+      "selectorHint": "button",
+      "rect": {
+        "x": 32,
+        "y": 1886.38,
+        "width": 78.27,
+        "height": 24
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "8px",
+        "paddingBottom": "0px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(0, 90, 156)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "button|button|Fullscreen QR#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Fullscreen QR",
+      "selectorHint": "button",
+      "rect": {
+        "x": 126.27,
+        "y": 1886.38,
+        "width": 104.16,
+        "height": 24
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "8px",
+        "paddingBottom": "0px",
+        "paddingLeft": "8px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(0, 90, 156)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "heading|h6|Order Capacity#0": {
+      "tag": "h6",
+      "role": "heading",
+      "testId": null,
+      "text": "Order Capacity",
+      "selectorHint": "h6",
+      "rect": {
+        "x": 32,
+        "y": 1934.38,
+        "width": 326,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h6|Acknowledgements#0": {
+      "tag": "h6",
+      "role": "heading",
+      "testId": null,
+      "text": "Acknowledgements",
+      "selectorHint": "h6",
+      "rect": {
+        "x": 32,
+        "y": 2046.83,
+        "width": 326,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h6|Allowed Payment Methods#0": {
+      "tag": "h6",
+      "role": "heading",
+      "testId": null,
+      "text": "Allowed Payment Methods",
+      "selectorHint": "h6",
+      "rect": {
+        "x": 32,
+        "y": 2333.64,
+        "width": 326,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h6|Actions#0": {
+      "tag": "h6",
+      "role": "heading",
+      "testId": null,
+      "text": "Actions",
+      "selectorHint": "h6",
+      "rect": {
+        "x": 32,
+        "y": 2552.83,
+        "width": 326,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Save#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Save",
+      "selectorHint": "button",
+      "rect": {
+        "x": 32,
+        "y": 2580.02,
+        "width": 55.31,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "rgb(235, 248, 255) 0px 2px 0px 0px",
+        "color": "rgb(255, 255, 255)",
+        "backgroundColor": "rgb(12, 87, 171)"
+      }
+    },
+    "button|button|Enable#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Enable",
+      "selectorHint": "button",
+      "rect": {
+        "x": 103.31,
+        "y": 2580.02,
+        "width": 67.36,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgb(224, 224, 224)"
+      }
+    },
+    "button|button|Disable#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Disable",
+      "selectorHint": "button",
+      "rect": {
+        "x": 186.67,
+        "y": 2580.02,
+        "width": 72.34,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "rgb(235, 248, 255) 0px 2px 0px 0px",
+        "color": "rgb(255, 255, 255)",
+        "backgroundColor": "rgb(12, 87, 171)"
+      }
+    },
+    "button|button|Rotate Share Token#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Rotate Share Token",
+      "selectorHint": "button",
+      "rect": {
+        "x": 275.02,
+        "y": 2580.02,
+        "width": 82.98,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(0, 90, 156)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "heading|h6|Danger Zone#0": {
+      "tag": "h6",
+      "role": "heading",
+      "testId": null,
+      "text": "Danger Zone",
+      "selectorHint": "h6",
+      "rect": {
+        "x": 33,
+        "y": 2701.02,
+        "width": 324,
+        "height": 21.59
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "21.6px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(220, 0, 78)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Delete Campaign#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Delete Campaign",
+      "selectorHint": "button",
+      "rect": {
+        "x": 33,
+        "y": 2785.05,
+        "width": 155.86,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "13px",
+        "fontWeight": "600",
+        "lineHeight": "13px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(220, 0, 78)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+      "tag": "footer",
+      "role": "contentinfo",
+      "testId": null,
+      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "selectorHint": "footer",
+      "rect": {
+        "x": 0,
+        "y": 2874.05,
+        "width": 390,
+        "height": 55.13
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "4px",
+        "paddingRight": "16px",
+        "paddingBottom": "4px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0.7)"
+      }
+    }
+  }
+}

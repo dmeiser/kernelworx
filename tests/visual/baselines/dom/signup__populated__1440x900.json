@@ -1,0 +1,415 @@
+{
+  "urlPath": "/signup",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "elementCount": 15,
+  "elements": {
+    "card|div|KernelWorxCreate AccountJoin KernelWorx to manage your popcorn s#0": {
+      "tag": "div",
+      "role": "card",
+      "testId": null,
+      "text": "KernelWorxCreate AccountJoin KernelWorx to manage your popcorn s",
+      "selectorHint": "div",
+      "rect": {
+        "x": 470,
+        "y": 16,
+        "width": 500,
+        "height": 895.72
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "6px",
+        "boxShadow": "rgb(251, 251, 251) 0px 1px 2px 0px",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgb(255, 255, 255)"
+      }
+    },
+    "heading|h5|KernelWorx#0": {
+      "tag": "h5",
+      "role": "heading",
+      "testId": null,
+      "text": "KernelWorx",
+      "selectorHint": "h5",
+      "rect": {
+        "x": 686.19,
+        "y": 56,
+        "width": 103.63,
+        "height": 18
+      },
+      "styles": {
+        "fontSize": "18px",
+        "fontWeight": "700",
+        "lineHeight": "18px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "heading|h1|Create Account#0": {
+      "tag": "h1",
+      "role": "heading",
+      "testId": null,
+      "text": "Create Account",
+      "selectorHint": "h1",
+      "rect": {
+        "x": 503,
+        "y": 105,
+        "width": 434,
+        "height": 27.5
+      },
+      "styles": {
+        "fontSize": "22px",
+        "fontWeight": "700",
+        "lineHeight": "27.5px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#0": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_2_",
+      "rect": {
+        "x": 503,
+        "y": 200.13,
+        "width": 434,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "23px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#1": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_3_",
+      "rect": {
+        "x": 503,
+        "y": 240.13,
+        "width": 209,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "23px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#2": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_4_",
+      "rect": {
+        "x": 728,
+        "y": 240.13,
+        "width": 209,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "23px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#3": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_5_",
+      "rect": {
+        "x": 503,
+        "y": 310.13,
+        "width": 434,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "23px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#4": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_6_",
+      "rect": {
+        "x": 503,
+        "y": 388.13,
+        "width": 434,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "23px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "combobox|div|​#0": {
+      "tag": "div",
+      "role": "combobox",
+      "testId": null,
+      "text": "​",
+      "selectorHint": "div#_r_7_",
+      "rect": {
+        "x": 503,
+        "y": 464.69,
+        "width": 434,
+        "height": 23
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "23px",
+        "paddingTop": "0px",
+        "paddingRight": "32px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#5": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_9_",
+      "rect": {
+        "x": 503,
+        "y": 544.13,
+        "width": 434,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "23px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#6": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_a_",
+      "rect": {
+        "x": 503,
+        "y": 622.13,
+        "width": 434,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "23px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "textbox|input|-#7": {
+      "tag": "input",
+      "role": "textbox",
+      "testId": null,
+      "text": "",
+      "selectorHint": "input#_r_b_",
+      "rect": {
+        "x": 503,
+        "y": 700.13,
+        "width": 434,
+        "height": 20.13
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "23px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "button|button|Create Account#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Create Account",
+      "selectorHint": "button",
+      "rect": {
+        "x": 503,
+        "y": 816.19,
+        "width": 434,
+        "height": 32
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "14px",
+        "paddingTop": "0px",
+        "paddingRight": "12px",
+        "paddingBottom": "0px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "rgb(235, 248, 255) 0px 2px 0px 0px",
+        "color": "rgb(255, 255, 255)",
+        "backgroundColor": "rgb(12, 87, 171)"
+      }
+    },
+    "button|button|Sign In#0": {
+      "tag": "button",
+      "role": "button",
+      "testId": null,
+      "text": "Sign In",
+      "selectorHint": "button",
+      "rect": {
+        "x": 776.17,
+        "y": 864.72,
+        "width": 48.34,
+        "height": 22
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "22px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(0, 90, 156)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+      "tag": "footer",
+      "role": "contentinfo",
+      "testId": null,
+      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "selectorHint": "footer",
+      "rect": {
+        "x": 0,
+        "y": 866.86,
+        "width": 1440,
+        "height": 33.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "4px",
+        "paddingRight": "16px",
+        "paddingBottom": "4px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0.7)"
+      }
+    }
+  }
+}

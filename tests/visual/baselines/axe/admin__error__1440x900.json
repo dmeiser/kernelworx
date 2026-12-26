@@ -1,0 +1,19 @@
+{
+  "key": "admin__error__1440x900",
+  "route": "/admin",
+  "state": "error",
+  "viewport": "1440x900",
+  "violations": [
+    {
+      "id": "list",
+      "impact": "serious",
+      "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",
+      "nodeCount": 1,
+      "targets": [
+        [
+          "ul"
+        ]
+      ]
+    }
+  ]
+}

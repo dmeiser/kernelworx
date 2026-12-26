@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "specRef": "docs/specs/HTMX_APIGW_MIGRATION_PLAN.md#9.3",
+  "tolerancePx": 0.5,
+  "intentionalChanges": [
+    {
+      "id": "retired_shared_campaign_nav",
+      "description": "Shared Campaigns and Campaign Reports navigation links retired in favor of Units and Unit Campaigns.",
+      "routes": ["*"],
+      "selectors": [
+        "text:Shared Campaigns",
+        "text:Campaign Reports",
+        "[data-testid=\"nav-shared-campaigns\"]"
+      ]
+    },
+    {
+      "id": "unified_accept_invite_copy",
+      "description": "Unified /accept-invite heading and helper copy covers both Profile share codes and 16-char Unit Admin codes.",
+      "routes": ["/accept-invite"],
+      "selectors": [
+        "text:Accept Scout Profile Invite",
+        "text:Enter the invite code",
+        "text:Don't have an invite code?"
+      ]
+    },
+    {
+      "id": "order_editor_custody_toggle",
+      "description": "Joined-campaign OrderEditorPage adds the optional CONSUME_SCOUT_CUSTODY fulfillment toggle.",
+      "routes": [
+        "/scouts/prof-1/campaigns/camp-1/orders/new",
+        "/scouts/prof-1/campaigns/camp-1/orders/ord-1/edit"
+      ],
+      "selectors": [
+        "[data-testid=\"consume-scout-custody-toggle\"]",
+        "text:Consume Scout Custody"
+      ]
+    }
+  ]
+}
