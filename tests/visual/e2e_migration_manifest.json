@@ -208,23 +208,15 @@
     ]
   },
   "graphqlCalls": {
-    "count": 19,
+    "count": 14,
     "files": [
       {
         "file": "tests/e2e/pages/public_order_page.py",
-        "count": 8,
+        "count": 6,
         "entries": [
-          {
-            "line": 71,
-            "text": "def _graphql_response_for(operation: str) -> Callable:"
-          },
           {
             "line": 75,
             "text": "if \"/graphql\" not in response.url:"
-          },
-          {
-            "line": 212,
-            "text": "def _await_mutation(self, trigger: Callable[[], None], operation: str) -> None:"
           },
           {
             "line": 222,
@@ -250,12 +242,8 @@
       },
       {
         "file": "tests/e2e/test_smoke_auth_boundary.py",
-        "count": 5,
+        "count": 3,
         "entries": [
-          {
-            "line": 228,
-            "text": "def _graphql_with_api_key(query: str, endpoint: str, api_key: str) -> dict[str, object]:"
-          },
           {
             "line": 274,
             "text": "endpoint = os.environ.get(\"TEST_APPSYNC_ENDPOINT\", \"\")"
@@ -265,10 +253,6 @@
             "text": "api_key = os.environ.get(\"TEST_APPSYNC_API_KEY\", \"\")"
           },
           {
-            "line": 278,
-            "text": "\"TEST_APPSYNC_ENDPOINT / TEST_APPSYNC_API_KEY are exported by the ephemeral stack \""
-          },
-          {
             "line": 283,
             "text": "body = _graphql_with_api_key(query, endpoint, api_key)"
           }
@@ -276,7 +260,7 @@
       },
       {
         "file": "tests/e2e/test_smoke_public_orders.py",
-        "count": 6,
+        "count": 5,
         "entries": [
           {
             "line": 264,
@@ -295,10 +279,6 @@
             "text": "api_key = os.environ.get(\"TEST_APPSYNC_API_KEY\", \"\")"
           },
           {
-            "line": 312,
-            "text": "\"the through-site-origin API-key call needs a CloudFront-served origin and TEST_APPSYNC_API_KEY; \""
-          },
-          {
             "line": 318,
             "text": "f\"{base_url()}/graphql\","
           }
@@ -307,15 +287,17 @@
     ]
   },
   "accessibleLocators": {
-    "count": 380,
+    "count": 345,
     "byMethod": {
       "get_by_role": 221,
-      "get_by_role_button": 35,
       "get_by_label": 56,
       "get_by_text": 38,
       "get_by_alt_text": 3,
       "get_by_placeholder": 1,
       "get_by_test_id": 26
+    },
+    "helperWrappers": {
+      "get_by_role_button": 34
     },
     "files": [
       {
@@ -324,31 +306,31 @@
       },
       {
         "file": "tests/e2e/pages/admin_page.py",
-        "count": 14
-      },
-      {
-        "file": "tests/e2e/pages/base_page.py",
-        "count": 5
-      },
-      {
-        "file": "tests/e2e/pages/campaign_page.py",
         "count": 10
       },
       {
-        "file": "tests/e2e/pages/campaign_reports_page.py",
-        "count": 18
+        "file": "tests/e2e/pages/base_page.py",
+        "count": 4
       },
       {
-        "file": "tests/e2e/pages/campaign_settings_page.py",
+        "file": "tests/e2e/pages/campaign_page.py",
+        "count": 8
+      },
+      {
+        "file": "tests/e2e/pages/campaign_reports_page.py",
         "count": 14
       },
       {
+        "file": "tests/e2e/pages/campaign_settings_page.py",
+        "count": 11
+      },
+      {
         "file": "tests/e2e/pages/catalogs_page.py",
-        "count": 18
+        "count": 15
       },
       {
         "file": "tests/e2e/pages/dashboard_page.py",
-        "count": 5
+        "count": 4
       },
       {
         "file": "tests/e2e/pages/home_page.py",
@@ -356,19 +338,19 @@
       },
       {
         "file": "tests/e2e/pages/login_page.py",
-        "count": 2
+        "count": 1
       },
       {
         "file": "tests/e2e/pages/manage_page.py",
-        "count": 10
+        "count": 8
       },
       {
         "file": "tests/e2e/pages/order_page.py",
-        "count": 35
+        "count": 32
       },
       {
         "file": "tests/e2e/pages/payment_page.py",
-        "count": 18
+        "count": 17
       },
       {
         "file": "tests/e2e/pages/public_order_page.py",
@@ -384,19 +366,19 @@
       },
       {
         "file": "tests/e2e/pages/share_page.py",
-        "count": 11
+        "count": 10
       },
       {
         "file": "tests/e2e/pages/shared_campaigns_page.py",
-        "count": 26
+        "count": 21
       },
       {
         "file": "tests/e2e/pages/user_data_page.py",
-        "count": 23
+        "count": 22
       },
       {
         "file": "tests/e2e/pages/user_settings_page.py",
-        "count": 11
+        "count": 8
       },
       {
         "file": "tests/e2e/test_smoke_account_deletion.py",

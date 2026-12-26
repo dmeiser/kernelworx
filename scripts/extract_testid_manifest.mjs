@@ -12,21 +12,24 @@ const STATIC_TESTID_RE =
 const DYNAMIC_TESTID_RE =
   /(?:\bdata-testid\s*=\s*\{\s*`([^`]*\$\{[^`]+)`\s*\}|['"]data-testid['"]\s*:\s*`([^`]*\$\{[^`]+)`)/g;
 const MUI_SELECTOR_RE = /(?:\.Mui[A-Za-z0-9_-]*|Mui[A-Z][A-Za-z0-9_-]*)/g;
+const PY_DEF_LINE_RE = /^\s*def\s+/;
 const GRAPHQL_REF_RE =
-  /\/graphql\b|\b(?:_graphql_with_api_key|TEST_APPSYNC_ENDPOINT|TEST_APPSYNC_API_KEY|_await_mutation|_graphql_response_for)\b/;
+  /\/graphql\b|\b(?:_graphql_with_api_key|_await_mutation|_graphql_response_for)\s*\(|os\.environ(?:\.get)?\s*[\[(]\s*["']TEST_APPSYNC_(?:ENDPOINT|API_KEY)["']|os\.getenv\s*\(\s*["']TEST_APPSYNC_(?:ENDPOINT|API_KEY)["']/;
 const ACCESSIBLE_LOCATOR_RE =
-  /\b(get_by_role_button|get_by_role|get_by_label|get_by_text|get_by_alt_text|get_by_placeholder|get_by_test_id)\s*\(/g;
+  /\b(get_by_role|get_by_label|get_by_text|get_by_alt_text|get_by_placeholder|get_by_test_id)\s*\(/g;
+const HELPER_WRAPPER_RE = /\b(get_by_role_button)\s*\(/g;
 const DOCSTRING_PREFIX_RE = /^[rRuUfFbB]{0,2}$/;
 
 const ACCESSIBLE_METHODS = [
   'get_by_role',
-  'get_by_role_button',
   'get_by_label',
   'get_by_text',
   'get_by_alt_text',
   'get_by_placeholder',
   'get_by_test_id',
 ];
+
+const HELPER_WRAPPER_METHODS = ['get_by_role_button'];
 
 function compareCodePoints(a, b) {
   if (a < b) {
@@ -215,7 +218,11 @@ function createEmptyAccessibleCounts() {
   return Object.fromEntries(ACCESSIBLE_METHODS.map((method) => [method, 0]));
 }
 
-function scanE2eFileLines(rawLines, codeLines, uniqueMui, accessibleCounts) {
+function createEmptyHelperWrapperCounts() {
+  return Object.fromEntries(HELPER_WRAPPER_METHODS.map((method) => [method, 0]));
+}
+
+function scanE2eFileLines(rawLines, codeLines, uniqueMui, accessibleCounts, helperWrapperCounts) {
   const muiEntries = [];
   const graphqlEntries = [];
   let fileAccessibleCount = 0;
@@ -224,17 +231,23 @@ function scanE2eFileLines(rawLines, codeLines, uniqueMui, accessibleCounts) {
     const lineNumber = index + 1;
     const line = codeLines[index];
     const text = rawLines[index].trim();
+    const isDefLine = PY_DEF_LINE_RE.test(line);
 
     for (const match of line.matchAll(MUI_SELECTOR_RE)) {
       uniqueMui.add(match[0]);
       muiEntries.push({ line: lineNumber, selector: match[0], text });
     }
-    if (GRAPHQL_REF_RE.test(line)) {
+    if (!isDefLine && GRAPHQL_REF_RE.test(line)) {
       graphqlEntries.push({ line: lineNumber, text });
     }
-    for (const match of line.matchAll(ACCESSIBLE_LOCATOR_RE)) {
-      accessibleCounts[match[1]] += 1;
-      fileAccessibleCount += 1;
+    if (!isDefLine) {
+      for (const match of line.matchAll(ACCESSIBLE_LOCATOR_RE)) {
+        accessibleCounts[match[1]] += 1;
+        fileAccessibleCount += 1;
+      }
+      for (const match of line.matchAll(HELPER_WRAPPER_RE)) {
+        helperWrapperCounts[match[1]] += 1;
+      }
     }
   }
   return { muiEntries, graphqlEntries, fileAccessibleCount };
@@ -246,6 +259,7 @@ async function buildE2eMigrationManifest() {
   const uniqueMui = new Set();
   const graphqlFiles = [];
   const accessibleCounts = createEmptyAccessibleCounts();
+  const helperWrapperCounts = createEmptyHelperWrapperCounts();
   const accessibleFiles = [];
   let muiTotalCount = 0;
   let graphqlTotalCount = 0;
@@ -260,6 +274,7 @@ async function buildE2eMigrationManifest() {
       codeLines,
       uniqueMui,
       accessibleCounts,
+      helperWrapperCounts,
     );
     if (muiEntries.length > 0) {
       muiTotalCount += muiEntries.length;
@@ -278,7 +293,12 @@ async function buildE2eMigrationManifest() {
   return {
     muiSelectors: { count: muiTotalCount, uniqueCount: uniqueMui.size, unique: sortStrings(uniqueMui), files: muiFiles },
     graphqlCalls: { count: graphqlTotalCount, files: graphqlFiles },
-    accessibleLocators: { count: accessibleTotalCount, byMethod: accessibleCounts, files: accessibleFiles },
+    accessibleLocators: {
+      count: accessibleTotalCount,
+      byMethod: accessibleCounts,
+      helperWrappers: helperWrapperCounts,
+      files: accessibleFiles,
+    },
   };
 }
 

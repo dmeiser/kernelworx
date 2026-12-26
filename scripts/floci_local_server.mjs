@@ -112,7 +112,7 @@ function mergeCspContent(content, origin) {
       return tokens.join(' ');
     });
   for (const name of targets) {
-    if (!seen.has(name)) directives.push(`${name} ${origin}`);
+    if (!seen.has(name)) directives.push(`${name} 'self' ${origin}`);
   }
   return `${directives.join('; ')};`;
 }
@@ -135,7 +135,7 @@ function injectCspOrigin(html, origin) {
       return html.slice(0, match.index) + updatedTag + html.slice(match.index + tag.length);
     }
   }
-  const meta = `<meta http-equiv="Content-Security-Policy" content="connect-src ${origin}; img-src ${origin}; form-action ${origin};">`;
+  const meta = `<meta http-equiv="Content-Security-Policy" content="connect-src 'self' ${origin}; img-src 'self' ${origin}; form-action 'self' ${origin};">`;
   if (/<head[^>]*>/i.test(html)) {
     return html.replace(/<head[^>]*>/i, (headTag) => `${headTag}${meta}`);
   }
@@ -313,7 +313,7 @@ export function createFlociServer(options = {}) {
     const queryIndex = rawUrl.indexOf('?');
     const rawPathname = queryIndex === -1 ? rawUrl : rawUrl.slice(0, queryIndex);
 
-    if (rawPathname === '/api' || rawPathname.startsWith('/api')) {
+    if (rawPathname === '/api' || rawPathname.startsWith('/api/')) {
       proxyApi(req, res, rawUrl);
       return;
     }

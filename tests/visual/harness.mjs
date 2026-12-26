@@ -90,7 +90,6 @@ export async function verifyDistBuildConfig(distDir) {
   }
   const checks = [
     ['VITE_COGNITO_USER_POOL_CLIENT_ID', BUILD_CONFIG.clientId],
-    ['VITE_APPSYNC_ENDPOINT', BUILD_CONFIG.appSyncEndpoint],
     ['VITE_GIT_COMMIT', BUILD_CONFIG.gitCommit],
   ];
   const found = new Set();
@@ -255,7 +254,7 @@ async function countVisibleBusyIndicators(page) {
       return rect.width > 0 && rect.height > 0;
     };
     const progressBars = Array.from(document.querySelectorAll('[role="progressbar"]')).filter(isVisible).length;
-    const htmxRequests = document.querySelectorAll('.htmx-request').length;
+    const htmxRequests = Array.from(document.querySelectorAll('.htmx-request')).filter(isVisible).length;
     return { progressBars, htmxRequests };
   });
 }
@@ -369,7 +368,7 @@ async function installDisableAnimations(page) {
 
 export async function preparePage(
   context,
-  { baseUrl, route, state, viewport, liveMode = false, clearCookies = !liveMode },
+  { baseUrl, route, state, viewport, liveMode = false, clearCookies = !liveMode, allowedLiveOrigins = [] },
 ) {
   const page = await context.newPage();
   const consoleErrors = [];
@@ -402,6 +401,8 @@ export async function preparePage(
       routeSlug: route.slug,
       candidateOrigin: new URL(baseUrl).origin,
       liveMode,
+      allowedLiveOrigins,
+      liveFaultPattern: route.liveFaultPattern || null,
     });
     cleanupMocks = mocks.cleanup;
 

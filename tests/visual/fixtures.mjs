@@ -3,16 +3,18 @@ export const FROZEN_EPOCH_SEC = Math.floor(Date.parse(FROZEN_TIME) / 1000);
 export const EXP_EPOCH_SEC = FROZEN_EPOCH_SEC + 365 * 24 * 3600;
 
 export const BUILD_CONFIG = {
-  userPoolId: process.env.VITE_COGNITO_USER_POOL_ID || 'us-east-1_VisualPool',
-  clientId: process.env.VITE_COGNITO_USER_POOL_CLIENT_ID || 'visual-client-id',
-  cognitoDomain: process.env.VITE_COGNITO_DOMAIN || 'login.visual.local',
-  appSyncApiKey: process.env.VITE_APPSYNC_API_KEY || 'visual-baseline-public-key',
-  appSyncEndpoint:
-    process.env.VITE_APPSYNC_ENDPOINT || 'https://visual-baseline.appsync-api.us-east-1.amazonaws.com/graphql',
-  buildTime: process.env.VITE_BUILD_TIME || FROZEN_TIME,
-  gitCommit: process.env.VITE_GIT_COMMIT || 'visual00',
-  gitBranch: process.env.VITE_GIT_BRANCH || 'visual',
+  userPoolId: 'us-east-1_VisualPool',
+  clientId: 'visual-client-id',
+  cognitoDomain: 'login.visual.local',
+  appSyncApiKey: 'visual-baseline-public-key',
+  appSyncEndpoint: 'https://visual-baseline.appsync-api.us-east-1.amazonaws.com/graphql',
+  buildTime: FROZEN_TIME,
+  gitCommit: 'visual00',
+  gitBranch: 'visual',
 };
+
+const LOOPBACK_FLOCI_ORIGINS = new Set(['http://localhost:4566', 'http://127.0.0.1:4566']);
+const LIVE_BOOTSTRAP_API_RE = /^\/api\/v1\/(?:health(?:\/|$)|account(?:\/|$)|me(?:\/|$))/;
 
 export const VIEWPORTS = [
   { width: 360, height: 800, label: '360x800' },
@@ -832,11 +834,20 @@ function createGraphqlHandler({ state, role, routeSlug, stalledResolvers }) {
 
 export async function installNetworkMocks(
   target,
-  { state = 'populated', role = 'user', routeSlug = '', candidateOrigin = '', liveMode = false } = {},
+  {
+    state = 'populated',
+    role = 'user',
+    routeSlug = '',
+    candidateOrigin = '',
+    liveMode = false,
+    allowedLiveOrigins = [],
+    liveFaultPattern = null,
+  } = {},
 ) {
   const stalledResolvers = [];
   const blockedRequests = [];
   const registeredRoutes = [];
+  const allowedOrigins = new Set([candidateOrigin, ...allowedLiveOrigins].filter(Boolean));
 
   const addRoute = async (matcher, handler) => {
     registeredRoutes.push([matcher, handler]);
@@ -848,7 +859,12 @@ export async function installNetworkMocks(
     (url) => !ALLOWED_PROTOCOLS.has(url.protocol),
     async (route, request) => {
       const parsed = new URL(request.url());
-      if (candidateOrigin && parsed.origin === candidateOrigin) {
+      const isAllowedLive =
+        liveMode &&
+        (LOOPBACK_FLOCI_ORIGINS.has(parsed.origin) ||
+          isCognitoHost(parsed.hostname) ||
+          isS3Host(parsed.hostname));
+      if (allowedOrigins.has(parsed.origin) || isAllowedLive) {
         await route.continue();
         return;
       }
@@ -859,23 +875,25 @@ export async function installNetworkMocks(
 
   if (liveMode) {
     if (state === 'loading' || state === 'error') {
-      await addRoute(
-        (url) => url.pathname.includes('/api/'),
-        async (route) => {
-          if (state === 'loading') {
-            await new Promise((resolve) => {
-              stalledResolvers.push(resolve);
-            });
-            await route.abort('aborted').catch(() => {});
-            return;
-          }
-          await route.fulfill({
-            status: 500,
-            contentType: 'application/json',
-            body: JSON.stringify({ error: 'Injected visual fixture failure' }),
+      const shouldFaultUrl = (url) => {
+        if (liveFaultPattern instanceof RegExp) return liveFaultPattern.test(url.pathname);
+        if (typeof liveFaultPattern === 'function') return Boolean(liveFaultPattern(url));
+        return url.pathname.startsWith('/api/v1/') && !LIVE_BOOTSTRAP_API_RE.test(url.pathname);
+      };
+      await addRoute(shouldFaultUrl, async (route) => {
+        if (state === 'loading') {
+          await new Promise((resolve) => {
+            stalledResolvers.push(resolve);
           });
-        },
-      );
+          await route.abort('aborted').catch(() => {});
+          return;
+        }
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Injected visual fixture failure' }),
+        });
+      });
     }
   } else {
     await addRoute(

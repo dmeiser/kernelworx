@@ -9,8 +9,10 @@
       "routes": ["*"],
       "maskPixels": true,
       "selectors": [
-        "text:Shared Campaigns",
-        "text:Campaign Reports"
+        "role=button:Shared Campaigns",
+        "role=link:Shared Campaigns",
+        "role=button:Campaign Reports",
+        "role=link:Campaign Reports"
       ]
     },
     {
@@ -19,8 +21,11 @@
       "routes": ["/accept-invite"],
       "maskPixels": true,
       "selectors": [
-        "text:Accept Scout Profile Invite",
-        "text:Enter the code from your invite"
+        "role=heading:Accept Scout Profile Invite"
+      ],
+      "domMaskSelectors": [
+        "main p",
+        "main span:has(> strong)"
       ]
     },
     {

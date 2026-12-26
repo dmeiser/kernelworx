@@ -182,6 +182,7 @@ fullname
 fromisoformat
 fullWidth
 getfail
+getenv
 getobject
 getsizeof
 getters

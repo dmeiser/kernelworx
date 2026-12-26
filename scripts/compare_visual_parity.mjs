@@ -35,6 +35,7 @@ const AXE_DIR = path.join(BASELINES_DIR, 'axe');
 const DIFF_MANIFEST_PATH = path.join(REPO_ROOT, 'tests', 'visual', 'diff_manifest.json');
 
 const IMPACT_RANK = { unknown: 0, minor: 1, moderate: 2, serious: 3, critical: 4 };
+const KNOWN_STATES = new Set(['loading', 'empty', 'populated', 'error']);
 
 function parseCliArgs(argv) {
   return parseArgs({
@@ -50,6 +51,9 @@ function parseCliArgs(argv) {
       viewport: { type: 'string' },
       out: { type: 'string' },
       'storage-state': { type: 'string' },
+      'storage-state-user': { type: 'string' },
+      'storage-state-admin': { type: 'string' },
+      'allow-origin': { type: 'string' },
     },
   }).values;
 }
@@ -64,19 +68,54 @@ export function getIgnoreSelectorsForRoute(diffManifest, routePath) {
   return selectors;
 }
 
+export function getDomMaskSelectorsForRoute(diffManifest, routePath) {
+  const selectors = [];
+  for (const entry of diffManifest.intentionalChanges || []) {
+    if (!entry.maskPixels) continue;
+    if (entry.routes.includes('*') || entry.routes.includes(routePath)) {
+      selectors.push(...(entry.domMaskSelectors || []));
+    }
+  }
+  return selectors;
+}
+
+function appendClampedRect(rect, viewport, seen, regions) {
+  if (!rect) return;
+  const x1 = Math.max(0, Math.floor(rect.x));
+  const y1 = Math.max(0, Math.floor(rect.y));
+  const x2 = Math.min(viewport.width, Math.ceil(rect.x + rect.width));
+  const y2 = Math.min(viewport.height, Math.ceil(rect.y + rect.height));
+  if (x2 <= x1 || y2 <= y1) return;
+  const signature = `${x1},${y1},${x2},${y2}`;
+  if (seen.has(signature)) return;
+  seen.add(signature);
+  regions.push({ x1, y1, x2, y2 });
+}
+
 function collectOracleMaskRegions(oracle, maskSelectors, viewport, seen, regions) {
   for (const [key, element] of Object.entries(oracle?.elements || {})) {
     if (!element?.rect) continue;
     if (!isIgnoredEntry(key, element, maskSelectors)) continue;
-    const x1 = Math.max(0, Math.floor(element.rect.x));
-    const y1 = Math.max(0, Math.floor(element.rect.y));
-    const x2 = Math.min(viewport.width, Math.ceil(element.rect.x + element.rect.width));
-    const y2 = Math.min(viewport.height, Math.ceil(element.rect.y + element.rect.height));
-    if (x2 <= x1 || y2 <= y1) continue;
-    const signature = `${x1},${y1},${x2},${y2}`;
-    if (seen.has(signature)) continue;
-    seen.add(signature);
-    regions.push({ x1, y1, x2, y2 });
+    appendClampedRect(element.rect, viewport, seen, regions);
+  }
+}
+
+async function collectLiveMaskRegions(page, domMaskSelectors, viewport, seen, regions) {
+  if (domMaskSelectors.length === 0) return;
+  const rects = await page.evaluate((selectors) => {
+    const collected = [];
+    for (const sel of selectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          collected.push({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
+        }
+      }
+    }
+    return collected;
+  }, domMaskSelectors);
+  for (const rect of rects) {
+    appendClampedRect(rect, viewport, seen, regions);
   }
 }
 
@@ -152,11 +191,69 @@ function splitFilter(value) {
   );
 }
 
-function selectJobs(args) {
+function parseAllowedOrigins(raw) {
+  const values = splitFilter(raw);
+  if (!values) return [];
+  return [...values].map((entry) => {
+    try {
+      return new URL(entry).origin;
+    } catch {
+      throw new Error(`Invalid --allow-origin value: "${entry}"`);
+    }
+  });
+}
+
+function assertKnownTokens(filter, validSet, optionName) {
+  if (!filter) return;
+  const unknown = [...filter].filter((token) => !validSet.has(token));
+  if (unknown.length > 0) {
+    throw new Error(`Unknown ${optionName} value(s): ${unknown.join(', ')}`);
+  }
+}
+
+export function validateCliAndSelectJobs(args) {
+  if (Boolean(args.dist) === Boolean(args.url)) {
+    throw new Error('Specify exactly one of --dist <dir> or --url <baseUrl>.');
+  }
+
   const routeFilter = splitFilter(args.route);
   const stateFilter = splitFilter(args.state);
   const viewportFilter = splitFilter(args.viewport);
 
+  const knownRoutes = new Set(ROUTE_CATALOG.flatMap((r) => [r.slug, r.path]));
+  const knownViewports = new Set(VIEWPORTS.map((v) => v.label));
+  assertKnownTokens(routeFilter, knownRoutes, '--route');
+  assertKnownTokens(stateFilter, KNOWN_STATES, '--state');
+  assertKnownTokens(viewportFilter, knownViewports, '--viewport');
+
+  const jobs = selectJobs(args, routeFilter, stateFilter, viewportFilter);
+  if (jobs.length === 0) {
+    throw new Error('No visual parity jobs matched the supplied filters.');
+  }
+
+  const liveMode = Boolean(args.url);
+  const userStorageState = args['storage-state-user']
+    ? path.resolve(args['storage-state-user'])
+    : args['storage-state']
+      ? path.resolve(args['storage-state'])
+      : null;
+  const adminStorageState = args['storage-state-admin'] ? path.resolve(args['storage-state-admin']) : null;
+
+  if (liveMode) {
+    const requiredAuth = new Set(jobs.map((job) => job.route.auth));
+    if (requiredAuth.has('user') && !userStorageState) {
+      throw new Error('Live mode requires --storage-state-user (or --storage-state) for user-authenticated routes.');
+    }
+    if (requiredAuth.has('admin') && !adminStorageState) {
+      throw new Error('Live mode requires --storage-state-admin for admin-authenticated routes.');
+    }
+  }
+
+  const allowedLiveOrigins = parseAllowedOrigins(args['allow-origin']);
+  return { jobs, liveMode, userStorageState, adminStorageState, allowedLiveOrigins };
+}
+
+function selectJobs(args, routeFilter, stateFilter, viewportFilter) {
   let routes = args.smoke
     ? ROUTE_CATALOG.filter((r) => !r.dialog && SMOKE_ROUTE_PATHS.includes(r.path))
     : ROUTE_CATALOG;
@@ -205,6 +302,7 @@ async function runComparisonJob({
   baseUrl,
   liveMode,
   clearCookies,
+  allowedLiveOrigins,
   route,
   state,
   viewport,
@@ -220,6 +318,7 @@ async function runComparisonJob({
   const candidatePng = path.join(tempDir, `${key}.png`);
   const diffPng = path.join(outDir, `${key}.diff.png`);
   const pixelmatchPng = path.join(outDir, `${key}.pixelmatch.png`);
+  const reportJson = path.join(outDir, `${key}.report.json`);
 
   let cleanupMocks = async () => {};
   let page = null;
@@ -231,6 +330,7 @@ async function runComparisonJob({
       viewport,
       liveMode,
       clearCookies,
+      allowedLiveOrigins,
     });
     cleanupMocks = prepared.cleanupMocks;
     page = prepared.page;
@@ -243,6 +343,9 @@ async function runComparisonJob({
     const ignoreSelectors = getIgnoreSelectorsForRoute(diffManifest, route.path);
     const domResult = compareDomOracles(baseOracle, candidateOracle, { tolerancePx, ignoreSelectors });
     const ignoreRegions = getIgnoreRegions(diffManifest, route.path, baseOracle, candidateOracle, viewport);
+    const seenRegions = new Set(ignoreRegions.map((r) => `${r.x1},${r.y1},${r.x2},${r.y2}`));
+    const domMaskSelectors = getDomMaskSelectorsForRoute(diffManifest, route.path);
+    await collectLiveMaskRegions(page, domMaskSelectors, viewport, seenRegions, ignoreRegions);
 
     const odiffResult = await odiffServer.compare(basePng, candidatePng, diffPng, {
       failOnLayoutDiff: true,
@@ -266,7 +369,24 @@ async function runComparisonJob({
       pageErrors.length === 0 &&
       blockedRequests.length === 0;
 
-    return {
+    if (!passed) {
+      const fullReport = {
+        key,
+        route: route.path,
+        state,
+        viewport: viewport.label,
+        domResult,
+        odiffResult,
+        pixelFallback,
+        axeCheck,
+        consoleErrors,
+        pageErrors,
+        blockedRequests,
+      };
+      await fs.writeFile(reportJson, `${JSON.stringify(fullReport, null, 2)}\n`);
+    }
+
+    const summary = {
       key,
       passed,
       domDiffCount: domResult.diffCount,
@@ -280,6 +400,14 @@ async function runComparisonJob({
       pageErrorCount: pageErrors.length,
       blockedRequestCount: blockedRequests.length,
     };
+    if (!passed) {
+      if (domResult.diffs.length > 0) summary.domDiffs = domResult.diffs.slice(0, 25);
+      if (consoleErrors.length > 0) summary.consoleErrors = consoleErrors;
+      if (pageErrors.length > 0) summary.pageErrors = pageErrors;
+      if (blockedRequests.length > 0) summary.blockedRequests = blockedRequests;
+      summary.reportPath = reportJson;
+    }
+    return summary;
   } catch (err) {
     return { key, passed: false, error: err.message };
   } finally {
@@ -288,29 +416,47 @@ async function runComparisonJob({
   }
 }
 
+async function getWorkerContext(browser, workerState, role, { liveMode, userStorageState, adminStorageState }) {
+  const key = liveMode ? role || 'none' : '__default__';
+  if (workerState.contexts.has(key)) return workerState.contexts.get(key);
+  let storageState;
+  if (liveMode) {
+    if (key === 'user') storageState = userStorageState;
+    else if (key === 'admin') storageState = adminStorageState;
+  }
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 1,
+    reducedMotion: 'reduce',
+    timezoneId: 'America/Denver',
+    locale: 'en-US',
+    ...(storageState ? { storageState } : {}),
+  });
+  workerState.contexts.set(key, context);
+  return context;
+}
+
 async function main() {
   let args;
+  let selection;
   try {
     args = parseCliArgs(process.argv.slice(2));
+    selection = validateCliAndSelectJobs(args);
   } catch (err) {
     console.error(err.message);
-    process.exitCode = 2;
-    return;
-  }
-  if (!args.dist && !args.url) {
     console.error(
-      'Usage: node scripts/compare_visual_parity.mjs (--dist <dir> | --url <baseUrl>) [--smoke] [--route <slug|path>] [--state <state>] [--viewport <WxH>] [--out <diffDir>] [--storage-state <path>]',
+      'Usage: node scripts/compare_visual_parity.mjs (--dist <dir> | --url <baseUrl>) [--smoke] [--route <slug|path>] [--state <state>] [--viewport <WxH>] [--out <diffDir>] [--storage-state <path>] [--storage-state-user <path>] [--storage-state-admin <path>] [--allow-origin <origin>]',
     );
     process.exitCode = 2;
     return;
   }
 
+  const { jobs, liveMode, userStorageState, adminStorageState, allowedLiveOrigins } = selection;
+
   if (args.dist) {
     await verifyDistBuildConfig(path.resolve(args.dist));
   }
 
-  const liveMode = Boolean(args.url);
-  const storageState = args['storage-state'] ? path.resolve(args['storage-state']) : undefined;
   const diffManifest = JSON.parse(await fs.readFile(DIFF_MANIFEST_PATH, 'utf8'));
   const tolerancePx = diffManifest.tolerancePx ?? 0.5;
   const executablePath = await resolveChromiumExecutable();
@@ -326,7 +472,6 @@ async function main() {
     args: ['--font-render-hinting=none', '--disable-lcd-text'],
   });
   const odiffServer = new ODiffServer();
-  const jobs = selectJobs(args);
   const results = new Array(jobs.length);
   const concurrency = Math.max(1, Math.min(4, Number(process.env.VISUAL_CONCURRENCY) || 4));
   let failures = 0;
@@ -335,12 +480,18 @@ async function main() {
     await runPool(
       jobs,
       concurrency,
-      async ({ route, state, viewport }, index, context) => {
+      async ({ route, state, viewport }, index, workerState) => {
+        const context = await getWorkerContext(browser, workerState, route.auth, {
+          liveMode,
+          userStorageState,
+          adminStorageState,
+        });
         const result = await runComparisonJob({
           context,
           baseUrl,
           liveMode,
-          clearCookies: !storageState && !liveMode,
+          clearCookies: liveMode ? route.auth === 'none' : true,
+          allowedLiveOrigins,
           route,
           state,
           viewport,
@@ -354,16 +505,10 @@ async function main() {
         results[index] = result;
       },
       {
-        createWorkerState: () =>
-          browser.newContext({
-            viewport: { width: 1440, height: 900 },
-            deviceScaleFactor: 1,
-            reducedMotion: 'reduce',
-            timezoneId: 'America/Denver',
-            locale: 'en-US',
-            ...(storageState ? { storageState } : {}),
-          }),
-        destroyWorkerState: (context) => context.close().catch(() => {}),
+        createWorkerState: () => ({ contexts: new Map() }),
+        destroyWorkerState: async (workerState) => {
+          await Promise.all([...workerState.contexts.values()].map((ctx) => ctx.close().catch(() => {})));
+        },
       },
     );
   } finally {

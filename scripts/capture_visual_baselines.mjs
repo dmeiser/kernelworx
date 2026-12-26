@@ -91,15 +91,15 @@ async function captureJob({ context, baseUrl, route, state, viewport, pngDir, do
   let page = null;
   let hasAxe = false;
 
+  let consoleErrors = [];
+  let pageErrors = [];
+  let blockedRequests = [];
+
   try {
     const prepared = await preparePage(context, { baseUrl, route, state, viewport });
     cleanupMocks = prepared.cleanupMocks;
     page = prepared.page;
-    const { consoleErrors, pageErrors, blockedRequests } = prepared;
-
-    if (consoleErrors.length > 0 || pageErrors.length > 0 || blockedRequests.length > 0) {
-      errors.push({ key, consoleErrors, pageErrors, blockedRequests });
-    }
+    ({ consoleErrors, pageErrors, blockedRequests } = prepared);
 
     await page.screenshot({
       path: path.join(pngDir, `${key}.png`),
@@ -131,9 +131,18 @@ async function captureJob({ context, baseUrl, route, state, viewport, pngDir, do
       recordAxeSummary(axeSummary, slimReport.violations);
       hasAxe = true;
     }
-    return { ok: true, hasAxe };
+
+    const hasRuntimeErrors = consoleErrors.length > 0 || pageErrors.length > 0 || blockedRequests.length > 0;
+    if (hasRuntimeErrors) {
+      errors.push({ key, consoleErrors, pageErrors, blockedRequests });
+    }
+    return { ok: !hasRuntimeErrors, hasAxe };
   } catch (err) {
-    errors.push({ key, fatal: err.message });
+    const entry = { key, fatal: err.message };
+    if (consoleErrors.length > 0) entry.consoleErrors = consoleErrors;
+    if (pageErrors.length > 0) entry.pageErrors = pageErrors;
+    if (blockedRequests.length > 0) entry.blockedRequests = blockedRequests;
+    errors.push(entry);
     return { ok: false, hasAxe };
   } finally {
     await cleanupMocks().catch(() => {});

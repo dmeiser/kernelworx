@@ -89,8 +89,9 @@ export function resolveSemanticRole({ tag, explicitRole, inputType, hasHref, isC
   if (tag === 'a' && hasHref) return 'link';
   if (/^h[1-6]$/.test(tag)) return 'heading';
   if (tag === 'input') {
-    if (inputType === 'checkbox') return 'checkbox';
-    if (inputType === 'radio') return 'radio';
+    const normalizedType = String(inputType || '').toLowerCase();
+    if (normalizedType === 'checkbox') return 'checkbox';
+    if (normalizedType === 'radio') return 'radio';
     return 'textbox';
   }
   if (isCard) return 'card';
@@ -113,19 +114,28 @@ function isContainerEntry(entry) {
   return CONTAINER_ROLES.has(entry.role) || CONTAINER_TAGS.has(entry.tag);
 }
 
+function buildSelectorHint({ tag, testId, id }) {
+  if (testId) return `[data-testid="${testId}"]`;
+  // Exclude both React 18 (:r0:) and React 19 (_r_0_) auto-generated useId() attributes.
+  if (id && !/^(:r|_r)/.test(id)) return `${tag}#${id}`;
+  return tag;
+}
+
+function buildElementLabel(raw, isContainer) {
+  const ariaLabel = sanitizeOracleText(raw.ariaLabel);
+  if (isContainer) return ariaLabel;
+  if (raw.tag === 'select') {
+    return sanitizeOracleText(raw.selectedOptionText) || ariaLabel;
+  }
+  return sanitizeOracleText(raw.ariaLabel || raw.placeholder || raw.textContent || '');
+}
+
 export async function extractDomOracle(page) {
-  return page.evaluate(
+  const snapshot = await page.evaluate(
     ({ selectors, styleProps, containerRoles, containerTags }) => {
       const containerRoleSet = new Set(containerRoles);
       const containerTagSet = new Set(containerTags);
       const round2 = (n) => Math.round(n * 100) / 100;
-      const sanitize = (raw) =>
-        String(raw || '')
-          .replace(/[\u200B-\u200D\uFEFF]/g, '')
-          .replace(/https?:\/\/(?:127\.0\.0\.1|localhost):\d+(?=\/|$)/g, 'http://127.0.0.1:0')
-          .replace(/\s+/g, ' ')
-          .trim()
-          .slice(0, 64);
       const isVisible = (el) => {
         const style = window.getComputedStyle(el);
         if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
@@ -134,56 +144,9 @@ export async function extractDomOracle(page) {
         const rect = el.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0;
       };
-      const tagRoleMap = {
-        header: 'banner',
-        nav: 'navigation',
-        main: 'main',
-        footer: 'contentinfo',
-        button: 'button',
-        select: 'combobox',
-        textarea: 'textbox',
-        th: 'columnheader',
-        td: 'cell',
-        dialog: 'dialog',
-      };
-      const semanticRole = (el) => {
-        const explicit = el.getAttribute('role');
-        if (explicit) return explicit;
-        const tag = el.tagName.toLowerCase();
-        if (tagRoleMap[tag]) return tagRoleMap[tag];
-        if (tag === 'a' && el.hasAttribute('href')) return 'link';
-        if (/^h[1-6]$/.test(tag)) return 'heading';
-        if (tag === 'input') {
-          const inputType = (el.getAttribute('type') || '').toLowerCase();
-          if (inputType === 'checkbox') return 'checkbox';
-          if (inputType === 'radio') return 'radio';
-          return 'textbox';
-        }
-        if (el.classList.contains('MuiCard-root') || el.classList.contains('kw-card')) return 'card';
-        return tag;
-      };
-      const elementLabel = (el, tag, isContainer) => {
-        const ariaLabel = sanitize(el.getAttribute('aria-label'));
-        if (isContainer) return ariaLabel;
-        if (tag === 'select') {
-          const selected = el.selectedOptions && el.selectedOptions[0];
-          return sanitize(selected ? selected.textContent : '') || ariaLabel;
-        }
-        return sanitize(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.textContent || '');
-      };
-      const cssSelectorHint = (el) => {
-        const tag = el.tagName.toLowerCase();
-        const testId = el.getAttribute('data-testid');
-        if (testId) return `[data-testid="${testId}"]`;
-        const id = el.getAttribute('id');
-        // Exclude both React 18 (:r0:) and React 19 (_r_0_) auto-generated useId() attributes.
-        if (id && !/^(:r|_r)/.test(id)) return `${tag}#${id}`;
-        return tag;
-      };
 
       const seen = new Set();
-      const keyCounts = new Map();
-      const elements = {};
+      const rawElements = [];
       const nodes = Array.from(document.querySelectorAll(selectors));
 
       for (const el of nodes) {
@@ -198,25 +161,24 @@ export async function extractDomOracle(page) {
         }
 
         const tag = el.tagName.toLowerCase();
-        const role = semanticRole(el);
-        const isContainer = containerRoleSet.has(role) || containerTagSet.has(tag);
-        const testId = el.getAttribute('data-testid') || '';
-        const text = elementLabel(el, tag, isContainer);
-        const baseKey = testId
-          ? `testid:${testId}`
-          : isContainer
-            ? `${role}|${text || 'container'}`
-            : `${role}|${text || '-'}`;
-        const index = keyCounts.get(baseKey) ?? 0;
-        keyCounts.set(baseKey, index + 1);
-        const key = `${baseKey}#${index}`;
+        const explicitRole = el.getAttribute('role') || '';
+        const isCard = el.classList.contains('MuiCard-root') || el.classList.contains('kw-card');
+        const skipTextContent =
+          tag === 'dialog' || isCard || containerTagSet.has(tag) || containerRoleSet.has(explicitRole);
+        const selectedOption = tag === 'select' && el.selectedOptions ? el.selectedOptions[0] : null;
 
-        elements[key] = {
+        rawElements.push({
           tag,
-          role,
-          testId: testId || null,
-          text,
-          selectorHint: cssSelectorHint(el),
+          explicitRole,
+          inputType: tag === 'input' ? el.getAttribute('type') || '' : '',
+          hasHref: tag === 'a' && el.hasAttribute('href'),
+          isCard,
+          testId: el.getAttribute('data-testid') || '',
+          id: el.getAttribute('id') || '',
+          ariaLabel: el.getAttribute('aria-label') || '',
+          placeholder: el.getAttribute('placeholder') || '',
+          selectedOptionText: selectedOption ? selectedOption.textContent || '' : '',
+          textContent: skipTextContent ? '' : el.textContent || '',
           rect: {
             x: round2(rect.x),
             y: round2(rect.y),
@@ -224,7 +186,7 @@ export async function extractDomOracle(page) {
             height: round2(rect.height),
           },
           styles,
-        };
+        });
       }
 
       return {
@@ -233,8 +195,7 @@ export async function extractDomOracle(page) {
           width: window.innerWidth,
           height: window.innerHeight,
         },
-        elementCount: Object.keys(elements).length,
-        elements,
+        rawElements,
       };
     },
     {
@@ -244,6 +205,44 @@ export async function extractDomOracle(page) {
       containerTags: Array.from(CONTAINER_TAGS),
     },
   );
+
+  const keyCounts = new Map();
+  const elements = {};
+  for (const raw of snapshot.rawElements) {
+    const role = resolveSemanticRole({
+      tag: raw.tag,
+      explicitRole: raw.explicitRole,
+      inputType: raw.inputType,
+      hasHref: raw.hasHref,
+      isCard: raw.isCard,
+    });
+    const isContainer = isContainerEntry({ role, tag: raw.tag });
+    const text = buildElementLabel(raw, isContainer);
+    const baseKey = buildOracleBaseKey({
+      testId: raw.testId,
+      role,
+      label: text,
+      isContainer,
+    });
+    const index = keyCounts.get(baseKey) ?? 0;
+    keyCounts.set(baseKey, index + 1);
+    elements[`${baseKey}#${index}`] = {
+      tag: raw.tag,
+      role,
+      testId: raw.testId || null,
+      text,
+      selectorHint: buildSelectorHint(raw),
+      rect: raw.rect,
+      styles: raw.styles,
+    };
+  }
+
+  return {
+    urlPath: snapshot.urlPath,
+    viewport: snapshot.viewport,
+    elementCount: Object.keys(elements).length,
+    elements,
+  };
 }
 
 function matchesIgnoreSelector(entry, sel) {
@@ -256,6 +255,14 @@ function matchesIgnoreSelector(entry, sel) {
   if (trimmed.startsWith('text:')) {
     return Boolean(entry.text && !isContainerEntry(entry) && entry.text.includes(trimmed.slice(5)));
   }
+  if (trimmed.startsWith('role=')) {
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx > 5) {
+      const targetRole = trimmed.slice(5, colonIdx);
+      const targetText = trimmed.slice(colonIdx + 1);
+      return entry.role === targetRole && entry.text === targetText;
+    }
+  }
   if (trimmed.startsWith('role:')) {
     return entry.role === trimmed.slice(5);
   }
@@ -267,11 +274,20 @@ export function isIgnoredEntry(key, entry, ignoreSelectors, ignoreMatchers = [])
   return ignoreSelectors.some((sel) => matchesIgnoreSelector(entry, sel));
 }
 
+function shouldCompareTag(b, c) {
+  if (b.role === 'heading' || c.role === 'heading') return true;
+  if ((b.role === 'textbox' || c.role === 'textbox') && (b.tag === 'textarea' || c.tag === 'textarea')) return true;
+  return false;
+}
+
 function compareSemanticProps(key, b, c, diffs) {
   for (const prop of ['role', 'text']) {
     if (b[prop] !== c[prop]) {
       diffs.push({ key, kind: 'semantic', property: prop, expected: b[prop], actual: c[prop] });
     }
+  }
+  if (shouldCompareTag(b, c) && b.tag !== c.tag) {
+    diffs.push({ key, kind: 'semantic', property: 'tag', expected: b.tag, actual: c.tag });
   }
 }
 
@@ -331,7 +347,10 @@ export function compareDomOracles(
   for (const key of allKeys) {
     const b = baseElements[key];
     const c = candidateElements[key];
-    if (isIgnoredEntry(key, b || c, ignoreSelectors, ignoreMatchers)) {
+    const isIgnored =
+      (b && isIgnoredEntry(key, b, ignoreSelectors, ignoreMatchers)) ||
+      (c && isIgnoredEntry(key, c, ignoreSelectors, ignoreMatchers));
+    if (isIgnored) {
       ignoredKeys.push(key);
       continue;
     }
@@ -379,6 +398,11 @@ async function runCli() {
     fs.readFile(path.resolve(second), 'utf8'),
   ]);
   const tolerancePx = parsed.values.tolerance !== undefined ? Number(parsed.values.tolerance) : 0.5;
+  if (!Number.isFinite(tolerancePx) || tolerancePx < 0) {
+    console.error(`Invalid --tolerance value "${parsed.values.tolerance}": expected a finite non-negative number.`);
+    process.exitCode = 2;
+    return;
+  }
   const ignoreSelectors = parsed.values.ignore ? parsed.values.ignore.split(',') : [];
   const result = compareDomOracles(JSON.parse(baseRaw), JSON.parse(candidateRaw), {
     tolerancePx,

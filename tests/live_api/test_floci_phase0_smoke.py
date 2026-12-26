@@ -138,7 +138,7 @@ def local_server(floci_stack: dict[str, str], tmp_path_factory: pytest.TempPathF
     static_dir = tmp_path_factory.mktemp("floci-static")
     (static_dir / "index.html").write_text(
         '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" '
-        "content=\"default-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self'\">"
+        "content=\"default-src 'self'; connect-src 'self'; img-src 'self' data:\">"
         "</head><body><p>floci-shell</p></body></html>",
         encoding="utf-8",
     )
@@ -298,3 +298,11 @@ def test_local_server_injects_floci_origin_into_index_csp(local_server: int) -> 
             directives[tokens[0]] = tokens[1:]
     for name in ("connect-src", "img-src", "form-action"):
         assert FLOCI_ENDPOINT in directives.get(name, []), (name, directives)
+    assert "'self'" in directives.get("form-action", []), directives
+
+
+def test_local_server_falls_back_to_spa_for_api_prefixed_route(local_server: int) -> None:
+    status, headers, html = _raw_http(local_server, "GET", "/api-status")
+    assert status == 200
+    assert "text/html" in headers.get("content-type", "")
+    assert "floci-shell" in html

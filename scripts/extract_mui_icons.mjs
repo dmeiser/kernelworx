@@ -202,18 +202,20 @@ function buildTsModule(sortedNames, manifest) {
 
 async function main() {
   const files = await collectSourceFiles(frontendSrcDir);
-  const iconNames = new Set(SUPPLEMENTAL_ICONS);
+  const discoveredNames = new Set();
   for (const file of files) {
     const content = await readFile(file, 'utf8');
     for (const name of discoverIconsInSource(content)) {
-      iconNames.add(name);
+      discoveredNames.add(name);
     }
   }
 
-  const sortedNames = [...iconNames].sort(compareCodePoints);
-  if (sortedNames.length === 0) {
+  if (discoveredNames.size === 0) {
     throw new Error(`No @mui/icons-material imports found under ${relative(repoRoot, frontendSrcDir)}`);
   }
+
+  const iconNames = new Set([...discoveredNames, ...SUPPLEMENTAL_ICONS]);
+  const sortedNames = [...iconNames].sort(compareCodePoints);
 
   const requireFromFrontend = createRequire(frontendPackageJson);
   const React = requireFromFrontend('react');

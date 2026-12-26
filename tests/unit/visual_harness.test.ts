@@ -8,7 +8,13 @@ import {
   resolveSemanticRole,
   sanitizeOracleText,
 } from '../../scripts/extract_dom_oracle.mjs';
-import { compareAxeReports, getIgnoreRegions, getIgnoreSelectorsForRoute } from '../../scripts/compare_visual_parity.mjs';
+import {
+  compareAxeReports,
+  getDomMaskSelectorsForRoute,
+  getIgnoreRegions,
+  getIgnoreSelectorsForRoute,
+  validateCliAndSelectJobs,
+} from '../../scripts/compare_visual_parity.mjs';
 import { ROUTE_CATALOG } from '../visual/fixtures.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -57,7 +63,9 @@ describe('extract_dom_oracle semantic helpers', () => {
 
   it('classifies radio, checkbox, select, link, and container roles semantically', () => {
     expect(resolveSemanticRole({ tag: 'input', inputType: 'radio' })).toBe('radio');
+    expect(resolveSemanticRole({ tag: 'input', inputType: 'RADIO' })).toBe('radio');
     expect(resolveSemanticRole({ tag: 'input', inputType: 'checkbox' })).toBe('checkbox');
+    expect(resolveSemanticRole({ tag: 'input', inputType: 'CHECKBOX' })).toBe('checkbox');
     expect(resolveSemanticRole({ tag: 'input', inputType: 'text' })).toBe('textbox');
     expect(resolveSemanticRole({ tag: 'select' })).toBe('combobox');
     expect(resolveSemanticRole({ tag: 'a', hasHref: true })).toBe('link');
@@ -87,6 +95,40 @@ describe('compareDomOracles', () => {
     const result = compareDomOracles(base, candidate);
     expect(result.match).toBe(true);
     expect(result.diffs).toEqual([]);
+  });
+
+  it('flags heading level changes and input-vs-textarea swaps via semantic tag checks', () => {
+    const headingBase = {
+      elements: { 'heading|Title#0': makeEntry({ tag: 'h1', role: 'heading', text: 'Title' }) },
+    };
+    const headingCandidate = {
+      elements: { 'heading|Title#0': makeEntry({ tag: 'h3', role: 'heading', text: 'Title' }) },
+    };
+    expect(compareDomOracles(headingBase, headingCandidate).diffs).toEqual([
+      { key: 'heading|Title#0', kind: 'semantic', property: 'tag', expected: 'h1', actual: 'h3' },
+    ]);
+
+    const fieldBase = {
+      elements: { 'textbox|Notes#0': makeEntry({ tag: 'input', role: 'textbox', text: 'Notes' }) },
+    };
+    const fieldCandidate = {
+      elements: { 'textbox|Notes#0': makeEntry({ tag: 'textarea', role: 'textbox', text: 'Notes' }) },
+    };
+    expect(compareDomOracles(fieldBase, fieldCandidate).diffs).toEqual([
+      { key: 'textbox|Notes#0', kind: 'semantic', property: 'tag', expected: 'input', actual: 'textarea' },
+    ]);
+  });
+
+  it('ignores a key when the ignore selector matches either baseline or candidate', () => {
+    const base = {
+      elements: { 'testid:field#0': makeEntry({ testId: 'field', role: 'heading', text: 'Old Heading' }) },
+    };
+    const candidate = {
+      elements: { 'testid:field#0': makeEntry({ testId: 'field', role: 'heading', text: 'New Heading' }) },
+    };
+    const result = compareDomOracles(base, candidate, { ignoreSelectors: ['role=heading:New Heading'] });
+    expect(result.match).toBe(true);
+    expect(result.ignoredCount).toBe(1);
   });
 
   it('matches container keys cleanly regardless of tag', () => {
@@ -269,10 +311,35 @@ describe('tests/visual/diff_manifest.json', () => {
     const homeSelectors = manifest.intentionalChanges.find(
       (entry: { id: string }) => entry.id === 'retired_shared_campaign_nav',
     ).selectors;
-    for (const sel of homeSelectors) {
-      const matched = Object.entries(homeOracle.elements).some(([key, el]) => isIgnoredEntry(key, el, [sel]));
-      expect(matched, `Expected selector ${sel} to match home baseline`).toBe(true);
-    }
+    expect(
+      Object.entries(homeOracle.elements).some(([key, el]) => isIgnoredEntry(key, el, homeSelectors)),
+      'Expected retired_shared_campaign_nav selectors to match home nav entries',
+    ).toBe(true);
+    expect(
+      Object.entries(homeOracle.elements).some(([key, el]) =>
+        isIgnoredEntry(key, el, ['role=button:Shared Campaigns']),
+      ),
+    ).toBe(true);
+    expect(
+      Object.entries(homeOracle.elements).some(([key, el]) =>
+        isIgnoredEntry(key, el, ['role=button:Campaign Reports']),
+      ),
+    ).toBe(true);
+
+    const userDataOracle = readDomBaseline('admin-user-data');
+    const sharedTab = userDataOracle.elements['tab|Shared Campaigns (1)#0'];
+    expect(sharedTab).toBeDefined();
+    expect(isIgnoredEntry('tab|Shared Campaigns (1)#0', sharedTab, homeSelectors)).toBe(false);
+    const userDataRegions = getIgnoreRegions(manifest, '/admin/user-data/acc-1', userDataOracle, userDataOracle, {
+      width: 1440,
+      height: 900,
+    });
+    expect(
+      userDataRegions.some(
+        (r: { x1: number; y1: number }) =>
+          r.x1 === Math.floor(sharedTab.rect.x) && r.y1 === Math.floor(sharedTab.rect.y),
+      ),
+    ).toBe(false);
 
     const inviteOracle = readDomBaseline('accept-invite');
     const inviteSelectors = manifest.intentionalChanges.find(
@@ -282,6 +349,10 @@ describe('tests/visual/diff_manifest.json', () => {
       const matched = Object.entries(inviteOracle.elements).some(([key, el]) => isIgnoredEntry(key, el, [sel]));
       expect(matched, `Expected selector ${sel} to match accept-invite baseline`).toBe(true);
     }
+    const inviteInput = inviteOracle.elements['textbox|Enter the code from your invite#0'];
+    expect(inviteInput).toBeDefined();
+    expect(isIgnoredEntry('textbox|Enter the code from your invite#0', inviteInput, inviteSelectors)).toBe(false);
+    expect(getDomMaskSelectorsForRoute(manifest, '/accept-invite')).toEqual(['main p', 'main span:has(> strong)']);
 
     const custodyEntry = manifest.intentionalChanges.find(
       (entry: { id: string }) => entry.id === 'order_editor_custody_toggle',
@@ -293,5 +364,44 @@ describe('tests/visual/diff_manifest.json', () => {
         '[data-testid="consume-scout-custody-toggle"]',
       );
     }
+  });
+});
+
+describe('validateCliAndSelectJobs', () => {
+  it('enforces mutual exclusion between --dist and --url', () => {
+    expect(() => validateCliAndSelectJobs({})).toThrow(/exactly one/i);
+    expect(() => validateCliAndSelectJobs({ dist: 'frontend/dist', url: 'http://127.0.0.1:8080' })).toThrow(
+      /exactly one/i,
+    );
+  });
+
+  it('rejects unknown filters and empty selections', () => {
+    expect(() => validateCliAndSelectJobs({ dist: 'frontend/dist', route: 'no-such-route' })).toThrow(/--route/);
+    expect(() => validateCliAndSelectJobs({ dist: 'frontend/dist', state: 'bogus' })).toThrow(/--state/);
+    expect(() => validateCliAndSelectJobs({ dist: 'frontend/dist', viewport: '390x800' })).toThrow(/--viewport/);
+    expect(() => validateCliAndSelectJobs({ dist: 'frontend/dist', route: 'landing', state: 'loading' })).toThrow(
+      /No visual parity jobs/,
+    );
+  });
+
+  it('requires role-scoped storage state for authenticated live routes and allows public-only runs', () => {
+    expect(() => validateCliAndSelectJobs({ url: 'http://127.0.0.1:8080', route: 'home' })).toThrow(
+      /--storage-state-user/,
+    );
+    expect(() =>
+      validateCliAndSelectJobs({
+        url: 'http://127.0.0.1:8080',
+        route: 'admin',
+        'storage-state-user': '/tmp/user.json',
+      }),
+    ).toThrow(/--storage-state-admin/);
+    const pub = validateCliAndSelectJobs({
+      url: 'http://127.0.0.1:8080',
+      route: 'landing',
+      'allow-origin': 'http://localhost:4566/extra',
+    });
+    expect(pub.liveMode).toBe(true);
+    expect(pub.allowedLiveOrigins).toEqual(['http://localhost:4566']);
+    expect(pub.jobs.length).toBe(6);
   });
 });
