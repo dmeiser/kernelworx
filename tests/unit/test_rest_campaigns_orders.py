@@ -1,0 +1,1202 @@
+from __future__ import annotations
+
+import base64
+import json
+import re
+from collections.abc import Iterator
+from decimal import Decimal
+from typing import Any
+
+import boto3
+import botocore.client
+import pytest
+from moto import mock_aws
+
+from src.handlers import rest_campaigns_orders as mod
+from src.utils.dynamodb import reset_dynamodb_resource
+from src.utils.errors import AppError
+from src.utils.http_router import HttpRequest
+
+OWNER_ACCOUNT = "ACCOUNT#user-1"
+OWNER_SUB = "user-1"
+WRITER_ACCOUNT = "ACCOUNT#writer-sub"
+WRITER_SUB = "writer-sub"
+READER_ACCOUNT = "ACCOUNT#reader-sub"
+READER_SUB = "reader-sub"
+STRANGER_SUB = "stranger-sub"
+
+CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
+ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
+CATALOGS_TABLE = "kernelworx-catalogs-ue1-dev"
+PROFILES_TABLE = "kernelworx-profiles-v2-ue1-dev"
+SHARES_TABLE = "kernelworx-shares-ue1-dev"
+UNITS_TABLE = "kernelworx-units-ue1-dev"
+
+
+@pytest.fixture
+def ddb(aws_credentials: None) -> Iterator[Any]:
+    with mock_aws():
+        resource = boto3.resource("dynamodb", region_name="us-east-1")
+        from tests.unit.table_schemas import get_all_table_schemas
+
+        for schema in get_all_table_schemas():
+            if schema["TableName"] == "kernelworx-catalogs-ue1-dev":
+                schema["AttributeDefinitions"] = [
+                    {"AttributeName": "catalogId", "AttributeType": "S"},
+                    {"AttributeName": "ownerAccountId", "AttributeType": "S"},
+                    {"AttributeName": "isPublicStr", "AttributeType": "S"},
+                    {"AttributeName": "createdAt", "AttributeType": "S"},
+                ]
+                for gsi in schema["GlobalSecondaryIndexes"]:
+                    if gsi["IndexName"] == "isPublic-createdAt-index":
+                        gsi["KeySchema"] = [
+                            {"AttributeName": "isPublicStr", "KeyType": "HASH"},
+                            {"AttributeName": "createdAt", "KeyType": "RANGE"},
+                        ]
+            resource.create_table(**schema).wait_until_exists()
+        reset_dynamodb_resource()
+        yield resource
+        reset_dynamodb_resource()
+
+
+def _call(
+    method: str,
+    path: str,
+    body: Any = None,
+    *,
+    sub: str | None = OWNER_SUB,
+    query: dict[str, str] | None = None,
+) -> tuple[int, Any]:
+    claims: dict[str, Any] = {}
+    if sub is not None:
+        claims = {"sub": sub, "token_use": "id", "mfa": True}
+    event = {
+        "httpMethod": method,
+        "path": path,
+        "headers": {"content-type": "application/json", "x-requested-with": "fetch"},
+        "queryStringParameters": query or {},
+        "requestContext": {"authorizer": {"claims": claims}, "requestId": "req-1"},
+        "body": json.dumps(body) if body is not None else "",
+    }
+    resp = mod.lambda_handler(event, None)
+    text = resp.get("body", "")
+    parsed = json.loads(text) if text else None
+    return resp["statusCode"], parsed
+
+
+def _http_req(
+    *,
+    caller: str | None = OWNER_ACCOUNT,
+    sub: str | None = OWNER_SUB,
+    path_params: dict[str, str] | None = None,
+    body: Any = None,
+) -> HttpRequest:
+    return HttpRequest(
+        method="GET",
+        path="/api/v1/campaigns/by-profile/PROFILE%23p1",
+        raw_path="/api/v1/campaigns/by-profile/PROFILE%23p1",
+        path_params=path_params or {"profileId": "PROFILE#p1"},
+        query_params={},
+        headers={},
+        body_raw=json.dumps(body) if body is not None else "",
+        json_body=body,
+        claims={},
+        caller_sub=sub,
+        caller_account_id=caller,
+        is_admin=False,
+        has_mfa=True,
+        is_htmx=False,
+        request_id="req-direct",
+    )
+
+
+def _seed_profile(ddb: Any, owner: str, profile_id: str, **extra: Any) -> None:
+    item = {"ownerAccountId": owner, "profileId": profile_id, "sellerName": "Scout"}
+    item.update(extra)
+    ddb.Table(PROFILES_TABLE).put_item(Item=item)
+
+
+def _seed_share(
+    ddb: Any,
+    profile_id: str,
+    target_account_id: str,
+    owner_account_id: str,
+    permissions: list[str],
+) -> None:
+    ddb.Table(SHARES_TABLE).put_item(
+        Item={
+            "profileId": profile_id,
+            "targetAccountId": target_account_id,
+            "ownerAccountId": owner_account_id,
+            "permissions": permissions,
+        }
+    )
+
+
+def _seed_collaborators(ddb: Any, owner: str, profile_id: str) -> None:
+    _seed_profile(ddb, owner, profile_id)
+    _seed_share(ddb, profile_id, WRITER_ACCOUNT, owner, ["WRITE"])
+    _seed_share(ddb, profile_id, READER_ACCOUNT, owner, ["READ"])
+
+
+def _seed_catalog(
+    ddb: Any,
+    catalog_id: str,
+    *,
+    owner: str = OWNER_ACCOUNT,
+    is_public: bool = True,
+    catalog_type: str = "USER_CREATED",
+    is_deleted: bool = False,
+    products: Any = None,
+) -> None:
+    if products is None:
+        products = [
+            {"productId": "PRODUCT#p1", "productName": "Thin Mints", "priceCents": 500},
+            {"productId": "PRODUCT#p2", "productName": "Samoas", "priceCents": 650},
+        ]
+    ddb.Table(CATALOGS_TABLE).put_item(
+        Item={
+            "catalogId": catalog_id,
+            "catalogName": "Catalog",
+            "catalogType": catalog_type,
+            "ownerAccountId": owner,
+            "isPublic": is_public,
+            "isPublicStr": "true" if is_public else "false",
+            "products": products,
+            "isDeleted": is_deleted,
+            "createdAt": "2026-01-01T00:00:00.000000Z",
+            "updatedAt": "2026-01-01T00:00:00.000000Z",
+        }
+    )
+
+
+def _seed_campaign(
+    ddb: Any,
+    profile_id: str,
+    campaign_id: str,
+    *,
+    catalog_id: str | None = "CATALOG#cat-1",
+    is_active: Any = True,
+    created_at: str = "2026-02-01T00:00:00.000000Z",
+    **extra: Any,
+) -> None:
+    item: dict[str, Any] = {
+        "profileId": profile_id,
+        "campaignId": campaign_id,
+        "campaignName": "Cookies",
+        "campaignYear": 2026,
+        "isActive": is_active,
+        "totalOrders": 0,
+        "totalRevenueCents": 0,
+        "createdAt": created_at,
+        "updatedAt": created_at,
+    }
+    if catalog_id is not None:
+        item["catalogId"] = catalog_id
+    item.update(extra)
+    ddb.Table(CAMPAIGNS_TABLE).put_item(Item=item)
+
+
+def _get_profile(ddb: Any, owner: str, profile_id: str) -> dict[str, Any]:
+    return ddb.Table(PROFILES_TABLE).get_item(Key={"ownerAccountId": owner, "profileId": profile_id}).get("Item", {})
+
+
+def _get_campaign_row(ddb: Any, profile_id: str, campaign_id: str) -> dict[str, Any]:
+    return ddb.Table(CAMPAIGNS_TABLE).get_item(Key={"profileId": profile_id, "campaignId": campaign_id}).get("Item", {})
+
+
+def test_route_registration_order_static_first() -> None:
+    patterns = [spec.pattern for spec in mod.router.list_routes()]
+
+    def idx(method: str, pattern: str) -> int:
+        for i, spec in enumerate(mod.router.list_routes()):
+            if spec.method == method and spec.pattern == pattern:
+                return i
+        raise AssertionError(pattern)
+
+    assert idx("GET", "/api/v1/campaigns/orders/{orderId}") < idx("GET", "/api/v1/campaigns/{campaignId}/orders")
+    assert idx("PATCH", "/api/v1/campaigns/orders/{orderId}") < idx("GET", "/api/v1/campaigns/{campaignId}/orders")
+    assert "/api/v1/campaigns/by-profile/{profileId}" in patterns
+
+
+def test_list_campaigns_by_profile_authz_and_pagination(ddb: Any) -> None:
+    _seed_collaborators(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    for i in range(3):
+        _seed_campaign(
+            ddb,
+            "PROFILE#p1",
+            f"CAMPAIGN#c{i}",
+            created_at=f"2026-02-0{i + 1}T00:00:00.000000Z",
+        )
+    ddb.Table(CAMPAIGNS_TABLE).put_item(
+        Item={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#legacy", "createdAt": "2025-01-01T00:00:00Z"}
+    )
+
+    for sub in (OWNER_SUB, WRITER_SUB, READER_SUB):
+        status, data = _call("GET", "/api/v1/campaigns/by-profile/PROFILE#p1", sub=sub)
+        assert status == 200
+        assert len(data["campaigns"]) == 4
+        assert data["nextToken"] is None
+        legacy = next(c for c in data["campaigns"] if c["campaignId"] == "CAMPAIGN#legacy")
+        assert legacy["totalOrders"] == 0 and legacy["totalRevenueCents"] == 0
+
+    status_p1, page1 = _call("GET", "/api/v1/campaigns/by-profile/PROFILE#p1", query={"limit": "2"})
+    assert status_p1 == 200 and len(page1["campaigns"]) == 2 and page1["nextToken"]
+
+    status_p2, page2 = _call(
+        "GET",
+        "/api/v1/campaigns/by-profile/PROFILE#p1",
+        query={"limit": "2", "nextToken": page1["nextToken"]},
+    )
+    assert status_p2 == 200 and len(page2["campaigns"]) == 2 and page2["nextToken"] is None
+    ids = {c["campaignId"] for c in page1["campaigns"]} | {c["campaignId"] for c in page2["campaigns"]}
+    assert len(ids) == 4
+
+    bare_pid = _call("GET", "/api/v1/campaigns/by-profile/p1")
+    assert bare_pid[0] == 200
+
+    for bad_query in ({"limit": "0"}, {"limit": "101"}, {"limit": "abc"}, {"nextToken": "@@not-b64@@"}):
+        assert _call("GET", "/api/v1/campaigns/by-profile/PROFILE#p1", query=bad_query)[0] == 400
+    non_dict_tok = base64.urlsafe_b64encode(b"[1,2]").decode()
+    assert _call("GET", "/api/v1/campaigns/by-profile/PROFILE#p1", query={"nextToken": non_dict_tok})[0] == 400
+    bad_utf8_tok = base64.urlsafe_b64encode(b"\xff").decode()
+    assert _call("GET", "/api/v1/campaigns/by-profile/PROFILE#p1", query={"nextToken": bad_utf8_tok})[0] == 400
+
+    assert _call("GET", "/api/v1/campaigns/by-profile/PROFILE#p1", sub=STRANGER_SUB)[0] == 404
+    assert _call("GET", "/api/v1/campaigns/by-profile/PROFILE#missing")[0] == 404
+
+    direct = mod.list_campaigns_by_profile(_http_req(caller=None, sub=OWNER_SUB))
+    assert direct.status_code == 200
+    with pytest.raises(AppError) as exc_info:
+        mod.list_campaigns_by_profile(_http_req(caller=None, sub=None))
+    assert exc_info.value.error_code == "UNAUTHORIZED"
+    assert mod._encode_token({}) is None
+
+
+def test_create_campaign_success_and_profile_pointer(ddb: Any) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_share(ddb, "PROFILE#p1", WRITER_ACCOUNT, OWNER_ACCOUNT, ["WRITE"])
+    _seed_catalog(ddb, "CATALOG#pub", is_public=True)
+    _seed_catalog(ddb, "CATALOG#adm", is_public=False, catalog_type="ADMIN_MANAGED")
+    _seed_catalog(ddb, "CATALOG#own-priv", owner=OWNER_ACCOUNT, is_public=False)
+
+    base_body = {
+        "profileId": "PROFILE#p1",
+        "campaignName": "Spring Sale",
+        "campaignYear": 2026,
+        "startDate": "2026-03-01",
+        "endDate": "2026-04-01",
+        "unitType": "Troop",
+        "unitNumber": 42,
+        "city": "Denver",
+        "state": "CO",
+    }
+    for cat_id in ("CATALOG#pub", "CATALOG#adm", "CATALOG#own-priv"):
+        payload = {**base_body, "catalogId": cat_id}
+        status, data = _call("POST", "/api/v1/campaigns", payload)
+        assert status == 201, data
+        assert data["catalogId"] == cat_id
+        assert data["campaignId"].startswith("CAMPAIGN#")
+        assert data["isActive"] is True and data["totalOrders"] == 0 and data["totalRevenueCents"] == 0
+        assert data["unitId"] is None and data["unitCampaignId"] is None
+        profile = _get_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+        assert profile["latestCampaignId"] == data["campaignId"]
+
+    shared_status, shared_data = _call(
+        "POST",
+        "/api/v1/campaigns",
+        {**base_body, "profileId": "p1", "catalogId": "CATALOG#pub"},
+        sub=WRITER_SUB,
+    )
+    assert shared_status == 201
+    assert _get_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")["latestCampaignId"] == shared_data["campaignId"]
+
+    minimal = _call(
+        "POST",
+        "/api/v1/campaigns",
+        {"profileId": "PROFILE#p1", "campaignName": "Min", "campaignYear": "2027", "catalogId": "CATALOG#pub"},
+    )
+    assert minimal[0] == 201
+    assert minimal[1]["startDate"] is None and minimal[1]["unitType"] is None
+
+    for bad in (
+        {**base_body, "profileId": "PROFILE#p1", "catalogId": "CATALOG#missing"},
+        {"profileId": "PROFILE#p1", "campaignYear": 2026, "catalogId": "CATALOG#pub"},
+        {"profileId": "PROFILE#p1", "campaignName": " ", "campaignYear": 2026, "catalogId": "CATALOG#pub"},
+        {"profileId": "PROFILE#p1", "campaignName": "X", "campaignYear": True, "catalogId": "CATALOG#pub"},
+        {"profileId": "PROFILE#p1", "campaignName": "X", "campaignYear": 2026.5, "catalogId": "CATALOG#pub"},
+        {"profileId": "PROFILE#p1", "campaignName": "X", "campaignYear": "abc", "catalogId": "CATALOG#pub"},
+        {"profileId": "PROFILE#p1", "campaignName": "X", "campaignYear": None, "catalogId": "CATALOG#pub"},
+        {**base_body, "catalogId": "CATALOG#pub", "startDate": 123},
+    ):
+        assert _call("POST", "/api/v1/campaigns", bad)[0] == 400, bad
+
+    _seed_catalog(ddb, "CATALOG#priv-other", owner="ACCOUNT#other", is_public=False)
+    _seed_catalog(ddb, "CATALOG#del-cat", is_deleted=True)
+    assert _call("POST", "/api/v1/campaigns", {**base_body, "catalogId": "CATALOG#priv-other"})[0] == 400
+    assert _call("POST", "/api/v1/campaigns", {**base_body, "catalogId": "CATALOG#del-cat"})[0] == 400
+
+    _seed_profile(ddb, "ACCOUNT#other-owner", "PROFILE#other-p")
+    assert (
+        _call("POST", "/api/v1/campaigns", {**base_body, "profileId": "PROFILE#other-p", "catalogId": "CATALOG#pub"})[0]
+        == 404
+    )
+    assert (
+        _call("POST", "/api/v1/campaigns", {**base_body, "profileId": "PROFILE#missing", "catalogId": "CATALOG#pub"})[0]
+        == 404
+    )
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#read-only")
+    _seed_share(ddb, "PROFILE#read-only", READER_ACCOUNT, OWNER_ACCOUNT, ["READ"])
+    assert (
+        _call(
+            "POST",
+            "/api/v1/campaigns",
+            {**base_body, "profileId": "PROFILE#read-only", "catalogId": "CATALOG#pub"},
+            sub=READER_SUB,
+        )[0]
+        == 403
+    )
+    assert _call("POST", "/api/v1/campaigns", [1])[0] == 400
+
+
+def test_get_and_patch_campaign_and_latest_pointer_refresh(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_collaborators(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_catalog(ddb, "CATALOG#cat-2")
+    _seed_campaign(
+        ddb, "PROFILE#p1", "CAMPAIGN#c1", created_at="2026-01-01T00:00:00Z", totalOrders="bad", totalRevenueCents=None
+    )
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c2", created_at="2026-03-01T00:00:00Z", isActive=False)
+    ddb.Table(PROFILES_TABLE).update_item(
+        Key={"ownerAccountId": OWNER_ACCOUNT, "profileId": "PROFILE#p1"},
+        UpdateExpression="SET latestCampaignId = :c",
+        ExpressionAttributeValues={":c": "CAMPAIGN#c1"},
+    )
+
+    for sub in (OWNER_SUB, WRITER_SUB, READER_SUB):
+        code, data = _call("GET", "/api/v1/campaigns/CAMPAIGN#c1", sub=sub)
+        assert code == 200 and data["totalOrders"] == 0 and data["totalRevenueCents"] == 0
+    assert _call("GET", "/api/v1/campaigns/CAMPAIGN#c1", sub=STRANGER_SUB)[0] == 404
+    assert _call("GET", "/api/v1/campaigns/CAMPAIGN#nope")[0] == 404
+
+    monkeypatch.setattr(mod.tables.campaigns, "get_item", lambda **kw: {})
+    assert _call("GET", "/api/v1/campaigns/CAMPAIGN#c1")[0] == 404
+    monkeypatch.undo()
+
+    patched, data = _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c2", {"isActive": True})
+    assert patched == 200 and data["isActive"] is True
+    assert _get_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")["latestCampaignId"] == "CAMPAIGN#c2"
+
+    code2, data2 = _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c2", {"isActive": True})
+    assert code2 == 200 and data2["isActive"] is True
+
+    _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c2", {"isActive": False})
+    assert _get_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")["latestCampaignId"] == "CAMPAIGN#c1"
+
+    _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"isActive": False})
+    profile_now = _get_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    assert "latestCampaignId" not in profile_now
+
+    full_patch = {
+        "campaignName": "Renamed",
+        "campaignYear": 2027,
+        "catalogId": "cat-2",
+        "startDate": "2027-01-01",
+        "endDate": "2027-05-01",
+        "unitType": "Pack",
+        "unitNumber": 99,
+        "city": "Boulder",
+        "state": None,
+    }
+    code_full, data_full = _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", full_patch)
+    assert code_full == 200
+    assert data_full["campaignName"] == "Renamed" and data_full["campaignYear"] == 2027
+    assert data_full["catalogId"] == "CATALOG#cat-2" and data_full["unitType"] == "Pack"
+    assert data_full.get("state") is None
+
+    for field in ("campaignName", "campaignYear", "isActive", "catalogId"):
+        assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {field: None})[0] == 400
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"isActive": "no"})[0] == 400
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"campaignName": ""})[0] == 400
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"catalogId": "CATALOG#missing"})[0] == 400
+    same_cat = _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"catalogId": "cat-2"})
+    assert same_cat[0] == 200 and same_cat[1]["catalogId"] == "CATALOG#cat-2"
+
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"campaignName": "W"}, sub=WRITER_SUB)[0] == 200
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"campaignName": "R"}, sub=READER_SUB)[0] == 403
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"campaignName": "S"}, sub=STRANGER_SUB)[0] == 404
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#missing", {"campaignName": "S"})[0] == 404
+
+
+def test_delete_campaign_guards_and_cleanup(ddb: Any) -> None:
+    _seed_collaborators(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#joined", created_at="2026-06-01T00:00:00Z")
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#joined", "sk": "GUARD", "activeUnitCampaignId": "uc-1"}
+    )
+    code_join, body_join = _call("DELETE", "/api/v1/campaigns/CAMPAIGN#joined")
+    assert code_join == 409 and body_join["errorCode"] == "CONFLICT"
+    assert _get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#joined")
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#uc-order")
+    _seed_order_row(ddb, "CAMPAIGN#uc-order", "ORDER#uc1", unit_campaign_id="uc-1")
+    assert _call("DELETE", "/api/v1/campaigns/CAMPAIGN#uc-order")[0] == 409
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#fulfilled")
+    _seed_order_row(
+        ddb,
+        "CAMPAIGN#fulfilled",
+        "ORDER#f1",
+        line_items=[{"productId": "PRODUCT#p1", "quantity": 2, "fulfilledQuantity": 1}],
+    )
+    assert _call("DELETE", "/api/v1/campaigns/CAMPAIGN#fulfilled")[0] == 409
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#newer-ok", created_at="2026-05-01T00:00:00Z")
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#newer-ok", "sk": "GUARD", "activeUnitCampaignId": None}
+    )
+    _seed_order_row(
+        ddb,
+        "CAMPAIGN#newer-ok",
+        "ORDER#ok1",
+        line_items=[{"productId": "PRODUCT#p1", "quantity": 2, "fulfilledQuantity": 0}, "weird-line"],
+    )
+    _seed_order_row(ddb, "CAMPAIGN#newer-ok", "ORDER#ok2", line_items=None)
+    ddb.Table(PROFILES_TABLE).update_item(
+        Key={"ownerAccountId": OWNER_ACCOUNT, "profileId": "PROFILE#p1"},
+        UpdateExpression="SET latestCampaignId = :c",
+        ExpressionAttributeValues={":c": "CAMPAIGN#newer-ok"},
+    )
+
+    code_del, body_del = _call("DELETE", "/api/v1/campaigns/CAMPAIGN#newer-ok")
+    assert code_del == 200 and body_del == {"deleted": True}
+    assert not _get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#newer-ok")
+    remaining_orders = ddb.Table(ORDERS_TABLE).query(
+        KeyConditionExpression="campaignId = :c",
+        ExpressionAttributeValues={":c": "CAMPAIGN#newer-ok"},
+    )["Items"]
+    assert remaining_orders == []
+    assert _get_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")["latestCampaignId"] != "CAMPAIGN#newer-ok"
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#last-active", created_at="2020-01-01T00:00:00Z")
+    for cid in ("CAMPAIGN#joined", "CAMPAIGN#uc-order", "CAMPAIGN#fulfilled"):
+        _call("PATCH", f"/api/v1/campaigns/{cid}", {"isActive": False})
+    assert _get_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")["latestCampaignId"] == "CAMPAIGN#last-active"
+    _call("DELETE", "/api/v1/campaigns/CAMPAIGN#last-active")
+    assert "latestCampaignId" not in _get_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+
+    assert _call("DELETE", "/api/v1/campaigns/CAMPAIGN#fulfilled", sub=READER_SUB)[0] == 403
+    assert _call("DELETE", "/api/v1/campaigns/CAMPAIGN#fulfilled", sub=STRANGER_SUB)[0] == 404
+    assert _call("DELETE", "/api/v1/campaigns/CAMPAIGN#none")[0] == 404
+
+
+def _seed_order_row(
+    ddb: Any,
+    campaign_id: str,
+    order_id: str,
+    *,
+    profile_id: str = "PROFILE#p1",
+    line_items: Any = None,
+    unit_campaign_id: Any = None,
+    total_cents: int | None = 1000,
+    **extra: Any,
+) -> dict[str, Any]:
+    if line_items is None:
+        line_items = [{"productId": "PRODUCT#p1", "quantity": 2, "fulfilledQuantity": 0, "lineItemId": "LI#1"}]
+    item: dict[str, Any] = {
+        "campaignId": campaign_id,
+        "orderId": order_id,
+        "profileId": profile_id,
+        "customerName": "Buyer",
+        "orderDate": "2026-04-01",
+        "paymentMethod": "Cash",
+        "lineItems": line_items,
+        "createdAt": "2026-04-01T00:00:00Z",
+        "updatedAt": "2026-04-01T00:00:00Z",
+    }
+    if total_cents is not None:
+        item["totalAmountCents"] = total_cents
+    if unit_campaign_id is not None:
+        item["unitCampaignId"] = unit_campaign_id
+    item.update(extra)
+    ddb.Table(ORDERS_TABLE).put_item(Item=item)
+    return item
+
+
+def test_public_settings_get_owner_gate_and_shape(ddb: Any) -> None:
+    _seed_collaborators(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(
+        ddb,
+        "PROFILE#p1",
+        "CAMPAIGN#ps1",
+        publicOrders={
+            "enabled": True,
+            "token": "tok-abc",
+            "allowedPaymentMethods": ["Cash"],
+            "acknowledgedAt": "2026-01-01T00:00:00Z",
+            "ackVersion": 1,
+        },
+        publicOrderCount=7,
+    )
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#ps2", is_active=False)
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#ps3", publicOrders="not-a-map")
+
+    code, data = _call("GET", "/api/v1/campaigns/CAMPAIGN#ps1/public-settings")
+    assert code == 200
+    assert data == {
+        "enabled": True,
+        "campaignId": "CAMPAIGN#ps1",
+        "campaignName": "Cookies",
+        "campaignState": "OK",
+        "allowedPaymentMethods": ["Cash"],
+        "shareToken": "tok-abc",
+        "publicOrderCount": 7,
+        "acknowledgedAt": "2026-01-01T00:00:00Z",
+        "ackVersion": 1,
+    }
+
+    _, data2 = _call("GET", "/api/v1/campaigns/CAMPAIGN#ps2/public-settings")
+    assert data2["enabled"] is False and data2["campaignState"] == "INACTIVE"
+    assert data2["allowedPaymentMethods"] == [] and data2["shareToken"] is None and data2["ackVersion"] is None
+
+    _, data3 = _call("GET", "/api/v1/campaigns/CAMPAIGN#ps3/public-settings")
+    assert data3["allowedPaymentMethods"] == []
+
+    ddb.Table(CAMPAIGNS_TABLE).update_item(
+        Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#ps3"},
+        UpdateExpression="SET publicOrders = :po, ackCheck = :a",
+        ExpressionAttributeValues={":po": {"enabled": False, "ackVersion": True, "token": ""}, ":a": True},
+    )
+    _, data4 = _call("GET", "/api/v1/campaigns/CAMPAIGN#ps3/public-settings")
+    assert data4["ackVersion"] is None and data4["shareToken"] is None
+
+    for sub in (WRITER_SUB, READER_SUB):
+        assert _call("GET", "/api/v1/campaigns/CAMPAIGN#ps1/public-settings", sub=sub)[0] == 403
+    assert _call("GET", "/api/v1/campaigns/CAMPAIGN#ps1/public-settings", sub=STRANGER_SUB)[0] == 404
+    assert _call("GET", "/api/v1/campaigns/CAMPAIGN#none/public-settings")[0] == 404
+
+
+def test_public_settings_put_enable_disable_ack_and_rotate(ddb: Any) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_catalog(ddb, "CATALOG#cat-del", is_deleted=True)
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#s1")
+
+    empty = _call("GET", "/api/v1/campaigns/CAMPAIGN#s1/public-settings")[1]
+    assert empty["enabled"] is False and empty["allowedPaymentMethods"] == []
+
+    url = "/api/v1/campaigns/CAMPAIGN#s1/public-settings"
+    assert _call("PUT", url, {"enabled": True, "acknowledgementsAccepted": True})[0] == 400
+    assert _call("PUT", url, {"enabled": True, "allowedPaymentMethods": [], "acknowledgementsAccepted": True})[0] == 400
+    assert (
+        _call("PUT", url, {"enabled": True, "allowedPaymentMethods": None, "acknowledgementsAccepted": True})[0] == 400
+    )
+    assert (
+        _call("PUT", url, {"enabled": True, "allowedPaymentMethods": [" "], "acknowledgementsAccepted": True})[0] == 400
+    )
+    assert (
+        _call("PUT", url, {"enabled": True, "allowedPaymentMethods": [123], "acknowledgementsAccepted": True})[0] == 400
+    )
+    assert (
+        _call("PUT", url, {"enabled": True, "allowedPaymentMethods": ["x" * 101], "acknowledgementsAccepted": True})[0]
+        == 400
+    )
+    assert (
+        _call("PUT", url, {"enabled": True, "allowedPaymentMethods": ["Cash"] * 26, "acknowledgementsAccepted": True})[
+            0
+        ]
+        == 400
+    )
+
+    first = _call(
+        "PUT",
+        url,
+        {"enabled": True, "allowedPaymentMethods": ["Cash", "Check"], "acknowledgementsAccepted": True},
+    )
+    assert first[0] == 200
+    body_first = first[1]
+    assert body_first["enabled"] is True and body_first["ackVersion"] == 1
+    assert body_first["shareToken"] and body_first["acknowledgedAt"]
+    assert body_first["campaignState"] == "OK"
+
+    token_1 = body_first["shareToken"]
+    reenable_same = _call("PUT", url, {"enabled": True})
+    assert reenable_same[0] == 200 and reenable_same[1]["shareToken"] == token_1
+
+    disabled = _call("PUT", url, {"enabled": False})
+    assert disabled[0] == 200 and disabled[1]["enabled"] is False and disabled[1]["shareToken"] == token_1
+
+    rotated_off = _call("PUT", url, {"enabled": False, "rotateToken": True})
+    assert rotated_off[0] == 200
+    token_2 = rotated_off[1]["shareToken"]
+    assert token_2 and token_2 != token_1
+
+    kept_methods = _call("PUT", url, {"enabled": True})
+    assert kept_methods[0] == 200 and kept_methods[1]["allowedPaymentMethods"] == ["Cash", "Check"]
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#s2")
+    url2 = "/api/v1/campaigns/CAMPAIGN#s2/public-settings"
+    assert _call("PUT", url2, {"enabled": True, "allowedPaymentMethods": ["Cash"]})[0] == 400
+    no_token_rotate = _call("PUT", url2, {"enabled": False, "rotateToken": True})
+    assert no_token_rotate[0] == 200 and no_token_rotate[1]["shareToken"]
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#s3", is_active=False)
+    assert (
+        _call(
+            "PUT",
+            "/api/v1/campaigns/CAMPAIGN#s3/public-settings",
+            {"enabled": True, "allowedPaymentMethods": ["Cash"], "acknowledgementsAccepted": True},
+        )[0]
+        == 400
+    )
+    assert (
+        _call("PUT", "/api/v1/campaigns/CAMPAIGN#s3/public-settings", {"enabled": False, "rotateToken": True})[0] == 200
+    )
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#s4", catalog_id=None)
+    assert (
+        _call(
+            "PUT", "/api/v1/campaigns/CAMPAIGN#s4/public-settings", {"enabled": True, "allowedPaymentMethods": ["Cash"]}
+        )[0]
+        == 400
+    )
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#s5", catalog_id="CATALOG#cat-del")
+    assert (
+        _call(
+            "PUT", "/api/v1/campaigns/CAMPAIGN#s5/public-settings", {"enabled": True, "allowedPaymentMethods": ["Cash"]}
+        )[0]
+        == 400
+    )
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#s6", catalog_id="CATALOG#never-seen")
+    assert (
+        _call(
+            "PUT", "/api/v1/campaigns/CAMPAIGN#s6/public-settings", {"enabled": True, "allowedPaymentMethods": ["Cash"]}
+        )[0]
+        == 400
+    )
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#s7", publicOrders={"enabled": False, "ackVersion": "old"})
+    assert (
+        _call(
+            "PUT",
+            "/api/v1/campaigns/CAMPAIGN#s7/public-settings",
+            {"enabled": True, "allowedPaymentMethods": ["Cash"], "acknowledgementsAccepted": False},
+        )[0]
+        == 400
+    )
+
+    _seed_campaign(
+        ddb, "PROFILE#p1", "CAMPAIGN#s8", publicOrders={"enabled": False, "ackVersion": True, "token": "existing-tok"}
+    )
+    assert (
+        _call(
+            "PUT",
+            "/api/v1/campaigns/CAMPAIGN#s8/public-settings",
+            {"enabled": True, "allowedPaymentMethods": ["Cash"], "acknowledgementsAccepted": True},
+        )[0]
+        == 200
+    )
+
+    assert _call("PUT", url, {"enabled": "not-bool-true", "allowedPaymentMethods": "Cash"})[0] == 400
+    assert _call("PUT", url, {"enabled": False, "allowedPaymentMethods": "Cash"})[0] == 400
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#never-tok")
+    nt = _call("PUT", "/api/v1/campaigns/CAMPAIGN#never-tok/public-settings", {"enabled": False, "rotateToken": False})
+    assert nt[0] == 200 and nt[1]["shareToken"] is None
+    with pytest.raises(AppError):
+        mod._profile_owner_key("PROFILE#definitely-missing")
+
+
+def _valid_order_body(**overrides: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "customerName": "Ada Lovelace",
+        "orderDate": "2026-05-01",
+        "paymentMethod": "Cash",
+        "customerPhone": "(555) 123-4567",
+        "customerAddress": {"street": "1 Main St", "city": "Denver", "state": "CO", "zipCode": "80202"},
+        "notes": "Leave at door",
+        "lineItems": [
+            {"productId": "PRODUCT#p1", "quantity": 2},
+            {"productId": "PRODUCT#p2", "quantity": 1},
+        ],
+    }
+    body.update(overrides)
+    return body
+
+
+def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
+    _seed_collaborators(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1")
+    orders_url = "/api/v1/campaigns/CAMPAIGN#c1/orders"
+
+    status, order = _call("POST", orders_url, _valid_order_body(), sub=WRITER_SUB)
+    assert status == 201
+    bare_cid = "CAMPAIGN#c1".split("#", 1)[1]
+    assert order["orderId"].startswith(f"ORDER#{bare_cid}#")
+    assert re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z#ORDER#", order["orderSortKey"])
+    assert order["totalAmountCents"] == 2 * 500 + 1 * 650
+    assert "totalAmount" not in order
+    li0 = order["lineItems"][0]
+    assert set(li0.keys()) == {
+        "lineItemId",
+        "productId",
+        "productName",
+        "quantity",
+        "pricePerUnitCents",
+        "subtotalCents",
+        "fulfilledQuantity",
+    }
+    assert li0["pricePerUnitCents"] == 500 and li0["subtotalCents"] == 1000 and li0["fulfilledQuantity"] == 0
+    assert order["customerPhone"] == "+15551234567"
+    assert "unitCampaignId" not in order
+
+    row_c1 = _get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#c1")
+    assert int(row_c1["totalOrders"]) == 1 and int(row_c1["totalRevenueCents"]) == 1650
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#u1")
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#u1",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "uc-1",
+            "unitId": "UNIT#from-guard",
+        }
+    )
+    u1_order = _call("POST", "/api/v1/campaigns/CAMPAIGN#u1/orders", _valid_order_body(customerPhone="1-800-555-1234"))[
+        1
+    ]
+    assert u1_order["unitCampaignId"] == "uc-1" and u1_order["unitId"] == "UNIT#from-guard"
+    assert u1_order["customerPhone"] == "+18005551234"
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#u2")
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u2", "sk": "GUARD", "activeUnitCampaignId": "uc-2"}
+    )
+    ddb.Table(UNITS_TABLE).put_item(Item={"pk": "UC#uc-2", "sk": "METADATA", "unitId": "UNIT#from-meta"})
+    u2_order = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#u2/orders",
+        _valid_order_body(customerPhone=None, customerAddress=None, notes=None),
+    )[1]
+    assert u2_order["unitId"] == "UNIT#from-meta" and u2_order["unitCampaignId"] == "uc-2"
+    assert "customerPhone" not in u2_order and "customerAddress" not in u2_order and "notes" not in u2_order
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#u3", unitId="UNIT#from-camp")
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u3", "sk": "GUARD", "activeUnitCampaignId": "uc-3"}
+    )
+    u3_order = _call("POST", "/api/v1/campaigns/CAMPAIGN#u3/orders", _valid_order_body(customerPhone="   "))[1]
+    assert u3_order["unitId"] == "UNIT#from-camp" and u3_order["unitCampaignId"] == "uc-3"
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#u4")
+    ddb.Table(UNITS_TABLE).put_item(Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u4", "sk": "GUARD", "activeUnitCampaignId": ""})
+    u4_order = _call("POST", "/api/v1/campaigns/CAMPAIGN#u4/orders", _valid_order_body())[1]
+    assert "unitCampaignId" not in u4_order
+
+    for extra_field in sorted(mod.FORBIDDEN_PRICE_FIELDS):
+        assert _call("POST", orders_url, _valid_order_body(**{extra_field: 1}))[0] == 400
+        bad_li = _valid_order_body()
+        bad_li["lineItems"] = [{"productId": "PRODUCT#p1", "quantity": 1, extra_field: 1}]
+        assert _call("POST", orders_url, bad_li)[0] == 400
+
+    for bad in (
+        _valid_order_body(lineItems=[]),
+        _valid_order_body(lineItems="none"),
+        _valid_order_body(lineItems=["not-dict"]),
+        _valid_order_body(lineItems=[{"productId": "PRODUCT#unknown", "quantity": 1}]),
+        _valid_order_body(lineItems=[{"productId": 123, "quantity": 1}]),
+        _valid_order_body(lineItems=[{"productId": "PRODUCT#p1", "quantity": 0}]),
+        _valid_order_body(lineItems=[{"productId": "PRODUCT#p1", "quantity": -1}]),
+        _valid_order_body(lineItems=[{"productId": "PRODUCT#p1", "quantity": True}]),
+        _valid_order_body(lineItems=[{"productId": "PRODUCT#p1", "quantity": 1.5}]),
+        _valid_order_body(customerName=" "),
+        _valid_order_body(orderDate=""),
+        _valid_order_body(customerPhone="12345"),
+        _valid_order_body(customerAddress="not-dict"),
+        _valid_order_body(customerAddress={"street": " ", "city": "D", "state": "CO", "zipCode": "80202"}),
+        _valid_order_body(customerAddress={"street": "1 A", "city": "", "state": "CO", "zipCode": "80202"}),
+        _valid_order_body(customerAddress={"street": "1 A", "city": None, "state": "CO", "zipCode": "80202"}),
+        _valid_order_body(customerAddress={"street": "1 A", "city": "D", "state": "CO", "zipCode": "802"}),
+    ):
+        assert _call("POST", orders_url, bad)[0] == 400, bad
+
+    assert (
+        _call(
+            "POST",
+            orders_url,
+            _valid_order_body(customerAddress={"street": "1 A", "city": "D", "state": "CO", "zipCode": "12345-6789"}),
+        )[0]
+        == 201
+    )
+    assert _call("POST", orders_url, _valid_order_body(), sub=READER_SUB)[0] == 403
+    assert _call("POST", orders_url, _valid_order_body(), sub=STRANGER_SUB)[0] == 404
+    assert _call("POST", "/api/v1/campaigns/CAMPAIGN#missing/orders", _valid_order_body())[0] == 404
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#nocat", catalog_id=None)
+    assert _call("POST", "/api/v1/campaigns/CAMPAIGN#nocat/orders", _valid_order_body())[0] == 400
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#gonecat", catalog_id="CATALOG#not-there")
+    assert _call("POST", "/api/v1/campaigns/CAMPAIGN#gonecat/orders", _valid_order_body())[0] == 400
+
+    _seed_catalog(ddb, "CATALOG#noprod-list", products="bad")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#badcatprod", catalog_id="CATALOG#noprod-list")
+    assert _call("POST", "/api/v1/campaigns/CAMPAIGN#badcatprod/orders", _valid_order_body())[0] == 400
+
+    _seed_catalog(
+        ddb, "CATALOG#mixedprod", products=[123, {"priceCents": 100}, {"productId": "PRODUCT#only", "priceCents": 200}]
+    )
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#mixedcat", catalog_id="CATALOG#mixedprod")
+    assert (
+        _call(
+            "POST",
+            "/api/v1/campaigns/CAMPAIGN#mixedcat/orders",
+            _valid_order_body(lineItems=[{"productId": "PRODUCT#only", "quantity": 1}]),
+        )[0]
+        == 201
+    )
+
+
+def test_order_get_list_and_static_precedence(ddb: Any) -> None:
+    _seed_collaborators(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1")
+    url = "/api/v1/campaigns/CAMPAIGN#c1/orders"
+    created_ids = []
+    for i in range(3):
+        body = _valid_order_body(customerName=f"Buyer {i}")
+        code, data = _call("POST", url, body)
+        assert code == 201
+        created_ids.append(data["orderId"])
+
+    oid = created_ids[0]
+    for sub in (OWNER_SUB, WRITER_SUB, READER_SUB):
+        code, got = _call("GET", f"/api/v1/campaigns/orders/{oid}", sub=sub)
+        assert code == 200 and got["orderId"] == oid
+    assert _call("GET", f"/api/v1/campaigns/orders/{oid}", sub=STRANGER_SUB)[0] == 404
+    assert _call("GET", "/api/v1/campaigns/orders/ORDER#c1#none")[0] == 404
+
+    code_l, page1 = _call("GET", url, query={"limit": "2"})
+    assert code_l == 200 and len(page1["orders"]) == 2 and page1["nextToken"]
+    code_l2, page2 = _call("GET", url, query={"limit": "2", "nextToken": page1["nextToken"]})
+    assert code_l2 == 200 and len(page2["orders"]) == 1 and page2["nextToken"] is None
+    assert _call("GET", url, query={"limit": "0"})[0] == 400
+    assert _call("GET", url, sub=READER_SUB)[0] == 200
+    assert _call("GET", url, sub=STRANGER_SUB)[0] == 404
+    assert _call("GET", "/api/v1/campaigns/CAMPAIGN#missing/orders")[0] == 404
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(mod.tables.orders, "get_item", lambda **kw: {})
+    assert _call("GET", f"/api/v1/campaigns/orders/{oid}")[0] == 404
+    monkeypatch.undo()
+
+    direct = mod.get_order(_http_req(caller=None, sub=OWNER_SUB, path_params={"orderId": oid}))
+    assert direct.status_code == 200
+
+
+def test_update_order_status_fields_and_line_preservation(ddb: Any) -> None:
+    _seed_collaborators(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1", totalOrders=3, totalRevenueCents=5000)
+    camp_oid = "ORDER#c1#pub1"
+    existing_lines = [
+        {
+            "lineItemId": "LI#1",
+            "productId": "PRODUCT#p1",
+            "productName": "Thin Mints",
+            "quantity": 5,
+            "pricePerUnitCents": 500,
+            "subtotalCents": 2500,
+            "fulfilledQuantity": 2,
+        },
+        {
+            "lineItemId": "LI#2",
+            "productId": "PRODUCT#p1",
+            "productName": "Thin Mints",
+            "quantity": 3,
+            "pricePerUnitCents": 500,
+            "subtotalCents": 1500,
+            "fulfilledQuantity": 0,
+        },
+        "corrupt-line",
+    ]
+    _seed_order_row(
+        ddb,
+        "CAMPAIGN#c1",
+        camp_oid,
+        line_items=existing_lines,
+        total_cents=4000,
+        orderSource="PUBLIC",
+        status="NEW",
+    )
+    url = f"/api/v1/campaigns/orders/{camp_oid}"
+
+    assert _call("PATCH", url, {"paymentMethod": None})[0] == 400
+    assert _call("PATCH", url, {"status": None})[0] == 400
+    assert _call("PATCH", url, {"status": "NEW"})[0] == 400
+    assert _call("PATCH", url, {"totalAmount": 1})[0] == 400
+    assert _call("PATCH", url, {"totalAmountCents": 1})[0] == 400
+
+    ok_status = _call("PATCH", url, {"status": "CONFIRMED"}, sub=WRITER_SUB)
+    assert ok_status[0] == 200
+    assert ok_status[1]["status"] == "CONFIRMED"
+    assert ok_status[1]["confirmedBy"] == WRITER_ACCOUNT and ok_status[1]["confirmedAt"]
+
+    assert _call("PATCH", url, {"status": "CONFIRMED"})[0] == 400
+
+    _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#priv1", status="NEW")
+    assert _call("PATCH", "/api/v1/campaigns/orders/ORDER#c1#priv1", {"status": "CONFIRMED"})[0] == 400
+
+    text_patch = {
+        "customerName": "Grace Hopper",
+        "orderDate": "2026-06-01",
+        "customerPhone": "555-999-0000",
+        "customerAddress": {"street": "9 Navy Way", "city": "Arlington", "state": "VA", "zipCode": "22202"},
+        "paymentMethod": "Check",
+        "notes": "Updated note",
+    }
+    code_t, data_t = _call("PATCH", url, text_patch)
+    assert code_t == 200
+    assert data_t["customerName"] == "Grace Hopper" and data_t["customerPhone"] == "+15559990000"
+    assert data_t["paymentMethod"] == "Check" and data_t["notes"] == "Updated note"
+    assert data_t["lineItems"] == existing_lines
+
+    assert _call("PATCH", url, {"customerPhone": ""})[1]["customerPhone"] is None
+    assert _call("PATCH", url, {"customerPhone": None})[0] == 200
+    assert _call("PATCH", url, {"customerPhone": "12"})[0] == 400
+    assert _call("PATCH", url, {"customerName": " "})[0] == 400
+    assert _call("PATCH", url, {"orderDate": ""})[0] == 400
+    assert _call("PATCH", url, {"customerAddress": {"street": "x"}})[0] == 400
+    assert _call("PATCH", url, {"customerAddress": None})[0] == 200
+
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    ddb.Table(CATALOGS_TABLE).update_item(
+        Key={"catalogId": "CATALOG#cat-1"},
+        UpdateExpression="SET products = :p",
+        ExpressionAttributeValues={
+            ":p": [
+                {"productId": "PRODUCT#p1", "productName": "Thin Mints New", "priceCents": 600},
+                {"productId": "PRODUCT#p2", "productName": "Samoas", "priceCents": 700},
+            ]
+        },
+    )
+
+    new_lines = [
+        {"productId": "PRODUCT#p1", "quantity": 4},
+        {"productId": "PRODUCT#p1", "quantity": 1},
+        {"productId": "PRODUCT#p2", "quantity": 3},
+        {"lineItemId": "LI#custom-new", "productId": "PRODUCT#p1", "quantity": 1},
+        {"lineItemId": 123, "productId": "PRODUCT#p2", "quantity": 1},
+    ]
+    code_l, updated_l = _call("PATCH", url, {"lineItems": new_lines})
+    assert code_l == 200
+    out_lines = updated_l["lineItems"]
+    assert out_lines[0]["lineItemId"] == "LI#1" and out_lines[0]["fulfilledQuantity"] == 2
+    assert out_lines[0]["pricePerUnitCents"] == 600 and out_lines[0]["subtotalCents"] == 2400
+    assert out_lines[1]["lineItemId"] == "LI#2" and out_lines[1]["fulfilledQuantity"] == 0
+    assert out_lines[2]["productName"] == "Samoas" and out_lines[2]["subtotalCents"] == 2100
+    assert out_lines[3]["lineItemId"] == "LI#custom-new" and out_lines[3]["fulfilledQuantity"] == 0
+    assert len(out_lines[4]["lineItemId"]) > 10
+    assert (
+        mod._to_int(Decimal("2")) == 2
+        and mod._to_int(Decimal("1.5")) is None
+        and mod._to_int(Decimal("NaN")) is None
+        and mod._to_int("5") is None
+    )
+    expected_total = 4 * 600 + 1 * 600 + 3 * 700 + 600 + 700
+    assert updated_l["totalAmountCents"] == expected_total
+    row_camp = _get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#c1")
+    assert int(row_camp["totalRevenueCents"]) == 5000 - 4000 + expected_total
+
+    assert (
+        _call("PATCH", url, {"lineItems": [{"lineItemId": "LI#1", "productId": "PRODUCT#p1", "quantity": 1}]})[0] == 409
+    )
+    assert (
+        _call("PATCH", url, {"lineItems": [{"lineItemId": "LI#1", "productId": "PRODUCT#p1", "quantity": True}]})[0]
+        == 400
+    )
+    assert (
+        _call("PATCH", url, {"lineItems": [{"lineItemId": "LI#1", "productId": "PRODUCT#p1", "quantity": "2"}]})[0]
+        == 400
+    )
+    assert (
+        _call("PATCH", url, {"lineItems": [{"lineItemId": "LI#1", "productId": "PRODUCT#p1", "quantity": 0}]})[0] == 409
+    )
+    assert _call("PATCH", url, {"lineItems": [{"productId": "PRODUCT#p2", "quantity": 1}]})[0] == 409
+    assert _call("PATCH", url, {"lineItems": []})[0] == 400
+    assert _call("PATCH", url, {"lineItems": [{"productId": "PRODUCT#nope", "quantity": 1}]})[0] == 400
+
+    _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#nokey", total_cents=None)
+    ok_zero_delta = _call(
+        "PATCH", "/api/v1/campaigns/orders/ORDER#c1#nokey", {"lineItems": [{"productId": "PRODUCT#p2", "quantity": 1}]}
+    )
+    assert ok_zero_delta[0] == 200
+
+    assert _call("PATCH", url, {"lineItems": [{"productId": "PRODUCT#p2", "quantity": 1}]}, sub=READER_SUB)[0] == 403
+    assert _call("PATCH", url, {"lineItems": [{"productId": "PRODUCT#p2", "quantity": 1}]}, sub=STRANGER_SUB)[0] == 404
+    assert _call("PATCH", "/api/v1/campaigns/orders/ORDER#none", {})[0] == 404
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c-del")
+    _seed_order_row(ddb, "CAMPAIGN#c-del", "ORDER#c-del#o1")
+    ddb.Table(CAMPAIGNS_TABLE).delete_item(Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c-del"})
+    assert (
+        _call(
+            "PATCH",
+            "/api/v1/campaigns/orders/ORDER#c-del#o1",
+            {"lineItems": [{"productId": "PRODUCT#p1", "quantity": 1}]},
+        )[0]
+        == 404
+    )
+
+
+def test_delete_order_guards_and_counters(ddb: Any) -> None:
+    _seed_collaborators(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1", totalOrders=2, totalRevenueCents=2000)
+
+    _seed_order_row(
+        ddb, "CAMPAIGN#c1", "ORDER#c1#ok", total_cents=1500, line_items=[{"productId": "PRODUCT#p1", "quantity": 1}]
+    )
+    code, body = _call("DELETE", "/api/v1/campaigns/orders/ORDER#c1#ok", sub=WRITER_SUB)
+    assert code == 200 and body == {"deleted": True}
+    row_c = _get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#c1")
+    assert int(row_c["totalOrders"]) == 1 and int(row_c["totalRevenueCents"]) == 500
+
+    _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#uc", unit_campaign_id="uc-1")
+    assert _call("DELETE", "/api/v1/campaigns/orders/ORDER#c1#uc")[0] == 409
+
+    _seed_order_row(
+        ddb, "CAMPAIGN#c1", "ORDER#c1#ful", line_items=[{"productId": "PRODUCT#p1", "fulfilledQuantity": 3}]
+    )
+    assert _call("DELETE", "/api/v1/campaigns/orders/ORDER#c1#ful")[0] == 409
+
+    _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#noli", line_items="not-list")
+    assert _call("DELETE", "/api/v1/campaigns/orders/ORDER#c1#noli")[0] == 200
+
+    _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#auth")
+    assert _call("DELETE", "/api/v1/campaigns/orders/ORDER#c1#auth", sub=READER_SUB)[0] == 403
+    assert _call("DELETE", "/api/v1/campaigns/orders/ORDER#c1#auth", sub=STRANGER_SUB)[0] == 404
+    assert _call("DELETE", "/api/v1/campaigns/orders/ORDER#missing")[0] == 404
+
+
+def test_strict_iam_scope_no_scan_and_write_tables(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_collaborators(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1", is_public=True, catalog_type="ADMIN_MANAGED")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1")
+
+    calls: list[tuple[str, str]] = []
+    orig = botocore.client.BaseClient._make_api_call
+
+    def _recording(self: Any, operation_name: str, api_params: dict[str, Any]) -> Any:
+        table_name = api_params.get("TableName", "") if isinstance(api_params, dict) else ""
+        if operation_name == "BatchWriteItem" and isinstance(api_params, dict):
+            req_items = api_params.get("RequestItems", {})
+            for tbl_name in req_items:
+                calls.append((operation_name, tbl_name))
+        else:
+            calls.append((operation_name, table_name))
+        if operation_name == "TransactWriteItems" and isinstance(api_params, dict):
+            for entry in api_params.get("TransactItems", []):
+                for action in ("Put", "Update", "Delete", "ConditionCheck"):
+                    if action in entry:
+                        calls.append((f"Transact:{action}", entry[action]["TableName"]))
+        return orig(self, operation_name, api_params)
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", _recording)
+
+    from src.handlers import rest_catalogs
+
+    def _call_cat(method: str, path: str, body: Any = None) -> dict[str, Any]:
+        return rest_catalogs.lambda_handler(
+            {
+                "httpMethod": method,
+                "path": path,
+                "headers": {"content-type": "application/json", "x-requested-with": "fetch"},
+                "requestContext": {"authorizer": {"claims": {"sub": OWNER_SUB, "token_use": "id", "mfa": True}}},
+                "body": json.dumps(body) if body is not None else "",
+            },
+            None,
+        )
+
+    _call_cat("GET", "/api/v1/catalogs/managed")
+    _call_cat("GET", "/api/v1/catalogs/mine")
+    _call_cat("GET", "/api/v1/catalogs/in-use")
+    _call_cat("GET", "/api/v1/catalogs/CATALOG#cat-1")
+    post_resp = _call_cat(
+        "POST", "/api/v1/catalogs", {"catalogName": "C2", "products": [{"productName": "P", "priceCents": 100}]}
+    )
+    cat_id = json.loads(post_resp["body"])["catalogId"]
+    _call_cat("PUT", f"/api/v1/catalogs/{cat_id}", {"products": [{"productName": "P2", "priceCents": 200}]})
+    _call_cat("DELETE", f"/api/v1/catalogs/{cat_id}")
+
+    cat_allowed_read_tables = {
+        "kernelworx-accounts-ue1-dev",
+        "kernelworx-profiles-v2-ue1-dev",
+        "kernelworx-shares-ue1-dev",
+        "kernelworx-campaigns-v2-ue1-dev",
+        "kernelworx-orders-v2-ue1-dev",
+        "kernelworx-catalogs-ue1-dev",
+        "kernelworx-units-ue1-dev",
+    }
+    cat_writes = []
+    for op, tbl in calls:
+        assert op != "Scan"
+        if op in ("GetItem", "Query", "BatchGetItem"):
+            assert tbl in cat_allowed_read_tables, (op, tbl)
+        else:
+            cat_writes.append((op, tbl))
+    assert all(op in ("PutItem", "UpdateItem") and tbl == "kernelworx-catalogs-ue1-dev" for op, tbl in cat_writes)
+
+    calls.clear()
+    cid = _seed_and_return_campaign_id(ddb)
+    _call("POST", f"/api/v1/campaigns/{cid}/orders", _valid_order_body())
+    _, ord_data = _call("GET", f"/api/v1/campaigns/{cid}/orders")
+    oid = ord_data["orders"][0]["orderId"]
+    _call("PATCH", f"/api/v1/campaigns/orders/{oid}", {"lineItems": [{"productId": "PRODUCT#p1", "quantity": 2}]})
+    _call("DELETE", f"/api/v1/campaigns/orders/{oid}")
+    _call("POST", f"/api/v1/campaigns/{cid}/orders", _valid_order_body())
+    _call("PATCH", f"/api/v1/campaigns/{cid}", {"isActive": False})
+    _call("DELETE", f"/api/v1/campaigns/{cid}")
+    _call("PUT", f"/api/v1/campaigns/{cid}/public-settings", {"enabled": False})
+
+    camp_read_tables = {
+        "kernelworx-campaigns-v2-ue1-dev",
+        "kernelworx-orders-v2-ue1-dev",
+        "kernelworx-profiles-v2-ue1-dev",
+        "kernelworx-shares-ue1-dev",
+        "kernelworx-catalogs-ue1-dev",
+        "kernelworx-accounts-ue1-dev",
+        "kernelworx-units-ue1-dev",
+        "kernelworx-unit-campaign-ledger-ue1-dev",
+    }
+    camp_write_tables = {
+        "kernelworx-campaigns-v2-ue1-dev",
+        "kernelworx-orders-v2-ue1-dev",
+        "kernelworx-profiles-v2-ue1-dev",
+    }
+    for op, tbl in calls:
+        assert op != "Scan"
+        if op in ("GetItem", "Query", "BatchGetItem"):
+            assert tbl in camp_read_tables, (op, tbl)
+        elif op == "BatchWriteItem":
+            assert tbl == ORDERS_TABLE
+        elif op.startswith("Transact:"):
+            assert tbl in camp_write_tables, (op, tbl)
+        elif op == "TransactWriteItems":
+            assert tbl == ""
+        else:
+            assert op in ("PutItem", "UpdateItem", "DeleteItem") and tbl in camp_write_tables, (op, tbl)
+
+
+def _seed_and_return_campaign_id(ddb: Any) -> str:
+    resp = _call(
+        "POST",
+        "/api/v1/campaigns",
+        {"profileId": "PROFILE#p1", "campaignName": "Scope", "campaignYear": 2026, "catalogId": "CATALOG#cat-1"},
+    )
+    return str(resp[1]["campaignId"])

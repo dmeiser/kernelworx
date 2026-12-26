@@ -1,0 +1,1034 @@
+from __future__ import annotations
+
+import base64
+import json
+import secrets
+import uuid
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:  # pragma: no cover
+    from src.domain.money import compute_line_subtotal_cents, parse_stored_cents
+    from src.storage.uow import TransactUnitOfWork
+    from src.utils.auth import _check_share_permissions, _is_profile_owner
+    from src.utils.dynamodb import tables
+    from src.utils.errors import AppError, ErrorCode
+    from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
+    from src.utils.ids import (
+        ensure_account_id,
+        ensure_campaign_id,
+        ensure_catalog_id,
+        ensure_order_id,
+        ensure_profile_id,
+    )
+    from src.utils.order_keys import build_order_id
+    from src.utils.pagination import query_all_items
+else:  # pragma: no cover
+    try:
+        from domain.money import compute_line_subtotal_cents, parse_stored_cents
+        from storage.uow import TransactUnitOfWork
+        from utils.auth import _check_share_permissions, _is_profile_owner
+        from utils.dynamodb import tables
+        from utils.errors import AppError, ErrorCode
+        from utils.http_router import Router, json_response
+        from utils.ids import (
+            ensure_account_id,
+            ensure_campaign_id,
+            ensure_catalog_id,
+            ensure_order_id,
+            ensure_profile_id,
+        )
+        from utils.order_keys import build_order_id
+        from utils.pagination import query_all_items
+    except ModuleNotFoundError:
+        from ..domain.money import compute_line_subtotal_cents, parse_stored_cents
+        from ..storage.uow import TransactUnitOfWork
+        from ..utils.auth import _check_share_permissions, _is_profile_owner
+        from ..utils.dynamodb import tables
+        from ..utils.errors import AppError, ErrorCode
+        from ..utils.http_router import Router, json_response
+        from ..utils.ids import (
+            ensure_account_id,
+            ensure_campaign_id,
+            ensure_catalog_id,
+            ensure_order_id,
+            ensure_profile_id,
+        )
+        from ..utils.order_keys import build_order_id
+        from ..utils.pagination import query_all_items
+
+PUBLIC_ORDER_ACK_VERSION = 1
+MAX_ALLOWED_PAYMENT_METHODS = 25
+MAX_PAYMENT_METHOD_NAME_LENGTH = 100
+NO_STORE = "no-store"
+
+FORBIDDEN_PRICE_FIELDS = frozenset(
+    {
+        "price",
+        "pricePerUnit",
+        "priceCents",
+        "pricePerUnitCents",
+        "subtotal",
+        "subtotalCents",
+        "totalAmount",
+        "totalAmountCents",
+    }
+)
+NON_NULL_CAMPAIGN_FIELDS = ("campaignName", "campaignYear", "isActive", "catalogId")
+ADDRESS_REQUIRED_FIELDS = ("street", "city", "state", "zipCode")
+
+router = Router()
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _caller_id(req: HttpRequest) -> str:
+    raw = req.caller_account_id or req.caller_sub
+    if not raw:
+        raise AppError(ErrorCode.UNAUTHORIZED, "Unauthorized")
+    return cast(str, ensure_account_id(raw))
+
+
+def _body(req: HttpRequest) -> dict[str, Any]:
+    body = req.json_body
+    if not isinstance(body, dict):
+        raise AppError(ErrorCode.INVALID_INPUT, "Request body must be a JSON object")
+    return body
+
+
+def _non_blank_str(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} is required")
+    return value.strip()
+
+
+def _optional_str(value: Any, label: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} must be a string")
+    return value
+
+
+def _norm_id(value: Any, normalizer: Callable[[str | None], str | None], label: str) -> str:
+    return cast(str, normalizer(_non_blank_str(value, label)))
+
+
+def _reject_explicit_nulls(body: Mapping[str, Any], fields: tuple[str, ...]) -> None:
+    for field in fields:
+        if field in body and body[field] is None:
+            raise AppError(ErrorCode.INVALID_INPUT, f"{field} cannot be null")
+
+
+def _to_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, Decimal) and value.is_finite() and value == value.to_integral_value():
+        return int(value)
+    return None
+
+
+def _int_or_zero(value: Any) -> int:
+    parsed = _to_int(value)
+    return parsed if parsed is not None else 0
+
+
+def _int_or_none(value: Any) -> int | None:
+    return _to_int(value)
+
+
+def _list_or_empty(value: Any) -> list[Any]:
+    return list(value) if isinstance(value, list) else []
+
+
+def _parse_limit(req: HttpRequest) -> int:
+    raw = req.query_params.get("limit")
+    if raw is None:
+        return 50
+    try:
+        limit = int(raw)
+    except ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, "limit must be an integer") from None
+    if limit < 1 or limit > 100:
+        raise AppError(ErrorCode.INVALID_INPUT, "limit must be between 1 and 100")
+    return limit
+
+
+def _decode_token(token: str | None) -> dict[str, Any] | None:
+    if not token:
+        return None
+    try:
+        decoded = json.loads(base64.urlsafe_b64decode(token.encode("utf-8")).decode("utf-8"))
+    except ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken") from None
+    if not isinstance(decoded, dict):
+        raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken")
+    return decoded
+
+
+def _encode_token(key: Mapping[str, Any] | None) -> str | None:
+    if not key:
+        return None
+    return base64.urlsafe_b64encode(json.dumps(dict(key)).encode("utf-8")).decode("ascii")
+
+
+def _profile_role(caller_id: str, db_profile_id: str) -> str:
+    if _is_profile_owner(tables.profiles, caller_id, db_profile_id):
+        return "OWNER"
+    if _check_share_permissions(tables.profiles, tables.shares, db_profile_id, caller_id, "WRITE"):
+        return "WRITE"
+    if _check_share_permissions(tables.profiles, tables.shares, db_profile_id, caller_id, "READ"):
+        return "READ"
+    return "NONE"
+
+
+def _require_profile_read(caller_id: str, profile_id: Any) -> str:
+    db_pid = _norm_id(profile_id, ensure_profile_id, "profileId")
+    if _profile_role(caller_id, db_pid) == "NONE":
+        raise AppError(ErrorCode.NOT_FOUND, "Profile not found")
+    return db_pid
+
+
+def _require_profile_write(caller_id: str, profile_id: Any) -> str:
+    db_pid = _norm_id(profile_id, ensure_profile_id, "profileId")
+    role = _profile_role(caller_id, db_pid)
+    if role == "NONE":
+        raise AppError(ErrorCode.NOT_FOUND, "Profile not found")
+    if role == "READ":
+        raise AppError(ErrorCode.FORBIDDEN, "You do not have WRITE access to this profile")
+    return db_pid
+
+
+def _require_profile_owner(caller_id: str, db_profile_id: str) -> None:
+    role = _profile_role(caller_id, db_profile_id)
+    if role == "NONE":
+        raise AppError(ErrorCode.NOT_FOUND, "Profile not found")
+    if role != "OWNER":
+        raise AppError(ErrorCode.FORBIDDEN, "Only the profile owner can manage public order settings")
+
+
+def _profile_owner_key(db_profile_id: str) -> str:
+    resp = tables.profiles.query(
+        IndexName="profileId-index",
+        KeyConditionExpression="profileId = :pid",
+        ExpressionAttributeValues={":pid": db_profile_id},
+        Limit=1,
+    )
+    items = resp.get("Items") or []
+    if not items:
+        raise AppError(ErrorCode.NOT_FOUND, "Profile not found")
+    return str(items[0]["ownerAccountId"])
+
+
+def _campaign_is_active(campaign: Mapping[str, Any]) -> bool:
+    return campaign.get("isActive") is not False
+
+
+def _campaign_totals_view(campaign: Mapping[str, Any]) -> dict[str, Any]:
+    view = dict(campaign)
+    view["totalOrders"] = _int_or_zero(campaign.get("totalOrders"))
+    view["totalRevenueCents"] = _int_or_zero(campaign.get("totalRevenueCents"))
+    return view
+
+
+def _load_campaign(raw_campaign_id: str) -> dict[str, Any]:
+    db_cid = _norm_id(raw_campaign_id, ensure_campaign_id, "campaignId")
+    resp = tables.campaigns.query(
+        IndexName="campaignId-index",
+        KeyConditionExpression="campaignId = :cid",
+        ExpressionAttributeValues={":cid": db_cid},
+        Limit=1,
+    )
+    items = resp.get("Items") or []
+    if not items:
+        raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
+    row = tables.campaigns.get_item(
+        Key={"profileId": items[0]["profileId"], "campaignId": items[0]["campaignId"]},
+        ConsistentRead=True,
+    ).get("Item")
+    if not row:
+        raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
+    return cast(dict[str, Any], row)
+
+
+def _load_campaign_for_read(caller_id: str, raw_campaign_id: str) -> dict[str, Any]:
+    campaign = _load_campaign(raw_campaign_id)
+    _require_profile_read(caller_id, campaign.get("profileId"))
+    return campaign
+
+
+def _load_campaign_for_write(caller_id: str, raw_campaign_id: str) -> dict[str, Any]:
+    campaign = _load_campaign(raw_campaign_id)
+    _require_profile_write(caller_id, campaign.get("profileId"))
+    return campaign
+
+
+def _load_order(raw_order_id: str) -> dict[str, Any]:
+    db_oid = _norm_id(raw_order_id, ensure_order_id, "orderId")
+    resp = tables.orders.query(
+        IndexName="orderId-index",
+        KeyConditionExpression="orderId = :oid",
+        ExpressionAttributeValues={":oid": db_oid},
+        Limit=1,
+    )
+    items = resp.get("Items") or []
+    if not items:
+        raise AppError(ErrorCode.NOT_FOUND, "Order not found")
+    row = tables.orders.get_item(
+        Key={"campaignId": items[0]["campaignId"], "orderId": items[0]["orderId"]},
+        ConsistentRead=True,
+    ).get("Item")
+    if not row:
+        raise AppError(ErrorCode.NOT_FOUND, "Order not found")
+    return cast(dict[str, Any], row)
+
+
+def _catalog_readable(catalog: Mapping[str, Any], caller_id: str) -> bool:
+    return (
+        catalog.get("isPublic") is True
+        or catalog.get("catalogType") == "ADMIN_MANAGED"
+        or catalog.get("ownerAccountId") == caller_id
+    )
+
+
+def _require_readable_catalog(raw_catalog_id: Any, caller_id: str) -> str:
+    db_cat = _norm_id(raw_catalog_id, ensure_catalog_id, "catalogId")
+    item = tables.catalogs.get_item(Key={"catalogId": db_cat}, ConsistentRead=True).get("Item")
+    if not item or item.get("isDeleted") or not _catalog_readable(item, caller_id):
+        raise AppError(ErrorCode.INVALID_INPUT, "Catalog is missing, deleted, or not accessible")
+    return db_cat
+
+
+def _campaign_year(value: Any) -> int:
+    if isinstance(value, bool) or isinstance(value, float):
+        raise AppError(ErrorCode.INVALID_INPUT, "campaignYear must be an integer")
+    try:
+        return int(value)
+    except TypeError, ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, "campaignYear must be an integer") from None
+
+
+def _refresh_latest_campaign(db_profile_id: str) -> None:
+    rows = query_all_items(
+        tables.campaigns,
+        {
+            "KeyConditionExpression": "profileId = :pid",
+            "ExpressionAttributeValues": {":pid": db_profile_id},
+            "ConsistentRead": True,
+        },
+    )
+    candidates = [r for r in rows if r.get("isActive") is not False]
+    key = {"ownerAccountId": _profile_owner_key(db_profile_id), "profileId": db_profile_id}
+    if not candidates:
+        tables.profiles.update_item(Key=key, UpdateExpression="REMOVE latestCampaignId")
+        return
+    newest = max(candidates, key=lambda r: (str(r.get("createdAt") or ""), str(r.get("campaignId") or "")))
+    tables.profiles.update_item(
+        Key=key,
+        UpdateExpression="SET latestCampaignId = :lid",
+        ExpressionAttributeValues={":lid": newest["campaignId"]},
+    )
+
+
+def _set_expression(values: Mapping[str, Any]) -> tuple[str, dict[str, str], dict[str, Any]]:
+    names = {f"#k{i}": key for i, key in enumerate(values)}
+    expr_values = {f":v{i}": values[key] for i, key in enumerate(values)}
+    clauses = [f"#k{i} = :v{i}" for i in range(len(values))]
+    return "SET " + ", ".join(clauses), names, expr_values
+
+
+def _stored_public_orders(campaign: Mapping[str, Any]) -> dict[str, Any]:
+    blob = campaign.get("publicOrders")
+    return dict(blob) if isinstance(blob, dict) else {}
+
+
+def _compose_public_settings(campaign: Mapping[str, Any]) -> dict[str, Any]:
+    blob = _stored_public_orders(campaign)
+    return {
+        "enabled": blob.get("enabled") is True,
+        "campaignId": campaign.get("campaignId"),
+        "campaignName": campaign.get("campaignName"),
+        "campaignState": "OK" if _campaign_is_active(campaign) else "INACTIVE",
+        "allowedPaymentMethods": _list_or_empty(blob.get("allowedPaymentMethods")),
+        "shareToken": blob.get("token") or None,
+        "publicOrderCount": _int_or_zero(campaign.get("publicOrderCount")),
+        "acknowledgedAt": blob.get("acknowledgedAt") or None,
+        "ackVersion": _int_or_none(blob.get("ackVersion")),
+    }
+
+
+def _validate_method_name(name: Any) -> None:
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > MAX_PAYMENT_METHOD_NAME_LENGTH:
+        raise AppError(ErrorCode.INVALID_INPUT, "allowedPaymentMethods entries must be non-empty strings")
+
+
+def _validate_method_names(value: list[Any]) -> None:
+    if len(value) > MAX_ALLOWED_PAYMENT_METHODS:
+        raise AppError(ErrorCode.INVALID_INPUT, "allowedPaymentMethods exceeds maximum count")
+    for name in value:
+        _validate_method_name(name)
+
+
+def _allowed_payment_methods(body: Mapping[str, Any], stored: Mapping[str, Any]) -> list[Any] | None:
+    if "allowedPaymentMethods" not in body:
+        existing = stored.get("allowedPaymentMethods")
+        return list(existing) if isinstance(existing, list) else None
+    value = body["allowedPaymentMethods"]
+    if not isinstance(value, list):
+        raise AppError(
+            ErrorCode.INVALID_INPUT, "allowedPaymentMethods cannot be null; omit it to keep the current list"
+        )
+    _validate_method_names(value)
+    return list(value)
+
+
+def _ack_is_behind(stored: Mapping[str, Any]) -> bool:
+    version = _int_or_none(stored.get("ackVersion"))
+    return version is None or version < PUBLIC_ORDER_ACK_VERSION
+
+
+def _check_ack_required(stored: Mapping[str, Any], body: Mapping[str, Any]) -> None:
+    if _ack_is_behind(stored) and body.get("acknowledgementsAccepted") is not True:
+        raise AppError(ErrorCode.INVALID_INPUT, "The public order acknowledgements must be accepted")
+
+
+def _check_public_catalog(campaign: Mapping[str, Any]) -> None:
+    cat_id = campaign.get("catalogId")
+    if not cat_id:
+        raise AppError(ErrorCode.INVALID_INPUT, "Campaign has no catalog assigned")
+    db_cat = cast(str, ensure_catalog_id(str(cat_id)))
+    item = tables.catalogs.get_item(Key={"catalogId": db_cat}, ConsistentRead=True).get("Item")
+    if not item or item.get("isDeleted") is True:
+        raise AppError(ErrorCode.INVALID_INPUT, "The campaign catalog is missing or deleted")
+
+
+def _validate_settings_enable(
+    campaign: Mapping[str, Any],
+    enabled: bool,
+    methods: list[Any] | None,
+    body: Mapping[str, Any],
+    stored: Mapping[str, Any],
+) -> None:
+    if not enabled:
+        return
+    if not methods:
+        raise AppError(ErrorCode.INVALID_INPUT, "At least one payment method must be allowed to enable public orders")
+    if not _campaign_is_active(campaign):
+        raise AppError(ErrorCode.INVALID_INPUT, "Public orders can only be enabled on an active campaign")
+    _check_public_catalog(campaign)
+    _check_ack_required(stored, body)
+
+
+def _resolve_public_token(enabled: bool, rotate: bool, stored: Mapping[str, Any]) -> tuple[str | None, bool]:
+    token = stored.get("token") or None
+    minted = False
+    if rotate or (enabled and not token):
+        minted = not token
+        token = secrets.token_urlsafe(24)
+    return token, minted
+
+
+def _public_token_condition(minted: bool) -> tuple[str, dict[str, str] | None]:
+    if minted:
+        return "attribute_exists(campaignId) AND attribute_not_exists(publicOrders.#token)", {"#token": "token"}
+    return "attribute_exists(campaignId)", None
+
+
+def _check_no_price_fields(obj: Any) -> None:
+    if not isinstance(obj, dict):
+        raise AppError(ErrorCode.INVALID_INPUT, "Expected a JSON object")
+    bad = sorted(FORBIDDEN_PRICE_FIELDS.intersection(obj.keys()))
+    if bad:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Client price/total fields are not allowed: {', '.join(bad)}")
+
+
+def _line_items_list(value: Any) -> list[Any]:
+    if not isinstance(value, list) or not value:
+        raise AppError(ErrorCode.INVALID_INPUT, "Order must have at least one line item")
+    return value
+
+
+def _catalog_products_map(campaign: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    cat_id = campaign.get("catalogId")
+    if not cat_id:
+        raise AppError(ErrorCode.INVALID_INPUT, "Catalog could not be loaded for this campaign")
+    db_cat = cast(str, ensure_catalog_id(str(cat_id)))
+    item = tables.catalogs.get_item(Key={"catalogId": db_cat}, ConsistentRead=True).get("Item")
+    if not item:
+        raise AppError(ErrorCode.INVALID_INPUT, "Catalog could not be loaded for this campaign")
+    products = item.get("products")
+    if not isinstance(products, list):
+        return {}
+    return {str(p["productId"]): p for p in products if isinstance(p, dict) and p.get("productId")}
+
+
+def _product_for_line(raw_line: Mapping[str, Any], products_map: Mapping[str, dict[str, Any]]) -> dict[str, Any]:
+    pid = raw_line.get("productId")
+    if not isinstance(pid, str) or pid not in products_map:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Product {pid} not found in catalog")
+    return products_map[pid]
+
+
+def _order_quantity(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise AppError(ErrorCode.INVALID_INPUT, "quantity must be an integer")
+    if value < 1:
+        raise AppError(ErrorCode.INVALID_INPUT, "quantity must be at least 1")
+    return value
+
+
+def _build_create_line(raw_line: Any, products_map: Mapping[str, dict[str, Any]]) -> dict[str, Any]:
+    _check_no_price_fields(raw_line)
+    prod = _product_for_line(raw_line, products_map)
+    qty = _order_quantity(raw_line.get("quantity"))
+    price_cents = parse_stored_cents(prod.get("priceCents"))
+    return {
+        "lineItemId": str(uuid.uuid4()),
+        "productId": prod["productId"],
+        "productName": prod.get("productName"),
+        "quantity": qty,
+        "pricePerUnitCents": price_cents,
+        "subtotalCents": compute_line_subtotal_cents(price_cents, qty),
+        "fulfilledQuantity": 0,
+    }
+
+
+def _build_create_lines(raw_items: Any, products_map: Mapping[str, dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    items = _line_items_list(raw_items)
+    lines = [_build_create_line(raw, products_map) for raw in items]
+    return lines, sum(int(line["subtotalCents"]) for line in lines)
+
+
+def _line_fulfilled(line: Any) -> int:
+    if not isinstance(line, Mapping):
+        return 0
+    return _int_or_zero(line.get("fulfilledQuantity"))
+
+
+def _line_matches(ex: Mapping[str, Any], raw_line: Mapping[str, Any], supplied_id: Any) -> bool:
+    if supplied_id is not None:
+        return bool(ex.get("lineItemId") == supplied_id)
+    return bool(ex.get("productId") == raw_line.get("productId"))
+
+
+def _find_existing_line_index(
+    raw_line: Mapping[str, Any],
+    existing: list[Any],
+    matched: set[int],
+) -> int | None:
+    supplied_id = raw_line.get("lineItemId")
+    for idx, ex in enumerate(existing):
+        if idx in matched or not isinstance(ex, Mapping):
+            continue
+        if _line_matches(ex, raw_line, supplied_id):
+            return idx
+    return None
+
+
+def _resolve_line_identity(
+    raw_line: Mapping[str, Any],
+    existing: list[Any],
+    matched: set[int],
+) -> tuple[str, int]:
+    idx = _find_existing_line_index(raw_line, existing, matched)
+    if idx is None:
+        supplied = raw_line.get("lineItemId")
+        line_id = supplied if isinstance(supplied, str) and supplied else str(uuid.uuid4())
+        return line_id, 0
+    matched.add(idx)
+    ex = existing[idx]
+    return str(ex["lineItemId"]), _line_fulfilled(ex)
+
+
+def _build_updated_line(
+    raw_line: Any,
+    products_map: Mapping[str, dict[str, Any]],
+    existing: list[Any],
+    matched: set[int],
+) -> dict[str, Any]:
+    _check_no_price_fields(raw_line)
+    prod = _product_for_line(raw_line, products_map)
+    line_id, fulfilled = _resolve_line_identity(raw_line, existing, matched)
+    raw_qty = raw_line.get("quantity")
+    if isinstance(raw_qty, bool) or not isinstance(raw_qty, int):
+        raise AppError(ErrorCode.INVALID_INPUT, "quantity must be an integer")
+    if raw_qty < fulfilled:
+        raise AppError(ErrorCode.CONFLICT, "quantity cannot be reduced below fulfilledQuantity")
+    qty = _order_quantity(raw_qty)
+    price_cents = parse_stored_cents(prod.get("priceCents"))
+    return {
+        "lineItemId": line_id,
+        "productId": prod["productId"],
+        "productName": prod.get("productName"),
+        "quantity": qty,
+        "pricePerUnitCents": price_cents,
+        "subtotalCents": compute_line_subtotal_cents(price_cents, qty),
+        "fulfilledQuantity": fulfilled,
+    }
+
+
+def _check_dropped_fulfilled(existing: list[Any], matched: set[int]) -> None:
+    for idx, ex in enumerate(existing):
+        if idx not in matched and _line_fulfilled(ex) > 0:
+            raise AppError(ErrorCode.CONFLICT, "Cannot drop a line item with fulfilled quantity")
+
+
+def _build_updated_lines(
+    raw_items: Any,
+    products_map: Mapping[str, dict[str, Any]],
+    existing: list[Any],
+) -> tuple[list[dict[str, Any]], int]:
+    items = _line_items_list(raw_items)
+    matched: set[int] = set()
+    lines = [_build_updated_line(raw, products_map, existing, matched) for raw in items]
+    _check_dropped_fulfilled(existing, matched)
+    return lines, sum(int(line["subtotalCents"]) for line in lines)
+
+
+def _normalize_phone(value: str) -> str:
+    digits = "".join(ch for ch in value if "0" <= ch <= "9")
+    if len(digits) == 11 and digits[0] == "1":
+        digits = digits[1:]
+    if len(digits) != 10:
+        raise AppError(ErrorCode.INVALID_INPUT, "Phone number must be a valid 10-digit US number")
+    return f"+1{digits}"
+
+
+def _optional_phone(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return _normalize_phone(text) if text else None
+
+
+def _address_field_missing(value: Any) -> bool:
+    if value is None or value == "":
+        return True
+    return isinstance(value, str) and not value.strip()
+
+
+def _validate_address(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise AppError(ErrorCode.INVALID_INPUT, "Address is missing required fields")
+    for field in ADDRESS_REQUIRED_FIELDS:
+        if _address_field_missing(value.get(field)):
+            raise AppError(ErrorCode.INVALID_INPUT, f"Address is missing required field {field}")
+    zip_digits = "".join(ch for ch in str(value.get("zipCode")).strip() if "0" <= ch <= "9")
+    if len(zip_digits) not in (5, 9):
+        raise AppError(ErrorCode.INVALID_INPUT, "ZIP code must be 5 or 9 digits")
+    return dict(value)
+
+
+def _create_customer_fields(body: Mapping[str, Any]) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "customerName": _non_blank_str(body.get("customerName"), "customerName"),
+        "orderDate": _non_blank_str(body.get("orderDate"), "orderDate"),
+        "paymentMethod": body.get("paymentMethod"),
+    }
+    phone = _optional_phone(body.get("customerPhone"))
+    if phone is not None:
+        fields["customerPhone"] = phone
+    if body.get("customerAddress") is not None:
+        fields["customerAddress"] = _validate_address(body["customerAddress"])
+    if body.get("notes") is not None:
+        fields["notes"] = body["notes"]
+    return fields
+
+
+def _unit_id_for_unit_campaign(unit_campaign_id: str) -> str | None:
+    item = tables.units.get_item(Key={"pk": f"UC#{unit_campaign_id}", "sk": "METADATA"}, ConsistentRead=True).get(
+        "Item"
+    )
+    return str(item["unitId"]) if item and item.get("unitId") else None
+
+
+def _active_unit_stamp(db_campaign_id: str, campaign: Mapping[str, Any]) -> dict[str, Any]:
+    guard = tables.units.get_item(
+        Key={"pk": f"CAMPAIGN_JOIN#{db_campaign_id}", "sk": "GUARD"},
+        ConsistentRead=True,
+    ).get("Item")
+    if not guard or not guard.get("activeUnitCampaignId"):
+        return {}
+    uc_id = str(guard["activeUnitCampaignId"])
+    unit_id = guard.get("unitId") or _unit_id_for_unit_campaign(uc_id) or campaign.get("unitId")
+    return {"unitId": unit_id, "unitCampaignId": uc_id}
+
+
+def _apply_status_patch(
+    body: Mapping[str, Any], order: Mapping[str, Any], caller_id: str, values: dict[str, Any]
+) -> None:
+    if "status" not in body:
+        return
+    if body["status"] != "CONFIRMED":
+        raise AppError(ErrorCode.INVALID_INPUT, "Only CONFIRMED can be set on an order status")
+    if order.get("orderSource") != "PUBLIC":
+        raise AppError(ErrorCode.INVALID_INPUT, "status can only be set on public orders")
+    if order.get("status") == "CONFIRMED":
+        raise AppError(ErrorCode.INVALID_INPUT, "Order is already confirmed")
+    values["status"] = "CONFIRMED"
+    values["confirmedBy"] = cast(str, ensure_account_id(caller_id))
+    values["confirmedAt"] = _now_iso()
+
+
+def _patch_order_text_fields(body: Mapping[str, Any], values: dict[str, Any]) -> None:
+    if "customerName" in body:
+        values["customerName"] = _non_blank_str(body["customerName"], "customerName")
+    if "orderDate" in body:
+        values["orderDate"] = _non_blank_str(body["orderDate"], "orderDate")
+    if "customerPhone" in body:
+        values["customerPhone"] = _optional_phone(body["customerPhone"])
+    if body.get("customerAddress") is not None:
+        values["customerAddress"] = _validate_address(body["customerAddress"])
+    if "paymentMethod" in body:
+        values["paymentMethod"] = body["paymentMethod"]
+    if "notes" in body:
+        values["notes"] = body["notes"]
+
+
+def _order_patch_values(
+    body: Mapping[str, Any],
+    order: Mapping[str, Any],
+    caller_id: str,
+) -> tuple[dict[str, Any], int]:
+    values: dict[str, Any] = {}
+    _apply_status_patch(body, order, caller_id, values)
+    _patch_order_text_fields(body, values)
+    delta = 0
+    if "lineItems" in body:
+        campaign_row = tables.campaigns.get_item(
+            Key={"profileId": order["profileId"], "campaignId": order["campaignId"]},
+            ConsistentRead=True,
+        ).get("Item")
+        if not campaign_row:
+            raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
+        products_map = _catalog_products_map(campaign_row)
+        existing = list(order.get("lineItems") or [])
+        lines, total_cents = _build_updated_lines(body["lineItems"], products_map, existing)
+        values["lineItems"] = lines
+        values["totalAmountCents"] = total_cents
+        delta = total_cents - parse_stored_cents(order.get("totalAmountCents"))
+    values["updatedAt"] = _now_iso()
+    return values, delta
+
+
+def _campaign_core_patch(body: Mapping[str, Any], caller_id: str, campaign: Mapping[str, Any]) -> dict[str, Any]:
+    values: dict[str, Any] = {}
+    if "campaignName" in body:
+        values["campaignName"] = _non_blank_str(body["campaignName"], "campaignName")
+    if "campaignYear" in body:
+        values["campaignYear"] = _campaign_year(body["campaignYear"])
+    if "isActive" in body:
+        if not isinstance(body["isActive"], bool):
+            raise AppError(ErrorCode.INVALID_INPUT, "isActive must be a boolean")
+        values["isActive"] = body["isActive"]
+    if "catalogId" in body:
+        normalized_cat = _norm_id(body["catalogId"], ensure_catalog_id, "catalogId")
+        values["catalogId"] = (
+            _require_readable_catalog(body["catalogId"], caller_id)
+            if normalized_cat != campaign.get("catalogId")
+            else normalized_cat
+        )
+    return values
+
+
+def _campaign_optional_patch(body: Mapping[str, Any]) -> dict[str, Any]:
+    values: dict[str, Any] = {}
+    for field in ("startDate", "endDate", "unitType", "unitNumber", "city", "state"):
+        if field in body and body[field] is not None:
+            values[field] = body[field]
+    return values
+
+
+def _has_fulfilled_lines(order: Mapping[str, Any]) -> bool:
+    lines = order.get("lineItems")
+    if not isinstance(lines, list):
+        return False
+    return any(_line_fulfilled(line) > 0 for line in lines)
+
+
+def _order_blocks_delete(order: Mapping[str, Any]) -> bool:
+    return bool(order.get("unitCampaignId")) or _has_fulfilled_lines(order)
+
+
+@router.route("GET", "/api/v1/campaigns/by-profile/{profileId}", cache_control=NO_STORE)
+def list_campaigns_by_profile(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    db_pid = _require_profile_read(caller_id, req.path_params["profileId"])
+    limit = _parse_limit(req)
+    start_key = _decode_token(req.query_params.get("nextToken"))
+    kwargs: dict[str, Any] = {
+        "KeyConditionExpression": "profileId = :pid",
+        "ExpressionAttributeValues": {":pid": db_pid},
+        "Limit": limit,
+        "ScanIndexForward": False,
+    }
+    if start_key is not None:
+        kwargs["ExclusiveStartKey"] = start_key
+    resp = tables.campaigns.query(**kwargs)
+    items = [_campaign_totals_view(row) for row in resp.get("Items", [])]
+    return json_response({"campaigns": items, "nextToken": _encode_token(resp.get("LastEvaluatedKey"))})
+
+
+@router.route("POST", "/api/v1/campaigns")
+def create_campaign(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    body = _body(req)
+    db_pid = _require_profile_write(caller_id, body.get("profileId"))
+    cat_id = _require_readable_catalog(body.get("catalogId"), caller_id)
+    name = _non_blank_str(body.get("campaignName"), "campaignName")
+    year = _campaign_year(body.get("campaignYear"))
+    now = _now_iso()
+    campaign_item = {
+        "campaignId": f"CAMPAIGN#{uuid.uuid4()}",
+        "profileId": db_pid,
+        "campaignName": name,
+        "campaignYear": year,
+        "startDate": _optional_str(body.get("startDate"), "startDate"),
+        "endDate": _optional_str(body.get("endDate"), "endDate"),
+        "catalogId": cat_id,
+        "unitType": body.get("unitType"),
+        "unitNumber": body.get("unitNumber"),
+        "city": body.get("city"),
+        "state": body.get("state"),
+        "isActive": True,
+        "totalOrders": 0,
+        "totalRevenueCents": 0,
+        "unitId": None,
+        "unitCampaignId": None,
+        "createdAt": now,
+        "updatedAt": now,
+    }
+    owner_key = _profile_owner_key(db_pid)
+    uow = TransactUnitOfWork()
+    uow.put(tables.campaigns.table_name, campaign_item, condition_expression="attribute_not_exists(campaignId)")
+    uow.update(
+        tables.profiles.table_name,
+        {"ownerAccountId": owner_key, "profileId": db_pid},
+        "SET latestCampaignId = :cid, updatedAt = :now",
+        expression_attribute_values={":cid": campaign_item["campaignId"], ":now": now},
+    )
+    uow.commit()
+    return json_response(campaign_item, status_code=201)
+
+
+@router.route("GET", "/api/v1/campaigns/orders/{orderId}", cache_control=NO_STORE)
+def get_order(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    order = _load_order(req.path_params["orderId"])
+    _require_profile_read(caller_id, order.get("profileId"))
+    return json_response(order, cache_control=NO_STORE)
+
+
+@router.route("PATCH", "/api/v1/campaigns/orders/{orderId}", cache_control=NO_STORE)
+def update_order(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    order = _load_order(req.path_params["orderId"])
+    _require_profile_write(caller_id, order.get("profileId"))
+    body = _body(req)
+    _check_no_price_fields(body)
+    _reject_explicit_nulls(body, ("paymentMethod", "status"))
+    values, delta = _order_patch_values(body, order, caller_id)
+    expr, names, expr_vals = _set_expression(values)
+    uow = TransactUnitOfWork()
+    uow.update(
+        tables.orders.table_name,
+        {"campaignId": order["campaignId"], "orderId": order["orderId"]},
+        expr,
+        condition_expression="attribute_exists(orderId)",
+        expression_attribute_names=names,
+        expression_attribute_values=expr_vals,
+    )
+    uow.update(
+        tables.campaigns.table_name,
+        {"profileId": order["profileId"], "campaignId": order["campaignId"]},
+        "ADD totalRevenueCents :delta",
+        expression_attribute_values={":delta": delta},
+    )
+    uow.commit()
+    return json_response({**order, **values}, cache_control=NO_STORE)
+
+
+@router.route("DELETE", "/api/v1/campaigns/orders/{orderId}", cache_control=NO_STORE)
+def delete_order(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    order = _load_order(req.path_params["orderId"])
+    _require_profile_write(caller_id, order.get("profileId"))
+    if _order_blocks_delete(order):
+        raise AppError(ErrorCode.CONFLICT, "Cannot delete order with Unit or fulfilled line items")
+    old_total = parse_stored_cents(order.get("totalAmountCents"))
+    uow = TransactUnitOfWork()
+    uow.delete(
+        tables.orders.table_name,
+        {"campaignId": order["campaignId"], "orderId": order["orderId"]},
+        condition_expression="attribute_exists(orderId)",
+    )
+    uow.update(
+        tables.campaigns.table_name,
+        {"profileId": order["profileId"], "campaignId": order["campaignId"]},
+        "ADD totalOrders :neg_one, totalRevenueCents :neg_rev",
+        expression_attribute_values={":neg_one": -1, ":neg_rev": -old_total},
+    )
+    uow.commit()
+    return json_response({"deleted": True}, cache_control=NO_STORE)
+
+
+@router.route("GET", "/api/v1/campaigns/{campaignId}/public-settings", cache_control=NO_STORE)
+def get_public_settings(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    campaign = _load_campaign(req.path_params["campaignId"])
+    _require_profile_owner(caller_id, str(campaign["profileId"]))
+    return json_response(_compose_public_settings(campaign), cache_control=NO_STORE)
+
+
+@router.route("PUT", "/api/v1/campaigns/{campaignId}/public-settings", cache_control=NO_STORE)
+def update_public_settings(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    campaign = _load_campaign(req.path_params["campaignId"])
+    _require_profile_owner(caller_id, str(campaign["profileId"]))
+    body = _body(req)
+    stored = _stored_public_orders(campaign)
+    enabled = body.get("enabled") is True
+    methods = _allowed_payment_methods(body, stored)
+    _validate_settings_enable(campaign, enabled, methods, body, stored)
+    token, minted = _resolve_public_token(enabled, body.get("rotateToken") is True, stored)
+    blob = dict(stored)
+    blob["enabled"] = enabled
+    if methods is not None:
+        blob["allowedPaymentMethods"] = methods
+    if token:
+        blob["token"] = token
+    if enabled and body.get("acknowledgementsAccepted") is True:
+        blob["acknowledgedAt"] = _now_iso()
+        blob["ackVersion"] = PUBLIC_ORDER_ACK_VERSION
+    condition, cond_names = _public_token_condition(minted)
+    uow = TransactUnitOfWork()
+    uow.update(
+        tables.campaigns.table_name,
+        {"profileId": campaign["profileId"], "campaignId": campaign["campaignId"]},
+        "SET publicOrders = :po, updatedAt = :now",
+        condition_expression=condition,
+        expression_attribute_names=cond_names,
+        expression_attribute_values={":po": blob, ":now": _now_iso()},
+    )
+    uow.commit()
+    return json_response(_compose_public_settings({**campaign, "publicOrders": blob}), cache_control=NO_STORE)
+
+
+@router.route("GET", "/api/v1/campaigns/{campaignId}/orders", cache_control=NO_STORE)
+def list_campaign_orders(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    campaign = _load_campaign_for_read(caller_id, req.path_params["campaignId"])
+    limit = _parse_limit(req)
+    start_key = _decode_token(req.query_params.get("nextToken"))
+    kwargs: dict[str, Any] = {
+        "KeyConditionExpression": "campaignId = :cid",
+        "ExpressionAttributeValues": {":cid": campaign["campaignId"]},
+        "Limit": limit,
+    }
+    if start_key is not None:
+        kwargs["ExclusiveStartKey"] = start_key
+    resp = tables.orders.query(**kwargs)
+    return json_response({"orders": resp.get("Items", []), "nextToken": _encode_token(resp.get("LastEvaluatedKey"))})
+
+
+@router.route("POST", "/api/v1/campaigns/{campaignId}/orders")
+def create_order(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    campaign = _load_campaign_for_write(caller_id, req.path_params["campaignId"])
+    body = _body(req)
+    _check_no_price_fields(body)
+    customer_fields = _create_customer_fields(body)
+    products_map = _catalog_products_map(campaign)
+    lines, total_cents = _build_create_lines(body.get("lineItems"), products_map)
+    db_cid = str(campaign["campaignId"])
+    db_pid = str(campaign["profileId"])
+    order_id = cast(str, build_order_id(db_cid, str(uuid.uuid4())))
+    now = _now_iso()
+    order_item = {
+        "orderId": order_id,
+        "profileId": db_pid,
+        "campaignId": db_cid,
+        "lineItems": lines,
+        "totalAmountCents": total_cents,
+        "fulfillmentVersion": 0,
+        "orderSortKey": f"{now}#{order_id}",
+        "createdAt": now,
+        "updatedAt": now,
+        **customer_fields,
+        **_active_unit_stamp(db_cid, campaign),
+    }
+    uow = TransactUnitOfWork()
+    uow.put(tables.orders.table_name, order_item, condition_expression="attribute_not_exists(orderId)")
+    uow.update(
+        tables.campaigns.table_name,
+        {"profileId": db_pid, "campaignId": db_cid},
+        "ADD totalOrders :one, totalRevenueCents :rev",
+        expression_attribute_values={":one": 1, ":rev": total_cents},
+    )
+    uow.commit()
+    return json_response(order_item, status_code=201)
+
+
+@router.route("GET", "/api/v1/campaigns/{campaignId}", cache_control=NO_STORE)
+def get_campaign(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    campaign = _load_campaign_for_read(caller_id, req.path_params["campaignId"])
+    return json_response(_campaign_totals_view(campaign), cache_control=NO_STORE)
+
+
+@router.route("PATCH", "/api/v1/campaigns/{campaignId}", cache_control=NO_STORE)
+def update_campaign(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    campaign = _load_campaign_for_write(caller_id, req.path_params["campaignId"])
+    body = _body(req)
+    _reject_explicit_nulls(body, NON_NULL_CAMPAIGN_FIELDS)
+    values = {**_campaign_core_patch(body, caller_id, campaign), **_campaign_optional_patch(body)}
+    values["updatedAt"] = _now_iso()
+    expr, names, expr_vals = _set_expression(values)
+    tables.campaigns.update_item(
+        Key={"profileId": campaign["profileId"], "campaignId": campaign["campaignId"]},
+        UpdateExpression=expr,
+        ExpressionAttributeNames=names,
+        ExpressionAttributeValues=expr_vals,
+    )
+    if "isActive" in values and values["isActive"] != campaign.get("isActive"):
+        _refresh_latest_campaign(str(campaign["profileId"]))
+    updated = {**campaign, **values}
+    return json_response(_campaign_totals_view(updated), cache_control=NO_STORE)
+
+
+@router.route("DELETE", "/api/v1/campaigns/{campaignId}", cache_control=NO_STORE)
+def delete_campaign(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    campaign = _load_campaign_for_write(caller_id, req.path_params["campaignId"])
+    db_cid = str(campaign["campaignId"])
+    guard = tables.units.get_item(
+        Key={"pk": f"CAMPAIGN_JOIN#{db_cid}", "sk": "GUARD"},
+        ConsistentRead=True,
+    ).get("Item")
+    if guard and guard.get("activeUnitCampaignId"):
+        raise AppError(ErrorCode.CONFLICT, "Cannot delete campaign joined to a Unit Campaign")
+    orders = query_all_items(
+        tables.orders,
+        {
+            "KeyConditionExpression": "campaignId = :cid",
+            "ExpressionAttributeValues": {":cid": db_cid},
+        },
+    )
+    if any(_order_blocks_delete(order) for order in orders):
+        raise AppError(ErrorCode.CONFLICT, "Cannot delete campaign with Unit or fulfilled orders")
+    with tables.orders.batch_writer() as writer:
+        for order in orders:
+            writer.delete_item(Key={"campaignId": order["campaignId"], "orderId": order["orderId"]})
+    tables.campaigns.delete_item(Key={"profileId": campaign["profileId"], "campaignId": db_cid})
+    _refresh_latest_campaign(str(campaign["profileId"]))
+    return json_response({"deleted": True}, cache_control=NO_STORE)
+
+
+lambda_handler = router.as_lambda_handler()

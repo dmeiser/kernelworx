@@ -1,0 +1,351 @@
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:  # pragma: no cover
+    from src.domain.money import parse_request_cents
+    from src.utils.dynamodb import tables
+    from src.utils.errors import AppError, ErrorCode
+    from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
+    from src.utils.ids import ensure_account_id, ensure_catalog_id
+    from src.utils.memory_cache import catalog_cache
+    from src.utils.pagination import query_all_items
+else:  # pragma: no cover
+    try:
+        from domain.money import parse_request_cents
+        from utils.dynamodb import tables
+        from utils.errors import AppError, ErrorCode
+        from utils.http_router import Router, json_response
+        from utils.ids import ensure_account_id, ensure_catalog_id
+        from utils.memory_cache import catalog_cache
+        from utils.pagination import query_all_items
+    except ModuleNotFoundError:
+        from ..domain.money import parse_request_cents
+        from ..utils.dynamodb import tables
+        from ..utils.errors import AppError, ErrorCode
+        from ..utils.http_router import Router, json_response
+        from ..utils.ids import ensure_account_id, ensure_catalog_id
+        from ..utils.memory_cache import catalog_cache
+        from ..utils.pagination import query_all_items
+
+MANAGED_CACHE_KEY = "managed:all"
+MANAGED_CACHE_CONTROL = "private, max-age=300, stale-while-revalidate=600"
+NO_STORE = "no-store"
+
+router = Router()
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _caller_id(req: HttpRequest) -> str:
+    raw = req.caller_account_id or req.caller_sub
+    if not raw:
+        raise AppError(ErrorCode.UNAUTHORIZED, "Unauthorized")
+    return cast(str, ensure_account_id(raw))
+
+
+def _body(req: HttpRequest) -> dict[str, Any]:
+    body = req.json_body
+    if not isinstance(body, dict):
+        raise AppError(ErrorCode.INVALID_INPUT, "Request body must be a JSON object")
+    return body
+
+
+def _db_catalog_id(raw: str) -> str:
+    cid = ensure_catalog_id(raw)
+    if not cid:
+        raise AppError(ErrorCode.INVALID_INPUT, "catalogId is required")
+    return cid
+
+
+def _is_public_or_managed(item: Mapping[str, Any]) -> bool:
+    return item.get("isPublic") is True or item.get("catalogType") == "ADMIN_MANAGED"
+
+
+def _can_read_catalog(item: Mapping[str, Any], caller_id: str) -> bool:
+    return item.get("ownerAccountId") == caller_id or _is_public_or_managed(item)
+
+
+def _catalog_name(body: Mapping[str, Any], default: str | None = None) -> str:
+    name = body.get("catalogName", default)
+    if not isinstance(name, str) or not name.strip():
+        raise AppError(ErrorCode.INVALID_INPUT, "Catalog name is required")
+    return name.strip()
+
+
+def _products_list(body: Mapping[str, Any]) -> list[Any]:
+    products = body.get("products")
+    if not isinstance(products, list) or not products:
+        raise AppError(ErrorCode.INVALID_INPUT, "products must be a non-empty array")
+    return products
+
+
+def _product_price_cents(raw: Mapping[str, Any]) -> int:
+    if "price" in raw:
+        raise AppError(ErrorCode.INVALID_INPUT, "price is not accepted; send integer priceCents")
+    return parse_request_cents(raw.get("priceCents"), allow_zero=True)
+
+
+def _product_name(raw: Mapping[str, Any]) -> str:
+    name = raw.get("productName")
+    if not isinstance(name, str) or not name.strip():
+        raise AppError(ErrorCode.INVALID_INPUT, "Product name is required")
+    return name.strip()
+
+
+def _product_entry(product_id: str, raw: Mapping[str, Any], index: int) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "productId": product_id,
+        "productName": _product_name(raw),
+        "priceCents": _product_price_cents(raw),
+        "sortOrder": raw.get("sortOrder", index),
+    }
+    if raw.get("description") is not None:
+        entry["description"] = raw["description"]
+    return entry
+
+
+def _build_new_product(raw: Any, index: int) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise AppError(ErrorCode.INVALID_INPUT, "Each product must be an object")
+    return _product_entry(f"PRODUCT#{uuid.uuid4()}", raw, index)
+
+
+def _existing_product_ids(item: Mapping[str, Any]) -> set[str]:
+    products = item.get("products")
+    if not isinstance(products, list):
+        return set()
+    return {p["productId"] for p in products if isinstance(p, dict) and isinstance(p.get("productId"), str)}
+
+
+def _resolve_product_id(raw: Mapping[str, Any], existing_ids: set[str], seen_ids: set[str]) -> str:
+    if "productId" not in raw:
+        return f"PRODUCT#{uuid.uuid4()}"
+    pid = raw["productId"]
+    if not isinstance(pid, str) or pid not in existing_ids:
+        raise AppError(ErrorCode.INVALID_INPUT, "productId is unknown for this catalog")
+    if pid in seen_ids:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Duplicate productId: {pid}")
+    seen_ids.add(pid)
+    return pid
+
+
+def _build_updated_product(
+    raw: Any,
+    existing_ids: set[str],
+    seen_ids: set[str],
+    index: int,
+) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise AppError(ErrorCode.INVALID_INPUT, "Each product must be an object")
+    pid = _resolve_product_id(raw, existing_ids, seen_ids)
+    return _product_entry(pid, raw, index)
+
+
+def _owned_catalog_for_write(db_id: str, caller_id: str) -> dict[str, Any]:
+    item = tables.catalogs.get_item(Key={"catalogId": db_id}, ConsistentRead=True).get("Item")
+    if not item:
+        raise AppError(ErrorCode.NOT_FOUND, "Catalog not found")
+    if item.get("ownerAccountId") != caller_id:
+        if _is_public_or_managed(item):
+            raise AppError(ErrorCode.FORBIDDEN, "You do not own this catalog")
+        raise AppError(ErrorCode.NOT_FOUND, "Catalog not found")
+    return dict(item)
+
+
+def _invalidate_catalog_cache(db_id: str) -> None:
+    catalog_cache.invalidate(f"public:{db_id}")
+    catalog_cache.invalidate(MANAGED_CACHE_KEY)
+
+
+def _valid_shared_profile_id(share: Mapping[str, Any]) -> str | None:
+    perms = share.get("permissions")
+    pid = share.get("profileId")
+    owner = share.get("ownerAccountId")
+    if not isinstance(perms, list) or not pid or not owner:
+        return None
+    if not any(isinstance(p, str) and p.upper() in ("READ", "WRITE") for p in perms):
+        return None
+    resp = tables.profiles.get_item(Key={"ownerAccountId": owner, "profileId": pid}, ConsistentRead=True)
+    return str(pid) if "Item" in resp else None
+
+
+def _accessible_profile_ids(caller_id: str) -> set[str]:
+    owned = query_all_items(
+        tables.profiles,
+        {
+            "KeyConditionExpression": "ownerAccountId = :owner",
+            "ExpressionAttributeValues": {":owner": caller_id},
+            "ProjectionExpression": "profileId",
+        },
+    )
+    ids = {str(row["profileId"]) for row in owned}
+    shares = query_all_items(
+        tables.shares,
+        {
+            "IndexName": "targetAccountId-index",
+            "KeyConditionExpression": "targetAccountId = :target",
+            "ExpressionAttributeValues": {":target": caller_id},
+        },
+    )
+    for share in shares:
+        shared_pid = _valid_shared_profile_id(share)
+        if shared_pid:
+            ids.add(shared_pid)
+    return ids
+
+
+def _catalog_in_use(db_id: str) -> bool:
+    camp = tables.campaigns.query(
+        IndexName="catalogId-index",
+        KeyConditionExpression="catalogId = :cid",
+        ExpressionAttributeValues={":cid": db_id},
+        Limit=1,
+    )
+    if camp.get("Items"):
+        return True
+    unit = tables.units.query(
+        IndexName="catalogId-index",
+        KeyConditionExpression="catalogId = :cid",
+        ExpressionAttributeValues={":cid": db_id},
+        Limit=1,
+    )
+    return bool(unit.get("Items"))
+
+
+@router.route("GET", "/api/v1/catalogs/managed", cache_control=MANAGED_CACHE_CONTROL)
+def list_managed_catalogs(req: HttpRequest) -> HttpResponse:
+    _caller_id(req)
+    cached = catalog_cache.get(MANAGED_CACHE_KEY)
+    if cached is not None:
+        return json_response(cached, cache_control=MANAGED_CACHE_CONTROL)
+    rows = query_all_items(
+        tables.catalogs,
+        {
+            "IndexName": "isPublic-createdAt-index",
+            "KeyConditionExpression": "isPublicStr = :isPublicStr",
+            "ExpressionAttributeValues": {":isPublicStr": "true"},
+        },
+    )
+    items = [row for row in rows if row.get("catalogType") == "ADMIN_MANAGED" and not row.get("isDeleted")]
+    catalog_cache.set(MANAGED_CACHE_KEY, items)
+    return json_response(items, cache_control=MANAGED_CACHE_CONTROL)
+
+
+@router.route("GET", "/api/v1/catalogs/mine", cache_control=NO_STORE)
+def list_my_catalogs(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    rows = query_all_items(
+        tables.catalogs,
+        {
+            "IndexName": "ownerAccountId-index",
+            "KeyConditionExpression": "ownerAccountId = :owner",
+            "ExpressionAttributeValues": {":owner": caller_id},
+        },
+    )
+    items = [row for row in rows if not row.get("isDeleted")]
+    return json_response(items, cache_control=NO_STORE)
+
+
+@router.route("GET", "/api/v1/catalogs/in-use", cache_control=NO_STORE)
+def list_in_use_catalogs(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    profile_ids = _accessible_profile_ids(caller_id)
+    catalog_ids: set[str] = set()
+    for pid in profile_ids:
+        campaigns = query_all_items(
+            tables.campaigns,
+            {
+                "KeyConditionExpression": "profileId = :pid",
+                "ExpressionAttributeValues": {":pid": pid},
+                "ProjectionExpression": "catalogId",
+            },
+        )
+        for campaign in campaigns:
+            if campaign.get("catalogId"):
+                catalog_ids.add(str(campaign["catalogId"]))
+    return json_response(sorted(catalog_ids), cache_control=NO_STORE)
+
+
+@router.route("GET", "/api/v1/catalogs/{catalogId}", cache_control=NO_STORE)
+def get_catalog(req: HttpRequest) -> HttpResponse:
+    db_id = _db_catalog_id(req.path_params["catalogId"])
+    cache_key = f"public:{db_id}"
+    cached = catalog_cache.get(cache_key)
+    if cached is not None:
+        return json_response(cached, cache_control=NO_STORE)
+    item = tables.catalogs.get_item(Key={"catalogId": db_id}, ConsistentRead=True).get("Item")
+    if not item or not _can_read_catalog(item, _caller_id(req)):
+        raise AppError(ErrorCode.NOT_FOUND, "Catalog not found")
+    if _is_public_or_managed(item) and not item.get("isDeleted"):
+        catalog_cache.set(cache_key, item)
+    return json_response(item, cache_control=NO_STORE)
+
+
+@router.route("POST", "/api/v1/catalogs")
+def create_catalog(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    body = _body(req)
+    name = _catalog_name(body)
+    raw_products = _products_list(body)
+    now = _now_iso()
+    item: dict[str, Any] = {
+        "catalogId": f"CATALOG#{uuid.uuid4()}",
+        "catalogName": name,
+        "catalogType": "USER_CREATED",
+        "ownerAccountId": caller_id,
+        "isPublic": False,
+        "isPublicStr": "false",
+        "products": [_build_new_product(p, i) for i, p in enumerate(raw_products)],
+        "isDeleted": False,
+        "createdAt": now,
+        "updatedAt": now,
+    }
+    tables.catalogs.put_item(Item=item)
+    return json_response(item, status_code=201)
+
+
+@router.route("PUT", "/api/v1/catalogs/{catalogId}", cache_control=NO_STORE)
+def update_catalog(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    db_id = _db_catalog_id(req.path_params["catalogId"])
+    existing = _owned_catalog_for_write(db_id, caller_id)
+    if existing.get("isDeleted"):
+        raise AppError(ErrorCode.CONFLICT, "Catalog is deleted")
+    body = _body(req)
+    raw_products = _products_list(body)
+    existing_ids = _existing_product_ids(existing)
+    seen_ids: set[str] = set()
+    updated = {
+        **existing,
+        "catalogName": _catalog_name(body, existing.get("catalogName")),
+        "products": [_build_updated_product(p, existing_ids, seen_ids, i) for i, p in enumerate(raw_products)],
+        "updatedAt": _now_iso(),
+    }
+    tables.catalogs.put_item(Item=updated)
+    _invalidate_catalog_cache(db_id)
+    return json_response(updated, cache_control=NO_STORE)
+
+
+@router.route("DELETE", "/api/v1/catalogs/{catalogId}", cache_control=NO_STORE)
+def delete_catalog(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    db_id = _db_catalog_id(req.path_params["catalogId"])
+    _owned_catalog_for_write(db_id, caller_id)
+    if _catalog_in_use(db_id):
+        raise AppError(ErrorCode.CONFLICT, "Catalog is in use by a campaign or Unit Campaign")
+    tables.catalogs.update_item(
+        Key={"catalogId": db_id},
+        UpdateExpression="SET isDeleted = :t, updatedAt = :now",
+        ExpressionAttributeValues={":t": True, ":now": _now_iso()},
+    )
+    _invalidate_catalog_cache(db_id)
+    return json_response({"deleted": True}, cache_control=NO_STORE)
+
+
+lambda_handler = router.as_lambda_handler()

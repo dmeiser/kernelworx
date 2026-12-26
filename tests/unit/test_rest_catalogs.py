@@ -1,0 +1,435 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from typing import Any
+
+import boto3
+import pytest
+from moto import mock_aws
+
+from src.handlers import rest_catalogs as mod
+from src.utils.dynamodb import reset_dynamodb_resource
+from src.utils.errors import AppError
+from src.utils.http_router import HttpRequest
+from src.utils.memory_cache import catalog_cache
+from tests.unit.table_schemas import get_all_table_schemas
+
+OWNER_ACCOUNT = "ACCOUNT#user-1"
+OTHER_ACCOUNT = "ACCOUNT#user-2"
+
+
+@pytest.fixture
+def ddb(aws_credentials: None) -> Iterator[Any]:
+    with mock_aws():
+        resource = boto3.resource("dynamodb", region_name="us-east-1")
+        for schema in get_all_table_schemas():
+            if schema["TableName"] == "kernelworx-catalogs-ue1-dev":
+                schema["AttributeDefinitions"] = [
+                    {"AttributeName": "catalogId", "AttributeType": "S"},
+                    {"AttributeName": "ownerAccountId", "AttributeType": "S"},
+                    {"AttributeName": "isPublicStr", "AttributeType": "S"},
+                    {"AttributeName": "createdAt", "AttributeType": "S"},
+                ]
+                for gsi in schema["GlobalSecondaryIndexes"]:
+                    if gsi["IndexName"] == "isPublic-createdAt-index":
+                        gsi["KeySchema"] = [
+                            {"AttributeName": "isPublicStr", "KeyType": "HASH"},
+                            {"AttributeName": "createdAt", "KeyType": "RANGE"},
+                        ]
+            resource.create_table(**schema).wait_until_exists()
+        reset_dynamodb_resource()
+        catalog_cache.clear()
+        yield resource
+        catalog_cache.clear()
+        reset_dynamodb_resource()
+
+
+def _call(
+    method: str,
+    path: str,
+    body: Any = None,
+    *,
+    sub: str | None = "user-1",
+    query: dict[str, str] | None = None,
+) -> tuple[int, Any, dict[str, str]]:
+    claims: dict[str, Any] = {}
+    if sub is not None:
+        claims = {"sub": sub, "token_use": "id", "mfa": True}
+    event = {
+        "httpMethod": method,
+        "path": path,
+        "headers": {"content-type": "application/json", "x-requested-with": "fetch"},
+        "queryStringParameters": query or {},
+        "requestContext": {"authorizer": {"claims": claims}, "requestId": "req-1"},
+        "body": json.dumps(body) if body is not None else "",
+    }
+    resp = mod.lambda_handler(event, None)
+    text = resp.get("body", "")
+    parsed = json.loads(text) if text else None
+    return resp["statusCode"], parsed, resp["headers"]
+
+
+def _http_req(
+    method: str = "GET",
+    *,
+    body: Any = None,
+    caller: str | None = OWNER_ACCOUNT,
+    sub: str | None = "user-1",
+    path_params: dict[str, str] | None = None,
+) -> HttpRequest:
+    return HttpRequest(
+        method=method,
+        path="/api/v1/catalogs",
+        raw_path="/api/v1/catalogs",
+        path_params=path_params or {},
+        query_params={},
+        headers={},
+        body_raw=json.dumps(body) if body is not None else "",
+        json_body=body,
+        claims={},
+        caller_sub=sub,
+        caller_account_id=caller,
+        is_admin=False,
+        has_mfa=True,
+        is_htmx=False,
+        request_id="req-direct",
+    )
+
+
+def _seed_catalog(
+    ddb: Any,
+    catalog_id: str,
+    *,
+    owner: str = OWNER_ACCOUNT,
+    is_public: bool = False,
+    catalog_type: str = "USER_CREATED",
+    is_deleted: bool = False,
+    products: Any = None,
+) -> None:
+    if products is None:
+        products = [{"productId": "PRODUCT#p1", "productName": "Cookie", "priceCents": 500}]
+    ddb.Table("kernelworx-catalogs-ue1-dev").put_item(
+        Item={
+            "catalogId": catalog_id,
+            "catalogName": f"Catalog {catalog_id}",
+            "catalogType": catalog_type,
+            "ownerAccountId": owner,
+            "isPublic": is_public,
+            "isPublicStr": "true" if is_public else "false",
+            "products": products,
+            "isDeleted": is_deleted,
+            "createdAt": "2026-01-01T00:00:00.000000Z",
+            "updatedAt": "2026-01-01T00:00:00.000000Z",
+        }
+    )
+
+
+def _seed_profile(ddb: Any, owner: str, profile_id: str) -> None:
+    ddb.Table("kernelworx-profiles-v2-ue1-dev").put_item(
+        Item={"ownerAccountId": owner, "profileId": profile_id, "sellerName": "Scout"}
+    )
+
+
+def test_static_routes_registered_before_catalog_id() -> None:
+    patterns = [spec.pattern for spec in mod.router.list_routes()]
+    dynamic_idx = patterns.index("/api/v1/catalogs/{catalogId}")
+    for static in ("/api/v1/catalogs/managed", "/api/v1/catalogs/mine", "/api/v1/catalogs/in-use"):
+        assert patterns.index(static) < dynamic_idx
+
+
+def test_managed_catalogs_cache_and_filtering(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_catalog(ddb, "CATALOG#managed-1", catalog_type="ADMIN_MANAGED", is_public=True)
+    _seed_catalog(ddb, "CATALOG#user-pub", catalog_type="USER_CREATED", is_public=True)
+    _seed_catalog(ddb, "CATALOG#managed-del", catalog_type="ADMIN_MANAGED", is_public=True, is_deleted=True)
+
+    status, data, headers = _call("GET", "/api/v1/catalogs/managed")
+    assert status == 200
+    assert headers["Cache-Control"] == "private, max-age=300, stale-while-revalidate=600"
+    assert [row["catalogId"] for row in data] == ["CATALOG#managed-1"]
+
+    def _fail_query(**kwargs: Any) -> dict[str, Any]:
+        raise AssertionError("cache miss unexpected")
+
+    monkeypatch.setattr(mod.tables.catalogs, "query", _fail_query)
+    status2, data2, _ = _call("GET", "/api/v1/catalogs/managed")
+    assert status2 == 200
+    assert data2 == data
+
+
+def test_mine_catalogs_and_caller_id_branches(ddb: Any) -> None:
+    _seed_catalog(ddb, "CATALOG#mine-1")
+    _seed_catalog(ddb, "CATALOG#mine-del", is_deleted=True)
+    _seed_catalog(ddb, "CATALOG#other", owner=OTHER_ACCOUNT)
+
+    status, data, headers = _call("GET", "/api/v1/catalogs/mine")
+    assert status == 200
+    assert headers["Cache-Control"] == "no-store"
+    assert [row["catalogId"] for row in data] == ["CATALOG#mine-1"]
+
+    direct = mod.list_my_catalogs(_http_req(caller=None, sub="user-1"))
+    assert direct.status_code == 200
+    assert json.loads(direct.body)[0]["catalogId"] == "CATALOG#mine-1"
+
+    with pytest.raises(AppError) as exc_info:
+        mod.list_my_catalogs(_http_req(caller=None, sub=None))
+    assert exc_info.value.error_code == "UNAUTHORIZED"
+
+    status_unauth, _, _ = _call("GET", "/api/v1/catalogs/mine", sub=None)
+    assert status_unauth == 401
+
+
+def test_in_use_catalogs_owned_shared_and_stale_shares(ddb: Any) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_profile(ddb, "ACCOUNT#owner-b", "PROFILE#p2")
+    _seed_profile(ddb, "ACCOUNT#owner-c", "PROFILE#p3")
+    _seed_profile(ddb, "ACCOUNT#real-owner", "PROFILE#p7")
+
+    shares = [
+        {
+            "profileId": "PROFILE#p2",
+            "targetAccountId": OWNER_ACCOUNT,
+            "ownerAccountId": "ACCOUNT#owner-b",
+            "permissions": ["READ"],
+        },
+        {
+            "profileId": "PROFILE#p3",
+            "targetAccountId": OWNER_ACCOUNT,
+            "ownerAccountId": "ACCOUNT#owner-c",
+            "permissions": ["write"],
+        },
+        {
+            "profileId": "PROFILE#p4",
+            "targetAccountId": OWNER_ACCOUNT,
+            "ownerAccountId": OWNER_ACCOUNT,
+            "permissions": ["ADMIN"],
+        },
+        {
+            "profileId": "PROFILE#p5",
+            "targetAccountId": OWNER_ACCOUNT,
+            "ownerAccountId": OWNER_ACCOUNT,
+            "permissions": "READ",
+        },
+        {"profileId": "PROFILE#p6", "targetAccountId": OWNER_ACCOUNT, "permissions": ["READ"]},
+        {
+            "profileId": "PROFILE#p7",
+            "targetAccountId": OWNER_ACCOUNT,
+            "ownerAccountId": "ACCOUNT#stale",
+            "permissions": ["READ"],
+        },
+    ]
+    for item in shares:
+        ddb.Table("kernelworx-shares-ue1-dev").put_item(Item=item)
+
+    campaigns = [
+        {"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1", "catalogId": "CATALOG#cat-a"},
+        {"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c2", "catalogId": "CATALOG#cat-b"},
+        {"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c3-no-cat"},
+        {"profileId": "PROFILE#p2", "campaignId": "CAMPAIGN#c4", "catalogId": "CATALOG#cat-c"},
+        {"profileId": "PROFILE#p2", "campaignId": "CAMPAIGN#c5", "catalogId": "CATALOG#cat-a"},
+        {"profileId": "PROFILE#p4", "campaignId": "CAMPAIGN#c6", "catalogId": "CATALOG#cat-hidden"},
+    ]
+    for item in campaigns:
+        ddb.Table("kernelworx-campaigns-v2-ue1-dev").put_item(Item=item)
+
+    status, data, _ = _call("GET", "/api/v1/catalogs/in-use")
+    assert status == 200
+    assert data == ["CATALOG#cat-a", "CATALOG#cat-b", "CATALOG#cat-c"]
+
+    status_empty, data_empty, _ = _call("GET", "/api/v1/catalogs/in-use", sub="nobody-sub")
+    assert status_empty == 200
+    assert data_empty == []
+
+    assert mod._valid_shared_profile_id({"ownerAccountId": "ACCOUNT#x"}) is None
+    assert (
+        mod._valid_shared_profile_id(
+            {"profileId": "PROFILE#x", "ownerAccountId": "ACCOUNT#x", "permissions": [123, "NOPE"]}
+        )
+        is None
+    )
+
+
+def test_get_catalog_cache_visibility_and_soft_deleted(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_catalog(ddb, "CATALOG#pub", is_public=True)
+    _seed_catalog(ddb, "CATALOG#pub-del", is_public=True, is_deleted=True)
+    _seed_catalog(ddb, "CATALOG#adm-del", catalog_type="ADMIN_MANAGED", is_public=False, is_deleted=True)
+    _seed_catalog(ddb, "CATALOG#priv", is_public=False)
+    _seed_catalog(ddb, "CATALOG#private-del", is_public=False, is_deleted=True)
+
+    status, data, _ = _call("GET", "/api/v1/catalogs/pub", sub="stranger")
+    assert status == 200 and data["catalogId"] == "CATALOG#pub"
+    assert catalog_cache.get("public:CATALOG#pub") is not None
+
+    monkeypatch.setattr(
+        mod.tables.catalogs,
+        "get_item",
+        lambda **kw: (_ for _ in ()).throw(AssertionError("unexpected DB read")),
+    )
+    status_cached, data_cached, _ = _call("GET", "/api/v1/catalogs/pub")
+    assert status_cached == 200 and data_cached["catalogId"] == "CATALOG#pub"
+    monkeypatch.undo()
+
+    assert _call("GET", "/api/v1/catalogs/pub-del")[1]["catalogId"] == "CATALOG#pub-del"
+    assert catalog_cache.get("public:CATALOG#pub-del") is None
+    assert _call("GET", "/api/v1/catalogs/adm-del")[1]["catalogId"] == "CATALOG#adm-del"
+    assert catalog_cache.get("public:CATALOG#adm-del") is None
+
+    assert _call("GET", "/api/v1/catalogs/priv")[0] == 200
+    assert catalog_cache.get("public:CATALOG#priv") is None
+    assert _call("GET", "/api/v1/catalogs/private-del", sub="stranger")[0] == 404
+    assert _call("GET", "/api/v1/catalogs/missing")[0] == 404
+
+    with pytest.raises(AppError):
+        mod.get_catalog(_http_req(path_params={"catalogId": ""}))
+
+
+def test_create_catalog_contract_and_validations(ddb: Any) -> None:
+    body = {
+        "catalogName": "  My Catalog  ",
+        "isPublic": True,
+        "products": [
+            {"productName": "Thin Mints", "description": "Minty", "priceCents": 0},
+            {"productName": "Samoas", "priceCents": 650, "sortOrder": 5, "description": None},
+        ],
+    }
+    status, data, _ = _call("POST", "/api/v1/catalogs", body)
+    assert status == 201
+    assert data["catalogName"] == "My Catalog"
+    assert data["catalogType"] == "USER_CREATED"
+    assert data["isPublic"] is False
+    assert data["isPublicStr"] == "false"
+    assert data["isDeleted"] is False
+    assert data["ownerAccountId"] == OWNER_ACCOUNT
+    assert data["products"][0]["productId"].startswith("PRODUCT#")
+    assert data["products"][0]["priceCents"] == 0
+    assert data["products"][0]["sortOrder"] == 0
+    assert data["products"][0]["description"] == "Minty"
+    assert data["products"][1]["sortOrder"] == 5
+    assert "description" not in data["products"][1]
+    stored = ddb.Table("kernelworx-catalogs-ue1-dev").get_item(Key={"catalogId": data["catalogId"]})["Item"]
+    assert stored["products"][0]["priceCents"] == 0
+    assert data["products"][0]["productId"] != data["products"][1]["productId"]
+
+    bad_bodies = [
+        {"products": [{"productName": "A", "priceCents": 100}]},
+        {"catalogName": "   ", "products": [{"productName": "A", "priceCents": 100}]},
+        {"catalogName": 123, "products": [{"productName": "A", "priceCents": 100}]},
+        {"catalogName": "Ok", "products": []},
+        {"catalogName": "Ok"},
+        {"catalogName": "Ok", "products": "nope"},
+        {"catalogName": "Ok", "products": ["not-dict"]},
+        {"catalogName": "Ok", "products": [{"productName": " ", "priceCents": 100}]},
+        {"catalogName": "Ok", "products": [{"productName": 7, "priceCents": 100}]},
+        {"catalogName": "Ok", "products": [{"productName": "A", "priceCents": 100, "price": 1.0}]},
+        {"catalogName": "Ok", "products": [{"productName": "A", "priceCents": 10.5}]},
+        {"catalogName": "Ok", "products": [{"productName": "A", "priceCents": "100"}]},
+        {"catalogName": "Ok", "products": [{"productName": "A", "priceCents": True}]},
+        {"catalogName": "Ok", "products": [{"productName": "A", "priceCents": -1}]},
+    ]
+    for bad in bad_bodies:
+        code, payload, _ = _call("POST", "/api/v1/catalogs", bad)
+        assert code == 400, bad
+        assert payload["errorCode"] == "INVALID_INPUT"
+
+    assert _call("POST", "/api/v1/catalogs", [1, 2])[0] == 400
+    assert _call("POST", "/api/v1/catalogs", None)[0] == 400
+
+
+def test_update_catalog_product_id_rules_and_errors(ddb: Any) -> None:
+    _seed_catalog(
+        ddb,
+        "CATALOG#mine",
+        products=[
+            "legacy-non-dict",
+            {"productId": "PRODUCT#keep", "productName": "Old", "priceCents": 100},
+            {"productName": "no-id"},
+        ],
+    )
+    _seed_catalog(ddb, "CATALOG#pub-other", owner=OTHER_ACCOUNT, is_public=True)
+    _seed_catalog(ddb, "CATALOG#priv-other", owner=OTHER_ACCOUNT, is_public=False)
+    _seed_catalog(ddb, "CATALOG#mine-del", is_deleted=True)
+
+    body = {
+        "catalogName": "Updated",
+        "products": [
+            {"productId": "PRODUCT#keep", "productName": "Kept", "priceCents": 700, "description": "d"},
+            {"productName": "Fresh", "priceCents": 50},
+            {"productName": "AlsoFresh", "priceCents": 60},
+        ],
+    }
+    catalog_cache.set("public:CATALOG#mine", {"stale": True})
+    catalog_cache.set("managed:all", [{"stale": True}])
+    status, updated, _ = _call("PUT", "/api/v1/catalogs/mine", body)
+    assert status == 200
+    assert updated["catalogName"] == "Updated"
+    assert updated["products"][0]["productId"] == "PRODUCT#keep"
+    assert updated["products"][0]["priceCents"] == 700
+    assert updated["products"][1]["productId"].startswith("PRODUCT#")
+    assert updated["products"][2]["productId"] != updated["products"][1]["productId"]
+    assert catalog_cache.get("public:CATALOG#mine") is None
+    assert catalog_cache.get("managed:all") is None
+
+    kept_default = _call(
+        "PUT", "/api/v1/catalogs/mine", {"products": [{"productName": "NoNameField", "priceCents": 1}]}
+    )[1]
+    assert kept_default["catalogName"] == "Updated"
+
+    existing_pid = kept_default["products"][0]["productId"]
+    bad_update_bodies = [
+        {"products": [{"productId": "PRODUCT#unknown", "productName": "X", "priceCents": 1}]},
+        {"products": [{"productId": 123, "productName": "X", "priceCents": 1}]},
+        {"products": [{"productId": None, "productName": "X", "priceCents": 1}]},
+        {
+            "products": [
+                {"productId": existing_pid, "productName": "A", "priceCents": 1},
+                {"productId": existing_pid, "productName": "B", "priceCents": 2},
+            ]
+        },
+        {"products": [{"productId": existing_pid, "productName": "A", "priceCents": 1, "price": 1}]},
+        {"products": ["not-dict"]},
+        {"products": [{"productId": existing_pid, "priceCents": 1}]},
+        {"products": []},
+    ]
+    for bad in bad_update_bodies:
+        assert _call("PUT", "/api/v1/catalogs/mine", bad)[0] == 400, bad
+
+    _seed_catalog(ddb, "CATALOG#weird-products", products="not-a-list")
+    assert (
+        _call("PUT", "/api/v1/catalogs/weird-products", {"products": [{"productName": "N", "priceCents": 2}]})[0] == 200
+    )
+
+    assert _call("PUT", "/api/v1/catalogs/does-not-exist", body)[0] == 404
+    assert _call("PUT", "/api/v1/catalogs/pub-other", body)[0] == 403
+    assert _call("PUT", "/api/v1/catalogs/priv-other", body)[0] == 404
+    assert _call("PUT", "/api/v1/catalogs/mine-del", body)[0] == 409
+
+
+def test_delete_catalog_guards_soft_delete_and_errors(ddb: Any) -> None:
+    _seed_catalog(ddb, "CATALOG#unused")
+    _seed_catalog(ddb, "CATALOG#camp-used")
+    _seed_catalog(ddb, "CATALOG#unit-used")
+    _seed_catalog(ddb, "CATALOG#pub-other", owner=OTHER_ACCOUNT, is_public=True)
+    _seed_catalog(ddb, "CATALOG#priv-other", owner=OTHER_ACCOUNT)
+
+    ddb.Table("kernelworx-campaigns-v2-ue1-dev").put_item(
+        Item={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1", "catalogId": "CATALOG#camp-used"}
+    )
+    ddb.Table("kernelworx-units-ue1-dev").put_item(
+        Item={"pk": "UC#uc1", "sk": "METADATA", "catalogId": "CATALOG#unit-used"}
+    )
+
+    assert _call("DELETE", "/api/v1/catalogs/camp-used")[0] == 409
+    assert _call("DELETE", "/api/v1/catalogs/unit-used")[0] == 409
+
+    catalog_cache.set("public:CATALOG#unused", {"x": 1})
+    catalog_cache.set("managed:all", [{"x": 1}])
+    status, data, _ = _call("DELETE", "/api/v1/catalogs/unused")
+    assert status == 200 and data == {"deleted": True}
+    assert catalog_cache.get("public:CATALOG#unused") is None
+    assert catalog_cache.get("managed:all") is None
+    row = ddb.Table("kernelworx-catalogs-ue1-dev").get_item(Key={"catalogId": "CATALOG#unused"})["Item"]
+    assert row["isDeleted"] is True
+
+    assert _call("DELETE", "/api/v1/catalogs/pub-other")[0] == 403
+    assert _call("DELETE", "/api/v1/catalogs/priv-other")[0] == 404
+    assert _call("DELETE", "/api/v1/catalogs/none")[0] == 404
