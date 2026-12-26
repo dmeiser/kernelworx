@@ -740,7 +740,7 @@ dependencies = [
     { name = "aioboto3" },
     { name = "boto3" },
     { name = "jinja2" },
-    { name = "openpyxl" },
+    { name = "markupsafe" },
     { name = "tzdata" },
 ]
 
@@ -750,6 +750,7 @@ dev = [
     { name = "boto3-stubs", extra = ["dynamodb", "lambda", "s3", "ses", "sns"] },
     { name = "moto", extra = ["dynamodb", "s3"] },
     { name = "mypy" },
+    { name = "openpyxl" },
     { name = "playwright" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -768,8 +769,8 @@ dev = [
 requires-dist = [
     { name = "aioboto3", specifier = ">=14.3.0" },
     { name = "boto3", specifier = ">=1.35.0" },
-    { name = "jinja2", specifier = ">=3.1.5" },
-    { name = "openpyxl", specifier = ">=3.1.0" },
+    { name = "jinja2", specifier = ">=3.1.6" },
+    { name = "markupsafe", specifier = ">=3.0.2" },
     { name = "tzdata", specifier = ">=2024.1" },
 ]
 
@@ -779,6 +780,7 @@ dev = [
     { name = "boto3-stubs", extras = ["dynamodb", "s3", "lambda", "sns", "ses"], specifier = ">=1.41.5" },
     { name = "moto", extras = ["dynamodb", "s3", "lambda", "sns", "ses"], specifier = ">=5.1.17" },
     { name = "mypy", specifier = ">=1.19.0" },
+    { name = "openpyxl", specifier = ">=3.1.0" },
     { name = "playwright", specifier = ">=1.51.0" },
     { name = "pytest", specifier = ">=9.0.1" },
     { name = "pytest-asyncio", specifier = ">=1.0.0" },

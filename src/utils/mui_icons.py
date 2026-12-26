@@ -55,8 +55,11 @@ def _validate_size(size: int) -> int:
 
 
 def _aria_attrs(*, aria_hidden: bool, aria_label: str | None) -> str:
-    if aria_label:
-        return f'role="img" aria-label="{escape(aria_label)}"'
+    if aria_label is not None:
+        label = aria_label.strip()
+        if not label:
+            raise ValueError("Icon aria_label must not be empty or whitespace-only")
+        return f'role="img" aria-label="{escape(label)}"'
     if aria_hidden:
         return 'aria-hidden="true"'
     return ""
@@ -65,24 +68,24 @@ def _aria_attrs(*, aria_hidden: bool, aria_label: str | None) -> str:
 def icon(
     name: str,
     *,
-    size: int = 24,
-    class_name: str = "",
+    size: int | None = None,
+    class_name: str = "kw-icon",
     aria_hidden: bool = True,
     aria_label: str | None = None,
 ) -> Markup:
     icons = _load_icons()
     if name not in icons:
         raise KeyError(f"Unknown icon: {name!r}")
-    px = _validate_size(size)
     entry = icons[name]
     attrs = [
         'xmlns="http://www.w3.org/2000/svg"',
         f'viewBox="{escape(entry["viewBox"])}"',
-        f'width="{px}"',
-        f'height="{px}"',
-        'fill="currentColor"',
-        'focusable="false"',
     ]
+    if size is not None:
+        px = _validate_size(size)
+        attrs.append(f'width="{px}"')
+        attrs.append(f'height="{px}"')
+    attrs.extend(['fill="currentColor"', 'focusable="false"'])
     if class_name:
         attrs.append(f'class="{escape(class_name)}"')
     aria = _aria_attrs(aria_hidden=aria_hidden, aria_label=aria_label)
