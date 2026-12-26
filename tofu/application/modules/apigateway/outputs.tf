@@ -27,3 +27,13 @@ output "authorizer_id" {
   description = "ID of the Cognito user pool authorizer"
   value       = aws_api_gateway_authorizer.cognito.id
 }
+
+output "origin_domain_name" {
+  description = "Hostname of the API Gateway stage invoke URL for a CloudFront custom origin"
+  value       = replace(aws_api_gateway_stage.main.invoke_url, "/^https:\\/\\/([^\\/]+).*$/", "$1")
+}
+
+output "origin_path" {
+  description = "Origin path prefix for the deployed stage"
+  value       = "/${aws_api_gateway_stage.main.stage_name}"
+}

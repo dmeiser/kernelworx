@@ -40,13 +40,13 @@ import boto3
 from botocore.config import Config
 
 try:  # pragma: no cover
-    from utils.boto import _validated_endpoint_override
+    from utils.boto import validated_endpoint_override
     from utils.dynamodb import tables
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_account_id
     from utils.logging import get_logger
 except ModuleNotFoundError:  # pragma: no cover
-    from ..utils.boto import _validated_endpoint_override
+    from ..utils.boto import validated_endpoint_override
     from ..utils.dynamodb import tables
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_account_id
@@ -96,19 +96,10 @@ def _ses_config() -> Optional[Dict[str, str]]:
 
 
 def _ses_client() -> Any:
-    """Construct the SES client — called only after the env contract passes.
-
-    The mailer runs inside the ``publicCreateOrder`` pipeline, so every second it
-    spends is a second the buyer's checkout is open, and a stalled response
-    provokes duplicate submissions (botocore's defaults allow ~15s per attempt).
-    The explicit short timeouts below bound that; the documented direction for
-    taking the sends out of the mutation entirely is an async mail queue
-    (EventBridge / SQS consumed by a separate Lambda), deliberately NOT built in
-    this pass.
-    """
+    # Short timeouts bound checkout latency; SES calls run on the buyer's critical path.
     return boto3.client(
         "ses",
-        endpoint_url=_validated_endpoint_override("SES_ENDPOINT"),
+        endpoint_url=validated_endpoint_override("SES_ENDPOINT"),
         config=Config(connect_timeout=_SES_CONNECT_TIMEOUT_SECONDS, read_timeout=_SES_READ_TIMEOUT_SECONDS),
     )
 

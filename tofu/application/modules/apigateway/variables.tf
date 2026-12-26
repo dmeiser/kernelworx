@@ -25,10 +25,12 @@ variable "cognito_user_pool_arn" {
 }
 
 variable "domain_routes" {
-  description = "Map of domain route entries keyed by logical name; each mounts prefix and prefix/{proxy+} ANY AWS_PROXY routes"
+  description = "Map of domain route entries keyed by logical name; primary entries mount prefix and {proxy+}, sub_path entries mount an explicit child resource"
   type = map(object({
     tier                 = string
     prefix               = string
+    sub_path             = optional(string, null)
+    lambda_key           = string
     lambda_invoke_arn    = string
     lambda_function_name = string
   }))
@@ -37,6 +39,32 @@ variable "domain_routes" {
     condition     = alltrue([for route in var.domain_routes : contains(["ui", "v1", "public"], route.tier)])
     error_message = "domain_routes tier must be one of ui, v1, public."
   }
+
+  validation {
+    condition     = alltrue([for route in var.domain_routes : length(route.lambda_key) > 0])
+    error_message = "domain_routes lambda_key must be non-empty."
+  }
+
+  validation {
+    condition = alltrue([
+      for route in var.domain_routes :
+      length(route.prefix) > 0 && length(split("/", route.prefix)) == 1 &&
+      (route.sub_path == null || (length(route.sub_path) > 0 && length(split("/", route.sub_path)) == 1))
+    ])
+    error_message = "domain_routes prefix and sub_path must be non-empty and must not contain '/'."
+  }
+}
+
+variable "stage_throttle_burst_limit" {
+  description = "Stage-wide burst throttle limit applied to */* method settings"
+  type        = number
+  default     = 100
+}
+
+variable "stage_throttle_rate_limit" {
+  description = "Stage-wide steady-state rate limit applied to */* method settings"
+  type        = number
+  default     = 50
 }
 
 variable "public_throttle_burst_limit" {
@@ -52,7 +80,7 @@ variable "public_throttle_rate_limit" {
 }
 
 variable "enable_method_settings" {
-  description = "Whether stage method settings (public route throttling) are created"
+  description = "Whether stage method settings (stage-wide and public route throttling) are created"
   type        = bool
   default     = true
 }

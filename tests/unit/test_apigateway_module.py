@@ -1,5 +1,3 @@
-"""Semantic HCL guards for the API Gateway REST v1 module and cost guardrails."""
-
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +35,15 @@ def _var(variables_doc: dict[str, Any], name: str) -> dict[str, Any]:
     raise AssertionError(f"missing variable {name}")
 
 
+def test_terraform_version_and_provider_pin() -> None:
+    doc = load_hcl(MODULE_DIR / "terraform.tf")
+    terraform_block = doc["terraform"][0]
+    assert terraform_block["required_version"] == ">= 1.8.0"
+    aws_provider = terraform_block["required_providers"][0]["aws"]
+    assert aws_provider["source"] == "hashicorp/aws"
+    assert aws_provider["version"] == "~> 6.56"
+
+
 def test_rest_api_is_regional(main_doc: dict[str, Any]) -> None:
     rest_api = _bodies(main_doc, "aws_api_gateway_rest_api")["main"]
     endpoint_cfg = block(rest_api["endpoint_configuration"])
@@ -53,6 +60,26 @@ def test_stage_cache_cluster_disabled_and_create_before_destroy(main_doc: dict[s
     assert "redeployment" in deployment["triggers"]
 
 
+def test_deployment_redeployment_trigger_covers_routes_and_integrations(main_doc: dict[str, Any]) -> None:
+    deployment = _bodies(main_doc, "aws_api_gateway_deployment")["main"]
+    trigger = deployment["triggers"]["redeployment"]
+    for expected in (
+        "var.cognito_user_pool_arn",
+        "var.domain_routes",
+        "aws_api_gateway_authorizer.cognito.id",
+        "aws_api_gateway_method.prefix",
+        "aws_api_gateway_method.proxy",
+        "aws_api_gateway_method.sub_route",
+        "aws_api_gateway_integration.prefix",
+        "aws_api_gateway_integration.proxy",
+        "aws_api_gateway_integration.sub_route",
+    ):
+        assert expected in trigger
+    for label in ("method", "integration"):
+        assert trigger.count(f"{label}_ids") >= 3
+    assert trigger.count("integration_uris") >= 3
+
+
 def test_zero_regional_waf_and_only_aws_proxy_integrations(main_doc: dict[str, Any]) -> None:
     assert resources(main_doc, "aws_wafv2_web_acl_association") == []
     assert resources(main_doc, "aws_wafregional_web_acl") == []
@@ -61,7 +88,7 @@ def test_zero_regional_waf_and_only_aws_proxy_integrations(main_doc: dict[str, A
         assert "waf" not in str(entry).lower()
 
     integrations = _bodies(main_doc, "aws_api_gateway_integration")
-    assert set(integrations) == {"prefix", "proxy"}
+    assert set(integrations) == {"prefix", "proxy", "sub_route"}
     for body in integrations.values():
         assert body["type"] == "AWS_PROXY"
         assert body["integration_http_method"] == "POST"
@@ -75,11 +102,12 @@ def test_cognito_authorizer(main_doc: dict[str, Any]) -> None:
     assert auth["provider_arns"] == ["${var.cognito_user_pool_arn}"]
 
 
-def test_methods_on_both_prefix_and_proxy_with_public_none_auth(main_doc: dict[str, Any]) -> None:
+def test_methods_on_prefix_proxy_and_sub_route(main_doc: dict[str, Any]) -> None:
     methods = _bodies(main_doc, "aws_api_gateway_method")
-    assert set(methods) == {"prefix", "proxy"}
+    assert set(methods) == {"prefix", "proxy", "sub_route"}
     for body in methods.values():
         assert body["http_method"] == "ANY"
+        assert body["api_key_required"] is False
         assert body["authorization"] == '${each.value.tier == "public" ? "NONE" : "COGNITO_USER_POOLS"}'
         assert "aws_api_gateway_authorizer.cognito.id" in body["authorizer_id"]
 
@@ -88,40 +116,123 @@ def test_methods_on_both_prefix_and_proxy_with_public_none_auth(main_doc: dict[s
     assert prefix_res["api"]["path_part"] == "api"
     assert prefix_res["prefix"]["path_part"] == "${each.value.prefix}"
     assert prefix_res["prefix"]["parent_id"] == "${aws_api_gateway_resource.tier[each.value.tier].id}"
+    assert prefix_res["proxy"]["for_each"] == "${local.primary_routes}"
+    assert prefix_res["prefix"]["for_each"] == "${local.primary_routes}"
+
+    sub = prefix_res["sub_route"]
+    assert sub["for_each"] == "${local.sub_routes}"
+    assert sub["path_part"] == "${each.value.sub_path}"
+    assert sub["parent_id"] == '${aws_api_gateway_resource.prefix["${each.value.tier}/${each.value.prefix}"].id}'
+    assert methods["sub_route"]["resource_id"] == "${aws_api_gateway_resource.sub_route[each.key].id}"
+    assert _bodies(main_doc, "aws_api_gateway_integration")["sub_route"]["resource_id"] == (
+        "${aws_api_gateway_resource.sub_route[each.key].id}"
+    )
 
     locals_block = main_doc["locals"][0]
-    assert "ui" in locals_block["tier_names"]
-    assert "v1" in locals_block["tier_names"]
-    assert "public" in locals_block["tier_names"]
+    assert all(t in locals_block["tier_names"] for t in ("ui", "v1", "public"))
+    assert "route.sub_path == null" in locals_block["primary_routes"]
+    assert "route.sub_path != null" in locals_block["sub_routes"]
 
 
-def test_method_settings_and_throttling(main_doc: dict[str, Any], variables_doc: dict[str, Any]) -> None:
-    settings = _bodies(main_doc, "aws_api_gateway_method_settings")["public"]
-    assert "var.enable_method_settings" in settings["count"]
-    block_settings = block(settings["settings"])
-    assert block_settings["throttling_burst_limit"] == "${var.public_throttle_burst_limit}"
-    assert block_settings["throttling_rate_limit"] == "${var.public_throttle_rate_limit}"
+def test_method_settings_use_valid_paths_and_cost_off_settings(
+    main_doc: dict[str, Any], variables_doc: dict[str, Any]
+) -> None:
+    settings = _bodies(main_doc, "aws_api_gateway_method_settings")
+    assert set(settings) == {"all", "public_prefix", "public_proxy"}
+    assert "*/api/public/*" not in str(settings)
 
+    all_settings = settings["all"]
+    assert "var.enable_method_settings" in all_settings["count"]
+    assert all_settings["method_path"] == "*/*"
+    assert all_settings["depends_on"] == ["${aws_api_gateway_stage.main}"]
+    block_all = block(all_settings["settings"])
+    assert block_all["throttling_burst_limit"] == "${var.stage_throttle_burst_limit}"
+    assert block_all["throttling_rate_limit"] == "${var.stage_throttle_rate_limit}"
+
+    expected_paths = {
+        "public_prefix": (
+            '${trimprefix(aws_api_gateway_resource.prefix[each.key].path, "/")}/'
+            "${aws_api_gateway_method.prefix[each.key].http_method}"
+        ),
+        "public_proxy": (
+            '${trimprefix(aws_api_gateway_resource.proxy[each.key].path, "/")}/'
+            "${aws_api_gateway_method.proxy[each.key].http_method}"
+        ),
+    }
+    for label, expected_path in expected_paths.items():
+        entry = settings[label]
+        assert entry["method_path"] == f'"{expected_path}"'
+        assert "trimprefix(" in entry["method_path"]
+        assert entry["depends_on"] == [
+            "${aws_api_gateway_stage.main}",
+            "${aws_api_gateway_method_settings.all}",
+        ]
+        assert "var.enable_method_settings" in entry["for_each"]
+
+    for entry in settings.values():
+        cfg = block(entry["settings"])
+        assert cfg["metrics_enabled"] is False
+        assert cfg["logging_level"] == "OFF"
+        assert cfg["data_trace_enabled"] is False
+        assert cfg["caching_enabled"] is False
+
+    for label in ("public_prefix", "public_proxy"):
+        cfg = block(settings[label]["settings"])
+        assert cfg["throttling_burst_limit"] == "${var.public_throttle_burst_limit}"
+        assert cfg["throttling_rate_limit"] == "${var.public_throttle_rate_limit}"
+
+    assert _var(variables_doc, "stage_throttle_burst_limit")["default"] == 100
+    assert _var(variables_doc, "stage_throttle_rate_limit")["default"] == 50
     assert _var(variables_doc, "public_throttle_burst_limit")["default"] == 20
     assert _var(variables_doc, "public_throttle_rate_limit")["default"] == 10
     assert _var(variables_doc, "stage_name")["default"] == "v1"
     assert _var(variables_doc, "enable_method_settings")["default"] is True
 
-    validation = block(_var(variables_doc, "domain_routes")["validation"])
-    condition = validation["condition"]
-    assert '"ui"' in condition and '"v1"' in condition and '"public"' in condition
+
+def test_domain_routes_schema_and_validation(variables_doc: dict[str, Any]) -> None:
+    domain_routes = _var(variables_doc, "domain_routes")
+    type_expr = str(domain_routes["type"])
+    for needle in ("sub_path", "lambda_key", "lambda_invoke_arn", "lambda_function_name"):
+        assert needle in type_expr
+
+    conditions = [block(v)["condition"] for v in domain_routes["validation"]]
+    joined = "\n".join(conditions)
+    assert '"ui"' in joined and '"v1"' in joined and '"public"' in joined
+    assert "route.lambda_key" in joined
+    assert "route.prefix" in joined and "route.sub_path" in joined
+    assert 'split("/", route.prefix)' in joined and 'split("/", route.sub_path)' in joined
+    assert "route.sub_path == null" in joined
 
 
-def test_lambda_permission_and_outputs(main_doc: dict[str, Any], outputs_doc: dict[str, Any]) -> None:
+def test_lambda_permission_keyed_by_static_lambda_key(main_doc: dict[str, Any]) -> None:
     perm = _bodies(main_doc, "aws_lambda_permission")["apigateway"]
     assert perm["principal"] == "apigateway.amazonaws.com"
     assert perm["action"] == "lambda:InvokeFunction"
     assert perm["source_arn"] == "${aws_api_gateway_rest_api.main.execution_arn}/*/*"
-    assert perm["for_each"] == "${local.lambda_function_names}"
+    assert perm["for_each"] == "${local.lambda_permissions}"
+    assert perm["function_name"] == "${each.value}"
+    assert "function_name" not in perm["for_each"]
+    assert "each.key" in perm["statement_id"]
 
-    lambda_names_local = main_doc["locals"][0]["lambda_function_names"]
-    assert "distinct" in lambda_names_local
+    locals_block = main_doc["locals"][0]
+    assert "route.lambda_key => route" in locals_block["lambda_permissions"]
 
-    output_names = {name for entry in outputs_doc["output"] for name in entry}
-    for name in ("rest_api_id", "rest_api_arn", "execution_arn", "stage_name", "invoke_url", "authorizer_id"):
-        assert name in output_names
+
+def test_outputs_include_origin_domain_and_path(outputs_doc: dict[str, Any]) -> None:
+    outputs = {name: body for entry in outputs_doc["output"] for name, body in entry.items()}
+    for name in (
+        "rest_api_id",
+        "rest_api_arn",
+        "execution_arn",
+        "stage_name",
+        "invoke_url",
+        "authorizer_id",
+        "origin_domain_name",
+        "origin_path",
+    ):
+        assert name in outputs
+
+    assert outputs["origin_domain_name"]["value"] == (
+        '${replace(aws_api_gateway_stage.main.invoke_url, "/^https:\\\\/\\\\/([^\\\\/]+).*$/", "$1")}'
+    )
+    assert outputs["origin_path"]["value"] == "/${aws_api_gateway_stage.main.stage_name}"

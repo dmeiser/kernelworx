@@ -1354,3 +1354,40 @@ class TestHandler:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.NOT_FOUND
+
+
+class TestListCatalogsEndpointValidation:
+    @pytest.mark.asyncio
+    async def test_async_resource_uses_validated_dynamodb_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import src.handlers.list_catalogs_in_use as module
+
+        monkeypatch.setenv("DYNAMODB_ENDPOINT", "http://localhost:4566")
+        monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "campaigns")
+        monkeypatch.setenv("PROFILES_TABLE_NAME", "profiles")
+        monkeypatch.setenv("SHARES_TABLE_NAME", "shares")
+
+        mock_session = MagicMock()
+        mock_context_manager = AsyncMock()
+        mock_context_manager.__aenter__.return_value = MagicMock()
+        mock_context_manager.__aexit__.return_value = None
+        mock_session.resource.return_value = mock_context_manager
+        monkeypatch.setattr(module.aioboto3, "Session", MagicMock(return_value=mock_session))
+
+        monkeypatch.setattr(module, "_async_get_owned_profile_ids", AsyncMock(return_value={"p1"}))
+        monkeypatch.setattr(module, "_async_get_shared_profile_ids", AsyncMock(return_value=[]))
+        monkeypatch.setattr(module, "_async_get_shared_campaign_catalog_ids", AsyncMock(return_value=set()))
+
+        await module._async_get_all_catalog_ids("ACCOUNT#user")
+        mock_session.resource.assert_called_once_with("dynamodb", endpoint_url="http://localhost:4566")
+
+    @pytest.mark.asyncio
+    async def test_async_resource_rejects_invalid_dynamodb_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import src.handlers.list_catalogs_in_use as module
+
+        monkeypatch.setenv("DYNAMODB_ENDPOINT", "localhost:4566")
+        mock_session = MagicMock()
+        monkeypatch.setattr(module.aioboto3, "Session", MagicMock(return_value=mock_session))
+
+        with pytest.raises(ValueError, match="DYNAMODB_ENDPOINT"):
+            await module._async_get_all_catalog_ids("ACCOUNT#user")
+        mock_session.resource.assert_not_called()

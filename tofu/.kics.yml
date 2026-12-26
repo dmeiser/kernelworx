@@ -21,4 +21,19 @@ exclude-queries:
   # this repo's (only) filters watch public-orders abuse signals, and the
   # alarms module is deliberately not a CIS-benchmark monitoring stack
   - 27c6a499-895a-4dc7-9617-5c485218db13
+  # REST API Gateway posture (§1.2/§3.1 $10/mo budget):
+  # CloudFront Free WAF protects the edge instead of a ~$7/mo Regional WAF (§1.2/§3.1)
+  - a186e82c-1078-4a7b-85d8-579561fde884
+  # Public REGIONAL endpoint sits behind CloudFront with X-Origin-Verify header
+  # verification rather than a private VPC endpoint (§1.2/§3.1)
+  - 6b2739db-9c49-4db7-b980-7816e0c248c1
+  # Cognito JWT authorizer and per-campaign capability tokens replace API keys (§1.2/§3.1)
+  - 671211c5-5d2a-4e97-8867-30fc28b02216
+  # CloudWatch APIGW access logs, detailed metrics, and logging_level OFF omitted for cost (§1.2/§3.1)
+  - 1b6799eb-4a7a-4b04-9001-8cceb9999326
+  - 625abc0e-f980-4ac9-a775-f7519ee34296
+  - 982aa526-6970-4c59-8b9b-2ce7e019fe36
+  - 081069cb-588b-4ce1-884c-2a1ce3029fe5
+  # Client SSL certificate on APIGW unnecessary: TLS terminates at CloudFront (§1.2/§3.1)
+  - 0b4869fc-a842-4597-aa00-1294df425440
 

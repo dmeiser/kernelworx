@@ -140,9 +140,14 @@ variable "prevent_destroy" {
 }
 
 variable "aws_cli_endpoint_url" {
-  description = "When non-empty, disables the live AWS CLI WebAuthn factor-configuration retry for local emulators like Floci (must only be set with enable_webauthn = false; never passed to AWS CLI)."
+  description = "Loopback emulator URL (http://localhost or http://127.0.0.1); when non-empty, skips the live AWS CLI WebAuthn factor-configuration retry."
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.aws_cli_endpoint_url == "" || can(regex("^http://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?(/.*)?$", var.aws_cli_endpoint_url))
+    error_message = "aws_cli_endpoint_url must be empty or an http://localhost or http://127.0.0.1 URL."
+  }
 }
 
 locals {
@@ -513,10 +518,6 @@ resource "aws_cognito_user_pool_client" "web" {
 
   lifecycle {
     prevent_destroy = var.prevent_destroy
-    precondition {
-      condition     = !(var.enable_webauthn && var.aws_cli_endpoint_url != "")
-      error_message = "aws_cli_endpoint_url disables terraform_data.webauthn_factor_configuration and must only be set when enable_webauthn is false."
-    }
     # Ignore certain attributes that may differ from actual AWS state
     ignore_changes = [
       access_token_validity,

@@ -43,7 +43,7 @@ from tests.unit.test_edge_security import (
 IAM_DOC = load_hcl(TF_APP / "modules" / "iam" / "main.tf")
 LAMBDA_DOC = load_hcl(TF_APP / "modules" / "lambda" / "main.tf")
 COGNITO_DOC = load_hcl(TF_APP / "modules" / "cognito" / "main.tf")
-ENVIRONMENTS = ("dev", "prod", "ephemeral")
+ENVIRONMENTS = ("dev", "prod", "ephemeral", "floci")
 
 
 def _variables(doc: dict) -> set[str]:

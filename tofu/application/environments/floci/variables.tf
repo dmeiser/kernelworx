@@ -15,3 +15,16 @@ variable "aws_region" {
   default     = "us-east-1"
   description = "AWS region name reported to the emulator"
 }
+
+variable "floci_access_key" {
+  type        = string
+  default     = "test"
+  description = "Dummy access key for the local Floci emulator only"
+}
+
+variable "floci_secret_key" {
+  type        = string
+  default     = "test"
+  sensitive   = true
+  description = "Dummy secret key for the local Floci emulator only"
+}

@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 from typing import Any, Dict
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import boto3
 import pytest
@@ -1595,3 +1595,28 @@ class TestTransferProfileOwnership:
             )["Item"]["ownerAccountId"]
             == f"ACCOUNT#{new_owner_id}"
         )
+
+
+class TestTransferEndpointValidation:
+    def test_transfer_passes_validated_dynamodb_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DYNAMODB_ENDPOINT", "http://localhost:4566")
+        with patch("src.handlers.transfer_profile_ownership.boto3.client") as mock_client:
+            mock_client.return_value.transact_write_items.return_value = {}
+            tables_mock = MagicMock()
+            tables_mock.profiles.name = "profiles-table"
+            monkeypatch.setattr(transfer_profile_ownership, "tables", tables_mock)
+
+            profile = {"ownerAccountId": "ACCOUNT#old", "profileId": "PROFILE#p1"}
+            transfer_profile_ownership._transfer_ownership(profile, "PROFILE#p1", "ACCOUNT#new")
+
+        mock_client.assert_called_once_with("dynamodb", endpoint_url="http://localhost:4566")
+        assert profile["ownerAccountId"] == "ACCOUNT#new"
+
+    def test_transfer_rejects_invalid_dynamodb_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DYNAMODB_ENDPOINT", "not-a-url")
+        with patch("src.handlers.transfer_profile_ownership.boto3.client") as mock_client:
+            with pytest.raises(ValueError, match="DYNAMODB_ENDPOINT"):
+                transfer_profile_ownership._transfer_ownership(
+                    {"ownerAccountId": "ACCOUNT#old"}, "PROFILE#p1", "ACCOUNT#new"
+                )
+        mock_client.assert_not_called()

@@ -1,40 +1,19 @@
-"""
-Centralized boto3 client factories with endpoint-override validation (#523, #575).
+"""Shared boto3 client factories with validated endpoint overrides (#523, #575)."""
 
-The single construction path for the S3 and admin-Cognito clients that #575
-consolidated, so retry/botocore config or endpoint handling changes once, in
-one reviewed place. Endpoint overrides (S3_ENDPOINT, COGNITO_ENDPOINT) are
-validated here rather than at each call site: a set value must be an http(s)
-URL with a host. DYNAMODB_ENDPOINT (in utils/dynamodb.py) and SES_ENDPOINT
-(in handlers/public_order_emails.py) also route through _validated_endpoint_override.
-
-The pre-token-generation trigger builds its Cognito client once at module scope
-on purpose (warm-start connection reuse, #458), so that site is not routed
-through here.
-"""
+from __future__ import annotations
 
 import os
 from typing import TYPE_CHECKING, Any, Optional, cast
 from urllib.parse import urlparse
 
 import boto3
+from botocore.config import Config
 
 if TYPE_CHECKING:  # pragma: no cover
     from mypy_boto3_s3.client import S3Client
 
 
-def _validated_endpoint_override(env_name: str) -> Optional[str]:
-    """Read a service endpoint override from the environment and validate it.
-
-    Args:
-        env_name: Name of the environment variable holding the override
-
-    Returns:
-        The override value, or None when the variable is unset
-
-    Raises:
-        ValueError: If the variable is set but is not an http(s) URL with a host
-    """
+def validated_endpoint_override(env_name: str) -> Optional[str]:
     value = os.getenv(env_name)
     if value is None:
         return None
@@ -44,21 +23,22 @@ def _validated_endpoint_override(env_name: str) -> Optional[str]:
     return value
 
 
+_validated_endpoint_override = validated_endpoint_override
+
+
 def get_cognito_client() -> Any:
-    """Get a Cognito IDP client, honoring the COGNITO_ENDPOINT override."""
-    return boto3.client("cognito-idp", endpoint_url=_validated_endpoint_override("COGNITO_ENDPOINT"))
+    return boto3.client("cognito-idp", endpoint_url=validated_endpoint_override("COGNITO_ENDPOINT"))
 
 
 def get_s3_client(override: Any = None) -> "S3Client":
-    """Get an S3 client, honoring the S3_ENDPOINT override.
-
-    Args:
-        override: Test slot — when set, returned as-is instead of
-            constructing a real client
-
-    Returns:
-        The override when provided, otherwise a boto3 S3 client
-    """
     if override is not None:
         return cast("S3Client", override)
-    return boto3.client("s3", endpoint_url=_validated_endpoint_override("S3_ENDPOINT"))
+    endpoint_url = validated_endpoint_override("S3_ENDPOINT")
+    if endpoint_url is not None:
+        # Emulators on loopback require SigV4 path-style bucket addressing.
+        return boto3.client(
+            "s3",
+            endpoint_url=endpoint_url,
+            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+        )
+    return boto3.client("s3", endpoint_url=None)

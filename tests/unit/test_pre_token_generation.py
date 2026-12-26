@@ -662,3 +662,28 @@ class TestRegionComesFromTheRuntimeEnvironment:
 
         assert completed.returncode == 0, completed.stderr
         assert completed.stdout.strip() == "us-west-2"
+
+
+class TestCognitoEndpointOverride:
+    def test_client_uses_validated_cognito_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("COGNITO_ENDPOINT", "http://localhost:4566")
+        _cognito_client.cache_clear()
+        try:
+            with patch("src.handlers.pre_token_generation.boto3.client") as mock_boto_client:
+                _cognito_client()
+                mock_boto_client.assert_called_once_with("cognito-idp", endpoint_url="http://localhost:4566")
+        finally:
+            _cognito_client.cache_clear()
+
+    def test_invalid_cognito_endpoint_fails_closed(
+        self, pre_token_event: dict[str, Any], lambda_context: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("COGNITO_ENDPOINT", "ftp://localhost:4566")
+        _cognito_client.cache_clear()
+        try:
+            with patch("src.handlers.pre_token_generation.boto3.client") as mock_boto_client:
+                result = lambda_handler(pre_token_event, lambda_context)
+                mock_boto_client.assert_not_called()
+        finally:
+            _cognito_client.cache_clear()
+        assert _details(result)["idTokenGeneration"]["claimsToAddOrOverride"] == {MFA_CLAIM: False}

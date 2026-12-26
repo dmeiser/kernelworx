@@ -1,5 +1,3 @@
-# Local Floci emulation root. Uses local backend and localhost:4566 endpoints only.
-
 terraform {
   required_version = ">= 1.8.0"
 
@@ -10,17 +8,13 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.56"
     }
-    archive = {
-      source  = "hashicorp/archive"
-      version = "~> 2.0"
-    }
   }
 }
 
 provider "aws" {
   region     = var.aws_region
-  access_key = "test"
-  secret_key = "test"
+  access_key = var.floci_access_key
+  secret_key = var.floci_secret_key
 
   skip_credentials_validation = true
   skip_metadata_api_check     = true
@@ -43,9 +37,8 @@ provider "aws" {
 locals {
   name_prefix = "kernelworx"
 
-  # Lambda containers share the host network namespace with Floci (§8.1), so they
-  # reach the emulator on 127.0.0.1 rather than the provider's localhost alias.
-  floci_runtime_endpoint = "http://127.0.0.1:4566"
+  # Floci resolves localhost inside its Lambda containers; never point this at 127.0.0.1.
+  floci_runtime_endpoint = "http://localhost:4566"
   lambda_endpoint_overrides = {
     DYNAMODB_ENDPOINT = local.floci_runtime_endpoint
     S3_ENDPOINT       = local.floci_runtime_endpoint
@@ -58,15 +51,11 @@ locals {
     "http://localhost:4173",
     "http://localhost:4173/",
     "http://localhost:4173/callback",
-    "http://127.0.0.1:4173",
-    "http://127.0.0.1:4173/",
   ]
 
   cognito_logout_urls = [
     "http://localhost:4173",
     "http://localhost:4173/",
-    "http://127.0.0.1:4173",
-    "http://127.0.0.1:4173/",
   ]
 }
 
@@ -88,7 +77,7 @@ module "s3" {
   region_abbrev      = var.region_abbrev
   name_prefix        = local.name_prefix
   site_domain        = "localhost"
-  extra_cors_origins = ["http://localhost:4173", "http://127.0.0.1:4173"]
+  extra_cors_origins = ["http://localhost:4173"]
   prevent_destroy    = false
   force_destroy      = true
 }
@@ -129,17 +118,7 @@ module "lambda" {
   }
 
   exports_bucket_name = module.s3.exports_bucket_name
-
-  table_names = {
-    accounts         = module.dynamodb.accounts_table_name
-    catalogs         = module.dynamodb.catalogs_table_name
-    profiles         = module.dynamodb.profiles_table_name
-    campaigns        = module.dynamodb.campaigns_table_name
-    orders           = module.dynamodb.orders_table_name
-    shares           = module.dynamodb.shares_table_name
-    invites          = module.dynamodb.invites_table_name
-    shared_campaigns = module.dynamodb.shared_campaigns_table_name
-  }
+  table_names         = module.dynamodb.table_names
 
   user_pool_id     = module.cognito.user_pool_id
   extra_common_env = local.lambda_endpoint_overrides
@@ -171,7 +150,6 @@ module "cognito" {
   enable_webauthn = false
 }
 
-# Minimal least-privilege execution role for the Phase 0 REST proxy probe.
 data "aws_iam_policy_document" "floci_probe_assume_role" {
   statement {
     effect  = "Allow"
@@ -218,13 +196,6 @@ resource "aws_iam_role_policy" "floci_probe" {
   policy = data.aws_iam_policy_document.floci_probe.json
 }
 
-data "archive_file" "floci_probe" {
-  type        = "zip"
-  source_dir  = "${path.module}/../../../../src"
-  output_path = "${path.module}/.build/floci_probe.zip"
-  excludes    = ["**/__pycache__", "**/*.pyc", "**/*.pyo"]
-}
-
 resource "aws_lambda_function" "floci_probe" {
   function_name    = "${local.name_prefix}-floci-probe-${var.region_abbrev}-${var.environment}"
   role             = aws_iam_role.floci_probe.arn
@@ -233,8 +204,8 @@ resource "aws_lambda_function" "floci_probe" {
   architectures    = ["arm64"]
   timeout          = 15
   memory_size      = 256
-  filename         = data.archive_file.floci_probe.output_path
-  source_code_hash = data.archive_file.floci_probe.output_base64sha256
+  filename         = module.lambda.payload_archive_path
+  source_code_hash = module.lambda.payload_source_code_hash
   layers           = [module.lambda.layer_arn]
 
   environment {
@@ -261,12 +232,14 @@ module "apigateway" {
     public_health = {
       tier                 = "public"
       prefix               = "health"
+      lambda_key           = "floci-probe"
       lambda_invoke_arn    = aws_lambda_function.floci_probe.invoke_arn
       lambda_function_name = aws_lambda_function.floci_probe.function_name
     }
     v1_health = {
       tier                 = "v1"
       prefix               = "health"
+      lambda_key           = "floci-probe"
       lambda_invoke_arn    = aws_lambda_function.floci_probe.invoke_arn
       lambda_function_name = aws_lambda_function.floci_probe.function_name
     }

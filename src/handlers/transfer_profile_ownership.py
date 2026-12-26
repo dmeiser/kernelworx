@@ -20,7 +20,6 @@ either lands with every share repaired or leaves the pre-transfer state untouche
 for a retry to converge (#549).
 """
 
-import os
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
 
 import boto3
@@ -32,6 +31,7 @@ from botocore.exceptions import ClientError
 try:  # pragma: no cover
     from utils.appsync_types import get_caller_id, require_str
     from utils.auth import has_mfa, is_admin
+    from utils.boto import validated_endpoint_override
     from utils.dynamodb import is_transient_client_error, tables
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_account_id, ensure_profile_id
@@ -40,6 +40,7 @@ try:  # pragma: no cover
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id, require_str
     from ..utils.auth import has_mfa, is_admin
+    from ..utils.boto import validated_endpoint_override
     from ..utils.dynamodb import is_transient_client_error, tables
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_account_id, ensure_profile_id
@@ -153,7 +154,7 @@ def _transfer_ownership(profile: Dict[str, Any], db_profile_id: str, db_new_owne
 
     old_key = {"ownerAccountId": old_owner_id, "profileId": db_profile_id}
 
-    endpoint_url = os.getenv("DYNAMODB_ENDPOINT")
+    endpoint_url = validated_endpoint_override("DYNAMODB_ENDPOINT")
     dynamodb_client = boto3.client("dynamodb", endpoint_url=endpoint_url)
     table_name = tables.profiles.name
     try:

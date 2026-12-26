@@ -422,4 +422,14 @@ output "layer_arn" {
   value       = aws_lambda_layer_version.shared.arn
 }
 
+output "payload_archive_path" {
+  description = "Local path to the shared Lambda payload archive"
+  value       = data.archive_file.lambda_payload.output_path
+}
+
+output "payload_source_code_hash" {
+  description = "Base64-encoded SHA-256 of the shared Lambda payload archive"
+  value       = data.archive_file.lambda_payload.output_base64sha256
+}
+
 

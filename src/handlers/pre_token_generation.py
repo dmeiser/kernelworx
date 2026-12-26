@@ -47,8 +47,10 @@ import boto3
 
 # Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
+    from utils.boto import validated_endpoint_override
     from utils.logging import get_logger
 except ModuleNotFoundError:  # pragma: no cover
+    from ..utils.boto import validated_endpoint_override
     from ..utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -94,7 +96,7 @@ def _cognito_client() -> Any:
     the service rejects any function configuration that sets it, so the region
     must never be injected through the module's `common_env` (issue #578).
     """
-    return boto3.client("cognito-idp")
+    return boto3.client("cognito-idp", endpoint_url=validated_endpoint_override("COGNITO_ENDPOINT"))
 
 
 def _is_federated(user_attributes: Dict[str, Any]) -> bool:
