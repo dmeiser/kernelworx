@@ -1,32 +1,19 @@
-"""
-Admin profile-share & campaign shared-code handlers (extracted from admin_operations, #773).
+"""Admin profile-share handlers (registered on the shared admin-operations Lambda, #773)."""
 
-Provides:
-- adminGetProfileShares: Get all shares for a profile
-- adminDeleteShare: Delete a specific share (revoke access)
-- adminUpdateCampaignSharedCode: Update a campaign's sharedCampaignCode field
-
-The handlers stay registered on the shared admin-operations Lambda:
-``admin_operations`` imports them for its operation dispatcher map, so the
-Lambda entry point (``handlers.admin_operations.lambda_handler``) and the
-AppSync handler mapping are unchanged.
-"""
-
-from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Dict, Optional, cast
+from typing import TYPE_CHECKING, Any, Dict
 
 # Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
     from utils.auth import require_admin_mfa
     from utils.dynamodb import tables
     from utils.errors import AppError, ErrorCode
-    from utils.ids import ensure_account_id, ensure_campaign_id, ensure_profile_id
+    from utils.ids import ensure_account_id, ensure_profile_id
     from utils.logging import get_logger
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.auth import require_admin_mfa
     from ..utils.dynamodb import tables
     from ..utils.errors import AppError, ErrorCode
-    from ..utils.ids import ensure_account_id, ensure_campaign_id, ensure_profile_id
+    from ..utils.ids import ensure_account_id, ensure_profile_id
     from ..utils.logging import get_logger
 
 # query_all_items must be typed for mypy (warn_return_any): mypy reads only the
@@ -161,89 +148,3 @@ def admin_delete_share(event: Dict[str, Any], context: Any) -> bool:
         actor_sub=actor_sub,
     )
     return True
-
-
-def _get_campaign_profile_id(db_campaign_id: str, campaign_id: str) -> str:
-    """Get profile ID for a campaign via GSI lookup."""
-    response = tables.campaigns.query(
-        IndexName="campaignId-index",
-        KeyConditionExpression="campaignId = :cid",
-        ExpressionAttributeValues={":cid": db_campaign_id},
-    )
-
-    items = response.get("Items", [])
-    if not items:
-        raise AppError(ErrorCode.NOT_FOUND, f"Campaign not found: {campaign_id}")
-
-    return str(items[0]["profileId"])
-
-
-def _update_campaign_shared_code(
-    profile_id: str, db_campaign_id: str, shared_campaign_code: Optional[str]
-) -> Dict[str, Any]:
-    """Update campaign's sharedCampaignCode field and return the stored item."""
-    updated_at = datetime.now(timezone.utc).isoformat()
-
-    if shared_campaign_code is None:
-        update_expr = "REMOVE sharedCampaignCode SET updatedAt = :updated"
-        expr_vals = {":updated": updated_at}
-    else:
-        update_expr = "SET sharedCampaignCode = :code, updatedAt = :updated"
-        expr_vals = {":code": shared_campaign_code, ":updated": updated_at}
-
-    response = tables.campaigns.update_item(
-        Key={"profileId": profile_id, "campaignId": db_campaign_id},
-        UpdateExpression=update_expr,
-        ExpressionAttributeValues=expr_vals,
-        ReturnValues="ALL_NEW",
-    )
-
-    return cast(Dict[str, Any], response.get("Attributes", {}))
-
-
-def _require_admin_and_get_target_campaign_id(event: Dict[str, Any]) -> tuple[str, Optional[str], str]:
-    """Require admin + MFA, returning ``(campaign_id, shared_campaign_code, actor_sub)`` (#507).
-
-    ``campaign_id`` is the target campaign named by the request; ``actor_sub``
-    is the calling administrator, carried so the update can be attributed.
-    """
-    from .admin_operations import _actor_sub
-
-    require_admin_mfa(event)
-    actor_sub = _actor_sub(event)
-
-    arguments = event.get("arguments", {})
-    campaign_id = arguments.get("campaignId", "").strip()
-    shared_campaign_code = arguments.get("sharedCampaignCode")
-
-    if not campaign_id:
-        raise AppError(ErrorCode.INVALID_INPUT, "Campaign ID is required")
-
-    return campaign_id, shared_campaign_code, actor_sub
-
-
-@with_error_handling(error_message="Failed to update campaign shared code")
-def admin_update_campaign_shared_code(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
-    """
-    Update a campaign's sharedCampaignCode field and return the stored campaign item.
-
-    Admin-only operation. Allows associating a campaign with a shared campaign.
-    """
-    logger = get_logger(__name__)
-
-    campaign_id, shared_campaign_code, actor_sub = _require_admin_and_get_target_campaign_id(event)
-
-    # Add CAMPAIGN# prefix if not present
-    db_campaign_id = ensure_campaign_id(campaign_id)
-
-    # Get campaign profile, update shared code, and return the stored item
-    profile_id = _get_campaign_profile_id(db_campaign_id, campaign_id)
-    updated_campaign = _update_campaign_shared_code(profile_id, db_campaign_id, shared_campaign_code)
-
-    logger.info(
-        "Updated campaign shared code",
-        campaign_id=campaign_id,
-        has_shared_campaign_code=shared_campaign_code is not None,
-        actor_sub=actor_sub,
-    )
-    return updated_campaign

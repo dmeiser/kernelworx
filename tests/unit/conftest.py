@@ -30,7 +30,9 @@ os.environ["CAMPAIGNS_TABLE_NAME"] = "kernelworx-campaigns-v2-ue1-dev"
 os.environ["ORDERS_TABLE_NAME"] = "kernelworx-orders-v2-ue1-dev"
 os.environ["SHARES_TABLE_NAME"] = "kernelworx-shares-ue1-dev"
 os.environ["INVITES_TABLE_NAME"] = "kernelworx-invites-ue1-dev"
-os.environ["SHARED_CAMPAIGNS_TABLE_NAME"] = "kernelworx-shared-campaigns-ue1-dev"
+os.environ["UNITS_TABLE_NAME"] = "kernelworx-units-ue1-dev"
+os.environ["UNIT_CAMPAIGN_LEDGER_TABLE_NAME"] = "kernelworx-unit-campaign-ledger-ue1-dev"
+os.environ["PUBLIC_ORDER_THROTTLES_TABLE_NAME"] = "kernelworx-public-order-throttles-ue1-dev"
 # S3 bucket names
 os.environ["EXPORTS_BUCKET"] = "kernelworx-exports-ue1-dev"
 
@@ -80,7 +82,9 @@ def aws_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ORDERS_TABLE_NAME", "kernelworx-orders-v2-ue1-dev")
     monkeypatch.setenv("SHARES_TABLE_NAME", "kernelworx-shares-ue1-dev")
     monkeypatch.setenv("INVITES_TABLE_NAME", "kernelworx-invites-ue1-dev")
-    monkeypatch.setenv("SHARED_CAMPAIGNS_TABLE_NAME", "kernelworx-shared-campaigns-ue1-dev")
+    monkeypatch.setenv("UNITS_TABLE_NAME", "kernelworx-units-ue1-dev")
+    monkeypatch.setenv("UNIT_CAMPAIGN_LEDGER_TABLE_NAME", "kernelworx-unit-campaign-ledger-ue1-dev")
+    monkeypatch.setenv("PUBLIC_ORDER_THROTTLES_TABLE_NAME", "kernelworx-public-order-throttles-ue1-dev")
     monkeypatch.setenv("EXPORTS_BUCKET", "kernelworx-exports-ue1-dev")
 
 
@@ -137,10 +141,21 @@ def catalogs_table(dynamodb_table: Any) -> Any:
 
 
 @pytest.fixture
-def shared_campaigns_table(dynamodb_table: Any) -> Any:
-    """Get the shared campaigns DynamoDB table."""
+def units_table(dynamodb_table: Any) -> Any:
     dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
-    return dynamodb.Table("kernelworx-shared-campaigns-ue1-dev")
+    return dynamodb.Table("kernelworx-units-ue1-dev")
+
+
+@pytest.fixture
+def unit_campaign_ledger_table(dynamodb_table: Any) -> Any:
+    dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+    return dynamodb.Table("kernelworx-unit-campaign-ledger-ue1-dev")
+
+
+@pytest.fixture
+def public_order_throttles_table(dynamodb_table: Any) -> Any:
+    dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+    return dynamodb.Table("kernelworx-public-order-throttles-ue1-dev")
 
 
 @pytest.fixture

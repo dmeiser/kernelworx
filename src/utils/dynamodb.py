@@ -18,7 +18,7 @@ from .logging import get_logger
 from .pagination import BASE_BACKOFF_SECONDS, MAX_RETRY_ATTEMPTS
 
 if TYPE_CHECKING:
-    from mypy_boto3_dynamodb import DynamoDBServiceResource
+    from mypy_boto3_dynamodb import DynamoDBClient, DynamoDBServiceResource
     from mypy_boto3_dynamodb.service_resource import Table
 
 
@@ -65,8 +65,8 @@ def is_transient_client_error(error: ClientError) -> bool:
 # Module-level cache for test overrides
 _table_overrides: dict[str, Optional["Table"]] = {}
 
-# Module-level cache for the DynamoDB service resource
 _dynamodb_resource: Optional["DynamoDBServiceResource"] = None
+_dynamodb_client: Optional["DynamoDBClient"] = None
 
 
 def get_required_env(name: str, default: Optional[str] = None) -> str:
@@ -105,6 +105,13 @@ def get_dynamodb_resource() -> "DynamoDBServiceResource":
     For table-level operations, prefer using the `tables` singleton.
     """
     return _get_dynamodb()
+
+
+def get_dynamodb_client() -> "DynamoDBClient":
+    global _dynamodb_client
+    if _dynamodb_client is None:
+        _dynamodb_client = boto3.client("dynamodb", endpoint_url=validated_endpoint_override("DYNAMODB_ENDPOINT"))
+    return _dynamodb_client
 
 
 def _unprocessed_keys(response: Any, table_name: str) -> list[dict[str, Any]]:
@@ -261,9 +268,16 @@ class TableAccessor:
         return self._get_table("invites")
 
     @property
-    def shared_campaigns(self) -> "Table":
-        """Get shared campaigns table instance."""
-        return self._get_table("shared_campaigns")
+    def units(self) -> "Table":
+        return self._get_table("units")
+
+    @property
+    def unit_campaign_ledger(self) -> "Table":
+        return self._get_table("unit_campaign_ledger")
+
+    @property
+    def public_order_throttles(self) -> "Table":
+        return self._get_table("public_order_throttles")
 
 
 # Singleton instance for import
@@ -292,6 +306,6 @@ def reset_singleton() -> None:
 
 
 def reset_dynamodb_resource() -> None:
-    """Reset the cached DynamoDB resource (for testing isolation)."""
-    global _dynamodb_resource
+    global _dynamodb_resource, _dynamodb_client
     _dynamodb_resource = None
+    _dynamodb_client = None

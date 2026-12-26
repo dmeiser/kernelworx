@@ -55,14 +55,11 @@ from .admin_catalog_operations import create_managed_catalog
 # `admin_credential_reset` only imports from this module inside functions.
 from .admin_credential_reset import admin_reset_user_password
 
-# The profile-share and campaign shared-code handlers were extracted to their
-# own module (#773) but stay registered on this Lambda. The import is safe at
-# module load because `admin_share_campaign_ops` only imports from this module
-# inside functions.
+# Imported at module load so the dispatcher stays the single registry; safe
+# because `admin_share_campaign_ops` imports from this module inside functions.
 from .admin_share_campaign_ops import (
     admin_delete_share,
     admin_get_profile_shares,
-    admin_update_campaign_shared_code,
 )
 
 # The per-entity user deletion handlers were extracted to their own module (#773)
@@ -87,7 +84,6 @@ from .admin_user_reads import (
     admin_get_user_campaigns,
     admin_get_user_catalogs,
     admin_get_user_profiles,
-    admin_get_user_shared_campaigns,
 )
 
 # `utils` name bindings resolved through the centralized helper (#774).
@@ -235,10 +231,8 @@ _OPERATION_HANDLERS = {
     "adminGetUserProfiles": admin_get_user_profiles,
     "adminGetUserCatalogs": admin_get_user_catalogs,
     "adminGetUserCampaigns": admin_get_user_campaigns,
-    "adminGetUserSharedCampaigns": admin_get_user_shared_campaigns,
     "adminGetProfileShares": admin_get_profile_shares,
     "adminDeleteShare": admin_delete_share,
-    "adminUpdateCampaignSharedCode": admin_update_campaign_shared_code,
 }
 
 

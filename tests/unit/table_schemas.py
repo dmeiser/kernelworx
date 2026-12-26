@@ -191,13 +191,6 @@ def create_campaigns_table_schema() -> dict[str, Any]:
 
 
 def create_orders_table_schema() -> dict[str, Any]:
-    """
-    Schema for orders table (V2 multi-table design).
-
-    Key structure: PK=campaignId, SK=orderId
-    GSIs:
-    - orderId-index: direct order lookup
-    """
     return {
         "TableName": "kernelworx-orders-v2-ue1-dev",
         "KeySchema": [
@@ -207,12 +200,22 @@ def create_orders_table_schema() -> dict[str, Any]:
         "AttributeDefinitions": [
             {"AttributeName": "campaignId", "AttributeType": "S"},
             {"AttributeName": "orderId", "AttributeType": "S"},
+            {"AttributeName": "unitCampaignId", "AttributeType": "S"},
+            {"AttributeName": "orderSortKey", "AttributeType": "S"},
         ],
         "GlobalSecondaryIndexes": [
             {
                 "IndexName": "orderId-index",
                 "KeySchema": [
                     {"AttributeName": "orderId", "KeyType": "HASH"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+            {
+                "IndexName": "unitCampaignId-orderSortKey-index",
+                "KeySchema": [
+                    {"AttributeName": "unitCampaignId", "KeyType": "HASH"},
+                    {"AttributeName": "orderSortKey", "KeyType": "RANGE"},
                 ],
                 "Projection": {"ProjectionType": "ALL"},
             },
@@ -280,44 +283,38 @@ def create_invites_table_schema() -> dict[str, Any]:
     }
 
 
-def create_shared_campaigns_table_schema() -> dict[str, Any]:
-    """
-    Schema for shared campaigns table (Phase 1).
-
-    Key structure: PK=sharedCampaignCode, SK=METADATA
-    GSIs:
-    - GSI1: createdBy + createdAt (list by creator)
-    - GSI2: unitCampaignKey + sharedCampaignCode (discover by unit+campaign)
-    - catalogId-index: catalogId (enforce catalog delete constraints)
-    """
+def create_units_table_schema() -> dict[str, Any]:
     return {
-        "TableName": "kernelworx-shared-campaigns-ue1-dev",
+        "TableName": "kernelworx-units-ue1-dev",
         "KeySchema": [
-            {"AttributeName": "sharedCampaignCode", "KeyType": "HASH"},
-            {"AttributeName": "SK", "KeyType": "RANGE"},
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
         ],
         "AttributeDefinitions": [
-            {"AttributeName": "sharedCampaignCode", "AttributeType": "S"},
-            {"AttributeName": "SK", "AttributeType": "S"},
-            {"AttributeName": "createdBy", "AttributeType": "S"},
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "sk", "AttributeType": "S"},
+            {"AttributeName": "accountId", "AttributeType": "S"},
+            {"AttributeName": "unitId", "AttributeType": "S"},
+            {"AttributeName": "metadataKey", "AttributeType": "S"},
             {"AttributeName": "createdAt", "AttributeType": "S"},
-            {"AttributeName": "unitCampaignKey", "AttributeType": "S"},
             {"AttributeName": "catalogId", "AttributeType": "S"},
+            {"AttributeName": "profileId", "AttributeType": "S"},
+            {"AttributeName": "unitCampaignId", "AttributeType": "S"},
         ],
         "GlobalSecondaryIndexes": [
             {
-                "IndexName": "GSI1",
+                "IndexName": "accountId-unitId-index",
                 "KeySchema": [
-                    {"AttributeName": "createdBy", "KeyType": "HASH"},
-                    {"AttributeName": "createdAt", "KeyType": "RANGE"},
+                    {"AttributeName": "accountId", "KeyType": "HASH"},
+                    {"AttributeName": "unitId", "KeyType": "RANGE"},
                 ],
                 "Projection": {"ProjectionType": "ALL"},
             },
             {
-                "IndexName": "GSI2",
+                "IndexName": "metadataKey-createdAt-index",
                 "KeySchema": [
-                    {"AttributeName": "unitCampaignKey", "KeyType": "HASH"},
-                    {"AttributeName": "sharedCampaignCode", "KeyType": "RANGE"},
+                    {"AttributeName": "metadataKey", "KeyType": "HASH"},
+                    {"AttributeName": "createdAt", "KeyType": "RANGE"},
                 ],
                 "Projection": {"ProjectionType": "ALL"},
             },
@@ -328,18 +325,59 @@ def create_shared_campaigns_table_schema() -> dict[str, Any]:
                 ],
                 "Projection": {"ProjectionType": "ALL"},
             },
+            {
+                "IndexName": "profileId-unitCampaignId-index",
+                "KeySchema": [
+                    {"AttributeName": "profileId", "KeyType": "HASH"},
+                    {"AttributeName": "unitCampaignId", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+        ],
+        "BillingMode": "PAY_PER_REQUEST",
+    }
+
+
+def create_unit_campaign_ledger_table_schema() -> dict[str, Any]:
+    return {
+        "TableName": "kernelworx-unit-campaign-ledger-ue1-dev",
+        "KeySchema": [
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+        "AttributeDefinitions": [
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "sk", "AttributeType": "S"},
+            {"AttributeName": "profileId", "AttributeType": "S"},
+        ],
+        "GlobalSecondaryIndexes": [
+            {
+                "IndexName": "profileId-sk-index",
+                "KeySchema": [
+                    {"AttributeName": "profileId", "KeyType": "HASH"},
+                    {"AttributeName": "sk", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+        ],
+        "BillingMode": "PAY_PER_REQUEST",
+    }
+
+
+def create_public_order_throttles_table_schema() -> dict[str, Any]:
+    return {
+        "TableName": "kernelworx-public-order-throttles-ue1-dev",
+        "KeySchema": [
+            {"AttributeName": "key", "KeyType": "HASH"},
+        ],
+        "AttributeDefinitions": [
+            {"AttributeName": "key", "AttributeType": "S"},
         ],
         "BillingMode": "PAY_PER_REQUEST",
     }
 
 
 def get_all_table_schemas() -> list[dict[str, Any]]:
-    """
-    Get all table schemas as a list.
-
-    Returns:
-        List of table schema dictionaries suitable for dynamodb.create_table(**schema)
-    """
     return [
         create_accounts_table_schema(),
         create_catalogs_table_schema(),
@@ -348,28 +386,13 @@ def get_all_table_schemas() -> list[dict[str, Any]]:
         create_orders_table_schema(),
         create_shares_table_schema(),
         create_invites_table_schema(),
-        create_shared_campaigns_table_schema(),
+        create_units_table_schema(),
+        create_unit_campaign_ledger_table_schema(),
+        create_public_order_throttles_table_schema(),
     ]
 
 
 def create_all_tables(dynamodb_resource: Any) -> dict[str, Any]:
-    """
-    Create all DynamoDB tables for testing.
-
-    Args:
-        dynamodb_resource: Mocked boto3 DynamoDB resource
-
-    Returns:
-        Dictionary mapping table names to table objects:
-        - accounts: Account table
-        - catalogs: Catalogs table
-        - profiles: Profiles V2 table
-        - campaigns: Campaigns V2 table
-        - orders: Orders V2 table
-        - shares: Shares table
-        - invites: Invites table
-        - shared_campaigns: Shared campaigns table
-    """
     tables: dict[str, Any] = {}
 
     schema_creators = [
@@ -380,7 +403,9 @@ def create_all_tables(dynamodb_resource: Any) -> dict[str, Any]:
         ("orders", create_orders_table_schema),
         ("shares", create_shares_table_schema),
         ("invites", create_invites_table_schema),
-        ("shared_campaigns", create_shared_campaigns_table_schema),
+        ("units", create_units_table_schema),
+        ("unit_campaign_ledger", create_unit_campaign_ledger_table_schema),
+        ("public_order_throttles", create_public_order_throttles_table_schema),
     ]
 
     for name, schema_creator in schema_creators:
@@ -390,7 +415,6 @@ def create_all_tables(dynamodb_resource: Any) -> dict[str, Any]:
     return tables
 
 
-# Table names mapping for easy access
 TABLE_NAMES = {
     "accounts": "kernelworx-accounts-ue1-dev",
     "catalogs": "kernelworx-catalogs-ue1-dev",
@@ -399,5 +423,7 @@ TABLE_NAMES = {
     "orders": "kernelworx-orders-v2-ue1-dev",
     "shares": "kernelworx-shares-ue1-dev",
     "invites": "kernelworx-invites-ue1-dev",
-    "shared_campaigns": "kernelworx-shared-campaigns-ue1-dev",
+    "units": "kernelworx-units-ue1-dev",
+    "unit_campaign_ledger": "kernelworx-unit-campaign-ledger-ue1-dev",
+    "public_order_throttles": "kernelworx-public-order-throttles-ue1-dev",
 }

@@ -6035,170 +6035,6 @@ class TestAdminGetUserCampaigns:
         assert result["errorCode"] == ErrorCode.FORBIDDEN
 
 
-class TestAdminGetUserSharedCampaigns:
-    """Tests for admin_get_user_shared_campaigns function."""
-
-    def test_get_user_shared_campaigns_success(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        shared_campaigns_table: Any,
-    ) -> None:
-        """Test successful shared campaign retrieval."""
-        creator_id = "ACCOUNT#creator-123"
-        shared_campaigns_table.put_item(
-            Item={
-                "sharedCampaignCode": "ABC123",
-                "SK": "METADATA",
-                "createdBy": creator_id,
-                "createdAt": "2024-01-01T00:00:00Z",
-                "catalogId": "CATALOG#cat-1",
-                "campaignName": "Shared Campaign",
-            }
-        )
-
-        admin_appsync_event["info"]["fieldName"] = "adminGetUserSharedCampaigns"
-        admin_appsync_event["arguments"] = {"accountId": "creator-123"}
-
-        result = lambda_handler(admin_appsync_event, lambda_context)
-
-        assert isinstance(result, list)
-        assert len(result) == 1
-        assert result[0]["sharedCampaignCode"] == "ABC123"
-
-    def test_get_user_shared_campaigns_empty(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-    ) -> None:
-        """Test empty list when user has no shared campaigns."""
-        admin_appsync_event["info"]["fieldName"] = "adminGetUserSharedCampaigns"
-        admin_appsync_event["arguments"] = {"accountId": "no-shared-user"}
-
-        result = lambda_handler(admin_appsync_event, lambda_context)
-
-        assert result == []
-
-    def test_get_user_shared_campaigns_missing_account_id(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-    ) -> None:
-        """Test error when accountId is missing."""
-        admin_appsync_event["info"]["fieldName"] = "adminGetUserSharedCampaigns"
-        admin_appsync_event["arguments"] = {}
-
-        result = lambda_handler(admin_appsync_event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.INVALID_INPUT
-
-    def test_get_user_shared_campaigns_non_admin(
-        self,
-        dynamodb_table: Any,
-        non_admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-    ) -> None:
-        """Test forbidden for non-admin user."""
-        non_admin_appsync_event["info"]["fieldName"] = "adminGetUserSharedCampaigns"
-        non_admin_appsync_event["arguments"] = {"accountId": "some-user"}
-
-        result = lambda_handler(non_admin_appsync_event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.FORBIDDEN
-
-    def test_get_user_shared_campaigns_paginates(
-        self,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-    ) -> None:
-        """Test that shared campaign retrieval follows DynamoDB pagination."""
-        with patch("src.handlers.admin_user_reads.query_all_items") as mock_query_all:
-            mock_query_all.return_value = [
-                {"sharedCampaignCode": f"CODE{i}", "campaignName": f"Campaign {i}"} for i in range(3)
-            ]
-
-            admin_appsync_event["info"]["fieldName"] = "adminGetUserSharedCampaigns"
-            admin_appsync_event["arguments"] = {"accountId": "paginated-user"}
-
-            result = lambda_handler(admin_appsync_event, lambda_context)
-
-            assert len(result) == 3
-            mock_query_all.assert_called_once()
-            call_kwargs = mock_query_all.call_args[0][1]
-            assert call_kwargs["IndexName"] == "GSI1"
-
-    def test_get_user_shared_campaigns_batch_resolves_catalogs(
-        self,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-    ) -> None:
-        """Catalogs are pre-resolved via BatchGetItem, not per-item GetItem (#332)."""
-        catalog = {"catalogId": "CATALOG#cat-1", "catalogName": "Fall Sale"}
-        campaigns = [
-            {"sharedCampaignCode": "ABC123", "catalogId": "CATALOG#cat-1"},
-            {"sharedCampaignCode": "DEF456", "catalogId": "CATALOG#missing"},
-        ]
-
-        with (
-            patch("src.handlers.admin_user_reads.query_all_items", return_value=campaigns),
-            patch("src.utils.dynamodb.get_dynamodb_resource") as mock_resource,
-            patch("src.handlers.admin_user_reads.tables") as mock_tables,
-        ):
-            mock_resource.return_value.batch_get_item.return_value = {
-                "Responses": {"kernelworx-catalogs-ue1-dev": [catalog]},
-                "UnprocessedKeys": {},
-            }
-
-            admin_appsync_event["info"]["fieldName"] = "adminGetUserSharedCampaigns"
-            admin_appsync_event["arguments"] = {"accountId": "batch-catalog-user"}
-
-            result = lambda_handler(admin_appsync_event, lambda_context)
-
-            assert result[0]["catalog"] == catalog
-            assert result[1]["catalog"] is None
-            mock_resource.return_value.batch_get_item.assert_called_once()
-            # The per-item field-resolver read must not run for the catalog.
-            mock_tables.catalogs.get_item.assert_not_called()
-
-    def test_get_user_shared_campaigns_chunks_batch_get_item(
-        self,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-    ) -> None:
-        """A page with >100 distinct catalogs is chunked into 100-key BatchGetItem requests."""
-        campaigns = [{"sharedCampaignCode": f"CODE{i}", "catalogId": f"CATALOG#{i}"} for i in range(150)]
-
-        with (
-            patch("src.handlers.admin_user_reads.query_all_items", return_value=campaigns),
-            patch("src.utils.dynamodb.get_dynamodb_resource") as mock_resource,
-        ):
-            mock_resource.return_value.batch_get_item.return_value = {
-                "Responses": {"kernelworx-catalogs-ue1-dev": []},
-                "UnprocessedKeys": {},
-            }
-
-            admin_appsync_event["info"]["fieldName"] = "adminGetUserSharedCampaigns"
-            admin_appsync_event["arguments"] = {"accountId": "big-batch-user"}
-
-            result = lambda_handler(admin_appsync_event, lambda_context)
-
-            assert len(result) == 150
-            assert mock_resource.return_value.batch_get_item.call_count == 2
-            first_keys = mock_resource.return_value.batch_get_item.call_args_list[0][1]["RequestItems"][
-                "kernelworx-catalogs-ue1-dev"
-            ]["Keys"]
-            second_keys = mock_resource.return_value.batch_get_item.call_args_list[1][1]["RequestItems"][
-                "kernelworx-catalogs-ue1-dev"
-            ]["Keys"]
-            assert len(first_keys) == 100
-            assert len(second_keys) == 50
-
-
 class TestBatchGetCampaignCatalogs:
     """Tests for the #332 admin-side catalog batching helpers."""
 
@@ -6236,16 +6072,15 @@ class TestBatchGetCampaignCatalogs:
         assert "catalog" not in campaigns[0]
 
     def test_soft_deleted_contract_matches_field_resolvers(self, dynamodb_table: Any, catalogs_table: Any) -> None:
-        """Campaign keeps the raw soft-deleted item; SharedCampaign maps it to None."""
         catalogs_table.put_item(Item={"catalogId": "CATALOG#deleted", "catalogName": "Old", "isDeleted": True})
         campaign = [{"campaignId": "C1", "catalogId": "CATALOG#deleted"}]
-        shared = [{"sharedCampaignCode": "S1", "catalogId": "CATALOG#deleted"}]
+        mapped_null = [{"campaignId": "C2", "catalogId": "CATALOG#deleted"}]
 
         _batch_get_campaign_catalogs(campaign, treat_deleted_as_null=False, logger=MagicMock())
-        _batch_get_campaign_catalogs(shared, treat_deleted_as_null=True, logger=MagicMock())
+        _batch_get_campaign_catalogs(mapped_null, treat_deleted_as_null=True, logger=MagicMock())
 
         assert campaign[0]["catalog"]["isDeleted"] is True
-        assert shared[0]["catalog"] is None
+        assert mapped_null[0]["catalog"] is None
 
     def test_no_catalog_ids_skips_dynamodb_call(self, dynamodb_table: Any) -> None:
         with patch("src.utils.dynamodb.get_dynamodb_resource") as mock_resource:
@@ -6590,178 +6425,6 @@ class TestAdminDeleteShare:
         assert result["errorCode"] == ErrorCode.FORBIDDEN
 
 
-class TestAdminUpdateCampaignSharedCode:
-    """Tests for admin_update_campaign_shared_code function."""
-
-    def test_update_campaign_shared_code_success(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        campaigns_table: Any,
-    ) -> None:
-        """Test successful shared code update."""
-        campaigns_table.put_item(
-            Item={
-                "profileId": "PROFILE#p1",
-                "campaignId": "CAMPAIGN#c1",
-                "campaignName": "Test Campaign",
-            }
-        )
-
-        admin_appsync_event["info"]["fieldName"] = "adminUpdateCampaignSharedCode"
-        admin_appsync_event["arguments"] = {
-            "campaignId": "c1",
-            "sharedCampaignCode": "NEWCODE",
-        }
-
-        result = lambda_handler(admin_appsync_event, lambda_context)
-
-        assert result["sharedCampaignCode"] == "NEWCODE"
-        assert "updatedAt" in result
-        # The returned object must be the actual stored item, not fabricated.
-        assert result["campaignName"] == "Test Campaign"
-        assert result["campaignId"] == "CAMPAIGN#c1"
-        assert result["profileId"] == "PROFILE#p1"
-
-    def test_update_campaign_shared_code_log_does_not_leak_code(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        campaigns_table: Any,
-        capsys: Any,
-    ) -> None:
-        """The INFO log records that the code was set, never the code itself (#729)."""
-        campaigns_table.put_item(
-            Item={
-                "profileId": "PROFILE#p1",
-                "campaignId": "CAMPAIGN#c1",
-                "campaignName": "Test Campaign",
-            }
-        )
-
-        admin_appsync_event["info"]["fieldName"] = "adminUpdateCampaignSharedCode"
-        admin_appsync_event["arguments"] = {
-            "campaignId": "c1",
-            "sharedCampaignCode": "NEWCODE",
-        }
-
-        lambda_handler(admin_appsync_event, lambda_context)
-
-        captured = capsys.readouterr().out
-        assert "NEWCODE" not in captured
-        assert '"has_shared_campaign_code": true' in captured
-
-    def test_update_campaign_shared_code_remove(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        campaigns_table: Any,
-    ) -> None:
-        """Test removing shared code (set to None)."""
-        campaigns_table.put_item(
-            Item={
-                "profileId": "PROFILE#p2",
-                "campaignId": "CAMPAIGN#c2",
-                "campaignName": "Test Campaign 2",
-                "sharedCampaignCode": "OLDCODE",
-            }
-        )
-
-        admin_appsync_event["info"]["fieldName"] = "adminUpdateCampaignSharedCode"
-        admin_appsync_event["arguments"] = {
-            "campaignId": "c2",
-            "sharedCampaignCode": None,
-        }
-
-        result = lambda_handler(admin_appsync_event, lambda_context)
-
-        assert result.get("sharedCampaignCode") is None
-        assert "updatedAt" in result
-        # The returned object must be the actual stored item, not fabricated.
-        assert result["campaignName"] == "Test Campaign 2"
-        assert result["campaignId"] == "CAMPAIGN#c2"
-
-    def test_update_campaign_shared_code_with_prefix(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        campaigns_table: Any,
-    ) -> None:
-        """Test with CAMPAIGN# prefix."""
-        campaigns_table.put_item(
-            Item={
-                "profileId": "PROFILE#p3",
-                "campaignId": "CAMPAIGN#c3",
-                "campaignName": "Test Campaign 3",
-            }
-        )
-
-        admin_appsync_event["info"]["fieldName"] = "adminUpdateCampaignSharedCode"
-        admin_appsync_event["arguments"] = {
-            "campaignId": "CAMPAIGN#c3",
-            "sharedCampaignCode": "CODE123",
-        }
-
-        result = lambda_handler(admin_appsync_event, lambda_context)
-
-        assert result["sharedCampaignCode"] == "CODE123"
-
-    def test_update_campaign_shared_code_not_found(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-    ) -> None:
-        """Test error when campaign not found."""
-        admin_appsync_event["info"]["fieldName"] = "adminUpdateCampaignSharedCode"
-        admin_appsync_event["arguments"] = {
-            "campaignId": "nonexistent",
-            "sharedCampaignCode": "CODE",
-        }
-
-        result = lambda_handler(admin_appsync_event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.NOT_FOUND
-
-    def test_update_campaign_shared_code_missing_campaign_id(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-    ) -> None:
-        """Test error when campaignId is missing."""
-        admin_appsync_event["info"]["fieldName"] = "adminUpdateCampaignSharedCode"
-        admin_appsync_event["arguments"] = {"sharedCampaignCode": "CODE"}
-
-        result = lambda_handler(admin_appsync_event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.INVALID_INPUT
-
-    def test_update_campaign_shared_code_non_admin(
-        self,
-        dynamodb_table: Any,
-        non_admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-    ) -> None:
-        """Test forbidden for non-admin user."""
-        non_admin_appsync_event["info"]["fieldName"] = "adminUpdateCampaignSharedCode"
-        non_admin_appsync_event["arguments"] = {
-            "campaignId": "c1",
-            "sharedCampaignCode": "CODE",
-        }
-
-        result = lambda_handler(non_admin_appsync_event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.FORBIDDEN
-
-
 class TestAdminOperationExceptionHandlers:
     """Tests for exception handler paths in admin operations."""
 
@@ -6819,24 +6482,6 @@ class TestAdminOperationExceptionHandlers:
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
             assert "Failed to get user campaigns" in result["message"]
 
-    def test_get_user_shared_campaigns_unexpected_error(
-        self,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-    ) -> None:
-        """Test exception handler in admin_get_user_shared_campaigns."""
-        admin_appsync_event["info"]["fieldName"] = "adminGetUserSharedCampaigns"
-        admin_appsync_event["arguments"] = {"accountId": "test-user"}
-
-        with patch("src.handlers.admin_user_reads.tables") as mock_tables:
-            mock_tables.shared_campaigns.query.side_effect = RuntimeError("Unexpected failure")
-
-            result = lambda_handler(admin_appsync_event, lambda_context)
-
-            assert result["__isError"] is True
-            assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
-            assert "Failed to get user shared campaigns" in result["message"]
-
     def test_get_profile_shares_unexpected_error(
         self,
         admin_appsync_event: Dict[str, Any],
@@ -6875,27 +6520,6 @@ class TestAdminOperationExceptionHandlers:
             assert result["__isError"] is True
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
             assert "Failed to delete share" in result["message"]
-
-    def test_update_campaign_shared_code_unexpected_error(
-        self,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-    ) -> None:
-        """Test exception handler in admin_update_campaign_shared_code."""
-        admin_appsync_event["info"]["fieldName"] = "adminUpdateCampaignSharedCode"
-        admin_appsync_event["arguments"] = {
-            "campaignId": "test-campaign",
-            "sharedCampaignCode": "CODE123",
-        }
-
-        with patch("src.handlers.admin_share_campaign_ops.tables") as mock_tables:
-            mock_tables.campaigns.query.side_effect = RuntimeError("Unexpected failure")
-
-            result = lambda_handler(admin_appsync_event, lambda_context)
-
-            assert result["__isError"] is True
-            assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
-            assert "Failed to update campaign shared code" in result["message"]
 
     def test_search_user_account_without_name(
         self,
