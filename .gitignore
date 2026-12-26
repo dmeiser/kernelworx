@@ -274,6 +274,8 @@ $RECYCLE.BIN/
 *.tmp
 temp/
 tmp/
+tests/visual/baselines.tmp-*/
+tests/visual/baselines.bak-*/
 
 # Local testing data
 test-data/
@@ -308,7 +310,8 @@ logs/
 *password*
 !tests/e2e/pages/forgot_password_page.py
 !tests/unit/test_ephemeral_password_generator.py
-!tests/visual/baselines/**
+!tests/visual/baselines/*/forgot-password__*.png
+!tests/visual/baselines/*/forgot-password__*.json
 *credentials*
 *api-key*
 *apikey*

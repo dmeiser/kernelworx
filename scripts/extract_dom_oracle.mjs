@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 
 const ORACLE_STYLE_PROPS = [
   'fontSize',
@@ -30,8 +30,11 @@ const ORACLE_SELECTORS = [
   'h6',
   '.MuiCard-root',
   '.kw-card',
+  'a[href]',
   'button',
   '[role="button"]',
+  '[role="tab"]',
+  '[data-testid]',
   'input:not([type="hidden"])',
   'select',
   'textarea',
@@ -44,8 +47,61 @@ const ORACLE_SELECTORS = [
   'dialog[open]',
 ].join(',');
 
-const CONTAINER_ROLES = new Set(['main', 'banner', 'navigation', 'region', 'card', 'article', 'dialog']);
-const CONTAINER_TAGS = new Set(['main', 'header', 'nav', 'section', 'article']);
+const CONTAINER_ROLES = new Set([
+  'main',
+  'banner',
+  'navigation',
+  'contentinfo',
+  'region',
+  'card',
+  'article',
+  'dialog',
+]);
+const CONTAINER_TAGS = new Set(['main', 'header', 'nav', 'footer', 'section', 'article']);
+const RECT_AXES = ['x', 'y', 'width', 'height'];
+const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF]/g;
+const LOOPBACK_ORIGIN_RE = /https?:\/\/(?:127\.0\.0\.1|localhost):\d+(?=\/|$)/g;
+
+export function sanitizeOracleText(raw) {
+  return String(raw || '')
+    .replace(ZERO_WIDTH_RE, '')
+    .replace(LOOPBACK_ORIGIN_RE, 'http://127.0.0.1:0')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 64);
+}
+
+export function resolveSemanticRole({ tag, explicitRole, inputType, hasHref, isCard }) {
+  if (explicitRole) return explicitRole;
+  const tagRoles = {
+    header: 'banner',
+    nav: 'navigation',
+    main: 'main',
+    footer: 'contentinfo',
+    button: 'button',
+    select: 'combobox',
+    textarea: 'textbox',
+    th: 'columnheader',
+    td: 'cell',
+    dialog: 'dialog',
+  };
+  if (tagRoles[tag]) return tagRoles[tag];
+  if (tag === 'a' && hasHref) return 'link';
+  if (/^h[1-6]$/.test(tag)) return 'heading';
+  if (tag === 'input') {
+    if (inputType === 'checkbox') return 'checkbox';
+    if (inputType === 'radio') return 'radio';
+    return 'textbox';
+  }
+  if (isCard) return 'card';
+  return tag;
+}
+
+export function buildOracleBaseKey({ testId, role, label, isContainer }) {
+  if (testId) return `testid:${testId}`;
+  if (isContainer) return `${role}|${label || 'container'}`;
+  return `${role}|${label || '-'}`;
+}
 
 function parsePx(value) {
   if (typeof value !== 'string') return null;
@@ -53,10 +109,23 @@ function parsePx(value) {
   return match ? Number(match[1]) : null;
 }
 
+function isContainerEntry(entry) {
+  return CONTAINER_ROLES.has(entry.role) || CONTAINER_TAGS.has(entry.tag);
+}
+
 export async function extractDomOracle(page) {
   return page.evaluate(
-    ({ selectors, styleProps }) => {
+    ({ selectors, styleProps, containerRoles, containerTags }) => {
+      const containerRoleSet = new Set(containerRoles);
+      const containerTagSet = new Set(containerTags);
       const round2 = (n) => Math.round(n * 100) / 100;
+      const sanitize = (raw) =>
+        String(raw || '')
+          .replace(/[\u200B-\u200D\uFEFF]/g, '')
+          .replace(/https?:\/\/(?:127\.0\.0\.1|localhost):\d+(?=\/|$)/g, 'http://127.0.0.1:0')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 64);
       const isVisible = (el) => {
         const style = window.getComputedStyle(el);
         if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
@@ -65,32 +134,42 @@ export async function extractDomOracle(page) {
         const rect = el.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0;
       };
+      const tagRoleMap = {
+        header: 'banner',
+        nav: 'navigation',
+        main: 'main',
+        footer: 'contentinfo',
+        button: 'button',
+        select: 'combobox',
+        textarea: 'textbox',
+        th: 'columnheader',
+        td: 'cell',
+        dialog: 'dialog',
+      };
       const semanticRole = (el) => {
         const explicit = el.getAttribute('role');
         if (explicit) return explicit;
         const tag = el.tagName.toLowerCase();
-        if (tag === 'header') return 'banner';
-        if (tag === 'nav') return 'navigation';
-        if (tag === 'main') return 'main';
-        if (tag === 'footer') return 'contentinfo';
+        if (tagRoleMap[tag]) return tagRoleMap[tag];
+        if (tag === 'a' && el.hasAttribute('href')) return 'link';
         if (/^h[1-6]$/.test(tag)) return 'heading';
-        if (tag === 'button') return 'button';
-        if (tag === 'select') return 'combobox';
-        if (tag === 'textarea') return 'textbox';
-        if (tag === 'input') return el.getAttribute('type') === 'checkbox' ? 'checkbox' : 'textbox';
-        if (tag === 'th') return 'columnheader';
-        if (tag === 'td') return 'cell';
-        if (tag === 'dialog') return 'dialog';
+        if (tag === 'input') {
+          const inputType = (el.getAttribute('type') || '').toLowerCase();
+          if (inputType === 'checkbox') return 'checkbox';
+          if (inputType === 'radio') return 'radio';
+          return 'textbox';
+        }
         if (el.classList.contains('MuiCard-root') || el.classList.contains('kw-card')) return 'card';
         return tag;
       };
-      const shortText = (el) => {
-        const raw =
-          el.getAttribute('aria-label') ||
-          el.getAttribute('placeholder') ||
-          el.textContent ||
-          '';
-        return raw.replace(/\s+/g, ' ').trim().slice(0, 64);
+      const elementLabel = (el, tag, isContainer) => {
+        const ariaLabel = sanitize(el.getAttribute('aria-label'));
+        if (isContainer) return ariaLabel;
+        if (tag === 'select') {
+          const selected = el.selectedOptions && el.selectedOptions[0];
+          return sanitize(selected ? selected.textContent : '') || ariaLabel;
+        }
+        return sanitize(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.textContent || '');
       };
       const cssSelectorHint = (el) => {
         const tag = el.tagName.toLowerCase();
@@ -120,9 +199,14 @@ export async function extractDomOracle(page) {
 
         const tag = el.tagName.toLowerCase();
         const role = semanticRole(el);
+        const isContainer = containerRoleSet.has(role) || containerTagSet.has(tag);
         const testId = el.getAttribute('data-testid') || '';
-        const text = shortText(el);
-        const baseKey = testId ? `testid:${testId}` : `${role}|${tag}|${text || '-'}`;
+        const text = elementLabel(el, tag, isContainer);
+        const baseKey = testId
+          ? `testid:${testId}`
+          : isContainer
+            ? `${role}|${text || 'container'}`
+            : `${role}|${text || '-'}`;
         const index = keyCounts.get(baseKey) ?? 0;
         keyCounts.set(baseKey, index + 1);
         const key = `${baseKey}#${index}`;
@@ -153,37 +237,84 @@ export async function extractDomOracle(page) {
         elements,
       };
     },
-    { selectors: ORACLE_SELECTORS, styleProps: ORACLE_STYLE_PROPS },
+    {
+      selectors: ORACLE_SELECTORS,
+      styleProps: ORACLE_STYLE_PROPS,
+      containerRoles: Array.from(CONTAINER_ROLES),
+      containerTags: Array.from(CONTAINER_TAGS),
+    },
   );
 }
 
-function isContainerEntry(entry) {
-  return CONTAINER_ROLES.has(entry.role) || CONTAINER_TAGS.has(entry.tag);
+function matchesIgnoreSelector(entry, sel) {
+  const trimmed = sel.trim();
+  if (!trimmed) return false;
+  if (entry.selectorHint === trimmed) return true;
+  if (trimmed.startsWith('[data-testid="') && trimmed.endsWith('"]')) {
+    return entry.testId === trimmed.slice(14, -2);
+  }
+  if (trimmed.startsWith('text:')) {
+    return Boolean(entry.text && !isContainerEntry(entry) && entry.text.includes(trimmed.slice(5)));
+  }
+  if (trimmed.startsWith('role:')) {
+    return entry.role === trimmed.slice(5);
+  }
+  return entry.tag === trimmed.toLowerCase();
 }
 
 export function isIgnoredEntry(key, entry, ignoreSelectors, ignoreMatchers = []) {
-  for (const matcher of ignoreMatchers) {
-    if (matcher(key, entry)) return true;
-  }
-  for (const sel of ignoreSelectors) {
-    const trimmed = sel.trim();
-    if (!trimmed) continue;
-    if (entry.selectorHint === trimmed) return true;
-    if (trimmed.startsWith('[data-testid="') && trimmed.endsWith('"]')) {
-      const tid = trimmed.slice(14, -2);
-      if (entry.testId === tid) return true;
-    }
-    if (trimmed.startsWith('text:') && entry.text && !isContainerEntry(entry) && entry.text.includes(trimmed.slice(5))) {
-      return true;
-    }
-    if (trimmed.startsWith('role:') && entry.role === trimmed.slice(5)) {
-      return true;
-    }
-    if (entry.tag === trimmed.toLowerCase()) {
-      return true;
+  if (ignoreMatchers.some((matcher) => matcher(key, entry))) return true;
+  return ignoreSelectors.some((sel) => matchesIgnoreSelector(entry, sel));
+}
+
+function compareSemanticProps(key, b, c, diffs) {
+  for (const prop of ['role', 'text']) {
+    if (b[prop] !== c[prop]) {
+      diffs.push({ key, kind: 'semantic', property: prop, expected: b[prop], actual: c[prop] });
     }
   }
-  return false;
+}
+
+function compareRect(key, b, c, tolerancePx, diffs) {
+  for (const axis of RECT_AXES) {
+    const delta = Math.abs(b.rect[axis] - c.rect[axis]);
+    if (delta > tolerancePx) {
+      diffs.push({
+        key,
+        kind: 'rect',
+        property: axis,
+        expected: b.rect[axis],
+        actual: c.rect[axis],
+        delta: Math.round(delta * 100) / 100,
+      });
+    }
+  }
+}
+
+function compareStyles(key, b, c, tolerancePx, diffs) {
+  for (const prop of ORACLE_STYLE_PROPS) {
+    const bv = b.styles[prop];
+    const cv = c.styles[prop];
+    if (bv === cv) continue;
+    const bPx = parsePx(bv);
+    const cPx = parsePx(cv);
+    if (bPx !== null && cPx !== null && Math.abs(bPx - cPx) <= tolerancePx) continue;
+    diffs.push({ key, kind: 'style', property: prop, expected: bv, actual: cv });
+  }
+}
+
+function compareElement(key, b, c, tolerancePx, diffs) {
+  if (!b) {
+    diffs.push({ key, kind: 'added', expected: null, actual: c });
+    return;
+  }
+  if (!c) {
+    diffs.push({ key, kind: 'missing', expected: b, actual: null });
+    return;
+  }
+  compareSemanticProps(key, b, c, diffs);
+  compareRect(key, b, c, tolerancePx, diffs);
+  compareStyles(key, b, c, tolerancePx, diffs);
 }
 
 export function compareDomOracles(
@@ -195,60 +326,16 @@ export function compareDomOracles(
   const candidateElements = candidate?.elements ?? {};
   const diffs = [];
   const ignoredKeys = [];
-  const rectAxes = ['x', 'y', 'width', 'height'];
-
   const allKeys = new Set([...Object.keys(baseElements), ...Object.keys(candidateElements)]);
+
   for (const key of allKeys) {
     const b = baseElements[key];
     const c = candidateElements[key];
-    const ref = b || c;
-    if (isIgnoredEntry(key, ref, ignoreSelectors, ignoreMatchers)) {
+    if (isIgnoredEntry(key, b || c, ignoreSelectors, ignoreMatchers)) {
       ignoredKeys.push(key);
       continue;
     }
-    if (!b) {
-      diffs.push({ key, kind: 'added', expected: null, actual: c });
-      continue;
-    }
-    if (!c) {
-      diffs.push({ key, kind: 'missing', expected: b, actual: null });
-      continue;
-    }
-    for (const prop of ['tag', 'role', 'text']) {
-      if (b[prop] !== c[prop]) {
-        diffs.push({ key, kind: 'semantic', property: prop, expected: b[prop], actual: c[prop] });
-      }
-    }
-    for (const axis of rectAxes) {
-      const delta = Math.abs(b.rect[axis] - c.rect[axis]);
-      if (delta > tolerancePx) {
-        diffs.push({
-          key,
-          kind: 'rect',
-          property: axis,
-          expected: b.rect[axis],
-          actual: c.rect[axis],
-          delta: Math.round(delta * 100) / 100,
-        });
-      }
-    }
-    for (const prop of ORACLE_STYLE_PROPS) {
-      const bv = b.styles[prop];
-      const cv = c.styles[prop];
-      if (bv === cv) continue;
-      const bPx = parsePx(bv);
-      const cPx = parsePx(cv);
-      if (bPx !== null && cPx !== null && Math.abs(bPx - cPx) <= tolerancePx) {
-        continue;
-      }
-      diffs.push({
-        key,
-        kind: 'style',
-        property: prop,
-        expected: bv,
-        actual: cv,
-      });
-    }
+    compareElement(key, b, c, tolerancePx, diffs);
   }
 
   return {
@@ -262,31 +349,28 @@ export function compareDomOracles(
   };
 }
 
-function parseCliArgs(argv) {
-  const args = { _: [] };
-  for (let i = 0; i < argv.length; i += 1) {
-    const token = argv[i];
-    if (token.startsWith('--')) {
-      const name = token.slice(2);
-      const next = argv[i + 1];
-      if (next && !next.startsWith('--')) {
-        args[name] = next;
-        i += 1;
-      } else {
-        args[name] = true;
-      }
-    } else {
-      args._.push(token);
-    }
-  }
-  return args;
-}
-
 async function runCli() {
-  const args = parseCliArgs(process.argv.slice(2));
-  const [command, first, second] = args._;
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: process.argv.slice(2),
+      strict: true,
+      allowPositionals: true,
+      options: {
+        tolerance: { type: 'string' },
+        ignore: { type: 'string' },
+      },
+    });
+  } catch (err) {
+    console.error(err.message);
+    process.exitCode = 2;
+    return;
+  }
+  const [command, first, second] = parsed.positionals;
   if (command !== 'compare' || !first || !second) {
-    console.error('Usage: node scripts/extract_dom_oracle.mjs compare <baseline.json> <candidate.json> [--tolerance 0.5] [--ignore sel1,sel2]');
+    console.error(
+      'Usage: node scripts/extract_dom_oracle.mjs compare <baseline.json> <candidate.json> [--tolerance 0.5] [--ignore sel1,sel2]',
+    );
     process.exitCode = 2;
     return;
   }
@@ -294,8 +378,8 @@ async function runCli() {
     fs.readFile(path.resolve(first), 'utf8'),
     fs.readFile(path.resolve(second), 'utf8'),
   ]);
-  const tolerancePx = args.tolerance !== undefined ? Number(args.tolerance) : 0.5;
-  const ignoreSelectors = typeof args.ignore === 'string' ? args.ignore.split(',') : [];
+  const tolerancePx = parsed.values.tolerance !== undefined ? Number(parsed.values.tolerance) : 0.5;
+  const ignoreSelectors = parsed.values.ignore ? parsed.values.ignore.split(',') : [];
   const result = compareDomOracles(JSON.parse(baseRaw), JSON.parse(candidateRaw), {
     tolerancePx,
     ignoreSelectors,
@@ -304,6 +388,7 @@ async function runCli() {
   process.exitCode = result.match ? 0 : 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename;
+if (isMain) {
   await runCli();
 }

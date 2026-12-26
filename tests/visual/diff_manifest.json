@@ -7,20 +7,20 @@
       "id": "retired_shared_campaign_nav",
       "description": "Shared Campaigns and Campaign Reports navigation links retired in favor of Units and Unit Campaigns.",
       "routes": ["*"],
+      "maskPixels": true,
       "selectors": [
         "text:Shared Campaigns",
-        "text:Campaign Reports",
-        "[data-testid=\"nav-shared-campaigns\"]"
+        "text:Campaign Reports"
       ]
     },
     {
       "id": "unified_accept_invite_copy",
       "description": "Unified /accept-invite heading and helper copy covers both Profile share codes and 16-char Unit Admin codes.",
       "routes": ["/accept-invite"],
+      "maskPixels": true,
       "selectors": [
         "text:Accept Scout Profile Invite",
-        "text:Enter the invite code",
-        "text:Don't have an invite code?"
+        "text:Enter the code from your invite"
       ]
     },
     {
@@ -30,18 +30,10 @@
         "/scouts/prof-1/campaigns/camp-1/orders/new",
         "/scouts/prof-1/campaigns/camp-1/orders/ord-1/edit"
       ],
+      "maskPixels": true,
       "selectors": [
         "[data-testid=\"consume-scout-custody-toggle\"]",
         "text:Consume Scout Custody"
-      ]
-    },
-    {
-      "id": "volatile_dev_footer_stamp",
-      "description": "Dev-only footer displays the build-time git SHA and UTC timestamp, which change on every commit and rebuild.",
-      "routes": ["*"],
-      "maskPixels": true,
-      "selectors": [
-        "text:🔧 DEV |"
       ]
     }
   ]

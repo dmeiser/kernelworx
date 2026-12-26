@@ -30,7 +30,7 @@
       "id": "color-contrast-enhanced",
       "impact": "serious",
       "help": "Elements must meet enhanced color contrast ratio thresholds",
-      "nodeCount": 9,
+      "nodeCount": 8,
       "targets": [
         [
           ".MuiBreadcrumbs-li:nth-child(1) > .MuiLink-root.MuiLink-underlineAlways.MuiLink-button"

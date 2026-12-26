@@ -1,26 +1,29 @@
 {
-  "key": "dialog-share-invite__populated__390x844",
-  "route": "/scouts/prof-1/manage",
+  "key": "dialog-edit-profile__populated__1440x900",
+  "route": "/account/settings",
   "state": "populated",
-  "viewport": "390x844",
+  "viewport": "1440x900",
   "violations": [
     {
       "id": "color-contrast-enhanced",
       "impact": "serious",
       "help": "Elements must meet enhanced color contrast ratio thresholds",
-      "nodeCount": 4,
+      "nodeCount": 5,
       "targets": [
         [
-          ".css-1kglodh"
+          ".MuiButton-outlinedSizeMedium"
         ],
         [
-          ".css-18cgkbv > .css-1ckgh45.MuiTypography-body2"
+          ".css-1xmbfg4"
         ],
         [
-          ".css-18cgkbv > .MuiButton-containedError.MuiButton-colorError.css-15qal0q"
+          ".css-1xmbfg4 > strong"
         ],
         [
-          ".MuiDialogActions-root > .MuiButton-containedError.MuiButton-colorError.css-15qal0q"
+          ".css-1113nvq"
+        ],
+        [
+          ".MuiButton-sizeLarge"
         ]
       ]
     },
@@ -28,10 +31,13 @@
       "id": "color-contrast",
       "impact": "serious",
       "help": "Elements must meet minimum color contrast ratio thresholds",
-      "nodeCount": 1,
+      "nodeCount": 2,
       "targets": [
         [
-          ".MuiChip-colorSuccess > .MuiChip-label.MuiChip-labelSmall.css-d6wmh0"
+          ".css-1gyyarp"
+        ],
+        [
+          ".css-1opwpat"
         ]
       ]
     }

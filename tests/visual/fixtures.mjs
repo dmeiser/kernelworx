@@ -7,6 +7,11 @@ export const BUILD_CONFIG = {
   clientId: process.env.VITE_COGNITO_USER_POOL_CLIENT_ID || 'visual-client-id',
   cognitoDomain: process.env.VITE_COGNITO_DOMAIN || 'login.visual.local',
   appSyncApiKey: process.env.VITE_APPSYNC_API_KEY || 'visual-baseline-public-key',
+  appSyncEndpoint:
+    process.env.VITE_APPSYNC_ENDPOINT || 'https://visual-baseline.appsync-api.us-east-1.amazonaws.com/graphql',
+  buildTime: process.env.VITE_BUILD_TIME || FROZEN_TIME,
+  gitCommit: process.env.VITE_GIT_COMMIT || 'visual00',
+  gitBranch: process.env.VITE_GIT_BRANCH || 'visual',
 };
 
 export const VIEWPORTS = [
@@ -79,11 +84,7 @@ const USERS = {
 };
 
 function base64Url(input) {
-  return Buffer.from(input)
-    .toString('base64')
-    .replace(/=/g, '')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_');
+  return Buffer.from(input).toString('base64url');
 }
 
 function makeJwt(payload) {
@@ -144,6 +145,7 @@ export async function seedAuthSession(page, role) {
   const entries = buildAmplifyStorageEntries(role);
   await page.addInitScript((kv) => {
     window.localStorage.clear();
+    window.sessionStorage.clear();
     for (const [k, v] of Object.entries(kv)) {
       window.localStorage.setItem(k, v);
     }
@@ -266,7 +268,7 @@ const CAMPAIGN = {
   unitNumber: 3149,
   city: 'Denver',
   state: 'CO',
-  sharedCampaignCode: 'FALL2026',
+  sharedCampaignCode: null,
   isActive: true,
   createdAt: '2026-09-01T12:00:00Z',
   updatedAt: '2026-10-10T12:00:00Z',
@@ -660,10 +662,9 @@ function buildEmptyData(role) {
 
 // Keep auth bootstrap and sidebar shell resolved so loading/error states
 // render inside the target route instead of stalling ProtectedRoute.
-const BOOTSTRAP_OPS = new Set(['GetMyAccount', 'ListMySharedCampaigns']);
+export const BOOTSTRAP_OPS = new Set(['GetMyAccount', 'ListMySharedCampaigns']);
 
-const PAGE_BOOTSTRAP_OPS = {
-  'scouts-campaigns': new Set(['GetProfile']),
+export const PAGE_BOOTSTRAP_OPS = {
   'scouts-orders': new Set(['GetCampaign', 'GetProfile']),
   'scouts-summary': new Set(['GetCampaign', 'GetProfile']),
   'scouts-reports': new Set(['GetCampaign', 'GetProfile']),
@@ -672,36 +673,47 @@ const PAGE_BOOTSTRAP_OPS = {
   'admin-user-data': new Set([]),
 };
 
+const PAGE_ERROR_BOOTSTRAP_OPS = {
+  // Keep GetProfile resolved on error so the campaign-list ErrorAlert renders instead of ProfileNotFoundState.
+  'scouts-campaigns': new Set(['GetProfile']),
+};
+
+const FIXTURE_ERROR = {
+  data: null,
+  errors: [{ message: 'Failed to load fixture data', extensions: { code: 'INTERNAL_ERROR' } }],
+};
+
+const ALLOWED_PROTOCOLS = new Set(['data:', 'blob:', 'about:']);
+
+function resolveAccountSettingsOverride(state, accountCallCount) {
+  // Let AuthContext's initial GetMyAccount call resolve so ProtectedRoute mounts the page.
+  if (accountCallCount <= 1) return null;
+  if (state === 'loading') return { stall: true };
+  if (state === 'error') return FIXTURE_ERROR;
+  return null;
+}
+
+function resolveFaultState(operationName, state, routeSlug, populated) {
+  if (PAGE_BOOTSTRAP_OPS[routeSlug]?.has(operationName)) {
+    return { data: populated[operationName] };
+  }
+  if (state === 'error' && PAGE_ERROR_BOOTSTRAP_OPS[routeSlug]?.has(operationName)) {
+    return { data: populated[operationName] };
+  }
+  return state === 'loading' ? { stall: true } : FIXTURE_ERROR;
+}
+
 function resolveOperationResponse(operationName, state, role, routeSlug, accountCallCount) {
   const populated = buildPopulatedData(role);
-  // Let AuthContext's initial GetMyAccount bootstrap call resolve so ProtectedRoute mounts the page.
-  if (
-    operationName === 'GetMyAccount' &&
-    routeSlug === 'account-settings' &&
-    accountCallCount > 1 &&
-    (state === 'loading' || state === 'error')
-  ) {
-    return state === 'loading'
-      ? { stall: true }
-      : { errors: [{ message: 'Failed to load fixture data', extensions: { code: 'INTERNAL_ERROR' } }] };
+  if (operationName === 'GetMyAccount' && routeSlug === 'account-settings') {
+    const override = resolveAccountSettingsOverride(state, accountCallCount);
+    if (override) return override;
   }
   if (BOOTSTRAP_OPS.has(operationName)) {
     return { data: populated[operationName] };
   }
-  if (state === 'loading') {
-    if (PAGE_BOOTSTRAP_OPS[routeSlug]?.has(operationName)) {
-      return { data: populated[operationName] };
-    }
-    return { stall: true };
-  }
-  if (state === 'error') {
-    if (PAGE_BOOTSTRAP_OPS[routeSlug]?.has(operationName)) {
-      return { data: populated[operationName] };
-    }
-    return {
-      data: null,
-      errors: [{ message: 'Failed to load fixture data', extensions: { code: 'INTERNAL_ERROR' } }],
-    };
+  if (state === 'loading' || state === 'error') {
+    return resolveFaultState(operationName, state, routeSlug, populated);
   }
   if (state === 'empty') {
     const empty = buildEmptyData(role);
@@ -710,41 +722,16 @@ function resolveOperationResponse(operationName, state, role, routeSlug, account
   return { data: populated[operationName] ?? {} };
 }
 
-// Phase 0 baselines target the React+MUI GraphQL app; Phase 2 extends mocks for /api/v1/* and /api/public/*.
-export async function installNetworkMocks(
-  page,
-  { state = 'populated', role = 'user', routeSlug = '', candidateOrigin = '' } = {},
-) {
-  const stalledResolvers = [];
-  let accountCallCount = 0;
+function isS3Host(hostname) {
+  return hostname.endsWith('.s3.amazonaws.com') || (hostname.includes('.s3.') && hostname.endsWith('.amazonaws.com'));
+}
 
-  // Register catch-all first: Playwright matches routes in reverse registration order.
-  await page.route('https://**', async (route) => {
-    const url = route.request().url();
-    if (candidateOrigin && new URL(url).origin === candidateOrigin) {
-      await route.continue();
-      return;
-    }
-    await route.abort('blockedbyclient');
-  });
+function isCognitoHost(hostname) {
+  return hostname.startsWith('cognito-idp.') && hostname.endsWith('.amazonaws.com');
+}
 
-  await page.route('https://*.s3.amazonaws.com/**', async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'image/png',
-      body: QR_CODE_PNG_BUFFER,
-    });
-  });
-
-  await page.route('https://*.s3.*.amazonaws.com/**', async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'image/png',
-      body: QR_CODE_PNG_BUFFER,
-    });
-  });
-
-  await page.route('https://cognito-idp.*.amazonaws.com/**', async (route) => {
+function createCognitoHandler(role) {
+  return async (route) => {
     const target = route.request().headers()['x-amz-target'] || '';
     if (target.endsWith('.GetUser')) {
       await route.fulfill({
@@ -771,9 +758,12 @@ export async function installNetworkMocks(
       contentType: 'application/x-amz-json-1.1',
       body: JSON.stringify({}),
     });
-  });
+  };
+}
 
-  await page.route('**/graphql', async (route) => {
+function createGraphqlHandler({ state, role, routeSlug, stalledResolvers }) {
+  let accountCallCount = 0;
+  return async (route) => {
     const request = route.request();
     if (request.method() === 'OPTIONS') {
       await route.fulfill({ status: 204, body: '' });
@@ -837,14 +827,83 @@ export async function installNetworkMocks(
     } catch {
       await route.abort('aborted').catch(() => {});
     }
-  });
+  };
+}
 
-  return () => {
+export async function installNetworkMocks(
+  target,
+  { state = 'populated', role = 'user', routeSlug = '', candidateOrigin = '', liveMode = false } = {},
+) {
+  const stalledResolvers = [];
+  const blockedRequests = [];
+  const registeredRoutes = [];
+
+  const addRoute = async (matcher, handler) => {
+    registeredRoutes.push([matcher, handler]);
+    await target.route(matcher, handler);
+  };
+
+  // Register catch-all first: Playwright evaluates routes in reverse registration order.
+  await addRoute(
+    (url) => !ALLOWED_PROTOCOLS.has(url.protocol),
+    async (route, request) => {
+      const parsed = new URL(request.url());
+      if (candidateOrigin && parsed.origin === candidateOrigin) {
+        await route.continue();
+        return;
+      }
+      blockedRequests.push(parsed.href);
+      await route.abort('blockedbyclient');
+    },
+  );
+
+  if (liveMode) {
+    if (state === 'loading' || state === 'error') {
+      await addRoute(
+        (url) => url.pathname.includes('/api/'),
+        async (route) => {
+          if (state === 'loading') {
+            await new Promise((resolve) => {
+              stalledResolvers.push(resolve);
+            });
+            await route.abort('aborted').catch(() => {});
+            return;
+          }
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'Injected visual fixture failure' }),
+          });
+        },
+      );
+    }
+  } else {
+    await addRoute(
+      (url) => isS3Host(url.hostname),
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: QR_CODE_PNG_BUFFER,
+        });
+      },
+    );
+    await addRoute((url) => isCognitoHost(url.hostname), createCognitoHandler(role));
+    await addRoute(
+      (url) => url.pathname.endsWith('/graphql'),
+      createGraphqlHandler({ state, role, routeSlug, stalledResolvers }),
+    );
+  }
+
+  const cleanup = async () => {
     while (stalledResolvers.length > 0) {
       const resolve = stalledResolvers.pop();
       resolve();
     }
+    await Promise.all(registeredRoutes.map(([matcher, handler]) => target.unroute(matcher, handler).catch(() => {})));
   };
+
+  return { cleanup, blockedRequests };
 }
 
 export const ROUTE_CATALOG = [
@@ -854,8 +913,20 @@ export const ROUTE_CATALOG = [
   { slug: 'forgot-password', path: '/forgot-password', auth: 'none', states: ['populated'] },
   { slug: 'privacy', path: '/privacy', auth: 'none', states: ['populated'] },
   { slug: 'story', path: '/story', auth: 'none', states: ['populated'] },
-  { slug: 'public-order', path: '/o/camp-1/tok-1', auth: 'none', states: ['loading', 'empty', 'populated', 'error'] },
-  { slug: 'public-receipt', path: '/r/camp-1/ord-1/rtok-1', auth: 'none', states: ['loading', 'populated', 'error'] },
+  {
+    slug: 'public-order',
+    path: '/o/camp-1/tok-1',
+    auth: 'none',
+    states: ['loading', 'empty', 'populated', 'error'],
+    readySelector: 'meta[name="robots"]',
+  },
+  {
+    slug: 'public-receipt',
+    path: '/r/camp-1/ord-1/rtok-1',
+    auth: 'none',
+    states: ['loading', 'populated', 'error'],
+    readySelector: 'meta[name="robots"]',
+  },
 
   { slug: 'home', path: '/home', auth: 'user', states: ['populated'] },
   { slug: 'scouts', path: '/scouts', auth: 'user', states: ['loading', 'empty', 'populated', 'error'] },
@@ -865,7 +936,14 @@ export const ROUTE_CATALOG = [
   { slug: 'scouts-order-new', path: '/scouts/prof-1/campaigns/camp-1/orders/new', auth: 'user', states: ['populated'] },
   { slug: 'scouts-order-edit', path: '/scouts/prof-1/campaigns/camp-1/orders/ord-1/edit', auth: 'user', states: ['loading', 'populated'] },
   { slug: 'scouts-summary', path: '/scouts/prof-1/campaigns/camp-1/summary', auth: 'user', states: ['loading', 'empty', 'populated', 'error'] },
-  { slug: 'scouts-reports', path: '/scouts/prof-1/campaigns/camp-1/reports', auth: 'user', states: ['loading', 'empty', 'populated', 'error'] },
+  {
+    slug: 'scouts-reports',
+    path: '/scouts/prof-1/campaigns/camp-1/reports',
+    auth: 'user',
+    states: ['loading', 'empty', 'populated', 'error'],
+    // ReportsPage collapses the order table (and its spinner) by default below the md (900px) breakpoint.
+    expectLoadingIndicator: (viewport) => viewport.width >= 900,
+  },
   { slug: 'scouts-settings', path: '/scouts/prof-1/campaigns/camp-1/settings', auth: 'user', states: ['loading', 'populated'] },
   { slug: 'create-campaign', path: '/create-campaign', auth: 'user', states: ['empty', 'populated'] },
   { slug: 'catalogs', path: '/catalogs', auth: 'user', states: ['loading', 'empty', 'populated', 'error'] },
@@ -909,12 +987,42 @@ export const ROUTE_CATALOG = [
     },
   },
   {
-    slug: 'dialog-share-invite',
+    slug: 'dialog-transfer-ownership',
     path: '/scouts/prof-1/manage',
     auth: 'user',
     states: ['populated'],
     dialog: async (page) => {
       await page.getByRole('button', { name: 'Transfer Ownership' }).first().click();
+      await page.getByRole('dialog').first().waitFor({ state: 'visible' });
+    },
+  },
+  {
+    slug: 'dialog-create-catalog',
+    path: '/catalogs',
+    auth: 'user',
+    states: ['populated'],
+    dialog: async (page) => {
+      await page.getByRole('button', { name: 'New Catalog' }).click();
+      await page.getByRole('dialog').first().waitFor({ state: 'visible' });
+    },
+  },
+  {
+    slug: 'dialog-add-payment-method',
+    path: '/payment-methods',
+    auth: 'user',
+    states: ['populated'],
+    dialog: async (page) => {
+      await page.getByRole('button', { name: 'Add Payment Method' }).click();
+      await page.getByRole('dialog').first().waitFor({ state: 'visible' });
+    },
+  },
+  {
+    slug: 'dialog-edit-profile',
+    path: '/account/settings',
+    auth: 'user',
+    states: ['populated'],
+    dialog: async (page) => {
+      await page.getByRole('button', { name: 'Edit Profile' }).click();
       await page.getByRole('dialog').first().waitFor({ state: 'visible' });
     },
   },

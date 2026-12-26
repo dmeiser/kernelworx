@@ -5,16 +5,18 @@ import fs from 'fs'
 import { execSync } from 'child_process'
 import { fileURLToPath } from 'url'
 
-// Get build info
-const getBuildInfo = () => {
+const readGitOutput = (cmd: string): string => {
   try {
-    const gitCommit = execSync('git rev-parse --short HEAD').toString().trim()
-    const gitBranch = execSync('git rev-parse --abbrev-ref HEAD').toString().trim()
-    return { gitCommit, gitBranch }
+    return execSync(cmd).toString().trim()
   } catch {
-    return { gitCommit: 'unknown', gitBranch: 'unknown' }
+    return 'unknown'
   }
 }
+
+const getBuildInfo = () => ({
+  gitCommit: process.env.VITE_GIT_COMMIT || readGitOutput('git rev-parse --short HEAD'),
+  gitBranch: process.env.VITE_GIT_BRANCH || readGitOutput('git rev-parse --abbrev-ref HEAD'),
+})
 
 const buildInfo = getBuildInfo()
 
@@ -64,9 +66,9 @@ export default defineConfig({
     include: ['react-router', 'react-router-dom'],
   },
   define: {
-    __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
-    __GIT_COMMIT__: JSON.stringify(buildInfo.gitCommit),
-    __GIT_BRANCH__: JSON.stringify(buildInfo.gitBranch),
+    __BUILD_TIME__: JSON.stringify(process.env.VITE_BUILD_TIME || new Date().toISOString()),
+    __GIT_COMMIT__: JSON.stringify(process.env.VITE_GIT_COMMIT || buildInfo.gitCommit),
+    __GIT_BRANCH__: JSON.stringify(process.env.VITE_GIT_BRANCH || buildInfo.gitBranch),
     __APP_VERSION__: JSON.stringify(process.env.npm_package_version || '0.0.0'),
   },
   server: {

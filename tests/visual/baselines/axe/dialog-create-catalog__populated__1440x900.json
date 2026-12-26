@@ -1,6 +1,6 @@
 {
-  "key": "dialog-share-invite__populated__1440x900",
-  "route": "/scouts/prof-1/manage",
+  "key": "dialog-create-catalog__populated__1440x900",
+  "route": "/catalogs",
   "state": "populated",
   "viewport": "1440x900",
   "violations": [
@@ -11,16 +11,16 @@
       "nodeCount": 4,
       "targets": [
         [
-          ".css-1kglodh"
+          ".css-ajk3d2"
         ],
         [
-          ".css-18cgkbv > .css-1ckgh45.MuiTypography-body2"
+          "strong:nth-child(1)"
         ],
         [
-          ".css-18cgkbv > .MuiButton-containedError.MuiButton-colorError.css-15qal0q"
+          "strong:nth-child(2)"
         ],
         [
-          ".MuiDialogActions-root > .MuiButton-containedError.MuiButton-colorError.css-15qal0q"
+          ".MuiTab-root.MuiTab-textColorPrimary.MuiTab-fullWidth:nth-child(1)"
         ]
       ]
     },
@@ -31,7 +31,7 @@
       "nodeCount": 1,
       "targets": [
         [
-          ".MuiChip-colorSuccess > .MuiChip-label.MuiChip-labelSmall.css-d6wmh0"
+          ".MuiChip-label"
         ]
       ]
     }

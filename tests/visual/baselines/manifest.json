@@ -15,29 +15,29 @@
     "390x844",
     "1440x900"
   ],
-  "routeCount": 32,
+  "routeCount": 35,
   "counts": {
-    "png": 444,
-    "dom": 444,
-    "axe": 148
+    "png": 462,
+    "dom": 462,
+    "axe": 154
   },
-  "totalBytes": 25356409,
-  "totalMB": 24.18,
+  "totalBytes": 26369888,
+  "totalMB": 25.15,
   "axeSummary": {
-    "reports": 148,
-    "totalViolations": 245,
+    "reports": 154,
+    "totalViolations": 254,
     "byImpact": {
       "critical": 4,
-      "serious": 241,
+      "serious": 250,
       "moderate": 0,
       "minor": 0,
       "unknown": 0
     },
     "byRule": {
-      "color-contrast-enhanced": 99,
-      "aria-progressbar-name": 29,
+      "color-contrast-enhanced": 102,
+      "aria-progressbar-name": 31,
       "list": 57,
-      "color-contrast": 46,
+      "color-contrast": 50,
       "aria-input-field-name": 8,
       "label": 4,
       "link-in-text-block": 2
