@@ -1174,11 +1174,11 @@ class TestPublicOrderSurface:
             # stored method names.
             (dict(base, paymentMethod="NotOnThisAccount"), _METHOD_UNAVAILABLE),
         ]
-        for overrides, pattern in cases:
-            result = api_key.execute(_PUBLIC_CREATE_ORDER, {"input": dict(base, **overrides)})
+        for payload, pattern in cases:
+            result = api_key.execute(_PUBLIC_CREATE_ORDER, {"input": payload})
             expect_denied(result, ["INVALID_INPUT"])
             assert any(pattern.search(message) for message in result.error_messages), (
-                f"case {overrides!r}: {result.error_messages!r}"
+                f"case {payload!r}: {result.error_messages!r}"
             )
 
     @pytest.mark.live_api

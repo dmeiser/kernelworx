@@ -1050,7 +1050,7 @@ def test_write_share_grants_campaign_write_but_not_profile_ownership(live_client
             {
                 "input": {
                     "catalogName": f"LiveAuthWriteCatalog-{uuid.uuid4().hex[:8]}",
-                    "isPublic": False,
+                    "isPublic": True,
                     "products": [{"productName": "Kiosk", "price": 5.0, "sortOrder": 1}],
                 }
             },

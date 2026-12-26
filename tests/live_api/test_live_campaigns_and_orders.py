@@ -516,6 +516,27 @@ def campaign_order_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator
         lambda data: data.get("getCampaign") is not None,
     )
 
+    # getUnitReport lists only sellers that have orders (campaign_reporting.py
+    # skips a seller with no orders and no sales), so the unshared unit campaign
+    # needs one seeded order or the unit-report scoping cases see no sellers.
+    unit_order = expect_data(
+        owner.execute(
+            _CREATE_ORDER,
+            {
+                "input": {
+                    "profileId": unit_profile_id,
+                    "campaignId": unit_campaign_id,
+                    "customerName": "Unit Buyer",
+                    "orderDate": _order_date(),
+                    "paymentMethod": "Cash",
+                    "lineItems": [{"productId": unit_product_id, "quantity": 1}],
+                }
+            },
+        ),
+        "createOrder",
+    )
+    unit_order_id = str(unit_order["orderId"])
+
     yield _CampaignOrderStack(
         owner=owner,
         contributor=live_clients["contributor"],
@@ -533,9 +554,13 @@ def campaign_order_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator
         unit_campaign_id=unit_campaign_id,
     )
 
-    # Teardown is best-effort and reverse-ordered: profiles first (their delete
-    # cascades campaigns, orders, shares, and invites), then the catalogs,
-    # which refuse deletion while a campaign still references them.
+    # Teardown is best-effort and reverse-ordered: the seeded unit order goes
+    # first, then profiles (their delete cascades campaigns, orders, shares,
+    # and invites), then the catalogs, which refuse deletion while a campaign
+    # still references them.
+    result = owner.execute(_DELETE_ORDER, {"orderId": unit_order_id})
+    if not result.is_ok:
+        warnings.warn(f"cleanup: deleteOrder {unit_order_id} failed: {result.errors!r}")
     for stale_profile_id in (profile_id, unit_profile_id):
         result = owner.execute(_DELETE_PROFILE, {"profileId": stale_profile_id})
         if not result.is_ok:
@@ -596,12 +621,30 @@ class TestCampaignAuthorization:
             "listCampaignsByProfile",
         )
         assert stack.campaign_id in [campaign["campaignId"] for campaign in listed["campaigns"]]
-        # Creates its own campaign on the shared profile.
+        # Creates its own campaign on the shared profile. The owner's shared
+        # catalog is private, and verify_shared_campaign_catalog hides a
+        # non-public catalog from a caller who does not own it, so the
+        # collaborator attaches its own public catalog instead.
         suffix = _unique_suffix()
+        public_catalog = expect_data(
+            stack.owner.execute(
+                _CREATE_CATALOG,
+                {
+                    "input": {
+                        "catalogName": f"Live Contributor Catalog {suffix}",
+                        "isPublic": True,
+                        "products": [{"productName": "Contributor Kiosk", "price": 5.0, "sortOrder": 1}],
+                    }
+                },
+            ),
+            "createCatalog",
+        )
+        public_catalog_id = str(public_catalog["catalogId"])
+        resource_tracker.track_catalog(stack.owner, public_catalog_id)
         created = _create_campaign(
             contributor,
             stack.profile_id,
-            stack.catalog_id,
+            public_catalog_id,
             campaign_name=f"Live Contributor Fall {suffix}",
             campaign_year=2026,
         )
@@ -1168,7 +1211,7 @@ class TestSharedCampaignBoundary:
                 lambda d: d.get("getSharedCampaign") is not None,
             )["getSharedCampaign"]
             assert found["sharedCampaignCode"] == code
-            assert found["createdBy"] == owner.account_id
+            assert found["createdBy"] == owner.sub
 
         # The exact unit-and-season match finds it.
         matches = _poll_until(
