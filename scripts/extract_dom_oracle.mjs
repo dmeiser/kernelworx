@@ -170,14 +170,16 @@ export async function extractDomOracle(page) {
       const containerRoleSet = new Set(containerRoles);
       const containerTagSet = new Set(containerTags);
       const skipTextTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+      const inlineDisplays = new Set([
+        'inline',
+        'inline-block',
+        'inline-flex',
+        'inline-grid',
+        'inline-table',
+        'contents',
+      ]);
+      const embeddedControlTags = new Set(['SELECT', 'OPTION', 'OPTGROUP', 'TEXTAREA', 'INPUT', 'BUTTON']);
       const round2 = (n) => Math.round(n * 100) / 100;
-
-      const addPx = (a, b) => {
-        const na = parseFloat(a);
-        const nb = parseFloat(b);
-        if (!Number.isFinite(na) || !Number.isFinite(nb)) return a;
-        return `${Math.round((na + nb) * 100) / 100}px`;
-      };
 
       const isVisible = (el) => {
         if (!el) return false;
@@ -192,47 +194,68 @@ export async function extractDomOracle(page) {
       const intersectsViewport = (rect) =>
         rect.right > 0 && rect.bottom > 0 && rect.left < window.innerWidth && rect.top < window.innerHeight;
 
-      const extractVisibleText = (root, { skipAriaHidden = false } = {}) => {
+      const pickPaintedSurface = (wrapper, isSwitchWrapper) => {
+        if (isSwitchWrapper) return wrapper.querySelector('.MuiSwitch-track') || wrapper;
+        if (wrapper.matches('.MuiCheckbox-root, .MuiRadio-root')) return wrapper.querySelector('svg') || wrapper;
+        return wrapper;
+      };
+
+      const extractVisibleText = (
+        root,
+        { skipAriaHidden = false, includeHiddenRoot = false, skipEmbeddedControls = false } = {},
+      ) => {
         if (!root) return '';
-        const chunks = [];
-        const walk = (node) => {
+        const parts = [];
+        const walk = (node, isRoot) => {
           if (node.nodeType === 3) {
-            const value = node.nodeValue || '';
-            if (value.trim()) chunks.push(value);
+            parts.push(node.nodeValue || '');
             return;
           }
           if (node.nodeType !== 1) return;
           if (skipTextTags.has(node.tagName)) return;
-          if (skipAriaHidden && node.getAttribute('aria-hidden') === 'true') return;
+          if (!isRoot && skipEmbeddedControls && embeddedControlTags.has(node.tagName)) return;
+          if (!isRoot && skipAriaHidden && node.getAttribute('aria-hidden') === 'true') return;
           const cs = window.getComputedStyle(node);
-          if (cs.display === 'none' || cs.visibility === 'hidden') return;
-          for (const child of node.childNodes) {
-            walk(child);
+          if (!(isRoot && includeHiddenRoot) && (cs.display === 'none' || cs.visibility === 'hidden')) return;
+          if (node.tagName === 'BR') {
+            parts.push(' ');
+            return;
           }
+          const isBlock = !isRoot && !inlineDisplays.has(cs.display);
+          if (isBlock) parts.push(' ');
+          for (const child of node.childNodes) {
+            walk(child, false);
+          }
+          if (isBlock) parts.push(' ');
         };
-        walk(root);
-        return chunks.join(' ');
+        walk(root, true);
+        return parts.join('');
       };
 
-      const resolveAccessibleName = (el) => {
-        const ariaLabel = el.getAttribute('aria-label');
-        if (ariaLabel && ariaLabel.trim()) return ariaLabel;
-
+      const resolveAccessibleName = (el, { isCombobox = false } = {}) => {
         // cspell:ignore labelledby
         const labelledBy = el.getAttribute('aria-labelledby');
         if (labelledBy && labelledBy.trim()) {
           const parts = labelledBy
             .trim()
             .split(/\s+/)
-            .map((id) => extractVisibleText(document.getElementById(id), { skipAriaHidden: true }))
-            .filter(Boolean);
+            .map((id) => {
+              const target = document.getElementById(id);
+              if (!target) return '';
+              if (isCombobox && (target === el || el.contains(target))) return '';
+              return extractVisibleText(target, { skipAriaHidden: true, includeHiddenRoot: true });
+            })
+            .filter((s) => s.trim());
           if (parts.length > 0) return parts.join(' ');
         }
 
+        const ariaLabel = el.getAttribute('aria-label');
+        if (ariaLabel && ariaLabel.trim()) return ariaLabel;
+
         if (el.labels && el.labels.length > 0) {
           const parts = Array.from(el.labels)
-            .map((lbl) => extractVisibleText(lbl, { skipAriaHidden: true }))
-            .filter(Boolean);
+            .map((lbl) => extractVisibleText(lbl, { skipAriaHidden: true, skipEmbeddedControls: true }))
+            .filter((s) => s.trim());
           if (parts.length > 0) return parts.join(' ');
         }
 
@@ -240,7 +263,7 @@ export async function extractDomOracle(page) {
         if (formControl) {
           const fcLabel = formControl.querySelector(':scope > label');
           if (fcLabel) {
-            const text = extractVisibleText(fcLabel, { skipAriaHidden: true });
+            const text = extractVisibleText(fcLabel, { skipAriaHidden: true, skipEmbeddedControls: true });
             if (text.trim()) return text;
           }
         }
@@ -306,7 +329,11 @@ export async function extractDomOracle(page) {
           tag === 'textarea' ||
           (tag === 'input' && !isCheckLike);
         const inputBox = isFieldControl ? el.closest('.MuiInputBase-root') : null;
-        const geometryEl = muiControlWrapper || inputBox || el;
+        let geometryEl = inputBox || el;
+        if (muiControlWrapper) {
+          const paintedSurface = pickPaintedSurface(muiControlWrapper, isSwitchWrapper);
+          geometryEl = isVisible(paintedSurface) ? paintedSurface : muiControlWrapper;
+        }
         const rect = geometryEl.getBoundingClientRect();
         const controlComputed = window.getComputedStyle(el);
         const geometryComputed = geometryEl === el ? controlComputed : window.getComputedStyle(geometryEl);
@@ -319,14 +346,8 @@ export async function extractDomOracle(page) {
           for (const prop of boxStyleProps) {
             styles[prop] = geometryComputed[prop];
           }
-          if (inputBox) {
-            for (const prop of paddingStyleProps) {
-              styles[prop] = addPx(geometryComputed[prop], controlComputed[prop]);
-            }
-          } else {
-            for (const prop of paddingStyleProps) {
-              styles[prop] = geometryComputed[prop];
-            }
+          for (const prop of paddingStyleProps) {
+            styles[prop] = geometryComputed[prop];
           }
         }
 
@@ -343,19 +364,19 @@ export async function extractDomOracle(page) {
           }
         }
 
-        let accessibleName = resolveAccessibleName(el);
+        let accessibleName = resolveAccessibleName(el, { isCombobox });
         if (!accessibleName && muiControlWrapper && el !== muiControlWrapper) {
-          accessibleName = resolveAccessibleName(muiControlWrapper);
+          accessibleName = resolveAccessibleName(muiControlWrapper, { isCombobox });
         } else if (!accessibleName && muiControlWrapper && el === muiControlWrapper) {
           const innerInput = muiControlWrapper.querySelector('input');
-          if (innerInput) accessibleName = resolveAccessibleName(innerInput);
+          if (innerInput) accessibleName = resolveAccessibleName(innerInput, { isCombobox });
         }
 
         const skipTextContent =
           tag === 'dialog' ||
           isCard ||
           isDrawerNav ||
-          isCheckLike ||
+          (isCheckLike && tag === 'input') ||
           isCombobox ||
           containerTagSet.has(tag) ||
           containerRoleSet.has(explicitRole);

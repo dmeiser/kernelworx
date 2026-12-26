@@ -131,15 +131,17 @@ describe('resolveConfig loopback and env normalization', () => {
     expect(config.upstreamOrigin.origin).toBe('http://localhost:4566');
   });
 
-  it('accepts loopback FLOCI_HOST and FLOCI_ENDPOINT_URL values', () => {
+  it('accepts loopback FLOCI_HOST and FLOCI_ENDPOINT_URL values and normalizes IPv6 brackets', () => {
     vi.stubEnv('FLOCI_REST_API_ID', 'api123');
     for (const host of ['localhost', '127.0.0.1', '::1', '[::1]']) {
       vi.stubEnv('FLOCI_HOST', host);
-      expect(resolveConfig().host).toBe(host);
+      expect(resolveConfig().host).toBe(host === '[::1]' ? '::1' : host);
     }
     for (const url of ['http://localhost:4566', 'http://127.0.0.1:4566', 'http://[::1]:4566']) {
       vi.stubEnv('FLOCI_ENDPOINT_URL', url);
-      expect(resolveConfig().upstreamOrigin.protocol).toBe('http:');
+      const cfg = resolveConfig();
+      expect(cfg.upstreamOrigin.protocol).toBe('http:');
+      if (url.includes('[::1]')) expect(cfg.upstreamHostname).toBe('::1');
     }
   });
 

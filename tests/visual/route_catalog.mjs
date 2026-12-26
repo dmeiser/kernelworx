@@ -42,8 +42,9 @@ export const PAGE_ERROR_BOOTSTRAP_OPS = {
   'scouts-campaigns': new Set(['GetProfile']),
 };
 
+export const ACCOUNT_ME_API_RE = /^\/api\/(?:v1|ui)\/(?:me|account\/me)(?:\/|$)/;
 const LIVE_BOOTSTRAP_API_RE =
-  /^\/api\/(?:v1|ui)\/(?:health(?:\/|$)|me(?:\/|$)|account\/(?:me|shell)(?:\/|$)|shell(?:\/|$)|nav(?:\/|$)|(?:campaigns|profiles)\/[^/]+\/(?:shell|nav)(?:\/|$)|scouts\/[^/]+\/campaigns\/[^/]+\/(?:shell|nav)(?:\/|$))/;
+  /^\/api\/(?:v1|ui)\/(?:health(?:\/|$)|account\/shell(?:\/|$)|shell(?:\/|$)|nav(?:\/|$)|(?:campaigns|profiles)\/[^/]+\/(?:shell|nav)(?:\/|$)|scouts\/[^/]+\/campaigns\/[^/]+\/(?:shell|nav)(?:\/|$))/;
 const PROFILE_DETAIL_API_RE = /^\/api\/(?:v1|ui)\/profiles\/[^/]+\/?$/;
 const CAMPAIGN_DETAIL_API_RE = /^\/api\/(?:v1|ui)\/campaigns\/[^/]+\/?$/;
 
@@ -72,6 +73,9 @@ export function shouldFaultLiveRequest({
   }
   if (pathname.startsWith('/api/public/')) return true;
   if (pathname.startsWith('/api/v1/') || pathname.startsWith('/api/ui/')) {
+    if (ACCOUNT_ME_API_RE.test(pathname)) {
+      return routeSlug === 'account-settings' && accountCallCount > 1;
+    }
     if (LIVE_BOOTSTRAP_API_RE.test(pathname)) return false;
     if (
       PROFILE_DETAIL_API_RE.test(pathname) &&

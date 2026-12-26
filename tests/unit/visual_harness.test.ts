@@ -14,6 +14,7 @@ import {
   getDomMaskSelectorsForRoute,
   getIgnoreRegions,
   getIgnoreSelectorsForRoute,
+  remapStorageStateForOrigin,
   validateCliAndSelectJobs,
 } from '../../scripts/compare_visual_parity.mjs';
 import { ROUTE_CATALOG, VIEWPORTS, shouldFaultLiveRequest } from '../visual/route_catalog.mjs';
@@ -433,7 +434,7 @@ describe('tests/visual/diff_manifest.json', () => {
         inviteSelectors,
       ),
     ).toBe(true);
-    expect(isIgnoredEntry('heading|Kernel Worx#0', inviteOracle.elements['heading|Kernel Worx#0'], inviteSelectors)).toBe(
+    expect(isIgnoredEntry('heading|KernelWorx#0', inviteOracle.elements['heading|KernelWorx#0'], inviteSelectors)).toBe(
       false,
     );
     const inviteInput = inviteOracle.elements['textbox|Invite Code#0'];
@@ -499,6 +500,19 @@ describe('tests/visual/diff_manifest.json', () => {
     const stateBox = orderEdit.elements['combobox|State: CO#0'];
     expect(stateBox).toBeDefined();
     expect(stateBox.rect.width).toBeGreaterThan(39);
+    expect(stateBox.styles.paddingTop).toBe('9px');
+
+    const editProfile = readDomBaseline('dialog-edit-profile');
+    expect(editProfile.elements['combobox|Unit Type: Pack#0']).toBeDefined();
+
+    const settingsElements = Object.values(readDomBaseline('scouts-settings').elements) as Array<{
+      role: string;
+      rect: { width: number; height: number };
+    }>;
+    const switchEl = settingsElements.find((e) => e.role === 'switch');
+    const checkboxEl = settingsElements.find((e) => e.role === 'checkbox');
+    expect(switchEl?.rect.width).toBeLessThan(45);
+    expect(checkboxEl?.rect.width).toBeLessThanOrEqual(26);
 
     const login = readDomBaseline('login');
     expect(login.elements['textbox|Email#0']).toBeDefined();
@@ -570,6 +584,20 @@ describe('validateCliAndSelectJobs', () => {
     expect(withEmpty.allowedLiveOrigins).toContain('http://127.0.0.1:8081');
   });
 
+  it('remaps storageState origins for --empty-url runs without mutating the source', () => {
+    const source = {
+      cookies: [],
+      origins: [{ origin: 'http://127.0.0.1:8080', localStorage: [{ name: 'tok', value: 'abc' }] }],
+    };
+    const remapped = remapStorageStateForOrigin(source, 'http://127.0.0.1:8081');
+    expect(remapped.origins.map((o: { origin: string }) => o.origin)).toEqual([
+      'http://127.0.0.1:8080',
+      'http://127.0.0.1:8081',
+    ]);
+    expect(source.origins).toHaveLength(1);
+    expect(remapStorageStateForOrigin(source, 'http://127.0.0.1:8080')).toBe(source);
+  });
+
   it('requires valid role-scoped storage state for authenticated live routes and allows public-only runs', () => {
     const fakeState = { cookies: [], origins: [] };
     const loader = () => fakeState;
@@ -626,9 +654,18 @@ describe('shouldFaultLiveRequest', () => {
     expect(shouldFaultLiveRequest({ pathname: '/api/v1/shell' })).toBe(false);
     expect(shouldFaultLiveRequest({ pathname: '/api/ui/nav' })).toBe(false);
     expect(shouldFaultLiveRequest({ pathname: '/api/v1/nav' })).toBe(false);
-    expect(shouldFaultLiveRequest({ pathname: '/api/v1/me' })).toBe(false);
-    expect(shouldFaultLiveRequest({ pathname: '/api/ui/account/me' })).toBe(false);
-    expect(shouldFaultLiveRequest({ pathname: '/api/v1/account/me' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/me', routeSlug: 'scouts' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/account/me', routeSlug: 'scouts' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/account/me', routeSlug: 'scouts' })).toBe(false);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/api/v1/account/me', routeSlug: 'account-settings', accountCallCount: 1 }),
+    ).toBe(false);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/api/v1/account/me', routeSlug: 'account-settings', accountCallCount: 2 }),
+    ).toBe(true);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/api/ui/account/me', routeSlug: 'account-settings', accountCallCount: 2 }),
+    ).toBe(true);
     expect(shouldFaultLiveRequest({ pathname: '/api/ui/account/shell' })).toBe(false);
     expect(shouldFaultLiveRequest({ pathname: '/api/ui/profiles/prof-1/shell' })).toBe(false);
     expect(shouldFaultLiveRequest({ pathname: '/api/v1/campaigns/camp-1/nav' })).toBe(false);

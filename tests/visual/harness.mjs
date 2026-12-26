@@ -91,6 +91,10 @@ async function collectJsFiles(dir) {
   return files;
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 export async function verifyDistBuildConfig(distDir) {
   const jsFiles = await collectJsFiles(distDir);
   if (jsFiles.length === 0) {
@@ -102,12 +106,12 @@ export async function verifyDistBuildConfig(distDir) {
     ['VITE_BUILD_TIME', BUILD_CONFIG.buildTime],
     ['VITE_GIT_COMMIT', BUILD_CONFIG.gitCommit],
     ['VITE_GIT_BRANCH', BUILD_CONFIG.gitBranch],
-  ];
+  ].map(([name, value]) => [name, value, new RegExp(`["'\`]${escapeRegExp(value)}["'\`]`)]);
   const found = new Set();
   for (const fullPath of jsFiles) {
     const content = await fs.readFile(fullPath, 'utf8');
-    for (const [name, value] of checks) {
-      if (!found.has(name) && content.includes(value)) {
+    for (const [name, , pattern] of checks) {
+      if (!found.has(name) && pattern.test(content)) {
         found.add(name);
       }
     }
@@ -431,7 +435,7 @@ export async function preparePage(
     if (
       liveMode &&
       state === 'error' &&
-      text.startsWith('Failed to load resource: the server responded with a status of 500') &&
+      /^Failed to load resource: the server responded with a status of (?:422|500)\b/.test(text) &&
       locUrl &&
       faultedUrls.has(locUrl)
     ) {

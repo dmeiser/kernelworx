@@ -1,4 +1,5 @@
 import {
+  ACCOUNT_ME_API_RE,
   AXE_VIEWPORTS,
   BOOTSTRAP_OPS,
   BUILD_CONFIG,
@@ -947,6 +948,7 @@ export async function installNetworkMocks(
               routeSlug,
               state,
               liveFaultPattern,
+              accountCallCount: ACCOUNT_ME_API_RE.test(pathname) ? nextAccountCallCount() : 1,
             });
           }
           if (!shouldFault) {
@@ -972,16 +974,19 @@ export async function installNetworkMocks(
           faultedUrls.add(parsedUrl.href);
           if (pathname.startsWith('/api/ui/')) {
             await route.fulfill({
-              status: 500,
+              status: 422,
               contentType: 'text/html; charset=utf-8',
-              body: '<div role="alert" class="kw-alert kw-alert--error">Injected visual fixture failure</div>',
+              body: '<div role="alert" class="kw-callout kw-callout--error">Failed to load fixture data</div>',
             });
             return;
           }
           await route.fulfill({
             status: 500,
             contentType: 'application/json',
-            body: JSON.stringify({ error: 'Injected visual fixture failure' }),
+            body: JSON.stringify({
+              error: { code: 'INTERNAL_ERROR', message: 'Failed to load fixture data' },
+              message: 'Failed to load fixture data',
+            }),
           });
         },
       );

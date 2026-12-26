@@ -47,10 +47,18 @@ function nonEmpty(value) {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+function stripIpv6Brackets(hostname) {
+  return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+}
+
+function formatUrlHost(hostname) {
+  return hostname.includes(':') ? `[${hostname}]` : hostname;
+}
+
 export function resolveConfig(options = {}) {
   const apiId = options.apiId ?? nonEmpty(process.env.FLOCI_REST_API_ID);
   const stage = options.stage ?? nonEmpty(process.env.FLOCI_STAGE) ?? 'v1';
-  const host = options.host ?? nonEmpty(process.env.FLOCI_HOST) ?? 'localhost';
+  const rawHost = options.host ?? nonEmpty(process.env.FLOCI_HOST) ?? 'localhost';
   const port = Number(options.port ?? nonEmpty(process.env.FLOCI_PORT) ?? nonEmpty(process.env.PORT) ?? '4173');
   const staticDir = path.resolve(options.staticDir ?? nonEmpty(process.env.FLOCI_STATIC_DIR) ?? 'frontend/dist');
   const upstreamOrigin = new URL(
@@ -64,7 +72,7 @@ export function resolveConfig(options = {}) {
   if (!/^[A-Za-z0-9_-]+$/.test(stage)) {
     throw new Error('FLOCI_STAGE must match /^[A-Za-z0-9_-]+$/');
   }
-  if (!loopbackHosts.has(host)) {
+  if (!loopbackHosts.has(rawHost)) {
     throw new Error('FLOCI_HOST must be a loopback address (localhost, 127.0.0.1, ::1)');
   }
   if (!loopbackHosts.has(upstreamOrigin.hostname)) {
@@ -77,7 +85,9 @@ export function resolveConfig(options = {}) {
     throw new Error('FLOCI_PORT must be an integer between 0 and 65535');
   }
 
-  return { apiId, stage, host, port, staticDir, upstreamOrigin, originVerifySecret };
+  const host = stripIpv6Brackets(rawHost);
+  const upstreamHostname = stripIpv6Brackets(upstreamOrigin.hostname);
+  return { apiId, stage, host, port, staticDir, upstreamOrigin, upstreamHostname, originVerifySecret };
 }
 
 function stripHopByHopHeaders(rawHeaders, connectionHeader) {
@@ -288,7 +298,7 @@ function createApiProxyHandler(config) {
     const targetPath = `/restapis/${config.apiId}/${config.stage}/_user_request_${rawPathname}${rawSearch}`;
     const proxyReq = transport.request(
       {
-        hostname: config.upstreamOrigin.hostname,
+        hostname: config.upstreamHostname,
         port: upstreamPort,
         path: targetPath,
         method: req.method,
@@ -355,7 +365,7 @@ if (isMain) {
     server.listen(port, host, () => {
       const address = server.address();
       const boundPort = typeof address === 'object' && address !== null ? address.port : port;
-      console.log(`listening on http://${host}:${boundPort}`);
+      console.log(`listening on http://${formatUrlHost(host)}:${boundPort}`);
     });
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));

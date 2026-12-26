@@ -519,6 +519,19 @@ async function runComparisonJob({
   }
 }
 
+export function remapStorageStateForOrigin(storageState, targetOrigin) {
+  if (!storageState || !Array.isArray(storageState.origins) || storageState.origins.length === 0) {
+    return storageState;
+  }
+  if (storageState.origins.some((entry) => entry.origin === targetOrigin)) {
+    return storageState;
+  }
+  return {
+    ...storageState,
+    origins: [...storageState.origins, { ...storageState.origins[0], origin: targetOrigin }],
+  };
+}
+
 function resolveLiveStorageState(role, userStorageState, adminStorageState) {
   if (role === 'user') return userStorageState;
   if (role === 'admin') return adminStorageState;
@@ -573,10 +586,12 @@ async function main() {
       jobs,
       concurrency,
       async ({ route, state, viewport }, index, sharedContext) => {
-        const storageState = liveMode
+        const rawStorageState = liveMode
           ? resolveLiveStorageState(route.auth, userStorageState, adminStorageState)
           : null;
         const jobBaseUrl = liveMode && state === 'empty' && emptyBaseUrl ? emptyBaseUrl : baseUrl;
+        const storageState =
+          liveMode && rawStorageState ? remapStorageStateForOrigin(rawStorageState, new URL(jobBaseUrl).origin) : null;
         const result = await runComparisonJob({
           browser,
           context: sharedContext,
