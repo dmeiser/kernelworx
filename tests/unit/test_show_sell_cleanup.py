@@ -378,3 +378,37 @@ def test_construction_refuses_a_bad_data_id_or_lane():
         ScenarioCleanup(data_id=DATA_ID, lane_id="lane1")
     with pytest.raises(ScenarioCleanupError, match="unknown token kind"):
         ScenarioCleanup(data_id=DATA_ID, bound_tokens={"widget": ["x"]})
+
+
+def test_a_bare_string_is_refused_as_bound_tokens():
+    # A bare string is iterable: tuple() over it would register each character
+    # as its own token, silently scoping the plan wrong.
+    with pytest.raises(ScenarioCleanupError, match="not a bare string"):
+        ScenarioCleanup(data_id=DATA_ID, bound_tokens={"unit": UNIT_A})
+
+
+def test_display_data_id_tokens_must_carry_a_real_data_id():
+    # The <City>-<DATA_ID> display name is this run's data; an arbitrary
+    # hyphen-separated prefix is not, and must not parse as a data-id token.
+    assert parse_cleanup_token(f"data-id=Denver-{DATA_ID}") == ("data-id", f"Denver-{DATA_ID}")
+    with pytest.raises(ScenarioCleanupError, match="display name"):
+        parse_cleanup_token("data-id=Foo-Bar-Baz")
+    with pytest.raises(ScenarioCleanupError, match="display name"):
+        parse_cleanup_token("data-id=Denver-2026-Fall")
+    with pytest.raises(ScenarioCleanupError, match="display name"):
+        parse_cleanup_token("data-id=Denver")
+
+
+def test_a_receipt_write_failure_fails_the_run(tmp_path):
+    # The rows read observed but the receipt could not be written: the run has
+    # no evidence an audit reads, so assert_clean fails on the record error.
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory")
+    cleanup = ScenarioCleanup(data_id=DATA_ID, lane_id="L01", evidence_dir=blocker / "evidence")
+    cleanup.register(domain="units", token=f"unit={UNIT_A}", action=lambda: None)
+    outcome = cleanup.run()
+    assert outcome.verdict == stage2.CLEANUP_OBSERVED
+    assert outcome.record_path is None
+    assert outcome.record_error != ""
+    with pytest.raises(stage2.StageTwoCleanupError, match="receipt could not be written"):
+        cleanup.assert_clean(outcome)

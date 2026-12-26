@@ -152,7 +152,12 @@ _TOKEN_SHAPES: dict[str, str] = {
     "idem": r"[A-Za-z][A-Za-z0-9_-]{7,127}",
 }
 _TOKEN_PATTERNS: dict[str, re.Pattern[str]] = {kind: re.compile(f"^{shape}$") for kind, shape in _TOKEN_SHAPES.items()}
-_DISPLAY_DATA_ID_SHAPE = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+$")
+# A display data-id token is a single-word city prefix carrying a real
+# DATA_ID (``Denver-<DATA_ID>``). An arbitrary hyphen-separated prefix
+# (``Foo-Bar-Baz``) is not a display name for this run's data and must not
+# parse as a data-id token: it would register a step that can never belong
+# to the run and mask a mistyped token.
+_DISPLAY_CITY_SHAPE = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
 
 # The kinds the sweep vocabulary adds beyond stage2.LANE_TOKEN_KINDS.
 TOKEN_KINDS: tuple[str, ...] = ("data-id", *_TOKEN_SHAPES)
@@ -178,7 +183,14 @@ def _data_id_token_shape_ok(raw: str) -> bool:
         parse_data_id(raw)
         return True
     except LaneIdError:
-        return _DISPLAY_DATA_ID_SHAPE.fullmatch(raw) is not None
+        city, _, carried = raw.partition("-")
+        if not city or _DISPLAY_CITY_SHAPE.fullmatch(city) is None:
+            return False
+        try:
+            parse_data_id(carried)
+            return True
+        except LaneIdError:
+            return False
 
 
 def parse_cleanup_token(value: str) -> tuple[str, str]:
@@ -345,6 +357,10 @@ class ScenarioCleanup:
         for kind, values in (bound_tokens or {}).items():
             if kind not in TOKEN_KINDS:
                 raise ScenarioCleanupError(f"{kind!r}: unknown token kind; expected one of {', '.join(TOKEN_KINDS)}")
+            if isinstance(values, (str, bytes)):
+                # A bare string is iterable: tuple() over it would register each
+                # character as its own token, silently scoping the plan wrong.
+                raise ScenarioCleanupError(f"{kind!r}: bound tokens must be a sequence of tokens, not a bare string")
             bound[kind] = tuple(values)
         self._data_id = data_id
         self._parsed = parsed
@@ -542,10 +558,17 @@ class ScenarioCleanup:
         return self.outcome
 
     def assert_clean(self, outcome: CleanupOutcome | None = None, *, strict: bool | None = None) -> None:
-        """Raise ``StageTwoCleanupError`` unless this run's rows are all observed."""
+        """Raise ``StageTwoCleanupError`` unless this run's rows are all observed.
+
+        The receipt is part of the verdict: a ``cleanup-record.json`` that could
+        not be written (``record_error``) leaves the run without the evidence an
+        audit reads, so it fails here even when every row reads observed.
+        """
         target = outcome if outcome is not None else self.outcome
         if target is None:
             raise ScenarioCleanupError("nothing has been cleaned yet; call run() first")
+        if target.record_error:
+            raise stage2.StageTwoCleanupError(f"the cleanup receipt could not be written: {target.record_error}")
         stage2.assert_cleanup_clean(target.rows, strict=strict)
 
     def __enter__(self) -> ScenarioCleanup:

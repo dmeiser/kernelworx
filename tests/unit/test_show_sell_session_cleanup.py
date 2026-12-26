@@ -162,6 +162,14 @@ class TestStrictCleanupErrors:
             with pytest.raises(RuntimeError, match="cleanup exploded: boom"):
                 handle_cleanup_error("cleanup exploded", ValueError("boom"))
 
+    def test_a_padded_strict_value_still_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # A padded value is still the operator's strict setting: an untrimmed
+        # match would silently demote a fatal cleanup error to a warning.
+        for value in (" 1 ", "true\n", "\tyes"):
+            monkeypatch.setenv(STRICT_ENV_VAR, value)
+            with pytest.raises(RuntimeError, match="cleanup exploded: boom"):
+                handle_cleanup_error("cleanup exploded", ValueError("boom"))
+
     def test_non_strict_mode_warns_instead_of_raising(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Unset (the default), empty, and false-y values all warn, never raise.
         monkeypatch.delenv(STRICT_ENV_VAR, raising=False)

@@ -45,7 +45,7 @@ in-memory store for the offline tests.
 
 from __future__ import annotations
 
-import time
+import threading
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -212,10 +212,21 @@ class ExpiredRunJanitor:
         store: RunDataStore,
         *,
         clock: Callable[[], float] | None = None,
+        lock: threading.RLock | None = None,
     ) -> None:
         self._manager = lease_manager
         self._store = store
-        self._clock: Callable[[], float] = clock if clock is not None else time.time
+        # Default to the manager's clock: the janitor's ``ran_at`` and the
+        # manager's ``now`` must read one time base, or the expiry comparison
+        # (``expires_at`` stamped by the manager against ``ran_at`` read here)
+        # straddles two clocks and misjudges a lease as live or expired.
+        self._clock: Callable[[], float] = clock if clock is not None else lease_manager.clock
+        # The delete path spans two stores: the lease is re-read from the
+        # manager, the liveness check reads the manager's snapshot, and the
+        # rows are deleted from the data store. The lock keeps one pass's
+        # revalidate-check-delete atomic; the §9.3 consumer wires one lock
+        # instance across the janitor and the paths that write run data.
+        self._lock: threading.RLock = lock if lock is not None else threading.RLock()
 
     def prove_expired_interrupted(self) -> tuple[ExpiredRunProof, ...]:
         """One proof per ``RUN_ID`` whose lease is provably expired and interrupted.
@@ -255,6 +266,17 @@ class ExpiredRunJanitor:
         once and report once. Lease records are never mutated here: the
         janitor deletes data, and lane reclamation stays on the owner and
         operator paths.
+        """
+        with self._lock:
+            return self._clean_pass(proofs)
+
+    def _clean_pass(self, proofs: Sequence[ExpiredRunProof] | None) -> JanitorOutcome:
+        """One pass of the delete loop, held under the pass lock.
+
+        The lease re-read, the liveness check, and the data-store delete span
+        two stores; the lock keeps a single pass's check-then-act atomic
+        against another janitor pass, and against a caller that holds the
+        same lock instance while writing run data.
         """
         ran_at = self._clock()
         candidates = self.prove_expired_interrupted() if proofs is None else tuple(proofs)

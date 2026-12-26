@@ -90,7 +90,10 @@ def handle_cleanup_error(message: str, exc: Exception) -> None:
     bypass does not touch this policy: an error that occurs is handled exactly
     as it was before the bypass existed.
     """
-    strict = os.getenv(STRICT_ENV_VAR, "").lower() in _STRICT_TRUTHY
+    # Trim before matching: a padded value (" 1 ", "true \n") is still the
+    # operator's strict setting, and an untrimmed match would silently demote
+    # a fatal cleanup error to a warning.
+    strict = os.getenv(STRICT_ENV_VAR, "").strip().lower() in _STRICT_TRUTHY
     formatted = f"{message}: {exc}"
     if strict:
         raise RuntimeError(formatted) from exc

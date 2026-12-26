@@ -9,6 +9,8 @@ lease record.
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from tests.e2e.utils.show_sell_lane_leases import (
@@ -20,6 +22,7 @@ from tests.e2e.utils.show_sell_lane_leases import (
 from tests.e2e.utils.show_sell_lane_recovery import (
     ExpiredRunJanitor,
     InMemoryRunDataStore,
+    JanitorOutcome,
     retry_acquire,
     retry_exclusions,
 )
@@ -415,3 +418,76 @@ class TestStaleProofsAndMultiLaneRuns:
         assert len(outcome.skipped) == 1
         assert "L01" in outcome.skipped[0].reason
         assert store.row_keys(RUN_A) == ("row:signup-1",)
+
+
+class _BlockingStore(InMemoryRunDataStore):
+    """A store whose delete blocks mid-flight, so a race window can be held open."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.delete_calls: list[str] = []
+        self.delete_started = threading.Event()
+        self.allow_finish = threading.Event()
+
+    def delete_run(self, run_id: str) -> tuple[str, ...]:
+        self.delete_calls.append(run_id)
+        self.delete_started.set()
+        self.allow_finish.wait(timeout=10.0)
+        return super().delete_run(run_id)
+
+
+class TestJanitorClockAndPassAtomicity:
+    def test_the_janitor_defaults_to_the_managers_clock(self) -> None:
+        # The janitor's ran_at and the manager's now must read one time base:
+        # a companion clock would straddle two bases and misjudge expiry.
+        clock = _ManualClock()
+        mgr = LaneLeaseManager(lane_count=4, clock=clock)
+        store = InMemoryRunDataStore()
+        store.seed(RUN_A, ("row:signup-1",))
+        mgr.acquire(RUN_A, SCENARIO, "aaaaaaaa", ttl_seconds=900.0)
+        clock.advance(901.0)
+
+        outcome = ExpiredRunJanitor(mgr, store).clean()  # no explicit clock
+        assert outcome.ran_at == clock.now
+        assert len(outcome.deleted) == 1
+
+    def test_concurrent_passes_serialize_and_the_second_skips(self) -> None:
+        # The delete path spans two stores: revalidate (lease store), liveness
+        # check (manager snapshot), delete (data store). The pass lock keeps
+        # check-then-act atomic: a second pass cannot delete what the first
+        # pass is mid-delete on, and the second skips once the run is gone.
+        clock = _ManualClock()
+        mgr = LaneLeaseManager(lane_count=4, clock=clock)
+        store = _BlockingStore()
+        store.seed(RUN_A, ("row:signup-1",))
+        mgr.acquire(RUN_A, SCENARIO, "aaaaaaaa", ttl_seconds=900.0)
+        clock.advance(901.0)
+
+        janitor = ExpiredRunJanitor(mgr, store)
+        outcomes: list[JanitorOutcome] = []
+        outcomes_lock = threading.Lock()
+
+        def run_pass() -> None:
+            outcome = janitor.clean()
+            with outcomes_lock:
+                outcomes.append(outcome)
+
+        first = threading.Thread(target=run_pass, name="janitor-first")
+        first.start()
+        assert store.delete_started.wait(timeout=5.0)  # the first pass is mid-delete
+        second = threading.Thread(target=run_pass, name="janitor-second")
+        second.start()
+        second.join(timeout=0.5)
+        assert second.is_alive()  # blocked on the pass lock, past neither store
+        assert store.delete_calls == [RUN_A]  # the second pass has not reached delete
+        store.allow_finish.set()
+        first.join(timeout=5.0)
+        second.join(timeout=5.0)
+        assert not first.is_alive()
+        assert not second.is_alive()
+
+        deleted = [outcome for outcome in outcomes if outcome.deleted]
+        skipped = [outcome for outcome in outcomes if outcome.skipped]
+        assert len(deleted) == 1
+        assert len(skipped) == 1
+        assert "holds no data" in skipped[0].skipped[0].reason

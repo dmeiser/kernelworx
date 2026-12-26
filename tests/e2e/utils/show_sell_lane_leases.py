@@ -330,6 +330,15 @@ class LaneLeaseManager:
     def default_ttl_seconds(self) -> float:
         return self._default_ttl_seconds
 
+    @property
+    def clock(self) -> Callable[[], float]:
+        """The manager's clock, so a companion (the janitor) reads the same time base.
+
+        Lease expiry is stamped on this clock; a companion that stamped its own
+        would compare two time bases and misjudge a lease as live or expired.
+        """
+        return self._clock
+
     def acquire(
         self,
         run_id: str,
