@@ -1,6 +1,5 @@
 # Project-specific words for KernelWorx
 # Keep one word per line, sorted alphabetically.
-
 About
 absolutized
 absolutizes
@@ -24,6 +23,7 @@ aioboto
 aiobotocore
 Alina
 allowlistable
+alpinejs
 amazonses
 America
 Amplify
@@ -49,6 +49,7 @@ awsjson
 awsurl
 AYFK
 backend
+beautifulsoup
 behaviour
 behaviours
 boto
@@ -64,6 +65,7 @@ campaignYear
 cancelable
 caplog
 capsys
+casefold
 catalogId
 Catalogs
 cfield
@@ -116,6 +118,8 @@ dmeiser
 DOTALL
 dotenv
 DPEHPK
+DTEND
+DTSTART
 DynamoDB
 EEYQ
 EFGH
@@ -128,19 +132,27 @@ endswith
 env
 errorMessage
 esac
+floci
+htmx
 isinstance
 jank
 metas
 mockqr
 neighbour
+NFKC
+odiff
 prin
 rasterizing
 resends
 resourceinuse
 sandboxed
 throttl
+tzdata
 unmarshalling
 unparseable
+VCALENDAR
+VEVENT
+webawesome
 Émojis
 émoji
 esbuild
