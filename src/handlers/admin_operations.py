@@ -253,6 +253,11 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Any:
         Result from the specific operation handler, or a structured error
         payload when the operation fails.
     """
+    if isinstance(event, dict) and "httpMethod" in event:
+        from .rest_admin import lambda_handler as rest_lambda_handler
+
+        return rest_lambda_handler(event, context)
+
     field_name = event.get("info", {}).get("fieldName", "")
     handler = _OPERATION_HANDLERS.get(field_name)
 

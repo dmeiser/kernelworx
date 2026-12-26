@@ -53,6 +53,14 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.logging import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover
+    from src.domain.money import format_cents_decimal, parse_stored_cents
+else:  # pragma: no cover
+    try:
+        from domain.money import format_cents_decimal, parse_stored_cents
+    except ModuleNotFoundError:
+        from ..domain.money import format_cents_decimal, parse_stored_cents
+
+if TYPE_CHECKING:  # pragma: no cover
     from ..utils.handlers import lambda_handler as with_error_handling
 else:  # pragma: no cover
     try:
@@ -138,6 +146,13 @@ def _format_amount(value: Any) -> str:
         return str(value)
 
 
+def _amount_display(container: Dict[str, Any], cents_key: str, legacy_key: str) -> str:
+    cents_value = container.get(cents_key)
+    if cents_key in container and cents_value is not None:
+        return format_cents_decimal(parse_stored_cents(cents_value))
+    return _format_amount(container.get(legacy_key))
+
+
 def _line_item_template_data(order: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Line items for the templates, exactly as stored (server-priced)."""
     items = order.get("lineItems")
@@ -149,7 +164,7 @@ def _line_item_template_data(order: Dict[str, Any]) -> List[Dict[str, Any]]:
             {
                 "productName": str(item.get("productName") or ""),
                 "quantity": item.get("quantity"),
-                "subtotal": _format_amount(item.get("subtotal")),
+                "subtotal": _amount_display(item, "subtotalCents", "subtotal"),
             }
         )
     return shaped
@@ -161,7 +176,7 @@ def _buyer_template_data(order: Dict[str, Any], receipt_url: Optional[str], camp
         "orderId": str(order.get("orderId") or ""),
         "sellerName": str(order.get("sellerName") or ""),
         "campaignName": campaign_name,
-        "totalAmount": _format_amount(order.get("totalAmount")),
+        "totalAmount": _amount_display(order, "totalAmountCents", "totalAmount"),
         "paymentMethod": str(order.get("paymentMethod") or ""),
         "lineItems": _line_item_template_data(order),
         "receiptUrl": receipt_url or "",

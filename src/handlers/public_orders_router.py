@@ -44,6 +44,11 @@ def route(event: Dict[str, Any], context: Any) -> Any:
     Undecorated on purpose: the caller that owns a surface's client-facing
     generic-failure message applies ``@lambda_handler`` around it.
     """
+    if isinstance(event, dict) and "httpMethod" in event:
+        from .rest_public_orders import lambda_handler as rest_lambda_handler
+
+        return rest_lambda_handler(event, context)
+
     if event.get("operation") == SEND_ORDER_EMAILS_OPERATION:
         return handle_send_order_emails(event, context)
 
