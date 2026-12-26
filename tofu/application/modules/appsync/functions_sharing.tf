@@ -242,17 +242,28 @@ resource "aws_appsync_function" "lookup_invite" {
   code = file("${local.js_resolvers_dir}/lookup_invite_fn.js")
 }
 
-resource "aws_appsync_function" "mark_invite_used" {
+# redeemProfileInvite's atomic share-write + invite-consume step: the
+# TransactWriteItems in redeem_invite_atomic_fn.js commits the share PutItem
+# and the invite DeleteItem together, so the invite is never consumed without
+# the share and concurrent redemptions cannot both pass the single-use checks
+# (the TOCTOU window the separate create_share/mark_invite_used steps left
+# open). Table names are injected via templatefile() because a transact item's
+# `table` field is the literal AWS table name, not the datasource's logical
+# name; the resolver source pins that contract (ADR-0007).
+resource "aws_appsync_function" "redeem_invite_atomic" {
   api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.invites.name
-  name        = "MarkInviteUsedFn${local.env_suffix}"
+  data_source = aws_appsync_datasource.shares.name
+  name        = "RedeemInviteAtomicFn${local.env_suffix}"
 
   runtime {
     name            = "APPSYNC_JS"
     runtime_version = "1.0.0"
   }
 
-  code = file("${local.js_resolvers_dir}/mark_invite_used_fn.js")
+  code = templatefile("${local.js_resolvers_dir}/redeem_invite_atomic_fn.js", {
+    invites_table_name = var.dynamodb_table_names.invites
+    shares_table_name  = var.dynamodb_table_names.shares
+  })
 }
 
 # listMyShares pipeline (Query) - migrated from the list-my-shares Lambda (#334)

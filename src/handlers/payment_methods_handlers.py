@@ -148,7 +148,11 @@ def _validate_s3_object_exists(bucket_name: str, s3_key: str) -> None:
     try:
         head = s3_client.head_object(Bucket=bucket_name, Key=s3_key)
     except ClientError as e:
-        if e.response.get("Error", {}).get("Code") == "404":
+        # lambda_payment_s3 omits s3:ListBucket on payment-qr-codes/*, so S3
+        # answers 403/AccessDenied (not 404) for a HeadObject on a missing
+        # caller-prefixed key; NoSuchKey is the spelling object-storage
+        # endpoints that do list return. All four mean "no object here".
+        if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "403", "AccessDenied"):
             raise AppError(ErrorCode.NOT_FOUND, "Upload not found. Please upload the file first.")
         raise
 

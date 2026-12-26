@@ -1,14 +1,18 @@
-"""Pipeline-ordering contract for redeemProfileInvite (#436).
+"""Pipeline contract for redeemProfileInvite: the share write and the invite
+consumption must run as ONE atomic step.
 
-`mark_invite_used_fn.js` runs a DeleteItem that permanently consumes the
-invite. If it ran before `create_share`, any create_share failure (existing
-share, conditional failure, transient error) would burn the invite with no
-share created and no way to retry. The pipeline must therefore create the
-share first and only then mark the invite used, so a failed redemption leaves
-the invite intact.
+The old pipeline stamped the share (`create_share`) and deleted the invite
+(`mark_invite_used`) as two separate operations. That left a TOCTOU window: a
+failure between the two could consume the invite without stamping the share,
+and two concurrent redemptions could both pass the single-use checks before
+either write landed - one invite, two shares. `redeem_invite_atomic_fn.js` now
+runs the DeleteItem and the PutItem inside a single TransactWriteItems (commit
+or cancel together), so the pipeline must not reference `create_share` or
+`mark_invite_used` at all: #436's "create before consume" contract is
+subsumed by atomicity.
 
 These tests parse the OpenTofu configuration into a semantic model (via
-python-hcl2) and assert the ordering contract directly against
+python-hcl2) and assert the contract directly against
 resolvers_mutations.tf.
 """
 
@@ -20,6 +24,13 @@ import hcl2
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RESOLVERS_MUTATIONS = REPO_ROOT / "tofu" / "application" / "modules" / "appsync" / "resolvers_mutations.tf"
+
+EXPECTED_PIPELINE = [
+    "aws_appsync_function.lookup_invite.function_id",
+    "aws_appsync_function.verify_invite_owner_current.function_id",
+    "aws_appsync_function.check_existing_share.function_id",
+    "aws_appsync_function.redeem_invite_atomic.function_id",
+]
 
 
 def _norm(value):
@@ -45,17 +56,27 @@ def _redeem_profile_invite_resolver():
     raise AssertionError("redeem_profile_invite resolver missing from resolvers_mutations.tf")
 
 
-def test_redeem_profile_invite_creates_share_before_marking_invite_used():
-    """#436: create_share must execute before mark_invite_used so a failed
-    share creation does not consume the invite."""
+def _pipeline_functions():
     resolver = _redeem_profile_invite_resolver()
-    assert _norm(resolver.get("kind", "")) == "PIPELINE"
-    pipeline = [_norm(str(fn)) for fn in resolver.get("pipeline_config", [{}])[0].get("functions", [])]
+    assert _norm(resolver.get("kind", "")) == "PIPELINE", "redeemProfileInvite must stay a PIPELINE resolver"
+    return [_norm(str(fn)) for fn in resolver.get("pipeline_config", [{}])[0].get("functions", [])]
 
-    create_share = [i for i, fn in enumerate(pipeline) if "aws_appsync_function.create_share" in fn]
-    mark_invite_used = [i for i, fn in enumerate(pipeline) if "aws_appsync_function.mark_invite_used" in fn]
-    assert len(create_share) == 1, f"create_share must appear exactly once in pipeline: {pipeline}"
-    assert len(mark_invite_used) == 1, f"mark_invite_used must appear exactly once in pipeline: {pipeline}"
-    assert create_share[0] < mark_invite_used[0], (
-        f"create_share must run before mark_invite_used (invite is deleted by mark_invite_used): {pipeline}"
+
+def test_redeem_profile_invite_runs_the_atomic_redemption_step():
+    """The share write and invite consume happen in redeem_invite_atomic, after
+    the lookup/ownership/existing-share checks that reject before it runs."""
+    assert _pipeline_functions() == EXPECTED_PIPELINE, f"unexpected redeemProfileInvite pipeline: {_pipeline_functions()}"
+
+
+def test_redeem_profile_invite_pipeline_drops_the_non_atomic_pair():
+    """create_share and mark_invite_used must not appear: running them as
+    separate operations re-opens the TOCTOU window the atomic step closes
+    (an invite consumed without its share, or one invite stamping two shares
+    under concurrent redemptions)."""
+    pipeline = _pipeline_functions()
+    assert not any("create_share" in fn for fn in pipeline), (
+        f"create_share must not run alongside redeem_invite_atomic (the atomic step stamps the share): {pipeline}"
+    )
+    assert not any("mark_invite_used" in fn for fn in pipeline), (
+        f"mark_invite_used must not run alongside redeem_invite_atomic (the atomic step consumes the invite): {pipeline}"
     )

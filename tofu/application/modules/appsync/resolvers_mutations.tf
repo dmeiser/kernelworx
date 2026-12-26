@@ -106,8 +106,12 @@ resource "aws_appsync_resolver" "redeem_profile_invite" {
       # invite's creation-time owner before the share is stamped.
       aws_appsync_function.verify_invite_owner_current.function_id,
       aws_appsync_function.check_existing_share.function_id,
-      aws_appsync_function.create_share.function_id,
-      aws_appsync_function.mark_invite_used.function_id,
+      # Atomic share write + invite consume (one TransactWriteItems): commit
+      # or cancel together, so the invite is never consumed without the share
+      # and concurrent redemptions cannot both pass the single-use checks.
+      # Replaces the separate create_share/mark_invite_used steps (#436's
+      # ordering contract is now enforced by atomicity, not pipeline order).
+      aws_appsync_function.redeem_invite_atomic.function_id,
     ]
   }
 

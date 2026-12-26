@@ -19,7 +19,7 @@ from src.handlers.payment_methods_handlers import (
     delete_qr_code,
     request_qr_upload,
 )
-from src.utils.errors import ErrorCode
+from src.utils.errors import AppError, ErrorCode
 from src.utils.payment_methods import create_payment_method
 from tests.unit.table_schemas import create_all_tables
 
@@ -982,13 +982,18 @@ class TestExceptionHandling:
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
 
     def test_confirm_qr_upload_s3_client_error_non_404(self, sample_account_id: str) -> None:
-        """Test S3 ClientError that is not 404 (re-raise path)."""
+        """Test S3 ClientError outside the missing-object set (re-raise path).
+
+        403/AccessDenied joined the missing-object codes - S3 answers 403 for
+        a HeadObject on a missing key because lambda_payment_s3 holds no
+        s3:ListBucket - so this path needs a code only real faults return.
+        """
         # Use correct s3_key format that matches the caller's account
         s3_key = f"payment-qr-codes/{sample_account_id}/venmo.png"
 
         with patch("boto3.client") as mock_client:
             mock_s3 = MagicMock()
-            error_response = {"Error": {"Code": "403", "Message": "Forbidden"}}
+            error_response = {"Error": {"Code": "SlowDown", "Message": "Please reduce your request rate"}}
             mock_s3.head_object.side_effect = ClientError(error_response, "HeadObject")
             mock_client.return_value = mock_s3
 
@@ -1000,6 +1005,28 @@ class TestExceptionHandling:
             result = confirm_qr_upload(event, None)
             assert result["__isError"] is True
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
+
+    def test_validate_s3_object_exists_maps_forbidden_to_not_found(self, sample_account_id: str) -> None:
+        """lambda_payment_s3 grants s3:GetObject on payment-qr-codes/* but no
+        s3:ListBucket, so S3 answers 403/AccessDenied - not 404 - for a
+        HeadObject on a missing caller-prefixed key. The confirm path must
+        surface that as NOT_FOUND instead of re-raising an opaque ClientError.
+        """
+        from src.handlers.payment_methods_handlers import _validate_s3_object_exists
+
+        # Use correct s3_key format that matches the caller's account
+        s3_key = f"payment-qr-codes/{sample_account_id}/venmo.png"
+
+        with patch("boto3.client") as mock_client:
+            mock_s3 = MagicMock()
+            error_response = {"Error": {"Code": "403", "Message": "Forbidden"}}
+            mock_s3.head_object.side_effect = ClientError(error_response, "HeadObject")
+            mock_client.return_value = mock_s3
+
+            with pytest.raises(AppError) as exc_info:
+                _validate_s3_object_exists("test-exports-bucket", s3_key)
+
+            assert exc_info.value.error_code == ErrorCode.NOT_FOUND
 
     def test_delete_qr_account_deleted_after_s3_delete(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
