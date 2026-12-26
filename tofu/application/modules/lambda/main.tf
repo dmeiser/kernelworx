@@ -117,17 +117,19 @@ locals {
   payload_dir = var.lambda_payload_dir != "" ? var.lambda_payload_dir : "${path.module}/../../../.build/lambda"
 
   common_env = merge({
-    EXPORTS_BUCKET              = var.exports_bucket_name
-    POWERTOOLS_SERVICE_NAME     = var.name_prefix
-    LOG_LEVEL                   = "INFO"
-    ACCOUNTS_TABLE_NAME         = var.table_names.accounts
-    CATALOGS_TABLE_NAME         = var.table_names.catalogs
-    PROFILES_TABLE_NAME         = var.table_names.profiles
-    CAMPAIGNS_TABLE_NAME        = var.table_names.campaigns
-    ORDERS_TABLE_NAME           = var.table_names.orders
-    SHARES_TABLE_NAME           = var.table_names.shares
-    INVITES_TABLE_NAME          = var.table_names.invites
-    SHARED_CAMPAIGNS_TABLE_NAME = var.table_names.shared_campaigns
+    EXPORTS_BUCKET                    = var.exports_bucket_name
+    POWERTOOLS_SERVICE_NAME           = var.name_prefix
+    LOG_LEVEL                         = "INFO"
+    ACCOUNTS_TABLE_NAME               = var.table_names.accounts
+    CATALOGS_TABLE_NAME               = var.table_names.catalogs
+    PROFILES_TABLE_NAME               = var.table_names.profiles
+    CAMPAIGNS_TABLE_NAME              = var.table_names.campaigns
+    ORDERS_TABLE_NAME                 = var.table_names.orders
+    SHARES_TABLE_NAME                 = var.table_names.shares
+    INVITES_TABLE_NAME                = var.table_names.invites
+    UNITS_TABLE_NAME                  = var.table_names.units
+    UNIT_CAMPAIGN_LEDGER_TABLE_NAME   = var.table_names.unit_campaign_ledger
+    PUBLIC_ORDER_THROTTLES_TABLE_NAME = var.table_names.public_order_throttles
   }, var.extra_common_env)
 
   # Lambda functions configuration
@@ -199,6 +201,31 @@ locals {
     # info.fieldName for the reads and on the explicit operation
     # discriminator for the pipeline's email invoke. The SES env arrives via
     # local.ses_env and is absent entirely where no SES module exists.
+    "account-operations" = {
+      handler     = "handlers.rest_account.lambda_handler"
+      timeout     = 15
+      memory_size = 256
+    }
+    "payment-operations" = {
+      handler     = "handlers.rest_payments.lambda_handler"
+      timeout     = 15
+      memory_size = 256
+    }
+    "profile-sharing-operations" = {
+      handler     = "handlers.rest_profiles.lambda_handler"
+      timeout     = 30
+      memory_size = 256
+    }
+    "catalog-operations" = {
+      handler     = "handlers.rest_catalogs.lambda_handler"
+      timeout     = 15
+      memory_size = 256
+    }
+    "campaign-order-operations" = {
+      handler     = "handlers.rest_campaigns_orders.lambda_handler"
+      timeout     = 30
+      memory_size = 256
+    }
     "public-orders" = {
       handler     = "handlers.public_orders_offer.handler"
       timeout     = 15
@@ -410,6 +437,16 @@ output "function_arns" {
 output "function_names" {
   description = "Map of app Lambda function logical names to their function names (AppSync-invokable only; excludes Cognito trigger functions)"
   value       = { for k, v in aws_lambda_function.functions : k => v.function_name }
+}
+
+output "function_invoke_arns" {
+  description = "Map of app Lambda function logical names to their invoke ARNs for API Gateway integrations"
+  value       = { for k, v in aws_lambda_function.functions : k => v.invoke_arn }
+}
+
+output "python_runtime" {
+  description = "Python runtime identifier used by all Lambda functions in the module"
+  value       = "python3.14"
 }
 
 output "trigger_function_arns" {

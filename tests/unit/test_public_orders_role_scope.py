@@ -1,16 +1,11 @@
 """Scope contract for the #679 public-orders Lambda execution role.
 
-The public-orders domain role is the one anonymous-facing execution role in the
-stack: it backs ``publicGetOrderOffer`` and ``publicGetOrderReceipt``, which
-AppSync admits with the public API key alone. The role grants DynamoDB GetItem
-on exactly the five tables the two reads touch, Query on the profiles and
-campaigns tables plus their locator GSIs (``profileId-index``,
-``campaignId-index``), and s3:GetObject scoped to the ``payment-qr-codes/*``
-prefix of the exports bucket. It grants NO DynamoDB write anywhere — the
-public order write runs through the AppSync OrdersDS datasource under the
-AppSync service role — and no S3 API call (the QR pre-signing is pure
-client-side signing; the grant exists because S3 authorizes a pre-signed GET
-against the SIGNING principal's policy at request time, #353).
+The public-orders domain role backs ``publicGetOrderOffer`` and
+``publicGetOrderReceipt`` (AppSync API-key reads) plus the Phase 1 public
+order write surface: GetItem on the domain tables and public_order_throttles,
+Query on profiles/campaigns plus GSIs, PutItem/UpdateItem/ConditionCheckItem/
+TransactWriteItems on orders/campaigns/public_order_throttles, and s3:GetObject
+on ``payment-qr-codes/*`` (authorizing buyer pre-signed GETs, #353).
 
 Two halves, mirroring tests/unit/test_payment_role_scope.py:
 
@@ -53,13 +48,19 @@ ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
 GET_TABLES = {ACCOUNTS_TABLE, PROFILES_TABLE, CAMPAIGNS_TABLE, CATALOGS_TABLE, ORDERS_TABLE}
 QUERY_TABLES = {PROFILES_TABLE, CAMPAIGNS_TABLE}
 
-# DynamoDB operations the role grants, as the botocore recorder names them.
-# Write operations are absent by design; the assertions below check the whole
-# vocabulary, so a newly granted write fails before it fails the behavioral check.
+# Offer and receipt handlers under test still only read; the policy also
+# grants the scoped Phase 1 public order write actions on orders, campaigns,
+# and public_order_throttles.
 ALLOWED_DYNAMODB_ACTIONS = {"GetItem", "Query"}
 
-# The same grant as the policy documents phrase it (service-qualified).
-ALLOWED_POLICY_ACTIONS = {"dynamodb:GetItem", "dynamodb:Query"}
+ALLOWED_POLICY_ACTIONS = {
+    "dynamodb:GetItem",
+    "dynamodb:Query",
+    "dynamodb:PutItem",
+    "dynamodb:UpdateItem",
+    "dynamodb:ConditionCheckItem",
+    "dynamodb:TransactWriteItems",
+}
 
 CAMPAIGN_ID = "CAMPAIGN#c1"
 PROFILE_ID = "PROFILE#p1"
@@ -128,24 +129,38 @@ def _policy_documents() -> Any:
     return found
 
 
-def test_dynamodb_policy_grants_only_reads_on_the_five_tables() -> None:
+def test_dynamodb_policy_actions_and_resources_match_the_scoped_contract() -> None:
     statements = _policy_documents()["lambda_public_orders_dynamodb"]
     assert all(statement.get("effect") == "Allow" for statement in statements)
 
     actions = {action for statement in statements for action in statement.get("actions", [])}
     assert actions == ALLOWED_POLICY_ACTIONS, f"unexpected actions in the policy: {actions}"
 
-    by_action = {statement["actions"][0]: _as_list(statement["resources"]) for statement in statements}
-    # GetItem covers all five tables; Query only the two locator tables plus
-    # their GSIs.
+    by_action = {
+        action: _as_list(statement["resources"]) for statement in statements for action in statement["actions"]
+    }
     assert by_action["dynamodb:GetItem"] == ["${local.public_orders_table_arns}"]
     assert by_action["dynamodb:Query"] == ["${concat(local.public_orders_query_arns, local.public_orders_index_arns)}"]
+    for action in (
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:TransactWriteItems",
+    ):
+        assert by_action[action] == ["${local.public_orders_write_table_arns}"]
 
 
 def test_local_table_scopes_match_the_declared_contracts() -> None:
     doc = load_hcl(IAM_MAIN)
     locals_by_key = {key: value for block in doc.get("locals", []) for key, value in block.items()}
-    assert locals_by_key["public_orders_table_keys"] == ["profiles", "campaigns", "catalogs", "accounts", "orders"]
+    assert locals_by_key["public_orders_table_keys"] == [
+        "profiles",
+        "campaigns",
+        "catalogs",
+        "accounts",
+        "orders",
+        "public_order_throttles",
+    ]
     assert locals_by_key["public_orders_query_keys"] == ["profiles", "campaigns"]
 
 
@@ -174,12 +189,12 @@ def test_ses_policy_is_template_send_only_on_the_order_identity_and_templates() 
     ]
 
 
-def test_no_write_action_appears_in_either_public_orders_policy() -> None:
-    write_fragments = ("PutItem", "UpdateItem", "DeleteItem", "BatchWriteItem", "TransactionWrite")
+def test_no_unscoped_write_or_scan_appears_in_public_orders_policies() -> None:
+    forbidden = ("DeleteItem", "BatchWriteItem", "Scan")
     for name, statements in _policy_documents().items():
         for statement in statements:
             for action in statement.get("actions", []):
-                assert not any(fragment in action for fragment in write_fragments), f"{name}: {action}"
+                assert not any(fragment in action for fragment in forbidden), f"{name}: {action}"
 
 
 def test_both_policies_attach_to_the_public_orders_role() -> None:

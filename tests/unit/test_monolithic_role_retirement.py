@@ -42,6 +42,7 @@ from tests.unit.test_edge_security import (
 
 IAM_DOC = load_hcl(TF_APP / "modules" / "iam" / "main.tf")
 LAMBDA_DOC = load_hcl(TF_APP / "modules" / "lambda" / "main.tf")
+DYNAMODB_DOC = load_hcl(TF_APP / "modules" / "dynamodb" / "main.tf")
 COGNITO_DOC = load_hcl(TF_APP / "modules" / "cognito" / "main.tf")
 ENVIRONMENTS = ("dev", "prod", "ephemeral", "floci")
 
@@ -69,6 +70,7 @@ def _locals(doc: dict) -> dict:
 
 
 def _policy_document(doc: dict, name: str) -> dict:
+    name = name.removesuffix("[0]")
     for entry in doc.get("data", []):
         bodies = entry.get("aws_iam_policy_document", {})
         if name in bodies:
@@ -193,3 +195,171 @@ class TestEveryFunctionHasScopedRole:
             attrs = _lambda_module_block(env)
             legacy = {"lambda_role_arn", "lambda_execution_role_arn"} & {k for k in attrs if not k.startswith("__")}
             assert not legacy, f"{env}: legacy monolithic/shared role wiring remains: {sorted(legacy)}"
+
+
+class TestPhase1TableAndRoleConsolidation:
+    """Phase 1 Wave 1: 10 DynamoDB tables and scoped REST execution roles."""
+
+    def test_ten_tables_and_map_outputs(self) -> None:
+        tables = {label for label, _ in resources(DYNAMODB_DOC, "aws_dynamodb_table")}
+        assert tables == {
+            "accounts",
+            "catalogs",
+            "profiles",
+            "campaigns",
+            "orders",
+            "shares",
+            "invites",
+            "public_order_throttles",
+            "units",
+            "unit_campaign_ledger",
+        }
+        for map_key in ("table_arns", "table_names"):
+            outputs = [
+                body["value"] for entry in DYNAMODB_DOC.get("output", []) for k, body in entry.items() if k == map_key
+            ]
+            assert len(outputs) == 1
+            assert set(outputs[0]) == tables
+        assert "shared_campaigns_table_name" not in _outputs(DYNAMODB_DOC)
+        for name in ("units_table_name", "unit_campaign_ledger_table_name", "public_order_throttles_table_name"):
+            assert name in _outputs(DYNAMODB_DOC)
+
+    def test_units_and_ledger_keys_ttl_and_encryption(self) -> None:
+        for label, gsi_names in (
+            (
+                "units",
+                {
+                    "accountId-unitId-index",
+                    "metadataKey-createdAt-index",
+                    "catalogId-index",
+                    "profileId-unitCampaignId-index",
+                },
+            ),
+            ("unit_campaign_ledger", {"profileId-sk-index"}),
+        ):
+            table = first_resource(DYNAMODB_DOC, "aws_dynamodb_table", label)
+            assert table["hash_key"] == "pk" and table["range_key"] == "sk"
+            assert table["billing_mode"] == "PAY_PER_REQUEST"
+            assert table["ttl"] == [{"attribute_name": "expiresAtEpoch", "enabled": True}]
+            assert block(table["server_side_encryption"])["enabled"] is False
+            indexes = table["global_secondary_index"]
+            assert {g["name"] for g in indexes} == gsi_names
+            assert all(g["projection_type"] == "ALL" for g in indexes)
+
+    def test_orders_gsi_added_and_campaign_key_index_retired(self) -> None:
+        orders = first_resource(DYNAMODB_DOC, "aws_dynamodb_table", "orders")
+        order_indexes = {g["name"]: g for g in orders["global_secondary_index"]}
+        assert "unitCampaignId-orderSortKey-index" in order_indexes
+        gsi = order_indexes["unitCampaignId-orderSortKey-index"]
+        assert gsi["key_schema"] == [
+            {"attribute_name": "unitCampaignId", "key_type": "HASH"},
+            {"attribute_name": "orderSortKey", "key_type": "RANGE"},
+        ]
+        campaigns = first_resource(DYNAMODB_DOC, "aws_dynamodb_table", "campaigns")
+        assert all(g["name"] != "unitCampaignKey-index" for g in campaigns["global_secondary_index"])
+        assert all(a["name"] != "unitCampaignKey" for a in campaigns["attribute"])
+
+    def test_admin_policy_has_transactions_and_non_admin_roles_have_no_scan(self) -> None:
+        admin_actions = {a for s in _policy_document(IAM_DOC, "lambda_dynamodb")["statement"] for a in s["actions"]}
+        assert "dynamodb:ConditionCheckItem" in admin_actions
+        assert "dynamodb:TransactWriteItems" in admin_actions
+
+        non_admin_roles = [
+            label
+            for label, _ in resources(IAM_DOC, "aws_iam_role")
+            if label.startswith("lambda_") and label != "lambda_admin_execution"
+        ]
+        for role_label in non_admin_roles:
+            for policy_label, statements in _inline_policy_statements(IAM_DOC, role_label):
+                actions = {a for s in statements for a in s["actions"]}
+                assert "dynamodb:Scan" not in actions, f"{role_label}.{policy_label} grants Scan"
+
+    def test_dataset_role_is_strictly_read_only_and_new_role_outputs_exist(self) -> None:
+        attached = _inline_policy_statements(IAM_DOC, "lambda_dataset_execution")
+        assert [label for label, _ in attached] == ["lambda_dataset_dynamodb"]
+        for _, statements in attached:
+            for s in statements:
+                assert set(s["actions"]) <= {"dynamodb:GetItem", "dynamodb:Query", "dynamodb:BatchGetItem"}
+        outputs = _outputs(IAM_DOC)
+        for name in (
+            "lambda_unit_ops_execution_role_arn",
+            "lambda_inventory_ops_execution_role_arn",
+            "lambda_show_sell_ops_execution_role_arn",
+            "lambda_dataset_execution_role_arn",
+        ):
+            assert name in outputs
+
+    def test_lambda_common_env_and_rest_functions(self) -> None:
+        locals_ = _locals(LAMBDA_DOC)
+        common_env = str(locals_["common_env"])
+        assert "SHARED_CAMPAIGNS_TABLE_NAME" not in common_env
+        assert "UNITS_TABLE_NAME" in common_env and "var.table_names.units" in common_env
+        assert "UNIT_CAMPAIGN_LEDGER_TABLE_NAME" in common_env and "var.table_names.unit_campaign_ledger" in common_env
+        assert (
+            "PUBLIC_ORDER_THROTTLES_TABLE_NAME" in common_env and "var.table_names.public_order_throttles" in common_env
+        )
+
+        expected_functions = {
+            "account-operations": ("handlers.rest_account.lambda_handler", 15, 256),
+            "payment-operations": ("handlers.rest_payments.lambda_handler", 15, 256),
+            "profile-sharing-operations": ("handlers.rest_profiles.lambda_handler", 30, 256),
+            "catalog-operations": ("handlers.rest_catalogs.lambda_handler", 15, 256),
+            "campaign-order-operations": ("handlers.rest_campaigns_orders.lambda_handler", 30, 256),
+        }
+        for key, (handler, timeout, memory) in expected_functions.items():
+            spec = locals_["functions"][key]
+            assert spec["handler"] == handler
+            assert spec["timeout"] == timeout
+            assert spec["memory_size"] == memory
+
+        assert "function_invoke_arns" in _outputs(LAMBDA_DOC)
+        runtime_outputs = [
+            body for entry in LAMBDA_DOC.get("output", []) for k, body in entry.items() if k == "python_runtime"
+        ]
+        assert runtime_outputs and runtime_outputs[0]["value"] == "python3.14"
+
+    def test_rest_operations_role_mappings_in_all_environments(self) -> None:
+        expected_map = {
+            "account-operations": "${module.iam.lambda_account_reporting_execution_role_arn}",
+            "catalog-operations": "${module.iam.lambda_account_reporting_execution_role_arn}",
+            "payment-operations": "${module.iam.lambda_payment_execution_role_arn}",
+            "profile-sharing-operations": "${module.iam.lambda_profile_sharing_execution_role_arn}",
+            "campaign-order-operations": "${module.iam.lambda_campaign_execution_role_arn}",
+        }
+        for env in ENVIRONMENTS:
+            domain_map = _lambda_module_block(env)["lambda_domain_role_arns"]
+            for key, arn in expected_map.items():
+                assert domain_map[key] == arn, f"{env}: {key} mapped to {domain_map.get(key)}, expected {arn}"
+
+    def test_floci_domain_routes_wire_rest_and_account_delete(self) -> None:
+        apigw_blocks = modules(load_hcl(TF_APP / "environments" / "floci" / "main.tf"), "apigateway")
+        assert len(apigw_blocks) == 1
+        routes = apigw_blocks[0]["domain_routes"]
+        for key, tier, prefix, sub_path, lambda_key in (
+            ("public_offers", "public", "offers", None, "public-orders"),
+            ("public_receipts", "public", "receipts", None, "public-orders"),
+        ):
+            assert routes[key]["tier"] == tier
+            assert routes[key]["prefix"] == prefix
+            assert routes[key].get("sub_path") == sub_path
+            assert routes[key]["lambda_key"] == lambda_key
+
+        for tier in ("v1", "ui"):
+            delete_route = routes[f"{tier}_account_delete"]
+            assert delete_route["prefix"] == "account"
+            assert delete_route["sub_path"] == "delete"
+            assert delete_route["lambda_key"] == "delete-account"
+            for label, prefix in (
+                ("account", "account"),
+                ("payments", "payments"),
+                ("profiles", "profiles"),
+                ("catalogs", "catalogs"),
+                ("campaigns", "campaigns"),
+                ("admin", "admin"),
+            ):
+                assert routes[f"{tier}_{label}"]["prefix"] == prefix
+                assert routes[f"{tier}_{label}"].get("sub_path") is None
+
+        assert all(r.get("sub_path") != "me" for r in routes.values())
+        tuples = [(r["tier"], r["prefix"], r.get("sub_path")) for r in routes.values()]
+        assert len(set(tuples)) == len(tuples)

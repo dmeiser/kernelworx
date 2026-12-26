@@ -1,3 +1,7 @@
+# cspell:ignore strcontains
+import json
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -236,6 +240,103 @@ def test_domain_routes_schema_and_validation(variables_doc: dict[str, Any]) -> N
     assert "primary.tier" in prim_cond and "primary.prefix" in prim_cond
     assert "route.tier" in prim_cond and "route.prefix" in prim_cond
     assert "primary" in primary_required[0]["error_message"]
+
+
+def test_domain_routes_prin2_validation_blocks(variables_doc: dict[str, Any]) -> None:
+    domain_routes = _var(variables_doc, "domain_routes")
+    validations = [block(v) for v in domain_routes["validation"]]
+
+    non_empty = [v for v in validations if "length(var.domain_routes) > 0" in v["condition"]]
+    assert len(non_empty) == 1
+    assert non_empty[0]["error_message"]
+
+    braces = [v for v in validations if "strcontains(" in v["condition"]]
+    assert len(braces) == 1
+    assert 'strcontains(route.sub_path, "{")' in braces[0]["condition"]
+    assert 'strcontains(route.sub_path, "}")' in braces[0]["condition"]
+    assert "route.sub_path == null" in braces[0]["condition"]
+
+    tuple_uniq = [v for v in validations if "distinct(" in v["condition"] and "r.sub_path" in v["condition"]]
+    assert len(tuple_uniq) == 1
+    assert "values(var.domain_routes)" in tuple_uniq[0]["condition"]
+    assert "length(var.domain_routes)" in tuple_uniq[0]["condition"]
+
+
+def test_domain_routes_prin2_validations_enforced_by_tofu(tmp_path: Path) -> None:
+    tofu_bin = shutil.which("tofu")
+    if tofu_bin is None:
+        pytest.skip("OpenTofu (tofu) is not installed in this environment")
+
+    main_tf = (MODULE_DIR / "variables.tf").read_text()
+    (tmp_path / "main.tf").write_text(main_tf + "\noutput route_count {\n  value = length(var.domain_routes)\n}\n")
+    init = subprocess.run(
+        [tofu_bin, "init", "-input=false", "-backend=false"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert init.returncode == 0, init.stderr
+
+    base = {
+        "name_prefix": "kw",
+        "environment": "floci",
+        "region_abbrev": "ue1",
+        "cognito_user_pool_arn": "arn:aws:cognito-idp:us-east-1:123456789012:userpool/us-east-1_Test",
+    }
+
+    def route(**overrides: Any) -> dict[str, Any]:
+        return {
+            "tier": "v1",
+            "prefix": "account",
+            "lambda_key": "account-ops",
+            "lambda_invoke_arn": "arn:aws:lambda:us-east-1:123456789012:function:a",
+            "lambda_function_name": "fn-a",
+            **overrides,
+        }
+
+    cases = [
+        ("valid_primary_and_sub", {"a": route(), "b": route(sub_path="delete")}, True, ""),
+        ("empty_map", {}, False, "at least one route"),
+        (
+            "open_brace_in_sub_path",
+            {"a": route(), "b": route(sub_path="{id}", lambda_key="k2", lambda_function_name="fn-b")},
+            False,
+            "braces",
+        ),
+        (
+            "close_brace_in_sub_path",
+            {"a": route(), "b": route(sub_path="x}", lambda_key="k2", lambda_function_name="fn-b")},
+            False,
+            "braces",
+        ),
+        ("duplicate_primary_tuple", {"a": route(), "b": route()}, False, "unique (tier, prefix, sub_path) tuples"),
+        (
+            "duplicate_sub_path_tuple_across_keys",
+            {
+                "primary": route(),
+                "a": route(sub_path="delete"),
+                "b": route(sub_path="delete", lambda_key="k2", lambda_function_name="fn-b"),
+            },
+            False,
+            "unique (tier, prefix, sub_path) tuples",
+        ),
+    ]
+    for label, routes, should_pass, expected_fragment in cases:
+        vars_file = tmp_path / f"{label}.vars.json"
+        vars_file.write_text(json.dumps({**base, "domain_routes": routes}))
+        plan = subprocess.run(
+            [tofu_bin, "plan", "-input=false", f"-var-file={vars_file.name}"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if should_pass:
+            assert plan.returncode == 0, f"{label} should pass: {plan.stderr}"
+        else:
+            assert plan.returncode != 0, f"{label} should be rejected"
+            assert expected_fragment in plan.stderr, f"{label}: unexpected error: {plan.stderr}"
 
 
 def test_lambda_permission_keyed_by_static_lambda_key(main_doc: dict[str, Any]) -> None:

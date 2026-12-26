@@ -77,6 +77,26 @@ variable "domain_routes" {
     ])
     error_message = "Every domain_routes sub_path entry must have a matching primary entry with the same tier and prefix."
   }
+
+  validation {
+    condition     = length(var.domain_routes) > 0
+    error_message = "domain_routes must contain at least one route."
+  }
+
+  validation {
+    condition = alltrue([
+      for route in var.domain_routes :
+      route.sub_path == null || (!strcontains(route.sub_path, "{") && !strcontains(route.sub_path, "}"))
+    ])
+    error_message = "domain_routes sub_path must not contain '{' or '}' path template braces."
+  }
+
+  validation {
+    condition = length(distinct([
+      for r in values(var.domain_routes) : [r.tier, r.prefix, r.sub_path]
+    ])) == length(var.domain_routes)
+    error_message = "domain_routes entries must have unique (tier, prefix, sub_path) tuples."
+  }
 }
 
 variable "stage_throttle_burst_limit" {

@@ -119,6 +119,11 @@ module "lambda" {
     "list-catalogs-in-use"           = module.iam.lambda_account_reporting_execution_role_arn
     "post-auth"                      = module.iam.lambda_post_auth_execution_role_arn
     "public-orders"                  = module.iam.lambda_public_orders_execution_role_arn
+    "account-operations"             = module.iam.lambda_account_reporting_execution_role_arn
+    "catalog-operations"             = module.iam.lambda_account_reporting_execution_role_arn
+    "payment-operations"             = module.iam.lambda_payment_execution_role_arn
+    "profile-sharing-operations"     = module.iam.lambda_profile_sharing_execution_role_arn
+    "campaign-order-operations"      = module.iam.lambda_campaign_execution_role_arn
   }
 
   exports_bucket_name = module.s3.exports_bucket_name
@@ -246,6 +251,120 @@ module "apigateway" {
       lambda_key           = "floci-probe"
       lambda_invoke_arn    = aws_lambda_function.floci_probe.invoke_arn
       lambda_function_name = aws_lambda_function.floci_probe.function_name
+    }
+    public_offers = {
+      tier                 = "public"
+      prefix               = "offers"
+      lambda_key           = "public-orders"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["public-orders"]
+      lambda_function_name = module.lambda.function_names["public-orders"]
+    }
+    public_receipts = {
+      tier                 = "public"
+      prefix               = "receipts"
+      lambda_key           = "public-orders"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["public-orders"]
+      lambda_function_name = module.lambda.function_names["public-orders"]
+    }
+    v1_account = {
+      tier                 = "v1"
+      prefix               = "account"
+      lambda_key           = "account-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["account-operations"]
+      lambda_function_name = module.lambda.function_names["account-operations"]
+    }
+    v1_account_delete = {
+      tier                 = "v1"
+      prefix               = "account"
+      sub_path             = "delete"
+      lambda_key           = "delete-account"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["delete-account"]
+      lambda_function_name = module.lambda.function_names["delete-account"]
+    }
+    v1_payments = {
+      tier                 = "v1"
+      prefix               = "payments"
+      lambda_key           = "payment-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["payment-operations"]
+      lambda_function_name = module.lambda.function_names["payment-operations"]
+    }
+    v1_profiles = {
+      tier                 = "v1"
+      prefix               = "profiles"
+      lambda_key           = "profile-sharing-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["profile-sharing-operations"]
+      lambda_function_name = module.lambda.function_names["profile-sharing-operations"]
+    }
+    v1_catalogs = {
+      tier                 = "v1"
+      prefix               = "catalogs"
+      lambda_key           = "catalog-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["catalog-operations"]
+      lambda_function_name = module.lambda.function_names["catalog-operations"]
+    }
+    v1_campaigns = {
+      tier                 = "v1"
+      prefix               = "campaigns"
+      lambda_key           = "campaign-order-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["campaign-order-operations"]
+      lambda_function_name = module.lambda.function_names["campaign-order-operations"]
+    }
+    v1_admin = {
+      tier                 = "v1"
+      prefix               = "admin"
+      lambda_key           = "admin-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["admin-operations"]
+      lambda_function_name = module.lambda.function_names["admin-operations"]
+    }
+    ui_account = {
+      tier                 = "ui"
+      prefix               = "account"
+      lambda_key           = "account-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["account-operations"]
+      lambda_function_name = module.lambda.function_names["account-operations"]
+    }
+    ui_account_delete = {
+      tier                 = "ui"
+      prefix               = "account"
+      sub_path             = "delete"
+      lambda_key           = "delete-account"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["delete-account"]
+      lambda_function_name = module.lambda.function_names["delete-account"]
+    }
+    ui_payments = {
+      tier                 = "ui"
+      prefix               = "payments"
+      lambda_key           = "payment-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["payment-operations"]
+      lambda_function_name = module.lambda.function_names["payment-operations"]
+    }
+    ui_profiles = {
+      tier                 = "ui"
+      prefix               = "profiles"
+      lambda_key           = "profile-sharing-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["profile-sharing-operations"]
+      lambda_function_name = module.lambda.function_names["profile-sharing-operations"]
+    }
+    ui_catalogs = {
+      tier                 = "ui"
+      prefix               = "catalogs"
+      lambda_key           = "catalog-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["catalog-operations"]
+      lambda_function_name = module.lambda.function_names["catalog-operations"]
+    }
+    ui_campaigns = {
+      tier                 = "ui"
+      prefix               = "campaigns"
+      lambda_key           = "campaign-order-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["campaign-order-operations"]
+      lambda_function_name = module.lambda.function_names["campaign-order-operations"]
+    }
+    ui_admin = {
+      tier                 = "ui"
+      prefix               = "admin"
+      lambda_key           = "admin-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["admin-operations"]
+      lambda_function_name = module.lambda.function_names["admin-operations"]
     }
   }
 }

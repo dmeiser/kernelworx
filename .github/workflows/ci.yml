@@ -251,6 +251,7 @@ jobs:
           tflint --chdir application/environments/dev
           tflint --chdir application/environments/ephemeral
           tflint --chdir application/environments/prod
+          tflint --chdir application/environments/floci
           tflint --chdir bootstrap
 
       - name: Prepare KICS output dir

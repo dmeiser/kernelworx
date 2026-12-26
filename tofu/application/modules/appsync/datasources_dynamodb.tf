@@ -85,18 +85,6 @@ resource "aws_appsync_datasource" "invites" {
   }
 }
 
-resource "aws_appsync_datasource" "shared_campaigns" {
-  api_id           = aws_appsync_graphql_api.main.id
-  name             = "SharedCampaignsDS"
-  type             = "AMAZON_DYNAMODB"
-  service_role_arn = var.appsync_service_role_arn
-
-  dynamodb_config {
-    table_name = var.dynamodb_table_names.shared_campaigns
-    region     = var.aws_region
-  }
-}
-
 # Public-order throttle items (SEC-6): one small item per (share token, 60s
 # window) with TTL, written only by the publicCreateOrder throttle step.
 resource "aws_appsync_datasource" "public_order_throttles" {

@@ -771,6 +771,24 @@ class TestImportEphemeralResources:
         assert "module.s3.aws_s3_bucket_versioning.static" in calls
         assert "module.s3.aws_s3_bucket_cors_configuration.exports" in calls
 
+        assert "module.dynamodb.aws_dynamodb_table.units" in calls
+        assert "module.dynamodb.aws_dynamodb_table.unit_campaign_ledger" in calls
+        assert "module.dynamodb.aws_dynamodb_table.shared_campaigns" not in calls
+        assert "kernelworx-shared-campaigns-" not in calls
+
+        for role_label, policy_prefix, role_slug in (
+            ("lambda_unit_ops_execution", "lambda_unit_ops", "unit-ops"),
+            ("lambda_inventory_ops_execution", "lambda_inventory_ops", "inventory-ops"),
+            ("lambda_show_sell_ops_execution", "lambda_show_sell_ops", "show-sell-ops"),
+            ("lambda_dataset_execution", "lambda_dataset", "dataset"),
+        ):
+            assert f"module.iam.aws_iam_role.{role_label}" in calls
+            assert f"module.iam.aws_iam_role_policy_attachment.{policy_prefix}_basic" in calls
+            assert f"module.iam.aws_iam_role_policy.{policy_prefix}_dynamodb" in calls
+            assert f"kernelworx-lambda-{role_slug}-exec-ue1-pr-999:dynamodb-access" in calls
+        assert "module.iam.aws_iam_role_policy.lambda_unit_ops_s3" in calls
+        assert ":s3-unit-qr-codes" in calls
+
     def test_import_continues_on_error(
         self,
         repo_root: Path,

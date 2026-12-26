@@ -110,10 +110,12 @@ data "aws_iam_policy_document" "lambda_dynamodb" {
       "dynamodb:PutItem",
       "dynamodb:UpdateItem",
       "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
       "dynamodb:Query",
       "dynamodb:Scan",
       "dynamodb:BatchGetItem",
       "dynamodb:BatchWriteItem",
+      "dynamodb:TransactWriteItems",
     ]
     resources = concat(local.dynamodb_table_arns, local.dynamodb_index_arns)
   }
@@ -262,24 +264,21 @@ resource "aws_iam_role_policy" "lambda_admin_cloudfront" {
 #   - delete-campaign-orders (handlers/campaign_operations.py)
 #   - unit-reporting (handlers/campaign_reporting.py)
 #
-# DynamoDB scope was verified against the handler source (including the shared
-# auth helpers in src/utils/auth.py):
-#   - campaigns: Query on campaignId-index / unitCampaignKey-index, GetItem
-#   - orders:    Query, GetItem, and BatchWriteItem deletes (order cleanup)
-#   - profiles:  Query / BatchGetItem via auth helpers (owner/share checks)
-#   - shares:    GetItem / BatchGetItem via auth helpers
-#
-# Read-only actions where the handlers only read; the single write action is
-# BatchWriteItem scoped to the orders table (the boto3 resource-style
-# batch_writer issues BatchWriteItem, which cannot be restricted to
-# delete-only at the IAM action level). No S3, CloudFront, or Cognito
-# permissions: neither handler touches those services. The monolithic shared
-# role was retired in #355 (chunk 5), the final chunk of the #326 split.
+# Scoped to campaign/order/profile/sharing domain reads plus the Phase 1
+# campaign-order REST writes (PutItem/UpdateItem/DeleteItem/ConditionCheckItem/
+# TransactWriteItems on campaigns, orders, profiles, and BatchWriteItem on
+# orders for batch_writer deletes). No S3, CloudFront, or Cognito permissions.
 
 locals {
-  campaign_table_keys = ["campaigns", "orders", "profiles", "shares"]
+  campaign_table_keys = [
+    "campaigns", "orders", "profiles", "shares",
+    "catalogs", "accounts", "units", "unit_campaign_ledger",
+  ]
   campaign_table_arns = [for k in local.campaign_table_keys : var.dynamodb_table_arns[k]]
   campaign_index_arns = [for arn in local.campaign_table_arns : "${arn}/index/*"]
+  campaign_write_table_arns = [
+    for k in ["campaigns", "orders", "profiles"] : var.dynamodb_table_arns[k]
+  ]
 }
 
 resource "aws_iam_role" "lambda_campaign_execution" {
@@ -298,8 +297,6 @@ resource "aws_iam_role_policy_attachment" "lambda_campaign_basic" {
 }
 
 data "aws_iam_policy_document" "lambda_campaign_dynamodb" {
-  # Read-only on every table the campaign handlers touch (including the auth
-  # helpers' BatchGetItem), plus their GSIs.
   statement {
     effect = "Allow"
     actions = [
@@ -310,9 +307,20 @@ data "aws_iam_policy_document" "lambda_campaign_dynamodb" {
     resources = concat(local.campaign_table_arns, local.campaign_index_arns)
   }
 
-  # Order cleanup (delete-campaign-orders) uses the resource-style
-  # batch_writer, which issues BatchWriteItem deletes. Scoped to the orders
-  # table only.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = local.campaign_write_table_arns
+  }
+
+  # boto3 batch_writer issues BatchWriteItem, which IAM cannot restrict to
+  # delete-only at the action level.
   statement {
     effect    = "Allow"
     actions   = ["dynamodb:BatchWriteItem"]
@@ -338,15 +346,10 @@ resource "aws_iam_role_policy" "lambda_campaign_dynamodb" {
 # list-my-shares was removed in #371; listMyShares is served by the
 # batch_get_shared_profiles AppSync JS pipeline.
 #
-# DynamoDB scope was verified against the handler source:
-#   - transfer-ownership: Query on profiles profileId-index; TransactWriteItems
-#     (Delete+Put) on profiles; GetItem/Query/UpdateItem/DeleteItem on shares.
-#     is_admin() reads only the JWT claims, not DynamoDB.
-#   - delete-profile-cascade: GetItem (ConsistentRead) on profiles plus
-#     DeleteItem; Query + batch_writer deletes on shares, invites
-#     (profileId-index), campaigns, and orders; strongly consistent GetItem
-#     verification reads on campaigns/orders (shared helpers imported from
-#     campaign_operations). It does NOT touch catalogs.
+# DynamoDB scope covers profile-sharing handlers and the Phase 1 REST profile
+# operations mapped to this role: reads on the domain tables, item/transaction
+# writes on profiles/shares/invites, and BatchWriteItem on the cascade-delete
+# tables (boto3 batch_writer cannot be restricted to delete-only by IAM).
 #
 # S3 scope: delete-profile-cascade purges report exports under
 # reports/<profileId>/ in the exports bucket (ListBucketVersions +
@@ -356,11 +359,17 @@ resource "aws_iam_role_policy" "lambda_campaign_dynamodb" {
 # the #326 split.
 
 locals {
-  profile_sharing_table_keys = ["profiles", "shares", "invites", "campaigns", "orders"]
+  profile_sharing_table_keys = [
+    "profiles", "shares", "invites", "campaigns",
+    "orders", "accounts", "units", "unit_campaign_ledger",
+  ]
   profile_sharing_table_arns = [for k in local.profile_sharing_table_keys : var.dynamodb_table_arns[k]]
   profile_sharing_index_arns = [for arn in local.profile_sharing_table_arns : "${arn}/index/*"]
 
-  # Tables the cascade handler's batch_writer deletes from (BatchWriteItem).
+  profile_sharing_write_table_arns = [
+    for k in ["profiles", "shares", "invites"] : var.dynamodb_table_arns[k]
+  ]
+
   profile_sharing_batch_write_table_arns = [
     for k in ["shares", "invites", "campaigns", "orders"] : var.dynamodb_table_arns[k]
   ]
@@ -382,7 +391,6 @@ resource "aws_iam_role_policy_attachment" "lambda_profile_sharing_basic" {
 }
 
 data "aws_iam_policy_document" "lambda_profile_sharing_dynamodb" {
-  # Read actions on every table these handlers touch, plus their GSIs.
   statement {
     effect = "Allow"
     actions = [
@@ -393,33 +401,20 @@ data "aws_iam_policy_document" "lambda_profile_sharing_dynamodb" {
     resources = concat(local.profile_sharing_table_arns, local.profile_sharing_index_arns)
   }
 
-  # transfer-ownership rewrites the profile base-table record in a
-  # transaction (the ownerAccountId hash key cannot be updated in place);
-  # delete-profile-cascade deletes the profile record outright.
   statement {
     effect = "Allow"
     actions = [
       "dynamodb:PutItem",
-      "dynamodb:DeleteItem",
-      "dynamodb:TransactWriteItems",
-    ]
-    resources = [var.dynamodb_table_arns["profiles"]]
-  }
-
-  # transfer-ownership updates third-party shares' ownerAccountId and deletes
-  # the new owner's share after a transfer.
-  statement {
-    effect = "Allow"
-    actions = [
       "dynamodb:UpdateItem",
       "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
     ]
-    resources = [var.dynamodb_table_arns["shares"]]
+    resources = local.profile_sharing_write_table_arns
   }
 
-  # Cascade deletes via the resource-style batch_writer, which issues
-  # BatchWriteItem deletes. Scoped to exactly the tables it deletes from
-  # (cannot be restricted to delete-only at the IAM action level).
+  # boto3 batch_writer issues BatchWriteItem, which IAM cannot restrict to
+  # delete-only at the action level.
   statement {
     effect    = "Allow"
     actions   = ["dynamodb:BatchWriteItem"]
@@ -604,29 +599,9 @@ resource "aws_iam_role_policy" "lambda_payment_s3" {
 # ListUsers) and stays on the isolated admin role (#121), which takes
 # precedence in the lambda module's role resolution. Issue #354 item 3.
 #
-# DynamoDB scope was verified against the handler source (including the shared
-# helpers they invoke):
-#   - request-report: Query on campaigns campaignId-index GSI, Query on the
-#     orders base table (all orders for the campaign), and the single-profile
-#     auth path utils.auth.check_profile_access (strongly consistent GetItem
-#     on profiles base table, GetItem on shares, Query on profiles
-#     profileId-index GSI). Read-only.
-#   - list-catalogs-in-use: Query on the profiles base table (ownerAccountId),
-#     Query on shares targetAccountId-index GSI, per-share owner re-validation
-#     (#530, the #432 stale-share check) as a strongly consistent GetItem on
-#     the profiles base table plus a profileId-index GSI Query for legacy
-#     shares missing ownerAccountId, Query on the campaigns base table
-#     (profileId). Read-only.
-#   - list-unit-catalogs / list-unit-campaign-catalogs: Query on profiles
-#     unitType-unitNumber-index GSI or campaigns unitCampaignKey-index GSI,
-#     the batched auth path utils.auth.batch_check_profile_access
-#     (BatchGetItem on profiles and shares, plus a profiles profileId-index
-#     Query only for legacy shares without ownerAccountId), Query on the
-#     campaigns base table, and GetItem on catalogs. Read-only.
-#
-# Every handler in this domain is read-only on DynamoDB: no PutItem,
-# UpdateItem, DeleteItem, BatchWriteItem, or TransactWriteItems anywhere in
-# the traced call chains, so the role grants only GetItem/Query/BatchGetItem.
+# DynamoDB scope covers the account/reporting handlers plus the REST account
+# and catalog operations mapped to this role in Phase 1: broad reads on the
+# domain tables and narrow PutItem/UpdateItem writes on accounts and catalogs.
 #
 # S3 scope: request-report writes the generated report under
 # reports/<profileId>/<campaignId>/ in the exports bucket and returns a
@@ -639,9 +614,15 @@ resource "aws_iam_role_policy" "lambda_payment_s3" {
 # the #326 split.
 
 locals {
-  account_reporting_table_keys = ["profiles", "shares", "campaigns", "orders", "catalogs"]
+  account_reporting_table_keys = [
+    "accounts", "profiles", "shares", "campaigns",
+    "orders", "catalogs", "units",
+  ]
   account_reporting_table_arns = [for k in local.account_reporting_table_keys : var.dynamodb_table_arns[k]]
   account_reporting_index_arns = [for arn in local.account_reporting_table_arns : "${arn}/index/*"]
+  account_reporting_write_table_arns = [
+    for k in ["accounts", "catalogs"] : var.dynamodb_table_arns[k]
+  ]
 }
 
 resource "aws_iam_role" "lambda_account_reporting_execution" {
@@ -660,8 +641,6 @@ resource "aws_iam_role_policy_attachment" "lambda_account_reporting_basic" {
 }
 
 data "aws_iam_policy_document" "lambda_account_reporting_dynamodb" {
-  # Read-only: every handler in this domain only reads DynamoDB (see the
-  # header comment for the per-handler trace), plus their GSIs.
   statement {
     effect = "Allow"
     actions = [
@@ -670,6 +649,15 @@ data "aws_iam_policy_document" "lambda_account_reporting_dynamodb" {
       "dynamodb:BatchGetItem",
     ]
     resources = concat(local.account_reporting_table_arns, local.account_reporting_index_arns)
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+    ]
+    resources = local.account_reporting_write_table_arns
   }
 }
 
@@ -717,20 +705,10 @@ resource "aws_iam_role_policy" "lambda_account_reporting_s3" {
 #
 # DynamoDB scope verified against the handler source including the shared
 # helpers it calls:
-#   - campaigns: GetItem on the base table (the strongly consistent anchor read)
-#     plus Query on the table and its GSIs (the campaignId-index locator, the
-#     campaign-keyed rework of the offer). The GSI is a locator only; the
-#     consistent read + share token are what authorize (#545).
-#   - profiles: GetItem on the base table (the owner-confirmation read for the
-#     owner account id + seller name) plus Query on the table and its GSIs (the
-#     profileId-index locator).
-#   - catalogs: GetItem only (the anchor catalog).
-#   - accounts: GetItem only (preferences.paymentMethods for the allowlist
-#     intersection).
-#   - orders: GetItem only, for the publicGetOrderReceipt read. Order WRITES
-#     never touch this role: they run through the AppSync OrdersDS datasource
-#     under the AppSync service role, so a PutItem/UpdateItem grant here would
-#     be an unused permission on an anonymous-facing role.
+#   - GetItem on the domain tables plus public_order_throttles; Query only on
+#     profiles and campaigns plus their GSIs (locator reads).
+#   - PutItem/UpdateItem/ConditionCheckItem/TransactWriteItems scoped to orders,
+#     campaigns, and public_order_throttles for the REST public order write path.
 #
 # SES scope (KW-PUBLIC-ORDERS-SES-1): ses:SendTemplatedEmail on the
 # environment's order-confirmation identity + templates + the account's own
@@ -752,14 +730,16 @@ resource "aws_iam_role_policy" "lambda_account_reporting_s3" {
 # account-scoped, so this is expected access, not exfiltration.
 
 locals {
-  public_orders_table_keys = ["profiles", "campaigns", "catalogs", "accounts", "orders"]
+  public_orders_table_keys = [
+    "profiles", "campaigns", "catalogs", "accounts", "orders", "public_order_throttles",
+  ]
   public_orders_table_arns = [for k in local.public_orders_table_keys : var.dynamodb_table_arns[k]]
-  # The offer locates the campaign by its campaignId-index GSI (the campaign-
-  # keyed rework) and the profile by its profileId-index GSI; both need Query
-  # on the table plus its GSIs.
   public_orders_query_keys = ["profiles", "campaigns"]
   public_orders_query_arns = [for k in local.public_orders_query_keys : var.dynamodb_table_arns[k]]
   public_orders_index_arns = [for k in local.public_orders_query_keys : "${var.dynamodb_table_arns[k]}/index/*"]
+  public_orders_write_table_arns = [
+    for k in ["orders", "campaigns", "public_order_throttles"] : var.dynamodb_table_arns[k]
+  ]
 }
 
 resource "aws_iam_role" "lambda_public_orders_execution" {
@@ -778,21 +758,27 @@ resource "aws_iam_role_policy_attachment" "lambda_public_orders_basic" {
 }
 
 data "aws_iam_policy_document" "lambda_public_orders_dynamodb" {
-  # GetItem on exactly the five tables the two public reads touch. No
-  # PutItem/UpdateItem/DeleteItem anywhere: this path is read-only, and the
-  # public order write runs through the AppSync datasources instead.
   statement {
     effect    = "Allow"
     actions   = ["dynamodb:GetItem"]
     resources = local.public_orders_table_arns
   }
 
-  # Query on profiles (profileId-index locator) and campaigns (campaignId-index
-  # locator). No Query on catalogs or accounts.
   statement {
     effect    = "Allow"
     actions   = ["dynamodb:Query"]
     resources = concat(local.public_orders_query_arns, local.public_orders_index_arns)
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = local.public_orders_write_table_arns
   }
 }
 
@@ -839,7 +825,7 @@ data "aws_iam_policy_document" "lambda_public_orders_ses" {
   count = var.ses_order_emails_enabled ? 1 : 0
 
   statement {
-    effect = "Allow"
+    effect  = "Allow"
     actions = ["ses:SendTemplatedEmail"]
     # The module's own sending identity plus its two namespaced templates.
     resources = concat([var.ses_order_identity_arn], var.ses_order_template_arns)
@@ -852,6 +838,236 @@ resource "aws_iam_role_policy" "lambda_public_orders_ses" {
   name   = "ses-order-emails"
   role   = aws_iam_role.lambda_public_orders_execution.id
   policy = data.aws_iam_policy_document.lambda_public_orders_ses[0].json
+}
+
+# =============================================================================
+# Phase 1 Unit, Inventory, Show-and-Sell, and Dataset Execution Roles
+# =============================================================================
+
+locals {
+  unit_ops_table_keys = [
+    "units", "public_order_throttles", "profiles", "shares",
+    "campaigns", "catalogs", "accounts", "unit_campaign_ledger",
+  ]
+  unit_ops_table_arns = [for k in local.unit_ops_table_keys : var.dynamodb_table_arns[k]]
+  unit_ops_index_arns = [for arn in local.unit_ops_table_arns : "${arn}/index/*"]
+  unit_ops_write_table_arns = [
+    for k in ["units", "public_order_throttles"] : var.dynamodb_table_arns[k]
+  ]
+
+  inventory_ops_table_keys = [
+    "unit_campaign_ledger", "orders", "units", "profiles", "shares", "campaigns", "catalogs",
+  ]
+  inventory_ops_table_arns = [for k in local.inventory_ops_table_keys : var.dynamodb_table_arns[k]]
+  inventory_ops_index_arns = [for arn in local.inventory_ops_table_arns : "${arn}/index/*"]
+  inventory_ops_write_table_arns = [
+    for k in ["unit_campaign_ledger", "orders"] : var.dynamodb_table_arns[k]
+  ]
+
+  show_sell_ops_table_keys = [
+    "unit_campaign_ledger", "units", "profiles", "shares", "campaigns", "catalogs", "accounts",
+  ]
+  show_sell_ops_table_arns = [for k in local.show_sell_ops_table_keys : var.dynamodb_table_arns[k]]
+  show_sell_ops_index_arns = [for arn in local.show_sell_ops_table_arns : "${arn}/index/*"]
+  show_sell_ops_write_table_arns = [
+    for k in ["unit_campaign_ledger", "units"] : var.dynamodb_table_arns[k]
+  ]
+
+  dataset_table_keys = [
+    "units", "unit_campaign_ledger", "orders", "campaigns", "profiles", "shares", "catalogs", "accounts",
+  ]
+  dataset_table_arns = [for k in local.dataset_table_keys : var.dynamodb_table_arns[k]]
+  dataset_index_arns = [for arn in local.dataset_table_arns : "${arn}/index/*"]
+}
+
+resource "aws_iam_role" "lambda_unit_ops_execution" {
+  name = "${var.name_prefix}-lambda-unit-ops-exec${local.role_suffix}"
+
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_unit_ops_basic" {
+  role       = aws_iam_role.lambda_unit_ops_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_unit_ops_dynamodb" {
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.unit_ops_table_arns, local.unit_ops_index_arns)
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = local.unit_ops_write_table_arns
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_unit_ops_dynamodb" {
+  name   = "dynamodb-access"
+  role   = aws_iam_role.lambda_unit_ops_execution.id
+  policy = data.aws_iam_policy_document.lambda_unit_ops_dynamodb.json
+}
+
+data "aws_iam_policy_document" "lambda_unit_ops_s3" {
+  # Pre-signed unit QR uploads authorize PutObject against the signing role's
+  # policy at request time; GetObject covers HeadObject and pre-signed GETs.
+  # kics-scan disable-line
+  statement {
+    effect = "Allow"
+    # kics-scan ignore-line
+    actions = [
+      "s3:PutObject",
+      "s3:GetObject",
+      "s3:DeleteObject",
+    ]
+    resources = ["${var.exports_bucket_arn}/payment-qr-codes/units/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_unit_ops_s3" {
+  name   = "s3-unit-qr-codes"
+  role   = aws_iam_role.lambda_unit_ops_execution.id
+  policy = data.aws_iam_policy_document.lambda_unit_ops_s3.json
+}
+
+resource "aws_iam_role" "lambda_inventory_ops_execution" {
+  name = "${var.name_prefix}-lambda-inventory-ops-exec${local.role_suffix}"
+
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_inventory_ops_basic" {
+  role       = aws_iam_role.lambda_inventory_ops_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_inventory_ops_dynamodb" {
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.inventory_ops_table_arns, local.inventory_ops_index_arns)
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = local.inventory_ops_write_table_arns
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_inventory_ops_dynamodb" {
+  name   = "dynamodb-access"
+  role   = aws_iam_role.lambda_inventory_ops_execution.id
+  policy = data.aws_iam_policy_document.lambda_inventory_ops_dynamodb.json
+}
+
+resource "aws_iam_role" "lambda_show_sell_ops_execution" {
+  name = "${var.name_prefix}-lambda-show-sell-ops-exec${local.role_suffix}"
+
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_show_sell_ops_basic" {
+  role       = aws_iam_role.lambda_show_sell_ops_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_show_sell_ops_dynamodb" {
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.show_sell_ops_table_arns, local.show_sell_ops_index_arns)
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = local.show_sell_ops_write_table_arns
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_show_sell_ops_dynamodb" {
+  name   = "dynamodb-access"
+  role   = aws_iam_role.lambda_show_sell_ops_execution.id
+  policy = data.aws_iam_policy_document.lambda_show_sell_ops_dynamodb.json
+}
+
+resource "aws_iam_role" "lambda_dataset_execution" {
+  name = "${var.name_prefix}-lambda-dataset-exec${local.role_suffix}"
+
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_dataset_basic" {
+  role       = aws_iam_role.lambda_dataset_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_dataset_dynamodb" {
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.dataset_table_arns, local.dataset_index_arns)
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_dataset_dynamodb" {
+  name   = "dynamodb-access"
+  role   = aws_iam_role.lambda_dataset_execution.id
+  policy = data.aws_iam_policy_document.lambda_dataset_dynamodb.json
 }
 
 # =============================================================================
@@ -1019,6 +1235,26 @@ output "lambda_profile_sharing_execution_role_arn" {
 output "lambda_public_orders_execution_role_arn" {
   description = "ARN of the scoped Lambda execution role for the public-orders domain (public-orders). #679 public-orders offer slice; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_public_orders_execution.arn
+}
+
+output "lambda_unit_ops_execution_role_arn" {
+  description = "ARN of the scoped Lambda execution role for unit operations"
+  value       = aws_iam_role.lambda_unit_ops_execution.arn
+}
+
+output "lambda_inventory_ops_execution_role_arn" {
+  description = "ARN of the scoped Lambda execution role for inventory operations"
+  value       = aws_iam_role.lambda_inventory_ops_execution.arn
+}
+
+output "lambda_show_sell_ops_execution_role_arn" {
+  description = "ARN of the scoped Lambda execution role for show-and-sell operations"
+  value       = aws_iam_role.lambda_show_sell_ops_execution.arn
+}
+
+output "lambda_dataset_execution_role_arn" {
+  description = "ARN of the read-only scoped Lambda execution role for dataset exports"
+  value       = aws_iam_role.lambda_dataset_execution.arn
 }
 
 output "appsync_service_role_arn" {
