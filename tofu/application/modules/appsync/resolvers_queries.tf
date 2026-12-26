@@ -674,3 +674,54 @@ resource "aws_appsync_resolver" "unit_scout_campaign_orders" {
 
   code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }
+
+# === SHOW & SELL QUERIES (slice 3B) ===
+
+# All 3 show-and-sell queries are Cognito-only UNIT resolvers on the
+# show-and-sell-operations Lambda datasource: the handler dispatches on
+# info.fieldName and enforces the unit access-grant checks itself (schema-level
+# directives do not authorize). lambda_unit_resolver.js forwards the whole
+# context and surfaces the decorator's structured __isError payloads
+# (#329/#337).
+
+resource "aws_appsync_resolver" "unit_campaign_show_and_sells" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Query"
+  field       = "unitCampaignShowAndSells"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "show_and_sell_schedule" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Query"
+  field       = "showAndSellSchedule"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "scout_campaign_opportunities" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Query"
+  field       = "scoutCampaignOpportunities"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}

@@ -185,3 +185,19 @@ resource "aws_appsync_datasource" "order_operations" {
     function_arn = var.lambda_function_arns["order-operations"]
   }
 }
+
+# Show & Sell slice 3B: one Lambda serves the 12 show-and-sell root fields
+# (3 queries + 9 mutations: event schedule, inventory assignment, slot
+# create/edit/delete, and scout signups/work confirmation); the handler
+# dispatches on info.fieldName. Cognito-only — no field on this datasource
+# carries the API-key auth mode.
+resource "aws_appsync_datasource" "show_and_sell_operations" {
+  api_id           = aws_appsync_graphql_api.main.id
+  name             = "ShowAndSellOperationsDS${local.env_suffix}"
+  type             = "AWS_LAMBDA"
+  service_role_arn = var.appsync_service_role_arn
+
+  lambda_config {
+    function_arn = var.lambda_function_arns["show-and-sell-operations"]
+  }
+}

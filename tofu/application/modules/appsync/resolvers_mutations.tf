@@ -1125,3 +1125,138 @@ resource "aws_appsync_resolver" "reverse_individual_order_fulfillment" {
 
   code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }
+
+# === SHOW & SELL MUTATIONS (slice 3B) ===
+
+# All 9 show-and-sell mutations are Cognito-only UNIT resolvers on the
+# show-and-sell-operations Lambda datasource: the handler dispatches on
+# info.fieldName and enforces the unit access-grant checks itself (schema-level
+# directives do not authorize). lambda_unit_resolver.js forwards the whole
+# context and surfaces the decorator's structured __isError payloads
+# (#329/#337).
+
+resource "aws_appsync_resolver" "create_show_and_sell" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "createShowAndSell"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "update_show_and_sell" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "updateShowAndSell"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "cancel_show_and_sell" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "cancelShowAndSell"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "assign_show_and_sell_inventory" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "assignShowAndSellInventory"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "upsert_show_and_sell_slot" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "upsertShowAndSellSlot"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "delete_show_and_sell_slot" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "deleteShowAndSellSlot"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "signup_scout_for_show_and_sell_slot" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "signupScoutForShowAndSellSlot"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "cancel_show_and_sell_signup" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "cancelShowAndSellSignup"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "confirm_show_and_sell_work" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "confirmShowAndSellWork"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}

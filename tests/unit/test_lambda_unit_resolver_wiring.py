@@ -85,6 +85,21 @@ EXPECTED_UNIT_FIELDS = {
     },
     # Show & Sell slice 3A: the three authenticated order-write mutations.
     "aws_appsync_datasource.order_operations.name": {"createOrder", "updateOrder", "deleteOrder"},
+    # Show & Sell slice 3B: the show-and-sell surface (3 queries + 9 mutations).
+    "aws_appsync_datasource.show_and_sell_operations.name": {
+        "unitCampaignShowAndSells",
+        "showAndSellSchedule",
+        "scoutCampaignOpportunities",
+        "createShowAndSell",
+        "updateShowAndSell",
+        "cancelShowAndSell",
+        "assignShowAndSellInventory",
+        "upsertShowAndSellSlot",
+        "deleteShowAndSellSlot",
+        "signupScoutForShowAndSellSlot",
+        "cancelShowAndSellSignup",
+        "confirmShowAndSellWork",
+    },
 }
 
 

@@ -235,6 +235,15 @@ locals {
       timeout     = 15
       memory_size = 256
     }
+    # Show & Sell slice 3B: the show-and-sell-operations Lambda serves the
+    # event schedule, inventory assignment, slot create/edit, and scout signups
+    # (3 queries + 9 mutations); the handler dispatches on info.fieldName.
+    # Cognito-only.
+    "show-and-sell-operations" = {
+      handler     = "handlers.show_and_sell_operations.lambda_handler"
+      timeout     = 15
+      memory_size = 256
+    }
   }
 
   # Cognito trigger functions are kept separate to avoid module-level dependency

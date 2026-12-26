@@ -144,6 +144,40 @@ enum InventoryMovementType {
   WE_OWE_FULFILL
 }
 
+"""The lifecycle state of a Show & Sell event."""
+enum ShowAndSellStatus {
+  """Scheduled in the future; not yet active."""
+  SCHEDULED
+  """The event's time window is open and accepting sales and signups."""
+  ACTIVE
+  """The event's time window has passed; sales are closed."""
+  ENDED
+  """The event was finalized: sales are recorded and stock assignments settled."""
+  FINALIZED
+  """A finalized event was reopened for corrections."""
+  REOPENED
+  """The event was cancelled and will not occur."""
+  CANCELLED
+}
+
+"""The state of a product allocation reserved for a Show & Sell event."""
+enum EventAllocationStatus {
+  """Stock is assigned to the event and sellable for it."""
+  OPEN
+  """Stock was released back to unassigned stock."""
+  RELEASED
+  """The allocation was cancelled with the event."""
+  CANCELLED
+}
+
+"""Whether a scout's signup for a Show & Sell slot stands."""
+enum ShowAndSellSignupStatus {
+  """The scout is signed up for the slot."""
+  ACTIVE
+  """The signup was cancelled."""
+  CANCELLED
+}
+
 # ============================================================================
 # Core Types
 # ============================================================================
@@ -1077,6 +1111,222 @@ type ReturnStockFromScoutResult {
 }
 
 # ============================================================================
+# Show & Sell Types (slice 3B; Cognito-only)
+# ============================================================================
+
+"""One time slot within a Show & Sell event. Slots let a unit divide the event into shifts scouts can sign up for; capacity caps how many scouts may hold the slot."""
+type ShowAndSellSlot {
+  """The slot's ID."""
+  slotId: ID!
+  """A human-friendly label for the slot (for example "Morning shift")."""
+  label: String
+  """The instant the slot starts."""
+  startAt: AWSDateTime!
+  """The instant the slot ends."""
+  endAt: AWSDateTime!
+  """The maximum number of active signups the slot accepts."""
+  capacity: Int!
+  """The number of currently ACTIVE signups for the slot."""
+  activeCount: Int!
+  """The slot's version; concurrent writers cannot lose an update."""
+  version: Int!
+}
+
+"""A Show & Sell event hosted by a unit campaign: a scheduled selling window with inventory allocations, slots, and scout signups. `effectiveStatus` derives the stored `status` from the event's time window; `splitMethod` and `weOweEnabled` mirror the unit campaign's settings."""
+type ShowAndSell {
+  """The event's ID."""
+  showAndSellId: ID!
+  """The hosting unit's ID."""
+  unitId: ID!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """Where the event takes place (for example "Community center")."""
+  locationName: String!
+  """A street address for the location, or null."""
+  address: String
+  """The instant the event window opens."""
+  startAt: AWSDateTime!
+  """The instant the event window closes."""
+  endAt: AWSDateTime!
+  """The event's stored lifecycle state."""
+  status: ShowAndSellStatus!
+  """The stored status resolved against the event's time window (SCHEDULED/ACTIVE/ENDED) while the event is not finalized or cancelled."""
+  effectiveStatus: ShowAndSellStatus!
+  """How the event's sales are divided among the scouts who signed up."""
+  splitMethod: SplitMethod!
+  """Whether the event reserves stock for outstanding we-owe obligations."""
+  weOweEnabled: Boolean!
+  """The event's time slots."""
+  slots: [ShowAndSellSlot!]!
+  """The IDs of the products allocated to the event."""
+  productIds: [ID!]!
+  """The ID of the approved finalization record, or null while no finalization is approved."""
+  approvedFinalizationId: ID
+  """The ID of the most recent finalization attempt, or null."""
+  latestFinalizationId: ID
+  """Free-text reason recorded when the event was cancelled, or null."""
+  cancellationReason: String
+  """The event's version; concurrent writers cannot lose an update."""
+  version: Int!
+  """The instant the event was created."""
+  createdAt: AWSDateTime!
+  """The instant the event was last modified."""
+  updatedAt: AWSDateTime!
+}
+
+"""One product's stock allocation reserved for a Show & Sell event. `remainingQty` is what is still sellable; a sale reduces it as `soldQty` grows."""
+type EventInventoryAllocation {
+  """The unit campaign the allocation belongs to."""
+  unitCampaignId: ID!
+  """The Show & Sell event the allocation is reserved for."""
+  showAndSellId: ID!
+  """The allocated product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """The event window this allocation's sales fall within."""
+  startAt: AWSDateTime!
+  """The event window end this allocation's sales fall within."""
+  endAt: AWSDateTime!
+  """The allocation's state."""
+  status: EventAllocationStatus!
+  """The quantity assigned to the event."""
+  allocatedQty: Int!
+  """The quantity sold through the event."""
+  soldQty: Int!
+  """The quantity released back to unassigned stock."""
+  releasedQty: Int!
+  """The quantity still sellable (allocated minus sold minus released)."""
+  remainingQty: Int!
+  """The allocation's version; concurrent writers cannot lose an update."""
+  version: Int!
+  """The instant the allocation was last modified, or null."""
+  updatedAt: AWSDateTime
+}
+
+"""A warning surfaced when an inventory assignment over-allocates a product beyond its sellable kernel stock. Warnings are advisory: the assignment still lands."""
+type AllocationWarning {
+  """A stable machine-readable code identifying the warning."""
+  code: String!
+  """The over-allocated product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """The product's sellable kernel stock quantity."""
+  sellableKernelQty: Int!
+  """The total quantity being assigned across events."""
+  totalAssignedQty: Int!
+  """How far past the sellable stock the assignment reaches."""
+  overageQty: Int!
+  """A human-readable explanation of the overage."""
+  message: String!
+}
+
+"""The result of assigning inventory to a Show & Sell event: the updated event, its allocations, the touched positions, and any over-allocation warnings."""
+type AssignShowAndSellInventoryResult {
+  """The event whose allocations were written."""
+  event: ShowAndSell!
+  """Every allocation now recorded for the event."""
+  allocations: [EventInventoryAllocation!]!
+  """The inventory positions the assignment touched."""
+  positions: [InventoryPosition!]!
+  """Warnings raised by the assignment; empty when every product stayed within stock."""
+  warnings: [AllocationWarning!]!
+}
+
+"""A scout's signup for a time slot within a Show & Sell event. `actualMinutes` accumulates the work the scout logged while signed up; `confirmedByAccountId` records the unit admin who last confirmed the signup's work entry."""
+type ShowAndSellSignup {
+  """The event the signup belongs to."""
+  showAndSellId: ID!
+  """The slot the scout signed up for."""
+  slotId: ID!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """The scout profile that signed up."""
+  profileId: ID!
+  """The scout's display name at signup time."""
+  sellerName: String
+  """The scout's seller campaign the signup is tied to."""
+  campaignId: ID!
+  """Whether the signup stands."""
+  status: ShowAndSellSignupStatus!
+  """The work minutes logged against the signup."""
+  actualMinutes: Int!
+  """The account that confirmed the signup's work entry, or null while unconfirmed."""
+  confirmedByAccountId: ID
+  """The instant the work entry was confirmed, or null."""
+  confirmedAt: AWSDateTime
+  """The signup's version; concurrent writers cannot lose an update."""
+  version: Int!
+  """The instant the signup was created."""
+  createdAt: AWSDateTime!
+  """The instant the signup was last modified."""
+  updatedAt: AWSDateTime!
+}
+
+"""A scout signup as seen by participants: participant-safe, with no confirmation actor and no stock, sales, or cash fields."""
+type ParticipantSignup {
+  """The event the signup belongs to."""
+  showAndSellId: ID!
+  """The slot the scout signed up for."""
+  slotId: ID!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """The scout profile that signed up."""
+  profileId: ID!
+  """The scout's seller campaign the signup is tied to."""
+  campaignId: ID!
+  """Whether the signup stands."""
+  status: ShowAndSellSignupStatus!
+  """The work minutes logged against the signup."""
+  actualMinutes: Int!
+  """The signup's version."""
+  version: Int!
+}
+
+"""A Show & Sell event a scout can sign up for, as seen by that scout: participant-safe, with no stock, sales, buyer PII, cash, or actor IDs. `mySignups` lists the caller's own signups for the event."""
+type ShowAndSellOpportunity {
+  """The event's ID."""
+  showAndSellId: ID!
+  """The hosting unit's ID."""
+  unitId: ID!
+  """The hosting unit's display name."""
+  unitDisplayName: String!
+  """The hosting unit's timezone, used to render slot times locally."""
+  unitTimezone: String!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """The hosting unit campaign's name."""
+  campaignName: String!
+  """Where the event takes place."""
+  locationName: String!
+  """A street address for the location, or null."""
+  address: String
+  """The instant the event window opens."""
+  startAt: AWSDateTime!
+  """The instant the event window closes."""
+  endAt: AWSDateTime!
+  """The event's status resolved against its time window."""
+  effectiveStatus: ShowAndSellStatus!
+  """The event's time slots."""
+  slots: [ShowAndSellSlot!]!
+  """The caller's own signups for the event."""
+  mySignups: [ParticipantSignup!]!
+}
+
+"""The unit admin's schedule view for one Show & Sell event: the event itself, its inventory allocations, and every scout signup (admin-visible, not participant-safe)."""
+type ShowAndSellScheduleDetail {
+  """The event."""
+  event: ShowAndSell!
+  """The hosting unit's timezone, used to render slot times locally."""
+  unitTimezone: String!
+  """The event's inventory allocations."""
+  allocations: [EventInventoryAllocation!]!
+  """Every signup for the event, including cancelled ones."""
+  signups: [ShowAndSellSignup!]!
+}
+
+# ============================================================================
 # Input Types
 # ============================================================================
 
@@ -1666,6 +1916,168 @@ input ReverseIndividualOrderFulfillmentInput {
 }
 
 # ============================================================================
+# Show & Sell Inputs (slice 3B; Cognito-only)
+# ============================================================================
+
+# Every Show & Sell mutation input carries a required idempotencyKey so a
+# retried request never double-applies; expectedVersion fields guard against
+# lost updates on concurrent writes.
+
+"""Input for createShowAndSell. Schedules a new Show & Sell event on a unit campaign."""
+input CreateShowAndSellInput {
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """Where the event takes place (required)."""
+  locationName: String!
+  """A street address for the location, or null."""
+  address: String
+  """The instant the event window opens."""
+  startAt: AWSDateTime!
+  """The instant the event window closes."""
+  endAt: AWSDateTime!
+  """How the event's sales are divided; omitted means the unit campaign's splitDefault."""
+  splitMethod: SplitMethod
+  """Whether the event reserves stock for we-owe obligations; omitted means the unit campaign's default."""
+  weOweEnabled: Boolean
+  """A client-chosen key that makes the creation idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for updateShowAndSell. Edits a scheduled or active event; the event's time window is immutable once created."""
+input UpdateShowAndSellInput {
+  """The event to update."""
+  showAndSellId: ID!
+  """The event's new location name, when changing it."""
+  locationName: String
+  """The event's new street address, when changing it."""
+  address: String
+  """The event's new split method, when changing it."""
+  splitMethod: SplitMethod
+  """Whether the event now reserves stock for we-owe obligations, when changing it."""
+  weOweEnabled: Boolean
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the update idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for cancelShowAndSell. Cancels a scheduled or active event and releases its allocations."""
+input CancelShowAndSellInput {
+  """The event to cancel."""
+  showAndSellId: ID!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """Free-text reason; required because a cancellation must be explainable."""
+  reason: String!
+  """A client-chosen key that makes the cancellation idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""One product target in an inventory assignment: which product, and how much stock to reserve for the event."""
+input AllocationTargetInput {
+  """The product to allocate."""
+  productId: ID!
+  """The quantity to reserve; must be positive."""
+  quantity: Int!
+}
+
+"""Input for assignShowAndSellInventory. Assigns kernel stock to the event's products; over-assignment lands with warnings."""
+input AssignShowAndSellInventoryInput {
+  """The event to allocate stock for."""
+  showAndSellId: ID!
+  """The products and quantities to assign."""
+  items: [AllocationTargetInput!]!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the assignment idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for upsertShowAndSellSlot. Creates a new slot or edits an existing one; an omitted slotId creates a new slot."""
+input UpsertShowAndSellSlotInput {
+  """The event owning the slot."""
+  showAndSellId: ID!
+  """The slot's ID when editing an existing slot; omitted to create a new one."""
+  slotId: ID
+  """A human-friendly label for the slot."""
+  label: String
+  """The instant the slot starts."""
+  startAt: AWSDateTime!
+  """The instant the slot ends."""
+  endAt: AWSDateTime!
+  """The maximum number of active signups the slot accepts."""
+  capacity: Int!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedEventVersion: Int!
+  """The slot version the caller read when editing; omitted when creating."""
+  expectedSlotVersion: Int
+  """A client-chosen key that makes the upsert idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for deleteShowAndSellSlot. Removes a slot that has no active signups."""
+input DeleteShowAndSellSlotInput {
+  """The event owning the slot."""
+  showAndSellId: ID!
+  """The slot to delete."""
+  slotId: ID!
+  """The slot version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the delete idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for signupScoutForShowAndSellSlot. Signs one of the caller's profiles up for an event slot."""
+input SignupScoutForShowAndSellSlotInput {
+  """The event the scout signs up for."""
+  showAndSellId: ID!
+  """The slot the scout takes."""
+  slotId: ID!
+  """The scout's seller campaign the signup is tied to."""
+  campaignId: ID!
+  """The scout's profile that signs up; must belong to one of the caller's profiles in the event's unit campaign."""
+  profileId: ID!
+  """A client-chosen key that makes the signup idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for cancelShowAndSellSignup. Cancels a scout's signup, freeing slot capacity."""
+input CancelShowAndSellSignupInput {
+  """The event the signup belongs to."""
+  showAndSellId: ID!
+  """The slot the signup holds."""
+  slotId: ID!
+  """The scout profile whose signup is cancelled."""
+  profileId: ID!
+  """The signup version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the cancellation idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""One scout's work entry inside a Show & Sell work confirmation."""
+input ConfirmWorkEntryInput {
+  """The slot the work was done in."""
+  slotId: ID!
+  """The scout profile whose work is being confirmed."""
+  profileId: ID!
+  """The work minutes logged for the entry; must be non-negative."""
+  actualMinutes: Int!
+}
+
+"""Input for confirmShowAndSellWork. A unit admin confirms the work scouts logged for the event, one entry per scout slot."""
+input ConfirmShowAndSellWorkInput {
+  """The event whose work is being confirmed."""
+  showAndSellId: ID!
+  """The per-scout work entries to confirm."""
+  work: [ConfirmWorkEntryInput!]!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the confirmation idempotent across retries."""
+  idempotencyKey: String!
+}
+
+# ============================================================================
 # Query Root
 # ============================================================================
 
@@ -1855,6 +2267,25 @@ type Query {
     """Opaque cursor from a previous page; omit to start from the first page."""
     nextToken: String
   ): UnitOrderConnection!
+
+  # Show & Sell queries (slice 3B; Cognito-only)
+  """The Show & Sell events scheduled on a unit campaign, ordered by start time."""
+  unitCampaignShowAndSells(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!
+  ): [ShowAndSell!]!
+  """The unit admin's schedule view for one Show & Sell event: the event, its inventory allocations, and every signup."""
+  showAndSellSchedule(
+    """The event's ID."""
+    showAndSellId: ID!
+  ): ShowAndSellScheduleDetail!
+  """The Show & Sell events the caller's campaign can sign up for, as participant-safe opportunities. By default only events with a live signup window; includePast also returns events whose window has closed."""
+  scoutCampaignOpportunities(
+    """The caller's seller campaign."""
+    campaignId: ID!,
+    """Include events whose time window has already passed (default false)."""
+    includePast: Boolean
+  ): [ShowAndSellOpportunity!]!
 
   # Admin queries (requires the ADMIN Cognito group)
   """List all Cognito users, merged with their stored Account data, with pagination (admin only)."""
@@ -2170,6 +2601,53 @@ type Mutation {
     """The reversal's unit campaign, order, fulfillment, reason, expected version, and idempotency key."""
     input: ReverseIndividualOrderFulfillmentInput!
   ): UnitOrder!
+
+  # Show & Sell mutations (slice 3B; Cognito-only)
+  """Schedule a new Show & Sell event on a unit campaign. Returns the created event."""
+  createShowAndSell(
+    """The event's unit campaign, location, window, and idempotency key."""
+    input: CreateShowAndSellInput!
+  ): ShowAndSell!
+  """Edit a scheduled or active Show & Sell event's location, split method, or we-owe flag. Returns the updated event."""
+  updateShowAndSell(
+    """The event ID, expected version, fields to update, and idempotency key."""
+    input: UpdateShowAndSellInput!
+  ): ShowAndSell!
+  """Cancel a scheduled or active Show & Sell event and release its allocations. Returns the updated event."""
+  cancelShowAndSell(
+    """The event ID, expected version, cancellation reason, and idempotency key."""
+    input: CancelShowAndSellInput!
+  ): ShowAndSell!
+  """Assign kernel stock to the event's products; over-assignment lands with warnings. Returns the updated event with its allocations, positions, and warnings."""
+  assignShowAndSellInventory(
+    """The event ID, product targets, expected version, and idempotency key."""
+    input: AssignShowAndSellInventoryInput!
+  ): AssignShowAndSellInventoryResult!
+  """Create or edit one time slot within the event. Returns the updated event."""
+  upsertShowAndSellSlot(
+    """The event ID, slot details, expected versions, and idempotency key."""
+    input: UpsertShowAndSellSlotInput!
+  ): ShowAndSell!
+  """Delete a slot with no active signups. Returns the updated event."""
+  deleteShowAndSellSlot(
+    """The event ID, slot ID, expected version, and idempotency key."""
+    input: DeleteShowAndSellSlotInput!
+  ): ShowAndSell!
+  """Sign one of the caller's profiles up for an event slot. Returns the participant-safe signup."""
+  signupScoutForShowAndSellSlot(
+    """The event ID, slot ID, campaign ID, profile ID, and idempotency key."""
+    input: SignupScoutForShowAndSellSlotInput!
+  ): ParticipantSignup!
+  """Cancel a scout's signup, freeing slot capacity. Returns the participant-safe signup."""
+  cancelShowAndSellSignup(
+    """The event ID, slot ID, profile ID, expected version, and idempotency key."""
+    input: CancelShowAndSellSignupInput!
+  ): ParticipantSignup!
+  """A unit admin confirms the work scouts logged for the event. Returns the updated signups."""
+  confirmShowAndSellWork(
+    """The event ID, per-scout work entries, expected version, and idempotency key."""
+    input: ConfirmShowAndSellWorkInput!
+  ): [ShowAndSellSignup!]!
 
   # Admin mutations (requires the ADMIN Cognito group)
   """Send a password-reset email to a user by email (admin only). Returns true once the reset is initiated."""

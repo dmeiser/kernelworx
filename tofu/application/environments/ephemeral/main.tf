@@ -188,6 +188,9 @@ module "lambda" {
     # Lambdas use their own scoped role.
     "inventory-operations" = module.iam.lambda_inventory_ops_execution_role_arn
     "order-operations"     = module.iam.lambda_inventory_ops_execution_role_arn
+    # Show & Sell slice 3B: the show-and-sell-operations Lambda (event schedule,
+    # inventory assignment, slot create/edit, scout signups) uses its own scoped role.
+    "show-and-sell-operations" = module.iam.lambda_show_sell_ops_execution_role_arn
   }
   exports_bucket_name = module.s3.exports_bucket_name
 

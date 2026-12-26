@@ -146,6 +146,58 @@ export type GqlAdminUserConnection = {
   users: Array<GqlAdminUser>;
 };
 
+/** One product target in an inventory assignment: which product, and how much stock to reserve for the event. */
+export type GqlAllocationTargetInput = {
+  /** The product to allocate. */
+  productId: Scalars['ID']['input'];
+  /** The quantity to reserve; must be positive. */
+  quantity: Scalars['Int']['input'];
+};
+
+/** A warning surfaced when an inventory assignment over-allocates a product beyond its sellable kernel stock. Warnings are advisory: the assignment still lands. */
+export type GqlAllocationWarning = {
+  __typename?: 'AllocationWarning';
+  /** A stable machine-readable code identifying the warning. */
+  code: Scalars['String']['output'];
+  /** A human-readable explanation of the overage. */
+  message: Scalars['String']['output'];
+  /** How far past the sellable stock the assignment reaches. */
+  overageQty: Scalars['Int']['output'];
+  /** The over-allocated product's ID. */
+  productId: Scalars['ID']['output'];
+  /** The product's display name. */
+  productName: Scalars['String']['output'];
+  /** The product's sellable kernel stock quantity. */
+  sellableKernelQty: Scalars['Int']['output'];
+  /** The total quantity being assigned across events. */
+  totalAssignedQty: Scalars['Int']['output'];
+};
+
+/** Input for assignShowAndSellInventory. Assigns kernel stock to the event's products; over-assignment lands with warnings. */
+export type GqlAssignShowAndSellInventoryInput = {
+  /** The event version the caller read; the write is refused when it is stale. */
+  expectedVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the assignment idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The products and quantities to assign. */
+  items: Array<GqlAllocationTargetInput>;
+  /** The event to allocate stock for. */
+  showAndSellId: Scalars['ID']['input'];
+};
+
+/** The result of assigning inventory to a Show & Sell event: the updated event, its allocations, the touched positions, and any over-allocation warnings. */
+export type GqlAssignShowAndSellInventoryResult = {
+  __typename?: 'AssignShowAndSellInventoryResult';
+  /** Every allocation now recorded for the event. */
+  allocations: Array<GqlEventInventoryAllocation>;
+  /** The event whose allocations were written. */
+  event: GqlShowAndSell;
+  /** The inventory positions the assignment touched. */
+  positions: Array<GqlInventoryPosition>;
+  /** Warnings raised by the assignment; empty when every product stayed within stock. */
+  warnings: Array<GqlAllocationWarning>;
+};
+
 /** A fundraising campaign owned by a seller profile, tied to a catalog for a season. */
 export type GqlCampaign = {
   __typename?: 'Campaign';
@@ -220,6 +272,32 @@ export type GqlCampaignState =
   /** Public orders are enabled and the campaign is active. */
   | 'OK';
 
+/** Input for cancelShowAndSell. Cancels a scheduled or active event and releases its allocations. */
+export type GqlCancelShowAndSellInput = {
+  /** The event version the caller read; the write is refused when it is stale. */
+  expectedVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the cancellation idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** Free-text reason; required because a cancellation must be explainable. */
+  reason: Scalars['String']['input'];
+  /** The event to cancel. */
+  showAndSellId: Scalars['ID']['input'];
+};
+
+/** Input for cancelShowAndSellSignup. Cancels a scout's signup, freeing slot capacity. */
+export type GqlCancelShowAndSellSignupInput = {
+  /** The signup version the caller read; the write is refused when it is stale. */
+  expectedVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the cancellation idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The scout profile whose signup is cancelled. */
+  profileId: Scalars['ID']['input'];
+  /** The event the signup belongs to. */
+  showAndSellId: Scalars['ID']['input'];
+  /** The slot the signup holds. */
+  slotId: Scalars['ID']['input'];
+};
+
 /**
  * A catalog of products that campaigns sell from.
  *
@@ -252,6 +330,18 @@ export type GqlCatalogType =
   /** A catalog created by a regular user for use in their own campaigns. */
   | 'USER_CREATED';
 
+/** Input for confirmShowAndSellWork. A unit admin confirms the work scouts logged for the event, one entry per scout slot. */
+export type GqlConfirmShowAndSellWorkInput = {
+  /** The event version the caller read; the write is refused when it is stale. */
+  expectedVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the confirmation idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The event whose work is being confirmed. */
+  showAndSellId: Scalars['ID']['input'];
+  /** The per-scout work entries to confirm. */
+  work: Array<GqlConfirmWorkEntryInput>;
+};
+
 /** Input for confirmUnitPaymentMethodQrUpload. Confirms a QR code upload after the S3 upload completes. */
 export type GqlConfirmUnitPaymentMethodQrUploadInput = {
   /** The uploaded file's SHA-256 hex digest; the confirm step re-checks it against the request. */
@@ -266,6 +356,16 @@ export type GqlConfirmUnitPaymentMethodQrUploadInput = {
   unitId: Scalars['ID']['input'];
   /** The S3 key returned by requestUnitPaymentMethodQrUpload. */
   uploadS3Key: Scalars['String']['input'];
+};
+
+/** One scout's work entry inside a Show & Sell work confirmation. */
+export type GqlConfirmWorkEntryInput = {
+  /** The work minutes logged for the entry; must be non-negative. */
+  actualMinutes: Scalars['Int']['input'];
+  /** The scout profile whose work is being confirmed. */
+  profileId: Scalars['ID']['input'];
+  /** The slot the work was done in. */
+  slotId: Scalars['ID']['input'];
 };
 
 /** The basis a unit uses to determine its council need. */
@@ -351,6 +451,26 @@ export type GqlCreateSellerProfileInput = {
   sellerName: Scalars['String']['input'];
 };
 
+/** Input for createShowAndSell. Schedules a new Show & Sell event on a unit campaign. */
+export type GqlCreateShowAndSellInput = {
+  /** A street address for the location, or null. */
+  address?: InputMaybe<Scalars['String']['input']>;
+  /** The instant the event window closes. */
+  endAt: Scalars['AWSDateTime']['input'];
+  /** A client-chosen key that makes the creation idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** Where the event takes place (required). */
+  locationName: Scalars['String']['input'];
+  /** How the event's sales are divided; omitted means the unit campaign's splitDefault. */
+  splitMethod?: InputMaybe<GqlSplitMethod>;
+  /** The instant the event window opens. */
+  startAt: Scalars['AWSDateTime']['input'];
+  /** The unit campaign hosting the event. */
+  unitCampaignId: Scalars['ID']['input'];
+  /** Whether the event reserves stock for we-owe obligations; omitted means the unit campaign's default. */
+  weOweEnabled?: InputMaybe<Scalars['Boolean']['input']>;
+};
+
 /** Input for createUnitCampaign. Creates a unit campaign selling from the given catalog. */
 export type GqlCreateUnitCampaignInput = {
   /** The campaign's name (for example "Fall" or "Spring"). */
@@ -397,6 +517,18 @@ export type GqlCreateUnitInviteInput = {
   unitId: Scalars['ID']['input'];
 };
 
+/** Input for deleteShowAndSellSlot. Removes a slot that has no active signups. */
+export type GqlDeleteShowAndSellSlotInput = {
+  /** The slot version the caller read; the write is refused when it is stale. */
+  expectedVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the delete idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The event owning the slot. */
+  showAndSellId: Scalars['ID']['input'];
+  /** The slot to delete. */
+  slotId: Scalars['ID']['input'];
+};
+
 /** Input for deleteUnitPaymentMethodQrCode. Deletes the stored QR code for one of the unit's payment methods. */
 export type GqlDeleteUnitPaymentMethodQrCodeInput = {
   /** The unit record's version the caller read; the write is refused when it is stale. */
@@ -407,6 +539,46 @@ export type GqlDeleteUnitPaymentMethodQrCodeInput = {
   paymentMethodId: Scalars['ID']['input'];
   /** The ID of the unit (the caller must be its admin). */
   unitId: Scalars['ID']['input'];
+};
+
+/** The state of a product allocation reserved for a Show & Sell event. */
+export type GqlEventAllocationStatus =
+  /** The allocation was cancelled with the event. */
+  | 'CANCELLED'
+  /** Stock is assigned to the event and sellable for it. */
+  | 'OPEN'
+  /** Stock was released back to unassigned stock. */
+  | 'RELEASED';
+
+/** One product's stock allocation reserved for a Show & Sell event. `remainingQty` is what is still sellable; a sale reduces it as `soldQty` grows. */
+export type GqlEventInventoryAllocation = {
+  __typename?: 'EventInventoryAllocation';
+  /** The quantity assigned to the event. */
+  allocatedQty: Scalars['Int']['output'];
+  /** The event window end this allocation's sales fall within. */
+  endAt: Scalars['AWSDateTime']['output'];
+  /** The allocated product's ID. */
+  productId: Scalars['ID']['output'];
+  /** The product's display name. */
+  productName: Scalars['String']['output'];
+  /** The quantity released back to unassigned stock. */
+  releasedQty: Scalars['Int']['output'];
+  /** The quantity still sellable (allocated minus sold minus released). */
+  remainingQty: Scalars['Int']['output'];
+  /** The Show & Sell event the allocation is reserved for. */
+  showAndSellId: Scalars['ID']['output'];
+  /** The quantity sold through the event. */
+  soldQty: Scalars['Int']['output'];
+  /** The event window this allocation's sales fall within. */
+  startAt: Scalars['AWSDateTime']['output'];
+  /** The allocation's state. */
+  status: GqlEventAllocationStatus;
+  /** The unit campaign the allocation belongs to. */
+  unitCampaignId: Scalars['ID']['output'];
+  /** The instant the allocation was last modified, or null. */
+  updatedAt?: Maybe<Scalars['AWSDateTime']['output']>;
+  /** The allocation's version; concurrent writers cannot lose an update. */
+  version: Scalars['Int']['output'];
 };
 
 /** Input for fulfillIndividualOrderLine. Consumes stock for one line of one order. */
@@ -635,8 +807,16 @@ export type GqlMutation = {
   adminPurgeUserAccount: Scalars['Boolean']['output'];
   /** Send a password-reset email to a user by email (admin only). Returns true once the reset is initiated. */
   adminResetUserPassword: Scalars['Boolean']['output'];
+  /** Assign kernel stock to the event's products; over-assignment lands with warnings. Returns the updated event with its allocations, positions, and warnings. */
+  assignShowAndSellInventory: GqlAssignShowAndSellInventoryResult;
+  /** Cancel a scheduled or active Show & Sell event and release its allocations. Returns the updated event. */
+  cancelShowAndSell: GqlShowAndSell;
+  /** Cancel a scout's signup, freeing slot capacity. Returns the participant-safe signup. */
+  cancelShowAndSellSignup: GqlParticipantSignup;
   /** Confirm a QR code upload for a payment method after the S3 upload completes. Returns the updated payment method. */
   confirmPaymentMethodQRCodeUpload: GqlPaymentMethod;
+  /** A unit admin confirms the work scouts logged for the event. Returns the updated signups. */
+  confirmShowAndSellWork: Array<GqlShowAndSellSignup>;
   /** Confirm a QR code upload for a unit payment method after the S3 upload completes. Returns the updated payment method. */
   confirmUnitPaymentMethodQrUpload: GqlUnitPaymentMethod;
   /** Create a new active campaign on a profile the caller has write access to. Returns the created campaign. */
@@ -653,6 +833,8 @@ export type GqlMutation = {
   createProfileInvite: GqlProfileInvite;
   /** Create a new seller profile owned by the caller. Returns the created profile. */
   createSellerProfile: GqlSellerProfile;
+  /** Schedule a new Show & Sell event on a unit campaign. Returns the created event. */
+  createShowAndSell: GqlShowAndSell;
   /** Create a scout unit the caller administers. Returns the created unit. */
   createUnit: GqlUnit;
   /** Create a unit campaign the caller administers, selling from the given catalog. Returns the created unit campaign. */
@@ -675,6 +857,8 @@ export type GqlMutation = {
   deleteProfileInvite: Scalars['Boolean']['output'];
   /** Delete a seller profile the caller owns, along with all of its campaigns, orders, shares, and invites. Returns true on success. */
   deleteSellerProfile: Scalars['Boolean']['output'];
+  /** Delete a slot with no active signups. Returns the updated event. */
+  deleteShowAndSellSlot: GqlShowAndSell;
   /** Delete the stored QR code for one of the unit's payment methods. Returns the updated payment method. */
   deleteUnitPaymentMethodQrCode: GqlUnitPaymentMethod;
   /** Consume stock for one line of one order and record the fulfillment. Returns the updated order. */
@@ -709,6 +893,8 @@ export type GqlMutation = {
   revokeUnitInvite: Scalars['Boolean']['output'];
   /** Share a profile the caller owns directly with another account by email. Returns the created share. */
   shareProfileDirect: GqlShare;
+  /** Sign one of the caller's profiles up for an event slot. Returns the participant-safe signup. */
+  signupScoutForShowAndSellSlot: GqlParticipantSignup;
   /** Transfer a profile's ownership to an account that already has a share (the caller must be the owner or an admin). Returns the updated profile. */
   transferProfileOwnership: GqlSellerProfile;
   /** Update a campaign on a profile the caller has write access to. Only provided fields change. Returns the updated campaign. */
@@ -727,10 +913,14 @@ export type GqlMutation = {
   updatePaymentMethod: GqlPaymentMethod;
   /** Update a seller profile the caller owns. Returns the updated profile. */
   updateSellerProfile: GqlSellerProfile;
+  /** Edit a scheduled or active Show & Sell event's location, split method, or we-owe flag. Returns the updated event. */
+  updateShowAndSell: GqlShowAndSell;
   /** Update a unit the caller administers. Only provided fields change; expectedVersion guards against concurrent writes. Returns the updated unit. */
   updateUnit: GqlUnit;
   /** Update a unit campaign the caller administers. Only provided fields change; expectedVersion guards against concurrent writes. Returns the updated unit campaign. */
   updateUnitCampaign: GqlUnitCampaign;
+  /** Create or edit one time slot within the event. Returns the updated event. */
+  upsertShowAndSellSlot: GqlShowAndSell;
   /** Create or update one of the unit's payment methods; expectedUnitVersion guards against concurrent writes. Returns the created or updated payment method. */
   upsertUnitPaymentMethod: GqlUnitPaymentMethod;
 };
@@ -783,9 +973,29 @@ export type GqlMutation_AdminResetUserPasswordArgs = {
 };
 
 /** The root mutation object for the KernelWorx API. */
+export type GqlMutation_AssignShowAndSellInventoryArgs = {
+  input: GqlAssignShowAndSellInventoryInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_CancelShowAndSellArgs = {
+  input: GqlCancelShowAndSellInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_CancelShowAndSellSignupArgs = {
+  input: GqlCancelShowAndSellSignupInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
 export type GqlMutation_ConfirmPaymentMethodQrCodeUploadArgs = {
   paymentMethodName: Scalars['String']['input'];
   s3Key: Scalars['String']['input'];
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_ConfirmShowAndSellWorkArgs = {
+  input: GqlConfirmShowAndSellWorkInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -826,6 +1036,11 @@ export type GqlMutation_CreateProfileInviteArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_CreateSellerProfileArgs = {
   input: GqlCreateSellerProfileInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_CreateShowAndSellArgs = {
+  input: GqlCreateShowAndSellInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -877,6 +1092,11 @@ export type GqlMutation_DeleteProfileInviteArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_DeleteSellerProfileArgs = {
   profileId: Scalars['ID']['input'];
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_DeleteShowAndSellSlotArgs = {
+  input: GqlDeleteShowAndSellSlotInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -965,6 +1185,11 @@ export type GqlMutation_ShareProfileDirectArgs = {
 };
 
 /** The root mutation object for the KernelWorx API. */
+export type GqlMutation_SignupScoutForShowAndSellSlotArgs = {
+  input: GqlSignupScoutForShowAndSellSlotInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
 export type GqlMutation_TransferProfileOwnershipArgs = {
   input: GqlTransferProfileOwnershipInput;
 };
@@ -1012,6 +1237,11 @@ export type GqlMutation_UpdateSellerProfileArgs = {
 };
 
 /** The root mutation object for the KernelWorx API. */
+export type GqlMutation_UpdateShowAndSellArgs = {
+  input: GqlUpdateShowAndSellInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
 export type GqlMutation_UpdateUnitArgs = {
   input: GqlUpdateUnitInput;
 };
@@ -1019,6 +1249,11 @@ export type GqlMutation_UpdateUnitArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_UpdateUnitCampaignArgs = {
   input: GqlUpdateUnitCampaignInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_UpsertShowAndSellSlotArgs = {
+  input: GqlUpsertShowAndSellSlotInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -1134,6 +1369,27 @@ export type GqlOrderStatus =
   | 'CONFIRMED'
   /** Created, awaiting the seller's off-platform payment verification. */
   | 'NEW';
+
+/** A scout signup as seen by participants: participant-safe, with no confirmation actor and no stock, sales, or cash fields. */
+export type GqlParticipantSignup = {
+  __typename?: 'ParticipantSignup';
+  /** The work minutes logged against the signup. */
+  actualMinutes: Scalars['Int']['output'];
+  /** The scout's seller campaign the signup is tied to. */
+  campaignId: Scalars['ID']['output'];
+  /** The scout profile that signed up. */
+  profileId: Scalars['ID']['output'];
+  /** The event the signup belongs to. */
+  showAndSellId: Scalars['ID']['output'];
+  /** The slot the scout signed up for. */
+  slotId: Scalars['ID']['output'];
+  /** Whether the signup stands. */
+  status: GqlShowAndSellSignupStatus;
+  /** The unit campaign hosting the event. */
+  unitCampaignId: Scalars['ID']['output'];
+  /** The signup's version. */
+  version: Scalars['Int']['output'];
+};
 
 /**
  * A named payment method a seller can assign to orders.
@@ -1385,12 +1641,18 @@ export type GqlQuery = {
   publicGetOrderOffer: GqlPublicOrderOffer;
   /** Fetch the buyer's receipt for a public order. Served to an API-key caller; the receipt token in the URL is the authorization. An unknown campaign/suffix, an absent or mismatched token, and a token that does not match the order all return the same NOT_FOUND. */
   publicGetOrderReceipt: GqlPublicOrderReceiptLookup;
+  /** The Show & Sell events the caller's campaign can sign up for, as participant-safe opportunities. By default only events with a live signup window; includePast also returns events whose window has closed. */
+  scoutCampaignOpportunities: Array<GqlShowAndSellOpportunity>;
+  /** The unit admin's schedule view for one Show & Sell event: the event, its inventory allocations, and every signup. */
+  showAndSellSchedule: GqlShowAndSellScheduleDetail;
   /** Fetch a single unit by ID. Returns the unit when the caller holds an access grant to it, otherwise null. */
   unit?: Maybe<GqlUnit>;
   /** A unit campaign's full inventory snapshot: every product position plus every scout custody balance. */
   unitCampaignInventory: GqlUnitCampaignInventorySnapshot;
   /** Resolve a unit campaign's join page data from its join code. */
   unitCampaignJoinInfo?: Maybe<GqlUnitCampaignJoinInfo>;
+  /** The Show & Sell events scheduled on a unit campaign, ordered by start time. */
+  unitCampaignShowAndSells: Array<GqlShowAndSell>;
   /** A pre-signed S3 GET URL for one of the unit's payment method QR codes. The caller must hold an access grant to the unit. */
   unitPaymentMethodQrDownloadUrl?: Maybe<Scalars['AWSURL']['output']>;
   /** The PII-redacted orders of one seller campaign within a unit campaign, for the unit admin's order list. */
@@ -1525,6 +1787,17 @@ export type GqlQuery_PublicGetOrderReceiptArgs = {
 };
 
 /** The root query object for the KernelWorx API. */
+export type GqlQuery_ScoutCampaignOpportunitiesArgs = {
+  campaignId: Scalars['ID']['input'];
+  includePast?: InputMaybe<Scalars['Boolean']['input']>;
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_ShowAndSellScheduleArgs = {
+  showAndSellId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
 export type GqlQuery_UnitArgs = {
   unitId: Scalars['ID']['input'];
 };
@@ -1537,6 +1810,11 @@ export type GqlQuery_UnitCampaignInventoryArgs = {
 /** The root query object for the KernelWorx API. */
 export type GqlQuery_UnitCampaignJoinInfoArgs = {
   joinCode: Scalars['String']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitCampaignShowAndSellsArgs = {
+  unitCampaignId: Scalars['ID']['input'];
 };
 
 /** The root query object for the KernelWorx API. */
@@ -1817,6 +2095,179 @@ export type GqlSharedProfile = {
   unitType?: Maybe<Scalars['String']['output']>;
   /** When the profile was last updated. */
   updatedAt: Scalars['AWSDateTime']['output'];
+};
+
+/** A Show & Sell event hosted by a unit campaign: a scheduled selling window with inventory allocations, slots, and scout signups. `effectiveStatus` derives the stored `status` from the event's time window; `splitMethod` and `weOweEnabled` mirror the unit campaign's settings. */
+export type GqlShowAndSell = {
+  __typename?: 'ShowAndSell';
+  /** A street address for the location, or null. */
+  address?: Maybe<Scalars['String']['output']>;
+  /** The ID of the approved finalization record, or null while no finalization is approved. */
+  approvedFinalizationId?: Maybe<Scalars['ID']['output']>;
+  /** Free-text reason recorded when the event was cancelled, or null. */
+  cancellationReason?: Maybe<Scalars['String']['output']>;
+  /** The instant the event was created. */
+  createdAt: Scalars['AWSDateTime']['output'];
+  /** The stored status resolved against the event's time window (SCHEDULED/ACTIVE/ENDED) while the event is not finalized or cancelled. */
+  effectiveStatus: GqlShowAndSellStatus;
+  /** The instant the event window closes. */
+  endAt: Scalars['AWSDateTime']['output'];
+  /** The ID of the most recent finalization attempt, or null. */
+  latestFinalizationId?: Maybe<Scalars['ID']['output']>;
+  /** Where the event takes place (for example "Community center"). */
+  locationName: Scalars['String']['output'];
+  /** The IDs of the products allocated to the event. */
+  productIds: Array<Scalars['ID']['output']>;
+  /** The event's ID. */
+  showAndSellId: Scalars['ID']['output'];
+  /** The event's time slots. */
+  slots: Array<GqlShowAndSellSlot>;
+  /** How the event's sales are divided among the scouts who signed up. */
+  splitMethod: GqlSplitMethod;
+  /** The instant the event window opens. */
+  startAt: Scalars['AWSDateTime']['output'];
+  /** The event's stored lifecycle state. */
+  status: GqlShowAndSellStatus;
+  /** The unit campaign hosting the event. */
+  unitCampaignId: Scalars['ID']['output'];
+  /** The hosting unit's ID. */
+  unitId: Scalars['ID']['output'];
+  /** The instant the event was last modified. */
+  updatedAt: Scalars['AWSDateTime']['output'];
+  /** The event's version; concurrent writers cannot lose an update. */
+  version: Scalars['Int']['output'];
+  /** Whether the event reserves stock for outstanding we-owe obligations. */
+  weOweEnabled: Scalars['Boolean']['output'];
+};
+
+/** A Show & Sell event a scout can sign up for, as seen by that scout: participant-safe, with no stock, sales, buyer PII, cash, or actor IDs. `mySignups` lists the caller's own signups for the event. */
+export type GqlShowAndSellOpportunity = {
+  __typename?: 'ShowAndSellOpportunity';
+  /** A street address for the location, or null. */
+  address?: Maybe<Scalars['String']['output']>;
+  /** The hosting unit campaign's name. */
+  campaignName: Scalars['String']['output'];
+  /** The event's status resolved against its time window. */
+  effectiveStatus: GqlShowAndSellStatus;
+  /** The instant the event window closes. */
+  endAt: Scalars['AWSDateTime']['output'];
+  /** Where the event takes place. */
+  locationName: Scalars['String']['output'];
+  /** The caller's own signups for the event. */
+  mySignups: Array<GqlParticipantSignup>;
+  /** The event's ID. */
+  showAndSellId: Scalars['ID']['output'];
+  /** The event's time slots. */
+  slots: Array<GqlShowAndSellSlot>;
+  /** The instant the event window opens. */
+  startAt: Scalars['AWSDateTime']['output'];
+  /** The unit campaign hosting the event. */
+  unitCampaignId: Scalars['ID']['output'];
+  /** The hosting unit's display name. */
+  unitDisplayName: Scalars['String']['output'];
+  /** The hosting unit's ID. */
+  unitId: Scalars['ID']['output'];
+  /** The hosting unit's timezone, used to render slot times locally. */
+  unitTimezone: Scalars['String']['output'];
+};
+
+/** The unit admin's schedule view for one Show & Sell event: the event itself, its inventory allocations, and every scout signup (admin-visible, not participant-safe). */
+export type GqlShowAndSellScheduleDetail = {
+  __typename?: 'ShowAndSellScheduleDetail';
+  /** The event's inventory allocations. */
+  allocations: Array<GqlEventInventoryAllocation>;
+  /** The event. */
+  event: GqlShowAndSell;
+  /** Every signup for the event, including cancelled ones. */
+  signups: Array<GqlShowAndSellSignup>;
+  /** The hosting unit's timezone, used to render slot times locally. */
+  unitTimezone: Scalars['String']['output'];
+};
+
+/** A scout's signup for a time slot within a Show & Sell event. `actualMinutes` accumulates the work the scout logged while signed up; `confirmedByAccountId` records the unit admin who last confirmed the signup's work entry. */
+export type GqlShowAndSellSignup = {
+  __typename?: 'ShowAndSellSignup';
+  /** The work minutes logged against the signup. */
+  actualMinutes: Scalars['Int']['output'];
+  /** The scout's seller campaign the signup is tied to. */
+  campaignId: Scalars['ID']['output'];
+  /** The instant the work entry was confirmed, or null. */
+  confirmedAt?: Maybe<Scalars['AWSDateTime']['output']>;
+  /** The account that confirmed the signup's work entry, or null while unconfirmed. */
+  confirmedByAccountId?: Maybe<Scalars['ID']['output']>;
+  /** The instant the signup was created. */
+  createdAt: Scalars['AWSDateTime']['output'];
+  /** The scout profile that signed up. */
+  profileId: Scalars['ID']['output'];
+  /** The scout's display name at signup time. */
+  sellerName?: Maybe<Scalars['String']['output']>;
+  /** The event the signup belongs to. */
+  showAndSellId: Scalars['ID']['output'];
+  /** The slot the scout signed up for. */
+  slotId: Scalars['ID']['output'];
+  /** Whether the signup stands. */
+  status: GqlShowAndSellSignupStatus;
+  /** The unit campaign hosting the event. */
+  unitCampaignId: Scalars['ID']['output'];
+  /** The instant the signup was last modified. */
+  updatedAt: Scalars['AWSDateTime']['output'];
+  /** The signup's version; concurrent writers cannot lose an update. */
+  version: Scalars['Int']['output'];
+};
+
+/** Whether a scout's signup for a Show & Sell slot stands. */
+export type GqlShowAndSellSignupStatus =
+  /** The scout is signed up for the slot. */
+  | 'ACTIVE'
+  /** The signup was cancelled. */
+  | 'CANCELLED';
+
+/** One time slot within a Show & Sell event. Slots let a unit divide the event into shifts scouts can sign up for; capacity caps how many scouts may hold the slot. */
+export type GqlShowAndSellSlot = {
+  __typename?: 'ShowAndSellSlot';
+  /** The number of currently ACTIVE signups for the slot. */
+  activeCount: Scalars['Int']['output'];
+  /** The maximum number of active signups the slot accepts. */
+  capacity: Scalars['Int']['output'];
+  /** The instant the slot ends. */
+  endAt: Scalars['AWSDateTime']['output'];
+  /** A human-friendly label for the slot (for example "Morning shift"). */
+  label?: Maybe<Scalars['String']['output']>;
+  /** The slot's ID. */
+  slotId: Scalars['ID']['output'];
+  /** The instant the slot starts. */
+  startAt: Scalars['AWSDateTime']['output'];
+  /** The slot's version; concurrent writers cannot lose an update. */
+  version: Scalars['Int']['output'];
+};
+
+/** The lifecycle state of a Show & Sell event. */
+export type GqlShowAndSellStatus =
+  /** The event's time window is open and accepting sales and signups. */
+  | 'ACTIVE'
+  /** The event was cancelled and will not occur. */
+  | 'CANCELLED'
+  /** The event's time window has passed; sales are closed. */
+  | 'ENDED'
+  /** The event was finalized: sales are recorded and stock assignments settled. */
+  | 'FINALIZED'
+  /** A finalized event was reopened for corrections. */
+  | 'REOPENED'
+  /** Scheduled in the future; not yet active. */
+  | 'SCHEDULED';
+
+/** Input for signupScoutForShowAndSellSlot. Signs one of the caller's profiles up for an event slot. */
+export type GqlSignupScoutForShowAndSellSlotInput = {
+  /** The scout's seller campaign the signup is tied to. */
+  campaignId: Scalars['ID']['input'];
+  /** A client-chosen key that makes the signup idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The scout's profile that signs up; must belong to one of the caller's profiles in the event's unit campaign. */
+  profileId: Scalars['ID']['input'];
+  /** The event the scout signs up for. */
+  showAndSellId: Scalars['ID']['input'];
+  /** The slot the scout takes. */
+  slotId: Scalars['ID']['input'];
 };
 
 /** How a unit campaign divides its sales among the members who joined it. */
@@ -2247,6 +2698,24 @@ export type GqlUpdateSellerProfileInput = {
   sellerName: Scalars['String']['input'];
 };
 
+/** Input for updateShowAndSell. Edits a scheduled or active event; the event's time window is immutable once created. */
+export type GqlUpdateShowAndSellInput = {
+  /** The event's new street address, when changing it. */
+  address?: InputMaybe<Scalars['String']['input']>;
+  /** The event version the caller read; the write is refused when it is stale. */
+  expectedVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the update idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The event's new location name, when changing it. */
+  locationName?: InputMaybe<Scalars['String']['input']>;
+  /** The event to update. */
+  showAndSellId: Scalars['ID']['input'];
+  /** The event's new split method, when changing it. */
+  splitMethod?: InputMaybe<GqlSplitMethod>;
+  /** Whether the event now reserves stock for we-owe obligations, when changing it. */
+  weOweEnabled?: InputMaybe<Scalars['Boolean']['input']>;
+};
+
 /** Input for updateUnitCampaign. Only the provided fields are changed; expectedVersion guards against concurrent writes. */
 export type GqlUpdateUnitCampaignInput = {
   /** New campaign name. */
@@ -2287,6 +2756,28 @@ export type GqlUpdateUnitInput = {
   unitNumber?: InputMaybe<Scalars['Int']['input']>;
   /** New scout unit type. */
   unitType?: InputMaybe<Scalars['String']['input']>;
+};
+
+/** Input for upsertShowAndSellSlot. Creates a new slot or edits an existing one; an omitted slotId creates a new slot. */
+export type GqlUpsertShowAndSellSlotInput = {
+  /** The maximum number of active signups the slot accepts. */
+  capacity: Scalars['Int']['input'];
+  /** The instant the slot ends. */
+  endAt: Scalars['AWSDateTime']['input'];
+  /** The event version the caller read; the write is refused when it is stale. */
+  expectedEventVersion: Scalars['Int']['input'];
+  /** The slot version the caller read when editing; omitted when creating. */
+  expectedSlotVersion?: InputMaybe<Scalars['Int']['input']>;
+  /** A client-chosen key that makes the upsert idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** A human-friendly label for the slot. */
+  label?: InputMaybe<Scalars['String']['input']>;
+  /** The event owning the slot. */
+  showAndSellId: Scalars['ID']['input'];
+  /** The slot's ID when editing an existing slot; omitted to create a new one. */
+  slotId?: InputMaybe<Scalars['ID']['input']>;
+  /** The instant the slot starts. */
+  startAt: Scalars['AWSDateTime']['input'];
 };
 
 /** Input for upsertUnitPaymentMethod. Creates or updates one of the unit's payment methods; expectedUnitVersion guards against concurrent writes. */
@@ -4164,6 +4655,646 @@ export type GqlPublicGetOrderReceiptQuery = {
       subtotalCents: number;
     }>;
   };
+};
+
+export type GqlShowAndSellSlotFieldsFragment = {
+  __typename?: 'ShowAndSellSlot';
+  slotId: string;
+  label?: string | null | undefined;
+  startAt: string;
+  endAt: string;
+  capacity: number;
+  activeCount: number;
+  version: number;
+};
+
+export type GqlShowAndSellFieldsFragment = {
+  __typename?: 'ShowAndSell';
+  showAndSellId: string;
+  unitId: string;
+  unitCampaignId: string;
+  locationName: string;
+  address?: string | null | undefined;
+  startAt: string;
+  endAt: string;
+  status: GqlShowAndSellStatus;
+  effectiveStatus: GqlShowAndSellStatus;
+  splitMethod: GqlSplitMethod;
+  weOweEnabled: boolean;
+  productIds: Array<string>;
+  approvedFinalizationId?: string | null | undefined;
+  latestFinalizationId?: string | null | undefined;
+  cancellationReason?: string | null | undefined;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  slots: Array<{
+    __typename?: 'ShowAndSellSlot';
+    slotId: string;
+    label?: string | null | undefined;
+    startAt: string;
+    endAt: string;
+    capacity: number;
+    activeCount: number;
+    version: number;
+  }>;
+};
+
+export type GqlEventInventoryAllocationFieldsFragment = {
+  __typename?: 'EventInventoryAllocation';
+  unitCampaignId: string;
+  showAndSellId: string;
+  productId: string;
+  productName: string;
+  startAt: string;
+  endAt: string;
+  status: GqlEventAllocationStatus;
+  allocatedQty: number;
+  soldQty: number;
+  releasedQty: number;
+  remainingQty: number;
+  version: number;
+  updatedAt?: string | null | undefined;
+};
+
+export type GqlAllocationWarningFieldsFragment = {
+  __typename?: 'AllocationWarning';
+  code: string;
+  productId: string;
+  productName: string;
+  sellableKernelQty: number;
+  totalAssignedQty: number;
+  overageQty: number;
+  message: string;
+};
+
+export type GqlShowAndSellSignupFieldsFragment = {
+  __typename?: 'ShowAndSellSignup';
+  showAndSellId: string;
+  slotId: string;
+  unitCampaignId: string;
+  profileId: string;
+  sellerName?: string | null | undefined;
+  campaignId: string;
+  status: GqlShowAndSellSignupStatus;
+  actualMinutes: number;
+  confirmedByAccountId?: string | null | undefined;
+  confirmedAt?: string | null | undefined;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type GqlParticipantSignupFieldsFragment = {
+  __typename?: 'ParticipantSignup';
+  showAndSellId: string;
+  slotId: string;
+  unitCampaignId: string;
+  profileId: string;
+  campaignId: string;
+  status: GqlShowAndSellSignupStatus;
+  actualMinutes: number;
+  version: number;
+};
+
+export type GqlShowAndSellOpportunityFieldsFragment = {
+  __typename?: 'ShowAndSellOpportunity';
+  showAndSellId: string;
+  unitId: string;
+  unitDisplayName: string;
+  unitTimezone: string;
+  unitCampaignId: string;
+  campaignName: string;
+  locationName: string;
+  address?: string | null | undefined;
+  startAt: string;
+  endAt: string;
+  effectiveStatus: GqlShowAndSellStatus;
+  slots: Array<{
+    __typename?: 'ShowAndSellSlot';
+    slotId: string;
+    label?: string | null | undefined;
+    startAt: string;
+    endAt: string;
+    capacity: number;
+    activeCount: number;
+    version: number;
+  }>;
+  mySignups: Array<{
+    __typename?: 'ParticipantSignup';
+    showAndSellId: string;
+    slotId: string;
+    unitCampaignId: string;
+    profileId: string;
+    campaignId: string;
+    status: GqlShowAndSellSignupStatus;
+    actualMinutes: number;
+    version: number;
+  }>;
+};
+
+export type GqlUnitCampaignShowAndSellsQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+}>;
+
+export type GqlUnitCampaignShowAndSellsQuery = {
+  __typename?: 'Query';
+  unitCampaignShowAndSells: Array<{
+    __typename?: 'ShowAndSell';
+    showAndSellId: string;
+    unitId: string;
+    unitCampaignId: string;
+    locationName: string;
+    address?: string | null | undefined;
+    startAt: string;
+    endAt: string;
+    status: GqlShowAndSellStatus;
+    effectiveStatus: GqlShowAndSellStatus;
+    splitMethod: GqlSplitMethod;
+    weOweEnabled: boolean;
+    productIds: Array<string>;
+    approvedFinalizationId?: string | null | undefined;
+    latestFinalizationId?: string | null | undefined;
+    cancellationReason?: string | null | undefined;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    slots: Array<{
+      __typename?: 'ShowAndSellSlot';
+      slotId: string;
+      label?: string | null | undefined;
+      startAt: string;
+      endAt: string;
+      capacity: number;
+      activeCount: number;
+      version: number;
+    }>;
+  }>;
+};
+
+export type GqlShowAndSellScheduleQueryVariables = Exact<{
+  showAndSellId: Scalars['ID']['input'];
+}>;
+
+export type GqlShowAndSellScheduleQuery = {
+  __typename?: 'Query';
+  showAndSellSchedule: {
+    __typename?: 'ShowAndSellScheduleDetail';
+    unitTimezone: string;
+    event: {
+      __typename?: 'ShowAndSell';
+      showAndSellId: string;
+      unitId: string;
+      unitCampaignId: string;
+      locationName: string;
+      address?: string | null | undefined;
+      startAt: string;
+      endAt: string;
+      status: GqlShowAndSellStatus;
+      effectiveStatus: GqlShowAndSellStatus;
+      splitMethod: GqlSplitMethod;
+      weOweEnabled: boolean;
+      productIds: Array<string>;
+      approvedFinalizationId?: string | null | undefined;
+      latestFinalizationId?: string | null | undefined;
+      cancellationReason?: string | null | undefined;
+      version: number;
+      createdAt: string;
+      updatedAt: string;
+      slots: Array<{
+        __typename?: 'ShowAndSellSlot';
+        slotId: string;
+        label?: string | null | undefined;
+        startAt: string;
+        endAt: string;
+        capacity: number;
+        activeCount: number;
+        version: number;
+      }>;
+    };
+    allocations: Array<{
+      __typename?: 'EventInventoryAllocation';
+      unitCampaignId: string;
+      showAndSellId: string;
+      productId: string;
+      productName: string;
+      startAt: string;
+      endAt: string;
+      status: GqlEventAllocationStatus;
+      allocatedQty: number;
+      soldQty: number;
+      releasedQty: number;
+      remainingQty: number;
+      version: number;
+      updatedAt?: string | null | undefined;
+    }>;
+    signups: Array<{
+      __typename?: 'ShowAndSellSignup';
+      showAndSellId: string;
+      slotId: string;
+      unitCampaignId: string;
+      profileId: string;
+      sellerName?: string | null | undefined;
+      campaignId: string;
+      status: GqlShowAndSellSignupStatus;
+      actualMinutes: number;
+      confirmedByAccountId?: string | null | undefined;
+      confirmedAt?: string | null | undefined;
+      version: number;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+  };
+};
+
+export type GqlScoutCampaignOpportunitiesQueryVariables = Exact<{
+  campaignId: Scalars['ID']['input'];
+  includePast?: InputMaybe<Scalars['Boolean']['input']>;
+}>;
+
+export type GqlScoutCampaignOpportunitiesQuery = {
+  __typename?: 'Query';
+  scoutCampaignOpportunities: Array<{
+    __typename?: 'ShowAndSellOpportunity';
+    showAndSellId: string;
+    unitId: string;
+    unitDisplayName: string;
+    unitTimezone: string;
+    unitCampaignId: string;
+    campaignName: string;
+    locationName: string;
+    address?: string | null | undefined;
+    startAt: string;
+    endAt: string;
+    effectiveStatus: GqlShowAndSellStatus;
+    slots: Array<{
+      __typename?: 'ShowAndSellSlot';
+      slotId: string;
+      label?: string | null | undefined;
+      startAt: string;
+      endAt: string;
+      capacity: number;
+      activeCount: number;
+      version: number;
+    }>;
+    mySignups: Array<{
+      __typename?: 'ParticipantSignup';
+      showAndSellId: string;
+      slotId: string;
+      unitCampaignId: string;
+      profileId: string;
+      campaignId: string;
+      status: GqlShowAndSellSignupStatus;
+      actualMinutes: number;
+      version: number;
+    }>;
+  }>;
+};
+
+export type GqlCreateShowAndSellMutationVariables = Exact<{
+  input: GqlCreateShowAndSellInput;
+}>;
+
+export type GqlCreateShowAndSellMutation = {
+  __typename?: 'Mutation';
+  createShowAndSell: {
+    __typename?: 'ShowAndSell';
+    showAndSellId: string;
+    unitId: string;
+    unitCampaignId: string;
+    locationName: string;
+    address?: string | null | undefined;
+    startAt: string;
+    endAt: string;
+    status: GqlShowAndSellStatus;
+    effectiveStatus: GqlShowAndSellStatus;
+    splitMethod: GqlSplitMethod;
+    weOweEnabled: boolean;
+    productIds: Array<string>;
+    approvedFinalizationId?: string | null | undefined;
+    latestFinalizationId?: string | null | undefined;
+    cancellationReason?: string | null | undefined;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    slots: Array<{
+      __typename?: 'ShowAndSellSlot';
+      slotId: string;
+      label?: string | null | undefined;
+      startAt: string;
+      endAt: string;
+      capacity: number;
+      activeCount: number;
+      version: number;
+    }>;
+  };
+};
+
+export type GqlUpdateShowAndSellMutationVariables = Exact<{
+  input: GqlUpdateShowAndSellInput;
+}>;
+
+export type GqlUpdateShowAndSellMutation = {
+  __typename?: 'Mutation';
+  updateShowAndSell: {
+    __typename?: 'ShowAndSell';
+    showAndSellId: string;
+    unitId: string;
+    unitCampaignId: string;
+    locationName: string;
+    address?: string | null | undefined;
+    startAt: string;
+    endAt: string;
+    status: GqlShowAndSellStatus;
+    effectiveStatus: GqlShowAndSellStatus;
+    splitMethod: GqlSplitMethod;
+    weOweEnabled: boolean;
+    productIds: Array<string>;
+    approvedFinalizationId?: string | null | undefined;
+    latestFinalizationId?: string | null | undefined;
+    cancellationReason?: string | null | undefined;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    slots: Array<{
+      __typename?: 'ShowAndSellSlot';
+      slotId: string;
+      label?: string | null | undefined;
+      startAt: string;
+      endAt: string;
+      capacity: number;
+      activeCount: number;
+      version: number;
+    }>;
+  };
+};
+
+export type GqlCancelShowAndSellMutationVariables = Exact<{
+  input: GqlCancelShowAndSellInput;
+}>;
+
+export type GqlCancelShowAndSellMutation = {
+  __typename?: 'Mutation';
+  cancelShowAndSell: {
+    __typename?: 'ShowAndSell';
+    showAndSellId: string;
+    unitId: string;
+    unitCampaignId: string;
+    locationName: string;
+    address?: string | null | undefined;
+    startAt: string;
+    endAt: string;
+    status: GqlShowAndSellStatus;
+    effectiveStatus: GqlShowAndSellStatus;
+    splitMethod: GqlSplitMethod;
+    weOweEnabled: boolean;
+    productIds: Array<string>;
+    approvedFinalizationId?: string | null | undefined;
+    latestFinalizationId?: string | null | undefined;
+    cancellationReason?: string | null | undefined;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    slots: Array<{
+      __typename?: 'ShowAndSellSlot';
+      slotId: string;
+      label?: string | null | undefined;
+      startAt: string;
+      endAt: string;
+      capacity: number;
+      activeCount: number;
+      version: number;
+    }>;
+  };
+};
+
+export type GqlAssignShowAndSellInventoryMutationVariables = Exact<{
+  input: GqlAssignShowAndSellInventoryInput;
+}>;
+
+export type GqlAssignShowAndSellInventoryMutation = {
+  __typename?: 'Mutation';
+  assignShowAndSellInventory: {
+    __typename?: 'AssignShowAndSellInventoryResult';
+    event: {
+      __typename?: 'ShowAndSell';
+      showAndSellId: string;
+      unitId: string;
+      unitCampaignId: string;
+      locationName: string;
+      address?: string | null | undefined;
+      startAt: string;
+      endAt: string;
+      status: GqlShowAndSellStatus;
+      effectiveStatus: GqlShowAndSellStatus;
+      splitMethod: GqlSplitMethod;
+      weOweEnabled: boolean;
+      productIds: Array<string>;
+      approvedFinalizationId?: string | null | undefined;
+      latestFinalizationId?: string | null | undefined;
+      cancellationReason?: string | null | undefined;
+      version: number;
+      createdAt: string;
+      updatedAt: string;
+      slots: Array<{
+        __typename?: 'ShowAndSellSlot';
+        slotId: string;
+        label?: string | null | undefined;
+        startAt: string;
+        endAt: string;
+        capacity: number;
+        activeCount: number;
+        version: number;
+      }>;
+    };
+    allocations: Array<{
+      __typename?: 'EventInventoryAllocation';
+      unitCampaignId: string;
+      showAndSellId: string;
+      productId: string;
+      productName: string;
+      startAt: string;
+      endAt: string;
+      status: GqlEventAllocationStatus;
+      allocatedQty: number;
+      soldQty: number;
+      releasedQty: number;
+      remainingQty: number;
+      version: number;
+      updatedAt?: string | null | undefined;
+    }>;
+    positions: Array<{
+      __typename?: 'InventoryPosition';
+      productId: string;
+      productName: string;
+      kernelPhysicalQty: number;
+      soldInPossessionQty: number;
+      sellableKernelQty: number;
+      assignedOpenQty: number;
+      unassignedKernelQty: number;
+      assignmentOverageQty: number;
+      withScoutQty: number;
+      totalUnitOwnedUndeliveredQty: number;
+      councilOnOrderQty: number;
+      unfulfilledIndividualQty: number;
+      uncoveredWeOweQty: number;
+      actualCouncilDemandQty: number;
+      physicalStockCouncilNeed: number;
+      afterAssignmentsCouncilNeed: number;
+      version: number;
+      updatedAt?: string | null | undefined;
+    }>;
+    warnings: Array<{
+      __typename?: 'AllocationWarning';
+      code: string;
+      productId: string;
+      productName: string;
+      sellableKernelQty: number;
+      totalAssignedQty: number;
+      overageQty: number;
+      message: string;
+    }>;
+  };
+};
+
+export type GqlUpsertShowAndSellSlotMutationVariables = Exact<{
+  input: GqlUpsertShowAndSellSlotInput;
+}>;
+
+export type GqlUpsertShowAndSellSlotMutation = {
+  __typename?: 'Mutation';
+  upsertShowAndSellSlot: {
+    __typename?: 'ShowAndSell';
+    showAndSellId: string;
+    unitId: string;
+    unitCampaignId: string;
+    locationName: string;
+    address?: string | null | undefined;
+    startAt: string;
+    endAt: string;
+    status: GqlShowAndSellStatus;
+    effectiveStatus: GqlShowAndSellStatus;
+    splitMethod: GqlSplitMethod;
+    weOweEnabled: boolean;
+    productIds: Array<string>;
+    approvedFinalizationId?: string | null | undefined;
+    latestFinalizationId?: string | null | undefined;
+    cancellationReason?: string | null | undefined;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    slots: Array<{
+      __typename?: 'ShowAndSellSlot';
+      slotId: string;
+      label?: string | null | undefined;
+      startAt: string;
+      endAt: string;
+      capacity: number;
+      activeCount: number;
+      version: number;
+    }>;
+  };
+};
+
+export type GqlDeleteShowAndSellSlotMutationVariables = Exact<{
+  input: GqlDeleteShowAndSellSlotInput;
+}>;
+
+export type GqlDeleteShowAndSellSlotMutation = {
+  __typename?: 'Mutation';
+  deleteShowAndSellSlot: {
+    __typename?: 'ShowAndSell';
+    showAndSellId: string;
+    unitId: string;
+    unitCampaignId: string;
+    locationName: string;
+    address?: string | null | undefined;
+    startAt: string;
+    endAt: string;
+    status: GqlShowAndSellStatus;
+    effectiveStatus: GqlShowAndSellStatus;
+    splitMethod: GqlSplitMethod;
+    weOweEnabled: boolean;
+    productIds: Array<string>;
+    approvedFinalizationId?: string | null | undefined;
+    latestFinalizationId?: string | null | undefined;
+    cancellationReason?: string | null | undefined;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    slots: Array<{
+      __typename?: 'ShowAndSellSlot';
+      slotId: string;
+      label?: string | null | undefined;
+      startAt: string;
+      endAt: string;
+      capacity: number;
+      activeCount: number;
+      version: number;
+    }>;
+  };
+};
+
+export type GqlSignupScoutForShowAndSellSlotMutationVariables = Exact<{
+  input: GqlSignupScoutForShowAndSellSlotInput;
+}>;
+
+export type GqlSignupScoutForShowAndSellSlotMutation = {
+  __typename?: 'Mutation';
+  signupScoutForShowAndSellSlot: {
+    __typename?: 'ParticipantSignup';
+    showAndSellId: string;
+    slotId: string;
+    unitCampaignId: string;
+    profileId: string;
+    campaignId: string;
+    status: GqlShowAndSellSignupStatus;
+    actualMinutes: number;
+    version: number;
+  };
+};
+
+export type GqlCancelShowAndSellSignupMutationVariables = Exact<{
+  input: GqlCancelShowAndSellSignupInput;
+}>;
+
+export type GqlCancelShowAndSellSignupMutation = {
+  __typename?: 'Mutation';
+  cancelShowAndSellSignup: {
+    __typename?: 'ParticipantSignup';
+    showAndSellId: string;
+    slotId: string;
+    unitCampaignId: string;
+    profileId: string;
+    campaignId: string;
+    status: GqlShowAndSellSignupStatus;
+    actualMinutes: number;
+    version: number;
+  };
+};
+
+export type GqlConfirmShowAndSellWorkMutationVariables = Exact<{
+  input: GqlConfirmShowAndSellWorkInput;
+}>;
+
+export type GqlConfirmShowAndSellWorkMutation = {
+  __typename?: 'Mutation';
+  confirmShowAndSellWork: Array<{
+    __typename?: 'ShowAndSellSignup';
+    showAndSellId: string;
+    slotId: string;
+    unitCampaignId: string;
+    profileId: string;
+    sellerName?: string | null | undefined;
+    campaignId: string;
+    status: GqlShowAndSellSignupStatus;
+    actualMinutes: number;
+    confirmedByAccountId?: string | null | undefined;
+    confirmedAt?: string | null | undefined;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+  }>;
 };
 
 export type GqlUnitPaymentMethodFieldsFragment = {

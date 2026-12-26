@@ -6,9 +6,9 @@
  * unit's display name, the campaign's metadata, and its active roster) and
  * UNIT_CAMPAIGN_INVENTORY (network-only, refetched after inventory writes),
  * and renders the campaign through MUI tabs: Inventory & Custody, Movement
- * History, and Order Fulfillment. Breadcrumbs lead back to /units and the unit;
- * the header carries the campaign name and year, the unit's display name, and
- * the unit's council-need basis as a chip.
+ * History, Order Fulfillment, and Show & Sells. Breadcrumbs lead back to /units
+ * and the unit; the header carries the campaign name and year, the unit's
+ * display name, and the unit's council-need basis as a chip.
  */
 
 import React, { useState, type SyntheticEvent } from 'react';
@@ -19,6 +19,7 @@ import {
   Inventory as InventoryIcon,
   History as MovementIcon,
   Assignment as FulfillmentIcon,
+  Event as EventIcon,
 } from '@mui/icons-material';
 
 import { GET_UNIT } from '../lib/unitGraphql';
@@ -32,18 +33,20 @@ import { InventoryPositionsSection } from '../components/inventory/InventoryPosi
 import { ScoutCustodySection, type ProductOption, type RosterMember } from '../components/inventory/ScoutCustodySection';
 import { InventoryMovementsSection } from '../components/inventory/InventoryMovementsSection';
 import { OrderFulfillmentSection } from '../components/inventory/OrderFulfillmentSection';
+import { ShowAndSellsSection } from '../components/showSell/ShowAndSellsSection';
 import type {
   GqlUnitFieldsFragment,
   GqlUnitCampaign,
   GqlCouncilNeedBasis,
   GqlUnitCampaignInventoryQuery,
+  GqlSplitMethod,
 } from '../types';
 
 /** The campaign inventory snapshot, as fetched by UNIT_CAMPAIGN_INVENTORY. */
 type InventorySnapshot = GqlUnitCampaignInventoryQuery['unitCampaignInventory'];
 
-/** The three tab identifiers; the order here is the tab order on screen. */
-type CampaignTabValue = 'inventory' | 'movements' | 'orders';
+/** The four tab identifiers; the order here is the tab order on screen. */
+type CampaignTabValue = 'inventory' | 'movements' | 'orders' | 'showSells';
 
 /** Decodes a route param, falling back to the empty string when absent. */
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
@@ -120,20 +123,24 @@ interface CampaignTabsProps {
   onTabChange: (event: SyntheticEvent, newValue: string) => void;
 }
 
-/** The three campaign tabs. */
+/** The four campaign tabs. */
 const CampaignTabs: React.FC<CampaignTabsProps> = ({ tabValue, onTabChange }) => (
   <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 3 }}>
     <Tabs value={tabValue} onChange={onTabChange}>
       <Tab label="Inventory & Custody" value="inventory" icon={<InventoryIcon />} iconPosition="start" />
       <Tab label="Movement History" value="movements" icon={<MovementIcon />} iconPosition="start" />
       <Tab label="Order Fulfillment" value="orders" icon={<FulfillmentIcon />} iconPosition="start" />
+      <Tab label="Show & Sells" value="showSells" icon={<EventIcon />} iconPosition="start" />
     </Tabs>
   </Box>
 );
 
 interface TabSectionsProps {
   tab: CampaignTabValue;
+  unitId: string;
   unitCampaignId: string;
+  unitTimezone: string;
+  splitDefault: GqlSplitMethod;
   inventory: InventorySnapshot;
   products: ProductOption[];
   roster: RosterMember[];
@@ -143,7 +150,10 @@ interface TabSectionsProps {
 /** The sections behind the active tab; inventory writes refetch the snapshot. */
 const TabSections: React.FC<TabSectionsProps> = ({
   tab,
+  unitId,
   unitCampaignId,
+  unitTimezone,
+  splitDefault,
   inventory,
   products,
   roster,
@@ -171,7 +181,17 @@ const TabSections: React.FC<TabSectionsProps> = ({
   if (tab === 'movements') {
     return <InventoryMovementsSection unitCampaignId={unitCampaignId} products={products} />;
   }
-  return <OrderFulfillmentSection unitCampaignId={unitCampaignId} />;
+  if (tab === 'orders') {
+    return <OrderFulfillmentSection unitCampaignId={unitCampaignId} />;
+  }
+  return (
+    <ShowAndSellsSection
+      unitId={unitId}
+      unitCampaignId={unitCampaignId}
+      unitTimezone={unitTimezone}
+      defaultSplitMethod={splitDefault}
+    />
+  );
 };
 
 interface CampaignDetailViewProps {
@@ -234,7 +254,10 @@ const CampaignDetailView: React.FC<CampaignDetailViewProps> = ({
       <CampaignTabs tabValue={tab} onTabChange={handleTabChange} />
       <TabSections
         tab={tab}
+        unitId={unit.unitId}
         unitCampaignId={unitCampaignId}
+        unitTimezone={unit.timezone}
+        splitDefault={unit.splitDefault}
         inventory={inventory}
         products={products}
         roster={roster}

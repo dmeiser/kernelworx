@@ -12,8 +12,8 @@ deviation is documented at the assertion (ADR-0001: comments explain why).
 
 Coverage:
 
-* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (31 Queries +
-  57 Mutations; the three ``@aws_api_key`` public-order operations excluded)
+* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (34 Queries +
+  66 Mutations; the three ``@aws_api_key`` public-order operations excluded)
   must be denied to an anonymous caller and to an API-key caller, and must
   never carry data. The schema admits any authenticated Cognito user to every
   default-mode field (AppSync resolver-only authorization posture), so auth
@@ -67,6 +67,9 @@ _SWEEP_SHA256_HEX = "0" * 64
 # documents schema-complete.
 _SWEEP_LINE_ITEM_ID = "line-item#live-auth-sweep-dummy"
 _SWEEP_FULFILLMENT_ID = "fulfillment#live-auth-sweep-dummy"
+# Show & Sell scheduling dummy identifiers (rebuild slice 3B), same rule.
+_SWEEP_SHOW_AND_SELL_ID = "show-and-sell#live-auth-sweep-dummy"
+_SWEEP_SLOT_ID = "slot#live-auth-sweep-dummy"
 
 # GSI locator convergence bounds: a sharer's profile reads authorize off the
 # eventually consistent profileId-index locator (fetch_profile step 2), so
@@ -75,7 +78,7 @@ _SWEEP_FULFILLMENT_ID = "fulfillment#live-auth-sweep-dummy"
 _GSI_TIMEOUT_SECONDS = 10.0
 _GSI_POLL_SECONDS = 0.5
 
-# The full Cognito-only surface: 31 Queries + 57 Mutations. The three
+# The full Cognito-only surface: 34 Queries + 66 Mutations. The three
 # @aws_api_key public-order operations (publicGetOrderOffer,
 # publicGetOrderReceipt, publicCreateOrder) are excluded by design — they are
 # SUPPOSED to answer API-key callers and are pinned by the public-orders suite.
@@ -90,9 +93,14 @@ _GSI_POLL_SECONDS = 0.5
 # required ``unitCampaignId`` as a top-level argument, the seven mutations
 # wrap every field in ``input: XxxInput!`` (with the required ``idempotencyKey``),
 # and the enum arguments (``movementType``, ``source``) carry valid enum values
-# so schema validation passes before the auth check rejects the call.
+# so schema validation passes before the auth check rejects the call. The
+# slice-3B Show & Sell documents follow the same rules: the three queries take
+# their required identifiers as top-level arguments, and the nine mutations
+# wrap every field in ``input: XxxInput!`` (with the required ``idempotencyKey``
+# and ``expectedVersion`` guards, and valid AWSDateTime instants for the window
+# arguments).
 _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
-    # --- Queries (31) ---
+    # --- Queries (34) ---
     (
         "getMyAccount",
         """query GetMyAccount {
@@ -339,7 +347,32 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
 }""",
         {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
     ),
-    # --- Mutations (57) ---
+    # --- Show & Sell scheduling Queries (slice 3B) ------------------------------
+    # The three Show & Sell queries take their required identifiers as
+    # top-level arguments; ``includePast`` pins a valid Boolean so the
+    # document is schema-valid before the auth check rejects the call.
+    (
+        "unitCampaignShowAndSells",
+        """query UnitCampaignShowAndSells($unitCampaignId: ID!) {
+  unitCampaignShowAndSells(unitCampaignId: $unitCampaignId) { __typename }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
+    ),
+    (
+        "showAndSellSchedule",
+        """query ShowAndSellSchedule($showAndSellId: ID!) {
+  showAndSellSchedule(showAndSellId: $showAndSellId) { __typename }
+}""",
+        {"showAndSellId": _SWEEP_SHOW_AND_SELL_ID},
+    ),
+    (
+        "scoutCampaignOpportunities",
+        """query ScoutCampaignOpportunities($campaignId: ID!, $includePast: Boolean) {
+  scoutCampaignOpportunities(campaignId: $campaignId, includePast: $includePast) { __typename }
+}""",
+        {"campaignId": _SWEEP_CAMPAIGN_ID, "includePast": False},
+    ),
+    # --- Mutations (66) ---
     (
         "updateMyAccount",
         """mutation UpdateMyAccount($input: UpdateMyAccountInput!) {
@@ -932,6 +965,141 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
             }
         },
     ),
+    # --- Show & Sell scheduling Mutations (slice 3B) ----------------------------
+    # Every Show & Sell mutation wraps its fields in ``input: XxxInput!`` with
+    # the required ``idempotencyKey``; the version guards carry true ints and
+    # the window arguments carry valid AWSDateTime instants, so schema
+    # validation passes before the auth check rejects the call.
+    (
+        "createShowAndSell",
+        """mutation CreateShowAndSell($input: CreateShowAndSellInput!) {
+  createShowAndSell(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "locationName": "Sweepville Community Center",
+                "startAt": "2026-01-01T09:00:00Z",
+                "endAt": "2026-01-01T17:00:00Z",
+                "idempotencyKey": "live-auth-sweep-create-show-and-sell",
+            }
+        },
+    ),
+    (
+        "updateShowAndSell",
+        """mutation UpdateShowAndSell($input: UpdateShowAndSellInput!) {
+  updateShowAndSell(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-update-show-and-sell",
+            }
+        },
+    ),
+    (
+        "cancelShowAndSell",
+        """mutation CancelShowAndSell($input: CancelShowAndSellInput!) {
+  cancelShowAndSell(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "expectedVersion": 1,
+                "reason": "Live auth sweep cancellation",
+                "idempotencyKey": "live-auth-sweep-cancel-show-and-sell",
+            }
+        },
+    ),
+    (
+        "assignShowAndSellInventory",
+        """mutation AssignShowAndSellInventory($input: AssignShowAndSellInventoryInput!) {
+  assignShowAndSellInventory(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "items": [{"productId": _SWEEP_PRODUCT_ID, "quantity": 1}],
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-assign-show-and-sell-inventory",
+            }
+        },
+    ),
+    (
+        "upsertShowAndSellSlot",
+        """mutation UpsertShowAndSellSlot($input: UpsertShowAndSellSlotInput!) {
+  upsertShowAndSellSlot(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "startAt": "2026-01-01T09:00:00Z",
+                "endAt": "2026-01-01T12:00:00Z",
+                "capacity": 1,
+                "expectedEventVersion": 1,
+                "idempotencyKey": "live-auth-sweep-upsert-show-and-sell-slot",
+            }
+        },
+    ),
+    (
+        "deleteShowAndSellSlot",
+        """mutation DeleteShowAndSellSlot($input: DeleteShowAndSellSlotInput!) {
+  deleteShowAndSellSlot(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "slotId": _SWEEP_SLOT_ID,
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-delete-show-and-sell-slot",
+            }
+        },
+    ),
+    (
+        "signupScoutForShowAndSellSlot",
+        """mutation SignupScoutForShowAndSellSlot($input: SignupScoutForShowAndSellSlotInput!) {
+  signupScoutForShowAndSellSlot(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "slotId": _SWEEP_SLOT_ID,
+                "campaignId": _SWEEP_CAMPAIGN_ID,
+                "profileId": _SWEEP_PROFILE_ID,
+                "idempotencyKey": "live-auth-sweep-signup-scout-show-and-sell-slot",
+            }
+        },
+    ),
+    (
+        "cancelShowAndSellSignup",
+        """mutation CancelShowAndSellSignup($input: CancelShowAndSellSignupInput!) {
+  cancelShowAndSellSignup(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "slotId": _SWEEP_SLOT_ID,
+                "profileId": _SWEEP_PROFILE_ID,
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-cancel-show-and-sell-signup",
+            }
+        },
+    ),
+    (
+        "confirmShowAndSellWork",
+        """mutation ConfirmShowAndSellWork($input: ConfirmShowAndSellWorkInput!) {
+  confirmShowAndSellWork(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "work": [{"slotId": _SWEEP_SLOT_ID, "profileId": _SWEEP_PROFILE_ID, "actualMinutes": 0}],
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-confirm-show-and-sell-work",
+            }
+        },
+    ),
 )
 
 # ============================================================================
@@ -1136,7 +1304,7 @@ def _normalize_preferences(value: Any) -> Any:
 
 
 # ============================================================================
-# SEC-AUTH-ANON / SEC-AUTH-APIKEY: the 88-operation auth-mode sweep
+# SEC-AUTH-ANON / SEC-AUTH-APIKEY: the 100-operation auth-mode sweep
 # ============================================================================
 
 

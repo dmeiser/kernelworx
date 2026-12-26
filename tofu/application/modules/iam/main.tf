@@ -1131,6 +1131,104 @@ resource "aws_iam_role_policy" "lambda_inventory_ops_dynamodb" {
 }
 
 # =============================================================================
+# Lambda Show & Sell Operations Domain Execution Role (slice 3B)
+# =============================================================================
+#
+# Scoped per-domain execution role for the show-and-sell-operations handler
+# (handlers.show_and_sell_operations.lambda_handler), mirroring the
+# inventory-ops role's wiring pattern.
+#
+# DynamoDB scope (no Scan anywhere in this domain):
+#   - unit_campaign_ledger: full CRUD plus ConditionCheckItem (the
+#     optimistic-lock and idempotency writes carry version conditions) and
+#     Query/BatchGetItem on the table and its GSIs — the event rows, slot
+#     rows, signup rows, and event allocation rows.
+#   - units: GetItem/ConditionCheckItem/Query/BatchGetItem — reads plus the
+#     conditioned atomic active-membership checks; no writes.
+#   - campaigns, catalogs, profiles, shares, orders: strictly read-only
+#     (GetItem/Query/BatchGetItem) for the product-resolution, campaign, and
+#     profile lookups — plus their GSIs.
+#
+# No S3, no Cognito: the handler reads identity from the AppSync event.
+
+locals {
+  show_sell_ops_write_table_keys      = ["unit_campaign_ledger"]
+  show_sell_ops_membership_keys       = ["units"]
+  show_sell_ops_read_table_keys       = ["campaigns", "catalogs", "profiles", "shares", "orders"]
+  show_sell_ops_write_arns            = [for k in local.show_sell_ops_write_table_keys : var.dynamodb_table_arns[k]]
+  show_sell_ops_write_index_arns      = [for arn in local.show_sell_ops_write_arns : "${arn}/index/*"]
+  show_sell_ops_membership_arns       = [for k in local.show_sell_ops_membership_keys : var.dynamodb_table_arns[k]]
+  show_sell_ops_membership_index_arns = [for arn in local.show_sell_ops_membership_arns : "${arn}/index/*"]
+  show_sell_ops_read_arns             = [for k in local.show_sell_ops_read_table_keys : var.dynamodb_table_arns[k]]
+  show_sell_ops_read_index_arns       = [for arn in local.show_sell_ops_read_arns : "${arn}/index/*"]
+}
+
+resource "aws_iam_role" "lambda_show_sell_ops_execution" {
+  name = "${var.name_prefix}-lambda-show-sell-ops-exec${local.role_suffix}"
+
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_show_sell_ops_basic" {
+  role       = aws_iam_role.lambda_show_sell_ops_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_show_sell_ops_dynamodb" {
+  # The ledger: full CRUD plus the condition-check action for the
+  # optimistic-lock and idempotency writes, Query/BatchGetItem on the table
+  # and its GSIs. No Scan.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.show_sell_ops_write_arns, local.show_sell_ops_write_index_arns)
+  }
+
+  # The units table: reads plus ConditionCheckItem for the atomic
+  # active-membership checks. No writes, no Scan.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.show_sell_ops_membership_arns, local.show_sell_ops_membership_index_arns)
+  }
+
+  # Strictly read-only joins for the campaign, catalog, profile, share, and
+  # order lookups, plus their GSIs. No Scan.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.show_sell_ops_read_arns, local.show_sell_ops_read_index_arns)
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_show_sell_ops_dynamodb" {
+  name   = "dynamodb-access"
+  role   = aws_iam_role.lambda_show_sell_ops_execution.id
+  policy = data.aws_iam_policy_document.lambda_show_sell_ops_dynamodb.json
+}
+
+# =============================================================================
 # AppSync Service Role
 # =============================================================================
 
@@ -1315,6 +1413,16 @@ output "lambda_inventory_ops_execution_role_arn" {
 output "lambda_inventory_ops_execution_role_name" {
   description = "Name of the inventory-operations Lambda execution role"
   value       = aws_iam_role.lambda_inventory_ops_execution.name
+}
+
+output "lambda_show_sell_ops_execution_role_arn" {
+  description = "ARN of the scoped Lambda execution role for the show-and-sell-operations domain (Show & Sell slice 3B). See lambda_domain_role_arns in the lambda module."
+  value       = aws_iam_role.lambda_show_sell_ops_execution.arn
+}
+
+output "lambda_show_sell_ops_execution_role_name" {
+  description = "Name of the show-and-sell-operations Lambda execution role"
+  value       = aws_iam_role.lambda_show_sell_ops_execution.name
 }
 
 output "appsync_service_role_arn" {

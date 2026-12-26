@@ -75,6 +75,12 @@ const UnitCampaignDetailPage = lazyRoute(() =>
 const JoinUnitCampaignPage = lazyRoute(() =>
   import('./pages/JoinUnitCampaignPage').then((m) => ({ default: m.JoinUnitCampaignPage })),
 );
+const ShowAndSellDetailPage = lazyRoute(() =>
+  import('./pages/ShowAndSellDetailPage').then((m) => ({ default: m.ShowAndSellDetailPage })),
+);
+const ScoutOpportunitiesPage = lazyRoute(() =>
+  import('./pages/ScoutOpportunitiesPage').then((m) => ({ default: m.ScoutOpportunitiesPage })),
+);
 const HomePage = lazyRoute(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
 const StoryPage = lazyRoute(() => import('./pages/StoryPage').then((m) => ({ default: m.StoryPage })));
 
@@ -360,6 +366,24 @@ function AuthedRoutes() {
                   element={
                     <ProtectedAppRoute>
                       <UnitCampaignDetailPage />
+                    </ProtectedAppRoute>
+                  }
+                />
+
+                <Route
+                  path="/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId"
+                  element={
+                    <ProtectedAppRoute>
+                      <ShowAndSellDetailPage />
+                    </ProtectedAppRoute>
+                  }
+                />
+
+                <Route
+                  path="/campaigns/:campaignId/opportunities"
+                  element={
+                    <ProtectedAppRoute>
+                      <ScoutOpportunitiesPage />
                     </ProtectedAppRoute>
                   }
                 />

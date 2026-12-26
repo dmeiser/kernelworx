@@ -25,7 +25,7 @@ replacement for those suites rather than a brand-new invention.
 
 from __future__ import annotations
 
-# The thirteen contracts the live suite must cover. Order is documentation only;
+# The fourteen contracts the live suite must cover. Order is documentation only;
 # membership is what the completeness gates assert.
 REQUIRED_CONTRACT_IDS: tuple[str, ...] = (
     "SEC-AUTH-ANON",
@@ -40,6 +40,7 @@ REQUIRED_CONTRACT_IDS: tuple[str, ...] = (
     "SEC-UNIT-TENANT-ISOLATION",
     "SEC-UNIT-INVITE-THROTTLE",
     "SEC-UNIT-QR-S3-IMMUTABILITY",
+    "SEC-PARTICIPANT-PROJECTION",
     "SEC-INVENTORY-CUSTODY-OCC",
 )
 
@@ -52,7 +53,7 @@ PUBLIC_API_KEY_OPERATIONS: frozenset[str] = frozenset(
     {"publicGetOrderOffer", "publicGetOrderReceipt", "publicCreateOrder"}
 )
 
-# The 31 root Query fields with no @aws_api_key directive.
+# The 34 root Query fields with no @aws_api_key directive.
 COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
     {
         "getMyAccount",
@@ -88,10 +89,14 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
         "unitCampaignInventory",
         "inventoryMovements",
         "unitScoutCampaignOrders",
+        # Show & Sell scheduling (rebuild slice 3B).
+        "unitCampaignShowAndSells",
+        "showAndSellSchedule",
+        "scoutCampaignOpportunities",
     }
 )
 
-# The 57 root Mutation fields with no @aws_api_key directive.
+# The 66 root Mutation fields with no @aws_api_key directive.
 COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
     {
         "updateMyAccount",
@@ -153,6 +158,16 @@ COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
         "returnStockFromScout",
         "fulfillIndividualOrderLine",
         "reverseIndividualOrderFulfillment",
+        # Show & Sell scheduling (rebuild slice 3B).
+        "createShowAndSell",
+        "updateShowAndSell",
+        "cancelShowAndSell",
+        "assignShowAndSellInventory",
+        "upsertShowAndSellSlot",
+        "deleteShowAndSellSlot",
+        "signupScoutForShowAndSellSlot",
+        "cancelShowAndSellSignup",
+        "confirmShowAndSellWork",
     }
 )
 
@@ -289,6 +304,24 @@ CONTRACT_DESCRIPTIONS: dict[str, str] = {
         "legacy suite: the Show & Sell design package is the provenance and "
         "the live suite is the original coverage."
     ),
+    "SEC-PARTICIPANT-PROJECTION": (
+        "Participant-safe projections: the scout-facing Show & Sell surface "
+        "(scoutCampaignOpportunities, signupScoutForShowAndSellSlot, "
+        "cancelShowAndSellSignup) returns whitelisted opportunity and signup "
+        "shapes only — a recursive scan of the raw participant response finds "
+        "no stock quantities (allocatedQty, remainingQty, "
+        "kernelPhysicalQty), buyer identity (customerName, customerPhone), "
+        "confirmation actors (confirmedByAccountId, confirmedAt, "
+        "actorAccountId, signedUpByAccountId), or other-scout data "
+        "(otherScoutProfileId, otherDetails, approvedFinalizationId) at any "
+        "depth; an unjoined scout is refused (NOT_FOUND/FORBIDDEN), a "
+        "READ-only share cannot sign up (FORBIDDEN), and a participant "
+        "cannot cancel another scout's signup or cancel once the event has "
+        "started. No legacy suite: the Show & Sell design package "
+        "(docs/specs/show_sell, commit 111bb574) is the provenance and "
+        "tests/live_api/test_live_show_and_sell.py is the original "
+        "coverage."
+    ),
     "SEC-INVENTORY-CUSTODY-OCC": (
         "Inventory custody and order-fulfillment integrity: the unit "
         "campaign ledger is the only stock authority, so every inventory "
@@ -317,7 +350,7 @@ CONTRACT_DESCRIPTIONS: dict[str, str] = {
     ),
 }
 
-# Every one of the 91 root operations mapped to the contract(s) whose security
+# Every one of the 103 root operations mapped to the contract(s) whose security
 # property governs it. The two boundary contracts (SEC-AUTH-ANON,
 # SEC-AUTH-APIKEY) map to the surfaces they define — the own-account operations
 # and the API-key operations respectively — while every domain operation maps
@@ -421,6 +454,22 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "returnStockFromScout": ("SEC-INVENTORY-CUSTODY-OCC",),
     "fulfillIndividualOrderLine": ("SEC-INVENTORY-CUSTODY-OCC",),
     "reverseIndividualOrderFulfillment": ("SEC-INVENTORY-CUSTODY-OCC",),
+    # -- Show & Sell scheduling (rebuild slice 3B) ------------------------------
+    # Unit-admin ops are grant-bound (tenant isolation) and move ledger stock
+    # (inventory custody); the three participant-facing ops are additionally
+    # held to the participant-safe projection contract.
+    "unitCampaignShowAndSells": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "showAndSellSchedule": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "createShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "updateShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "cancelShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "upsertShowAndSellSlot": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "deleteShowAndSellSlot": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "confirmShowAndSellWork": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "assignShowAndSellInventory": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "scoutCampaignOpportunities": ("SEC-PARTICIPANT-PROJECTION", "SEC-UNIT-TENANT-ISOLATION"),
+    "signupScoutForShowAndSellSlot": ("SEC-PARTICIPANT-PROJECTION", "SEC-UNIT-TENANT-ISOLATION"),
+    "cancelShowAndSellSignup": ("SEC-PARTICIPANT-PROJECTION", "SEC-UNIT-TENANT-ISOLATION"),
     # -- API-key Mutation ------------------------------------------------------
     "publicCreateOrder": ("SEC-PUBLIC-ORDERS", "SEC-AUTH-APIKEY"),
 }

@@ -1,0 +1,649 @@
+/**
+ * Tests for EventSlotsAndSignupsSection (Show & Sell, slice 3C).
+ *
+ * Covers the slot list (label with the "Shift" fallback, the timezone-formatted
+ * window, the capacity chip, the ACTIVE signups with seller-name display, the
+ * "Confirmed: N min" chip, and Cancel Signup gated by the event status), the
+ * empty state, the SCHEDULED-only slot management actions (Add Slot, Edit Slot,
+ * Delete Slot with its activeCount>0 disable, Sign Up Scout with its
+ * full-slot/empty-roster disable), the add/edit slot dialogs (window and
+ * capacity validation, prefill from the slot, and the upsert inputs with
+ * expectedEventVersion / expectedSlotVersion), the signup dialog (selection
+ * validation and the signup inputs), and the dismissible mutation-error alerts
+ * for every mutation path.
+ */
+
+import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MockedProvider } from '@apollo/client/testing/react';
+import type { MockedResponse } from '@apollo/client/testing';
+import { EventSlotsAndSignupsSection } from '../../../src/components/showSell/EventSlotsAndSignupsSection';
+import {
+  UPSERT_SHOW_AND_SELL_SLOT,
+  DELETE_SHOW_AND_SELL_SLOT,
+  SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
+  CANCEL_SHOW_AND_SELL_SIGNUP,
+} from '../../../src/lib/showAndSellGraphql';
+import type {
+  GqlShowAndSellFieldsFragment,
+  GqlShowAndSellSignupFieldsFragment,
+} from '../../../src/types';
+import type { EventSlotsAndSignupsSectionProps, RosterScout } from '../../../src/components/showSell/EventSlotsAndSignupsSection';
+
+// Fixed idempotency key so the captured mutation inputs are deterministic.
+vi.mock('../../../src/lib/idempotency', () => ({
+  createIdempotencyKey: () => 'test-idempotency-key',
+}));
+
+type EventRow = GqlShowAndSellFieldsFragment;
+type SlotRow = EventRow['slots'][number];
+type SignupRow = GqlShowAndSellSignupFieldsFragment;
+
+/** One time slot; overrides replace individual fields. */
+const makeSlot = (overrides: Partial<SlotRow> = {}): SlotRow => ({
+  __typename: 'ShowAndSellSlot',
+  slotId: 'slot-1',
+  label: 'Morning',
+  startAt: '2026-01-15T15:00:00.000Z',
+  endAt: '2026-01-15T17:30:00.000Z',
+  capacity: 2,
+  activeCount: 1,
+  version: 11,
+  ...overrides,
+});
+
+/** One admin-visible signup; overrides replace individual fields. */
+const makeSignup = (overrides: Partial<SignupRow> = {}): SignupRow => ({
+  __typename: 'ShowAndSellSignup',
+  showAndSellId: 'ss-1',
+  slotId: 'slot-1',
+  unitCampaignId: 'uc-1',
+  profileId: 'PROFILE#p-1',
+  sellerName: 'Alice',
+  campaignId: 'CAMPAIGN#c-1',
+  status: 'ACTIVE',
+  actualMinutes: 0,
+  confirmedByAccountId: null,
+  confirmedAt: null,
+  version: 7,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-02T00:00:00.000Z',
+  ...overrides,
+});
+
+/** One Show & Sell event; overrides replace individual fields. */
+const makeEvent = (overrides: Partial<EventRow> = {}): EventRow => ({
+  __typename: 'ShowAndSell',
+  showAndSellId: 'ss-1',
+  unitId: 'unit-1',
+  unitCampaignId: 'uc-1',
+  locationName: 'Community Center',
+  address: null,
+  startAt: '2026-01-15T15:00:00.000Z',
+  endAt: '2026-01-15T23:00:00.000Z',
+  status: 'SCHEDULED',
+  effectiveStatus: 'SCHEDULED',
+  splitMethod: 'EQUAL',
+  weOweEnabled: false,
+  productIds: [],
+  approvedFinalizationId: null,
+  latestFinalizationId: null,
+  cancellationReason: null,
+  version: 3,
+  createdAt: '2026-02-01T00:00:00.000Z',
+  updatedAt: '2026-02-02T00:00:00.000Z',
+  slots: [
+    makeSlot(),
+    makeSlot({ slotId: 'slot-2', label: null, capacity: 1, activeCount: 1, version: 12 }),
+    makeSlot({ slotId: 'slot-3', label: null, capacity: 4, activeCount: 0, version: 13 }),
+  ],
+  ...overrides,
+});
+
+/** The default fixture signups: Alice (slot-1), Bob (slot-2, confirmed), Carol (cancelled). */
+const DEFAULT_SIGNUPS: SignupRow[] = [
+  makeSignup(),
+  makeSignup({
+    slotId: 'slot-2',
+    profileId: 'PROFILE#p-4',
+    sellerName: null,
+    actualMinutes: 45,
+    version: 8,
+  }),
+  makeSignup({
+    slotId: 'slot-1',
+    profileId: 'PROFILE#p-5',
+    sellerName: 'Carol',
+    status: 'CANCELLED',
+    version: 9,
+  }),
+];
+
+/** The default roster: Bob (named) and a profile-id-only scout. */
+const DEFAULT_ROSTER: RosterScout[] = [
+  { profileId: 'PROFILE#p-2', campaignId: 'CAMPAIGN#c-2', sellerName: 'Bob' },
+  { profileId: 'PROFILE#p-3', campaignId: 'CAMPAIGN#c-3', sellerName: null },
+];
+
+/** Captured mutation inputs, reset between tests. */
+let capturedUpsertInput: Record<string, unknown> | undefined;
+let capturedDeleteInput: Record<string, unknown> | undefined;
+let capturedSignupInput: Record<string, unknown> | undefined;
+let capturedCancelInput: Record<string, unknown> | undefined;
+
+const upsertMock = (): MockedResponse => ({
+  request: {
+    query: UPSERT_SHOW_AND_SELL_SLOT,
+    variables: (vars: { input: Record<string, unknown> }) => {
+      capturedUpsertInput = vars.input;
+      return true;
+    },
+  },
+  result: { data: { upsertShowAndSellSlot: makeEvent() } },
+});
+
+const deleteMock = (): MockedResponse => ({
+  request: {
+    query: DELETE_SHOW_AND_SELL_SLOT,
+    variables: (vars: { input: Record<string, unknown> }) => {
+      capturedDeleteInput = vars.input;
+      return true;
+    },
+  },
+  result: { data: { deleteShowAndSellSlot: makeEvent() } },
+});
+
+const signupMock = (): MockedResponse => ({
+  request: {
+    query: SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
+    variables: (vars: { input: Record<string, unknown> }) => {
+      capturedSignupInput = vars.input;
+      return true;
+    },
+  },
+  result: {
+    data: {
+      signupScoutForShowAndSellSlot: {
+        __typename: 'ParticipantSignup',
+        showAndSellId: 'ss-1',
+        slotId: 'slot-1',
+        unitCampaignId: 'uc-1',
+        campaignId: 'CAMPAIGN#c-2',
+        profileId: 'PROFILE#p-2',
+        status: 'ACTIVE',
+        actualMinutes: 0,
+        version: 1,
+      },
+    },
+  },
+});
+
+const cancelMock = (): MockedResponse => ({
+  request: {
+    query: CANCEL_SHOW_AND_SELL_SIGNUP,
+    variables: (vars: { input: Record<string, unknown> }) => {
+      capturedCancelInput = vars.input;
+      return true;
+    },
+  },
+  result: {
+    data: {
+      cancelShowAndSellSignup: {
+        __typename: 'ParticipantSignup',
+        showAndSellId: 'ss-1',
+        slotId: 'slot-1',
+        unitCampaignId: 'uc-1',
+        campaignId: 'CAMPAIGN#c-1',
+        profileId: 'PROFILE#p-1',
+        status: 'CANCELLED',
+        actualMinutes: 0,
+        version: 8,
+      },
+    },
+  },
+});
+
+const upsertErrorMock: MockedResponse = {
+  request: { query: UPSERT_SHOW_AND_SELL_SLOT, variables: () => true },
+  error: new Error('upsert refused'),
+};
+
+const deleteErrorMock: MockedResponse = {
+  request: { query: DELETE_SHOW_AND_SELL_SLOT, variables: () => true },
+  error: new Error('delete refused'),
+};
+
+const signupErrorMock: MockedResponse = {
+  request: { query: SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT, variables: () => true },
+  error: new Error('signup refused'),
+};
+
+const cancelErrorMock: MockedResponse = {
+  request: { query: CANCEL_SHOW_AND_SELL_SIGNUP, variables: () => true },
+  error: new Error('cancel refused'),
+};
+
+function renderSection(mocks: MockedResponse[], overrides: Partial<EventSlotsAndSignupsSectionProps> = {}) {
+  const onChanged = vi.fn();
+  const utils = render(
+    <MockedProvider mocks={mocks}>
+      <EventSlotsAndSignupsSection
+        event={makeEvent()}
+        unitTimezone="America/Chicago"
+        signups={DEFAULT_SIGNUPS}
+        roster={DEFAULT_ROSTER}
+        onChanged={onChanged}
+        {...overrides}
+      />
+    </MockedProvider>,
+  );
+  return { ...utils, onChanged };
+}
+
+/** Converts an ISO instant to a datetime-local input value (mirrors the component's helper). */
+const toDateTimeLocal = (iso: string): string => {
+  const date = new Date(iso);
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
+
+/** Fills a slot dialog's start/end/capacity fields with the given raw values. */
+const fillSlotForm = (
+  dialog: HTMLElement,
+  startRaw: string,
+  endRaw: string,
+  capacityRaw: string,
+): void => {
+  // The required fields render their labels with an asterisk, so match by prefix.
+  fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: startRaw } });
+  fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: endRaw } });
+  fireEvent.change(within(dialog).getByLabelText(/^Capacity/), { target: { value: capacityRaw } });
+};
+
+/** Dismisses the alert inside the open dialog. */
+const dismissDialogAlert = async (
+  user: ReturnType<typeof userEvent.setup>,
+  dialog: HTMLElement,
+): Promise<void> => {
+  const alert = within(dialog).getByRole('alert');
+  await user.click(within(alert).getByRole('button'));
+};
+
+describe('EventSlotsAndSignupsSection', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    capturedUpsertInput = undefined;
+    capturedDeleteInput = undefined;
+    capturedSignupInput = undefined;
+    capturedCancelInput = undefined;
+  });
+
+  test('lists slots with labels, windows, capacity chips, and ACTIVE signups', () => {
+    renderSection([]);
+
+    expect(screen.getByRole('heading', { name: 'Show & Sell Slots & Signups' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Add Slot$/ })).toBeInTheDocument();
+
+    // The labelled slot and the two "Shift" fallbacks.
+    expect(screen.getByText('Morning')).toBeInTheDocument();
+    expect(screen.getAllByText('Shift')).toHaveLength(2);
+
+    // Capacity chips.
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+    expect(screen.getByText('1 / 1')).toBeInTheDocument();
+    expect(screen.getByText('0 / 4')).toBeInTheDocument();
+
+    // The window formatted in the unit's timezone (America/Chicago, January = CST).
+    expect(screen.getAllByText('Jan 15, 2026, 9:00 AM – Jan 15, 2026, 11:30 AM')).toHaveLength(3);
+
+    // ACTIVE signups: Alice on slot-1, Bob (profile id shown, confirmed minutes) on slot-2.
+    expect(screen.getByText('Alice')).toBeInTheDocument();
+    expect(screen.getByText('PROFILE#p-4')).toBeInTheDocument();
+    expect(screen.getByText('Confirmed: 45 min')).toBeInTheDocument();
+
+    // The CANCELLED signup is not listed; slot-3 has no signups.
+    expect(screen.queryByText('Carol')).not.toBeInTheDocument();
+    expect(screen.getByText('No signups yet.')).toBeInTheDocument();
+
+    // The SCHEDULED-only actions, one set per slot.
+    expect(screen.getAllByRole('button', { name: /^Edit Slot$/ })).toHaveLength(3);
+    expect(screen.getAllByRole('button', { name: /^Delete Slot$/ })).toHaveLength(3);
+    expect(screen.getAllByRole('button', { name: /^Sign Up Scout$/ })).toHaveLength(3);
+  });
+
+  test('cancels a signup with the signup version and a fresh idempotency key', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection([cancelMock()]);
+
+    await user.click(screen.getAllByRole('button', { name: /^Cancel Signup$/ })[0]);
+
+    await waitFor(() => {
+      expect(capturedCancelInput).toBeDefined();
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+    expect(capturedCancelInput).toMatchObject({
+      showAndSellId: 'ss-1',
+      slotId: 'slot-1',
+      profileId: 'PROFILE#p-1',
+      expectedVersion: 7,
+      idempotencyKey: 'test-idempotency-key',
+    });
+  });
+
+  test('a locked event offers no slot management and no signup cancellation', () => {
+    renderSection([], {
+      event: makeEvent({ status: 'FINALIZED', effectiveStatus: 'FINALIZED' }),
+    });
+
+    // Slots still render, but every management action is gone.
+    expect(screen.getByText('Morning')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Add Slot$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Edit Slot$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Delete Slot$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Sign Up Scout$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Cancel Signup$/ })).not.toBeInTheDocument();
+  });
+
+  test('shows the empty state when the event has no slots', () => {
+    renderSection([], { event: makeEvent({ slots: [] }) });
+
+    expect(screen.getByText('No slots configured yet.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Edit Slot$/ })).not.toBeInTheDocument();
+  });
+
+  test('the add slot dialog validates the window and capacity, then saves without slot ids', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection([upsertMock()]);
+
+    await user.click(screen.getByRole('button', { name: /^Add Slot$/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    // Every validation branch, each error dismissed before the next attempt.
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Enter a valid start time.')).toBeInTheDocument();
+    });
+    await dismissDialogAlert(user, dialog);
+
+    fillSlotForm(dialog, '2026-02-01T10:00', '', '');
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Enter a valid end time.')).toBeInTheDocument();
+    });
+    await dismissDialogAlert(user, dialog);
+
+    fillSlotForm(dialog, '2026-02-01T10:00', '2026-02-01T09:00', '');
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('The start time must be before the end time.')).toBeInTheDocument();
+    });
+    await dismissDialogAlert(user, dialog);
+
+    // A decimal capacity is not a whole number.
+    fillSlotForm(dialog, '2026-02-01T10:00', '2026-02-01T12:00', '1.5');
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Capacity must be a whole number from 1 to 100.')).toBeInTheDocument();
+    });
+    await dismissDialogAlert(user, dialog);
+
+    // Above the 100 cap.
+    fillSlotForm(dialog, '2026-02-01T10:00', '2026-02-01T12:00', '101');
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+    await waitFor(() => {
+      expect(screen.getAllByText(/Capacity must be a whole number from 1 to 100/).length).toBeGreaterThanOrEqual(1);
+    });
+    await dismissDialogAlert(user, dialog);
+
+    // Below 1.
+    fillSlotForm(dialog, '2026-02-01T10:00', '2026-02-01T12:00', '0');
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+    await waitFor(() => {
+      expect(screen.getByText(/Capacity must be a whole number from 1 to 100/)).toBeInTheDocument();
+    });
+    await dismissDialogAlert(user, dialog);
+
+    // A valid form with no label: the optional label submits as null.
+    fillSlotForm(dialog, '2026-02-01T10:00', '2026-02-01T12:00', '3');
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+
+    await waitFor(() => {
+      expect(capturedUpsertInput).toBeDefined();
+    });
+    expect(capturedUpsertInput).toMatchObject({
+      label: null,
+      startAt: new Date('2026-02-01T10:00').toISOString(),
+      endAt: new Date('2026-02-01T12:00').toISOString(),
+      capacity: 3,
+      showAndSellId: 'ss-1',
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key',
+    });
+    expect(capturedUpsertInput).not.toHaveProperty('slotId');
+    expect(capturedUpsertInput).not.toHaveProperty('expectedSlotVersion');
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test('the edit slot dialog prefills from the slot and saves with slot ids and versions', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection([upsertMock()]);
+
+    await user.click(screen.getAllByRole('button', { name: /^Edit Slot$/ })[0]);
+    const dialog = await screen.findByRole('dialog');
+
+    expect(screen.getByRole('heading', { name: 'Edit Slot' })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/^Label$/)).toHaveValue('Morning');
+    expect(within(dialog).getByLabelText(/^Start/)).toHaveValue(toDateTimeLocal('2026-01-15T15:00:00.000Z'));
+    expect(within(dialog).getByLabelText(/^End/)).toHaveValue(toDateTimeLocal('2026-01-15T17:30:00.000Z'));
+    expect(within(dialog).getByLabelText(/^Capacity/)).toHaveValue(2);
+
+    fireEvent.change(within(dialog).getByLabelText(/^Capacity/), { target: { value: '3' } });
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+
+    await waitFor(() => {
+      expect(capturedUpsertInput).toBeDefined();
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+    expect(capturedUpsertInput).toMatchObject({
+      label: 'Morning',
+      startAt: '2026-01-15T15:00:00.000Z',
+      endAt: '2026-01-15T17:30:00.000Z',
+      capacity: 3,
+      showAndSellId: 'ss-1',
+      slotId: 'slot-1',
+      expectedEventVersion: 3,
+      expectedSlotVersion: 11,
+      idempotencyKey: 'test-idempotency-key',
+    });
+  });
+
+  test('the edit dialog prefills a blank label for an unlabelled slot and Cancel writes nothing', async () => {
+    const user = userEvent.setup();
+    renderSection([]);
+
+    await user.click(screen.getAllByRole('button', { name: /^Edit Slot$/ })[1]);
+    const dialog = await screen.findByRole('dialog');
+
+    // slot-2 has no label: the input prefills blank.
+    expect(within(dialog).getByLabelText(/^Label$/)).toHaveValue('');
+    expect(within(dialog).getByLabelText(/^Capacity/)).toHaveValue(1);
+
+    // Typing a label updates the form state...
+    await user.type(within(dialog).getByLabelText(/^Label$/), 'Evening');
+    expect(within(dialog).getByLabelText(/^Label$/)).toHaveValue('Evening');
+
+    // ...but Cancel still writes nothing.
+    await user.click(within(dialog).getByRole('button', { name: /^Cancel$/ }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(capturedUpsertInput).toBeUndefined();
+  });
+
+  test('Delete Slot is disabled while the slot has active signups and deletes empty slots', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection([deleteMock()]);
+
+    const deleteButtons = screen.getAllByRole('button', { name: /^Delete Slot$/ });
+    // slot-1 and slot-2 have active signups; slot-3 is empty.
+    expect(deleteButtons[0]).toBeDisabled();
+    expect(deleteButtons[1]).toBeDisabled();
+    expect(deleteButtons[2]).toBeEnabled();
+
+    await user.click(deleteButtons[2]);
+
+    await waitFor(() => {
+      expect(capturedDeleteInput).toBeDefined();
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+    expect(capturedDeleteInput).toMatchObject({
+      showAndSellId: 'ss-1',
+      slotId: 'slot-3',
+      expectedVersion: 3,
+      idempotencyKey: 'test-idempotency-key',
+    });
+  });
+
+  test('Sign Up Scout is disabled for full slots and for an empty roster', async () => {
+    const { rerender, onChanged } = renderSection([]);
+
+    const signupButtons = screen.getAllByRole('button', { name: /^Sign Up Scout$/ });
+    // slot-1 (1/2) and slot-3 (0/4) have room; slot-2 (1/1) is full.
+    expect(signupButtons[0]).toBeEnabled();
+    expect(signupButtons[1]).toBeDisabled();
+    expect(signupButtons[2]).toBeEnabled();
+
+    rerender(
+      <MockedProvider mocks={[]}>
+        <EventSlotsAndSignupsSection
+          event={makeEvent()}
+          unitTimezone="America/Chicago"
+          signups={DEFAULT_SIGNUPS}
+          roster={[]}
+          onChanged={onChanged}
+        />
+      </MockedProvider>,
+    );
+
+    // With no roster, every signup button is disabled.
+    const emptyRosterButtons = screen.getAllByRole('button', { name: /^Sign Up Scout$/ });
+    expect(emptyRosterButtons[0]).toBeDisabled();
+    expect(emptyRosterButtons[1]).toBeDisabled();
+    expect(emptyRosterButtons[2]).toBeDisabled();
+  });
+
+  test('the signup dialog validates the selection and signs up the chosen scout', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection([signupMock()]);
+
+    await user.click(screen.getAllByRole('button', { name: /^Sign Up Scout$/ })[0]);
+    const dialog = await screen.findByRole('dialog');
+
+    expect(screen.getByRole('heading', { name: 'Sign Up Scout' })).toBeInTheDocument();
+
+    // Submitting without a selection is refused.
+    await user.click(within(dialog).getByRole('button', { name: /^Sign Up$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Choose a scout to sign up.')).toBeInTheDocument();
+    });
+    await dismissDialogAlert(user, dialog);
+
+    // Pick Bob from the roster select.
+    await user.click(within(dialog).getByRole('combobox', { name: /^scout$/i }));
+    const option = await screen.findByRole('option', { name: 'Bob' });
+    await user.click(option);
+
+    await user.click(within(dialog).getByRole('button', { name: /^Sign Up$/ }));
+
+    await waitFor(() => {
+      expect(capturedSignupInput).toBeDefined();
+    });
+    expect(capturedSignupInput).toMatchObject({
+      showAndSellId: 'ss-1',
+      slotId: 'slot-1',
+      campaignId: 'CAMPAIGN#c-2',
+      profileId: 'PROFILE#p-2',
+      idempotencyKey: 'test-idempotency-key',
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test('a slot upsert error keeps the dialog open and surfaces a dismissible alert', async () => {
+    const user = userEvent.setup();
+    renderSection([upsertErrorMock]);
+
+    await user.click(screen.getByRole('button', { name: /^Add Slot$/ }));
+    const dialog = await screen.findByRole('dialog');
+    fillSlotForm(dialog, '2026-02-01T10:00', '2026-02-01T12:00', '3');
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText('upsert refused')).toBeInTheDocument();
+    });
+    // The dialog stays open after the error.
+    expect(screen.getByRole('heading', { name: 'Add Slot' })).toBeInTheDocument();
+
+    // The section-level alert is queried inclusively while the dialog is open.
+    const alert = screen.getByRole('alert', { hidden: true });
+    await user.click(within(alert).getByRole('button', { hidden: true }));
+    await waitFor(() => {
+      expect(screen.queryByText('upsert refused')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('heading', { name: 'Add Slot' })).toBeInTheDocument();
+  });
+
+  test('a signup error keeps the dialog open and surfaces a dismissible alert', async () => {
+    const user = userEvent.setup();
+    renderSection([signupErrorMock]);
+
+    await user.click(screen.getAllByRole('button', { name: /^Sign Up Scout$/ })[0]);
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('combobox', { name: /^scout$/i }));
+    const option = await screen.findByRole('option', { name: 'Bob' });
+    await user.click(option);
+    await user.click(within(dialog).getByRole('button', { name: /^Sign Up$/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText('signup refused')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('heading', { name: 'Sign Up Scout' })).toBeInTheDocument();
+
+    const alert = screen.getByRole('alert', { hidden: true });
+    await user.click(within(alert).getByRole('button', { hidden: true }));
+    await waitFor(() => {
+      expect(screen.queryByText('signup refused')).not.toBeInTheDocument();
+    });
+  });
+
+  test('delete and cancel mutation errors surface dismissible alerts', async () => {
+    const user = userEvent.setup();
+    renderSection([deleteErrorMock, cancelErrorMock]);
+
+    await user.click(screen.getAllByRole('button', { name: /^Delete Slot$/ })[2]);
+    await waitFor(() => {
+      expect(screen.getByText('delete refused')).toBeInTheDocument();
+    });
+    await user.click(within(screen.getByRole('alert')).getByRole('button'));
+    await waitFor(() => {
+      expect(screen.queryByText('delete refused')).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getAllByRole('button', { name: /^Cancel Signup$/ })[0]);
+    await waitFor(() => {
+      expect(screen.getByText('cancel refused')).toBeInTheDocument();
+    });
+    await user.click(within(screen.getByRole('alert')).getByRole('button'));
+    await waitFor(() => {
+      expect(screen.queryByText('cancel refused')).not.toBeInTheDocument();
+    });
+  });
+});

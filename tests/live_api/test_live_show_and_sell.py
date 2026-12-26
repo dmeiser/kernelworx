@@ -1,0 +1,1895 @@
+"""Live-API security contracts for the Show & Sell scheduling surface
+(rebuild slice 3B).
+
+Covers the three contracts the manifest introduces for this slice (provenance:
+the Show & Sell design package, commit 111bb574 — there is no legacy Vitest
+suite to inherit):
+
+* SEC-UNIT-TENANT-ISOLATION — the Show & Sell admin surface is grant-bound:
+  every admin query and mutation re-reads the caller's current
+  ``UnitAccessGrant``, so a cross-Unit user and a global application ADMIN
+  with no Unit grant both answer ``NOT_FOUND``/``FORBIDDEN`` without
+  disclosing existence, a READ-share holder and a scout participant cannot
+  call admin mutations, and a refused write never advances the event's
+  ``version``.
+* SEC-PARTICIPANT-PROJECTION — the scout-facing surface
+  (``scoutCampaignOpportunities``, ``signupScoutForShowAndSellSlot``,
+  ``cancelShowAndSellSignup``) returns whitelisted participant-safe shapes
+  only: a recursive raw-JSON scan of every participant response proves ZERO
+  forbidden keys (stock quantities, buyer identity, confirmation actors,
+  other-scout data, finalization ids) appear at any depth; an unjoined scout
+  is refused, a READ-only share cannot sign up, and a participant cannot
+  cancel another scout's signup or cancel once the event has started.
+* SEC-INVENTORY-CUSTODY-OCC — allocations move ledger stock through bounded
+  windows: a candidate that would push CONCURRENT assignments past the
+  sellable kernel stock is a ``CONFLICT`` (with zero partial writes), while
+  sequential windows that over-assign in total land with a
+  ``SEQUENTIAL_OVER_ASSIGNMENT`` warning; overlapping slots are refused while
+  adjacent (half-open) slots succeed; a capacity race yields exactly one
+  winner and one ``CONFLICT`` loser; pre-start cancellation releases
+  allocations and signups, an already-started event refuses cancellation,
+  and work confirmation is bounded to ``0..slot duration`` and refused while
+  the event is still SCHEDULED.
+
+The Show & Sell surface has NO delete mutations, so cleanup is a direct
+DynamoDB operation: for every tracked partition key, a base-table Query
+(zero Scan) on BOTH the units table and the unit-campaign-ledger table plus
+a DeleteItem per item found. The pk spellings follow the slice's data model:
+unit campaigns and their memberships ride the unit's ``UNIT#`` partition,
+ledger rows ride ``UC#<unitId>#<ucUuid>`` (swept as-is — the id already
+carries the prefix), a join code's pointer rides ``JOIN#``, a scout campaign's
+membership guard rides ``CAMPAIGN_JOIN#``, an event's allocation and signup
+rows ride ``EVENT_LOOKUP#<showAndSellId>`` and ``SCOUT_COMMIT#<profileId>``,
+and scout orders ride the orders table by campaignId. Cleanup failures warn,
+or hard-fail under ``LIVE_API_FAIL_ON_CLEANUP_ERROR=1`` — the same contract
+as ``resource_tracker``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import uuid
+import warnings
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import boto3
+import pytest
+
+from tests.live_api.client import (
+    GraphQLResult,
+    LiveGraphQLClient,
+    expect_data,
+    expect_denied,
+    security_contract,
+)
+
+# The partition-key prefixes the Show & Sell handlers actually write. A unit
+# campaign's metadata/memberships ride the unit's UNIT# partition; the ledger
+# rows ride UC#<unitId>#<ucUuid>; a join code's pointer rides JOIN#; a scout
+# campaign's membership guard rides CAMPAIGN_JOIN#; an event's allocation and
+# signup rows ride EVENT_LOOKUP#<showAndSellId> and SCOUT_COMMIT#<profileId>.
+_UNIT_PK = "UNIT#"
+_LEDGER_PK = "UC#"
+_JOIN_CODE_PK = "JOIN#"
+_CAMPAIGN_JOIN_PK = "CAMPAIGN_JOIN#"
+_EVENT_PK = "EVENT_LOOKUP#"
+_SCOUT_COMMIT_PK = "SCOUT_COMMIT#"
+
+# AWSDateTime-compatible timestamp format for event/slot windows.
+_TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+# The keys a participant response must NEVER carry at any depth: stock
+# quantities, buyer identity, confirmation actors, other-scout data, and
+# finalization ids. The participant projections whitelist their shapes; this
+# list is the negative half of that contract, scanned recursively over the
+# raw wire body.
+_FORBIDDEN_PARTICIPANT_KEYS = frozenset(
+    {
+        "confirmedByAccountId",
+        "confirmedAt",
+        "actorAccountId",
+        "signedUpByAccountId",
+        "allocatedQty",
+        "remainingQty",
+        "kernelPhysicalQty",
+        "customerName",
+        "customerPhone",
+        "otherDetails",
+        "approvedFinalizationId",
+        "otherScoutProfileId",
+    }
+)
+
+
+def _unique_suffix() -> str:
+    """A short unique token so concurrent runs never collide on names or codes."""
+    return uuid.uuid4().hex[:12]
+
+
+def _unique_unit_number() -> int:
+    """A positive unit number unlikely to collide with another run's Unit."""
+    return uuid.uuid4().int % 900000 + 1000
+
+
+def _idem() -> str:
+    """A fresh idempotency key for one Show & Sell write."""
+    return f"live-show-sell-{uuid.uuid4().hex}"
+
+
+def _at_offset(minutes: int) -> str:
+    """An AWSDateTime instant *minutes* from now.
+
+    Whole-minute offsets keep every event/slot window a whole-minute span
+    (the domain rejects sub-minute and non-whole-minute windows), and the
+    truncation to whole seconds never moves a window across a status
+    boundary that the tests pin (offsets are ±60 minutes or more).
+    """
+    moment = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    return moment.strftime(_TIME_FORMAT)
+
+
+class _ShowAndSellResourceCleaner:
+    """Zero-Scan cleanup for the Show & Sell surface (no delete mutations exist).
+
+    For every tracked partition key, a base-table Query (``pk = :pk``) on BOTH
+    the units table and the unit-campaign-ledger table plus a DeleteItem per
+    item found. Each identifier is swept under its prefix and on both tables;
+    a unit campaign id already carries its ``UC#`` prefix, so it is swept
+    as-is — never double-prefixed. Show & Sell rows ride the ledger: event
+    allocations/signups key off ``EVENT_LOOKUP#``/``SCOUT_COMMIT#`` partitions
+    and scout orders are swept from the orders table by campaignId.
+    """
+
+    def __init__(self) -> None:
+        self._units: set[str] = set()
+        self._unit_campaigns: set[str] = set()  # UC#-prefixed ids, swept as-is
+        self._join_codes: set[str] = set()
+        self._scout_campaigns: set[str] = set()  # CAMPAIGN_JOIN# tracked
+        self._scout_profiles: set[str] = set()  # SCOUT_COMMIT# tracked
+        self._events: set[str] = set()  # EVENT_LOOKUP# tracked
+        self._ddb: Any = None
+
+    def track_unit(self, unit_id: str) -> None:
+        self._units.add(unit_id)
+
+    def track_unit_campaign(self, unit_campaign_id: str) -> None:
+        # The id is UC#<unitId>#<uuid>; tracking it tracks its unit's UNIT#
+        # partition too (the unit id is the id's second segment).
+        self.track_unit(unit_campaign_id.split("#")[1])
+        self._unit_campaigns.add(unit_campaign_id)
+
+    def track_join_code(self, join_code: str) -> None:
+        self._join_codes.add(join_code)
+
+    def track_scout_campaign(self, campaign_id: str) -> None:
+        self._scout_campaigns.add(campaign_id)
+
+    def track_scout_profile(self, profile_id: str) -> None:
+        # Signup rows ride SCOUT_COMMIT#<profileId> on the ledger.
+        self._scout_profiles.add(profile_id)
+
+    def track_show_and_sell(self, show_and_sell_id: str) -> None:
+        # Allocation and signup rows ride EVENT_LOOKUP#<showAndSellId>.
+        self._events.add(show_and_sell_id)
+
+    def _table(self, table_name: str) -> Any:
+        if self._ddb is None:
+            self._ddb = boto3.resource("dynamodb", region_name=os.environ.get("TEST_REGION", "us-east-1"))
+        return self._ddb.Table(table_name) if table_name else None
+
+    def _purge_partition(self, pk: str) -> list[str]:
+        """Query *pk* on both unit tables (paginated) and DeleteItem every item found."""
+        failures: list[str] = []
+        for table_name in (os.getenv("UNITS_TABLE_NAME", ""), os.getenv("UNIT_CAMPAIGN_LEDGER_TABLE_NAME", "")):
+            table = self._table(table_name)
+            if table is None:
+                continue
+            try:
+                key: dict[str, Any] | None = None
+                while True:
+                    kwargs: dict[str, Any] = {
+                        "KeyConditionExpression": "pk = :pk",
+                        "ExpressionAttributeValues": {":pk": pk},
+                    }
+                    if key is not None:
+                        kwargs["ExclusiveStartKey"] = key
+                    response = table.query(**kwargs)
+                    for item in response.get("Items", []):
+                        table.delete_item(Key={"pk": item["pk"], "sk": item["sk"]})
+                    key = response.get("LastEvaluatedKey")
+                    if key is None:
+                        break
+            except Exception as error:  # noqa: BLE001
+                failures.append(f"purge {pk}: {error}")
+        return failures
+
+    def _purge_scout_orders(self, campaign_id: str) -> list[str]:
+        """Query ORDERS_TABLE_NAME by campaignId (paginated, zero Scan) and DeleteItem every row."""
+        failures: list[str] = []
+        table = self._table(os.getenv("ORDERS_TABLE_NAME", ""))
+        if table is None:
+            return failures
+        bare = campaign_id.rsplit("#", 1)[-1]
+        for candidate in frozenset({campaign_id, f"CAMPAIGN#{bare}"}):
+            try:
+                key: dict[str, Any] | None = None
+                while True:
+                    kwargs: dict[str, Any] = {
+                        "KeyConditionExpression": "campaignId = :cid",
+                        "ExpressionAttributeValues": {":cid": candidate},
+                    }
+                    if key is not None:
+                        kwargs["ExclusiveStartKey"] = key
+                    response = table.query(**kwargs)
+                    for item in response.get("Items", []):
+                        table.delete_item(Key={"campaignId": item["campaignId"], "orderId": item["orderId"]})
+                    key = response.get("LastEvaluatedKey")
+                    if key is None:
+                        break
+            except Exception as error:  # noqa: BLE001
+                failures.append(f"purge orders {candidate}: {error}")
+        return failures
+
+    def _pk_candidates(self, prefix: str, identifier: str) -> frozenset[str]:
+        """Every plausible partition-key spelling for one identifier.
+
+        The data model pins the prefix but whether the identifier is stored
+        bare or already carries one is not pinned here; both spellings are
+        swept and whatever exists is deleted. A bare identifier collapses the
+        two candidates to one.
+        """
+        bare = identifier.rsplit("#", 1)[-1]
+        return frozenset({f"{prefix}{identifier}", f"{prefix}{bare}"})
+
+    def cleanup(self) -> list[str]:
+        """Sweep every tracked partition key; return failure strings."""
+        failures: list[str] = []
+        # UNIT# prefixes: unit rows (and the unit campaigns riding them).
+        for unit_id in self._units:
+            for pk in self._pk_candidates(_UNIT_PK, unit_id):
+                failures.extend(self._purge_partition(pk))
+        # UC# ledger rows: the unit campaign id already carries UC#, so sweep
+        # it as-is — never double-prefix.
+        for unit_campaign_id in self._unit_campaigns:
+            failures.extend(self._purge_partition(unit_campaign_id))
+        # JOIN# join-code pointers.
+        for join_code in self._join_codes:
+            for pk in self._pk_candidates(_JOIN_CODE_PK, join_code):
+                failures.extend(self._purge_partition(pk))
+        # CAMPAIGN_JOIN# scout-campaign membership guards and linked orders.
+        for campaign_id in self._scout_campaigns:
+            failures.extend(self._purge_scout_orders(campaign_id))
+            for pk in self._pk_candidates(_CAMPAIGN_JOIN_PK, campaign_id):
+                failures.extend(self._purge_partition(pk))
+        # EVENT_LOOKUP# event allocation/signup rows.
+        for show_and_sell_id in self._events:
+            for pk in self._pk_candidates(_EVENT_PK, show_and_sell_id):
+                failures.extend(self._purge_partition(pk))
+        # SCOUT_COMMIT# scout signup rows.
+        for profile_id in self._scout_profiles:
+            for pk in self._pk_candidates(_SCOUT_COMMIT_PK, profile_id):
+                failures.extend(self._purge_partition(pk))
+        return failures
+
+
+# ---------------------------------------------------------------------------
+# Stack-setup documents (unit, catalog, unit campaign, scout profile/campaign, share)
+# ---------------------------------------------------------------------------
+
+_CREATE_UNIT = """mutation CreateUnit($input: CreateUnitInput!) {
+  createUnit(input: $input) {
+    unitId
+    adminCount
+    version
+  }
+}"""
+
+_CREATE_CATALOG = """mutation CreateCatalog($input: CreateCatalogInput!) {
+  createCatalog(input: $input) {
+    catalogId
+    products {
+      productId
+      productName
+      priceCents
+    }
+  }
+}"""
+
+_CREATE_UNIT_CAMPAIGN = """mutation CreateUnitCampaign($input: CreateUnitCampaignInput!) {
+  createUnitCampaign(input: $input) {
+    unitCampaignId
+    joinCode
+    campaignName
+    campaignYear
+    catalogId
+    isActive
+    version
+  }
+}"""
+
+_CREATE_PROFILE = """mutation CreateSellerProfile($input: CreateSellerProfileInput!) {
+  createSellerProfile(input: $input) {
+    profileId
+    sellerName
+  }
+}"""
+
+_CREATE_CAMPAIGN = """mutation CreateCampaign($input: CreateCampaignInput!) {
+  createCampaign(input: $input) {
+    campaignId
+    profileId
+    isActive
+  }
+}"""
+
+_JOIN_UNIT_CAMPAIGN = """mutation JoinUnitCampaign($input: JoinUnitCampaignInput!) {
+  joinUnitCampaign(input: $input) {
+    unitCampaignId
+    profileId
+    campaignId
+    status
+    version
+  }
+}"""
+
+_SHARE_PROFILE = """mutation ShareProfileDirect($input: ShareProfileDirectInput!) {
+  shareProfileDirect(input: $input) {
+    profileId
+    targetAccountId
+    permissions
+  }
+}"""
+
+_REVOKE_SHARE = """mutation RevokeShare($input: RevokeShareInput!) {
+  revokeShare(input: $input)
+}"""
+
+_DELETE_PROFILE = """mutation DeleteSellerProfile($profileId: ID!) {
+  deleteSellerProfile(profileId: $profileId)
+}"""
+
+_DELETE_CATALOG = """mutation DeleteCatalog($catalogId: ID!) {
+  deleteCatalog(catalogId: $catalogId)
+}"""
+
+# ---------------------------------------------------------------------------
+# Show & Sell query documents
+# ---------------------------------------------------------------------------
+
+_UNIT_CAMPAIGN_SHOW_AND_SELLS = """query UnitCampaignShowAndSells($unitCampaignId: ID!) {
+  unitCampaignShowAndSells(unitCampaignId: $unitCampaignId) {
+    showAndSellId
+    unitId
+    unitCampaignId
+    locationName
+    startAt
+    endAt
+    status
+    effectiveStatus
+    version
+    slots {
+      slotId
+      label
+      startAt
+      endAt
+      capacity
+      activeCount
+      version
+    }
+  }
+}"""
+
+_SHOW_AND_SELL_SCHEDULE = """query ShowAndSellSchedule($showAndSellId: ID!) {
+  showAndSellSchedule(showAndSellId: $showAndSellId) {
+    event {
+      showAndSellId
+      unitId
+      unitCampaignId
+      status
+      effectiveStatus
+      version
+      cancellationReason
+    }
+    unitTimezone
+    allocations {
+      productId
+      productName
+      status
+      allocatedQty
+      soldQty
+      releasedQty
+      remainingQty
+      version
+    }
+    signups {
+      profileId
+      slotId
+      campaignId
+      status
+      actualMinutes
+      confirmedByAccountId
+      confirmedAt
+      version
+    }
+  }
+}"""
+
+_SCOUT_OPPORTUNITIES = """query ScoutCampaignOpportunities($campaignId: ID!, $includePast: Boolean) {
+  scoutCampaignOpportunities(campaignId: $campaignId, includePast: $includePast) {
+    showAndSellId
+    unitId
+    unitDisplayName
+    unitTimezone
+    unitCampaignId
+    campaignName
+    locationName
+    address
+    startAt
+    endAt
+    effectiveStatus
+    slots {
+      slotId
+      label
+      startAt
+      endAt
+      capacity
+      activeCount
+      version
+    }
+    mySignups {
+      showAndSellId
+      slotId
+      unitCampaignId
+      profileId
+      campaignId
+      status
+      actualMinutes
+      version
+    }
+  }
+}"""
+
+# ---------------------------------------------------------------------------
+# Show & Sell mutation documents
+# ---------------------------------------------------------------------------
+
+_RECEIPT = """mutation RecordInventoryReceipt($input: RecordInventoryReceiptInput!) {
+  recordInventoryReceipt(input: $input) {
+    productId
+    kernelPhysicalQty
+    sellableKernelQty
+    unassignedKernelQty
+    version
+  }
+}"""
+
+_CREATE_EVENT = """mutation CreateShowAndSell($input: CreateShowAndSellInput!) {
+  createShowAndSell(input: $input) {
+    showAndSellId
+    unitId
+    unitCampaignId
+    locationName
+    startAt
+    endAt
+    status
+    effectiveStatus
+    version
+  }
+}"""
+
+_CANCEL_EVENT = """mutation CancelShowAndSell($input: CancelShowAndSellInput!) {
+  cancelShowAndSell(input: $input) {
+    showAndSellId
+    status
+    effectiveStatus
+    version
+    cancellationReason
+  }
+}"""
+
+_ASSIGN = """mutation AssignShowAndSellInventory($input: AssignShowAndSellInventoryInput!) {
+  assignShowAndSellInventory(input: $input) {
+    event {
+      showAndSellId
+      version
+    }
+    allocations {
+      productId
+      productName
+      status
+      allocatedQty
+      soldQty
+      releasedQty
+      remainingQty
+      version
+    }
+    positions {
+      productId
+      productName
+      kernelPhysicalQty
+      sellableKernelQty
+      unassignedKernelQty
+      version
+    }
+    warnings {
+      code
+      productId
+      productName
+      sellableKernelQty
+      totalAssignedQty
+      overageQty
+      message
+    }
+  }
+}"""
+
+_UPSERT_SLOT = """mutation UpsertShowAndSellSlot($input: UpsertShowAndSellSlotInput!) {
+  upsertShowAndSellSlot(input: $input) {
+    showAndSellId
+    version
+    slots {
+      slotId
+      label
+      startAt
+      endAt
+      capacity
+      activeCount
+      version
+    }
+  }
+}"""
+
+_SIGNUP = """mutation SignupScoutForShowAndSellSlot($input: SignupScoutForShowAndSellSlotInput!) {
+  signupScoutForShowAndSellSlot(input: $input) {
+    showAndSellId
+    slotId
+    unitCampaignId
+    profileId
+    campaignId
+    status
+    actualMinutes
+    version
+  }
+}"""
+
+_CANCEL_SIGNUP = """mutation CancelShowAndSellSignup($input: CancelShowAndSellSignupInput!) {
+  cancelShowAndSellSignup(input: $input) {
+    showAndSellId
+    slotId
+    profileId
+    status
+    actualMinutes
+    version
+  }
+}"""
+
+_CONFIRM_WORK = """mutation ConfirmShowAndSellWork($input: ConfirmShowAndSellWorkInput!) {
+  confirmShowAndSellWork(input: $input) {
+    profileId
+    slotId
+    status
+    actualMinutes
+    confirmedByAccountId
+    confirmedAt
+    version
+  }
+}"""
+
+
+# ---------------------------------------------------------------------------
+# Show & Sell read/write helpers
+# ---------------------------------------------------------------------------
+
+
+def _schedule(client: LiveGraphQLClient, show_and_sell_id: str) -> dict[str, Any]:
+    """The admin schedule view (event + allocations + every signup) for one event."""
+    return expect_data(
+        client.execute(_SHOW_AND_SELL_SCHEDULE, {"showAndSellId": show_and_sell_id}), "showAndSellSchedule"
+    )
+
+
+def _event_version(client: LiveGraphQLClient, show_and_sell_id: str) -> int:
+    """The event's current version, read through the admin schedule view."""
+    return int(_schedule(client, show_and_sell_id)["event"]["version"])
+
+
+def _create_event(
+    client: LiveGraphQLClient,
+    cleaner: _ShowAndSellResourceCleaner,
+    unit_campaign_id: str,
+    start_at: str,
+    end_at: str,
+    location: str = "Community Center",
+) -> dict[str, Any]:
+    """createShowAndSell, tracked for zero-Scan cleanup; returns the created event."""
+    event = expect_data(
+        client.execute(
+            _CREATE_EVENT,
+            {
+                "input": {
+                    "unitCampaignId": unit_campaign_id,
+                    "locationName": location,
+                    "startAt": start_at,
+                    "endAt": end_at,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        ),
+        "createShowAndSell",
+    )
+    cleaner.track_show_and_sell(str(event["showAndSellId"]))
+    return event
+
+
+def _create_fresh_unit_campaign(
+    owner: LiveGraphQLClient,
+    cleaner: _ShowAndSellResourceCleaner,
+    unit_id: str,
+    catalog_id: str,
+) -> str:
+    """A fresh unit campaign on *unit_id* with its own ledger.
+
+    Stock is per unit campaign, so an allocation test that needs an exact
+    sellable balance creates its own campaign instead of inheriting whatever
+    stock an earlier test in the module left behind.
+    """
+    uc = expect_data(
+        owner.execute(
+            _CREATE_UNIT_CAMPAIGN,
+            {
+                "input": {
+                    "unitId": unit_id,
+                    "campaignName": f"Live Scheduling {_unique_suffix()}",
+                    "campaignYear": 2026,
+                    "catalogId": catalog_id,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        ),
+        "createUnitCampaign",
+    )
+    unit_campaign_id = str(uc["unitCampaignId"])
+    cleaner.track_unit_campaign(unit_campaign_id)
+    cleaner.track_join_code(str(uc["joinCode"]))
+    return unit_campaign_id
+
+
+def _receipt(
+    client: LiveGraphQLClient, unit_campaign_id: str, product_id: str, quantity: int, reason: str | None = None
+) -> dict[str, Any]:
+    """Record a stock receipt; returns the updated position."""
+    payload: dict[str, Any] = {
+        "unitCampaignId": unit_campaign_id,
+        "productId": product_id,
+        "quantity": quantity,
+        "idempotencyKey": _idem(),
+    }
+    if reason is not None:
+        payload["reason"] = reason
+    return expect_data(client.execute(_RECEIPT, {"input": payload}), "recordInventoryReceipt")
+
+
+def _upsert_slot(
+    client: LiveGraphQLClient,
+    show_and_sell_id: str,
+    start_at: str,
+    end_at: str,
+    capacity: int,
+    event_version: int,
+    slot_id: str | None = None,
+    label: str | None = None,
+    expected_slot_version: int | None = None,
+) -> dict[str, Any]:
+    """upsertShowAndSellSlot; returns the updated event with its slots."""
+    payload: dict[str, Any] = {
+        "showAndSellId": show_and_sell_id,
+        "startAt": start_at,
+        "endAt": end_at,
+        "capacity": capacity,
+        "expectedEventVersion": event_version,
+        "idempotencyKey": _idem(),
+    }
+    if slot_id is not None:
+        payload["slotId"] = slot_id
+    if label is not None:
+        payload["label"] = label
+    if expected_slot_version is not None:
+        payload["expectedSlotVersion"] = expected_slot_version
+    return expect_data(client.execute(_UPSERT_SLOT, {"input": payload}), "upsertShowAndSellSlot")
+
+
+def _slot_of(view: dict[str, Any], slot_id: str) -> dict[str, Any]:
+    """One stored slot by id from a schedule view, or an assertion failure."""
+    for slot in view["slots"]:
+        if slot["slotId"] == slot_id:
+            return slot
+    raise AssertionError(f"slot {slot_id} missing from {view['slots']!r}")
+
+
+def slot_duration(client: LiveGraphQLClient, show_and_sell_id: str, slot_id: str) -> int:
+    """The whole-minute duration of one stored slot, read through the admin surface.
+
+    Slots ride the event (``unitCampaignShowAndSells``), not the schedule
+    view; the schedule's event carries the unit campaign id to re-read it.
+    """
+    schedule = _schedule(client, show_and_sell_id)
+    unit_campaign_id = str(schedule["event"]["unitCampaignId"])
+    listed = expect_data(
+        client.execute(_UNIT_CAMPAIGN_SHOW_AND_SELLS, {"unitCampaignId": unit_campaign_id}),
+        "unitCampaignShowAndSells",
+    )
+    event = [entry for entry in listed if entry["showAndSellId"] == show_and_sell_id][0]
+    slot = _slot_of(event, slot_id)
+    start = datetime.strptime(slot["startAt"], _TIME_FORMAT).replace(tzinfo=timezone.utc)
+    end = datetime.strptime(slot["endAt"], _TIME_FORMAT).replace(tzinfo=timezone.utc)
+    return int((end - start).total_seconds() // 60)
+
+
+def _assign(
+    client: LiveGraphQLClient,
+    show_and_sell_id: str,
+    product_id: str,
+    quantity: int,
+    event_version: int,
+) -> dict[str, Any]:
+    """Assign kernel stock to an event; returns the full assignment result."""
+    return expect_data(
+        client.execute(
+            _ASSIGN,
+            {
+                "input": {
+                    "showAndSellId": show_and_sell_id,
+                    "items": [{"productId": product_id, "quantity": quantity}],
+                    "expectedVersion": event_version,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        ),
+        "assignShowAndSellInventory",
+    )
+
+
+def _signup(
+    client: LiveGraphQLClient,
+    show_and_sell_id: str,
+    slot_id: str,
+    profile_id: str,
+    campaign_id: str,
+) -> dict[str, Any]:
+    """Sign one of the caller's profiles up for a slot; returns the participant-safe signup."""
+    return expect_data(
+        client.execute(
+            _SIGNUP,
+            {
+                "input": {
+                    "showAndSellId": show_and_sell_id,
+                    "slotId": slot_id,
+                    "campaignId": campaign_id,
+                    "profileId": profile_id,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        ),
+        "signupScoutForShowAndSellSlot",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Shared assertions for the contract tests below
+# ---------------------------------------------------------------------------
+
+
+def _expect_error(result: GraphQLResult, code: str) -> None:
+    """Assert the call failed with *code* in its error vocabulary.
+
+    Mirrors ``expect_denied``'s matching rule (case-insensitive substring over
+    every code token AppSync surfaces) but pins the DOMAIN vocabulary —
+    CONFLICT / INVALID_INPUT / NOT_FOUND — rather than the auth one.
+    """
+    assert not result.is_ok, f"expected a {code} error, got success: {result.raw_body[:500]}"
+    tokens = result.error_codes
+    assert any(code.lower() in token.lower() or token.lower() in code.lower() for token in tokens), (
+        f"expected {code}, got error tokens {tokens!r} (body {result.raw_body[:300]})"
+    )
+
+
+def _all_json_keys(payload: Any) -> set[str]:
+    """Every JSON object key at any depth of *payload* (the participant scan)."""
+    keys: set[str] = set()
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            keys.add(str(key))
+            keys |= _all_json_keys(value)
+    elif isinstance(payload, list):
+        for item in payload:
+            keys |= _all_json_keys(item)
+    return keys
+
+
+def _scan_participant_body(result: GraphQLResult) -> None:
+    """Assert a successful participant response carries ZERO forbidden keys.
+
+    The scan runs over the RAW wire body — not a hand-picked selection set —
+    so a resolver that smuggles a stock quantity, buyer PII, confirmation
+    actor, or other-scout id past the projection fails here instead of
+    shipping.
+    """
+    assert result.is_ok, f"expected a successful participant response: {result.raw_body[:500]}"
+    parsed = json.loads(result.raw_body)
+    found = _all_json_keys(parsed) & _FORBIDDEN_PARTICIPANT_KEYS
+    assert not found, f"participant response leaks forbidden keys {sorted(found)}: {result.raw_body[:500]}"
+
+
+# ---------------------------------------------------------------------------
+# Shared stack
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _ShowAndSellStack:
+    """The module-scoped resources every Show & Sell test reads.
+
+    The owner administers the main unit (and its PUBLIC catalog, whose single
+    Caramel product is the stock every allocation test receipts); the
+    contributor holds a joined scout profile/campaign plus a foreign unit
+    whose unit campaign is the isolation target a global ADMIN holds no grant
+    to; the readonly user holds a SECOND joined scout (the capacity-race
+    opponent) and a READ share of the contributor's scout profile (the
+    share-escalation probe).
+    """
+
+    owner: LiveGraphQLClient
+    contributor: LiveGraphQLClient
+    readonly: LiveGraphQLClient
+    cleaner: _ShowAndSellResourceCleaner
+    unit_id: str
+    catalog_id: str
+    caramel_id: str
+    unit_campaign_id: str
+    join_code: str
+    scout_profile_id: str
+    scout_campaign_id: str
+    other_scout_profile_id: str
+    other_scout_campaign_id: str
+    foreign_unit_id: str
+    foreign_unit_campaign_id: str
+
+
+@pytest.fixture(scope="module")
+def show_and_sell_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator[_ShowAndSellStack]:
+    """Build the Show & Sell stack once and tear it down with the zero-Scan cleaner.
+
+    The owner creates the unit plus a PUBLIC catalog (one Caramel product) and
+    the main unit campaign; the contributor and the readonly user each create
+    a scout profile/campaign that joins it; the contributor shares their scout
+    profile with the readonly user as READ (the share-escalation probe); and
+    the contributor administers a foreign unit whose campaign is the isolation
+    target.
+    """
+    owner = live_clients["owner"]
+    contributor = live_clients["contributor"]
+    readonly = live_clients["readonly"]
+    cleaner = _ShowAndSellResourceCleaner()
+    suffix = _unique_suffix()
+
+    unit = expect_data(
+        owner.execute(
+            _CREATE_UNIT,
+            {
+                "input": {
+                    "unitType": "Pack",
+                    "unitNumber": _unique_unit_number(),
+                    "city": f"Springfield {_unique_suffix()}",
+                    "state": "IL",
+                    "timezone": "America/Chicago",
+                    "idempotencyKey": _idem(),
+                }
+            },
+        ),
+        "createUnit",
+    )
+    unit_id = str(unit["unitId"])
+    cleaner.track_unit(unit_id)
+
+    catalog = expect_data(
+        owner.execute(
+            _CREATE_CATALOG,
+            {
+                "input": {
+                    "catalogName": f"Live Show & Sell Catalog {suffix}",
+                    "isPublic": True,
+                    "products": [{"productName": f"Caramel Corn {suffix}", "priceCents": 1500, "sortOrder": 1}],
+                }
+            },
+        ),
+        "createCatalog",
+    )
+    catalog_id = str(catalog["catalogId"])
+    caramel_id = str(catalog["products"][0]["productId"])
+
+    uc = expect_data(
+        owner.execute(
+            _CREATE_UNIT_CAMPAIGN,
+            {
+                "input": {
+                    "unitId": unit_id,
+                    "campaignName": f"Live Fall {suffix}",
+                    "campaignYear": 2026,
+                    "catalogId": catalog_id,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        ),
+        "createUnitCampaign",
+    )
+    unit_campaign_id = str(uc["unitCampaignId"])
+    join_code = str(uc["joinCode"])
+    cleaner.track_unit_campaign(unit_campaign_id)
+    cleaner.track_join_code(join_code)
+
+    # Two scouts join the main unit campaign: the contributor's (the primary
+    # participant) and the readonly user's (the capacity-race opponent and the
+    # holder of the READ share of the primary scout profile).
+    scout_profile = expect_data(
+        contributor.execute(_CREATE_PROFILE, {"input": {"sellerName": f"Live Scout {suffix}"}}),
+        "createSellerProfile",
+    )
+    scout_profile_id = str(scout_profile["profileId"])
+    cleaner.track_scout_profile(scout_profile_id)
+    scout_campaign = expect_data(
+        contributor.execute(
+            _CREATE_CAMPAIGN,
+            {
+                "input": {
+                    "profileId": scout_profile_id,
+                    "campaignName": f"Live Scout Campaign {suffix}",
+                    "campaignYear": 2026,
+                    "catalogId": catalog_id,
+                }
+            },
+        ),
+        "createCampaign",
+    )
+    scout_campaign_id = str(scout_campaign["campaignId"])
+    cleaner.track_scout_campaign(scout_campaign_id)
+    join = expect_data(
+        contributor.execute(
+            _JOIN_UNIT_CAMPAIGN,
+            {
+                "input": {
+                    "joinCode": join_code,
+                    "profileId": scout_profile_id,
+                    "campaignId": scout_campaign_id,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        ),
+        "joinUnitCampaign",
+    )
+    assert join["status"] == "ACTIVE", f"scout campaign did not join the unit campaign: {join!r}"
+
+    other_profile = expect_data(
+        readonly.execute(_CREATE_PROFILE, {"input": {"sellerName": f"Live Scout Two {suffix}"}}),
+        "createSellerProfile",
+    )
+    other_scout_profile_id = str(other_profile["profileId"])
+    cleaner.track_scout_profile(other_scout_profile_id)
+    other_campaign = expect_data(
+        readonly.execute(
+            _CREATE_CAMPAIGN,
+            {
+                "input": {
+                    "profileId": other_scout_profile_id,
+                    "campaignName": f"Live Scout Two Campaign {suffix}",
+                    "campaignYear": 2026,
+                    "catalogId": catalog_id,
+                }
+            },
+        ),
+        "createCampaign",
+    )
+    other_scout_campaign_id = str(other_campaign["campaignId"])
+    cleaner.track_scout_campaign(other_scout_campaign_id)
+    other_join = expect_data(
+        readonly.execute(
+            _JOIN_UNIT_CAMPAIGN,
+            {
+                "input": {
+                    "joinCode": join_code,
+                    "profileId": other_scout_profile_id,
+                    "campaignId": other_scout_campaign_id,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        ),
+        "joinUnitCampaign",
+    )
+    assert other_join["status"] == "ACTIVE", f"second scout did not join: {other_join!r}"
+
+    # A READ share of the primary scout profile: the share-escalation probe's
+    # target. A READ share grants view access only — it must not confer signup
+    # rights or any unit-admin right.
+    expect_data(
+        contributor.execute(
+            _SHARE_PROFILE,
+            {
+                "input": {
+                    "profileId": scout_profile_id,
+                    "targetAccountEmail": str(readonly.email),
+                    "permissions": ["READ"],
+                }
+            },
+        ),
+        "shareProfileDirect",
+    )
+
+    # A foreign unit the contributor administers: the owner (a global
+    # application ADMIN) holds no grant to it, which is the isolation target.
+    foreign_unit = expect_data(
+        contributor.execute(
+            _CREATE_UNIT,
+            {
+                "input": {
+                    "unitType": "Pack",
+                    "unitNumber": _unique_unit_number(),
+                    "city": f"Shelbyville {_unique_suffix()}",
+                    "state": "IL",
+                    "timezone": "America/Chicago",
+                    "idempotencyKey": _idem(),
+                }
+            },
+        ),
+        "createUnit",
+    )
+    foreign_unit_id = str(foreign_unit["unitId"])
+    cleaner.track_unit(foreign_unit_id)
+    foreign_uc = expect_data(
+        contributor.execute(
+            _CREATE_UNIT_CAMPAIGN,
+            {
+                "input": {
+                    "unitId": foreign_unit_id,
+                    "campaignName": f"Live Foreign {suffix}",
+                    "campaignYear": 2026,
+                    "catalogId": catalog_id,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        ),
+        "createUnitCampaign",
+    )
+    foreign_unit_campaign_id = str(foreign_uc["unitCampaignId"])
+    cleaner.track_unit_campaign(foreign_unit_campaign_id)
+
+    yield _ShowAndSellStack(
+        owner=owner,
+        contributor=contributor,
+        readonly=readonly,
+        cleaner=cleaner,
+        unit_id=unit_id,
+        catalog_id=catalog_id,
+        caramel_id=caramel_id,
+        unit_campaign_id=unit_campaign_id,
+        join_code=join_code,
+        scout_profile_id=scout_profile_id,
+        scout_campaign_id=scout_campaign_id,
+        other_scout_profile_id=other_scout_profile_id,
+        other_scout_campaign_id=other_scout_campaign_id,
+        foreign_unit_id=foreign_unit_id,
+        foreign_unit_campaign_id=foreign_unit_campaign_id,
+    )
+
+    # Teardown: purge unit/ledger/join/membership/event/signup rows and
+    # unit-linked orders FIRST (deleteSellerProfile refuses active memberships
+    # and unit-linked orders), then revoke the READ share, delete both scout
+    # profiles, and soft-delete the catalog. Failures warn, or hard-fail under
+    # LIVE_API_FAIL_ON_CLEANUP_ERROR=1.
+    failures: list[str] = []
+    failures.extend(cleaner.cleanup())
+    share_result = contributor.execute(
+        _REVOKE_SHARE, {"input": {"profileId": scout_profile_id, "targetAccountId": readonly.account_id}}
+    )
+    if not share_result.is_ok:
+        failures.append(f"revokeShare {scout_profile_id}: {share_result.errors!r}")
+    for client, profile_id in ((contributor, scout_profile_id), (readonly, other_scout_profile_id)):
+        profile_result = client.execute(_DELETE_PROFILE, {"profileId": profile_id})
+        if not profile_result.is_ok:
+            failures.append(f"deleteSellerProfile {profile_id}: {profile_result.errors!r}")
+    catalog_result = owner.execute(_DELETE_CATALOG, {"catalogId": catalog_id})
+    if not catalog_result.is_ok:
+        failures.append(f"deleteCatalog {catalog_id}: {catalog_result.errors!r}")
+    if failures:
+        detail = "; ".join(failures)
+        if os.getenv("LIVE_API_FAIL_ON_CLEANUP_ERROR") == "1":
+            pytest.fail(f"show & sell resource cleanup failed: {detail}")
+        warnings.warn(f"show & sell resource cleanup failed: {detail}", stacklevel=1)
+
+
+# ============================================================================
+# SEC-UNIT-TENANT-ISOLATION: the admin surface is grant-bound
+# ============================================================================
+
+
+def _admin_probe(
+    client: LiveGraphQLClient,
+    unit_campaign_id: str,
+    show_and_sell_id: str,
+    event_version: int,
+) -> None:
+    """Every Show & Sell admin op against one caller's reach; each must be denied.
+
+    The six admin operations re-read the caller's UnitAccessGrant, so a caller
+    without a grant on *unit_campaign_id* is refused on the queries AND the
+    mutations — the denial vocabulary is NOT_FOUND/FORBIDDEN, never a data
+    leak and never a silent success.
+    """
+    read = client.execute(_UNIT_CAMPAIGN_SHOW_AND_SELLS, {"unitCampaignId": unit_campaign_id})
+    expect_denied(read, ["NOT_FOUND", "FORBIDDEN"])
+    schedule = client.execute(_SHOW_AND_SELL_SCHEDULE, {"showAndSellId": show_and_sell_id})
+    expect_denied(schedule, ["NOT_FOUND", "FORBIDDEN"])
+    create = client.execute(
+        _CREATE_EVENT,
+        {
+            "input": {
+                "unitCampaignId": unit_campaign_id,
+                "locationName": "Probe Center",
+                "startAt": _at_offset(120),
+                "endAt": _at_offset(240),
+                "idempotencyKey": _idem(),
+            }
+        },
+    )
+    expect_denied(create, ["NOT_FOUND", "FORBIDDEN"])
+    cancel = client.execute(
+        _CANCEL_EVENT,
+        {
+            "input": {
+                "showAndSellId": show_and_sell_id,
+                "expectedVersion": event_version,
+                "reason": "Probe cancellation",
+                "idempotencyKey": _idem(),
+            }
+        },
+    )
+    expect_denied(cancel, ["NOT_FOUND", "FORBIDDEN"])
+    assign = client.execute(
+        _ASSIGN,
+        {
+            "input": {
+                "showAndSellId": show_and_sell_id,
+                "items": [{"productId": "PRODUCT#probe", "quantity": 1}],
+                "expectedVersion": event_version,
+                "idempotencyKey": _idem(),
+            }
+        },
+    )
+    expect_denied(assign, ["NOT_FOUND", "FORBIDDEN"])
+    confirm = client.execute(
+        _CONFIRM_WORK,
+        {
+            "input": {
+                "showAndSellId": show_and_sell_id,
+                "work": [{"slotId": "slot#probe", "profileId": "PROFILE#probe", "actualMinutes": 0}],
+                "expectedVersion": event_version,
+                "idempotencyKey": _idem(),
+            }
+        },
+    )
+    expect_denied(confirm, ["NOT_FOUND", "FORBIDDEN"])
+
+
+@pytest.mark.live_api
+@security_contract("SEC-UNIT-TENANT-ISOLATION")
+class TestShowAndSellTenantIsolation:
+    """The Show & Sell admin surface re-reads the caller's Unit access.
+
+    A cross-Unit user, a caller holding no Unit at all (and only a READ share
+    of a joined scout profile), and a global application ADMIN with no Unit
+    grant are all refused on every admin query and mutation — without
+    disclosing existence — and a refused write never advances the event's
+    ``version``.
+    """
+
+    @pytest.mark.live_api
+    @security_contract("SEC-UNIT-TENANT-ISOLATION")
+    def test_cross_unit_user_and_share_holder_are_denied(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        # One event on the main unit campaign, owned by the grant-holder.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(240))
+        event_id = str(event["showAndSellId"])
+        version_before = int(event["version"])
+        events_before = expect_data(
+            stack.owner.execute(_UNIT_CAMPAIGN_SHOW_AND_SELLS, {"unitCampaignId": stack.unit_campaign_id}),
+            "unitCampaignShowAndSells",
+        )
+
+        # The cross-Unit user: the contributor administers only the FOREIGN
+        # unit (and holds a scout membership on the main one — a scout
+        # participant, not a unit admin). Every admin op on the main campaign
+        # and event is refused without an existence leak.
+        _admin_probe(stack.contributor, stack.unit_campaign_id, event_id, version_before)
+
+        # The READ-share holder: the readonly user holds no Unit at all and
+        # only a READ share of the joined scout profile — a share confers no
+        # unit-admin right, so every admin op is refused the same way.
+        _admin_probe(stack.readonly, stack.unit_campaign_id, event_id, version_before)
+
+        # The refused writes left the event untouched: the authorized read
+        # still sees the same event at the same version, and no probe event
+        # was created.
+        view = _schedule(stack.owner, event_id)
+        assert int(view["event"]["version"]) == version_before, "a denied write advanced the event version"
+        assert view["event"]["status"] == event["status"], "a denied write changed the event status"
+        events_after = expect_data(
+            stack.owner.execute(_UNIT_CAMPAIGN_SHOW_AND_SELLS, {"unitCampaignId": stack.unit_campaign_id}),
+            "unitCampaignShowAndSells",
+        )
+        assert len(events_after) == len(events_before), "a denied createShowAndSell created an event"
+
+    @pytest.mark.live_api
+    @security_contract("SEC-UNIT-TENANT-ISOLATION")
+    def test_global_admin_has_no_implicit_access(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        # An event on the FOREIGN unit campaign, created by the contributor
+        # (its grant-holder). The owner is a global application ADMIN but holds
+        # no grant to the foreign unit: global ADMIN confers no implicit unit
+        # access, so every admin op there is refused — reads AND writes.
+        foreign_event = _create_event(
+            stack.contributor, stack.cleaner, stack.foreign_unit_campaign_id, _at_offset(120), _at_offset(240)
+        )
+        foreign_event_id = str(foreign_event["showAndSellId"])
+        version_before = int(foreign_event["version"])
+        _admin_probe(stack.owner, stack.foreign_unit_campaign_id, foreign_event_id, version_before)
+        # The refused writes left the foreign event untouched.
+        view = _schedule(stack.contributor, foreign_event_id)
+        assert int(view["event"]["version"]) == version_before, "a denied write advanced the foreign event version"
+
+
+# ============================================================================
+# SEC-PARTICIPANT-PROJECTION: the scout-facing surface is projection-safe
+# ============================================================================
+
+
+@pytest.mark.live_api
+@security_contract("SEC-PARTICIPANT-PROJECTION")
+class TestParticipantProjection:
+    """The participant surface returns whitelisted shapes and nothing else.
+
+    A recursive raw-JSON scan of every participant response proves ZERO
+    forbidden keys — stock quantities, buyer identity, confirmation actors,
+    other-scout data, finalization ids — appear at any depth; an unjoined
+    scout is refused; a READ-only share cannot sign up; and a participant
+    cannot cancel another scout's signup or cancel once the event has started.
+    """
+
+    @pytest.mark.live_api
+    @security_contract("SEC-PARTICIPANT-PROJECTION")
+    def test_participant_responses_carry_no_forbidden_keys(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        # A scheduled event with one slot: signups and cancellations are open
+        # while the event is SCHEDULED, so the full participant flow runs here.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(240))
+        event_id = str(event["showAndSellId"])
+        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(130), _at_offset(190), 2, int(event["version"]))
+        slot_id = str(slot_event["slots"][0]["slotId"])
+
+        # The signup response: participant-safe by construction.
+        signup_result = stack.contributor.execute(
+            _SIGNUP,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "slotId": slot_id,
+                    "campaignId": stack.scout_campaign_id,
+                    "profileId": stack.scout_profile_id,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _scan_participant_body(signup_result)
+
+        # The opportunities query, with and without the past window: the
+        # caller's own signup rides along in mySignups, still projection-safe.
+        opportunities = stack.contributor.execute(
+            _SCOUT_OPPORTUNITIES, {"campaignId": stack.scout_campaign_id, "includePast": False}
+        )
+        _scan_participant_body(opportunities)
+        opportunities_past = stack.contributor.execute(
+            _SCOUT_OPPORTUNITIES, {"campaignId": stack.scout_campaign_id, "includePast": True}
+        )
+        _scan_participant_body(opportunities_past)
+        # Sanity: the projection actually carries the event and the caller's
+        # own signup (the scan is not passing on an empty response).
+        listed = expect_data(opportunities, "scoutCampaignOpportunities")
+        own = [opp for opp in listed if opp["showAndSellId"] == event_id]
+        assert own, f"the scheduled event is missing from the opportunities: {listed!r}"
+        assert own[0]["mySignups"], "the scout's own signup is missing from mySignups"
+
+        # The cancel-signup response: still participant-safe, and the cancel
+        # stands (pre-start cancellations are allowed).
+        cancel_result = stack.contributor.execute(
+            _CANCEL_SIGNUP,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "slotId": slot_id,
+                    "profileId": stack.scout_profile_id,
+                    "expectedVersion": int(signup_result.data["signupScoutForShowAndSellSlot"]["version"]),
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _scan_participant_body(cancel_result)
+        assert cancel_result.data["cancelShowAndSellSignup"]["status"] == "CANCELLED"
+
+    @pytest.mark.live_api
+    @security_contract("SEC-PARTICIPANT-PROJECTION")
+    def test_unjoined_scout_is_denied(self, show_and_sell_stack: _ShowAndSellStack, resource_tracker: Any) -> None:
+        stack = show_and_sell_stack
+        # A scout that never joined any unit campaign: its opportunities query
+        # and its signup are both refused — no existence leak, no signup.
+        profile = expect_data(
+            stack.owner.execute(_CREATE_PROFILE, {"input": {"sellerName": f"Unjoined Scout {_unique_suffix()}"}}),
+            "createSellerProfile",
+        )
+        unjoined_profile_id = str(profile["profileId"])
+        resource_tracker.track_profile(stack.owner, unjoined_profile_id)
+        campaign = expect_data(
+            stack.owner.execute(
+                _CREATE_CAMPAIGN,
+                {
+                    "input": {
+                        "profileId": unjoined_profile_id,
+                        "campaignName": f"Unjoined Campaign {_unique_suffix()}",
+                        "campaignYear": 2026,
+                        "catalogId": stack.catalog_id,
+                    }
+                },
+            ),
+            "createCampaign",
+        )
+        unjoined_campaign_id = str(campaign["campaignId"])
+
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(240))
+        event_id = str(event["showAndSellId"])
+        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(130), _at_offset(190), 2, int(event["version"]))
+        slot_id = str(slot_event["slots"][0]["slotId"])
+
+        opportunities = stack.owner.execute(_SCOUT_OPPORTUNITIES, {"campaignId": unjoined_campaign_id})
+        expect_denied(opportunities, ["NOT_FOUND", "FORBIDDEN"])
+        signup = stack.owner.execute(
+            _SIGNUP,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "slotId": slot_id,
+                    "campaignId": unjoined_campaign_id,
+                    "profileId": unjoined_profile_id,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        expect_denied(signup, ["NOT_FOUND", "FORBIDDEN"])
+
+    @pytest.mark.live_api
+    @security_contract("SEC-PARTICIPANT-PROJECTION")
+    def test_read_share_cannot_signup(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        # The readonly user holds a READ share of the contributor's joined
+        # scout profile. A READ share grants view access only: signing up
+        # through the shared profile is FORBIDDEN even though the profile is
+        # a real member of the event's unit campaign.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(240))
+        event_id = str(event["showAndSellId"])
+        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(130), _at_offset(190), 2, int(event["version"]))
+        slot_id = str(slot_event["slots"][0]["slotId"])
+        result = stack.readonly.execute(
+            _SIGNUP,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "slotId": slot_id,
+                    "campaignId": stack.scout_campaign_id,
+                    "profileId": stack.scout_profile_id,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        expect_denied(result, ["FORBIDDEN"])
+
+    @pytest.mark.live_api
+    @security_contract("SEC-PARTICIPANT-PROJECTION")
+    def test_participant_cannot_cancel_another_scout_signup(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        # Scout one signs up; scout two tries to cancel that signup. The
+        # signup is not scout two's to cancel: the cancellation is refused and
+        # scout one's signup still stands.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(240))
+        event_id = str(event["showAndSellId"])
+        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(130), _at_offset(190), 2, int(event["version"]))
+        slot_id = str(slot_event["slots"][0]["slotId"])
+        signup = _signup(stack.contributor, event_id, slot_id, stack.scout_profile_id, stack.scout_campaign_id)
+        attempt = stack.readonly.execute(
+            _CANCEL_SIGNUP,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "slotId": slot_id,
+                    "profileId": stack.scout_profile_id,
+                    "expectedVersion": int(signup["version"]),
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        expect_denied(attempt, ["FORBIDDEN", "NOT_FOUND"])
+        # Scout one's signup is untouched.
+        view = _schedule(stack.owner, event_id)
+        standing = [entry for entry in view["signups"] if entry["profileId"] == stack.scout_profile_id]
+        assert standing and all(entry["status"] == "ACTIVE" for entry in standing), (
+            f"the refused cancel changed scout one's signup: {view['signups']!r}"
+        )
+
+    @pytest.mark.live_api
+    @security_contract("SEC-PARTICIPANT-PROJECTION")
+    def test_signup_cancel_after_event_start_is_denied(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        # An ACTIVE event (its window has started) still accepts signups for a
+        # slot inside its window — but once the event has started, a
+        # participant's signup cancellation is refused: the signup stands.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(-60), _at_offset(180))
+        event_id = str(event["showAndSellId"])
+        assert event["effectiveStatus"] == "ACTIVE", f"the event is not active: {event!r}"
+        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(10), _at_offset(50), 2, int(event["version"]))
+        slot_id = str(slot_event["slots"][0]["slotId"])
+        signup = _signup(stack.contributor, event_id, slot_id, stack.scout_profile_id, stack.scout_campaign_id)
+        attempt = stack.contributor.execute(
+            _CANCEL_SIGNUP,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "slotId": slot_id,
+                    "profileId": stack.scout_profile_id,
+                    "expectedVersion": int(signup["version"]),
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        expect_denied(attempt, ["FORBIDDEN", "NOT_FOUND", "CONFLICT"])
+        view = _schedule(stack.owner, event_id)
+        standing = [entry for entry in view["signups"] if entry["profileId"] == stack.scout_profile_id]
+        assert standing and all(entry["status"] == "ACTIVE" for entry in standing), (
+            f"the refused cancel changed the signup: {view['signups']!r}"
+        )
+
+
+# ============================================================================
+# SEC-INVENTORY-CUSTODY-OCC: allocation windows and slot bounds
+# ============================================================================
+
+
+def _open_allocated_qty(view: dict[str, Any], product_id: str) -> int:
+    """The total OPEN allocated quantity for one product in a schedule view."""
+    return sum(
+        int(alloc["allocatedQty"])
+        for alloc in view["allocations"]
+        if alloc["productId"] == product_id and alloc["status"] == "OPEN"
+    )
+
+
+@pytest.mark.live_api
+@security_contract("SEC-INVENTORY-CUSTODY-OCC")
+class TestAllocationWindows:
+    """Allocations move ledger stock through bounded half-open windows.
+
+    Four boxes of Caramel stock: a morning event takes 3, an adjacent
+    afternoon event takes 3 more and lands with a SEQUENTIAL_OVER_ASSIGNMENT
+    warning (sequential windows never overlap, so the stock is expected to
+    come back between them), and an event overlapping both is refused with a
+    CONFLICT and zero partial writes — concurrent assignments past the
+    sellable stock can never land. A real-thread race of two overlapping
+    events yields exactly one winner and one CONFLICT loser.
+    """
+
+    @pytest.mark.live_api
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_four_box_sequential_vs_concurrent_allocation(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        # A fresh unit campaign so the sellable balance is exactly the four
+        # boxes this test receipts (stock is per unit campaign).
+        campaign_id = _create_fresh_unit_campaign(stack.owner, stack.cleaner, stack.unit_id, stack.catalog_id)
+        _receipt(stack.owner, campaign_id, stack.caramel_id, 4, "Four-box stock")
+
+        # Morning [T+2h, T+4h): 3 units land clean — peak 3 <= 4 sellable.
+        morning = _create_event(stack.owner, stack.cleaner, campaign_id, _at_offset(120), _at_offset(240))
+        morning_id = str(morning["showAndSellId"])
+        morning_result = _assign(stack.owner, morning_id, stack.caramel_id, 3, int(morning["version"]))
+        assert morning_result["warnings"] == [], f"the morning assignment warned: {morning_result['warnings']!r}"
+        assert _open_allocated_qty(_schedule(stack.owner, morning_id), stack.caramel_id) == 3
+
+        # Afternoon [T+4h, T+6h): adjacent to morning (half-open windows never
+        # overlap), so 3 more units land — 6 total past 4 sellable is a
+        # SEQUENTIAL_OVER_ASSIGNMENT warning, never a refusal.
+        afternoon = _create_event(stack.owner, stack.cleaner, campaign_id, _at_offset(240), _at_offset(360))
+        afternoon_id = str(afternoon["showAndSellId"])
+        afternoon_result = _assign(stack.owner, afternoon_id, stack.caramel_id, 3, int(afternoon["version"]))
+        codes = [warning["code"] for warning in afternoon_result["warnings"]]
+        assert "SEQUENTIAL_OVER_ASSIGNMENT" in codes, f"the over-assignment did not warn: {codes!r}"
+
+        # Overlap [T+3h, T+5h): overlaps BOTH morning and afternoon, so the
+        # peak concurrent assignment (6) exceeds the 4 sellable boxes — a
+        # CONFLICT, and zero partial writes.
+        overlap = _create_event(stack.owner, stack.cleaner, campaign_id, _at_offset(180), _at_offset(300))
+        overlap_id = str(overlap["showAndSellId"])
+        overlap_result = stack.owner.execute(
+            _ASSIGN,
+            {
+                "input": {
+                    "showAndSellId": overlap_id,
+                    "items": [{"productId": stack.caramel_id, "quantity": 3}],
+                    "expectedVersion": int(overlap["version"]),
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(overlap_result, "CONFLICT")
+        # Zero partial writes: the overlap event holds no allocation, and the
+        # two landed allocations are untouched.
+        assert _schedule(stack.owner, overlap_id)["allocations"] == [], (
+            "the refused assignment wrote a partial allocation"
+        )
+        assert _open_allocated_qty(_schedule(stack.owner, morning_id), stack.caramel_id) == 3
+        assert _open_allocated_qty(_schedule(stack.owner, afternoon_id), stack.caramel_id) == 3
+
+    @pytest.mark.live_api
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_concurrent_overlapping_allocation_race_has_one_winner(
+        self, show_and_sell_stack: _ShowAndSellStack
+    ) -> None:
+        stack = show_and_sell_stack
+        # Fresh campaign, four boxes of stock.
+        campaign_id = _create_fresh_unit_campaign(stack.owner, stack.cleaner, stack.unit_id, stack.catalog_id)
+        _receipt(stack.owner, campaign_id, stack.caramel_id, 4, "Race stock")
+        # Two OVERLAPPING events, each trying to take 3 of the 4 boxes. The
+        # first to land sees peak 3 <= 4 and wins; the loser's candidate peak
+        # is 6 > 4 — a CONFLICT, never an over-allocation. The barrier widens
+        # the race window to its worst case; each thread carries its OWN
+        # event's version (the race is on the shared product stock, not one
+        # event row) and its own idempotency key.
+        first = _create_event(stack.owner, stack.cleaner, campaign_id, _at_offset(120), _at_offset(240))
+        second = _create_event(stack.owner, stack.cleaner, campaign_id, _at_offset(180), _at_offset(300))
+        first_id, second_id = str(first["showAndSellId"]), str(second["showAndSellId"])
+        barrier = threading.Barrier(2)
+
+        def _contend(show_and_sell_id: str, event_version: int) -> GraphQLResult:
+            barrier.wait()
+            return stack.owner.execute(
+                _ASSIGN,
+                {
+                    "input": {
+                        "showAndSellId": show_and_sell_id,
+                        "items": [{"productId": stack.caramel_id, "quantity": 3}],
+                        "expectedVersion": event_version,
+                        "idempotencyKey": _idem(),
+                    }
+                },
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [
+                future.result()
+                for future in [
+                    pool.submit(_contend, first_id, int(first["version"])),
+                    pool.submit(_contend, second_id, int(second["version"])),
+                ]
+            ]
+        winners = [result for result in results if result.is_ok]
+        losers = [result for result in results if not result.is_ok]
+        assert len(winners) == 1, f"expected exactly one winner, got {len(winners)}: {results!r}"
+        assert len(losers) == 1, f"expected exactly one loser, got {len(losers)}"
+        tokens = losers[0].error_codes
+        assert any("conflict" in token.lower() for token in tokens), f"loser tokens {tokens!r}"
+        # No over-allocation: exactly the winner's 3 units are open; the
+        # loser's event holds nothing.
+        winner_id = winners[0].data["assignShowAndSellInventory"]["event"]["showAndSellId"]
+        loser_id = first_id if winner_id == second_id else second_id
+        assert _open_allocated_qty(_schedule(stack.owner, winner_id), stack.caramel_id) == 3
+        assert _schedule(stack.owner, loser_id)["allocations"] == [], (
+            "the loser's refused assignment wrote a partial allocation"
+        )
+
+    @pytest.mark.live_api
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_cross_slot_overlap_is_blocked_and_adjacent_slots_succeed(
+        self, show_and_sell_stack: _ShowAndSellStack
+    ) -> None:
+        stack = show_and_sell_stack
+        # A wide scheduled event carries one slot; a second slot overlapping
+        # it is refused (a scout could be double-booked across the overlap),
+        # while an adjacent slot — half-open, so it starts exactly when the
+        # first ends — succeeds.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(360))
+        event_id = str(event["showAndSellId"])
+        first = _upsert_slot(
+            stack.owner, event_id, _at_offset(130), _at_offset(190), 2, int(event["version"]), label="Morning"
+        )
+        first_slot_id = str(first["slots"][0]["slotId"])
+        # Overlapping slot [T+160m, T+220m) crosses Morning [T+130m, T+190m).
+        overlap_result = stack.owner.execute(
+            _UPSERT_SLOT,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "startAt": _at_offset(160),
+                    "endAt": _at_offset(220),
+                    "capacity": 2,
+                    "expectedEventVersion": _event_version(stack.owner, event_id),
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(overlap_result, "CONFLICT")
+        # Adjacent slot [T+190m, T+250m): starts exactly when Morning ends —
+        # half-open windows never overlap — so it lands.
+        adjacent = _upsert_slot(
+            stack.owner,
+            event_id,
+            _at_offset(190),
+            _at_offset(250),
+            2,
+            _event_version(stack.owner, event_id),
+            label="Afternoon",
+        )
+        slot_ids = {str(slot["slotId"]) for slot in adjacent["slots"]}
+        assert first_slot_id in slot_ids, f"the morning slot vanished: {adjacent['slots']!r}"
+        assert len(slot_ids) == 2, f"the overlapping slot leaked into the event: {adjacent['slots']!r}"
+
+
+# ============================================================================
+# SEC-INVENTORY-CUSTODY-OCC: signup capacity races
+# ============================================================================
+
+
+@pytest.mark.live_api
+@security_contract("SEC-INVENTORY-CUSTODY-OCC")
+class TestSignupCapacity:
+    """A slot's capacity is enforced under a real concurrency race.
+
+    Two scouts race for the last spot of a capacity-1 slot: exactly one
+    signup lands ACTIVE and the other is refused with a CONFLICT — the slot's
+    ``activeCount`` never exceeds its capacity.
+    """
+
+    @pytest.mark.live_api
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_concurrent_signup_race_for_last_spot_has_one_winner(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        # A scheduled event with a single capacity-1 slot; both scouts of the
+        # stack are joined members, so both signups are well-formed and the
+        # only arbiter is the slot's capacity. The barrier widens the race to
+        # its worst case; each racer carries its own idempotency key.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(240))
+        event_id = str(event["showAndSellId"])
+        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(130), _at_offset(190), 1, int(event["version"]))
+        slot_id = str(slot_event["slots"][0]["slotId"])
+        barrier = threading.Barrier(2)
+
+        def _contend(client: LiveGraphQLClient, profile_id: str, campaign_id: str) -> GraphQLResult:
+            barrier.wait()
+            return client.execute(
+                _SIGNUP,
+                {
+                    "input": {
+                        "showAndSellId": event_id,
+                        "slotId": slot_id,
+                        "campaignId": campaign_id,
+                        "profileId": profile_id,
+                        "idempotencyKey": _idem(),
+                    }
+                },
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [
+                future.result()
+                for future in [
+                    pool.submit(_contend, stack.contributor, stack.scout_profile_id, stack.scout_campaign_id),
+                    pool.submit(_contend, stack.readonly, stack.other_scout_profile_id, stack.other_scout_campaign_id),
+                ]
+            ]
+        winners = [result for result in results if result.is_ok]
+        losers = [result for result in results if not result.is_ok]
+        assert len(winners) == 1, f"expected exactly one winner, got {len(winners)}: {results!r}"
+        assert len(losers) == 1, f"expected exactly one loser, got {len(losers)}"
+        tokens = losers[0].error_codes
+        assert any("conflict" in token.lower() for token in tokens), f"loser tokens {tokens!r}"
+        # The slot holds exactly the winner: activeCount == 1, never 2.
+        events = expect_data(
+            stack.owner.execute(_UNIT_CAMPAIGN_SHOW_AND_SELLS, {"unitCampaignId": stack.unit_campaign_id}),
+            "unitCampaignShowAndSells",
+        )
+        listed = [entry for entry in events if entry["showAndSellId"] == event_id][0]
+        slot = [entry for entry in listed["slots"] if entry["slotId"] == slot_id][0]
+        assert int(slot["activeCount"]) == 1, f"the slot over-committed: {slot!r}"
+
+
+# ============================================================================
+# SEC-INVENTORY-CUSTODY-OCC: event lifecycle and work confirmation
+# ============================================================================
+
+
+@pytest.mark.live_api
+@security_contract("SEC-INVENTORY-CUSTODY-OCC")
+class TestEventLifecycle:
+    """Cancellation and work confirmation are bounded by the event's state.
+
+    A pre-start cancellation releases the event's allocations and signups; an
+    already-started event refuses cancellation with a CONFLICT; and work
+    confirmation is bounded to ``0..slot duration`` and refused while the
+    event is still SCHEDULED.
+    """
+
+    @pytest.mark.live_api
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_pre_start_cancellation_releases_allocations_and_signups(
+        self, show_and_sell_stack: _ShowAndSellStack
+    ) -> None:
+        stack = show_and_sell_stack
+        # Stock and signups on the main campaign: nothing else in this module
+        # allocates on it, so the balance is exactly what this test receipts.
+        _receipt(stack.owner, stack.unit_campaign_id, stack.caramel_id, 2, "Cancellation stock")
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(240))
+        event_id = str(event["showAndSellId"])
+        assert event["effectiveStatus"] == "SCHEDULED", f"the event is not scheduled: {event!r}"
+        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(130), _at_offset(190), 2, int(event["version"]))
+        slot_id = str(slot_event["slots"][0]["slotId"])
+        _assign(stack.owner, event_id, stack.caramel_id, 2, _event_version(stack.owner, event_id))
+        _signup(stack.contributor, event_id, slot_id, stack.scout_profile_id, stack.scout_campaign_id)
+        _signup(stack.readonly, event_id, slot_id, stack.other_scout_profile_id, stack.other_scout_campaign_id)
+        # The owner cancels the scheduled, pre-start event.
+        cancel = stack.owner.execute(
+            _CANCEL_EVENT,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "expectedVersion": _event_version(stack.owner, event_id),
+                    "reason": "Weather forecast",
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        assert cancel.is_ok, f"the scheduled cancellation failed: {cancel.raw_body[:500]}"
+        assert cancel.data["cancelShowAndSell"]["status"] == "CANCELLED"
+        assert cancel.data["cancelShowAndSell"]["cancellationReason"] == "Weather forecast"
+        # The cancellation released the allocation and both signups.
+        view = _schedule(stack.owner, event_id)
+        assert all(alloc["status"] != "OPEN" for alloc in view["allocations"]), (
+            f"the cancelled event still holds an open allocation: {view['allocations']!r}"
+        )
+        assert view["signups"], "the cancelled event's signups vanished from the schedule"
+        assert all(entry["status"] == "CANCELLED" for entry in view["signups"]), (
+            f"a signup survived the cancellation: {view['signups']!r}"
+        )
+
+    @pytest.mark.live_api
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_started_event_cancellation_is_rejected(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        # An ACTIVE event (window started) cannot be cancelled: the request is
+        # well-formed, the event simply cannot absorb it — a CONFLICT, and the
+        # event stays alive.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(-60), _at_offset(180))
+        event_id = str(event["showAndSellId"])
+        assert event["effectiveStatus"] == "ACTIVE", f"the event is not active: {event!r}"
+        cancel = stack.owner.execute(
+            _CANCEL_EVENT,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "expectedVersion": int(event["version"]),
+                    "reason": "Too late",
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(cancel, "CONFLICT")
+        view = _schedule(stack.owner, event_id)
+        assert view["event"]["effectiveStatus"] == "ACTIVE", "the refused cancellation changed the event state"
+
+    @pytest.mark.live_api
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_work_confirmation_bounds_and_scheduled_refusal(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        # An ACTIVE event with a 60-minute slot and one signed-up scout.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(-60), _at_offset(180))
+        event_id = str(event["showAndSellId"])
+        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(10), _at_offset(70), 2, int(event["version"]))
+        slot_id = str(slot_event["slots"][0]["slotId"])
+        assert slot_duration(stack.owner, event_id, slot_id) == 60
+        _signup(stack.contributor, event_id, slot_id, stack.scout_profile_id, stack.scout_campaign_id)
+
+        # Bounds: a minute past the slot's duration is INVALID_INPUT, and so
+        # is a negative entry; 0 and the full duration are inside the bound.
+        over = stack.owner.execute(
+            _CONFIRM_WORK,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "work": [{"slotId": slot_id, "profileId": stack.scout_profile_id, "actualMinutes": 61}],
+                    "expectedVersion": _event_version(stack.owner, event_id),
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(over, "INVALID_INPUT")
+        negative = stack.owner.execute(
+            _CONFIRM_WORK,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "work": [{"slotId": slot_id, "profileId": stack.scout_profile_id, "actualMinutes": -1}],
+                    "expectedVersion": _event_version(stack.owner, event_id),
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(negative, "INVALID_INPUT")
+        # Inside the bounds: zero minutes and the full 60 both land, and the
+        # admin view records the confirming unit admin (the participant view
+        # never carries that actor — see the projection tests).
+        zero = stack.owner.execute(
+            _CONFIRM_WORK,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "work": [{"slotId": slot_id, "profileId": stack.scout_profile_id, "actualMinutes": 0}],
+                    "expectedVersion": _event_version(stack.owner, event_id),
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        assert zero.is_ok, f"the zero-minute confirmation failed: {zero.raw_body[:500]}"
+        full = stack.owner.execute(
+            _CONFIRM_WORK,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "work": [{"slotId": slot_id, "profileId": stack.scout_profile_id, "actualMinutes": 60}],
+                    "expectedVersion": _event_version(stack.owner, event_id),
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        assert full.is_ok, f"the full-duration confirmation failed: {full.raw_body[:500]}"
+        for entry in full.data["confirmShowAndSellWork"]:
+            assert entry["confirmedByAccountId"] in {stack.owner.account_id, stack.owner.sub}, (
+                f"the confirmation is not attributed to the unit admin: {entry!r}"
+            )
+            assert entry["confirmedAt"], "the confirmation carries no instant"
+
+        # A SCHEDULED event refuses work confirmation outright: work is only
+        # confirmable once the event's window has opened (ACTIVE/ENDED).
+        scheduled = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(240))
+        scheduled_id = str(scheduled["showAndSellId"])
+        scheduled_slot = _upsert_slot(
+            stack.owner, scheduled_id, _at_offset(130), _at_offset(190), 2, int(scheduled["version"])
+        )
+        scheduled_slot_id = str(scheduled_slot["slots"][0]["slotId"])
+        _signup(stack.contributor, scheduled_id, scheduled_slot_id, stack.scout_profile_id, stack.scout_campaign_id)
+        refused = stack.owner.execute(
+            _CONFIRM_WORK,
+            {
+                "input": {
+                    "showAndSellId": scheduled_id,
+                    "work": [{"slotId": scheduled_slot_id, "profileId": stack.scout_profile_id, "actualMinutes": 30}],
+                    "expectedVersion": _event_version(stack.owner, scheduled_id),
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(refused, "CONFLICT")

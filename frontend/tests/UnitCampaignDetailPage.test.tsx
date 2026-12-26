@@ -5,10 +5,11 @@
  * error / not-found), the three not-found branches (a missing unit, a missing
  * inventory snapshot, and a campaign that is not in the unit's roster), the
  * header (campaign title, unit subtitle with the "Type Number" fallback, the
- * council-need basis chip, and back navigation), the breadcrumbs, the three
+ * council-need basis chip, and back navigation), the breadcrumbs, the four
  * tabs and tab switching, the ACTIVE-only roster handed to the custody section,
- * and the inventory refetch triggered by a section's onChanged. The four
- * inventory sections are stubbed here; each has its own test file.
+ * the Show & Sells tab's unit/campaign context props, and the inventory refetch
+ * triggered by a section's onChanged. The sections are stubbed here; each has
+ * its own test file.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -83,6 +84,29 @@ vi.mock('../src/components/inventory/InventoryMovementsSection', () => ({
 
 vi.mock('../src/components/inventory/OrderFulfillmentSection', () => ({
   OrderFulfillmentSection: () => <div data-testid="orders-section" />,
+}));
+
+// Stub the Show & Sells section: it renders the unit/campaign context it is
+// handed so the tab test can assert the props the page passes.
+vi.mock('../src/components/showSell/ShowAndSellsSection', () => ({
+  ShowAndSellsSection: ({
+    unitId,
+    unitCampaignId,
+    unitTimezone,
+    defaultSplitMethod,
+  }: {
+    unitId: string;
+    unitCampaignId: string;
+    unitTimezone: string;
+    defaultSplitMethod: string;
+  }) => (
+    <div data-testid="show-sells-section">
+      <span data-testid="show-sells-unit-id">{unitId}</span>
+      <span data-testid="show-sells-campaign-id">{unitCampaignId}</span>
+      <span data-testid="show-sells-timezone">{unitTimezone}</span>
+      <span data-testid="show-sells-split-default">{defaultSplitMethod}</span>
+    </div>
+  ),
 }));
 
 /** One seller membership; overrides replace individual fields. */
@@ -335,10 +359,11 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.getByRole('button', { name: 'Units' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Springfield Troop 123' })).toBeInTheDocument();
 
-    // The three tabs, with the inventory tab active by default.
+    // The four tabs, with the inventory tab active by default.
     expect(screen.getByRole('tab', { name: /inventory & custody/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /movement history/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /order fulfillment/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /show & sells/i })).toBeInTheDocument();
 
     // The inventory tab shows the positions and custody sections only.
     expect(screen.getByTestId('custody-section')).toBeInTheDocument();
@@ -426,6 +451,26 @@ describe('UnitCampaignDetailPage', () => {
       expect(screen.getByTestId('positions-section')).toBeInTheDocument();
     });
     expect(screen.getByTestId('custody-section')).toBeInTheDocument();
+  });
+
+  test('the Show & Sells tab renders the section with the unit campaign context', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('positions-section')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('show-sells-section')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /show & sells/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('show-sells-section')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('show-sells-unit-id')).toHaveTextContent(UNIT_ID);
+    expect(screen.getByTestId('show-sells-campaign-id')).toHaveTextContent(UNIT_CAMPAIGN_ID);
+    expect(screen.getByTestId('show-sells-timezone')).toHaveTextContent('America/Chicago');
+    expect(screen.getByTestId('show-sells-split-default')).toHaveTextContent('EQUAL');
+    expect(screen.queryByTestId('positions-section')).not.toBeInTheDocument();
   });
 
   test('the custody roster only carries the campaign ACTIVE members', async () => {

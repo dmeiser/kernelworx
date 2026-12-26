@@ -244,6 +244,7 @@ import_ephemeral_resources() {
   local lambda_public_orders_exec_role="kernelworx-lambda-public-orders-exec${suffix}"
   local lambda_unit_ops_exec_role="kernelworx-lambda-unit-ops-exec${suffix}"
   local lambda_inventory_ops_exec_role="kernelworx-lambda-inventory-ops-exec${suffix}"
+  local lambda_show_sell_ops_exec_role="kernelworx-lambda-show-sell-ops-exec${suffix}"
   local appsync_role="kernelworx-appsync${suffix}"
   local cognito_sms_role="kernelworx${suffix}-UserPoolsmsRole"
   local appsync_logging_role="kernelworx-api${suffix}-logs"
@@ -259,6 +260,7 @@ import_ephemeral_resources() {
   import_resource "$run_id" "module.iam.aws_iam_role.lambda_public_orders_execution" "$lambda_public_orders_exec_role"
   import_resource "$run_id" "module.iam.aws_iam_role.lambda_unit_ops_execution" "$lambda_unit_ops_exec_role"
   import_resource "$run_id" "module.iam.aws_iam_role.lambda_inventory_ops_execution" "$lambda_inventory_ops_exec_role"
+  import_resource "$run_id" "module.iam.aws_iam_role.lambda_show_sell_ops_execution" "$lambda_show_sell_ops_exec_role"
   import_resource "$run_id" "module.iam.aws_iam_role.appsync_service" "$appsync_role"
   import_resource "$run_id" "module.appsync.aws_iam_role.appsync_logging" "$appsync_logging_role"
   import_resource "$run_id" "module.iam.aws_iam_role.cognito_sms" "$cognito_sms_role"
@@ -298,6 +300,10 @@ import_ephemeral_resources() {
   # inline grants (basic execution + dynamodb-access; no S3 policy).
   import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_inventory_ops_basic" "${lambda_inventory_ops_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_inventory_ops_dynamodb" "${lambda_inventory_ops_exec_role}:dynamodb-access"
+  # Show & Sell slice 3B: the show-and-sell-operations domain role and its two
+  # inline grants (basic execution + dynamodb-access; no S3 policy).
+  import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_show_sell_ops_basic" "${lambda_show_sell_ops_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_show_sell_ops_dynamodb" "${lambda_show_sell_ops_exec_role}:dynamodb-access"
   # KW-PUBLIC-ORDERS-SES-1: exists only where the SES module is instantiated
   # (dev); count is zero on ephemeral, so this import is expected to fail there
   # and import_resource tolerates that.
