@@ -412,3 +412,24 @@ def test_a_receipt_write_failure_fails_the_run(tmp_path):
     assert outcome.record_error != ""
     with pytest.raises(stage2.StageTwoCleanupError, match="receipt could not be written"):
         cleanup.assert_clean(outcome)
+
+
+def test_bind_scopes_a_row_the_runner_discovers_mid_flight():
+    trace: list[str] = []
+    cleanup = ScenarioCleanup(data_id=DATA_ID, lane_id="L01", bound_tokens={"unit": [UNIT_B]})
+    # The runner learns a second Unit id mid-flight and binds it alongside the
+    # constructor's; both are this run's rows and both are removed.
+    cleanup.bind("unit", [UNIT_A])
+    cleanup.register(domain="units", token=f"unit={UNIT_A}", action=lambda: trace.append("unit"))
+    cleanup.register(domain="units", token=f"unit={UNIT_B}", action=lambda: trace.append("unit-b"))
+    outcome = cleanup.run()
+    assert trace == ["unit", "unit-b"]
+    assert outcome.verdict == stage2.CLEANUP_OBSERVED
+
+
+def test_bind_refuses_an_unknown_kind_or_a_bare_string():
+    cleanup = ScenarioCleanup(data_id=DATA_ID, lane_id="L01")
+    with pytest.raises(ScenarioCleanupError, match="unknown token kind"):
+        cleanup.bind("widget", [UNIT_A])
+    with pytest.raises(ScenarioCleanupError, match="not a bare string"):
+        cleanup.bind("unit", UNIT_A)

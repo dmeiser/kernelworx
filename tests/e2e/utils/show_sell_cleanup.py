@@ -418,6 +418,25 @@ class ScenarioCleanup:
             )
         )
 
+    def bind(self, kind: str, tokens: Sequence[str]) -> None:
+        """Bind tokens this scenario owns to the run, as it discovers them.
+
+        A scenario learns some of its row ids mid-flight — the ids the product
+        assigned when it wrote the row — so it binds them as it writes them and
+        registers the matching cleanup step. Binding applies the same scope the
+        constructor does: the kind must be a known token kind, and a bare string
+        is refused because iterating it would register each character as its own
+        token. A bound token scopes the run's steps; it never widens them to
+        another lane's rows.
+        """
+        if kind not in TOKEN_KINDS:
+            raise ScenarioCleanupError(f"{kind!r}: unknown token kind; expected one of {', '.join(TOKEN_KINDS)}")
+        if isinstance(tokens, (str, bytes)):
+            # A bare string is iterable: tuple() over it would bind each
+            # character as its own token, silently scoping the plan wrong.
+            raise ScenarioCleanupError(f"{kind!r}: bound tokens must be a sequence of tokens, not a bare string")
+        self._bound[kind] = self._bound.get(kind, ()) + tuple(tokens)
+
     def _token_belongs_to_run(self, step: CleanupStep) -> bool:
         if step.kind == "data-id":
             return step.raw == self._data_id or belongs_to_data_id(step.raw, self._data_id)
