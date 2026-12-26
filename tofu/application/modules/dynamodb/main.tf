@@ -375,6 +375,7 @@ resource "aws_dynamodb_table" "campaigns" {
 # Orders Table
 # PK: campaignId, SK: orderId
 # GSI: orderId-index
+# GSI: unitCampaignId-orderSortKey-index (unitCampaignId, orderSortKey)
 # ============================================================================
 resource "aws_dynamodb_table" "orders" {
   name                        = "${var.name_prefix}-orders${local.table_suffix}"
@@ -393,6 +394,16 @@ resource "aws_dynamodb_table" "orders" {
     type = "S"
   }
 
+  attribute {
+    name = "unitCampaignId"
+    type = "S"
+  }
+
+  attribute {
+    name = "orderSortKey"
+    type = "S"
+  }
+
   global_secondary_index {
     name            = "orderId-index"
     projection_type = "ALL"
@@ -400,6 +411,21 @@ resource "aws_dynamodb_table" "orders" {
     key_schema {
       attribute_name = "orderId"
       key_type       = "HASH"
+    }
+  }
+
+  global_secondary_index {
+    name            = "unitCampaignId-orderSortKey-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "unitCampaignId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "orderSortKey"
+      key_type       = "RANGE"
     }
   }
 
@@ -518,25 +544,43 @@ resource "aws_dynamodb_table" "invites" {
 }
 
 # ============================================================================
-# Shared Campaigns Table
-# PK: sharedCampaignCode
-# GSI: GSI1 (createdBy, createdAt)
-# GSI: GSI2 (unitCampaignKey)
-# GSI: catalogId-index (catalogId) - used to enforce catalog delete constraints
+# Units Table
+# PK: pk, SK: sk
+# GSI: accountId-unitId-index (accountId, unitId)
+# GSI: metadataKey-createdAt-index (metadataKey, createdAt)
+# GSI: catalogId-index (catalogId)
+# GSI: profileId-unitCampaignId-index (profileId, unitCampaignId)
+# TTL: expiresAtEpoch
 # ============================================================================
-resource "aws_dynamodb_table" "shared_campaigns" {
-  name                        = "${var.name_prefix}-shared-campaigns${local.table_suffix}"
+resource "aws_dynamodb_table" "units" {
+  name                        = "${var.name_prefix}-units${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
-  hash_key                    = "sharedCampaignCode"
+  hash_key                    = "pk"
+  range_key                   = "sk"
   deletion_protection_enabled = var.enable_deletion_protection
 
   attribute {
-    name = "sharedCampaignCode"
+    name = "pk"
     type = "S"
   }
 
   attribute {
-    name = "createdBy"
+    name = "sk"
+    type = "S"
+  }
+
+  attribute {
+    name = "accountId"
+    type = "S"
+  }
+
+  attribute {
+    name = "unitId"
+    type = "S"
+  }
+
+  attribute {
+    name = "metadataKey"
     type = "S"
   }
 
@@ -546,37 +590,47 @@ resource "aws_dynamodb_table" "shared_campaigns" {
   }
 
   attribute {
-    name = "unitCampaignKey"
-    type = "S"
-  }
-
-  attribute {
     name = "catalogId"
     type = "S"
   }
 
+  attribute {
+    name = "profileId"
+    type = "S"
+  }
+
+  attribute {
+    name = "unitCampaignId"
+    type = "S"
+  }
+
   global_secondary_index {
-    name            = "GSI1"
+    name            = "accountId-unitId-index"
     projection_type = "ALL"
 
     key_schema {
-      attribute_name = "createdBy"
+      attribute_name = "accountId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "unitId"
+      key_type       = "RANGE"
+    }
+  }
+
+  global_secondary_index {
+    name            = "metadataKey-createdAt-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "metadataKey"
       key_type       = "HASH"
     }
 
     key_schema {
       attribute_name = "createdAt"
       key_type       = "RANGE"
-    }
-  }
-
-  global_secondary_index {
-    name            = "GSI2"
-    projection_type = "ALL"
-
-    key_schema {
-      attribute_name = "unitCampaignKey"
-      key_type       = "HASH"
     }
   }
 
@@ -588,6 +642,89 @@ resource "aws_dynamodb_table" "shared_campaigns" {
       attribute_name = "catalogId"
       key_type       = "HASH"
     }
+  }
+
+  global_secondary_index {
+    name            = "profileId-unitCampaignId-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "profileId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "unitCampaignId"
+      key_type       = "RANGE"
+    }
+  }
+
+  ttl {
+    attribute_name = "expiresAtEpoch"
+    enabled        = true
+  }
+
+  point_in_time_recovery {
+    enabled = var.enable_point_in_time_recovery
+  }
+
+  server_side_encryption {
+    enabled = false
+  }
+
+  tags = local.tags
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+# ============================================================================
+# Unit Campaign Ledger Table
+# PK: pk, SK: sk
+# GSI: profileId-sk-index (profileId, sk)
+# TTL: expiresAtEpoch
+# ============================================================================
+resource "aws_dynamodb_table" "unit_campaign_ledger" {
+  name                        = "${var.name_prefix}-unit-campaign-ledger${local.table_suffix}"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "pk"
+  range_key                   = "sk"
+  deletion_protection_enabled = var.enable_deletion_protection
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+
+  attribute {
+    name = "profileId"
+    type = "S"
+  }
+
+  global_secondary_index {
+    name            = "profileId-sk-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "profileId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "sk"
+      key_type       = "RANGE"
+    }
+  }
+
+  ttl {
+    attribute_name = "expiresAtEpoch"
+    enabled        = true
   }
 
   point_in_time_recovery {
@@ -660,7 +797,8 @@ output "table_arns" {
     orders                 = aws_dynamodb_table.orders.arn
     shares                 = aws_dynamodb_table.shares.arn
     invites                = aws_dynamodb_table.invites.arn
-    shared_campaigns       = aws_dynamodb_table.shared_campaigns.arn
+    units                  = aws_dynamodb_table.units.arn
+    unit_campaign_ledger   = aws_dynamodb_table.unit_campaign_ledger.arn
     public_order_throttles = aws_dynamodb_table.public_order_throttles.arn
   }
 }
@@ -675,7 +813,8 @@ output "table_names" {
     orders                 = aws_dynamodb_table.orders.name
     shares                 = aws_dynamodb_table.shares.name
     invites                = aws_dynamodb_table.invites.name
-    shared_campaigns       = aws_dynamodb_table.shared_campaigns.name
+    units                  = aws_dynamodb_table.units.name
+    unit_campaign_ledger   = aws_dynamodb_table.unit_campaign_ledger.name
     public_order_throttles = aws_dynamodb_table.public_order_throttles.name
   }
 }
@@ -716,7 +855,17 @@ output "invites_table_name" {
   value       = aws_dynamodb_table.invites.name
 }
 
-output "shared_campaigns_table_name" {
-  description = "Name of the shared campaigns DynamoDB table"
-  value       = aws_dynamodb_table.shared_campaigns.name
+output "units_table_name" {
+  description = "Name of the units DynamoDB table"
+  value       = aws_dynamodb_table.units.name
+}
+
+output "unit_campaign_ledger_table_name" {
+  description = "Name of the unit campaign ledger DynamoDB table"
+  value       = aws_dynamodb_table.unit_campaign_ledger.name
+}
+
+output "public_order_throttles_table_name" {
+  description = "Name of the public order throttles DynamoDB table"
+  value       = aws_dynamodb_table.public_order_throttles.name
 }

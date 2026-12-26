@@ -6,7 +6,7 @@ describe('delete_order_fn request', () => {
   it('deletes an existing order with composite key', () => {
     const ctx = {
       stash: {
-        order: { campaignId: 'CAMP#1', orderId: 'ORDER#1', profileId: 'PROFILE#p1', totalAmount: 5.97 },
+        order: { campaignId: 'CAMP#1', orderId: 'ORDER#1', profileId: 'PROFILE#p1', totalAmountCents: 597 },
       },
     };
 
@@ -18,11 +18,11 @@ describe('delete_order_fn request', () => {
       profileId: 'PROFILE#p1',
       campaignId: 'CAMP#1',
       count: -1,
-      revenue: -5.97,
+      revenueCents: -597,
     });
   });
 
-  it('stashes a count-only delta when the order has no totalAmount', () => {
+  it('stashes a count-only delta when the order has no totalAmountCents', () => {
     const ctx = {
       stash: {
         order: { campaignId: 'CAMP#1', orderId: 'ORDER#1', profileId: 'PROFILE#p1' },
@@ -35,7 +35,7 @@ describe('delete_order_fn request', () => {
       profileId: 'PROFILE#p1',
       campaignId: 'CAMP#1',
       count: -1,
-      revenue: 0,
+      revenueCents: 0,
     });
   });
 

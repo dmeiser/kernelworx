@@ -6,7 +6,7 @@ function makeStash(overrides = {}) {
     return Object.assign(
         {
             campaign: { campaignId: 'CAMPAIGN#c1' },
-            catalog: { catalogId: 'CATALOG#cat1', isDeleted: false, products: [{ productId: 'p1', productName: 'P1', price: 10 }] },
+            catalog: { catalogId: 'CATALOG#cat1', isDeleted: false, products: [{ productId: 'p1', productName: 'P1', priceCents: 1000 }] },
             publicOrder: {
                 customerName: 'Jane Doe',
                 customerFirstName: 'Jane',
@@ -50,10 +50,11 @@ describe('create_public_order request', () => {
         // ARCH-1: each transact item MUST carry its own operation field -
         // AppSync rejects a TransactWriteItems item without one.
         // First item: UpdateItem on the campaigns table (#746) - maintains
-        // the denormalized totalOrders/totalRevenue counters and, through its
-        // condition, guards campaign existence (ARCH-1). DynamoDB forbids two
-        // operations on one item in a transaction, so the guard is a
-        // condition on this UpdateItem, not a separate ConditionCheck.
+        // the denormalized totalOrders/totalRevenueCents counters (integer
+        // cents) and, through its condition, guards campaign existence
+        // (ARCH-1). DynamoDB forbids two operations on one item in a
+        // transaction, so the guard is a condition on this UpdateItem, not a
+        // separate ConditionCheck.
         // The source is templatefile()'d at deploy time; in tests the
         // placeholder stays literal, which also pins the real-name injection:
         // a hardcoded logical name here is what broke the deployed pipeline.
@@ -61,12 +62,12 @@ describe('create_public_order request', () => {
         assert.strictEqual(totalsUpdate.operation, 'UpdateItem');
         assert.strictEqual(totalsUpdate.table, '${campaigns_table_name}');
         assert.deepStrictEqual(totalsUpdate.key, { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1' });
-        assert.strictEqual(totalsUpdate.update.expression, 'ADD #totalOrders :one, #totalRevenue :amount');
+        assert.strictEqual(totalsUpdate.update.expression, 'ADD #totalOrders :one, #totalRevenueCents :amount');
         assert.deepStrictEqual(totalsUpdate.update.expressionNames, {
             '#totalOrders': 'totalOrders',
-            '#totalRevenue': 'totalRevenue',
+            '#totalRevenueCents': 'totalRevenueCents',
         });
-        assert.deepStrictEqual(totalsUpdate.update.expressionValues, { ':one': 1, ':amount': 10 });
+        assert.deepStrictEqual(totalsUpdate.update.expressionValues, { ':one': 1, ':amount': 1000 });
         assert.strictEqual(totalsUpdate.condition.expression, 'attribute_exists(campaignId)');
 
         // Second item: PutItem on the orders table (placeholder stays literal
@@ -87,9 +88,9 @@ describe('create_public_order request', () => {
         assert.strictEqual(item.orderSource, 'PUBLIC');
         assert.strictEqual(item.status, 'NEW');
         assert.strictEqual(item.sellerName, 'My Shop');
-        assert.strictEqual(item.totalAmount, 10);
+        assert.strictEqual(item.totalAmountCents, 1000);
         assert.strictEqual(item.receiptToken, 'auto-generated-id');
-        assert.deepStrictEqual(item.lineItems, [{ productId: 'p1', productName: 'P1', quantity: 1, pricePerUnit: 10, subtotal: 10 }]);
+        assert.deepStrictEqual(item.lineItems, [{ productId: 'p1', productName: 'P1', quantity: 1, pricePerUnitCents: 1000, subtotalCents: 1000 }]);
 
     });
 
@@ -129,14 +130,14 @@ describe('create_public_order response', () => {
                     orderId: 'ORDER#c1#auto-generated-id',
                     receiptToken: 'auto-generated-id',
                     campaignId: 'CAMPAIGN#c1',
-                    totalAmount: 0.1,
+                    totalAmountCents: 10,
                 },
             },
         };
         assert.deepStrictEqual(response(ctx), {
             orderId: 'ORDER#c1#auto-generated-id',
             receiptUrl: '/r/c1/auto-generated-id/auto-generated-id',
-            totalAmount: 0.1,
+            totalAmountCents: 10,
             buyerEmailProvided: false,
             confirmationEmailSent: false,
         });

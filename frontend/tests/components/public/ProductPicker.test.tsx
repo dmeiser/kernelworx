@@ -19,9 +19,9 @@ import type { PublicProductView } from '../../../src/components/public/publicOrd
  * `productName` in its render body, so the counter is a direct proxy for
  * "did this row re-render".
  */
-const trackedProduct = (productId: string, price: number, reads: Record<string, number>): PublicProductView => ({
+const trackedProduct = (productId: string, priceCents: number, reads: Record<string, number>): PublicProductView => ({
   productId,
-  price,
+  priceCents,
   description: null,
   get productName() {
     reads[productId] = (reads[productId] ?? 0) + 1;
@@ -32,8 +32,8 @@ const trackedProduct = (productId: string, price: number, reads: Record<string, 
 describe('ProductPicker', () => {
   it('renders one row per product with its price', () => {
     const products: PublicProductView[] = [
-      { productId: 'P1', productName: 'Cookie Box', price: 10, description: 'Twelve cookies' },
-      { productId: 'P2', productName: 'Magazine', price: 4 },
+      { productId: 'P1', productName: 'Cookie Box', priceCents: 1000, description: 'Twelve cookies' },
+      { productId: 'P2', productName: 'Magazine', priceCents: 400 },
     ];
     render(<ProductPicker products={products} quantities={{}} onQuantityChange={vi.fn()} />);
     expect(screen.getByTestId('product-row-P1')).toBeInTheDocument();
@@ -51,7 +51,7 @@ describe('ProductPicker', () => {
   it('shows the picker error text', () => {
     render(
       <ProductPicker
-        products={[{ productId: 'P1', productName: 'Cookie Box', price: 10 }]}
+        products={[{ productId: 'P1', productName: 'Cookie Box', priceCents: 1000 }]}
         quantities={{}}
         onQuantityChange={vi.fn()}
         errorText="At least one product with quantity greater than zero is required"
@@ -63,8 +63,8 @@ describe('ProductPicker', () => {
   it('reports a typed quantity for the right product', () => {
     const onQuantityChange = vi.fn();
     const products: PublicProductView[] = [
-      { productId: 'P1', productName: 'Cookie Box', price: 10 },
-      { productId: 'P2', productName: 'Magazine', price: 4 },
+      { productId: 'P1', productName: 'Cookie Box', priceCents: 1000 },
+      { productId: 'P2', productName: 'Magazine', priceCents: 400 },
     ];
     render(<ProductPicker products={products} quantities={{}} onQuantityChange={onQuantityChange} />);
     fireEvent.change(screen.getByLabelText('Quantity for Magazine'), { target: { value: '3' } });
@@ -75,7 +75,7 @@ describe('ProductPicker', () => {
     const onQuantityChange = vi.fn();
     render(
       <ProductPicker
-        products={[{ productId: 'P1', productName: 'Cookie Box', price: 10 }]}
+        products={[{ productId: 'P1', productName: 'Cookie Box', priceCents: 1000 }]}
         quantities={{}}
         onQuantityChange={onQuantityChange}
       />,
@@ -87,7 +87,7 @@ describe('ProductPicker', () => {
   it('bounds the quantity input to the picker range', () => {
     render(
       <ProductPicker
-        products={[{ productId: 'P1', productName: 'Cookie Box', price: 10 }]}
+        products={[{ productId: 'P1', productName: 'Cookie Box', priceCents: 1000 }]}
         quantities={{}}
         onQuantityChange={vi.fn()}
       />,
@@ -101,8 +101,8 @@ describe('ProductPicker', () => {
     render(
       <ProductPicker
         products={[
-          { productId: 'P1', productName: 'Cookie Box', price: 10 },
-          { productId: 'P2', productName: 'Magazine', price: 4 },
+          { productId: 'P1', productName: 'Cookie Box', priceCents: 1000 },
+          { productId: 'P2', productName: 'Magazine', priceCents: 400 },
         ]}
         quantities={{ P1: 5 }}
         onQuantityChange={vi.fn()}
@@ -116,7 +116,7 @@ describe('ProductPicker', () => {
 describe('ProductPicker row memoization', () => {
   it('re-renders only the row whose quantity changed', () => {
     const reads: Record<string, number> = {};
-    const products = [trackedProduct('P1', 10, reads), trackedProduct('P2', 4, reads), trackedProduct('P3', 7, reads)];
+    const products = [trackedProduct('P1', 1000, reads), trackedProduct('P2', 400, reads), trackedProduct('P3', 700, reads)];
     const onQuantityChange = vi.fn();
 
     const view = render(
@@ -137,7 +137,7 @@ describe('ProductPicker row memoization', () => {
 
   it('does not re-render any row when only the callback identity is stable and nothing changed', () => {
     const reads: Record<string, number> = {};
-    const products = [trackedProduct('P1', 10, reads), trackedProduct('P2', 4, reads)];
+    const products = [trackedProduct('P1', 1000, reads), trackedProduct('P2', 400, reads)];
     const onQuantityChange = vi.fn();
 
     const view = render(<ProductPicker products={products} quantities={{ P1: 1 }} onQuantityChange={onQuantityChange} />);

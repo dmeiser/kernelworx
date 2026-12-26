@@ -108,8 +108,8 @@ export function buildSubmittedSummary(
         productId: item.productId,
         productName: product.productName,
         quantity: item.quantity,
-        pricePerUnit: product.price,
-        subtotal: product.price * item.quantity,
+        pricePerUnitCents: product.priceCents,
+        subtotalCents: product.priceCents * item.quantity,
       },
     ];
   });

@@ -27,7 +27,7 @@ const offerFor = (sellerName: string): GqlPublicGetOrderOfferQuery['publicGetOrd
   sellerName,
   campaignId: CAMPAIGN,
   campaignName: 'Spring Sale',
-  products: [{ __typename: 'PublicProduct', productId: 'PROD#1', productName: 'Cookie Box', price: 10 }],
+  products: [{ __typename: 'PublicProduct', productId: 'PROD#1', productName: 'Cookie Box', priceCents: 1000 }],
   paymentMethods: [{ __typename: 'PublicPaymentMethod', name: 'Venmo', qrCodeUrl: null }],
 });
 

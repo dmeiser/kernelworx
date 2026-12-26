@@ -10,7 +10,6 @@ import { ensureProfileId, ensureCatalogId, toUrlId } from '../lib/ids';
 
 interface CreateCampaignInput {
   profileId: string;
-  sharedCampaignCode?: string;
   campaignName?: string;
   campaignYear?: number;
   catalogId?: string | null;
@@ -20,7 +19,6 @@ interface CreateCampaignInput {
   state?: string;
   startDate?: string;
   endDate?: string;
-  shareWithCreator?: boolean;
 }
 
 interface SubmitHandlerParams {
@@ -34,13 +32,27 @@ interface SubmitHandlerParams {
   state: string;
   startDate: string;
   endDate: string;
-  isSharedCampaignMode: boolean;
-  effectiveSharedCampaignCode: string | undefined;
-  shareWithCreator: boolean;
-  sharedCampaignCreatedByName: string | undefined;
   onSuccess: (message: string) => void;
   onError: (message: string) => void;
 }
+
+// The unit fields are all-or-nothing: they only travel with the mutation when
+// every one of the four is present. Kept separate so buildCreateInput stays
+// under the complexity ceiling.
+const applyUnitFields = (
+  input: CreateCampaignInput,
+  unitType: string,
+  unitNumber: string,
+  city: string,
+  state: string,
+): void => {
+  if (unitType && unitNumber && city && state) {
+    input.unitType = unitType;
+    input.unitNumber = parseInt(unitNumber, 10);
+    input.city = city;
+    input.state = state;
+  }
+};
 
 export const useCreateCampaignSubmit = () => {
   const navigate = useNavigate();
@@ -54,44 +66,6 @@ export const useCreateCampaignSubmit = () => {
     refetchQueries: [{ query: LIST_MY_PROFILES }],
   });
 
-  const buildManualInput = (
-    base: CreateCampaignInput,
-    campaignName: string,
-    campaignYear: number,
-    catalogId: string,
-    unitType: string,
-    unitNumber: string,
-    city: string,
-    state: string,
-  ): CreateCampaignInput => {
-    const input = {
-      ...base,
-      campaignName,
-      campaignYear,
-      catalogId: ensureCatalogId(catalogId),
-    };
-    if (unitType && unitNumber && city && state) {
-      input.unitType = unitType;
-      input.unitNumber = parseInt(unitNumber, 10);
-      input.city = city;
-      input.state = state;
-    }
-    return input;
-  };
-
-  const buildSharedInput = (
-    base: CreateCampaignInput,
-    effectiveSharedCampaignCode: string | undefined,
-    shareWithCreator: boolean,
-  ): CreateCampaignInput => {
-    if (!effectiveSharedCampaignCode) return base;
-    return {
-      ...base,
-      sharedCampaignCode: effectiveSharedCampaignCode,
-      shareWithCreator,
-    };
-  };
-
   const buildCreateInput = useCallback(
     (
       profileId: string,
@@ -104,19 +78,17 @@ export const useCreateCampaignSubmit = () => {
       state: string,
       startDate: string,
       endDate: string,
-      isSharedCampaignMode: boolean,
-      effectiveSharedCampaignCode: string | undefined,
-      shareWithCreator: boolean,
     ): CreateCampaignInput => {
-      const base: CreateCampaignInput = {
+      const input: CreateCampaignInput = {
         profileId,
+        campaignName,
+        campaignYear,
+        catalogId: ensureCatalogId(catalogId),
         startDate: startDate ? dateToISO(startDate) : undefined,
         endDate: endDate ? dateToISO(endDate) : undefined,
       };
-
-      return isSharedCampaignMode
-        ? buildSharedInput(base, effectiveSharedCampaignCode, shareWithCreator)
-        : buildManualInput(base, campaignName, campaignYear, catalogId, unitType, unitNumber, city, state);
+      applyUnitFields(input, unitType, unitNumber, city, state);
+      return input;
     },
     [],
   );
@@ -134,20 +106,9 @@ export const useCreateCampaignSubmit = () => {
         state,
         startDate,
         endDate,
-        isSharedCampaignMode,
-        effectiveSharedCampaignCode,
-        shareWithCreator,
-        sharedCampaignCreatedByName,
         onSuccess,
         onError,
       } = params;
-
-      const getSuccessMessage = () => {
-        if (isSharedCampaignMode && shareWithCreator && sharedCampaignCreatedByName) {
-          return `Campaign created and shared with ${sharedCampaignCreatedByName}!`;
-        }
-        return 'Campaign created successfully!';
-      };
 
       const refetchQueries = [
         { query: LIST_MY_PROFILES },
@@ -169,9 +130,6 @@ export const useCreateCampaignSubmit = () => {
           state,
           startDate,
           endDate,
-          isSharedCampaignMode,
-          effectiveSharedCampaignCode,
-          shareWithCreator,
         );
 
         const { data } = await createCampaign({
@@ -181,7 +139,7 @@ export const useCreateCampaignSubmit = () => {
 
         const createdCampaign = data?.createCampaign;
         if (createdCampaign) {
-          onSuccess(getSuccessMessage());
+          onSuccess('Campaign created successfully!');
           void navigate(`/scouts/${toUrlId(profileId)}/campaigns/${toUrlId(createdCampaign.campaignId)}`);
         }
       } catch (error) {

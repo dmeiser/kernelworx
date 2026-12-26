@@ -133,20 +133,18 @@ export type GqlCampaign = {
   createdAt: Scalars['AWSDateTime']['output'];
   /** The campaign's end date, if set. */
   endDate?: Maybe<Scalars['AWSDateTime']['output']>;
-  /** Whether the campaign is active. New campaigns are active by default; deactivating hides it from latest-campaign and shared lookups. */
+  /** Whether the campaign is active. New campaigns are active by default; deactivating hides it from latest-campaign lookups. */
   isActive: Scalars['Boolean']['output'];
   /** The ID of the profile that owns this campaign. */
   profileId: Scalars['ID']['output'];
-  /** Set when this campaign was created from a shared campaign; holds the shared campaign's code. */
-  sharedCampaignCode?: Maybe<Scalars['String']['output']>;
   /** The campaign's start date, if set. */
   startDate?: Maybe<Scalars['AWSDateTime']['output']>;
   /** The state, used (with unitType, unitNumber, and city) to identify the unit. */
   state?: Maybe<Scalars['String']['output']>;
   /** The number of orders placed in this campaign. */
   totalOrders?: Maybe<Scalars['Int']['output']>;
-  /** The sum of totalAmount across this campaign's orders. */
-  totalRevenue?: Maybe<Scalars['Float']['output']>;
+  /** The sum of order totalAmountCents across this campaign's orders, in integer cents. */
+  totalRevenueCents?: Maybe<Scalars['Int']['output']>;
   /** The scout unit number; set together with city and state when unitType is provided. */
   unitNumber?: Maybe<Scalars['Int']['output']>;
   /** The scout unit type, if the campaign is scoped to a unit. */
@@ -222,17 +220,13 @@ export type GqlCatalogType =
   /** A catalog created by a regular user for use in their own campaigns. */
   | 'USER_CREATED';
 
-/**
- * Input for createCampaign. Creates a new active campaign on a profile.
- *
- * Either provide `catalogId` directly, or provide `sharedCampaignCode` to copy the name, year, catalog, and unit details from an existing shared campaign.
- */
+/** Input for createCampaign. Creates a new active campaign on a profile. */
 export type GqlCreateCampaignInput = {
-  /** The campaign's display name (for example "Fall" or "Spring"). Required unless a shared campaign supplies it. */
+  /** The campaign's display name (for example "Fall" or "Spring"). */
   campaignName?: InputMaybe<Scalars['String']['input']>;
-  /** The campaign's year (for example 2024). Required unless a shared campaign supplies it. */
+  /** The campaign's year (for example 2024). */
   campaignYear?: InputMaybe<Scalars['Int']['input']>;
-  /** The ID of the catalog the campaign sells from. Required unless a shared campaign supplies it. */
+  /** The ID of the catalog the campaign sells from. */
   catalogId?: InputMaybe<Scalars['ID']['input']>;
   /** The city, with unitType, unitNumber, and state, to identify the unit. */
   city?: InputMaybe<Scalars['String']['input']>;
@@ -240,10 +234,6 @@ export type GqlCreateCampaignInput = {
   endDate?: InputMaybe<Scalars['AWSDateTime']['input']>;
   /** The ID of the profile to create the campaign on (the caller must have WRITE access). */
   profileId: Scalars['ID']['input'];
-  /** Used with sharedCampaignCode: also share the new campaign back to the shared campaign's creator. */
-  shareWithCreator?: InputMaybe<Scalars['Boolean']['input']>;
-  /** Create this campaign from the shared campaign with this code; name, year, catalog, and unit details are copied from it. */
-  sharedCampaignCode?: InputMaybe<Scalars['String']['input']>;
   /** The campaign's start date. */
   startDate?: InputMaybe<Scalars['AWSDateTime']['input']>;
   /** The state, with unitType, unitNumber, and city, to identify the unit. */
@@ -302,45 +292,19 @@ export type GqlCreateSellerProfileInput = {
   sellerName: Scalars['String']['input'];
 };
 
-/** Input for createSharedCampaign. Publishes a campaign so other units can find and clone it. */
-export type GqlCreateSharedCampaignInput = {
-  /** The campaign's display name (for example "Fall" or "Spring"). */
-  campaignName: Scalars['String']['input'];
-  /** The campaign's year (for example 2024). */
-  campaignYear: Scalars['Int']['input'];
-  /** The ID of the catalog the shared campaign sells from. */
-  catalogId: Scalars['ID']['input'];
-  /** The city, part of the unit's identity. */
-  city: Scalars['String']['input'];
-  /** A message from the creator to whoever uses the shared campaign. */
-  creatorMessage?: InputMaybe<Scalars['String']['input']>;
-  /** A description of the campaign. */
-  description?: InputMaybe<Scalars['String']['input']>;
-  /** The campaign's end date. */
-  endDate?: InputMaybe<Scalars['AWSDate']['input']>;
-  /** The campaign's start date. */
-  startDate?: InputMaybe<Scalars['AWSDate']['input']>;
-  /** The state, part of the unit's identity. */
-  state: Scalars['String']['input'];
-  /** The scout unit number. */
-  unitNumber: Scalars['Int']['input'];
-  /** The scout unit type. */
-  unitType: Scalars['String']['input'];
-};
-
 /** A single product line within an order. */
 export type GqlLineItem = {
   __typename?: 'LineItem';
-  /** The product's unit price captured from the catalog at order time. */
-  pricePerUnit: Scalars['Float']['output'];
+  /** The product's unit price captured from the catalog at order time, in integer cents. */
+  pricePerUnitCents: Scalars['Int']['output'];
   /** The ID of the product. */
   productId: Scalars['ID']['output'];
   /** The product's display name. */
   productName: Scalars['String']['output'];
   /** The quantity ordered. */
   quantity: Scalars['Int']['output'];
-  /** quantity times pricePerUnit. */
-  subtotal: Scalars['Float']['output'];
+  /** quantity times pricePerUnitCents. */
+  subtotalCents: Scalars['Int']['output'];
 };
 
 /** Input for a product line within an order; the price is looked up from the catalog. */
@@ -368,8 +332,6 @@ export type GqlMutation = {
   adminPurgeUserAccount: Scalars['Boolean']['output'];
   /** Send a password-reset email to a user by email (admin only). Returns true once the reset is initiated. */
   adminResetUserPassword: Scalars['Boolean']['output'];
-  /** Set or clear a campaign's sharedCampaignCode, associating it with a shared campaign (admin only). Returns the updated campaign. */
-  adminUpdateCampaignSharedCode: GqlCampaign;
   /** Confirm a QR code upload for a payment method after the S3 upload completes. Returns the updated payment method. */
   confirmPaymentMethodQRCodeUpload: GqlPaymentMethod;
   /** Create a new active campaign on a profile the caller has write access to. Returns the created campaign. */
@@ -386,8 +348,6 @@ export type GqlMutation = {
   createProfileInvite: GqlProfileInvite;
   /** Create a new seller profile owned by the caller. Returns the created profile. */
   createSellerProfile: GqlSellerProfile;
-  /** Create a shared campaign so other units can find and clone it. Returns the created shared campaign. */
-  createSharedCampaign: GqlSharedCampaign;
   /** Delete a campaign and all of its orders, on a profile the caller has write access to. Returns true on success. */
   deleteCampaign: Scalars['Boolean']['output'];
   /** Soft-delete a catalog the caller owns (it is hidden from list queries but kept for reference). Returns true on success. */
@@ -404,8 +364,6 @@ export type GqlMutation = {
   deleteProfileInvite: Scalars['Boolean']['output'];
   /** Delete a seller profile the caller owns, along with all of its campaigns, orders, shares, and invites. Returns true on success. */
   deleteSellerProfile: Scalars['Boolean']['output'];
-  /** Delete a shared campaign the caller created. Returns true on success. */
-  deleteSharedCampaign: Scalars['Boolean']['output'];
   /** Place a public order on a campaign whose share token is in the request. Returns the buyer's receipt. A never-enabled campaign, a disabled campaign, and a bad token all return NOT_FOUND so probing cannot distinguish them; a campaign at its order cap returns PUBLIC_ORDER_LIMIT_EXCEEDED. */
   publicCreateOrder: GqlPublicOrderReceipt;
   /** Redeem an invite code to grant the caller access to a profile. Returns the created share. */
@@ -434,8 +392,6 @@ export type GqlMutation = {
   updatePaymentMethod: GqlPaymentMethod;
   /** Update a seller profile the caller owns. Returns the updated profile. */
   updateSellerProfile: GqlSellerProfile;
-  /** Update a shared campaign the caller created. Only provided fields change. Returns the updated shared campaign. */
-  updateSharedCampaign: GqlSharedCampaign;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -473,12 +429,6 @@ export type GqlMutation_AdminPurgeUserAccountArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_AdminResetUserPasswordArgs = {
   email: Scalars['AWSEmail']['input'];
-};
-
-/** The root mutation object for the KernelWorx API. */
-export type GqlMutation_AdminUpdateCampaignSharedCodeArgs = {
-  campaignId: Scalars['ID']['input'];
-  sharedCampaignCode?: InputMaybe<Scalars['String']['input']>;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -523,11 +473,6 @@ export type GqlMutation_CreateSellerProfileArgs = {
 };
 
 /** The root mutation object for the KernelWorx API. */
-export type GqlMutation_CreateSharedCampaignArgs = {
-  input: GqlCreateSharedCampaignInput;
-};
-
-/** The root mutation object for the KernelWorx API. */
 export type GqlMutation_DeleteCampaignArgs = {
   campaignId: Scalars['ID']['input'];
 };
@@ -561,11 +506,6 @@ export type GqlMutation_DeleteProfileInviteArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_DeleteSellerProfileArgs = {
   profileId: Scalars['ID']['input'];
-};
-
-/** The root mutation object for the KernelWorx API. */
-export type GqlMutation_DeleteSharedCampaignArgs = {
-  sharedCampaignCode: Scalars['String']['input'];
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -640,11 +580,6 @@ export type GqlMutation_UpdateSellerProfileArgs = {
   input: GqlUpdateSellerProfileInput;
 };
 
-/** The root mutation object for the KernelWorx API. */
-export type GqlMutation_UpdateSharedCampaignArgs = {
-  input: GqlUpdateSharedCampaignInput;
-};
-
 /** A customer order placed in a campaign. */
 export type GqlOrder = {
   __typename?: 'Order';
@@ -676,8 +611,8 @@ export type GqlOrder = {
   profileId: Scalars['ID']['output'];
   /** The order's payment-verification state. Absent on pre-feature rows; the public path always writes NEW. */
   status?: Maybe<GqlOrderStatus>;
-  /** The order's total amount (the sum of the line-item subtotals). */
-  totalAmount: Scalars['Float']['output'];
+  /** The order's total amount in integer cents (the sum of the line-item subtotalCents). */
+  totalAmountCents: Scalars['Int']['output'];
   /** When the order was last updated. */
   updatedAt: Scalars['AWSDateTime']['output'];
 };
@@ -723,8 +658,8 @@ export type GqlProduct = {
   __typename?: 'Product';
   /** A free-text description of the product. */
   description?: Maybe<Scalars['String']['output']>;
-  /** The product's unit price. */
-  price: Scalars['Float']['output'];
+  /** The product's unit price in integer cents. */
+  priceCents: Scalars['Int']['output'];
   /** The product's unique ID. */
   productId: Scalars['ID']['output'];
   /** The product's display name. */
@@ -737,8 +672,10 @@ export type GqlProduct = {
 export type GqlProductInput = {
   /** A free-text description of the product. */
   description?: InputMaybe<Scalars['String']['input']>;
-  /** The product's unit price. */
-  price: Scalars['Float']['input'];
+  /** The product's unit price in integer cents. */
+  priceCents: Scalars['Int']['input'];
+  /** The product's ID. Omit it to have one generated; pass the existing ID back on updateCatalog to preserve it. */
+  productId?: InputMaybe<Scalars['ID']['input']>;
   /** The product's display name. */
   productName: Scalars['String']['input'];
   /** The display order of the product within the catalog. */
@@ -780,16 +717,16 @@ export type GqlPublicCreateOrderInput = {
 /** A line item on the buyer's receipt: the product and price captured at order time. */
 export type GqlPublicLineItem = {
   __typename?: 'PublicLineItem';
-  /** The product's unit price captured from the catalog at order time. */
-  pricePerUnit: Scalars['Float']['output'];
+  /** The product's unit price captured from the catalog at order time, in integer cents. */
+  pricePerUnitCents: Scalars['Int']['output'];
   /** The ID of the product. */
   productId: Scalars['ID']['output'];
   /** The product's display name as captured at order time. */
   productName: Scalars['String']['output'];
   /** The quantity ordered. */
   quantity: Scalars['Int']['output'];
-  /** quantity times pricePerUnit. */
-  subtotal: Scalars['Float']['output'];
+  /** quantity times pricePerUnitCents. */
+  subtotalCents: Scalars['Int']['output'];
 };
 
 /** What the public order page shows a buyer. Served to an API-key caller; the share token in the page URL is the authorization. */
@@ -822,8 +759,8 @@ export type GqlPublicOrderReceipt = {
   orderId: Scalars['ID']['output'];
   /** The buyer's receipt link as a site-relative path (/r/<campaignId>/<orderSuffix>/<receiptToken>): a resolver has no site origin, so the success screen resolves it against its own origin. The emailed copy is composed absolutely in the email slice. */
   receiptUrl?: Maybe<Scalars['String']['output']>;
-  /** The order's total amount. */
-  totalAmount: Scalars['Float']['output'];
+  /** The order's total amount in integer cents. */
+  totalAmountCents: Scalars['Int']['output'];
 };
 
 /** The buyer's receipt for a public order, served to the receipt link's API-key caller. The receipt token in the URL is the authorization. */
@@ -845,8 +782,8 @@ export type GqlPublicOrderReceiptLookup = {
   sellerName: Scalars['String']['output'];
   /** The order's payment-verification state (NEW until the seller confirms payment). */
   status: GqlOrderStatus;
-  /** The order's total amount. */
-  totalAmount: Scalars['Float']['output'];
+  /** The order's total amount in integer cents. */
+  totalAmountCents: Scalars['Int']['output'];
 };
 
 /** Owner-facing settings for one campaign's public order surface. Owner-only on read and write. */
@@ -877,8 +814,8 @@ export type GqlPublicProduct = {
   __typename?: 'PublicProduct';
   /** The product's description. */
   description?: Maybe<Scalars['String']['output']>;
-  /** The product's unit price. */
-  price: Scalars['Float']['output'];
+  /** The product's unit price in integer cents. */
+  priceCents: Scalars['Int']['output'];
   /** The product's ID within its catalog. */
   productId: Scalars['ID']['output'];
   /** The product's display name. */
@@ -898,14 +835,10 @@ export type GqlQuery = {
   adminGetUserCatalogs: Array<GqlCatalog>;
   /** List all seller profiles owned by the given account (admin only). */
   adminGetUserProfiles: Array<GqlSellerProfile>;
-  /** List all shared campaigns created by the given account (admin only). */
-  adminGetUserSharedCampaigns: Array<GqlSharedCampaign>;
   /** List all Cognito users, merged with their stored Account data, with pagination (admin only). */
   adminListUsers: GqlAdminUserConnection;
   /** Search users by email, name, or accountId (admin only). */
   adminSearchUser: Array<GqlAdminUser>;
-  /** Find active shared campaigns that exactly match the given unit and season (unitType, unitNumber, city, state, campaignName, and campaignYear). Inactive shared campaigns are excluded. */
-  findSharedCampaigns: Array<GqlSharedCampaign>;
   /** Fetch a single campaign by ID. Returns the campaign if the caller has read access to its profile, otherwise null. */
   getCampaign?: Maybe<GqlCampaign>;
   /** Owner-facing settings for one campaign's public order surface. Owner-only on read and write. */
@@ -918,8 +851,6 @@ export type GqlQuery = {
   getOrder?: Maybe<GqlOrder>;
   /** Fetch a single seller profile by ID. Returns the profile if the caller owns it or has read access via a share, otherwise null. */
   getProfile?: Maybe<GqlSellerProfile>;
-  /** Fetch a single shared campaign by its bearer code. Returns null when the code is unknown or the shared campaign is inactive. */
-  getSharedCampaign?: Maybe<GqlSharedCampaign>;
   /** Generate a unit-level sales report for a unit and season, covering only the sellers (profiles) the caller can read. catalogId is required so the report reflects a single catalog. */
   getUnitReport?: Maybe<GqlUnitReport>;
   /** List the campaigns on a profile, with pagination. The caller must have read access to the profile. */
@@ -934,8 +865,6 @@ export type GqlQuery = {
   listMyCatalogs: Array<GqlCatalog>;
   /** List the seller profiles the caller owns, with pagination. */
   listMyProfiles: GqlSellerProfileConnection;
-  /** List the active shared campaigns the caller has created, most recent first. */
-  listMySharedCampaigns: Array<GqlSharedCampaign>;
   /** List seller profiles that have been shared to the caller, each annotated with the caller's permissions. */
   listMyShares: Array<GqlSharedProfile>;
   /** List the orders in a campaign, with pagination. The caller must have read access to the campaign's profile. */
@@ -973,11 +902,6 @@ export type GqlQuery_AdminGetUserProfilesArgs = {
 };
 
 /** The root query object for the KernelWorx API. */
-export type GqlQuery_AdminGetUserSharedCampaignsArgs = {
-  accountId: Scalars['ID']['input'];
-};
-
-/** The root query object for the KernelWorx API. */
 export type GqlQuery_AdminListUsersArgs = {
   limit?: InputMaybe<Scalars['Int']['input']>;
   nextToken?: InputMaybe<Scalars['String']['input']>;
@@ -986,16 +910,6 @@ export type GqlQuery_AdminListUsersArgs = {
 /** The root query object for the KernelWorx API. */
 export type GqlQuery_AdminSearchUserArgs = {
   query: Scalars['String']['input'];
-};
-
-/** The root query object for the KernelWorx API. */
-export type GqlQuery_FindSharedCampaignsArgs = {
-  campaignName: Scalars['String']['input'];
-  campaignYear: Scalars['Int']['input'];
-  city: Scalars['String']['input'];
-  state: Scalars['String']['input'];
-  unitNumber: Scalars['Int']['input'];
-  unitType: Scalars['String']['input'];
 };
 
 /** The root query object for the KernelWorx API. */
@@ -1021,11 +935,6 @@ export type GqlQuery_GetOrderArgs = {
 /** The root query object for the KernelWorx API. */
 export type GqlQuery_GetProfileArgs = {
   profileId: Scalars['ID']['input'];
-};
-
-/** The root query object for the KernelWorx API. */
-export type GqlQuery_GetSharedCampaignArgs = {
-  sharedCampaignCode: Scalars['String']['input'];
 };
 
 /** The root query object for the KernelWorx API. */
@@ -1182,49 +1091,6 @@ export type GqlShareProfileDirectInput = {
   profileId: Scalars['ID']['input'];
   /** The email address of the account to grant access to; the account must already exist in Cognito. */
   targetAccountEmail: Scalars['AWSEmail']['input'];
-};
-
-/**
- * A campaign shared by its creator so other scouts and units can clone it into their own campaigns.
- *
- * Looked up by its bearer `sharedCampaignCode` (getSharedCampaign) or by an exact unit-and-season match (findSharedCampaigns). Inactive shared campaigns resolve to null and are filtered out of lists.
- */
-export type GqlSharedCampaign = {
-  __typename?: 'SharedCampaign';
-  /** The campaign's display name (for example "Fall" or "Spring"). */
-  campaignName: Scalars['String']['output'];
-  /** The campaign's year (for example 2024). */
-  campaignYear: Scalars['Int']['output'];
-  /** The catalog this shared campaign sells from; null if the catalog is soft-deleted or missing. */
-  catalog?: Maybe<GqlCatalog>;
-  /** The ID of the catalog this shared campaign sells from. */
-  catalogId: Scalars['ID']['output'];
-  /** The city, part of the unit's identity. */
-  city: Scalars['String']['output'];
-  /** When the shared campaign was created. */
-  createdAt: Scalars['AWSDateTime']['output'];
-  /** The ID of the account that created this shared campaign. */
-  createdBy: Scalars['ID']['output'];
-  /** The display name of the creator. */
-  createdByName: Scalars['String']['output'];
-  /** A message from the creator to whoever uses the shared campaign. */
-  creatorMessage?: Maybe<Scalars['String']['output']>;
-  /** A description of the campaign. */
-  description?: Maybe<Scalars['String']['output']>;
-  /** The campaign's end date, if set. */
-  endDate?: Maybe<Scalars['AWSDate']['output']>;
-  /** Whether the shared campaign is active. Inactive shared campaigns are not returned by lookups or lists. */
-  isActive: Scalars['Boolean']['output'];
-  /** The shared campaign's code, the credential used to look up and redeem it. */
-  sharedCampaignCode: Scalars['String']['output'];
-  /** The campaign's start date, if set. */
-  startDate?: Maybe<Scalars['AWSDate']['output']>;
-  /** The state, part of the unit's identity. */
-  state: Scalars['String']['output'];
-  /** The scout unit number. */
-  unitNumber: Scalars['Int']['output'];
-  /** The scout unit type. */
-  unitType: Scalars['String']['output'];
 };
 
 /** A seller profile shared to the caller, combining the profile's data with the share's permissions. Returned by listMyShares. */
@@ -1397,18 +1263,6 @@ export type GqlUpdateSellerProfileInput = {
   sellerName: Scalars['String']['input'];
 };
 
-/** Input for updateSharedCampaign. Only the provided fields are changed. */
-export type GqlUpdateSharedCampaignInput = {
-  /** New creator message. */
-  creatorMessage?: InputMaybe<Scalars['String']['input']>;
-  /** New description. */
-  description?: InputMaybe<Scalars['String']['input']>;
-  /** Set to true or false to activate or deactivate the shared campaign. */
-  isActive?: InputMaybe<Scalars['Boolean']['input']>;
-  /** The shared campaign's code. */
-  sharedCampaignCode: Scalars['String']['input'];
-};
-
 export type GqlSellerProfileFieldsFragment = {
   __typename?: 'SellerProfile';
   profileId: string;
@@ -1448,12 +1302,11 @@ export type GqlCampaignFieldsFragment = {
   unitNumber?: number | null | undefined;
   city?: string | null | undefined;
   state?: string | null | undefined;
-  sharedCampaignCode?: string | null | undefined;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
   totalOrders?: number | null | undefined;
-  totalRevenue?: number | null | undefined;
+  totalRevenueCents?: number | null | undefined;
 };
 
 export type GqlOrderFieldsFragment = {
@@ -1465,7 +1318,7 @@ export type GqlOrderFieldsFragment = {
   customerPhone?: string | null | undefined;
   orderDate: string;
   paymentMethod: string;
-  totalAmount: number;
+  totalAmountCents: number;
   notes?: string | null | undefined;
   createdAt: string;
   updatedAt: string;
@@ -1485,8 +1338,8 @@ export type GqlOrderFieldsFragment = {
     productId: string;
     productName: string;
     quantity: number;
-    pricePerUnit: number;
-    subtotal: number;
+    pricePerUnitCents: number;
+    subtotalCents: number;
   }>;
 };
 
@@ -1503,7 +1356,7 @@ export type GqlCatalogFieldsFragment = {
     productId: string;
     productName: string;
     description?: string | null | undefined;
-    price: number;
+    priceCents: number;
     sortOrder: number;
   }>;
 };
@@ -1660,12 +1513,11 @@ export type GqlListCampaignsByProfileQuery = {
       unitNumber?: number | null | undefined;
       city?: string | null | undefined;
       state?: string | null | undefined;
-      sharedCampaignCode?: string | null | undefined;
       isActive: boolean;
       createdAt: string;
       updatedAt: string;
       totalOrders?: number | null | undefined;
-      totalRevenue?: number | null | undefined;
+      totalRevenueCents?: number | null | undefined;
     }>;
   };
 };
@@ -1690,12 +1542,11 @@ export type GqlGetCampaignQuery = {
         unitNumber?: number | null | undefined;
         city?: string | null | undefined;
         state?: string | null | undefined;
-        sharedCampaignCode?: string | null | undefined;
         isActive: boolean;
         createdAt: string;
         updatedAt: string;
         totalOrders?: number | null | undefined;
-        totalRevenue?: number | null | undefined;
+        totalRevenueCents?: number | null | undefined;
         catalog?:
           | {
               __typename?: 'Catalog';
@@ -1706,7 +1557,7 @@ export type GqlGetCampaignQuery = {
                 productId: string;
                 productName: string;
                 description?: string | null | undefined;
-                price: number;
+                priceCents: number;
                 sortOrder: number;
               }>;
             }
@@ -1737,7 +1588,7 @@ export type GqlListOrdersByCampaignQuery = {
       customerPhone?: string | null | undefined;
       orderDate: string;
       paymentMethod: string;
-      totalAmount: number;
+      totalAmountCents: number;
       notes?: string | null | undefined;
       createdAt: string;
       updatedAt: string;
@@ -1757,8 +1608,8 @@ export type GqlListOrdersByCampaignQuery = {
         productId: string;
         productName: string;
         quantity: number;
-        pricePerUnit: number;
-        subtotal: number;
+        pricePerUnitCents: number;
+        subtotalCents: number;
       }>;
     }>;
   };
@@ -1780,7 +1631,7 @@ export type GqlGetOrderQuery = {
         customerPhone?: string | null | undefined;
         orderDate: string;
         paymentMethod: string;
-        totalAmount: number;
+        totalAmountCents: number;
         notes?: string | null | undefined;
         createdAt: string;
         updatedAt: string;
@@ -1800,8 +1651,8 @@ export type GqlGetOrderQuery = {
           productId: string;
           productName: string;
           quantity: number;
-          pricePerUnit: number;
-          subtotal: number;
+          pricePerUnitCents: number;
+          subtotalCents: number;
         }>;
       }
     | null
@@ -1825,7 +1676,7 @@ export type GqlListManagedCatalogsQuery = {
       productId: string;
       productName: string;
       description?: string | null | undefined;
-      price: number;
+      priceCents: number;
       sortOrder: number;
     }>;
   }>;
@@ -1848,7 +1699,7 @@ export type GqlListMyCatalogsQuery = {
       productId: string;
       productName: string;
       description?: string | null | undefined;
-      price: number;
+      priceCents: number;
       sortOrder: number;
     }>;
   }>;
@@ -1878,7 +1729,7 @@ export type GqlGetCatalogQuery = {
           productId: string;
           productName: string;
           description?: string | null | undefined;
-          price: number;
+          priceCents: number;
           sortOrder: number;
         }>;
       }
@@ -1991,12 +1842,11 @@ export type GqlCreateCampaignMutation = {
     unitNumber?: number | null | undefined;
     city?: string | null | undefined;
     state?: string | null | undefined;
-    sharedCampaignCode?: string | null | undefined;
     isActive: boolean;
     createdAt: string;
     updatedAt: string;
     totalOrders?: number | null | undefined;
-    totalRevenue?: number | null | undefined;
+    totalRevenueCents?: number | null | undefined;
   };
 };
 
@@ -2019,12 +1869,11 @@ export type GqlUpdateCampaignMutation = {
     unitNumber?: number | null | undefined;
     city?: string | null | undefined;
     state?: string | null | undefined;
-    sharedCampaignCode?: string | null | undefined;
     isActive: boolean;
     createdAt: string;
     updatedAt: string;
     totalOrders?: number | null | undefined;
-    totalRevenue?: number | null | undefined;
+    totalRevenueCents?: number | null | undefined;
   };
 };
 
@@ -2049,7 +1898,7 @@ export type GqlCreateOrderMutation = {
     customerPhone?: string | null | undefined;
     orderDate: string;
     paymentMethod: string;
-    totalAmount: number;
+    totalAmountCents: number;
     notes?: string | null | undefined;
     createdAt: string;
     updatedAt: string;
@@ -2069,8 +1918,8 @@ export type GqlCreateOrderMutation = {
       productId: string;
       productName: string;
       quantity: number;
-      pricePerUnit: number;
-      subtotal: number;
+      pricePerUnitCents: number;
+      subtotalCents: number;
     }>;
   };
 };
@@ -2090,7 +1939,7 @@ export type GqlUpdateOrderMutation = {
     customerPhone?: string | null | undefined;
     orderDate: string;
     paymentMethod: string;
-    totalAmount: number;
+    totalAmountCents: number;
     notes?: string | null | undefined;
     createdAt: string;
     updatedAt: string;
@@ -2110,8 +1959,8 @@ export type GqlUpdateOrderMutation = {
       productId: string;
       productName: string;
       quantity: number;
-      pricePerUnit: number;
-      subtotal: number;
+      pricePerUnitCents: number;
+      subtotalCents: number;
     }>;
   };
 };
@@ -2199,7 +2048,7 @@ export type GqlCreateCatalogMutation = {
       productId: string;
       productName: string;
       description?: string | null | undefined;
-      price: number;
+      priceCents: number;
       sortOrder: number;
     }>;
   };
@@ -2225,7 +2074,7 @@ export type GqlUpdateCatalogMutation = {
       productId: string;
       productName: string;
       description?: string | null | undefined;
-      price: number;
+      priceCents: number;
       sortOrder: number;
     }>;
   };
@@ -2282,8 +2131,8 @@ export type GqlGetUnitReportQuery = {
               productId: string;
               productName: string;
               quantity: number;
-              pricePerUnit: number;
-              subtotal: number;
+              pricePerUnitCents: number;
+              subtotalCents: number;
             }>;
           }>;
         }>;
@@ -2291,198 +2140,6 @@ export type GqlGetUnitReportQuery = {
     | null
     | undefined;
 };
-
-export type GqlSharedCampaignFieldsFragment = {
-  __typename?: 'SharedCampaign';
-  sharedCampaignCode: string;
-  catalogId: string;
-  campaignName: string;
-  campaignYear: number;
-  startDate?: string | null | undefined;
-  endDate?: string | null | undefined;
-  unitType: string;
-  unitNumber: number;
-  city: string;
-  state: string;
-  createdBy: string;
-  createdByName: string;
-  creatorMessage?: string | null | undefined;
-  description?: string | null | undefined;
-  isActive: boolean;
-  createdAt: string;
-  catalog?: { __typename?: 'Catalog'; catalogId: string; catalogName: string } | null | undefined;
-};
-
-export type GqlSharedCampaignListFieldsFragment = {
-  __typename?: 'SharedCampaign';
-  sharedCampaignCode: string;
-  catalogId: string;
-  campaignName: string;
-  campaignYear: number;
-  startDate?: string | null | undefined;
-  endDate?: string | null | undefined;
-  unitType: string;
-  unitNumber: number;
-  city: string;
-  state: string;
-  createdBy: string;
-  createdByName: string;
-  creatorMessage?: string | null | undefined;
-  description?: string | null | undefined;
-  isActive: boolean;
-  createdAt: string;
-};
-
-export type GqlGetSharedCampaignQueryVariables = Exact<{
-  sharedCampaignCode: Scalars['String']['input'];
-}>;
-
-export type GqlGetSharedCampaignQuery = {
-  __typename?: 'Query';
-  getSharedCampaign?:
-    | {
-        __typename?: 'SharedCampaign';
-        sharedCampaignCode: string;
-        catalogId: string;
-        campaignName: string;
-        campaignYear: number;
-        startDate?: string | null | undefined;
-        endDate?: string | null | undefined;
-        unitType: string;
-        unitNumber: number;
-        city: string;
-        state: string;
-        createdBy: string;
-        createdByName: string;
-        creatorMessage?: string | null | undefined;
-        description?: string | null | undefined;
-        isActive: boolean;
-        createdAt: string;
-        catalog?: { __typename?: 'Catalog'; catalogId: string; catalogName: string } | null | undefined;
-      }
-    | null
-    | undefined;
-};
-
-export type GqlListMySharedCampaignsQueryVariables = Exact<{ [key: string]: never }>;
-
-export type GqlListMySharedCampaignsQuery = {
-  __typename?: 'Query';
-  listMySharedCampaigns: Array<{
-    __typename?: 'SharedCampaign';
-    sharedCampaignCode: string;
-    catalogId: string;
-    campaignName: string;
-    campaignYear: number;
-    startDate?: string | null | undefined;
-    endDate?: string | null | undefined;
-    unitType: string;
-    unitNumber: number;
-    city: string;
-    state: string;
-    createdBy: string;
-    createdByName: string;
-    creatorMessage?: string | null | undefined;
-    description?: string | null | undefined;
-    isActive: boolean;
-    createdAt: string;
-  }>;
-};
-
-export type GqlFindSharedCampaignsQueryVariables = Exact<{
-  unitType: Scalars['String']['input'];
-  unitNumber: Scalars['Int']['input'];
-  city: Scalars['String']['input'];
-  state: Scalars['String']['input'];
-  campaignName: Scalars['String']['input'];
-  campaignYear: Scalars['Int']['input'];
-}>;
-
-export type GqlFindSharedCampaignsQuery = {
-  __typename?: 'Query';
-  findSharedCampaigns: Array<{
-    __typename?: 'SharedCampaign';
-    sharedCampaignCode: string;
-    catalogId: string;
-    campaignName: string;
-    campaignYear: number;
-    startDate?: string | null | undefined;
-    endDate?: string | null | undefined;
-    unitType: string;
-    unitNumber: number;
-    city: string;
-    state: string;
-    createdBy: string;
-    createdByName: string;
-    creatorMessage?: string | null | undefined;
-    description?: string | null | undefined;
-    isActive: boolean;
-    createdAt: string;
-    catalog?: { __typename?: 'Catalog'; catalogId: string; catalogName: string } | null | undefined;
-  }>;
-};
-
-export type GqlCreateSharedCampaignMutationVariables = Exact<{
-  input: GqlCreateSharedCampaignInput;
-}>;
-
-export type GqlCreateSharedCampaignMutation = {
-  __typename?: 'Mutation';
-  createSharedCampaign: {
-    __typename?: 'SharedCampaign';
-    sharedCampaignCode: string;
-    catalogId: string;
-    campaignName: string;
-    campaignYear: number;
-    startDate?: string | null | undefined;
-    endDate?: string | null | undefined;
-    unitType: string;
-    unitNumber: number;
-    city: string;
-    state: string;
-    createdBy: string;
-    createdByName: string;
-    creatorMessage?: string | null | undefined;
-    description?: string | null | undefined;
-    isActive: boolean;
-    createdAt: string;
-    catalog?: { __typename?: 'Catalog'; catalogId: string; catalogName: string } | null | undefined;
-  };
-};
-
-export type GqlUpdateSharedCampaignMutationVariables = Exact<{
-  input: GqlUpdateSharedCampaignInput;
-}>;
-
-export type GqlUpdateSharedCampaignMutation = {
-  __typename?: 'Mutation';
-  updateSharedCampaign: {
-    __typename?: 'SharedCampaign';
-    sharedCampaignCode: string;
-    catalogId: string;
-    campaignName: string;
-    campaignYear: number;
-    startDate?: string | null | undefined;
-    endDate?: string | null | undefined;
-    unitType: string;
-    unitNumber: number;
-    city: string;
-    state: string;
-    createdBy: string;
-    createdByName: string;
-    creatorMessage?: string | null | undefined;
-    description?: string | null | undefined;
-    isActive: boolean;
-    createdAt: string;
-    catalog?: { __typename?: 'Catalog'; catalogId: string; catalogName: string } | null | undefined;
-  };
-};
-
-export type GqlDeleteSharedCampaignMutationVariables = Exact<{
-  sharedCampaignCode: Scalars['String']['input'];
-}>;
-
-export type GqlDeleteSharedCampaignMutation = { __typename?: 'Mutation'; deleteSharedCampaign: boolean };
 
 export type GqlPaymentMethodFieldsFragment = {
   __typename?: 'PaymentMethod';
@@ -2664,7 +2321,7 @@ export type GqlAdminGetUserCatalogsQuery = {
       productId: string;
       productName: string;
       description?: string | null | undefined;
-      price: number;
+      priceCents: number;
       sortOrder: number;
     }>;
   }>;
@@ -2685,33 +2342,8 @@ export type GqlAdminGetUserCampaignsQuery = {
     catalogId: string;
     startDate?: string | null | undefined;
     endDate?: string | null | undefined;
-    sharedCampaignCode?: string | null | undefined;
     createdAt: string;
     updatedAt: string;
-  }>;
-};
-
-export type GqlAdminGetUserSharedCampaignsQueryVariables = Exact<{
-  accountId: Scalars['ID']['input'];
-}>;
-
-export type GqlAdminGetUserSharedCampaignsQuery = {
-  __typename?: 'Query';
-  adminGetUserSharedCampaigns: Array<{
-    __typename?: 'SharedCampaign';
-    sharedCampaignCode: string;
-    catalogId: string;
-    campaignName: string;
-    campaignYear: number;
-    startDate?: string | null | undefined;
-    endDate?: string | null | undefined;
-    unitType: string;
-    unitNumber: number;
-    city: string;
-    state: string;
-    createdBy: string;
-    createdByName: string;
-    createdAt: string;
   }>;
 };
 
@@ -2785,20 +2417,6 @@ export type GqlAdminDeleteShareMutationVariables = Exact<{
 
 export type GqlAdminDeleteShareMutation = { __typename?: 'Mutation'; adminDeleteShare: boolean };
 
-export type GqlAdminUpdateCampaignSharedCodeMutationVariables = Exact<{
-  campaignId: Scalars['ID']['input'];
-  sharedCampaignCode?: InputMaybe<Scalars['String']['input']>;
-}>;
-
-export type GqlAdminUpdateCampaignSharedCodeMutation = {
-  __typename?: 'Mutation';
-  adminUpdateCampaignSharedCode: {
-    __typename?: 'Campaign';
-    campaignId: string;
-    sharedCampaignCode?: string | null | undefined;
-  };
-};
-
 export type GqlCreateManagedCatalogMutationVariables = Exact<{
   input: GqlCreateCatalogInput;
 }>;
@@ -2818,7 +2436,7 @@ export type GqlCreateManagedCatalogMutation = {
       productId: string;
       productName: string;
       description?: string | null | undefined;
-      price: number;
+      priceCents: number;
       sortOrder: number;
     }>;
   };
@@ -2883,7 +2501,7 @@ export type GqlPublicGetOrderOfferQuery = {
       __typename?: 'PublicProduct';
       productId: string;
       productName: string;
-      price: number;
+      priceCents: number;
       description?: string | null | undefined;
       sortOrder?: number | null | undefined;
     }>;
@@ -2901,7 +2519,7 @@ export type GqlPublicCreateOrderMutation = {
     __typename?: 'PublicOrderReceipt';
     orderId: string;
     receiptUrl?: string | null | undefined;
-    totalAmount: number;
+    totalAmountCents: number;
     buyerEmailProvided: boolean;
     confirmationEmailSent: boolean;
   };
@@ -2920,7 +2538,7 @@ export type GqlPublicGetOrderReceiptQuery = {
     sellerName: string;
     orderId: string;
     orderDate: string;
-    totalAmount: number;
+    totalAmountCents: number;
     paymentMethodName: string;
     status: GqlOrderStatus;
     buyerFirstName: string;
@@ -2930,8 +2548,8 @@ export type GqlPublicGetOrderReceiptQuery = {
       productId: string;
       productName: string;
       quantity: number;
-      pricePerUnit: number;
-      subtotal: number;
+      pricePerUnitCents: number;
+      subtotalCents: number;
     }>;
   };
 };

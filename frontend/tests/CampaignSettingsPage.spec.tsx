@@ -29,7 +29,6 @@ const mockCampaign = {
   endDate: '2025-12-01T23:59:59.999Z',
   catalogId: 'catalog-1',
   profileId: 'profile-123',
-  sharedCampaignCode: 'PACK123F25',
 };
 
 const mockCatalogs = [
@@ -78,28 +77,6 @@ const renderWithMocks = (mocks: any[]) =>
   );
 
 describe('CampaignSettingsPage (core flows)', () => {
-  it('shows Shared Campaign banner for shared campaigns', async () => {
-    const mocks = createMocks();
-    renderWithMocks(mocks);
-
-    await waitFor(() => expect(screen.getByText('Shared Campaign')).toBeTruthy());
-  });
-
-  it('shows confirmation dialog when changing campaign name on shared campaign', async () => {
-    const mocks = createMocks();
-    renderWithMocks(mocks);
-
-    await waitFor(() => expect(screen.getByLabelText('Campaign Name')).toBeTruthy());
-
-    const nameInput = screen.getByLabelText('Campaign Name');
-    fireEvent.change(nameInput, { target: { value: 'Winter' } });
-
-    const save = screen.getByRole('button', { name: /save changes/i });
-    fireEvent.click(save);
-
-    await waitFor(() => expect(screen.getByText('Confirm Changes to Shared Campaign')).toBeTruthy());
-  });
-
   it('allows changing start date', async () => {
     const mocks = createMocks();
     renderWithMocks(mocks);
@@ -160,29 +137,6 @@ describe('CampaignSettingsPage (core flows)', () => {
     await waitFor(() => expect(screen.queryByText('Delete Campaign?')).toBeFalsy());
   });
 
-  it('cancels unit change confirmation dialog', async () => {
-    const mocks = createMocks();
-    renderWithMocks(mocks);
-
-    await waitFor(() => expect(screen.getByLabelText('Campaign Name')).toBeTruthy());
-
-    // Change name to trigger confirmation
-    const nameInput = screen.getByLabelText('Campaign Name');
-    fireEvent.change(nameInput, { target: { value: 'Winter' } });
-
-    const save = screen.getByRole('button', { name: /save changes/i });
-    fireEvent.click(save);
-
-    await waitFor(() => expect(screen.getByText('Confirm Changes to Shared Campaign')).toBeTruthy());
-
-    // Click cancel
-    const cancelButton = screen.getByRole('button', { name: /cancel/i });
-    fireEvent.click(cancelButton);
-
-    // Dialog should close
-    await waitFor(() => expect(screen.queryByText('Confirm Changes to Shared Campaign')).toBeFalsy());
-  });
-
   it("navigates to manage scout page when 'Manage Scout' button clicked", async () => {
     const mocks = createMocks();
     renderWithMocks(mocks);
@@ -195,7 +149,7 @@ describe('CampaignSettingsPage (core flows)', () => {
     expect(mockNavigate).toHaveBeenCalledWith(`/scouts/${mockCampaign.profileId}/manage`);
   });
 
-  it('saves changes when Save Anyway clicked on unit change confirmation', async () => {
+  it('saves changes directly when the campaign name changes', async () => {
     const dbCampaignId = `CAMPAIGN#${mockCampaign.campaignId}`;
     const dbProfileId = `PROFILE#${mockCampaign.profileId}`;
     const dbCatalogId = `CATALOG#${mockCampaign.catalogId}`;
@@ -237,21 +191,14 @@ describe('CampaignSettingsPage (core flows)', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Campaign Name')).toBeTruthy());
 
-    // Change name to trigger confirmation
+    // Change the name, then save directly (no confirmation dialog)
     const nameInput = screen.getByLabelText('Campaign Name');
     fireEvent.change(nameInput, { target: { value: 'Winter' } });
 
     const save = screen.getByRole('button', { name: /save changes/i });
     fireEvent.click(save);
 
-    await waitFor(() => expect(screen.getByText('Confirm Changes to Shared Campaign')).toBeTruthy());
-
-    // Click Save Anyway
-    const saveAnywayButton = screen.getByRole('button', { name: /save anyway/i });
-    fireEvent.click(saveAnywayButton);
-
-    // Dialog should close after save
-    await waitFor(() => expect(screen.queryByText('Confirm Changes to Shared Campaign')).toBeFalsy());
+    await waitFor(() => expect(screen.queryByText('Failed to save campaign changes. Please try again.')).toBeFalsy());
   });
 
   it('deletes campaign when Delete Permanently clicked', async () => {

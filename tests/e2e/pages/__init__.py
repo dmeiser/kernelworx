@@ -15,7 +15,6 @@ from .payment_page import PaymentPage
 from .public_pages import PublicPages
 from .reports_page import ReportsPage
 from .share_page import SharePage
-from .shared_campaigns_page import SharedCampaignsPage
 from .user_data_page import UserDataPage
 from .user_settings_page import UserSettingsPage
 
@@ -35,7 +34,6 @@ __all__ = [
     "PublicPages",
     "ReportsPage",
     "SharePage",
-    "SharedCampaignsPage",
     "UserDataPage",
     "UserSettingsPage",
 ]

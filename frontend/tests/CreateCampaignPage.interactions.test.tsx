@@ -15,7 +15,6 @@ import { MockedProvider } from '@apollo/client/testing/react';
 const mockNavigate = vi.fn();
 const mockHandleSubmit = vi.fn().mockResolvedValue(undefined);
 const mockSetProfileId = vi.fn();
-const mockSetShareWithCreator = vi.fn();
 
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
@@ -35,11 +34,6 @@ vi.mock('../src/contexts/AuthContext', () => ({
 
 vi.mock('../src/hooks/useCreateCampaignPageSetup', () => ({
   useCreateCampaignPageSetup: vi.fn(() => ({
-    effectiveSharedCampaignCode: undefined,
-    sharedCampaign: null,
-    sharedCampaignLoading: false,
-    sharedCampaignError: undefined,
-    isSharedCampaignMode: false,
     profiles: [
       { profileId: 'profile-1', sellerName: 'Scout Alpha', isOwner: true },
       { profileId: 'profile-2', sellerName: 'Scout Beta', isOwner: false },
@@ -74,8 +68,6 @@ vi.mock('../src/hooks/useCreateCampaignPageSetup', () => ({
       setState: vi.fn(),
       unitSectionExpanded: false,
       setUnitSectionExpanded: vi.fn(),
-      shareWithCreator: true,
-      setShareWithCreator: mockSetShareWithCreator,
       submitting: false,
       setSubmitting: vi.fn(),
       toastMessage: null,
@@ -88,11 +80,6 @@ import { CreateCampaignPage } from '../src/pages/CreateCampaignPage';
 
 function createMockSetup(overrides: Record<string, unknown> = {}) {
   const base = {
-    effectiveSharedCampaignCode: undefined,
-    sharedCampaign: null,
-    sharedCampaignLoading: false,
-    sharedCampaignError: undefined,
-    isSharedCampaignMode: false,
     profiles: [
       { profileId: 'profile-1', sellerName: 'Scout Alpha', isOwner: true },
       { profileId: 'profile-2', sellerName: 'Scout Beta', isOwner: false },
@@ -127,8 +114,6 @@ function createMockSetup(overrides: Record<string, unknown> = {}) {
       setState: vi.fn(),
       unitSectionExpanded: false,
       setUnitSectionExpanded: vi.fn(),
-      shareWithCreator: true,
-      setShareWithCreator: mockSetShareWithCreator,
       submitting: false,
       setSubmitting: vi.fn(),
       toastMessage: null,
@@ -204,11 +189,6 @@ describe('CreateCampaignPage - Interactions', () => {
       '../src/hooks/useCreateCampaignPageSetup'
     );
     (mockSetup as any).mockReturnValueOnce({
-      effectiveSharedCampaignCode: undefined,
-      sharedCampaign: null,
-      sharedCampaignLoading: false,
-      sharedCampaignError: undefined,
-      isSharedCampaignMode: false,
       profiles: [],
       profilesLoading: false,
       filteredMyCatalogs: [],
@@ -240,8 +220,6 @@ describe('CreateCampaignPage - Interactions', () => {
         setState: vi.fn(),
         unitSectionExpanded: false,
         setUnitSectionExpanded: vi.fn(),
-        shareWithCreator: true,
-        setShareWithCreator: vi.fn(),
         submitting: false,
         setSubmitting: vi.fn(),
         toastMessage: { message: toastMessage, severity: 'success' as const },
@@ -517,75 +495,5 @@ describe('CreateCampaignPage - Interactions', () => {
 
     expect(await screen.findByRole('button', { name: /Creating\.\.\./i })).toBeInTheDocument();
     expect(document.querySelector('svg[data-testid="CircularProgress"]') || document.querySelector('.MuiCircularProgress-svg')).toBeTruthy();
-  });
-
-  test('renders shared campaign section when catalog and creatorName are missing', async () => {
-    const { useCreateCampaignPageSetup: mockSetup } = await import(
-      '../src/hooks/useCreateCampaignPageSetup'
-    );
-    (mockSetup as any).mockReturnValueOnce(
-      createMockSetup({
-        effectiveSharedCampaignCode: 'PACK123',
-        isSharedCampaignMode: true,
-        sharedCampaign: {
-          sharedCampaignCode: 'PACK123',
-          catalogId: 'catalog-1',
-          catalog: undefined,
-          campaignName: 'Fall',
-          campaignYear: 2025,
-          startDate: null,
-          endDate: null,
-          unitType: 'Pack',
-          unitNumber: 1,
-          city: 'Town',
-          state: 'ST',
-          createdBy: 'user#1',
-          createdByName: undefined,
-          creatorMessage: undefined,
-          description: 'Internal description',
-          createdAt: '2025-01-01T00:00:00Z',
-          isActive: true,
-          __typename: 'SharedCampaign',
-        },
-      }),
-    );
-
-    render(
-      <MockedProvider mocks={[]}>
-        <MemoryRouter initialEntries={['/c/PACK123']}>
-          <Routes>
-            <Route path="/c/:sharedCampaignCode" element={<CreateCampaignPage />} />
-          </Routes>
-        </MemoryRouter>
-      </MockedProvider>,
-    );
-
-    expect(await screen.findByText(/Campaign by/i)).toBeInTheDocument();
-    expect(screen.getByText(/Share this profile with/i)).toBeInTheDocument();
-  });
-
-  test('renders error state when sharedCampaignError is a string', async () => {
-    const { useCreateCampaignPageSetup: mockSetup } = await import(
-      '../src/hooks/useCreateCampaignPageSetup'
-    );
-    (mockSetup as any).mockReturnValueOnce(
-      createMockSetup({
-        effectiveSharedCampaignCode: 'BAD',
-        sharedCampaignError: 'string error message',
-      }),
-    );
-
-    render(
-      <MockedProvider mocks={[]}>
-        <MemoryRouter initialEntries={['/c/BAD']}>
-          <Routes>
-            <Route path="/c/:sharedCampaignCode" element={<CreateCampaignPage />} />
-          </Routes>
-        </MemoryRouter>
-      </MockedProvider>,
-    );
-
-    expect(await screen.findByText(/Error Loading Campaign/i)).toBeInTheDocument();
-    expect(screen.getByText(/string error message/i)).toBeInTheDocument();
   });
 });

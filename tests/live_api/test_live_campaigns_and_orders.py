@@ -49,7 +49,7 @@ _CREATE_CATALOG = """mutation CreateCatalog($input: CreateCatalogInput!) {
     products {
       productId
       productName
-      price
+      priceCents
     }
   }
 }"""
@@ -74,13 +74,13 @@ _GET_CAMPAIGN = """query GetCampaign($campaignId: ID!) {
     catalogId
     isActive
     totalOrders
-    totalRevenue
+    totalRevenueCents
     catalog {
       catalogId
       products {
         productId
         productName
-        price
+        priceCents
       }
     }
   }
@@ -118,13 +118,13 @@ _CREATE_ORDER = """mutation CreateOrder($input: CreateOrderInput!) {
     paymentMethod
     orderDate
     status
-    totalAmount
+    totalAmountCents
     lineItems {
       productId
       productName
       quantity
-      pricePerUnit
-      subtotal
+      pricePerUnitCents
+      subtotalCents
     }
   }
 }"""
@@ -137,11 +137,11 @@ _GET_ORDER = """query GetOrder($orderId: ID!) {
     customerName
     paymentMethod
     status
-    totalAmount
+    totalAmountCents
     lineItems {
       productId
       quantity
-      subtotal
+      subtotalCents
     }
   }
 }"""
@@ -152,7 +152,7 @@ _LIST_ORDERS_BY_CAMPAIGN = """query ListOrdersByCampaign($campaignId: ID!) {
       orderId
       customerName
       status
-      totalAmount
+      totalAmountCents
     }
     nextToken
   }
@@ -163,11 +163,11 @@ _UPDATE_ORDER = """mutation UpdateOrder($input: UpdateOrderInput!) {
     orderId
     customerName
     status
-    totalAmount
+    totalAmountCents
     lineItems {
       productId
       quantity
-      subtotal
+      subtotalCents
     }
   }
 }"""
@@ -183,73 +183,6 @@ _SHARE_PROFILE_DIRECT = """mutation ShareProfileDirect($input: ShareProfileDirec
     targetAccountId
     permissions
   }
-}"""
-
-_CREATE_SHARED_CAMPAIGN = """mutation CreateSharedCampaign($input: CreateSharedCampaignInput!) {
-  createSharedCampaign(input: $input) {
-    sharedCampaignCode
-    catalogId
-    campaignName
-    campaignYear
-    unitType
-    unitNumber
-    city
-    state
-    createdBy
-    isActive
-  }
-}"""
-
-_GET_SHARED_CAMPAIGN = """query GetSharedCampaign($code: String!) {
-  getSharedCampaign(sharedCampaignCode: $code) {
-    sharedCampaignCode
-    campaignName
-    campaignYear
-    isActive
-    createdBy
-  }
-}"""
-
-_LIST_MY_SHARED_CAMPAIGNS = """query ListMySharedCampaigns {
-  listMySharedCampaigns {
-    sharedCampaignCode
-    campaignName
-    isActive
-  }
-}"""
-
-_FIND_SHARED_CAMPAIGNS = """query FindSharedCampaigns(
-  $unitType: String!
-  $unitNumber: Int!
-  $city: String!
-  $state: String!
-  $campaignName: String!
-  $campaignYear: Int!
-) {
-  findSharedCampaigns(
-    unitType: $unitType
-    unitNumber: $unitNumber
-    city: $city
-    state: $state
-    campaignName: $campaignName
-    campaignYear: $campaignYear
-  ) {
-    sharedCampaignCode
-    campaignName
-    isActive
-  }
-}"""
-
-_UPDATE_SHARED_CAMPAIGN = """mutation UpdateSharedCampaign($input: UpdateSharedCampaignInput!) {
-  updateSharedCampaign(input: $input) {
-    sharedCampaignCode
-    creatorMessage
-    isActive
-  }
-}"""
-
-_DELETE_SHARED_CAMPAIGN = """mutation DeleteSharedCampaign($code: String!) {
-  deleteSharedCampaign(sharedCampaignCode: $code)
 }"""
 
 _GET_UNIT_REPORT = """query GetUnitReport(
@@ -300,7 +233,7 @@ _DELETE_CATALOG = """mutation DeleteCatalog($catalogId: ID!) {
 
 
 def _unique_suffix() -> str:
-    """A short unique token so concurrent runs never collide on names or codes."""
+    """A short unique token so concurrent runs never collide on names."""
     return uuid.uuid4().hex[:12]
 
 
@@ -415,7 +348,7 @@ def campaign_order_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator
     The stack is deliberately shared: every test here exercises the same
     deployed authorization graph, and rebuilding profiles, catalogs, and shares
     per test would multiply the GSI waits without adding coverage. Per-test
-    resources (orders, extra campaigns, shared campaigns) go through
+    resources (orders, extra campaigns) go through
     *resource_tracker* instead, which cleans them in reverse dependency order.
     """
     owner = live_clients["owner"]
@@ -435,8 +368,8 @@ def campaign_order_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator
                     "catalogName": f"Live CO Catalog {suffix}",
                     "isPublic": False,
                     "products": [
-                        {"productName": "Caramel Corn", "price": 20.0, "sortOrder": 1},
-                        {"productName": "Popcorn Tin", "price": 10.0, "sortOrder": 2},
+                        {"productName": "Caramel Corn", "priceCents": 2000, "sortOrder": 1},
+                        {"productName": "Popcorn Tin", "priceCents": 1000, "sortOrder": 2},
                     ],
                 }
             },
@@ -488,7 +421,7 @@ def campaign_order_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator
                 "input": {
                     "catalogName": f"Live Unit Catalog {suffix}",
                     "isPublic": False,
-                    "products": [{"productName": "Unit Corn", "price": 7.5, "sortOrder": 1}],
+                    "products": [{"productName": "Unit Corn", "priceCents": 750, "sortOrder": 1}],
                 }
             },
         ),
@@ -621,10 +554,9 @@ class TestCampaignAuthorization:
             "listCampaignsByProfile",
         )
         assert stack.campaign_id in [campaign["campaignId"] for campaign in listed["campaigns"]]
-        # Creates its own campaign on the shared profile. The owner's shared
-        # catalog is private, and verify_shared_campaign_catalog hides a
-        # non-public catalog from a caller who does not own it, so the
-        # collaborator attaches its own public catalog instead.
+        # Creates its own campaign on the shared profile, attaching a public
+        # catalog it owns — the reference shape every campaign-create path in
+        # this suite uses.
         suffix = _unique_suffix()
         public_catalog = expect_data(
             stack.owner.execute(
@@ -633,7 +565,7 @@ class TestCampaignAuthorization:
                     "input": {
                         "catalogName": f"Live Contributor Catalog {suffix}",
                         "isPublic": True,
-                        "products": [{"productName": "Contributor Kiosk", "price": 5.0, "sortOrder": 1}],
+                        "products": [{"productName": "Contributor Kiosk", "priceCents": 500, "sortOrder": 1}],
                     }
                 },
             ),
@@ -762,12 +694,14 @@ class TestOrderAuthorization:
         stack = campaign_order_stack
         owner = stack.owner
 
-        def totals_settled(expected_orders: int, expected_revenue: float) -> Callable[[dict[str, Any]], bool]:
+        def totals_settled(expected_orders: int, expected_revenue_cents: int) -> Callable[[dict[str, Any]], bool]:
             def settled(data: dict[str, Any]) -> bool:
                 campaign = data.get("getCampaign") or {}
                 orders = campaign.get("totalOrders")
-                revenue = campaign.get("totalRevenue")
-                return orders == expected_orders and revenue is not None and abs(revenue - expected_revenue) < 0.01
+                revenue = campaign.get("totalRevenueCents")
+                # Integer cents: the counters are exact ints, so the check is
+                # equality — no float tolerance.
+                return orders == expected_orders and revenue == expected_revenue_cents
 
             return settled
 
@@ -778,9 +712,9 @@ class TestOrderAuthorization:
             lambda d: d.get("getCampaign") is not None,
         )["getCampaign"]
         base_orders = int(baseline.get("totalOrders") or 0)
-        base_revenue = float(baseline.get("totalRevenue") or 0.0)
+        base_revenue_cents = int(baseline.get("totalRevenueCents") or 0)
 
-        # One order of product A (20.0) at quantity 1.
+        # One order of product A (2000 cents) at quantity 1.
         first = expect_data(
             owner.execute(
                 _CREATE_ORDER,
@@ -799,15 +733,15 @@ class TestOrderAuthorization:
         )
         resource_tracker.track_order(owner, str(first["orderId"]))
         assert first["status"] is None  # authenticated orders carry no public status
-        assert first["totalAmount"] == 20.0
+        assert first["totalAmountCents"] == 2000
         _poll_until(
             owner,
             _GET_CAMPAIGN,
             {"campaignId": stack.campaign_id},
-            totals_settled(base_orders + 1, base_revenue + 20.0),
+            totals_settled(base_orders + 1, base_revenue_cents + 2000),
         )
 
-        # A second order of product B (10.0) at quantity 1.
+        # A second order of product B (1000 cents) at quantity 1.
         second = expect_data(
             owner.execute(
                 _CREATE_ORDER,
@@ -825,16 +759,16 @@ class TestOrderAuthorization:
             "createOrder",
         )
         resource_tracker.track_order(owner, str(second["orderId"]))
-        assert second["totalAmount"] == 10.0
+        assert second["totalAmountCents"] == 1000
         _poll_until(
             owner,
             _GET_CAMPAIGN,
             {"campaignId": stack.campaign_id},
-            totals_settled(base_orders + 2, base_revenue + 30.0),
+            totals_settled(base_orders + 2, base_revenue_cents + 3000),
         )
 
-        # Replacing the second order's line items (B at quantity 2 = 20.0)
-        # changes revenue but not the order count.
+        # Replacing the second order's line items (B at quantity 2 = 2000
+        # cents) changes revenue but not the order count.
         updated = expect_data(
             owner.execute(
                 _UPDATE_ORDER,
@@ -849,12 +783,12 @@ class TestOrderAuthorization:
             "updateOrder",
         )
         assert updated["customerName"] == "Renamed Buyer"
-        assert updated["totalAmount"] == 20.0
+        assert updated["totalAmountCents"] == 2000
         _poll_until(
             owner,
             _GET_CAMPAIGN,
             {"campaignId": stack.campaign_id},
-            totals_settled(base_orders + 2, base_revenue + 40.0),
+            totals_settled(base_orders + 2, base_revenue_cents + 4000),
         )
 
         # Deleting the first order decrements both counters.
@@ -864,7 +798,7 @@ class TestOrderAuthorization:
             owner,
             _GET_CAMPAIGN,
             {"campaignId": stack.campaign_id},
-            totals_settled(base_orders + 1, base_revenue + 20.0),
+            totals_settled(base_orders + 1, base_revenue_cents + 2000),
         )
 
     @pytest.mark.live_api
@@ -1164,156 +1098,6 @@ class TestOrderAuthorization:
         # oracle.
         result = owner.execute(_GET_ORDER, {"orderId": "ORDER#no-such-campaign#no-such-order"})
         expect_denied(result, allow_null_field="getOrder")
-
-
-@pytest.mark.live_api
-@security_contract("SEC-CAMPAIGN-ORDER-AUTHZ")
-class TestSharedCampaignBoundary:
-    """The shared-campaign surface: the bearer code is the only authorization
-    for reads, while writes stay creator-only."""
-
-    @pytest.mark.live_api
-    @security_contract("SEC-CAMPAIGN-ORDER-AUTHZ")
-    def test_shared_campaign_code_is_a_bearer_capability(
-        self, campaign_order_stack: _CampaignOrderStack, resource_tracker: Any
-    ) -> None:
-        stack = campaign_order_stack
-        owner = stack.owner
-        suffix = _unique_suffix()
-        created = expect_data(
-            owner.execute(
-                _CREATE_SHARED_CAMPAIGN,
-                {
-                    "input": {
-                        "catalogId": stack.catalog_id,
-                        "campaignName": f"Live Shared Fall {suffix}",
-                        "campaignYear": 2026,
-                        "unitType": "Pack",
-                        "unitNumber": 158,
-                        "city": "Springfield",
-                        "state": "IL",
-                        "creatorMessage": "Support our pack!",
-                    }
-                },
-            ),
-            "createSharedCampaign",
-        )
-        code = str(created["sharedCampaignCode"])
-        resource_tracker.track_shared_campaign(owner, code)
-
-        # Every authenticated caller resolves it by code alone — the code is
-        # the bearer capability, exactly as profile invites are.
-        for client in (owner, stack.contributor, stack.readonly):
-            found = _poll_until(
-                client,
-                _GET_SHARED_CAMPAIGN,
-                {"code": code},
-                lambda d: d.get("getSharedCampaign") is not None,
-            )["getSharedCampaign"]
-            assert found["sharedCampaignCode"] == code
-            assert found["createdBy"] == owner.sub
-
-        # The exact unit-and-season match finds it.
-        matches = _poll_until(
-            owner,
-            _FIND_SHARED_CAMPAIGNS,
-            {
-                "unitType": "Pack",
-                "unitNumber": 158,
-                "city": "Springfield",
-                "state": "IL",
-                "campaignName": f"Live Shared Fall {suffix}",
-                "campaignYear": 2026,
-            },
-            lambda d: code in [match["sharedCampaignCode"] for match in d.get("findSharedCampaigns") or []],
-        )["findSharedCampaigns"]
-        assert code in [match["sharedCampaignCode"] for match in matches]
-
-        # The creator lists it among their own.
-        mine = expect_data(owner.execute(_LIST_MY_SHARED_CAMPAIGNS, {}), "listMySharedCampaigns")
-        assert code in [campaign["sharedCampaignCode"] for campaign in mine]
-
-    @pytest.mark.live_api
-    @security_contract("SEC-CAMPAIGN-ORDER-AUTHZ")
-    def test_shared_campaign_writes_are_creator_only(
-        self, campaign_order_stack: _CampaignOrderStack, resource_tracker: Any
-    ) -> None:
-        stack = campaign_order_stack
-        owner = stack.owner
-        suffix = _unique_suffix()
-        kept = expect_data(
-            owner.execute(
-                _CREATE_SHARED_CAMPAIGN,
-                {
-                    "input": {
-                        "catalogId": stack.catalog_id,
-                        "campaignName": f"Live Kept Fall {suffix}",
-                        "campaignYear": 2026,
-                        "unitType": "Pack",
-                        "unitNumber": 158,
-                        "city": "Springfield",
-                        "state": "IL",
-                    }
-                },
-            ),
-            "createSharedCampaign",
-        )
-        kept_code = str(kept["sharedCampaignCode"])
-        resource_tracker.track_shared_campaign(owner, kept_code)
-
-        # An authenticated non-creator cannot update or delete it.
-        result = stack.contributor.execute(
-            _UPDATE_SHARED_CAMPAIGN, {"input": {"sharedCampaignCode": kept_code, "creatorMessage": "Hijack Attempt"}}
-        )
-        expect_denied(result, ["FORBIDDEN"])
-        assert any("only the creator" in message.lower() for message in result.error_messages)
-        result = stack.contributor.execute(_DELETE_SHARED_CAMPAIGN, {"code": kept_code})
-        expect_denied(result, ["FORBIDDEN"])
-        assert any("only the creator" in message.lower() for message in result.error_messages)
-
-        # The creator can update it.
-        message = f"Live message {suffix}"
-        updated = expect_data(
-            owner.execute(
-                _UPDATE_SHARED_CAMPAIGN, {"input": {"sharedCampaignCode": kept_code, "creatorMessage": message}}
-            ),
-            "updateSharedCampaign",
-        )
-        assert updated["creatorMessage"] == message
-
-        # The creator can delete a second shared campaign outright; the deleted
-        # code then resolves to null (no existence oracle).
-        doomed = expect_data(
-            owner.execute(
-                _CREATE_SHARED_CAMPAIGN,
-                {
-                    "input": {
-                        "catalogId": stack.catalog_id,
-                        "campaignName": f"Live Doomed Fall {suffix}",
-                        "campaignYear": 2026,
-                        "unitType": "Pack",
-                        "unitNumber": 158,
-                        "city": "Springfield",
-                        "state": "IL",
-                    }
-                },
-            ),
-            "createSharedCampaign",
-        )
-        doomed_code = str(doomed["sharedCampaignCode"])
-        deleted = expect_data(owner.execute(_DELETE_SHARED_CAMPAIGN, {"code": doomed_code}), "deleteSharedCampaign")
-        assert deleted is True
-        gone = _poll_until(
-            owner,
-            _GET_SHARED_CAMPAIGN,
-            {"code": doomed_code},
-            lambda d: d.get("getSharedCampaign") is None,
-        )
-        assert gone["getSharedCampaign"] is None
-
-        # An unknown code resolves to null rather than an error.
-        result = owner.execute(_GET_SHARED_CAMPAIGN, {"code": f"no-such-code-{suffix}"})
-        expect_denied(result, allow_null_field="getSharedCampaign")
 
 
 @pytest.mark.live_api

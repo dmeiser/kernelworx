@@ -38,7 +38,8 @@ import { ErrorAlert } from '../components/ErrorAlert';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { LIST_ORDERS_BY_CAMPAIGN, DELETE_ORDER, GET_PROFILE, UPDATE_ORDER } from '../lib/graphql';
 import { ensureProfileId, ensureCampaignId, ensureOrderId, toUrlId } from '../lib/ids';
-import { formatCurrency, formatPhoneNumber } from '../lib/api-utils';
+import { formatPhoneNumber } from '../lib/api-utils';
+import { formatCents } from '../lib/money';
 import { formatDisplayDate } from '../lib/date-utils';
 import { getOrderStatusPresentation } from '../lib/orderStatus';
 import type { GqlSellerProfile, GqlOrder, GqlLineItem } from '../types';
@@ -194,7 +195,7 @@ const OrderRow: React.FC<OrderRowProps> = ({ order, hasWritePermission, onEdit, 
     <StatusCell order={order} />
     <TableCell align="right">
       <Typography variant="body2" fontWeight="medium">
-        {formatCurrency(order.totalAmount)}
+        {formatCents(order.totalAmountCents)}
       </Typography>
     </TableCell>
     {hasWritePermission && (

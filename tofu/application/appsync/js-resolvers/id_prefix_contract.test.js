@@ -141,7 +141,7 @@ describe('unconditional-normalization resolvers behave identically', () => {
                 identity: OWNER,
                 stash: {
                     campaign: { profileId: 'PROFILE#prof-1' },
-                    catalog: { products: [{ productId: 'PROD#1', productName: 'Popcorn', price: 1.99 }] },
+                    catalog: { products: [{ productId: 'PROD#1', productName: 'Popcorn', priceCents: 199 }] },
                 },
             }).attributeValues.orderId;
 

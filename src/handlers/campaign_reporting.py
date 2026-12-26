@@ -8,7 +8,14 @@ from boto3.dynamodb.conditions import Key
 
 # Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
-    from utils.appsync_types import get_caller_id, require_int, require_str, require_unit_number
+    from utils.appsync_types import (
+        as_cents,
+        dollars_to_cents,
+        get_caller_id,
+        require_int,
+        require_str,
+        require_unit_number,
+    )
     from utils.auth import batch_check_profile_access
     from utils.dynamodb import tables
     from utils.errors import AppError, ErrorCode
@@ -17,7 +24,14 @@ try:  # pragma: no cover
     from utils.pagination import query_all_items, query_all_items_iter
     from utils.report_limits import MAX_UNIT_REPORT_GRAPH_BYTES, OrderGraphBudget
 except ModuleNotFoundError:  # pragma: no cover
-    from ..utils.appsync_types import get_caller_id, require_int, require_str, require_unit_number
+    from ..utils.appsync_types import (
+        as_cents,
+        dollars_to_cents,
+        get_caller_id,
+        require_int,
+        require_str,
+        require_unit_number,
+    )
     from ..utils.auth import batch_check_profile_access
     from ..utils.dynamodb import tables
     from ..utils.errors import AppError, ErrorCode
@@ -133,29 +147,61 @@ def _quantize_money(value: Any) -> Decimal:
     return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def _build_order_detail(order: Dict[str, Any]) -> Dict[str, Any]:
-    """Build order detail from an order item using Decimal for monetary values.
+def _order_total_dollars(order: Dict[str, Any]) -> Decimal:
+    """The order total in dollars for the report's Float field.
 
-    ``customerEmail`` is carried only when the order actually has one. Only
-    public order-page orders do, the report's order-graph ceiling charges the
-    serialised detail, and the ceiling's approved order contract is sized on the
-    realistic order shape - so emitting an explicit null on every authenticated
-    and pre-feature row would tax that contract for data no order carries
-    (public-orders spec §9 D5, §11). A missing key resolves to null on the
-    nullable report field, so the disclosure is no less honest for it.
+    The rebuilt contract stores ``totalAmountCents``; pre-rebuild rows store
+    dollars. Cents win when usable; otherwise the legacy dollars value is
+    indexed directly, so a row missing both fails loudly with a KeyError --
+    the same behavior the pre-migration direct index had.
+    """
+    cents: Optional[int] = as_cents(order.get("totalAmountCents"))
+    if cents is not None:
+        return Decimal(cents) / 100
+    return _quantize_money(order["totalAmount"])
+
+
+def _line_item_cents(item: Dict[str, Any], cents_key: str, dollars_key: str) -> int:
+    """Read a line-item money attribute as whole cents.
+
+    Cents win; a legacy dollar row converts half-up to cents. A value that is
+    neither usable cents nor usable dollars raises KeyError on the dollars key
+    -- the same fail-loud behavior the pre-migration direct index had.
+    """
+    cents: Optional[int] = as_cents(item.get(cents_key))
+    if cents is not None:
+        return cents
+    legacy: Optional[int] = dollars_to_cents(item.get(dollars_key))
+    if legacy is None:
+        raise KeyError(dollars_key)
+    return legacy
+
+
+def _build_order_detail(order: Dict[str, Any]) -> Dict[str, Any]:
+    """Build order detail from an order item.
+
+    ``totalAmount`` stays dollars (the report's ``UnitOrderDetail.totalAmount``
+    is a Float); the line items are whole cents, the money contract of the
+    rebuilt schema. ``customerEmail`` is carried only when the order actually
+    has one. Only public order-page orders do, the report's order-graph ceiling
+    charges the serialised detail, and the ceiling's approved order contract is
+    sized on the realistic order shape - so emitting an explicit null on every
+    authenticated and pre-feature row would tax that contract for data no order
+    carries (public-orders spec §9 D5, §11). A missing key resolves to null on
+    the nullable report field, so the disclosure is no less honest for it.
     """
     detail: Dict[str, Any] = {
         "orderId": cast(str, order["orderId"]),
         "customerName": cast(str, order["customerName"]),
         "orderDate": cast(str, order["orderDate"]),
-        "totalAmount": _quantize_money(order["totalAmount"]),
+        "totalAmount": _order_total_dollars(order),
         "lineItems": [
             {
                 "productId": cast(str, item["productId"]),
                 "productName": cast(str, item["productName"]),
                 "quantity": int(cast(int, item["quantity"])),
-                "pricePerUnit": _quantize_money(item["pricePerUnit"]),
-                "subtotal": _quantize_money(item["subtotal"]),
+                "pricePerUnitCents": _line_item_cents(item, "pricePerUnitCents", "pricePerUnit"),
+                "subtotalCents": _line_item_cents(item, "subtotalCents", "subtotal"),
             }
             for item in cast(List[Dict[str, Any]], order.get("lineItems", []))
         ],
@@ -371,14 +417,12 @@ def get_unit_report(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     # Step 4: Build seller data
     sellers, total_unit_sales, total_unit_orders = _aggregate_seller_data(accessible_profiles, profile_campaigns)
 
-    # Convert Decimal totals back to floats for the GraphQL Float schema
+    # Convert Decimal totals back to floats for the GraphQL Float schema.
+    # The line items are whole cents already; only the dollar totals convert.
     for seller in sellers:
         seller["totalSales"] = float(seller["totalSales"])
         for order in seller["orders"]:
             order["totalAmount"] = float(order["totalAmount"])
-            for item in order["lineItems"]:
-                item["pricePerUnit"] = float(item["pricePerUnit"])
-                item["subtotal"] = float(item["subtotal"])
 
     logger.info(f"Report complete: {len(sellers)} sellers, ${float(total_unit_sales):.2f}, {total_unit_orders} orders")
 

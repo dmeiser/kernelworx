@@ -31,9 +31,9 @@ const order = (overrides: Record<string, unknown>) => ({
   orderDate: '2026-03-01T00:00:00Z',
   paymentMethod: 'CASH',
   lineItems: [
-    { __typename: 'LineItem', productId: 'P1', productName: 'Cookies', quantity: 2, pricePerUnit: 5, subtotal: 10 },
+    { __typename: 'LineItem', productId: 'P1', productName: 'Cookies', quantity: 2, pricePerUnitCents: 500, subtotalCents: 1000 },
   ],
-  totalAmount: 10,
+  totalAmountCents: 1000,
   notes: null,
   createdAt: '2026-03-01T00:00:00Z',
   updatedAt: '2026-03-01T00:00:00Z',
@@ -185,6 +185,48 @@ describe('OrdersPage row and header actions', () => {
     await screen.findByRole('button', { name: 'Show Summary' });
     await userEvent.click(screen.getByRole('button', { name: 'Show Summary' }));
     await screen.findByRole('button', { name: 'Hide Summary' });
+    ui.unmount();
+  });
+
+  it('surfaces a failed orders load as an error alert instead of an empty list', async () => {
+    // The list read failing is a distinct state from "no orders yet": the page
+    // must not render the empty-state alert over a transport or server fault.
+    const mocks: MockedResponse[] = [
+      {
+        request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId: DB_CAMPAIGN_ID } },
+        maxUsageCount: 3,
+        error: new Error('orders table unreachable'),
+      },
+      {
+        request: { query: GET_PROFILE, variables: { profileId: DB_PROFILE_ID } },
+        maxUsageCount: 3,
+        result: () => ({
+          data: {
+            getProfile: {
+              __typename: 'SellerProfile',
+              profileId: DB_PROFILE_ID,
+              ownerAccountId: 'ACCOUNT#a-1',
+              sellerName: 'Troop 42',
+              createdAt: '2026-01-01T00:00:00Z',
+              updatedAt: '2026-01-01T00:00:00Z',
+              isOwner: true,
+              permissions: [],
+            },
+          },
+        }),
+      },
+    ];
+    const ui = render(
+      <MemoryRouter initialEntries={['/scouts/p-1/campaigns/c-1/orders']}>
+        <MockedProvider mocks={mocks}>
+          <Routes>
+            <Route path="/scouts/:profileId/campaigns/:campaignId/orders" element={<OrdersPage />} />
+          </Routes>
+        </MockedProvider>
+      </MemoryRouter>,
+    );
+    await screen.findByText(/Failed to load orders/);
+    expect(screen.queryByText(/No orders yet/)).not.toBeInTheDocument();
     ui.unmount();
   });
 });

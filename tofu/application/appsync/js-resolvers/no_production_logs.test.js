@@ -55,7 +55,7 @@ describe('production AppSync resolvers do not log to console', () => {
                     campaign: { profileId: 'PROFILE#scout', campaignId: 'CAMPAIGN#c1' },
                     catalog: {
                         products: [
-                            { productId: 'PRODUCT#1', productName: 'Widget', price: 10.0 },
+                            { productId: 'PRODUCT#1', productName: 'Widget', priceCents: 1000 },
                         ],
                     },
                 },

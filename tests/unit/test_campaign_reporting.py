@@ -13,6 +13,8 @@ from src.handlers.campaign_reporting import (
     MAX_UNIT_REPORT_CAMPAIGN_QUERIES,
     _build_order_detail,
     _get_accessible_profiles,
+    _line_item_cents,
+    _order_total_dollars,
     get_unit_report,
 )
 from src.utils.report_limits import (
@@ -122,14 +124,14 @@ class TestGetUnitReport:
                     "customerName": "Customer 1",
                     "customerEmail": "buyer1@example.com",
                     "orderDate": "2024-10-01T12:00:00Z",
-                    "totalAmount": Decimal("100.00"),
+                    "totalAmountCents": 10000,
                     "lineItems": [
                         {
                             "productId": "PROD#1",
                             "productName": "Caramel Corn",
                             "quantity": 10,
-                            "pricePerUnit": Decimal("10.00"),
-                            "subtotal": Decimal("100.00"),
+                            "pricePerUnitCents": 1000,
+                            "subtotalCents": 10000,
                         }
                     ],
                 },
@@ -140,14 +142,14 @@ class TestGetUnitReport:
                     "campaignId": "CAMPAIGN#campaign2",
                     "customerName": "Customer 2",
                     "orderDate": "2024-10-02T12:00:00Z",
-                    "totalAmount": Decimal("200.00"),
+                    "totalAmountCents": 20000,
                     "lineItems": [
                         {
                             "productId": "PROD#2",
                             "productName": "Cheese Corn",
                             "quantity": 20,
-                            "pricePerUnit": Decimal("10.00"),
-                            "subtotal": Decimal("200.00"),
+                            "pricePerUnitCents": 1000,
+                            "subtotalCents": 20000,
                         }
                     ],
                 },
@@ -484,7 +486,7 @@ class TestGetUnitReport:
                     "campaignId": "CAMPAIGN#campaign1",
                     "customerName": "Customer 1",
                     "orderDate": "2024-10-01T12:00:00Z",
-                    "totalAmount": Decimal("50.00"),
+                    "totalAmountCents": 5000,
                     "lineItems": [],
                 },
             ]
@@ -549,14 +551,14 @@ class TestGetUnitReport:
                     "campaignId": "CAMPAIGN#campaign1",
                     "customerName": "Customer 1",
                     "orderDate": "2024-10-01T12:00:00Z",
-                    "totalAmount": Decimal("100.00"),
+                    "totalAmountCents": 10000,
                     "lineItems": [
                         {
                             "productId": "PROD#1",
                             "productName": "Caramel Corn",
                             "quantity": 10,
-                            "pricePerUnit": Decimal("10.00"),
-                            "subtotal": Decimal("100.00"),
+                            "pricePerUnitCents": 1000,
+                            "subtotalCents": 10000,
                         }
                     ],
                 },
@@ -565,14 +567,14 @@ class TestGetUnitReport:
                     "campaignId": "CAMPAIGN#campaign1",
                     "customerName": "Customer 2",
                     "orderDate": "2024-10-02T12:00:00Z",
-                    "totalAmount": Decimal("150.00"),
+                    "totalAmountCents": 15000,
                     "lineItems": [
                         {
                             "productId": "PROD#2",
                             "productName": "Cheese Corn",
                             "quantity": 15,
-                            "pricePerUnit": Decimal("10.00"),
-                            "subtotal": Decimal("150.00"),
+                            "pricePerUnitCents": 1000,
+                            "subtotalCents": 15000,
                         }
                     ],
                 },
@@ -875,6 +877,36 @@ class TestGetUnitReport:
             assert result["totalOrders"] == 2
 
 
+class TestOrderMoneyHelpers:
+    """Direct tests for the report's money readers (cents-first, dollars fallback).
+
+    The rebuilt contract stores ``*Cents`` integers; pre-rebuild rows store
+    dollars. Cents win when usable, and a row with neither fails loudly with a
+    KeyError -- the same behavior the pre-migration direct index had.
+    """
+
+    def test_order_total_dollars_prefers_cents(self) -> None:
+        assert _order_total_dollars({"totalAmountCents": 12345}) == Decimal("123.45")
+
+    def test_order_total_dollars_falls_back_to_legacy_dollars(self) -> None:
+        assert _order_total_dollars({"totalAmount": Decimal("123.45")}) == Decimal("123.45")
+
+    def test_order_total_dollars_without_money_fails_loud(self) -> None:
+        with pytest.raises(KeyError):
+            _order_total_dollars({"orderId": "ORDER#1"})
+
+    def test_line_item_cents_prefers_cents(self) -> None:
+        item = {"pricePerUnitCents": 1250, "pricePerUnit": "9.99"}
+        assert _line_item_cents(item, "pricePerUnitCents", "pricePerUnit") == 1250
+
+    def test_line_item_cents_converts_legacy_dollars(self) -> None:
+        assert _line_item_cents({"pricePerUnit": "12.50"}, "pricePerUnitCents", "pricePerUnit") == 1250
+
+    def test_line_item_cents_without_money_fails_loud(self) -> None:
+        with pytest.raises(KeyError, match="pricePerUnit"):
+            _line_item_cents({"productId": "PROD#1"}, "pricePerUnitCents", "pricePerUnit")
+
+
 class TestGetAccessibleProfilesBatching:
     """Dedicated tests for parallel batch profile querying in _get_accessible_profiles (#450)."""
 
@@ -1002,14 +1034,14 @@ class TestUnitReportOrderGraphCeiling:
             "campaignId": f"CAMPAIGN#campaign{campaign_index}",
             "customerName": "Alexandra Montgomery-Whitfield",
             "orderDate": "2024-10-01T12:00:00.000Z",
-            "totalAmount": Decimal("12345.67"),
+            "totalAmountCents": 1234567,
             "lineItems": [
                 {
                     "productId": f"PRODUCT#7d9a1c2e-4b3a-4c8d-9e0f-1a2b3c4d5e6f-{item}",
                     "productName": "White Chocolate Caramel Popcorn (16oz Bucket)",
                     "quantity": 12,
-                    "pricePerUnit": Decimal("12.50"),
-                    "subtotal": Decimal("150.00"),
+                    "pricePerUnitCents": 1250,
+                    "subtotalCents": 15000,
                 }
                 for item in range(line_items)
             ],
@@ -1084,7 +1116,7 @@ class TestUnitReportOrderGraphCeiling:
         assert result["totalOrders"] == 2
         assert result["totalSales"] == 24691.34
         assert len(result["sellers"][0]["orders"]) == 2
-        assert result["sellers"][0]["orders"][0]["lineItems"][0]["subtotal"] == 150.0
+        assert result["sellers"][0]["orders"][0]["lineItems"][0]["subtotalCents"] == 15000
 
     def test_budget_counts_line_items_not_just_orders(self, event: Dict[str, Any], lambda_context: Any) -> None:
         """The same ceiling admits narrow orders and refuses wide ones of the same count."""
@@ -1233,7 +1265,7 @@ class TestUnitReportBuyerEmailColumn:
             "campaignId": "CAMPAIGN#campaign1",
             "customerName": "Ada Lovelace",
             "orderDate": "2024-10-01T12:00:00Z",
-            "totalAmount": Decimal("12.00"),
+            "totalAmountCents": 1200,
             "lineItems": [],
         }
         order.update(overrides)
@@ -1305,14 +1337,14 @@ class TestUnitReportOrderQueryConcurrency:
             "campaignId": f"CAMPAIGN#campaign{campaign_index}",
             "customerName": "Customer",
             "orderDate": "2024-10-01T12:00:00Z",
-            "totalAmount": Decimal("10.00"),
+            "totalAmountCents": 1000,
             "lineItems": [
                 {
                     "productId": "PRODUCT#1",
                     "productName": "Caramel Corn",
                     "quantity": 1,
-                    "pricePerUnit": Decimal("10.00"),
-                    "subtotal": Decimal("10.00"),
+                    "pricePerUnitCents": 1000,
+                    "subtotalCents": 1000,
                 }
             ],
         }

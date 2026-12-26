@@ -12,7 +12,7 @@ describe('update_order_fn request', () => {
         },
         catalog: {
           products: [
-            { productId: 'PROD1', productName: 'Popcorn', price: 10.0 },
+            { productId: 'PROD1', productName: 'Popcorn', priceCents: 1000 },
           ],
         },
       },
@@ -29,7 +29,7 @@ describe('update_order_fn request', () => {
     );
   });
 
-  it('accepts a non-empty lineItems array and calculates totals with integer cents', () => {
+  it('accepts a non-empty lineItems array and calculates totals in integer cents', () => {
     const ctx = {
       stash: {
         order: {
@@ -38,9 +38,9 @@ describe('update_order_fn request', () => {
         },
         catalog: {
           products: [
-            { productId: 'PROD1', productName: 'Popcorn', price: 1.99 },
-            { productId: 'PROD2', productName: 'Caramel', price: 0.10 },
-            { productId: 'PROD3', productName: 'Cheese', price: 0.20 },
+            { productId: 'PROD1', productName: 'Popcorn', priceCents: 199 },
+            { productId: 'PROD2', productName: 'Caramel', priceCents: 10 },
+            { productId: 'PROD3', productName: 'Cheese', priceCents: 20 },
           ],
         },
       },
@@ -61,14 +61,14 @@ describe('update_order_fn request', () => {
     assert.strictEqual(result.key.campaignId, 'CAMPAIGN#c1');
     assert.strictEqual(result.key.orderId, 'ORDER#o1');
     assert.match(result.update.expression, /lineItems = :lineItems/);
-    assert.match(result.update.expression, /totalAmount = :totalAmount/);
+    assert.match(result.update.expression, /totalAmountCents = :totalAmountCents/);
 
     const lineItems = result.update.expressionValues[':lineItems'];
-    assert.strictEqual(lineItems[0].subtotal, 5.97);
-    assert.strictEqual(lineItems[1].subtotal, 0.1);
-    assert.strictEqual(lineItems[2].subtotal, 0.2);
-    // 5.97 + 0.10 + 0.20 = 6.27 exactly
-    assert.strictEqual(result.update.expressionValues[':totalAmount'], 6.27);
+    assert.strictEqual(lineItems[0].subtotalCents, 597);
+    assert.strictEqual(lineItems[1].subtotalCents, 10);
+    assert.strictEqual(lineItems[2].subtotalCents, 20);
+    // 597 + 10 + 20 = 627 cents, exact integer arithmetic
+    assert.strictEqual(result.update.expressionValues[':totalAmountCents'], 627);
   });
 
   it('rejects a null lineItems value', () => {
@@ -144,10 +144,10 @@ describe('update_order_fn request', () => {
           campaignId: 'CAMPAIGN#c1',
           orderId: 'ORDER#o1',
           profileId: 'PROFILE#p1',
-          totalAmount: 5.97,
+          totalAmountCents: 597,
         },
         catalog: {
-          products: [{ productId: 'PROD1', productName: 'Popcorn', price: 10.0 }],
+          products: [{ productId: 'PROD1', productName: 'Popcorn', priceCents: 1000 }],
         },
       },
       args: {
@@ -163,21 +163,21 @@ describe('update_order_fn request', () => {
       profileId: 'PROFILE#p1',
       campaignId: 'CAMPAIGN#c1',
       count: 0,
-      revenue: 4.03,
+      revenueCents: 403,
     });
   });
 
-  it('rounds the float tail out of the totals delta (#746)', () => {
+  it('computes the totals delta as an exact integer difference (#746)', () => {
     const ctx = {
       stash: {
         order: {
           campaignId: 'CAMPAIGN#c1',
           orderId: 'ORDER#o1',
           profileId: 'PROFILE#p1',
-          totalAmount: 19.99,
+          totalAmountCents: 1999,
         },
         catalog: {
-          products: [{ productId: 'PROD1', productName: 'Popcorn', price: 20.0 }],
+          products: [{ productId: 'PROD1', productName: 'Popcorn', priceCents: 2000 }],
         },
       },
       args: {
@@ -189,8 +189,8 @@ describe('update_order_fn request', () => {
 
     request(ctx);
 
-    // 20.00 - 19.99 is 0.010000000000000231 in IEEE-754; the delta must be cents.
-    assert.strictEqual(ctx.stash.totalsDelta.revenue, 0.01);
+    // 2000 - 1999 is 1 cent exactly; no float subtraction, no rounding.
+    assert.strictEqual(ctx.stash.totalsDelta.revenueCents, 1);
   });
 
   it('stashes no totals delta when lineItems reproduce the current amount (#746)', () => {
@@ -200,10 +200,10 @@ describe('update_order_fn request', () => {
           campaignId: 'CAMPAIGN#c1',
           orderId: 'ORDER#o1',
           profileId: 'PROFILE#p1',
-          totalAmount: 5.97,
+          totalAmountCents: 597,
         },
         catalog: {
-          products: [{ productId: 'PROD1', productName: 'Popcorn', price: 1.99 }],
+          products: [{ productId: 'PROD1', productName: 'Popcorn', priceCents: 199 }],
         },
       },
       args: {

@@ -26,7 +26,7 @@ const offer = (cap: Partial<Pick<PublicOfferView, 'remainingOrders' | 'isSoldOut
   sellerName: 'Acme Troop',
   campaignId: 'CAMPAIGN#c1',
   campaignName: 'Spring Sale',
-  products: [{ productId: 'PROD#1', productName: 'Cookie Box', price: 10 }],
+  products: [{ productId: 'PROD#1', productName: 'Cookie Box', priceCents: 1000 }],
   paymentMethods: [{ name: 'Venmo', qrCodeUrl: null }],
   ...cap,
 });
@@ -39,7 +39,7 @@ describe('public offer view types', () => {
       campaignId: 'CAMPAIGN#c1',
       campaignName: 'Spring Sale',
       products: [
-        { __typename: 'PublicProduct', productId: 'PROD#1', productName: 'Cookie Box', price: 10, description: null, sortOrder: 1 },
+        { __typename: 'PublicProduct', productId: 'PROD#1', productName: 'Cookie Box', priceCents: 1000, description: null, sortOrder: 1 },
       ],
       paymentMethods: [{ __typename: 'PublicPaymentMethod', name: 'Venmo', qrCodeUrl: null }],
     };

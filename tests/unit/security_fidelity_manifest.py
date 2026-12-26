@@ -48,7 +48,7 @@ PUBLIC_API_KEY_OPERATIONS: frozenset[str] = frozenset(
     {"publicGetOrderOffer", "publicGetOrderReceipt", "publicCreateOrder"}
 )
 
-# The 28 root Query fields with no @aws_api_key directive.
+# The 24 root Query fields with no @aws_api_key directive.
 COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
     {
         "getMyAccount",
@@ -66,9 +66,6 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
         "listOrdersByCampaign",
         "listSharesByProfile",
         "listInvitesByProfile",
-        "getSharedCampaign",
-        "listMySharedCampaigns",
-        "findSharedCampaigns",
         "getUnitReport",
         "myPaymentMethods",
         "paymentMethodsForProfile",
@@ -77,12 +74,11 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
         "adminGetUserProfiles",
         "adminGetUserCatalogs",
         "adminGetUserCampaigns",
-        "adminGetUserSharedCampaigns",
         "adminGetProfileShares",
     }
 )
 
-# The 40 root Mutation fields with no @aws_api_key directive.
+# The 36 root Mutation fields with no @aws_api_key directive.
 COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
     {
         "updateMyAccount",
@@ -101,9 +97,6 @@ COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
         "createOrder",
         "updateOrder",
         "deleteOrder",
-        "createSharedCampaign",
-        "updateSharedCampaign",
-        "deleteSharedCampaign",
         "createProfileInvite",
         "deleteProfileInvite",
         "redeemProfileInvite",
@@ -123,7 +116,6 @@ COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
         "adminDeleteUserShares",
         "adminDeleteUserProfiles",
         "adminDeleteShare",
-        "adminUpdateCampaignSharedCode",
         "createManagedCatalog",
     }
 )
@@ -228,7 +220,7 @@ CONTRACT_DESCRIPTIONS: dict[str, str] = {
     ),
 }
 
-# Every one of the 71 root operations mapped to the contract(s) whose security
+# Every one of the 63 root operations mapped to the contract(s) whose security
 # property governs it. The two boundary contracts (SEC-AUTH-ANON,
 # SEC-AUTH-APIKEY) map to the surfaces they define — the own-account operations
 # and the API-key operations respectively — while every domain operation maps
@@ -253,9 +245,6 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "listOrdersByCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
     "listSharesByProfile": ("SEC-SHARE-ESCALATION",),
     "listInvitesByProfile": ("SEC-SHARE-ESCALATION",),
-    "getSharedCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
-    "listMySharedCampaigns": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
-    "findSharedCampaigns": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
     "getUnitReport": ("SEC-CAMPAIGN-ORDER-AUTHZ", "SEC-PROFILE-AUTHZ"),
     "myPaymentMethods": ("SEC-PAYMENT-QR-S3-OCC",),
     "paymentMethodsForProfile": ("SEC-PAYMENT-QR-S3-OCC", "SEC-PROFILE-AUTHZ"),
@@ -264,7 +253,6 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "adminGetUserProfiles": ("SEC-CATALOG-ADMIN-MFA",),
     "adminGetUserCatalogs": ("SEC-CATALOG-ADMIN-MFA",),
     "adminGetUserCampaigns": ("SEC-CATALOG-ADMIN-MFA",),
-    "adminGetUserSharedCampaigns": ("SEC-CATALOG-ADMIN-MFA",),
     "adminGetProfileShares": ("SEC-CATALOG-ADMIN-MFA", "SEC-SHARE-ESCALATION"),
     # -- API-key Queries -------------------------------------------------------
     "publicGetOrderOffer": ("SEC-PUBLIC-ORDERS", "SEC-AUTH-APIKEY"),
@@ -286,9 +274,6 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "createOrder": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
     "updateOrder": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
     "deleteOrder": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
-    "createSharedCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
-    "updateSharedCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
-    "deleteSharedCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
     "createProfileInvite": ("SEC-SHARE-ESCALATION",),
     "deleteProfileInvite": ("SEC-REVOCATION",),
     "redeemProfileInvite": ("SEC-SHARE-ESCALATION",),
@@ -308,7 +293,6 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "adminDeleteUserShares": ("SEC-CATALOG-ADMIN-MFA",),
     "adminDeleteUserProfiles": ("SEC-CATALOG-ADMIN-MFA",),
     "adminDeleteShare": ("SEC-CATALOG-ADMIN-MFA", "SEC-REVOCATION"),
-    "adminUpdateCampaignSharedCode": ("SEC-CATALOG-ADMIN-MFA", "SEC-CAMPAIGN-ORDER-AUTHZ"),
     "createManagedCatalog": ("SEC-CATALOG-ADMIN-MFA",),
     # -- API-key Mutation ------------------------------------------------------
     "publicCreateOrder": ("SEC-PUBLIC-ORDERS", "SEC-AUTH-APIKEY"),

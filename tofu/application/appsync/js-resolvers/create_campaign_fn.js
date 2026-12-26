@@ -22,46 +22,15 @@ export function request(ctx) {
     const rawProfileId = input.profileId || profile.profileId;
     const dbProfileId = normalizeIdOrPrefix(rawProfileId, 'PROFILE#');
 
-    const sharedCampaign = ctx.stash && ctx.stash.sharedCampaign;
-
-    let campaignName;
-    let campaignYear;
-    let rawCatalogId;
-    let unitType;
-    let unitNumber;
-    let city;
-    let state;
-    let startDate;
-    let endDate;
-    let sharedCampaignCode;
-
-    if (sharedCampaign) {
-        campaignName = sharedCampaign.campaignName;
-        campaignYear = sharedCampaign.campaignYear;
-        rawCatalogId = sharedCampaign.catalogId;
-        unitType = sharedCampaign.unitType;
-        unitNumber = sharedCampaign.unitNumber;
-        city = sharedCampaign.city;
-        state = sharedCampaign.state;
-        startDate = (input.startDate !== undefined && input.startDate !== null && input.startDate !== '')
-            ? input.startDate
-            : sharedCampaign.startDate;
-        endDate = (input.endDate !== undefined && input.endDate !== null && input.endDate !== '')
-            ? input.endDate
-            : sharedCampaign.endDate;
-        sharedCampaignCode = sharedCampaign.sharedCampaignCode;
-    } else {
-        campaignName = input.campaignName;
-        campaignYear = input.campaignYear;
-        rawCatalogId = input.catalogId;
-        unitType = input.unitType;
-        unitNumber = input.unitNumber;
-        city = input.city;
-        state = input.state;
-        startDate = input.startDate;
-        endDate = input.endDate;
-        sharedCampaignCode = null;
-    }
+    const campaignName = input.campaignName;
+    const campaignYear = input.campaignYear;
+    const rawCatalogId = input.catalogId;
+    const unitType = input.unitType;
+    const unitNumber = input.unitNumber;
+    const city = input.city;
+    const state = input.state;
+    const startDate = input.startDate;
+    const endDate = input.endDate;
 
     // Required fields validation
     if (!campaignName || (typeof campaignName === 'string' && campaignName.trim() === '')) {
@@ -159,9 +128,6 @@ export function request(ctx) {
         campaignItem.city = city;
         campaignItem.state = state;
         campaignItem.unitCampaignKey = unitCampaignKey;
-    }
-    if (sharedCampaignCode) {
-        campaignItem.sharedCampaignCode = sharedCampaignCode;
     }
 
     ctx.stash.createdCampaign = campaignItem;

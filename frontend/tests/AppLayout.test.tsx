@@ -10,7 +10,6 @@ import userEvent from '@testing-library/user-event';
 import { AppLayout } from '../src/components/AppLayout';
 import { BrowserRouter } from 'react-router-dom';
 import type { Account } from '../src/types/auth';
-import { LIST_MY_SHARED_CAMPAIGNS } from '../src/lib/graphql';
 
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
@@ -25,15 +24,6 @@ const mockUseAuth = vi.fn();
 vi.mock('../src/contexts/AuthContext', () => ({
   useAuth: () => mockUseAuth(),
 }));
-
-const mockUseQuery = vi.fn();
-vi.mock('@apollo/client/react', async () => {
-  const actual = await vi.importActual('@apollo/client/react');
-  return {
-    ...actual,
-    useQuery: (...args: unknown[]) => mockUseQuery(...args),
-  };
-});
 
 let isDesktop = true;
 const mockUseMediaQuery = vi.fn((_query: unknown) => isDesktop);
@@ -60,7 +50,6 @@ const renderAppLayout = (desktop = true, admin = false) => {
     logout: mockLogout,
     isAdmin: admin,
   });
-  mockUseQuery.mockReturnValue({ data: { listMySharedCampaigns: [] }, loading: false });
 
   return render(
     <BrowserRouter>
@@ -98,7 +87,7 @@ describe('AppLayout', () => {
     expect(screen.getByText('My Scouts')).toBeInTheDocument();
     expect(screen.getByText('Catalogs')).toBeInTheDocument();
     expect(screen.getByText('Payment Methods')).toBeInTheDocument();
-    expect(screen.getByText('Shared Campaigns')).toBeInTheDocument();
+    expect(screen.getByText('Campaign Reports')).toBeInTheDocument();
     expect(screen.getByText('Settings')).toBeInTheDocument();
   });
 
@@ -237,7 +226,6 @@ describe('AppLayout', () => {
       logout: mockLogout,
       isAdmin: false,
     });
-    mockUseQuery.mockReturnValue({ data: { listMySharedCampaigns: [] }, loading: false });
 
     render(
       <BrowserRouter>
@@ -262,7 +250,6 @@ describe('AppLayout', () => {
       logout: mockLogout,
       isAdmin: false,
     });
-    mockUseQuery.mockReturnValue({ data: undefined, loading: false });
 
     render(
       <BrowserRouter>
@@ -281,7 +268,6 @@ describe('AppLayout', () => {
       logout: mockLogout,
       isAdmin: false,
     });
-    mockUseQuery.mockReturnValue({ data: { listMySharedCampaigns: [] }, loading: false });
 
     render(
       <BrowserRouter>
@@ -306,10 +292,6 @@ describe('AppLayout', () => {
       } as Account,
       logout: mockLogout,
       isAdmin: true,
-    });
-    mockUseQuery.mockReturnValue({
-      data: { listMySharedCampaigns: [{ sharedCampaignCode: 'code-1', isActive: true }] },
-      loading: false,
     });
 
     render(
@@ -343,10 +325,6 @@ describe('AppLayout', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/payment-methods');
 
     await user.click(openBtn);
-    await user.click(screen.getByText('Shared Campaigns'));
-    expect(mockNavigate).toHaveBeenCalledWith('/shared-campaigns');
-
-    await user.click(openBtn);
     await user.click(screen.getByText('Accept Invite'));
     expect(mockNavigate).toHaveBeenCalledWith('/accept-invite');
 
@@ -357,16 +335,5 @@ describe('AppLayout', () => {
     await user.click(openBtn);
     await user.click(screen.getByText('Home'));
     expect(mockNavigate).toHaveBeenCalledWith('/home');
-  });
-
-  it('queries shared campaigns with cache-first fetch policy', () => {
-    renderAppLayout();
-
-    expect(mockUseQuery).toHaveBeenCalledWith(
-      LIST_MY_SHARED_CAMPAIGNS,
-      expect.objectContaining({
-        fetchPolicy: 'cache-first',
-      }),
-    );
   });
 });

@@ -32,13 +32,13 @@ const receiptFixture = {
   sellerName: 'Acme Troop',
   orderId: 'ORDER#c1#abc',
   orderDate: '2026-03-01T12:00:00.000Z',
-  totalAmount: 20,
+  totalAmountCents: 2000,
   paymentMethodName: 'Cash',
   status: 'PENDING' as unknown as ReceiptData['status'],
   buyerFirstName: 'Ada',
   buyerLastName: 'Lovelace',
   lineItems: [
-    { __typename: 'PublicLineItem', productId: 'PROD#1', productName: 'Cookie Box', quantity: 2, pricePerUnit: 10, subtotal: 20 },
+    { __typename: 'PublicLineItem', productId: 'PROD#1', productName: 'Cookie Box', quantity: 2, pricePerUnitCents: 1000, subtotalCents: 2000 },
   ],
 } as unknown as ReceiptData;
 
@@ -155,6 +155,20 @@ describe('PublicReceiptPage error states', () => {
     renderReceiptPage('/r/c1/abc');
     expect(screen.getByText(PUBLIC_UNAVAILABLE_TITLE)).toBeInTheDocument();
     expect(screen.queryByTestId('receipt-load-error')).toBeNull();
+  });
+
+  it('defaults every missing segment to empty on a URL that matches no route', () => {
+    // useParams carries no /r/ segments here, so receiptSegments falls back to
+    // empty strings for all three, the read is skipped, and the dead-link
+    // screen is the honest answer rather than a crash on undefined.
+    render(
+      <MemoryRouter initialEntries={['/nowhere/at/all']}>
+        <Routes>
+          <Route path="*" element={<PublicReceiptPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(PUBLIC_UNAVAILABLE_TITLE)).toBeInTheDocument();
   });
 
   it('keeps showing a receipt that arrived even if a later read errored', () => {

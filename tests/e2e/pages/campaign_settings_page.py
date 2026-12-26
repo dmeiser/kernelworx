@@ -25,8 +25,6 @@ class CampaignSettingsPage(BasePage):
     _DELETE_BTN: str = "Delete Campaign"
     _DELETE_DIALOG_TITLE: str = "Delete Campaign?"
     _CONFIRM_DELETE_BTN: str = "Delete Permanently"
-    _SHARED_CONFIRM_TITLE: str = "Confirm Changes to Shared Campaign"
-    _SAVE_ANYWAY_BTN: str = "Save Anyway"
 
     def __init__(self, page: Page) -> None:
         """Store the Playwright Page instance.
@@ -236,30 +234,8 @@ class CampaignSettingsPage(BasePage):
         self.wait_for_loading()
 
     def click_save(self) -> None:
-        """Click the *Save Changes* button and wait for the save to finish.
-
-        For shared campaigns a confirmation dialog opens before the mutation
-        actually runs; in that case we return immediately and let the caller
-        finish the workflow via :meth:`confirm_shared_campaign_changes`.
-        """
+        """Click the *Save Changes* button and wait for the save to finish."""
         self.get_by_role_button(self._SAVE_BTN).click()
-
-        saving_button = self.page.get_by_role("button", name="Saving...", exact=True)
-        dialog = self.page.get_by_role("dialog")
-        expect(saving_button.or_(dialog)).to_be_visible(timeout=5_000)
-        if dialog.is_visible():
-            return
-
-        self._wait_for_save_mutation()
-
-    def confirm_shared_campaign_changes(self) -> None:
-        """Confirm the shared-campaign change warning dialog.
-
-        Clicks *Save Anyway* in the ``"Confirm Changes to Shared Campaign"``
-        dialog and waits for the save mutation to complete.
-        """
-        dialog = self.wait_for_dialog(self._SHARED_CONFIRM_TITLE)
-        dialog.get_by_role("button", name=self._SAVE_ANYWAY_BTN, exact=True).click()
         self._wait_for_save_mutation()
 
     def delete_campaign(self) -> None:

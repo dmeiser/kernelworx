@@ -7,7 +7,7 @@
  * Why this exists:
  * - When tests fail, their afterAll cleanup code may not run
  * - When tests are interrupted (Ctrl+C), cleanup doesn't happen
- * - Rate limits (e.g., 50 shared campaigns max) can block future test runs
+ * - Leftover rows can block future test runs
  */
 
 import { DynamoDBClient, ScanCommand, DeleteItemCommand, QueryCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
@@ -57,7 +57,6 @@ function resolveTableName(baseName: string): string {
 }
 
 // Table names from environment or derived from E2E_BASE_URL + TEST_REGION
-const SHARED_CAMPAIGNS_TABLE = resolveTableName('SHARED_CAMPAIGNS');
 const PROFILES_TABLE = resolveTableName('PROFILES');
 const CAMPAIGNS_TABLE = resolveTableName('CAMPAIGNS');
 const ORDERS_TABLE = resolveTableName('ORDERS');
@@ -157,48 +156,6 @@ async function getTestAccountIds(): Promise<string[]> {
   }
 
   return TEST_ACCOUNT_IDS;
-}
-
-async function cleanupSharedCampaigns(): Promise<number> {
-  console.log('  Scanning campaign shared campaigns table...');
-
-  const testAccountIds = await getTestAccountIds();
-  // Accept createdBy values with or without the ACCOUNT# prefix.
-  const normalizedTestIds = new Set(
-    testAccountIds.flatMap((id) => [id, id.replace(/^ACCOUNT#/, '')]),
-  );
-
-  const scanResult = await dynamodb.send(new ScanCommand({
-    TableName: SHARED_CAMPAIGNS_TABLE,
-    ProjectionExpression: 'sharedCampaignCode, createdBy',
-  }));
-
-  const items = scanResult.Items || [];
-  let deleted = 0;
-
-  for (const item of items) {
-    const sharedCampaignCode = item.sharedCampaignCode?.S;
-    const createdBy = item.createdBy?.S;
-    const normalizedCreatedBy = createdBy?.replace(/^ACCOUNT#/, '') || '';
-
-    // Only delete items created by test accounts. The table's primary key is
-    // just sharedCampaignCode; SK is a regular attribute, not part of the key.
-    if (sharedCampaignCode && normalizedTestIds.has(normalizedCreatedBy)) {
-      try {
-        await dynamodb.send(new DeleteItemCommand({
-          TableName: SHARED_CAMPAIGNS_TABLE,
-          Key: {
-            sharedCampaignCode: { S: sharedCampaignCode },
-          },
-        }));
-        deleted++;
-      } catch (error) {
-        console.error(`  Failed to delete shared campaign ${sharedCampaignCode}:`, error);
-      }
-    }
-  }
-
-  return deleted;
 }
 
 async function cleanupTestProfiles(): Promise<number> {
@@ -1043,7 +1000,6 @@ export default async function globalTeardown(): Promise<void> {
     counts.push(['Shares', await runStage('cleanupTestShares', () => cleanupTestShares(profileIds, testAccountIds))]);
     counts.push(['Campaigns', await runStage('cleanupTestCampaigns', () => cleanupTestCampaigns(profileIds))]);
     counts.push(['Catalogs', await runStage('cleanupTestCatalogs', cleanupTestCatalogs)]);
-    counts.push(['Shared Campaigns', await runStage('cleanupSharedCampaigns', cleanupSharedCampaigns)]);
     counts.push(['SellerProfiles', await runStage('cleanupTestProfiles', cleanupTestProfiles)]);
 
     // Step 5: Clean up orphaned records (data integrity issues) - ONLY for test profiles

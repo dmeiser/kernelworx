@@ -1,4 +1,4 @@
-"""Campaign reports page object — aggregated shared-campaign reports."""
+"""Campaign reports page object — aggregated campaign reports."""
 
 from pathlib import Path
 
@@ -17,7 +17,6 @@ class CampaignReportsPage(BasePage):
     PATH: str = "/campaign-reports"
 
     # Select / generate
-    _SHARED_CAMPAIGN_LABEL: str = "Shared Campaign"
     _GENERATE_REPORT_BTN: str = "Generate Report"
 
     # View selector
@@ -49,9 +48,9 @@ class CampaignReportsPage(BasePage):
     # Locator factories
     # ------------------------------------------------------------------
 
-    def _shared_campaign_select(self) -> Locator:
-        """Return the *Shared Campaign* MUI Select combobox."""
-        return self.page.get_by_role("combobox", name=self._SHARED_CAMPAIGN_LABEL, exact=True)
+    def _campaign_select(self) -> Locator:
+        """Return the campaign MUI Select combobox on the page."""
+        return self.page.get_by_role("combobox").first
 
     def _generate_report_button(self) -> Locator:
         """Return the *Generate Report* button."""
@@ -86,8 +85,13 @@ class CampaignReportsPage(BasePage):
     # ------------------------------------------------------------------
 
     def is_visible(self) -> bool:
-        """Return ``True`` when the campaign-reports page heading is visible."""
-        return self.page.get_by_text("Shared Campaign Reports").first.is_visible()
+        """Return ``True`` when the campaign-reports page has rendered.
+
+        The page heading is deployment-dependent (it may name the campaign
+        list rather than the report), so the *Generate Report* button —
+        which renders whenever campaigns exist — is the stable check.
+        """
+        return self._generate_report_button().is_visible()
 
     def can_generate_report(self) -> bool:
         """Return ``True`` when the *Generate Report* button is enabled."""
@@ -180,18 +184,22 @@ class CampaignReportsPage(BasePage):
     # Actions
     # ------------------------------------------------------------------
 
-    def select_campaign_by_code(self, code: str) -> None:
-        """Open the shared-campaign dropdown and select the option for *code*.
+    def select_campaign(self, name: str, timeout: int = 10_000) -> None:
+        """Open the campaign dropdown and select the option for *name*.
+
+        Matches the option by visible text rather than ``data-value`` so the
+        caller does not depend on how the app renders the option value.
 
         Args:
-            code: Shared campaign short code (the option ``data-value``).
+            name: Campaign name to select; must be unique among the options.
+            timeout: Maximum wait in milliseconds for the option to appear.
         """
-        self._shared_campaign_select().click()
+        self._campaign_select().click()
         listbox = self.page.get_by_role("listbox")
         expect(listbox).to_be_visible(timeout=5_000)
-        option = listbox.locator(f'[role="option"][data-value="{code}"]')
-        expect(option).to_be_visible(timeout=5_000)
-        option.click()
+        option = listbox.locator('[role="option"]').filter(has_text=name)
+        expect(option.first).to_be_visible(timeout=timeout)
+        option.first.click()
         expect(listbox).to_be_hidden(timeout=5_000)
         self.wait_for_loading()
 

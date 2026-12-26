@@ -184,9 +184,7 @@ type Campaign {
   city: String
   """The state, used (with unitType, unitNumber, and city) to identify the unit."""
   state: String
-  """Set when this campaign was created from a shared campaign; holds the shared campaign's code."""
-  sharedCampaignCode: String
-  """Whether the campaign is active. New campaigns are active by default; deactivating hides it from latest-campaign and shared lookups."""
+  """Whether the campaign is active. New campaigns are active by default; deactivating hides it from latest-campaign lookups."""
   isActive: Boolean!
   """When the campaign was created."""
   createdAt: AWSDateTime!
@@ -196,8 +194,8 @@ type Campaign {
   catalog: Catalog
   """The number of orders placed in this campaign."""
   totalOrders: Int
-  """The sum of totalAmount across this campaign's orders."""
-  totalRevenue: Float
+  """The sum of order totalAmountCents across this campaign's orders, in integer cents."""
+  totalRevenueCents: Int
 }
 
 """A catalog of products that campaigns sell from.
@@ -230,50 +228,10 @@ type Product @aws_cognito_user_pools {
   productName: String!
   """A free-text description of the product."""
   description: String
-  """The product's unit price."""
-  price: Float!
+  """The product's unit price in integer cents."""
+  priceCents: Int!
   """The display order of the product within the catalog."""
   sortOrder: Int!
-}
-
-"""A campaign shared by its creator so other scouts and units can clone it into their own campaigns.
-
-Looked up by its bearer `sharedCampaignCode` (getSharedCampaign) or by an exact unit-and-season match (findSharedCampaigns). Inactive shared campaigns resolve to null and are filtered out of lists."""
-type SharedCampaign {
-  """The shared campaign's code, the credential used to look up and redeem it."""
-  sharedCampaignCode: String!
-  """The ID of the catalog this shared campaign sells from."""
-  catalogId: ID!
-  """The catalog this shared campaign sells from; null if the catalog is soft-deleted or missing."""
-  catalog: Catalog
-  """The campaign's display name (for example "Fall" or "Spring")."""
-  campaignName: String!
-  """The campaign's year (for example 2024)."""
-  campaignYear: Int!
-  """The campaign's start date, if set."""
-  startDate: AWSDate
-  """The campaign's end date, if set."""
-  endDate: AWSDate
-  """The scout unit type."""
-  unitType: String!
-  """The scout unit number."""
-  unitNumber: Int!
-  """The city, part of the unit's identity."""
-  city: String!
-  """The state, part of the unit's identity."""
-  state: String!
-  """The ID of the account that created this shared campaign."""
-  createdBy: ID!
-  """The display name of the creator."""
-  createdByName: String!
-  """A message from the creator to whoever uses the shared campaign."""
-  creatorMessage: String
-  """A description of the campaign."""
-  description: String
-  """Whether the shared campaign is active. Inactive shared campaigns are not returned by lookups or lists."""
-  isActive: Boolean!
-  """When the shared campaign was created."""
-  createdAt: AWSDateTime!
 }
 
 """A customer order placed in a campaign."""
@@ -296,8 +254,8 @@ type Order {
   paymentMethod: String!
   """The ordered products and quantities, with prices captured from the catalog at order time."""
   lineItems: [LineItem!]!
-  """The order's total amount (the sum of the line-item subtotals)."""
-  totalAmount: Float!
+  """The order's total amount in integer cents (the sum of the line-item subtotalCents)."""
+  totalAmountCents: Int!
   """Free-text notes about the order."""
   notes: String
   """The order's payment-verification state. Absent on pre-feature rows; the public path always writes NEW."""
@@ -336,10 +294,10 @@ type LineItem {
   productName: String!
   """The quantity ordered."""
   quantity: Int!
-  """The product's unit price captured from the catalog at order time."""
-  pricePerUnit: Float!
-  """quantity times pricePerUnit."""
-  subtotal: Float!
+  """The product's unit price captured from the catalog at order time, in integer cents."""
+  pricePerUnitCents: Int!
+  """quantity times pricePerUnitCents."""
+  subtotalCents: Int!
 }
 
 """A physical mailing address."""
@@ -536,8 +494,8 @@ type PublicProduct @aws_api_key {
   productId: ID!
   """The product's display name."""
   productName: String!
-  """The product's unit price."""
-  price: Float!
+  """The product's unit price in integer cents."""
+  priceCents: Int!
   """The product's description."""
   description: String
   """The product's position in the catalog; the offer is ordered by it."""
@@ -568,10 +526,10 @@ type PublicLineItem @aws_api_key {
   productName: String!
   """The quantity ordered."""
   quantity: Int!
-  """The product's unit price captured from the catalog at order time."""
-  pricePerUnit: Float!
-  """quantity times pricePerUnit."""
-  subtotal: Float!
+  """The product's unit price captured from the catalog at order time, in integer cents."""
+  pricePerUnitCents: Int!
+  """quantity times pricePerUnitCents."""
+  subtotalCents: Int!
 }
 
 """The receipt returned when publicCreateOrder succeeds."""
@@ -580,8 +538,8 @@ type PublicOrderReceipt @aws_api_key {
   orderId: ID!
   """The buyer's receipt link as a site-relative path (/r/<campaignId>/<orderSuffix>/<receiptToken>): a resolver has no site origin, so the success screen resolves it against its own origin. The emailed copy is composed absolutely in the email slice."""
   receiptUrl: String
-  """The order's total amount."""
-  totalAmount: Float!
+  """The order's total amount in integer cents."""
+  totalAmountCents: Int!
   """Whether the buyer supplied an email address."""
   buyerEmailProvided: Boolean!
   """Whether the confirmation email was sent. false also honestly covers \"not configured\" and \"send failed\"; email failure never fails the order."""
@@ -598,8 +556,8 @@ type PublicOrderReceiptLookup @aws_api_key {
   orderDate: AWSDateTime!
   """The ordered products and quantities."""
   lineItems: [PublicLineItem!]!
-  """The order's total amount."""
-  totalAmount: Float!
+  """The order's total amount in integer cents."""
+  totalAmountCents: Int!
   """The name of the payment method the buyer selected."""
   paymentMethodName: String!
   """The order's payment-verification state (NEW until the seller confirms payment)."""
@@ -628,21 +586,19 @@ input UpdateSellerProfileInput {
   sellerName: String!
 }
 
-"""Input for createCampaign. Creates a new active campaign on a profile.
-
-Either provide `catalogId` directly, or provide `sharedCampaignCode` to copy the name, year, catalog, and unit details from an existing shared campaign."""
+"""Input for createCampaign. Creates a new active campaign on a profile."""
 input CreateCampaignInput {
   """The ID of the profile to create the campaign on (the caller must have WRITE access)."""
   profileId: ID!
-  """The campaign's display name (for example "Fall" or "Spring"). Required unless a shared campaign supplies it."""
+  """The campaign's display name (for example "Fall" or "Spring")."""
   campaignName: String
-  """The campaign's year (for example 2024). Required unless a shared campaign supplies it."""
+  """The campaign's year (for example 2024)."""
   campaignYear: Int
   """The campaign's start date."""
   startDate: AWSDateTime
   """The campaign's end date."""
   endDate: AWSDateTime
-  """The ID of the catalog the campaign sells from. Required unless a shared campaign supplies it."""
+  """The ID of the catalog the campaign sells from."""
   catalogId: ID
   """The scout unit type, to scope the campaign to a unit."""
   unitType: String
@@ -652,10 +608,6 @@ input CreateCampaignInput {
   city: String
   """The state, with unitType, unitNumber, and city, to identify the unit."""
   state: String
-  """Create this campaign from the shared campaign with this code; name, year, catalog, and unit details are copied from it."""
-  sharedCampaignCode: String
-  """Used with sharedCampaignCode: also share the new campaign back to the shared campaign's creator."""
-  shareWithCreator: Boolean
 }
 
 """Input for updateCampaign. Only the provided fields are changed. An explicit null is rejected with INVALID_INPUT for campaignName, campaignYear, isActive, and catalogId, which the Campaign type declares non-null."""
@@ -696,12 +648,14 @@ input CreateCatalogInput {
 
 """Input for a product within a catalog."""
 input ProductInput {
+  """The product's ID. Omit it to have one generated; pass the existing ID back on updateCatalog to preserve it."""
+  productId: ID
   """The product's display name."""
   productName: String!
   """A free-text description of the product."""
   description: String
-  """The product's unit price."""
-  price: Float!
+  """The product's unit price in integer cents."""
+  priceCents: Int!
   """The display order of the product within the catalog."""
   sortOrder: Int!
 }
@@ -768,44 +722,6 @@ input AddressInput {
   state: String
   """ZIP/postal code."""
   zipCode: String
-}
-
-"""Input for createSharedCampaign. Publishes a campaign so other units can find and clone it."""
-input CreateSharedCampaignInput {
-  """The ID of the catalog the shared campaign sells from."""
-  catalogId: ID!
-  """The campaign's display name (for example "Fall" or "Spring")."""
-  campaignName: String!
-  """The campaign's year (for example 2024)."""
-  campaignYear: Int!
-  """The campaign's start date."""
-  startDate: AWSDate
-  """The campaign's end date."""
-  endDate: AWSDate
-  """The scout unit type."""
-  unitType: String!
-  """The scout unit number."""
-  unitNumber: Int!
-  """The city, part of the unit's identity."""
-  city: String!
-  """The state, part of the unit's identity."""
-  state: String!
-  """A message from the creator to whoever uses the shared campaign."""
-  creatorMessage: String
-  """A description of the campaign."""
-  description: String
-}
-
-"""Input for updateSharedCampaign. Only the provided fields are changed."""
-input UpdateSharedCampaignInput {
-  """The shared campaign's code."""
-  sharedCampaignCode: String!
-  """New creator message."""
-  creatorMessage: String
-  """New description."""
-  description: String
-  """Set to true or false to activate or deactivate the shared campaign."""
-  isActive: Boolean
 }
 
 """Input for createProfileInvite. Creates a redeemable invite to join a profile (owner only)."""
@@ -1001,30 +917,6 @@ type Query {
     profileId: ID!
   ): [ProfileInvite!]!
 
-  # Shared campaign queries
-  """Fetch a single shared campaign by its bearer code. Returns null when the code is unknown or the shared campaign is inactive."""
-  getSharedCampaign(
-    """The shared campaign's code."""
-    sharedCampaignCode: String!
-  ): SharedCampaign @aws_cognito_user_pools
-  """List the active shared campaigns the caller has created, most recent first."""
-  listMySharedCampaigns: [SharedCampaign!]!
-  """Find active shared campaigns that exactly match the given unit and season (unitType, unitNumber, city, state, campaignName, and campaignYear). Inactive shared campaigns are excluded."""
-  findSharedCampaigns(
-    """The scout unit type."""
-    unitType: String!,
-    """The scout unit number."""
-    unitNumber: Int!,
-    """The city."""
-    city: String!,
-    """The state."""
-    state: String!,
-    """The campaign name to match (for example "Fall" or "Spring")."""
-    campaignName: String!,
-    """The campaign year to match (for example 2024)."""
-    campaignYear: Int!
-  ): [SharedCampaign!]!
-
   """Generate a unit-level sales report for a unit and season, covering only the sellers (profiles) the caller can read. catalogId is required so the report reflects a single catalog."""
   getUnitReport(
     """The scout unit type."""
@@ -1080,11 +972,6 @@ type Query {
     """The account ID to look up."""
     accountId: ID!
   ): [Campaign!]!
-  """List all shared campaigns created by the given account (admin only)."""
-  adminGetUserSharedCampaigns(
-    """The account ID to look up."""
-    accountId: ID!
-  ): [SharedCampaign!]!
   """List all shares (access grants) on a profile (admin only)."""
   adminGetProfileShares(
     """The profile's ID."""
@@ -1191,26 +1078,6 @@ type Mutation {
   deleteOrder(
     """The order's ID."""
     orderId: ID!
-  ): Boolean!
-
-
-  # Shared campaign mutations
-  """Create a shared campaign so other units can find and clone it. Returns the created shared campaign."""
-  createSharedCampaign(
-    """The new shared campaign's details."""
-    input: CreateSharedCampaignInput!
-  ): SharedCampaign!
-
-  """Update a shared campaign the caller created. Only provided fields change. Returns the updated shared campaign."""
-  updateSharedCampaign(
-    """The shared campaign's code and fields to update."""
-    input: UpdateSharedCampaignInput!
-  ): SharedCampaign!
-
-  """Delete a shared campaign the caller created. Returns true on success."""
-  deleteSharedCampaign(
-    """The shared campaign's code."""
-    sharedCampaignCode: String!
   ): Boolean!
 
   # Sharing mutations
@@ -1323,13 +1190,6 @@ type Mutation {
     """The account whose access should be revoked."""
     targetAccountId: ID!
   ): Boolean!
-  """Set or clear a campaign's sharedCampaignCode, associating it with a shared campaign (admin only). Returns the updated campaign."""
-  adminUpdateCampaignSharedCode(
-    """The campaign's ID."""
-    campaignId: ID!,
-    """The shared campaign's code to associate, or null to clear it."""
-    sharedCampaignCode: String
-  ): Campaign!
   """Create an admin-managed global catalog available to all users (admin only). Returns the created catalog."""
   createManagedCatalog(
     """The new catalog's details and products."""

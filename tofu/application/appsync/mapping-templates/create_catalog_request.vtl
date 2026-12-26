@@ -14,18 +14,26 @@
     #if(!$util.isString($product.productName) || $util.isNullOrBlank($product.productName))
         $util.error("Product name is required", "INVALID_INPUT")
     #end
-    #if(!$util.isNumber($product.price) || !($product.price >= 0))
+    #if(!$util.isNumber($product.priceCents) || !($product.priceCents >= 0))
         $util.error("Valid product price is required", "INVALID_INPUT")
     #end
-    #set($priceStr = "$product.price")
-    #if($priceStr == "Infinity" || $priceStr == "+Infinity" || $priceStr == "-Infinity" || $priceStr == "NaN")
+    #set($priceCentsStr = "$product.priceCents")
+    #if($priceCentsStr == "Infinity" || $priceCentsStr == "+Infinity" || $priceCentsStr == "-Infinity" || $priceCentsStr == "NaN")
+        $util.error("Valid product price is required", "INVALID_INPUT")
+    #end
+    ## priceCents must be whole cents: a fractional value (1.99) is rejected
+    ## here, never rounded downstream. Velocity's modulo operator is not part
+    ## of the VTL subset this repo's harness executes, so the check rides on
+    ## the string rendering instead: a whole number renders with no decimal
+    ## point, and .replace() reports whether one was there.
+    #if($priceCentsStr.replace(".", "") != $priceCentsStr)
         $util.error("Valid product price is required", "INVALID_INPUT")
     #end
     #set($productId = "PRODUCT#$util.autoId()")
     #set($productWithId = {
         "productId": $productId,
         "productName": $product.productName,
-        "price": $product.price,
+        "priceCents": $product.priceCents,
         "sortOrder": $product.sortOrder
     })
     #if($product.description)

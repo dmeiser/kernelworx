@@ -35,11 +35,6 @@ function validateUnitUpdate(input, campaign) {
         return;
     }
 
-    if (campaign.sharedCampaignCode) {
-        util.error('Unit information cannot be changed for campaigns created from a shared campaign link.', 'INVALID_INPUT');
-        return;
-    }
-
     const unitType = input.unitType !== undefined ? input.unitType : campaign.unitType;
     const unitNumber = input.unitNumber !== undefined ? input.unitNumber : campaign.unitNumber;
     const city = input.city !== undefined ? input.city : campaign.city;

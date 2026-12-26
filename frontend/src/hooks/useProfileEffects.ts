@@ -1,8 +1,7 @@
 /**
- * Custom hook for profile effects (auto-select, redirect on no profiles)
+ * Custom hook for profile effects (auto-select the only profile)
  */
 import { useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
 
 interface SellerProfile {
   profileId: string;
@@ -16,9 +15,6 @@ export const useProfileEffects = (
   setProfileId: (id: string) => void,
   profiles: SellerProfile[],
   profilesLoading: boolean,
-  isSharedCampaignMode: boolean,
-  effectiveSharedCampaignCode: string | undefined,
-  navigate: ReturnType<typeof useNavigate>,
 ) => {
   // Auto-select profile if only one exists
   useEffect(() => {
@@ -26,18 +22,4 @@ export const useProfileEffects = (
       setProfileId(profiles[0].profileId);
     }
   }, [profilesLoading, profiles, profileId, setProfileId]);
-
-  // Redirect to profile creation if user has no profiles in shared campaign mode
-  useEffect(() => {
-    if (isSharedCampaignMode && !profilesLoading && profiles.length === 0 && effectiveSharedCampaignCode) {
-      void navigate('/scouts', {
-        state: {
-          returnTo: `/c/${effectiveSharedCampaignCode}`,
-          sharedCampaignCode: effectiveSharedCampaignCode,
-          message: 'Create a Scout to use this campaign link',
-        },
-        replace: true,
-      });
-    }
-  }, [isSharedCampaignMode, profilesLoading, profiles.length, effectiveSharedCampaignCode, navigate]);
 };

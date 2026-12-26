@@ -12,7 +12,6 @@ have carried.
 """
 
 import json
-from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -39,8 +38,8 @@ def _line_item(index: int = 0) -> dict[str, Any]:
         "productId": f"PRODUCT#7d9a1c2e-4b3a-4c8d-9e0f-1a2b3c4d5e6f-{index}",
         "productName": _LONG_PRODUCT_NAME,
         "quantity": 12,
-        "pricePerUnit": Decimal("12.50"),
-        "subtotal": Decimal("150.00"),
+        "pricePerUnitCents": 1250,
+        "subtotalCents": 15000,
     }
 
 
@@ -61,7 +60,7 @@ def _stored_order(line_items: int = 5) -> dict[str, Any]:
         "orderDate": "2024-10-01T12:00:00.000Z",
         "paymentMethod": "VENMO",
         "lineItems": [_line_item(i) for i in range(line_items)],
-        "totalAmount": Decimal("1500.00"),
+        "totalAmountCents": 150000,
         "notes": "Please deliver after 4pm; ring the doorbell twice.",
         "createdAt": "2024-10-01T12:00:00.000Z",
         "updatedAt": "2024-10-01T12:00:00.000Z",
@@ -69,7 +68,12 @@ def _stored_order(line_items: int = 5) -> dict[str, Any]:
 
 
 def _widest_stored_order(line_items: int = 5) -> dict[str, Any]:
-    """Build the widest order the schema can store: every variable value at its maximum."""
+    """Build the widest order the schema can store: every variable value at its maximum.
+
+    Money is at its widest *usable* value: the rebuilt contract stores whole,
+    non-negative cents, so the pre-rebuild negative dollar maxima are not money
+    any more and a wider order must widen the cents, not the sign.
+    """
     return {
         "orderId": "ORDER#" + "a" * 200,
         "profileId": "PROFILE#" + "b" * 200,
@@ -84,12 +88,12 @@ def _widest_stored_order(line_items: int = 5) -> dict[str, Any]:
                 "productId": "PRODUCT#" + "d" * 200,
                 "productName": "Q" * 500,
                 "quantity": 999_999,
-                "pricePerUnit": Decimal("-99999.99"),
-                "subtotal": Decimal("-999999999.99"),
+                "pricePerUnitCents": 999_999_999_999,
+                "subtotalCents": 9_999_999_999_999,
             }
             for _ in range(line_items)
         ],
-        "totalAmount": Decimal("-9999999999.99"),
+        "totalAmountCents": 99_999_999_999_999,
         "notes": "X" * 2000,
         "createdAt": "2024-10-01T12:00:00.000Z",
         "updatedAt": "2024-10-01T12:00:00.000Z",

@@ -30,7 +30,8 @@ import {
 import { LIST_ORDERS_BY_CAMPAIGN } from '../lib/graphql';
 import { ensureCampaignId } from '../lib/ids';
 import { downloadAsCSV, downloadAsXLSX } from '../lib/reportExport';
-import { formatCurrency, formatPhoneNumber } from '../lib/api-utils';
+import { formatPhoneNumber } from '../lib/api-utils';
+import { formatCents } from '../lib/money';
 import { useSnackbar } from '../hooks/useSnackbar';
 import type { GqlOrder } from '../types';
 
@@ -150,7 +151,7 @@ const OrderRow: React.FC<{ order: GqlOrder; allProducts: string[] }> = ({ order,
       );
     })}
     <TableCell align="right" sx={{ fontWeight: 'bold' }}>
-      {formatCurrency(order.totalAmount)}
+      {formatCents(order.totalAmountCents)}
     </TableCell>
   </TableRow>
 );

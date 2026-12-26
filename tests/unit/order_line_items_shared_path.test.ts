@@ -35,8 +35,8 @@ vi.mock(
             productId: 'FROM_SHARED_HELPER',
             productName: 'Stub product',
             quantity: 7,
-            pricePerUnit: 1.11,
-            subtotal: 7.77
+            pricePerUnitCents: 111,
+            subtotalCents: 777
           }
         ],
         totalAmountCents: 777
@@ -50,8 +50,8 @@ import * as updateOrderFn from '../../tofu/application/appsync/js-resolvers/upda
 
 const CATALOG = {
   products: [
-    { productId: 'PROD#1', productName: 'Popcorn', price: 9.99 },
-    { productId: 'PROD#2', productName: 'Caramel', price: 0.07 }
+    { productId: 'PROD#1', productName: 'Popcorn', priceCents: 999 },
+    { productId: 'PROD#2', productName: 'Caramel', priceCents: 7 }
   ]
 };
 
@@ -65,7 +65,7 @@ beforeEach(() => {
 });
 
 describe('create_order_fn line-item enrichment', () => {
-  test('derives lineItems and totalAmount from the shared helper', () => {
+  test('derives lineItems and totalAmountCents from the shared helper', () => {
     const ctx: any = {
       args: {
         input: {
@@ -90,16 +90,16 @@ describe('create_order_fn line-item enrichment', () => {
         productId: 'FROM_SHARED_HELPER',
         productName: 'Stub product',
         quantity: 7,
-        pricePerUnit: 1.11,
-        subtotal: 7.77
+        pricePerUnitCents: 111,
+        subtotalCents: 777
       }
     ]);
-    expect(req.attributeValues.totalAmount).toBe(7.77);
+    expect(req.attributeValues.totalAmountCents).toBe(777);
   });
 });
 
 describe('update_order_fn line-item enrichment', () => {
-  test('derives lineItems and totalAmount from the shared helper', () => {
+  test('derives lineItems and totalAmountCents from the shared helper', () => {
     const ctx: any = {
       args: { input: { lineItems: LINE_ITEMS } },
       stash: {
@@ -118,10 +118,10 @@ describe('update_order_fn line-item enrichment', () => {
         productId: 'FROM_SHARED_HELPER',
         productName: 'Stub product',
         quantity: 7,
-        pricePerUnit: 1.11,
-        subtotal: 7.77
+        pricePerUnitCents: 111,
+        subtotalCents: 777
       }
     ]);
-    expect(req.update.expressionValues[':totalAmount']).toBe(7.77);
+    expect(req.update.expressionValues[':totalAmountCents']).toBe(777);
   });
 });

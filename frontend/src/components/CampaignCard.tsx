@@ -5,6 +5,7 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toUrlId } from '../lib/ids';
+import { formatCents } from '../lib/money';
 import { Card, CardContent, CardActions, Typography, Button, Stack, Box, Chip } from '@mui/material';
 import { ShoppingCart as OrdersIcon, AttachMoney as SalesIcon } from '@mui/icons-material';
 
@@ -15,7 +16,7 @@ interface CampaignCardProps {
   campaignYear: number;
   isActive?: boolean;
   totalOrders?: number;
-  totalRevenue?: number;
+  totalRevenueCents?: number;
 }
 
 const CampaignStatus: React.FC<{ isActive: boolean }> = ({ isActive }) =>
@@ -23,8 +24,8 @@ const CampaignStatus: React.FC<{ isActive: boolean }> = ({ isActive }) =>
 
 const CampaignStats: React.FC<{
   totalOrders?: number;
-  totalRevenue?: number;
-}> = ({ totalOrders, totalRevenue }) => (
+  totalRevenueCents?: number;
+}> = ({ totalOrders, totalRevenueCents }) => (
   <Stack spacing={1}>
     <StatRow
       icon={<OrdersIcon fontSize="small" color="action" />}
@@ -32,7 +33,7 @@ const CampaignStats: React.FC<{
     />
     <StatRow
       icon={<SalesIcon fontSize="small" color="action" />}
-      label={`$${(totalRevenue ?? 0).toFixed(2)} in sales`}
+      label={`${formatCents(totalRevenueCents)} in sales`}
     />
   </Stack>
 );
@@ -51,7 +52,7 @@ export const CampaignCard: React.FC<CampaignCardProps> = ({
   campaignYear,
   isActive = true,
   totalOrders,
-  totalRevenue,
+  totalRevenueCents,
 }) => {
   const navigate = useNavigate();
 
@@ -81,7 +82,7 @@ export const CampaignCard: React.FC<CampaignCardProps> = ({
           </Box>
 
           {/* Stats */}
-          <CampaignStats totalOrders={totalOrders} totalRevenue={totalRevenue} />
+          <CampaignStats totalOrders={totalOrders} totalRevenueCents={totalRevenueCents} />
         </Stack>
       </CardContent>
       <CardActions>

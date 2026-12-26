@@ -46,7 +46,7 @@ export function request(ctx) {
                 return null;
             }
             const product = productsMap[lineItem.productId];
-            if (!product || typeof product.price !== 'number' || !Number.isFinite(product.price) || product.price < 0) {
+            if (!product || typeof product.priceCents !== 'number' || !Number.isFinite(product.priceCents) || product.priceCents % 1 !== 0 || product.priceCents < 0) {
                 util.error('Product ' + lineItem.productId + ' has no valid price', 'INVALID_INPUT');
                 return null;
             }

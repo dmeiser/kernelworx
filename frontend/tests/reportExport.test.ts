@@ -1,5 +1,8 @@
 /**
  * Tests for reportExport utility functions
+ *
+ * Order money is integer cents (totalAmountCents, pricePerUnitCents,
+ * subtotalCents); the exported Total cell renders through formatCents.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as XLSX from 'xlsx';
@@ -41,18 +44,18 @@ const mockOrder = {
       productId: 'prod-1',
       productName: 'Caramel Corn',
       quantity: 5,
-      pricePerUnit: 6.0,
-      subtotal: 30.0,
+      pricePerUnitCents: 600,
+      subtotalCents: 3000,
     },
     {
       productId: 'prod-2',
       productName: 'Butter Corn',
       quantity: 3,
-      pricePerUnit: 6.0,
-      subtotal: 18.0,
+      pricePerUnitCents: 600,
+      subtotalCents: 1800,
     },
   ],
-  totalAmount: 48.0,
+  totalAmountCents: 4800,
 };
 
 const mockOrder2 = {
@@ -71,11 +74,11 @@ const mockOrder2 = {
       productId: 'prod-1',
       productName: 'Caramel Corn',
       quantity: 2,
-      pricePerUnit: 6.0,
-      subtotal: 12.0,
+      pricePerUnitCents: 600,
+      subtotalCents: 1200,
     },
   ],
-  totalAmount: 12.0,
+  totalAmountCents: 1200,
 };
 
 describe('reportExport utilities', () => {
@@ -144,8 +147,8 @@ describe('reportExport utilities', () => {
             productId: 'prod-3',
             productName: 'Cheese Corn',
             quantity: 1,
-            pricePerUnit: 8.0,
-            subtotal: 8.0,
+            pricePerUnitCents: 800,
+            subtotalCents: 800,
           },
         ],
       };
@@ -160,8 +163,8 @@ describe('reportExport utilities', () => {
             productId: 'prod-empty',
             productName: '',
             quantity: 1,
-            pricePerUnit: 6.0,
-            subtotal: 6.0,
+            pricePerUnitCents: 600,
+            subtotalCents: 600,
           },
         ],
       };
@@ -177,6 +180,22 @@ describe('reportExport utilities', () => {
         return ws;
       });
       expect(() => downloadAsXLSX([mockOrder], 'campaign-missing-header')).not.toThrow();
+    });
+
+    it('writes the order total as a formatted integer-cents amount', async () => {
+      const originalAoaToSheet = XLSX.utils.aoa_to_sheet;
+      let capturedRows: (string | number)[][] = [];
+      vi.spyOn(XLSX.utils, 'aoa_to_sheet').mockImplementation((rows) => {
+        capturedRows = rows as (string | number)[][];
+        return originalAoaToSheet(rows);
+      });
+      // downloadAsXLSX awaits the dynamic xlsx import, so the spy only
+      // captures rows after the await resolves.
+      await downloadAsXLSX([mockOrder], 'campaign-total');
+      // Headers: Name, Phone, Address, Butter Corn, Caramel Corn, Total
+      const totalColumn = capturedRows[0].indexOf('Total');
+      expect(totalColumn).toBe(5);
+      expect(capturedRows[1][totalColumn]).toBe('$48.00');
     });
   });
 
@@ -218,8 +237,8 @@ describe('reportExport utilities', () => {
             productId: 'prod-3',
             productName: 'Caramel Corn',
             quantity: 2,
-            pricePerUnit: 6.0,
-            subtotal: 12.0,
+            pricePerUnitCents: 600,
+            subtotalCents: 1200,
           },
         ],
       };
@@ -259,8 +278,8 @@ describe('reportExport utilities', () => {
           productId: `prod-${i}`,
           productName: `Product ${i}`,
           quantity: i + 1,
-          pricePerUnit: 5.0,
-          subtotal: (i + 1) * 5.0,
+          pricePerUnitCents: 500,
+          subtotalCents: (i + 1) * 500,
         })),
       };
       expect(() => downloadAsXLSX([manyItemOrder], 'campaign-123')).not.toThrow();
@@ -320,7 +339,7 @@ describe('reportExport utilities', () => {
     it('returns non-trigger strings and numbers unchanged', () => {
       expect(sanitizeReportValue('John Doe')).toBe('John Doe');
       expect(sanitizeReportValue('')).toBe('');
-      expect(sanitizeReportValue(48.0)).toBe(48.0);
+      expect(sanitizeReportValue(4800)).toBe(4800);
       expect(sanitizeReportValue('plain text')).toBe('plain text');
     });
 
@@ -344,21 +363,57 @@ describe('reportExport utilities', () => {
       const csvContent = (blobSpy.mock.results[0].value as { content: string }).content;
       const lines = csvContent.split('\n');
 
-      // Header: Name, Phone, Address, Almond? no — products from both orders sorted
+      // Header: Name, Phone, Address, products from both orders sorted, Total
       const header = lines[0];
       expect(header).toContain('"Name","Phone","Address","Butter Corn","Caramel Corn","Total"');
 
-      // First order row should include both products
+      // First order row should include both products and the cents-formatted total
       const firstRow = lines[1];
       expect(firstRow).toContain('"John Doe"');
       expect(firstRow).toMatch(/"5"/); // Caramel Corn quantity
       expect(firstRow).toMatch(/"3"/); // Butter Corn quantity
+      expect(firstRow).toContain('"$48.00"'); // totalAmountCents 4800 via formatCents
 
       // Second order row should have empty cell for the product it did not include
       const secondRow = lines[2];
       expect(secondRow).toContain('"Jane Smith"');
       expect(secondRow).toMatch(/"2"/); // Caramel Corn quantity
       expect(secondRow).toMatch(/""/); // Butter Corn absent
+      expect(secondRow).toContain('"$12.00"'); // totalAmountCents 1200 via formatCents
+
+      blobSpy.mockRestore();
+    });
+
+    it('accumulates quantities when one order repeats a product', () => {
+      function MockBlob(this: { content: string }, parts: BlobPart[]) {
+        this.content = parts.join('');
+      }
+      const blobSpy = vi.spyOn(global, 'Blob').mockImplementation(MockBlob as unknown as typeof Blob);
+      const repeatedOrder = {
+        ...mockOrder,
+        lineItems: [
+          {
+            productId: 'prod-1',
+            productName: 'Caramel Corn',
+            quantity: 2,
+            pricePerUnitCents: 600,
+            subtotalCents: 1200,
+          },
+          {
+            productId: 'prod-3',
+            productName: 'Caramel Corn',
+            quantity: 3,
+            pricePerUnitCents: 600,
+            subtotalCents: 1800,
+          },
+        ],
+      };
+      downloadAsCSV([repeatedOrder], 'campaign-123');
+      const csvContent = (blobSpy.mock.results[0].value as { content: string }).content;
+      const row = csvContent.split('\n')[1];
+      // The two Caramel Corn line items share one column: 2 + 3 = 5.
+      expect(row).toContain('"5"');
+      expect(row).toContain('"$48.00"'); // totalAmountCents 4800 via formatCents
 
       blobSpy.mockRestore();
     });

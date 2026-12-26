@@ -79,8 +79,6 @@ export function request(ctx) {
 
     const { enrichedLineItems, totalAmountCents } = enrichLineItems(input.lineItems, catalog);
 
-    const totalAmount = totalAmountCents / 100;
-
     // The ORDER#<campaign without prefix>#<suffix> grammar has one owner
     // (#534): lib/order_keys.js buildOrderKey, the exact shape parseOrderKey
     // and parseEmbeddedCampaignId read back.
@@ -95,7 +93,7 @@ export function request(ctx) {
         orderDate: input.orderDate,
         paymentMethod: input.paymentMethod,
         lineItems: enrichedLineItems,
-        totalAmount: totalAmount,
+        totalAmountCents: totalAmountCents,
         createdAt: now,
         updatedAt: now
     };
@@ -126,7 +124,8 @@ export function request(ctx) {
     // #746: stash the denormalized-totals delta for sync_campaign_totals_fn
     // (the step after this one). The order row's profileId/campaignId are the
     // campaigns-table key, so no lookup is needed to address the counter.
-    ctx.stash.totalsDelta = { profileId: profileId, campaignId: campaignId, count: 1, revenue: totalAmount };
+    // The revenue delta is integer cents end to end - no rounding anywhere.
+    ctx.stash.totalsDelta = { profileId: profileId, campaignId: campaignId, count: 1, revenueCents: totalAmountCents };
 
     return {
         operation: 'PutItem',

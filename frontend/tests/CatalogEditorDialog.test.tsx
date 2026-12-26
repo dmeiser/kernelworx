@@ -16,8 +16,8 @@ const existingCatalog = {
   catalogName: '2025 Popcorn',
   isPublic: true,
   products: [
-    { productId: 'PROD~1', productName: 'Caramel Corn', price: 20, description: 'Delicious caramel' },
-    { productId: 'PROD~2', productName: 'Butter Popcorn', price: 15 },
+    { productId: 'PROD~1', productName: 'Caramel Corn', priceCents: 2000, description: 'Delicious caramel', sortOrder: 0 },
+    { productId: 'PROD~2', productName: 'Butter Popcorn', priceCents: 1500, sortOrder: 1 },
   ],
 } as unknown as Catalog;
 
@@ -81,10 +81,28 @@ describe('CatalogEditorDialog', () => {
 
       fireEvent.change(screen.getByLabelText(/Catalog Name/i), { target: { value: 'Test Catalog' } });
       fireEvent.change(screen.getByLabelText(/Product Name/i), { target: { value: 'Good Product' } });
-      // Price defaults to 0
+      // A parsed-but-zero price is its own error, distinct from an unparseable one
+      fireEvent.change(screen.getByLabelText(/Price/i), { target: { value: '0' } });
       await user.click(screen.getByRole('button', { name: /save catalog/i }));
 
       expect(screen.getByText('Product 1 price must be greater than 0')).toBeInTheDocument();
+    });
+
+    test('validates product price is a dollar amount', async () => {
+      const user = userEvent.setup();
+      render(<CatalogEditorDialog open={true} onClose={mockOnClose} onSave={mockOnSave} />);
+
+      fireEvent.change(screen.getByLabelText(/Catalog Name/i), { target: { value: 'Test Catalog' } });
+      fireEvent.change(screen.getByLabelText(/Product Name/i), { target: { value: 'Good Product' } });
+      // The price field starts empty; an empty or non-decimal input is not a valid amount
+      await user.click(screen.getByRole('button', { name: /save catalog/i }));
+
+      expect(screen.getByText('Product 1 price must be a valid dollar amount')).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText(/Price/i), { target: { value: '12.999' } });
+      await user.click(screen.getByRole('button', { name: /save catalog/i }));
+
+      expect(screen.getByText('Product 1 price must be a valid dollar amount')).toBeInTheDocument();
     });
 
     test('saves catalog with valid data', async () => {
@@ -108,12 +126,15 @@ describe('CatalogEditorDialog', () => {
             {
               productName: 'Caramel Corn',
               description: undefined,
-              price: 20,
+              priceCents: 2000,
               sortOrder: 0,
             },
           ],
         });
       });
+      // Create mode never carries a productId: the backend generates one.
+      const savedPayload = mockOnSave.mock.calls[0][0];
+      expect(savedPayload.products[0]).not.toHaveProperty('productId');
       expect(mockOnClose).toHaveBeenCalled();
     });
 
@@ -215,12 +236,23 @@ describe('CatalogEditorDialog', () => {
       expect(screen.getByText('Privacy Notice')).toBeInTheDocument();
     });
 
-    test('falls back to zero when price input is cleared', () => {
+    test('keeps the price input empty when cleared and refuses to save', async () => {
+      const user = userEvent.setup();
       render(<CatalogEditorDialog open={true} onClose={mockOnClose} onSave={mockOnSave} />);
 
       const priceInput = screen.getByLabelText(/Price/i);
+      fireEvent.change(priceInput, { target: { value: '12.50' } });
+      expect(priceInput).toHaveValue('12.50');
+
       fireEvent.change(priceInput, { target: { value: '' } });
-      expect(priceInput).toHaveValue(0);
+      expect(priceInput).toHaveValue('');
+
+      fireEvent.change(screen.getByLabelText(/Catalog Name/i), { target: { value: 'Test' } });
+      fireEvent.change(screen.getByLabelText(/Product Name/i), { target: { value: 'Prod' } });
+      await user.click(screen.getByRole('button', { name: /save catalog/i }));
+
+      expect(screen.getByText('Product 1 price must be a valid dollar amount')).toBeInTheDocument();
+      expect(mockOnSave).not.toHaveBeenCalled();
     });
   });
 
@@ -301,7 +333,7 @@ describe('CatalogEditorDialog', () => {
       expect(screen.queryByText('Product 1')).not.toBeInTheDocument();
     });
 
-    test('saves updated catalog', async () => {
+    test('saves updated catalog preserving existing productIds and cent prices', async () => {
       const user = userEvent.setup();
       render(
         <CatalogEditorDialog
@@ -320,10 +352,64 @@ describe('CatalogEditorDialog', () => {
 
       await waitFor(() => {
         expect(mockOnSave).toHaveBeenCalled();
-        const savedData = mockOnSave.mock.calls[0][0];
-        expect(savedData.catalogName).toBe('Updated Catalog');
-        expect(savedData.products).toHaveLength(2);
       });
+      const savedData = mockOnSave.mock.calls[0][0];
+      expect(savedData.catalogName).toBe('Updated Catalog');
+      expect(savedData.products).toHaveLength(2);
+      // Existing rows carry their productId so updateCatalog preserves them,
+      // and dollar inputs load from / save back to integer cents.
+      expect(savedData.products[0]).toStrictEqual({
+        productId: 'PROD~1',
+        productName: 'Caramel Corn',
+        description: 'Delicious caramel',
+        priceCents: 2000,
+        sortOrder: 0,
+      });
+      expect(savedData.products[1]).toStrictEqual({
+        productId: 'PROD~2',
+        productName: 'Butter Popcorn',
+        description: undefined,
+        priceCents: 1500,
+        sortOrder: 1,
+      });
+    });
+
+    test('omits productId for a newly added row in edit mode', async () => {
+      const user = userEvent.setup();
+      render(
+        <CatalogEditorDialog
+          open={true}
+          onClose={mockOnClose}
+          onSave={mockOnSave}
+          initialCatalog={existingCatalog}
+        />,
+      );
+
+      await user.click(screen.getByRole('button', { name: /add product/i }));
+
+      const nameInputs = screen.getAllByLabelText(/Product Name/i);
+      fireEvent.change(nameInputs[2], { target: { value: 'Milk Chocolate' } });
+      const priceInputs = screen.getAllByLabelText(/Price/i);
+      fireEvent.change(priceInputs[2], { target: { value: '7.25' } });
+
+      await user.click(screen.getByRole('button', { name: /save catalog/i }));
+
+      await waitFor(() => {
+        expect(mockOnSave).toHaveBeenCalled();
+      });
+      const savedData = mockOnSave.mock.calls[0][0];
+      expect(savedData.products).toHaveLength(3);
+      // The new row has no productId; the backend generates one.
+      expect(savedData.products[2]).toStrictEqual({
+        productName: 'Milk Chocolate',
+        description: undefined,
+        priceCents: 725,
+        sortOrder: 2,
+      });
+      expect(savedData.products[2]).not.toHaveProperty('productId');
+      // Existing rows keep theirs.
+      expect(savedData.products[0]).toHaveProperty('productId', 'PROD~1');
+      expect(savedData.products[1]).toHaveProperty('productId', 'PROD~2');
     });
   });
 

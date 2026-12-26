@@ -18,9 +18,7 @@ from typing import Any, Dict, Optional, TextIO, cast
 #: and ``qrCodeUrl`` are caught alongside ``email``. This is the structural
 #: backstop for redaction: individual call sites still mask explicitly with
 #: :func:`mask_email`, but a new call site that forgets cannot leak PII.
-_SENSITIVE_KEYS = frozenset(
-    {"email", "username", "phone", "customerphone", "address", "qrcodeurl", "password", "sharedcampaigncode"}
-)
+_SENSITIVE_KEYS = frozenset({"email", "username", "phone", "customerphone", "address", "qrcodeurl", "password"})
 #: Sensitive keys whose value is an address and can therefore be masked
 #: partially instead of dropped entirely.
 _MASKABLE_KEYS = frozenset({"email", "username"})

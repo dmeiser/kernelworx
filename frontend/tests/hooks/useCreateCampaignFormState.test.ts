@@ -17,7 +17,6 @@ describe('useCreateCampaignFormState', () => {
     expect(result.current.submitting).toBe(false);
     expect(result.current.unitSectionExpanded).toBe(false);
     expect(result.current.toastMessage).toBeNull();
-    expect(result.current.shareWithCreator).toBe(true);
   });
 
   it('setUnitSectionExpanded updates unitSectionExpanded', () => {

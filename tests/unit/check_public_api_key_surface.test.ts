@@ -297,7 +297,7 @@ describe("public API key directive surface (schema.graphql)", () => {
     expect(markedTypes.sort()).toEqual(["Catalog", "Product"]);
     const markedFields = ROOT_FIELDS.filter((f) => f.directives.includes(COGNITO)).map((f) => f.name);
     expect(markedFields.sort()).toEqual(
-      [...OWNER_SETTINGS_FIELDS, "getCatalog", "getSharedCampaign", "listManagedCatalogs"].sort(),
+      [...OWNER_SETTINGS_FIELDS, "getCatalog", "listManagedCatalogs"].sort(),
     );
   });
 

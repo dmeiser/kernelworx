@@ -206,13 +206,10 @@ resource "aws_appsync_resolver" "create_campaign" {
       # query the GSI for the profile so the share check can run.
       aws_appsync_function.verify_profile_write_access_step2.function_id,
       aws_appsync_function.check_share_permissions.function_id,
-      aws_appsync_function.lookup_shared_campaign.function_id,
-      aws_appsync_function.verify_shared_campaign_catalog.function_id,
       aws_appsync_function.create_campaign.function_id,
       # Stamp the owning profile's denormalized latestCampaignId in the same
       # pipeline so it cannot drift (#331).
       aws_appsync_function.set_profile_latest_campaign.function_id,
-      aws_appsync_function.create_campaign_share.function_id,
     ]
   }
 
@@ -381,15 +378,28 @@ resource "aws_appsync_resolver" "create_catalog" {
   response_template = file("${local.mapping_templates_dir}/create_catalog_response.vtl")
 }
 
-# updateCatalog (VTL)
+# updateCatalog Pipeline
+# Replaces the former VTL unit resolver: step 1 reads the existing catalog
+# consistently, step 2 writes the replacement (name, visibility, products).
 resource "aws_appsync_resolver" "update_catalog" {
-  api_id      = aws_appsync_graphql_api.main.id
-  type        = "Mutation"
-  field       = "updateCatalog"
-  data_source = aws_appsync_datasource.catalogs.name
+  api_id = aws_appsync_graphql_api.main.id
+  type   = "Mutation"
+  field  = "updateCatalog"
+  kind   = "PIPELINE"
 
-  request_template  = file("${local.mapping_templates_dir}/update_catalog_request.vtl")
-  response_template = file("${local.mapping_templates_dir}/update_catalog_response.vtl")
+  pipeline_config {
+    functions = [
+      aws_appsync_function.get_catalog_for_update.function_id,
+      aws_appsync_function.update_catalog_fn.function_id,
+    ]
+  }
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/update_catalog_pipeline_resolver.js")
 }
 
 # deleteCatalog Pipeline
@@ -403,7 +413,6 @@ resource "aws_appsync_resolver" "delete_catalog" {
     functions = [
       aws_appsync_function.get_catalog_for_delete.function_id,
       aws_appsync_function.check_catalog_usage.function_id,
-      aws_appsync_function.check_shared_campaign_usage.function_id,
       aws_appsync_function.delete_catalog_fn.function_id,
     ]
   }
@@ -474,76 +483,6 @@ resource "aws_appsync_resolver" "delete_seller_profile" {
   }
 
   code = file("${local.js_resolvers_dir}/delete_seller_profile_resolver.js")
-}
-
-# === SHARED CAMPAIGN MUTATIONS ===
-
-# createSharedCampaign Pipeline
-resource "aws_appsync_resolver" "create_shared_campaign" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Mutation"
-  field  = "createSharedCampaign"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.count_user_shared_campaigns.function_id,
-      aws_appsync_function.get_catalog_for_shared_campaign.function_id,
-      aws_appsync_function.get_account_for_shared_campaign.function_id,
-      aws_appsync_function.create_shared_campaign.function_id,
-    ]
-  }
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/create_shared_campaign_pipeline_resolver.js")
-}
-
-# updateSharedCampaign Pipeline
-resource "aws_appsync_resolver" "update_shared_campaign" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Mutation"
-  field  = "updateSharedCampaign"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.get_shared_campaign_for_update.function_id,
-      aws_appsync_function.update_shared_campaign.function_id,
-    ]
-  }
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/update_shared_campaign_pipeline_resolver.js")
-}
-
-# deleteSharedCampaign Pipeline
-resource "aws_appsync_resolver" "delete_shared_campaign" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Mutation"
-  field  = "deleteSharedCampaign"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.get_shared_campaign_for_delete.function_id,
-      aws_appsync_function.delete_shared_campaign.function_id,
-    ]
-  }
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/delete_shared_campaign_pipeline_resolver.js")
 }
 
 # === ACCOUNT & PREFERENCES MUTATIONS ===
@@ -852,21 +791,6 @@ resource "aws_appsync_resolver" "admin_delete_share" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "adminDeleteShare"
-  data_source = aws_appsync_datasource.admin_operations.name
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/lambda_passthrough_resolver.js")
-}
-
-# adminUpdateCampaignSharedCode (Lambda)
-resource "aws_appsync_resolver" "admin_update_campaign_shared_code" {
-  api_id      = aws_appsync_graphql_api.main.id
-  type        = "Mutation"
-  field       = "adminUpdateCampaignSharedCode"
   data_source = aws_appsync_datasource.admin_operations.name
 
   runtime {

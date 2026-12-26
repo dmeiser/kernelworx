@@ -47,10 +47,6 @@ describe('useCreateCampaignSubmit', () => {
     state: '',
     startDate: '',
     endDate: '',
-    isSharedCampaignMode: false,
-    effectiveSharedCampaignCode: undefined,
-    shareWithCreator: false,
-    sharedCampaignCreatedByName: undefined,
     onSuccess: vi.fn(),
     onError: vi.fn(),
     ...overrides,
@@ -62,7 +58,7 @@ describe('useCreateCampaignSubmit', () => {
     expect(typeof result.current.handleSubmit).toBe('function');
   });
 
-  it('calls createCampaign mutation on submit in manual mode', async () => {
+  it('calls createCampaign mutation on submit', async () => {
     mockCreateCampaign.mockResolvedValue({
       data: {
         createCampaign: {
@@ -116,7 +112,7 @@ describe('useCreateCampaignSubmit', () => {
     expect(callArgs.variables.input.state).toBe('TX');
   });
 
-  it('handles shared campaign mode with shareWithCreator', async () => {
+  it('refetches the profile and campaign lists after a successful create', async () => {
     mockCreateCampaign.mockResolvedValue({
       data: {
         createCampaign: {
@@ -128,74 +124,23 @@ describe('useCreateCampaignSubmit', () => {
     });
 
     const { result } = renderHook(() => useCreateCampaignSubmit());
-    const params = createBaseParams({
-      isSharedCampaignMode: true,
-      effectiveSharedCampaignCode: 'PACK123',
-      shareWithCreator: true,
-      sharedCampaignCreatedByName: 'John Leader',
-    });
+    const params = createBaseParams();
 
     await act(async () => {
       await result.current.handleSubmit(params);
     });
 
-    expect(mockCreateCampaign).toHaveBeenCalled();
     const callArgs = mockCreateCampaign.mock.calls[0][0];
-    expect(callArgs.variables.input.sharedCampaignCode).toBe('PACK123');
-    expect(callArgs.variables.input.shareWithCreator).toBe(true);
-    expect(params.onSuccess).toHaveBeenCalledWith('Campaign created and shared with John Leader!');
-  });
-
-  it('handles shared campaign mode without sharing', async () => {
-    mockCreateCampaign.mockResolvedValue({
-      data: {
-        createCampaign: {
-          campaignId: 'CAMPAIGN#camp-123',
-          campaignName: 'Fall Sale',
-          campaignYear: 2025,
-        },
-      },
-    });
-
-    const { result } = renderHook(() => useCreateCampaignSubmit());
-    const params = createBaseParams({
-      isSharedCampaignMode: true,
-      effectiveSharedCampaignCode: 'PACK123',
-      shareWithCreator: false,
-    });
-
-    await act(async () => {
-      await result.current.handleSubmit(params);
-    });
-
-    expect(params.onSuccess).toHaveBeenCalledWith('Campaign created successfully!');
-  });
-
-  it('builds base input in shared mode when no shared code provided', async () => {
-    mockCreateCampaign.mockResolvedValue({
-      data: {
-        createCampaign: {
-          campaignId: 'CAMPAIGN#camp-123',
-          campaignName: 'Fall Sale',
-          campaignYear: 2025,
-        },
-      },
-    });
-
-    const { result } = renderHook(() => useCreateCampaignSubmit());
-    const params = createBaseParams({
-      isSharedCampaignMode: true,
-      effectiveSharedCampaignCode: undefined,
-      shareWithCreator: false,
-    });
-
-    await act(async () => {
-      await result.current.handleSubmit(params);
-    });
-
-    expect(mockCreateCampaign).toHaveBeenCalled();
-    const callArgs = mockCreateCampaign.mock.calls[0][0];
-    expect(callArgs.variables.input.sharedCampaignCode).toBeUndefined();
+    expect(callArgs.refetchQueries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ query: expect.anything() }),
+        expect.objectContaining({
+          query: expect.anything(),
+          variables: { profileId: 'PROFILE#profile-1' },
+        }),
+      ]),
+    );
+    expect(callArgs.refetchQueries).toHaveLength(2);
   });
 
   it('handles dates when provided', async () => {

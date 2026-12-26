@@ -1,10 +1,16 @@
 /**
- * UnitReportsPage - Generate and view shared campaign sales reports
+ * CampaignReportsPage - Generate and view campaign sales reports
  *
  * Provides three report views:
- * 1. Campaign Summary - Overall campaign totals
+ * 1. Unit Summary - Overall campaign totals
  * 2. Seller Report - Totals by seller with product breakdown
  * 3. Order Details - Each seller with all their orders
+ *
+ * Campaigns are selected from the caller's own profiles (listMyProfiles +
+ * listCampaignsByProfile). The report itself still comes from getUnitReport,
+ * whose money fields are legacy dollar Floats (UnitReport.totalSales,
+ * UnitSellerSummary.totalSales, UnitOrderDetail.totalAmount) until Slice 6
+ * retires it; its line items are already the integer-cents LineItem type.
  */
 
 import React, { useMemo, useState, useEffect, useCallback } from 'react';
@@ -31,18 +37,27 @@ import {
 import { Download as DownloadIcon, Assessment as ReportIcon } from '@mui/icons-material';
 import { PageHeader } from '../components/PageHeader';
 import { useSnackbar } from '../hooks/useSnackbar';
-import { GET_UNIT_REPORT, LIST_MY_SHARED_CAMPAIGNS } from '../lib/graphql';
-import { formatCurrency } from '../lib/api-utils';
+import { GET_UNIT_REPORT, LIST_MY_PROFILES, LIST_CAMPAIGNS_BY_PROFILE } from '../lib/graphql';
+import { formatCents } from '../lib/money';
 import { sanitizeReportValue } from '../lib/reportExport';
-import type { GqlSharedCampaign, GqlLineItem } from '../types';
+import type { MyProfile } from '../lib/myProfiles';
+import type { GqlCampaign, GqlLineItem } from '../types';
 
-// Type alias for clarity in this module
+// Report line items are the integer-cents LineItem type: pricePerUnitCents
+// and subtotalCents are integer cents, never dollars.
 type LineItem = GqlLineItem;
+
+// Money fields on the report shapes below are legacy dollar Floats served by
+// getUnitReport, which has not migrated to integer cents yet. They stay
+// dollars until Slice 6 retires getUnitReport; display routes them through
+// formatLegacyDollars so every money surface on this page still renders via
+// formatCents.
 
 interface UnitOrderDetail {
   orderId: string;
   customerName: string;
   orderDate: string;
+  /** Legacy dollar Float (getUnitReport has not migrated it). */
   totalAmount: number;
   lineItems: LineItem[];
 }
@@ -50,6 +65,7 @@ interface UnitOrderDetail {
 interface UnitSellerSummary {
   profileId: string;
   sellerName: string;
+  /** Legacy dollar Float (getUnitReport has not migrated it). */
   totalSales: number;
   orderCount: number;
   orders: UnitOrderDetail[];
@@ -61,6 +77,7 @@ interface UnitReport {
   campaignName: string;
   campaignYear: number;
   sellers: UnitSellerSummary[];
+  /** Legacy dollar Float (getUnitReport has not migrated it). */
   totalSales: number;
   totalOrders: number;
 }
@@ -71,8 +88,41 @@ type SellerOrder = UnitOrderDetail & { sellerName: string };
 
 type ProductTotals = Record<string, number>;
 
-const getActiveCampaigns = (data?: { listMySharedCampaigns: GqlSharedCampaign[] }) =>
-  data?.listMySharedCampaigns?.filter((campaign) => campaign.isActive) || [];
+/**
+ * Convert a legacy getUnitReport dollar Float to integer cents for display.
+ *
+ * Math.round(dollars * 100) applies exactly the two-decimal rounding that
+ * currency formatting already performs, so display output is unchanged while
+ * the value flows through the integer-cents money formatter. Remove together
+ * with getUnitReport in Slice 6.
+ */
+const legacyDollarsToCents = (dollars: number): number => Math.round(dollars * 100);
+
+/** Format a legacy dollar Float through the integer-cents money formatter. */
+const formatLegacyDollars = (dollars: number): string => formatCents(legacyDollarsToCents(dollars));
+
+const getProfiles = (data?: { listMyProfiles: { profiles: MyProfile[] } }): MyProfile[] =>
+  data?.listMyProfiles.profiles || [];
+
+const getActiveCampaigns = (data?: { listCampaignsByProfile: { campaigns: GqlCampaign[] } }): GqlCampaign[] =>
+  data?.listCampaignsByProfile.campaigns.filter((campaign) => campaign.isActive) || [];
+
+/** The profile id to drive queries with; empty while no profile is selected. */
+const getSelectedProfileId = (profile: MyProfile | undefined): string => profile?.profileId ?? '';
+
+/** The campaign id the selector shows as selected; empty while none is selected. */
+const getSelectedCampaignId = (campaign: GqlCampaign | undefined): string => campaign?.campaignId ?? '';
+
+/** getUnitReport requires a unit identity; campaigns without one cannot produce a unit report. */
+const campaignHasUnitIdentity = (campaign: GqlCampaign | undefined): boolean =>
+  Boolean(campaign?.unitType && campaign?.unitNumber);
+
+/** Dropdown label for a campaign: its unit (when identified) and its season. */
+const getCampaignLabel = (campaign: GqlCampaign): string => {
+  const unit = campaign.unitType && campaign.unitNumber ? `${campaign.unitType} ${campaign.unitNumber}` : '';
+  const season = `${campaign.campaignName} ${campaign.campaignYear}`;
+  return unit ? `${unit} - ${season}` : season;
+};
 
 const getProductList = (report?: UnitReport): string[] => {
   if (!report) return [];
@@ -97,6 +147,9 @@ const calculateSellerProductTotals = (
   productList: string[],
 ): { totals: ProductTotals; totalItems: number } => {
   const totals: ProductTotals = {};
+  productList.forEach((product) => {
+    totals[product] = 0;
+  });
   let totalItems = 0;
   seller.orders.forEach((order) => {
     order.lineItems.forEach((item) => {
@@ -104,14 +157,14 @@ const calculateSellerProductTotals = (
       totalItems += item.quantity;
     });
   });
-  productList.forEach((product) => {
-    if (!totals[product]) totals[product] = 0;
-  });
   return { totals, totalItems };
 };
 
 const calculateGrandTotals = (report: UnitReport, productList: string[]) => {
   const grandTotals: ProductTotals = {};
+  productList.forEach((product) => {
+    grandTotals[product] = 0;
+  });
   let grandTotalItems = 0;
   report.sellers.forEach((seller) => {
     seller.orders.forEach((order) => {
@@ -120,9 +173,6 @@ const calculateGrandTotals = (report: UnitReport, productList: string[]) => {
         grandTotalItems += item.quantity;
       });
     });
-  });
-  productList.forEach((product) => {
-    if (!grandTotals[product]) grandTotals[product] = 0;
   });
   return { grandTotals, grandTotalItems };
 };
@@ -165,6 +215,8 @@ const buildSellerReportWorkbook = async (report: UnitReport, productList: string
       sanitizeReportValue(seller.sellerName),
       ...productList.map((product) => totals[product] || 0),
       totalItems,
+      // Legacy dollar Float from getUnitReport; kept numeric so the workbook
+      // stays analyzable until Slice 6 retires the report.
       seller.totalSales,
     ];
   });
@@ -172,7 +224,8 @@ const buildSellerReportWorkbook = async (report: UnitReport, productList: string
   const { grandTotals, grandTotalItems } = calculateGrandTotals(report, productList);
   const totalsRow = [
     sanitizeReportValue('Total'),
-    ...productList.map((product) => grandTotals[product] || 0),
+    // grandTotals is pre-initialized for every product; no fallback needed.
+    ...productList.map((product) => grandTotals[product]),
     grandTotalItems,
     report.totalSales,
   ];
@@ -204,6 +257,8 @@ const buildOrderDetailsWorkbook = async (report: UnitReport, allOrders: SellerOr
       sanitizeReportValue(order.sellerName),
       sanitizeReportValue(order.customerName),
       ...productQuantities,
+      // Legacy dollar Float from getUnitReport; kept numeric so the workbook
+      // stays analyzable until Slice 6 retires the report.
       order.totalAmount,
     ];
   });
@@ -212,7 +267,9 @@ const buildOrderDetailsWorkbook = async (report: UnitReport, allOrders: SellerOr
   const totalsRow = [
     sanitizeReportValue('Total'),
     sanitizeReportValue(''),
-    ...allProducts.map((product) => productTotals[product] || 0),
+    // productTotals covers every product in allProducts (both derive from the
+    // same orders), so no fallback is needed.
+    ...allProducts.map((product) => productTotals[product]),
     report.totalSales,
   ];
 
@@ -225,27 +282,33 @@ const buildOrderDetailsWorkbook = async (report: UnitReport, allOrders: SellerOr
 };
 
 interface CampaignSelectorProps {
-  campaigns: GqlSharedCampaign[];
-  selectedCode: string;
-  loading: boolean;
-  selectedCampaign: GqlSharedCampaign | undefined;
-  onSelect: (code: string) => void;
+  profiles: MyProfile[];
+  profilesLoading: boolean;
+  campaigns: GqlCampaign[];
+  campaignsLoading: boolean;
+  selectedProfileId: string;
+  selectedCampaign: GqlCampaign | undefined;
+  onSelectProfile: (profileId: string) => void;
+  onSelectCampaign: (campaignId: string) => void;
   onGenerate: () => void;
   canGenerate: boolean;
   loadingReport: boolean;
 }
 
 const CampaignSelectorCard: React.FC<CampaignSelectorProps> = ({
+  profiles,
+  profilesLoading,
   campaigns,
-  selectedCode,
-  loading,
+  campaignsLoading,
+  selectedProfileId,
   selectedCampaign,
-  onSelect,
+  onSelectProfile,
+  onSelectCampaign,
   onGenerate,
   canGenerate,
   loadingReport,
 }) => {
-  if (loading) {
+  if (profilesLoading) {
     return (
       <CampaignSelectorShell>
         <CircularProgress />
@@ -253,11 +316,11 @@ const CampaignSelectorCard: React.FC<CampaignSelectorProps> = ({
     );
   }
 
-  if (!campaigns.length) {
+  if (!profiles.length) {
     return (
       <CampaignSelectorShell>
         <Alert severity="info">
-          You don't have any active shared campaigns yet. Create one to start generating reports.
+          You don't have any seller profiles yet. Create a profile to start generating reports.
         </Alert>
       </CampaignSelectorShell>
     );
@@ -266,10 +329,13 @@ const CampaignSelectorCard: React.FC<CampaignSelectorProps> = ({
   return (
     <CampaignSelectorShell>
       <CampaignSelectorForm
+        profiles={profiles}
+        selectedProfileId={selectedProfileId}
         campaigns={campaigns}
-        selectedCode={selectedCode}
+        campaignsLoading={campaignsLoading}
         selectedCampaign={selectedCampaign}
-        onSelect={onSelect}
+        onSelectProfile={onSelectProfile}
+        onSelectCampaign={onSelectCampaign}
         onGenerate={onGenerate}
         canGenerate={canGenerate}
         loadingReport={loadingReport}
@@ -281,52 +347,133 @@ const CampaignSelectorCard: React.FC<CampaignSelectorProps> = ({
 const CampaignSelectorShell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <Paper sx={{ p: 3 }}>
     <Stack spacing={2}>
-      <Typography variant="h6">Select Shared Campaign</Typography>
+      <Typography variant="h6">Select Campaign</Typography>
       {children}
     </Stack>
   </Paper>
 );
 
 const CampaignSelectorForm: React.FC<{
-  campaigns: GqlSharedCampaign[];
-  selectedCode: string;
-  selectedCampaign: GqlSharedCampaign | undefined;
-  onSelect: (code: string) => void;
+  profiles: MyProfile[];
+  selectedProfileId: string;
+  campaigns: GqlCampaign[];
+  campaignsLoading: boolean;
+  selectedCampaign: GqlCampaign | undefined;
+  onSelectProfile: (profileId: string) => void;
+  onSelectCampaign: (campaignId: string) => void;
   onGenerate: () => void;
   canGenerate: boolean;
   loadingReport: boolean;
-}> = ({ campaigns, selectedCode, selectedCampaign, onSelect, onGenerate, canGenerate, loadingReport }) => (
+}> = ({
+  profiles,
+  selectedProfileId,
+  campaigns,
+  campaignsLoading,
+  selectedCampaign,
+  onSelectProfile,
+  onSelectCampaign,
+  onGenerate,
+  canGenerate,
+  loadingReport,
+}) => (
   <Stack spacing={2}>
-    <TextField
-      select
-      label="Shared Campaign"
-      value={selectedCode}
-      onChange={(event) => onSelect(event.target.value)}
-      fullWidth
-      helperText="Select a shared campaign to view its sales report"
-    >
-      {campaigns.map((campaign) => (
-        <MenuItem key={campaign.sharedCampaignCode} value={campaign.sharedCampaignCode}>
-          {campaign.unitType} {campaign.unitNumber} - {campaign.campaignName} {campaign.campaignYear} (
-          {campaign.catalog?.catalogName ?? 'Unknown'}){campaign.description ? ` - ${campaign.description}` : ''}
-        </MenuItem>
-      ))}
-    </TextField>
+    <ProfileSelectField
+      profiles={profiles}
+      selectedProfileId={selectedProfileId}
+      onSelectProfile={onSelectProfile}
+    />
+
+    <CampaignSelectField
+      campaigns={campaigns}
+      campaignsLoading={campaignsLoading}
+      profileSelected={selectedProfileId !== ''}
+      selectedCampaignId={getSelectedCampaignId(selectedCampaign)}
+      onSelectCampaign={onSelectCampaign}
+    />
 
     {selectedCampaign ? <CampaignDetails campaign={selectedCampaign} /> : null}
 
-    <Button
-      variant="contained"
-      onClick={onGenerate}
-      disabled={!canGenerate || loadingReport}
-      startIcon={loadingReport ? <CircularProgress size={20} /> : <ReportIcon />}
-    >
-      {loadingReport ? 'Generating...' : 'Generate Report'}
-    </Button>
+    <GenerateReportButton onGenerate={onGenerate} canGenerate={canGenerate} loadingReport={loadingReport} />
   </Stack>
 );
 
-const CampaignDetails: React.FC<{ campaign: GqlSharedCampaign }> = ({ campaign }) => (
+const GenerateReportButton: React.FC<{
+  onGenerate: () => void;
+  canGenerate: boolean;
+  loadingReport: boolean;
+}> = ({ onGenerate, canGenerate, loadingReport }) => (
+  <Button
+    variant="contained"
+    onClick={onGenerate}
+    disabled={!canGenerate || loadingReport}
+    startIcon={loadingReport ? <CircularProgress size={20} /> : <ReportIcon />}
+  >
+    {loadingReport ? 'Generating...' : 'Generate Report'}
+  </Button>
+);
+
+const ProfileSelectField: React.FC<{
+  profiles: MyProfile[];
+  selectedProfileId: string;
+  onSelectProfile: (profileId: string) => void;
+}> = ({ profiles, selectedProfileId, onSelectProfile }) => (
+  <TextField
+    select
+    label="Profile"
+    value={selectedProfileId}
+    onChange={(event) => onSelectProfile(event.target.value)}
+    helperText="Select a profile to view its campaigns"
+    fullWidth
+  >
+    {profiles.map((profile) => (
+      <MenuItem key={profile.profileId} value={profile.profileId}>
+        {profile.sellerName}
+      </MenuItem>
+    ))}
+  </TextField>
+);
+
+const CampaignSelectField: React.FC<{
+  campaigns: GqlCampaign[];
+  campaignsLoading: boolean;
+  /** Nothing to list until a profile is chosen; the field stays hidden. */
+  profileSelected: boolean;
+  selectedCampaignId: string;
+  onSelectCampaign: (campaignId: string) => void;
+}> = ({ campaigns, campaignsLoading, profileSelected, selectedCampaignId, onSelectCampaign }) => {
+  if (!profileSelected) return null;
+
+  if (campaignsLoading) {
+    return (
+      <Box display="flex" justifyContent="center" py={1}>
+        <CircularProgress size={24} />
+      </Box>
+    );
+  }
+
+  if (!campaigns.length) {
+    return <Alert severity="info">This profile has no active campaigns yet.</Alert>;
+  }
+
+  return (
+    <TextField
+      select
+      label="Campaign"
+      value={selectedCampaignId}
+      onChange={(event) => onSelectCampaign(event.target.value)}
+      helperText="Select a campaign to view its sales report"
+      fullWidth
+    >
+      {campaigns.map((campaign) => (
+        <MenuItem key={campaign.campaignId} value={campaign.campaignId}>
+          {getCampaignLabel(campaign)}
+        </MenuItem>
+      ))}
+    </TextField>
+  );
+};
+
+const CampaignDetails: React.FC<{ campaign: GqlCampaign }> = ({ campaign }) => (
   <Paper variant="outlined" sx={{ p: 2, bgcolor: 'grey.50' }}>
     <Typography variant="subtitle2" gutterBottom>
       Campaign Details:
@@ -341,9 +488,6 @@ const CampaignDetails: React.FC<{ campaign: GqlSharedCampaign }> = ({ campaign }
       <Typography variant="body2">
         <strong>Campaign:</strong> {campaign.campaignName} {campaign.campaignYear}
       </Typography>
-      <Typography variant="body2">
-        <strong>Catalog:</strong> {campaign.catalog?.catalogName ?? 'Unknown'}
-      </Typography>
     </Stack>
   </Paper>
 );
@@ -352,7 +496,7 @@ const ReportSummaryChips: React.FC<{ report: UnitReport }> = ({ report }) => (
   <Stack direction="row" spacing={2} flexWrap="wrap">
     <Chip label={`${report.sellers.length} Sellers`} color="primary" variant="outlined" />
     <Chip label={`${report.totalOrders} Orders`} color="secondary" variant="outlined" />
-    <Chip label={`${formatCurrency(report.totalSales)} Total Sales`} color="success" variant="outlined" />
+    <Chip label={`${formatLegacyDollars(report.totalSales)} Total Sales`} color="success" variant="outlined" />
   </Stack>
 );
 
@@ -426,7 +570,7 @@ const SellerReportSection: React.FC<{
                 <TableCell align="center">
                   <strong>{totalItems}</strong>
                 </TableCell>
-                <TableCell align="right">{formatCurrency(seller.totalSales)}</TableCell>
+                <TableCell align="right">{formatLegacyDollars(seller.totalSales)}</TableCell>
               </TableRow>
             );
           })}
@@ -449,14 +593,14 @@ const SellerTotalsRow: React.FC<{
       </TableCell>
       {productList.map((productName) => (
         <TableCell key={productName} align="center">
-          <strong>{grandTotals[productName] || 0}</strong>
+          <strong>{grandTotals[productName]}</strong>
         </TableCell>
       ))}
       <TableCell align="center">
         <strong>{grandTotalItems}</strong>
       </TableCell>
       <TableCell align="right">
-        <strong>{formatCurrency(report.totalSales)}</strong>
+        <strong>{formatLegacyDollars(report.totalSales)}</strong>
       </TableCell>
     </TableRow>
   );
@@ -518,7 +662,7 @@ const OrderDetailsSection: React.FC<{
                 );
               })}
               <TableCell align="right" sx={{ fontWeight: 'bold' }}>
-                {formatCurrency(order.totalAmount)}
+                {formatLegacyDollars(order.totalAmount)}
               </TableCell>
             </TableRow>
           ))}
@@ -542,11 +686,11 @@ const OrderTotalsRow: React.FC<{
       </TableCell>
       {allProducts.map((product) => (
         <TableCell key={product} align="center">
-          <strong>{productTotals[product] || 0}</strong>
+          <strong>{productTotals[product]}</strong>
         </TableCell>
       ))}
       <TableCell align="right">
-        <strong>{formatCurrency(report.totalSales)}</strong>
+        <strong>{formatLegacyDollars(report.totalSales)}</strong>
       </TableCell>
     </TableRow>
   );
@@ -585,14 +729,16 @@ const UnitSummarySection: React.FC<{
             Total Sales
           </Typography>
           <Typography variant="h4" color="success.main">
-            {formatCurrency(report.totalSales)}
+            {formatLegacyDollars(report.totalSales)}
           </Typography>
         </Box>
         <Box flex={1}>
           <Typography variant="body2" color="text.secondary">
             Avg per Seller
           </Typography>
-          <Typography variant="h4">{formatCurrency(report.sellers.length > 0 ? report.totalSales / report.sellers.length : 0)}</Typography>
+          <Typography variant="h4">
+            {formatLegacyDollars(report.sellers.length > 0 ? report.totalSales / report.sellers.length : 0)}
+          </Typography>
         </Box>
       </Stack>
 
@@ -621,8 +767,10 @@ const UnitSummarySection: React.FC<{
                   <TableCell>{idx + 1}</TableCell>
                   <TableCell>{seller.sellerName}</TableCell>
                   <TableCell align="right">{sellerItems}</TableCell>
-                  <TableCell align="right">{formatCurrency(seller.totalSales)}</TableCell>
-                  <TableCell align="right">{report.totalSales > 0 ? ((seller.totalSales / report.totalSales) * 100).toFixed(1) : '0.0'}%</TableCell>
+                  <TableCell align="right">{formatLegacyDollars(seller.totalSales)}</TableCell>
+                  <TableCell align="right">
+                    {report.totalSales > 0 ? ((seller.totalSales / report.totalSales) * 100).toFixed(1) : '0.0'}%
+                  </TableCell>
                 </TableRow>
               );
             })}
@@ -635,12 +783,15 @@ const UnitSummarySection: React.FC<{
 
 export const CampaignReportsPage: React.FC = () => {
   const {
+    profiles,
+    profilesLoading,
     campaigns,
-    sharedCampaignsLoading,
-    selectedSharedCampaignCode,
-    setSelectedSharedCampaignCode,
+    campaignsLoading,
+    selectedProfileId,
     selectedCampaign,
     canGenerateReport,
+    onSelectProfile,
+    onSelectCampaign,
     report,
     loading,
     error,
@@ -664,17 +815,20 @@ export const CampaignReportsPage: React.FC = () => {
     <Box sx={{ p: 3 }}>
       <Stack spacing={3}>
         <PageHeader
-          title="Shared Campaign Reports"
-          subtitle="View aggregated sales data for all sellers in your shared campaigns"
+          title="Campaign Reports"
+          subtitle="View aggregated sales data for the campaigns on your profiles"
           icon={ReportIcon}
         />
 
         <CampaignSelectorCard
+          profiles={profiles}
+          profilesLoading={profilesLoading}
           campaigns={campaigns}
-          selectedCode={selectedSharedCampaignCode}
-          loading={sharedCampaignsLoading}
+          campaignsLoading={campaignsLoading}
+          selectedProfileId={selectedProfileId}
           selectedCampaign={selectedCampaign}
-          onSelect={setSelectedSharedCampaignCode}
+          onSelectProfile={onSelectProfile}
+          onSelectCampaign={onSelectCampaign}
           onGenerate={handleGenerateReport}
           canGenerate={canGenerateReport}
           loadingReport={loading}
@@ -712,13 +866,16 @@ const useCampaignReportState = () => {
   const [reportView, setReportView] = useState<ReportView>('unit');
 
   const {
+    profiles,
+    profilesLoading,
     campaigns,
-    sharedCampaignsLoading,
-    selectedSharedCampaignCode,
-    setSelectedSharedCampaignCode,
+    campaignsLoading,
+    selectedProfileId,
     selectedCampaign,
     canGenerateReport,
-  } = useSharedCampaignSelection();
+    onSelectProfile,
+    onSelectCampaign,
+  } = useCampaignSelection();
 
   const { report, loading, error, refetch } = useUnitReport(selectedCampaign, canGenerateReport);
   const { productList, allOrders, allProducts, totalItems, topSellers } = useReportDerivatives(report);
@@ -736,12 +893,15 @@ const useCampaignReportState = () => {
   });
 
   return {
+    profiles,
+    profilesLoading,
     campaigns,
-    sharedCampaignsLoading,
-    selectedSharedCampaignCode,
-    setSelectedSharedCampaignCode,
+    campaignsLoading,
+    selectedProfileId,
     selectedCampaign,
     canGenerateReport,
+    onSelectProfile,
+    onSelectCampaign,
     report,
     loading,
     error,
@@ -762,38 +922,65 @@ const useCampaignReportState = () => {
   };
 };
 
-const useSharedCampaignSelection = () => {
-  const [selectedSharedCampaignCode, setSelectedSharedCampaignCode] = useState<string>('');
+const useCampaignSelection = () => {
+  const [selectedProfileId, setSelectedProfileId] = useState<string>('');
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string>('');
 
-  const { data: sharedCampaignsData, loading: sharedCampaignsLoading } = useQuery<{
-    listMySharedCampaigns: GqlSharedCampaign[];
-  }>(LIST_MY_SHARED_CAMPAIGNS);
+  const { data: profilesData, loading: profilesLoading } = useQuery<{
+    listMyProfiles: { profiles: MyProfile[] };
+  }>(LIST_MY_PROFILES);
 
-  const campaigns = useMemo(() => getActiveCampaigns(sharedCampaignsData), [sharedCampaignsData]);
+  const profiles = getProfiles(profilesData);
 
+  // Auto-select the only profile so single-profile users land on its campaigns.
   useEffect(() => {
-    if (campaigns.length === 1 && !selectedSharedCampaignCode) {
-      setSelectedSharedCampaignCode(campaigns[0].sharedCampaignCode);
+    if (profiles.length === 1 && !selectedProfileId) {
+      setSelectedProfileId(profiles[0].profileId);
     }
-  }, [campaigns, selectedSharedCampaignCode]);
+  }, [profiles, selectedProfileId]);
 
-  const selectedCampaign = useMemo(
-    () => campaigns.find((campaign) => campaign.sharedCampaignCode === selectedSharedCampaignCode),
-    [campaigns, selectedSharedCampaignCode],
-  );
+  const selectedProfile = profiles.find((profile) => profile.profileId === selectedProfileId);
+  const selectedProfileKey = getSelectedProfileId(selectedProfile);
+
+  const { data: campaignsData, loading: campaignsLoading } = useQuery<{
+    listCampaignsByProfile: { campaigns: GqlCampaign[] };
+  }>(LIST_CAMPAIGNS_BY_PROFILE, {
+    variables: { profileId: selectedProfileKey },
+    skip: !selectedProfile,
+  });
+
+  const campaigns = getActiveCampaigns(campaignsData);
+
+  // A campaign selected on a previous profile is not valid here; clearing the
+  // selection lets the auto-select below re-fire for the new profile.
+  useEffect(() => {
+    setSelectedCampaignId('');
+  }, [selectedProfileKey]);
+
+  // Auto-select the only active campaign of the selected profile.
+  useEffect(() => {
+    if (campaigns.length === 1 && !selectedCampaignId) {
+      setSelectedCampaignId(campaigns[0].campaignId);
+    }
+  }, [campaigns, selectedCampaignId]);
+
+  const selectedCampaign = campaigns.find((campaign) => campaign.campaignId === selectedCampaignId);
 
   return {
+    profiles,
+    profilesLoading,
     campaigns,
-    sharedCampaignsLoading,
-    selectedSharedCampaignCode,
-    setSelectedSharedCampaignCode,
+    campaignsLoading,
+    selectedProfileId,
     selectedCampaign,
-    canGenerateReport: Boolean(selectedCampaign),
+    canGenerateReport: campaignHasUnitIdentity(selectedCampaign),
+    onSelectProfile: setSelectedProfileId,
+    onSelectCampaign: setSelectedCampaignId,
   };
 };
 
 // Helper: Extract unit report variables from campaign
-const getUnitReportVariables = (campaign: GqlSharedCampaign | undefined) => {
+const getUnitReportVariables = (campaign: GqlCampaign | undefined) => {
   if (!campaign) {
     return {
       unitType: undefined,
@@ -816,7 +1003,7 @@ const getUnitReportVariables = (campaign: GqlSharedCampaign | undefined) => {
   };
 };
 
-const useUnitReport = (selectedCampaign: GqlSharedCampaign | undefined, canGenerateReport: boolean) => {
+const useUnitReport = (selectedCampaign: GqlCampaign | undefined, canGenerateReport: boolean) => {
   const variables = getUnitReportVariables(selectedCampaign);
   const { data, loading, error, refetch } = useQuery<{
     getUnitReport: UnitReport;

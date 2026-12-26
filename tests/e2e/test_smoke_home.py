@@ -16,10 +16,10 @@ def test_home_page_loads(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_home_page_quick_actions(owner_page: Page) -> None:
-    """The home page shows all four quick-action tiles."""
+    """The home page shows all three quick-action tiles."""
     home = HomePage(owner_page)
     home.goto()
-    for title in ["My Scouts", "Payment Methods", "Catalogs", "Shared Campaigns"]:
+    for title in ["My Scouts", "Payment Methods", "Catalogs"]:
         tile = owner_page.get_by_role("heading", name=title).first
         expect(tile).to_be_visible(timeout=10_000)
 

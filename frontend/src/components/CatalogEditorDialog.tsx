@@ -19,8 +19,19 @@ import {
   AlertTitle,
 } from '@mui/material';
 import { Add as AddIcon, Delete as DeleteIcon } from '@mui/icons-material';
-import type { GqlProductInput, GqlCatalog, GqlProduct } from '../types';
+import type { GqlProductInput, GqlCatalog } from '../types';
 import { useFormState } from '../hooks/useFormState';
+import { centsToDollarInput, parseDollarsToCents } from '../lib/money';
+
+// Local product-row type for editing: prices are dollar strings while the user
+// types, and existing rows carry their productId so an update preserves them.
+interface CatalogProductRow {
+  productId?: string;
+  productName: string;
+  description?: string;
+  priceInput: string;
+  sortOrder: number;
+}
 
 // Local Catalog type for editing (products may not have IDs yet)
 interface CatalogInput {
@@ -47,7 +58,7 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
   const form = useFormState<CatalogFormValues>({
     initialValues: { catalogName: '', isPublic: true }, // Default to public for admin catalogs
   });
-  const [products, setProducts] = useState<GqlProductInput[]>([]);
+  const [products, setProducts] = useState<CatalogProductRow[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const initializedRef = useRef(false);
@@ -56,14 +67,22 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
 
   const resetForm = useCallback(() => {
     resetTo({ catalogName: '', isPublic: true }); // Default to public for admin catalogs
-    setProducts([{ productName: '', description: '', price: 0, sortOrder: 0 }]);
+    setProducts([{ productName: '', description: '', priceInput: '', sortOrder: 0 }]);
     setError(null);
   }, [resetTo]);
 
   const initFromCatalog = useCallback(
     (catalog: GqlCatalog) => {
       resetTo({ catalogName: catalog.catalogName, isPublic: catalog.isPublic ?? false });
-      setProducts([...(catalog.products ?? [])]);
+      setProducts(
+        (catalog.products ?? []).map((product) => ({
+          productId: product.productId,
+          productName: product.productName,
+          description: product.description ?? undefined,
+          priceInput: centsToDollarInput(product.priceCents),
+          sortOrder: product.sortOrder,
+        })),
+      );
       setError(null);
     },
     [resetTo],
@@ -83,7 +102,7 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
   }, [open, initialCatalog, initFromCatalog, resetForm]);
 
   const handleAddProduct = () => {
-    setProducts([...products, { productName: '', description: '', price: 0, sortOrder: products.length }]);
+    setProducts([...products, { productName: '', description: '', priceInput: '', sortOrder: products.length }]);
   };
 
   const handleRemoveProduct = (index: number) => {
@@ -93,10 +112,22 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
     }
   };
 
-  const handleProductChange = (index: number, field: keyof GqlProduct, value: string | number) => {
+  const handleProductChange = (index: number, field: 'productName' | 'description' | 'priceInput', value: string) => {
     const updated = [...products];
     updated[index] = { ...updated[index], [field]: value };
     setProducts(updated);
+  };
+
+  // Returns the reason the price cannot be saved, or null when it is valid.
+  const priceValidationError = (priceInput: string): string | null => {
+    const cents = parseDollarsToCents(priceInput);
+    if (cents === null) {
+      return 'must be a valid dollar amount';
+    }
+    if (cents <= 0) {
+      return 'must be greater than 0';
+    }
+    return null;
   };
 
   const validateProducts = (): string | null => {
@@ -107,8 +138,9 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
       if (!products[i].productName.trim()) {
         return `Product ${i + 1} name is required`;
       }
-      if (products[i].price <= 0) {
-        return `Product ${i + 1} price must be greater than 0`;
+      const priceError = priceValidationError(products[i].priceInput);
+      if (priceError) {
+        return `Product ${i + 1} price ${priceError}`;
       }
     }
     return null;
@@ -122,11 +154,16 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
   const buildCatalogPayload = () => ({
     catalogName: form.values.catalogName.trim(),
     isPublic: form.values.isPublic,
+    // Validation has already run, so every price parses to a positive number
+    // of cents here; the `?? 0` fallback is unreachable.
     products: products.map((p, index) => ({
       productName: p.productName.trim(),
       description: p.description?.trim() || undefined,
-      price: p.price,
+      priceCents: parseDollarsToCents(p.priceInput) ?? 0,
       sortOrder: index,
+      // Existing rows carry their productId so updateCatalog preserves it;
+      // newly added rows omit it so the backend generates one.
+      ...(p.productId !== undefined ? { productId: p.productId } : {}),
     })),
   });
 
@@ -232,13 +269,14 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
 
                     <TextField
                       label="Price"
-                      type="number"
-                      value={product.price}
-                      onChange={(e) => handleProductChange(index, 'price', parseFloat(e.target.value) || 0)}
+                      type="text"
+                      value={product.priceInput}
+                      onChange={(e) => handleProductChange(index, 'priceInput', e.target.value)}
                       fullWidth
                       required
                       size="small"
-                      inputProps={{ min: 0, step: 0.01 }}
+                      inputMode="decimal"
+                      placeholder="e.g., 12.50"
                     />
                   </Stack>
                 </Box>
@@ -249,8 +287,7 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
           {/* Privacy Notice */}
           <Alert severity="info">
             <AlertTitle>Privacy Notice</AlertTitle>
-            Catalogs are not searchable, but anyone with the catalog ID can view products and prices. When you use this
-            catalog in a shared campaign, campaign participants will see it.
+            Catalogs are not searchable, but anyone with the catalog ID can view products and prices.
           </Alert>
 
           {error && <Alert severity="error">{error}</Alert>}

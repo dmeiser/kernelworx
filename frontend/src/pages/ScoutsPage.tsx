@@ -50,7 +50,6 @@ const getPreferencesFromAccount = (
 // Type for location state
 interface LocationState {
   returnTo?: string;
-  sharedCampaignCode?: string;
   message?: string;
 }
 
@@ -307,12 +306,12 @@ export const ScoutsPage: React.FC = () => {
   const { isAuthenticated, loading: authLoading } = useAuth();
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
 
-  // Check for return navigation from campaign shared campaign flow
+  // Check for return navigation after profile creation
   const locationState = getLocationState(location.state as LocationState | null);
   const returnPath = locationState.returnTo;
   const infoMessage = locationState.message;
 
-  // Auto-open create dialog when arriving from shared campaign flow
+  // Auto-open create dialog when arriving back from profile creation
   React.useEffect(() => {
     const shouldOpen = shouldAutoOpenDialog(returnPath, createDialogOpen);
     maybeOpenDialog(shouldOpen, setCreateDialogOpen);

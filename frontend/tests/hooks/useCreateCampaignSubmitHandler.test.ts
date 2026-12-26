@@ -38,7 +38,6 @@ describe('useCreateCampaignSubmitHandler', () => {
     unitNumber: '',
     city: '',
     state: '',
-    shareWithCreator: false,
     submitting: false,
     toastMessage: null,
     setProfileId: vi.fn(),
@@ -51,7 +50,6 @@ describe('useCreateCampaignSubmitHandler', () => {
     setUnitNumber: vi.fn(),
     setCity: vi.fn(),
     setState: vi.fn(),
-    setShareWithCreator: vi.fn(),
     setSubmitting: vi.fn(),
     setToastMessage: vi.fn(),
     ...overrides,
@@ -84,11 +82,7 @@ describe('useCreateCampaignSubmitHandler', () => {
     const { result } = renderHook(() => useCreateCampaignSubmitHandler(formState));
 
     await act(async () => {
-      await result.current.handleSubmit({
-        isSharedCampaignMode: false,
-        effectiveSharedCampaignCode: undefined,
-        sharedCampaignCreatedByName: undefined,
-      });
+      await result.current.handleSubmit();
     });
 
     expect(formState.setToastMessage).toHaveBeenCalledWith({
@@ -108,11 +102,7 @@ describe('useCreateCampaignSubmitHandler', () => {
     const { result } = renderHook(() => useCreateCampaignSubmitHandler(formState));
 
     await act(async () => {
-      await result.current.handleSubmit({
-        isSharedCampaignMode: false,
-        effectiveSharedCampaignCode: undefined,
-        sharedCampaignCreatedByName: undefined,
-      });
+      await result.current.handleSubmit();
     });
 
     expect(formState.setToastMessage).toHaveBeenCalledWith({
@@ -132,11 +122,7 @@ describe('useCreateCampaignSubmitHandler', () => {
     const { result } = renderHook(() => useCreateCampaignSubmitHandler(formState));
 
     await act(async () => {
-      await result.current.handleSubmit({
-        isSharedCampaignMode: false,
-        effectiveSharedCampaignCode: undefined,
-        sharedCampaignCreatedByName: undefined,
-      });
+      await result.current.handleSubmit();
     });
 
     expect(formState.setToastMessage).toHaveBeenCalledWith({
@@ -151,11 +137,7 @@ describe('useCreateCampaignSubmitHandler', () => {
     const { result } = renderHook(() => useCreateCampaignSubmitHandler(formState));
 
     await act(async () => {
-      await result.current.handleSubmit({
-        isSharedCampaignMode: false,
-        effectiveSharedCampaignCode: undefined,
-        sharedCampaignCreatedByName: undefined,
-      });
+      await result.current.handleSubmit();
     });
 
     expect(formState.setSubmitting).toHaveBeenCalledWith(true);
@@ -175,16 +157,11 @@ describe('useCreateCampaignSubmitHandler', () => {
       state: 'TX',
       startDate: '2026-01-01',
       endDate: '2026-03-31',
-      shareWithCreator: true,
     });
     const { result } = renderHook(() => useCreateCampaignSubmitHandler(formState));
 
     await act(async () => {
-      await result.current.handleSubmit({
-        isSharedCampaignMode: true,
-        effectiveSharedCampaignCode: 'PACK456',
-        sharedCampaignCreatedByName: 'Jane Leader',
-      });
+      await result.current.handleSubmit();
     });
 
     const submitCall = mockSubmitCampaign.mock.calls[0][0];
@@ -196,10 +173,8 @@ describe('useCreateCampaignSubmitHandler', () => {
     expect(submitCall.unitNumber).toBe('42');
     expect(submitCall.city).toBe('Dallas');
     expect(submitCall.state).toBe('TX');
-    expect(submitCall.isSharedCampaignMode).toBe(true);
-    expect(submitCall.effectiveSharedCampaignCode).toBe('PACK456');
-    expect(submitCall.shareWithCreator).toBe(true);
-    expect(submitCall.sharedCampaignCreatedByName).toBe('Jane Leader');
+    expect(submitCall.startDate).toBe('2026-01-01');
+    expect(submitCall.endDate).toBe('2026-03-31');
   });
 
   it('sets submitting to false even when submit throws', async () => {
@@ -210,11 +185,7 @@ describe('useCreateCampaignSubmitHandler', () => {
 
     await act(async () => {
       try {
-        await result.current.handleSubmit({
-          isSharedCampaignMode: false,
-          effectiveSharedCampaignCode: undefined,
-          sharedCampaignCreatedByName: undefined,
-        });
+        await result.current.handleSubmit();
       } catch {
         // Expected to throw
       }
@@ -229,11 +200,7 @@ describe('useCreateCampaignSubmitHandler', () => {
 
     // Capture the onSuccess callback
     await act(async () => {
-      await result.current.handleSubmit({
-        isSharedCampaignMode: false,
-        effectiveSharedCampaignCode: undefined,
-        sharedCampaignCreatedByName: undefined,
-      });
+      await result.current.handleSubmit();
     });
 
     // Get the onSuccess callback that was passed
@@ -251,11 +218,7 @@ describe('useCreateCampaignSubmitHandler', () => {
     const { result } = renderHook(() => useCreateCampaignSubmitHandler(formState));
 
     await act(async () => {
-      await result.current.handleSubmit({
-        isSharedCampaignMode: false,
-        effectiveSharedCampaignCode: undefined,
-        sharedCampaignCreatedByName: undefined,
-      });
+      await result.current.handleSubmit();
     });
 
     // Get the onError callback that was passed
@@ -275,11 +238,7 @@ describe('useCreateCampaignSubmitHandler', () => {
     const { result } = renderHook(() => useCreateCampaignSubmitHandler(formState));
 
     await act(async () => {
-      await result.current.handleSubmit({
-        isSharedCampaignMode: false,
-        effectiveSharedCampaignCode: undefined,
-        sharedCampaignCreatedByName: undefined,
-      });
+      await result.current.handleSubmit();
     });
 
     expect(formState.setToastMessage).toHaveBeenCalledWith({
@@ -295,11 +254,7 @@ describe('useCreateCampaignSubmitHandler', () => {
     const { result } = renderHook(() => useCreateCampaignSubmitHandler(formState));
 
     await act(async () => {
-      await result.current.handleSubmit({
-        isSharedCampaignMode: false,
-        effectiveSharedCampaignCode: undefined,
-        sharedCampaignCreatedByName: undefined,
-      });
+      await result.current.handleSubmit();
     });
 
     expect(formState.setToastMessage).toHaveBeenCalledWith({

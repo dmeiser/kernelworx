@@ -1,6 +1,5 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { useQuery } from '@apollo/client/react';
 import {
   AppBar,
   Box,
@@ -27,12 +26,10 @@ import InventoryIcon from '@mui/icons-material/Inventory';
 import LogoutIcon from '@mui/icons-material/Logout';
 import CardGiftcardIcon from '@mui/icons-material/CardGiftcard';
 import AssessmentIcon from '@mui/icons-material/Assessment';
-import CampaignIcon from '@mui/icons-material/Campaign';
 import PaymentIcon from '@mui/icons-material/Payment';
 import { useAuth } from '../contexts/AuthContext';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
-import { LIST_MY_SHARED_CAMPAIGNS } from '../lib/graphql';
 import { brand, displayFont } from '../lib/theme';
 
 const DRAWER_WIDTH = 240;
@@ -102,11 +99,10 @@ const sectionDividerSx = {
 const DrawerContent: React.FC<{
   onNavigate: (path: string) => void;
   isActive: (path: string) => boolean;
-  hasSharedCampaigns: boolean;
   isAdmin: boolean;
   displayName: string;
   onLogout: () => void;
-}> = ({ onNavigate, isActive, hasSharedCampaigns, isAdmin, displayName, onLogout }) => (
+}> = ({ onNavigate, isActive, isAdmin, displayName, onLogout }) => (
   <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
     <Toolbar />
     <Divider sx={{ borderColor: brand.border.secondary }} />
@@ -143,27 +139,15 @@ const DrawerContent: React.FC<{
       <Divider sx={sectionDividerSx} />
 
       <ListItemButton
-        onClick={() => onNavigate('/shared-campaigns')}
-        selected={isActive('/shared-campaigns')}
+        onClick={() => onNavigate('/campaign-reports')}
+        selected={isActive('/campaign-reports')}
         sx={navItemSx}
       >
         <ListItemIcon>
-          <CampaignIcon />
+          <AssessmentIcon />
         </ListItemIcon>
-        <ListItemText primary="Shared Campaigns" />
+        <ListItemText primary="Campaign Reports" />
       </ListItemButton>
-      {hasSharedCampaigns && (
-        <ListItemButton
-          onClick={() => onNavigate('/campaign-reports')}
-          selected={isActive('/campaign-reports')}
-          sx={navItemSx}
-        >
-          <ListItemIcon>
-            <AssessmentIcon />
-          </ListItemIcon>
-          <ListItemText primary="Campaign Reports" />
-        </ListItemButton>
-      )}
       <ListItemButton onClick={() => onNavigate('/accept-invite')} selected={isActive('/accept-invite')} sx={navItemSx}>
         <ListItemIcon>
           <CardGiftcardIcon />
@@ -229,18 +213,6 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
   const theme = useTheme();
   const isDesktop = useMediaQuery(theme.breakpoints.up('md'));
 
-  // Check if user has any shared campaigns
-  const { data: campaignsData } = useQuery<{
-    listMySharedCampaigns: { sharedCampaignCode: string; isActive: boolean }[];
-  }>(LIST_MY_SHARED_CAMPAIGNS, {
-    fetchPolicy: 'cache-first',
-  });
-
-  const hasSharedCampaigns = React.useMemo(
-    () => (campaignsData?.listMySharedCampaigns?.filter((c: { isActive: boolean }) => c.isActive)?.length ?? 0) > 0,
-    [campaignsData],
-  );
-
   const toggleMobileDrawer = React.useCallback(() => setMobileDrawerOpen((open) => !open), []);
 
   const handleNavigation = React.useCallback(
@@ -276,7 +248,6 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
       isActive={isActive}
       toggleMobileDrawer={toggleMobileDrawer}
       mobileDrawerOpen={mobileDrawerOpen}
-      hasSharedCampaigns={hasSharedCampaigns}
       isAdmin={Boolean(isAdmin)}
       children={children}
     />
@@ -291,7 +262,6 @@ const AppLayoutView: React.FC<{
   isActive: (path: string) => boolean;
   toggleMobileDrawer: () => void;
   mobileDrawerOpen: boolean;
-  hasSharedCampaigns: boolean;
   isAdmin: boolean;
   children?: React.ReactNode;
 }> = ({
@@ -302,7 +272,6 @@ const AppLayoutView: React.FC<{
   isActive,
   toggleMobileDrawer,
   mobileDrawerOpen,
-  hasSharedCampaigns,
   isAdmin,
   children,
 }) => (
@@ -415,7 +384,6 @@ const AppLayoutView: React.FC<{
         <DrawerContent
           onNavigate={onNavigate}
           isActive={isActive}
-          hasSharedCampaigns={hasSharedCampaigns}
           isAdmin={isAdmin}
           displayName={displayName}
           onLogout={onLogout}
@@ -435,7 +403,6 @@ const AppLayoutView: React.FC<{
         <DrawerContent
           onNavigate={onNavigate}
           isActive={isActive}
-          hasSharedCampaigns={hasSharedCampaigns}
           isAdmin={isAdmin}
           displayName={displayName}
           onLogout={onLogout}

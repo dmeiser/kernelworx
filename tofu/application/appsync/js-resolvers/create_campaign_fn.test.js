@@ -367,49 +367,6 @@ describe('create_campaign_fn request', () => {
         assert.strictEqual(result.attributeValues.startDate, '2025-01-01T00:00:00');
         assert.strictEqual(result.attributeValues.endDate, '2025-12-31T00:00:00Z');
     });
-
-    it('merges values from shared campaign when present', () => {
-        const sharedCampaign = {
-            sharedCampaignCode: 'SHARED-123',
-            campaignName: 'Shared Fall Fundraiser',
-            campaignYear: 2026,
-            catalogId: 'CATALOG#shared-cat-1',
-            unitType: 'Crew',
-            unitNumber: 77,
-            city: 'Peoria',
-            state: 'IL',
-            startDate: '2026-08-01T00:00:00Z',
-            endDate: '2026-11-01T00:00:00Z',
-        };
-
-        const ctx = {
-            args: {
-                input: {
-                    profileId: 'PROFILE#my-profile',
-                    sharedCampaignCode: '  SHARED-123  ',
-                    // Override startDate only
-                    startDate: '2026-08-15T00:00:00Z',
-                },
-            },
-            stash: {
-                sharedCampaign,
-            },
-        };
-
-        const result = request(ctx);
-
-        assert.strictEqual(result.attributeValues.campaignName, 'Shared Fall Fundraiser');
-        assert.strictEqual(result.attributeValues.campaignYear, 2026);
-        assert.strictEqual(result.attributeValues.catalogId, 'CATALOG#shared-cat-1');
-        assert.strictEqual(result.attributeValues.unitType, 'Crew');
-        assert.strictEqual(result.attributeValues.unitNumber, 77);
-        assert.strictEqual(result.attributeValues.city, 'Peoria');
-        assert.strictEqual(result.attributeValues.state, 'IL');
-        assert.strictEqual(result.attributeValues.startDate, '2026-08-15T00:00:00Z'); // Overridden
-        assert.strictEqual(result.attributeValues.endDate, '2026-11-01T00:00:00Z'); // Kept from shared
-        assert.strictEqual(result.attributeValues.sharedCampaignCode, 'SHARED-123'); // Trimmed from stash
-        assert.strictEqual(result.attributeValues.unitCampaignKey, 'Crew#77#Peoria#IL#Shared Fall Fundraiser#2026');
-    });
 });
 
 describe('create_campaign_fn response', () => {

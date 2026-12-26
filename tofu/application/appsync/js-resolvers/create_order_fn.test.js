@@ -20,20 +20,20 @@ describe('create_order_fn request', () => {
       campaign: { profileId: 'PROFILE#p1' },
       catalog: {
         products: [
-          { productId: 'PROD#1', productName: 'Popcorn', price: 1.99 },
-          { productId: 'PROD#2', productName: 'Caramel', price: 0.10 },
-          { productId: 'PROD#3', productName: 'Cheese', price: 0.20 },
+          { productId: 'PROD#1', productName: 'Popcorn', priceCents: 199 },
+          { productId: 'PROD#2', productName: 'Caramel', priceCents: 10 },
+          { productId: 'PROD#3', productName: 'Cheese', priceCents: 20 },
         ],
       },
     },
   };
 
-  it('calculates line item subtotal and totalAmount using integer cents without float drift', () => {
+  it('calculates per-unit cents, subtotalCents and totalAmountCents without float drift', () => {
     const result = request(baseCtx);
     assert.strictEqual(result.operation, 'PutItem');
     const order = result.attributeValues;
-    assert.strictEqual(order.lineItems[0].subtotal, 5.97);
-    assert.strictEqual(order.totalAmount, 5.97);
+    assert.strictEqual(order.lineItems[0].subtotalCents, 597);
+    assert.strictEqual(order.totalAmountCents, 597);
   });
 
   it('mints an order id the shared parser reads back as the same campaign (#534)', () => {
@@ -47,7 +47,7 @@ describe('create_order_fn request', () => {
     assert.strictEqual(result.attributeValues.orderId, result.key.orderId);
   });
 
-  it('accurately sums multiple items without float drift (e.g. 0.10 + 0.20 = 0.30)', () => {
+  it('accurately sums multiple items in whole cents (10 + 20 = 30, no float tail)', () => {
     const ctx = {
       ...baseCtx,
       args: {
@@ -62,9 +62,9 @@ describe('create_order_fn request', () => {
     };
     const result = request(ctx);
     const order = result.attributeValues;
-    assert.strictEqual(order.lineItems[0].subtotal, 0.1);
-    assert.strictEqual(order.lineItems[1].subtotal, 0.2);
-    assert.strictEqual(order.totalAmount, 0.3);
+    assert.strictEqual(order.lineItems[0].subtotalCents, 10);
+    assert.strictEqual(order.lineItems[1].subtotalCents, 20);
+    assert.strictEqual(order.totalAmountCents, 30);
   });
 
   it('rejects an empty lineItems array', () => {
@@ -122,7 +122,7 @@ describe('create_order_fn request', () => {
       profileId: 'PROFILE#p1',
       campaignId: 'CAMPAIGN#c1',
       count: 1,
-      revenue: 5.97,
+      revenueCents: 597,
     });
   });
 });

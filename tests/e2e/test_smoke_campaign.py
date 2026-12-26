@@ -26,7 +26,6 @@ from tests.e2e.pages.campaign_page import CampaignPage
 from tests.e2e.pages.campaign_settings_page import CampaignSettingsPage
 from tests.e2e.pages.catalogs_page import CatalogsPage
 from tests.e2e.pages.dashboard_page import DashboardPage
-from tests.e2e.pages.shared_campaigns_page import SharedCampaignsPage
 
 _CAMPAIGN_NAME: str = f"Smoke Test Campaign {uuid.uuid4().hex[:8]}"
 
@@ -318,49 +317,3 @@ def test_toggle_campaign_active(owner_page: Page, ensure_owner_profile: str, ens
     assert not campaign_page.has_active_campaign(campaign_name), (
         f"Deactivated campaign '{campaign_name}' must not appear in the active campaign list"
     )
-
-
-@pytest.mark.smoke
-def test_confirm_shared_campaign_changes(owner_page: Page, ensure_owner_profile: str) -> None:
-    """Verify the shared-campaign change confirmation dialog when renaming/re-cataloging.
-
-    Creates a shared campaign, joins it to create a derived campaign, then
-    changes the derived campaign's name and catalog. The save triggers a
-    confirmation dialog that must be accepted before the changes persist.
-    """
-    _, profile_id, _campaign_page = _navigate_to_first_profile_campaigns(owner_page, ensure_owner_profile)
-
-    catalogs = CatalogsPage(owner_page)
-    catalogs.goto()
-    catalogs.switch_to_my_catalogs()
-    catalog1 = f"Shared Catalog 1 {int(time.time())}"
-    catalog2 = f"Shared Catalog 2 {int(time.time())}"
-    catalogs.create_catalog(catalog1, [{"productName": "A", "price": 5.0}])
-    catalogs.create_catalog(catalog2, [{"productName": "B", "price": 7.0}])
-
-    shared = SharedCampaignsPage(owner_page)
-    shared.goto_create()
-    base_name = f"Shared Base {int(time.time())}"
-    shared.create_shared_campaign(catalog_name=catalog1, campaign_name=base_name)
-    shared.goto()
-    code = shared.get_code_by_campaign_name(base_name)
-    assert code, f"Could not find shared campaign code for '{base_name}'"
-
-    shared.join_shared_campaign(code, profile_id)
-    profile_id, campaign_id = _extract_campaign_ids(owner_page.url)
-
-    settings = CampaignSettingsPage(owner_page)
-    settings.goto(profile_id, campaign_id)
-    new_name = f"Shared Derived Edited {int(time.time())}"
-    settings.set_campaign_name(new_name)
-    settings.select_catalog_by_name(catalog2)
-    settings.click_save()
-    settings.confirm_shared_campaign_changes()
-
-    owner_page.reload()
-    settings.wait_for_loading()
-    assert settings.get_campaign_name() == new_name, (
-        f"Expected campaign name '{new_name}'; got '{settings.get_campaign_name()}'"
-    )
-    selected = settings.get_selected_catalog_name()
-    assert catalog2 in selected, f"Expected catalog '{catalog2}' to be selected; got '{selected}'"

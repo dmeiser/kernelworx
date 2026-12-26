@@ -37,8 +37,8 @@ const offer: PublicOfferView = {
   campaignId: 'CAMPAIGN#c1',
   campaignName: 'Spring Sale',
   products: [
-    { productId: 'PROD#1', productName: 'Cookie Box', price: 12.5, description: 'Twelve cookies' },
-    { productId: 'PROD#2', productName: 'Magazine', price: 4, description: null },
+    { productId: 'PROD#1', productName: 'Cookie Box', priceCents: 1250, description: 'Twelve cookies' },
+    { productId: 'PROD#2', productName: 'Magazine', priceCents: 400, description: null },
   ],
   paymentMethods: [{ name: 'Venmo', qrCodeUrl: null }, { name: 'Cash', qrCodeUrl: null }],
 };
@@ -117,8 +117,8 @@ describe('buildSubmittedSummary', () => {
   it('lists the submitted items joined against the offer, with unit price and line total', () => {
     const summary = buildSubmittedSummary(formState(), offer);
     expect(summary.lineItems).toEqual([
-      { productId: 'PROD#1', productName: 'Cookie Box', quantity: 2, pricePerUnit: 12.5, subtotal: 25 },
-      { productId: 'PROD#2', productName: 'Magazine', quantity: 1, pricePerUnit: 4, subtotal: 4 },
+      { productId: 'PROD#1', productName: 'Cookie Box', quantity: 2, pricePerUnitCents: 1250, subtotalCents: 2500 },
+      { productId: 'PROD#2', productName: 'Magazine', quantity: 1, pricePerUnitCents: 400, subtotalCents: 400 },
     ]);
   });
 

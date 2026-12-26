@@ -1,11 +1,16 @@
 /**
- * Report export utilities for generating CSV/XLSX files from order data
+ * Report export utilities for generating CSV/XLSX files from order data.
+ *
+ * Order money is integer cents (`totalAmountCents`); the exported Total cell
+ * renders through `formatCents` so the spreadsheet shows the same dollar
+ * amount as the app.
  */
 
 import type { GqlOrder, GqlAddress } from '../types';
+import { formatCents } from './money';
 
 /** Minimal order shape needed for report export (structurally satisfied by GqlOrder). */
-type ReportOrder = Pick<GqlOrder, 'customerName' | 'customerPhone' | 'customerAddress' | 'lineItems' | 'totalAmount'>;
+type ReportOrder = Pick<GqlOrder, 'customerName' | 'customerPhone' | 'customerAddress' | 'lineItems' | 'totalAmountCents'>;
 
 function formatPhone(phone?: string): string {
   if (!phone) return '';
@@ -67,7 +72,7 @@ function prepareReportData(orders: ReportOrder[]) {
         sanitizeReportValue(formatPhone(order.customerPhone ?? undefined)),
         sanitizeReportValue(formatAddress(order.customerAddress)),
         ...productCounts.map(sanitizeReportValue),
-        order.totalAmount,
+        sanitizeReportValue(formatCents(order.totalAmountCents)),
       ];
     }),
   ];

@@ -20,12 +20,11 @@ import {
   Select,
   MenuItem,
   Alert,
-  AlertTitle,
   FormControlLabel,
   Switch,
   Snackbar,
 } from '@mui/material';
-import { Delete as DeleteIcon, Warning as WarningIcon } from '@mui/icons-material';
+import { Delete as DeleteIcon } from '@mui/icons-material';
 import {
   GET_CAMPAIGN,
   UPDATE_CAMPAIGN,
@@ -64,29 +63,6 @@ const getMyCatalogs = (data: { listMyCatalogs?: GqlCatalog[] } | undefined): Gql
 
 // Helper to get campaign from query data
 const getCampaign = (data: { getCampaign: GqlCampaign } | undefined): GqlCampaign | undefined => data?.getCampaign;
-
-// Helper to check if unit-related fields have changed
-const hasUnitFieldsChanged = (
-  campaign: GqlCampaign | undefined,
-  formName: string,
-  formCatalog: string,
-  formUnitType: string,
-  formUnitNumber: string,
-  formCity: string,
-  formState: string,
-): boolean => {
-  if (!campaign) return false;
-  const baseChanged = formName !== campaign.campaignName || formCatalog !== campaign.catalogId;
-  const unitChanged =
-    formUnitType !== (campaign.unitType ?? '') ||
-    formUnitNumber !== String(campaign.unitNumber ?? '') ||
-    formCity !== (campaign.city ?? '') ||
-    formState !== (campaign.state ?? '');
-  if (campaign.sharedCampaignCode) {
-    return baseChanged;
-  }
-  return baseChanged || unitChanged;
-};
 
 // Helper to validate save inputs
 const canSave = (campaignId: string, campaignName: string, catalogId: string): boolean =>
@@ -132,27 +108,25 @@ const buildUpdateInput = (
     input.endDate = dateToISO(endDate);
   }
 
-  // Only include unit fields for non-shared campaigns when they have actually changed
-  if (!campaign?.sharedCampaignCode) {
-    const unitChanged =
-      unitType !== (campaign?.unitType ?? '') ||
-      unitNumber !== String(campaign?.unitNumber ?? '') ||
-      city !== (campaign?.city ?? '') ||
-      state !== (campaign?.state ?? '');
+  // Only include unit fields when they have actually changed
+  const unitChanged =
+    unitType !== (campaign?.unitType ?? '') ||
+    unitNumber !== String(campaign?.unitNumber ?? '') ||
+    city !== (campaign?.city ?? '') ||
+    state !== (campaign?.state ?? '');
 
-    if (unitChanged) {
-      if (unitType) {
-        input.unitType = unitType;
-        input.unitNumber = Number(unitNumber);
-        input.city = city.trim();
-        input.state = state.trim();
-      } else {
-        // Explicitly clear unit fields when no unit type is selected
-        input.unitType = null;
-        input.unitNumber = null;
-        input.city = null;
-        input.state = null;
-      }
+  if (unitChanged) {
+    if (unitType) {
+      input.unitType = unitType;
+      input.unitNumber = Number(unitNumber);
+      input.city = city.trim();
+      input.state = state.trim();
+    } else {
+      // Explicitly clear unit fields when no unit type is selected
+      input.unitType = null;
+      input.unitNumber = null;
+      input.city = null;
+      input.state = null;
     }
   }
 
@@ -163,16 +137,6 @@ const shouldSkipCampaignQuery = (id: string): boolean => !id;
 
 // Helper to check if delete is allowed
 const canDeleteCampaign = (campaignId: string): boolean => Boolean(campaignId);
-
-// Helper to check if campaign has shared campaign code
-const hasSharedCampaignCode = (campaign: GqlCampaign | undefined): boolean => Boolean(campaign?.sharedCampaignCode);
-
-// Type for save click action result
-type SaveAction = 'confirm' | 'save';
-
-// Helper to determine save action based on changes
-const getSaveAction = (hasUnitRelatedChanges: boolean, isShared: boolean): SaveAction =>
-  hasUnitRelatedChanges && isShared ? 'confirm' : 'save';
 
 // Helper to conditionally update campaign
 const maybeUpdateCampaign = async (
@@ -198,16 +162,6 @@ const maybeDeleteCampaign = async (
   }
   /* v8 ignore stop */
 };
-
-// Helper component for shared campaign warning
-const SharedCampaignWarning: React.FC<{ campaign: GqlCampaign | undefined }> = ({ campaign }) =>
-  hasSharedCampaignCode(campaign) ? (
-    <Alert severity="warning" icon={<WarningIcon />} sx={{ mb: 3 }}>
-      <AlertTitle>Shared Campaign</AlertTitle>
-      This campaign was created from a shared campaign link. Changing the catalog, campaign name, or unit information
-      may cause this campaign to no longer appear correctly in campaign reports for your unit.
-    </Alert>
-  ) : null;
 
 // Helper to get catalog type suffix
 const getCatalogTypeSuffix = (catalogType: string): string => (catalogType === 'ADMIN_MANAGED' ? ' (Official)' : '');
@@ -317,7 +271,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
   const [state, setState] = useState('');
   const [unitExpanded, setUnitExpanded] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
-  const [unitChangeConfirmOpen, setUnitChangeConfirmOpen] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   // Fetch campaign
@@ -408,34 +361,11 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
 
   const campaign = getCampaign(campaignData);
 
-  // Check if unit-related fields have changed (campaignName, catalogId, or unit fields)
-  const hasUnitRelatedChanges = hasUnitFieldsChanged(
-    campaign,
-    campaignName,
-    catalogId,
-    unitType,
-    unitNumber,
-    city,
-    state,
-  );
-
-  const handleSaveClick = () => {
-    const action = getSaveAction(hasUnitRelatedChanges, hasSharedCampaignCode(campaign));
-    const actions: Record<SaveAction, () => void> = {
-      confirm: () => setUnitChangeConfirmOpen(true),
-      save: () => {
-        void handleSaveChanges();
-      },
-    };
-    actions[action]();
-  };
-
   const handleSaveChanges = async () => {
     setSaveError(null);
     const unitError = validateUnitFields(unitType, unitNumber, city, state);
     if (unitError) {
       setSaveError(unitError);
-      setUnitChangeConfirmOpen(false);
       return;
     }
     const isValid = canSave(campaignId, campaignName, catalogId);
@@ -458,13 +388,11 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
     );
     try {
       await maybeUpdateCampaign(isValid, updateCampaign, input);
-      setUnitChangeConfirmOpen(false);
     } catch (err) {
       if (import.meta.env.DEV) {
         console.error('Error saving campaign:', err);
       }
       setSaveError('Failed to save campaign changes. Please try again.');
-      setUnitChangeConfirmOpen(false);
     }
   };
 
@@ -477,9 +405,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
   // Dialog backdrop/ESC close cannot be simulated in jsdom
   /* v8 ignore next */
   const handleDeleteDialogClose = () => setDeleteConfirmOpen(false);
-  // Dialog backdrop/ESC close cannot be simulated in jsdom
-  /* v8 ignore next */
-  const handleUnitChangeDialogClose = () => setUnitChangeConfirmOpen(false);
 
   if (loading) {
     return <LoadingState minHeight="200px" />;
@@ -523,9 +448,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
         <Typography variant="h6" gutterBottom>
           Basic Information
         </Typography>
-
-        {/* Warning for sharedCampaign-created campaigns */}
-        <SharedCampaignWarning campaign={campaign} />
 
         <Stack spacing={3}>
           <TextField
@@ -573,7 +495,7 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
             control={<Switch checked={isActive} onChange={(e) => setIsActive(e.target.checked)} disabled={updating} />}
             label="Campaign is Active"
           />
-          <Button variant="contained" onClick={handleSaveClick} disabled={!hasChanges || updating}>
+          <Button variant="contained" onClick={() => void handleSaveChanges()} disabled={!hasChanges || updating}>
             {updating ? 'Saving...' : 'Save Changes'}
           </Button>
         </Stack>
@@ -596,7 +518,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
           submitting={updating}
           expanded={unitExpanded}
           onExpandChange={setUnitExpanded}
-          readOnly={hasSharedCampaignCode(campaign)}
         />
       </Paper>
 
@@ -721,24 +642,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
         <Typography>
           Are you sure you want to delete &quot;{campaign?.campaignName}&quot;? All orders and data will be permanently
           deleted. This action cannot be undone.
-        </Typography>
-      </ConfirmDialog>
-
-      <ConfirmDialog
-        open={unitChangeConfirmOpen}
-        title="Confirm Changes to Shared Campaign"
-        onClose={handleUnitChangeDialogClose}
-        onConfirm={handleSaveChanges}
-        confirmLabel="Save Anyway"
-        confirmColor="warning"
-      >
-        <Alert severity="warning" sx={{ mb: 2 }}>
-          <AlertTitle>This may affect unit reports</AlertTitle>
-          You are changing the campaign name or catalog of a campaign that was created from a campaign link.
-        </Alert>
-        <Typography>
-          These changes may cause this campaign to no longer appear correctly in unit reports for your unit. Are you
-          sure you want to continue?
         </Typography>
       </ConfirmDialog>
     </Box>

@@ -48,7 +48,8 @@ import { StateAutocomplete } from '../components/StateAutocomplete';
 import { LoadingState } from '../components/LoadingState';
 import { NavBreadcrumbs } from '../components/NavBreadcrumbs';
 import { ensureProfileId, ensureCampaignId, ensureOrderId, toUrlId } from '../lib/ids';
-import { formatCurrency, formatPhoneNumber } from '../lib/api-utils';
+import { formatPhoneNumber } from '../lib/api-utils';
+import { formatCents } from '../lib/money';
 import { useOrderForm, type OrderFormState, type LineItemInput } from '../hooks/useOrderForm';
 import type { GqlProduct, GqlCatalog, GqlAddress, GqlLineItem } from '../types';
 
@@ -87,10 +88,12 @@ interface OrderData {
 // Helper Functions
 // ============================================================================
 
-function calculateTotal(lineItems: LineItemInput[], products: GqlProduct[]): number {
+// Integer-cents arithmetic only: priceCents times a quantity is exact, and
+// formatCents renders the sum — no float ever touches a total.
+function calculateTotalCents(lineItems: LineItemInput[], products: GqlProduct[]): number {
   return lineItems.reduce((sum, item) => {
     const product = products.find((p) => p.productId === item.productId);
-    return sum + (product?.price || 0) * item.quantity;
+    return sum + (product?.priceCents ?? 0) * item.quantity;
   }, 0);
 }
 
@@ -338,7 +341,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
   onRemove,
 }) => {
   const product = products.find((p) => p.productId === item.productId);
-  const subtotal = product ? product.price * item.quantity : 0;
+  const subtotalCents = product ? product.priceCents * item.quantity : 0;
 
   return (
     <TableRow key={index}>
@@ -368,8 +371,8 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           inputProps={{ min: 1, max: 99999, step: 1 }}
         />
       </TableCell>
-      <TableCell align="right">{product ? formatCurrency(product.price) : '—'}</TableCell>
-      <TableCell align="right">{formatCurrency(subtotal)}</TableCell>
+      <TableCell align="right">{product ? formatCents(product.priceCents) : '—'}</TableCell>
+      <TableCell align="right">{formatCents(subtotalCents)}</TableCell>
       <TableCell align="right">
         <IconButton
           size="small"
@@ -402,7 +405,7 @@ const LineItemsTable: React.FC<LineItemsTableProps> = ({
   onRemoveItem,
   onItemChange,
 }) => {
-  const total = calculateTotal(lineItems, products);
+  const totalCents = calculateTotalCents(lineItems, products);
   const canRemoveItems = lineItems.length > 1;
 
   return (
@@ -446,7 +449,7 @@ const LineItemsTable: React.FC<LineItemsTableProps> = ({
       <Divider sx={{ my: 2 }} />
 
       <Box display="flex" justifyContent="flex-end">
-        <Typography variant="h6">Total: {formatCurrency(total)}</Typography>
+        <Typography variant="h6">Total: {formatCents(totalCents)}</Typography>
       </Box>
     </Paper>
   );

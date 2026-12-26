@@ -18,7 +18,8 @@ import { NoIndexMeta } from '../components/NoIndexMeta';
 import { PublicPageUnavailable } from '../components/public/PublicPageUnavailable';
 import { ReceiptStatusChip } from '../components/public/ReceiptStatusChip';
 import { PUBLIC_GET_ORDER_RECEIPT } from '../lib/publicOrderGraphQL';
-import { formatCurrency, isNotFoundError } from '../lib/api-utils';
+import { isNotFoundError } from '../lib/api-utils';
+import { formatCents } from '../lib/money';
 import { formatDisplayDate } from '../lib/date-utils';
 import type { ApolloLikeError } from '../lib/api-utils';
 import type { GqlPublicGetOrderReceiptQuery, GqlPublicGetOrderReceiptQueryVariables } from '../types/graphql-generated';
@@ -61,8 +62,8 @@ const ReceiptBody: React.FC<{ receipt: ReceiptView }> = ({ receipt }) => (
             <TableRow key={item.productId}>
               <TableCell>{item.productName}</TableCell>
               <TableCell align="right">{item.quantity}</TableCell>
-              <TableCell align="right">{formatCurrency(item.pricePerUnit)}</TableCell>
-              <TableCell align="right">{formatCurrency(item.subtotal)}</TableCell>
+              <TableCell align="right">{formatCents(item.pricePerUnitCents)}</TableCell>
+              <TableCell align="right">{formatCents(item.subtotalCents)}</TableCell>
             </TableRow>
           ))}
         </TableBody>
@@ -75,7 +76,7 @@ const ReceiptBody: React.FC<{ receipt: ReceiptView }> = ({ receipt }) => (
         Total ({receipt.paymentMethodName})
       </Typography>
       <Typography variant="body1" sx={{ fontWeight: 500 }}>
-        {formatCurrency(receipt.totalAmount)}
+        {formatCents(receipt.totalAmountCents)}
       </Typography>
     </Stack>
     <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>

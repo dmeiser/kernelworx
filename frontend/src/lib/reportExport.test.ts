@@ -42,8 +42,8 @@ describe('downloadAsCSV', () => {
         customerName: 'Alice',
         customerPhone: '5551234567',
         paymentMethod: 'cash',
-        lineItems: [{ productId: 'p1', productName: 'Cookies', quantity: 2, pricePerUnit: 5, subtotal: 10 }],
-        totalAmount: 10,
+        lineItems: [{ productId: 'p1', productName: 'Cookies', quantity: 2, pricePerUnitCents: 500, subtotalCents: 1000 }],
+        totalAmountCents: 1000,
       },
     ];
 
@@ -74,8 +74,8 @@ describe('downloadAsXLSX', () => {
         customerName: 'Alice',
         customerPhone: '5551234567',
         paymentMethod: 'cash',
-        lineItems: [{ productId: 'p1', productName: 'Cookies', quantity: 2, pricePerUnit: 5, subtotal: 10 }],
-        totalAmount: 10,
+        lineItems: [{ productId: 'p1', productName: 'Cookies', quantity: 2, pricePerUnitCents: 500, subtotalCents: 1000 }],
+        totalAmountCents: 1000,
       },
     ];
 

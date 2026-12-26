@@ -356,67 +356,6 @@ resource "aws_appsync_resolver" "list_my_catalogs" {
   code = file("${local.js_resolvers_dir}/list_my_catalogs_resolver.js")
 }
 
-# === SHARED CAMPAIGN QUERIES ===
-
-# getSharedCampaign (VTL)
-resource "aws_appsync_resolver" "get_shared_campaign" {
-  api_id      = aws_appsync_graphql_api.main.id
-  type        = "Query"
-  field       = "getSharedCampaign"
-  data_source = aws_appsync_datasource.shared_campaigns.name
-
-  request_template  = file("${local.mapping_templates_dir}/get_shared_campaign_request.vtl")
-  response_template = file("${local.mapping_templates_dir}/get_shared_campaign_response.vtl")
-}
-
-# listMySharedCampaigns Pipeline (#332)
-# Batch-resolves every shared campaign's catalog in one BatchGetItem instead
-# of one GetItem per campaign via the field resolver.
-resource "aws_appsync_resolver" "list_my_shared_campaigns" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Query"
-  field  = "listMySharedCampaigns"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.query_my_shared_campaigns.function_id,
-      aws_appsync_function.batch_get_shared_campaign_catalogs.function_id,
-    ]
-  }
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/list_my_shared_campaigns_pipeline_resolver.js")
-}
-
-# findSharedCampaigns Pipeline (#332)
-# Batch-resolves every shared campaign's catalog in one BatchGetItem instead
-# of one GetItem per campaign via the field resolver.
-resource "aws_appsync_resolver" "find_shared_campaigns" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Query"
-  field  = "findSharedCampaigns"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.find_shared_campaigns_by_unit.function_id,
-      aws_appsync_function.batch_get_shared_campaign_catalogs.function_id,
-    ]
-  }
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/find_shared_campaigns_pipeline_resolver.js")
-}
-
 # === REPORTING QUERIES ===
 
 # getUnitReport (Lambda)
@@ -558,21 +497,6 @@ resource "aws_appsync_resolver" "admin_get_user_campaigns" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "adminGetUserCampaigns"
-  data_source = aws_appsync_datasource.admin_operations.name
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/lambda_passthrough_resolver.js")
-}
-
-# adminGetUserSharedCampaigns (Lambda)
-resource "aws_appsync_resolver" "admin_get_user_shared_campaigns" {
-  api_id      = aws_appsync_graphql_api.main.id
-  type        = "Query"
-  field       = "adminGetUserSharedCampaigns"
   data_source = aws_appsync_datasource.admin_operations.name
 
   runtime {

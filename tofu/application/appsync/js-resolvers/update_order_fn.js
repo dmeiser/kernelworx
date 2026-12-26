@@ -141,8 +141,8 @@ export function request(ctx) {
         exprValues[':orderDate'] = input.orderDate;
     }
 
-    if (input.totalAmount !== undefined && input.lineItems === undefined) {
-        util.error('totalAmount cannot be set directly without lineItems', 'INVALID_INPUT');
+    if (input.totalAmountCents !== undefined && input.lineItems === undefined) {
+        util.error('totalAmountCents cannot be set directly without lineItems', 'INVALID_INPUT');
     }
 
     if (input.lineItems !== undefined) {
@@ -159,23 +159,21 @@ export function request(ctx) {
         updates.push('lineItems = :lineItems');
         exprValues[':lineItems'] = enrichedLineItems;
 
-        const newTotal = totalAmountCents / 100;
-        updates.push('totalAmount = :totalAmount');
-        exprValues[':totalAmount'] = newTotal;
+        updates.push('totalAmountCents = :totalAmountCents');
+        exprValues[':totalAmountCents'] = totalAmountCents;
 
         // #746: denormalized-totals delta for sync_campaign_totals_fn. Only
-        // lineItems change totalAmount; the subtraction runs in floats, so it
-        // is rounded to cents here (all totals are cent-quantized) and the
-        // sync step rounds again as defense in depth. A zero delta is not
+        // lineItems change the total; both sides are integer cents, so the
+        // subtraction is exact and needs no rounding. A zero delta is not
         // stashed, so an amount-preserving edit costs no counter write.
-        const oldTotal = order && typeof order.totalAmount === 'number' ? order.totalAmount : 0;
-        const revenueDelta = Math.round((newTotal - oldTotal) * 100) / 100;
-        if (revenueDelta !== 0) {
+        const oldTotalCents = order && typeof order.totalAmountCents === 'number' ? order.totalAmountCents : 0;
+        const revenueDeltaCents = totalAmountCents - oldTotalCents;
+        if (revenueDeltaCents !== 0) {
             ctx.stash.totalsDelta = {
                 profileId: order.profileId,
                 campaignId: order.campaignId,
                 count: 0,
-                revenue: revenueDelta
+                revenueCents: revenueDeltaCents
             };
         }
     }

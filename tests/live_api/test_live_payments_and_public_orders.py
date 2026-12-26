@@ -78,7 +78,7 @@ _CREATE_CATALOG = """mutation CreateCatalog($input: CreateCatalogInput!) {
     products {
       productId
       productName
-      price
+      priceCents
     }
   }
 }"""
@@ -207,7 +207,7 @@ _PUBLIC_OFFER = """query PublicGetOrderOffer($campaignId: ID!, $token: String!) 
     products {
       productId
       productName
-      price
+      priceCents
       sortOrder
     }
     paymentMethods {
@@ -223,7 +223,7 @@ _PUBLIC_CREATE_ORDER = """mutation PublicCreateOrder($input: PublicCreateOrderIn
   publicCreateOrder(input: $input) {
     orderId
     receiptUrl
-    totalAmount
+    totalAmountCents
     buyerEmailProvided
     confirmationEmailSent
   }
@@ -238,10 +238,10 @@ _PUBLIC_GET_RECEIPT = """query PublicGetOrderReceipt($campaignId: ID!, $orderSuf
       productId
       productName
       quantity
-      pricePerUnit
-      subtotal
+      pricePerUnitCents
+      subtotalCents
     }
-    totalAmount
+    totalAmountCents
     paymentMethodName
     status
     buyerFirstName
@@ -253,7 +253,7 @@ _CREATE_ORDER = """mutation CreateOrder($input: CreateOrderInput!) {
   createOrder(input: $input) {
     orderId
     status
-    totalAmount
+    totalAmountCents
   }
 }"""
 
@@ -421,7 +421,7 @@ class _PaymentPublicStack:
     pub_profile_name: str
     pub_catalog_id: str
     pub_product_id: str
-    pub_product_price: float
+    pub_product_price_cents: int
     campaign_id: str
     never_campaign_id: str
     share_token: str
@@ -492,7 +492,7 @@ def payment_public_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator
                 "input": {
                     "catalogName": f"Live Public Catalog {suffix}",
                     "isPublic": False,
-                    "products": [{"productName": "Live Public Corn", "price": 12.5, "sortOrder": 1}],
+                    "products": [{"productName": "Live Public Corn", "priceCents": 1250, "sortOrder": 1}],
                 }
             },
         ),
@@ -500,7 +500,7 @@ def payment_public_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator
     )
     pub_catalog_id = str(catalog["catalogId"])
     pub_product_id = str(catalog["products"][0]["productId"])
-    pub_product_price = float(catalog["products"][0]["price"])
+    pub_product_price_cents = int(catalog["products"][0]["priceCents"])
 
     campaign_name = f"Live Public Fall {suffix}"
     campaign = _create_campaign(owner, pub_profile_id, pub_catalog_id, campaign_name=campaign_name, campaign_year=2026)
@@ -550,7 +550,7 @@ def payment_public_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator
         pub_profile_name=pub_profile_name,
         pub_catalog_id=pub_catalog_id,
         pub_product_id=pub_product_id,
-        pub_product_price=pub_product_price,
+        pub_product_price_cents=pub_product_price_cents,
         campaign_id=campaign_id,
         never_campaign_id=never_campaign_id,
         share_token=share_token,
@@ -1021,7 +1021,7 @@ class TestPublicOrderSurface:
         assert parts[0] == "ORDER"
         assert parts[1] == _bare_id(stack.campaign_id)
         assert parts[2]
-        assert receipt["totalAmount"] == pytest.approx(stack.pub_product_price * 2)
+        assert receipt["totalAmountCents"] == stack.pub_product_price_cents * 2
         assert receipt["buyerEmailProvided"] is True
         assert isinstance(receipt["confirmationEmailSent"], bool)
         assert str(receipt["receiptUrl"]).startswith("/r/")
@@ -1052,7 +1052,7 @@ class TestPublicOrderSurface:
         assert view["buyerFirstName"] == "Ivy"
         assert view["buyerLastName"] == "Buyer"
         assert view["paymentMethodName"] == "Cash"
-        assert view["totalAmount"] == pytest.approx(stack.pub_product_price * 2)
+        assert view["totalAmountCents"] == stack.pub_product_price_cents * 2
         # The buyer already supplied their own contact details; the view must
         # not echo them, and it must never echo the receipt token.
         raw_view = json.dumps(view)

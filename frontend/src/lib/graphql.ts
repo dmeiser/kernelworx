@@ -51,12 +51,11 @@ export const CAMPAIGN_FRAGMENT = gql`
     unitNumber
     city
     state
-    sharedCampaignCode
     isActive
     createdAt
     updatedAt
     totalOrders
-    totalRevenue
+    totalRevenueCents
   }
 `;
 
@@ -79,10 +78,10 @@ export const ORDER_FRAGMENT = gql`
       productId
       productName
       quantity
-      pricePerUnit
-      subtotal
+      pricePerUnitCents
+      subtotalCents
     }
-    totalAmount
+    totalAmountCents
     notes
     createdAt
     updatedAt
@@ -100,7 +99,7 @@ export const CATALOG_FRAGMENT = gql`
       productId
       productName
       description
-      price
+      priceCents
       sortOrder
     }
     createdAt
@@ -229,7 +228,7 @@ export const GET_CAMPAIGN = gql`
           productId
           productName
           description
-          price
+          priceCents
           sortOrder
         }
       }
@@ -508,141 +507,12 @@ export const GET_UNIT_REPORT = gql`
             productId
             productName
             quantity
-            pricePerUnit
-            subtotal
+            pricePerUnitCents
+            subtotalCents
           }
         }
       }
     }
-  }
-`;
-
-// ============================================================================
-// Campaign shared campaign Fragment
-// ============================================================================
-
-export const SHARED_CAMPAIGN_FRAGMENT = gql`
-  fragment SharedCampaignFields on SharedCampaign {
-    sharedCampaignCode
-    catalogId
-    catalog {
-      catalogId
-      catalogName
-    }
-    campaignName
-    campaignYear
-    startDate
-    endDate
-    unitType
-    unitNumber
-    city
-    state
-    createdBy
-    createdByName
-    creatorMessage
-    description
-    isActive
-    createdAt
-  }
-`;
-
-// Lightweight list fragment that keeps the nested catalog nullable so a stale
-// or deleted catalog does not prevent the shared-campaign list from rendering.
-export const SHARED_CAMPAIGN_LIST_FRAGMENT = gql`
-  fragment SharedCampaignListFields on SharedCampaign {
-    sharedCampaignCode
-    catalogId
-    campaignName
-    campaignYear
-    startDate
-    endDate
-    unitType
-    unitNumber
-    city
-    state
-    createdBy
-    createdByName
-    creatorMessage
-    description
-    isActive
-    createdAt
-  }
-`;
-
-// ============================================================================
-// Campaign shared campaign Queries
-// ============================================================================
-
-export const GET_SHARED_CAMPAIGN = gql`
-  ${SHARED_CAMPAIGN_FRAGMENT}
-  query GetSharedCampaign($sharedCampaignCode: String!) {
-    getSharedCampaign(sharedCampaignCode: $sharedCampaignCode) {
-      ...SharedCampaignFields
-    }
-  }
-`;
-
-export const LIST_MY_SHARED_CAMPAIGNS = gql`
-  ${SHARED_CAMPAIGN_LIST_FRAGMENT}
-  query ListMySharedCampaigns {
-    listMySharedCampaigns {
-      ...SharedCampaignListFields
-    }
-  }
-`;
-
-export const FIND_SHARED_CAMPAIGNS = gql`
-  ${SHARED_CAMPAIGN_FRAGMENT}
-  query FindSharedCampaigns(
-    $unitType: String!
-    $unitNumber: Int!
-    $city: String!
-    $state: String!
-    $campaignName: String!
-    $campaignYear: Int!
-  ) {
-    findSharedCampaigns(
-      unitType: $unitType
-      unitNumber: $unitNumber
-      city: $city
-      state: $state
-      campaignName: $campaignName
-      campaignYear: $campaignYear
-    ) {
-      ...SharedCampaignFields
-    }
-  }
-`;
-
-// ============================================================================
-// Unit Campaign Catalogs Query (replacement for listUnitCatalogs)
-// ============================================================================
-
-// ============================================================================
-// Campaign shared campaign Mutations
-// ============================================================================
-
-export const CREATE_SHARED_CAMPAIGN = gql`
-  ${SHARED_CAMPAIGN_FRAGMENT}
-  mutation CreateSharedCampaign($input: CreateSharedCampaignInput!) {
-    createSharedCampaign(input: $input) {
-      ...SharedCampaignFields
-    }
-  }
-`;
-
-export const UPDATE_SHARED_CAMPAIGN = gql`
-  ${SHARED_CAMPAIGN_FRAGMENT}
-  mutation UpdateSharedCampaign($input: UpdateSharedCampaignInput!) {
-    updateSharedCampaign(input: $input) {
-      ...SharedCampaignFields
-    }
-  }
-`;
-
-export const DELETE_SHARED_CAMPAIGN = gql`
-  mutation DeleteSharedCampaign($sharedCampaignCode: String!) {
-    deleteSharedCampaign(sharedCampaignCode: $sharedCampaignCode)
   }
 `;
 
@@ -791,29 +661,8 @@ export const ADMIN_GET_USER_CAMPAIGNS = gql`
       catalogId
       startDate
       endDate
-      sharedCampaignCode
       createdAt
       updatedAt
-    }
-  }
-`;
-
-export const ADMIN_GET_USER_SHARED_CAMPAIGNS = gql`
-  query AdminGetUserSharedCampaigns($accountId: ID!) {
-    adminGetUserSharedCampaigns(accountId: $accountId) {
-      sharedCampaignCode
-      catalogId
-      campaignName
-      campaignYear
-      startDate
-      endDate
-      unitType
-      unitNumber
-      city
-      state
-      createdBy
-      createdByName
-      createdAt
     }
   }
 `;
@@ -875,15 +724,6 @@ export const ADMIN_DELETE_USER_PROFILES = gql`
 export const ADMIN_DELETE_SHARE = gql`
   mutation AdminDeleteShare($profileId: ID!, $targetAccountId: ID!) {
     adminDeleteShare(profileId: $profileId, targetAccountId: $targetAccountId)
-  }
-`;
-
-export const ADMIN_UPDATE_CAMPAIGN_SHARED_CODE = gql`
-  mutation AdminUpdateCampaignSharedCode($campaignId: ID!, $sharedCampaignCode: String) {
-    adminUpdateCampaignSharedCode(campaignId: $campaignId, sharedCampaignCode: $sharedCampaignCode) {
-      campaignId
-      sharedCampaignCode
-    }
   }
 `;
 

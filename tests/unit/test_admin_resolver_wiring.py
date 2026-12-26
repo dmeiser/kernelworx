@@ -40,13 +40,11 @@ EXPECTED_ADMIN_FIELDS = {
     "adminDeleteUserProfiles",
     "createManagedCatalog",
     "adminDeleteShare",
-    "adminUpdateCampaignSharedCode",
     "adminListUsers",
     "adminSearchUser",
     "adminGetUserProfiles",
     "adminGetUserCatalogs",
     "adminGetUserCampaigns",
-    "adminGetUserSharedCampaigns",
     "adminGetProfileShares",
 }
 

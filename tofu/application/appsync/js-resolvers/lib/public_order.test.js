@@ -132,7 +132,7 @@ describe('validateAndMapPublicOrderInput', () => {
 describe('composePublicOrderReceipt', () => {
     it('throws INTERNAL_ERROR when the written row has no order id', () => {
         assert.throws(() => composePublicOrderReceipt(null), /INTERNAL_ERROR: Order could not be written/);
-        assert.throws(() => composePublicOrderReceipt({ totalAmount: 1 }), /INTERNAL_ERROR: Order could not be written/);
+        assert.throws(() => composePublicOrderReceipt({ totalAmountCents: 1 }), /INTERNAL_ERROR: Order could not be written/);
     });
 
     it('composes a site-relative receipt link and honest email flags', () => {
@@ -140,13 +140,13 @@ describe('composePublicOrderReceipt', () => {
             orderId: 'ORDER#c1#suffix123',
             receiptToken: 'tok123',
             campaignId: 'CAMPAIGN#c1',
-            totalAmount: 12.5,
+            totalAmountCents: 1250,
             customerEmail: 'buyer@example.com',
         });
         assert.deepStrictEqual(receipt, {
             orderId: 'ORDER#c1#suffix123',
             receiptUrl: '/r/c1/suffix123/tok123',
-            totalAmount: 12.5,
+            totalAmountCents: 1250,
             buyerEmailProvided: true,
             confirmationEmailSent: false,
         });

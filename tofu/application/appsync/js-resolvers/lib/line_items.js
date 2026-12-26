@@ -7,6 +7,11 @@ import { util } from '@aws-appsync/utils';
  * `/ 100`) could make an order's total disagree with the other pipeline and
  * with the CSV/XLSX reports that reconcile against it. One owner for the money
  * math, pinned by lib/line_items.test.js.
+ *
+ * Money is integer cents end to end: catalog products carry priceCents (a
+ * whole number), every derived value is an integer multiple of cents, and no
+ * step divides by 100 or rounds a float. The integer check rides on `% 1`
+ * because APPSYNC_JS 1.0.0 rejects Number.isInteger at CreateFunction time.
  */
 export function enrichLineItems(lineItems, catalog) {
     const productsMap = {};
@@ -17,7 +22,6 @@ export function enrichLineItems(lineItems, catalog) {
     }
 
     const enrichedLineItems = [];
-    // Accumulate money in integer cents to avoid floating-point drift.
     let totalAmountCents = 0;
 
     for (const lineItem of lineItems) {
@@ -33,21 +37,20 @@ export function enrichLineItems(lineItems, catalog) {
         }
 
         const product = productsMap[productId];
-        if (!product || typeof product.price !== 'number' || !Number.isFinite(product.price) || product.price < 0) {
+        if (!product || typeof product.priceCents !== 'number' || !Number.isFinite(product.priceCents) || product.priceCents % 1 !== 0 || product.priceCents < 0) {
             util.error('Product ' + productId + ' has no valid price', 'INVALID_INPUT');
         }
-        const pricePerUnitCents = Math.round(product.price * 100);
-        const pricePerUnit = pricePerUnitCents / 100;
+
+        const pricePerUnitCents = product.priceCents;
         const subtotalCents = pricePerUnitCents * quantity;
         totalAmountCents += subtotalCents;
-        const subtotal = subtotalCents / 100;
 
         enrichedLineItems.push({
             productId: productId,
             productName: product.productName,
             quantity: quantity,
-            pricePerUnit: pricePerUnit,
-            subtotal: subtotal
+            pricePerUnitCents: pricePerUnitCents,
+            subtotalCents: subtotalCents
         });
     }
 

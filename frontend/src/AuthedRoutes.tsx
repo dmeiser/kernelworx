@@ -64,12 +64,6 @@ const CampaignReportsPage = lazyRoute(() =>
 const CreateCampaignPage = lazyRoute(() =>
   import('./pages/CreateCampaignPage').then((m) => ({ default: m.CreateCampaignPage })),
 );
-const SharedCampaignsPage = lazyRoute(() =>
-  import('./pages/SharedCampaignsPage').then((m) => ({ default: m.SharedCampaignsPage })),
-);
-const CreateSharedCampaignPage = lazyRoute(() =>
-  import('./pages/CreateSharedCampaignPage').then((m) => ({ default: m.CreateSharedCampaignPage })),
-);
 const PaymentMethodsPage = lazyRoute(() =>
   import('./pages/PaymentMethodsPage').then((m) => ({ default: m.PaymentMethodsPage })),
 );
@@ -187,16 +181,6 @@ function AuthedRoutes() {
                     <PublicRoute>
                       <StoryPage />
                     </PublicRoute>
-                  }
-                />
-
-                {/* Shared Campaign short-link route */}
-                <Route
-                  path="/c/:sharedCampaignCode"
-                  element={
-                    <ProtectedAppRoute>
-                      <CreateCampaignPage />
-                    </ProtectedAppRoute>
                   }
                 />
 
@@ -328,24 +312,6 @@ function AuthedRoutes() {
                   element={
                     <ProtectedAppRoute>
                       <CampaignReportsPage />
-                    </ProtectedAppRoute>
-                  }
-                />
-
-                <Route
-                  path="/shared-campaigns"
-                  element={
-                    <ProtectedAppRoute>
-                      <SharedCampaignsPage />
-                    </ProtectedAppRoute>
-                  }
-                />
-
-                <Route
-                  path="/shared-campaigns/create"
-                  element={
-                    <ProtectedAppRoute>
-                      <CreateSharedCampaignPage />
                     </ProtectedAppRoute>
                   }
                 />

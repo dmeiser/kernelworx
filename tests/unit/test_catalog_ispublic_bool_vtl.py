@@ -9,10 +9,13 @@ catalogs diverged from admin-created ones (String vs. BOOL in one table) and
 boolean filters broke.
 
 These tests render the actual VTL templates with a minimal Velocity engine
-and assert on the emitted DynamoDB operation documents: the PutItem /
-UpdateItem ``attributeValues`` must carry ``isPublic`` as a DynamoDB BOOL and
+and assert on the emitted DynamoDB operation documents: the PutItem
+``attributeValues`` must carry ``isPublic`` as a DynamoDB BOOL and
 ``isPublicStr`` as the separate String keying the ``isPublic-createdAt-index``
-GSI. The read-side tests render ``get_catalog_response.vtl`` and assert the
+GSI. The updateCatalog mutation has since moved off VTL onto the JS pipeline
+resolvers (``update_catalog_fn.js``), where its colocated test file pins the
+same BOOL/String contract. The read-side tests render
+``get_catalog_response.vtl`` and assert the
 #509 authorization rule: the catalog item serializes for GraphQL only when
 it is public, admin-managed, or owned by the caller (identity is supplied
 in every read context; a private catalog read by any other authenticated
@@ -29,7 +32,6 @@ from typing import Any, Dict, List, Optional, Tuple
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = REPO_ROOT / "tofu" / "application" / "appsync" / "mapping-templates"
 CREATE_VTL = TEMPLATES / "create_catalog_request.vtl"
-UPDATE_VTL = TEMPLATES / "update_catalog_request.vtl"
 GET_CATALOG_RESPONSE_VTL = TEMPLATES / "get_catalog_response.vtl"
 
 _IDENT = re.compile(r"[A-Za-z_]\w*")
@@ -481,8 +483,8 @@ def _catalog_input(is_public: bool) -> Dict[str, Any]:
         "catalogName": "Spring Sale",
         "isPublic": is_public,
         "products": [
-            {"productName": "Cookie", "price": 5, "sortOrder": 1, "description": "Chocolate"},
-            {"productName": "Popcorn", "price": 3, "sortOrder": 2},
+            {"productName": "Cookie", "priceCents": 500, "sortOrder": 1, "description": "Chocolate"},
+            {"productName": "Popcorn", "priceCents": 300, "sortOrder": 2},
         ],
     }
 
@@ -491,15 +493,6 @@ def _create_context(is_public: bool) -> Dict[str, Any]:
     return {
         "ctx": {
             "args": {"input": _catalog_input(is_public)},
-            "identity": {"sub": "user-1"},
-        }
-    }
-
-
-def _update_context(is_public: bool) -> Dict[str, Any]:
-    return {
-        "ctx": {
-            "args": {"catalogId": "CATALOG#existing", "input": _catalog_input(is_public)},
             "identity": {"sub": "user-1"},
         }
     }
@@ -538,29 +531,6 @@ class TestCreateCatalogRequestVtl:
             assert error.error_type == "INVALID_INPUT"
         else:  # pragma: no cover
             raise AssertionError("expected $util.error for empty products")
-
-
-class TestUpdateCatalogRequestVtl:
-    """The emitted UpdateItem document must set isPublic from the native boolean."""
-
-    def test_emitted_update_item_for_public_catalog(self):
-        document = _render_json(UPDATE_VTL, _update_context(is_public=True))
-        assert document["operation"] == "UpdateItem"
-        values = document["update"]["expressionValues"]
-        assert values[":isPublic"] == {"BOOL": True}
-        assert values[":isPublicStr"] == {"S": "true"}
-
-    def test_emitted_update_item_for_private_catalog(self):
-        document = _render_json(UPDATE_VTL, _update_context(is_public=False))
-        values = document["update"]["expressionValues"]
-        assert values[":isPublic"] == {"BOOL": False}
-        assert values[":isPublicStr"] == {"S": "false"}
-
-    def test_update_sets_both_attributes(self):
-        document = _render_json(UPDATE_VTL, _update_context(is_public=True))
-        expression = document["update"]["expression"]
-        assert "isPublic = :isPublic" in expression
-        assert "isPublicStr = :isPublicStr" in expression
 
 
 class TestGetCatalogResponseVtl:

@@ -2,7 +2,7 @@
  * CatalogPreviewPage - Preview catalog contents and create campaigns
  *
  * Displays all products in a catalog with the ability to create
- * a campaign or shared campaign using this catalog.
+ * a campaign using this catalog.
  */
 
 import React, { useMemo } from 'react';
@@ -23,16 +23,16 @@ import {
   TableRow,
   Chip,
 } from '@mui/material';
-import { Add as AddIcon, Share as ShareIcon, ArrowBack as BackIcon } from '@mui/icons-material';
+import { Add as AddIcon, ArrowBack as BackIcon } from '@mui/icons-material';
 import { GET_CATALOG } from '../lib/graphql';
 import { ensureCatalogId } from '../lib/ids';
+import { formatCents } from '../lib/money';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
 import type { GqlCatalog, GqlProduct } from '../types';
 
 interface CatalogPreviewPageProps {
   onCreateCampaign?: (catalogId: string) => void;
-  onCreateSharedCampaign?: (catalogId: string) => void;
 }
 
 // Not found state component
@@ -51,7 +51,6 @@ const NoCatalogIdState: React.FC = () => (
 
 export const CatalogPreviewPage: React.FC<CatalogPreviewPageProps> = ({
   onCreateCampaign,
-  onCreateSharedCampaign,
   // eslint-disable-next-line complexity -- Many early returns for different states, but each is simple
 }) => {
   const { catalogId: catalogUuid } = useParams<{ catalogId: string }>();
@@ -76,14 +75,6 @@ export const CatalogPreviewPage: React.FC<CatalogPreviewPageProps> = ({
       onCreateCampaign(catalogId!);
     } else {
       void navigate('/create-campaign', { state: { catalogId } });
-    }
-  };
-
-  const handleCreateSharedCampaign = () => {
-    if (onCreateSharedCampaign) {
-      onCreateSharedCampaign(catalogId!);
-    } else {
-      void navigate('/shared-campaigns/create', { state: { catalogId } });
     }
   };
 
@@ -131,9 +122,6 @@ export const CatalogPreviewPage: React.FC<CatalogPreviewPageProps> = ({
             <Button variant="contained" startIcon={<AddIcon />} onClick={handleCreateCampaign}>
               Create Campaign
             </Button>
-            <Button variant="outlined" startIcon={<ShareIcon />} onClick={handleCreateSharedCampaign}>
-              Create Shared Campaign
-            </Button>
           </Stack>
         </Stack>
       </Paper>
@@ -162,7 +150,7 @@ export const CatalogPreviewPage: React.FC<CatalogPreviewPageProps> = ({
                   <TableCell sx={{ maxWidth: { xs: 150, sm: 300 }, whiteSpace: 'normal', wordBreak: 'break-word' }}>
                     {product.description || '-'}
                   </TableCell>
-                  <TableCell align="right">${product.price.toFixed(2)}</TableCell>
+                  <TableCell align="right">{formatCents(product.priceCents)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -174,9 +162,6 @@ export const CatalogPreviewPage: React.FC<CatalogPreviewPageProps> = ({
       <Stack direction="row" spacing={2} sx={{ mt: 3, justifyContent: 'center' }} flexWrap="wrap">
         <Button variant="contained" size="large" startIcon={<AddIcon />} onClick={handleCreateCampaign}>
           Create Campaign
-        </Button>
-        <Button variant="outlined" size="large" startIcon={<ShareIcon />} onClick={handleCreateSharedCampaign}>
-          Create Shared Campaign
         </Button>
       </Stack>
     </Box>

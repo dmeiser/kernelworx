@@ -56,7 +56,7 @@ def _order(overrides: Dict[str, Any] | None = None) -> Dict[str, Any]:
         "receiptToken": "tok",
         "sellerName": "Seller One",
         "orderDate": _recent_order_date(0),
-        "totalAmount": Decimal("10.50"),
+        "totalAmountCents": 1050,
         "paymentMethod": "Venmo",
         "status": "NEW",
         "customerFirstName": "Jane",
@@ -66,8 +66,8 @@ def _order(overrides: Dict[str, Any] | None = None) -> Dict[str, Any]:
                 "productId": "prod-1",
                 "productName": "Widget",
                 "quantity": Decimal("2"),
-                "pricePerUnit": Decimal("5.25"),
-                "subtotal": Decimal("10.50"),
+                "pricePerUnitCents": 525,
+                "subtotalCents": 1050,
             }
         ],
     }
@@ -252,24 +252,40 @@ class TestCoercionHelpers:
                 "productId": "prod-1",
                 "productName": "Widget",
                 "quantity": 2,
-                "pricePerUnit": 5.25,
-                "subtotal": 10.5,
+                "pricePerUnitCents": 525,
+                "subtotalCents": 1050,
             }
+        ]
+
+    def test_line_items_convert_legacy_dollar_rows(self) -> None:
+        """Pre-rebuild rows store dollars; the receipt converts them to cents."""
+        order = {
+            "lineItems": [
+                {"productId": "legacy", "productName": "L", "quantity": 1, "pricePerUnit": "5.25", "subtotal": "10.50"},
+            ]
+        }
+        assert _line_items(order) == [
+            {"productId": "legacy", "productName": "L", "quantity": 1, "pricePerUnitCents": 525, "subtotalCents": 1050}
         ]
 
     def test_line_items_drops_unusable_rows(self) -> None:
         order = {
             "lineItems": [
                 "not a dict",
-                {"productName": "No Product", "quantity": 1, "pricePerUnit": 1, "subtotal": 1},  # missing product_id
-                {"productId": "p", "quantity": "abc", "pricePerUnit": 1, "subtotal": 1},  # bad quantity
-                {"productId": "p", "quantity": 1, "pricePerUnit": None, "subtotal": 1},  # bad price
-                {"productId": "p", "quantity": 1, "pricePerUnit": 1, "subtotal": "zzz"},  # bad subtotal
-                {"productId": "ok", "productName": "Good", "quantity": 1, "pricePerUnit": 2, "subtotal": 2},
+                {
+                    "productName": "No Product",
+                    "quantity": 1,
+                    "pricePerUnitCents": 1,
+                    "subtotalCents": 1,
+                },  # missing product_id
+                {"productId": "p", "quantity": "abc", "pricePerUnitCents": 1, "subtotalCents": 1},  # bad quantity
+                {"productId": "p", "quantity": 1, "pricePerUnitCents": None, "subtotalCents": 1},  # bad price
+                {"productId": "p", "quantity": 1, "pricePerUnitCents": 1, "subtotalCents": "zzz"},  # bad subtotal
+                {"productId": "ok", "productName": "Good", "quantity": 1, "pricePerUnitCents": 2, "subtotalCents": 2},
             ]
         }
         assert _line_items(order) == [
-            {"productId": "ok", "productName": "Good", "quantity": 1, "pricePerUnit": 2.0, "subtotal": 2.0}
+            {"productId": "ok", "productName": "Good", "quantity": 1, "pricePerUnitCents": 2, "subtotalCents": 2}
         ]
 
     def test_text_passthrough_and_empty(self) -> None:
@@ -290,12 +306,29 @@ class TestBuildReceipt:
         receipt = _build_receipt(_event({"campaignId": "c1", "orderSuffix": "s1", "receiptToken": "tok"}))
         assert receipt["orderId"] == "ORDER#c1#s1"
         assert receipt["sellerName"] == "Seller One"
-        assert receipt["totalAmount"] == 10.5
+        assert receipt["totalAmountCents"] == 1050
         assert receipt["status"] == "NEW"
         assert receipt["paymentMethodName"] == "Venmo"
         assert receipt["buyerFirstName"] == "Jane"
         assert receipt["buyerLastName"] == "Doe"
         assert receipt["lineItems"][0]["productId"] == "prod-1"
+
+    def test_legacy_dollar_total_converts(self, orders_table: Any) -> None:
+        """A pre-rebuild row's dollar total converts to cents."""
+        order = _order()
+        del order["totalAmountCents"]
+        order["totalAmount"] = Decimal("10.50")
+        orders_table.put_item(Item=order)
+        receipt = _build_receipt(_event({"campaignId": "c1", "orderSuffix": "s1", "receiptToken": "tok"}))
+        assert receipt["totalAmountCents"] == 1050
+
+    def test_missing_total_reads_zero(self, orders_table: Any) -> None:
+        """An order with no money attribute at all reads a zero total."""
+        order = _order()
+        del order["totalAmountCents"]
+        orders_table.put_item(Item=order)
+        receipt = _build_receipt(_event({"campaignId": "c1", "orderSuffix": "s1", "receiptToken": "tok"}))
+        assert receipt["totalAmountCents"] == 0
 
     def test_mismatched_token_is_unavailable(self, orders_table: Any) -> None:
         orders_table.put_item(Item=_order())

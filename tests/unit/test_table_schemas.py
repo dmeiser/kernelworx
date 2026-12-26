@@ -11,8 +11,10 @@ from tests.unit.table_schemas import (
     create_invites_table_schema,
     create_orders_table_schema,
     create_profiles_table_schema,
-    create_shared_campaigns_table_schema,
+    create_public_order_throttles_table_schema,
     create_shares_table_schema,
+    create_unit_campaign_ledger_table_schema,
+    create_units_table_schema,
     get_all_table_schemas,
 )
 
@@ -131,6 +133,7 @@ class TestOrdersTableSchema:
         gsi_names = [gsi["IndexName"] for gsi in schema["GlobalSecondaryIndexes"]]
         assert "orderId-index" in gsi_names
         assert "profileId-index" not in gsi_names
+        assert "unitCampaignId-orderSortKey-index" in gsi_names
 
 
 class TestSharesTableSchema:
@@ -178,43 +181,83 @@ class TestInvitesTableSchema:
         assert "profileId-index" in gsi_names
 
 
-class TestSharedCampaignsTableSchema:
-    """Tests for shared campaigns table schema."""
+class TestUnitsTableSchema:
+    """Tests for units table schema."""
 
     def test_table_name(self):
         """Schema has correct table name."""
-        schema = create_shared_campaigns_table_schema()
-        assert schema["TableName"] == "kernelworx-shared-campaigns-ue1-dev"
+        schema = create_units_table_schema()
+        assert schema["TableName"] == "kernelworx-units-ue1-dev"
 
     def test_key_schema(self):
-        """Schema has composite key (sharedCampaignCode, SK)."""
-        schema = create_shared_campaigns_table_schema()
+        """Schema has composite key (pk, sk)."""
+        schema = create_units_table_schema()
         assert schema["KeySchema"] == [
-            {"AttributeName": "sharedCampaignCode", "KeyType": "HASH"},
-            {"AttributeName": "SK", "KeyType": "RANGE"},
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
         ]
 
-    def test_has_gsi1_and_gsi2(self):
-        """Schema includes GSI1 and GSI2."""
-        schema = create_shared_campaigns_table_schema()
+    def test_has_all_indexes(self):
+        """Schema includes all four GSIs."""
+        schema = create_units_table_schema()
         gsi_names = [gsi["IndexName"] for gsi in schema["GlobalSecondaryIndexes"]]
-        assert "GSI1" in gsi_names
-        assert "GSI2" in gsi_names
-
-    def test_has_catalog_id_index(self):
-        """Schema includes catalogId-index for delete constraint checks."""
-        schema = create_shared_campaigns_table_schema()
-        gsi_names = [gsi["IndexName"] for gsi in schema["GlobalSecondaryIndexes"]]
+        assert "accountId-unitId-index" in gsi_names
+        assert "metadataKey-createdAt-index" in gsi_names
         assert "catalogId-index" in gsi_names
+        assert "profileId-unitCampaignId-index" in gsi_names
+
+
+class TestUnitCampaignLedgerTableSchema:
+    """Tests for unit-campaign ledger table schema."""
+
+    def test_table_name(self):
+        """Schema has correct table name."""
+        schema = create_unit_campaign_ledger_table_schema()
+        assert schema["TableName"] == "kernelworx-unit-campaign-ledger-ue1-dev"
+
+    def test_key_schema(self):
+        """Schema has composite key (pk, sk)."""
+        schema = create_unit_campaign_ledger_table_schema()
+        assert schema["KeySchema"] == [
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ]
+
+    def test_has_profile_id_sk_index(self):
+        """Schema includes the profileId-sk-index GSI."""
+        schema = create_unit_campaign_ledger_table_schema()
+        gsi_names = [gsi["IndexName"] for gsi in schema["GlobalSecondaryIndexes"]]
+        assert "profileId-sk-index" in gsi_names
+
+
+class TestPublicOrderThrottlesTableSchema:
+    """Tests for public order throttles table schema."""
+
+    def test_table_name(self):
+        """Schema has correct table name."""
+        schema = create_public_order_throttles_table_schema()
+        assert schema["TableName"] == "kernelworx-public-order-throttles-ue1-dev"
+
+    def test_key_schema(self):
+        """Schema has simple key (key)."""
+        schema = create_public_order_throttles_table_schema()
+        assert schema["KeySchema"] == [
+            {"AttributeName": "key", "KeyType": "HASH"},
+        ]
+
+    def test_has_no_indexes(self):
+        """Schema has no GSIs: the throttle is a blind keyed UpdateItem."""
+        schema = create_public_order_throttles_table_schema()
+        assert "GlobalSecondaryIndexes" not in schema
 
 
 class TestGetAllTableSchemas:
     """Tests for get_all_table_schemas function."""
 
-    def test_returns_all_eight_schemas(self):
-        """Function returns all 8 table schemas."""
+    def test_returns_all_ten_schemas(self):
+        """Function returns all 10 table schemas."""
         schemas = get_all_table_schemas()
-        assert len(schemas) == 8
+        assert len(schemas) == 10
 
     def test_all_schemas_have_table_name(self):
         """All schemas have a TableName key."""
@@ -239,7 +282,7 @@ class TestTableNames:
     """Tests for TABLE_NAMES constant."""
 
     def test_has_all_tables(self):
-        """TABLE_NAMES includes all 8 tables."""
+        """TABLE_NAMES includes all 10 tables."""
         expected_keys = {
             "accounts",
             "catalogs",
@@ -248,7 +291,9 @@ class TestTableNames:
             "orders",
             "shares",
             "invites",
-            "shared_campaigns",
+            "units",
+            "unit_campaign_ledger",
+            "public_order_throttles",
         }
         assert set(TABLE_NAMES.keys()) == expected_keys
 
@@ -263,9 +308,9 @@ class TestCreateAllTables:
     """Tests for create_all_tables function."""
 
     def test_creates_all_tables(self, aws_credentials, dynamodb_resource):
-        """Function creates all 8 tables."""
+        """Function creates all 10 tables."""
         tables = create_all_tables(dynamodb_resource)
-        assert len(tables) == 8
+        assert len(tables) == 10
 
     def test_returns_dict_with_correct_keys(self, aws_credentials, dynamodb_resource):
         """Function returns dict with expected table keys."""
@@ -278,7 +323,9 @@ class TestCreateAllTables:
             "orders",
             "shares",
             "invites",
-            "shared_campaigns",
+            "units",
+            "unit_campaign_ledger",
+            "public_order_throttles",
         }
         assert set(tables.keys()) == expected_keys
 

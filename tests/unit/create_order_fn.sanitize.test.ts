@@ -34,7 +34,7 @@ function validCtx(input?: any) {
     args: { input: input || validInput() },
     stash: {
       catalog: {
-        products: [{ productId: 'PRODUCT#1', productName: {}, price: 10 }]
+        products: [{ productId: 'PRODUCT#1', productName: {}, priceCents: 1000 }]
       },
       campaign: { profileId: 'PROFILE#abc' }
     }

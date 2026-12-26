@@ -12,8 +12,8 @@ deviation is documented at the assertion (ADR-0001: comments explain why).
 
 Coverage:
 
-* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (28 Queries +
-  40 Mutations; the three ``@aws_api_key`` public-order operations excluded)
+* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (24 Queries +
+  36 Mutations; the three ``@aws_api_key`` public-order operations excluded)
   must be denied to an anonymous caller and to an API-key caller, and must
   never carry data. The schema admits any authenticated Cognito user to every
   default-mode field (AppSync resolver-only authorization posture), so auth
@@ -51,7 +51,7 @@ _SWEEP_CAMPAIGN_ID = "CAMPAIGN#live-auth-sweep-dummy"
 _SWEEP_CATALOG_ID = "CATALOG#live-auth-sweep-dummy"
 _SWEEP_ORDER_ID = "ORDER#live-auth-sweep-dummy"
 _SWEEP_PRODUCT_ID = "PRODUCT#live-auth-sweep-dummy"
-_SWEEP_SHARED_CODE = "LIVEAUTHSWEEPDUMMY"
+_SWEEP_INVITE_CODE = "LIVEAUTHSWEEPDUMMY"
 _SWEEP_EMAIL = "live-auth-sweep-dummy@example.com"
 
 # GSI locator convergence bounds: a sharer's profile reads authorize off the
@@ -61,7 +61,7 @@ _SWEEP_EMAIL = "live-auth-sweep-dummy@example.com"
 _GSI_TIMEOUT_SECONDS = 10.0
 _GSI_POLL_SECONDS = 0.5
 
-# The full Cognito-only surface: 28 Queries + 40 Mutations. The three
+# The full Cognito-only surface: 24 Queries + 36 Mutations. The three
 # @aws_api_key public-order operations (publicGetOrderOffer,
 # publicGetOrderReceipt, publicCreateOrder) are excluded by design — they are
 # SUPPOSED to answer API-key callers and are pinned by the public-orders suite.
@@ -69,7 +69,7 @@ _GSI_POLL_SECONDS = 0.5
 # operations and never use anonymous operation sets, and every selection set is
 # schema-valid (__typename suffices for object types; scalar leaves carry none).
 _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
-    # --- Queries (28) ---
+    # --- Queries (24) ---
     (
         "getMyAccount",
         """query GetMyAccount {
@@ -176,48 +176,6 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
         {"profileId": _SWEEP_PROFILE_ID},
     ),
     (
-        "getSharedCampaign",
-        """query GetSharedCampaign($code: String!) {
-  getSharedCampaign(sharedCampaignCode: $code) { __typename }
-}""",
-        {"code": _SWEEP_SHARED_CODE},
-    ),
-    (
-        "listMySharedCampaigns",
-        """query ListMySharedCampaigns {
-  listMySharedCampaigns { __typename }
-}""",
-        {},
-    ),
-    (
-        "findSharedCampaigns",
-        """query FindSharedCampaigns(
-  $unitType: String!
-  $unitNumber: Int!
-  $city: String!
-  $state: String!
-  $campaignName: String!
-  $campaignYear: Int!
-) {
-  findSharedCampaigns(
-    unitType: $unitType
-    unitNumber: $unitNumber
-    city: $city
-    state: $state
-    campaignName: $campaignName
-    campaignYear: $campaignYear
-  ) { __typename }
-}""",
-        {
-            "unitType": "SweepTroop",
-            "unitNumber": 1,
-            "city": "Sweepville",
-            "state": "CA",
-            "campaignName": "SweepFall",
-            "campaignYear": 2024,
-        },
-    ),
-    (
         "getUnitReport",
         """query GetUnitReport(
   $unitType: String!
@@ -298,20 +256,13 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
         {"accountId": _SWEEP_ACCOUNT_ID},
     ),
     (
-        "adminGetUserSharedCampaigns",
-        """query AdminGetUserSharedCampaigns($accountId: ID!) {
-  adminGetUserSharedCampaigns(accountId: $accountId) { __typename }
-}""",
-        {"accountId": _SWEEP_ACCOUNT_ID},
-    ),
-    (
         "adminGetProfileShares",
         """query AdminGetProfileShares($profileId: ID!) {
   adminGetProfileShares(profileId: $profileId) { __typename }
 }""",
         {"profileId": _SWEEP_PROFILE_ID},
     ),
-    # --- Mutations (40) ---
+    # --- Mutations (36) ---
     (
         "updateMyAccount",
         """mutation UpdateMyAccount($input: UpdateMyAccountInput!) {
@@ -399,7 +350,7 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
             "input": {
                 "catalogName": "SweepCatalog",
                 "isPublic": False,
-                "products": [{"productName": "SweepProduct", "price": 1.0, "sortOrder": 1}],
+                "products": [{"productName": "SweepProduct", "priceCents": 100, "sortOrder": 1}],
             }
         },
     ),
@@ -413,7 +364,7 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
             "input": {
                 "catalogName": "SweepCatalog",
                 "isPublic": False,
-                "products": [{"productName": "SweepProduct", "price": 1.0, "sortOrder": 1}],
+                "products": [{"productName": "SweepProduct", "priceCents": 100, "sortOrder": 1}],
             },
         },
     ),
@@ -455,37 +406,6 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
         {"orderId": _SWEEP_ORDER_ID},
     ),
     (
-        "createSharedCampaign",
-        """mutation CreateSharedCampaign($input: CreateSharedCampaignInput!) {
-  createSharedCampaign(input: $input) { __typename }
-}""",
-        {
-            "input": {
-                "catalogId": _SWEEP_CATALOG_ID,
-                "campaignName": "SweepFall",
-                "campaignYear": 2024,
-                "unitType": "SweepTroop",
-                "unitNumber": 1,
-                "city": "Sweepville",
-                "state": "CA",
-            }
-        },
-    ),
-    (
-        "updateSharedCampaign",
-        """mutation UpdateSharedCampaign($input: UpdateSharedCampaignInput!) {
-  updateSharedCampaign(input: $input) { __typename }
-}""",
-        {"input": {"sharedCampaignCode": _SWEEP_SHARED_CODE, "isActive": True}},
-    ),
-    (
-        "deleteSharedCampaign",
-        """mutation DeleteSharedCampaign($code: String!) {
-  deleteSharedCampaign(sharedCampaignCode: $code)
-}""",
-        {"code": _SWEEP_SHARED_CODE},
-    ),
-    (
         "createProfileInvite",
         """mutation CreateProfileInvite($input: CreateProfileInviteInput!) {
   createProfileInvite(input: $input) { __typename }
@@ -497,14 +417,14 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
         """mutation DeleteProfileInvite($profileId: ID!, $inviteCode: ID!) {
   deleteProfileInvite(profileId: $profileId, inviteCode: $inviteCode)
 }""",
-        {"profileId": _SWEEP_PROFILE_ID, "inviteCode": _SWEEP_SHARED_CODE},
+        {"profileId": _SWEEP_PROFILE_ID, "inviteCode": _SWEEP_INVITE_CODE},
     ),
     (
         "redeemProfileInvite",
         """mutation RedeemProfileInvite($input: RedeemProfileInviteInput!) {
   redeemProfileInvite(input: $input) { __typename }
 }""",
-        {"input": {"inviteCode": _SWEEP_SHARED_CODE}},
+        {"input": {"inviteCode": _SWEEP_INVITE_CODE}},
     ),
     (
         "shareProfileDirect",
@@ -621,13 +541,6 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
         {"profileId": _SWEEP_PROFILE_ID, "targetAccountId": _SWEEP_ACCOUNT_ID},
     ),
     (
-        "adminUpdateCampaignSharedCode",
-        """mutation AdminUpdateCampaignSharedCode($campaignId: ID!, $sharedCampaignCode: String) {
-  adminUpdateCampaignSharedCode(campaignId: $campaignId, sharedCampaignCode: $sharedCampaignCode) { __typename }
-}""",
-        {"campaignId": _SWEEP_CAMPAIGN_ID, "sharedCampaignCode": _SWEEP_SHARED_CODE},
-    ),
-    (
         "createManagedCatalog",
         """mutation CreateManagedCatalog($input: CreateCatalogInput!) {
   createManagedCatalog(input: $input) { __typename }
@@ -636,7 +549,7 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
             "input": {
                 "catalogName": "SweepCatalog",
                 "isPublic": False,
-                "products": [{"productName": "SweepProduct", "price": 1.0, "sortOrder": 1}],
+                "products": [{"productName": "SweepProduct", "priceCents": 100, "sortOrder": 1}],
             }
         },
     ),
@@ -844,7 +757,7 @@ def _normalize_preferences(value: Any) -> Any:
 
 
 # ============================================================================
-# SEC-AUTH-ANON / SEC-AUTH-APIKEY: the 68-operation auth-mode sweep
+# SEC-AUTH-ANON / SEC-AUTH-APIKEY: the 60-operation auth-mode sweep
 # ============================================================================
 
 
@@ -1051,7 +964,7 @@ def test_write_share_grants_campaign_write_but_not_profile_ownership(live_client
                 "input": {
                     "catalogName": f"LiveAuthWriteCatalog-{uuid.uuid4().hex[:8]}",
                     "isPublic": True,
-                    "products": [{"productName": "Kiosk", "price": 5.0, "sortOrder": 1}],
+                    "products": [{"productName": "Kiosk", "priceCents": 500, "sortOrder": 1}],
                 }
             },
         ),

@@ -23,13 +23,14 @@ import {
   TableRow,
   Typography,
 } from '@mui/material';
-import { formatCurrency } from '../../lib/api-utils';
+import { formatCents } from '../../lib/money';
 import { resolveReceiptUrl } from '../../lib/publicOrders';
 
 export interface PublicOrderReceiptView {
   orderId: string;
   receiptUrl?: string | null;
-  totalAmount: number;
+  /** The order total in integer cents, straight from the create mutation. */
+  totalAmountCents: number;
   buyerEmailProvided: boolean;
   confirmationEmailSent: boolean;
 }
@@ -38,8 +39,10 @@ export interface PublicOrderSubmittedSummaryItem {
   productId: string;
   productName: string;
   quantity: number;
-  pricePerUnit: number;
-  subtotal: number;
+  /** Unit price in integer cents, as the offer showed it. */
+  pricePerUnitCents: number;
+  /** quantity times pricePerUnitCents, in integer cents. */
+  subtotalCents: number;
 }
 
 export interface PublicOrderSubmittedSummary {
@@ -117,8 +120,8 @@ export const PublicOrderSuccess: React.FC<PublicOrderSuccessProps> = ({ receipt,
             <TableRow key={item.productId} data-testid={`summary-item-${item.productId}`}>
               <TableCell>{item.productName}</TableCell>
               <TableCell align="right">{item.quantity}</TableCell>
-              <TableCell align="right">{formatCurrency(item.pricePerUnit)}</TableCell>
-              <TableCell align="right">{formatCurrency(item.subtotal)}</TableCell>
+              <TableCell align="right">{formatCents(item.pricePerUnitCents)}</TableCell>
+              <TableCell align="right">{formatCents(item.subtotalCents)}</TableCell>
             </TableRow>
           ))}
           <TableRow>
@@ -128,7 +131,7 @@ export const PublicOrderSuccess: React.FC<PublicOrderSuccessProps> = ({ receipt,
             <TableCell />
             <TableCell />
             <TableCell align="right" sx={{ fontWeight: 500 }}>
-              {formatCurrency(receipt.totalAmount)}
+              {formatCents(receipt.totalAmountCents)}
             </TableCell>
           </TableRow>
         </TableBody>

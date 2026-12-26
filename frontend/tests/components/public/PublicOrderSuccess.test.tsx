@@ -28,7 +28,7 @@ const mockedResolve = vi.mocked(resolveReceiptUrl);
 const receipt: PublicOrderReceiptView = {
   orderId: 'ORDER#c1#abc',
   receiptUrl: '/r/c1/abc/rtok',
-  totalAmount: 29,
+  totalAmountCents: 2900,
   buyerEmailProvided: true,
   confirmationEmailSent: true,
 };
@@ -40,8 +40,8 @@ const summary: PublicOrderSubmittedSummary = {
   phone: '555-123-4567',
   email: 'ada@example.com',
   lineItems: [
-    { productId: 'PROD#1', productName: 'Cookie Box', quantity: 2, pricePerUnit: 12.5, subtotal: 25 },
-    { productId: 'PROD#2', productName: 'Magazine', quantity: 1, pricePerUnit: 4, subtotal: 4 },
+    { productId: 'PROD#1', productName: 'Cookie Box', quantity: 2, pricePerUnitCents: 1250, subtotalCents: 2500 },
+    { productId: 'PROD#2', productName: 'Magazine', quantity: 1, pricePerUnitCents: 400, subtotalCents: 400 },
   ],
 };
 

@@ -59,7 +59,7 @@ describe('lookup_order_for_delete_fn response', () => {
         const order = {
             orderId: 'ORDER#campaign-1#uuid-1',
             campaignId: 'CAMPAIGN#campaign-1',
-            totalAmount: 45.0,
+            totalAmountCents: 4500,
         };
         const ctx = { stash: {}, result: order };
 
@@ -73,7 +73,7 @@ describe('lookup_order_for_delete_fn response', () => {
         const order = {
             orderId: 'ORDER#campaign-1#uuid-1',
             campaignId: 'CAMPAIGN#campaign-1',
-            totalAmount: 45.0,
+            totalAmountCents: 4500,
         };
         const ctx = {
             stash: {},
