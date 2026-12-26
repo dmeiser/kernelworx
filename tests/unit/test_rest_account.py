@@ -1,0 +1,241 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+from unittest.mock import patch
+
+import boto3
+from botocore.exceptions import ClientError
+
+from src.handlers.rest_account import lambda_handler, router
+
+
+def _apigw_event(
+    method: str,
+    path: str,
+    *,
+    sub: str = "user-123-456",
+    email: str = "scout@example.com",
+    groups: list[str] | None = None,
+    mfa: bool = False,
+    body: Any = None,
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    merged_headers: dict[str, str] = {"X-Requested-With": "fetch", "Content-Type": "application/json"}
+    if headers:
+        merged_headers.update(headers)
+    claims: dict[str, Any] = {"sub": sub, "token_use": "id", "email": email, "mfa": mfa}
+    if groups is not None:
+        claims["cognito:groups"] = groups
+    return {
+        "httpMethod": method,
+        "path": path,
+        "headers": merged_headers,
+        "body": json.dumps(body) if body is not None else None,
+        "requestContext": {"requestId": "req-1", "authorizer": {"claims": claims}},
+    }
+
+
+def _accounts_table() -> Any:
+    return boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-accounts-ue1-dev")
+
+
+def _profiles_table() -> Any:
+    return boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-profiles-v2-ue1-dev")
+
+
+def _shares_table() -> Any:
+    return boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-shares-ue1-dev")
+
+
+def test_routes_registered_on_router() -> None:
+    keys = {(spec.method, spec.pattern) for spec in router.list_routes()}
+    assert keys == {
+        ("GET", "/api/v1/account/me"),
+        ("GET", "/api/ui/account/me"),
+        ("GET", "/api/ui/account/shell"),
+        ("PATCH", "/api/v1/account/profile"),
+        ("PATCH", "/api/v1/account/preferences"),
+    }
+
+
+def test_get_me_creates_account_and_returns_existing(dynamodb_table: Any) -> None:
+    resp = lambda_handler(_apigw_event("GET", "/api/v1/account/me", email="new@example.com"), None)
+    assert resp["statusCode"] == 200
+    assert resp["headers"]["Cache-Control"] == "no-store"
+    data = json.loads(resp["body"])
+    assert data["accountId"] == "ACCOUNT#user-123-456"
+    assert data["email"] == "new@example.com"
+    assert data["emailSearchKey"] == "EMAIL"
+    assert data["preferences"] == {}
+
+    ui_resp = lambda_handler(_apigw_event("GET", "/api/ui/account/me", email="other@example.com"), None)
+    assert ui_resp["statusCode"] == 200
+    assert json.loads(ui_resp["body"])["email"] == "new@example.com"
+
+
+def test_get_me_handles_concurrent_creation_and_errors(dynamodb_table: Any) -> None:
+    existing = {
+        "accountId": "ACCOUNT#user-123-456",
+        "email": "race@example.com",
+        "preferences": {},
+    }
+    with (
+        patch("src.handlers.rest_account._get_account_consistent", side_effect=[None, existing]),
+        patch(
+            "src.handlers.rest_account.tables.accounts.put_item",
+            side_effect=ClientError(
+                {"Error": {"Code": "ConditionalCheckFailedException", "Message": "exists"}},
+                "PutItem",
+            ),
+        ),
+    ):
+        resp = lambda_handler(_apigw_event("GET", "/api/v1/account/me"), None)
+    assert resp["statusCode"] == 200
+    assert json.loads(resp["body"])["email"] == "race@example.com"
+
+    with (
+        patch("src.handlers.rest_account._get_account_consistent", return_value=None),
+        patch(
+            "src.handlers.rest_account.tables.accounts.put_item",
+            side_effect=ClientError(
+                {"Error": {"Code": "ConditionalCheckFailedException", "Message": "exists"}},
+                "PutItem",
+            ),
+        ),
+    ):
+        fallback = lambda_handler(_apigw_event("GET", "/api/v1/account/me"), None)
+    assert fallback["statusCode"] == 200
+
+    with patch(
+        "src.handlers.rest_account.tables.accounts.put_item",
+        side_effect=ClientError({"Error": {"Code": "InternalServerError", "Message": "boom"}}, "PutItem"),
+    ):
+        err = lambda_handler(_apigw_event("GET", "/api/v1/account/me", sub="err-user"), None)
+    assert err["statusCode"] == 500
+
+
+def test_get_shell_returns_counts_and_display_name(dynamodb_table: Any) -> None:
+    _accounts_table().put_item(
+        Item={
+            "accountId": "ACCOUNT#user-123-456",
+            "email": "scout@example.com",
+            "givenName": "Ada",
+            "familyName": "Lovelace",
+            "preferences": {},
+        }
+    )
+    _profiles_table().put_item(
+        Item={"ownerAccountId": "ACCOUNT#user-123-456", "profileId": "PROFILE#1", "sellerName": "S1"}
+    )
+    _shares_table().put_item(
+        Item={"profileId": "PROFILE#2", "targetAccountId": "ACCOUNT#user-123-456", "ownerAccountId": "ACCOUNT#other"}
+    )
+    resp = lambda_handler(
+        _apigw_event("GET", "/api/ui/account/shell", groups=["ADMIN"], mfa=True),
+        None,
+    )
+    assert resp["statusCode"] == 200
+    assert resp["headers"]["Cache-Control"] == "private, max-age=60, stale-while-revalidate=120"
+    body = json.loads(resp["body"])
+    assert body == {
+        "accountId": "ACCOUNT#user-123-456",
+        "email": "scout@example.com",
+        "displayName": "Ada Lovelace",
+        "isAdmin": True,
+        "hasMfa": True,
+        "ownedProfileCount": 1,
+        "sharedProfileCount": 1,
+    }
+
+
+def test_update_profile_success_and_validation(dynamodb_table: Any) -> None:
+    missing = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"givenName": "Ada"}), None)
+    assert missing["statusCode"] == 404
+
+    _accounts_table().put_item(Item={"accountId": "ACCOUNT#user-123-456", "email": "a@example.com", "preferences": {}})
+    bad_body = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body=["bad"]), None)
+    assert bad_body["statusCode"] == 400
+
+    empty_body = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"unitNumber": ""}), None)
+    assert empty_body["statusCode"] == 400
+
+    bool_unit = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"unitNumber": True}), None)
+    assert bool_unit["statusCode"] == 400
+
+    non_str = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"city": 123}), None)
+    assert non_str["statusCode"] == 400
+
+    ok = lambda_handler(
+        _apigw_event(
+            "PATCH",
+            "/api/v1/account/profile",
+            body={
+                "givenName": "  Ada ",
+                "familyName": " Lovelace ",
+                "city": " Austin ",
+                "state": " TX ",
+                "unitType": " Pack ",
+                "unitNumber": "42",
+            },
+        ),
+        None,
+    )
+    assert ok["statusCode"] == 200
+    attrs = json.loads(ok["body"])
+    assert attrs["givenName"] == "Ada"
+    assert attrs["familyName"] == "Lovelace"
+    assert attrs["city"] == "Austin"
+    assert attrs["state"] == "TX"
+    assert attrs["unitType"] == "Pack"
+    assert attrs["unitNumber"] == 42
+
+    with patch(
+        "src.handlers.rest_account.tables.accounts.update_item",
+        side_effect=ClientError({"Error": {"Code": "InternalServerError", "Message": "boom"}}, "UpdateItem"),
+    ):
+        err = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"city": "LA"}), None)
+    assert err["statusCode"] == 500
+
+
+def test_update_preferences_preserves_payment_methods_and_locks(dynamodb_table: Any) -> None:
+    missing = lambda_handler(_apigw_event("PATCH", "/api/v1/account/preferences", body={"theme": "dark"}), None)
+    assert missing["statusCode"] == 404
+
+    _accounts_table().put_item(
+        Item={
+            "accountId": "ACCOUNT#user-123-456",
+            "email": "a@example.com",
+            "preferences": {"paymentMethods": [{"name": "Venmo", "qrCodeUrl": "payment-qr-codes/user-123-456/a.png"}]},
+        }
+    )
+    resp = lambda_handler(_apigw_event("PATCH", "/api/v1/account/preferences", body={"theme": "dark"}), None)
+    assert resp["statusCode"] == 200
+    prefs = json.loads(resp["body"])["preferences"]
+    assert prefs["theme"] == "dark"
+    assert prefs["paymentMethods"][0]["name"] == "Venmo"
+
+    _accounts_table().put_item(Item={"accountId": "ACCOUNT#no-prefs", "email": "b@example.com"})
+    no_prefs_resp = lambda_handler(
+        _apigw_event("PATCH", "/api/v1/account/preferences", sub="no-prefs", body={"theme": "light"}),
+        None,
+    )
+    assert no_prefs_resp["statusCode"] == 200
+    assert json.loads(no_prefs_resp["body"])["preferences"] == {"theme": "light"}
+
+    with patch(
+        "src.handlers.rest_account.tables.accounts.update_item",
+        side_effect=ClientError(
+            {"Error": {"Code": "ConditionalCheckFailedException", "Message": "conflict"}},
+            "UpdateItem",
+        ),
+    ):
+        conflict = lambda_handler(_apigw_event("PATCH", "/api/v1/account/preferences", body={"theme": "x"}), None)
+    assert conflict["statusCode"] == 409
+
+    with patch(
+        "src.handlers.rest_account.tables.accounts.update_item",
+        side_effect=ClientError({"Error": {"Code": "InternalServerError", "Message": "boom"}}, "UpdateItem"),
+    ):
+        err = lambda_handler(_apigw_event("PATCH", "/api/v1/account/preferences", body={"theme": "x"}), None)
+    assert err["statusCode"] == 500

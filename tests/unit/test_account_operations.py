@@ -1556,3 +1556,116 @@ class TestDeleteAllUserData:
             )
             with pytest.raises(ClientError):
                 delete_all_user_data("test-user")
+
+
+class TestRestDeleteMyAccountAndUnitGuards:
+    def _rest_event(self, path: str, sub: str) -> Dict[str, Any]:
+        return {
+            "httpMethod": "DELETE",
+            "path": path,
+            "headers": {"X-Requested-With": "fetch"},
+            "requestContext": {
+                "requestId": "req-del-1",
+                "authorizer": {"claims": {"sub": sub, "token_use": "id", "mfa": False}},
+            },
+        }
+
+    def test_rest_delete_blocks_sole_unit_admin_before_any_write(
+        self,
+        dynamodb_table: Any,
+        sample_account_id: str,
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        import json
+
+        from src.handlers.account_operations import delete_my_account
+
+        monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        accounts_table = dynamodb.Table("kernelworx-accounts-ue1-dev")
+        units_table = dynamodb.Table("kernelworx-units-ue1-dev")
+        account_id_key = f"ACCOUNT#{sample_account_id}"
+
+        accounts_table.put_item(Item={"accountId": account_id_key, "email": "admin@example.com"})
+        units_table.put_item(Item={"pk": "UNIT#u1", "sk": "METADATA", "adminCount": 1, "version": 1})
+        units_table.put_item(
+            Item={"pk": "UNIT#u1", "sk": f"GRANT#{account_id_key}", "accountId": account_id_key, "unitId": "UNIT#u1"}
+        )
+
+        orig_boto_client = boto3.client
+        with patch("boto3.client") as mock_boto_client:
+            mock_cognito = MagicMock()
+            mock_boto_client.side_effect = lambda svc, **kwargs: (
+                mock_cognito if svc == "cognito-idp" else orig_boto_client(svc, **kwargs)
+            )
+            mock_cognito.list_users.return_value = {"Users": [{"Username": "admin@example.com"}]}
+
+            resp = delete_my_account(self._rest_event("/api/v1/account/delete", sample_account_id), lambda_context)
+
+        assert resp["statusCode"] == 409
+        body = json.loads(resp["body"])
+        assert body["error"]["code"] == ErrorCode.CONFLICT
+        assert body["error"]["details"]["subcode"] == "SOLE_UNIT_ADMIN"
+        assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is not None
+        mock_cognito.admin_delete_user.assert_not_called()
+
+    def test_rest_delete_revokes_multi_admin_unit_grant_and_skips_orphans(
+        self,
+        dynamodb_table: Any,
+        sample_account_id: str,
+        lambda_context: Any,
+        monkeypatch: Any,
+        s3_bucket: Any,
+    ) -> None:
+        import json
+
+        from src.handlers.account_operations import delete_my_account
+
+        monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        accounts_table = dynamodb.Table("kernelworx-accounts-ue1-dev")
+        units_table = dynamodb.Table("kernelworx-units-ue1-dev")
+        account_id_key = f"ACCOUNT#{sample_account_id}"
+
+        accounts_table.put_item(Item={"accountId": account_id_key, "email": "admin@example.com"})
+        units_table.put_item(Item={"pk": "UNIT#u2", "sk": "METADATA", "adminCount": 2, "version": 3})
+        units_table.put_item(
+            Item={"pk": "UNIT#u2", "sk": f"GRANT#{account_id_key}", "accountId": account_id_key, "unitId": "UNIT#u2"}
+        )
+        units_table.put_item(
+            Item={
+                "pk": "UNIT#u2",
+                "sk": f"GRANT#DUP#{account_id_key}",
+                "accountId": account_id_key,
+                "unitId": "UNIT#u2",
+            }
+        )
+        units_table.put_item(
+            Item={
+                "pk": "UNIT#orphan",
+                "sk": f"GRANT#{account_id_key}",
+                "accountId": account_id_key,
+                "unitId": "UNIT#orphan",
+            }
+        )
+
+        orig_boto_client = boto3.client
+        with patch("boto3.client") as mock_boto_client:
+            mock_cognito = MagicMock()
+            mock_boto_client.side_effect = lambda svc, **kwargs: (
+                mock_cognito if svc == "cognito-idp" else orig_boto_client(svc, **kwargs)
+            )
+            mock_cognito.list_users.return_value = {"Users": [{"Username": "admin@example.com"}]}
+
+            resp = delete_my_account(self._rest_event("/api/ui/account/delete", sample_account_id), lambda_context)
+
+        assert resp["statusCode"] == 200
+        assert json.loads(resp["body"]) == {"deleted": True}
+        assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is None
+        assert units_table.get_item(Key={"pk": "UNIT#u2", "sk": f"GRANT#{account_id_key}"}).get("Item") is None
+        metadata = units_table.get_item(Key={"pk": "UNIT#u2", "sk": "METADATA"}).get("Item")
+        assert metadata is not None
+        assert int(metadata["adminCount"]) == 1
+        assert int(metadata["version"]) == 4
+        mock_cognito.admin_delete_user.assert_called_once()

@@ -7,6 +7,7 @@ Handles user account management including deleting user accounts.
 import os
 from typing import TYPE_CHECKING, Any, Dict
 
+from boto3.dynamodb.conditions import Key
 from botocore.exceptions import BotoCoreError, ClientError
 
 # Sibling handler modules use a same-package relative import, which resolves both
@@ -33,15 +34,31 @@ except ModuleNotFoundError:  # pragma: no cover
 # the absolute import resolves in the Lambda zip (package `utils`) and the
 # relative fallback resolves in unit tests (package `src.handlers`).
 if TYPE_CHECKING:  # pragma: no cover
+    from ..storage.uow import MAX_TRANSACT_ITEMS, TransactUnitOfWork
+    from ..utils.dynamodb import tables
     from ..utils.handlers import lambda_handler as with_error_handling
+    from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
+    from ..utils.ids import ensure_account_id, ensure_unit_id
+    from ..utils.pagination import query_all_items
 else:  # pragma: no cover
     try:
+        from storage.uow import MAX_TRANSACT_ITEMS, TransactUnitOfWork
+        from utils.dynamodb import tables
         from utils.handlers import lambda_handler as with_error_handling
+        from utils.http_router import HttpRequest, HttpResponse, Router, json_response
+        from utils.ids import ensure_account_id, ensure_unit_id
+        from utils.pagination import query_all_items
     except ModuleNotFoundError:
+        from ..storage.uow import MAX_TRANSACT_ITEMS, TransactUnitOfWork
+        from ..utils.dynamodb import tables
         from ..utils.handlers import lambda_handler as with_error_handling
+        from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
+        from ..utils.ids import ensure_account_id, ensure_unit_id
+        from ..utils.pagination import query_all_items
 
 
 logger = get_logger(__name__)
+router = Router()
 
 
 def _lookup_cognito_user_with_retry(cognito: Any, user_pool_id: str, account_id: str) -> str | None:
@@ -106,33 +123,59 @@ def _lookup_cognito_user_for_deletion(cognito: Any, user_pool_id: str, account_i
     return username
 
 
-@with_error_handling(error_message="Failed to delete account")
-def delete_my_account(event: Dict[str, Any], context: Any) -> bool:
-    """
-    Delete the authenticated user's account and all associated data.
+def _collect_unit_revocations(db_account_id: str) -> list[tuple[str, str]]:
+    grants = query_all_items(
+        tables.units,
+        {
+            "IndexName": "accountId-unitId-index",
+            "KeyConditionExpression": Key("accountId").eq(db_account_id),
+        },
+    )
+    seen_units: set[str] = set()
+    revocations: list[tuple[str, str]] = []
+    for grant in grants:
+        unit_id = grant.get("unitId")
+        if not unit_id or unit_id in seen_units:
+            continue
+        seen_units.add(str(unit_id))
+        unit_pk = ensure_unit_id(str(unit_id)) or ""
+        metadata = tables.units.get_item(Key={"pk": unit_pk, "sk": "METADATA"}, ConsistentRead=True).get("Item")
+        if metadata is None:
+            continue
+        raw_count = metadata.get("adminCount", 1)
+        if int(str(raw_count)) <= 1:
+            raise AppError(
+                ErrorCode.CONFLICT,
+                "Cannot delete account while sole Unit Admin of a Unit",
+                details={"subcode": "SOLE_UNIT_ADMIN", "unitId": str(unit_id)},
+            )
+        revocations.append((unit_pk, f"GRANT#{db_account_id}"))
+    return revocations
 
-    This is a self-service account deletion that:
-    1. Verifies Cognito credentials and connectivity before deleting DynamoDB data
-    2. Deletes all user data from DynamoDB (profiles, campaigns, orders, shares, invites; catalogs are preserved)
-    3. Deletes the user from Cognito User Pool with retry on transient errors
 
-    Args:
-        event: AppSync event with identity
-        context: Lambda context
+def _preflight_and_revoke_unit_grants(account_id: str) -> None:
+    db_account_id = ensure_account_id(account_id) or ""
+    revocations = _collect_unit_revocations(db_account_id)
+    if not revocations:
+        return
+    table_name = tables.units.table_name
+    batch_size = MAX_TRANSACT_ITEMS // 2
+    for start in range(0, len(revocations), batch_size):
+        uow = TransactUnitOfWork()
+        for unit_pk, grant_sk in revocations[start : start + batch_size]:
+            uow.delete(table_name, {"pk": unit_pk, "sk": grant_sk}, condition_expression="attribute_exists(pk)")
+            uow.update(
+                table_name,
+                {"pk": unit_pk, "sk": "METADATA"},
+                "SET adminCount = adminCount - :one, #ver = if_not_exists(#ver, :zero) + :one",
+                condition_expression="adminCount > :one",
+                expression_attribute_names={"#ver": "version"},
+                expression_attribute_values={":one": 1, ":zero": 0},
+            )
+        uow.commit(conflict_subcode="SOLE_UNIT_ADMIN")
 
-    Returns:
-        True if account was deleted successfully
 
-    Raises:
-        AppError: If deletion error occurs. When the data sweep succeeded but
-            the Cognito delete failed, the error names the partial state so
-            the caller knows the account needs a retry to complete.
-    """
-    logger.info("delete_my_account handler invoked")
-
-    account_id = get_caller_id(event)
-    if not account_id:
-        raise AppError(ErrorCode.UNAUTHORIZED, "Caller identity is required")
+def _delete_account_for_caller(account_id: str) -> bool:
     logger.info(f"Deleting account for: {account_id}")
 
     user_pool_id = os.environ.get("USER_POOL_ID")
@@ -146,6 +189,8 @@ def delete_my_account(event: Dict[str, Any], context: Any) -> bool:
     # decorator only covers the generic unexpected-exception path, not typed
     # ClientError mapping.
     username = _lookup_cognito_user_for_deletion(cognito, user_pool_id, account_id, logger)
+
+    _preflight_and_revoke_unit_grants(account_id)
 
     # The data sweep runs before the Cognito delete and is safe to re-run, so a
     # retry after any failure below converges; a sweep failure leaves the
@@ -174,3 +219,26 @@ def delete_my_account(event: Dict[str, Any], context: Any) -> bool:
 
     logger.info("Account deletion completed successfully")
     return True
+
+
+@with_error_handling(error_message="Failed to delete account")
+def _appsync_delete_my_account(event: Dict[str, Any], context: Any) -> bool:
+    logger.info("delete_my_account handler invoked")
+    account_id = get_caller_id(event)
+    if not account_id:
+        raise AppError(ErrorCode.UNAUTHORIZED, "Caller identity is required")
+    return _delete_account_for_caller(account_id)
+
+
+@router.route("DELETE", "/api/v1/account/delete", auth="cognito", require_mfa=False, cache_control="no-store")
+@router.route("DELETE", "/api/ui/account/delete", auth="cognito", require_mfa=False, cache_control="no-store")
+def _rest_delete_account(req: HttpRequest) -> HttpResponse:
+    assert req.caller_sub is not None
+    _delete_account_for_caller(req.caller_sub)
+    return json_response({"deleted": True})
+
+
+def delete_my_account(event: Dict[str, Any], context: Any) -> Any:
+    if isinstance(event, dict) and "httpMethod" in event:
+        return router.dispatch(event, context)
+    return _appsync_delete_my_account(event, context)
