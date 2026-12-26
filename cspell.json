@@ -45,6 +45,7 @@
     "docs/branding/system/**",
     "docs/branding/**/*.html",
     "docs/branding/assets/**",
+    "tests/visual/baselines/**",
     "claude-fable-review.md",
     "kimi-not-handling.md"
   ],

@@ -30,6 +30,7 @@ Amplify
 anomalymonitor
 Anderson
 anytown
+apigateway
 apperror
 AppSync
 appworx
@@ -323,8 +324,10 @@ paymentMethod
 paymentMethods
 picklist
 pipefail
+pixelmatch
 pkeys
 playwright
+pngjs
 popstate
 ppid
 posonlyargs
@@ -443,6 +446,8 @@ td
 templatefile
 Terraform
 testcode
+testid
+testids
 testpaths
 testuser
 testville
