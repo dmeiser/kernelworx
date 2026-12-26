@@ -243,7 +243,11 @@ export async function extractDomOracle(page) {
               const target = document.getElementById(id);
               if (!target) return '';
               if (isCombobox && (target === el || el.contains(target))) return '';
-              return extractVisibleText(target, { skipAriaHidden: true, includeHiddenRoot: true });
+              return extractVisibleText(target, {
+                skipAriaHidden: true,
+                includeHiddenRoot: true,
+                skipEmbeddedControls: true,
+              });
             })
             .filter((s) => s.trim());
           if (parts.length > 0) return parts.join(' ');
@@ -347,7 +351,13 @@ export async function extractDomOracle(page) {
             styles[prop] = geometryComputed[prop];
           }
           for (const prop of paddingStyleProps) {
-            styles[prop] = geometryComputed[prop];
+            if (inputBox && (prop === 'paddingLeft' || prop === 'paddingRight')) {
+              const gp = Number.parseFloat(geometryComputed[prop]) || 0;
+              const cp = Number.parseFloat(controlComputed[prop]) || 0;
+              styles[prop] = `${round2(gp + cp)}px`;
+            } else {
+              styles[prop] = geometryComputed[prop];
+            }
           }
         }
 

@@ -501,9 +501,14 @@ describe('tests/visual/diff_manifest.json', () => {
     expect(stateBox).toBeDefined();
     expect(stateBox.rect.width).toBeGreaterThan(39);
     expect(stateBox.styles.paddingTop).toBe('9px');
+    expect(stateBox.styles.paddingLeft).toBe('14px');
+    expect(stateBox.styles.paddingRight).toBe('43px');
 
     const editProfile = readDomBaseline('dialog-edit-profile');
-    expect(editProfile.elements['combobox|Unit Type: Pack#0']).toBeDefined();
+    const unitTypeBox = editProfile.elements['combobox|Unit Type: Pack#0'];
+    expect(unitTypeBox).toBeDefined();
+    expect(unitTypeBox.styles.paddingLeft).toBe('12px');
+    expect(unitTypeBox.styles.paddingRight).toBe('32px');
 
     const settingsElements = Object.values(readDomBaseline('scouts-settings').elements) as Array<{
       role: string;
@@ -516,6 +521,8 @@ describe('tests/visual/diff_manifest.json', () => {
 
     const login = readDomBaseline('login');
     expect(login.elements['textbox|Email#0']).toBeDefined();
+    expect(login.elements['textbox|Email#0'].styles.paddingLeft).toBe('12px');
+    expect(login.elements['textbox|Email#0'].styles.paddingRight).toBe('12px');
     expect(login.elements['textbox|Password#0']).toBeDefined();
 
     for (const route of ROUTE_CATALOG.filter((r) => r.auth !== 'none' && !r.dialog)) {
