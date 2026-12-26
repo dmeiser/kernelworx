@@ -662,6 +662,11 @@ jobs:
           TEST_READONLY_EMAIL: ${{ secrets.TEST_READONLY_EMAIL }}
           TEST_READONLY_PASSWORD: ${{ secrets.TEST_READONLY_PASSWORD }}
           TEST_USER_POOL_ID: ${{ secrets.TEST_USER_POOL_ID }}
+          # The dev pool carries many app clients named KernelWorx-Web, so the
+          # live suite's name-based client fallback can match an unmanaged
+          # client without ALLOW_USER_PASSWORD_AUTH (deploy run 51890889062).
+          # Pin the tofu-managed client the deploy job exported instead.
+          TEST_USER_POOL_CLIENT_ID: ${{ needs.deploy.outputs.client_id }}
           TEST_REGION: ${{ secrets.AWS_REGION }}
           TEST_APPSYNC_ENDPOINT: ${{ inputs.e2e-base-url }}/graphql
           TEST_APPSYNC_API_KEY: ${{ needs.deploy.outputs.appsync_api_key }}

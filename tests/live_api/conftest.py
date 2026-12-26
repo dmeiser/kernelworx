@@ -107,11 +107,18 @@ def live_clients() -> dict[str, LiveGraphQLClient]:
 
     region = os.environ["TEST_REGION"]
     user_pool_id = os.environ["TEST_USER_POOL_ID"]
+    # An explicit client id keeps sign-in on the tofu-managed KernelWorx-Web
+    # client; without it, resolve_web_client_id falls back to a name lookup,
+    # which can match an unmanaged client lacking ALLOW_USER_PASSWORD_AUTH
+    # (deploy run 51890889062). Optional by design: single-client pools and
+    # local runs still resolve by name.
+    client_id = os.getenv("TEST_USER_POOL_CLIENT_ID") or None
     owner = sign_in_cognito(
         os.environ["TEST_OWNER_EMAIL"],
         os.environ["TEST_OWNER_PASSWORD"],
         region=region,
         user_pool_id=user_pool_id,
+        client_id=client_id,
         totp_secret=os.getenv("TEST_OWNER_TOTP_SECRET"),
     )
     contributor = sign_in_cognito(
@@ -119,12 +126,14 @@ def live_clients() -> dict[str, LiveGraphQLClient]:
         os.environ["TEST_CONTRIBUTOR_PASSWORD"],
         region=region,
         user_pool_id=user_pool_id,
+        client_id=client_id,
     )
     readonly = sign_in_cognito(
         os.environ["TEST_READONLY_EMAIL"],
         os.environ["TEST_READONLY_PASSWORD"],
         region=region,
         user_pool_id=user_pool_id,
+        client_id=client_id,
     )
     return {
         "owner": _authenticated_client(endpoint, "owner", owner),
