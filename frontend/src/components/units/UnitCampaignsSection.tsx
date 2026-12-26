@@ -14,6 +14,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMutation } from '@apollo/client/react';
 import {
   Alert,
@@ -54,6 +55,10 @@ const countActiveMemberships = (campaign: UnitCampaign): number =>
 /** Roster-size label for a campaign row. */
 const getSellerCountLabel = (count: number): string => `${count} ${count === 1 ? 'seller' : 'sellers'}`;
 
+/** The route path to a campaign's inventory & fulfillment detail page. */
+const getCampaignDetailPath = (unitId: string, unitCampaignId: string): string =>
+  `/units/${unitId}/campaigns/${encodeURIComponent(unitCampaignId)}`;
+
 /** Copies text to the clipboard without awaiting the (fire-and-forget) write. */
 const copyToClipboard = (text: string): void => {
   void navigator.clipboard.writeText(text);
@@ -80,6 +85,7 @@ interface CampaignRowProps {
   onEdit: (campaign: UnitCampaign) => void;
   onToggleActive: (campaign: UnitCampaign) => void;
   onRemoveMembership: (campaign: UnitCampaign, membership: UnitCampaignMembership) => void;
+  onOpenCampaign: (campaign: UnitCampaign) => void;
 }
 
 /** One campaign card: identity, join code, roster, and the row actions. */
@@ -90,6 +96,7 @@ const CampaignRow: React.FC<CampaignRowProps> = ({
   onEdit,
   onToggleActive,
   onRemoveMembership,
+  onOpenCampaign,
 }) => (
   <Stack spacing={1} sx={{ py: 1 }}>
     <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
@@ -110,6 +117,9 @@ const CampaignRow: React.FC<CampaignRowProps> = ({
       </Button>
       <Button size="small" onClick={() => onToggleActive(campaign)} disabled={busy}>
         {campaign.isActive ? 'Deactivate' : 'Activate'}
+      </Button>
+      <Button size="small" onClick={() => onOpenCampaign(campaign)}>
+        Open Campaign
       </Button>
     </Stack>
     <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
@@ -328,6 +338,7 @@ export interface UnitCampaignsSectionProps {
 }
 
 export const UnitCampaignsSection: React.FC<UnitCampaignsSectionProps> = ({ unit, onUnitChanged }) => {
+  const navigate = useNavigate();
   const [createOpen, setCreateOpen] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<UnitCampaign | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
@@ -453,6 +464,7 @@ export const UnitCampaignsSection: React.FC<UnitCampaignsSectionProps> = ({ unit
           onEdit={setEditingCampaign}
           onToggleActive={(c) => { void handleToggleActive(c); }}
           onRemoveMembership={(c, m) => { void handleRemoveMembership(c, m); }}
+          onOpenCampaign={(c) => { void navigate(getCampaignDetailPath(unit.unitId, c.unitCampaignId)); }}
         />
       ))}
 

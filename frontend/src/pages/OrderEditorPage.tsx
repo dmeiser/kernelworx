@@ -28,6 +28,8 @@ import {
   DialogTitle,
   DialogContent,
   DialogActions,
+  FormControlLabel,
+  Switch,
 } from '@mui/material';
 import {
   Add as AddIcon,
@@ -50,6 +52,7 @@ import { NavBreadcrumbs } from '../components/NavBreadcrumbs';
 import { ensureProfileId, ensureCampaignId, ensureOrderId, toUrlId } from '../lib/ids';
 import { formatPhoneNumber } from '../lib/api-utils';
 import { formatCents } from '../lib/money';
+import { createIdempotencyKey } from '../lib/idempotency';
 import { useOrderForm, type OrderFormState, type LineItemInput } from '../hooks/useOrderForm';
 import type { GqlProduct, GqlCatalog, GqlAddress, GqlLineItem } from '../types';
 
@@ -201,8 +204,28 @@ function buildCreateOrderInput(
     customerAddress: buildAddressInput(formState),
     orderDate: new Date().toISOString(),
     paymentMethod: formState.paymentMethod,
-    lineItems: validLineItems,
+    // New orders consume scout custody stock unless the editor toggle opts
+    // out; the mode is create-only (updateOrder has no such field).
+    fulfillmentMode: formState.consumeScoutCustody ? 'CONSUME_SCOUT_CUSTODY' : 'NONE',
+    // One key per create: a replayed request replays the original write.
+    idempotencyKey: createIdempotencyKey(),
+    // GraphQL LineItemInput carries only productId/quantity — never leak the
+    // form's lineItemId/fulfilledQuantity bookkeeping into it.
+    lineItems: validLineItems.map((item) => ({ productId: item.productId, quantity: item.quantity })),
     notes: formState.notes.trim() || null,
+  };
+}
+
+/**
+ * Map a form line to UpdateOrderInput's LineItemInput: keep `lineItemId` on
+ * existing rows so fulfillments keep addressing them, omit it on newly added
+ * rows so the backend generates one. Never pass `fulfilledQuantity`.
+ */
+function toUpdateLineItem(item: LineItemInput): { lineItemId?: string; productId: string; quantity: number } {
+  return {
+    ...(item.lineItemId ? { lineItemId: item.lineItemId } : {}),
+    productId: item.productId,
+    quantity: item.quantity,
   };
 }
 
@@ -218,7 +241,7 @@ function buildUpdateOrderInput(formState: OrderFormState, dbOrderId: string | nu
     customerPhone: formState.customerPhone.trim() || null,
     customerAddress: buildAddressInput(formState),
     paymentMethod: formState.paymentMethod,
-    lineItems: validLineItems,
+    lineItems: validLineItems.map(toUpdateLineItem),
     notes: formState.notes.trim() || null,
   };
 }
@@ -319,6 +342,42 @@ const CustomerInfoForm: React.FC<CustomerInfoFormProps> = ({ formState, loading 
   );
 };
 
+// ============================================================================
+// Line item fulfillment guards
+// ============================================================================
+
+/** How much of a line's quantity has already been fulfilled from stock. */
+function getFulfilledQuantity(item: LineItemInput): number {
+  return item.fulfilledQuantity ?? 0;
+}
+
+/**
+ * A line with fulfillment history is locked: swapping its product or removing
+ * it would orphan the fulfillment records that address it by lineItemId.
+ */
+function hasFulfilledQuantity(item: LineItemInput): boolean {
+  return getFulfilledQuantity(item) > 0;
+}
+
+function isProductSelectDisabled(item: LineItemInput, loading: boolean): boolean {
+  return loading || hasFulfilledQuantity(item);
+}
+
+function isRemoveDisabled(item: LineItemInput, loading: boolean, canRemove: boolean): boolean {
+  return loading || !canRemove || hasFulfilledQuantity(item);
+}
+
+interface FulfilledQuantityCaptionProps {
+  quantity: number;
+}
+
+/** Subtle marker on a line that already has stock fulfilled against it. */
+const FulfilledQuantityCaption: React.FC<FulfilledQuantityCaptionProps> = ({ quantity }) => (
+  <Typography variant="caption" display="block" sx={{ color: 'text.secondary' }}>
+    {`${quantity} fulfilled`}
+  </Typography>
+);
+
 interface LineItemRowProps {
   item: LineItemInput;
   index: number;
@@ -342,6 +401,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
 }) => {
   const product = products.find((p) => p.productId === item.productId);
   const subtotalCents = product ? product.priceCents * item.quantity : 0;
+  const fulfilledQuantity = getFulfilledQuantity(item);
 
   return (
     <TableRow key={index}>
@@ -350,7 +410,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           fullWidth
           value={item.productId}
           onChange={(e) => onProductChange(e.target.value)}
-          disabled={loading}
+          disabled={isProductSelectDisabled(item, loading)}
           size="small"
         >
           {products.map((p) => (
@@ -359,6 +419,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
             </MenuItem>
           ))}
         </Select>
+        {hasFulfilledQuantity(item) && <FulfilledQuantityCaption quantity={fulfilledQuantity} />}
       </TableCell>
       <TableCell align="right">
         <TextField
@@ -368,7 +429,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           disabled={loading}
           size="small"
           sx={{ width: 80 }}
-          inputProps={{ min: 1, max: 99999, step: 1 }}
+          inputProps={{ min: Math.max(1, fulfilledQuantity), max: 99999, step: 1 }}
         />
       </TableCell>
       <TableCell align="right">{product ? formatCents(product.priceCents) : '—'}</TableCell>
@@ -377,7 +438,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
         <IconButton
           size="small"
           onClick={onRemove}
-          disabled={loading || !canRemove}
+          disabled={isRemoveDisabled(item, loading, canRemove)}
           color="error"
           aria-label="Remove product"
         >
@@ -552,6 +613,23 @@ const QRButtonWithModal: React.FC<QRButtonWithModalProps> = ({ selectedMethod, c
   );
 };
 
+interface ScoutCustodyToggleProps {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled: boolean;
+}
+
+/**
+ * Create-mode opt-out of scout-custody stock consumption. Edit mode never
+ * renders it — updateOrder has no fulfillmentMode field.
+ */
+const ScoutCustodyToggle: React.FC<ScoutCustodyToggleProps> = ({ checked, onChange, disabled }) => (
+  <FormControlLabel
+    control={<Switch checked={checked} onChange={(_, next) => onChange(next)} disabled={disabled} />}
+    label="Consume With Scout custody stock"
+  />
+);
+
 interface PaymentNotesFormProps {
   paymentMethod: string;
   setPaymentMethod: (value: string) => void;
@@ -561,6 +639,9 @@ interface PaymentNotesFormProps {
   paymentMethods: PaymentMethodOption[];
   paymentMethodsLoading: boolean;
   canViewQR: boolean;
+  isEditing: boolean;
+  consumeScoutCustody: boolean;
+  setConsumeScoutCustody: (value: boolean) => void;
 }
 
 const PaymentNotesForm: React.FC<PaymentNotesFormProps> = ({
@@ -572,6 +653,9 @@ const PaymentNotesForm: React.FC<PaymentNotesFormProps> = ({
   paymentMethods,
   paymentMethodsLoading,
   canViewQR,
+  isEditing,
+  consumeScoutCustody,
+  setConsumeScoutCustody,
 }) => {
   const selectedMethod = paymentMethods.find((m) => m.name === paymentMethod) ?? null;
   // Only disable based on mutation loading, NOT query loading
@@ -602,6 +686,13 @@ const PaymentNotesForm: React.FC<PaymentNotesFormProps> = ({
           rows={3}
           disabled={loading}
         />
+        {!isEditing && (
+          <ScoutCustodyToggle
+            checked={consumeScoutCustody}
+            onChange={setConsumeScoutCustody}
+            disabled={loading}
+          />
+        )}
       </Stack>
     </Paper>
   );
@@ -1041,6 +1132,9 @@ const OrderEditorContent: React.FC<OrderEditorContentProps> = ({
         paymentMethods={paymentMethods}
         paymentMethodsLoading={paymentMethodsLoading}
         canViewQR={isOwnerOrWrite}
+        isEditing={urlParams.isEditing}
+        consumeScoutCustody={formState.consumeScoutCustody}
+        setConsumeScoutCustody={formState.setConsumeScoutCustody}
       />
 
       <OrderActions

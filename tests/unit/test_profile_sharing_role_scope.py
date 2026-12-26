@@ -6,11 +6,13 @@ migrated to an AppSync JS pipeline in #334) run under the scoped
 per-domain role added in #352 (chunk 2 of the #326 IAM role split, reusing the
 wiring pattern #351 established). That role grants DynamoDB read actions
 (GetItem/Query/BatchGetItem) on exactly the tables the handlers touch
-(profiles, shares, invites, campaigns, orders, and -- since Show & Sell slice 2
--- units, which the cascade reads for its active Unit Campaign membership
-guard), item-level writes on profiles/shares (including TransactWriteItems
-for the ownership transfer), and BatchWriteItem deletes on the four cascade
-tables only (units is read-only for this role). It also grants S3
+(profiles, shares, invites, campaigns, orders, units -- since Show & Sell
+slice 2, for the cascade's active Unit Campaign membership guard -- and
+unit_campaign_ledger -- since slice 3C, for its Scout custody guard),
+item-level writes on profiles/shares (including TransactWriteItems for the
+ownership transfer), and BatchWriteItem deletes on the four cascade tables
+only (units and unit_campaign_ledger are read-only for this role). It also
+grants S3
 ListBucketVersions/DeleteObject/DeleteObjectVersion scoped to the
 ``reports/*`` prefix of the exports bucket for cascade report cleanup. See
 ``tofu/application/modules/iam/main.tf``.
@@ -39,11 +41,21 @@ INVITES_TABLE = "kernelworx-invites-ue1-dev"
 CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
 ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
 UNITS_TABLE = "kernelworx-units-ue1-dev"
+UNIT_CAMPAIGN_LEDGER_TABLE = "kernelworx-unit-campaign-ledger-ue1-dev"
 EXPORTS_BUCKET = "kernelworx-exports-ue1-dev"
 
 # Tables the #352 profile/sharing role grants read access to (units joined in
-# Show & Sell slice 2 for the cascade's membership guard).
-DOMAIN_TABLES = {PROFILES_TABLE, SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, UNITS_TABLE}
+# Show & Sell slice 2 for the cascade's membership guard, and the
+# unit-campaign ledger in slice 3C for its Scout custody guard).
+DOMAIN_TABLES = {
+    PROFILES_TABLE,
+    SHARES_TABLE,
+    INVITES_TABLE,
+    CAMPAIGNS_TABLE,
+    ORDERS_TABLE,
+    UNITS_TABLE,
+    UNIT_CAMPAIGN_LEDGER_TABLE,
+}
 
 # Tables the #352 role grants BatchWriteItem on (cascade batch_writer deletes).
 BATCH_WRITE_TABLES = {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE}
@@ -277,8 +289,10 @@ class TestDeleteProfileCascadeScope:
         # BatchWriter deletes hit exactly the four cascade tables.
         batch_write_tables = {table for op, table in api_calls.dynamodb_calls if op == "BatchWriteItem"}
         assert batch_write_tables == {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE}
-        # The slice-2 membership guard read the units table (read-only for this role).
+        # The slice-2 membership guard read the units table and the slice-3C
+        # custody guard read the ledger (both read-only for this role).
         assert ("Query", UNITS_TABLE) in api_calls.dynamodb_calls
+        assert ("Query", UNIT_CAMPAIGN_LEDGER_TABLE) in api_calls.dynamodb_calls
         # Report purge used the versioned-listing + delete path.
         assert ("ListObjectVersions", f"reports/{PROFILE_ID}/") in api_calls.s3_calls
         assert_within_profile_sharing_role_scope(api_calls)

@@ -90,7 +90,22 @@ describe('create_public_order request', () => {
         assert.strictEqual(item.sellerName, 'My Shop');
         assert.strictEqual(item.totalAmountCents, 1000);
         assert.strictEqual(item.receiptToken, 'auto-generated-id');
-        assert.deepStrictEqual(item.lineItems, [{ productId: 'p1', productName: 'P1', quantity: 1, pricePerUnitCents: 1000, subtotalCents: 1000 }]);
+        // Slice 3A: the written row carries well-formed fulfillment state -
+        // version 0 and an empty list - so the UnitOrder read (which declares
+        // both non-null) never sees an unstamped public order.
+        assert.strictEqual(item.fulfillmentVersion, 0);
+        assert.deepStrictEqual(item.fulfillments, []);
+        assert.deepStrictEqual(item.lineItems, [
+            {
+                lineItemId: 'auto-generated-id',
+                productId: 'p1',
+                productName: 'P1',
+                quantity: 1,
+                fulfilledQuantity: 0,
+                pricePerUnitCents: 1000,
+                subtotalCents: 1000,
+            },
+        ]);
 
     });
 

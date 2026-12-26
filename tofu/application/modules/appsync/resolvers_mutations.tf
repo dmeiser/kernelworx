@@ -264,105 +264,57 @@ resource "aws_appsync_resolver" "update_campaign_public_order_settings" {
   code = file("${local.js_resolvers_dir}/update_campaign_public_order_settings_pipeline_resolver.js")
 }
 
-# === ORDER MUTATIONS ===
+# === ORDER MUTATIONS (Show & Sell slice 3A) ===
 
-# updateOrder Pipeline
+# createOrder/updateOrder/deleteOrder are Cognito-only UNIT resolvers on the
+# order-operations Lambda datasource: the handler owns the order write, the
+# fulfillment bookkeeping (fulfillmentVersion/fulfillments), and the #746
+# denormalized campaign-total maintenance that the retired AppSync pipelines
+# used to do step by step (the sync_campaign_totals and payment-validation
+# pipeline steps are gone with them). lambda_unit_resolver.js forwards the
+# whole context (so the handler reads event["arguments"] / event["identity"])
+# and surfaces the decorator's structured __isError payloads (#329/#337).
+
 resource "aws_appsync_resolver" "update_order" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Mutation"
-  field  = "updateOrder"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.lookup_order.function_id,
-      aws_appsync_function.verify_profile_write_access.function_id,
-      # Step 2 of the two-phase owner check (#438): runs only for non-owners to
-      # query the GSI for the profile so the share check can run.
-      aws_appsync_function.verify_profile_write_access_step2.function_id,
-      aws_appsync_function.check_share_permissions.function_id,
-      aws_appsync_function.validate_payment_method_appsync.function_id,
-      aws_appsync_function.get_catalog_for_update_order.function_id,
-      aws_appsync_function.fetch_catalog_for_update.function_id,
-      aws_appsync_function.update_order.function_id,
-      # #746: keep the denormalized campaign totals in sync when the edit
-      # changed lineItems (a zero/omitted delta makes this a pass-through).
-      aws_appsync_function.sync_campaign_totals.function_id,
-    ]
-  }
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "updateOrder"
+  data_source = aws_appsync_datasource.order_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
     runtime_version = "1.0.0"
   }
 
-  code = file("${local.js_resolvers_dir}/update_order_pipeline_resolver_v2.js")
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }
 
-# deleteOrder Pipeline
 resource "aws_appsync_resolver" "delete_order" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Mutation"
-  field  = "deleteOrder"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.lookup_order_for_delete.function_id,
-      aws_appsync_function.verify_profile_write_access.function_id,
-      # Step 2 of the two-phase owner check (#438): runs only for non-owners to
-      # query the GSI for the profile so the share check can run.
-      aws_appsync_function.verify_profile_write_access_step2.function_id,
-      aws_appsync_function.check_share_permissions.function_id,
-      aws_appsync_function.delete_order.function_id,
-      # #746: decrement the denormalized campaign totals after the delete (a
-      # no-op delete stashes no delta and this passes through).
-      aws_appsync_function.sync_campaign_totals.function_id,
-      aws_appsync_function.verify_order_delete_propagation.function_id,
-    ]
-  }
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "deleteOrder"
+  data_source = aws_appsync_datasource.order_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
     runtime_version = "1.0.0"
   }
 
-  code = file("${local.js_resolvers_dir}/delete_order_pipeline_resolver_v2.js")
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }
 
-# createOrder Pipeline
 resource "aws_appsync_resolver" "create_order" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Mutation"
-  field  = "createOrder"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.verify_profile_write_access.function_id,
-      # Step 2 of the two-phase owner check (#438): runs only for non-owners to
-      # query the GSI for the profile so the share check can run.
-      aws_appsync_function.verify_profile_write_access_step2.function_id,
-      aws_appsync_function.check_share_permissions.function_id,
-      aws_appsync_function.validate_payment_method_appsync.function_id,
-      aws_appsync_function.get_campaign_for_order.function_id,
-      aws_appsync_function.get_catalog.function_id,
-      aws_appsync_function.create_order.function_id,
-      # #746: increment the denormalized campaign totals after the write.
-      aws_appsync_function.sync_campaign_totals.function_id,
-    ]
-  }
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "createOrder"
+  data_source = aws_appsync_datasource.order_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
     runtime_version = "1.0.0"
   }
 
-  code = file("${local.js_resolvers_dir}/create_order_pipeline_resolver.js")
-
-  lifecycle {
-    replace_triggered_by = [terraform_data.create_order_resolver_code]
-  }
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }
 
 # === CATALOG MUTATIONS ===
@@ -1057,6 +1009,114 @@ resource "aws_appsync_resolver" "remove_unit_campaign_membership" {
   type        = "Mutation"
   field       = "removeUnitCampaignMembership"
   data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+# === INVENTORY & FULFILLMENT MUTATIONS (Show & Sell slice 3A) ===
+
+# All 7 inventory mutations are Cognito-only UNIT resolvers on the
+# inventory-operations Lambda datasource: the handler dispatches on
+# info.fieldName, and every input carries the idempotencyKey that makes a
+# retried request replay the original write instead of recording a duplicate
+# movement. lambda_unit_resolver.js forwards the whole context (so the handler
+# reads event["arguments"] / event["identity"]) and surfaces the decorator's
+# structured __isError payloads (#329/#337).
+
+resource "aws_appsync_resolver" "record_inventory_receipt" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "recordInventoryReceipt"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "adjust_inventory" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "adjustInventory"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "adjust_council_on_order" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "adjustCouncilOnOrder"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "issue_stock_to_scout" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "issueStockToScout"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "return_stock_from_scout" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "returnStockFromScout"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "fulfill_individual_order_line" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "fulfillIndividualOrderLine"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "reverse_individual_order_fulfillment" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "reverseIndividualOrderFulfillment"
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"

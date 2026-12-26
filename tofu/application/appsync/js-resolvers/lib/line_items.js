@@ -1,12 +1,18 @@
 import { util } from '@aws-appsync/utils';
 
 /**
- * Shared order line-item enrichment for the createOrder and updateOrder
- * pipelines (#535). Both resolvers previously carried their own copy of this
- * price/total math, so a one-character divergence (round vs floor, a dropped
- * `/ 100`) could make an order's total disagree with the other pipeline and
- * with the CSV/XLSX reports that reconcile against it. One owner for the money
- * math, pinned by lib/line_items.test.js.
+ * Shared order line-item enrichment (originally #535, extended by Show &
+ * Sell slice 3A). The authenticated createOrder/updateOrder pipelines used
+ * to carry their own copies of this price/total math; a one-character
+ * divergence (round vs floor, a dropped `/ 100`) could make an order's
+ * total disagree with the other pipeline and with the CSV/XLSX reports
+ * that reconcile against it. One owner for the money math, pinned by
+ * lib/line_items.test.js. Slice 3A moved the authenticated writes to the
+ * order-operations Lambda; this shared core still stamps the two fields
+ * the fulfillment surface needs on every line: a generated `lineItemId`
+ * (stable so fulfillments can address the line across updates) and
+ * `fulfilledQuantity: 0` (nothing fulfilled until a fulfillment record
+ * consumes it).
  *
  * Money is integer cents end to end: catalog products carry priceCents (a
  * whole number), every derived value is an integer multiple of cents, and no
@@ -46,9 +52,11 @@ export function enrichLineItems(lineItems, catalog) {
         totalAmountCents += subtotalCents;
 
         enrichedLineItems.push({
+            lineItemId: util.autoId(),
             productId: productId,
             productName: product.productName,
             quantity: quantity,
+            fulfilledQuantity: 0,
             pricePerUnitCents: pricePerUnitCents,
             subtotalCents: subtotalCents
         });

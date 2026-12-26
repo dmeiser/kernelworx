@@ -69,6 +69,9 @@ const PaymentMethodsPage = lazyRoute(() =>
 );
 const UnitsPage = lazyRoute(() => import('./pages/UnitsPage').then((m) => ({ default: m.UnitsPage })));
 const UnitDetailPage = lazyRoute(() => import('./pages/UnitDetailPage').then((m) => ({ default: m.UnitDetailPage })));
+const UnitCampaignDetailPage = lazyRoute(() =>
+  import('./pages/UnitCampaignDetailPage').then((m) => ({ default: m.UnitCampaignDetailPage })),
+);
 const JoinUnitCampaignPage = lazyRoute(() =>
   import('./pages/JoinUnitCampaignPage').then((m) => ({ default: m.JoinUnitCampaignPage })),
 );
@@ -348,6 +351,15 @@ function AuthedRoutes() {
                   element={
                     <ProtectedAppRoute>
                       <UnitDetailPage />
+                    </ProtectedAppRoute>
+                  }
+                />
+
+                <Route
+                  path="/units/:unitId/campaigns/:unitCampaignId"
+                  element={
+                    <ProtectedAppRoute>
+                      <UnitCampaignDetailPage />
                     </ProtectedAppRoute>
                   }
                 />

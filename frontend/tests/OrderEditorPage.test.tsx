@@ -11,11 +11,11 @@
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
-import { GET_CAMPAIGN, GET_PROFILE, GET_PAYMENT_METHODS_FOR_PROFILE } from '../src/lib/graphql';
+import { GET_CAMPAIGN, GET_PROFILE, GET_PAYMENT_METHODS_FOR_PROFILE, GET_ORDER } from '../src/lib/graphql';
 
 // Mock navigate - must be before component import
 const mockNavigate = vi.fn();
@@ -180,6 +180,73 @@ function renderWithRouter(mocks: MockedResponse[]) {
   );
 }
 
+// Edit-mode order fixture and render helper (mirrors the create-mode ones)
+const TEST_ORDER_ID_RAW = 'test-order-789';
+const TEST_ORDER_ID = `ORDER#${TEST_ORDER_ID_RAW}`;
+
+const mockEditOrder = {
+  getOrder: {
+    __typename: 'Order',
+    orderId: TEST_ORDER_ID,
+    profileId: TEST_PROFILE_ID,
+    campaignId: TEST_CAMPAIGN_ID,
+    customerName: 'Jane Doe',
+    customerPhone: null,
+    customerAddress: null,
+    paymentMethod: 'Cash',
+    notes: null,
+    orderDate: '2024-06-01T00:00:00Z',
+    lineItems: [
+      {
+        __typename: 'OrderLineItem',
+        productId: 'PROD~1',
+        productName: 'Product A',
+        quantity: 1,
+        pricePerUnitCents: 1000,
+        subtotalCents: 1000,
+      },
+    ],
+    totalAmountCents: 1000,
+    createdAt: '2024-06-01T00:00:00Z',
+    updatedAt: '2024-06-01T00:00:00Z',
+  },
+};
+
+function createEditMocks(): MockedResponse[] {
+  return [
+    {
+      request: { query: GET_CAMPAIGN, variables: { campaignId: TEST_CAMPAIGN_ID } },
+      result: { data: mockCampaignData },
+    },
+    {
+      request: { query: GET_PROFILE, variables: { profileId: TEST_PROFILE_ID } },
+      result: { data: mockProfileOwner },
+    },
+    {
+      request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: TEST_PROFILE_ID } },
+      result: { data: mockPaymentMethods },
+    },
+    {
+      request: { query: GET_ORDER, variables: { orderId: TEST_ORDER_ID } },
+      result: { data: mockEditOrder },
+    },
+  ];
+}
+
+function renderEditWithRouter(mocks: MockedResponse[]) {
+  const path = `/scouts/${encodeURIComponent(TEST_PROFILE_ID_RAW)}/campaigns/${encodeURIComponent(TEST_CAMPAIGN_ID_RAW)}/orders/${encodeURIComponent(TEST_ORDER_ID_RAW)}/edit`;
+
+  return render(
+    <MockedProvider mocks={mocks}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/scouts/:profileId/campaigns/:campaignId/orders/:orderId/edit" element={<OrderEditorPage />} />
+        </Routes>
+      </MemoryRouter>
+    </MockedProvider>,
+  );
+}
+
 describe('OrderEditorPage - Payment Methods', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -296,6 +363,57 @@ describe('OrderEditorPage - Payment Methods', () => {
       });
     });
   });
+});
+
+describe('OrderEditorPage - Scout custody stock toggle', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  test('create mode shows the custody toggle checked by default', async () => {
+    renderWithRouter(createMocks(mockProfileOwner));
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /create order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    const toggle = screen.getByLabelText(/consume with scout custody stock/i);
+    expect(toggle).toBeChecked();
+  }, 15000);
+
+  test('toggling the custody switch off unchecks it', async () => {
+    renderWithRouter(createMocks(mockProfileOwner));
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /create order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    const toggle = screen.getByLabelText(/consume with scout custody stock/i);
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(toggle).not.toBeChecked();
+    });
+  }, 15000);
+
+  test('edit mode does not render the custody toggle', async () => {
+    renderEditWithRouter(createEditMocks());
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /edit order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    expect(screen.queryByLabelText(/consume with scout custody stock/i)).not.toBeInTheDocument();
+  }, 15000);
 });
 
 describe('OrderEditorPage - Order detail shows name only', () => {

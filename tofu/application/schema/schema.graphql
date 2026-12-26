@@ -76,6 +76,74 @@ enum UnitCampaignMembershipStatus {
   REMOVED
 }
 
+"""How an order's line items are fulfilled against a unit campaign's inventory."""
+enum OrderFulfillmentMode {
+  """No fulfillment bookkeeping; the order is recorded but stock is not consumed."""
+  NONE
+  """Fulfillment consumes stock already issued to scouts (their custody)."""
+  CONSUME_SCOUT_CUSTODY
+}
+
+"""Where an order fulfillment's stock came from."""
+enum OrderFulfillmentSource {
+  """Stock issued to a scout and held in that scout's custody."""
+  SCOUT_CUSTODY
+  """Stock drawn from the unit's kernel physical stock."""
+  KERNEL_STOCK
+  """Stock sourced directly from the council on order."""
+  COUNCIL_DIRECT
+}
+
+"""The kind of an order fulfillment record."""
+enum OrderFulfillmentRecordType {
+  """A fulfillment record that consumed stock."""
+  FULFILLMENT
+  """A reversal record that returned stock a fulfillment consumed."""
+  REVERSAL
+}
+
+"""Every kind of inventory movement recorded on a unit campaign's ledger."""
+enum InventoryMovementType {
+  """Stock received into the unit campaign's ledger."""
+  RECEIPT
+  """A manual correction of the kernel physical stock."""
+  ADJUSTMENT
+  """A correction of the council on-order quantity."""
+  COUNCIL_ON_ORDER_ADJUSTMENT
+  """Stock issued from the kernel stock into a scout's custody."""
+  SCOUT_ISSUE
+  """Stock returned from a scout's custody back to the ledger."""
+  SCOUT_RETURN
+  """An order fulfillment that consumed stock from a scout's custody."""
+  ORDER_CUSTODY_FULFILLMENT
+  """An order fulfillment that consumed kernel physical stock."""
+  ORDER_KERNEL_FULFILLMENT
+  """An order fulfillment that consumed council on-order stock."""
+  ORDER_COUNCIL_FULFILLMENT
+  """A reversal of an order fulfillment, returning its stock."""
+  ORDER_FULFILLMENT_REVERSAL
+  """Stock assigned to a seller's campaign."""
+  EVENT_ASSIGN
+  """An assignment released back to unassigned stock."""
+  EVENT_RELEASE
+  """An assignment auto-reduced by the council-need rules."""
+  EVENT_AUTO_REDUCE
+  """A sale recorded against assigned stock."""
+  EVENT_SALE
+  """A correction of a recorded sale."""
+  EVENT_SALE_CORRECTION
+  """A sale voided entirely."""
+  EVENT_SALE_VOID
+  """A return's stock variance recorded against the sale."""
+  EVENT_RETURN_VARIANCE
+  """Stock reserved for the unit's outstanding we-owe obligations."""
+  WE_OWE_RESERVE
+  """A we-owe reserve released back to stock."""
+  WE_OWE_RELEASE
+  """A we-owe obligation fulfilled from its reserve."""
+  WE_OWE_FULFILL
+}
+
 # ============================================================================
 # Core Types
 # ============================================================================
@@ -298,6 +366,14 @@ type Order {
   createdAt: AWSDateTime!
   """When the order was last updated."""
   updatedAt: AWSDateTime!
+  """The scout unit the order's campaign belongs to, when the campaign is unit-scoped."""
+  unitId: ID
+  """The unit campaign the order belongs to, when the campaign is a unit campaign."""
+  unitCampaignId: ID
+  """The order's fulfillment version; writes that change fulfillments bump it."""
+  fulfillmentVersion: Int
+  """The order's fulfillment records (consumed stock and reversals)."""
+  fulfillments: [OrderFulfillment!]
 }
 
 """A page of Order results from listOrdersByCampaign, with a token for fetching the next page."""
@@ -318,16 +394,44 @@ type CampaignConnection {
 
 """A single product line within an order."""
 type LineItem {
+  """The line item's ID, stable across updates so fulfillments can address it."""
+  lineItemId: ID
   """The ID of the product."""
   productId: ID!
   """The product's display name."""
   productName: String!
   """The quantity ordered."""
   quantity: Int!
+  """How much of the line's quantity has been fulfilled from stock."""
+  fulfilledQuantity: Int
   """The product's unit price captured from the catalog at order time, in integer cents."""
   pricePerUnitCents: Int!
   """quantity times pricePerUnitCents."""
   subtotalCents: Int!
+}
+
+"""One stock-consumption record against an order line (or its reversal)."""
+type OrderFulfillment {
+  """The fulfillment record's ID."""
+  fulfillmentId: ID!
+  """The order line the fulfillment consumed (or reversed)."""
+  lineItemId: ID!
+  """The product the fulfillment consumed."""
+  productId: ID!
+  """How many units the record consumed (positive) or returned (negative on REVERSAL)."""
+  quantity: Int!
+  """Where the fulfilled stock came from."""
+  source: OrderFulfillmentSource!
+  """Whether the record consumed stock (FULFILLMENT) or returned it (REVERSAL)."""
+  recordType: OrderFulfillmentRecordType!
+  """The fulfillment ID this reversal reverses; null on FULFILLMENT records."""
+  reversalOfFulfillmentId: ID
+  """When the record was written."""
+  occurredAt: AWSDateTime!
+  """The account that wrote the record."""
+  actorAccountId: ID!
+  """The inventory movement ID this record wrote, when one was recorded."""
+  movementId: ID
 }
 
 """A physical mailing address."""
@@ -795,6 +899,184 @@ type UnitCampaignJoinInfo {
 }
 
 # ============================================================================
+# Inventory & Fulfillment Types (Show & Sell slice 3A)
+# ============================================================================
+
+"""One product's inventory position on a unit campaign's ledger. Every quantity is an integer; the position is a derived snapshot, versioned so concurrent writers cannot lose an update."""
+type InventoryPosition {
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """Physical stock the unit has on hand (kernel stock)."""
+  kernelPhysicalQty: Int!
+  """Stock issued to scouts and not yet sold or returned (sold in possession)."""
+  soldInPossessionQty: Int!
+  """Kernel physical stock that is sellable (not reserved by assignments)."""
+  sellableKernelQty: Int!
+  """Stock assigned to seller campaigns and not yet sold."""
+  assignedOpenQty: Int!
+  """Kernel physical stock not covered by any assignment."""
+  unassignedKernelQty: Int!
+  """Assigned stock exceeding what the kernel holds (an overage the ledger tracks)."""
+  assignmentOverageQty: Int!
+  """Stock held in scouts' custody (issued, not yet sold or returned)."""
+  withScoutQty: Int!
+  """Total unit-owned stock not yet delivered to buyers."""
+  totalUnitOwnedUndeliveredQty: Int!
+  """Council on-order quantity (stock the council is expected to supply)."""
+  councilOnOrderQty: Int!
+  """Individual (non-council) demand not yet fulfilled."""
+  unfulfilledIndividualQty: Int!
+  """We-owe obligations not yet covered by reserved stock."""
+  uncoveredWeOweQty: Int!
+  """The council demand the position actually implies."""
+  actualCouncilDemandQty: Int!
+  """Council stock needed under the PHYSICAL_STOCK basis."""
+  physicalStockCouncilNeed: Int!
+  """Council stock needed under the AFTER_ASSIGNMENTS basis."""
+  afterAssignmentsCouncilNeed: Int!
+  """The position record's optimistic-locking version."""
+  version: Int!
+  """When the position was last modified."""
+  updatedAt: AWSDateTime
+}
+
+"""One scout's custody balance for a product on a unit campaign."""
+type ScoutCustodyBalance {
+  """The unit campaign the custody belongs to."""
+  unitCampaignId: ID!
+  """The seller profile holding the custody."""
+  profileId: ID!
+  """The seller's display name, when known."""
+  sellerName: String
+  """The seller campaign the custody is tied to."""
+  campaignId: ID!
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """Stock the scout holds in custody (issued, not yet sold or returned)."""
+  withScoutQty: Int!
+  """The custody record's optimistic-locking version."""
+  version: Int!
+  """When the custody record was last modified."""
+  updatedAt: AWSDateTime!
+}
+
+"""A unit campaign's full inventory snapshot: every position plus every scout custody balance."""
+type UnitCampaignInventorySnapshot {
+  """The unit campaign the snapshot belongs to."""
+  unitCampaignId: ID!
+  """The unit the campaign belongs to."""
+  unitId: ID!
+  """The basis the unit uses to determine its council need."""
+  councilNeedBasis: CouncilNeedBasis!
+  """Every product position on the campaign's ledger."""
+  positions: [InventoryPosition!]!
+  """Every scout custody balance on the campaign."""
+  scoutCustody: [ScoutCustodyBalance!]!
+}
+
+"""One inventory movement recorded on a unit campaign's ledger. Movements are append-only: the ledger's positions are the sum of their deltas."""
+type InventoryMovement {
+  """The movement's ID."""
+  movementId: ID!
+  """The unit campaign the movement belongs to."""
+  unitCampaignId: ID!
+  """The product the movement concerns."""
+  productId: ID!
+  """What kind of movement this was."""
+  movementType: InventoryMovementType!
+  """Change to the kernel physical stock (signed)."""
+  physicalDelta: Int!
+  """Change to sold-in-possession stock (signed)."""
+  soldInPossessionDelta: Int!
+  """Change to the council on-order quantity (signed)."""
+  councilOnOrderDelta: Int!
+  """Change to scout custody stock (signed)."""
+  custodyDelta: Int!
+  """The scout profile the movement concerns, when scout-keyed."""
+  profileId: ID
+  """The order the movement concerns, when order-keyed."""
+  orderId: ID
+  """The fulfillment the movement concerns, when fulfillment-keyed."""
+  fulfillmentId: ID
+  """The show-and-sell event the movement concerns, when event-keyed."""
+  showAndSellId: ID
+  """Free-text reason recorded with the movement."""
+  reason: String
+  """When the movement was recorded."""
+  occurredAt: AWSDateTime!
+  """The account that recorded the movement."""
+  actorAccountId: ID!
+  """The client-chosen key that made the write idempotent."""
+  idempotencyKey: String!
+}
+
+"""A page of InventoryMovement results, with a token for fetching the next page."""
+type InventoryMovementConnection {
+  """The movements on this page."""
+  items: [InventoryMovement!]!
+  """Token to pass to inventoryMovements to fetch the next page, or null if there are no more results."""
+  nextToken: String
+}
+
+"""One order line as shown on the unit's order list (PII-redacted)."""
+type UnitOrderLine {
+  """The line item's ID."""
+  lineItemId: ID!
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """The quantity ordered."""
+  quantity: Int!
+  """How much of the line's quantity has been fulfilled."""
+  fulfilledQuantity: Int!
+}
+
+"""An order as shown on the unit's order list, strictly PII-redacted: no buyer name, phone, address, or email, no payment method, notes, or total. Unit admins see WHAT was ordered and its fulfillment state, never WHO bought it or HOW it was paid for."""
+type UnitOrder {
+  """The order's ID."""
+  orderId: ID!
+  """The seller profile the order belongs to."""
+  profileId: ID!
+  """The seller campaign the order belongs to."""
+  campaignId: ID!
+  """The seller's display name, when known."""
+  sellerName: String
+  """The scout unit the order's campaign belongs to, when unit-scoped."""
+  unitId: ID
+  """The unit campaign the order belongs to."""
+  unitCampaignId: ID!
+  """When the order was placed."""
+  orderDate: AWSDateTime!
+  """The order's fulfillment version."""
+  fulfillmentVersion: Int!
+  """The order's lines, with fulfillment state."""
+  lineItems: [UnitOrderLine!]!
+  """The order's fulfillment records."""
+  fulfillments: [OrderFulfillment!]!
+}
+
+"""A page of UnitOrder results, with a token for fetching the next page."""
+type UnitOrderConnection {
+  """The orders on this page."""
+  items: [UnitOrder!]!
+  """Token to pass to unitScoutCampaignOrders to fetch the next page, or null if there are no more results."""
+  nextToken: String
+}
+
+"""The result of returnStockFromScout: the positions and custody balances the return rewrote."""
+type ReturnStockFromScoutResult {
+  """The product positions the return touched."""
+  positions: [InventoryPosition!]!
+  """The custody balances the return touched."""
+  custodyBalances: [ScoutCustodyBalance!]!
+}
+
+# ============================================================================
 # Input Types
 # ============================================================================
 
@@ -906,6 +1188,10 @@ input CreateOrderInput {
   lineItems: [LineItemInput!]!
   """Free-text notes about the order."""
   notes: String
+  """How the order's line items are fulfilled against unit inventory; omitted means NONE (no fulfillment bookkeeping)."""
+  fulfillmentMode: OrderFulfillmentMode
+  """A client-chosen key that makes the create idempotent across retries; a replay returns the original order instead of writing a duplicate."""
+  idempotencyKey: String
 }
 
 """Input for updateOrder. Only the provided fields are changed; providing lineItems replaces all existing line items."""
@@ -932,6 +1218,8 @@ input UpdateOrderInput {
 
 """Input for a product line within an order; the price is looked up from the catalog."""
 input LineItemInput {
+  """The line item's ID. Omit it to have one generated; pass the existing ID back on updateOrder to preserve it so fulfillments keep addressing the same line."""
+  lineItemId: ID
   """The ID of the product to order."""
   productId: ID!
   """The quantity to order (at least 1)."""
@@ -1245,6 +1533,139 @@ input RemoveUnitCampaignMembershipInput {
 }
 
 # ============================================================================
+# Inventory & Fulfillment Inputs (Show & Sell slice 3A)
+# ============================================================================
+#
+# Every inventory mutation input carries a required idempotencyKey so a retried
+# request replays the original write instead of recording a duplicate movement.
+# ReturnStockItemInput is the nested per-item input of ReturnStockFromScoutInput
+# and carries the parent's key instead.
+
+"""Input for recordInventoryReceipt. Adds received stock to a unit campaign's ledger."""
+input RecordInventoryReceiptInput {
+  """The unit campaign the receipt belongs to."""
+  unitCampaignId: ID!
+  """The product's ID."""
+  productId: ID!
+  """How many units were received (at least 1)."""
+  quantity: Int!
+  """Free-text reason recorded with the movement."""
+  reason: String
+  """A client-chosen key that makes the receipt idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for adjustInventory. Applies a signed correction to the kernel physical stock."""
+input AdjustInventoryInput {
+  """The unit campaign the adjustment belongs to."""
+  unitCampaignId: ID!
+  """The product's ID."""
+  productId: ID!
+  """Signed change to the kernel physical stock (nonzero)."""
+  quantityDelta: Int!
+  """Free-text reason; required because a correction must be explainable."""
+  reason: String!
+  """The position version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int
+  """A client-chosen key that makes the adjustment idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for adjustCouncilOnOrder. Applies a signed correction to the council on-order quantity."""
+input AdjustCouncilOnOrderInput {
+  """The unit campaign the adjustment belongs to."""
+  unitCampaignId: ID!
+  """The product's ID."""
+  productId: ID!
+  """Signed change to the council on-order quantity (nonzero)."""
+  quantityDelta: Int!
+  """Free-text reason recorded with the movement."""
+  reason: String
+  """The position version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int
+  """A client-chosen key that makes the adjustment idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for issueStockToScout. Moves stock from the kernel stock into a scout's custody."""
+input IssueStockToScoutInput {
+  """The unit campaign the issue belongs to."""
+  unitCampaignId: ID!
+  """The seller profile receiving the stock."""
+  profileId: ID!
+  """The seller campaign the stock is issued for."""
+  campaignId: ID!
+  """The product's ID."""
+  productId: ID!
+  """How many units are issued (at least 1)."""
+  quantity: Int!
+  """Free-text reason recorded with the movement."""
+  reason: String
+  """A client-chosen key that makes the issue idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""One product line of a returnStockFromScout request."""
+input ReturnStockItemInput {
+  """The product's ID."""
+  productId: ID!
+  """How many units are returned from the scout's custody (at least 1)."""
+  quantity: Int!
+  """The custody balance version the caller read; the write is refused when it is stale."""
+  expectedCustodyVersion: Int
+}
+
+"""Input for returnStockFromScout. Returns stock from a scout's custody back to the ledger, one call per return batch."""
+input ReturnStockFromScoutInput {
+  """The unit campaign the return belongs to."""
+  unitCampaignId: ID!
+  """The seller profile returning the stock."""
+  profileId: ID!
+  """The seller campaign the stock was issued for."""
+  campaignId: ID!
+  """The product lines being returned."""
+  items: [ReturnStockItemInput!]!
+  """Free-text reason recorded with the movements."""
+  reason: String
+  """A client-chosen key that makes the return idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for fulfillIndividualOrderLine. Consumes stock for one line of one order."""
+input FulfillIndividualOrderLineInput {
+  """The unit campaign the order belongs to."""
+  unitCampaignId: ID!
+  """The order's ID."""
+  orderId: ID!
+  """The line item to fulfill."""
+  lineItemId: ID!
+  """How many units to fulfill (at least 1, at most the line's remaining quantity)."""
+  quantity: Int!
+  """Where the fulfilled stock comes from."""
+  source: OrderFulfillmentSource!
+  """The order's fulfillment version the caller read; the write is refused when it is stale."""
+  expectedFulfillmentVersion: Int!
+  """A client-chosen key that makes the fulfillment idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for reverseIndividualOrderFulfillment. Returns the stock one fulfillment consumed."""
+input ReverseIndividualOrderFulfillmentInput {
+  """The unit campaign the order belongs to."""
+  unitCampaignId: ID!
+  """The order's ID."""
+  orderId: ID!
+  """The fulfillment record to reverse."""
+  fulfillmentId: ID!
+  """Free-text reason; required because a reversal must be explainable."""
+  reason: String!
+  """The order's fulfillment version the caller read; the write is refused when it is stale."""
+  expectedFulfillmentVersion: Int!
+  """A client-chosen key that makes the reversal idempotent across retries."""
+  idempotencyKey: String!
+}
+
+# ============================================================================
 # Query Root
 # ============================================================================
 
@@ -1397,6 +1818,43 @@ type Query {
     """The unit campaign's join code."""
     joinCode: String!
   ): UnitCampaignJoinInfo
+
+  # Inventory & fulfillment queries (Show & Sell slice 3A; Cognito-only)
+  """A unit campaign's full inventory snapshot: every product position plus every scout custody balance."""
+  unitCampaignInventory(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!
+  ): UnitCampaignInventorySnapshot!
+  """The inventory movements recorded on a unit campaign's ledger, newest first, with optional filters and pagination."""
+  inventoryMovements(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!,
+    """Restrict to one product."""
+    productId: ID,
+    """Restrict to one movement type."""
+    movementType: InventoryMovementType,
+    """Restrict to movements concerning one scout profile."""
+    profileId: ID,
+    """Only movements recorded at or after this instant."""
+    startAt: AWSDateTime,
+    """Only movements recorded before this instant."""
+    endAt: AWSDateTime,
+    """Maximum number of movements to return in the page."""
+    limit: Int,
+    """Opaque cursor from a previous page; omit to start from the first page."""
+    nextToken: String
+  ): InventoryMovementConnection!
+  """The PII-redacted orders of one seller campaign within a unit campaign, for the unit admin's order list."""
+  unitScoutCampaignOrders(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!,
+    """Restrict to one seller campaign."""
+    campaignId: ID,
+    """Maximum number of orders to return in the page."""
+    limit: Int,
+    """Opaque cursor from a previous page; omit to start from the first page."""
+    nextToken: String
+  ): UnitOrderConnection!
 
   # Admin queries (requires the ADMIN Cognito group)
   """List all Cognito users, merged with their stored Account data, with pagination (admin only)."""
@@ -1675,6 +2133,43 @@ type Mutation {
     """The unit campaign, profile, and expected version."""
     input: RemoveUnitCampaignMembershipInput!
   ): UnitCampaignMembership!
+
+  # Inventory & fulfillment mutations (Show & Sell slice 3A; Cognito-only)
+  """Record stock received into a unit campaign's ledger. Returns the updated position."""
+  recordInventoryReceipt(
+    """The receipt's unit campaign, product, quantity, and idempotency key."""
+    input: RecordInventoryReceiptInput!
+  ): InventoryPosition!
+  """Apply a signed correction to the kernel physical stock. Returns the updated position."""
+  adjustInventory(
+    """The adjustment's unit campaign, product, delta, reason, and idempotency key."""
+    input: AdjustInventoryInput!
+  ): InventoryPosition!
+  """Apply a signed correction to the council on-order quantity. Returns the updated position."""
+  adjustCouncilOnOrder(
+    """The adjustment's unit campaign, product, delta, reason, and idempotency key."""
+    input: AdjustCouncilOnOrderInput!
+  ): InventoryPosition!
+  """Move stock from the kernel stock into a scout's custody. Returns the updated custody balance."""
+  issueStockToScout(
+    """The issue's unit campaign, profile, campaign, product, quantity, and idempotency key."""
+    input: IssueStockToScoutInput!
+  ): ScoutCustodyBalance!
+  """Return stock from a scout's custody back to the ledger. Returns the positions and custody balances the return rewrote."""
+  returnStockFromScout(
+    """The return's unit campaign, profile, campaign, item lines, and idempotency key."""
+    input: ReturnStockFromScoutInput!
+  ): ReturnStockFromScoutResult!
+  """Consume stock for one line of one order and record the fulfillment. Returns the updated order."""
+  fulfillIndividualOrderLine(
+    """The fulfillment's unit campaign, order, line, quantity, source, expected version, and idempotency key."""
+    input: FulfillIndividualOrderLineInput!
+  ): UnitOrder!
+  """Reverse one order fulfillment, returning its stock. Returns the updated order."""
+  reverseIndividualOrderFulfillment(
+    """The reversal's unit campaign, order, fulfillment, reason, expected version, and idempotency key."""
+    input: ReverseIndividualOrderFulfillmentInput!
+  ): UnitOrder!
 
   # Admin mutations (requires the ADMIN Cognito group)
   """Send a password-reset email to a user by email (admin only). Returns true once the reset is initiated."""

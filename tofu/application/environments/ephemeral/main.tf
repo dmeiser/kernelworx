@@ -184,6 +184,10 @@ module "lambda" {
     # Show & Sell slice 2: the unit-operations Lambda (all 18 unit root fields)
     # uses its own scoped role.
     "unit-operations" = module.iam.lambda_unit_ops_execution_role_arn
+    # Show & Sell slice 3A: the inventory-operations and order-operations
+    # Lambdas use their own scoped role.
+    "inventory-operations" = module.iam.lambda_inventory_ops_execution_role_arn
+    "order-operations"     = module.iam.lambda_inventory_ops_execution_role_arn
   }
   exports_bucket_name = module.s3.exports_bucket_name
 

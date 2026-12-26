@@ -1,9 +1,11 @@
 """Unit tests for delete_campaign_orders Lambda handler and deletion helpers."""
 
+import os
 from decimal import Decimal
 from typing import Any, Dict
 from unittest.mock import MagicMock, patch
 
+import boto3
 import pytest
 
 from src.handlers.campaign_operations import (
@@ -14,9 +16,20 @@ from src.handlers.campaign_operations import (
     delete_campaign_orders,
     delete_order_keys,
     delete_orders_for_campaign,
+    order_blocks_delete,
 )
 from src.utils.errors import AppError, ErrorCode
 from tests.unit.fixtures import batch_delete_table, unprocessed_batches
+
+
+def _units_table() -> Any:
+    """The moto units table (created by the dynamodb_table fixture)."""
+    return boto3.resource("dynamodb", region_name="us-east-1").Table(os.environ["UNITS_TABLE_NAME"])
+
+
+def _ledger_table() -> Any:
+    """The moto unit-campaign ledger table (created by the dynamodb_table fixture)."""
+    return boto3.resource("dynamodb", region_name="us-east-1").Table(os.environ["UNIT_CAMPAIGN_LEDGER_TABLE_NAME"])
 
 
 class TestDeleteCampaignOrders:
@@ -360,6 +373,319 @@ class TestDeleteCampaignOrders:
                 ExpressionAttributeValues={":oid": order_id},
             )
             assert len(gsi_response.get("Items", [])) == 0
+
+    def test_delete_campaign_orders_active_unit_membership_blocks(
+        self,
+        orders_table: Any,
+        campaigns_table: Any,
+        profiles_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        """An ACTIVE CAMPAIGN_JOIN guard refuses deletion with zero orders removed."""
+        campaign_id = "CAMPAIGN#guard-member"
+        profile_id = "PROFILE#guard-member"
+        self._seed_owned_campaign(profiles_table, campaigns_table, profile_id, campaign_id, self._OWNER_SUB)
+        orders_table.put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#1",
+                "customerName": "Customer",
+                "totalAmount": Decimal("10.0"),
+            }
+        )
+        _units_table().put_item(
+            Item={
+                "pk": f"CAMPAIGN_JOIN#{campaign_id}",
+                "sk": "GUARD",
+                "activeUnitCampaignId": "UC#unit-1#uc-1",
+            }
+        )
+
+        result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == (
+            "Cannot delete campaign while it has an active Unit Campaign membership. "
+            "Remove it from the Unit Campaign first."
+        )
+        remaining = orders_table.query(
+            KeyConditionExpression="campaignId = :cid",
+            ExpressionAttributeValues={":cid": campaign_id},
+        )
+        assert len(remaining.get("Items", [])) == 1
+
+    def test_delete_campaign_orders_released_unit_membership_guard_allows(
+        self,
+        orders_table: Any,
+        campaigns_table: Any,
+        profiles_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        """A guard row whose activeUnitCampaignId was cleared does not block deletion."""
+        campaign_id = "CAMPAIGN#guard-released"
+        profile_id = "PROFILE#guard-released"
+        self._seed_owned_campaign(profiles_table, campaigns_table, profile_id, campaign_id, self._OWNER_SUB)
+        orders_table.put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#1",
+                "customerName": "Customer",
+                "totalAmount": Decimal("10.0"),
+            }
+        )
+        _units_table().put_item(
+            Item={
+                "pk": f"CAMPAIGN_JOIN#{campaign_id}",
+                "sk": "GUARD",
+                "activeUnitCampaignId": "",
+            }
+        )
+
+        result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
+
+        assert result == {"deletedCount": 1}
+
+    def test_delete_campaign_orders_scout_custody_blocks(
+        self,
+        orders_table: Any,
+        campaigns_table: Any,
+        profiles_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        """A CUSTODY# ledger row with withScoutQty for this campaign refuses deletion."""
+        campaign_id = "CAMPAIGN#guard-custody"
+        profile_id = "PROFILE#guard-custody"
+        self._seed_owned_campaign(profiles_table, campaigns_table, profile_id, campaign_id, self._OWNER_SUB)
+        orders_table.put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#1",
+                "customerName": "Customer",
+                "totalAmount": Decimal("10.0"),
+            }
+        )
+        _ledger_table().put_item(
+            Item={
+                "pk": "UC#unit-1#uc-1",
+                "sk": f"CUSTODY#{campaign_id}",
+                "profileId": profile_id,
+                "campaignId": campaign_id,
+                "withScoutQty": 2,
+            }
+        )
+
+        result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == "Cannot delete campaign while the Scout still holds With Scout inventory custody."
+        remaining = orders_table.query(
+            KeyConditionExpression="campaignId = :cid",
+            ExpressionAttributeValues={":cid": campaign_id},
+        )
+        assert len(remaining.get("Items", [])) == 1
+
+    def test_delete_campaign_orders_zero_scout_custody_allows(
+        self,
+        orders_table: Any,
+        campaigns_table: Any,
+        profiles_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        """A zero (or missing) withScoutQty on this campaign's custody rows does not block."""
+        campaign_id = "CAMPAIGN#guard-zero-custody"
+        profile_id = "PROFILE#guard-zero-custody"
+        self._seed_owned_campaign(profiles_table, campaigns_table, profile_id, campaign_id, self._OWNER_SUB)
+        orders_table.put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#1",
+                "customerName": "Customer",
+                "totalAmount": Decimal("10.0"),
+            }
+        )
+        ledger = _ledger_table()
+        ledger.put_item(
+            Item={
+                "pk": "UC#unit-1#uc-1",
+                "sk": f"CUSTODY#{campaign_id}",
+                "profileId": profile_id,
+                "campaignId": campaign_id,
+                "withScoutQty": 0,
+            }
+        )
+        ledger.put_item(
+            Item={
+                "pk": "UC#unit-1#uc-2",
+                "sk": f"CUSTODY#{campaign_id}#second",
+                "profileId": profile_id,
+                "campaignId": campaign_id,
+            }
+        )
+
+        result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
+
+        assert result == {"deletedCount": 1}
+
+    def test_delete_campaign_orders_other_campaign_custody_allows(
+        self,
+        orders_table: Any,
+        campaigns_table: Any,
+        profiles_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        """Custody held for a different campaign does not block this deletion."""
+        campaign_id = "CAMPAIGN#guard-other-custody"
+        profile_id = "PROFILE#guard-other-custody"
+        self._seed_owned_campaign(profiles_table, campaigns_table, profile_id, campaign_id, self._OWNER_SUB)
+        orders_table.put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#1",
+                "customerName": "Customer",
+                "totalAmount": Decimal("10.0"),
+            }
+        )
+        _ledger_table().put_item(
+            Item={
+                "pk": "UC#unit-2#uc-1",
+                "sk": "CUSTODY#CAMPAIGN#other",
+                "profileId": profile_id,
+                "campaignId": "CAMPAIGN#other",
+                "withScoutQty": 5,
+            }
+        )
+
+        result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
+
+        assert result == {"deletedCount": 1}
+
+    def test_delete_campaign_orders_unit_linked_order_blocks(
+        self,
+        orders_table: Any,
+        campaigns_table: Any,
+        profiles_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        """An order linked to a Unit Campaign refuses deletion; every order survives."""
+        campaign_id = "CAMPAIGN#order-block-linked"
+        profile_id = "PROFILE#order-block-linked"
+        self._seed_owned_campaign(profiles_table, campaigns_table, profile_id, campaign_id, self._OWNER_SUB)
+        orders_table.put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#plain",
+                "customerName": "Customer",
+                "totalAmount": Decimal("10.0"),
+            }
+        )
+        orders_table.put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#linked",
+                "customerName": "Customer",
+                "totalAmount": Decimal("10.0"),
+                "unitCampaignId": "UC#unit-1#uc-1",
+            }
+        )
+
+        result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == (
+            "Cannot delete campaign with orders linked to a Unit Campaign or with fulfillment history."
+        )
+        remaining = orders_table.query(
+            KeyConditionExpression="campaignId = :cid",
+            ExpressionAttributeValues={":cid": campaign_id},
+        )
+        assert len(remaining.get("Items", [])) == 2
+
+    def test_delete_campaign_orders_fulfilled_line_order_blocks(
+        self,
+        orders_table: Any,
+        campaigns_table: Any,
+        profiles_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        """An order with a fulfilled line item refuses deletion; every order survives."""
+        campaign_id = "CAMPAIGN#order-block-fulfilled"
+        profile_id = "PROFILE#order-block-fulfilled"
+        self._seed_owned_campaign(profiles_table, campaigns_table, profile_id, campaign_id, self._OWNER_SUB)
+        orders_table.put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#plain",
+                "customerName": "Customer",
+                "totalAmount": Decimal("10.0"),
+            }
+        )
+        orders_table.put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#fulfilled",
+                "customerName": "Customer",
+                "totalAmount": Decimal("10.0"),
+                "lineItems": [{"productId": "PROD#1", "quantity": 2, "fulfilledQuantity": 1}],
+            }
+        )
+
+        result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == (
+            "Cannot delete campaign with orders linked to a Unit Campaign or with fulfillment history."
+        )
+        remaining = orders_table.query(
+            KeyConditionExpression="campaignId = :cid",
+            ExpressionAttributeValues={":cid": campaign_id},
+        )
+        assert len(remaining.get("Items", [])) == 2
+
+    def test_delete_campaign_orders_fulfillments_list_order_blocks(
+        self,
+        orders_table: Any,
+        campaigns_table: Any,
+        profiles_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        """An order carrying fulfillment history refuses deletion; every order survives."""
+        campaign_id = "CAMPAIGN#order-block-fulfillments"
+        profile_id = "PROFILE#order-block-fulfillments"
+        self._seed_owned_campaign(profiles_table, campaigns_table, profile_id, campaign_id, self._OWNER_SUB)
+        orders_table.put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#plain",
+                "customerName": "Customer",
+                "totalAmount": Decimal("10.0"),
+            }
+        )
+        orders_table.put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#fulfilled",
+                "customerName": "Customer",
+                "totalAmount": Decimal("10.0"),
+                "fulfillments": [{"fulfillmentId": "fulfillment-1", "status": "SHIPPED"}],
+            }
+        )
+
+        result = delete_campaign_orders(self._event(campaign_id, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == (
+            "Cannot delete campaign with orders linked to a Unit Campaign or with fulfillment history."
+        )
+        remaining = orders_table.query(
+            KeyConditionExpression="campaignId = :cid",
+            ExpressionAttributeValues={":cid": campaign_id},
+        )
+        assert len(remaining.get("Items", [])) == 2
 
 
 class TestVerifyOrderKeysDeleted:
@@ -758,3 +1084,48 @@ class TestDeleteOrdersForCampaign:
             mock_delete.assert_called_once()
             mock_verify.assert_called_once_with(orders)
             mock_logger.info.assert_called_once()
+
+    def test_unit_linked_order_blocks_deletion_before_any_delete(self) -> None:
+        """A blocking order raises CONFLICT and no delete or verify step runs."""
+        orders = [
+            {"campaignId": "CAMPAIGN#block", "orderId": "ORDER#plain"},
+            {"campaignId": "CAMPAIGN#block", "orderId": "ORDER#linked", "unitCampaignId": "UC#unit-1#uc-1"},
+        ]
+        with (
+            patch("src.handlers.campaign_operations._query_order_keys_for_campaign", return_value=orders),
+            patch("src.handlers.campaign_operations.batch_delete_keys") as mock_delete,
+            patch("src.handlers.campaign_operations._verify_order_keys_deleted") as mock_verify,
+            pytest.raises(AppError) as exc_info,
+        ):
+            delete_orders_for_campaign("CAMPAIGN#block")
+
+        assert exc_info.value.error_code == ErrorCode.CONFLICT
+        assert exc_info.value.message == (
+            "Cannot delete campaign with orders linked to a Unit Campaign or with fulfillment history."
+        )
+        mock_delete.assert_not_called()
+        mock_verify.assert_not_called()
+
+
+class TestOrderBlocksDelete:
+    """The shared fulfillment-state block check (Slice 3C)."""
+
+    def test_plain_order_does_not_block(self) -> None:
+        """An order with no unit link and no fulfillment state is deletable."""
+        assert order_blocks_delete({"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1"}) is False
+
+    def test_unit_campaign_link_blocks(self) -> None:
+        """An order linked to a Unit Campaign blocks deletion."""
+        assert order_blocks_delete({"unitCampaignId": "UC#unit-1#uc-1"}) is True
+
+    def test_fulfillments_list_blocks(self) -> None:
+        """An order carrying any fulfillment history blocks deletion."""
+        assert order_blocks_delete({"fulfillments": [{"fulfillmentId": "fulfillment-1"}]}) is True
+
+    def test_fulfilled_line_item_blocks(self) -> None:
+        """An order with a fulfilled line item blocks deletion."""
+        assert order_blocks_delete({"lineItems": [{"productId": "PROD#1", "fulfilledQuantity": 1}]}) is True
+
+    def test_zero_fulfilled_quantity_does_not_block(self) -> None:
+        """A zero fulfilledQuantity on every line item does not block."""
+        assert order_blocks_delete({"lineItems": [{"productId": "PROD#1", "fulfilledQuantity": 0}]}) is False

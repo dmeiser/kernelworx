@@ -20,7 +20,7 @@ import { request as checkCatalogUsageRequest } from './check_catalog_usage_fn.js
 import { request as checkSharePermissionsRequest } from './check_share_permissions_fn.js';
 import { request as deleteProfileInviteRequest } from './delete_profile_invite_fn.js';
 import { request as queryCampaignsRequest } from './query_campaigns_fn.js';
-import { request as createOrderRequest } from './create_order_fn.js';
+import { request as createPublicOrderRequest } from './create_public_order_fn.js';
 import { request as listMyProfilesRequest } from './list_my_profiles_fn.js';
 import { request as updateCampaignRequest } from './update_campaign_fn.js';
 import { request as verifyProfileReadAccessRequest } from './verify_profile_read_access_fn.js';
@@ -126,24 +126,27 @@ describe('unconditional-normalization resolvers behave identically', () => {
         assert.strictEqual(keyOf('PROFILE#user-123', 'prof-1').ownerAccountId, 'ACCOUNT#PROFILE#user-123');
     });
 
-    it('create_order_fn mints the same ORDER# sort key for prefixed and unprefixed campaign ids', () => {
+    it('create_public_order_fn mints the same ORDER# sort key for prefixed and unprefixed campaign ids', () => {
+        // Slice 3A retired create_order_fn.js (the authenticated write moved
+        // to the order-operations Lambda); the surviving JS minter is the
+        // public order write. Both mint through lib/order_keys.js's
+        // buildOrderKey, so this contract pins that the shared grammar still
+        // normalizes the campaign prefix identically.
         const orderIdOf = (campaignId) =>
-            createOrderRequest({
-                args: {
-                    input: {
-                        profileId: 'PROFILE#prof-1',
-                        campaignId,
+            createPublicOrderRequest({
+                stash: {
+                    campaign: { profileId: 'PROFILE#prof-1', campaignId },
+                    catalog: { products: [{ productId: 'PROD#1', productName: 'Popcorn', priceCents: 199 }] },
+                    publicOrder: {
                         customerName: 'Alice',
+                        paymentMethod: 'Cash',
                         orderDate: '2024-01-01T00:00:00Z',
                         lineItems: [{ productId: 'PROD#1', quantity: 1 }],
                     },
+                    profileId: 'PROFILE#prof-1',
+                    campaignId,
                 },
-                identity: OWNER,
-                stash: {
-                    campaign: { profileId: 'PROFILE#prof-1' },
-                    catalog: { products: [{ productId: 'PROD#1', productName: 'Popcorn', priceCents: 199 }] },
-                },
-            }).attributeValues.orderId;
+            }).transactItems[1].key.orderId;
 
         // util.autoId() is mocked to a constant; only the prefix handling differs.
         const prefixed = orderIdOf('CAMPAIGN#camp-1');

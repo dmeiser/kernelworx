@@ -623,3 +623,54 @@ resource "aws_appsync_resolver" "unit_campaign_join_info" {
 
   code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }
+
+# === INVENTORY & FULFILLMENT QUERIES (Show & Sell slice 3A) ===
+
+# All 3 inventory queries are Cognito-only UNIT resolvers on the
+# inventory-operations Lambda datasource: the handler dispatches on
+# info.fieldName and enforces the unit access-grant checks itself (schema-level
+# directives do not authorize). lambda_unit_resolver.js forwards the whole
+# context and surfaces the decorator's structured __isError payloads
+# (#329/#337).
+
+resource "aws_appsync_resolver" "unit_campaign_inventory" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Query"
+  field       = "unitCampaignInventory"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "inventory_movements" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Query"
+  field       = "inventoryMovements"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "unit_scout_campaign_orders" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Query"
+  field       = "unitScoutCampaignOrders"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}

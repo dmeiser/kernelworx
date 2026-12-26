@@ -82,6 +82,38 @@ export type GqlAddressInput = {
   zipCode?: InputMaybe<Scalars['String']['input']>;
 };
 
+/** Input for adjustCouncilOnOrder. Applies a signed correction to the council on-order quantity. */
+export type GqlAdjustCouncilOnOrderInput = {
+  /** The position version the caller read; the write is refused when it is stale. */
+  expectedVersion?: InputMaybe<Scalars['Int']['input']>;
+  /** A client-chosen key that makes the adjustment idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The product's ID. */
+  productId: Scalars['ID']['input'];
+  /** Signed change to the council on-order quantity (nonzero). */
+  quantityDelta: Scalars['Int']['input'];
+  /** Free-text reason recorded with the movement. */
+  reason?: InputMaybe<Scalars['String']['input']>;
+  /** The unit campaign the adjustment belongs to. */
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** Input for adjustInventory. Applies a signed correction to the kernel physical stock. */
+export type GqlAdjustInventoryInput = {
+  /** The position version the caller read; the write is refused when it is stale. */
+  expectedVersion?: InputMaybe<Scalars['Int']['input']>;
+  /** A client-chosen key that makes the adjustment idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The product's ID. */
+  productId: Scalars['ID']['input'];
+  /** Signed change to the kernel physical stock (nonzero). */
+  quantityDelta: Scalars['Int']['input'];
+  /** Free-text reason; required because a correction must be explainable. */
+  reason: Scalars['String']['input'];
+  /** The unit campaign the adjustment belongs to. */
+  unitCampaignId: Scalars['ID']['input'];
+};
+
 /** An admin view of a Cognito user, merging Cognito identity data with the stored Account record. Admin-only. */
 export type GqlAdminUser = {
   __typename?: 'AdminUser';
@@ -287,6 +319,10 @@ export type GqlCreateOrderInput = {
   customerName: Scalars['String']['input'];
   /** The customer's phone number. */
   customerPhone?: InputMaybe<Scalars['String']['input']>;
+  /** How the order's line items are fulfilled against unit inventory; omitted means NONE (no fulfillment bookkeeping). */
+  fulfillmentMode?: InputMaybe<GqlOrderFulfillmentMode>;
+  /** A client-chosen key that makes the create idempotent across retries; a replay returns the original order instead of writing a duplicate. */
+  idempotencyKey?: InputMaybe<Scalars['String']['input']>;
   /** The products and quantities to order; prices are looked up from the campaign's catalog. */
   lineItems: Array<GqlLineItemInput>;
   /** Free-text notes about the order. */
@@ -373,6 +409,170 @@ export type GqlDeleteUnitPaymentMethodQrCodeInput = {
   unitId: Scalars['ID']['input'];
 };
 
+/** Input for fulfillIndividualOrderLine. Consumes stock for one line of one order. */
+export type GqlFulfillIndividualOrderLineInput = {
+  /** The order's fulfillment version the caller read; the write is refused when it is stale. */
+  expectedFulfillmentVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the fulfillment idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The line item to fulfill. */
+  lineItemId: Scalars['ID']['input'];
+  /** The order's ID. */
+  orderId: Scalars['ID']['input'];
+  /** How many units to fulfill (at least 1, at most the line's remaining quantity). */
+  quantity: Scalars['Int']['input'];
+  /** Where the fulfilled stock comes from. */
+  source: GqlOrderFulfillmentSource;
+  /** The unit campaign the order belongs to. */
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** One inventory movement recorded on a unit campaign's ledger. Movements are append-only: the ledger's positions are the sum of their deltas. */
+export type GqlInventoryMovement = {
+  __typename?: 'InventoryMovement';
+  /** The account that recorded the movement. */
+  actorAccountId: Scalars['ID']['output'];
+  /** Change to the council on-order quantity (signed). */
+  councilOnOrderDelta: Scalars['Int']['output'];
+  /** Change to scout custody stock (signed). */
+  custodyDelta: Scalars['Int']['output'];
+  /** The fulfillment the movement concerns, when fulfillment-keyed. */
+  fulfillmentId?: Maybe<Scalars['ID']['output']>;
+  /** The client-chosen key that made the write idempotent. */
+  idempotencyKey: Scalars['String']['output'];
+  /** The movement's ID. */
+  movementId: Scalars['ID']['output'];
+  /** What kind of movement this was. */
+  movementType: GqlInventoryMovementType;
+  /** When the movement was recorded. */
+  occurredAt: Scalars['AWSDateTime']['output'];
+  /** The order the movement concerns, when order-keyed. */
+  orderId?: Maybe<Scalars['ID']['output']>;
+  /** Change to the kernel physical stock (signed). */
+  physicalDelta: Scalars['Int']['output'];
+  /** The product the movement concerns. */
+  productId: Scalars['ID']['output'];
+  /** The scout profile the movement concerns, when scout-keyed. */
+  profileId?: Maybe<Scalars['ID']['output']>;
+  /** Free-text reason recorded with the movement. */
+  reason?: Maybe<Scalars['String']['output']>;
+  /** The show-and-sell event the movement concerns, when event-keyed. */
+  showAndSellId?: Maybe<Scalars['ID']['output']>;
+  /** Change to sold-in-possession stock (signed). */
+  soldInPossessionDelta: Scalars['Int']['output'];
+  /** The unit campaign the movement belongs to. */
+  unitCampaignId: Scalars['ID']['output'];
+};
+
+/** A page of InventoryMovement results, with a token for fetching the next page. */
+export type GqlInventoryMovementConnection = {
+  __typename?: 'InventoryMovementConnection';
+  /** The movements on this page. */
+  items: Array<GqlInventoryMovement>;
+  /** Token to pass to inventoryMovements to fetch the next page, or null if there are no more results. */
+  nextToken?: Maybe<Scalars['String']['output']>;
+};
+
+/** Every kind of inventory movement recorded on a unit campaign's ledger. */
+export type GqlInventoryMovementType =
+  /** A manual correction of the kernel physical stock. */
+  | 'ADJUSTMENT'
+  /** A correction of the council on-order quantity. */
+  | 'COUNCIL_ON_ORDER_ADJUSTMENT'
+  /** Stock assigned to a seller's campaign. */
+  | 'EVENT_ASSIGN'
+  /** An assignment auto-reduced by the council-need rules. */
+  | 'EVENT_AUTO_REDUCE'
+  /** An assignment released back to unassigned stock. */
+  | 'EVENT_RELEASE'
+  /** A return's stock variance recorded against the sale. */
+  | 'EVENT_RETURN_VARIANCE'
+  /** A sale recorded against assigned stock. */
+  | 'EVENT_SALE'
+  /** A correction of a recorded sale. */
+  | 'EVENT_SALE_CORRECTION'
+  /** A sale voided entirely. */
+  | 'EVENT_SALE_VOID'
+  /** An order fulfillment that consumed council on-order stock. */
+  | 'ORDER_COUNCIL_FULFILLMENT'
+  /** An order fulfillment that consumed stock from a scout's custody. */
+  | 'ORDER_CUSTODY_FULFILLMENT'
+  /** A reversal of an order fulfillment, returning its stock. */
+  | 'ORDER_FULFILLMENT_REVERSAL'
+  /** An order fulfillment that consumed kernel physical stock. */
+  | 'ORDER_KERNEL_FULFILLMENT'
+  /** Stock received into the unit campaign's ledger. */
+  | 'RECEIPT'
+  /** Stock issued from the kernel stock into a scout's custody. */
+  | 'SCOUT_ISSUE'
+  /** Stock returned from a scout's custody back to the ledger. */
+  | 'SCOUT_RETURN'
+  /** A we-owe obligation fulfilled from its reserve. */
+  | 'WE_OWE_FULFILL'
+  /** A we-owe reserve released back to stock. */
+  | 'WE_OWE_RELEASE'
+  /** Stock reserved for the unit's outstanding we-owe obligations. */
+  | 'WE_OWE_RESERVE';
+
+/** One product's inventory position on a unit campaign's ledger. Every quantity is an integer; the position is a derived snapshot, versioned so concurrent writers cannot lose an update. */
+export type GqlInventoryPosition = {
+  __typename?: 'InventoryPosition';
+  /** The council demand the position actually implies. */
+  actualCouncilDemandQty: Scalars['Int']['output'];
+  /** Council stock needed under the AFTER_ASSIGNMENTS basis. */
+  afterAssignmentsCouncilNeed: Scalars['Int']['output'];
+  /** Stock assigned to seller campaigns and not yet sold. */
+  assignedOpenQty: Scalars['Int']['output'];
+  /** Assigned stock exceeding what the kernel holds (an overage the ledger tracks). */
+  assignmentOverageQty: Scalars['Int']['output'];
+  /** Council on-order quantity (stock the council is expected to supply). */
+  councilOnOrderQty: Scalars['Int']['output'];
+  /** Physical stock the unit has on hand (kernel stock). */
+  kernelPhysicalQty: Scalars['Int']['output'];
+  /** Council stock needed under the PHYSICAL_STOCK basis. */
+  physicalStockCouncilNeed: Scalars['Int']['output'];
+  /** The product's ID. */
+  productId: Scalars['ID']['output'];
+  /** The product's display name. */
+  productName: Scalars['String']['output'];
+  /** Kernel physical stock that is sellable (not reserved by assignments). */
+  sellableKernelQty: Scalars['Int']['output'];
+  /** Stock issued to scouts and not yet sold or returned (sold in possession). */
+  soldInPossessionQty: Scalars['Int']['output'];
+  /** Total unit-owned stock not yet delivered to buyers. */
+  totalUnitOwnedUndeliveredQty: Scalars['Int']['output'];
+  /** Kernel physical stock not covered by any assignment. */
+  unassignedKernelQty: Scalars['Int']['output'];
+  /** We-owe obligations not yet covered by reserved stock. */
+  uncoveredWeOweQty: Scalars['Int']['output'];
+  /** Individual (non-council) demand not yet fulfilled. */
+  unfulfilledIndividualQty: Scalars['Int']['output'];
+  /** When the position was last modified. */
+  updatedAt?: Maybe<Scalars['AWSDateTime']['output']>;
+  /** The position record's optimistic-locking version. */
+  version: Scalars['Int']['output'];
+  /** Stock held in scouts' custody (issued, not yet sold or returned). */
+  withScoutQty: Scalars['Int']['output'];
+};
+
+/** Input for issueStockToScout. Moves stock from the kernel stock into a scout's custody. */
+export type GqlIssueStockToScoutInput = {
+  /** The seller campaign the stock is issued for. */
+  campaignId: Scalars['ID']['input'];
+  /** A client-chosen key that makes the issue idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The product's ID. */
+  productId: Scalars['ID']['input'];
+  /** The seller profile receiving the stock. */
+  profileId: Scalars['ID']['input'];
+  /** How many units are issued (at least 1). */
+  quantity: Scalars['Int']['input'];
+  /** Free-text reason recorded with the movement. */
+  reason?: InputMaybe<Scalars['String']['input']>;
+  /** The unit campaign the issue belongs to. */
+  unitCampaignId: Scalars['ID']['input'];
+};
+
 /** Input for joinUnitCampaign. Joins a unit campaign with its join code, linking one of the caller's profiles. */
 export type GqlJoinUnitCampaignInput = {
   /** The ID of the seller's campaign to link. */
@@ -388,6 +588,10 @@ export type GqlJoinUnitCampaignInput = {
 /** A single product line within an order. */
 export type GqlLineItem = {
   __typename?: 'LineItem';
+  /** How much of the line's quantity has been fulfilled from stock. */
+  fulfilledQuantity?: Maybe<Scalars['Int']['output']>;
+  /** The line item's ID, stable across updates so fulfillments can address it. */
+  lineItemId?: Maybe<Scalars['ID']['output']>;
   /** The product's unit price captured from the catalog at order time, in integer cents. */
   pricePerUnitCents: Scalars['Int']['output'];
   /** The ID of the product. */
@@ -402,6 +606,8 @@ export type GqlLineItem = {
 
 /** Input for a product line within an order; the price is looked up from the catalog. */
 export type GqlLineItemInput = {
+  /** The line item's ID. Omit it to have one generated; pass the existing ID back on updateOrder to preserve it so fulfillments keep addressing the same line. */
+  lineItemId?: InputMaybe<Scalars['ID']['input']>;
   /** The ID of the product to order. */
   productId: Scalars['ID']['input'];
   /** The quantity to order (at least 1). */
@@ -411,6 +617,10 @@ export type GqlLineItemInput = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation = {
   __typename?: 'Mutation';
+  /** Apply a signed correction to the council on-order quantity. Returns the updated position. */
+  adjustCouncilOnOrder: GqlInventoryPosition;
+  /** Apply a signed correction to the kernel physical stock. Returns the updated position. */
+  adjustInventory: GqlInventoryPosition;
   /** Delete a specific share, revoking that account's access to a profile (admin only). Returns true on success. */
   adminDeleteShare: Scalars['Boolean']['output'];
   /** Delete all campaigns across all profiles owned by the given account (admin only). Returns the number of campaigns deleted. */
@@ -467,10 +677,16 @@ export type GqlMutation = {
   deleteSellerProfile: Scalars['Boolean']['output'];
   /** Delete the stored QR code for one of the unit's payment methods. Returns the updated payment method. */
   deleteUnitPaymentMethodQrCode: GqlUnitPaymentMethod;
+  /** Consume stock for one line of one order and record the fulfillment. Returns the updated order. */
+  fulfillIndividualOrderLine: GqlUnitOrder;
+  /** Move stock from the kernel stock into a scout's custody. Returns the updated custody balance. */
+  issueStockToScout: GqlScoutCustodyBalance;
   /** Join a unit campaign with its join code, linking one of the caller's profiles. Returns the created membership. */
   joinUnitCampaign: GqlUnitCampaignMembership;
   /** Place a public order on a campaign whose share token is in the request. Returns the buyer's receipt. A never-enabled campaign, a disabled campaign, and a bad token all return NOT_FOUND so probing cannot distinguish them; a campaign at its order cap returns PUBLIC_ORDER_LIMIT_EXCEEDED. */
   publicCreateOrder: GqlPublicOrderReceipt;
+  /** Record stock received into a unit campaign's ledger. Returns the updated position. */
+  recordInventoryReceipt: GqlInventoryPosition;
   /** Redeem an invite code to grant the caller access to a profile. Returns the created share. */
   redeemProfileInvite: GqlShare;
   /** Redeem a unit invite code to gain UNIT_ADMIN access to the unit. Returns the created access grant. */
@@ -481,6 +697,10 @@ export type GqlMutation = {
   requestPaymentMethodQRCodeUpload: GqlS3UploadInfo;
   /** Get pre-signed S3 POST credentials to upload a QR code for one of the unit's payment methods. */
   requestUnitPaymentMethodQrUpload: GqlUnitQrUploadResponse;
+  /** Return stock from a scout's custody back to the ledger. Returns the positions and custody balances the return rewrote. */
+  returnStockFromScout: GqlReturnStockFromScoutResult;
+  /** Reverse one order fulfillment, returning its stock. Returns the updated order. */
+  reverseIndividualOrderFulfillment: GqlUnitOrder;
   /** Remove a share's access to a profile the caller owns. Returns true on success. */
   revokeShare: Scalars['Boolean']['output'];
   /** Revoke an account's access grant to a unit the caller administers. Returns true on success. */
@@ -513,6 +733,16 @@ export type GqlMutation = {
   updateUnitCampaign: GqlUnitCampaign;
   /** Create or update one of the unit's payment methods; expectedUnitVersion guards against concurrent writes. Returns the created or updated payment method. */
   upsertUnitPaymentMethod: GqlUnitPaymentMethod;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_AdjustCouncilOnOrderArgs = {
+  input: GqlAdjustCouncilOnOrderInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_AdjustInventoryArgs = {
+  input: GqlAdjustInventoryInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -655,6 +885,16 @@ export type GqlMutation_DeleteUnitPaymentMethodQrCodeArgs = {
 };
 
 /** The root mutation object for the KernelWorx API. */
+export type GqlMutation_FulfillIndividualOrderLineArgs = {
+  input: GqlFulfillIndividualOrderLineInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_IssueStockToScoutArgs = {
+  input: GqlIssueStockToScoutInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
 export type GqlMutation_JoinUnitCampaignArgs = {
   input: GqlJoinUnitCampaignInput;
 };
@@ -662,6 +902,11 @@ export type GqlMutation_JoinUnitCampaignArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_PublicCreateOrderArgs = {
   input: GqlPublicCreateOrderInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_RecordInventoryReceiptArgs = {
+  input: GqlRecordInventoryReceiptInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -687,6 +932,16 @@ export type GqlMutation_RequestPaymentMethodQrCodeUploadArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_RequestUnitPaymentMethodQrUploadArgs = {
   input: GqlRequestUnitPaymentMethodQrUploadInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_ReturnStockFromScoutArgs = {
+  input: GqlReturnStockFromScoutInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_ReverseIndividualOrderFulfillmentArgs = {
+  input: GqlReverseIndividualOrderFulfillmentInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -788,6 +1043,10 @@ export type GqlOrder = {
   customerName: Scalars['String']['output'];
   /** The customer's phone number, if provided. */
   customerPhone?: Maybe<Scalars['String']['output']>;
+  /** The order's fulfillment version; writes that change fulfillments bump it. */
+  fulfillmentVersion?: Maybe<Scalars['Int']['output']>;
+  /** The order's fulfillment records (consumed stock and reversals). */
+  fulfillments?: Maybe<Array<GqlOrderFulfillment>>;
   /** The ordered products and quantities, with prices captured from the catalog at order time. */
   lineItems: Array<GqlLineItem>;
   /** Free-text notes about the order. */
@@ -804,6 +1063,10 @@ export type GqlOrder = {
   status?: Maybe<GqlOrderStatus>;
   /** The order's total amount in integer cents (the sum of the line-item subtotalCents). */
   totalAmountCents: Scalars['Int']['output'];
+  /** The unit campaign the order belongs to, when the campaign is a unit campaign. */
+  unitCampaignId?: Maybe<Scalars['ID']['output']>;
+  /** The scout unit the order's campaign belongs to, when the campaign is unit-scoped. */
+  unitId?: Maybe<Scalars['ID']['output']>;
   /** When the order was last updated. */
   updatedAt: Scalars['AWSDateTime']['output'];
 };
@@ -816,6 +1079,54 @@ export type GqlOrderConnection = {
   /** The orders on this page. */
   orders: Array<GqlOrder>;
 };
+
+/** One stock-consumption record against an order line (or its reversal). */
+export type GqlOrderFulfillment = {
+  __typename?: 'OrderFulfillment';
+  /** The account that wrote the record. */
+  actorAccountId: Scalars['ID']['output'];
+  /** The fulfillment record's ID. */
+  fulfillmentId: Scalars['ID']['output'];
+  /** The order line the fulfillment consumed (or reversed). */
+  lineItemId: Scalars['ID']['output'];
+  /** The inventory movement ID this record wrote, when one was recorded. */
+  movementId?: Maybe<Scalars['ID']['output']>;
+  /** When the record was written. */
+  occurredAt: Scalars['AWSDateTime']['output'];
+  /** The product the fulfillment consumed. */
+  productId: Scalars['ID']['output'];
+  /** How many units the record consumed (positive) or returned (negative on REVERSAL). */
+  quantity: Scalars['Int']['output'];
+  /** Whether the record consumed stock (FULFILLMENT) or returned it (REVERSAL). */
+  recordType: GqlOrderFulfillmentRecordType;
+  /** The fulfillment ID this reversal reverses; null on FULFILLMENT records. */
+  reversalOfFulfillmentId?: Maybe<Scalars['ID']['output']>;
+  /** Where the fulfilled stock came from. */
+  source: GqlOrderFulfillmentSource;
+};
+
+/** How an order's line items are fulfilled against a unit campaign's inventory. */
+export type GqlOrderFulfillmentMode =
+  /** Fulfillment consumes stock already issued to scouts (their custody). */
+  | 'CONSUME_SCOUT_CUSTODY'
+  /** No fulfillment bookkeeping; the order is recorded but stock is not consumed. */
+  | 'NONE';
+
+/** The kind of an order fulfillment record. */
+export type GqlOrderFulfillmentRecordType =
+  /** A fulfillment record that consumed stock. */
+  | 'FULFILLMENT'
+  /** A reversal record that returned stock a fulfillment consumed. */
+  | 'REVERSAL';
+
+/** Where an order fulfillment's stock came from. */
+export type GqlOrderFulfillmentSource =
+  /** Stock sourced directly from the council on order. */
+  | 'COUNCIL_DIRECT'
+  /** Stock drawn from the unit's kernel physical stock. */
+  | 'KERNEL_STOCK'
+  /** Stock issued to a scout and held in that scout's custody. */
+  | 'SCOUT_CUSTODY';
 
 /** The payment-verification state of an order. Authenticated orders leave this absent; the public path always writes NEW. */
 export type GqlOrderStatus =
@@ -1044,6 +1355,8 @@ export type GqlQuery = {
   getProfile?: Maybe<GqlSellerProfile>;
   /** Generate a unit-level sales report for a unit and season, covering only the sellers (profiles) the caller can read. catalogId is required so the report reflects a single catalog. */
   getUnitReport?: Maybe<GqlUnitReport>;
+  /** The inventory movements recorded on a unit campaign's ledger, newest first, with optional filters and pagination. */
+  inventoryMovements: GqlInventoryMovementConnection;
   /** List the campaigns on a profile, with pagination. The caller must have read access to the profile. */
   listCampaignsByProfile: GqlCampaignConnection;
   /** Return the IDs of every catalog used by a campaign the caller owns or has access to via a share. */
@@ -1074,10 +1387,14 @@ export type GqlQuery = {
   publicGetOrderReceipt: GqlPublicOrderReceiptLookup;
   /** Fetch a single unit by ID. Returns the unit when the caller holds an access grant to it, otherwise null. */
   unit?: Maybe<GqlUnit>;
+  /** A unit campaign's full inventory snapshot: every product position plus every scout custody balance. */
+  unitCampaignInventory: GqlUnitCampaignInventorySnapshot;
   /** Resolve a unit campaign's join page data from its join code. */
   unitCampaignJoinInfo?: Maybe<GqlUnitCampaignJoinInfo>;
   /** A pre-signed S3 GET URL for one of the unit's payment method QR codes. The caller must hold an access grant to the unit. */
   unitPaymentMethodQrDownloadUrl?: Maybe<Scalars['AWSURL']['output']>;
+  /** The PII-redacted orders of one seller campaign within a unit campaign, for the unit admin's order list. */
+  unitScoutCampaignOrders: GqlUnitOrderConnection;
 };
 
 /** The root query object for the KernelWorx API. */
@@ -1148,6 +1465,18 @@ export type GqlQuery_GetUnitReportArgs = {
 };
 
 /** The root query object for the KernelWorx API. */
+export type GqlQuery_InventoryMovementsArgs = {
+  endAt?: InputMaybe<Scalars['AWSDateTime']['input']>;
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  movementType?: InputMaybe<GqlInventoryMovementType>;
+  nextToken?: InputMaybe<Scalars['String']['input']>;
+  productId?: InputMaybe<Scalars['ID']['input']>;
+  profileId?: InputMaybe<Scalars['ID']['input']>;
+  startAt?: InputMaybe<Scalars['AWSDateTime']['input']>;
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
 export type GqlQuery_ListCampaignsByProfileArgs = {
   limit?: InputMaybe<Scalars['Int']['input']>;
   nextToken?: InputMaybe<Scalars['String']['input']>;
@@ -1201,6 +1530,11 @@ export type GqlQuery_UnitArgs = {
 };
 
 /** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitCampaignInventoryArgs = {
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
 export type GqlQuery_UnitCampaignJoinInfoArgs = {
   joinCode: Scalars['String']['input'];
 };
@@ -1209,6 +1543,28 @@ export type GqlQuery_UnitCampaignJoinInfoArgs = {
 export type GqlQuery_UnitPaymentMethodQrDownloadUrlArgs = {
   paymentMethodId: Scalars['ID']['input'];
   unitId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitScoutCampaignOrdersArgs = {
+  campaignId?: InputMaybe<Scalars['ID']['input']>;
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  nextToken?: InputMaybe<Scalars['String']['input']>;
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** Input for recordInventoryReceipt. Adds received stock to a unit campaign's ledger. */
+export type GqlRecordInventoryReceiptInput = {
+  /** A client-chosen key that makes the receipt idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The product's ID. */
+  productId: Scalars['ID']['input'];
+  /** How many units were received (at least 1). */
+  quantity: Scalars['Int']['input'];
+  /** Free-text reason recorded with the movement. */
+  reason?: InputMaybe<Scalars['String']['input']>;
+  /** The unit campaign the receipt belongs to. */
+  unitCampaignId: Scalars['ID']['input'];
 };
 
 /** Input for redeemProfileInvite. Redeems an invite code to gain access to a profile. */
@@ -1253,6 +1609,57 @@ export type GqlRequestUnitPaymentMethodQrUploadInput = {
   unitId: Scalars['ID']['input'];
 };
 
+/** Input for returnStockFromScout. Returns stock from a scout's custody back to the ledger, one call per return batch. */
+export type GqlReturnStockFromScoutInput = {
+  /** The seller campaign the stock was issued for. */
+  campaignId: Scalars['ID']['input'];
+  /** A client-chosen key that makes the return idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The product lines being returned. */
+  items: Array<GqlReturnStockItemInput>;
+  /** The seller profile returning the stock. */
+  profileId: Scalars['ID']['input'];
+  /** Free-text reason recorded with the movements. */
+  reason?: InputMaybe<Scalars['String']['input']>;
+  /** The unit campaign the return belongs to. */
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** The result of returnStockFromScout: the positions and custody balances the return rewrote. */
+export type GqlReturnStockFromScoutResult = {
+  __typename?: 'ReturnStockFromScoutResult';
+  /** The custody balances the return touched. */
+  custodyBalances: Array<GqlScoutCustodyBalance>;
+  /** The product positions the return touched. */
+  positions: Array<GqlInventoryPosition>;
+};
+
+/** One product line of a returnStockFromScout request. */
+export type GqlReturnStockItemInput = {
+  /** The custody balance version the caller read; the write is refused when it is stale. */
+  expectedCustodyVersion?: InputMaybe<Scalars['Int']['input']>;
+  /** The product's ID. */
+  productId: Scalars['ID']['input'];
+  /** How many units are returned from the scout's custody (at least 1). */
+  quantity: Scalars['Int']['input'];
+};
+
+/** Input for reverseIndividualOrderFulfillment. Returns the stock one fulfillment consumed. */
+export type GqlReverseIndividualOrderFulfillmentInput = {
+  /** The order's fulfillment version the caller read; the write is refused when it is stale. */
+  expectedFulfillmentVersion: Scalars['Int']['input'];
+  /** The fulfillment record to reverse. */
+  fulfillmentId: Scalars['ID']['input'];
+  /** A client-chosen key that makes the reversal idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The order's ID. */
+  orderId: Scalars['ID']['input'];
+  /** Free-text reason; required because a reversal must be explainable. */
+  reason: Scalars['String']['input'];
+  /** The unit campaign the order belongs to. */
+  unitCampaignId: Scalars['ID']['input'];
+};
+
 /** Input for revokeShare. Removes a share's access to a profile (owner only). */
 export type GqlRevokeShareInput = {
   /** The ID of the profile the share is on. */
@@ -1290,6 +1697,29 @@ export type GqlS3UploadInfo = {
   s3Key: Scalars['String']['output'];
   /** The pre-signed S3 URL to POST the file to. */
   uploadUrl: Scalars['String']['output'];
+};
+
+/** One scout's custody balance for a product on a unit campaign. */
+export type GqlScoutCustodyBalance = {
+  __typename?: 'ScoutCustodyBalance';
+  /** The seller campaign the custody is tied to. */
+  campaignId: Scalars['ID']['output'];
+  /** The product's ID. */
+  productId: Scalars['ID']['output'];
+  /** The product's display name. */
+  productName: Scalars['String']['output'];
+  /** The seller profile holding the custody. */
+  profileId: Scalars['ID']['output'];
+  /** The seller's display name, when known. */
+  sellerName?: Maybe<Scalars['String']['output']>;
+  /** The unit campaign the custody belongs to. */
+  unitCampaignId: Scalars['ID']['output'];
+  /** When the custody record was last modified. */
+  updatedAt: Scalars['AWSDateTime']['output'];
+  /** The custody record's optimistic-locking version. */
+  version: Scalars['Int']['output'];
+  /** Stock the scout holds in custody (issued, not yet sold or returned). */
+  withScoutQty: Scalars['Int']['output'];
 };
 
 /** A seller (scout unit) profile that owns campaigns. Returned for the caller's own profiles and for profiles shared to them. */
@@ -1495,6 +1925,21 @@ export type GqlUnitCampaign = {
   version: Scalars['Int']['output'];
 };
 
+/** A unit campaign's full inventory snapshot: every position plus every scout custody balance. */
+export type GqlUnitCampaignInventorySnapshot = {
+  __typename?: 'UnitCampaignInventorySnapshot';
+  /** The basis the unit uses to determine its council need. */
+  councilNeedBasis: GqlCouncilNeedBasis;
+  /** Every product position on the campaign's ledger. */
+  positions: Array<GqlInventoryPosition>;
+  /** Every scout custody balance on the campaign. */
+  scoutCustody: Array<GqlScoutCustodyBalance>;
+  /** The unit campaign the snapshot belongs to. */
+  unitCampaignId: Scalars['ID']['output'];
+  /** The unit the campaign belongs to. */
+  unitId: Scalars['ID']['output'];
+};
+
 /** The join page's data for a unit campaign, resolved from its join code. */
 export type GqlUnitCampaignJoinInfo = {
   __typename?: 'UnitCampaignJoinInfo';
@@ -1575,6 +2020,40 @@ export type GqlUnitInvite = {
   unitId: Scalars['ID']['output'];
 };
 
+/** An order as shown on the unit's order list, strictly PII-redacted: no buyer name, phone, address, or email, no payment method, notes, or total. Unit admins see WHAT was ordered and its fulfillment state, never WHO bought it or HOW it was paid for. */
+export type GqlUnitOrder = {
+  __typename?: 'UnitOrder';
+  /** The seller campaign the order belongs to. */
+  campaignId: Scalars['ID']['output'];
+  /** The order's fulfillment version. */
+  fulfillmentVersion: Scalars['Int']['output'];
+  /** The order's fulfillment records. */
+  fulfillments: Array<GqlOrderFulfillment>;
+  /** The order's lines, with fulfillment state. */
+  lineItems: Array<GqlUnitOrderLine>;
+  /** When the order was placed. */
+  orderDate: Scalars['AWSDateTime']['output'];
+  /** The order's ID. */
+  orderId: Scalars['ID']['output'];
+  /** The seller profile the order belongs to. */
+  profileId: Scalars['ID']['output'];
+  /** The seller's display name, when known. */
+  sellerName?: Maybe<Scalars['String']['output']>;
+  /** The unit campaign the order belongs to. */
+  unitCampaignId: Scalars['ID']['output'];
+  /** The scout unit the order's campaign belongs to, when unit-scoped. */
+  unitId?: Maybe<Scalars['ID']['output']>;
+};
+
+/** A page of UnitOrder results, with a token for fetching the next page. */
+export type GqlUnitOrderConnection = {
+  __typename?: 'UnitOrderConnection';
+  /** The orders on this page. */
+  items: Array<GqlUnitOrder>;
+  /** Token to pass to unitScoutCampaignOrders to fetch the next page, or null if there are no more results. */
+  nextToken?: Maybe<Scalars['String']['output']>;
+};
+
 /** An individual order within a unit report. */
 export type GqlUnitOrderDetail = {
   __typename?: 'UnitOrderDetail';
@@ -1590,6 +2069,21 @@ export type GqlUnitOrderDetail = {
   orderId: Scalars['ID']['output'];
   /** The order's total amount. */
   totalAmount: Scalars['Float']['output'];
+};
+
+/** One order line as shown on the unit's order list (PII-redacted). */
+export type GqlUnitOrderLine = {
+  __typename?: 'UnitOrderLine';
+  /** How much of the line's quantity has been fulfilled. */
+  fulfilledQuantity: Scalars['Int']['output'];
+  /** The line item's ID. */
+  lineItemId: Scalars['ID']['output'];
+  /** The product's ID. */
+  productId: Scalars['ID']['output'];
+  /** The product's display name. */
+  productName: Scalars['String']['output'];
+  /** The quantity ordered. */
+  quantity: Scalars['Int']['output'];
 };
 
 /** A payment method a unit sells with. */
@@ -1871,6 +2365,9 @@ export type GqlOrderFieldsFragment = {
   createdAt: string;
   updatedAt: string;
   status?: GqlOrderStatus | null | undefined;
+  unitId?: string | null | undefined;
+  unitCampaignId?: string | null | undefined;
+  fulfillmentVersion?: number | null | undefined;
   customerAddress?:
     | {
         __typename?: 'Address';
@@ -1883,12 +2380,30 @@ export type GqlOrderFieldsFragment = {
     | undefined;
   lineItems: Array<{
     __typename?: 'LineItem';
+    lineItemId?: string | null | undefined;
     productId: string;
     productName: string;
     quantity: number;
+    fulfilledQuantity?: number | null | undefined;
     pricePerUnitCents: number;
     subtotalCents: number;
   }>;
+  fulfillments?:
+    | Array<{
+        __typename?: 'OrderFulfillment';
+        fulfillmentId: string;
+        lineItemId: string;
+        productId: string;
+        quantity: number;
+        source: GqlOrderFulfillmentSource;
+        recordType: GqlOrderFulfillmentRecordType;
+        reversalOfFulfillmentId?: string | null | undefined;
+        occurredAt: string;
+        actorAccountId: string;
+        movementId?: string | null | undefined;
+      }>
+    | null
+    | undefined;
 };
 
 export type GqlCatalogFieldsFragment = {
@@ -2141,6 +2656,9 @@ export type GqlListOrdersByCampaignQuery = {
       createdAt: string;
       updatedAt: string;
       status?: GqlOrderStatus | null | undefined;
+      unitId?: string | null | undefined;
+      unitCampaignId?: string | null | undefined;
+      fulfillmentVersion?: number | null | undefined;
       customerAddress?:
         | {
             __typename?: 'Address';
@@ -2153,12 +2671,30 @@ export type GqlListOrdersByCampaignQuery = {
         | undefined;
       lineItems: Array<{
         __typename?: 'LineItem';
+        lineItemId?: string | null | undefined;
         productId: string;
         productName: string;
         quantity: number;
+        fulfilledQuantity?: number | null | undefined;
         pricePerUnitCents: number;
         subtotalCents: number;
       }>;
+      fulfillments?:
+        | Array<{
+            __typename?: 'OrderFulfillment';
+            fulfillmentId: string;
+            lineItemId: string;
+            productId: string;
+            quantity: number;
+            source: GqlOrderFulfillmentSource;
+            recordType: GqlOrderFulfillmentRecordType;
+            reversalOfFulfillmentId?: string | null | undefined;
+            occurredAt: string;
+            actorAccountId: string;
+            movementId?: string | null | undefined;
+          }>
+        | null
+        | undefined;
     }>;
   };
 };
@@ -2184,6 +2720,9 @@ export type GqlGetOrderQuery = {
         createdAt: string;
         updatedAt: string;
         status?: GqlOrderStatus | null | undefined;
+        unitId?: string | null | undefined;
+        unitCampaignId?: string | null | undefined;
+        fulfillmentVersion?: number | null | undefined;
         customerAddress?:
           | {
               __typename?: 'Address';
@@ -2196,12 +2735,30 @@ export type GqlGetOrderQuery = {
           | undefined;
         lineItems: Array<{
           __typename?: 'LineItem';
+          lineItemId?: string | null | undefined;
           productId: string;
           productName: string;
           quantity: number;
+          fulfilledQuantity?: number | null | undefined;
           pricePerUnitCents: number;
           subtotalCents: number;
         }>;
+        fulfillments?:
+          | Array<{
+              __typename?: 'OrderFulfillment';
+              fulfillmentId: string;
+              lineItemId: string;
+              productId: string;
+              quantity: number;
+              source: GqlOrderFulfillmentSource;
+              recordType: GqlOrderFulfillmentRecordType;
+              reversalOfFulfillmentId?: string | null | undefined;
+              occurredAt: string;
+              actorAccountId: string;
+              movementId?: string | null | undefined;
+            }>
+          | null
+          | undefined;
       }
     | null
     | undefined;
@@ -2451,6 +3008,9 @@ export type GqlCreateOrderMutation = {
     createdAt: string;
     updatedAt: string;
     status?: GqlOrderStatus | null | undefined;
+    unitId?: string | null | undefined;
+    unitCampaignId?: string | null | undefined;
+    fulfillmentVersion?: number | null | undefined;
     customerAddress?:
       | {
           __typename?: 'Address';
@@ -2463,12 +3023,30 @@ export type GqlCreateOrderMutation = {
       | undefined;
     lineItems: Array<{
       __typename?: 'LineItem';
+      lineItemId?: string | null | undefined;
       productId: string;
       productName: string;
       quantity: number;
+      fulfilledQuantity?: number | null | undefined;
       pricePerUnitCents: number;
       subtotalCents: number;
     }>;
+    fulfillments?:
+      | Array<{
+          __typename?: 'OrderFulfillment';
+          fulfillmentId: string;
+          lineItemId: string;
+          productId: string;
+          quantity: number;
+          source: GqlOrderFulfillmentSource;
+          recordType: GqlOrderFulfillmentRecordType;
+          reversalOfFulfillmentId?: string | null | undefined;
+          occurredAt: string;
+          actorAccountId: string;
+          movementId?: string | null | undefined;
+        }>
+      | null
+      | undefined;
   };
 };
 
@@ -2492,6 +3070,9 @@ export type GqlUpdateOrderMutation = {
     createdAt: string;
     updatedAt: string;
     status?: GqlOrderStatus | null | undefined;
+    unitId?: string | null | undefined;
+    unitCampaignId?: string | null | undefined;
+    fulfillmentVersion?: number | null | undefined;
     customerAddress?:
       | {
           __typename?: 'Address';
@@ -2504,12 +3085,30 @@ export type GqlUpdateOrderMutation = {
       | undefined;
     lineItems: Array<{
       __typename?: 'LineItem';
+      lineItemId?: string | null | undefined;
       productId: string;
       productName: string;
       quantity: number;
+      fulfilledQuantity?: number | null | undefined;
       pricePerUnitCents: number;
       subtotalCents: number;
     }>;
+    fulfillments?:
+      | Array<{
+          __typename?: 'OrderFulfillment';
+          fulfillmentId: string;
+          lineItemId: string;
+          productId: string;
+          quantity: number;
+          source: GqlOrderFulfillmentSource;
+          recordType: GqlOrderFulfillmentRecordType;
+          reversalOfFulfillmentId?: string | null | undefined;
+          occurredAt: string;
+          actorAccountId: string;
+          movementId?: string | null | undefined;
+        }>
+      | null
+      | undefined;
   };
 };
 
@@ -3030,6 +3629,471 @@ export type GqlUpdateCampaignPublicOrderSettingsMutation = {
     campaignId: string;
     campaignName: string;
     campaignState: GqlCampaignState;
+  };
+};
+
+export type GqlInventoryPositionFieldsFragment = {
+  __typename?: 'InventoryPosition';
+  productId: string;
+  productName: string;
+  kernelPhysicalQty: number;
+  soldInPossessionQty: number;
+  sellableKernelQty: number;
+  assignedOpenQty: number;
+  unassignedKernelQty: number;
+  assignmentOverageQty: number;
+  withScoutQty: number;
+  totalUnitOwnedUndeliveredQty: number;
+  councilOnOrderQty: number;
+  unfulfilledIndividualQty: number;
+  uncoveredWeOweQty: number;
+  actualCouncilDemandQty: number;
+  physicalStockCouncilNeed: number;
+  afterAssignmentsCouncilNeed: number;
+  version: number;
+  updatedAt?: string | null | undefined;
+};
+
+export type GqlScoutCustodyBalanceFieldsFragment = {
+  __typename?: 'ScoutCustodyBalance';
+  unitCampaignId: string;
+  profileId: string;
+  sellerName?: string | null | undefined;
+  campaignId: string;
+  productId: string;
+  productName: string;
+  withScoutQty: number;
+  version: number;
+  updatedAt: string;
+};
+
+export type GqlInventoryMovementFieldsFragment = {
+  __typename?: 'InventoryMovement';
+  movementId: string;
+  unitCampaignId: string;
+  productId: string;
+  movementType: GqlInventoryMovementType;
+  physicalDelta: number;
+  soldInPossessionDelta: number;
+  councilOnOrderDelta: number;
+  custodyDelta: number;
+  profileId?: string | null | undefined;
+  orderId?: string | null | undefined;
+  fulfillmentId?: string | null | undefined;
+  showAndSellId?: string | null | undefined;
+  reason?: string | null | undefined;
+  occurredAt: string;
+  actorAccountId: string;
+  idempotencyKey: string;
+};
+
+export type GqlOrderFulfillmentFieldsFragment = {
+  __typename?: 'OrderFulfillment';
+  fulfillmentId: string;
+  lineItemId: string;
+  productId: string;
+  quantity: number;
+  source: GqlOrderFulfillmentSource;
+  recordType: GqlOrderFulfillmentRecordType;
+  reversalOfFulfillmentId?: string | null | undefined;
+  occurredAt: string;
+  actorAccountId: string;
+  movementId?: string | null | undefined;
+};
+
+export type GqlUnitOrderFieldsFragment = {
+  __typename?: 'UnitOrder';
+  orderId: string;
+  profileId: string;
+  campaignId: string;
+  sellerName?: string | null | undefined;
+  unitId?: string | null | undefined;
+  unitCampaignId: string;
+  orderDate: string;
+  fulfillmentVersion: number;
+  lineItems: Array<{
+    __typename?: 'UnitOrderLine';
+    lineItemId: string;
+    productId: string;
+    productName: string;
+    quantity: number;
+    fulfilledQuantity: number;
+  }>;
+  fulfillments: Array<{
+    __typename?: 'OrderFulfillment';
+    fulfillmentId: string;
+    lineItemId: string;
+    productId: string;
+    quantity: number;
+    source: GqlOrderFulfillmentSource;
+    recordType: GqlOrderFulfillmentRecordType;
+    reversalOfFulfillmentId?: string | null | undefined;
+    occurredAt: string;
+    actorAccountId: string;
+    movementId?: string | null | undefined;
+  }>;
+};
+
+export type GqlUnitCampaignInventoryQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+}>;
+
+export type GqlUnitCampaignInventoryQuery = {
+  __typename?: 'Query';
+  unitCampaignInventory: {
+    __typename?: 'UnitCampaignInventorySnapshot';
+    unitCampaignId: string;
+    unitId: string;
+    councilNeedBasis: GqlCouncilNeedBasis;
+    positions: Array<{
+      __typename?: 'InventoryPosition';
+      productId: string;
+      productName: string;
+      kernelPhysicalQty: number;
+      soldInPossessionQty: number;
+      sellableKernelQty: number;
+      assignedOpenQty: number;
+      unassignedKernelQty: number;
+      assignmentOverageQty: number;
+      withScoutQty: number;
+      totalUnitOwnedUndeliveredQty: number;
+      councilOnOrderQty: number;
+      unfulfilledIndividualQty: number;
+      uncoveredWeOweQty: number;
+      actualCouncilDemandQty: number;
+      physicalStockCouncilNeed: number;
+      afterAssignmentsCouncilNeed: number;
+      version: number;
+      updatedAt?: string | null | undefined;
+    }>;
+    scoutCustody: Array<{
+      __typename?: 'ScoutCustodyBalance';
+      unitCampaignId: string;
+      profileId: string;
+      sellerName?: string | null | undefined;
+      campaignId: string;
+      productId: string;
+      productName: string;
+      withScoutQty: number;
+      version: number;
+      updatedAt: string;
+    }>;
+  };
+};
+
+export type GqlInventoryMovementsQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  productId?: InputMaybe<Scalars['ID']['input']>;
+  movementType?: InputMaybe<GqlInventoryMovementType>;
+  profileId?: InputMaybe<Scalars['ID']['input']>;
+  startAt?: InputMaybe<Scalars['AWSDateTime']['input']>;
+  endAt?: InputMaybe<Scalars['AWSDateTime']['input']>;
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  nextToken?: InputMaybe<Scalars['String']['input']>;
+}>;
+
+export type GqlInventoryMovementsQuery = {
+  __typename?: 'Query';
+  inventoryMovements: {
+    __typename?: 'InventoryMovementConnection';
+    nextToken?: string | null | undefined;
+    items: Array<{
+      __typename?: 'InventoryMovement';
+      movementId: string;
+      unitCampaignId: string;
+      productId: string;
+      movementType: GqlInventoryMovementType;
+      physicalDelta: number;
+      soldInPossessionDelta: number;
+      councilOnOrderDelta: number;
+      custodyDelta: number;
+      profileId?: string | null | undefined;
+      orderId?: string | null | undefined;
+      fulfillmentId?: string | null | undefined;
+      showAndSellId?: string | null | undefined;
+      reason?: string | null | undefined;
+      occurredAt: string;
+      actorAccountId: string;
+      idempotencyKey: string;
+    }>;
+  };
+};
+
+export type GqlUnitScoutCampaignOrdersQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  campaignId?: InputMaybe<Scalars['ID']['input']>;
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  nextToken?: InputMaybe<Scalars['String']['input']>;
+}>;
+
+export type GqlUnitScoutCampaignOrdersQuery = {
+  __typename?: 'Query';
+  unitScoutCampaignOrders: {
+    __typename?: 'UnitOrderConnection';
+    nextToken?: string | null | undefined;
+    items: Array<{
+      __typename?: 'UnitOrder';
+      orderId: string;
+      profileId: string;
+      campaignId: string;
+      sellerName?: string | null | undefined;
+      unitId?: string | null | undefined;
+      unitCampaignId: string;
+      orderDate: string;
+      fulfillmentVersion: number;
+      lineItems: Array<{
+        __typename?: 'UnitOrderLine';
+        lineItemId: string;
+        productId: string;
+        productName: string;
+        quantity: number;
+        fulfilledQuantity: number;
+      }>;
+      fulfillments: Array<{
+        __typename?: 'OrderFulfillment';
+        fulfillmentId: string;
+        lineItemId: string;
+        productId: string;
+        quantity: number;
+        source: GqlOrderFulfillmentSource;
+        recordType: GqlOrderFulfillmentRecordType;
+        reversalOfFulfillmentId?: string | null | undefined;
+        occurredAt: string;
+        actorAccountId: string;
+        movementId?: string | null | undefined;
+      }>;
+    }>;
+  };
+};
+
+export type GqlRecordInventoryReceiptMutationVariables = Exact<{
+  input: GqlRecordInventoryReceiptInput;
+}>;
+
+export type GqlRecordInventoryReceiptMutation = {
+  __typename?: 'Mutation';
+  recordInventoryReceipt: {
+    __typename?: 'InventoryPosition';
+    productId: string;
+    productName: string;
+    kernelPhysicalQty: number;
+    soldInPossessionQty: number;
+    sellableKernelQty: number;
+    assignedOpenQty: number;
+    unassignedKernelQty: number;
+    assignmentOverageQty: number;
+    withScoutQty: number;
+    totalUnitOwnedUndeliveredQty: number;
+    councilOnOrderQty: number;
+    unfulfilledIndividualQty: number;
+    uncoveredWeOweQty: number;
+    actualCouncilDemandQty: number;
+    physicalStockCouncilNeed: number;
+    afterAssignmentsCouncilNeed: number;
+    version: number;
+    updatedAt?: string | null | undefined;
+  };
+};
+
+export type GqlAdjustInventoryMutationVariables = Exact<{
+  input: GqlAdjustInventoryInput;
+}>;
+
+export type GqlAdjustInventoryMutation = {
+  __typename?: 'Mutation';
+  adjustInventory: {
+    __typename?: 'InventoryPosition';
+    productId: string;
+    productName: string;
+    kernelPhysicalQty: number;
+    soldInPossessionQty: number;
+    sellableKernelQty: number;
+    assignedOpenQty: number;
+    unassignedKernelQty: number;
+    assignmentOverageQty: number;
+    withScoutQty: number;
+    totalUnitOwnedUndeliveredQty: number;
+    councilOnOrderQty: number;
+    unfulfilledIndividualQty: number;
+    uncoveredWeOweQty: number;
+    actualCouncilDemandQty: number;
+    physicalStockCouncilNeed: number;
+    afterAssignmentsCouncilNeed: number;
+    version: number;
+    updatedAt?: string | null | undefined;
+  };
+};
+
+export type GqlAdjustCouncilOnOrderMutationVariables = Exact<{
+  input: GqlAdjustCouncilOnOrderInput;
+}>;
+
+export type GqlAdjustCouncilOnOrderMutation = {
+  __typename?: 'Mutation';
+  adjustCouncilOnOrder: {
+    __typename?: 'InventoryPosition';
+    productId: string;
+    productName: string;
+    kernelPhysicalQty: number;
+    soldInPossessionQty: number;
+    sellableKernelQty: number;
+    assignedOpenQty: number;
+    unassignedKernelQty: number;
+    assignmentOverageQty: number;
+    withScoutQty: number;
+    totalUnitOwnedUndeliveredQty: number;
+    councilOnOrderQty: number;
+    unfulfilledIndividualQty: number;
+    uncoveredWeOweQty: number;
+    actualCouncilDemandQty: number;
+    physicalStockCouncilNeed: number;
+    afterAssignmentsCouncilNeed: number;
+    version: number;
+    updatedAt?: string | null | undefined;
+  };
+};
+
+export type GqlIssueStockToScoutMutationVariables = Exact<{
+  input: GqlIssueStockToScoutInput;
+}>;
+
+export type GqlIssueStockToScoutMutation = {
+  __typename?: 'Mutation';
+  issueStockToScout: {
+    __typename?: 'ScoutCustodyBalance';
+    unitCampaignId: string;
+    profileId: string;
+    sellerName?: string | null | undefined;
+    campaignId: string;
+    productId: string;
+    productName: string;
+    withScoutQty: number;
+    version: number;
+    updatedAt: string;
+  };
+};
+
+export type GqlReturnStockFromScoutMutationVariables = Exact<{
+  input: GqlReturnStockFromScoutInput;
+}>;
+
+export type GqlReturnStockFromScoutMutation = {
+  __typename?: 'Mutation';
+  returnStockFromScout: {
+    __typename?: 'ReturnStockFromScoutResult';
+    positions: Array<{
+      __typename?: 'InventoryPosition';
+      productId: string;
+      productName: string;
+      kernelPhysicalQty: number;
+      soldInPossessionQty: number;
+      sellableKernelQty: number;
+      assignedOpenQty: number;
+      unassignedKernelQty: number;
+      assignmentOverageQty: number;
+      withScoutQty: number;
+      totalUnitOwnedUndeliveredQty: number;
+      councilOnOrderQty: number;
+      unfulfilledIndividualQty: number;
+      uncoveredWeOweQty: number;
+      actualCouncilDemandQty: number;
+      physicalStockCouncilNeed: number;
+      afterAssignmentsCouncilNeed: number;
+      version: number;
+      updatedAt?: string | null | undefined;
+    }>;
+    custodyBalances: Array<{
+      __typename?: 'ScoutCustodyBalance';
+      unitCampaignId: string;
+      profileId: string;
+      sellerName?: string | null | undefined;
+      campaignId: string;
+      productId: string;
+      productName: string;
+      withScoutQty: number;
+      version: number;
+      updatedAt: string;
+    }>;
+  };
+};
+
+export type GqlFulfillIndividualOrderLineMutationVariables = Exact<{
+  input: GqlFulfillIndividualOrderLineInput;
+}>;
+
+export type GqlFulfillIndividualOrderLineMutation = {
+  __typename?: 'Mutation';
+  fulfillIndividualOrderLine: {
+    __typename?: 'UnitOrder';
+    orderId: string;
+    profileId: string;
+    campaignId: string;
+    sellerName?: string | null | undefined;
+    unitId?: string | null | undefined;
+    unitCampaignId: string;
+    orderDate: string;
+    fulfillmentVersion: number;
+    lineItems: Array<{
+      __typename?: 'UnitOrderLine';
+      lineItemId: string;
+      productId: string;
+      productName: string;
+      quantity: number;
+      fulfilledQuantity: number;
+    }>;
+    fulfillments: Array<{
+      __typename?: 'OrderFulfillment';
+      fulfillmentId: string;
+      lineItemId: string;
+      productId: string;
+      quantity: number;
+      source: GqlOrderFulfillmentSource;
+      recordType: GqlOrderFulfillmentRecordType;
+      reversalOfFulfillmentId?: string | null | undefined;
+      occurredAt: string;
+      actorAccountId: string;
+      movementId?: string | null | undefined;
+    }>;
+  };
+};
+
+export type GqlReverseIndividualOrderFulfillmentMutationVariables = Exact<{
+  input: GqlReverseIndividualOrderFulfillmentInput;
+}>;
+
+export type GqlReverseIndividualOrderFulfillmentMutation = {
+  __typename?: 'Mutation';
+  reverseIndividualOrderFulfillment: {
+    __typename?: 'UnitOrder';
+    orderId: string;
+    profileId: string;
+    campaignId: string;
+    sellerName?: string | null | undefined;
+    unitId?: string | null | undefined;
+    unitCampaignId: string;
+    orderDate: string;
+    fulfillmentVersion: number;
+    lineItems: Array<{
+      __typename?: 'UnitOrderLine';
+      lineItemId: string;
+      productId: string;
+      productName: string;
+      quantity: number;
+      fulfilledQuantity: number;
+    }>;
+    fulfillments: Array<{
+      __typename?: 'OrderFulfillment';
+      fulfillmentId: string;
+      lineItemId: string;
+      productId: string;
+      quantity: number;
+      source: GqlOrderFulfillmentSource;
+      recordType: GqlOrderFulfillmentRecordType;
+      reversalOfFulfillmentId?: string | null | undefined;
+      occurredAt: string;
+      actorAccountId: string;
+      movementId?: string | null | undefined;
+    }>;
   };
 };
 

@@ -218,6 +218,23 @@ locals {
       timeout     = 15
       memory_size = 256
     }
+    # Show & Sell slice 3A: the inventory-operations Lambda serves the unit
+    # campaign inventory surface (3 queries + 6 inventory mutations); the
+    # handler dispatches on info.fieldName. Cognito-only.
+    "inventory-operations" = {
+      handler     = "handlers.inventory_operations.lambda_handler"
+      timeout     = 15
+      memory_size = 256
+    }
+    # Show & Sell slice 3A: the order-operations Lambda serves the three
+    # authenticated order-write mutations (createOrder/updateOrder/deleteOrder)
+    # as UNIT resolvers; the handler owns the write, the fulfillment
+    # bookkeeping, and the #746 campaign-total maintenance. Cognito-only.
+    "order-operations" = {
+      handler     = "handlers.order_operations.lambda_handler"
+      timeout     = 15
+      memory_size = 256
+    }
   }
 
   # Cognito trigger functions are kept separate to avoid module-level dependency

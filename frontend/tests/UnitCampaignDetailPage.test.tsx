@@ -1,0 +1,480 @@
+/**
+ * Tests for UnitCampaignDetailPage (Show & Sell, slice 3).
+ *
+ * Covers the two query states (GET_UNIT and UNIT_CAMPAIGN_INVENTORY: loading /
+ * error / not-found), the three not-found branches (a missing unit, a missing
+ * inventory snapshot, and a campaign that is not in the unit's roster), the
+ * header (campaign title, unit subtitle with the "Type Number" fallback, the
+ * council-need basis chip, and back navigation), the breadcrumbs, the three
+ * tabs and tab switching, the ACTIVE-only roster handed to the custody section,
+ * and the inventory refetch triggered by a section's onChanged. The four
+ * inventory sections are stubbed here; each has its own test file.
+ */
+
+import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MockedProvider } from '@apollo/client/testing/react';
+import type { MockedResponse } from '@apollo/client/testing';
+import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { UnitCampaignDetailPage } from '../src/pages/UnitCampaignDetailPage';
+import { GET_UNIT } from '../src/lib/unitGraphql';
+import { UNIT_CAMPAIGN_INVENTORY } from '../src/lib/inventoryGraphql';
+import type {
+  GqlUnitCampaign,
+  GqlUnitCampaignMembership,
+  GqlUnitFieldsFragment,
+  GqlUnitCampaignInventoryQuery,
+} from '../src/types';
+
+const UNIT_ID = 'unit-1';
+const UNIT_CAMPAIGN_ID = 'uc-1';
+
+/** The campaign inventory snapshot, as fetched by UNIT_CAMPAIGN_INVENTORY. */
+type InventorySnapshot = GqlUnitCampaignInventoryQuery['unitCampaignInventory'];
+
+// Mock navigate
+const mockNavigate = vi.fn();
+vi.mock('react-router-dom', async () => {
+  const actual = await vi.importActual('react-router-dom');
+  return {
+    ...actual,
+    useNavigate: () => mockNavigate,
+  };
+});
+
+// Stub the four inventory sections: each renders a testid; the two that receive
+// the refetch callback also expose it as a "Changed" button, and the custody
+// stub renders the roster it is handed. The stubs are inlined per factory
+// because vi.mock factories are hoisted above the imports and cannot reference
+// outer consts.
+vi.mock('../src/components/inventory/InventoryPositionsSection', () => ({
+  InventoryPositionsSection: ({ onChanged }: { onChanged: () => void }) => (
+    <div data-testid="positions-section">
+      <button data-testid="positions-section-changed" onClick={onChanged}>
+        Changed
+      </button>
+    </div>
+  ),
+}));
+
+vi.mock('../src/components/inventory/ScoutCustodySection', () => ({
+  ScoutCustodySection: ({
+    roster,
+    onChanged,
+  }: {
+    roster: Array<{ profileId: string; sellerName?: string | null }>;
+    onChanged: () => void;
+  }) => (
+    <div data-testid="custody-section">
+      {roster.map((member) => (
+        <span key={member.profileId}>{member.sellerName ?? member.profileId}</span>
+      ))}
+      <button data-testid="custody-section-changed" onClick={onChanged}>
+        Changed
+      </button>
+    </div>
+  ),
+}));
+
+vi.mock('../src/components/inventory/InventoryMovementsSection', () => ({
+  InventoryMovementsSection: () => <div data-testid="movements-section" />,
+}));
+
+vi.mock('../src/components/inventory/OrderFulfillmentSection', () => ({
+  OrderFulfillmentSection: () => <div data-testid="orders-section" />,
+}));
+
+/** One seller membership; overrides replace individual fields. */
+const makeMembership = (
+  overrides: Partial<GqlUnitCampaignMembership> = {},
+): GqlUnitCampaignMembership => ({
+  __typename: 'UnitCampaignMembership',
+  unitCampaignId: UNIT_CAMPAIGN_ID,
+  unitId: UNIT_ID,
+  profileId: 'profile-1',
+  campaignId: 'campaign-1',
+  sellerName: 'Alice Seller',
+  campaignName: 'Summer Campaign',
+  status: 'ACTIVE',
+  joinedByAccountId: 'acct-2',
+  joinedAt: '2026-01-01T00:00:00.000Z',
+  removedByAccountId: null,
+  removedAt: null,
+  version: 3,
+  ...overrides,
+});
+
+/** One inventory position; overrides replace individual fields. */
+const makePosition = (): InventorySnapshot['positions'][number] => ({
+  __typename: 'InventoryPosition',
+  productId: 'prod-1',
+  productName: 'Popcorn',
+  kernelPhysicalQty: 10,
+  soldInPossessionQty: 0,
+  sellableKernelQty: 10,
+  assignedOpenQty: 0,
+  unassignedKernelQty: 10,
+  assignmentOverageQty: 0,
+  withScoutQty: 0,
+  totalUnitOwnedUndeliveredQty: 10,
+  councilOnOrderQty: 0,
+  unfulfilledIndividualQty: 0,
+  uncoveredWeOweQty: 0,
+  actualCouncilDemandQty: 10,
+  physicalStockCouncilNeed: 10,
+  afterAssignmentsCouncilNeed: 10,
+  version: 1,
+});
+
+/** One unit campaign; overrides replace individual fields. */
+const makeCampaign = (overrides: Partial<GqlUnitCampaign> = {}): GqlUnitCampaign => ({
+  __typename: 'UnitCampaign',
+  unitCampaignId: UNIT_CAMPAIGN_ID,
+  unitId: UNIT_ID,
+  campaignName: 'Summer Campaign',
+  campaignYear: 2026,
+  catalogId: 'cat-1',
+  catalogName: 'Catalog A',
+  joinCode: 'JOIN123',
+  isActive: true,
+  version: 5,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-02T00:00:00.000Z',
+  memberships: [makeMembership()],
+  ...overrides,
+});
+
+/** A full unit-fragment record; overrides replace individual fields. */
+const makeUnit = (overrides: Partial<GqlUnitFieldsFragment> = {}): GqlUnitFieldsFragment => ({
+  __typename: 'Unit',
+  unitId: UNIT_ID,
+  unitType: 'Troop',
+  unitNumber: 123,
+  city: 'Springfield',
+  state: 'IL',
+  displayName: 'Springfield Troop 123',
+  timezone: 'America/Chicago',
+  splitDefault: 'EQUAL',
+  councilNeedBasis: 'PHYSICAL_STOCK',
+  adminCount: 2,
+  activeInviteCount: 0,
+  version: 7,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-02T00:00:00.000Z',
+  duplicateMetadataWarning: false,
+  grants: [],
+  invites: [],
+  paymentMethods: [],
+  campaigns: [makeCampaign()],
+  ...overrides,
+});
+
+/** A campaign inventory snapshot; overrides replace individual fields. */
+const makeInventory = (overrides: Partial<InventorySnapshot> = {}): InventorySnapshot => ({
+  __typename: 'UnitCampaignInventorySnapshot',
+  unitCampaignId: UNIT_CAMPAIGN_ID,
+  unitId: UNIT_ID,
+  councilNeedBasis: 'PHYSICAL_STOCK',
+  positions: [makePosition()],
+  scoutCustody: [],
+  ...overrides,
+});
+
+const getUnitMock: MockedResponse = {
+  request: { query: GET_UNIT, variables: { unitId: UNIT_ID } },
+  result: { data: { unit: makeUnit() } },
+};
+
+const getUnitNullMock: MockedResponse = {
+  request: { query: GET_UNIT, variables: { unitId: UNIT_ID } },
+  result: { data: { unit: null } },
+};
+
+const getUnitErrorMock: MockedResponse = {
+  request: { query: GET_UNIT, variables: { unitId: UNIT_ID } },
+  error: new Error('unit query failed'),
+};
+
+const getInventoryMock: MockedResponse = {
+  request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
+  result: { data: { unitCampaignInventory: makeInventory() } },
+};
+
+const getInventoryNullMock: MockedResponse = {
+  request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
+  result: { data: { unitCampaignInventory: null } },
+};
+
+const getInventoryErrorMock: MockedResponse = {
+  request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
+  error: new Error('inventory query failed'),
+};
+
+function renderPage(mocks: MockedResponse[]) {
+  return render(
+    <MockedProvider mocks={mocks}>
+      <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_ID}`]}>
+        <Routes>
+          <Route path="/units/:unitId/campaigns/:unitCampaignId" element={<UnitCampaignDetailPage />} />
+        </Routes>
+      </MemoryRouter>
+    </MockedProvider>,
+  );
+}
+
+describe('UnitCampaignDetailPage', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  test('renders a loading state while either query is in flight', () => {
+    renderPage([getUnitMock, getInventoryMock]);
+    expect(screen.getByRole('progressbar')).toBeInTheDocument();
+  });
+
+  test('renders the error alert when the unit query fails', async () => {
+    renderPage([getUnitErrorMock, getInventoryMock]);
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Failed to load campaign inventory: unit query failed/),
+      ).toBeInTheDocument();
+    });
+  });
+
+  test('renders the error alert when the inventory query fails', async () => {
+    renderPage([getUnitMock, getInventoryErrorMock]);
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Failed to load campaign inventory: inventory query failed/),
+      ).toBeInTheDocument();
+    });
+  });
+
+  test('renders the not-found state when the unit is null, and its action navigates back', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitNullMock, getInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByText('Campaign Inventory Not Found')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(`No unit with ID "${UNIT_ID}" exists, or you do not have access to it.`),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /back to unit/i }));
+    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}`);
+  });
+
+  test('renders the not-found state when the inventory snapshot is missing', async () => {
+    renderPage([getUnitMock, getInventoryNullMock]);
+
+    await waitFor(() => {
+      expect(screen.getByText('Campaign Inventory Not Found')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(`No inventory snapshot is available for unit campaign "${UNIT_CAMPAIGN_ID}".`),
+    ).toBeInTheDocument();
+  });
+
+  test('renders the not-found state when the campaign is not one of the unit campaigns', async () => {
+    const otherCampaignUnitMock: MockedResponse = {
+      request: { query: GET_UNIT, variables: { unitId: UNIT_ID } },
+      result: { data: { unit: makeUnit({ campaigns: [makeCampaign({ unitCampaignId: 'uc-other' })] }) } },
+    };
+    renderPage([otherCampaignUnitMock, getInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByText('Campaign Inventory Not Found')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(`Campaign "${UNIT_CAMPAIGN_ID}" is not one of unit "${UNIT_ID}"'s campaigns.`),
+    ).toBeInTheDocument();
+  });
+
+  test('the not-found state shows empty placeholders when the route carries no params', async () => {
+    // Rendered outside a matching route, useParams has no ids; decodeUrlParam
+    // falls back to the empty string in both messages instead of "undefined".
+    render(
+      <MockedProvider
+        mocks={[
+          { request: { query: GET_UNIT, variables: () => true }, result: { data: { unit: null } } },
+          {
+            request: { query: UNIT_CAMPAIGN_INVENTORY, variables: () => true },
+            result: { data: { unitCampaignInventory: null } },
+          },
+        ]}
+      >
+        <MemoryRouter>
+          <UnitCampaignDetailPage />
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Campaign Inventory Not Found')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText('No unit with ID "" exists, or you do not have access to it.'),
+    ).toBeInTheDocument();
+  });
+
+  test('renders the header, chip, tabs, breadcrumbs, and the inventory sections', async () => {
+    renderPage([getUnitMock, getInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('positions-section')).toBeInTheDocument();
+    });
+
+    // Header: the campaign title, the unit subtitle, and the council-need chip.
+    expect(screen.getByRole('heading', { name: 'Summer Campaign 2026' })).toBeInTheDocument();
+    expect(screen.getAllByText('Springfield Troop 123')).toHaveLength(2); // breadcrumb + subtitle
+    expect(screen.getByText('Physical Stock')).toBeInTheDocument();
+
+    // Breadcrumbs: Units and the unit are links; the campaign is the current page.
+    expect(screen.getByRole('button', { name: 'Units' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Springfield Troop 123' })).toBeInTheDocument();
+
+    // The three tabs, with the inventory tab active by default.
+    expect(screen.getByRole('tab', { name: /inventory & custody/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /movement history/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /order fulfillment/i })).toBeInTheDocument();
+
+    // The inventory tab shows the positions and custody sections only.
+    expect(screen.getByTestId('custody-section')).toBeInTheDocument();
+    expect(screen.queryByTestId('movements-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('orders-section')).not.toBeInTheDocument();
+  });
+
+  test('the header unit name falls back to "Type Number" when displayName is null', async () => {
+    const nullNameUnitMock: MockedResponse = {
+      request: { query: GET_UNIT, variables: { unitId: UNIT_ID } },
+      result: { data: { unit: makeUnit({ displayName: null }) } },
+    };
+    renderPage([nullNameUnitMock, getInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('positions-section')).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole('heading', { name: 'Summer Campaign 2026' })).toBeInTheDocument();
+    expect(screen.getAllByText('Troop 123')).toHaveLength(2); // breadcrumb + subtitle
+  });
+
+  test('the chip reads "After Assignments" for that council-need basis', async () => {
+    const afterAssignmentsInventoryMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
+      result: { data: { unitCampaignInventory: makeInventory({ councilNeedBasis: 'AFTER_ASSIGNMENTS' }) } },
+    };
+    renderPage([getUnitMock, afterAssignmentsInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('positions-section')).toBeInTheDocument();
+    });
+    expect(screen.getByText('After Assignments')).toBeInTheDocument();
+  });
+
+  test('the Back button and the unit breadcrumb navigate to the unit page', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('positions-section')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /back to unit/i }));
+    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}`);
+
+    await user.click(screen.getByRole('button', { name: 'Springfield Troop 123' }));
+    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}`);
+  });
+
+  test('the Units breadcrumb navigates to the units list', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('positions-section')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Units' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/units');
+  });
+
+  test('switching tabs renders the matching section', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('positions-section')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('tab', { name: /movement history/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('movements-section')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('positions-section')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /order fulfillment/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('orders-section')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('movements-section')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /inventory & custody/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('positions-section')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('custody-section')).toBeInTheDocument();
+  });
+
+  test('the custody roster only carries the campaign ACTIVE members', async () => {
+    const rosterUnitMock: MockedResponse = {
+      request: { query: GET_UNIT, variables: { unitId: UNIT_ID } },
+      result: {
+        data: {
+          unit: makeUnit({
+            campaigns: [
+              makeCampaign({
+                memberships: [
+                  makeMembership({ profileId: 'profile-1', sellerName: 'Alice Seller', status: 'ACTIVE' }),
+                  makeMembership({ profileId: 'profile-2', sellerName: 'Bob Seller', status: 'REMOVED' }),
+                ],
+              }),
+            ],
+          }),
+        },
+      },
+    };
+    renderPage([rosterUnitMock, getInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('custody-section')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Alice Seller')).toBeInTheDocument();
+    expect(screen.queryByText('Bob Seller')).not.toBeInTheDocument();
+  });
+
+  test('a section change refetches the inventory and updates the chip', async () => {
+    const user = userEvent.setup();
+    // MockLink consumes each mock once: the first serves the initial query,
+    // the second serves the refetch triggered by the section's onChanged.
+    const refetchInventoryMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
+      result: { data: { unitCampaignInventory: makeInventory({ councilNeedBasis: 'AFTER_ASSIGNMENTS' }) } },
+    };
+
+    renderPage([getUnitMock, getInventoryMock, refetchInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Summer Campaign 2026' })).toBeInTheDocument();
+    });
+    expect(screen.getByText('Physical Stock')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('positions-section-changed'));
+
+    await waitFor(() => {
+      expect(screen.getByText('After Assignments')).toBeInTheDocument();
+    });
+  });
+});

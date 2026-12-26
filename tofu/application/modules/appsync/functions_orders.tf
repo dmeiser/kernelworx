@@ -1,108 +1,14 @@
 # AppSync Functions for Order Operations
-
-resource "aws_appsync_function" "lookup_order" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.orders.name
-  name        = "LookupOrderFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/lookup_order_fn.js")
-}
-
-resource "aws_appsync_function" "get_catalog_for_update_order" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.campaigns.name
-  name        = "GetCatalogForUpdateOrderFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/get_catalog_for_update_order_fn.js")
-}
-
-resource "aws_appsync_function" "fetch_catalog_for_update" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.catalogs.name
-  name        = "FetchCatalogForUpdateFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/fetch_catalog_for_update_fn.js")
-}
-
-resource "aws_appsync_function" "update_order" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.orders.name
-  name        = "UpdateOrderFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/update_order_fn.js")
-}
-
-resource "aws_appsync_function" "lookup_order_for_delete" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.orders.name
-  name        = "LookupOrderForDeleteFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/lookup_order_for_delete_fn.js")
-}
-
-resource "aws_appsync_function" "delete_order" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.orders.name
-  name        = "DeleteOrderFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/delete_order_fn.js")
-}
-
-resource "aws_appsync_function" "verify_order_delete_propagation" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.orders.name
-  name        = "VerifyOrderDeletePropagationFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/verify_order_delete_propagation_fn.js")
-}
-
-resource "aws_appsync_function" "get_campaign_for_order" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.campaigns.name
-  name        = "GetCampaignForOrderFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/get_campaign_for_order_fn.js")
-}
+#
+# Show & Sell slice 3A: the createOrder/updateOrder/deleteOrder pipelines and
+# their pipeline-step functions (lookup_order, update_order, delete_order,
+# lookup_order_for_delete, verify_order_delete_propagation,
+# get_campaign_for_order, get_catalog_for_update_order,
+# fetch_catalog_for_update) are retired - those mutations are now UNIT
+# resolvers on the order-operations Lambda, and the Lambda owns the write,
+# fulfillment bookkeeping, and #746 campaign-total maintenance. What remains
+# here serves the order READ pipelines (getOrder/listOrdersByCampaign) and
+# the publicCreateOrder pipeline.
 
 resource "aws_appsync_function" "get_catalog" {
   api_id      = aws_appsync_graphql_api.main.id
@@ -115,19 +21,6 @@ resource "aws_appsync_function" "get_catalog" {
   }
 
   code = file("${local.js_resolvers_dir}/get_catalog_fn.js")
-}
-
-resource "aws_appsync_function" "create_order" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.orders.name
-  name        = "CreateOrderFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/create_order_fn.js")
 }
 
 resource "aws_appsync_function" "query_order" {

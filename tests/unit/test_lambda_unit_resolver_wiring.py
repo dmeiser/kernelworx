@@ -4,8 +4,8 @@ The `lambda_handler` decorator (src/utils/handlers.py) returns structured
 `__isError` payloads instead of raising, so every resolver that invokes a
 decorated handler must run JS code that detects the payload and calls
 `util.error(...)` — otherwise the error dict leaks into the field result and
-typed error codes never reach the client. The 10 direct Lambda UNIT resolvers
-on decorator-wrapped handlers run `lambda_unit_resolver.js` for this. These
+typed error codes never reach the client. Every direct Lambda UNIT resolver
+on a decorator-wrapped handler runs `lambda_unit_resolver.js` for this. These
 tests parse the OpenTofu configuration into a semantic model (via
 python-hcl2) and assert the meaning of the wiring contract:
 
@@ -49,6 +49,42 @@ EXPECTED_UNIT_FIELDS = {
     "aws_appsync_datasource.request_qr_upload.name": {"requestPaymentMethodQRCodeUpload"},
     "aws_appsync_datasource.delete_qr_code.name": {"deletePaymentMethodQRCode"},
     "aws_appsync_datasource.public_orders.name": {"publicGetOrderOffer", "publicGetOrderReceipt"},
+    # Show & Sell slice 2: one Lambda serves all 18 unit root fields.
+    "aws_appsync_datasource.unit_operations.name": {
+        "myUnits",
+        "unit",
+        "unitPaymentMethodQrDownloadUrl",
+        "unitCampaignJoinInfo",
+        "createUnit",
+        "updateUnit",
+        "createUnitInvite",
+        "revokeUnitInvite",
+        "redeemUnitInvite",
+        "revokeUnitAccessGrant",
+        "upsertUnitPaymentMethod",
+        "requestUnitPaymentMethodQrUpload",
+        "confirmUnitPaymentMethodQrUpload",
+        "deleteUnitPaymentMethodQrCode",
+        "createUnitCampaign",
+        "updateUnitCampaign",
+        "joinUnitCampaign",
+        "removeUnitCampaignMembership",
+    },
+    # Show & Sell slice 3A: the inventory surface (3 queries + 7 mutations).
+    "aws_appsync_datasource.inventory_operations.name": {
+        "unitCampaignInventory",
+        "inventoryMovements",
+        "unitScoutCampaignOrders",
+        "recordInventoryReceipt",
+        "adjustInventory",
+        "adjustCouncilOnOrder",
+        "issueStockToScout",
+        "returnStockFromScout",
+        "fulfillIndividualOrderLine",
+        "reverseIndividualOrderFulfillment",
+    },
+    # Show & Sell slice 3A: the three authenticated order-write mutations.
+    "aws_appsync_datasource.order_operations.name": {"createOrder", "updateOrder", "deleteOrder"},
 }
 
 

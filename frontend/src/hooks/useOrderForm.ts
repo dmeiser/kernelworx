@@ -8,11 +8,17 @@ import type { GqlAddress } from '../types';
 export interface LineItemInput {
   productId: string;
   quantity: number;
+  /** Stable id of an existing line; omit on new lines so the backend generates one. */
+  lineItemId?: string;
+  /** How much of this line's quantity has already been fulfilled from stock. */
+  fulfilledQuantity?: number;
 }
 
 interface OrderLineItem {
   productId: string;
   quantity: number;
+  lineItemId?: string | null;
+  fulfilledQuantity?: number | null;
 }
 
 interface OrderData {
@@ -39,7 +45,10 @@ function updateLineItemInArray(
   const updatedItem = { ...newItems[index] };
   if (field === 'quantity') {
     const parsed = parseInt(value, 10) || 1;
-    updatedItem[field] = Math.min(Math.max(1, parsed), 99999);
+    // A partially fulfilled line can never be dragged below what stock
+    // already consumed for it.
+    const floor = Math.max(1, updatedItem.fulfilledQuantity ?? 0);
+    updatedItem[field] = Math.min(Math.max(floor, parsed), 99999);
   } else {
     updatedItem[field] = value;
   }
@@ -78,6 +87,8 @@ function mapLineItems(items: OrderLineItem[]): LineItemInput[] {
   return items.map((item) => ({
     productId: item.productId,
     quantity: item.quantity,
+    lineItemId: item.lineItemId ?? undefined,
+    fulfilledQuantity: item.fulfilledQuantity ?? 0,
   }));
 }
 
@@ -107,6 +118,11 @@ export interface OrderFormState {
   setPaymentMethod: Dispatch<SetStateAction<string>>;
   notes: string;
   setNotes: (value: string) => void;
+
+  // Fulfillment (create mode only; new orders default to consuming scout
+  // custody stock)
+  consumeScoutCustody: boolean;
+  setConsumeScoutCustody: (value: boolean) => void;
 
   // Line items
   lineItems: LineItemInput[];
@@ -138,6 +154,9 @@ export function useOrderForm(): OrderFormState {
   // Payment - default empty, set to the default payment method by OrderEditorPage when payment methods load
   const [paymentMethod, setPaymentMethod] = useState('');
   const [notes, setNotes] = useState('');
+
+  // Fulfillment - new orders consume scout custody stock by default
+  const [consumeScoutCustody, setConsumeScoutCustody] = useState(true);
 
   // Line items
   const [lineItems, setLineItems] = useState<LineItemInput[]>([{ productId: '', quantity: 1 }]);
@@ -183,6 +202,8 @@ export function useOrderForm(): OrderFormState {
     setPaymentMethod,
     notes,
     setNotes,
+    consumeScoutCustody,
+    setConsumeScoutCustody,
     lineItems,
     addLineItem,
     removeLineItem,

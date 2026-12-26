@@ -1,10 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { request as createOrderRequest } from './create_order_fn.js';
-import {
-    request as getCampaignForOrderRequest,
-    response as getCampaignForOrderResponse,
-} from './get_campaign_for_order_fn.js';
+import { request as createPublicOrderRequest } from './create_public_order_fn.js';
 import { request as getCatalogRequest, response as getCatalogResponse } from './get_catalog_fn.js';
 import {
     request as getCatalogForDeleteRequest,
@@ -37,20 +33,12 @@ describe('production AppSync resolvers do not log to console', () => {
         }
     }
 
-    it('create_order_fn request builds PutItem without logging', () => {
+    it('create_public_order_fn request builds the order write without logging', () => {
+        // Slice 3A retired create_order_fn.js (the authenticated write moved
+        // to the order-operations Lambda); the surviving JS order write is
+        // the public order step, so the log-free contract follows it.
         const { result, calls } = captureLogs(() =>
-            createOrderRequest({
-                args: {
-                    input: {
-                        profileId: 'PROFILE#scout',
-                        campaignId: 'CAMPAIGN#c1',
-                        customerName: 'Alice Example',
-                        customerPhone: '555-123-4567',
-                        orderDate: '2024-01-15',
-                        paymentMethod: 'cash',
-                        lineItems: [{ productId: 'PRODUCT#1', quantity: 2 }],
-                    },
-                },
+            createPublicOrderRequest({
                 stash: {
                     campaign: { profileId: 'PROFILE#scout', campaignId: 'CAMPAIGN#c1' },
                     catalog: {
@@ -58,41 +46,22 @@ describe('production AppSync resolvers do not log to console', () => {
                             { productId: 'PRODUCT#1', productName: 'Widget', priceCents: 1000 },
                         ],
                     },
+                    publicOrder: {
+                        customerName: 'Alice Example',
+                        paymentMethod: 'cash',
+                        orderDate: '2024-01-15',
+                        lineItems: [{ productId: 'PRODUCT#1', quantity: 2 }],
+                    },
+                    profileId: 'PROFILE#scout',
+                    campaignId: 'CAMPAIGN#c1',
                 },
             })
         );
 
-        assert.strictEqual(result.operation, 'PutItem');
-        assert.strictEqual(result.key.campaignId, 'CAMPAIGN#c1');
-        assert.strictEqual(result.attributeValues.customerName, 'Alice Example');
+        assert.strictEqual(result.operation, 'TransactWriteItems');
+        assert.strictEqual(result.transactItems.length, 2);
+        assert.strictEqual(result.transactItems[1].key.campaignId, 'CAMPAIGN#c1');
         assert.deepStrictEqual(calls, []);
-    });
-
-    it('get_campaign_for_order_fn request and response do not log', () => {
-        const requestResult = captureLogs(() =>
-            getCampaignForOrderRequest({
-                args: { input: { campaignId: 'CAMPAIGN#c1' } },
-            })
-        );
-        assert.strictEqual(requestResult.result.operation, 'Query');
-        assert.deepStrictEqual(requestResult.calls, []);
-
-        const responseResult = captureLogs(() =>
-            getCampaignForOrderResponse({
-                result: {
-                    items: [
-                        {
-                            campaignId: 'CAMPAIGN#c1',
-                            catalogId: 'cat-123',
-                            profileId: 'PROFILE#scout',
-                        },
-                    ],
-                },
-                stash: {},
-            })
-        );
-        assert.strictEqual(responseResult.result.campaignId, 'CAMPAIGN#c1');
-        assert.deepStrictEqual(responseResult.calls, []);
     });
 
     it('get_catalog_fn request and response do not log', () => {

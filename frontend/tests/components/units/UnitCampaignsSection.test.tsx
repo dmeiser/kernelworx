@@ -33,6 +33,16 @@ vi.mock('../../../src/lib/idempotency', () => ({
   createIdempotencyKey: () => 'test-idempotency-key',
 }));
 
+// The row's "Open Campaign" action navigates to the campaign detail page.
+const mockNavigate = vi.fn();
+vi.mock('react-router-dom', async () => {
+  const actual = await vi.importActual('react-router-dom');
+  return {
+    ...actual,
+    useNavigate: () => mockNavigate,
+  };
+});
+
 // The create dialog's catalog picker draws on useCatalogsData; stub it with one
 // public catalog so the picker is operable without the real queries.
 vi.mock('../../../src/hooks/useCatalogsData', () => ({
@@ -219,6 +229,14 @@ describe('UnitCampaignsSection', () => {
     expect(screen.getByText(/Catalog A .* 1 seller/)).toBeInTheDocument();
     expect(screen.getByText(/Join code: JOIN123/)).toBeInTheDocument();
     expect(screen.getByText('Alice Seller')).toBeInTheDocument();
+  });
+
+  test('the Open Campaign action navigates to the campaign detail page', async () => {
+    const user = userEvent.setup();
+    renderSection(makeUnit({ campaigns: [makeCampaign({ unitCampaignId: 'uc-1' })] }));
+
+    await user.click(screen.getByRole('button', { name: /^open campaign$/i }));
+    expect(mockNavigate).toHaveBeenCalledWith('/units/unit-1/campaigns/uc-1');
   });
 
   test('renders an Inactive chip and an Activate button for a paused campaign', () => {

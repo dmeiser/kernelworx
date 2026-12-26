@@ -75,9 +75,11 @@ export const ORDER_FRAGMENT = gql`
     orderDate
     paymentMethod
     lineItems {
+      lineItemId
       productId
       productName
       quantity
+      fulfilledQuantity
       pricePerUnitCents
       subtotalCents
     }
@@ -86,6 +88,21 @@ export const ORDER_FRAGMENT = gql`
     createdAt
     updatedAt
     status
+    unitId
+    unitCampaignId
+    fulfillmentVersion
+    fulfillments {
+      fulfillmentId
+      lineItemId
+      productId
+      quantity
+      source
+      recordType
+      reversalOfFulfillmentId
+      occurredAt
+      actorAccountId
+      movementId
+    }
   }
 `;
 

@@ -132,6 +132,15 @@ export function request(ctx) {
         totalAmountCents: enriched.totalAmountCents,
         orderSource: 'PUBLIC',
         status: 'NEW',
+        // Show & Sell slice 3A: stamp the order's fulfillment state so every
+        // written row is well-formed for the inventory surface - version 0
+        // (nothing fulfilled yet) and an empty fulfillment list. The
+        // order-operations Lambda bumps fulfillmentVersion and appends
+        // fulfillment records on every fulfill/reverse write; the UnitOrder
+        // read type declares both fields non-null, so an unstamped row would
+        // break the unit admin's order list.
+        fulfillmentVersion: 0,
+        fulfillments: [],
         // Never selected by any Order field; the publicGetOrderReceipt read is
         // the only code path that reads it back.
         receiptToken: util.autoId(),

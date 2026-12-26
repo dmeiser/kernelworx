@@ -12,8 +12,8 @@ deviation is documented at the assertion (ADR-0001: comments explain why).
 
 Coverage:
 
-* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (28 Queries +
-  50 Mutations; the three ``@aws_api_key`` public-order operations excluded)
+* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (31 Queries +
+  57 Mutations; the three ``@aws_api_key`` public-order operations excluded)
   must be denied to an anonymous caller and to an API-key caller, and must
   never carry data. The schema admits any authenticated Cognito user to every
   default-mode field (AppSync resolver-only authorization posture), so auth
@@ -61,6 +61,12 @@ _SWEEP_UNIT_CAMPAIGN_ID = "unit-campaign#live-auth-sweep-dummy"
 _SWEEP_PAYMENT_METHOD_ID = "payment-method#live-auth-sweep-dummy"
 _SWEEP_JOIN_CODE = "live-auth-sweep-dummy"
 _SWEEP_SHA256_HEX = "0" * 64
+# Show & Sell inventory & fulfillment dummy identifiers (rebuild slice 3).
+# Like the unit-surface dummies above, these never reach a resolver — the
+# auth-mode sweep is denied before argument validation — they only make the
+# documents schema-complete.
+_SWEEP_LINE_ITEM_ID = "line-item#live-auth-sweep-dummy"
+_SWEEP_FULFILLMENT_ID = "fulfillment#live-auth-sweep-dummy"
 
 # GSI locator convergence bounds: a sharer's profile reads authorize off the
 # eventually consistent profileId-index locator (fetch_profile step 2), so
@@ -69,7 +75,7 @@ _SWEEP_SHA256_HEX = "0" * 64
 _GSI_TIMEOUT_SECONDS = 10.0
 _GSI_POLL_SECONDS = 0.5
 
-# The full Cognito-only surface: 28 Queries + 50 Mutations. The three
+# The full Cognito-only surface: 31 Queries + 57 Mutations. The three
 # @aws_api_key public-order operations (publicGetOrderOffer,
 # publicGetOrderReceipt, publicCreateOrder) are excluded by design — they are
 # SUPPOSED to answer API-key callers and are pinned by the public-orders suite.
@@ -79,9 +85,14 @@ _GSI_POLL_SECONDS = 0.5
 # The Show & Sell unit-surface documents follow the input-object shapes the
 # schema pins: every unit mutation takes ``input: XxxInput!`` (with its
 # required ``idempotencyKey``), ``myUnits`` has no arguments, and the scalar
-# returns (``AWSURL``, ``Boolean!``) carry no selection set.
+# returns (``AWSURL``, ``Boolean!``) carry no selection set. The slice-3
+# inventory documents follow the same rules: the three queries take their
+# required ``unitCampaignId`` as a top-level argument, the seven mutations
+# wrap every field in ``input: XxxInput!`` (with the required ``idempotencyKey``),
+# and the enum arguments (``movementType``, ``source``) carry valid enum values
+# so schema validation passes before the auth check rejects the call.
 _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
-    # --- Queries (28) ---
+    # --- Queries (31) ---
     (
         "getMyAccount",
         """query GetMyAccount {
@@ -303,7 +314,32 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
 }""",
         {"joinCode": _SWEEP_JOIN_CODE},
     ),
-    # --- Mutations (50) ---
+    # --- Inventory & fulfillment Queries (slice 3) -----------------------------
+    # The three inventory queries take their required ``unitCampaignId`` as a
+    # top-level argument; ``inventoryMovements`` also pins a valid
+    # ``movementType`` enum value so the document is schema-valid.
+    (
+        "unitCampaignInventory",
+        """query UnitCampaignInventory($unitCampaignId: ID!) {
+  unitCampaignInventory(unitCampaignId: $unitCampaignId) { __typename }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
+    ),
+    (
+        "inventoryMovements",
+        """query InventoryMovements($unitCampaignId: ID!, $movementType: InventoryMovementType) {
+  inventoryMovements(unitCampaignId: $unitCampaignId, movementType: $movementType) { __typename }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID, "movementType": "RECEIPT"},
+    ),
+    (
+        "unitScoutCampaignOrders",
+        """query UnitScoutCampaignOrders($unitCampaignId: ID!) {
+  unitScoutCampaignOrders(unitCampaignId: $unitCampaignId) { __typename }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
+    ),
+    # --- Mutations (57) ---
     (
         "updateMyAccount",
         """mutation UpdateMyAccount($input: UpdateMyAccountInput!) {
@@ -784,6 +820,118 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
             }
         },
     ),
+    # --- Inventory & fulfillment Mutations (slice 3) ---------------------------
+    # Every inventory mutation wraps its fields in ``input: XxxInput!`` with
+    # the required ``idempotencyKey``; the two enum arguments (the fulfillment
+    # source) carry valid enum values so schema validation passes before the
+    # auth check rejects the call.
+    (
+        "recordInventoryReceipt",
+        """mutation RecordInventoryReceipt($input: RecordInventoryReceiptInput!) {
+  recordInventoryReceipt(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "productId": _SWEEP_PRODUCT_ID,
+                "quantity": 1,
+                "idempotencyKey": "live-auth-sweep-record-inventory-receipt",
+            }
+        },
+    ),
+    (
+        "adjustInventory",
+        """mutation AdjustInventory($input: AdjustInventoryInput!) {
+  adjustInventory(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "productId": _SWEEP_PRODUCT_ID,
+                "quantityDelta": 1,
+                "reason": "Live auth sweep correction",
+                "idempotencyKey": "live-auth-sweep-adjust-inventory",
+            }
+        },
+    ),
+    (
+        "adjustCouncilOnOrder",
+        """mutation AdjustCouncilOnOrder($input: AdjustCouncilOnOrderInput!) {
+  adjustCouncilOnOrder(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "productId": _SWEEP_PRODUCT_ID,
+                "quantityDelta": 1,
+                "idempotencyKey": "live-auth-sweep-adjust-council-on-order",
+            }
+        },
+    ),
+    (
+        "issueStockToScout",
+        """mutation IssueStockToScout($input: IssueStockToScoutInput!) {
+  issueStockToScout(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "profileId": _SWEEP_PROFILE_ID,
+                "campaignId": _SWEEP_CAMPAIGN_ID,
+                "productId": _SWEEP_PRODUCT_ID,
+                "quantity": 1,
+                "idempotencyKey": "live-auth-sweep-issue-stock-to-scout",
+            }
+        },
+    ),
+    (
+        "returnStockFromScout",
+        """mutation ReturnStockFromScout($input: ReturnStockFromScoutInput!) {
+  returnStockFromScout(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "profileId": _SWEEP_PROFILE_ID,
+                "campaignId": _SWEEP_CAMPAIGN_ID,
+                "items": [{"productId": _SWEEP_PRODUCT_ID, "quantity": 1}],
+                "idempotencyKey": "live-auth-sweep-return-stock-from-scout",
+            }
+        },
+    ),
+    (
+        "fulfillIndividualOrderLine",
+        """mutation FulfillIndividualOrderLine($input: FulfillIndividualOrderLineInput!) {
+  fulfillIndividualOrderLine(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "orderId": _SWEEP_ORDER_ID,
+                "lineItemId": _SWEEP_LINE_ITEM_ID,
+                "quantity": 1,
+                "source": "KERNEL_STOCK",
+                "expectedFulfillmentVersion": 1,
+                "idempotencyKey": "live-auth-sweep-fulfill-individual-order-line",
+            }
+        },
+    ),
+    (
+        "reverseIndividualOrderFulfillment",
+        """mutation ReverseIndividualOrderFulfillment($input: ReverseIndividualOrderFulfillmentInput!) {
+  reverseIndividualOrderFulfillment(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "orderId": _SWEEP_ORDER_ID,
+                "fulfillmentId": _SWEEP_FULFILLMENT_ID,
+                "reason": "Live auth sweep reversal",
+                "expectedFulfillmentVersion": 1,
+                "idempotencyKey": "live-auth-sweep-reverse-individual-order-fulfillment",
+            }
+        },
+    ),
 )
 
 # ============================================================================
@@ -988,7 +1136,7 @@ def _normalize_preferences(value: Any) -> Any:
 
 
 # ============================================================================
-# SEC-AUTH-ANON / SEC-AUTH-APIKEY: the 78-operation auth-mode sweep
+# SEC-AUTH-ANON / SEC-AUTH-APIKEY: the 88-operation auth-mode sweep
 # ============================================================================
 
 

@@ -154,3 +154,34 @@ resource "aws_appsync_datasource" "unit_operations" {
     function_arn = var.lambda_function_arns["unit-operations"]
   }
 }
+
+# Show & Sell slice 3A: one Lambda serves the 10 inventory root fields (3
+# queries + 7 mutations: receipts, adjustments, scout issues/returns, and
+# per-line order fulfillments/reversals); the handler dispatches on
+# info.fieldName. Cognito-only — no field on this datasource carries the
+# API-key auth mode.
+resource "aws_appsync_datasource" "inventory_operations" {
+  api_id           = aws_appsync_graphql_api.main.id
+  name             = "InventoryOperationsDS"
+  type             = "AWS_LAMBDA"
+  service_role_arn = var.appsync_service_role_arn
+
+  lambda_config {
+    function_arn = var.lambda_function_arns["inventory-operations"]
+  }
+}
+
+# Show & Sell slice 3A: the three authenticated order-write mutations moved
+# off AppSync pipelines onto this Lambda (the handler owns the write, the
+# fulfillment bookkeeping, and the #746 campaign-total maintenance). One UNIT
+# resolver per field; the handler dispatches on info.fieldName. Cognito-only.
+resource "aws_appsync_datasource" "order_operations" {
+  api_id           = aws_appsync_graphql_api.main.id
+  name             = "OrderOperationsDS"
+  type             = "AWS_LAMBDA"
+  service_role_arn = var.appsync_service_role_arn
+
+  lambda_config {
+    function_arn = var.lambda_function_arns["order-operations"]
+  }
+}

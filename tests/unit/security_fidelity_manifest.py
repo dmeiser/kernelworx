@@ -25,7 +25,7 @@ replacement for those suites rather than a brand-new invention.
 
 from __future__ import annotations
 
-# The twelve contracts the live suite must cover. Order is documentation only;
+# The thirteen contracts the live suite must cover. Order is documentation only;
 # membership is what the completeness gates assert.
 REQUIRED_CONTRACT_IDS: tuple[str, ...] = (
     "SEC-AUTH-ANON",
@@ -40,6 +40,7 @@ REQUIRED_CONTRACT_IDS: tuple[str, ...] = (
     "SEC-UNIT-TENANT-ISOLATION",
     "SEC-UNIT-INVITE-THROTTLE",
     "SEC-UNIT-QR-S3-IMMUTABILITY",
+    "SEC-INVENTORY-CUSTODY-OCC",
 )
 
 # The only root operations reachable in the API's API-key auth mode. Every
@@ -51,7 +52,7 @@ PUBLIC_API_KEY_OPERATIONS: frozenset[str] = frozenset(
     {"publicGetOrderOffer", "publicGetOrderReceipt", "publicCreateOrder"}
 )
 
-# The 28 root Query fields with no @aws_api_key directive.
+# The 31 root Query fields with no @aws_api_key directive.
 COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
     {
         "getMyAccount",
@@ -83,10 +84,14 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
         "unit",
         "unitPaymentMethodQrDownloadUrl",
         "unitCampaignJoinInfo",
+        # Inventory & fulfillment (rebuild slice 3).
+        "unitCampaignInventory",
+        "inventoryMovements",
+        "unitScoutCampaignOrders",
     }
 )
 
-# The 50 root Mutation fields with no @aws_api_key directive.
+# The 57 root Mutation fields with no @aws_api_key directive.
 COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
     {
         "updateMyAccount",
@@ -140,6 +145,14 @@ COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
         "updateUnitCampaign",
         "joinUnitCampaign",
         "removeUnitCampaignMembership",
+        # Inventory & fulfillment (rebuild slice 3).
+        "recordInventoryReceipt",
+        "adjustInventory",
+        "adjustCouncilOnOrder",
+        "issueStockToScout",
+        "returnStockFromScout",
+        "fulfillIndividualOrderLine",
+        "reverseIndividualOrderFulfillment",
     }
 )
 
@@ -276,9 +289,35 @@ CONTRACT_DESCRIPTIONS: dict[str, str] = {
         "legacy suite: the Show & Sell design package is the provenance and "
         "the live suite is the original coverage."
     ),
+    "SEC-INVENTORY-CUSTODY-OCC": (
+        "Inventory custody and order-fulfillment integrity: the unit "
+        "campaign ledger is the only stock authority, so every inventory "
+        "operation re-reads the caller's UnitAccessGrant — a campaign id "
+        "outside the caller's authorized Unit answers NOT_FOUND without "
+        "disclosing existence, and a global application ADMIN with no Unit "
+        "grant gets no implicit access. Stock moves only through bounded "
+        "ledger rules: a receipt or adjustment that would drive physical "
+        "stock below zero or below the sold-in-possession balance is a "
+        "CONFLICT, a missing required reason is INVALID_INPUT, a council "
+        "on-order balance may never go negative, a Scout issue may not "
+        "exceed the unassigned kernel balance, a multi-product Scout "
+        "return batch is all-or-nothing, and a custody-consuming order "
+        "draws min(quantity, custody) — never negative, never deducting "
+        "kernel stock twice. The unit order view is strictly PII-redacted "
+        "(no buyer name, phone, address, email, payment method, notes, or "
+        "totals), fulfilled lines keep their identity under updates, "
+        "unit-linked or fulfilled orders refuse deletion, a fulfillment "
+        "admits at most one reversal with kernel stock restored only for "
+        "KERNEL_STOCK sources, and a concurrent fulfillment race yields "
+        "exactly one winner and one CONFLICT with no over-fulfillment. No "
+        "legacy suite: the Show & Sell design package (docs/specs/show_sell, "
+        "commit 111bb574) is the provenance and "
+        "tests/live_api/test_live_inventory_and_fulfillment.py is the "
+        "original coverage."
+    ),
 }
 
-# Every one of the 81 root operations mapped to the contract(s) whose security
+# Every one of the 91 root operations mapped to the contract(s) whose security
 # property governs it. The two boundary contracts (SEC-AUTH-ANON,
 # SEC-AUTH-APIKEY) map to the surfaces they define — the own-account operations
 # and the API-key operations respectively — while every domain operation maps
@@ -371,6 +410,17 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "requestUnitPaymentMethodQrUpload": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
     "confirmUnitPaymentMethodQrUpload": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
     "deleteUnitPaymentMethodQrCode": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
+    # -- Inventory & fulfillment (rebuild slice 3) ------------------------------
+    "unitCampaignInventory": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "inventoryMovements": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "unitScoutCampaignOrders": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "recordInventoryReceipt": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "adjustInventory": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "adjustCouncilOnOrder": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "issueStockToScout": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "returnStockFromScout": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "fulfillIndividualOrderLine": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "reverseIndividualOrderFulfillment": ("SEC-INVENTORY-CUSTODY-OCC",),
     # -- API-key Mutation ------------------------------------------------------
     "publicCreateOrder": ("SEC-PUBLIC-ORDERS", "SEC-AUTH-APIKEY"),
 }

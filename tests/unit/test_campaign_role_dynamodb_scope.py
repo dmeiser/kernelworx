@@ -4,8 +4,10 @@ The campaign-domain Lambda functions (``delete-campaign-orders`` and
 ``unit-reporting``) run under the scoped per-domain role added in #351 (chunk 1
 of the #326 IAM role split). That role grants DynamoDB read actions
 (GetItem/Query/BatchGetItem) on exactly the tables the handlers touch
-(campaigns, orders, profiles, shares) plus BatchWriteItem on the orders table
-only. See ``tofu/application/modules/iam/main.tf``.
+(campaigns, orders, profiles, shares, and -- since Show & Sell slice 3C --
+units and unit_campaign_ledger, which delete_campaign_orders reads for its
+active-membership and Scout-custody guards) plus BatchWriteItem on the orders
+table only. See ``tofu/application/modules/iam/main.tf``.
 
 These tests invoke the real handlers against moto DynamoDB while recording
 every DynamoDB API call at the botocore layer, then assert the recorded
@@ -30,9 +32,20 @@ PROFILE_TABLE = "kernelworx-profiles-v2-ue1-dev"
 CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
 ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
 SHARES_TABLE = "kernelworx-shares-ue1-dev"
+UNITS_TABLE = "kernelworx-units-ue1-dev"
+UNIT_CAMPAIGN_LEDGER_TABLE = "kernelworx-unit-campaign-ledger-ue1-dev"
 
-# Tables the #351 campaign role grants read access to.
-DOMAIN_TABLES = {PROFILE_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, SHARES_TABLE}
+# Tables the #351 campaign role grants read access to (units and the
+# unit-campaign ledger joined in slice 3C for the deletion guards; both are
+# read-only for this role).
+DOMAIN_TABLES = {
+    PROFILE_TABLE,
+    CAMPAIGNS_TABLE,
+    ORDERS_TABLE,
+    SHARES_TABLE,
+    UNITS_TABLE,
+    UNIT_CAMPAIGN_LEDGER_TABLE,
+}
 
 # Actions the #351 campaign role grants (BatchWriteItem additionally
 # restricted to ORDERS_TABLE only).
@@ -160,6 +173,9 @@ class TestDeleteCampaignOrdersScope:
 
         assert result == {"deletedCount": 3}
         assert ("BatchWriteItem", ORDERS_TABLE) in dynamodb_calls.calls
+        # The slice-3C guards read the units GUARD row and the custody ledger.
+        assert ("GetItem", UNITS_TABLE) in dynamodb_calls.calls
+        assert ("Query", UNIT_CAMPAIGN_LEDGER_TABLE) in dynamodb_calls.calls
         assert_within_campaign_role_scope(dynamodb_calls.calls)
 
     def test_shared_writer_delete(

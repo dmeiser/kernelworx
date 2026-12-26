@@ -178,8 +178,8 @@ describe('useOrderForm', () => {
       expect(result.current.paymentMethod).toBe('Venmo');
       expect(result.current.notes).toBe('Ring doorbell');
       expect(result.current.lineItems).toEqual([
-        { productId: 'PROD~1', quantity: 3 },
-        { productId: 'PROD~2', quantity: 1 },
+        { productId: 'PROD~1', quantity: 3, fulfilledQuantity: 0 },
+        { productId: 'PROD~2', quantity: 1, fulfilledQuantity: 0 },
       ]);
     });
 

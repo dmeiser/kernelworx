@@ -8,6 +8,7 @@ from .campaign_operations import (
     _verify_campaign_deleted,
     _verify_order_keys_deleted,
     batch_delete_keys,
+    order_blocks_delete,
 )
 
 # Handle both Lambda (absolute) and unit test (relative) imports
@@ -60,6 +61,13 @@ _UNIT_CAMPAIGN_MEMBERSHIP_MESSAGE = (
     "Remove it from the Unit Campaign first."
 )
 
+# Slice 3C guards: each message names the state that must be cleared before
+# the cascade may delete any profile record.
+_SCOUT_CUSTODY_MESSAGE = "Cannot delete SellerProfile while the Scout holds With Scout inventory custody."
+_ORDER_BLOCKS_DELETE_MESSAGE = (
+    "Cannot delete SellerProfile with orders linked to a Unit Campaign or with fulfillment history."
+)
+
 s3_client: Any = None
 
 
@@ -75,6 +83,28 @@ def _assert_no_active_unit_membership(profile_id: str) -> None:
     """
     if has_active_unit_campaign_membership(profile_id, units_table=tables.units):
         raise AppError(ErrorCode.CONFLICT, _UNIT_CAMPAIGN_MEMBERSHIP_MESSAGE)
+
+
+def _assert_no_scout_custody(db_profile_id: str) -> None:
+    """Refuse the cascade while the Scout holds With Scout inventory custody.
+
+    Slice 3C: the unit-campaign ledger's ``profileId-sk-index`` GSI carries
+    the custody rows for a profile; any ``CUSTODY#`` row with a positive
+    ``withScoutQty`` means the Scout still holds With Scout inventory, so
+    the cascade must not run until that custody is cleared. Runs right after
+    the Unit Campaign membership guard, before any record is deleted.
+    """
+    rows = query_all_items(
+        tables.unit_campaign_ledger,
+        {
+            "IndexName": "profileId-sk-index",
+            "KeyConditionExpression": "profileId = :pid AND begins_with(sk, :prefix)",
+            "ExpressionAttributeValues": {":pid": db_profile_id, ":prefix": "CUSTODY#"},
+        },
+    )
+    for row in rows:
+        if int(row.get("withScoutQty", 0)) > 0:
+            raise AppError(ErrorCode.CONFLICT, _SCOUT_CUSTODY_MESSAGE)
 
 
 def _get_profile_owner_id(profile_id: str, owner_account_id: str) -> str:
@@ -102,7 +132,13 @@ def _get_profile_owner_id(profile_id: str, owner_account_id: str) -> str:
 
 
 def _collect_order_keys(campaigns: List[Dict[str, Any]]) -> List[Dict[str, str]]:
-    """Collect all order keys for all campaigns."""
+    """Collect all order keys for all campaigns.
+
+    Orders linked to a Unit Campaign or carrying fulfillment history block
+    the whole cascade: the shared ``order_blocks_delete`` check runs while
+    the keys are collected, so the CONFLICT is raised before the handler
+    deletes any order, campaign, share, invite, S3 report, or profile row.
+    """
     order_keys: List[Dict[str, str]] = []
     for campaign in campaigns:
         campaign_id = campaign.get("campaignId")
@@ -114,10 +150,12 @@ def _collect_order_keys(campaigns: List[Dict[str, Any]]) -> List[Dict[str, str]]
             {
                 "KeyConditionExpression": "campaignId = :cid",
                 "ExpressionAttributeValues": {":cid": campaign_id},
-                "ProjectionExpression": "campaignId, orderId",
+                "ProjectionExpression": "campaignId, orderId, unitCampaignId, lineItems, fulfillments",
             },
         )
         for order in orders:
+            if order_blocks_delete(order):
+                raise AppError(ErrorCode.CONFLICT, _ORDER_BLOCKS_DELETE_MESSAGE)
             order_keys.append(
                 {
                     "campaignId": str(order["campaignId"]),
@@ -236,11 +274,13 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> bool:
     assert db_caller_id is not None
     owner_account_id = _get_profile_owner_id(db_profile_id, db_caller_id)
 
-    # Show & Sell slice 2: an ACTIVE Unit Campaign membership blocks the
-    # cascade BEFORE any profile, campaign, or order record is deleted. The
-    # check runs after ownership is verified, so a non-owner caller is refused
-    # with NOT_FOUND (no existence leak) and never learns the membership state.
+    # Show & Sell slice 2/3C: the Unit Campaign membership guard and the
+    # Scout custody guard both block the cascade BEFORE any profile,
+    # campaign, or order record is deleted. They run after ownership is
+    # verified, so a non-owner caller is refused with NOT_FOUND (no
+    # existence leak) and never learns the membership or custody state.
     _assert_no_active_unit_membership(db_profile_id)
+    _assert_no_scout_custody(db_profile_id)
 
     logger.info(f"Starting cascade delete for profile {db_profile_id}")
 

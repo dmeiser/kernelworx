@@ -18,9 +18,38 @@ describe('enrichLineItems', () => {
         );
 
         assert.deepStrictEqual(enrichedLineItems, [
-            { productId: 'PROD#1', productName: 'Popcorn', quantity: 3, pricePerUnitCents: 199, subtotalCents: 597 },
+            {
+                lineItemId: 'auto-generated-id',
+                productId: 'PROD#1',
+                productName: 'Popcorn',
+                quantity: 3,
+                fulfilledQuantity: 0,
+                pricePerUnitCents: 199,
+                subtotalCents: 597,
+            },
         ]);
         assert.strictEqual(totalAmountCents, 597);
+    });
+
+    it('stamps a generated lineItemId and fulfilledQuantity 0 on every line (slice 3A)', () => {
+        // The fulfillment surface addresses lines by lineItemId (minted per
+        // line) and tracks consumption through fulfilledQuantity (zero until
+        // a fulfillment record consumes it). Both must be present on every
+        // enriched line, including multi-line orders.
+        const { enrichedLineItems } = enrichLineItems(
+            [
+                { productId: 'PROD#2', quantity: 1 },
+                { productId: 'PROD#3', quantity: 2 },
+            ],
+            CATALOG
+        );
+
+        assert.strictEqual(enrichedLineItems.length, 2);
+        for (const line of enrichedLineItems) {
+            assert.strictEqual(typeof line.lineItemId, 'string');
+            assert.ok(line.lineItemId.length > 0);
+            assert.strictEqual(line.fulfilledQuantity, 0);
+        }
     });
 
     it('sums totals in whole cents so 10 + 20 is exactly 30, never a float tail', () => {
