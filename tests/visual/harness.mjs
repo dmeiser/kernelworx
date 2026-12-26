@@ -4,10 +4,18 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { BUILD_CONFIG, FROZEN_TIME, PAGE_BOOTSTRAP_OPS, installNetworkMocks, seedAuthSession } from './fixtures.mjs';
+import { installNetworkMocks, seedAuthSession } from './fixtures.mjs';
+import { BUILD_CONFIG, FROZEN_TIME, PAGE_BOOTSTRAP_OPS } from './route_catalog.mjs';
 
-const require = createRequire(new URL('../../frontend/package.json', import.meta.url));
-const { chromium } = require('playwright');
+let cachedPlaywright = null;
+
+export function loadPlaywright() {
+  if (!cachedPlaywright) {
+    const req = createRequire(new URL('../../frontend/package.json', import.meta.url));
+    cachedPlaywright = req('playwright');
+  }
+  return cachedPlaywright;
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -52,7 +60,7 @@ export async function resolveChromiumExecutable() {
       // Try next pinned candidate before falling back to Playwright's binary.
     }
   }
-  const fallback = chromium.executablePath();
+  const fallback = loadPlaywright().chromium.executablePath();
   await fs.access(fallback);
   if (!fallback.includes('chromium-1260')) {
     console.warn(`WARNING: pinned chromium-1260 not found; falling back to ${fallback}`);
@@ -89,8 +97,11 @@ export async function verifyDistBuildConfig(distDir) {
     throw new Error(`Dist directory ${distDir} contains no .js bundles to verify.`);
   }
   const checks = [
+    ['VITE_COGNITO_USER_POOL_ID', BUILD_CONFIG.userPoolId],
     ['VITE_COGNITO_USER_POOL_CLIENT_ID', BUILD_CONFIG.clientId],
+    ['VITE_BUILD_TIME', BUILD_CONFIG.buildTime],
     ['VITE_GIT_COMMIT', BUILD_CONFIG.gitCommit],
+    ['VITE_GIT_BRANCH', BUILD_CONFIG.gitBranch],
   ];
   const found = new Set();
   for (const fullPath of jsFiles) {
@@ -128,8 +139,12 @@ async function sendFile(req, res, filePath, contentType, cacheControl) {
   }
   await new Promise((resolve, reject) => {
     const stream = createReadStream(filePath);
+    const onClose = () => {
+      stream.destroy();
+      resolve();
+    };
     stream.on('error', reject);
-    res.on('close', resolve);
+    res.on('close', onClose);
     stream.pipe(res);
   }).catch(() => {
     if (!res.headersSent) {
@@ -197,7 +212,7 @@ export async function startStaticServer(distDir) {
     }
     if (resolved.status === 200 && resolved.filePath) {
       const ext = path.extname(resolved.filePath).toLowerCase();
-      const cacheControl = ext === '.html' ? 'no-cache' : 'public, max-age=0, must-revalidate';
+      const cacheControl = ext === '.html' ? 'no-cache' : 'public, max-age=3600, immutable';
       await sendFile(req, res, resolved.filePath, MIME_TYPES[ext] || 'application/octet-stream', cacheControl);
       return;
     }
@@ -408,10 +423,21 @@ export async function preparePage(
   const page = await context.newPage();
   const consoleErrors = [];
   const pageErrors = [];
+  const faultedUrls = new Set();
   page.on('console', (msg) => {
-    if (msg.type() === 'error') {
-      consoleErrors.push(msg.text());
+    if (msg.type() !== 'error') return;
+    const text = msg.text();
+    const locUrl = msg.location()?.url || '';
+    if (
+      liveMode &&
+      state === 'error' &&
+      text.startsWith('Failed to load resource: the server responded with a status of 500') &&
+      locUrl &&
+      faultedUrls.has(locUrl)
+    ) {
+      return;
     }
+    consoleErrors.push(text);
   });
   page.on('pageerror', (err) => {
     pageErrors.push(err.message);
@@ -438,6 +464,7 @@ export async function preparePage(
       liveMode,
       allowedLiveOrigins,
       liveFaultPattern: route.liveFaultPattern || null,
+      faultedUrls,
     });
     cleanupMocks = mocks.cleanup;
 

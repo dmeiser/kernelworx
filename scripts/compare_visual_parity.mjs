@@ -11,10 +11,11 @@ import {
   SMOKE_ROUTE_PATHS,
   SMOKE_VIEWPORTS,
   VIEWPORTS,
-} from '../tests/visual/fixtures.mjs';
+} from '../tests/visual/route_catalog.mjs';
 import {
   collectDomMaskRects,
   getDomMaskSelectorsForRoute,
+  loadPlaywright,
   preparePage,
   resolveChromiumExecutable,
   runPool,
@@ -24,13 +25,42 @@ import {
 
 export { getDomMaskSelectorsForRoute };
 
-const require = createRequire(new URL('../frontend/package.json', import.meta.url));
-const { chromium } = require('playwright');
-const { AxeBuilder } = require('@axe-core/playwright');
-const { ODiffServer } = require('odiff-bin');
-const pixelmatchModule = require('pixelmatch');
-const pixelmatch = pixelmatchModule.default || pixelmatchModule;
-const { PNG } = require('pngjs');
+let cachedFrontendRequire = null;
+let cachedAxeBuilder = null;
+let cachedOdiffServer = null;
+let cachedPixelmatchDeps = null;
+
+function getFrontendRequire() {
+  if (!cachedFrontendRequire) {
+    cachedFrontendRequire = createRequire(new URL('../frontend/package.json', import.meta.url));
+  }
+  return cachedFrontendRequire;
+}
+
+function loadAxeBuilder() {
+  if (!cachedAxeBuilder) {
+    ({ AxeBuilder: cachedAxeBuilder } = getFrontendRequire()('@axe-core/playwright'));
+  }
+  return cachedAxeBuilder;
+}
+
+function loadOdiffServer() {
+  if (!cachedOdiffServer) {
+    ({ ODiffServer: cachedOdiffServer } = getFrontendRequire()('odiff-bin'));
+  }
+  return cachedOdiffServer;
+}
+
+function loadPixelmatchDeps() {
+  if (!cachedPixelmatchDeps) {
+    const req = getFrontendRequire();
+    const pixelmatchModule = req('pixelmatch');
+    const pixelmatch = pixelmatchModule.default || pixelmatchModule;
+    const { PNG } = req('pngjs');
+    cachedPixelmatchDeps = { pixelmatch, PNG };
+  }
+  return cachedPixelmatchDeps;
+}
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 const BASELINES_DIR = path.join(REPO_ROOT, 'tests', 'visual', 'baselines');
@@ -50,6 +80,7 @@ function parseCliArgs(argv) {
     options: {
       dist: { type: 'string' },
       url: { type: 'string' },
+      'empty-url': { type: 'string' },
       smoke: { type: 'boolean', default: false },
       route: { type: 'string' },
       state: { type: 'string' },
@@ -162,6 +193,7 @@ export function compareAxeReports(baseReport, candidateReport) {
 }
 
 async function emitPixelmatchDiff(basePath, candidatePath, diffPath) {
+  const { pixelmatch, PNG } = loadPixelmatchDeps();
   const [baseBuf, candidateBuf] = await Promise.all([fs.readFile(basePath), fs.readFile(candidatePath)]);
   const imgA = PNG.sync.read(baseBuf);
   const imgB = PNG.sync.read(candidateBuf);
@@ -182,6 +214,22 @@ function splitFilter(value) {
       .map((s) => s.trim())
       .filter(Boolean),
   );
+}
+
+function parseAndValidateBaseUrl(raw, optionName) {
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`Invalid ${optionName} value: "${raw}"`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Invalid ${optionName} protocol "${parsed.protocol}": expected http: or https:.`);
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error(`Invalid ${optionName} value "${raw}": query strings and fragments are not allowed.`);
+  }
+  return raw.replace(/\/+$/, '');
 }
 
 function parseAllowedOrigins(raw) {
@@ -232,6 +280,15 @@ export function validateCliAndSelectJobs(args, { loadStorageState = readStorageS
   if (!liveMode && (args['storage-state'] || args['storage-state-user'] || args['storage-state-admin'])) {
     throw new Error('--storage-state options are only valid in --url live mode.');
   }
+  if (!liveMode && args['allow-origin']) {
+    throw new Error('--allow-origin is only valid in --url live mode.');
+  }
+  if (!liveMode && args['empty-url']) {
+    throw new Error('--empty-url is only valid in --url live mode.');
+  }
+
+  const baseUrl = liveMode ? parseAndValidateBaseUrl(args.url, '--url') : null;
+  const emptyBaseUrl = liveMode && args['empty-url'] ? parseAndValidateBaseUrl(args['empty-url'], '--empty-url') : null;
 
   const routeFilter = splitFilter(args.route);
   const stateFilter = splitFilter(args.state);
@@ -272,7 +329,13 @@ export function validateCliAndSelectJobs(args, { loadStorageState = readStorageS
   }
 
   const allowedLiveOrigins = parseAllowedOrigins(args['allow-origin']);
-  return { jobs, liveMode, userStorageState, adminStorageState, allowedLiveOrigins };
+  if (emptyBaseUrl) {
+    const emptyOrigin = new URL(emptyBaseUrl).origin;
+    if (!allowedLiveOrigins.includes(emptyOrigin)) {
+      allowedLiveOrigins.push(emptyOrigin);
+    }
+  }
+  return { jobs, liveMode, baseUrl, emptyBaseUrl, userStorageState, adminStorageState, allowedLiveOrigins };
 }
 
 function selectJobs(args, routeFilter, stateFilter, viewportFilter) {
@@ -304,6 +367,7 @@ function selectJobs(args, routeFilter, stateFilter, viewportFilter) {
 }
 
 async function runAxeCheck(page, key) {
+  const AxeBuilder = loadAxeBuilder();
   const baseAxeReport = JSON.parse(await fs.readFile(path.join(AXE_DIR, `${key}.json`), 'utf8'));
   const axeResults = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag2aaa'])
@@ -470,13 +534,14 @@ async function main() {
   } catch (err) {
     console.error(err.message);
     console.error(
-      'Usage: node scripts/compare_visual_parity.mjs (--dist <dir> | --url <baseUrl>) [--smoke] [--route <slug|path>] [--state <state>] [--viewport <WxH>] [--out <diffDir>] [--storage-state <path>] [--storage-state-user <path>] [--storage-state-admin <path>] [--allow-origin <origin>]',
+      'Usage: node scripts/compare_visual_parity.mjs (--dist <dir> | --url <baseUrl>) [--empty-url <baseUrl>] [--smoke] [--route <slug|path>] [--state <state>] [--viewport <WxH>] [--out <diffDir>] [--storage-state <path>] [--storage-state-user <path>] [--storage-state-admin <path>] [--allow-origin <origin>]',
     );
     process.exitCode = 2;
     return;
   }
 
-  const { jobs, liveMode, userStorageState, adminStorageState, allowedLiveOrigins } = selection;
+  const { jobs, liveMode, baseUrl: validatedUrl, emptyBaseUrl, userStorageState, adminStorageState, allowedLiveOrigins } =
+    selection;
 
   if (args.dist) {
     await verifyDistBuildConfig(path.resolve(args.dist));
@@ -490,12 +555,14 @@ async function main() {
   await fs.mkdir(outDir, { recursive: true });
 
   const staticServer = args.dist ? await startStaticServer(path.resolve(args.dist)) : null;
-  const baseUrl = staticServer ? staticServer.baseUrl : args.url.replace(/\/+$/, '');
+  const baseUrl = staticServer ? staticServer.baseUrl : validatedUrl;
+  const { chromium } = loadPlaywright();
   const browser = await chromium.launch({
     executablePath,
     headless: true,
     args: ['--font-render-hinting=none', '--disable-lcd-text'],
   });
+  const ODiffServer = loadOdiffServer();
   const odiffServer = new ODiffServer();
   const results = new Array(jobs.length);
   const concurrency = Math.max(1, Math.min(4, Number(process.env.VISUAL_CONCURRENCY) || 4));
@@ -509,11 +576,12 @@ async function main() {
         const storageState = liveMode
           ? resolveLiveStorageState(route.auth, userStorageState, adminStorageState)
           : null;
+        const jobBaseUrl = liveMode && state === 'empty' && emptyBaseUrl ? emptyBaseUrl : baseUrl;
         const result = await runComparisonJob({
           browser,
           context: sharedContext,
           storageState,
-          baseUrl,
+          baseUrl: jobBaseUrl,
           liveMode,
           clearCookies: !liveMode,
           allowedLiveOrigins,

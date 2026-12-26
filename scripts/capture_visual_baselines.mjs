@@ -2,10 +2,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { extractDomOracle } from './extract_dom_oracle.mjs';
-import { AXE_VIEWPORTS, FROZEN_TIME, ROUTE_CATALOG, VIEWPORTS } from '../tests/visual/fixtures.mjs';
+import { AXE_VIEWPORTS, FROZEN_TIME, ROUTE_CATALOG, VIEWPORTS } from '../tests/visual/route_catalog.mjs';
 import {
   collectDomMaskRects,
   getDomMaskSelectorsForRoute,
+  loadPlaywright,
   portableBrowserLabel,
   preparePage,
   resolveChromiumExecutable,
@@ -14,9 +15,15 @@ import {
   verifyDistBuildConfig,
 } from '../tests/visual/harness.mjs';
 
-const require = createRequire(new URL('../frontend/package.json', import.meta.url));
-const { chromium } = require('playwright');
-const { AxeBuilder } = require('@axe-core/playwright');
+let cachedAxeBuilder = null;
+
+function loadAxeBuilder() {
+  if (!cachedAxeBuilder) {
+    const req = createRequire(new URL('../frontend/package.json', import.meta.url));
+    ({ AxeBuilder: cachedAxeBuilder } = req('@axe-core/playwright'));
+  }
+  return cachedAxeBuilder;
+}
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 const DIST_DIR = path.join(REPO_ROOT, 'frontend', 'dist');
@@ -130,6 +137,7 @@ async function captureJob({
     await fs.writeFile(path.join(domDir, `${key}.json`), `${JSON.stringify(oracle)}\n`);
 
     if (AXE_VIEWPORTS.has(viewport.label)) {
+      const AxeBuilder = loadAxeBuilder();
       const axeResults = await new AxeBuilder({ page })
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag2aaa'])
         .analyze();
@@ -187,6 +195,7 @@ async function main() {
     fs.mkdir(axeDir, { recursive: true }),
   ]);
 
+  const { chromium } = loadPlaywright();
   const browser = await chromium.launch({
     executablePath,
     headless: true,

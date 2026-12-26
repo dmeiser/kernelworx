@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildOracleBaseKey,
   compareDomOracles,
+  formatComboboxLabel,
   isIgnoredEntry,
   resolveSemanticRole,
   sanitizeOracleText,
@@ -15,7 +16,11 @@ import {
   getIgnoreSelectorsForRoute,
   validateCliAndSelectJobs,
 } from '../../scripts/compare_visual_parity.mjs';
-import { ROUTE_CATALOG, shouldFaultLiveRequest } from '../visual/fixtures.mjs';
+import { ROUTE_CATALOG, VIEWPORTS, shouldFaultLiveRequest } from '../visual/route_catalog.mjs';
+import {
+  ROUTE_CATALOG as FIXTURES_ROUTE_CATALOG,
+  shouldFaultLiveRequest as fixturesShouldFaultLiveRequest,
+} from '../visual/fixtures.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const DIFF_MANIFEST_PATH = path.join(REPO_ROOT, 'tests', 'visual', 'diff_manifest.json');
@@ -61,18 +66,38 @@ describe('extract_dom_oracle semantic helpers', () => {
     expect(sanitizeOracleText('https://example.com:8443/path')).toBe('https://example.com:8443/path');
   });
 
-  it('classifies radio, checkbox, select, link, and container roles semantically', () => {
+  it('classifies radio, checkbox, switch, select, link, drawer, and generic roles semantically', () => {
     expect(resolveSemanticRole({ tag: 'input', inputType: 'radio' })).toBe('radio');
     expect(resolveSemanticRole({ tag: 'input', inputType: 'RADIO' })).toBe('radio');
     expect(resolveSemanticRole({ tag: 'input', inputType: 'checkbox' })).toBe('checkbox');
     expect(resolveSemanticRole({ tag: 'input', inputType: 'CHECKBOX' })).toBe('checkbox');
+    expect(resolveSemanticRole({ tag: 'input', inputType: 'checkbox', isSwitch: true })).toBe('switch');
     expect(resolveSemanticRole({ tag: 'input', inputType: 'text' })).toBe('textbox');
     expect(resolveSemanticRole({ tag: 'select' })).toBe('combobox');
     expect(resolveSemanticRole({ tag: 'a', hasHref: true })).toBe('link');
-    expect(resolveSemanticRole({ tag: 'a', hasHref: false })).toBe('a');
+    expect(resolveSemanticRole({ tag: 'a', hasHref: false })).toBe('generic');
+    expect(resolveSemanticRole({ tag: 'div' })).toBe('generic');
+    expect(resolveSemanticRole({ tag: 'span' })).toBe('generic');
+    expect(resolveSemanticRole({ tag: 'p' })).toBe('generic');
+    expect(resolveSemanticRole({ tag: 'label' })).toBe('generic');
     expect(resolveSemanticRole({ tag: 'footer' })).toBe('contentinfo');
     expect(resolveSemanticRole({ tag: 'div', explicitRole: 'tab' })).toBe('tab');
     expect(resolveSemanticRole({ tag: 'div', isCard: true })).toBe('card');
+    expect(resolveSemanticRole({ tag: 'div', isDrawerNav: true })).toBe('navigation');
+  });
+
+  it('formats combobox labels uniformly across Select, Autocomplete, and native select', () => {
+    expect(formatComboboxLabel({ label: 'State', value: 'CO' })).toBe('State: CO');
+    expect(formatComboboxLabel({ label: 'Payment Method', value: 'Cash' })).toBe('Payment Method: Cash');
+    expect(formatComboboxLabel({ label: 'State CO', value: 'CO' })).toBe('State CO');
+    expect(formatComboboxLabel({ label: '', value: 'Caramel Corn' })).toBe('Caramel Corn');
+    expect(formatComboboxLabel({ label: 'Unit Type', value: '' })).toBe('Unit Type');
+    expect(formatComboboxLabel({ label: '', value: '', placeholder: 'Select state' })).toBe('Select state');
+  });
+
+  it('re-exports route catalog helpers from fixtures.mjs for compatibility', () => {
+    expect(FIXTURES_ROUTE_CATALOG).toBe(ROUTE_CATALOG);
+    expect(fixturesShouldFaultLiveRequest).toBe(shouldFaultLiveRequest);
   });
 
   it('keys containers without descendant text and omits raw tags from non-testid keys', () => {
@@ -297,6 +322,7 @@ describe('tests/visual/diff_manifest.json', () => {
     expect(ids).not.toContain('volatile_dev_footer_stamp');
     expect(ids).toEqual([
       'retired_shared_campaign_nav',
+      'retired_shared_campaign_surfaces',
       'unified_accept_invite_copy',
       'order_editor_custody_toggle',
     ]);
@@ -338,6 +364,45 @@ describe('tests/visual/diff_manifest.json', () => {
     const sharedTab = userDataOracle.elements['tab|Shared Campaigns (1)#0'];
     expect(sharedTab).toBeDefined();
     expect(isIgnoredEntry('tab|Shared Campaigns (1)#0', sharedTab, homeSelectors)).toBe(false);
+
+    const surfacesEntry = manifest.intentionalChanges.find(
+      (entry: { id: string }) => entry.id === 'retired_shared_campaign_surfaces',
+    );
+    expect(surfacesEntry.routes).toEqual(['/home', '/catalogs/cat-1/preview', '/admin/user-data/acc-1']);
+    expect(surfacesEntry.selectors).toContain('role=link:Create Shared Campaign');
+    expect(surfacesEntry.selectors).toContain('role=columnheader:Shared Code');
+    expect(
+      isIgnoredEntry(
+        'button|Shared Campaigns Join or manage shared fundraising campaigns.#0',
+        homeOracle.elements['button|Shared Campaigns Join or manage shared fundraising campaigns.#0'],
+        surfacesEntry.selectors,
+      ),
+    ).toBe(true);
+    expect(
+      isIgnoredEntry('heading|Shared Campaigns#0', homeOracle.elements['heading|Shared Campaigns#0'], surfacesEntry.selectors),
+    ).toBe(true);
+    expect(homeOracle.domMaskRects?.['main .MuiGrid-container > .MuiGrid-root:nth-child(4) .MuiCard-root']?.length).toBe(1);
+    const homeRegions = getIgnoreRegions(manifest, '/home', homeOracle, homeOracle, { width: 1440, height: 900 });
+    expect(homeRegions.some((r: { x1: number; y1: number }) => r.x1 === 1146 && r.y1 === 401)).toBe(true);
+
+    const catalogPreviewOracle = readDomBaseline('catalog-preview');
+    expect(
+      isIgnoredEntry(
+        'button|Create Shared Campaign#0',
+        catalogPreviewOracle.elements['button|Create Shared Campaign#0'],
+        surfacesEntry.selectors,
+      ),
+    ).toBe(true);
+
+    expect(isIgnoredEntry('tab|Shared Campaigns (1)#0', sharedTab, surfacesEntry.selectors)).toBe(true);
+    const userDataEmptyOracle = readDomBaseline('admin-user-data', 'empty');
+    expect(
+      isIgnoredEntry(
+        'tab|Shared Campaigns (0)#0',
+        userDataEmptyOracle.elements['tab|Shared Campaigns (0)#0'],
+        surfacesEntry.selectors,
+      ),
+    ).toBe(true);
     const userDataRegions = getIgnoreRegions(manifest, '/admin/user-data/acc-1', userDataOracle, userDataOracle, {
       width: 1440,
       height: 900,
@@ -347,7 +412,7 @@ describe('tests/visual/diff_manifest.json', () => {
         (r: { x1: number; y1: number }) =>
           r.x1 === Math.floor(sharedTab.rect.x) && r.y1 === Math.floor(sharedTab.rect.y),
       ),
-    ).toBe(false);
+    ).toBe(true);
 
     const inviteOracle = readDomBaseline('accept-invite');
     const inviteSelectors = manifest.intentionalChanges.find(
@@ -368,12 +433,12 @@ describe('tests/visual/diff_manifest.json', () => {
         inviteSelectors,
       ),
     ).toBe(true);
-    expect(isIgnoredEntry('heading|KernelWorx#0', inviteOracle.elements['heading|KernelWorx#0'], inviteSelectors)).toBe(
+    expect(isIgnoredEntry('heading|Kernel Worx#0', inviteOracle.elements['heading|Kernel Worx#0'], inviteSelectors)).toBe(
       false,
     );
-    const inviteInput = inviteOracle.elements['textbox|Enter the code from your invite#0'];
+    const inviteInput = inviteOracle.elements['textbox|Invite Code#0'];
     expect(inviteInput).toBeDefined();
-    expect(isIgnoredEntry('textbox|Enter the code from your invite#0', inviteInput, inviteSelectors)).toBe(false);
+    expect(isIgnoredEntry('textbox|Invite Code#0', inviteInput, inviteSelectors)).toBe(false);
     expect(getDomMaskSelectorsForRoute(manifest, '/accept-invite')).toEqual(['main p', 'main span:has(> strong)']);
     expect(inviteOracle.domMaskRects?.['main p']?.length).toBeGreaterThan(0);
     expect(inviteOracle.domMaskRects?.['main span:has(> strong)']?.length).toBeGreaterThan(0);
@@ -408,6 +473,47 @@ describe('tests/visual/diff_manifest.json', () => {
       );
     }
   });
+  it('enforces semantic oracle invariants across captured baselines', () => {
+    const rawTagRoles = new Set(['div', 'span', 'p', 'label']);
+    for (const file of fs.readdirSync(BASELINE_DOM_DIR).filter((name) => name.endsWith('.json'))) {
+      const oracle = JSON.parse(fs.readFileSync(path.join(BASELINE_DOM_DIR, file), 'utf8'));
+      for (const [key, entry] of Object.entries(oracle.elements as Record<string, { role: string }>)) {
+        expect(rawTagRoles.has(entry.role), `${file}:${key} leaked raw role ${entry.role}`).toBe(false);
+      }
+    }
+
+    for (const vp of VIEWPORTS) {
+      const pubVals = Object.values(readDomBaseline('public-order', 'populated', vp.label).elements) as Array<{
+        role: string;
+      }>;
+      expect(pubVals.filter((e) => e.role === 'radio').length).toBeGreaterThan(0);
+
+      const settingsVals = Object.values(readDomBaseline('scouts-settings', 'populated', vp.label).elements) as Array<{
+        role: string;
+      }>;
+      expect(settingsVals.filter((e) => e.role === 'checkbox').length).toBeGreaterThan(0);
+      expect(settingsVals.filter((e) => e.role === 'switch').length).toBeGreaterThan(0);
+    }
+
+    const orderEdit = readDomBaseline('scouts-order-edit');
+    const stateBox = orderEdit.elements['combobox|State: CO#0'];
+    expect(stateBox).toBeDefined();
+    expect(stateBox.rect.width).toBeGreaterThan(39);
+
+    const login = readDomBaseline('login');
+    expect(login.elements['textbox|Email#0']).toBeDefined();
+    expect(login.elements['textbox|Password#0']).toBeDefined();
+
+    for (const route of ROUTE_CATALOG.filter((r) => r.auth !== 'none' && !r.dialog)) {
+      const desktop = readDomBaseline(route.slug, 'populated', '1440x900');
+      expect(desktop.elements['navigation|container#0'], `${route.slug} desktop nav`).toBeDefined();
+      const mobile = readDomBaseline(route.slug, 'populated', '390x844');
+      const leakedDrawer = Object.values(mobile.elements as Record<string, { role: string; tag: string }>).some(
+        (e) => e.role === 'navigation' && e.tag === 'div',
+      );
+      expect(leakedDrawer, `${route.slug} mobile leaked closed drawer`).toBe(false);
+    }
+  });
 });
 
 describe('validateCliAndSelectJobs', () => {
@@ -427,10 +533,41 @@ describe('validateCliAndSelectJobs', () => {
     );
   });
 
-  it('rejects storage-state flags in --dist mode', () => {
+  it('rejects live-only flags in --dist mode', () => {
     expect(() => validateCliAndSelectJobs({ dist: 'frontend/dist', 'storage-state': '/tmp/user.json' })).toThrow(
       /--url live mode/,
     );
+    expect(() => validateCliAndSelectJobs({ dist: 'frontend/dist', 'allow-origin': 'http://localhost:4566' })).toThrow(
+      /--allow-origin is only valid in --url live mode/,
+    );
+    expect(() => validateCliAndSelectJobs({ dist: 'frontend/dist', 'empty-url': 'http://127.0.0.1:8081' })).toThrow(
+      /--empty-url is only valid in --url live mode/,
+    );
+  });
+
+  it('validates --url and --empty-url schemes and forbids query strings or fragments', () => {
+    expect(() => validateCliAndSelectJobs({ url: 'file:///tmp/index.html', route: 'landing' })).toThrow(/protocol/);
+    expect(() => validateCliAndSelectJobs({ url: 'http://127.0.0.1:8080?x=1', route: 'landing' })).toThrow(
+      /query strings and fragments/,
+    );
+    expect(() => validateCliAndSelectJobs({ url: 'http://127.0.0.1:8080#top', route: 'landing' })).toThrow(
+      /query strings and fragments/,
+    );
+    expect(() =>
+      validateCliAndSelectJobs({
+        url: 'http://127.0.0.1:8080',
+        'empty-url': 'http://127.0.0.1:8081?seed=empty',
+        route: 'landing',
+      }),
+    ).toThrow(/--empty-url/);
+    const withEmpty = validateCliAndSelectJobs({
+      url: 'http://127.0.0.1:8080/',
+      'empty-url': 'http://127.0.0.1:8081/',
+      route: 'landing',
+    });
+    expect(withEmpty.baseUrl).toBe('http://127.0.0.1:8080');
+    expect(withEmpty.emptyBaseUrl).toBe('http://127.0.0.1:8081');
+    expect(withEmpty.allowedLiveOrigins).toContain('http://127.0.0.1:8081');
   });
 
   it('requires valid role-scoped storage state for authenticated live routes and allows public-only runs', () => {
@@ -484,8 +621,27 @@ describe('shouldFaultLiveRequest', () => {
     expect(shouldFaultLiveRequest({ pathname: '/api/v1/account/settings' })).toBe(true);
     expect(shouldFaultLiveRequest({ pathname: '/api/ui/scouts' })).toBe(true);
     expect(shouldFaultLiveRequest({ pathname: '/api/v1/health' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/health' })).toBe(false);
     expect(shouldFaultLiveRequest({ pathname: '/api/ui/shell' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/shell' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/nav' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/nav' })).toBe(false);
     expect(shouldFaultLiveRequest({ pathname: '/api/v1/me' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/account/me' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/account/me' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/account/shell' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/profiles/prof-1/shell' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/campaigns/camp-1/nav' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/scouts/prof-1/campaigns/camp-1/shell' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/profiles/prof-1', routeSlug: 'scouts-orders' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/campaigns/camp-1', routeSlug: 'scouts-orders' })).toBe(false);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/api/v1/profiles/prof-1', routeSlug: 'scouts-campaigns', state: 'error' }),
+    ).toBe(false);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/api/v1/profiles/prof-1', routeSlug: 'scouts-campaigns', state: 'loading' }),
+    ).toBe(true);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/profiles/prof-1', routeSlug: 'scouts-manage' })).toBe(true);
     expect(shouldFaultLiveRequest({ pathname: '/graphql', graphqlOpName: 'ListProfiles', routeSlug: 'scouts' })).toBe(
       true,
     );

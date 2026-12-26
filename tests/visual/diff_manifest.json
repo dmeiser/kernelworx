@@ -20,6 +20,24 @@
       ]
     },
     {
+      "id": "retired_shared_campaign_surfaces",
+      "description": "Route-scoped SharedCampaign retirement surfaces across home Quick Actions, catalog preview actions, and admin user data tabs/columns.",
+      "routes": ["/home", "/catalogs/cat-1/preview", "/admin/user-data/acc-1"],
+      "maskPixels": true,
+      "selectors": [
+        "role=button:Shared Campaigns Join or manage shared fundraising campaigns.",
+        "role=heading:Shared Campaigns",
+        "role=button:Create Shared Campaign",
+        "role=link:Create Shared Campaign",
+        "role=tab:Shared Campaigns (1)",
+        "role=tab:Shared Campaigns (0)",
+        "role=columnheader:Shared Code"
+      ],
+      "domMaskSelectors": [
+        "main .MuiGrid-container > .MuiGrid-root:nth-child(4) .MuiCard-root"
+      ]
+    },
+    {
       "id": "unified_accept_invite_copy",
       "description": "Unified /accept-invite heading and helper copy covers both Profile share codes and 16-char Unit Admin codes.",
       "routes": ["/accept-invite"],

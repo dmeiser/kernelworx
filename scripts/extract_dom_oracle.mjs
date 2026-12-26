@@ -17,6 +17,9 @@ const ORACLE_STYLE_PROPS = [
   'backgroundColor',
 ];
 
+const BOX_STYLE_PROPS = ['borderRadius', 'backgroundColor', 'boxShadow'];
+const PADDING_STYLE_PROPS = ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'];
+
 const ORACLE_SELECTORS = [
   'header',
   'nav',
@@ -30,6 +33,7 @@ const ORACLE_SELECTORS = [
   'h6',
   '.MuiCard-root',
   '.kw-card',
+  '.MuiDrawer-paper',
   'a[href]',
   'button',
   '[role="button"]',
@@ -39,6 +43,9 @@ const ORACLE_SELECTORS = [
   'select',
   'textarea',
   '[role="combobox"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="switch"]',
   '[role="progressbar"]',
   'th',
   'td',
@@ -71,7 +78,15 @@ export function sanitizeOracleText(raw) {
     .slice(0, 64);
 }
 
-export function resolveSemanticRole({ tag, explicitRole, inputType, hasHref, isCard }) {
+export function resolveSemanticRole({
+  tag,
+  explicitRole,
+  inputType,
+  hasHref,
+  isCard,
+  isSwitch,
+  isDrawerNav,
+}) {
   if (explicitRole) return explicitRole;
   const tagRoles = {
     header: 'banner',
@@ -88,6 +103,7 @@ export function resolveSemanticRole({ tag, explicitRole, inputType, hasHref, isC
   if (tagRoles[tag]) return tagRoles[tag];
   if (tag === 'a' && hasHref) return 'link';
   if (/^h[1-6]$/.test(tag)) return 'heading';
+  if (isSwitch) return 'switch';
   if (tag === 'input') {
     const normalizedType = String(inputType || '').toLowerCase();
     if (normalizedType === 'checkbox') return 'checkbox';
@@ -95,13 +111,24 @@ export function resolveSemanticRole({ tag, explicitRole, inputType, hasHref, isC
     return 'textbox';
   }
   if (isCard) return 'card';
-  return tag;
+  if (isDrawerNav) return 'navigation';
+  return 'generic';
 }
 
 export function buildOracleBaseKey({ testId, role, label, isContainer }) {
   if (testId) return `testid:${testId}`;
   if (isContainer) return `${role}|${label || 'container'}`;
   return `${role}|${label || '-'}`;
+}
+
+export function formatComboboxLabel({ label = '', value = '', placeholder = '' }) {
+  const cleanLabel = sanitizeOracleText(label);
+  const cleanValue = sanitizeOracleText(value);
+  const cleanPlaceholder = sanitizeOracleText(placeholder);
+  if (cleanLabel && cleanValue && !cleanLabel.includes(cleanValue)) {
+    return sanitizeOracleText(`${cleanLabel}: ${cleanValue}`);
+  }
+  return cleanLabel || cleanValue || cleanPlaceholder;
 }
 
 function parsePx(value) {
@@ -121,22 +148,39 @@ function buildSelectorHint({ tag, testId, id }) {
   return tag;
 }
 
-function buildElementLabel(raw, isContainer) {
-  const ariaLabel = sanitizeOracleText(raw.ariaLabel);
+function buildElementLabel(raw, role, isContainer) {
+  const ariaLabel = sanitizeOracleText(raw.accessibleName || raw.ariaLabel);
   if (isContainer) return ariaLabel;
-  if (raw.tag === 'select') {
-    return sanitizeOracleText(raw.selectedOptionText) || ariaLabel;
+  if (role === 'combobox') {
+    return formatComboboxLabel({
+      label: raw.accessibleName || raw.ariaLabel,
+      value: raw.comboboxValue,
+      placeholder: raw.placeholder,
+    });
   }
-  return sanitizeOracleText(raw.ariaLabel || raw.placeholder || raw.textContent || '');
+  if (role === 'textbox') {
+    return sanitizeOracleText(raw.accessibleName || raw.ariaLabel || raw.placeholder || raw.textContent || '');
+  }
+  return sanitizeOracleText(raw.accessibleName || raw.ariaLabel || raw.textContent || raw.placeholder || '');
 }
 
 export async function extractDomOracle(page) {
   const snapshot = await page.evaluate(
-    ({ selectors, styleProps, containerRoles, containerTags }) => {
+    ({ selectors, styleProps, boxStyleProps, paddingStyleProps, containerRoles, containerTags }) => {
       const containerRoleSet = new Set(containerRoles);
       const containerTagSet = new Set(containerTags);
+      const skipTextTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
       const round2 = (n) => Math.round(n * 100) / 100;
+
+      const addPx = (a, b) => {
+        const na = parseFloat(a);
+        const nb = parseFloat(b);
+        if (!Number.isFinite(na) || !Number.isFinite(nb)) return a;
+        return `${Math.round((na + nb) * 100) / 100}px`;
+      };
+
       const isVisible = (el) => {
+        if (!el) return false;
         const style = window.getComputedStyle(el);
         if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
           return false;
@@ -145,40 +189,192 @@ export async function extractDomOracle(page) {
         return rect.width > 0 && rect.height > 0;
       };
 
+      const intersectsViewport = (rect) =>
+        rect.right > 0 && rect.bottom > 0 && rect.left < window.innerWidth && rect.top < window.innerHeight;
+
+      const extractVisibleText = (root, { skipAriaHidden = false } = {}) => {
+        if (!root) return '';
+        const chunks = [];
+        const walk = (node) => {
+          if (node.nodeType === 3) {
+            const value = node.nodeValue || '';
+            if (value.trim()) chunks.push(value);
+            return;
+          }
+          if (node.nodeType !== 1) return;
+          if (skipTextTags.has(node.tagName)) return;
+          if (skipAriaHidden && node.getAttribute('aria-hidden') === 'true') return;
+          const cs = window.getComputedStyle(node);
+          if (cs.display === 'none' || cs.visibility === 'hidden') return;
+          for (const child of node.childNodes) {
+            walk(child);
+          }
+        };
+        walk(root);
+        return chunks.join(' ');
+      };
+
+      const resolveAccessibleName = (el) => {
+        const ariaLabel = el.getAttribute('aria-label');
+        if (ariaLabel && ariaLabel.trim()) return ariaLabel;
+
+        // cspell:ignore labelledby
+        const labelledBy = el.getAttribute('aria-labelledby');
+        if (labelledBy && labelledBy.trim()) {
+          const parts = labelledBy
+            .trim()
+            .split(/\s+/)
+            .map((id) => extractVisibleText(document.getElementById(id), { skipAriaHidden: true }))
+            .filter(Boolean);
+          if (parts.length > 0) return parts.join(' ');
+        }
+
+        if (el.labels && el.labels.length > 0) {
+          const parts = Array.from(el.labels)
+            .map((lbl) => extractVisibleText(lbl, { skipAriaHidden: true }))
+            .filter(Boolean);
+          if (parts.length > 0) return parts.join(' ');
+        }
+
+        const formControl = el.closest('.MuiFormControl-root');
+        if (formControl) {
+          const fcLabel = formControl.querySelector(':scope > label');
+          if (fcLabel) {
+            const text = extractVisibleText(fcLabel, { skipAriaHidden: true });
+            if (text.trim()) return text;
+          }
+        }
+        return '';
+      };
+
       const seen = new Set();
+      const seenControlWrappers = new Set();
       const rawElements = [];
       const nodes = Array.from(document.querySelectorAll(selectors));
 
       for (const el of nodes) {
-        if (seen.has(el) || !isVisible(el)) continue;
-        seen.add(el);
-
-        const rect = el.getBoundingClientRect();
-        const computed = window.getComputedStyle(el);
-        const styles = {};
-        for (const prop of styleProps) {
-          styles[prop] = computed[prop];
-        }
+        if (seen.has(el)) continue;
 
         const tag = el.tagName.toLowerCase();
         const explicitRole = el.getAttribute('role') || '';
+        const inputType = tag === 'input' ? (el.getAttribute('type') || '').toLowerCase() : '';
+        const isDrawerNav = el.classList.contains('MuiDrawer-paper');
         const isCard = el.classList.contains('MuiCard-root') || el.classList.contains('kw-card');
+
+        if (isDrawerNav) {
+          if (el.closest('[aria-hidden="true"]') || el.closest('.MuiModal-hidden')) continue;
+          if (!isVisible(el)) continue;
+          if (!intersectsViewport(el.getBoundingClientRect())) continue;
+        }
+
+        // Skip MUI's hidden duplicate select input when a visible combobox represents the same field box.
+        if (el.classList.contains('MuiSelect-nativeInput')) {
+          const fieldBox = el.closest('.MuiInputBase-root');
+          const visibleCombobox = fieldBox?.querySelector('[role="combobox"]');
+          if (visibleCombobox && isVisible(visibleCombobox)) continue;
+        }
+
+        const isCheckLike =
+          inputType === 'checkbox' ||
+          inputType === 'radio' ||
+          explicitRole === 'checkbox' ||
+          explicitRole === 'radio' ||
+          explicitRole === 'switch';
+        const isSwitchWrapper = isCheckLike && Boolean(el.closest('.MuiSwitch-root'));
+        const muiControlWrapper = isCheckLike
+          ? el.closest('.MuiSwitch-root') ||
+            el.closest('.MuiCheckbox-root') ||
+            el.closest('.MuiRadio-root') ||
+            el.closest('.MuiButtonBase-root')
+          : null;
+
+        if (muiControlWrapper) {
+          if (seenControlWrappers.has(muiControlWrapper)) continue;
+          const elStyle = window.getComputedStyle(el);
+          if (elStyle.display === 'none' || elStyle.visibility === 'hidden') continue;
+          if (!isVisible(muiControlWrapper)) continue;
+          seenControlWrappers.add(muiControlWrapper);
+        } else if (!isDrawerNav && !isVisible(el)) {
+          continue;
+        }
+
+        seen.add(el);
+
+        const isFieldControl =
+          explicitRole === 'combobox' ||
+          tag === 'select' ||
+          tag === 'textarea' ||
+          (tag === 'input' && !isCheckLike);
+        const inputBox = isFieldControl ? el.closest('.MuiInputBase-root') : null;
+        const geometryEl = muiControlWrapper || inputBox || el;
+        const rect = geometryEl.getBoundingClientRect();
+        const controlComputed = window.getComputedStyle(el);
+        const geometryComputed = geometryEl === el ? controlComputed : window.getComputedStyle(geometryEl);
+
+        const styles = {};
+        for (const prop of styleProps) {
+          styles[prop] = controlComputed[prop];
+        }
+        if (geometryEl !== el) {
+          for (const prop of boxStyleProps) {
+            styles[prop] = geometryComputed[prop];
+          }
+          if (inputBox) {
+            for (const prop of paddingStyleProps) {
+              styles[prop] = addPx(geometryComputed[prop], controlComputed[prop]);
+            }
+          } else {
+            for (const prop of paddingStyleProps) {
+              styles[prop] = geometryComputed[prop];
+            }
+          }
+        }
+
+        const isCombobox = tag === 'select' || explicitRole === 'combobox';
+        let comboboxValue = '';
+        if (isCombobox) {
+          if (tag === 'select') {
+            const selectedOption = el.selectedOptions ? el.selectedOptions[0] : null;
+            comboboxValue = selectedOption ? extractVisibleText(selectedOption) : el.value || '';
+          } else if (tag === 'input') {
+            comboboxValue = el.value || '';
+          } else {
+            comboboxValue = extractVisibleText(el);
+          }
+        }
+
+        let accessibleName = resolveAccessibleName(el);
+        if (!accessibleName && muiControlWrapper && el !== muiControlWrapper) {
+          accessibleName = resolveAccessibleName(muiControlWrapper);
+        } else if (!accessibleName && muiControlWrapper && el === muiControlWrapper) {
+          const innerInput = muiControlWrapper.querySelector('input');
+          if (innerInput) accessibleName = resolveAccessibleName(innerInput);
+        }
+
         const skipTextContent =
-          tag === 'dialog' || isCard || containerTagSet.has(tag) || containerRoleSet.has(explicitRole);
-        const selectedOption = tag === 'select' && el.selectedOptions ? el.selectedOptions[0] : null;
+          tag === 'dialog' ||
+          isCard ||
+          isDrawerNav ||
+          isCheckLike ||
+          isCombobox ||
+          containerTagSet.has(tag) ||
+          containerRoleSet.has(explicitRole);
 
         rawElements.push({
           tag,
           explicitRole,
-          inputType: tag === 'input' ? el.getAttribute('type') || '' : '',
+          inputType,
           hasHref: tag === 'a' && el.hasAttribute('href'),
           isCard,
+          isSwitch: isSwitchWrapper && (inputType === 'checkbox' || explicitRole === 'switch'),
+          isDrawerNav,
           testId: el.getAttribute('data-testid') || '',
           id: el.getAttribute('id') || '',
           ariaLabel: el.getAttribute('aria-label') || '',
+          accessibleName,
           placeholder: el.getAttribute('placeholder') || '',
-          selectedOptionText: selectedOption ? selectedOption.textContent || '' : '',
-          textContent: skipTextContent ? '' : el.textContent || '',
+          comboboxValue,
+          textContent: skipTextContent ? '' : extractVisibleText(el),
           rect: {
             x: round2(rect.x),
             y: round2(rect.y),
@@ -201,6 +397,8 @@ export async function extractDomOracle(page) {
     {
       selectors: ORACLE_SELECTORS,
       styleProps: ORACLE_STYLE_PROPS,
+      boxStyleProps: BOX_STYLE_PROPS,
+      paddingStyleProps: PADDING_STYLE_PROPS,
       containerRoles: Array.from(CONTAINER_ROLES),
       containerTags: Array.from(CONTAINER_TAGS),
     },
@@ -215,9 +413,11 @@ export async function extractDomOracle(page) {
       inputType: raw.inputType,
       hasHref: raw.hasHref,
       isCard: raw.isCard,
+      isSwitch: raw.isSwitch,
+      isDrawerNav: raw.isDrawerNav,
     });
     const isContainer = isContainerEntry({ role, tag: raw.tag });
-    const text = buildElementLabel(raw, isContainer);
+    const text = buildElementLabel(raw, role, isContainer);
     const baseKey = buildOracleBaseKey({
       testId: raw.testId,
       role,
