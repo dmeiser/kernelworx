@@ -68,30 +68,42 @@ export async function resolveChromiumExecutable() {
   }
   const fallback = chromium.executablePath();
   await fs.access(fallback);
+  if (!fallback.includes('chromium-1260')) {
+    console.warn(`WARNING: pinned chromium-1260 not found; falling back to ${fallback}`);
+  }
   return fallback;
 }
 
 export function portableBrowserLabel(executablePath) {
-  const marker = 'ms-playwright';
-  const idx = executablePath.indexOf(marker);
-  if (idx !== -1) {
-    return executablePath.slice(idx + marker.length + 1).split(path.sep).join('/');
+  const parts = executablePath.split(/[\\/]/);
+  const markerIdx = parts.lastIndexOf('ms-playwright');
+  if (markerIdx !== -1 && markerIdx + 1 < parts.length) {
+    return parts.slice(markerIdx + 1).join('/');
   }
-  return path.basename(executablePath);
+  return parts.slice(-3).join('/');
+}
+
+async function collectJsFiles(dir) {
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await collectJsFiles(full)));
+    } else if (entry.isFile() && entry.name.endsWith('.js')) {
+      files.push(full);
+    }
+  }
+  return files;
 }
 
 export async function verifyDistBuildConfig(distDir) {
-  const assetsDir = path.join(distDir, 'assets');
-  let entries;
-  try {
-    entries = await fs.readdir(assetsDir);
-  } catch {
-    return;
+  const jsFiles = await collectJsFiles(distDir);
+  if (jsFiles.length === 0) {
+    throw new Error(`Dist directory ${distDir} contains no .js bundles to verify.`);
   }
-  const jsFiles = entries.filter((name) => name.endsWith('.js'));
-  if (jsFiles.length === 0) return;
-  for (const name of jsFiles) {
-    const content = await fs.readFile(path.join(assetsDir, name), 'utf8');
+  for (const fullPath of jsFiles) {
+    const content = await fs.readFile(fullPath, 'utf8');
     if (content.includes(BUILD_CONFIG.clientId)) {
       return;
     }
@@ -273,7 +285,7 @@ function buildJobs() {
   return jobs;
 }
 
-async function runPool(items, concurrency, worker) {
+export async function runPool(items, concurrency, worker) {
   let nextIndex = 0;
   const runners = Array.from({ length: concurrency }, async () => {
     while (nextIndex < items.length) {
@@ -425,8 +437,26 @@ async function main() {
   await fs.writeFile(path.join(stagingDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
   if (errors.length === 0) {
-    await fs.rm(BASELINES_DIR, { recursive: true, force: true });
-    await fs.rename(stagingDir, BASELINES_DIR);
+    const backupDir = `${BASELINES_DIR}.bak-${process.pid}`;
+    let movedOld = false;
+    try {
+      await fs.rm(backupDir, { recursive: true, force: true });
+      try {
+        await fs.rename(BASELINES_DIR, backupDir);
+        movedOld = true;
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+      }
+      await fs.rename(stagingDir, BASELINES_DIR);
+      if (movedOld) {
+        await fs.rm(backupDir, { recursive: true, force: true });
+      }
+    } catch (err) {
+      if (movedOld) {
+        await fs.rename(backupDir, BASELINES_DIR).catch(() => {});
+      }
+      throw err;
+    }
   } else {
     console.error(`Capture failed with ${errors.length} error(s); staging dir kept at ${stagingDir}`);
     process.exitCode = 1;

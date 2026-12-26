@@ -3,10 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { compareDomOracles, extractDomOracle } from './extract_dom_oracle.mjs';
+import { compareDomOracles, extractDomOracle, isIgnoredEntry } from './extract_dom_oracle.mjs';
 import {
   preparePage,
   resolveChromiumExecutable,
+  runPool,
   startStaticServer,
   verifyDistBuildConfig,
 } from './capture_visual_baselines.mjs';
@@ -24,8 +25,6 @@ const BASELINES_DIR = path.join(REPO_ROOT, 'tests', 'visual', 'baselines');
 const PNG_DIR = path.join(BASELINES_DIR, 'png');
 const DOM_DIR = path.join(BASELINES_DIR, 'dom');
 const DIFF_MANIFEST_PATH = path.join(REPO_ROOT, 'tests', 'visual', 'diff_manifest.json');
-const CONTAINER_ROLES = new Set(['main', 'banner', 'navigation', 'region', 'card', 'article', 'dialog']);
-const CONTAINER_TAGS = new Set(['main', 'header', 'nav', 'section', 'article']);
 
 function parseArgs(argv) {
   const args = { smoke: false, dist: null, url: null, outDir: null };
@@ -49,20 +48,6 @@ function getIgnoreSelectorsForRoute(diffManifest, routePath) {
   return selectors;
 }
 
-function elementMatchesSelector(element, sel) {
-  const trimmed = sel.trim();
-  if (trimmed.startsWith('[data-testid="') && trimmed.endsWith('"]')) {
-    return element.testId === trimmed.slice(14, -2);
-  }
-  if (trimmed.startsWith('text:') && element.text) {
-    if (CONTAINER_ROLES.has(element.role) || CONTAINER_TAGS.has(element.tag)) {
-      return false;
-    }
-    return element.text.includes(trimmed.slice(5));
-  }
-  return false;
-}
-
 function getIgnoreRegions(diffManifest, routePath, baseOracle, viewport) {
   const maskSelectors = [];
   for (const entry of diffManifest.intentionalChanges || []) {
@@ -72,9 +57,9 @@ function getIgnoreRegions(diffManifest, routePath, baseOracle, viewport) {
   }
   if (maskSelectors.length === 0) return [];
   const regions = [];
-  for (const element of Object.values(baseOracle?.elements || {})) {
+  for (const [key, element] of Object.entries(baseOracle?.elements || {})) {
     if (!element?.rect) continue;
-    if (!maskSelectors.some((sel) => elementMatchesSelector(element, sel))) continue;
+    if (!isIgnoredEntry(key, element, maskSelectors)) continue;
     const x1 = Math.max(0, Math.floor(element.rect.x));
     const y1 = Math.max(0, Math.floor(element.rect.y));
     const x2 = Math.min(viewport.width, Math.ceil(element.rect.x + element.rect.width));
@@ -114,18 +99,6 @@ function selectJobs(smoke) {
     }
   }
   return jobs;
-}
-
-async function runPool(items, concurrency, worker) {
-  let nextIndex = 0;
-  const runners = Array.from({ length: concurrency }, async () => {
-    while (nextIndex < items.length) {
-      const current = nextIndex;
-      nextIndex += 1;
-      await worker(items[current], current);
-    }
-  });
-  await Promise.all(runners);
 }
 
 async function main() {
@@ -169,16 +142,16 @@ async function main() {
       const diffPng = path.join(outDir, `${key}.diff.png`);
       const pixelmatchPng = path.join(outDir, `${key}.pixelmatch.png`);
 
-      const context = await browser.newContext({
-        viewport: { width: viewport.width, height: viewport.height },
-        deviceScaleFactor: 1,
-        reducedMotion: 'reduce',
-        timezoneId: 'America/Denver',
-        locale: 'en-US',
-      });
-
+      let context = null;
       let cleanupMocks = () => {};
       try {
+        context = await browser.newContext({
+          viewport: { width: viewport.width, height: viewport.height },
+          deviceScaleFactor: 1,
+          reducedMotion: 'reduce',
+          timezoneId: 'America/Denver',
+          locale: 'en-US',
+        });
         const prepared = await preparePage(context, { baseUrl, route, state, viewport });
         cleanupMocks = prepared.cleanupMocks;
         const { page, consoleErrors, pageErrors } = prepared;
@@ -225,14 +198,14 @@ async function main() {
         };
       } finally {
         cleanupMocks();
-        await context.close().catch(() => {});
+        if (context) await context.close().catch(() => {});
       }
     });
   } finally {
     odiffServer.stop();
     await browser.close();
     if (staticServer) await staticServer.close();
-    if (args.outDir || failures === 0) {
+    if (failures === 0) {
       await fs.rm(tempDir, { recursive: true, force: true });
     }
   }

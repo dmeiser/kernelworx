@@ -32,17 +32,23 @@ function stripJsComments(source) {
 
 function stripPythonCommentsAndDocstrings(lines) {
   const result = [];
-  let inTriple = null;
+  let tripleQuote = null;
+  let tripleIsDocstring = false;
   for (const raw of lines) {
     let out = '';
     let i = 0;
     let inQuote = null;
     while (i < raw.length) {
-      if (inTriple) {
-        const end = raw.indexOf(inTriple, i);
-        if (end === -1) break;
-        inTriple = null;
+      if (tripleQuote) {
+        const end = raw.indexOf(tripleQuote, i);
+        if (end === -1) {
+          if (!tripleIsDocstring) out += raw.slice(i);
+          break;
+        }
+        if (!tripleIsDocstring) out += raw.slice(i, end + 3);
         i = end + 3;
+        tripleQuote = null;
+        tripleIsDocstring = false;
         continue;
       }
       if (inQuote) {
@@ -60,12 +66,17 @@ function stripPythonCommentsAndDocstrings(lines) {
       if (ch === '#') break;
       const tri = raw.slice(i, i + 3);
       if (tri === '"""' || tri === "'''") {
-        // Skip docstrings only when starting a statement/block; inline triple-quoted values stay visible.
-        if (out.trim() === '') {
-          inTriple = tri;
-          i += 3;
-          continue;
+        // Strip leading statement docstrings (including r/u/f-prefixed forms) while keeping inline triple-quoted values intact.
+        const isDoc = /^[rRuUfFbB]{0,2}$/.test(out.trim());
+        tripleQuote = tri;
+        tripleIsDocstring = isDoc;
+        if (isDoc) {
+          out = '';
+        } else {
+          out += tri;
         }
+        i += 3;
+        continue;
       }
       if (ch === '"' || ch === "'") {
         inQuote = ch;

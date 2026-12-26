@@ -145,13 +145,6 @@ variable "aws_cli_endpoint_url" {
   default     = ""
 }
 
-check "webauthn_emulator_guard" {
-  assert {
-    condition     = !(var.enable_webauthn && var.aws_cli_endpoint_url != "")
-    error_message = "aws_cli_endpoint_url disables terraform_data.webauthn_factor_configuration and must only be set when enable_webauthn is false."
-  }
-}
-
 locals {
   user_pool_name    = "${var.name_prefix}-users-${var.region_abbrev}-${var.environment}"
   use_custom_domain = var.login_domain != null
@@ -520,6 +513,10 @@ resource "aws_cognito_user_pool_client" "web" {
 
   lifecycle {
     prevent_destroy = var.prevent_destroy
+    precondition {
+      condition     = !(var.enable_webauthn && var.aws_cli_endpoint_url != "")
+      error_message = "aws_cli_endpoint_url disables terraform_data.webauthn_factor_configuration and must only be set when enable_webauthn is false."
+    }
     # Ignore certain attributes that may differ from actual AWS state
     ignore_changes = [
       access_token_validity,

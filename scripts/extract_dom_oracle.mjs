@@ -161,7 +161,7 @@ function isContainerEntry(entry) {
   return CONTAINER_ROLES.has(entry.role) || CONTAINER_TAGS.has(entry.tag);
 }
 
-function isIgnoredEntry(key, entry, ignoreSelectors, ignoreMatchers) {
+export function isIgnoredEntry(key, entry, ignoreSelectors, ignoreMatchers = []) {
   for (const matcher of ignoreMatchers) {
     if (matcher(key, entry)) return true;
   }
