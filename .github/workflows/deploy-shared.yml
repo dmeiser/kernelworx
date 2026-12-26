@@ -384,25 +384,58 @@ jobs:
     if: ${{ needs.deploy.result == 'success' && inputs.e2e-base-url != '' }}
     environment:
       name: ${{ inputs.environment }}
+    # The Playwright image ships the Chromium build the locked playwright
+    # version expects, so the job no longer downloads browsers or their OS
+    # dependencies at smoke time. --user root keeps the runner-mounted
+    # workspace and tool-cache directories writable inside the container.
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.63.0-noble
+      options: --user root
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.14"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          python-version: "3.14"
+
+      - name: Install Python 3.14
+        run: uv python install 3.14
 
       - name: Install Python dependencies (including dev/test)
         run: uv sync --locked --dev
 
-      - name: Install Playwright browser dependencies
-        run: uv run playwright install --with-deps chromium
+      # The smoke steps run against a pinned AWS CLI, isolated from the
+      # container's system Python: the runner image's preinstalled CLI version
+      # is whatever the image ships, and the repo's scripts and tests are
+      # written against CLI v1. GITHUB_PATH puts the venv's bin ahead of
+      # everything else for every later step in the job.
+      - name: Install pinned AWS CLI in an isolated venv
+        run: |
+          uv venv .awscli-venv
+          uv pip install --python .awscli-venv/bin/python 'awscli==1.42.0'
+          echo "$PWD/.awscli-venv/bin" >> "$GITHUB_PATH"
+          export PATH="$PWD/.awscli-venv/bin:$PATH"
+          aws --version
+
+      # The job container's browsers are pinned to the Playwright version in
+      # the image tag; if uv.lock ever resolves a different version, the
+      # library and the preinstalled Chromium drift apart and every launch
+      # fails with "Executable doesn't exist". Fail loudly at the version
+      # boundary instead.
+      - name: Verify Playwright version matches the browser image
+        run: |
+          version=$(uv run python -c "import importlib.metadata as m; print(m.version('playwright'))")
+          if [ "$version" != "1.63.0" ]; then
+            echo "::error::uv.lock resolved playwright $version but the job container is mcr.microsoft.com/playwright/python:v1.63.0-noble; bump the image tag and the lock together"
+            exit 1
+          fi
+          echo "Playwright $version matches the job container image."
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -609,6 +642,32 @@ jobs:
             "$TEST_USER_POOL_ID" "$CLIENT_ID" "$TEST_OWNER_EMAIL")
 
           echo "TEST_OWNER_TOTP_SECRET=$TOTP_SECRET" >> "$GITHUB_ENV"
+
+      # The live HTTPS security-contract suite proves the DEPLOYED AppSync
+      # endpoint enforces the auth matrix (owner/contributor/readonly/api-key/
+      # anonymous postures against real Cognito sessions) — something no
+      # in-repo mock can attest. LIVE_API_REQUIRED turns a missing deployed
+      # configuration into a hard failure so this gate cannot pass silently,
+      # and cleanup failures fail the run for the same reason. --no-cov keeps
+      # the repo-root coverage gate (which measures src/) out of a suite that
+      # only exercises the deployed stack.
+      - name: Run live AppSync endpoint security matrix
+        env:
+          E2E_BASE_URL: ${{ inputs.e2e-base-url }}
+          TEST_OWNER_EMAIL: ${{ secrets.TEST_OWNER_EMAIL }}
+          TEST_OWNER_PASSWORD: ${{ secrets.TEST_OWNER_PASSWORD }}
+          TEST_OWNER_TOTP_SECRET: ${{ env.TEST_OWNER_TOTP_SECRET }}
+          TEST_CONTRIBUTOR_EMAIL: ${{ secrets.TEST_CONTRIBUTOR_EMAIL }}
+          TEST_CONTRIBUTOR_PASSWORD: ${{ secrets.TEST_CONTRIBUTOR_PASSWORD }}
+          TEST_READONLY_EMAIL: ${{ secrets.TEST_READONLY_EMAIL }}
+          TEST_READONLY_PASSWORD: ${{ secrets.TEST_READONLY_PASSWORD }}
+          TEST_USER_POOL_ID: ${{ secrets.TEST_USER_POOL_ID }}
+          TEST_REGION: ${{ secrets.AWS_REGION }}
+          TEST_APPSYNC_ENDPOINT: ${{ inputs.e2e-base-url }}/graphql
+          TEST_APPSYNC_API_KEY: ${{ needs.deploy.outputs.appsync_api_key }}
+          LIVE_API_REQUIRED: "1"
+          LIVE_API_FAIL_ON_CLEANUP_ERROR: "1"
+        run: uv run pytest tests/live_api/ -v --no-cov
 
       - name: Run E2E smoke tests
         if: ${{ inputs.e2e-base-url != '' }}

@@ -94,12 +94,25 @@ def _submit_signup_and_wait_for_verification(page: Page, email: str, password: s
 
 
 def _cognito_cli(*args: str) -> None:
-    """Run an ``aws cognito-idp`` admin command via the AWS CLI subprocess."""
-    cmd = ["aws", "cognito-idp", *args, "--output", "json", "--no-cli-pager"]
+    """Run an ``aws cognito-idp`` admin command via the AWS CLI subprocess.
+
+    No ``--no-cli-pager``: that flag is CLI v2-only and the CI-pinned
+    ``awscli==1.42.0`` (v1) rejects it with a usage error. ``AWS_PAGER=""``
+    in the subprocess environment disables paging for whichever CLI version
+    is on PATH (v2 honors it; v1 never pages API output at all).
+    """
+    cmd = ["aws", "cognito-idp", *args, "--output", "json"]
     region = os.environ.get("TEST_REGION")
     if region:
         cmd.extend(["--region", region])
-    result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120)
+    result = subprocess.run(
+        cmd,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "AWS_PAGER": ""},
+    )
     if result.returncode != 0:
         raise RuntimeError(f"aws cognito-idp {' '.join(args)} failed: {result.stderr}")
 

@@ -20,6 +20,7 @@ pytest-playwright already provides:
   playwright      (session scope)  – Playwright API entry point
 
 This conftest adds:
+  role_auth_cache      (session scope)  – per-role Playwright storage-state cache
   owner_page           (function scope) – authenticated Page for the owner role
   contributor_page     (function scope) – authenticated Page for the contributor role
   readonly_page        (function scope) – authenticated Page for the read-only role
@@ -50,7 +51,8 @@ from playwright.sync_api import Browser, BrowserContext, Page, expect
 from tests.e2e.pages.catalogs_page import CatalogsPage
 from tests.e2e.pages.dashboard_page import DashboardPage
 from tests.e2e.pages.share_page import SharePage
-from tests.e2e.utils.auth import login_as_contributor, login_as_owner, login_as_readonly
+from tests.e2e.utils.auth import _base_url, login_as_contributor, login_as_owner, login_as_readonly
+from tests.e2e.utils.auth_state import RoleAuthCache, open_authenticated_context
 from tests.e2e.utils.public_orders import setup_public_orders
 
 # ---------------------------------------------------------------------------
@@ -140,6 +142,20 @@ def _run_typescript_cleanup() -> None:
         )
 
 
+def _aws_cli_env() -> dict[str, str]:
+    """Environment for the ``aws`` CLI subprocesses in this suite.
+
+    ``AWS_PAGER=""`` disables CLI paging for whichever CLI version is on PATH
+    (CLI v2 honors the variable; the CI-pinned v1 never pages API output at
+    all). The cleanup calls capture output through pipes, so a pager could not
+    start anyway — the pin keeps the intent explicit.
+
+    No call here passes ``--no-cli-pager``: that flag is CLI v2-only and the
+    pinned ``awscli==1.42.0`` (v1) rejects it with a usage error.
+    """
+    return {**os.environ, "AWS_PAGER": ""}
+
+
 def _cleanup_unconfirmed_smoke_users(user_pool_id: str) -> None:
     """Delete smoke+ Cognito users regardless of confirmation state.
 
@@ -172,13 +188,12 @@ def _cleanup_unconfirmed_smoke_users(user_pool_id: str) -> None:
             "60",
             "--output",
             "json",
-            "--no-cli-pager",
         ]
         if region:
             cmd.extend(["--region", region])
         if next_token:
             cmd.extend(["--starting-token", next_token])
-        result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120, env=_aws_cli_env())
         if result.returncode != 0:
             raise RuntimeError(f"aws list-users failed: {result.stderr}")
 
@@ -194,11 +209,12 @@ def _cleanup_unconfirmed_smoke_users(user_pool_id: str) -> None:
                 user["Username"],
                 "--output",
                 "json",
-                "--no-cli-pager",
             ]
             if region:
                 delete_cmd.extend(["--region", region])
-            del_result = subprocess.run(delete_cmd, check=False, capture_output=True, text=True, timeout=120)
+            del_result = subprocess.run(
+                delete_cmd, check=False, capture_output=True, text=True, timeout=120, env=_aws_cli_env()
+            )
             if del_result.returncode != 0:
                 stderr = del_result.stderr
                 # An already-deleted user between list and delete is benign in
@@ -218,10 +234,13 @@ def _cleanup_unconfirmed_smoke_users(user_pool_id: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Authenticated page fixtures
-# Each fixture depends on pytest-playwright's function-scoped ``page``
-# fixture, which provides a clean BrowserContext per test (cleared cookies,
-# storage, etc.) — no explicit logout is needed between tests.
+# Authenticated fixtures
+# The session fixtures here open throwaway contexts for one-time setup work.
+# The per-test role fixtures at the end of this section replay a session-scoped
+# storage-state snapshot (captured once per pytest session through the full
+# login flow) into a fresh BrowserContext per test, and re-capture it on first
+# use when the app rejects it — expired tokens self-heal instead of failing the
+# test that used them (see tests/e2e/utils/auth_state.py).
 # ---------------------------------------------------------------------------
 
 
@@ -541,40 +560,57 @@ def public_orders_setup(browser: Browser, ensure_owner_catalog: None) -> dict[st
     return setup_public_orders(browser)
 
 
+@pytest.fixture(scope="session")
+def role_auth_cache() -> RoleAuthCache:
+    """Per-role Playwright storage-state cache for this pytest session."""
+    return RoleAuthCache()
+
+
 @pytest.fixture(scope="function")
-def owner_page(page: Page, request: pytest.FixtureRequest) -> Generator[Page, None, None]:
+def owner_page(
+    browser: Browser, role_auth_cache: RoleAuthCache, request: pytest.FixtureRequest
+) -> Generator[Page, None, None]:
     """Yield a browser Page already logged in as the owner test user."""
     console_log: list[str] = []
+    context, page = open_authenticated_context(browser, role_auth_cache, "owner", login_as_owner, _base_url())
     _attach_console_log(page, console_log)
     try:
-        login_as_owner(page)
         yield page
     finally:
         _dump_console_log_on_failure(request, console_log)
+        context.close()
 
 
 @pytest.fixture(scope="function")
-def contributor_page(page: Page, request: pytest.FixtureRequest) -> Generator[Page, None, None]:
+def contributor_page(
+    browser: Browser, role_auth_cache: RoleAuthCache, request: pytest.FixtureRequest
+) -> Generator[Page, None, None]:
     """Yield a browser Page already logged in as the contributor test user."""
     console_log: list[str] = []
+    context, page = open_authenticated_context(
+        browser, role_auth_cache, "contributor", login_as_contributor, _base_url()
+    )
     _attach_console_log(page, console_log)
     try:
-        login_as_contributor(page)
         yield page
     finally:
         _dump_console_log_on_failure(request, console_log)
+        context.close()
 
 
 @pytest.fixture(scope="function")
-def readonly_page(page: Page, request: pytest.FixtureRequest) -> Generator[Page, None, None]:
+def readonly_page(
+    browser: Browser, role_auth_cache: RoleAuthCache, request: pytest.FixtureRequest
+) -> Generator[Page, None, None]:
     """Yield a browser Page already logged in as the read-only test user."""
     console_log: list[str] = []
+    context, page = open_authenticated_context(browser, role_auth_cache, "readonly", login_as_readonly, _base_url())
     _attach_console_log(page, console_log)
     try:
-        login_as_readonly(page)
         yield page
     finally:
         _dump_console_log_on_failure(request, console_log)
+        context.close()
 
 
 # ---------------------------------------------------------------------------
