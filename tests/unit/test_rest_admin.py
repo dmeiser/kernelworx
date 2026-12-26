@@ -129,7 +129,7 @@ class TestLegacyResultUnwrapAndErrors:
             (ErrorCode.INTERNAL_ERROR, 500),
         ],
     )
-    def test_legacy_iserror_maps_to_http_status(self, code: str, status: int) -> None:
+    def test_legacy_is_error_maps_to_http_status(self, code: str, status: int) -> None:
         with patch.object(
             rest, "admin_get_user_profiles", return_value={"__isError": True, "errorCode": code, "message": "bad"}
         ):

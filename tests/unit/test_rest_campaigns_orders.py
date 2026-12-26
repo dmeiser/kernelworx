@@ -152,7 +152,7 @@ def _seed_catalog(
     if products is None:
         products = [
             {"productId": "PRODUCT#p1", "productName": "Thin Mints", "priceCents": 500},
-            {"productId": "PRODUCT#p2", "productName": "Samoas", "priceCents": 650},
+            {"productId": "PRODUCT#p2", "productName": "Caramel Corn", "priceCents": 650},
         ]
     ddb.Table(CATALOGS_TABLE).put_item(
         Item={
@@ -981,7 +981,7 @@ def test_update_order_status_fields_and_line_preservation(ddb: Any) -> None:
         ExpressionAttributeValues={
             ":p": [
                 {"productId": "PRODUCT#p1", "productName": "Thin Mints New", "priceCents": 600},
-                {"productId": "PRODUCT#p2", "productName": "Samoas", "priceCents": 700},
+                {"productId": "PRODUCT#p2", "productName": "Caramel Corn", "priceCents": 700},
             ]
         },
     )
@@ -999,7 +999,7 @@ def test_update_order_status_fields_and_line_preservation(ddb: Any) -> None:
     assert out_lines[0]["lineItemId"] == "LI#1" and out_lines[0]["fulfilledQuantity"] == 2
     assert out_lines[0]["pricePerUnitCents"] == 600 and out_lines[0]["subtotalCents"] == 2400
     assert out_lines[1]["lineItemId"] == "LI#2" and out_lines[1]["fulfilledQuantity"] == 0
-    assert out_lines[2]["productName"] == "Samoas" and out_lines[2]["subtotalCents"] == 2100
+    assert out_lines[2]["productName"] == "Caramel Corn" and out_lines[2]["subtotalCents"] == 2100
     assert out_lines[3]["lineItemId"] == "LI#custom-new" and out_lines[3]["fulfilledQuantity"] == 0
     assert len(out_lines[4]["lineItemId"]) > 10
     assert (
@@ -1031,9 +1031,9 @@ def test_update_order_status_fields_and_line_preservation(ddb: Any) -> None:
     assert _call("PATCH", url, {"lineItems": []})[0] == 400
     assert _call("PATCH", url, {"lineItems": [{"productId": "PRODUCT#nope", "quantity": 1}]})[0] == 400
 
-    _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#nokey", total_cents=None)
+    _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#no-key", total_cents=None)
     ok_zero_delta = _call(
-        "PATCH", "/api/v1/campaigns/orders/ORDER#c1#nokey", {"lineItems": [{"productId": "PRODUCT#p2", "quantity": 1}]}
+        "PATCH", "/api/v1/campaigns/orders/ORDER#c1#no-key", {"lineItems": [{"productId": "PRODUCT#p2", "quantity": 1}]}
     )
     assert ok_zero_delta[0] == 200
 
@@ -1075,8 +1075,8 @@ def test_delete_order_guards_and_counters(ddb: Any) -> None:
     )
     assert _call("DELETE", "/api/v1/campaigns/orders/ORDER#c1#ful")[0] == 409
 
-    _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#noli", line_items="not-list")
-    assert _call("DELETE", "/api/v1/campaigns/orders/ORDER#c1#noli")[0] == 200
+    _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#no-list", line_items="not-list")
+    assert _call("DELETE", "/api/v1/campaigns/orders/ORDER#c1#no-list")[0] == 200
 
     _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#auth")
     assert _call("DELETE", "/api/v1/campaigns/orders/ORDER#c1#auth", sub=READER_SUB)[0] == 403

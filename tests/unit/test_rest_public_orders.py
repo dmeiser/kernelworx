@@ -1,3 +1,4 @@
+# cspell:ignore gmtime
 from __future__ import annotations
 
 import hashlib
@@ -520,7 +521,7 @@ class TestOrderCreateFlow:
         with patch.object(rest.tables.public_order_throttles, "update_item", side_effect=err):
             assert _call_create()["statusCode"] == 500
 
-    def test_cap_precheck_logs_and_raises_limit(self, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_cap_pre_check_logs_and_raises_limit(self, capsys: pytest.CaptureFixture[str]) -> None:
         _seed_campaign(
             public_orders={"enabled": True, "token": TOKEN, "allowedPaymentMethods": ["Cash"], "publicOrderCount": 500}
         )

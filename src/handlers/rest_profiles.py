@@ -287,7 +287,7 @@ def _order_blocks_deletion(order: Mapping[str, Any]) -> bool:
     return any(int(li.get("fulfilledQuantity", 0)) > 0 for li in line_items if isinstance(li, Mapping))
 
 
-def _check_profile_orders(db_profile_id: str, campaigns: list[dict[str, Any]]) -> None:
+def _check_profile_orders(campaigns: list[dict[str, Any]]) -> None:
     for campaign in campaigns:
         campaign_id = campaign.get("campaignId")
         if not campaign_id:
@@ -591,7 +591,7 @@ def delete_profile(req: HttpRequest) -> HttpResponse:
         tables.campaigns,
         {"KeyConditionExpression": Key("profileId").eq(db_profile_id)},
     )
-    _check_profile_orders(db_profile_id, campaigns)
+    _check_profile_orders(campaigns)
     _cascade_delete_profile(req.caller_account_id, db_profile_id, campaigns)
     return json_response({"deleted": True})
 

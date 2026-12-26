@@ -289,7 +289,7 @@ def test_create_catalog_contract_and_validations(ddb: Any) -> None:
         "isPublic": True,
         "products": [
             {"productName": "Thin Mints", "description": "Minty", "priceCents": 0},
-            {"productName": "Samoas", "priceCents": 650, "sortOrder": 5, "description": None},
+            {"productName": "Caramel Corn", "priceCents": 650, "sortOrder": 5, "description": None},
         ],
     }
     status, data, _ = _call("POST", "/api/v1/catalogs", body)

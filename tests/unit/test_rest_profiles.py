@@ -1,3 +1,4 @@
+# cspell:ignore collab
 from __future__ import annotations
 
 import base64
@@ -383,7 +384,7 @@ def test_invites_crud_and_atomic_redeem(dynamodb_table: Any) -> None:
 
     _invites().put_item(
         Item={
-            "inviteCode": "STALEPROFILE",
+            "inviteCode": "STALE-PROFILE",
             "profileId": "PROFILE#missing",
             "ownerAccountId": "ACCOUNT#owner-1",
             "createdByAccountId": "ACCOUNT#owner-1",
@@ -392,20 +393,20 @@ def test_invites_crud_and_atomic_redeem(dynamodb_table: Any) -> None:
         }
     )
     stale_redeem = lambda_handler(
-        _apigw_event("POST", "/api/v1/profiles/invites/redeem", sub="collab-1", body={"inviteCode": "STALEPROFILE"}),
+        _apigw_event("POST", "/api/v1/profiles/invites/redeem", sub="collab-1", body={"inviteCode": "STALE-PROFILE"}),
         None,
     )
     assert stale_redeem["statusCode"] == 404
 
     _invites().put_item(
         Item={
-            "inviteCode": "NOOWNER",
+            "inviteCode": "NO-OWNER",
             "permissions": ["READ"],
             "expiresAt": int(time.time()) + 3600,
         }
     )
     no_owner_redeem = lambda_handler(
-        _apigw_event("POST", "/api/v1/profiles/invites/redeem", sub="collab-1", body={"inviteCode": "NOOWNER"}),
+        _apigw_event("POST", "/api/v1/profiles/invites/redeem", sub="collab-1", body={"inviteCode": "NO-OWNER"}),
         None,
     )
     assert no_owner_redeem["statusCode"] == 404
@@ -450,7 +451,7 @@ def test_invites_crud_and_atomic_redeem(dynamodb_table: Any) -> None:
         assert busy["statusCode"] == 503
 
     wrong_delete = lambda_handler(
-        _apigw_event("DELETE", "/api/v1/profiles/PROFILE#p1/invites/NOOWNER"),
+        _apigw_event("DELETE", "/api/v1/profiles/PROFILE#p1/invites/NO-OWNER"),
         None,
     )
     assert wrong_delete["statusCode"] == 404
