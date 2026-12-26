@@ -227,6 +227,34 @@ class TestBuyerFirstOrdering:
         assert config.connect_timeout == public_order_emails._SES_CONNECT_TIMEOUT_SECONDS
         assert config.read_timeout == public_order_emails._SES_READ_TIMEOUT_SECONDS
         assert (config.connect_timeout, config.read_timeout) == (2, 3)
+        assert captured["endpoint_url"] is None
+
+    def test_the_ses_client_passes_validated_endpoint_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SES_ENDPOINT", "http://localhost:4566")
+        captured: Dict[str, Any] = {}
+
+        def fake_client(service: str, **kwargs: Any) -> object:
+            captured["service"] = service
+            captured.update(kwargs)
+            return object()
+
+        monkeypatch.setattr(public_order_emails.boto3, "client", fake_client)
+
+        public_order_emails._ses_client()
+
+        assert captured["service"] == "ses"
+        assert captured["endpoint_url"] == "http://localhost:4566"
+
+    def test_the_ses_client_rejects_invalid_endpoint_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SES_ENDPOINT", "ftp://localhost:4566")
+
+        def fake_client(service: str, **kwargs: Any) -> object:
+            raise AssertionError("boto3.client must not be called for an invalid SES_ENDPOINT")
+
+        monkeypatch.setattr(public_order_emails.boto3, "client", fake_client)
+
+        with pytest.raises(ValueError, match="SES_ENDPOINT"):
+            public_order_emails._ses_client()
 
 
 class TestSellerEmail:

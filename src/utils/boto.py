@@ -5,11 +5,12 @@ The single construction path for the S3 and admin-Cognito clients that #575
 consolidated, so retry/botocore config or endpoint handling changes once, in
 one reviewed place. Endpoint overrides (S3_ENDPOINT, COGNITO_ENDPOINT) are
 validated here rather than at each call site: a set value must be an http(s)
-URL with a host.
+URL with a host. DYNAMODB_ENDPOINT (in utils/dynamodb.py) and SES_ENDPOINT
+(in handlers/public_order_emails.py) also route through _validated_endpoint_override.
 
 The pre-token-generation trigger builds its Cognito client once at module scope
 on purpose (warm-start connection reuse, #458), so that site is not routed
-through here. The DYNAMODB_ENDPOINT override remains unvalidated (#523).
+through here.
 """
 
 import os

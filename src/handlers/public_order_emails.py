@@ -40,11 +40,13 @@ import boto3
 from botocore.config import Config
 
 try:  # pragma: no cover
+    from utils.boto import _validated_endpoint_override
     from utils.dynamodb import tables
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_account_id
     from utils.logging import get_logger
 except ModuleNotFoundError:  # pragma: no cover
+    from ..utils.boto import _validated_endpoint_override
     from ..utils.dynamodb import tables
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_account_id
@@ -105,7 +107,9 @@ def _ses_client() -> Any:
     this pass.
     """
     return boto3.client(
-        "ses", config=Config(connect_timeout=_SES_CONNECT_TIMEOUT_SECONDS, read_timeout=_SES_READ_TIMEOUT_SECONDS)
+        "ses",
+        endpoint_url=_validated_endpoint_override("SES_ENDPOINT"),
+        config=Config(connect_timeout=_SES_CONNECT_TIMEOUT_SECONDS, read_timeout=_SES_READ_TIMEOUT_SECONDS),
     )
 
 

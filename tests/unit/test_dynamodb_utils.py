@@ -76,6 +76,21 @@ class TestGetDynamoDB:
                 _get_dynamodb()
                 mock_resource.assert_called_once_with("dynamodb", endpoint_url="http://localhost:8000")
 
+    def test_invalid_endpoint_override_raises_value_error(self) -> None:
+        reset_dynamodb_resource()
+        with patch.dict(os.environ, {"DYNAMODB_ENDPOINT": "not-a-url"}):
+            with patch("boto3.resource") as mock_resource:
+                with pytest.raises(ValueError, match="DYNAMODB_ENDPOINT"):
+                    _get_dynamodb()
+                mock_resource.assert_not_called()
+
+    def test_unset_endpoint_passes_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("DYNAMODB_ENDPOINT", raising=False)
+        reset_dynamodb_resource()
+        with patch("boto3.resource") as mock_resource:
+            _get_dynamodb()
+            mock_resource.assert_called_once_with("dynamodb", endpoint_url=None)
+
 
 class TestTableAccessor:
     """Tests for TableAccessor class."""

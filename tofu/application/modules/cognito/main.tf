@@ -139,6 +139,12 @@ variable "prevent_destroy" {
   default     = true
 }
 
+variable "aws_cli_endpoint_url" {
+  description = "Optional AWS CLI endpoint override (non-empty disables live WebAuthn CLI retry for local emulators like Floci)"
+  type        = string
+  default     = ""
+}
+
 locals {
   user_pool_name    = "${var.name_prefix}-users-${var.region_abbrev}-${var.environment}"
   use_custom_domain = var.login_domain != null
@@ -321,7 +327,7 @@ resource "aws_cognito_user_pool" "main" {
 # to SINGLE_FACTOR. It does not fight tofu state because factor_configuration is
 # omitted from the provider's resource schema.
 resource "terraform_data" "webauthn_factor_configuration" {
-  count = var.enable_webauthn ? 1 : 0
+  count = var.enable_webauthn && var.aws_cli_endpoint_url == "" ? 1 : 0
 
   triggers_replace = [
     aws_cognito_user_pool.main.id,

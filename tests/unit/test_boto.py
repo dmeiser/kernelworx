@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.utils.boto import get_cognito_client, get_s3_client
+from src.utils.boto import _validated_endpoint_override, get_cognito_client, get_s3_client
 
 
 class TestGetCognitoClient:
@@ -138,3 +138,24 @@ class TestEndpointOverrideValidation:
 
         with pytest.raises(ValueError, match="COGNITO_ENDPOINT"):
             get_cognito_client()
+
+
+class TestDirectEndpointOverride:
+    @pytest.mark.parametrize("env_name", ["DYNAMODB_ENDPOINT", "SES_ENDPOINT", "S3_ENDPOINT", "COGNITO_ENDPOINT"])
+    def test_unset_returns_none(self, monkeypatch: pytest.MonkeyPatch, env_name: str) -> None:
+        monkeypatch.delenv(env_name, raising=False)
+        assert _validated_endpoint_override(env_name) is None
+
+    @pytest.mark.parametrize("env_name", ["DYNAMODB_ENDPOINT", "SES_ENDPOINT"])
+    @pytest.mark.parametrize("bad_value", ["localhost:4566", "ftp://localhost:4566", "http://", "https://"])
+    def test_invalid_overrides_raise_value_error(
+        self, monkeypatch: pytest.MonkeyPatch, env_name: str, bad_value: str
+    ) -> None:
+        monkeypatch.setenv(env_name, bad_value)
+        with pytest.raises(ValueError, match=env_name):
+            _validated_endpoint_override(env_name)
+
+    @pytest.mark.parametrize("env_name", ["DYNAMODB_ENDPOINT", "SES_ENDPOINT"])
+    def test_valid_http_override_returned(self, monkeypatch: pytest.MonkeyPatch, env_name: str) -> None:
+        monkeypatch.setenv(env_name, "http://127.0.0.1:4566")
+        assert _validated_endpoint_override(env_name) == "http://127.0.0.1:4566"

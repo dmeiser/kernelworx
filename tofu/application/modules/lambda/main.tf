@@ -93,6 +93,12 @@ variable "lambda_payload_dir" {
   default     = ""
 }
 
+variable "extra_common_env" {
+  description = "Additional environment variables merged into common_env (e.g. Floci endpoint overrides)"
+  type        = map(string)
+  default     = {}
+}
+
 locals {
   func_suffix = "-${var.region_abbrev}-${var.environment}"
 
@@ -110,7 +116,7 @@ locals {
   src_dir     = var.lambda_src_dir != "" ? var.lambda_src_dir : "${path.module}/../../../../src"
   payload_dir = var.lambda_payload_dir != "" ? var.lambda_payload_dir : "${path.module}/../../../.build/lambda"
 
-  common_env = {
+  common_env = merge({
     EXPORTS_BUCKET              = var.exports_bucket_name
     POWERTOOLS_SERVICE_NAME     = var.name_prefix
     LOG_LEVEL                   = "INFO"
@@ -122,7 +128,7 @@ locals {
     SHARES_TABLE_NAME           = var.table_names.shares
     INVITES_TABLE_NAME          = var.table_names.invites
     SHARED_CAMPAIGNS_TABLE_NAME = var.table_names.shared_campaigns
-  }
+  }, var.extra_common_env)
 
   # Lambda functions configuration
   functions = {
