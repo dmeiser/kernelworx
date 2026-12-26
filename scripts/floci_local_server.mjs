@@ -313,7 +313,11 @@ export function createFlociServer(options = {}) {
     const queryIndex = rawUrl.indexOf('?');
     const rawPathname = queryIndex === -1 ? rawUrl : rawUrl.slice(0, queryIndex);
 
-    if (rawPathname === '/api' || rawPathname.startsWith('/api/')) {
+    if (
+      rawPathname === '/api' ||
+      rawPathname.startsWith('/api/') ||
+      /^\/api(?:%2f|%5c|\\)/i.test(rawPathname)
+    ) {
       proxyApi(req, res, rawUrl);
       return;
     }

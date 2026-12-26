@@ -15,7 +15,7 @@ import {
   getIgnoreSelectorsForRoute,
   validateCliAndSelectJobs,
 } from '../../scripts/compare_visual_parity.mjs';
-import { ROUTE_CATALOG } from '../visual/fixtures.mjs';
+import { ROUTE_CATALOG, shouldFaultLiveRequest } from '../visual/fixtures.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const DIFF_MANIFEST_PATH = path.join(REPO_ROOT, 'tests', 'visual', 'diff_manifest.json');
@@ -325,6 +325,14 @@ describe('tests/visual/diff_manifest.json', () => {
         isIgnoredEntry(key, el, ['role=button:Campaign Reports']),
       ),
     ).toBe(true);
+    for (const replacement of [
+      'role=button:Units',
+      'role=link:Units',
+      'role=button:Unit Campaigns',
+      'role=link:Unit Campaigns',
+    ]) {
+      expect(homeSelectors).toContain(replacement);
+    }
 
     const userDataOracle = readDomBaseline('admin-user-data');
     const sharedTab = userDataOracle.elements['tab|Shared Campaigns (1)#0'];
@@ -345,14 +353,49 @@ describe('tests/visual/diff_manifest.json', () => {
     const inviteSelectors = manifest.intentionalChanges.find(
       (entry: { id: string }) => entry.id === 'unified_accept_invite_copy',
     ).selectors;
-    for (const sel of inviteSelectors) {
-      const matched = Object.entries(inviteOracle.elements).some(([key, el]) => isIgnoredEntry(key, el, [sel]));
-      expect(matched, `Expected selector ${sel} to match accept-invite baseline`).toBe(true);
-    }
+    expect(inviteSelectors).toEqual(['h1']);
+    expect(
+      isIgnoredEntry(
+        'heading|Accept Scout Profile Invite#0',
+        inviteOracle.elements['heading|Accept Scout Profile Invite#0'],
+        inviteSelectors,
+      ),
+    ).toBe(true);
+    expect(
+      isIgnoredEntry(
+        'heading|Accept Invite Code#0',
+        makeEntry({ tag: 'h1', role: 'heading', text: 'Accept Invite Code' }),
+        inviteSelectors,
+      ),
+    ).toBe(true);
+    expect(isIgnoredEntry('heading|KernelWorx#0', inviteOracle.elements['heading|KernelWorx#0'], inviteSelectors)).toBe(
+      false,
+    );
     const inviteInput = inviteOracle.elements['textbox|Enter the code from your invite#0'];
     expect(inviteInput).toBeDefined();
     expect(isIgnoredEntry('textbox|Enter the code from your invite#0', inviteInput, inviteSelectors)).toBe(false);
     expect(getDomMaskSelectorsForRoute(manifest, '/accept-invite')).toEqual(['main p', 'main span:has(> strong)']);
+    expect(inviteOracle.domMaskRects?.['main p']?.length).toBeGreaterThan(0);
+    expect(inviteOracle.domMaskRects?.['main span:has(> strong)']?.length).toBeGreaterThan(0);
+    const candidateInviteOracle = {
+      ...inviteOracle,
+      domMaskRects: {
+        ...inviteOracle.domMaskRects,
+        'main p': [{ x: 607, y: 240, width: 460, height: 32 }],
+      },
+    };
+    const inviteRegions = getIgnoreRegions(manifest, '/accept-invite', inviteOracle, candidateInviteOracle, {
+      width: 1440,
+      height: 900,
+    });
+    expect(inviteRegions).toContainEqual({ x1: 607, y1: 240, x2: 1067, y2: 272 });
+    expect(
+      inviteRegions.some(
+        (r: { x1: number; y1: number }) =>
+          r.x1 === Math.floor(inviteOracle.domMaskRects['main p'][0].x) &&
+          r.y1 === Math.floor(inviteOracle.domMaskRects['main p'][0].y),
+      ),
+    ).toBe(true);
 
     const custodyEntry = manifest.intentionalChanges.find(
       (entry: { id: string }) => entry.id === 'order_editor_custody_toggle',
@@ -384,17 +427,46 @@ describe('validateCliAndSelectJobs', () => {
     );
   });
 
-  it('requires role-scoped storage state for authenticated live routes and allows public-only runs', () => {
-    expect(() => validateCliAndSelectJobs({ url: 'http://127.0.0.1:8080', route: 'home' })).toThrow(
-      /--storage-state-user/,
+  it('rejects storage-state flags in --dist mode', () => {
+    expect(() => validateCliAndSelectJobs({ dist: 'frontend/dist', 'storage-state': '/tmp/user.json' })).toThrow(
+      /--url live mode/,
     );
+  });
+
+  it('requires valid role-scoped storage state for authenticated live routes and allows public-only runs', () => {
+    const fakeState = { cookies: [], origins: [] };
+    const loader = () => fakeState;
+    expect(() =>
+      validateCliAndSelectJobs({ url: 'http://127.0.0.1:8080', route: 'home' }, { loadStorageState: loader }),
+    ).toThrow(/--storage-state-user/);
+    expect(() =>
+      validateCliAndSelectJobs(
+        {
+          url: 'http://127.0.0.1:8080',
+          route: 'admin',
+          'storage-state-user': '/tmp/user.json',
+        },
+        { loadStorageState: loader },
+      ),
+    ).toThrow(/--storage-state-admin/);
     expect(() =>
       validateCliAndSelectJobs({
         url: 'http://127.0.0.1:8080',
-        route: 'admin',
-        'storage-state-user': '/tmp/user.json',
+        route: 'home',
+        'storage-state-user': '/tmp/does-not-exist-kw-visual.json',
       }),
-    ).toThrow(/--storage-state-admin/);
+    ).toThrow(/Unable to read --storage-state-user/);
+    const authed = validateCliAndSelectJobs(
+      {
+        url: 'http://127.0.0.1:8080',
+        route: 'home,admin',
+        'storage-state-user': '/tmp/user.json',
+        'storage-state-admin': '/tmp/admin.json',
+      },
+      { loadStorageState: loader },
+    );
+    expect(authed.userStorageState).toEqual(fakeState);
+    expect(authed.adminStorageState).toEqual(fakeState);
     const pub = validateCliAndSelectJobs({
       url: 'http://127.0.0.1:8080',
       route: 'landing',
@@ -403,5 +475,31 @@ describe('validateCliAndSelectJobs', () => {
     expect(pub.liveMode).toBe(true);
     expect(pub.allowedLiveOrigins).toEqual(['http://localhost:4566']);
     expect(pub.jobs.length).toBe(6);
+  });
+});
+
+describe('shouldFaultLiveRequest', () => {
+  it('faults public, UI, account settings, and GraphQL data calls while sparing bootstrap endpoints', () => {
+    expect(shouldFaultLiveRequest({ pathname: '/api/public/offers/1' })).toBe(true);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/account/settings' })).toBe(true);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/scouts' })).toBe(true);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/health' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/shell' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/me' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/graphql', graphqlOpName: 'ListProfiles', routeSlug: 'scouts' })).toBe(
+      true,
+    );
+    expect(shouldFaultLiveRequest({ pathname: '/graphql', graphqlOpName: 'GetMyAccount', routeSlug: 'scouts' })).toBe(
+      false,
+    );
+    expect(
+      shouldFaultLiveRequest({ pathname: '/graphql', graphqlOpName: 'GetMyAccount', routeSlug: 'account-settings' }),
+    ).toBe(true);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/api/v1/custom', liveFaultPattern: /^\/api\/v1\/custom$/ }),
+    ).toBe(true);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/api/v1/other', liveFaultPattern: /^\/api\/v1\/custom$/ }),
+    ).toBe(false);
   });
 });

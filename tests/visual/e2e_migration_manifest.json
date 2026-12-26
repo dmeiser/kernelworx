@@ -208,7 +208,7 @@
     ]
   },
   "graphqlCalls": {
-    "count": 14,
+    "count": 13,
     "files": [
       {
         "file": "tests/e2e/pages/public_order_page.py",
@@ -260,7 +260,7 @@
       },
       {
         "file": "tests/e2e/test_smoke_public_orders.py",
-        "count": 5,
+        "count": 4,
         "entries": [
           {
             "line": 264,
@@ -269,10 +269,6 @@
           {
             "line": 266,
             "text": "\"response\", lambda response: graphql_responses.append(response) if \"/graphql\" in response.url else None"
-          },
-          {
-            "line": 275,
-            "text": "f\"the public page must issue a publicGetOrderOffer GraphQL request; saw {len(graphql_requests)} /graphql call(s)\""
           },
           {
             "line": 309,

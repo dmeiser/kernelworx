@@ -14,7 +14,31 @@ export const BUILD_CONFIG = {
 };
 
 const LOOPBACK_FLOCI_ORIGINS = new Set(['http://localhost:4566', 'http://127.0.0.1:4566']);
-const LIVE_BOOTSTRAP_API_RE = /^\/api\/v1\/(?:health(?:\/|$)|account(?:\/|$)|me(?:\/|$))/;
+const LIVE_BOOTSTRAP_API_RE = /^\/api\/(?:v1|ui)\/(?:health(?:\/|$)|me(?:\/|$)|account\/shell(?:\/|$)|shell(?:\/|$)|nav(?:\/|$))/;
+
+export function shouldFaultLiveRequest({ pathname, routeSlug = '', liveFaultPattern = null, graphqlOpName = '' }) {
+  if (liveFaultPattern instanceof RegExp) return liveFaultPattern.test(pathname);
+  if (typeof liveFaultPattern === 'function') {
+    return Boolean(liveFaultPattern({ pathname, routeSlug, graphqlOpName }));
+  }
+  if (pathname.endsWith('/graphql')) {
+    return graphqlOpName !== 'GetMyAccount' || routeSlug === 'account-settings';
+  }
+  if (pathname.startsWith('/api/public/')) return true;
+  if (pathname.startsWith('/api/v1/') || pathname.startsWith('/api/ui/')) {
+    return !LIVE_BOOTSTRAP_API_RE.test(pathname);
+  }
+  return false;
+}
+
+function shouldFaultGraphqlBody(body, pathname, routeSlug, liveFaultPattern) {
+  if (Array.isArray(body)) {
+    return body.some((item) =>
+      shouldFaultLiveRequest({ pathname, routeSlug, liveFaultPattern, graphqlOpName: item?.operationName || '' }),
+    );
+  }
+  return shouldFaultLiveRequest({ pathname, routeSlug, liveFaultPattern, graphqlOpName: body?.operationName || '' });
+}
 
 export const VIEWPORTS = [
   { width: 360, height: 800, label: '360x800' },
@@ -875,25 +899,40 @@ export async function installNetworkMocks(
 
   if (liveMode) {
     if (state === 'loading' || state === 'error') {
-      const shouldFaultUrl = (url) => {
-        if (liveFaultPattern instanceof RegExp) return liveFaultPattern.test(url.pathname);
-        if (typeof liveFaultPattern === 'function') return Boolean(liveFaultPattern(url));
-        return url.pathname.startsWith('/api/v1/') && !LIVE_BOOTSTRAP_API_RE.test(url.pathname);
-      };
-      await addRoute(shouldFaultUrl, async (route) => {
-        if (state === 'loading') {
-          await new Promise((resolve) => {
-            stalledResolvers.push(resolve);
+      await addRoute(
+        (url) => url.pathname.startsWith('/api/') || url.pathname.endsWith('/graphql'),
+        async (route, request) => {
+          const pathname = new URL(request.url()).pathname;
+          let shouldFault;
+          if (pathname.endsWith('/graphql')) {
+            let body = null;
+            try {
+              body = request.postDataJSON();
+            } catch {
+              body = null;
+            }
+            shouldFault = shouldFaultGraphqlBody(body, pathname, routeSlug, liveFaultPattern);
+          } else {
+            shouldFault = shouldFaultLiveRequest({ pathname, routeSlug, liveFaultPattern });
+          }
+          if (!shouldFault) {
+            await route.continue();
+            return;
+          }
+          if (state === 'loading') {
+            await new Promise((resolve) => {
+              stalledResolvers.push(resolve);
+            });
+            await route.abort('aborted').catch(() => {});
+            return;
+          }
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'Injected visual fixture failure' }),
           });
-          await route.abort('aborted').catch(() => {});
-          return;
-        }
-        await route.fulfill({
-          status: 500,
-          contentType: 'application/json',
-          body: JSON.stringify({ error: 'Injected visual fixture failure' }),
-        });
-      });
+        },
+      );
     }
   } else {
     await addRoute(

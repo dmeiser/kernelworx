@@ -12,7 +12,11 @@
         "role=button:Shared Campaigns",
         "role=link:Shared Campaigns",
         "role=button:Campaign Reports",
-        "role=link:Campaign Reports"
+        "role=link:Campaign Reports",
+        "role=button:Units",
+        "role=link:Units",
+        "role=button:Unit Campaigns",
+        "role=link:Unit Campaigns"
       ]
     },
     {
@@ -21,7 +25,7 @@
       "routes": ["/accept-invite"],
       "maskPixels": true,
       "selectors": [
-        "role=heading:Accept Scout Profile Invite"
+        "h1"
       ],
       "domMaskSelectors": [
         "main p",

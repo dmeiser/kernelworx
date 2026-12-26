@@ -1,3 +1,4 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,12 +13,16 @@ import {
   VIEWPORTS,
 } from '../tests/visual/fixtures.mjs';
 import {
+  collectDomMaskRects,
+  getDomMaskSelectorsForRoute,
   preparePage,
   resolveChromiumExecutable,
   runPool,
   startStaticServer,
   verifyDistBuildConfig,
 } from '../tests/visual/harness.mjs';
+
+export { getDomMaskSelectorsForRoute };
 
 const require = createRequire(new URL('../frontend/package.json', import.meta.url));
 const { chromium } = require('playwright');
@@ -68,17 +73,6 @@ export function getIgnoreSelectorsForRoute(diffManifest, routePath) {
   return selectors;
 }
 
-export function getDomMaskSelectorsForRoute(diffManifest, routePath) {
-  const selectors = [];
-  for (const entry of diffManifest.intentionalChanges || []) {
-    if (!entry.maskPixels) continue;
-    if (entry.routes.includes('*') || entry.routes.includes(routePath)) {
-      selectors.push(...(entry.domMaskSelectors || []));
-    }
-  }
-  return selectors;
-}
-
 function appendClampedRect(rect, viewport, seen, regions) {
   if (!rect) return;
   const x1 = Math.max(0, Math.floor(rect.x));
@@ -100,37 +94,36 @@ function collectOracleMaskRegions(oracle, maskSelectors, viewport, seen, regions
   }
 }
 
-async function collectLiveMaskRegions(page, domMaskSelectors, viewport, seen, regions) {
-  if (domMaskSelectors.length === 0) return;
-  const rects = await page.evaluate((selectors) => {
-    const collected = [];
-    for (const sel of selectors) {
-      for (const el of document.querySelectorAll(sel)) {
-        const rect = el.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          collected.push({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
-        }
-      }
+function collectStoredDomMaskRects(oracle, domMaskSelectors, viewport, seen, regions) {
+  const bySelector = oracle?.domMaskRects;
+  if (!bySelector) return;
+  for (const sel of domMaskSelectors) {
+    for (const rect of bySelector[sel] || []) {
+      appendClampedRect(rect, viewport, seen, regions);
     }
-    return collected;
-  }, domMaskSelectors);
-  for (const rect of rects) {
-    appendClampedRect(rect, viewport, seen, regions);
   }
 }
 
 export function getIgnoreRegions(diffManifest, routePath, baseOracle, candidateOracle, viewport) {
   const maskSelectors = [];
+  const domMaskSelectors = [];
   for (const entry of diffManifest.intentionalChanges || []) {
     if (!entry.maskPixels) continue;
     if (!entry.routes.includes('*') && !entry.routes.includes(routePath)) continue;
     maskSelectors.push(...(entry.selectors || []));
+    domMaskSelectors.push(...(entry.domMaskSelectors || []));
   }
-  if (maskSelectors.length === 0) return [];
+  if (maskSelectors.length === 0 && domMaskSelectors.length === 0) return [];
   const seen = new Set();
   const regions = [];
-  collectOracleMaskRegions(baseOracle, maskSelectors, viewport, seen, regions);
-  collectOracleMaskRegions(candidateOracle, maskSelectors, viewport, seen, regions);
+  if (maskSelectors.length > 0) {
+    collectOracleMaskRegions(baseOracle, maskSelectors, viewport, seen, regions);
+    collectOracleMaskRegions(candidateOracle, maskSelectors, viewport, seen, regions);
+  }
+  if (domMaskSelectors.length > 0) {
+    collectStoredDomMaskRects(baseOracle, domMaskSelectors, viewport, seen, regions);
+    collectStoredDomMaskRects(candidateOracle, domMaskSelectors, viewport, seen, regions);
+  }
   return regions;
 }
 
@@ -211,9 +204,33 @@ function assertKnownTokens(filter, validSet, optionName) {
   }
 }
 
-export function validateCliAndSelectJobs(args) {
+function readStorageStateJson(filePath, optionName) {
+  let raw;
+  try {
+    raw = fsSync.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    throw new Error(`Unable to read ${optionName} file "${filePath}": ${err.message}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`Invalid JSON in ${optionName} file "${filePath}": ${err.message}`);
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid ${optionName} file "${filePath}": expected a JSON object.`);
+  }
+  return parsed;
+}
+
+export function validateCliAndSelectJobs(args, { loadStorageState = readStorageStateJson } = {}) {
   if (Boolean(args.dist) === Boolean(args.url)) {
     throw new Error('Specify exactly one of --dist <dir> or --url <baseUrl>.');
+  }
+
+  const liveMode = Boolean(args.url);
+  if (!liveMode && (args['storage-state'] || args['storage-state-user'] || args['storage-state-admin'])) {
+    throw new Error('--storage-state options are only valid in --url live mode.');
   }
 
   const routeFilter = splitFilter(args.route);
@@ -231,21 +248,26 @@ export function validateCliAndSelectJobs(args) {
     throw new Error('No visual parity jobs matched the supplied filters.');
   }
 
-  const liveMode = Boolean(args.url);
-  const userStorageState = args['storage-state-user']
-    ? path.resolve(args['storage-state-user'])
-    : args['storage-state']
-      ? path.resolve(args['storage-state'])
-      : null;
-  const adminStorageState = args['storage-state-admin'] ? path.resolve(args['storage-state-admin']) : null;
+  const rawUserState = args['storage-state-user'] || args['storage-state'];
+  const userStorageStatePath = rawUserState ? path.resolve(rawUserState) : null;
+  const adminStorageStatePath = args['storage-state-admin'] ? path.resolve(args['storage-state-admin']) : null;
+  let userStorageState = null;
+  let adminStorageState = null;
 
   if (liveMode) {
     const requiredAuth = new Set(jobs.map((job) => job.route.auth));
-    if (requiredAuth.has('user') && !userStorageState) {
+    if (requiredAuth.has('user') && !userStorageStatePath) {
       throw new Error('Live mode requires --storage-state-user (or --storage-state) for user-authenticated routes.');
     }
-    if (requiredAuth.has('admin') && !adminStorageState) {
+    if (requiredAuth.has('admin') && !adminStorageStatePath) {
       throw new Error('Live mode requires --storage-state-admin for admin-authenticated routes.');
+    }
+    if (requiredAuth.has('user')) {
+      const optionName = args['storage-state-user'] ? '--storage-state-user' : '--storage-state';
+      userStorageState = loadStorageState(userStorageStatePath, optionName);
+    }
+    if (requiredAuth.has('admin')) {
+      adminStorageState = loadStorageState(adminStorageStatePath, '--storage-state-admin');
     }
   }
 
@@ -297,8 +319,21 @@ async function runAxeCheck(page, key) {
   return compareAxeReports(baseAxeReport, candidateAxeReport);
 }
 
+function createBrowserContext(browser, storageState) {
+  return browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 1,
+    reducedMotion: 'reduce',
+    timezoneId: 'America/Denver',
+    locale: 'en-US',
+    ...(storageState ? { storageState } : {}),
+  });
+}
+
 async function runComparisonJob({
+  browser,
   context,
+  storageState,
   baseUrl,
   liveMode,
   clearCookies,
@@ -322,8 +357,10 @@ async function runComparisonJob({
 
   let cleanupMocks = async () => {};
   let page = null;
+  let ownedContext = null;
   try {
-    const prepared = await preparePage(context, {
+    const jobContext = context || (ownedContext = await createBrowserContext(browser, storageState));
+    const prepared = await preparePage(jobContext, {
       baseUrl,
       route,
       state,
@@ -338,14 +375,15 @@ async function runComparisonJob({
 
     await page.screenshot({ path: candidatePng, fullPage: false, animations: 'disabled' });
     const candidateOracle = await extractDomOracle(page);
+    const domMaskSelectors = getDomMaskSelectorsForRoute(diffManifest, route.path);
+    if (domMaskSelectors.length > 0) {
+      candidateOracle.domMaskRects = await collectDomMaskRects(page, domMaskSelectors);
+    }
 
     const baseOracle = JSON.parse(await fs.readFile(baseDomPath, 'utf8'));
     const ignoreSelectors = getIgnoreSelectorsForRoute(diffManifest, route.path);
     const domResult = compareDomOracles(baseOracle, candidateOracle, { tolerancePx, ignoreSelectors });
     const ignoreRegions = getIgnoreRegions(diffManifest, route.path, baseOracle, candidateOracle, viewport);
-    const seenRegions = new Set(ignoreRegions.map((r) => `${r.x1},${r.y1},${r.x2},${r.y2}`));
-    const domMaskSelectors = getDomMaskSelectorsForRoute(diffManifest, route.path);
-    await collectLiveMaskRegions(page, domMaskSelectors, viewport, seenRegions, ignoreRegions);
 
     const odiffResult = await odiffServer.compare(basePng, candidatePng, diffPng, {
       failOnLayoutDiff: true,
@@ -413,27 +451,14 @@ async function runComparisonJob({
   } finally {
     await cleanupMocks().catch(() => {});
     if (page) await page.close().catch(() => {});
+    if (ownedContext) await ownedContext.close().catch(() => {});
   }
 }
 
-async function getWorkerContext(browser, workerState, role, { liveMode, userStorageState, adminStorageState }) {
-  const key = liveMode ? role || 'none' : '__default__';
-  if (workerState.contexts.has(key)) return workerState.contexts.get(key);
-  let storageState;
-  if (liveMode) {
-    if (key === 'user') storageState = userStorageState;
-    else if (key === 'admin') storageState = adminStorageState;
-  }
-  const context = await browser.newContext({
-    viewport: { width: 1440, height: 900 },
-    deviceScaleFactor: 1,
-    reducedMotion: 'reduce',
-    timezoneId: 'America/Denver',
-    locale: 'en-US',
-    ...(storageState ? { storageState } : {}),
-  });
-  workerState.contexts.set(key, context);
-  return context;
+function resolveLiveStorageState(role, userStorageState, adminStorageState) {
+  if (role === 'user') return userStorageState;
+  if (role === 'admin') return adminStorageState;
+  return null;
 }
 
 async function main() {
@@ -480,17 +505,17 @@ async function main() {
     await runPool(
       jobs,
       concurrency,
-      async ({ route, state, viewport }, index, workerState) => {
-        const context = await getWorkerContext(browser, workerState, route.auth, {
-          liveMode,
-          userStorageState,
-          adminStorageState,
-        });
+      async ({ route, state, viewport }, index, sharedContext) => {
+        const storageState = liveMode
+          ? resolveLiveStorageState(route.auth, userStorageState, adminStorageState)
+          : null;
         const result = await runComparisonJob({
-          context,
+          browser,
+          context: sharedContext,
+          storageState,
           baseUrl,
           liveMode,
-          clearCookies: liveMode ? route.auth === 'none' : true,
+          clearCookies: !liveMode,
           allowedLiveOrigins,
           route,
           state,
@@ -505,9 +530,9 @@ async function main() {
         results[index] = result;
       },
       {
-        createWorkerState: () => ({ contexts: new Map() }),
-        destroyWorkerState: async (workerState) => {
-          await Promise.all([...workerState.contexts.values()].map((ctx) => ctx.close().catch(() => {})));
+        createWorkerState: () => (liveMode ? null : createBrowserContext(browser, null)),
+        destroyWorkerState: async (sharedContext) => {
+          if (sharedContext) await sharedContext.close().catch(() => {});
         },
       },
     );

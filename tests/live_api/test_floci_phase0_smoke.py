@@ -276,7 +276,10 @@ def test_local_server_proxies_api(local_server: int) -> None:
     assert body["ok"] is True and body["ddbOk"] is True and body["s3Ok"] is True
 
 
-@pytest.mark.parametrize("target", ["/api/../_floci/health", "/api/%2e%2e/_floci/health"])
+@pytest.mark.parametrize(
+    "target",
+    ["/api/../_floci/health", "/api/%2e%2e/_floci/health", "/api%2f_floci/health"],
+)
 def test_local_server_rejects_path_traversal(local_server: int, target: str) -> None:
     status, _, _ = _raw_http(local_server, "GET", target)
     assert status in (400, 404)

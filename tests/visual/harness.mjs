@@ -366,6 +366,41 @@ async function installDisableAnimations(page) {
   }, DISABLE_ANIMATIONS_CSS);
 }
 
+export function getDomMaskSelectorsForRoute(diffManifest, routePath) {
+  const selectors = [];
+  for (const entry of diffManifest?.intentionalChanges || []) {
+    if (!entry.maskPixels) continue;
+    if (entry.routes.includes('*') || entry.routes.includes(routePath)) {
+      selectors.push(...(entry.domMaskSelectors || []));
+    }
+  }
+  return selectors;
+}
+
+export async function collectDomMaskRects(page, domMaskSelectors) {
+  if (domMaskSelectors.length === 0) return {};
+  return page.evaluate((selectors) => {
+    const round2 = (n) => Math.round(n * 100) / 100;
+    const bySelector = {};
+    for (const sel of selectors) {
+      const rects = [];
+      for (const el of document.querySelectorAll(sel)) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          rects.push({
+            x: round2(rect.x),
+            y: round2(rect.y),
+            width: round2(rect.width),
+            height: round2(rect.height),
+          });
+        }
+      }
+      bySelector[sel] = rects;
+    }
+    return bySelector;
+  }, domMaskSelectors);
+}
+
 export async function preparePage(
   context,
   { baseUrl, route, state, viewport, liveMode = false, clearCookies = !liveMode, allowedLiveOrigins = [] },

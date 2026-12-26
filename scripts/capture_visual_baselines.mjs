@@ -4,6 +4,8 @@ import { createRequire } from 'node:module';
 import { extractDomOracle } from './extract_dom_oracle.mjs';
 import { AXE_VIEWPORTS, FROZEN_TIME, ROUTE_CATALOG, VIEWPORTS } from '../tests/visual/fixtures.mjs';
 import {
+  collectDomMaskRects,
+  getDomMaskSelectorsForRoute,
   portableBrowserLabel,
   preparePage,
   resolveChromiumExecutable,
@@ -19,6 +21,7 @@ const { AxeBuilder } = require('@axe-core/playwright');
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 const DIST_DIR = path.join(REPO_ROOT, 'frontend', 'dist');
 const BASELINES_DIR = path.join(REPO_ROOT, 'tests', 'visual', 'baselines');
+const DIFF_MANIFEST_PATH = path.join(REPO_ROOT, 'tests', 'visual', 'diff_manifest.json');
 
 async function dirSizeBytes(dirPath) {
   let total = 0;
@@ -85,7 +88,19 @@ async function swapStagingDir(stagingDir) {
   }
 }
 
-async function captureJob({ context, baseUrl, route, state, viewport, pngDir, domDir, axeDir, axeSummary, errors }) {
+async function captureJob({
+  context,
+  baseUrl,
+  route,
+  state,
+  viewport,
+  diffManifest,
+  pngDir,
+  domDir,
+  axeDir,
+  axeSummary,
+  errors,
+}) {
   const key = `${route.slug}__${state}__${viewport.label}`;
   let cleanupMocks = async () => {};
   let page = null;
@@ -108,6 +123,10 @@ async function captureJob({ context, baseUrl, route, state, viewport, pngDir, do
     });
 
     const oracle = await extractDomOracle(page);
+    const domMaskSelectors = getDomMaskSelectorsForRoute(diffManifest, route.path);
+    if (domMaskSelectors.length > 0) {
+      oracle.domMaskRects = await collectDomMaskRects(page, domMaskSelectors);
+    }
     await fs.writeFile(path.join(domDir, `${key}.json`), `${JSON.stringify(oracle)}\n`);
 
     if (AXE_VIEWPORTS.has(viewport.label)) {
@@ -152,6 +171,7 @@ async function captureJob({ context, baseUrl, route, state, viewport, pngDir, do
 
 async function main() {
   await verifyDistBuildConfig(DIST_DIR);
+  const diffManifest = JSON.parse(await fs.readFile(DIFF_MANIFEST_PATH, 'utf8'));
   const executablePath = await resolveChromiumExecutable();
   const staticServer = await startStaticServer(DIST_DIR);
 
@@ -198,6 +218,7 @@ async function main() {
           route,
           state,
           viewport,
+          diffManifest,
           pngDir,
           domDir,
           axeDir,
@@ -207,9 +228,9 @@ async function main() {
         if (result.ok) {
           pngCount += 1;
           domCount += 1;
-        }
-        if (result.hasAxe) {
-          axeCount += 1;
+          if (result.hasAxe) {
+            axeCount += 1;
+          }
         }
         completed += 1;
         if (completed % 50 === 0 || completed === jobs.length) {
