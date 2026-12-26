@@ -1,0 +1,283 @@
+{
+  "muiSelectors": {
+    "count": 28,
+    "uniqueCount": 8,
+    "unique": [
+      ".MuiAlert-message",
+      ".MuiAlert-standardError",
+      ".MuiCard-root",
+      ".MuiFormControl-root",
+      ".MuiFormControlLabel-root",
+      ".MuiListItemText-secondary",
+      ".MuiPaper-outlined",
+      ".MuiPaper-root"
+    ],
+    "files": [
+      {
+        "file": "tests/e2e/pages/admin_page.py",
+        "count": 3,
+        "entries": [
+          {
+            "line": 82,
+            "selector": ".MuiPaper-outlined",
+            "text": "Catalogs tab panel, so we scope to ``.MuiPaper-outlined`` to avoid"
+          },
+          {
+            "line": 88,
+            "selector": ".MuiPaper-root",
+            "text": "return self.page.locator(\"div.MuiPaper-root.MuiPaper-outlined\").filter("
+          },
+          {
+            "line": 88,
+            "selector": ".MuiPaper-outlined",
+            "text": "return self.page.locator(\"div.MuiPaper-root.MuiPaper-outlined\").filter("
+          }
+        ]
+      },
+      {
+        "file": "tests/e2e/pages/campaign_page.py",
+        "count": 3,
+        "entries": [
+          {
+            "line": 23,
+            "selector": ".MuiCard-root",
+            "text": "selectors (scoped to ``div.MuiCard-root`` filtered by heading text)."
+          },
+          {
+            "line": 37,
+            "selector": ".MuiCard-root",
+            "text": "_CAMPAIGN_HEADING_SEL: str = \"div.MuiCard-root h3\"  # scoped to cards to avoid dialog collisions"
+          },
+          {
+            "line": 90,
+            "selector": ".MuiCard-root",
+            "text": "return self.page.locator(\"div.MuiCard-root\").filter(has=self.page.locator(\"h3\", has_text=name)).first"
+          }
+        ]
+      },
+      {
+        "file": "tests/e2e/pages/campaign_reports_page.py",
+        "count": 5,
+        "entries": [
+          {
+            "line": 74,
+            "selector": ".MuiPaper-root",
+            "text": "return self.page.locator(\"div.MuiPaper-root\").filter(has=self.page.locator(\"h5\")).first"
+          },
+          {
+            "line": 140,
+            "selector": ".MuiPaper-root",
+            "text": "section = self.page.locator(\"div.MuiPaper-root\").filter("
+          },
+          {
+            "line": 220,
+            "selector": ".MuiPaper-root",
+            "text": "section = self.page.locator(\"div.MuiPaper-root\").filter("
+          },
+          {
+            "line": 227,
+            "selector": ".MuiPaper-root",
+            "text": "section = self.page.locator(\"div.MuiPaper-root\").filter("
+          },
+          {
+            "line": 245,
+            "selector": ".MuiPaper-root",
+            "text": "section = self.page.locator(\"div.MuiPaper-root\").filter("
+          }
+        ]
+      },
+      {
+        "file": "tests/e2e/pages/campaign_settings_page.py",
+        "count": 1,
+        "entries": [
+          {
+            "line": 78,
+            "selector": ".MuiFormControl-root",
+            "text": "return self.page.locator('.MuiFormControl-root:has(label:has-text(\"Product Catalog\")) [role=\"combobox\"]')"
+          }
+        ]
+      },
+      {
+        "file": "tests/e2e/pages/dashboard_page.py",
+        "count": 3,
+        "entries": [
+          {
+            "line": 20,
+            "selector": ".MuiCard-root",
+            "text": "to ``div.MuiCard-root`` filtered by exact seller name text."
+          },
+          {
+            "line": 32,
+            "selector": ".MuiCard-root",
+            "text": "_PROFILE_NAME_SEL: str = \"div.MuiCard-root h3\"  # scoped to cards to avoid dialog collisions"
+          },
+          {
+            "line": 75,
+            "selector": ".MuiCard-root",
+            "text": "return self.page.locator(\"div.MuiCard-root\").filter(has=self.page.get_by_text(name, exact=True))"
+          }
+        ]
+      },
+      {
+        "file": "tests/e2e/pages/order_page.py",
+        "count": 2,
+        "entries": [
+          {
+            "line": 115,
+            "selector": ".MuiFormControl-root",
+            "text": "return self.page.locator('.MuiFormControl-root:has(label:has-text(\"Payment Method\")) [role=\"combobox\"]')"
+          },
+          {
+            "line": 506,
+            "selector": ".MuiPaper-root",
+            "text": "tile = self.page.locator(\"div.MuiPaper-root\").filter(has_text=\"Total Sales\").first"
+          }
+        ]
+      },
+      {
+        "file": "tests/e2e/pages/payment_page.py",
+        "count": 3,
+        "entries": [
+          {
+            "line": 20,
+            "selector": ".MuiCard-root",
+            "text": "Cards are targeted by scoping to ``div.MuiCard-root`` filtered by exact"
+          },
+          {
+            "line": 112,
+            "selector": ".MuiCard-root",
+            "text": "return self.page.locator(\"div.MuiCard-root\").filter(has=self.page.get_by_text(method_type, exact=True))"
+          },
+          {
+            "line": 267,
+            "selector": ".MuiCard-root",
+            "text": "spans = self.page.locator(\"div.MuiCard-root h6\")"
+          }
+        ]
+      },
+      {
+        "file": "tests/e2e/pages/public_order_page.py",
+        "count": 3,
+        "entries": [
+          {
+            "line": 153,
+            "selector": ".MuiFormControlLabel-root",
+            "text": "return [label.inner_text() for label in group.locator(\"label.MuiFormControlLabel-root\").all()]"
+          },
+          {
+            "line": 181,
+            "selector": ".MuiFormControlLabel-root",
+            "text": "return [label.inner_text() for label in group.locator(\"label.MuiFormControlLabel-root\").all()]"
+          },
+          {
+            "line": 498,
+            "selector": ".MuiAlert-message",
+            "text": "return self.page.get_by_test_id(\"public-order-success\").locator(\".MuiAlert-message p\").inner_text()"
+          }
+        ]
+      },
+      {
+        "file": "tests/e2e/pages/shared_campaigns_page.py",
+        "count": 3,
+        "entries": [
+          {
+            "line": 115,
+            "selector": ".MuiFormControl-root",
+            "text": "self.page.locator(\"div.MuiFormControl-root\")"
+          },
+          {
+            "line": 131,
+            "selector": ".MuiFormControl-root",
+            "text": "self.page.locator(\"div.MuiFormControl-root\").filter(has_text=self._UNIT_TYPE_LABEL).get_by_role(\"combobox\")"
+          },
+          {
+            "line": 144,
+            "selector": ".MuiFormControl-root",
+            "text": "return self.page.locator(\"div.MuiFormControl-root\").filter(has_text=self._STATE_LABEL).get_by_role(\"combobox\")"
+          }
+        ]
+      },
+      {
+        "file": "tests/e2e/pages/user_settings_page.py",
+        "count": 1,
+        "entries": [
+          {
+            "line": 36,
+            "selector": ".MuiListItemText-secondary",
+            "text": "_DETAIL_VALUE_SEL: str = \".MuiListItemText-secondary\""
+          }
+        ]
+      },
+      {
+        "file": "tests/e2e/test_smoke_signup.py",
+        "count": 1,
+        "entries": [
+          {
+            "line": 87,
+            "selector": ".MuiAlert-standardError",
+            "text": "error_alert = page.locator(\".MuiAlert-standardError\")"
+          }
+        ]
+      }
+    ]
+  },
+  "graphqlCalls": {
+    "count": 9,
+    "files": [
+      {
+        "file": "tests/e2e/pages/public_order_page.py",
+        "count": 2,
+        "entries": [
+          {
+            "line": 75,
+            "text": "if \"/graphql\" not in response.url:"
+          },
+          {
+            "line": 546,
+            "text": "response: A Playwright ``Response`` for a ``/graphql`` request."
+          }
+        ]
+      },
+      {
+        "file": "tests/e2e/test_smoke_auth_boundary.py",
+        "count": 1,
+        "entries": [
+          {
+            "line": 271,
+            "text": "origin's ``/graphql`` on a deploy smoke run — the distribution forwards the"
+          }
+        ]
+      },
+      {
+        "file": "tests/e2e/test_smoke_public_orders.py",
+        "count": 6,
+        "entries": [
+          {
+            "line": 256,
+            "text": "goes to ``/graphql`` on the site origin and therefore crosses CloudFront —"
+          },
+          {
+            "line": 264,
+            "text": "buyer_page.on(\"request\", lambda request: graphql_requests.append(request) if \"/graphql\" in request.url else None)"
+          },
+          {
+            "line": 266,
+            "text": "\"response\", lambda response: graphql_responses.append(response) if \"/graphql\" in response.url else None"
+          },
+          {
+            "line": 275,
+            "text": "f\"the public page must issue a publicGetOrderOffer GraphQL request; saw {len(graphql_requests)} /graphql call(s)\""
+          },
+          {
+            "line": 301,
+            "text": "\"\"\"A scripted ``x-api-key`` call succeeds against the **site origin** ``/graphql``."
+          },
+          {
+            "line": 318,
+            "text": "f\"{base_url()}/graphql\","
+          }
+        ]
+      }
+    ]
+  }
+}

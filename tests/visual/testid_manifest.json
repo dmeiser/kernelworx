@@ -1,0 +1,188 @@
+{
+  "count": 26,
+  "dynamicCount": 4,
+  "testIds": [
+    {
+      "id": "amr-tripwire-banner",
+      "files": [
+        "frontend/src/components/AmrTripwireBanner.tsx"
+      ]
+    },
+    {
+      "id": "confirm-payment-button",
+      "files": [
+        "frontend/src/pages/OrdersPage.tsx"
+      ]
+    },
+    {
+      "id": "copy-copied",
+      "files": [
+        "frontend/src/components/public/PublicSettingsShareSection.tsx"
+      ]
+    },
+    {
+      "id": "copy-failed",
+      "files": [
+        "frontend/src/components/public/PublicSettingsShareSection.tsx"
+      ]
+    },
+    {
+      "id": "decoded-payment-link",
+      "files": [
+        "frontend/src/components/public/PaymentMethodChoice.tsx"
+      ]
+    },
+    {
+      "id": "fullscreen-share-qr",
+      "files": [
+        "frontend/src/components/public/PublicSettingsShareSection.tsx"
+      ]
+    },
+    {
+      "id": "mfa-setup-required-state",
+      "files": [
+        "frontend/src/components/MfaSetupRequiredState.tsx"
+      ]
+    },
+    {
+      "id": "no-email-continue",
+      "files": [
+        "frontend/src/components/public/NoEmailConfirmDialog.tsx"
+      ]
+    },
+    {
+      "id": "no-email-go-back",
+      "files": [
+        "frontend/src/components/public/NoEmailConfirmDialog.tsx"
+      ]
+    },
+    {
+      "id": "no-methods-alert",
+      "files": [
+        "frontend/src/pages/PublicOrderPage.tsx"
+      ]
+    },
+    {
+      "id": "order-reference",
+      "files": [
+        "frontend/src/components/public/PublicOrderSuccess.tsx"
+      ]
+    },
+    {
+      "id": "order-status-chip",
+      "files": [
+        "frontend/src/pages/OrdersPage.tsx"
+      ]
+    },
+    {
+      "id": "order-total",
+      "files": [
+        "frontend/src/pages/PublicOrderPage.tsx"
+      ]
+    },
+    {
+      "id": "payment-no-qr",
+      "files": [
+        "frontend/src/components/public/PaymentMethodChoice.tsx"
+      ]
+    },
+    {
+      "id": "public-order-success",
+      "files": [
+        "frontend/src/components/public/PublicOrderSuccess.tsx"
+      ]
+    },
+    {
+      "id": "qr-no-link-hint",
+      "files": [
+        "frontend/src/components/public/PaymentMethodChoice.tsx"
+      ]
+    },
+    {
+      "id": "receipt-link",
+      "files": [
+        "frontend/src/components/public/PublicOrderSuccess.tsx"
+      ]
+    },
+    {
+      "id": "receipt-load-error",
+      "files": [
+        "frontend/src/pages/PublicReceiptPage.tsx"
+      ]
+    },
+    {
+      "id": "receipt-retry",
+      "files": [
+        "frontend/src/pages/PublicReceiptPage.tsx"
+      ]
+    },
+    {
+      "id": "receipt-status-chip",
+      "files": [
+        "frontend/src/components/public/ReceiptStatusChip.tsx"
+      ]
+    },
+    {
+      "id": "remaining-orders",
+      "files": [
+        "frontend/src/pages/PublicOrderPage.tsx"
+      ]
+    },
+    {
+      "id": "share-qr",
+      "files": [
+        "frontend/src/components/public/PublicSettingsShareSection.tsx"
+      ]
+    },
+    {
+      "id": "share-url",
+      "files": [
+        "frontend/src/components/public/PublicSettingsShareSection.tsx"
+      ]
+    },
+    {
+      "id": "sold-out-alert",
+      "files": [
+        "frontend/src/pages/PublicOrderPage.tsx"
+      ]
+    },
+    {
+      "id": "submit-error",
+      "files": [
+        "frontend/src/pages/PublicOrderPage.tsx"
+      ]
+    },
+    {
+      "id": "submit-order",
+      "files": [
+        "frontend/src/pages/PublicOrderPage.tsx"
+      ]
+    }
+  ],
+  "dynamicTestIds": [
+    {
+      "id": "payment-label-${method.name}",
+      "files": [
+        "frontend/src/components/public/PaymentMethodChoice.tsx"
+      ]
+    },
+    {
+      "id": "payment-method-${method.name}",
+      "files": [
+        "frontend/src/components/public/PaymentMethodChoice.tsx"
+      ]
+    },
+    {
+      "id": "product-row-${product.productId}",
+      "files": [
+        "frontend/src/components/public/ProductPicker.tsx"
+      ]
+    },
+    {
+      "id": "summary-item-${item.productId}",
+      "files": [
+        "frontend/src/components/public/PublicOrderSuccess.tsx"
+      ]
+    }
+  ]
+}
