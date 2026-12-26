@@ -34,6 +34,15 @@
         "[data-testid=\"consume-scout-custody-toggle\"]",
         "text:Consume Scout Custody"
       ]
+    },
+    {
+      "id": "volatile_dev_footer_stamp",
+      "description": "Dev-only footer displays the build-time git SHA and UTC timestamp, which change on every commit and rebuild.",
+      "routes": ["*"],
+      "maskPixels": true,
+      "selectors": [
+        "text:🔧 DEV |"
+      ]
     }
   ]
 }

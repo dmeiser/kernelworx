@@ -41,12 +41,35 @@ function getIgnoreSelectorsForRoute(diffManifest, routePath) {
   return selectors;
 }
 
-async function emitPixelmatchDiff(basePath, candPath, diffPath) {
-  const [baseBuf, candBuf] = await Promise.all([fs.readFile(basePath), fs.readFile(candPath)]);
+function getIgnoreRegions(diffManifest, routePath, baseOracle, viewport) {
+  const textPrefixes = [];
+  for (const entry of diffManifest.intentionalChanges || []) {
+    if (!entry.maskPixels) continue;
+    if (!entry.routes.includes('*') && !entry.routes.includes(routePath)) continue;
+    for (const sel of entry.selectors || []) {
+      if (sel.startsWith('text:')) textPrefixes.push(sel.slice(5));
+    }
+  }
+  if (textPrefixes.length === 0) return [];
+  const regions = [];
+  for (const element of Object.values(baseOracle?.elements || {})) {
+    if (!element?.rect || !element.text) continue;
+    if (!textPrefixes.some((prefix) => element.text.includes(prefix))) continue;
+    const x1 = Math.max(0, Math.floor(element.rect.x));
+    const y1 = Math.max(0, Math.floor(element.rect.y));
+    const x2 = Math.min(viewport.width, Math.ceil(element.rect.x + element.rect.width));
+    const y2 = Math.min(viewport.height, Math.ceil(element.rect.y + element.rect.height));
+    if (x2 > x1 && y2 > y1) regions.push({ x1, y1, x2, y2 });
+  }
+  return regions;
+}
+
+async function emitPixelmatchDiff(basePath, candidatePath, diffPath) {
+  const [baseBuf, candidateBuf] = await Promise.all([fs.readFile(basePath), fs.readFile(candidatePath)]);
   const imgA = PNG.sync.read(baseBuf);
-  const imgB = PNG.sync.read(candBuf);
+  const imgB = PNG.sync.read(candidateBuf);
   if (imgA.width !== imgB.width || imgA.height !== imgB.height) {
-    return { sizeMismatch: true, base: [imgA.width, imgA.height], cand: [imgB.width, imgB.height] };
+    return { sizeMismatch: true, base: [imgA.width, imgA.height], candidate: [imgB.width, imgB.height] };
   }
   const diff = new PNG({ width: imgA.width, height: imgA.height });
   const diffPixels = pixelmatch(imgA.data, imgB.data, diff.data, imgA.width, imgA.height, { threshold: 0.1 });
@@ -105,7 +128,7 @@ async function main() {
       const key = `${route.slug}__${state}__${viewport.label}`;
       const basePng = path.join(PNG_DIR, `${key}.png`);
       const baseDomPath = path.join(DOM_DIR, `${key}.json`);
-      const candPng = path.join(tempDir, `${key}.png`);
+      const candidatePng = path.join(tempDir, `${key}.png`);
       const diffPng = path.join(outDir, `${key}.diff.png`);
 
       const context = await browser.newContext({
@@ -121,21 +144,23 @@ async function main() {
         const prepared = await preparePage(context, { baseUrl, route, state, viewport });
         cleanupMocks = prepared.cleanupMocks;
         const { page, consoleErrors, pageErrors } = prepared;
-        await page.screenshot({ path: candPng, fullPage: false, animations: 'disabled' });
-        const candOracle = await extractDomOracle(page);
+        await page.screenshot({ path: candidatePng, fullPage: false, animations: 'disabled' });
+        const candidateOracle = await extractDomOracle(page);
 
         const baseOracle = JSON.parse(await fs.readFile(baseDomPath, 'utf8'));
         const ignoreSelectors = getIgnoreSelectorsForRoute(diffManifest, route.path);
-        const domResult = compareDomOracles(baseOracle, candOracle, { tolerancePx, ignoreSelectors });
+        const domResult = compareDomOracles(baseOracle, candidateOracle, { tolerancePx, ignoreSelectors });
+        const ignoreRegions = getIgnoreRegions(diffManifest, route.path, baseOracle, viewport);
 
-        const odiffResult = await odiffServer.compare(basePng, candPng, diffPng, {
+        const odiffResult = await odiffServer.compare(basePng, candidatePng, diffPng, {
           failOnLayoutDiff: true,
           antialiasing: true,
+          ...(ignoreRegions.length > 0 ? { ignoreRegions } : {}),
         });
 
         let pixelFallback = null;
         if (!odiffResult.match) {
-          pixelFallback = await emitPixelmatchDiff(basePng, candPng, diffPng);
+          pixelFallback = await emitPixelmatchDiff(basePng, candidatePng, diffPng);
         }
 
         const passed = domResult.match && odiffResult.match && consoleErrors.length === 0 && pageErrors.length === 0;

@@ -187,15 +187,15 @@ export function compareDomOracles(
   { tolerancePx = 0.5, ignoreSelectors = [], ignoreMatchers = [] } = {},
 ) {
   const baseElements = baseline?.elements ?? {};
-  const candElements = candidate?.elements ?? {};
+  const candidateElements = candidate?.elements ?? {};
   const diffs = [];
   const ignoredKeys = [];
   const rectAxes = ['x', 'y', 'width', 'height'];
 
-  const allKeys = new Set([...Object.keys(baseElements), ...Object.keys(candElements)]);
+  const allKeys = new Set([...Object.keys(baseElements), ...Object.keys(candidateElements)]);
   for (const key of allKeys) {
     const b = baseElements[key];
-    const c = candElements[key];
+    const c = candidateElements[key];
     const ref = b || c;
     if (isIgnoredEntry(key, ref, ignoreSelectors, ignoreMatchers)) {
       ignoredKeys.push(key);
@@ -245,7 +245,7 @@ export function compareDomOracles(
     match: diffs.length === 0,
     tolerancePx,
     baselineCount: Object.keys(baseElements).length,
-    candidateCount: Object.keys(candElements).length,
+    candidateCount: Object.keys(candidateElements).length,
     ignoredCount: ignoredKeys.length,
     diffCount: diffs.length,
     diffs,

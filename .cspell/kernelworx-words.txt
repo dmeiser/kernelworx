@@ -53,6 +53,7 @@ backend
 beautifulsoup
 behaviour
 behaviours
+blockedbyclient
 boto
 botocore
 Bricolage
@@ -82,11 +83,13 @@ clsx
 cmdline
 codegen
 Cognito
+cognitoidp
 cognitoonly
 componentkit
 conditionalcheck
 confirmable
 conftest
+contentinfo
 contrib
 COOLDOWN
 Cooldown
@@ -114,6 +117,7 @@ Device
 desyncs
 dialogProps
 domainkey
+domcontentloaded
 dkim
 dmeiser
 DOTALL
@@ -192,6 +196,7 @@ hashable
 hashlib
 HMAC
 Home
+Horiz
 hostedzone
 HOTP
 href
@@ -370,6 +375,7 @@ repo
 repr
 reqs
 reraises
+restapis
 retireable
 returncode
 reinstantiating
@@ -385,6 +391,7 @@ SAMEORIGIN
 SaaS
 sameSite
 Scout
+SCOUTINV
 Scouting
 scoutsPage
 scrollable
@@ -524,8 +531,10 @@ venv
 Vercel
 viewports
 Vite
+vite
 vitejs
 Vitest
+wafregional
 wcag
 webauthn
 wordmark
