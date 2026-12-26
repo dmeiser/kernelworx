@@ -85,6 +85,7 @@ codegen
 Cognito
 cognitoidp
 cognitoonly
+columnheader
 componentkit
 conditionalcheck
 confirmable
