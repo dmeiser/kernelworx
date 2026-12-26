@@ -196,7 +196,7 @@ class TestUnitsTableSchema:
             {"AttributeName": "sk", "KeyType": "RANGE"},
         ]
 
-    def test_has_four_sparse_gsis(self):
+    def test_has_four_sparse_indexes(self):
         schema = create_units_table_schema()
         gsi_map = {gsi["IndexName"]: gsi["KeySchema"] for gsi in schema["GlobalSecondaryIndexes"]}
         assert gsi_map == {
