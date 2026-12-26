@@ -138,7 +138,7 @@ def test_method_settings_use_valid_paths_and_cost_off_settings(
     main_doc: dict[str, Any], variables_doc: dict[str, Any]
 ) -> None:
     settings = _bodies(main_doc, "aws_api_gateway_method_settings")
-    assert set(settings) == {"all", "public_prefix", "public_proxy"}
+    assert set(settings) == {"all", "public"}
     assert "*/api/public/*" not in str(settings)
 
     all_settings = settings["all"]
@@ -149,25 +149,14 @@ def test_method_settings_use_valid_paths_and_cost_off_settings(
     assert block_all["throttling_burst_limit"] == "${var.stage_throttle_burst_limit}"
     assert block_all["throttling_rate_limit"] == "${var.stage_throttle_rate_limit}"
 
-    expected_paths = {
-        "public_prefix": (
-            '${trimprefix(aws_api_gateway_resource.prefix[each.key].path, "/")}/'
-            "${aws_api_gateway_method.prefix[each.key].http_method}"
-        ),
-        "public_proxy": (
-            '${trimprefix(aws_api_gateway_resource.proxy[each.key].path, "/")}/'
-            "${aws_api_gateway_method.proxy[each.key].http_method}"
-        ),
-    }
-    for label, expected_path in expected_paths.items():
-        entry = settings[label]
-        assert entry["method_path"] == f'"{expected_path}"'
-        assert "trimprefix(" in entry["method_path"]
-        assert entry["depends_on"] == [
-            "${aws_api_gateway_stage.main}",
-            "${aws_api_gateway_method_settings.all}",
-        ]
-        assert "var.enable_method_settings" in entry["for_each"]
+    public_entry = settings["public"]
+    assert public_entry["method_path"] == "${each.value}"
+    assert public_entry["depends_on"] == [
+        "${aws_api_gateway_stage.main}",
+        "${aws_api_gateway_method_settings.all}",
+    ]
+    assert "var.enable_method_settings" in public_entry["for_each"]
+    assert "local.public_method_paths" in public_entry["for_each"]
 
     for entry in settings.values():
         cfg = block(entry["settings"])
@@ -176,10 +165,9 @@ def test_method_settings_use_valid_paths_and_cost_off_settings(
         assert cfg["data_trace_enabled"] is False
         assert cfg["caching_enabled"] is False
 
-    for label in ("public_prefix", "public_proxy"):
-        cfg = block(settings[label]["settings"])
-        assert cfg["throttling_burst_limit"] == "${var.public_throttle_burst_limit}"
-        assert cfg["throttling_rate_limit"] == "${var.public_throttle_rate_limit}"
+    public_cfg = block(public_entry["settings"])
+    assert public_cfg["throttling_burst_limit"] == "${var.public_throttle_burst_limit}"
+    assert public_cfg["throttling_rate_limit"] == "${var.public_throttle_rate_limit}"
 
     assert _var(variables_doc, "stage_throttle_burst_limit")["default"] == 100
     assert _var(variables_doc, "stage_throttle_rate_limit")["default"] == 50
@@ -189,19 +177,65 @@ def test_method_settings_use_valid_paths_and_cost_off_settings(
     assert _var(variables_doc, "enable_method_settings")["default"] is True
 
 
+def test_public_method_paths_cover_prefix_proxy_and_public_sub_routes(main_doc: dict[str, Any]) -> None:
+    locals_block = main_doc["locals"][0]
+    assert 'route.tier == "public"' in locals_block["public_sub_routes"]
+    assert "local.sub_routes" in locals_block["public_sub_routes"]
+
+    paths_text = str(locals_block["public_method_paths"])
+    assert "merge(" in paths_text
+    assert "local.public_primary_routes" in paths_text
+    assert "local.public_sub_routes" in paths_text
+    assert "aws_api_gateway_resource.prefix[" in paths_text
+    assert "aws_api_gateway_method.prefix[" in paths_text
+    assert "aws_api_gateway_resource.proxy[" in paths_text
+    assert "aws_api_gateway_method.proxy[" in paths_text
+    assert "aws_api_gateway_resource.sub_route[" in paths_text
+    assert "aws_api_gateway_method.sub_route[" in paths_text
+    assert "trimprefix(" in paths_text
+    assert paths_text.count("local.public_primary_routes") == 2
+    assert paths_text.count("local.public_sub_routes") == 1
+
+
 def test_domain_routes_schema_and_validation(variables_doc: dict[str, Any]) -> None:
     domain_routes = _var(variables_doc, "domain_routes")
     type_expr = str(domain_routes["type"])
     for needle in ("sub_path", "lambda_key", "lambda_invoke_arn", "lambda_function_name"):
         assert needle in type_expr
 
-    conditions = [block(v)["condition"] for v in domain_routes["validation"]]
+    validations = [block(v) for v in domain_routes["validation"]]
+    conditions = [v["condition"] for v in validations]
     joined = "\n".join(conditions)
     assert '"ui"' in joined and '"v1"' in joined and '"public"' in joined
     assert "route.lambda_key" in joined
     assert "route.prefix" in joined and "route.sub_path" in joined
     assert 'split("/", route.prefix)' in joined and 'split("/", route.sub_path)' in joined
     assert "route.sub_path == null" in joined
+
+    lambda_key_uniqueness = [
+        v for v in validations if "distinct(" in v["condition"] and "lambda_function_name" in v["condition"]
+    ]
+    assert len(lambda_key_uniqueness) == 1
+    uniq_cond = lambda_key_uniqueness[0]["condition"]
+    assert "route.lambda_key == key" in uniq_cond
+    assert "length(distinct(" in uniq_cond
+    assert "== 1" in uniq_cond
+    assert "lambda_function_name" in lambda_key_uniqueness[0]["error_message"]
+
+    no_proxy_sub_path = [v for v in validations if "{proxy+}" in v["condition"]]
+    assert len(no_proxy_sub_path) == 1
+    assert 'route.sub_path != "{proxy+}"' in no_proxy_sub_path[0]["condition"]
+    assert "sub_path" in no_proxy_sub_path[0]["error_message"]
+
+    primary_required = [
+        v for v in validations if "contains(" in v["condition"] and "primary.sub_path == null" in v["condition"]
+    ]
+    assert len(primary_required) == 1
+    prim_cond = primary_required[0]["condition"]
+    assert "route.sub_path == null ||" in prim_cond
+    assert "primary.tier" in prim_cond and "primary.prefix" in prim_cond
+    assert "route.tier" in prim_cond and "route.prefix" in prim_cond
+    assert "primary" in primary_required[0]["error_message"]
 
 
 def test_lambda_permission_keyed_by_static_lambda_key(main_doc: dict[str, Any]) -> None:

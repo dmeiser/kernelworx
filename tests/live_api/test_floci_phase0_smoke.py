@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import os
@@ -24,19 +25,31 @@ FLOCI_ENDPOINT = "http://localhost:4566"
 
 def _http(
     method: str, url: str, *, headers: dict[str, str] | None = None, timeout: float = 30.0
-) -> tuple[int, Any, str]:
+) -> tuple[int, dict[str, str], Any, str]:
     req = Request(url, method=method, headers=headers or {})
+    resp_headers: dict[str, str] = {}
     try:
         with urlopen(req, timeout=timeout) as resp:
             text = resp.read().decode("utf-8")
             status = resp.status
+            resp_headers = {k.lower(): v for k, v in resp.getheaders()}
     except HTTPError as exc:
         text = exc.read().decode("utf-8")
         status = exc.code
+        resp_headers = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
     try:
-        return status, json.loads(text), text
+        return status, resp_headers, json.loads(text), text
     except json.JSONDecodeError:
-        return status, None, text
+        return status, resp_headers, None, text
+
+
+def _decode_jwt_payload(token: str) -> dict[str, Any]:
+    parts = token.split(".")
+    assert len(parts) == 3
+    payload = parts[1]
+    padded = payload + "=" * (-len(payload) % 4)
+    decoded: dict[str, Any] = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    return decoded
 
 
 def _raw_http(port: int, method: str, target: str) -> tuple[int, dict[str, str], str]:
@@ -206,7 +219,7 @@ def local_server(floci_stack: dict[str, str], tmp_path_factory: pytest.TempPathF
 
 
 def test_public_health_returns_200_with_ddb_s3_and_python314(floci_stack: dict[str, str]) -> None:
-    status, body, raw = _http("GET", f"{floci_stack['base_url']}/api/public/health")
+    status, _, body, raw = _http("GET", f"{floci_stack['base_url']}/api/public/health")
     assert status == 200, raw
     assert body["ok"] is True
     assert body["tier"] == "public"
@@ -216,25 +229,25 @@ def test_public_health_returns_200_with_ddb_s3_and_python314(floci_stack: dict[s
 
 
 def test_public_health_proxy_subpath_returns_200(floci_stack: dict[str, str]) -> None:
-    status, body, raw = _http("GET", f"{floci_stack['base_url']}/api/public/health/ping")
+    status, _, body, raw = _http("GET", f"{floci_stack['base_url']}/api/public/health/ping")
     assert status == 200, raw
     assert body["ok"] is True and body["ddbOk"] is True and body["s3Ok"] is True
 
 
 def test_v1_health_without_authorization_returns_401(floci_stack: dict[str, str]) -> None:
-    status, _, _ = _http("GET", f"{floci_stack['base_url']}/api/v1/health")
+    status, _, _, _ = _http("GET", f"{floci_stack['base_url']}/api/v1/health")
     assert status == 401
 
 
 def test_v1_health_with_invalid_bearer_returns_401(floci_stack: dict[str, str]) -> None:
-    status, _, _ = _http(
+    status, _, _, _ = _http(
         "GET", f"{floci_stack['base_url']}/api/v1/health", headers={"Authorization": "Bearer not-a-jwt"}
     )
     assert status == 401
 
 
 def test_v1_health_with_access_token_returns_401(floci_stack: dict[str, str], smoke_tokens: dict[str, str]) -> None:
-    status, _, _ = _http(
+    status, _, _, _ = _http(
         "GET",
         f"{floci_stack['base_url']}/api/v1/health",
         headers={"Authorization": f"Bearer {smoke_tokens['access_token']}"},
@@ -245,12 +258,16 @@ def test_v1_health_with_access_token_returns_401(floci_stack: dict[str, str], sm
 def test_v1_health_with_cognito_id_token_returns_claims(
     floci_stack: dict[str, str], smoke_tokens: dict[str, str]
 ) -> None:
-    status, body, raw = _http(
+    decoded_claims = _decode_jwt_payload(smoke_tokens["id_token"])
+    assert "mfa" in decoded_claims
+
+    status, headers, body, raw = _http(
         "GET",
         f"{floci_stack['base_url']}/api/v1/health",
         headers={"Authorization": f"Bearer {smoke_tokens['id_token']}"},
     )
     assert status == 200, raw
+    assert headers.get("cache-control") == "no-store"
     assert body["ok"] is True
     assert body["tier"] == "v1"
     assert body["sub"] == smoke_tokens["sub"]
@@ -261,7 +278,7 @@ def test_v1_health_with_cognito_id_token_returns_claims(
 def test_v1_health_proxy_subpath_with_id_token_returns_200(
     floci_stack: dict[str, str], smoke_tokens: dict[str, str]
 ) -> None:
-    status, body, raw = _http(
+    status, _, body, raw = _http(
         "GET",
         f"{floci_stack['base_url']}/api/v1/health/check",
         headers={"Authorization": f"Bearer {smoke_tokens['id_token']}"},
@@ -271,7 +288,7 @@ def test_v1_health_proxy_subpath_with_id_token_returns_200(
 
 
 def test_local_server_proxies_api(local_server: int) -> None:
-    status, body, raw = _http("GET", f"http://127.0.0.1:{local_server}/api/public/health")
+    status, _, body, raw = _http("GET", f"http://127.0.0.1:{local_server}/api/public/health")
     assert status == 200, raw
     assert body["ok"] is True and body["ddbOk"] is True and body["s3Ok"] is True
 

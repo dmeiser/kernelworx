@@ -41,20 +41,34 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(JSON.stringify(payload));
 }
 
-function resolveConfig(options) {
-  const apiId = options.apiId ?? process.env.FLOCI_REST_API_ID;
-  const stage = options.stage ?? process.env.FLOCI_STAGE ?? 'v1';
-  const host = options.host ?? process.env.FLOCI_HOST ?? 'localhost';
-  const port = Number(options.port ?? process.env.FLOCI_PORT ?? process.env.PORT ?? '4173');
-  const staticDir = path.resolve(options.staticDir ?? process.env.FLOCI_STATIC_DIR ?? 'frontend/dist');
-  const upstreamOrigin = new URL(options.endpointUrl ?? process.env.FLOCI_ENDPOINT_URL ?? 'http://localhost:4566');
-  const originVerifySecret = options.originVerifySecret ?? process.env.ORIGIN_VERIFY_SECRET ?? '';
+const loopbackHosts = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function nonEmpty(value) {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+export function resolveConfig(options = {}) {
+  const apiId = options.apiId ?? nonEmpty(process.env.FLOCI_REST_API_ID);
+  const stage = options.stage ?? nonEmpty(process.env.FLOCI_STAGE) ?? 'v1';
+  const host = options.host ?? nonEmpty(process.env.FLOCI_HOST) ?? 'localhost';
+  const port = Number(options.port ?? nonEmpty(process.env.FLOCI_PORT) ?? nonEmpty(process.env.PORT) ?? '4173');
+  const staticDir = path.resolve(options.staticDir ?? nonEmpty(process.env.FLOCI_STATIC_DIR) ?? 'frontend/dist');
+  const upstreamOrigin = new URL(
+    options.endpointUrl ?? nonEmpty(process.env.FLOCI_ENDPOINT_URL) ?? 'http://localhost:4566',
+  );
+  const originVerifySecret = options.originVerifySecret ?? nonEmpty(process.env.ORIGIN_VERIFY_SECRET) ?? '';
 
   if (!apiId || !/^[A-Za-z0-9_-]+$/.test(apiId)) {
     throw new Error('FLOCI_REST_API_ID must be set and match /^[A-Za-z0-9_-]+$/');
   }
   if (!/^[A-Za-z0-9_-]+$/.test(stage)) {
     throw new Error('FLOCI_STAGE must match /^[A-Za-z0-9_-]+$/');
+  }
+  if (!loopbackHosts.has(host)) {
+    throw new Error('FLOCI_HOST must be a loopback address (localhost, 127.0.0.1, ::1)');
+  }
+  if (!loopbackHosts.has(upstreamOrigin.hostname)) {
+    throw new Error('FLOCI_ENDPOINT_URL hostname must be a loopback address (localhost, 127.0.0.1, ::1)');
   }
   if (upstreamOrigin.protocol !== 'http:' && upstreamOrigin.protocol !== 'https:') {
     throw new Error('FLOCI_ENDPOINT_URL protocol must be http: or https:');
@@ -96,7 +110,7 @@ function hasDotOrEmptySegments(pathname) {
   return pathname.split('/').some((segment) => segment === '.' || segment === '..');
 }
 
-function mergeCspContent(content, origin) {
+export function mergeCspContent(content, origin) {
   const targets = new Set(['connect-src', 'img-src', 'form-action']);
   const seen = new Set();
   const directives = content
@@ -117,23 +131,21 @@ function mergeCspContent(content, origin) {
   return `${directives.join('; ')};`;
 }
 
-function injectCspOrigin(html, origin) {
+export function injectCspOrigin(html, origin) {
   const metaPattern = /<meta\b[^>]*>/gi;
   let match;
   while ((match = metaPattern.exec(html)) !== null) {
     const tag = match[0];
     if (!/http-equiv\s*=\s*["']?content-security-policy["']?/i.test(tag)) continue;
-    const updatedTag = tag.replace(
-      /content\s*=\s*("([^"]*)"|'([^']*)')/i,
-      (_full, _quoted, doubleValue, singleValue) => {
-        const value = doubleValue !== undefined ? doubleValue : singleValue;
-        const quote = doubleValue !== undefined ? '"' : "'";
-        return `content=${quote}${mergeCspContent(value || '', origin)}${quote}`;
-      },
-    );
-    if (updatedTag !== tag) {
-      return html.slice(0, match.index) + updatedTag + html.slice(match.index + tag.length);
-    }
+    const contentPattern = /content\s*=\s*("([^"]*)"|'([^']*)')/i;
+    const updatedTag = contentPattern.test(tag)
+      ? tag.replace(contentPattern, (_full, _quoted, doubleValue, singleValue) => {
+          const value = doubleValue !== undefined ? doubleValue : singleValue;
+          const quote = doubleValue !== undefined ? '"' : "'";
+          return `content=${quote}${mergeCspContent(value || '', origin)}${quote}`;
+        })
+      : tag.replace(/\/?>$/, (end) => ` content="connect-src 'self' ${origin}; img-src 'self' ${origin}; form-action 'self' ${origin};"${end}`);
+    return html.slice(0, match.index) + updatedTag + html.slice(match.index + tag.length);
   }
   const meta = `<meta http-equiv="Content-Security-Policy" content="connect-src 'self' ${origin}; img-src 'self' ${origin}; form-action 'self' ${origin};">`;
   if (/<head[^>]*>/i.test(html)) {
@@ -270,6 +282,7 @@ function createApiProxyHandler(config) {
 
     const headers = stripHopByHopHeaders(req.headers, req.headers.connection);
     headers.host = config.upstreamOrigin.host;
+    delete headers['x-origin-verify'];
     if (config.originVerifySecret) headers['x-origin-verify'] = config.originVerifySecret;
 
     const targetPath = `/restapis/${config.apiId}/${config.stage}/_user_request_${rawPathname}${rawSearch}`;

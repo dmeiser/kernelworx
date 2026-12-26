@@ -53,6 +53,30 @@ variable "domain_routes" {
     ])
     error_message = "domain_routes prefix and sub_path must be non-empty and must not contain '/'."
   }
+
+  validation {
+    condition = alltrue([
+      for key in distinct([for route in var.domain_routes : route.lambda_key]) :
+      length(distinct([for route in var.domain_routes : route.lambda_function_name if route.lambda_key == key])) == 1
+    ])
+    error_message = "Each domain_routes lambda_key must map to exactly one distinct lambda_function_name."
+  }
+
+  validation {
+    condition     = alltrue([for route in var.domain_routes : route.sub_path != "{proxy+}"])
+    error_message = "domain_routes sub_path must never be {proxy+}."
+  }
+
+  validation {
+    condition = alltrue([
+      for route in var.domain_routes :
+      route.sub_path == null || contains(
+        [for primary in var.domain_routes : "${primary.tier}/${primary.prefix}" if primary.sub_path == null],
+        "${route.tier}/${route.prefix}",
+      )
+    ])
+    error_message = "Every domain_routes sub_path entry must have a matching primary entry with the same tier and prefix."
+  }
 }
 
 variable "stage_throttle_burst_limit" {

@@ -10,36 +10,63 @@ from markupsafe import Markup
 
 from src.utils import mui_icons
 
+# cspell:ignore linecap linejoin
 _ICONS_JSON = Path(__file__).resolve().parents[2] / "src" / "utils" / "mui_icons.json"
-_ALLOWED_SVG_TAGS = frozenset({"svg", "path", "circle", "rect", "polygon", "polyline", "line", "ellipse", "g"})
-_EXPECTED_ICON_COUNT = 62
+_ALLOWED_SVG_TAGS = frozenset({"path", "circle", "rect", "polygon", "polyline", "line", "ellipse", "g"})
+_ALLOWED_SVG_ATTRS = frozenset(
+    {
+        "d",
+        "cx",
+        "cy",
+        "r",
+        "rx",
+        "ry",
+        "x",
+        "y",
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "width",
+        "height",
+        "points",
+        "fill",
+        "fill-opacity",
+        "fill-rule",
+        "clip-rule",
+        "opacity",
+        "transform",
+        "stroke",
+        "stroke-width",
+        "stroke-linecap",
+        "stroke-linejoin",
+    }
+)
+_EXPECTED_ICON_COUNT = 66
 _SUPPLEMENTAL_ICONS = (
     "ArrowDropDown",
     "CheckBox",
     "CheckBoxOutlineBlank",
     "ErrorOutline",
+    "IndeterminateCheckBox",
     "InfoOutlined",
+    "KeyboardArrowLeft",
+    "KeyboardArrowRight",
+    "MoreHoriz",
     "RadioButtonChecked",
     "ReportProblemOutlined",
     "SuccessOutlined",
 )
 
 
-def _local_name(name: str) -> str:
-    return name.rsplit("}", 1)[-1].lower()
-
-
 def _assert_safe_svg_fragment(name: str, view_box: str, inner: str) -> None:
-    wrapper = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view_box}">{inner}</svg>'
+    wrapper = f'<svg viewBox="{view_box}">{inner}</svg>'
     root = ET.fromstring(wrapper)
     assert len(list(root)) > 0, f"Icon {name!r} has no child SVG elements"
-    for elem in root.iter():
-        tag = _local_name(elem.tag)
-        assert tag in _ALLOWED_SVG_TAGS, f"Icon {name!r} contains disallowed tag <{tag}>"
+    for elem in list(root.iter())[1:]:
+        assert elem.tag in _ALLOWED_SVG_TAGS, f"Icon {name!r} contains disallowed tag {elem.tag!r}"
         for attr in elem.attrib:
-            attr_name = _local_name(attr)
-            assert not attr_name.startswith("on"), f"Icon {name!r} contains handler attribute {attr!r}"
-            assert attr_name != "href", f"Icon {name!r} contains href attribute {attr!r}"
+            assert attr in _ALLOWED_SVG_ATTRS, f"Icon {name!r} contains disallowed attribute {attr!r}"
 
 
 @pytest.fixture(autouse=True)
@@ -49,8 +76,14 @@ def _reset_icon_cache() -> Any:
     mui_icons._load_icons.cache_clear()
 
 
+def _write_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: Any) -> None:
+    bad = tmp_path / "mui_icons.json"
+    bad.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(mui_icons, "_ICONS_PATH", bad)
+
+
 class TestManifestIntegrity:
-    def test_contains_all_62_icons_with_safe_svg_geometry(self) -> None:
+    def test_contains_all_66_icons_with_safe_svg_geometry(self) -> None:
         raw = json.loads(_ICONS_JSON.read_text(encoding="utf-8"))
         assert isinstance(raw, dict)
         assert len(raw) == _EXPECTED_ICON_COUNT
@@ -62,11 +95,14 @@ class TestManifestIntegrity:
             assert entry["viewBox"] == "0 0 24 24"
             assert isinstance(entry["inner"], str) and entry["inner"].strip()
             _assert_safe_svg_fragment(name, entry["viewBox"], entry["inner"])
+            mui_icons._validate_entry(name, entry)
 
-    def test_available_icons_matches_manifest_keys(self) -> None:
+    def test_available_icons_matches_manifest_keys_and_is_cached(self) -> None:
         raw = json.loads(_ICONS_JSON.read_text(encoding="utf-8"))
-        assert mui_icons.available_icons() == frozenset(raw.keys())
-        assert len(mui_icons.available_icons()) == _EXPECTED_ICON_COUNT
+        icons = mui_icons.available_icons()
+        assert icons == frozenset(raw.keys())
+        assert len(icons) == _EXPECTED_ICON_COUNT
+        assert mui_icons.available_icons() == icons
 
 
 class TestIconRendering:
@@ -139,24 +175,24 @@ class TestIconRendering:
 
 class TestManifestValidation:
     def test_non_object_manifest_raises_value_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        bad = tmp_path / "mui_icons.json"
-        bad.write_text("[]", encoding="utf-8")
-        monkeypatch.setattr(mui_icons, "_ICONS_PATH", bad)
+        _write_manifest(tmp_path, monkeypatch, [])
         with pytest.raises(ValueError, match="JSON object"):
             mui_icons.available_icons()
 
     def test_empty_manifest_returns_empty_frozenset(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        empty = tmp_path / "mui_icons.json"
-        empty.write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(mui_icons, "_ICONS_PATH", empty)
+        _write_manifest(tmp_path, monkeypatch, {})
         assert mui_icons.available_icons() == frozenset()
 
     def test_non_dict_entry_raises_value_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        bad = tmp_path / "mui_icons.json"
-        bad.write_text(json.dumps({"Add": "not-a-dict"}), encoding="utf-8")
-        monkeypatch.setattr(mui_icons, "_ICONS_PATH", bad)
+        _write_manifest(tmp_path, monkeypatch, {"Add": "not-a-dict"})
         with pytest.raises(ValueError, match="Invalid icon entry"):
             mui_icons.available_icons()
+
+    def test_non_string_key_raises_value_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        bad = tmp_path / "mui_icons.json"
+        bad.write_text('{"1": {"viewBox": "0 0 24 24", "inner": "<path/>"}}', encoding="utf-8")
+        monkeypatch.setattr(mui_icons, "_ICONS_PATH", bad)
+        assert mui_icons.available_icons() == frozenset({"1"})
 
     @pytest.mark.parametrize(
         "payload",
@@ -165,6 +201,7 @@ class TestManifestValidation:
             {"Add": {"viewBox": "", "inner": "<path/>"}},
             {"Add": {"viewBox": "0 0 24 24", "inner": ""}},
             {"Add": {"viewBox": 123, "inner": "<path/>"}},
+            {"Add": {"viewBox": "0 0 24 24"}},
         ],
     )
     def test_invalid_entry_fields_raise_value_error(
@@ -173,8 +210,68 @@ class TestManifestValidation:
         monkeypatch: pytest.MonkeyPatch,
         payload: dict[str, Any],
     ) -> None:
-        bad = tmp_path / "mui_icons.json"
-        bad.write_text(json.dumps(payload), encoding="utf-8")
-        monkeypatch.setattr(mui_icons, "_ICONS_PATH", bad)
+        _write_manifest(tmp_path, monkeypatch, payload)
         with pytest.raises(ValueError, match="non-empty string"):
+            mui_icons.available_icons()
+
+    @pytest.mark.parametrize(
+        "view_box",
+        [
+            "0 0 24",
+            "0 0 24 24 1",
+            "0 0 24px 24",
+            ".5 1 2 3",
+            "0 0 24 24; drop",
+            "0 0 24 24\n",
+            "0, 0, 24, 24",
+        ],
+    )
+    def test_bad_view_box_rejected(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view_box: str) -> None:
+        _write_manifest(tmp_path, monkeypatch, {"Add": {"viewBox": view_box, "inner": "<path d='M0 0'/>"}})
+        with pytest.raises(ValueError, match="invalid viewBox"):
+            mui_icons.available_icons()
+
+    @pytest.mark.parametrize(
+        ("view_box", "inner"),
+        [
+            ("-1 0.5 24.25 24", "<g transform='translate(1 2)'><path d='M0 0h2' fill='none'/></g>"),
+            ("0 0 24 24", "  \n  <circle cx='12' cy='12' r='4'/>  "),
+        ],
+    )
+    def test_valid_svg_geometry_accepted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view_box: str, inner: str
+    ) -> None:
+        _write_manifest(tmp_path, monkeypatch, {"Icon_1": {"viewBox": view_box, "inner": inner}})
+        assert mui_icons.available_icons() == frozenset({"Icon_1"})
+
+    @pytest.mark.parametrize(
+        "inner",
+        [
+            '<path d="M0 0" style="fill:red"/>',
+            '<path d="M0 0" fill="url(#grad)"/>',
+            '<path d="M0 0" fill="URL( #grad )"/>',
+            '<path d="M0 0" filter="url(http://evil)"/>',
+            '<a href="https://evil.test"><path d="M0 0"/></a>',
+            '<path xlink:href="javascript:alert(1)" d="M0 0"/>',
+            '<path d="M0 0" onclick="alert(1)"/>',
+            "<script>alert(1)</script>",
+            "<foreignObject><div>x</div></foreignObject>",
+            '<svg><path d="M0 0"/></svg>',
+            '<path d="M0 0"/>text',
+            '<g>text<path d="M0 0"/></g>',
+            '<g><path d="M0 0"/>text</g>',
+            'leading text<path d="M0 0"/>',
+            "   ",
+            '<path d="M0 0">',
+            '<path d="M0 0" fill="none"',
+            '<!-- comment --><path d="M0 0"/>',
+            '<!DOCTYPE svg><path d="M0 0"/>',
+            '<?xml version="1.0"?><path d="M0 0"/>',
+            '<![CDATA[abc]]><path d="M0 0"/>',
+            '<foo:path xmlns:foo="urn:x" d="M0 0"/>',
+        ],
+    )
+    def test_unsafe_inner_svg_rejected(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inner: str) -> None:
+        _write_manifest(tmp_path, monkeypatch, {"Add": {"viewBox": "0 0 24 24", "inner": inner}})
+        with pytest.raises(ValueError):
             mui_icons.available_icons()

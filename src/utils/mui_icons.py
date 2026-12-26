@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import functools
 import json
+import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import TypedDict
 
@@ -13,7 +15,41 @@ class _IconEntry(TypedDict):
     inner: str
 
 
+# cspell:ignore linecap linejoin
 _ICONS_PATH = Path(__file__).with_name("mui_icons.json")
+_VIEW_BOX_RE = re.compile(r"^-?\d+(?:\.\d+)?(?:\s+-?\d+(?:\.\d+)?){3}$")
+_FORBIDDEN_SVG_RE = re.compile(r"<!--|<!\[|<\?|<!doctype", re.IGNORECASE)
+_UNSAFE_ATTR_VALUE_RE = re.compile(r"url\(|javascript:", re.IGNORECASE)
+_ALLOWED_SVG_TAGS = frozenset({"path", "circle", "rect", "polygon", "polyline", "line", "ellipse", "g"})
+_ALLOWED_SVG_ATTRS = frozenset(
+    {
+        "d",
+        "cx",
+        "cy",
+        "r",
+        "rx",
+        "ry",
+        "x",
+        "y",
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "width",
+        "height",
+        "points",
+        "fill",
+        "fill-opacity",
+        "fill-rule",
+        "clip-rule",
+        "opacity",
+        "transform",
+        "stroke",
+        "stroke-width",
+        "stroke-linecap",
+        "stroke-linejoin",
+    }
+)
 
 
 def _require_non_empty_str(value: object, field: str, name: object) -> str:
@@ -22,13 +58,47 @@ def _require_non_empty_str(value: object, field: str, name: object) -> str:
     return value
 
 
+def _has_non_whitespace_text(text: str | None) -> bool:
+    return text is not None and text.strip() != ""
+
+
+def _validate_svg_attrs(name: str, attrs: dict[str, str]) -> None:
+    for attr, value in attrs.items():
+        if attr not in _ALLOWED_SVG_ATTRS or _UNSAFE_ATTR_VALUE_RE.search(value):
+            raise ValueError(f"Icon {name!r} has disallowed SVG attribute {attr!r}")
+
+
+def _validate_svg_nodes(name: str, elements: list[ET.Element]) -> None:
+    for elem in elements:
+        if elem.tag not in _ALLOWED_SVG_TAGS:
+            raise ValueError(f"Icon {name!r} contains disallowed SVG tag {elem.tag!r}")
+        if _has_non_whitespace_text(elem.text) or _has_non_whitespace_text(elem.tail):
+            raise ValueError(f"Icon {name!r} contains disallowed text content")
+        _validate_svg_attrs(name, elem.attrib)
+
+
+def _validate_inner(name: str, inner: str) -> None:
+    if _FORBIDDEN_SVG_RE.search(inner):
+        raise ValueError(f"Icon {name!r} contains disallowed SVG construct")
+    try:
+        root = ET.fromstring(f"<svg>{inner}</svg>")
+    except ET.ParseError as exc:
+        raise ValueError(f"Icon {name!r} has malformed SVG markup") from exc
+    elements = list(root.iter())[1:]
+    if not elements or _has_non_whitespace_text(root.text):
+        raise ValueError(f"Icon {name!r} has empty or non-element SVG content")
+    _validate_svg_nodes(name, elements)
+
+
 def _validate_entry(name: str, entry: object) -> _IconEntry:
     if not isinstance(entry, dict):
         raise ValueError(f"Invalid icon entry for {name!r}")
-    return {
-        "viewBox": _require_non_empty_str(entry.get("viewBox"), "viewBox", name),
-        "inner": _require_non_empty_str(entry.get("inner"), "inner", name),
-    }
+    view_box = _require_non_empty_str(entry.get("viewBox"), "viewBox", name)
+    inner = _require_non_empty_str(entry.get("inner"), "inner", name)
+    if not _VIEW_BOX_RE.fullmatch(view_box):
+        raise ValueError(f"Icon {name!r} has invalid viewBox {view_box!r}")
+    _validate_inner(name, inner)
+    return {"viewBox": view_box, "inner": inner}
 
 
 @functools.lru_cache(maxsize=1)
@@ -48,7 +118,6 @@ def available_icons() -> frozenset[str]:
 
 
 def _validate_size(size: int) -> int:
-    # bool subclasses int in Python; reject booleans explicitly.
     if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
         raise ValueError(f"Icon size must be a positive integer, got {size!r}")
     return size

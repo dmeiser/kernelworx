@@ -14,11 +14,17 @@ const SUPPLEMENTAL_ICONS = [
   'CheckBox',
   'CheckBoxOutlineBlank',
   'ErrorOutline',
+  'IndeterminateCheckBox',
   'InfoOutlined',
+  'KeyboardArrowLeft',
+  'KeyboardArrowRight',
+  'MoreHoriz',
   'RadioButtonChecked',
   'ReportProblemOutlined',
   'SuccessOutlined',
 ];
+
+const ICON_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 const NAMED_IMPORT_RE = /import\s+(?!type\s)\{([^}]+)\}\s+from\s+['"]@mui\/icons-material['"]/g;
 const DEFAULT_IMPORT_RE =
@@ -31,6 +37,34 @@ const ATTR_RE = /([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const FORBIDDEN_CONSTRUCT_RE = /<!--|<!\[|<\?|<!doctype/i;
 
 const ALLOWED_SVG_TAGS = new Set(['path', 'circle', 'rect', 'polygon', 'polyline', 'line', 'ellipse', 'g']);
+const ALLOWED_SVG_ATTRS = new Set([
+  'd',
+  'cx',
+  'cy',
+  'r',
+  'rx',
+  'ry',
+  'x',
+  'y',
+  'x1',
+  'y1',
+  'x2',
+  'y2',
+  'width',
+  'height',
+  'points',
+  'fill',
+  'fill-opacity',
+  'fill-rule',
+  'clip-rule',
+  'opacity',
+  'transform',
+  'stroke',
+  'stroke-width',
+  'stroke-linecap',
+  'stroke-linejoin',
+]);
+const UNSAFE_ATTR_VALUE_RE = /url\(|javascript:/i;
 
 export function compareCodePoints(a, b) {
   if (a < b) {
@@ -83,8 +117,9 @@ function validateSvgAttributes(iconName, tagName, rawAttrs) {
   }
   for (const match of rawAttrs.matchAll(ATTR_RE)) {
     const attrName = match[1].toLowerCase();
-    if (attrName.startsWith('on') || attrName === 'href' || attrName === 'xlink:href' || attrName.endsWith(':href')) {
-      throw new Error(`Icon "${iconName}" tag <${tagName}> contains forbidden attribute "${match[1]}"`);
+    const value = match[2] !== undefined ? match[2] : match[3];
+    if (!ALLOWED_SVG_ATTRS.has(attrName) || UNSAFE_ATTR_VALUE_RE.test(value)) {
+      throw new Error(`Icon "${iconName}" tag <${tagName}> contains disallowed attribute "${match[1]}"`);
     }
   }
 }
@@ -167,6 +202,9 @@ function loadIconModule(requireFromFrontend, iconName) {
 }
 
 function renderIcon(requireFromFrontend, React, renderToStaticMarkup, iconName) {
+  if (!ICON_NAME_RE.test(iconName)) {
+    throw new Error(`Invalid icon name: ${iconName}`);
+  }
   const mod = loadIconModule(requireFromFrontend, iconName);
   const Icon = mod?.default ?? mod;
   if (!Icon) {
@@ -176,17 +214,16 @@ function renderIcon(requireFromFrontend, React, renderToStaticMarkup, iconName) 
   return parseSvgMarkup(iconName, markup);
 }
 
-function toSingleQuotedTs(value) {
-  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
-}
-
 function buildTsModule(sortedNames, manifest) {
   const lines = ['export const MUI_ICONS = {'];
   for (const name of sortedNames) {
+    if (!ICON_NAME_RE.test(name)) {
+      throw new Error(`Invalid icon name: ${name}`);
+    }
     const entry = manifest[name];
     lines.push(`  ${name}: {`);
-    lines.push(`    viewBox: ${toSingleQuotedTs(entry.viewBox)},`);
-    lines.push(`    body: ${toSingleQuotedTs(entry.inner)},`);
+    lines.push(`    viewBox: ${JSON.stringify(entry.viewBox)},`);
+    lines.push(`    body: ${JSON.stringify(entry.inner)},`);
     lines.push('  },');
   }
   lines.push('} as const;');
@@ -194,6 +231,9 @@ function buildTsModule(sortedNames, manifest) {
   lines.push('export type MuiIconName = keyof typeof MUI_ICONS;');
   lines.push('');
   lines.push('export function getMuiIcon(name: MuiIconName): { readonly viewBox: string; readonly body: string } {');
+  lines.push('  if (!Object.hasOwn(MUI_ICONS, name)) {');
+  lines.push('    throw new RangeError(`Unknown icon: ${String(name)}`);');
+  lines.push('  }');
   lines.push('  return MUI_ICONS[name];');
   lines.push('}');
   lines.push('');

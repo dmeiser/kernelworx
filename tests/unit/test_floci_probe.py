@@ -148,27 +148,37 @@ class TestV1Health:
             ctx["stage"] = stage
         result = floci_probe.lambda_handler({"httpMethod": "GET", "path": path, "requestContext": ctx}, None)
         assert result["statusCode"] == 200
+        assert result["headers"] == {"Content-Type": "application/json", "Cache-Control": "no-store"}
         assert json.loads(result["body"]) == {
             "ok": True,
             "tier": "v1",
             "sub": "user-123",
             "email": "a@b.test",
-            "mfa": False,
+            "mfa": None,
         }
 
     @pytest.mark.parametrize(
         ("mfa_value", "expected"),
-        [(True, True), ("true", True), (False, False), ("false", False), ("True", False), (None, False)],
+        [
+            (True, True),
+            ("true", True),
+            (False, False),
+            ("false", False),
+            ("True", False),
+            (None, False),
+            ("ABSENT", None),
+        ],
     )
-    def test_mfa_claim_parsing(self, mfa_value: Any, expected: bool) -> None:
+    def test_mfa_claim_parsing(self, mfa_value: Any, expected: bool | None) -> None:
         claims = {"sub": "u", "token_use": "id", "mfa": mfa_value}
-        if mfa_value is None:
+        if mfa_value == "ABSENT":
             del claims["mfa"]
         result = floci_probe.lambda_handler(
             {"httpMethod": "GET", "path": "/api/v1/health", "requestContext": {"authorizer": {"claims": claims}}},
             None,
         )
         assert result["statusCode"] == 200
+        assert result["headers"]["Cache-Control"] == "no-store"
         assert json.loads(result["body"])["mfa"] is expected
 
     @pytest.mark.parametrize(
@@ -191,7 +201,18 @@ class TestV1Health:
         event = {"httpMethod": "GET", "path": "/api/v1/health", "requestContext": request_context}
         result = floci_probe.lambda_handler(event, None)
         assert result["statusCode"] == 401
+        assert result["headers"] == {"Content-Type": "application/json", "Cache-Control": "no-store"}
         assert json.loads(result["body"])["ok"] is False
+
+    def test_response_extra_headers_optional(self) -> None:
+        plain = floci_probe._response(200, {"ok": True})
+        assert plain["headers"] == {"Content-Type": "application/json"}
+        custom = floci_probe._response(200, {"ok": True}, {"X-Test": "1", "Cache-Control": "no-store"})
+        assert custom["headers"] == {
+            "Content-Type": "application/json",
+            "X-Test": "1",
+            "Cache-Control": "no-store",
+        }
 
 
 class TestFallbacksAndSafety:

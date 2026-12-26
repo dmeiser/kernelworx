@@ -15,10 +15,17 @@ except ModuleNotFoundError:  # pragma: no cover
 _s3_client: Any = None
 
 
-def _response(status_code: int, payload: dict[str, Any]) -> dict[str, Any]:
+def _response(
+    status_code: int,
+    payload: dict[str, Any],
+    extra_headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    headers = {"Content-Type": "application/json"}
+    if extra_headers:
+        headers.update(extra_headers)
     return {
         "statusCode": status_code,
-        "headers": {"Content-Type": "application/json"},
+        "headers": headers,
         "body": json.dumps(payload),
         "isBase64Encoded": False,
     }
@@ -107,8 +114,10 @@ def _public_health() -> dict[str, Any]:
 
 def _v1_health(event: dict[str, Any]) -> dict[str, Any]:
     claims = _claims(event)
+    no_store = {"Cache-Control": "no-store"}
     if claims is None or claims.get("token_use") != "id":
-        return _response(401, {"ok": False, "error": "UNAUTHORIZED"})
+        return _response(401, {"ok": False, "error": "UNAUTHORIZED"}, no_store)
+    mfa: bool | None = claims["mfa"] in (True, "true") if "mfa" in claims else None
     return _response(
         200,
         {
@@ -116,8 +125,9 @@ def _v1_health(event: dict[str, Any]) -> dict[str, Any]:
             "tier": "v1",
             "sub": claims.get("sub"),
             "email": claims.get("email"),
-            "mfa": claims.get("mfa") in (True, "true"),
+            "mfa": mfa,
         },
+        no_store,
     )
 
 

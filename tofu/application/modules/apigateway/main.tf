@@ -12,6 +12,24 @@ locals {
     for k, route in local.primary_routes : k => route
     if route.tier == "public"
   }
+  public_sub_routes = {
+    for k, route in local.sub_routes : k => route
+    if route.tier == "public"
+  }
+  public_method_paths = merge(
+    {
+      for k, route in local.public_primary_routes :
+      "prefix:${k}" => "${trimprefix(aws_api_gateway_resource.prefix[k].path, "/")}/${aws_api_gateway_method.prefix[k].http_method}"
+    },
+    {
+      for k, route in local.public_primary_routes :
+      "proxy:${k}" => "${trimprefix(aws_api_gateway_resource.proxy[k].path, "/")}/${aws_api_gateway_method.proxy[k].http_method}"
+    },
+    {
+      for k, route in local.public_sub_routes :
+      "sub_route:${k}" => "${trimprefix(aws_api_gateway_resource.sub_route[k].path, "/")}/${aws_api_gateway_method.sub_route[k].http_method}"
+    },
+  )
   lambda_permissions = {
     for key, routes in {
       for route in values(var.domain_routes) : route.lambda_key => route...
@@ -198,31 +216,12 @@ resource "aws_api_gateway_method_settings" "all" {
   depends_on = [aws_api_gateway_stage.main]
 }
 
-resource "aws_api_gateway_method_settings" "public_prefix" {
-  for_each = var.enable_method_settings ? local.public_primary_routes : {}
+resource "aws_api_gateway_method_settings" "public" {
+  for_each = var.enable_method_settings ? local.public_method_paths : {}
 
   rest_api_id = aws_api_gateway_rest_api.main.id
   stage_name  = aws_api_gateway_stage.main.stage_name
-  method_path = "${trimprefix(aws_api_gateway_resource.prefix[each.key].path, "/")}/${aws_api_gateway_method.prefix[each.key].http_method}"
-
-  settings {
-    throttling_burst_limit = var.public_throttle_burst_limit
-    throttling_rate_limit  = var.public_throttle_rate_limit
-    metrics_enabled        = false
-    logging_level          = "OFF"
-    data_trace_enabled     = false
-    caching_enabled        = false
-  }
-
-  depends_on = [aws_api_gateway_stage.main, aws_api_gateway_method_settings.all]
-}
-
-resource "aws_api_gateway_method_settings" "public_proxy" {
-  for_each = var.enable_method_settings ? local.public_primary_routes : {}
-
-  rest_api_id = aws_api_gateway_rest_api.main.id
-  stage_name  = aws_api_gateway_stage.main.stage_name
-  method_path = "${trimprefix(aws_api_gateway_resource.proxy[each.key].path, "/")}/${aws_api_gateway_method.proxy[each.key].http_method}"
+  method_path = each.value
 
   settings {
     throttling_burst_limit = var.public_throttle_burst_limit
