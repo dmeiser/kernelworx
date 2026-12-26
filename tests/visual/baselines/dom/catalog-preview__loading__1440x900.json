@@ -4,7 +4,7 @@
     "width": 1440,
     "height": 900
   },
-  "elementCount": 14,
+  "elementCount": 15,
   "elements": {
     "banner|header|KernelWorxSign out#0": {
       "tag": "header",
@@ -42,7 +42,7 @@
       "rect": {
         "x": 24,
         "y": 14,
-        "width": 1280.34,
+        "width": 1280,
         "height": 36
       },
       "styles": {
@@ -67,9 +67,9 @@
       "text": "Sign out",
       "selectorHint": "button",
       "rect": {
-        "x": 1312.34,
+        "x": 1312,
         "y": 16,
-        "width": 103.66,
+        "width": 104,
         "height": 32
       },
       "styles": {
@@ -357,11 +357,38 @@
         "backgroundColor": "rgb(247, 247, 247)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "progressbar|span|-#0": {
+      "tag": "span",
+      "role": "progressbar",
+      "testId": null,
+      "text": "",
+      "selectorHint": "span",
+      "rect": {
+        "x": 820,
+        "y": 276,
+        "width": 40,
+        "height": 40
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(25, 118, 210)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,

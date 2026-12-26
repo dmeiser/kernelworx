@@ -36,12 +36,16 @@ const ORACLE_SELECTORS = [
   'select',
   'textarea',
   '[role="combobox"]',
+  '[role="progressbar"]',
   'th',
   'td',
   '[role="alert"]',
   '[role="dialog"]',
   'dialog[open]',
 ].join(',');
+
+const CONTAINER_ROLES = new Set(['main', 'banner', 'navigation', 'region', 'card', 'article', 'dialog']);
+const CONTAINER_TAGS = new Set(['main', 'header', 'nav', 'section', 'article']);
 
 function parsePx(value) {
   if (typeof value !== 'string') return null;
@@ -50,7 +54,7 @@ function parsePx(value) {
 }
 
 export async function extractDomOracle(page) {
-  const payload = await page.evaluate(
+  return page.evaluate(
     ({ selectors, styleProps }) => {
       const round2 = (n) => Math.round(n * 100) / 100;
       const isVisible = (el) => {
@@ -93,7 +97,8 @@ export async function extractDomOracle(page) {
         const testId = el.getAttribute('data-testid');
         if (testId) return `[data-testid="${testId}"]`;
         const id = el.getAttribute('id');
-        if (id && !/^:r/.test(id)) return `${tag}#${id}`;
+        // Exclude both React 18 (:r0:) and React 19 (_r_0_) auto-generated useId() attributes.
+        if (id && !/^(:r|_r)/.test(id)) return `${tag}#${id}`;
         return tag;
       };
 
@@ -117,9 +122,7 @@ export async function extractDomOracle(page) {
         const role = semanticRole(el);
         const testId = el.getAttribute('data-testid') || '';
         const text = shortText(el);
-        const baseKey = testId
-          ? `testid:${testId}`
-          : `${role}|${tag}|${text || '-'}`;
+        const baseKey = testId ? `testid:${testId}` : `${role}|${tag}|${text || '-'}`;
         const index = keyCounts.get(baseKey) ?? 0;
         keyCounts.set(baseKey, index + 1);
         const key = `${baseKey}#${index}`;
@@ -152,8 +155,10 @@ export async function extractDomOracle(page) {
     },
     { selectors: ORACLE_SELECTORS, styleProps: ORACLE_STYLE_PROPS },
   );
+}
 
-  return payload;
+function isContainerEntry(entry) {
+  return CONTAINER_ROLES.has(entry.role) || CONTAINER_TAGS.has(entry.tag);
 }
 
 function isIgnoredEntry(key, entry, ignoreSelectors, ignoreMatchers) {
@@ -168,7 +173,7 @@ function isIgnoredEntry(key, entry, ignoreSelectors, ignoreMatchers) {
       const tid = trimmed.slice(14, -2);
       if (entry.testId === tid) return true;
     }
-    if (entry.text && trimmed.startsWith('text:') && entry.text.includes(trimmed.slice(5))) {
+    if (trimmed.startsWith('text:') && entry.text && !isContainerEntry(entry) && entry.text.includes(trimmed.slice(5))) {
       return true;
     }
     if (trimmed.startsWith('role:') && entry.role === trimmed.slice(5)) {
@@ -208,6 +213,11 @@ export function compareDomOracles(
     if (!c) {
       diffs.push({ key, kind: 'missing', expected: b, actual: null });
       continue;
+    }
+    for (const prop of ['tag', 'role', 'text']) {
+      if (b[prop] !== c[prop]) {
+        diffs.push({ key, kind: 'semantic', property: prop, expected: b[prop], actual: c[prop] });
+      }
     }
     for (const axis of rectAxes) {
       const delta = Math.abs(b.rect[axis] - c.rect[axis]);
@@ -259,11 +269,11 @@ function parseCliArgs(argv) {
     if (token.startsWith('--')) {
       const name = token.slice(2);
       const next = argv[i + 1];
-      if (!next || next.startsWith('--')) {
-        args[name] = true;
-      } else {
+      if (next && !next.startsWith('--')) {
         args[name] = next;
         i += 1;
+      } else {
+        args[name] = true;
       }
     } else {
       args._.push(token);
@@ -274,24 +284,26 @@ function parseCliArgs(argv) {
 
 async function runCli() {
   const args = parseCliArgs(process.argv.slice(2));
-  const command = args._[0];
-
-  if (command === 'compare' && args._[1] && args._[2]) {
-    const baseline = JSON.parse(await fs.readFile(path.resolve(args._[1]), 'utf8'));
-    const candidate = JSON.parse(await fs.readFile(path.resolve(args._[2]), 'utf8'));
-    const tolerancePx = args.tolerance ? Number(args.tolerance) : 0.5;
-    const ignoreSelectors = args.ignore ? String(args.ignore).split(',').map((s) => s.trim()) : [];
-    const result = compareDomOracles(baseline, candidate, { tolerancePx, ignoreSelectors });
-    console.log(JSON.stringify(result, null, 2));
-    process.exitCode = result.match ? 0 : 1;
+  const [command, first, second] = args._;
+  if (command !== 'compare' || !first || !second) {
+    console.error('Usage: node scripts/extract_dom_oracle.mjs compare <baseline.json> <candidate.json> [--tolerance 0.5] [--ignore sel1,sel2]');
+    process.exitCode = 2;
     return;
   }
-
-  console.error('Usage: node scripts/extract_dom_oracle.mjs compare <baseline.json> <candidate.json> [--tolerance 0.5] [--ignore sel1,sel2]');
-  process.exitCode = 2;
+  const [baseRaw, candidateRaw] = await Promise.all([
+    fs.readFile(path.resolve(first), 'utf8'),
+    fs.readFile(path.resolve(second), 'utf8'),
+  ]);
+  const tolerancePx = args.tolerance !== undefined ? Number(args.tolerance) : 0.5;
+  const ignoreSelectors = typeof args.ignore === 'string' ? args.ignore.split(',') : [];
+  const result = compareDomOracles(JSON.parse(baseRaw), JSON.parse(candidateRaw), {
+    tolerancePx,
+    ignoreSelectors,
+  });
+  console.log(JSON.stringify(result, null, 2));
+  process.exitCode = result.match ? 0 : 1;
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-if (isMain) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   await runCli();
 }

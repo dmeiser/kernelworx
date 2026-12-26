@@ -4,7 +4,7 @@
     "width": 1440,
     "height": 900
   },
-  "elementCount": 20,
+  "elementCount": 14,
   "elements": {
     "banner|header|KernelWorxSign out#0": {
       "tag": "header",
@@ -222,33 +222,6 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "button|div|Campaign Reports#0": {
-      "tag": "div",
-      "role": "button",
-      "testId": null,
-      "text": "Campaign Reports",
-      "selectorHint": "div",
-      "rect": {
-        "x": 8,
-        "y": 343.7,
-        "width": 223,
-        "height": 49.14
-      },
-      "styles": {
-        "fontSize": "16px",
-        "fontWeight": "400",
-        "lineHeight": "25.1429px",
-        "paddingTop": "8px",
-        "paddingRight": "12px",
-        "paddingBottom": "8px",
-        "paddingLeft": "12px",
-        "gap": "normal",
-        "borderRadius": "4px",
-        "boxShadow": "none",
-        "color": "rgb(75, 75, 75)",
-        "backgroundColor": "rgba(0, 0, 0, 0)"
-      }
-    },
     "button|div|Accept Invite#0": {
       "tag": "div",
       "role": "button",
@@ -257,7 +230,7 @@
       "selectorHint": "div",
       "rect": {
         "x": 8,
-        "y": 392.84,
+        "y": 343.7,
         "width": 223,
         "height": 49.14
       },
@@ -284,7 +257,7 @@
       "selectorHint": "div",
       "rect": {
         "x": 8,
-        "y": 466.98,
+        "y": 417.84,
         "width": 223,
         "height": 49.14
       },
@@ -330,11 +303,11 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "main|main|Profiles/Avery RiveraAvery RiveraSales CampaignsNew Campaign#0": {
+    "main|main|-#0": {
       "tag": "main",
       "role": "main",
       "testId": null,
-      "text": "Profiles/Avery RiveraAvery RiveraSales CampaignsNew Campaign",
+      "text": "",
       "selectorHint": "main",
       "rect": {
         "x": 240,
@@ -357,17 +330,17 @@
         "backgroundColor": "rgb(247, 247, 247)"
       }
     },
-    "navigation|nav|Profiles/Avery Rivera#0": {
-      "tag": "nav",
-      "role": "navigation",
+    "progressbar|span|-#0": {
+      "tag": "span",
+      "role": "progressbar",
       "testId": null,
-      "text": "Profiles/Avery Rivera",
-      "selectorHint": "nav",
+      "text": "",
+      "selectorHint": "span",
       "rect": {
-        "x": 264,
-        "y": 96,
-        "width": 1152,
-        "height": 25.59
+        "x": 820,
+        "y": 276,
+        "width": 40,
+        "height": 40
       },
       "styles": {
         "fontSize": "16px",
@@ -380,150 +353,15 @@
         "gap": "normal",
         "borderRadius": "0px",
         "boxShadow": "none",
-        "color": "rgb(89, 89, 89)",
+        "color": "rgb(25, 118, 210)",
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "button|button|Profiles#0": {
-      "tag": "button",
-      "role": "button",
-      "testId": null,
-      "text": "Profiles",
-      "selectorHint": "button",
-      "rect": {
-        "x": 264,
-        "y": 96.45,
-        "width": 58.69,
-        "height": 25.14
-      },
-      "styles": {
-        "fontSize": "16px",
-        "fontWeight": "600",
-        "lineHeight": "25.1429px",
-        "paddingTop": "0px",
-        "paddingRight": "0px",
-        "paddingBottom": "0px",
-        "paddingLeft": "0px",
-        "gap": "normal",
-        "borderRadius": "0px",
-        "boxShadow": "none",
-        "color": "rgb(0, 90, 156)",
-        "backgroundColor": "rgba(0, 0, 0, 0)"
-      }
-    },
-    "card|div|Avery RiveraSales CampaignsNew Campaign#0": {
-      "tag": "div",
-      "role": "card",
-      "testId": null,
-      "text": "Avery RiveraSales CampaignsNew Campaign",
-      "selectorHint": "div",
-      "rect": {
-        "x": 264,
-        "y": 137.59,
-        "width": 1152,
-        "height": 113.14
-      },
-      "styles": {
-        "fontSize": "16px",
-        "fontWeight": "400",
-        "lineHeight": "25.1429px",
-        "paddingTop": "0px",
-        "paddingRight": "0px",
-        "paddingBottom": "0px",
-        "paddingLeft": "0px",
-        "gap": "normal",
-        "borderRadius": "6px",
-        "boxShadow": "rgba(0, 0, 0, 0.2) 0px 2px 1px -1px, rgba(0, 0, 0, 0.14) 0px 1px 1px 0px, rgba(0, 0, 0, 0.12) 0px 1px 3px 0px",
-        "color": "rgb(75, 75, 75)",
-        "backgroundColor": "rgb(255, 255, 255)"
-      }
-    },
-    "button|button|Back to profiles#0": {
-      "tag": "button",
-      "role": "button",
-      "testId": null,
-      "text": "Back to profiles",
-      "selectorHint": "button",
-      "rect": {
-        "x": 292,
-        "y": 162.59,
-        "width": 34,
-        "height": 34
-      },
-      "styles": {
-        "fontSize": "18px",
-        "fontWeight": "400",
-        "lineHeight": "normal",
-        "paddingTop": "5px",
-        "paddingRight": "5px",
-        "paddingBottom": "5px",
-        "paddingLeft": "5px",
-        "gap": "normal",
-        "borderRadius": "50%",
-        "boxShadow": "none",
-        "color": "rgb(89, 89, 89)",
-        "backgroundColor": "rgba(0, 0, 0, 0)"
-      }
-    },
-    "heading|h1|Avery Rivera#0": {
-      "tag": "h1",
-      "role": "heading",
-      "testId": null,
-      "text": "Avery Rivera",
-      "selectorHint": "h1",
-      "rect": {
-        "x": 334,
-        "y": 165.84,
-        "width": 133.72,
-        "height": 27.5
-      },
-      "styles": {
-        "fontSize": "22px",
-        "fontWeight": "600",
-        "lineHeight": "27.5px",
-        "paddingTop": "0px",
-        "paddingRight": "0px",
-        "paddingBottom": "0px",
-        "paddingLeft": "0px",
-        "gap": "normal",
-        "borderRadius": "0px",
-        "boxShadow": "none",
-        "color": "rgb(75, 75, 75)",
-        "backgroundColor": "rgba(0, 0, 0, 0)"
-      }
-    },
-    "button|button|New Campaign#0": {
-      "tag": "button",
-      "role": "button",
-      "testId": null,
-      "text": "New Campaign",
-      "selectorHint": "button",
-      "rect": {
-        "x": 1240.64,
-        "y": 178.16,
-        "width": 150.36,
-        "height": 32
-      },
-      "styles": {
-        "fontSize": "14px",
-        "fontWeight": "600",
-        "lineHeight": "14px",
-        "paddingTop": "0px",
-        "paddingRight": "12px",
-        "paddingBottom": "0px",
-        "paddingLeft": "12px",
-        "gap": "normal",
-        "borderRadius": "4px",
-        "boxShadow": "rgb(235, 248, 255) 0px 2px 0px 0px",
-        "color": "rgb(255, 255, 255)",
-        "backgroundColor": "rgb(12, 87, 171)"
-      }
-    },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,

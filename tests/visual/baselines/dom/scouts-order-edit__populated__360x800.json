@@ -605,7 +605,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_a_",
+      "selectorHint": "input",
       "rect": {
         "x": 32,
         "y": 503.31,
@@ -632,7 +632,7 @@
       "role": "textbox",
       "testId": null,
       "text": "(555) 123-4567",
-      "selectorHint": "input#_r_b_",
+      "selectorHint": "input",
       "rect": {
         "x": 32,
         "y": 551.31,
@@ -659,7 +659,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_c_",
+      "selectorHint": "input",
       "rect": {
         "x": 32,
         "y": 599.31,
@@ -686,7 +686,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_d_",
+      "selectorHint": "input",
       "rect": {
         "x": 32,
         "y": 647.31,
@@ -713,7 +713,7 @@
       "role": "combobox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_e_",
+      "selectorHint": "input",
       "rect": {
         "x": 237,
         "y": 639.81,
@@ -740,7 +740,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_h_",
+      "selectorHint": "input",
       "rect": {
         "x": 48,
         "y": 679.31,
@@ -1037,7 +1037,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_k_",
+      "selectorHint": "input",
       "rect": {
         "x": 208.22,
         "y": 906.31,
@@ -1253,7 +1253,7 @@
       "role": "textbox",
       "testId": null,
       "text": "Leave on porch.",
-      "selectorHint": "textarea#_r_n_",
+      "selectorHint": "textarea",
       "rect": {
         "x": 46,
         "y": 1169.66,
@@ -1329,11 +1329,11 @@
         "backgroundColor": "rgb(12, 87, 171)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,

@@ -5,6 +5,23 @@
   "viewport": "1440x900",
   "violations": [
     {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 3,
+      "targets": [
+        [
+          "h5 > .css-1bm9945"
+        ],
+        [
+          ".css-1opwpat"
+        ],
+        [
+          "strong"
+        ]
+      ]
+    },
+    {
       "id": "list",
       "impact": "serious",
       "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",

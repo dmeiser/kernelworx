@@ -3,5 +3,17 @@
   "route": "/scouts/prof-1/campaigns",
   "state": "empty",
   "viewport": "390x844",
-  "violations": []
+  "violations": [
+    {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".MuiLink-root"
+        ]
+      ]
+    }
+  ]
 }

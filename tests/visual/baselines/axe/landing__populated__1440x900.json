@@ -3,5 +3,29 @@
   "route": "/",
   "state": "populated",
   "viewport": "1440x900",
-  "violations": []
+  "violations": [
+    {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 16,
+      "targets": [
+        [
+          ".css-1u7981i.MuiTypography-inherit[href$=\"#how-it-works\"]"
+        ],
+        [
+          ".css-lssqgo > a[href$=\"#features\"]"
+        ],
+        [
+          ".css-1u7981i[href$=\"story\"][data-discover=\"true\"]"
+        ],
+        [
+          ".css-lssqgo > a[href$=\"#faq\"]"
+        ],
+        [
+          ".css-sb8y3j"
+        ]
+      ]
+    }
+  ]
 }

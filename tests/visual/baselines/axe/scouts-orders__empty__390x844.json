@@ -5,6 +5,29 @@
   "viewport": "390x844",
   "violations": [
     {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 5,
+      "targets": [
+        [
+          ".MuiBreadcrumbs-li:nth-child(1) > .MuiLink-root.MuiLink-underlineAlways.MuiLink-button"
+        ],
+        [
+          ".MuiBreadcrumbs-li:nth-child(3) > .MuiLink-root.MuiLink-underlineAlways.MuiLink-button"
+        ],
+        [
+          ".MuiTab-root.MuiTab-labelIcon.MuiTab-textColorPrimary:nth-child(2)"
+        ],
+        [
+          ".MuiTab-root.MuiTab-labelIcon.MuiTab-textColorPrimary:nth-child(3)"
+        ],
+        [
+          ".MuiButton-textPrimary"
+        ]
+      ]
+    },
+    {
       "id": "color-contrast",
       "impact": "serious",
       "help": "Elements must meet minimum color contrast ratio thresholds",

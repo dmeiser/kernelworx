@@ -4,7 +4,7 @@
     "width": 360,
     "height": 800
   },
-  "elementCount": 16,
+  "elementCount": 15,
   "elements": {
     "banner|header|KernelWorxSign out#0": {
       "tag": "header",
@@ -245,7 +245,7 @@
         "gap": "normal",
         "borderRadius": "0px",
         "boxShadow": "none",
-        "color": "rgb(25, 118, 210)",
+        "color": "rgb(89, 89, 89)",
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
@@ -272,7 +272,7 @@
         "gap": "normal",
         "borderRadius": "0px",
         "boxShadow": "none",
-        "color": "rgb(89, 89, 89)",
+        "color": "rgb(25, 118, 210)",
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
@@ -303,11 +303,11 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "heading|h6|User Management#0": {
+    "heading|h6|Shared Product Catalogs#0": {
       "tag": "h6",
       "role": "heading",
       "testId": null,
-      "text": "User Management",
+      "text": "Shared Product Catalogs",
       "selectorHint": "h6",
       "rect": {
         "x": 32,
@@ -330,43 +330,16 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "textbox|input|Search by email, name, or account ID (3+ characters)#0": {
-      "tag": "input",
-      "role": "textbox",
-      "testId": null,
-      "text": "Search by email, name, or account ID (3+ characters)",
-      "selectorHint": "input#_r_8_",
-      "rect": {
-        "x": 78,
-        "y": 473.89,
-        "width": 134,
-        "height": 20.13
-      },
-      "styles": {
-        "fontSize": "14px",
-        "fontWeight": "400",
-        "lineHeight": "21.5625px",
-        "paddingTop": "0px",
-        "paddingRight": "12px",
-        "paddingBottom": "0px",
-        "paddingLeft": "12px",
-        "gap": "normal",
-        "borderRadius": "0px",
-        "boxShadow": "none",
-        "color": "rgb(75, 75, 75)",
-        "backgroundColor": "rgba(0, 0, 0, 0)"
-      }
-    },
-    "button|button|Search#0": {
+    "button|button|New Catalog#0": {
       "tag": "button",
       "role": "button",
       "testId": null,
-      "text": "Search",
+      "text": "New Catalog",
       "selectorHint": "button",
       "rect": {
-        "x": 228,
-        "y": 467.95,
-        "width": 100,
+        "x": 200.63,
+        "y": 488.38,
+        "width": 127.38,
         "height": 32
       },
       "styles": {
@@ -379,22 +352,22 @@
         "paddingLeft": "12px",
         "gap": "normal",
         "borderRadius": "4px",
-        "boxShadow": "none",
-        "color": "rgb(89, 89, 89)",
-        "backgroundColor": "rgb(224, 224, 224)"
+        "boxShadow": "rgb(235, 248, 255) 0px 2px 0px 0px",
+        "color": "rgb(255, 255, 255)",
+        "backgroundColor": "rgb(12, 87, 171)"
       }
     },
-    "alert|div|Search for a user by email, name, or account ID. Queries must be#0": {
+    "alert|div|No managed catalogs found. Create your first global catalog!#0": {
       "tag": "div",
       "role": "alert",
       "testId": null,
-      "text": "Search for a user by email, name, or account ID. Queries must be",
+      "text": "No managed catalogs found. Create your first global catalog!",
       "selectorHint": "div",
       "rect": {
         "x": 32,
-        "y": 523.95,
+        "y": 536.38,
         "width": 296,
-        "height": 132.11
+        "height": 70.84
       },
       "styles": {
         "fontSize": "13px",
@@ -411,11 +384,11 @@
         "backgroundColor": "rgb(235, 248, 255)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,

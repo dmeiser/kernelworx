@@ -443,7 +443,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_5_",
+      "selectorHint": "input",
       "rect": {
         "x": 288,
         "y": -10.37,
@@ -1302,11 +1302,11 @@
         "backgroundColor": "rgb(220, 0, 78)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,
@@ -1361,7 +1361,7 @@
       "role": "heading",
       "testId": null,
       "text": "Delete Seller Profile?",
-      "selectorHint": "h2#_r_a_",
+      "selectorHint": "h2",
       "rect": {
         "x": 486.02,
         "y": 280.34,

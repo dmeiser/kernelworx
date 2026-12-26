@@ -42,7 +42,7 @@
       "rect": {
         "x": 24,
         "y": 14,
-        "width": 1280.34,
+        "width": 1280,
         "height": 36
       },
       "styles": {
@@ -67,9 +67,9 @@
       "text": "Sign out",
       "selectorHint": "button",
       "rect": {
-        "x": 1312.34,
+        "x": 1312,
         "y": 16,
-        "width": 103.66,
+        "width": 104,
         "height": 32
       },
       "styles": {
@@ -222,33 +222,6 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "button|div|Campaign Reports#0": {
-      "tag": "div",
-      "role": "button",
-      "testId": null,
-      "text": "Campaign Reports",
-      "selectorHint": "div",
-      "rect": {
-        "x": 8,
-        "y": 343.7,
-        "width": 223,
-        "height": 49.14
-      },
-      "styles": {
-        "fontSize": "16px",
-        "fontWeight": "400",
-        "lineHeight": "25.1429px",
-        "paddingTop": "8px",
-        "paddingRight": "12px",
-        "paddingBottom": "8px",
-        "paddingLeft": "12px",
-        "gap": "normal",
-        "borderRadius": "4px",
-        "boxShadow": "none",
-        "color": "rgb(75, 75, 75)",
-        "backgroundColor": "rgba(0, 0, 0, 0)"
-      }
-    },
     "button|div|Accept Invite#0": {
       "tag": "div",
       "role": "button",
@@ -257,7 +230,7 @@
       "selectorHint": "div",
       "rect": {
         "x": 8,
-        "y": 392.84,
+        "y": 343.7,
         "width": 223,
         "height": 49.14
       },
@@ -284,7 +257,7 @@
       "selectorHint": "div",
       "rect": {
         "x": 8,
-        "y": 466.98,
+        "y": 417.84,
         "width": 223,
         "height": 49.14
       },
@@ -311,7 +284,7 @@
       "selectorHint": "div",
       "rect": {
         "x": 8,
-        "y": 541.13,
+        "y": 491.98,
         "width": 223,
         "height": 49.14
       },
@@ -420,7 +393,7 @@
       "rect": {
         "x": 264,
         "y": 96.45,
-        "width": 138.44,
+        "width": 141.34,
         "height": 25.14
       },
       "styles": {
@@ -474,7 +447,7 @@
       "rect": {
         "x": 264,
         "y": 261.28,
-        "width": 107.2,
+        "width": 104.36,
         "height": 48
       },
       "styles": {
@@ -499,9 +472,9 @@
       "text": "Catalogs (0)",
       "selectorHint": "button#user-data-tab-1",
       "rect": {
-        "x": 371.2,
+        "x": 368.36,
         "y": 261.28,
-        "width": 114.33,
+        "width": 112.13,
         "height": 48
       },
       "styles": {
@@ -526,9 +499,9 @@
       "text": "Campaigns (0)",
       "selectorHint": "button#user-data-tab-2",
       "rect": {
-        "x": 485.53,
+        "x": 480.48,
         "y": 261.28,
-        "width": 129.77,
+        "width": 128.47,
         "height": 48
       },
       "styles": {
@@ -553,9 +526,9 @@
       "text": "Shared Campaigns (0)",
       "selectorHint": "button#user-data-tab-3",
       "rect": {
-        "x": 615.3,
+        "x": 608.95,
         "y": 261.28,
-        "width": 180.14,
+        "width": 179.83,
         "height": 48
       },
       "styles": {
@@ -580,7 +553,7 @@
       "text": "Shares",
       "selectorHint": "button#user-data-tab-4",
       "rect": {
-        "x": 795.44,
+        "x": 788.78,
         "y": 261.28,
         "width": 90,
         "height": 48
@@ -627,11 +600,38 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "progressbar|span|-#0": {
+      "tag": "span",
+      "role": "progressbar",
+      "testId": null,
+      "text": "",
+      "selectorHint": "span",
+      "rect": {
+        "x": 820,
+        "y": 588.47,
+        "width": 40,
+        "height": 40
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(25, 118, 210)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,

@@ -3,5 +3,20 @@
   "route": "/admin/user-data/acc-1",
   "state": "empty",
   "viewport": "390x844",
-  "violations": []
+  "violations": [
+    {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 2,
+      "targets": [
+        [
+          ".MuiStack-root"
+        ],
+        [
+          "#user-data-tab-0"
+        ]
+      ]
+    }
+  ]
 }

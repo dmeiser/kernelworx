@@ -5,6 +5,20 @@
   "viewport": "1440x900",
   "violations": [
     {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 2,
+      "targets": [
+        [
+          ".css-1kglodh"
+        ],
+        [
+          ".MuiButton-outlinedError"
+        ]
+      ]
+    },
+    {
       "id": "link-in-text-block",
       "impact": "serious",
       "help": "Links must be distinguishable without relying on color",

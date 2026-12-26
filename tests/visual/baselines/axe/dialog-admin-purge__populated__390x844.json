@@ -5,6 +5,23 @@
   "viewport": "390x844",
   "violations": [
     {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 3,
+      "targets": [
+        [
+          ".MuiAlert-colorWarning > .MuiAlert-message.css-127h8j3"
+        ],
+        [
+          ".MuiAlert-message.css-127h8j3 > strong"
+        ],
+        [
+          "#admin-tab-0"
+        ]
+      ]
+    },
+    {
       "id": "color-contrast",
       "impact": "serious",
       "help": "Elements must meet minimum color contrast ratio thresholds",

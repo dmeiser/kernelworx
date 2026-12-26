@@ -546,11 +546,11 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,
@@ -605,7 +605,7 @@
       "role": "heading",
       "testId": null,
       "text": "Upload QR Code for Zelle",
-      "selectorHint": "h2#_r_v_",
+      "selectorHint": "h2",
       "rect": {
         "x": 32,
         "y": 257.42,

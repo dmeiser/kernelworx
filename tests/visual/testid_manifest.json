@@ -1,159 +1,201 @@
 {
-  "count": 26,
+  "count": 28,
+  "totalOccurrences": 28,
   "dynamicCount": 4,
+  "totalDynamicOccurrences": 4,
   "testIds": [
     {
       "id": "amr-tripwire-banner",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/AmrTripwireBanner.tsx"
       ]
     },
     {
+      "id": "confirm-password",
+      "occurrenceCount": 1,
+      "files": [
+        "frontend/src/pages/ForgotPasswordPage.tsx"
+      ]
+    },
+    {
       "id": "confirm-payment-button",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/pages/OrdersPage.tsx"
       ]
     },
     {
       "id": "copy-copied",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PublicSettingsShareSection.tsx"
       ]
     },
     {
       "id": "copy-failed",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PublicSettingsShareSection.tsx"
       ]
     },
     {
       "id": "decoded-payment-link",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PaymentMethodChoice.tsx"
       ]
     },
     {
       "id": "fullscreen-share-qr",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PublicSettingsShareSection.tsx"
       ]
     },
     {
       "id": "mfa-setup-required-state",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/MfaSetupRequiredState.tsx"
       ]
     },
     {
+      "id": "new-password",
+      "occurrenceCount": 1,
+      "files": [
+        "frontend/src/pages/ForgotPasswordPage.tsx"
+      ]
+    },
+    {
       "id": "no-email-continue",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/NoEmailConfirmDialog.tsx"
       ]
     },
     {
       "id": "no-email-go-back",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/NoEmailConfirmDialog.tsx"
       ]
     },
     {
       "id": "no-methods-alert",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/pages/PublicOrderPage.tsx"
       ]
     },
     {
       "id": "order-reference",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PublicOrderSuccess.tsx"
       ]
     },
     {
       "id": "order-status-chip",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/pages/OrdersPage.tsx"
       ]
     },
     {
       "id": "order-total",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/pages/PublicOrderPage.tsx"
       ]
     },
     {
       "id": "payment-no-qr",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PaymentMethodChoice.tsx"
       ]
     },
     {
       "id": "public-order-success",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PublicOrderSuccess.tsx"
       ]
     },
     {
       "id": "qr-no-link-hint",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PaymentMethodChoice.tsx"
       ]
     },
     {
       "id": "receipt-link",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PublicOrderSuccess.tsx"
       ]
     },
     {
       "id": "receipt-load-error",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/pages/PublicReceiptPage.tsx"
       ]
     },
     {
       "id": "receipt-retry",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/pages/PublicReceiptPage.tsx"
       ]
     },
     {
       "id": "receipt-status-chip",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/ReceiptStatusChip.tsx"
       ]
     },
     {
       "id": "remaining-orders",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/pages/PublicOrderPage.tsx"
       ]
     },
     {
       "id": "share-qr",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PublicSettingsShareSection.tsx"
       ]
     },
     {
       "id": "share-url",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PublicSettingsShareSection.tsx"
       ]
     },
     {
       "id": "sold-out-alert",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/pages/PublicOrderPage.tsx"
       ]
     },
     {
       "id": "submit-error",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/pages/PublicOrderPage.tsx"
       ]
     },
     {
       "id": "submit-order",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/pages/PublicOrderPage.tsx"
       ]
@@ -162,24 +204,28 @@
   "dynamicTestIds": [
     {
       "id": "payment-label-${method.name}",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PaymentMethodChoice.tsx"
       ]
     },
     {
       "id": "payment-method-${method.name}",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PaymentMethodChoice.tsx"
       ]
     },
     {
       "id": "product-row-${product.productId}",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/ProductPicker.tsx"
       ]
     },
     {
       "id": "summary-item-${item.productId}",
+      "occurrenceCount": 1,
       "files": [
         "frontend/src/components/public/PublicOrderSuccess.tsx"
       ]

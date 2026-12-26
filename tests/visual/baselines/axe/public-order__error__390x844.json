@@ -3,5 +3,20 @@
   "route": "/o/camp-1/tok-1",
   "state": "error",
   "viewport": "390x844",
-  "violations": []
+  "violations": [
+    {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 2,
+      "targets": [
+        [
+          "h6"
+        ],
+        [
+          "p"
+        ]
+      ]
+    }
+  ]
 }

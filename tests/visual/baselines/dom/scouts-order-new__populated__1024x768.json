@@ -821,7 +821,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_7_",
+      "selectorHint": "input",
       "rect": {
         "x": 288,
         "y": 542,
@@ -848,7 +848,7 @@
       "role": "textbox",
       "testId": null,
       "text": "(555) 123-4567",
-      "selectorHint": "input#_r_8_",
+      "selectorHint": "input",
       "rect": {
         "x": 288,
         "y": 590,
@@ -875,7 +875,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_9_",
+      "selectorHint": "input",
       "rect": {
         "x": 288,
         "y": 638,
@@ -902,7 +902,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_a_",
+      "selectorHint": "input",
       "rect": {
         "x": 288,
         "y": 686,
@@ -929,7 +929,7 @@
       "role": "combobox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_b_",
+      "selectorHint": "input",
       "rect": {
         "x": 749,
         "y": 678.5,
@@ -956,7 +956,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_e_",
+      "selectorHint": "input",
       "rect": {
         "x": 856,
         "y": 686,
@@ -1253,7 +1253,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_h_",
+      "selectorHint": "input",
       "rect": {
         "x": 503.36,
         "y": 910,
@@ -1469,7 +1469,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "textarea#_r_k_",
+      "selectorHint": "textarea",
       "rect": {
         "x": 302,
         "y": 1170.34,
@@ -1545,11 +1545,11 @@
         "backgroundColor": "rgb(224, 224, 224)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,

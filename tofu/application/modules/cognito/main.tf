@@ -140,9 +140,16 @@ variable "prevent_destroy" {
 }
 
 variable "aws_cli_endpoint_url" {
-  description = "Optional AWS CLI endpoint override (non-empty disables live WebAuthn CLI retry for local emulators like Floci)"
+  description = "When non-empty, disables the live AWS CLI WebAuthn factor-configuration retry for local emulators like Floci (must only be set with enable_webauthn = false; never passed to AWS CLI)."
   type        = string
   default     = ""
+}
+
+check "webauthn_emulator_guard" {
+  assert {
+    condition     = !(var.enable_webauthn && var.aws_cli_endpoint_url != "")
+    error_message = "aws_cli_endpoint_url disables terraform_data.webauthn_factor_configuration and must only be set when enable_webauthn is false."
+  }
 }
 
 locals {

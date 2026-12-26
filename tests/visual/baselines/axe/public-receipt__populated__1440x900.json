@@ -3,5 +3,17 @@
   "route": "/r/camp-1/ord-1/rtok-1",
   "state": "populated",
   "viewport": "1440x900",
-  "violations": []
+  "violations": [
+    {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 1,
+      "targets": [
+        [
+          "span"
+        ]
+      ]
+    }
+  ]
 }

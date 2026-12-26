@@ -2,8 +2,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { compareDomOracles, extractDomOracle } from './extract_dom_oracle.mjs';
-import { preparePage, resolveChromiumExecutable, startStaticServer } from './capture_visual_baselines.mjs';
+import {
+  preparePage,
+  resolveChromiumExecutable,
+  startStaticServer,
+  verifyDistBuildConfig,
+} from './capture_visual_baselines.mjs';
 import { ROUTE_CATALOG, SMOKE_ROUTE_PATHS, SMOKE_VIEWPORTS, VIEWPORTS } from '../tests/visual/fixtures.mjs';
 
 const require = createRequire(new URL('../frontend/package.json', import.meta.url));
@@ -13,11 +19,13 @@ const pixelmatchModule = require('pixelmatch');
 const pixelmatch = pixelmatchModule.default || pixelmatchModule;
 const { PNG } = require('pngjs');
 
-const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname);
+const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const BASELINES_DIR = path.join(REPO_ROOT, 'tests', 'visual', 'baselines');
 const PNG_DIR = path.join(BASELINES_DIR, 'png');
 const DOM_DIR = path.join(BASELINES_DIR, 'dom');
 const DIFF_MANIFEST_PATH = path.join(REPO_ROOT, 'tests', 'visual', 'diff_manifest.json');
+const CONTAINER_ROLES = new Set(['main', 'banner', 'navigation', 'region', 'card', 'article', 'dialog']);
+const CONTAINER_TAGS = new Set(['main', 'header', 'nav', 'section', 'article']);
 
 function parseArgs(argv) {
   const args = { smoke: false, dist: null, url: null, outDir: null };
@@ -41,20 +49,32 @@ function getIgnoreSelectorsForRoute(diffManifest, routePath) {
   return selectors;
 }
 
+function elementMatchesSelector(element, sel) {
+  const trimmed = sel.trim();
+  if (trimmed.startsWith('[data-testid="') && trimmed.endsWith('"]')) {
+    return element.testId === trimmed.slice(14, -2);
+  }
+  if (trimmed.startsWith('text:') && element.text) {
+    if (CONTAINER_ROLES.has(element.role) || CONTAINER_TAGS.has(element.tag)) {
+      return false;
+    }
+    return element.text.includes(trimmed.slice(5));
+  }
+  return false;
+}
+
 function getIgnoreRegions(diffManifest, routePath, baseOracle, viewport) {
-  const textPrefixes = [];
+  const maskSelectors = [];
   for (const entry of diffManifest.intentionalChanges || []) {
     if (!entry.maskPixels) continue;
     if (!entry.routes.includes('*') && !entry.routes.includes(routePath)) continue;
-    for (const sel of entry.selectors || []) {
-      if (sel.startsWith('text:')) textPrefixes.push(sel.slice(5));
-    }
+    maskSelectors.push(...(entry.selectors || []));
   }
-  if (textPrefixes.length === 0) return [];
+  if (maskSelectors.length === 0) return [];
   const regions = [];
   for (const element of Object.values(baseOracle?.elements || {})) {
-    if (!element?.rect || !element.text) continue;
-    if (!textPrefixes.some((prefix) => element.text.includes(prefix))) continue;
+    if (!element?.rect) continue;
+    if (!maskSelectors.some((sel) => elementMatchesSelector(element, sel))) continue;
     const x1 = Math.max(0, Math.floor(element.rect.x));
     const y1 = Math.max(0, Math.floor(element.rect.y));
     const x2 = Math.min(viewport.width, Math.ceil(element.rect.x + element.rect.width));
@@ -96,12 +116,28 @@ function selectJobs(smoke) {
   return jobs;
 }
 
+async function runPool(items, concurrency, worker) {
+  let nextIndex = 0;
+  const runners = Array.from({ length: concurrency }, async () => {
+    while (nextIndex < items.length) {
+      const current = nextIndex;
+      nextIndex += 1;
+      await worker(items[current], current);
+    }
+  });
+  await Promise.all(runners);
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.dist && !args.url) {
     console.error('Usage: node scripts/compare_visual_parity.mjs (--dist <dir> | --url <baseUrl>) [--smoke] [--out <diffDir>]');
     process.exitCode = 2;
     return;
+  }
+
+  if (args.dist) {
+    await verifyDistBuildConfig(path.resolve(args.dist));
   }
 
   const diffManifest = JSON.parse(await fs.readFile(DIFF_MANIFEST_PATH, 'utf8'));
@@ -120,16 +156,18 @@ async function main() {
   });
   const odiffServer = new ODiffServer();
   const jobs = selectJobs(args.smoke);
-  const results = [];
+  const results = new Array(jobs.length);
+  const concurrency = Math.max(1, Math.min(4, Number(process.env.VISUAL_CONCURRENCY) || 4));
   let failures = 0;
 
   try {
-    for (const { route, state, viewport } of jobs) {
+    await runPool(jobs, concurrency, async ({ route, state, viewport }, index) => {
       const key = `${route.slug}__${state}__${viewport.label}`;
       const basePng = path.join(PNG_DIR, `${key}.png`);
       const baseDomPath = path.join(DOM_DIR, `${key}.json`);
       const candidatePng = path.join(tempDir, `${key}.png`);
       const diffPng = path.join(outDir, `${key}.diff.png`);
+      const pixelmatchPng = path.join(outDir, `${key}.pixelmatch.png`);
 
       const context = await browser.newContext({
         viewport: { width: viewport.width, height: viewport.height },
@@ -159,14 +197,15 @@ async function main() {
         });
 
         let pixelFallback = null;
-        if (!odiffResult.match) {
-          pixelFallback = await emitPixelmatchDiff(basePng, candidatePng, diffPng);
+        // Keep ODiff's diff intact and only emit pixelmatch for non-layout pixel mismatches.
+        if (!odiffResult.match && odiffResult.reason === 'pixel-diff') {
+          pixelFallback = await emitPixelmatchDiff(basePng, candidatePng, pixelmatchPng);
         }
 
         const passed = domResult.match && odiffResult.match && consoleErrors.length === 0 && pageErrors.length === 0;
         if (!passed) failures += 1;
 
-        results.push({
+        results[index] = {
           key,
           passed,
           domDiffCount: domResult.diffCount,
@@ -176,17 +215,24 @@ async function main() {
           pixelFallback,
           consoleErrorCount: consoleErrors.length,
           pageErrorCount: pageErrors.length,
-        });
+        };
+      } catch (err) {
+        failures += 1;
+        results[index] = {
+          key,
+          passed: false,
+          error: err.message,
+        };
       } finally {
         cleanupMocks();
         await context.close().catch(() => {});
       }
-    }
+    });
   } finally {
     odiffServer.stop();
     await browser.close();
     if (staticServer) await staticServer.close();
-    if (!args.outDir && failures === 0) {
+    if (args.outDir || failures === 0) {
       await fs.rm(tempDir, { recursive: true, force: true });
     }
   }

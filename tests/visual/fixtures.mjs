@@ -3,10 +3,10 @@ export const FROZEN_EPOCH_SEC = Math.floor(Date.parse(FROZEN_TIME) / 1000);
 export const EXP_EPOCH_SEC = FROZEN_EPOCH_SEC + 365 * 24 * 3600;
 
 export const BUILD_CONFIG = {
-  userPoolId: 'us-east-1_VisualPool',
-  clientId: 'visual-client-id',
-  cognitoDomain: 'login.visual.local',
-  appSyncApiKey: 'visual-baseline-public-key',
+  userPoolId: process.env.VITE_COGNITO_USER_POOL_ID || 'us-east-1_VisualPool',
+  clientId: process.env.VITE_COGNITO_USER_POOL_CLIENT_ID || 'visual-client-id',
+  cognitoDomain: process.env.VITE_COGNITO_DOMAIN || 'login.visual.local',
+  appSyncApiKey: process.env.VITE_APPSYNC_API_KEY || 'visual-baseline-public-key',
 };
 
 export const VIEWPORTS = [
@@ -672,9 +672,15 @@ const PAGE_BOOTSTRAP_OPS = {
   'admin-user-data': new Set([]),
 };
 
-function resolveOperationResponse(operationName, state, role, routeSlug) {
+function resolveOperationResponse(operationName, state, role, routeSlug, accountCallCount) {
   const populated = buildPopulatedData(role);
-  if (operationName === 'GetMyAccount' && routeSlug === 'account-settings' && (state === 'loading' || state === 'error')) {
+  // Let AuthContext's initial GetMyAccount bootstrap call resolve so ProtectedRoute mounts the page.
+  if (
+    operationName === 'GetMyAccount' &&
+    routeSlug === 'account-settings' &&
+    accountCallCount > 1 &&
+    (state === 'loading' || state === 'error')
+  ) {
     return state === 'loading'
       ? { stall: true }
       : { errors: [{ message: 'Failed to load fixture data', extensions: { code: 'INTERNAL_ERROR' } }] };
@@ -704,13 +710,18 @@ function resolveOperationResponse(operationName, state, role, routeSlug) {
   return { data: populated[operationName] ?? {} };
 }
 
-export async function installNetworkMocks(page, { state = 'populated', role = 'user', routeSlug = '' } = {}) {
+// Phase 0 baselines target the React+MUI GraphQL app; Phase 2 extends mocks for /api/v1/* and /api/public/*.
+export async function installNetworkMocks(
+  page,
+  { state = 'populated', role = 'user', routeSlug = '', candidateOrigin = '' } = {},
+) {
   const stalledResolvers = [];
+  let accountCallCount = 0;
 
   // Register catch-all first: Playwright matches routes in reverse registration order.
   await page.route('https://**', async (route) => {
     const url = route.request().url();
-    if (url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost')) {
+    if (candidateOrigin && new URL(url).origin === candidateOrigin) {
       await route.continue();
       return;
     }
@@ -782,7 +793,8 @@ export async function installNetworkMocks(page, { state = 'populated', role = 'u
 
     const handleOne = async (op) => {
       const opName = op?.operationName || '';
-      const result = resolveOperationResponse(opName, state, role, routeSlug);
+      if (opName === 'GetMyAccount') accountCallCount += 1;
+      const result = resolveOperationResponse(opName, state, role, routeSlug, accountCallCount);
       if (result.stall) {
         await new Promise((resolve) => {
           stalledResolvers.push(resolve);
@@ -862,7 +874,18 @@ export const ROUTE_CATALOG = [
   { slug: 'settings', path: '/settings', auth: 'user', states: ['populated'] },
   { slug: 'account-settings', path: '/account/settings', auth: 'user', states: ['loading', 'populated', 'error'] },
   { slug: 'accept-invite', path: '/accept-invite', auth: 'user', states: ['populated'] },
-  { slug: 'admin', path: '/admin', auth: 'admin', states: ['loading', 'empty', 'populated', 'error'] },
+  {
+    slug: 'admin',
+    path: '/admin',
+    auth: 'admin',
+    states: ['loading', 'empty', 'populated', 'error'],
+    setup: async (page, state) => {
+      if (state === 'populated') return;
+      // Default Users tab uses lazy search only; switch to Catalogs to exercise ListManagedCatalogs states.
+      await page.getByRole('tab', { name: 'Catalogs' }).waitFor({ state: 'visible', timeout: 10000 });
+      await page.getByRole('tab', { name: 'Catalogs' }).click();
+    },
+  },
   { slug: 'admin-user-data', path: '/admin/user-data/acc-1', auth: 'admin', states: ['loading', 'empty', 'populated', 'error'] },
 
   {
@@ -891,7 +914,7 @@ export const ROUTE_CATALOG = [
     auth: 'user',
     states: ['populated'],
     dialog: async (page) => {
-      await page.getByRole('button', { name: 'Delete invite' }).first().click();
+      await page.getByRole('button', { name: 'Transfer Ownership' }).first().click();
       await page.getByRole('dialog').first().waitFor({ state: 'visible' });
     },
   },

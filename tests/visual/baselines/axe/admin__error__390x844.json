@@ -3,5 +3,20 @@
   "route": "/admin",
   "state": "error",
   "viewport": "390x844",
-  "violations": []
+  "violations": [
+    {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 2,
+      "targets": [
+        [
+          ".MuiAlert-colorWarning > .MuiAlert-message.css-127h8j3"
+        ],
+        [
+          "strong"
+        ]
+      ]
+    }
+  ]
 }

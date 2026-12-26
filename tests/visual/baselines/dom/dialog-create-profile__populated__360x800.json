@@ -627,11 +627,11 @@
         "backgroundColor": "rgb(12, 87, 171)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,
@@ -686,7 +686,7 @@
       "role": "heading",
       "testId": null,
       "text": "Create New Scout",
-      "selectorHint": "h2#_r_g_",
+      "selectorHint": "h2",
       "rect": {
         "x": 32,
         "y": 308.2,
@@ -713,7 +713,7 @@
       "role": "textbox",
       "testId": null,
       "text": "e.g., Scout's First and Last Name",
-      "selectorHint": "input#_r_h_",
+      "selectorHint": "input",
       "rect": {
         "x": 56,
         "y": 375.73,

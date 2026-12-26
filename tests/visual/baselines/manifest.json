@@ -1,6 +1,6 @@
 {
   "generatedAt": "2026-10-15T14:00:00Z",
-  "browserExecutable": "/home/dm/.cache/ms-playwright/chromium-1260/chrome-linux64/chrome",
+  "browserExecutable": "chromium-1260/chrome-linux64/chrome",
   "browserVersion": "161.0.8219.4",
   "captureMode": "viewport",
   "viewports": [
@@ -21,21 +21,22 @@
     "dom": 444,
     "axe": 148
   },
-  "totalBytes": 25237938,
-  "totalMB": 24.07,
+  "totalBytes": 25356409,
+  "totalMB": 24.18,
   "axeSummary": {
     "reports": 148,
-    "totalViolations": 143,
+    "totalViolations": 245,
     "byImpact": {
       "critical": 4,
-      "serious": 139,
+      "serious": 241,
       "moderate": 0,
       "minor": 0,
       "unknown": 0
     },
     "byRule": {
-      "aria-progressbar-name": 27,
-      "list": 56,
+      "color-contrast-enhanced": 99,
+      "aria-progressbar-name": 29,
+      "list": 57,
       "color-contrast": 46,
       "aria-input-field-name": 8,
       "label": 4,

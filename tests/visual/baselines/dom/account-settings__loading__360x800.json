@@ -4,17 +4,44 @@
     "width": 360,
     "height": 800
   },
-  "elementCount": 1,
+  "elementCount": 2,
   "elements": {
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "progressbar|span|-#0": {
+      "tag": "span",
+      "role": "progressbar",
+      "testId": null,
+      "text": "",
+      "selectorHint": "span",
+      "rect": {
+        "x": 160,
+        "y": 180,
+        "width": 40,
+        "height": 40
+      },
+      "styles": {
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "23.5714px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(25, 118, 210)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,
-        "y": 816,
+        "y": 416,
         "width": 360,
         "height": 55.13
       },

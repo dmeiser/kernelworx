@@ -222,33 +222,6 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "button|div|Campaign Reports#0": {
-      "tag": "div",
-      "role": "button",
-      "testId": null,
-      "text": "Campaign Reports",
-      "selectorHint": "div",
-      "rect": {
-        "x": 8,
-        "y": 343.7,
-        "width": 223,
-        "height": 49.14
-      },
-      "styles": {
-        "fontSize": "16px",
-        "fontWeight": "400",
-        "lineHeight": "25.1429px",
-        "paddingTop": "8px",
-        "paddingRight": "12px",
-        "paddingBottom": "8px",
-        "paddingLeft": "12px",
-        "gap": "normal",
-        "borderRadius": "4px",
-        "boxShadow": "none",
-        "color": "rgb(75, 75, 75)",
-        "backgroundColor": "rgba(0, 0, 0, 0)"
-      }
-    },
     "button|div|Accept Invite#0": {
       "tag": "div",
       "role": "button",
@@ -257,7 +230,7 @@
       "selectorHint": "div",
       "rect": {
         "x": 8,
-        "y": 392.84,
+        "y": 343.7,
         "width": 223,
         "height": 49.14
       },
@@ -284,7 +257,7 @@
       "selectorHint": "div",
       "rect": {
         "x": 8,
-        "y": 466.98,
+        "y": 417.84,
         "width": 223,
         "height": 49.14
       },
@@ -735,11 +708,38 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "progressbar|span|-#0": {
+      "tag": "span",
+      "role": "progressbar",
+      "testId": null,
+      "text": "",
+      "selectorHint": "span",
+      "rect": {
+        "x": 820,
+        "y": 720.2,
+        "width": 40,
+        "height": 40
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "0px",
+        "paddingRight": "0px",
+        "paddingBottom": "0px",
+        "paddingLeft": "0px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(25, 118, 210)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,

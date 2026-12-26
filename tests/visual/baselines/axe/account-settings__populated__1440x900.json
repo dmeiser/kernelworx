@@ -5,6 +5,29 @@
   "viewport": "1440x900",
   "violations": [
     {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 5,
+      "targets": [
+        [
+          ".MuiButton-outlinedSizeMedium"
+        ],
+        [
+          ".css-1xmbfg4"
+        ],
+        [
+          ".css-1xmbfg4 > strong"
+        ],
+        [
+          ".css-1113nvq"
+        ],
+        [
+          ".MuiButton-sizeLarge"
+        ]
+      ]
+    },
+    {
       "id": "color-contrast",
       "impact": "serious",
       "help": "Elements must meet minimum color contrast ratio thresholds",

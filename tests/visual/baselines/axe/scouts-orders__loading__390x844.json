@@ -11,7 +11,38 @@
       "nodeCount": 1,
       "targets": [
         [
-          ".css-1wr8vpx > .MuiCircularProgress-root.MuiCircularProgress-indeterminate.MuiCircularProgress-colorPrimary"
+          ".MuiCircularProgress-root"
+        ]
+      ]
+    },
+    {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 4,
+      "targets": [
+        [
+          ".MuiBreadcrumbs-li:nth-child(1) > .MuiLink-root.MuiLink-underlineAlways.MuiLink-button"
+        ],
+        [
+          ".MuiBreadcrumbs-li:nth-child(3) > .MuiLink-root.MuiLink-underlineAlways.MuiLink-button"
+        ],
+        [
+          ".MuiTab-root.MuiTab-labelIcon.MuiTab-textColorPrimary:nth-child(2)"
+        ],
+        [
+          ".MuiTab-root.MuiTab-labelIcon.MuiTab-textColorPrimary:nth-child(3)"
+        ]
+      ]
+    },
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".Mui-selected.MuiTab-root.MuiTab-labelIcon"
         ]
       ]
     }

@@ -3,5 +3,20 @@
   "route": "/catalogs/cat-1/preview",
   "state": "populated",
   "viewport": "390x844",
-  "violations": []
+  "violations": [
+    {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 2,
+      "targets": [
+        [
+          ".css-1ea2uj"
+        ],
+        [
+          ".css-1fqh3rg"
+        ]
+      ]
+    }
+  ]
 }

@@ -4,7 +4,7 @@
     "width": 390,
     "height": 844
   },
-  "elementCount": 18,
+  "elementCount": 14,
   "elements": {
     "banner|header|KernelWorxSign out#0": {
       "tag": "header",
@@ -245,7 +245,7 @@
         "gap": "normal",
         "borderRadius": "0px",
         "boxShadow": "none",
-        "color": "rgb(25, 118, 210)",
+        "color": "rgb(89, 89, 89)",
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
@@ -272,7 +272,7 @@
         "gap": "normal",
         "borderRadius": "0px",
         "boxShadow": "none",
-        "color": "rgb(89, 89, 89)",
+        "color": "rgb(25, 118, 210)",
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
@@ -303,11 +303,11 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "heading|h6|User Management#0": {
+    "heading|h6|Shared Product Catalogs#0": {
       "tag": "h6",
       "role": "heading",
       "testId": null,
-      "text": "User Management",
+      "text": "Shared Product Catalogs",
       "selectorHint": "h6",
       "rect": {
         "x": 32,
@@ -330,98 +330,17 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "textbox|input|Search by email, name, or account ID (3+ characters)#0": {
-      "tag": "input",
-      "role": "textbox",
-      "testId": null,
-      "text": "Search by email, name, or account ID (3+ characters)",
-      "selectorHint": "input#_r_8_",
-      "rect": {
-        "x": 78,
-        "y": 473.89,
-        "width": 164,
-        "height": 20.13
-      },
-      "styles": {
-        "fontSize": "14px",
-        "fontWeight": "400",
-        "lineHeight": "21.5625px",
-        "paddingTop": "0px",
-        "paddingRight": "12px",
-        "paddingBottom": "0px",
-        "paddingLeft": "12px",
-        "gap": "normal",
-        "borderRadius": "0px",
-        "boxShadow": "none",
-        "color": "rgb(75, 75, 75)",
-        "backgroundColor": "rgba(0, 0, 0, 0)"
-      }
-    },
-    "button|button|Search#0": {
-      "tag": "button",
-      "role": "button",
-      "testId": null,
-      "text": "Search",
-      "selectorHint": "button",
-      "rect": {
-        "x": 258,
-        "y": 467.95,
-        "width": 100,
-        "height": 32
-      },
-      "styles": {
-        "fontSize": "13px",
-        "fontWeight": "600",
-        "lineHeight": "13px",
-        "paddingTop": "0px",
-        "paddingRight": "12px",
-        "paddingBottom": "0px",
-        "paddingLeft": "12px",
-        "gap": "normal",
-        "borderRadius": "4px",
-        "boxShadow": "none",
-        "color": "rgb(89, 89, 89)",
-        "backgroundColor": "rgb(224, 224, 224)"
-      }
-    },
-    "alert|div|Search for a user by email, name, or account ID. Queries must be#0": {
+    "alert|div|Failed to load: Failed to load fixture data#0": {
       "tag": "div",
       "role": "alert",
       "testId": null,
-      "text": "Search for a user by email, name, or account ID. Queries must be",
+      "text": "Failed to load: Failed to load fixture data",
       "selectorHint": "div",
       "rect": {
         "x": 32,
-        "y": 523.95,
+        "y": 488.38,
         "width": 326,
-        "height": 111.69
-      },
-      "styles": {
-        "fontSize": "13px",
-        "fontWeight": "400",
-        "lineHeight": "20.4286px",
-        "paddingTop": "6px",
-        "paddingRight": "16px",
-        "paddingBottom": "6px",
-        "paddingLeft": "16px",
-        "gap": "normal",
-        "borderRadius": "4px",
-        "boxShadow": "none",
-        "color": "rgb(0, 38, 94)",
-        "backgroundColor": "rgb(235, 248, 255)"
-      }
-    },
-    "alert|div|An internal error occurred. Please try again.#0": {
-      "tag": "div",
-      "role": "alert",
-      "testId": null,
-      "text": "An internal error occurred. Please try again.",
-      "selectorHint": "div",
-      "rect": {
-        "x": 8,
-        "y": 782,
-        "width": 374,
-        "height": 54
+        "height": 50.42
       },
       "styles": {
         "fontSize": "13px",
@@ -438,38 +357,11 @@
         "backgroundColor": "rgb(255, 230, 234)"
       }
     },
-    "button|button|Close#0": {
-      "tag": "button",
-      "role": "button",
-      "testId": null,
-      "text": "Close",
-      "selectorHint": "button",
-      "rect": {
-        "x": 337,
-        "y": 793,
-        "width": 36,
-        "height": 36
-      },
-      "styles": {
-        "fontSize": "18px",
-        "fontWeight": "400",
-        "lineHeight": "normal",
-        "paddingTop": "8px",
-        "paddingRight": "8px",
-        "paddingBottom": "8px",
-        "paddingLeft": "8px",
-        "gap": "normal",
-        "borderRadius": "50%",
-        "boxShadow": "none",
-        "color": "rgb(89, 89, 89)",
-        "backgroundColor": "rgba(0, 0, 0, 0)"
-      }
-    },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,

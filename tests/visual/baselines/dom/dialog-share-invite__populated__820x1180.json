@@ -227,7 +227,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_8_",
+      "selectorHint": "input",
       "rect": {
         "x": 40,
         "y": 254.63,
@@ -1086,11 +1086,11 @@
         "backgroundColor": "rgb(220, 0, 78)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,
@@ -1113,17 +1113,17 @@
         "backgroundColor": "rgba(0, 0, 0, 0.7)"
       }
     },
-    "dialog|div|Delete Invite Code?Are you sure you want to delete invite code S#0": {
+    "dialog|div|Transfer Ownership?Are you sure you want to transfer ownership t#0": {
       "tag": "div",
       "role": "dialog",
       "testId": null,
-      "text": "Delete Invite Code?Are you sure you want to delete invite code S",
+      "text": "Transfer Ownership?Are you sure you want to transfer ownership t",
       "selectorHint": "div",
       "rect": {
         "x": 110,
-        "y": 504.06,
+        "y": 491.48,
         "width": 600,
-        "height": 171.88
+        "height": 197.02
       },
       "styles": {
         "fontSize": "16px",
@@ -1140,15 +1140,15 @@
         "backgroundColor": "rgb(255, 255, 255)"
       }
     },
-    "heading|h2|Delete Invite Code?#0": {
+    "heading|h2|Transfer Ownership?#0": {
       "tag": "h2",
       "role": "heading",
       "testId": null,
-      "text": "Delete Invite Code?",
-      "selectorHint": "h2#_r_c_",
+      "text": "Transfer Ownership?",
+      "selectorHint": "h2",
       "rect": {
         "x": 110,
-        "y": 504.06,
+        "y": 491.48,
         "width": 600,
         "height": 53.59
       },
@@ -1174,8 +1174,8 @@
       "text": "Cancel",
       "selectorHint": "button",
       "rect": {
-        "x": 558.25,
-        "y": 635.94,
+        "x": 547.25,
+        "y": 648.5,
         "width": 68.67,
         "height": 32
       },
@@ -1194,16 +1194,16 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "button|button|Delete#0": {
+    "button|button|Transfer#0": {
       "tag": "button",
       "role": "button",
       "testId": null,
-      "text": "Delete",
+      "text": "Transfer",
       "selectorHint": "button",
       "rect": {
-        "x": 634.92,
-        "y": 635.94,
-        "width": 67.08,
+        "x": 623.92,
+        "y": 648.5,
+        "width": 78.08,
         "height": 32
       },
       "styles": {

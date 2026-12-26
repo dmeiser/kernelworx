@@ -122,7 +122,7 @@
       "selectorHint": "main",
       "rect": {
         "x": 0,
-        "y": 0,
+        "y": -582,
         "width": 390,
         "height": 1354.55
       },
@@ -149,7 +149,7 @@
       "selectorHint": "div",
       "rect": {
         "x": 8,
-        "y": 80,
+        "y": -502,
         "width": 374,
         "height": 89
       },
@@ -176,7 +176,7 @@
       "selectorHint": "h1",
       "rect": {
         "x": 28,
-        "y": 97,
+        "y": -485,
         "width": 337,
         "height": 55
       },
@@ -203,7 +203,7 @@
       "selectorHint": "h6",
       "rect": {
         "x": 32,
-        "y": 217,
+        "y": -365,
         "width": 326,
         "height": 21.59
       },
@@ -227,10 +227,10 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_8_",
+      "selectorHint": "input",
       "rect": {
         "x": 32,
-        "y": 250.13,
+        "y": -331.87,
         "width": 326,
         "height": 20.13
       },
@@ -257,7 +257,7 @@
       "selectorHint": "button",
       "rect": {
         "x": 32,
-        "y": 292.19,
+        "y": -289.81,
         "width": 326,
         "height": 32
       },
@@ -284,7 +284,7 @@
       "selectorHint": "h6",
       "rect": {
         "x": 32,
-        "y": 404.19,
+        "y": -177.81,
         "width": 326,
         "height": 21.59
       },
@@ -311,7 +311,7 @@
       "selectorHint": "h6",
       "rect": {
         "x": 32,
-        "y": 488.22,
+        "y": -93.78,
         "width": 326,
         "height": 21
       },
@@ -338,7 +338,7 @@
       "selectorHint": "button",
       "rect": {
         "x": 32,
-        "y": 625.22,
+        "y": 43.22,
         "width": 176.55,
         "height": 32
       },
@@ -364,8 +364,8 @@
       "text": "Invite Code",
       "selectorHint": "th",
       "rect": {
-        "x": 11,
-        "y": 673.22,
+        "x": 32,
+        "y": 91.22,
         "width": 76,
         "height": 60.5
       },
@@ -391,8 +391,8 @@
       "text": "Permissions",
       "selectorHint": "th",
       "rect": {
-        "x": 87,
-        "y": 673.22,
+        "x": 108,
+        "y": 91.22,
         "width": 124.39,
         "height": 60.5
       },
@@ -418,8 +418,8 @@
       "text": "Status",
       "selectorHint": "th",
       "rect": {
-        "x": 211.39,
-        "y": 673.22,
+        "x": 232.39,
+        "y": 91.22,
         "width": 83.84,
         "height": 60.5
       },
@@ -445,8 +445,8 @@
       "text": "Actions",
       "selectorHint": "th",
       "rect": {
-        "x": 295.23,
-        "y": 673.22,
+        "x": 316.23,
+        "y": 91.22,
         "width": 78.59,
         "height": 60.5
       },
@@ -472,8 +472,8 @@
       "text": "SCOUTINV1234",
       "selectorHint": "td",
       "rect": {
-        "x": 11,
-        "y": 733.72,
+        "x": 32,
+        "y": 151.72,
         "width": 76,
         "height": 110.27
       },
@@ -499,8 +499,8 @@
       "text": "Copy invite code",
       "selectorHint": "button",
       "rect": {
-        "x": 35,
-        "y": 801.48,
+        "x": 56,
+        "y": 219.48,
         "width": 36,
         "height": 36
       },
@@ -526,8 +526,8 @@
       "text": "READ, WRITE",
       "selectorHint": "td",
       "rect": {
-        "x": 87,
-        "y": 733.72,
+        "x": 108,
+        "y": 151.72,
         "width": 124.39,
         "height": 110.27
       },
@@ -553,8 +553,8 @@
       "text": "Active",
       "selectorHint": "td",
       "rect": {
-        "x": 211.39,
-        "y": 733.72,
+        "x": 232.39,
+        "y": 151.72,
         "width": 83.84,
         "height": 110.27
       },
@@ -580,8 +580,8 @@
       "text": "",
       "selectorHint": "td",
       "rect": {
-        "x": 295.23,
-        "y": 733.72,
+        "x": 316.23,
+        "y": 151.72,
         "width": 78.59,
         "height": 110.27
       },
@@ -607,8 +607,8 @@
       "text": "Delete invite",
       "selectorHint": "button",
       "rect": {
-        "x": 321.83,
-        "y": 770.84,
+        "x": 342.83,
+        "y": 188.84,
         "width": 36,
         "height": 36
       },
@@ -635,7 +635,7 @@
       "selectorHint": "h6",
       "rect": {
         "x": 32,
-        "y": 924.48,
+        "y": 342.48,
         "width": 326,
         "height": 21.59
       },
@@ -661,8 +661,8 @@
       "text": "User",
       "selectorHint": "th",
       "rect": {
-        "x": 32,
-        "y": 1008.52,
+        "x": -70,
+        "y": 426.52,
         "width": 188.5,
         "height": 36.5
       },
@@ -688,8 +688,8 @@
       "text": "Permissions",
       "selectorHint": "th",
       "rect": {
-        "x": 220.5,
-        "y": 1008.52,
+        "x": 118.5,
+        "y": 426.52,
         "width": 124.39,
         "height": 36.5
       },
@@ -715,8 +715,8 @@
       "text": "Actions",
       "selectorHint": "th",
       "rect": {
-        "x": 344.89,
-        "y": 1008.52,
+        "x": 242.89,
+        "y": 426.52,
         "width": 114.88,
         "height": 36.5
       },
@@ -742,8 +742,8 @@
       "text": "casey.helper@example.comCasey Morgan",
       "selectorHint": "td",
       "rect": {
-        "x": 32,
-        "y": 1045.02,
+        "x": -70,
+        "y": 463.02,
         "width": 188.5,
         "height": 73
       },
@@ -769,8 +769,8 @@
       "text": "READ, WRITE",
       "selectorHint": "td",
       "rect": {
-        "x": 220.5,
-        "y": 1045.02,
+        "x": 118.5,
+        "y": 463.02,
         "width": 124.39,
         "height": 73
       },
@@ -796,8 +796,8 @@
       "text": "Transfer Ownership",
       "selectorHint": "td",
       "rect": {
-        "x": 344.89,
-        "y": 1045.02,
+        "x": 242.89,
+        "y": 463.02,
         "width": 114.88,
         "height": 73
       },
@@ -823,8 +823,8 @@
       "text": "Transfer Ownership",
       "selectorHint": "button",
       "rect": {
-        "x": 360.89,
-        "y": 1051.52,
+        "x": 258.89,
+        "y": 469.52,
         "width": 82.88,
         "height": 24
       },
@@ -850,8 +850,8 @@
       "text": "Revoke access",
       "selectorHint": "button",
       "rect": {
-        "x": 407.77,
-        "y": 1075.52,
+        "x": 305.77,
+        "y": 493.52,
         "width": 36,
         "height": 36
       },
@@ -878,7 +878,7 @@
       "selectorHint": "h6",
       "rect": {
         "x": 32,
-        "y": 1198.52,
+        "y": 616.52,
         "width": 326,
         "height": 21.59
       },
@@ -905,7 +905,7 @@
       "selectorHint": "button",
       "rect": {
         "x": 32,
-        "y": 1282.55,
+        "y": 700.55,
         "width": 102.77,
         "height": 32
       },
@@ -924,15 +924,15 @@
         "backgroundColor": "rgb(220, 0, 78)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,
-        "y": 1370.55,
+        "y": 788.55,
         "width": 390,
         "height": 55.13
       },
@@ -951,17 +951,17 @@
         "backgroundColor": "rgba(0, 0, 0, 0.7)"
       }
     },
-    "dialog|div|Delete Invite Code?Are you sure you want to delete invite code S#0": {
+    "dialog|div|Transfer Ownership?Are you sure you want to transfer ownership t#0": {
       "tag": "div",
       "role": "dialog",
       "testId": null,
-      "text": "Delete Invite Code?Are you sure you want to delete invite code S",
+      "text": "Transfer Ownership?Are you sure you want to transfer ownership t",
       "selectorHint": "div",
       "rect": {
         "x": 32,
-        "y": 325.86,
+        "y": 302.3,
         "width": 326,
-        "height": 192.28
+        "height": 239.41
       },
       "styles": {
         "fontSize": "15px",
@@ -978,15 +978,15 @@
         "backgroundColor": "rgb(255, 255, 255)"
       }
     },
-    "heading|h2|Delete Invite Code?#0": {
+    "heading|h2|Transfer Ownership?#0": {
       "tag": "h2",
       "role": "heading",
       "testId": null,
-      "text": "Delete Invite Code?",
-      "selectorHint": "h2#_r_c_",
+      "text": "Transfer Ownership?",
+      "selectorHint": "h2",
       "rect": {
         "x": 32,
-        "y": 325.86,
+        "y": 302.3,
         "width": 326,
         "height": 53.59
       },
@@ -1012,8 +1012,8 @@
       "text": "Cancel",
       "selectorHint": "button",
       "rect": {
-        "x": 212.5,
-        "y": 478.14,
+        "x": 202.3,
+        "y": 501.7,
         "width": 65.48,
         "height": 32
       },
@@ -1032,16 +1032,16 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "button|button|Delete#0": {
+    "button|button|Transfer#0": {
       "tag": "button",
       "role": "button",
       "testId": null,
-      "text": "Delete",
+      "text": "Transfer",
       "selectorHint": "button",
       "rect": {
-        "x": 285.98,
-        "y": 478.14,
-        "width": 64.02,
+        "x": 275.78,
+        "y": 501.7,
+        "width": 74.22,
         "height": 32
       },
       "styles": {

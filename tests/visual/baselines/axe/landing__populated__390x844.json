@@ -3,5 +3,29 @@
   "route": "/",
   "state": "populated",
   "viewport": "390x844",
-  "violations": []
+  "violations": [
+    {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 12,
+      "targets": [
+        [
+          ".css-sb8y3j"
+        ],
+        [
+          ".css-1hnudaq"
+        ],
+        [
+          ".css-1trpfon"
+        ],
+        [
+          ".css-13qkl9l.MuiBox-root:nth-child(3) > .css-9wvnva.MuiContainer-maxWidthLg.MuiContainer-root > .css-4gzqva.MuiBox-root > .MuiTypography-overline.css-jtazjv"
+        ],
+        [
+          ".css-13qkl9l.MuiBox-root:nth-child(3) > .css-9wvnva.MuiContainer-maxWidthLg.MuiContainer-root > .css-4gzqva.MuiBox-root > .css-10dylf4.MuiTypography-body1"
+        ]
+      ]
+    }
+  ]
 }

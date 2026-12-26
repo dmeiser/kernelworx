@@ -23,14 +23,26 @@ const contentTypes = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
   ".ico": "image/x-icon",
   ".woff": "font/woff",
   ".woff2": "font/woff2",
+  ".map": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
 };
 
 function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, { "Content-Type": "application/json" });
   res.end(JSON.stringify(payload));
+}
+
+function isFile(filePath) {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
 }
 
 function serveStatic(req, res, pathname) {
@@ -48,16 +60,37 @@ function serveStatic(req, res, pathname) {
   }
   const indexFile = path.join(staticDir, "index.html");
   let filePath = candidate;
-  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-    if (!fs.existsSync(indexFile)) {
+  if (!isFile(filePath)) {
+    const requestedExt = path.extname(decoded).toLowerCase();
+    // Returning index.html for missing hashed assets breaks module scripts silently.
+    if (requestedExt && requestedExt !== ".html") {
+      sendJson(res, 404, { ok: false, error: "NOT_FOUND" });
+      return;
+    }
+    if (!isFile(indexFile)) {
       sendJson(res, 404, { ok: false, error: "NOT_FOUND" });
       return;
     }
     filePath = indexFile;
   }
   const ext = path.extname(filePath).toLowerCase();
-  res.writeHead(200, { "Content-Type": contentTypes[ext] || "application/octet-stream" });
-  fs.createReadStream(filePath).pipe(res);
+  const stream = fs.createReadStream(filePath);
+  stream.on("open", () => {
+    if (!res.headersSent) {
+      res.writeHead(200, { "Content-Type": contentTypes[ext] || "application/octet-stream" });
+    }
+    stream.pipe(res);
+  });
+  stream.on("error", () => {
+    if (!res.headersSent) {
+      sendJson(res, 404, { ok: false, error: "NOT_FOUND" });
+    } else {
+      res.destroy();
+    }
+  });
+  res.on("close", () => {
+    stream.destroy();
+  });
 }
 
 function proxyApi(req, res, reqUrl) {
@@ -77,6 +110,9 @@ function proxyApi(req, res, reqUrl) {
       const responseHeaders = { ...proxyRes.headers };
       delete responseHeaders.connection;
       res.writeHead(proxyRes.statusCode || 502, responseHeaders);
+      proxyRes.on("error", () => {
+        res.destroy();
+      });
       proxyRes.pipe(res);
     },
   );
@@ -89,6 +125,9 @@ function proxyApi(req, res, reqUrl) {
     } else {
       res.destroy();
     }
+  });
+  req.on("error", () => {
+    proxyReq.destroy();
   });
   req.pipe(proxyReq);
 }

@@ -8,10 +8,12 @@ const testIdOutputPath = join(repoRoot, 'tests', 'visual', 'testid_manifest.json
 const e2eOutputPath = join(repoRoot, 'tests', 'visual', 'e2e_migration_manifest.json');
 
 const STATIC_TESTID_RE =
-  /\bdata-testid\s*=\s*(?:"([^"]+)"|'([^']+)'|\{\s*"([^"]+)"\s*\}|\{\s*'([^']+)'\s*\})/g;
-const DYNAMIC_TESTID_RE = /\bdata-testid\s*=\s*\{\s*`([^`]+)`\s*\}/g;
-const MUI_SELECTOR_RE = /\.Mui[A-Za-z0-9_-]*/g;
+  /(?:\bdata-testid\s*=\s*(?:"([^"]+)"|'([^']+)'|`([^`$]+)`|\{\s*"([^"]+)"\s*\}|\{\s*'([^']+)'\s*\}|\{\s*`([^`$]+)`\s*\})|['"]data-testid['"]\s*:\s*(?:"([^"]+)"|'([^']+)'|`([^`$]+)`))/g;
+const DYNAMIC_TESTID_RE =
+  /(?:\bdata-testid\s*=\s*\{\s*`([^`]*\$\{[^`]+)`\s*\}|['"]data-testid['"]\s*:\s*`([^`]*\$\{[^`]+)`)/g;
+const MUI_SELECTOR_RE = /(?:\.Mui[A-Za-z0-9_-]*|Mui[A-Z][A-Za-z0-9_-]*)/g;
 const GRAPHQL_REF_RE = /\/graphql\b/;
+const ACCESSIBLE_LOCATOR_RE = /\b(get_by_role|get_by_label|get_by_text)\s*\(/g;
 
 function sortStrings(values) {
   return [...values].sort((a, b) => a.localeCompare(b, 'en'));
@@ -19,6 +21,61 @@ function sortStrings(values) {
 
 function toPosixRelative(filePath) {
   return relative(repoRoot, filePath).split('\\').join('/');
+}
+
+function stripJsComments(source) {
+  return source
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/(^|[^:\\])\/\/[^\n]*/gm, '$1');
+}
+
+function stripPythonCommentsAndDocstrings(lines) {
+  const result = [];
+  let inTriple = null;
+  for (const raw of lines) {
+    let out = '';
+    let i = 0;
+    let inQuote = null;
+    while (i < raw.length) {
+      if (inTriple) {
+        const end = raw.indexOf(inTriple, i);
+        if (end === -1) break;
+        inTriple = null;
+        i = end + 3;
+        continue;
+      }
+      if (inQuote) {
+        out += raw[i];
+        if (raw[i] === '\\' && i + 1 < raw.length) {
+          out += raw[i + 1];
+          i += 2;
+          continue;
+        }
+        if (raw[i] === inQuote) inQuote = null;
+        i += 1;
+        continue;
+      }
+      const ch = raw[i];
+      if (ch === '#') break;
+      const tri = raw.slice(i, i + 3);
+      if (tri === '"""' || tri === "'''") {
+        // Skip docstrings only when starting a statement/block; inline triple-quoted values stay visible.
+        if (out.trim() === '') {
+          inTriple = tri;
+          i += 3;
+          continue;
+        }
+      }
+      if (ch === '"' || ch === "'") {
+        inQuote = ch;
+      }
+      out += ch;
+      i += 1;
+    }
+    result.push(out);
+  }
+  return result;
 }
 
 async function collectFiles(dir, predicate) {
@@ -36,19 +93,24 @@ async function collectFiles(dir, predicate) {
 }
 
 function addOccurrence(map, id, relFile) {
-  let files = map.get(id);
-  if (!files) {
-    files = new Set();
-    map.set(id, files);
+  let entry = map.get(id);
+  if (!entry) {
+    entry = { occurrenceCount: 0, files: new Set() };
+    map.set(id, entry);
   }
-  files.add(relFile);
+  entry.occurrenceCount += 1;
+  entry.files.add(relFile);
 }
 
 function toManifestEntries(map) {
-  return sortStrings(map.keys()).map((id) => ({
-    id,
-    files: sortStrings(map.get(id)),
-  }));
+  return sortStrings(map.keys()).map((id) => {
+    const entry = map.get(id);
+    return {
+      id,
+      occurrenceCount: entry.occurrenceCount,
+      files: sortStrings(entry.files),
+    };
+  });
 }
 
 async function buildTestIdManifest() {
@@ -61,15 +123,25 @@ async function buildTestIdManifest() {
 
   const staticIds = new Map();
   const dynamicIds = new Map();
+  let totalOccurrences = 0;
+  let totalDynamicOccurrences = 0;
+
   for (const file of files) {
     const relFile = toPosixRelative(file);
-    const content = await readFile(file, 'utf8');
-    for (const match of content.matchAll(STATIC_TESTID_RE)) {
-      const id = match[1] ?? match[2] ?? match[3] ?? match[4];
-      addOccurrence(staticIds, id, relFile);
+    const cleaned = stripJsComments(await readFile(file, 'utf8'));
+    for (const match of cleaned.matchAll(STATIC_TESTID_RE)) {
+      const id = match.slice(1).find((value) => value !== undefined);
+      if (id !== undefined) {
+        addOccurrence(staticIds, id, relFile);
+        totalOccurrences += 1;
+      }
     }
-    for (const match of content.matchAll(DYNAMIC_TESTID_RE)) {
-      addOccurrence(dynamicIds, match[1], relFile);
+    for (const match of cleaned.matchAll(DYNAMIC_TESTID_RE)) {
+      const id = match[1] ?? match[2];
+      if (id !== undefined) {
+        addOccurrence(dynamicIds, id, relFile);
+        totalDynamicOccurrences += 1;
+      }
     }
   }
 
@@ -77,7 +149,9 @@ async function buildTestIdManifest() {
   const dynamicTestIds = toManifestEntries(dynamicIds);
   return {
     count: testIds.length,
+    totalOccurrences,
     dynamicCount: dynamicTestIds.length,
+    totalDynamicOccurrences,
     testIds,
     dynamicTestIds,
   };
@@ -92,16 +166,22 @@ async function buildE2eMigrationManifest() {
   const graphqlFiles = [];
   let graphqlTotalCount = 0;
 
+  const accessibleCounts = { get_by_role: 0, get_by_label: 0, get_by_text: 0 };
+  const accessibleFiles = [];
+  let accessibleTotalCount = 0;
+
   for (const file of files) {
     const relFile = toPosixRelative(file);
-    const lines = (await readFile(file, 'utf8')).split(/\r?\n/);
+    const rawLines = (await readFile(file, 'utf8')).split(/\r?\n/);
+    const codeLines = stripPythonCommentsAndDocstrings(rawLines);
     const muiEntries = [];
     const graphqlEntries = [];
+    let fileAccessibleCount = 0;
 
-    for (let index = 0; index < lines.length; index += 1) {
+    for (let index = 0; index < codeLines.length; index += 1) {
       const lineNumber = index + 1;
-      const line = lines[index];
-      const text = line.trim();
+      const line = codeLines[index];
+      const text = rawLines[index].trim();
 
       for (const match of line.matchAll(MUI_SELECTOR_RE)) {
         const selector = match[0];
@@ -110,6 +190,10 @@ async function buildE2eMigrationManifest() {
       }
       if (GRAPHQL_REF_RE.test(line)) {
         graphqlEntries.push({ line: lineNumber, text });
+      }
+      for (const match of line.matchAll(ACCESSIBLE_LOCATOR_RE)) {
+        accessibleCounts[match[1]] += 1;
+        fileAccessibleCount += 1;
       }
     }
 
@@ -120,6 +204,10 @@ async function buildE2eMigrationManifest() {
     if (graphqlEntries.length > 0) {
       graphqlTotalCount += graphqlEntries.length;
       graphqlFiles.push({ file: relFile, count: graphqlEntries.length, entries: graphqlEntries });
+    }
+    if (fileAccessibleCount > 0) {
+      accessibleTotalCount += fileAccessibleCount;
+      accessibleFiles.push({ file: relFile, count: fileAccessibleCount });
     }
   }
 
@@ -133,6 +221,11 @@ async function buildE2eMigrationManifest() {
     graphqlCalls: {
       count: graphqlTotalCount,
       files: graphqlFiles,
+    },
+    accessibleLocators: {
+      count: accessibleTotalCount,
+      byMethod: accessibleCounts,
+      files: accessibleFiles,
     },
   };
 }
@@ -150,10 +243,10 @@ async function main() {
   await writeJson(e2eOutputPath, e2eManifest);
 
   console.log(
-    `Wrote ${testIdManifest.count} static (+${testIdManifest.dynamicCount} dynamic) data-testid entries to ${toPosixRelative(testIdOutputPath)}`,
+    `Wrote ${testIdManifest.count} static (${testIdManifest.totalOccurrences} occurrences, +${testIdManifest.dynamicCount} dynamic) data-testid entries to ${toPosixRelative(testIdOutputPath)}`,
   );
   console.log(
-    `Wrote ${e2eManifest.muiSelectors.count} .Mui* selector matches and ${e2eManifest.graphqlCalls.count} /graphql matches to ${toPosixRelative(e2eOutputPath)}`,
+    `Wrote ${e2eManifest.muiSelectors.count} .Mui*/Mui* selector matches, ${e2eManifest.graphqlCalls.count} /graphql code matches, and ${e2eManifest.accessibleLocators.count} accessible locators to ${toPosixRelative(e2eOutputPath)}`,
   );
 }
 

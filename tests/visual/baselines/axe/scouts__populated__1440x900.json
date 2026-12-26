@@ -5,6 +5,17 @@
   "viewport": "1440x900",
   "violations": [
     {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 1,
+      "targets": [
+        [
+          ".MuiChip-colorInfo > .MuiChip-label.MuiChip-labelSmall.css-4y436t"
+        ]
+      ]
+    },
+    {
       "id": "list",
       "impact": "serious",
       "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",

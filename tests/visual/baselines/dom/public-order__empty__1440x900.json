@@ -65,7 +65,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_1_",
+      "selectorHint": "input",
       "rect": {
         "x": 400,
         "y": 225.86,
@@ -92,7 +92,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_2_",
+      "selectorHint": "input",
       "rect": {
         "x": 728,
         "y": 225.86,
@@ -119,7 +119,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_3_",
+      "selectorHint": "input",
       "rect": {
         "x": 400,
         "y": 295.86,
@@ -146,7 +146,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_4_",
+      "selectorHint": "input",
       "rect": {
         "x": 728,
         "y": 295.86,
@@ -173,7 +173,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_5_",
+      "selectorHint": "input",
       "rect": {
         "x": 400,
         "y": 383.86,
@@ -200,7 +200,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_6_",
+      "selectorHint": "input",
       "rect": {
         "x": 400,
         "y": 453.86,
@@ -227,7 +227,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_7_",
+      "selectorHint": "input",
       "rect": {
         "x": 673.33,
         "y": 453.86,
@@ -254,7 +254,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_8_",
+      "selectorHint": "input",
       "rect": {
         "x": 837.33,
         "y": 453.86,
@@ -362,7 +362,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "textarea#_r_9_",
+      "selectorHint": "textarea",
       "rect": {
         "x": 414,
         "y": 781.02,

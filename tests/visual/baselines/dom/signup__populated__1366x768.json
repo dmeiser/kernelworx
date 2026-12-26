@@ -92,7 +92,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_2_",
+      "selectorHint": "input",
       "rect": {
         "x": 466,
         "y": 200.13,
@@ -119,7 +119,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_3_",
+      "selectorHint": "input",
       "rect": {
         "x": 466,
         "y": 240.13,
@@ -146,7 +146,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_4_",
+      "selectorHint": "input",
       "rect": {
         "x": 691,
         "y": 240.13,
@@ -173,7 +173,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_5_",
+      "selectorHint": "input",
       "rect": {
         "x": 466,
         "y": 310.13,
@@ -200,7 +200,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_6_",
+      "selectorHint": "input",
       "rect": {
         "x": 466,
         "y": 388.13,
@@ -227,7 +227,7 @@
       "role": "combobox",
       "testId": null,
       "text": "​",
-      "selectorHint": "div#_r_7_",
+      "selectorHint": "div",
       "rect": {
         "x": 466,
         "y": 464.69,
@@ -254,7 +254,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_9_",
+      "selectorHint": "input",
       "rect": {
         "x": 466,
         "y": 544.13,
@@ -281,7 +281,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_a_",
+      "selectorHint": "input",
       "rect": {
         "x": 466,
         "y": 622.13,
@@ -308,7 +308,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_b_",
+      "selectorHint": "input",
       "rect": {
         "x": 466,
         "y": 700.13,
@@ -384,11 +384,11 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,

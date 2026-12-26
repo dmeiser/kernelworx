@@ -5,6 +5,26 @@
   "viewport": "390x844",
   "violations": [
     {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 4,
+      "targets": [
+        [
+          ".css-1kglodh"
+        ],
+        [
+          ".css-18cgkbv > .css-1ckgh45.MuiTypography-body2"
+        ],
+        [
+          ".css-18cgkbv > .MuiButton-containedError.MuiButton-colorError.css-15qal0q"
+        ],
+        [
+          ".MuiDialogActions-root > .MuiButton-containedError.MuiButton-colorError.css-15qal0q"
+        ]
+      ]
+    },
+    {
       "id": "color-contrast",
       "impact": "serious",
       "help": "Elements must meet minimum color contrast ratio thresholds",

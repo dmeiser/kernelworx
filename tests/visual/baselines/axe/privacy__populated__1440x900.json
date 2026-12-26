@@ -3,5 +3,29 @@
   "route": "/privacy",
   "state": "populated",
   "viewport": "1440x900",
-  "violations": []
+  "violations": [
+    {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 6,
+      "targets": [
+        [
+          ".css-1u7981i[href$=\"/#how-it-works\"][data-discover=\"true\"]"
+        ],
+        [
+          ".css-1u7981i[href$=\"/#features\"][data-discover=\"true\"]"
+        ],
+        [
+          ".css-1u7981i[href$=\"story\"][data-discover=\"true\"]"
+        ],
+        [
+          ".css-1u7981i[href$=\"/#faq\"][data-discover=\"true\"]"
+        ],
+        [
+          "h2"
+        ]
+      ]
+    }
+  ]
 }

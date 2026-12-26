@@ -19,6 +19,29 @@
       ]
     },
     {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 8,
+      "targets": [
+        [
+          ".MuiBreadcrumbs-li:nth-child(1) > .css-1nu7ci0.MuiLink-root.MuiLink-underlineAlways"
+        ],
+        [
+          ".MuiBreadcrumbs-li:nth-child(3) > .css-1nu7ci0.MuiLink-root.MuiLink-underlineAlways"
+        ],
+        [
+          ".MuiTab-root.MuiTab-labelIcon.MuiTab-textColorPrimary:nth-child(2)"
+        ],
+        [
+          ".MuiTab-root.MuiTab-labelIcon.MuiTab-textColorPrimary:nth-child(3)"
+        ],
+        [
+          ".MuiBreadcrumbs-li:nth-child(1) > .css-blw284.MuiTypography-body2.MuiLink-root"
+        ]
+      ]
+    },
+    {
       "id": "color-contrast",
       "impact": "serious",
       "help": "Elements must meet minimum color contrast ratio thresholds",

@@ -5,6 +5,23 @@
   "viewport": "1440x900",
   "violations": [
     {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 3,
+      "targets": [
+        [
+          ".MuiAlert-colorWarning > .MuiAlert-message.css-127h8j3"
+        ],
+        [
+          "strong"
+        ],
+        [
+          "#admin-tab-0"
+        ]
+      ]
+    },
+    {
       "id": "list",
       "impact": "serious",
       "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",

@@ -578,7 +578,7 @@
       "role": "textbox",
       "testId": null,
       "text": "e.g., Fall 2026, Spring Fundraiser",
-      "selectorHint": "input#_r_8_",
+      "selectorHint": "input",
       "rect": {
         "x": 401,
         "y": 503,
@@ -605,7 +605,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_9_",
+      "selectorHint": "input",
       "rect": {
         "x": 1085,
         "y": 503,
@@ -713,7 +713,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_f_",
+      "selectorHint": "input",
       "rect": {
         "x": 401,
         "y": 718.33,
@@ -740,7 +740,7 @@
       "role": "textbox",
       "testId": null,
       "text": "",
-      "selectorHint": "input#_r_g_",
+      "selectorHint": "input",
       "rect": {
         "x": 811,
         "y": 718.33,
@@ -816,11 +816,11 @@
         "backgroundColor": "rgb(224, 224, 224)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,

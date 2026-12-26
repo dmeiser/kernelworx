@@ -4,7 +4,7 @@
     "width": 1440,
     "height": 900
   },
-  "elementCount": 24,
+  "elementCount": 23,
   "elements": {
     "banner|header|KernelWorxSign out#0": {
       "tag": "header",
@@ -42,7 +42,7 @@
       "rect": {
         "x": 24,
         "y": 14,
-        "width": 1280,
+        "width": 1280.34,
         "height": 36
       },
       "styles": {
@@ -67,9 +67,9 @@
       "text": "Sign out",
       "selectorHint": "button",
       "rect": {
-        "x": 1312,
+        "x": 1312.34,
         "y": 16,
-        "width": 104,
+        "width": 103.66,
         "height": 32
       },
       "styles": {
@@ -222,6 +222,33 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
+    "button|div|Campaign Reports#0": {
+      "tag": "div",
+      "role": "button",
+      "testId": null,
+      "text": "Campaign Reports",
+      "selectorHint": "div",
+      "rect": {
+        "x": 8,
+        "y": 343.7,
+        "width": 223,
+        "height": 49.14
+      },
+      "styles": {
+        "fontSize": "16px",
+        "fontWeight": "400",
+        "lineHeight": "25.1429px",
+        "paddingTop": "8px",
+        "paddingRight": "12px",
+        "paddingBottom": "8px",
+        "paddingLeft": "12px",
+        "gap": "normal",
+        "borderRadius": "4px",
+        "boxShadow": "none",
+        "color": "rgb(75, 75, 75)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
     "button|div|Accept Invite#0": {
       "tag": "div",
       "role": "button",
@@ -230,7 +257,7 @@
       "selectorHint": "div",
       "rect": {
         "x": 8,
-        "y": 343.7,
+        "y": 392.84,
         "width": 223,
         "height": 49.14
       },
@@ -257,7 +284,7 @@
       "selectorHint": "div",
       "rect": {
         "x": 8,
-        "y": 417.84,
+        "y": 466.98,
         "width": 223,
         "height": 49.14
       },
@@ -284,7 +311,7 @@
       "selectorHint": "div",
       "rect": {
         "x": 8,
-        "y": 491.98,
+        "y": 541.13,
         "width": 223,
         "height": 49.14
       },
@@ -340,7 +367,7 @@
         "x": 240,
         "y": 0,
         "width": 1200,
-        "height": 900
+        "height": 970.69
       },
       "styles": {
         "fontSize": "16px",
@@ -393,7 +420,7 @@
       "rect": {
         "x": 292,
         "y": 121,
-        "width": 161.34,
+        "width": 159.47,
         "height": 27.5
       },
       "styles": {
@@ -421,7 +448,7 @@
         "x": 264,
         "y": 205.5,
         "width": 1152,
-        "height": 53
+        "height": 52
       },
       "styles": {
         "fontSize": "14px",
@@ -446,7 +473,34 @@
       "selectorHint": "button#admin-tab-0",
       "rect": {
         "x": 264,
-        "y": 282.5,
+        "y": 281.5,
+        "width": 384,
+        "height": 72
+      },
+      "styles": {
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "17.5px",
+        "paddingTop": "9px",
+        "paddingRight": "16px",
+        "paddingBottom": "9px",
+        "paddingLeft": "16px",
+        "gap": "normal",
+        "borderRadius": "0px",
+        "boxShadow": "none",
+        "color": "rgb(89, 89, 89)",
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    },
+    "tab|button|Catalogs#0": {
+      "tag": "button",
+      "role": "tab",
+      "testId": null,
+      "text": "Catalogs",
+      "selectorHint": "button#admin-tab-1",
+      "rect": {
+        "x": 648,
+        "y": 281.5,
         "width": 384,
         "height": 72
       },
@@ -465,33 +519,6 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "tab|button|Catalogs#0": {
-      "tag": "button",
-      "role": "tab",
-      "testId": null,
-      "text": "Catalogs",
-      "selectorHint": "button#admin-tab-1",
-      "rect": {
-        "x": 648,
-        "y": 282.5,
-        "width": 384,
-        "height": 72
-      },
-      "styles": {
-        "fontSize": "14px",
-        "fontWeight": "600",
-        "lineHeight": "17.5px",
-        "paddingTop": "9px",
-        "paddingRight": "16px",
-        "paddingBottom": "9px",
-        "paddingLeft": "16px",
-        "gap": "normal",
-        "borderRadius": "0px",
-        "boxShadow": "none",
-        "color": "rgb(89, 89, 89)",
-        "backgroundColor": "rgba(0, 0, 0, 0)"
-      }
-    },
     "tab|button|System Info#0": {
       "tag": "button",
       "role": "tab",
@@ -500,7 +527,7 @@
       "selectorHint": "button#admin-tab-2",
       "rect": {
         "x": 1032,
-        "y": 282.5,
+        "y": 281.5,
         "width": 384,
         "height": 72
       },
@@ -519,15 +546,15 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "heading|h6|User Management#0": {
+    "heading|h6|Shared Product Catalogs#0": {
       "tag": "h6",
       "role": "heading",
       "testId": null,
-      "text": "User Management",
+      "text": "Shared Product Catalogs",
       "selectorHint": "h6",
       "rect": {
         "x": 288,
-        "y": 426.5,
+        "y": 425.5,
         "width": 1104,
         "height": 21.59
       },
@@ -546,92 +573,38 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "textbox|input|Search by email, name, or account ID (3+ characters)#0": {
-      "tag": "input",
-      "role": "textbox",
+    "progressbar|span|-#0": {
+      "tag": "span",
+      "role": "progressbar",
       "testId": null,
-      "text": "Search by email, name, or account ID (3+ characters)",
-      "selectorHint": "input#_r_5_",
+      "text": "",
+      "selectorHint": "span",
       "rect": {
-        "x": 334,
-        "y": 497.63,
-        "width": 942,
-        "height": 20.13
+        "x": 820,
+        "y": 670.69,
+        "width": 40,
+        "height": 40
       },
       "styles": {
-        "fontSize": "14px",
+        "fontSize": "16px",
         "fontWeight": "400",
-        "lineHeight": "23px",
+        "lineHeight": "25.1429px",
         "paddingTop": "0px",
-        "paddingRight": "12px",
+        "paddingRight": "0px",
         "paddingBottom": "0px",
-        "paddingLeft": "12px",
+        "paddingLeft": "0px",
         "gap": "normal",
         "borderRadius": "0px",
         "boxShadow": "none",
-        "color": "rgb(75, 75, 75)",
+        "color": "rgb(25, 118, 210)",
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "button|button|Search#0": {
-      "tag": "button",
-      "role": "button",
-      "testId": null,
-      "text": "Search",
-      "selectorHint": "button",
-      "rect": {
-        "x": 1292,
-        "y": 491.69,
-        "width": 100,
-        "height": 32
-      },
-      "styles": {
-        "fontSize": "14px",
-        "fontWeight": "600",
-        "lineHeight": "14px",
-        "paddingTop": "0px",
-        "paddingRight": "12px",
-        "paddingBottom": "0px",
-        "paddingLeft": "12px",
-        "gap": "normal",
-        "borderRadius": "4px",
-        "boxShadow": "none",
-        "color": "rgb(89, 89, 89)",
-        "backgroundColor": "rgb(224, 224, 224)"
-      }
-    },
-    "alert|div|Search for a user by email, name, or account ID. Queries must be#0": {
-      "tag": "div",
-      "role": "alert",
-      "testId": null,
-      "text": "Search for a user by email, name, or account ID. Queries must be",
-      "selectorHint": "div",
-      "rect": {
-        "x": 288,
-        "y": 547.69,
-        "width": 1104,
-        "height": 52
-      },
-      "styles": {
-        "fontSize": "14px",
-        "fontWeight": "400",
-        "lineHeight": "22px",
-        "paddingTop": "6px",
-        "paddingRight": "16px",
-        "paddingBottom": "6px",
-        "paddingLeft": "16px",
-        "gap": "normal",
-        "borderRadius": "4px",
-        "boxShadow": "none",
-        "color": "rgb(0, 38, 94)",
-        "backgroundColor": "rgb(235, 248, 255)"
-      }
-    },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,

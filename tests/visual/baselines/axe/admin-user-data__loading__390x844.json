@@ -14,6 +14,20 @@
           ".MuiCircularProgress-root"
         ]
       ]
+    },
+    {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 2,
+      "targets": [
+        [
+          ".MuiStack-root"
+        ],
+        [
+          "#user-data-tab-0"
+        ]
+      ]
     }
   ]
 }

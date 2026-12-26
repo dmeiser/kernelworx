@@ -303,17 +303,17 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "button|div|Sign out#0": {
+    "button|div|Sign outAlex Rivera#0": {
       "tag": "div",
       "role": "button",
       "testId": null,
-      "text": "Sign out",
+      "text": "Sign outAlex Rivera",
       "selectorHint": "div",
       "rect": {
         "x": 16,
-        "y": 702.86,
+        "y": 676.86,
         "width": 207,
-        "height": 49.14
+        "height": 75.14
       },
       "styles": {
         "fontSize": "16px",
@@ -438,11 +438,11 @@
         "backgroundColor": "rgba(0, 0, 0, 0)"
       }
     },
-    "contentinfo|footer|🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC#0": {
+    "contentinfo|footer|🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC#0": {
       "tag": "footer",
       "role": "contentinfo",
       "testId": null,
-      "text": "🔧 DEV | v0.0.0 (5b01df0a) | Built: 2026-12-26 16:23 UTC",
+      "text": "🔧 DEV | v0.0.0 (5bb453c3) | Built: 2026-12-26 16:41 UTC",
       "selectorHint": "footer",
       "rect": {
         "x": 0,

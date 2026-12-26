@@ -14,6 +14,17 @@
           ".MuiCircularProgress-root"
         ]
       ]
+    },
+    {
+      "id": "list",
+      "impact": "serious",
+      "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",
+      "nodeCount": 1,
+      "targets": [
+        [
+          "ul"
+        ]
+      ]
     }
   ]
 }

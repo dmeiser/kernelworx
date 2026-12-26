@@ -3,5 +3,20 @@
   "route": "/privacy",
   "state": "populated",
   "viewport": "390x844",
-  "violations": []
+  "violations": [
+    {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 2,
+      "targets": [
+        [
+          "h2"
+        ],
+        [
+          ".css-1ab8gx4"
+        ]
+      ]
+    }
+  ]
 }

@@ -16,6 +16,20 @@
       ]
     },
     {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 2,
+      "targets": [
+        [
+          ".MuiStack-root"
+        ],
+        [
+          "#user-data-tab-0"
+        ]
+      ]
+    },
+    {
       "id": "list",
       "impact": "serious",
       "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",

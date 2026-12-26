@@ -16,17 +16,6 @@
       ]
     },
     {
-      "id": "color-contrast",
-      "impact": "serious",
-      "help": "Elements must meet minimum color contrast ratio thresholds",
-      "nodeCount": 1,
-      "targets": [
-        [
-          ".Mui-selected.MuiTab-root.MuiTab-labelIcon"
-        ]
-      ]
-    },
-    {
       "id": "list",
       "impact": "serious",
       "help": "<ul> and <ol> must only directly contain <li>, <script> or <template> elements",

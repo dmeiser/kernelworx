@@ -3,5 +3,26 @@
   "route": "/catalogs",
   "state": "empty",
   "viewport": "390x844",
-  "violations": []
+  "violations": [
+    {
+      "id": "color-contrast-enhanced",
+      "impact": "serious",
+      "help": "Elements must meet enhanced color contrast ratio thresholds",
+      "nodeCount": 4,
+      "targets": [
+        [
+          ".css-ajk3d2"
+        ],
+        [
+          "strong:nth-child(1)"
+        ],
+        [
+          "strong:nth-child(2)"
+        ],
+        [
+          ".MuiTab-root.MuiTab-textColorPrimary.MuiTab-fullWidth:nth-child(1)"
+        ]
+      ]
+    }
+  ]
 }

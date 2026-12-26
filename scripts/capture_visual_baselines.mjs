@@ -3,9 +3,11 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { extractDomOracle } from './extract_dom_oracle.mjs';
 import {
   AXE_VIEWPORTS,
+  BUILD_CONFIG,
   FROZEN_TIME,
   ROUTE_CATALOG,
   VIEWPORTS,
@@ -17,12 +19,9 @@ const require = createRequire(new URL('../frontend/package.json', import.meta.ur
 const { chromium } = require('playwright');
 const { AxeBuilder } = require('@axe-core/playwright');
 
-const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname);
+const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DIST_DIR = path.join(REPO_ROOT, 'frontend', 'dist');
 const BASELINES_DIR = path.join(REPO_ROOT, 'tests', 'visual', 'baselines');
-const PNG_DIR = path.join(BASELINES_DIR, 'png');
-const DOM_DIR = path.join(BASELINES_DIR, 'dom');
-const AXE_DIR = path.join(BASELINES_DIR, 'axe');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -54,20 +53,53 @@ const DISABLE_ANIMATIONS_CSS = `
 `;
 
 export async function resolveChromiumExecutable() {
-  const cacheRoot = path.join(os.homedir(), '.cache', 'ms-playwright');
+  const browsersRoot = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), '.cache', 'ms-playwright');
   const candidates = [
-    path.join(cacheRoot, 'chromium-1260', 'chrome-linux64', 'chrome'),
-    path.join(cacheRoot, 'chromium_headless_shell-1260', 'chrome-headless-shell-linux64', 'chrome-headless-shell'),
+    path.join(browsersRoot, 'chromium-1260', 'chrome-linux64', 'chrome'),
+    path.join(browsersRoot, 'chromium_headless_shell-1260', 'chrome-headless-shell-linux64', 'chrome-headless-shell'),
   ];
   for (const candidate of candidates) {
     try {
       await fs.access(candidate);
       return candidate;
     } catch {
-      // Try next pinned binary.
+      // Fall through to next candidate or Playwright's configured binary.
     }
   }
-  throw new Error(`Pinned chromium-1260 binary not found under ${cacheRoot}`);
+  const fallback = chromium.executablePath();
+  await fs.access(fallback);
+  return fallback;
+}
+
+export function portableBrowserLabel(executablePath) {
+  const marker = 'ms-playwright';
+  const idx = executablePath.indexOf(marker);
+  if (idx !== -1) {
+    return executablePath.slice(idx + marker.length + 1).split(path.sep).join('/');
+  }
+  return path.basename(executablePath);
+}
+
+export async function verifyDistBuildConfig(distDir) {
+  const assetsDir = path.join(distDir, 'assets');
+  let entries;
+  try {
+    entries = await fs.readdir(assetsDir);
+  } catch {
+    return;
+  }
+  const jsFiles = entries.filter((name) => name.endsWith('.js'));
+  if (jsFiles.length === 0) return;
+  for (const name of jsFiles) {
+    const content = await fs.readFile(path.join(assetsDir, name), 'utf8');
+    if (content.includes(BUILD_CONFIG.clientId)) {
+      return;
+    }
+  }
+  throw new Error(
+    `Dist bundle under ${distDir} does not contain expected VITE_COGNITO_USER_POOL_CLIENT_ID=${BUILD_CONFIG.clientId}. ` +
+      'Rebuild with matching VITE_COGNITO_USER_POOL_ID and VITE_COGNITO_USER_POOL_CLIENT_ID env vars.',
+  );
 }
 
 export async function startStaticServer(distDir) {
@@ -116,7 +148,14 @@ export async function startStaticServer(distDir) {
         return;
       }
     } catch {
-      // Fall back to SPA index.html.
+      // Fall back to SPA index.html for extension-less client routes.
+    }
+
+    const ext = path.extname(decodedPath).toLowerCase();
+    if (ext && ext !== '.html') {
+      res.writeHead(404);
+      res.end('Not Found');
+      return;
     }
 
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -135,7 +174,7 @@ export async function startStaticServer(distDir) {
 export async function waitForSettled(page, state, hasDialog) {
   await page.evaluate(() => document.fonts.ready);
   if (state === 'loading') {
-    await page.locator('[role="progressbar"]').first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+    await page.locator('[role="progressbar"]').first().waitFor({ state: 'visible', timeout: 10000 });
   } else {
     const start = Date.now();
     while (Date.now() - start < 10000) {
@@ -177,10 +216,15 @@ export async function preparePage(context, { baseUrl, route, state, viewport }) 
     state,
     role: route.auth,
     routeSlug: route.slug,
+    candidateOrigin: new URL(baseUrl).origin,
   });
 
   await page.goto(`${baseUrl}${route.path}`, { waitUntil: 'domcontentloaded' });
   await page.addStyleTag({ content: DISABLE_ANIMATIONS_CSS });
+
+  if (route.setup) {
+    await route.setup(page, state);
+  }
 
   if (route.dialog) {
     await waitForSettled(page, 'populated', false);
@@ -188,6 +232,11 @@ export async function preparePage(context, { baseUrl, route, state, viewport }) 
   }
 
   await waitForSettled(page, state, Boolean(route.dialog));
+
+  const actualPath = new URL(page.url()).pathname;
+  if (actualPath !== route.path) {
+    throw new Error(`Route ${route.slug} (${state}) redirected to ${actualPath} instead of ${route.path}`);
+  }
 
   return { page, consoleErrors, pageErrors, cleanupMocks };
 }
@@ -237,13 +286,19 @@ async function runPool(items, concurrency, worker) {
 }
 
 async function main() {
+  await verifyDistBuildConfig(DIST_DIR);
   const executablePath = await resolveChromiumExecutable();
   const staticServer = await startStaticServer(DIST_DIR);
 
-  await fs.rm(BASELINES_DIR, { recursive: true, force: true });
-  await fs.mkdir(PNG_DIR, { recursive: true });
-  await fs.mkdir(DOM_DIR, { recursive: true });
-  await fs.mkdir(AXE_DIR, { recursive: true });
+  // Stage into a sibling directory so an interrupted or failing capture never destroys committed baselines.
+  const stagingDir = `${BASELINES_DIR}.tmp-${process.pid}`;
+  const pngDir = path.join(stagingDir, 'png');
+  const domDir = path.join(stagingDir, 'dom');
+  const axeDir = path.join(stagingDir, 'axe');
+  await fs.rm(stagingDir, { recursive: true, force: true });
+  await fs.mkdir(pngDir, { recursive: true });
+  await fs.mkdir(domDir, { recursive: true });
+  await fs.mkdir(axeDir, { recursive: true });
 
   const browser = await chromium.launch({
     executablePath,
@@ -292,7 +347,7 @@ async function main() {
           errors.push({ key, consoleErrors, pageErrors });
         }
 
-        const pngPath = path.join(PNG_DIR, `${key}.png`);
+        const pngPath = path.join(pngDir, `${key}.png`);
         await page.screenshot({
           path: pngPath,
           fullPage: false,
@@ -301,12 +356,12 @@ async function main() {
         pngCount += 1;
 
         const oracle = await extractDomOracle(page);
-        await fs.writeFile(path.join(DOM_DIR, `${key}.json`), JSON.stringify(oracle, null, 2));
+        await fs.writeFile(path.join(domDir, `${key}.json`), JSON.stringify(oracle, null, 2));
         domCount += 1;
 
         if (AXE_VIEWPORTS.has(viewport.label)) {
           const axeResults = await new AxeBuilder({ page })
-            .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+            .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag2aaa'])
             .analyze();
           const slimReport = {
             key,
@@ -321,7 +376,7 @@ async function main() {
               targets: v.nodes.slice(0, 5).map((n) => n.target),
             })),
           };
-          await fs.writeFile(path.join(AXE_DIR, `${key}.json`), JSON.stringify(slimReport, null, 2));
+          await fs.writeFile(path.join(axeDir, `${key}.json`), JSON.stringify(slimReport, null, 2));
           axeCount += 1;
           axeSummary.reports += 1;
           for (const v of slimReport.violations) {
@@ -347,10 +402,10 @@ async function main() {
     await staticServer.close();
   }
 
-  const totalBytes = await dirSizeBytes(BASELINES_DIR);
+  const totalBytes = await dirSizeBytes(stagingDir);
   const manifest = {
     generatedAt: FROZEN_TIME,
-    browserExecutable: executablePath,
+    browserExecutable: portableBrowserLabel(executablePath),
     browserVersion,
     captureMode: 'viewport',
     viewports: VIEWPORTS.map((v) => v.label),
@@ -367,15 +422,20 @@ async function main() {
     errorCount: errors.length,
     errors,
   };
-  await fs.writeFile(path.join(BASELINES_DIR, 'manifest.json'), JSON.stringify(manifest, null, 2));
+  await fs.writeFile(path.join(stagingDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
-  console.log(JSON.stringify({ counts: manifest.counts, totalMB: manifest.totalMB, errorCount: errors.length, axeSummary }, null, 2));
-  if (errors.length > 0) {
+  if (errors.length === 0) {
+    await fs.rm(BASELINES_DIR, { recursive: true, force: true });
+    await fs.rename(stagingDir, BASELINES_DIR);
+  } else {
+    console.error(`Capture failed with ${errors.length} error(s); staging dir kept at ${stagingDir}`);
     process.exitCode = 1;
   }
+
+  console.log(JSON.stringify({ counts: manifest.counts, totalMB: manifest.totalMB, errorCount: errors.length, axeSummary }, null, 2));
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   await main();
 }
