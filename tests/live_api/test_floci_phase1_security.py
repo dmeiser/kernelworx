@@ -1,3 +1,4 @@
+# cspell:ignore collab creds gmtime hdrs newurl vcid
 from __future__ import annotations
 
 import base64
@@ -1121,7 +1122,7 @@ def test_catalogs_cents_product_ids_and_in_use_soft_delete_guard(ctx: LiveContex
     catalog = ctx.create_catalog(
         owner,
         name="Scout Catalog",
-        products=[{"productName": "Thin Mints", "priceCents": 500}, {"productName": "Samoas", "priceCents": 600}],
+        products=[{"productName": "Thin Mints", "priceCents": 500}, {"productName": "Caramel Corn", "priceCents": 600}],
     )
     cid = catalog["catalogId"]
     p0, p1 = catalog["products"]

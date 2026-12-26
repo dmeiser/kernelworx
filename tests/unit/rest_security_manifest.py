@@ -684,13 +684,15 @@ def _is_security_contract_call(decorator: ast.expr) -> bool:
     return isinstance(target, ast.Attribute) and target.attr == "security_contract"
 
 
-def _decorator_route_key(decorator: ast.Call) -> str:
+def _decorator_route_keys(decorator: ast.Call) -> list[str]:
     if not decorator.args:
         raise ValueError("security_contract decorator requires a string literal route argument")
-    first_arg = decorator.args[0]
-    if not isinstance(first_arg, ast.Constant) or not isinstance(first_arg.value, str):
-        raise ValueError("security_contract route argument must be a string literal")
-    return first_arg.value
+    keys: list[str] = []
+    for arg in decorator.args:
+        if not isinstance(arg, ast.Constant) or not isinstance(arg.value, str):
+            raise ValueError("security_contract route argument must be a string literal")
+        keys.append(arg.value)
+    return keys
 
 
 def extract_security_contract_routes(live_api_dir: Path) -> set[str]:
@@ -703,5 +705,5 @@ def extract_security_contract_routes(live_api_dir: Path) -> set[str]:
             for decorator in node.decorator_list:
                 if _is_security_contract_call(decorator):
                     assert isinstance(decorator, ast.Call)
-                    routes.add(_decorator_route_key(decorator))
+                    routes.update(_decorator_route_keys(decorator))
     return routes
