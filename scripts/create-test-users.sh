@@ -139,4 +139,4 @@ if [ -n "$TEST_SMOKE_EMAIL" ]; then
   echo "  Smoke:       $TEST_SMOKE_EMAIL"
 fi
 echo ""
-echo "Integration tests can now be run with: npm run test"
+echo "Live API security tests can now be run with: uv run pytest tests/live_api/"

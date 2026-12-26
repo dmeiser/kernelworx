@@ -38,6 +38,32 @@ placeholder line for every managed key (structural `--check` tests in
 never touches a stack; `--outputs-json` accepts a captured `tofu output -json` document so
 no AWS access is needed. This supersedes the deleted `scripts/update-integration-env.sh`.
 
+## Live API security matrix replaced the Vitest resolver suites
+
+`tests/integration/resolvers/*.integration.test.ts` (19 files) are retired;
+`tests/live_api/` (pytest, 131 tests) is the security-contract matrix that
+replaced them. Contract vocabulary lives in `tests/unit/security_fidelity_manifest.py`;
+`test_security_contract_closure.py` and `test_security_fidelity_proof.py` gate
+completeness against the schema. The manifest's `CONTRACT_DESCRIPTIONS` still
+name the retired Vitest files as legacy provenance — that mapping is history,
+do not "fix" it away.
+
+- `ephemeral-test.yml`'s "Run integration tests" step now runs
+  `uv run pytest tests/live_api/ -v --no-cov` with `LIVE_API_REQUIRED=1` and
+  `LIVE_API_FAIL_ON_CLEANUP_ERROR=1`. The suite's env (endpoint, pool id, API
+  key, `TEST_OWNER_*`/`TEST_CONTRIBUTOR_*`/`TEST_READONLY_*` credentials, and
+  the owner's TOTP secret) all arrive via `$GITHUB_ENV` from the
+  `ephemeral-env.sh up` export pipe — `create-ephemeral-test-users.sh` is the
+  source of the user credentials. Do not add a separate secrets step.
+- `tests/integration/` now holds only the canonical cleanup harness
+  (`globalTeardown.ts` + `cleanup.trigger.cleanup.test.ts`), which
+  `tests/e2e/conftest.py` reuses via `npm run cleanup`. Keep the
+  `npm ci` step for `tests/integration` in both workflows — E2E cleanup needs
+  those node_modules even though no Vitest suite runs there anymore.
+- Locally the suite reads the root `.env` (same variables as the cleanup
+  harness): `uv run pytest tests/live_api/ -v`; without the deployed-stack
+  config it skips, and `LIVE_API_REQUIRED=1` turns the skip into a failure.
+
 ## Deploy smoke TOTP provisioning: client identity and Cognito flow naming (#336)
 
 The deploy smoke's "Ensure owner test user has TOTP MFA" step (`.github/workflows/deploy-shared.yml`) must target the web client `KernelWorx-Web` (`module.cognito.client_id` = `aws_cognito_user_pool_client.web.id` in `tofu/application/modules/cognito/main.tf`, exposed as the `cognito_client_id` env output and the deploy job's `client_id` output).

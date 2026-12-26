@@ -18,6 +18,7 @@ AdminLinkProviderForUser
 AdminResetUserPassword
 Admins
 adminuser
+apikey
 Aero
 affordances
 aioboto
@@ -113,6 +114,7 @@ dialogProps
 domainkey
 dkim
 dmeiser
+docstrings
 DOTALL
 dotenv
 DPEHPK
@@ -128,6 +130,7 @@ endswith
 env
 errorMessage
 esac
+indistinguishability
 isinstance
 jank
 metas
@@ -135,12 +138,15 @@ mockqr
 neighbour
 prin
 rasterizing
+receipttoken
 resends
 resourceinuse
 sandboxed
+sweepville
 throttl
 unmarshalling
 unparseable
+unwired
 Émojis
 émoji
 esbuild
@@ -235,6 +241,9 @@ Lifecycle
 lineItems
 ListUsers
 listbox
+liveadmin
+liveadmindenydummy
+liveauthsweepdummy
 localstack
 localStorage
 lockup

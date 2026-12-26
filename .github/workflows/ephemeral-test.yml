@@ -85,8 +85,17 @@ jobs:
 
       - name: Run integration tests
         if: steps.ephemeral_up.outcome == 'success'
-        working-directory: tests/integration
-        run: npm run test
+        # Live HTTPS security matrix against the ephemeral stack (replaces the
+        # retired Vitest resolver suites). LIVE_API_REQUIRED=1 turns a missing
+        # deployed-stack configuration into a hard failure, and cleanup
+        # failures fail the run instead of warning. The AppSync endpoint,
+        # user-pool id, API key, and test-user credentials (including the
+        # owner's TOTP secret) all arrive via $GITHUB_ENV from the
+        # ephemeral_up exports.
+        env:
+          LIVE_API_REQUIRED: "1"
+          LIVE_API_FAIL_ON_CLEANUP_ERROR: "1"
+        run: uv run pytest tests/live_api/ -v --no-cov
 
       - name: Build frontend and start preview
         if: steps.ephemeral_up.outcome == 'success'
