@@ -106,6 +106,19 @@ def _create_order(orders_table: Any, profile_id: str, campaign_id: str, order_id
     )
 
 
+def _create_unit_membership(units_table: Any, profile_id: str, campaign_id: str, status: str) -> None:
+    """Create one unit-campaign membership ledger row on the profileId GSI."""
+    units_table.put_item(
+        Item={
+            "pk": f"UNIT#{profile_id}#{campaign_id}",
+            "sk": f"CAMPAIGN#{campaign_id}",
+            "profileId": profile_id,
+            "unitCampaignId": campaign_id,
+            "status": status,
+        }
+    )
+
+
 class TestDeleteProfileCascade:
     """Tests for the single-Lambda cascade profile deletion."""
 
@@ -180,6 +193,7 @@ class TestDeleteProfileCascade:
         profile_id = "PROFILE#consistent-read"
 
         with patch("src.handlers.delete_profile_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
             mock_tables.profiles.get_item.side_effect = [
                 {},
                 {"Item": {"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}},
@@ -584,6 +598,7 @@ class TestDeleteProfileCascade:
             mock_tables.profiles.get_item.return_value = {
                 "Item": {"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}
             }
+            mock_tables.units.query.return_value = {"Items": []}
             mock_tables.profiles.delete_item.side_effect = Exception("DynamoDB error")
             mock_tables.shares.query.return_value = {"Items": []}
             mock_tables.invites.query.return_value = {"Items": []}
@@ -629,6 +644,7 @@ class TestDeleteProfileCascade:
             patch("src.utils.dynamodb.get_dynamodb_resource") as mock_dynamo_resource,
         ):
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
+            mock_tables.units.query.return_value = {"Items": []}
             mock_tables.profiles.get_item.return_value = {
                 "Item": {"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}
             }
@@ -677,6 +693,7 @@ class TestDeleteProfileCascade:
                 "Items": [{"profileId": profile_id, "targetAccountId": "ACCOUNT#user-1"}]
             }
             accept_batch_deletes(mock_tables.profiles, mock_tables.shares)
+            mock_tables.units.query.return_value = {"Items": []}
             mock_tables.shares.meta.client.batch_write_item.side_effect = Exception("Batch write failed")
             mock_tables.invites.query.return_value = {"Items": []}
             mock_tables.campaigns.query.return_value = {"Items": []}
@@ -709,6 +726,7 @@ class TestDeleteProfileCascade:
         }
 
         with patch("src.handlers.delete_profile_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
             mock_tables.profiles.get_item.return_value = {
                 "Item": {"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}
             }
@@ -747,6 +765,7 @@ class TestDeleteProfileCascade:
         }
 
         with patch("src.handlers.delete_profile_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
             mock_tables.profiles.get_item.return_value = {
                 "Item": {"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}
             }
@@ -769,6 +788,51 @@ class TestDeleteProfileCascade:
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
 
             mock_tables.profiles.delete_item.assert_not_called()
+
+    def test_active_unit_membership_blocks_the_cascade(self, profiles_table: Any) -> None:
+        """An ACTIVE Unit Campaign membership refuses the cascade before anything is deleted (slice 2)."""
+        owner_id = "owner-123"
+        profile_id = "PROFILE#unit-member-active"
+        _create_profile(profiles_table, owner_id, profile_id)
+
+        units_table = boto3.resource("dynamodb", region_name="us-east-1").Table(os.environ["UNITS_TABLE_NAME"])
+        _create_unit_membership(units_table, profile_id, "camp-1", "ACTIVE")
+
+        event = {
+            "arguments": {"profileId": profile_id},
+            "identity": {"sub": owner_id},
+        }
+        result = lambda_handler(event, None)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == (
+            "Cannot delete SellerProfile while it has an active Unit Campaign membership. "
+            "Remove it from the Unit Campaign first."
+        )
+
+        # Nothing was deleted: the profile row survives the refusal.
+        assert "Item" in profiles_table.get_item(Key={"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id})
+
+    def test_removed_unit_membership_lets_the_cascade_proceed(self, profiles_table: Any) -> None:
+        """A non-ACTIVE membership does not block the cascade; deletion completes (slice 2)."""
+        owner_id = "owner-123"
+        profile_id = "PROFILE#unit-member-inactive"
+        _create_profile(profiles_table, owner_id, profile_id)
+
+        units_table = boto3.resource("dynamodb", region_name="us-east-1").Table(os.environ["UNITS_TABLE_NAME"])
+        _create_unit_membership(units_table, profile_id, "camp-1", "INACTIVE")
+
+        event = {
+            "arguments": {"profileId": profile_id},
+            "identity": {"sub": owner_id},
+        }
+        result = lambda_handler(event, None)
+        assert result is True
+
+        assert "Item" not in profiles_table.get_item(
+            Key={"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}
+        )
 
     def test_empty_shares_table(self, profiles_table: Any, shares_table: Any) -> None:
         """Test that an empty shares table is handled gracefully."""

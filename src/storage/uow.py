@@ -22,15 +22,16 @@ responses.
 
 import hashlib
 import json
+import os
 import time
 from typing import Any, Callable, Optional, cast
 
+import boto3
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
 # Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
-    from utils.dynamodb import get_dynamodb_resource
     from utils.dynamodb_errors import (
         TRANSACTION_CANCELED_CODE,
         classify_dynamodb_error,
@@ -38,7 +39,6 @@ try:  # pragma: no cover
     )
     from utils.errors import AppError, ErrorCode
 except ModuleNotFoundError:  # pragma: no cover
-    from ..utils.dynamodb import get_dynamodb_resource
     from ..utils.dynamodb_errors import (
         TRANSACTION_CANCELED_CODE,
         classify_dynamodb_error,
@@ -169,13 +169,13 @@ def _apply_expressions(
 
 
 def _default_client() -> Any:
-    """The boto3 client TransactWriteItems needs, resolved from the shared resource."""
-    return _as_any(get_dynamodb_resource()).meta.client
+    """Return a plain low-level DynamoDB client (no resource auto-serializer hooks).
 
-
-def _as_any(value: Any) -> Any:
-    """Identity cast that keeps the resource->client hop untyped on both layouts."""
-    return value
+    ``get_dynamodb_resource().meta.client`` carries the resource's item
+    auto-serialization transforms, which double-serialize wire-format dicts
+    already produced by :func:`serialize_item`.
+    """
+    return boto3.client("dynamodb", endpoint_url=os.getenv("DYNAMODB_ENDPOINT"))
 
 
 class TransactUnitOfWork:

@@ -25,7 +25,7 @@ replacement for those suites rather than a brand-new invention.
 
 from __future__ import annotations
 
-# The nine contracts the live suite must cover. Order is documentation only;
+# The twelve contracts the live suite must cover. Order is documentation only;
 # membership is what the completeness gates assert.
 REQUIRED_CONTRACT_IDS: tuple[str, ...] = (
     "SEC-AUTH-ANON",
@@ -37,6 +37,9 @@ REQUIRED_CONTRACT_IDS: tuple[str, ...] = (
     "SEC-CAMPAIGN-ORDER-AUTHZ",
     "SEC-PAYMENT-QR-S3-OCC",
     "SEC-PUBLIC-ORDERS",
+    "SEC-UNIT-TENANT-ISOLATION",
+    "SEC-UNIT-INVITE-THROTTLE",
+    "SEC-UNIT-QR-S3-IMMUTABILITY",
 )
 
 # The only root operations reachable in the API's API-key auth mode. Every
@@ -48,7 +51,7 @@ PUBLIC_API_KEY_OPERATIONS: frozenset[str] = frozenset(
     {"publicGetOrderOffer", "publicGetOrderReceipt", "publicCreateOrder"}
 )
 
-# The 24 root Query fields with no @aws_api_key directive.
+# The 28 root Query fields with no @aws_api_key directive.
 COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
     {
         "getMyAccount",
@@ -75,10 +78,15 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
         "adminGetUserCatalogs",
         "adminGetUserCampaigns",
         "adminGetProfileShares",
+        # Show & Sell unit surface (rebuild slice 2).
+        "myUnits",
+        "unit",
+        "unitPaymentMethodQrDownloadUrl",
+        "unitCampaignJoinInfo",
     }
 )
 
-# The 36 root Mutation fields with no @aws_api_key directive.
+# The 50 root Mutation fields with no @aws_api_key directive.
 COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
     {
         "updateMyAccount",
@@ -117,6 +125,21 @@ COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
         "adminDeleteUserProfiles",
         "adminDeleteShare",
         "createManagedCatalog",
+        # Show & Sell unit surface (rebuild slice 2).
+        "createUnit",
+        "updateUnit",
+        "createUnitInvite",
+        "revokeUnitInvite",
+        "redeemUnitInvite",
+        "revokeUnitAccessGrant",
+        "upsertUnitPaymentMethod",
+        "requestUnitPaymentMethodQrUpload",
+        "confirmUnitPaymentMethodQrUpload",
+        "deleteUnitPaymentMethodQrCode",
+        "createUnitCampaign",
+        "updateUnitCampaign",
+        "joinUnitCampaign",
+        "removeUnitCampaignMembership",
     }
 )
 
@@ -218,9 +241,44 @@ CONTRACT_DESCRIPTIONS: dict[str, str] = {
         "tests/integration/resolvers/publicOrders.integration.test.ts plus "
         "tests/e2e/test_smoke_public_orders.py."
     ),
+    "SEC-UNIT-TENANT-ISOLATION": (
+        "Unit tenancy: every Unit operation re-reads the caller's current "
+        "UnitAccessGrant, so an ID outside the caller's authorized Unit "
+        "answers NOT_FOUND without disclosing existence, a global application "
+        "ADMIN with no Unit grant gets no implicit access, a revoked grant "
+        "cuts access immediately for the revoked account's still-valid "
+        "session, the last grant of a Unit cannot be revoked (CONFLICT), a "
+        "READ-only profile share cannot join its Scout Campaign (FORBIDDEN), "
+        "and a Scout Campaign admits at most one active membership (the "
+        "second active join is CONFLICT). No legacy suite: the Show & Sell "
+        "design package (docs/specs/show_sell, commit 111bb574) is the "
+        "provenance and tests/live_api/test_live_units_and_campaigns.py is "
+        "the original coverage."
+    ),
+    "SEC-UNIT-INVITE-THROTTLE": (
+        "Unit-invite abuse limits: a single-use UnitInvite admits exactly one "
+        "redemption under a concurrent race (adminCount advances by exactly "
+        "one, never two), the eleventh failed redemption by one account "
+        "within one UTC hour answers RATE_LIMIT_EXCEEDED, and an idempotent "
+        "replay of a succeeded redemption returns the original grant without "
+        "consuming the account's failed-attempt budget. No legacy suite: the "
+        "Show & Sell design package is the provenance and the live suite is "
+        "the original coverage."
+    ),
+    "SEC-UNIT-QR-S3-IMMUTABILITY": (
+        "Unit payment-method QR containment and immutability: the upload "
+        "pre-sign targets the Unit's uploads/ prefix and the presigned POST "
+        "enforces content type and size at the S3 edge, the confirm step "
+        "re-validates the stored object (SHA-256 digest and image magic "
+        "bytes) and refuses another Unit's uploadS3Key, a confirmed QR lands "
+        "under the immutable attachments/ key, and the download URL is "
+        "signed only for a Unit Admin — a non-member gets NOT_FOUND. No "
+        "legacy suite: the Show & Sell design package is the provenance and "
+        "the live suite is the original coverage."
+    ),
 }
 
-# Every one of the 63 root operations mapped to the contract(s) whose security
+# Every one of the 81 root operations mapped to the contract(s) whose security
 # property governs it. The two boundary contracts (SEC-AUTH-ANON,
 # SEC-AUTH-APIKEY) map to the surfaces they define — the own-account operations
 # and the API-key operations respectively — while every domain operation maps
@@ -294,6 +352,25 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "adminDeleteUserProfiles": ("SEC-CATALOG-ADMIN-MFA",),
     "adminDeleteShare": ("SEC-CATALOG-ADMIN-MFA", "SEC-REVOCATION"),
     "createManagedCatalog": ("SEC-CATALOG-ADMIN-MFA",),
+    # -- Show & Sell unit operations (rebuild slice 2) --------------------------
+    "myUnits": ("SEC-UNIT-TENANT-ISOLATION",),
+    "unit": ("SEC-UNIT-TENANT-ISOLATION",),
+    "createUnit": ("SEC-UNIT-TENANT-ISOLATION",),
+    "updateUnit": ("SEC-UNIT-TENANT-ISOLATION",),
+    "createUnitCampaign": ("SEC-UNIT-TENANT-ISOLATION",),
+    "updateUnitCampaign": ("SEC-UNIT-TENANT-ISOLATION",),
+    "unitCampaignJoinInfo": ("SEC-UNIT-TENANT-ISOLATION",),
+    "joinUnitCampaign": ("SEC-UNIT-TENANT-ISOLATION",),
+    "removeUnitCampaignMembership": ("SEC-UNIT-TENANT-ISOLATION",),
+    "revokeUnitAccessGrant": ("SEC-UNIT-TENANT-ISOLATION",),
+    "createUnitInvite": ("SEC-UNIT-INVITE-THROTTLE", "SEC-UNIT-TENANT-ISOLATION"),
+    "revokeUnitInvite": ("SEC-UNIT-INVITE-THROTTLE", "SEC-UNIT-TENANT-ISOLATION"),
+    "redeemUnitInvite": ("SEC-UNIT-INVITE-THROTTLE", "SEC-UNIT-TENANT-ISOLATION"),
+    "unitPaymentMethodQrDownloadUrl": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
+    "upsertUnitPaymentMethod": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
+    "requestUnitPaymentMethodQrUpload": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
+    "confirmUnitPaymentMethodQrUpload": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
+    "deleteUnitPaymentMethodQrCode": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
     # -- API-key Mutation ------------------------------------------------------
     "publicCreateOrder": ("SEC-PUBLIC-ORDERS", "SEC-AUTH-APIKEY"),
 }

@@ -67,6 +67,11 @@ const CreateCampaignPage = lazyRoute(() =>
 const PaymentMethodsPage = lazyRoute(() =>
   import('./pages/PaymentMethodsPage').then((m) => ({ default: m.PaymentMethodsPage })),
 );
+const UnitsPage = lazyRoute(() => import('./pages/UnitsPage').then((m) => ({ default: m.UnitsPage })));
+const UnitDetailPage = lazyRoute(() => import('./pages/UnitDetailPage').then((m) => ({ default: m.UnitDetailPage })));
+const JoinUnitCampaignPage = lazyRoute(() =>
+  import('./pages/JoinUnitCampaignPage').then((m) => ({ default: m.JoinUnitCampaignPage })),
+);
 const HomePage = lazyRoute(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
 const StoryPage = lazyRoute(() => import('./pages/StoryPage').then((m) => ({ default: m.StoryPage })));
 
@@ -321,6 +326,37 @@ function AuthedRoutes() {
                   element={
                     <ProtectedAppRoute>
                       <PaymentMethodsPage />
+                    </ProtectedAppRoute>
+                  }
+                />
+
+                {/* Show & Sell unit pages (slice 2). NOTE: no route may start with
+                    lowercase "/l" — CloudFront's /l* behavior proxies those paths
+                    to the Cognito host, so /units, /units/:unitId, and /join are
+                    the unit routes by design. */}
+                <Route
+                  path="/units"
+                  element={
+                    <ProtectedAppRoute>
+                      <UnitsPage />
+                    </ProtectedAppRoute>
+                  }
+                />
+
+                <Route
+                  path="/units/:unitId"
+                  element={
+                    <ProtectedAppRoute>
+                      <UnitDetailPage />
+                    </ProtectedAppRoute>
+                  }
+                />
+
+                <Route
+                  path="/join"
+                  element={
+                    <ProtectedAppRoute>
+                      <JoinUnitCampaignPage />
                     </ProtectedAppRoute>
                   }
                 />

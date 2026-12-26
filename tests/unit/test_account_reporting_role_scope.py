@@ -8,8 +8,10 @@ established). That role grants DynamoDB read actions (GetItem/Query/
 BatchGetItem) on exactly the tables the handlers touch (profiles, shares,
 campaigns, orders, catalogs — via the shared ``utils.auth`` collaborator
 paths, and read directly by list-catalogs-in-use: its owned-profile query, its
-``targetAccountId-index`` shares query, and the per-share owner re-validation
-read on profiles, #530/#432), plus S3 PutObject / GetObject scoped to
+``targetAccountId-index`` shares query, the per-share owner re-validation
+read on profiles, #530/#432, and -- since Show & Sell slice 2 -- its
+unit-grants GSI query plus the granted units' campaign-row queries on units),
+plus S3 PutObject / GetObject scoped to
 the ``reports/*`` prefix of the exports bucket (request-report uploads the
 generated report and returns a pre-signed GET URL, which S3 authorizes
 against the signing role's policy at request time). Every handler in this
@@ -40,10 +42,12 @@ SHARES_TABLE = "kernelworx-shares-ue1-dev"
 CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
 ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
 CATALOGS_TABLE = "kernelworx-catalogs-ue1-dev"
+UNITS_TABLE = "kernelworx-units-ue1-dev"
 EXPORTS_BUCKET = "kernelworx-exports-ue1-dev"
 
-# Tables the #354 account/reporting role grants read access to.
-DOMAIN_TABLES = {PROFILES_TABLE, SHARES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, CATALOGS_TABLE}
+# Tables the #354 account/reporting role grants read access to (units joined in
+# Show & Sell slice 2 for list-catalogs-in-use's grant and campaign-row reads).
+DOMAIN_TABLES = {PROFILES_TABLE, SHARES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, CATALOGS_TABLE, UNITS_TABLE}
 
 # DynamoDB actions the #354 role grants. This domain is read-only on
 # DynamoDB: no PutItem/UpdateItem/DeleteItem/BatchWriteItem anywhere.
@@ -234,14 +238,15 @@ def assert_async_reads_within_role_scope(calls: List[Tuple[str, str]]) -> None:
 
 
 class TestListCatalogsInUseScope:
-    """list-catalogs-in-use reads only profiles/shares/campaigns (aioboto3 path).
+    """list-catalogs-in-use reads only profiles/shares/campaigns/units (aioboto3 path).
 
     moto cannot intercept aiobotocore, so like tests/unit/test_list_catalogs_in_use.py
     this drives the real async orchestrator with a mocked aioboto3 session whose
     Table.query/Table.get_item record (operation, table) pairs; the scope
     assertions are the same contract the other domains check at the botocore
     layer. The real operation set is Query (owned profiles, shares
-    targetAccountId GSI, campaigns) plus the per-share owner re-validation read
+    targetAccountId GSI, campaigns, and the units grants GSI added by Show &
+    Sell slice 2) plus the per-share owner re-validation read
     on profiles (#530/#432): a strongly consistent GetItem for owner-bearing
     shares, or a profileId-index GSI Query for legacy shares without
     ownerAccountId.
@@ -249,7 +254,7 @@ class TestListCatalogsInUseScope:
 
     async def _orchestrate(
         self, tables_by_name: Dict[str, RecordingAsyncTable]
-    ) -> Tuple[Set[str], List[str], Set[str]]:
+    ) -> Tuple[Set[str], List[str], Set[str], Set[str]]:
         """Run the real orchestrator against the given table doubles."""
         import src.handlers.list_catalogs_in_use as module
 
@@ -275,11 +280,14 @@ class TestListCatalogsInUseScope:
     def _tables_by_name(
         calls: List[Tuple[str, str]], share: Dict[str, Any], profiles_items: List[Dict[str, Any]]
     ) -> Dict[str, RecordingAsyncTable]:
-        """Build the profiles/shares/campaigns doubles for one orchestrator run."""
+        """Build the profiles/shares/campaigns/units doubles for one orchestrator run."""
         return {
             "kernelworx-profiles-v2-ue1-dev": RecordingAsyncTable(PROFILES_TABLE, profiles_items, calls),
             "kernelworx-shares-ue1-dev": RecordingAsyncTable(SHARES_TABLE, [share], calls),
             "kernelworx-campaigns-v2-ue1-dev": RecordingAsyncTable(CAMPAIGNS_TABLE, [{"catalogId": CATALOG_ID}], calls),
+            # No unit grants seeded: the grants GSI query comes back empty and
+            # the unit-campaign fan-out issues no further queries.
+            "kernelworx-units-ue1-dev": RecordingAsyncTable(UNITS_TABLE, [], calls),
         }
 
     @pytest.mark.asyncio
@@ -295,11 +303,14 @@ class TestListCatalogsInUseScope:
             ],
         )
 
-        owned, shared_profiles, shared_catalogs = await self._orchestrate(tables_by_name)
+        owned, shared_profiles, shared_catalogs, unit_catalogs = await self._orchestrate(tables_by_name)
 
         assert owned == {CATALOG_ID}
         assert shared_profiles == ["PROFILE#shared-1"]
         assert shared_catalogs == {CATALOG_ID}
+        assert unit_catalogs == set()
+        # The slice-2 grants GSI read happened inside the domain (empty grants).
+        assert ("Query", UNITS_TABLE) in calls
         # Real operation set: Query for the owned-profiles, shares-GSI and
         # campaigns reads, plus the strongly consistent GetItem on the profiles
         # base table that re-validates an owner-bearing share against the
@@ -331,11 +342,12 @@ class TestListCatalogsInUseScope:
             calls, share, [{"ownerAccountId": f"ACCOUNT#{OWNER_SUB}", "profileId": PROFILE_ID}]
         )
 
-        owned, shared_profiles, shared_catalogs = await self._orchestrate(tables_by_name)
+        owned, shared_profiles, shared_catalogs, unit_catalogs = await self._orchestrate(tables_by_name)
 
         assert owned == {CATALOG_ID}
         assert shared_profiles == ["PROFILE#shared-1"]
         assert shared_catalogs == {CATALOG_ID}
+        assert unit_catalogs == set()
         profiles_table = tables_by_name["kernelworx-profiles-v2-ue1-dev"]
         assert profiles_table.last_get_item is None, "a share without ownerAccountId must not issue a GetItem"
         assert ("GetItem", PROFILES_TABLE) not in calls, (

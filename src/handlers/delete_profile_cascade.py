@@ -19,6 +19,7 @@ try:  # pragma: no cover
     from utils.ids import ensure_account_id, ensure_profile_id
     from utils.logging import get_logger
     from utils.s3 import purge_s3_prefix
+    from utils.unit_auth import has_active_unit_campaign_membership
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.boto import get_s3_client
@@ -27,6 +28,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.ids import ensure_account_id, ensure_profile_id
     from ..utils.logging import get_logger
     from ..utils.s3 import purge_s3_prefix
+    from ..utils.unit_auth import has_active_unit_campaign_membership
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.pagination import query_all_items
@@ -53,7 +55,26 @@ logger = get_logger(__name__)
 _PROFILE_LOOKUP_RETRIES = 3
 _PROFILE_LOOKUP_BASE_DELAY_SECONDS = 0.2
 
+_UNIT_CAMPAIGN_MEMBERSHIP_MESSAGE = (
+    "Cannot delete SellerProfile while it has an active Unit Campaign membership. "
+    "Remove it from the Unit Campaign first."
+)
+
 s3_client: Any = None
+
+
+def _assert_no_active_unit_membership(profile_id: str) -> None:
+    """Refuse the cascade while the profile holds an ACTIVE Unit Campaign membership.
+
+    Show & Sell slice 2: the membership check runs before any profile, campaign,
+    or order row is deleted, so a refusal leaves every record intact and the
+    caller must remove the profile from the Unit Campaign first. The units
+    table is read through this module's ``tables`` binding -- the same accessor
+    every other read in this handler uses -- so an injected/patched accessor
+    governs the check like the rest of the cascade does.
+    """
+    if has_active_unit_campaign_membership(profile_id, units_table=tables.units):
+        raise AppError(ErrorCode.CONFLICT, _UNIT_CAMPAIGN_MEMBERSHIP_MESSAGE)
 
 
 def _get_profile_owner_id(profile_id: str, owner_account_id: str) -> str:
@@ -214,6 +235,12 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> bool:
     # ensure_account_id only returns None for falsy input, which is guarded above
     assert db_caller_id is not None
     owner_account_id = _get_profile_owner_id(db_profile_id, db_caller_id)
+
+    # Show & Sell slice 2: an ACTIVE Unit Campaign membership blocks the
+    # cascade BEFORE any profile, campaign, or order record is deleted. The
+    # check runs after ownership is verified, so a non-owner caller is refused
+    # with NOT_FOUND (no existence leak) and never learns the membership state.
+    _assert_no_active_unit_membership(db_profile_id)
 
     logger.info(f"Starting cascade delete for profile {db_profile_id}")
 

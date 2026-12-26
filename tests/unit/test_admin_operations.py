@@ -65,6 +65,12 @@ def get_catalogs_table() -> Any:
     return dynamodb.Table("kernelworx-catalogs-ue1-dev")
 
 
+def get_units_table() -> Any:
+    """Get the units table for testing."""
+    dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+    return dynamodb.Table("kernelworx-units-ue1-dev")
+
+
 @pytest.fixture(autouse=True)
 def _stub_s3_client_slots(monkeypatch: Any) -> None:
     """Stub the S3 client slots used by the purge's S3 sweeps for every test in this module.
@@ -2632,6 +2638,98 @@ class TestAdminPurgeUserAccount:
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.INVALID_INPUT
         mock_cognito.list_users.assert_not_called()
+
+    def _seed_unit_grant(self, account_id: str, admin_count: int, version: int = 1) -> None:
+        """Seed one sole-or-co-admin UNIT_ADMIN grant row plus the unit's METADATA row."""
+        units_table = get_units_table()
+        db_account_id = f"ACCOUNT#{account_id}"
+        units_table.put_item(
+            Item={
+                "pk": "UNIT#u1",
+                "sk": f"GRANT#{db_account_id}",
+                "accountId": db_account_id,
+                "unitId": "u1",
+                "role": "UNIT_ADMIN",
+            }
+        )
+        units_table.put_item(
+            Item={
+                "pk": "UNIT#u1",
+                "sk": "METADATA",
+                "adminCount": admin_count,
+                "version": version,
+            }
+        )
+
+    def test_sole_unit_admin_refuses_the_purge(
+        self,
+        dynamodb_table: Any,
+        admin_appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """A sole Unit Admin target is refused with CONFLICT before anything is deleted (slice 2)."""
+        monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
+        monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
+
+        target_account_id = "target-user-123"
+        db_account_id = f"ACCOUNT#{target_account_id}"
+        self._seed_account(target_account_id)
+        self._seed_unit_grant(target_account_id, admin_count=1, version=4)
+
+        event = {**admin_appsync_event, "arguments": {"accountId": target_account_id, "profileIds": []}}
+
+        with patch("src.handlers.admin_account_purge.get_cognito_client") as mock_get_client:
+            mock_cognito = self._mock_cognito(target_account_id)
+            mock_get_client.return_value = mock_cognito
+
+            result = admin_purge_user_account(event, lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert "sole Unit Admin" in result["message"]
+        # Zero records deleted: the accounts row, the grant, and the metadata all survive.
+        mock_cognito.admin_delete_user.assert_not_called()
+        assert "Item" in get_accounts_table().get_item(Key={"accountId": db_account_id})
+        assert "Item" in get_units_table().get_item(Key={"pk": "UNIT#u1", "sk": f"GRANT#{db_account_id}"})
+        meta = get_units_table().get_item(Key={"pk": "UNIT#u1", "sk": "METADATA"}).get("Item")
+        assert meta is not None
+        assert int(meta["adminCount"]) == 1
+        assert int(meta["version"]) == 4
+
+    def test_co_admin_grants_are_revoked_then_the_purge_completes(
+        self,
+        dynamodb_table: Any,
+        admin_appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """adminCount > 1: the grants are revoked atomically and the purge proceeds (slice 2)."""
+        monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
+        monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
+
+        target_account_id = "target-user-123"
+        db_account_id = f"ACCOUNT#{target_account_id}"
+        self._seed_account(target_account_id)
+        self._seed_unit_grant(target_account_id, admin_count=2, version=1)
+
+        event = {**admin_appsync_event, "arguments": {"accountId": target_account_id, "profileIds": []}}
+
+        with patch("src.handlers.admin_account_purge.get_cognito_client") as mock_get_client:
+            mock_cognito = self._mock_cognito(target_account_id)
+            mock_get_client.return_value = mock_cognito
+
+            result = admin_purge_user_account(event, lambda_context)
+
+        assert result is True
+        mock_cognito.admin_delete_user.assert_called_once()
+        assert "Item" not in get_accounts_table().get_item(Key={"accountId": db_account_id})
+        # The grant row is gone and the metadata counter decremented in the same transaction.
+        assert "Item" not in get_units_table().get_item(Key={"pk": "UNIT#u1", "sk": f"GRANT#{db_account_id}"})
+        meta = get_units_table().get_item(Key={"pk": "UNIT#u1", "sk": "METADATA"}).get("Item")
+        assert meta is not None
+        assert int(meta["adminCount"]) == 1
+        assert int(meta["version"]) == 2
 
 
 class TestCreateManagedCatalog:

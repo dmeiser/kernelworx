@@ -3,6 +3,7 @@
  */
 
 import React, { useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Box,
   Typography,
@@ -241,6 +242,7 @@ const CampaignForm: React.FC<CampaignFormProps> = ({ setup }) => (
 
 export const CreateCampaignPage: React.FC = () => {
   const setup = useCreateCampaignPageSetup();
+  const navigate = useNavigate();
 
   // Cleanup aria-hidden on mount
   useEffect(() => {
@@ -304,6 +306,19 @@ export const CreateCampaignPage: React.FC = () => {
             isSubmitting={setup.formState.submitting}
             isFormValid={setup.isFormValid}
           />
+
+          {/* Alternative path: join a unit campaign that already exists */}
+          <Box sx={{ textAlign: 'center' }}>
+            <Button
+              variant="outlined"
+              disabled={setup.formState.submitting}
+              onClick={() => {
+                void navigate('/join');
+              }}
+            >
+              Join a Unit Campaign
+            </Button>
+          </Box>
         </Stack>
       </Paper>
 

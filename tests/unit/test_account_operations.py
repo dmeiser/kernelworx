@@ -1556,3 +1556,127 @@ class TestDeleteAllUserData:
             )
             with pytest.raises(ClientError):
                 delete_all_user_data("test-user")
+
+
+class TestDeleteMyAccountUnitGrants:
+    """Show & Sell slice 2: the unit-grant preflight gates delete_my_account.
+
+    The sweep runs BEFORE any account data or Cognito user is deleted: a sole
+    Unit Admin (adminCount <= 1) is refused with CONFLICT and zero records are
+    deleted; a co-admin's grants are revoked atomically (grant deletes plus
+    adminCount decrements) and the deletion proceeds normally.
+    """
+
+    def _seed_account_and_grant(self, sample_account_id: str, admin_count: int, version: int = 1) -> None:
+        """Seed the account row, one UNIT_ADMIN grant row, and the unit's METADATA row."""
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        account_id_key = f"ACCOUNT#{sample_account_id}"
+
+        dynamodb.Table("kernelworx-accounts-ue1-dev").put_item(
+            Item={
+                "accountId": account_id_key,
+                "email": "test@example.com",
+                "createdAt": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        units_table = dynamodb.Table("kernelworx-units-ue1-dev")
+        units_table.put_item(
+            Item={
+                "pk": "UNIT#u1",
+                "sk": f"GRANT#{account_id_key}",
+                "accountId": account_id_key,
+                "unitId": "u1",
+                "role": "UNIT_ADMIN",
+            }
+        )
+        units_table.put_item(
+            Item={
+                "pk": "UNIT#u1",
+                "sk": "METADATA",
+                "adminCount": admin_count,
+                "version": version,
+            }
+        )
+
+    def test_sole_unit_admin_refuses_deletion(
+        self,
+        dynamodb_table: Any,
+        sample_account_id: str,
+        appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """A sole Unit Admin is refused with CONFLICT; zero records are deleted."""
+        from src.handlers.account_operations import delete_my_account
+
+        monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
+        monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
+
+        account_id_key = f"ACCOUNT#{sample_account_id}"
+        self._seed_account_and_grant(sample_account_id, admin_count=1, version=4)
+
+        orig_boto_client = boto3.client
+        with patch("boto3.client") as mock_boto_client:
+            mock_cognito = MagicMock()
+            mock_boto_client.side_effect = lambda svc, **kwargs: (
+                mock_cognito if svc == "cognito-idp" else orig_boto_client(svc, **kwargs)
+            )
+            mock_cognito.list_users.return_value = {"Users": [{"Username": "testuser@example.com"}]}
+
+            event = {**appsync_event, "identity": {"sub": sample_account_id}}
+            result = delete_my_account(event, lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert "sole Unit Admin" in result["message"]
+        # Zero records deleted: the account, the grant, and the metadata survive.
+        mock_cognito.admin_delete_user.assert_not_called()
+        accounts_table = boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-accounts-ue1-dev")
+        assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is not None
+        units_table = boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-units-ue1-dev")
+        assert units_table.get_item(Key={"pk": "UNIT#u1", "sk": f"GRANT#{account_id_key}"}).get("Item") is not None
+        meta = units_table.get_item(Key={"pk": "UNIT#u1", "sk": "METADATA"}).get("Item")
+        assert meta is not None
+        assert int(meta["adminCount"]) == 1
+        assert int(meta["version"]) == 4
+
+    def test_co_admin_grants_are_revoked_and_deletion_proceeds(
+        self,
+        dynamodb_table: Any,
+        s3_bucket: Any,
+        sample_account_id: str,
+        appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """adminCount > 1: the grants are revoked atomically and the deletion completes."""
+        from src.handlers.account_operations import delete_my_account
+
+        monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
+        monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
+
+        account_id_key = f"ACCOUNT#{sample_account_id}"
+        self._seed_account_and_grant(sample_account_id, admin_count=2, version=1)
+
+        orig_boto_client = boto3.client
+        with patch("boto3.client") as mock_boto_client:
+            mock_cognito = MagicMock()
+            mock_boto_client.side_effect = lambda svc, **kwargs: (
+                mock_cognito if svc == "cognito-idp" else orig_boto_client(svc, **kwargs)
+            )
+            mock_cognito.list_users.return_value = {"Users": [{"Username": "testuser@example.com"}]}
+
+            event = {**appsync_event, "identity": {"sub": sample_account_id}}
+            result = delete_my_account(event, lambda_context)
+
+        assert result is True
+        # The account and its data are gone ...
+        accounts_table = boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-accounts-ue1-dev")
+        assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is None
+        # ... and the grant row was revoked with the metadata counter decremented.
+        units_table = boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-units-ue1-dev")
+        assert units_table.get_item(Key={"pk": "UNIT#u1", "sk": f"GRANT#{account_id_key}"}).get("Item") is None
+        meta = units_table.get_item(Key={"pk": "UNIT#u1", "sk": "METADATA"}).get("Item")
+        assert meta is not None
+        assert int(meta["adminCount"]) == 1
+        assert int(meta["version"]) == 2

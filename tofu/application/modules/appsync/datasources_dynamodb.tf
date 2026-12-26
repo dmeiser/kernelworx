@@ -85,6 +85,21 @@ resource "aws_appsync_datasource" "invites" {
   }
 }
 
+# Show & Sell slice 2: the units table (unit records, invites, access grants,
+# unit payment methods, and unit campaign memberships). The deleteCatalog
+# pipeline's unit-campaign usage gate reads this table's catalogId-index.
+resource "aws_appsync_datasource" "units" {
+  api_id           = aws_appsync_graphql_api.main.id
+  name             = "UnitsDS"
+  type             = "AMAZON_DYNAMODB"
+  service_role_arn = var.appsync_service_role_arn
+
+  dynamodb_config {
+    table_name = var.dynamodb_table_names.units
+    region     = var.aws_region
+  }
+}
+
 # Public-order throttle items (SEC-6): one small item per (share token, 60s
 # window) with TTL, written only by the publicCreateOrder throttle step.
 resource "aws_appsync_datasource" "public_order_throttles" {

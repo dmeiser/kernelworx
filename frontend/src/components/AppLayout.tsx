@@ -27,6 +27,7 @@ import LogoutIcon from '@mui/icons-material/Logout';
 import CardGiftcardIcon from '@mui/icons-material/CardGiftcard';
 import AssessmentIcon from '@mui/icons-material/Assessment';
 import PaymentIcon from '@mui/icons-material/Payment';
+import GroupsIcon from '@mui/icons-material/Groups';
 import { useAuth } from '../contexts/AuthContext';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
@@ -134,6 +135,12 @@ const DrawerContent: React.FC<{
           <PaymentIcon />
         </ListItemIcon>
         <ListItemText primary="Payment Methods" />
+      </ListItemButton>
+      <ListItemButton onClick={() => onNavigate('/units')} selected={isActive('/units')} sx={navItemSx}>
+        <ListItemIcon>
+          <GroupsIcon />
+        </ListItemIcon>
+        <ListItemText primary="Units" />
       </ListItemButton>
 
       <Divider sx={sectionDividerSx} />

@@ -12,8 +12,8 @@ deviation is documented at the assertion (ADR-0001: comments explain why).
 
 Coverage:
 
-* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (24 Queries +
-  36 Mutations; the three ``@aws_api_key`` public-order operations excluded)
+* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (28 Queries +
+  50 Mutations; the three ``@aws_api_key`` public-order operations excluded)
   must be denied to an anonymous caller and to an API-key caller, and must
   never carry data. The schema admits any authenticated Cognito user to every
   default-mode field (AppSync resolver-only authorization posture), so auth
@@ -53,6 +53,14 @@ _SWEEP_ORDER_ID = "ORDER#live-auth-sweep-dummy"
 _SWEEP_PRODUCT_ID = "PRODUCT#live-auth-sweep-dummy"
 _SWEEP_INVITE_CODE = "LIVEAUTHSWEEPDUMMY"
 _SWEEP_EMAIL = "live-auth-sweep-dummy@example.com"
+# Show & Sell unit-surface dummy identifiers (rebuild slice 2). The values
+# never reach a resolver — the auth-mode sweep is denied before argument
+# validation — they only make the documents schema-complete.
+_SWEEP_UNIT_ID = "UNIT#live-auth-sweep-dummy"
+_SWEEP_UNIT_CAMPAIGN_ID = "unit-campaign#live-auth-sweep-dummy"
+_SWEEP_PAYMENT_METHOD_ID = "payment-method#live-auth-sweep-dummy"
+_SWEEP_JOIN_CODE = "live-auth-sweep-dummy"
+_SWEEP_SHA256_HEX = "0" * 64
 
 # GSI locator convergence bounds: a sharer's profile reads authorize off the
 # eventually consistent profileId-index locator (fetch_profile step 2), so
@@ -61,15 +69,19 @@ _SWEEP_EMAIL = "live-auth-sweep-dummy@example.com"
 _GSI_TIMEOUT_SECONDS = 10.0
 _GSI_POLL_SECONDS = 0.5
 
-# The full Cognito-only surface: 24 Queries + 36 Mutations. The three
+# The full Cognito-only surface: 28 Queries + 50 Mutations. The three
 # @aws_api_key public-order operations (publicGetOrderOffer,
 # publicGetOrderReceipt, publicCreateOrder) are excluded by design — they are
 # SUPPOSED to answer API-key callers and are pinned by the public-orders suite.
 # Each entry is (operation name, document, variables); documents name their
 # operations and never use anonymous operation sets, and every selection set is
 # schema-valid (__typename suffices for object types; scalar leaves carry none).
+# The Show & Sell unit-surface documents follow the input-object shapes the
+# schema pins: every unit mutation takes ``input: XxxInput!`` (with its
+# required ``idempotencyKey``), ``myUnits`` has no arguments, and the scalar
+# returns (``AWSURL``, ``Boolean!``) carry no selection set.
 _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
-    # --- Queries (24) ---
+    # --- Queries (28) ---
     (
         "getMyAccount",
         """query GetMyAccount {
@@ -262,7 +274,36 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
 }""",
         {"profileId": _SWEEP_PROFILE_ID},
     ),
-    # --- Mutations (36) ---
+    # --- Show & Sell unit Queries (slice 2) ------------------------------------
+    (
+        "myUnits",
+        """query MyUnits {
+  myUnits { __typename }
+}""",
+        {},
+    ),
+    (
+        "unit",
+        """query Unit($unitId: ID!) {
+  unit(unitId: $unitId) { __typename }
+}""",
+        {"unitId": _SWEEP_UNIT_ID},
+    ),
+    (
+        "unitPaymentMethodQrDownloadUrl",
+        """query UnitPaymentMethodQrDownloadUrl($unitId: ID!, $paymentMethodId: ID!) {
+  unitPaymentMethodQrDownloadUrl(unitId: $unitId, paymentMethodId: $paymentMethodId)
+}""",
+        {"unitId": _SWEEP_UNIT_ID, "paymentMethodId": _SWEEP_PAYMENT_METHOD_ID},
+    ),
+    (
+        "unitCampaignJoinInfo",
+        """query UnitCampaignJoinInfo($joinCode: String!) {
+  unitCampaignJoinInfo(joinCode: $joinCode) { __typename }
+}""",
+        {"joinCode": _SWEEP_JOIN_CODE},
+    ),
+    # --- Mutations (50) ---
     (
         "updateMyAccount",
         """mutation UpdateMyAccount($input: UpdateMyAccountInput!) {
@@ -553,6 +594,196 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
             }
         },
     ),
+    # --- Show & Sell unit Mutations (slice 2) ----------------------------------
+    # Every mutation carries ``input: XxxInput!`` with the input's required
+    # fields; ``revokeUnitInvite`` / ``revokeUnitAccessGrant`` return
+    # ``Boolean!`` and so carry no selection set.
+    (
+        "createUnit",
+        """mutation CreateUnit($input: CreateUnitInput!) {
+  createUnit(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitType": "SweepTroop",
+                "unitNumber": 1,
+                "city": "Sweepville",
+                "state": "CA",
+                "timezone": "America/Los_Angeles",
+                "idempotencyKey": "live-auth-sweep-create-unit",
+            }
+        },
+    ),
+    (
+        "updateUnit",
+        """mutation UpdateUnit($input: UpdateUnitInput!) {
+  updateUnit(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-update-unit",
+            }
+        },
+    ),
+    (
+        "createUnitInvite",
+        """mutation CreateUnitInvite($input: CreateUnitInviteInput!) {
+  createUnitInvite(input: $input) { __typename }
+}""",
+        {"input": {"unitId": _SWEEP_UNIT_ID, "idempotencyKey": "live-auth-sweep-create-unit-invite"}},
+    ),
+    (
+        "revokeUnitInvite",
+        """mutation RevokeUnitInvite($input: RevokeUnitInviteInput!) {
+  revokeUnitInvite(input: $input)
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "inviteCode": _SWEEP_INVITE_CODE,
+                "idempotencyKey": "live-auth-sweep-revoke-unit-invite",
+            }
+        },
+    ),
+    (
+        "redeemUnitInvite",
+        """mutation RedeemUnitInvite($input: RedeemUnitInviteInput!) {
+  redeemUnitInvite(input: $input) { __typename }
+}""",
+        {"input": {"inviteCode": _SWEEP_INVITE_CODE, "idempotencyKey": "live-auth-sweep-redeem-unit-invite"}},
+    ),
+    (
+        "revokeUnitAccessGrant",
+        """mutation RevokeUnitAccessGrant($input: RevokeUnitAccessGrantInput!) {
+  revokeUnitAccessGrant(input: $input)
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "targetAccountId": _SWEEP_ACCOUNT_ID,
+                "idempotencyKey": "live-auth-sweep-revoke-unit-access-grant",
+            }
+        },
+    ),
+    (
+        "upsertUnitPaymentMethod",
+        """mutation UpsertUnitPaymentMethod($input: UpsertUnitPaymentMethodInput!) {
+  upsertUnitPaymentMethod(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "expectedUnitVersion": 1,
+                "displayName": "LiveAuthSweep",
+                "isActive": True,
+                "idempotencyKey": "live-auth-sweep-upsert-unit-payment-method",
+            }
+        },
+    ),
+    (
+        "requestUnitPaymentMethodQrUpload",
+        """mutation RequestUnitPaymentMethodQrUpload($input: RequestUnitPaymentMethodQrUploadInput!) {
+  requestUnitPaymentMethodQrUpload(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "paymentMethodId": _SWEEP_PAYMENT_METHOD_ID,
+                "contentType": "image/png",
+                "sha256Hex": _SWEEP_SHA256_HEX,
+                "fileSizeBytes": 1,
+                "idempotencyKey": "live-auth-sweep-request-unit-qr-upload",
+            }
+        },
+    ),
+    (
+        "confirmUnitPaymentMethodQrUpload",
+        """mutation ConfirmUnitPaymentMethodQrUpload($input: ConfirmUnitPaymentMethodQrUploadInput!) {
+  confirmUnitPaymentMethodQrUpload(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "paymentMethodId": _SWEEP_PAYMENT_METHOD_ID,
+                "expectedUnitVersion": 1,
+                "uploadS3Key": f"payment-qr-codes/units/{_SWEEP_UNIT_ID}/{_SWEEP_PAYMENT_METHOD_ID}/uploads/{_SWEEP_SHA256_HEX}-dummy.png",
+                "expectedSha256Hex": _SWEEP_SHA256_HEX,
+                "idempotencyKey": "live-auth-sweep-confirm-unit-qr-upload",
+            }
+        },
+    ),
+    (
+        "deleteUnitPaymentMethodQrCode",
+        """mutation DeleteUnitPaymentMethodQrCode($input: DeleteUnitPaymentMethodQrCodeInput!) {
+  deleteUnitPaymentMethodQrCode(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "paymentMethodId": _SWEEP_PAYMENT_METHOD_ID,
+                "expectedUnitVersion": 1,
+                "idempotencyKey": "live-auth-sweep-delete-unit-qr-code",
+            }
+        },
+    ),
+    (
+        "createUnitCampaign",
+        """mutation CreateUnitCampaign($input: CreateUnitCampaignInput!) {
+  createUnitCampaign(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "campaignName": "SweepFall",
+                "campaignYear": 2024,
+                "catalogId": _SWEEP_CATALOG_ID,
+                "idempotencyKey": "live-auth-sweep-create-unit-campaign",
+            }
+        },
+    ),
+    (
+        "updateUnitCampaign",
+        """mutation UpdateUnitCampaign($input: UpdateUnitCampaignInput!) {
+  updateUnitCampaign(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-update-unit-campaign",
+            }
+        },
+    ),
+    (
+        "joinUnitCampaign",
+        """mutation JoinUnitCampaign($input: JoinUnitCampaignInput!) {
+  joinUnitCampaign(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "joinCode": _SWEEP_JOIN_CODE,
+                "profileId": _SWEEP_PROFILE_ID,
+                "campaignId": _SWEEP_CAMPAIGN_ID,
+                "idempotencyKey": "live-auth-sweep-join-unit-campaign",
+            }
+        },
+    ),
+    (
+        "removeUnitCampaignMembership",
+        """mutation RemoveUnitCampaignMembership($input: RemoveUnitCampaignMembershipInput!) {
+  removeUnitCampaignMembership(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "profileId": _SWEEP_PROFILE_ID,
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-remove-unit-campaign-membership",
+            }
+        },
+    ),
 )
 
 # ============================================================================
@@ -757,7 +988,7 @@ def _normalize_preferences(value: Any) -> Any:
 
 
 # ============================================================================
-# SEC-AUTH-ANON / SEC-AUTH-APIKEY: the 60-operation auth-mode sweep
+# SEC-AUTH-ANON / SEC-AUTH-APIKEY: the 78-operation auth-mode sweep
 # ============================================================================
 
 

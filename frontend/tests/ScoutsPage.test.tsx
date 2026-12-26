@@ -174,6 +174,23 @@ describe('ScoutsPage', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/accept-invite');
   }, 10000);
 
+  it('shows and navigates via the Join a Unit Campaign button', async () => {
+    render(
+      <MockedProvider mocks={baseMocks} cache={createCache()}>
+        <MemoryRouter>
+          <ScoutsPage />
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /Join a Unit Campaign/i })).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Join a Unit Campaign/i }));
+    expect(mockNavigate).toHaveBeenCalledWith('/join');
+  }, 10000);
+
   it('opens create dialog when Create Scout button clicked', async () => {
     render(
       <MockedProvider mocks={baseMocks} cache={createCache()}>

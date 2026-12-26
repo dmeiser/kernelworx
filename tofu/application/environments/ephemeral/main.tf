@@ -181,6 +181,9 @@ module "lambda" {
     # #679 (public-orders offer slice): the public buyer order offer + receipt
     # Lambda uses its own scoped role (the anonymous-facing read path).
     "public-orders" = module.iam.lambda_public_orders_execution_role_arn
+    # Show & Sell slice 2: the unit-operations Lambda (all 18 unit root fields)
+    # uses its own scoped role.
+    "unit-operations" = module.iam.lambda_unit_ops_execution_role_arn
   }
   exports_bucket_name = module.s3.exports_bucket_name
 

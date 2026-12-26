@@ -6,6 +6,7 @@ import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { EditPaymentMethodDialog } from '../src/components/EditPaymentMethodDialog';
+import { UNIT_RESERVED_NAMES } from '../src/lib/paymentMethodValidation';
 
 describe('EditPaymentMethodDialog', () => {
   const mockOnClose = vi.fn();
@@ -24,6 +25,73 @@ describe('EditPaymentMethodDialog', () => {
     reservedNames: ['Cash', 'Check'],
     isLoading: false,
   };
+
+  describe('unit reserved names', () => {
+    test('rejects "Other" when UNIT_RESERVED_NAMES is forwarded', async () => {
+      const user = userEvent.setup();
+      render(<EditPaymentMethodDialog {...defaultProps} reservedNames={UNIT_RESERVED_NAMES} />);
+
+      const input = screen.getByLabelText('Payment method name');
+      await user.clear(input);
+      await user.type(input, 'Other');
+      await user.click(screen.getByRole('button', { name: 'Update' }));
+
+      expect(screen.getByText(/"Other" is a reserved payment method name/)).toBeInTheDocument();
+      expect(mockOnUpdate).not.toHaveBeenCalled();
+    });
+
+    test('rejects unit reserved names case-insensitively', async () => {
+      const user = userEvent.setup();
+      render(<EditPaymentMethodDialog {...defaultProps} reservedNames={UNIT_RESERVED_NAMES} />);
+
+      const input = screen.getByLabelText('Payment method name');
+      await user.clear(input);
+      await user.type(input, 'OTHER');
+      await user.click(screen.getByRole('button', { name: 'Update' }));
+
+      expect(screen.getByText(/"OTHER" is a reserved payment method name/)).toBeInTheDocument();
+      expect(mockOnUpdate).not.toHaveBeenCalled();
+    });
+
+    test('allows "Other" when no reservedNames prop is given (Account default)', async () => {
+      const user = userEvent.setup();
+      const onUpdate = vi.fn().mockResolvedValue(undefined);
+      render(
+        <EditPaymentMethodDialog
+          open
+          onClose={mockOnClose}
+          onUpdate={onUpdate}
+          currentName="Venmo"
+          existingNames={['Venmo', 'PayPal']}
+        />,
+      );
+
+      const input = screen.getByLabelText('Payment method name');
+      await user.clear(input);
+      await user.type(input, 'Other');
+      await user.click(screen.getByRole('button', { name: 'Update' }));
+
+      expect(onUpdate).toHaveBeenCalledWith('Venmo', 'Other');
+    });
+
+    test('clears the validation error when the dialog closes', async () => {
+      const user = userEvent.setup();
+      const { rerender } = render(<EditPaymentMethodDialog {...defaultProps} reservedNames={UNIT_RESERVED_NAMES} />);
+
+      const input = screen.getByLabelText('Payment method name');
+      await user.clear(input);
+      await user.type(input, 'Other');
+      await user.click(screen.getByRole('button', { name: 'Update' }));
+
+      expect(screen.getByText(/"Other" is a reserved payment method name/)).toBeInTheDocument();
+
+      rerender(<EditPaymentMethodDialog {...defaultProps} reservedNames={UNIT_RESERVED_NAMES} open={false} />);
+
+      await waitFor(() => {
+        expect(screen.queryByText(/"Other" is a reserved payment method name/)).not.toBeInTheDocument();
+      });
+    });
+  });
 
   test('renders dialog when open', () => {
     render(<EditPaymentMethodDialog {...defaultProps} />);

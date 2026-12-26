@@ -9,13 +9,16 @@
  * - Delete payment methods
  *
  * Authorization: Owner only can create/update/delete. Cash and Check are global and read-only.
+ *
+ * The list, dialog state, and empty/loading states live in the shared
+ * PaymentMethodsPanel; this page owns the GraphQL mutations, the S3 upload
+ * flow, and the success/error alerts.
  */
 
 import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@apollo/client/react';
-import { Box, Stack, Button, Alert } from '@mui/material';
-import { Add as AddIcon } from '@mui/icons-material';
+import { Box, Alert } from '@mui/material';
 
 import {
   GET_MY_PAYMENT_METHODS,
@@ -29,12 +32,8 @@ import {
 import { PageHeader } from '../components/PageHeader';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
-import { EmptyState } from '../components/EmptyState';
-import { PaymentMethodCard } from '../components/PaymentMethodCard';
-import { CreatePaymentMethodDialog } from '../components/CreatePaymentMethodDialog';
-import { EditPaymentMethodDialog } from '../components/EditPaymentMethodDialog';
-import { DeletePaymentMethodDialog } from '../components/DeletePaymentMethodDialog';
-import { QRUploadDialog } from '../components/QRUploadDialog';
+import { PaymentMethodsPanel } from '../components/PaymentMethodsPanel';
+import type { PaymentMethodItem } from '../components/PaymentMethodsPanel';
 
 interface PaymentMethod {
   name: string;
@@ -50,157 +49,6 @@ interface S3UploadInfo {
 interface RequestQRUploadData {
   requestPaymentMethodQRCodeUpload: S3UploadInfo;
 }
-
-// Import shared validation constants and functions
-import { isReservedName } from '../lib/paymentMethodValidation';
-
-// Presentational subcomponent: the payment-method dialog tree. Kept out of the
-// page component so its render tree stays a plain pass-through.
-interface PaymentMethodDialogsProps {
-  createOpen: boolean;
-  createIsLoading: boolean;
-  data: { myPaymentMethods: PaymentMethod[] } | undefined;
-  onCreate: (name: string) => Promise<void>;
-  onCloseCreate: () => void;
-
-  editOpen: boolean;
-  editIsLoading: boolean;
-  currentName: string;
-  onUpdate: (oldName: string, newName: string) => Promise<void>;
-  onCloseEdit: () => void;
-
-  deleteOpen: boolean;
-  deleteIsLoading: boolean;
-  onDelete: () => Promise<void>;
-  onCloseDelete: () => void;
-
-  qrOpen: boolean;
-  qrIsLoading: boolean;
-  qrError: string | null;
-  onUpload: (file: File) => Promise<void>;
-  onCloseQr: () => void;
-}
-
-const PaymentMethodDialogs: React.FC<PaymentMethodDialogsProps> = ({
-  createOpen,
-  createIsLoading,
-  data,
-  onCreate,
-  onCloseCreate,
-  editOpen,
-  editIsLoading,
-  currentName,
-  onUpdate,
-  onCloseEdit,
-  deleteOpen,
-  deleteIsLoading,
-  onDelete,
-  onCloseDelete,
-  qrOpen,
-  qrIsLoading,
-  qrError,
-  onUpload,
-  onCloseQr,
-}) => {
-  const existingNames = (data?.myPaymentMethods ?? []).map((m) => m.name);
-
-  return (
-    <>
-    <CreatePaymentMethodDialog
-      open={createOpen}
-      onClose={onCloseCreate}
-      onCreate={onCreate}
-      existingNames={existingNames}
-      isLoading={createIsLoading}
-    />
-
-    <EditPaymentMethodDialog
-      open={editOpen}
-      onClose={onCloseEdit}
-      onUpdate={onUpdate}
-      currentName={currentName}
-      existingNames={existingNames}
-      isLoading={editIsLoading}
-    />
-
-    <DeletePaymentMethodDialog
-      open={deleteOpen}
-      onClose={onCloseDelete}
-      onDelete={onDelete}
-      methodName={currentName}
-      isLoading={deleteIsLoading}
-    />
-
-    <QRUploadDialog
-      open={qrOpen}
-      onClose={onCloseQr}
-      onUpload={onUpload}
-      methodName={currentName}
-      isLoading={qrIsLoading}
-      uploadError={qrError}
-    />
-  </>
-  );
-};
-
-// Presentational subcomponent: the payment-methods list. Owns the derivation
-// from the raw query data (optional chaining, sorting, empty-state check) so the
-// page component's render tree stays a flat pass-through.
-interface PaymentMethodsListProps {
-  data: { myPaymentMethods: PaymentMethod[] } | undefined;
-  selectedMethod: PaymentMethod | null;
-  uploadingQR: boolean;
-  deletingQRMethod: string | null;
-  anyMutationLoading: boolean;
-  onEdit: (method: PaymentMethod) => void;
-  onDelete: (method: PaymentMethod) => void;
-  onUploadQR: (method: PaymentMethod) => void;
-  onDeleteQR: (method: PaymentMethod) => Promise<void>;
-}
-
-const PaymentMethodsList: React.FC<PaymentMethodsListProps> = ({
-  data,
-  selectedMethod,
-  uploadingQR,
-  deletingQRMethod,
-  anyMutationLoading,
-  onEdit,
-  onDelete,
-  onUploadQR,
-  onDeleteQR,
-}) => {
-  // v8 ignore next - data is defined when query succeeds; defensive fallback
-  const paymentMethods = [...(data?.myPaymentMethods ?? [])].sort((a, b) =>
-    a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
-  );
-
-  return (
-    <Stack spacing={2}>
-      {paymentMethods.map((method) => (
-        <PaymentMethodCard
-          key={method.name}
-          method={method}
-          isReserved={isReservedName(method.name)}
-          onEdit={() => onEdit(method)}
-          onDelete={() => onDelete(method)}
-          onUploadQR={() => onUploadQR(method)}
-          onDeleteQR={() => {
-            void onDeleteQR(method);
-          }}
-          isDeleting={anyMutationLoading || deletingQRMethod === method.name}
-          isUploadingQR={uploadingQR && selectedMethod?.name === method.name}
-        />
-      ))}
-
-      {paymentMethods.length === 0 && (
-        <EmptyState
-          title="No Payment Methods Yet"
-          message="Cash and Check are always available. Add custom methods and QR codes for apps like Venmo or PayPal."
-        />
-      )}
-    </Stack>
-  );
-};
 
 // Message alerts component
 interface MessageAlertsProps {
@@ -227,13 +75,6 @@ const MessageAlerts: React.FC<MessageAlertsProps> = ({ successMessage, error, on
 
 export const PaymentMethodsPage: React.FC = () => {
   const navigate = useNavigate();
-
-  // Dialog states
-  const [createDialogOpen, setCreateDialogOpen] = useState(false);
-  const [editDialogOpen, setEditDialogOpen] = useState(false);
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [qrUploadDialogOpen, setQrUploadDialogOpen] = useState(false);
-  const [selectedMethod, setSelectedMethod] = useState<PaymentMethod | null>(null);
 
   // Error/success states
   const [error, setError] = useState<string | null>(null);
@@ -267,11 +108,11 @@ export const PaymentMethodsPage: React.FC = () => {
   // Mutation error handler
   const handleMutationError = (err: Error) => setError(err.message);
 
-  // Mutations
+  // Mutations. Dialog open/close state lives in PaymentMethodsPanel; the
+  // dialogs close themselves once their submit handler resolves.
   const [createPaymentMethod, { loading: creating }] = useMutation(CREATE_PAYMENT_METHOD, {
     onCompleted: () => {
       showSuccess('Payment method created successfully');
-      setCreateDialogOpen(false);
       refetch().catch(handleMutationError);
     },
     onError: handleMutationError,
@@ -280,8 +121,6 @@ export const PaymentMethodsPage: React.FC = () => {
   const [updatePaymentMethod, { loading: updating }] = useMutation(UPDATE_PAYMENT_METHOD, {
     onCompleted: () => {
       showSuccess('Payment method updated successfully');
-      setEditDialogOpen(false);
-      setSelectedMethod(null);
       refetch().catch(handleMutationError);
     },
     onError: handleMutationError,
@@ -290,8 +129,6 @@ export const PaymentMethodsPage: React.FC = () => {
   const [deletePaymentMethod, { loading: deleting }] = useMutation(DELETE_PAYMENT_METHOD, {
     onCompleted: () => {
       showSuccess('Payment method deleted successfully');
-      setDeleteDialogOpen(false);
-      setSelectedMethod(null);
       refetch().catch(handleMutationError);
     },
     onError: handleMutationError,
@@ -300,6 +137,8 @@ export const PaymentMethodsPage: React.FC = () => {
   // QR code upload/delete states
   const [uploadingQR, setUploadingQR] = useState(false);
   const [qrUploadError, setQrUploadError] = useState<string | null>(null);
+  const [uploadingMethodId, setUploadingMethodId] = useState<string | null>(null);
+  const [deletingQrId, setDeletingQrId] = useState<string | null>(null);
   const [requestQRUpload] = useMutation<RequestQRUploadData>(REQUEST_PAYMENT_METHOD_QR_UPLOAD);
   const [confirmQRUpload] = useMutation(CONFIRM_PAYMENT_METHOD_QR_UPLOAD);
   const [deleteQRCode] = useMutation(DELETE_PAYMENT_METHOD_QR_CODE, {
@@ -310,44 +149,29 @@ export const PaymentMethodsPage: React.FC = () => {
     onError: handleMutationError,
   });
 
+  // Panel rows: the Account query has no separate id, so the name is the id
+  const panelMethods: PaymentMethodItem[] = (data?.myPaymentMethods ?? []).map((method) => ({
+    id: method.name,
+    name: method.name,
+    qrCodeUrl: method.qrCodeUrl,
+  }));
+
   // Handlers
   const handleCreate = async (name: string) => {
     setError(null);
     await createPaymentMethod({ variables: { name } });
   };
 
-  const handleEdit = (method: PaymentMethod) => {
-    setSelectedMethod(method);
-    setEditDialogOpen(true);
-    setError(null);
-  };
-
-  const handleUpdate = async (oldName: string, newName: string) => {
+  const handleUpdate = async (method: PaymentMethodItem, newName: string) => {
     setError(null);
     await updatePaymentMethod({
-      variables: { currentName: oldName, newName },
+      variables: { currentName: method.name, newName },
     });
   };
 
-  const handleDeleteClick = (method: PaymentMethod) => {
-    setSelectedMethod(method);
-    setDeleteDialogOpen(true);
+  const handleDelete = async (method: PaymentMethodItem) => {
     setError(null);
-  };
-
-  const handleDelete = async () => {
-    /* v8 ignore start - Dialog only opens when a method is selected; defensive guard */
-    if (!selectedMethod) return;
-    /* v8 ignore stop */
-    setError(null);
-    await deletePaymentMethod({ variables: { name: selectedMethod.name } });
-  };
-
-  const handleQRUploadClick = (method: PaymentMethod) => {
-    setSelectedMethod(method);
-    setQrUploadDialogOpen(true);
-    setError(null);
-    setQrUploadError(null);
+    await deletePaymentMethod({ variables: { name: method.name } });
   };
 
   // Helper to parse S3 fields and upload file
@@ -365,18 +189,16 @@ export const PaymentMethodsPage: React.FC = () => {
     }
   };
 
-  const handleQRUpload = async (file: File): Promise<void> => {
-    /* v8 ignore start - Dialog only opens when a method is selected; defensive guard */
-    if (!selectedMethod) return;
-    /* v8 ignore stop */
+  const handleUploadQr = async (method: PaymentMethodItem, file: File) => {
     setError(null);
     setQrUploadError(null);
     setUploadingQR(true);
+    setUploadingMethodId(method.id);
 
     try {
       // Request pre-signed upload URL
       const { data: uploadData } = await requestQRUpload({
-        variables: { paymentMethodName: selectedMethod.name },
+        variables: { paymentMethodName: method.name },
       });
 
       /* v8 ignore start - Apollo Client returns data on success; defensive null check */
@@ -393,56 +215,32 @@ export const PaymentMethodsPage: React.FC = () => {
       // Confirm upload
       await confirmQRUpload({
         variables: {
-          paymentMethodName: selectedMethod.name,
+          paymentMethodName: method.name,
           s3Key,
         },
       });
 
       await refetch().catch(() => {});
       showSuccess('QR code uploaded successfully');
-      setQrUploadDialogOpen(false);
-      setSelectedMethod(null);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to upload QR code';
       setQrUploadError(message);
       throw err; // Re-throw to let dialog handle error state
     } finally {
       setUploadingQR(false);
+      setUploadingMethodId(null);
     }
   };
 
-  const handleDeleteQRCode = async (method: PaymentMethod) => {
+  const handleDeleteQr = async (method: PaymentMethodItem) => {
     setError(null);
-    setDeletingQRMethod(method.name);
+    setDeletingQrId(method.id);
     try {
       await deleteQRCode({ variables: { paymentMethodName: method.name } });
     } finally {
-      setDeletingQRMethod(null);
+      setDeletingQrId(null);
     }
   };
-
-  // Dialog close handlers
-  const closeCreateDialog = () => setCreateDialogOpen(false);
-  const closeEditDialog = () => {
-    setEditDialogOpen(false);
-    setSelectedMethod(null);
-  };
-  const closeDeleteDialog = () => {
-    setDeleteDialogOpen(false);
-    setSelectedMethod(null);
-  };
-  const closeQrUploadDialog = () => {
-    setQrUploadDialogOpen(false);
-    setSelectedMethod(null);
-    setQrUploadError(null);
-  };
-
-  // Track which method is having its QR deleted
-  const [deletingQRMethod, setDeletingQRMethod] = useState<string | null>(null);
-
-  // Dialogs need the selected method's name; the existing-names list for
-  // validation is derived inside PaymentMethodDialogs where it is consumed.
-  const selectedName = selectedMethod ? selectedMethod.name : '';
 
   if (loading) {
     return <LoadingState />;
@@ -451,6 +249,8 @@ export const PaymentMethodsPage: React.FC = () => {
   if (queryError) {
     return <ErrorAlert message={`Failed to load payment methods: ${queryError.message}`} />;
   }
+
+  const busy = [creating, updating, deleting, uploadingQR].some(Boolean);
 
   return (
     <Box>
@@ -465,18 +265,6 @@ export const PaymentMethodsPage: React.FC = () => {
           label: 'Back',
           'aria-label': 'Back to settings',
         }}
-        action={
-          <Button
-            variant="contained"
-            startIcon={<AddIcon />}
-            onClick={() => {
-              setError(null);
-              setCreateDialogOpen(true);
-            }}
-          >
-            Add Payment Method
-          </Button>
-        }
       />
 
       {/* Success/Error Messages */}
@@ -487,39 +275,19 @@ export const PaymentMethodsPage: React.FC = () => {
         onDismissError={() => setError(null)}
       />
 
-      {/* Payment Methods List */}
-      <PaymentMethodsList
-        data={data}
-        selectedMethod={selectedMethod}
-        uploadingQR={uploadingQR}
-        deletingQRMethod={deletingQRMethod}
-        anyMutationLoading={deleting}
-        onEdit={handleEdit}
-        onDelete={handleDeleteClick}
-        onUploadQR={handleQRUploadClick}
-        onDeleteQR={handleDeleteQRCode}
-      />
-
-      <PaymentMethodDialogs
-        createOpen={createDialogOpen}
-        createIsLoading={creating}
-        data={data}
-        onCreate={handleCreate}
-        onCloseCreate={closeCreateDialog}
-        editOpen={editDialogOpen}
-        editIsLoading={updating}
-        currentName={selectedName}
-        onUpdate={handleUpdate}
-        onCloseEdit={closeEditDialog}
-        deleteOpen={deleteDialogOpen}
-        deleteIsLoading={deleting}
-        onDelete={handleDelete}
-        onCloseDelete={closeDeleteDialog}
-        qrOpen={qrUploadDialogOpen}
-        qrIsLoading={uploadingQR}
+      {/* Payment Methods List + dialogs */}
+      <PaymentMethodsPanel
+        methods={panelMethods}
+        busy={busy}
+        uploadingId={uploadingMethodId}
+        deletingQrId={deletingQrId}
         qrError={qrUploadError}
-        onUpload={handleQRUpload}
-        onCloseQr={closeQrUploadDialog}
+        onClearQrError={() => setQrUploadError(null)}
+        onCreate={handleCreate}
+        onUpdate={handleUpdate}
+        onDelete={handleDelete}
+        onUploadQr={handleUploadQr}
+        onDeleteQr={handleDeleteQr}
       />
     </Box>
   );

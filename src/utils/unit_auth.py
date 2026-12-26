@@ -1,0 +1,228 @@
+"""Unit-admin authorization reads and the account-deletion grant sweep.
+
+The units table stores one METADATA row per unit (``pk=UNIT#<unitId>``,
+``sk=METADATA``) and one GRANT row per account-with-access
+(``pk=UNIT#<unitId>``, ``sk=GRANT#<accountId>``). The ``accountId-unitId-index``
+GSI carries ``accountId``/``unitId`` on every row it indexes, and the
+``profileId-unitCampaignId-index`` GSI lists a profile's unit campaigns.
+
+Every read here is strongly consistent: authorization must never ride an
+eventually-consistent replica, and the deletion preflight must see
+acknowledged state before it decides whether an account may leave.
+
+The sweep is check-then-write, all-or-nothing per chunk: it reads the
+admin count of EVERY granted unit first and refuses with CONFLICT before
+mutating anything when the account is a sole Unit Admin; only then does
+one transaction per chunk (TransactWriteItems caps a batch at 100
+operations; one unit costs a grant delete plus a metadata update, so a
+chunk holds 50 units) delete the grants and decrement the metadata
+counters together.
+"""
+
+from typing import Any
+
+# Handle both Lambda (absolute) and unit test (relative) imports.
+try:  # pragma: no cover
+    from utils.dynamodb import tables
+    from utils.errors import AppError, ErrorCode
+    from utils.ids import ensure_account_id, ensure_profile_id
+    from utils.pagination import query_all_items
+except ModuleNotFoundError:  # pragma: no cover
+    from ..utils.dynamodb import tables
+    from ..utils.errors import AppError, ErrorCode
+    from ..utils.ids import ensure_account_id, ensure_profile_id
+    from ..utils.pagination import query_all_items
+
+# Handle both Lambda (absolute) and unit test (relative) imports for the
+# shared transactional write unit (sibling package under src/).
+try:  # pragma: no cover
+    from storage.uow import TransactUnitOfWork
+except ModuleNotFoundError:  # pragma: no cover
+    from ..storage.uow import TransactUnitOfWork
+
+_GRANT_SK_PREFIX = "GRANT#"
+_METADATA_SK = "METADATA"
+
+# TransactWriteItems carries at most 100 operations; a unit costs a grant
+# delete plus a metadata update, so one chunk holds 50 units.
+_REVOCATION_CHUNK_SIZE = 50
+
+_GRANT_DELETE_CONDITION = "attribute_exists(pk)"
+_METADATA_UPDATE_EXPRESSION = "SET adminCount = adminCount - :one, #v = #v + :one"
+_METADATA_UPDATE_CONDITION = "adminCount > :one"
+
+_SOLE_ADMIN_MESSAGE = "Cannot delete account while you are the sole Unit Admin of a Unit. Add another Unit Admin first."
+
+
+def _resolve_units_table(units_table: Any) -> Any:
+    """The injected table, or the shared accessor's units table."""
+    return units_table if units_table is not None else tables.units
+
+
+def _require_unit_id(unit_id: str) -> str:
+    """Return the stripped unit id; blank is refused."""
+    cleaned = unit_id.strip()
+    if not cleaned:
+        raise AppError(ErrorCode.INVALID_INPUT, "Unit id must not be blank")
+    return cleaned
+
+
+def _require_account_id(account_id: str) -> str:
+    """Return the ACCOUNT#-prefixed account id; blank is refused."""
+    db_account_id = ensure_account_id(account_id) or ""
+    if not db_account_id:
+        raise AppError(ErrorCode.INVALID_INPUT, "Account id must not be blank")
+    return db_account_id
+
+
+def _require_profile_id(profile_id: str) -> str:
+    """Return the PROFILE#-prefixed profile id; blank is refused."""
+    db_profile_id = ensure_profile_id(profile_id) or ""
+    if not db_profile_id:
+        raise AppError(ErrorCode.INVALID_INPUT, "Profile id must not be blank")
+    return db_profile_id
+
+
+def _require_item(table: Any, unit_id: str, sort_key: str) -> dict[str, Any]:
+    """Strongly consistent base-table read; a missing row is NOT_FOUND."""
+    response: dict[str, Any] = table.get_item(
+        Key={"pk": f"UNIT#{unit_id}", "sk": sort_key},
+        ConsistentRead=True,
+    )
+    item: dict[str, Any] | None = response.get("Item")
+    if item is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Unit not found")
+    return item
+
+
+def require_unit_admin(unit_id: str, caller_account_id: str, *, units_table: Any = None) -> dict[str, Any]:
+    """Authorize one caller against one unit and return its metadata row.
+
+    The caller must hold a GRANT row for the unit -- the grant's existence
+    is the membership proof, checked with a strongly consistent read so a
+    just-revoked grant can never authorize -- and the unit must carry its
+    METADATA row. Either row missing is NOT_FOUND ("Unit not found"), for
+    every caller: there is no global-admin bypass here. The unit id is
+    stripped and the caller id normalized with ``ensure_account_id``, so the
+    raw Cognito sub and the ``ACCOUNT#``-prefixed spelling both resolve.
+    """
+    table = _resolve_units_table(units_table)
+    clean_unit_id = _require_unit_id(unit_id)
+    db_caller_id = _require_account_id(caller_account_id)
+    _require_item(table, clean_unit_id, f"{_GRANT_SK_PREFIX}{db_caller_id}")
+    return _require_item(table, clean_unit_id, _METADATA_SK)
+
+
+def _granted_unit_ids(grants: list[dict[str, Any]]) -> list[str]:
+    """The unit ids of the index rows that are grants (sk starts with GRANT#)."""
+    return [str(item["unitId"]) for item in grants if str(item.get("sk", "")).startswith(_GRANT_SK_PREFIX)]
+
+
+def _read_unit_metadata(table: Any, unit_id: str) -> dict[str, Any]:
+    """Strongly consistent METADATA read for one unit; missing counts as empty.
+
+    A grant whose METADATA row is gone is unverifiable: the caller reads it
+    as zero admins, which the sole-admin check refuses -- an orphaned grant
+    must block the deletion, never pass it.
+    """
+    response: dict[str, Any] = table.get_item(
+        Key={"pk": f"UNIT#{unit_id}", "sk": _METADATA_SK},
+        ConsistentRead=True,
+    )
+    item: dict[str, Any] | None = response.get("Item")
+    return item if item is not None else {}
+
+
+def _assert_not_sole_admin(table: Any, unit_ids: list[str]) -> None:
+    """Strongly consistent read of every granted unit's metadata before any write.
+
+    Any unit whose ``adminCount`` is at most 1 refuses the whole sweep with
+    CONFLICT -- the account may not leave while it is a sole Unit Admin --
+    and nothing has been mutated at that point.
+    """
+    for unit_id in unit_ids:
+        meta = _read_unit_metadata(table, unit_id)
+        if int(meta.get("adminCount", 0)) <= 1:
+            raise AppError(ErrorCode.CONFLICT, _SOLE_ADMIN_MESSAGE)
+
+
+def _queue_grant_removal(unit: TransactUnitOfWork, table_name: str, unit_id: str, db_account_id: str) -> None:
+    """Queue one unit's grant delete and its metadata counter decrement together."""
+    pk = f"UNIT#{unit_id}"
+    unit.delete(
+        table_name,
+        {"pk": pk, "sk": f"{_GRANT_SK_PREFIX}{db_account_id}"},
+        condition=_GRANT_DELETE_CONDITION,
+    )
+    unit.update(
+        table_name,
+        {"pk": pk, "sk": _METADATA_SK},
+        _METADATA_UPDATE_EXPRESSION,
+        condition=_METADATA_UPDATE_CONDITION,
+        expr_names={"#v": "version"},
+        expr_values={":one": 1},
+    )
+
+
+def _revoke_grants(table_name: str, unit_ids: list[str], db_account_id: str, client: Any) -> None:
+    """One transaction per chunk of units; each chunk is all-or-nothing."""
+    for start in range(0, len(unit_ids), _REVOCATION_CHUNK_SIZE):
+        chunk = unit_ids[start : start + _REVOCATION_CHUNK_SIZE]
+        unit = TransactUnitOfWork()
+        for unit_id in chunk:
+            _queue_grant_removal(unit, table_name, unit_id, db_account_id)
+        unit.commit(client=client)
+
+
+def preflight_and_revoke_unit_grants(account_id: str, *, units_table: Any = None, client: Any = None) -> int:
+    """Sweep one account's unit grants ahead of account deletion.
+
+    Queries the account's rows on ``accountId-unitId-index`` (paginated),
+    keeps the grant rows, and strongly consistent-reads the METADATA of
+    every granted unit BEFORE mutating anything: any unit at ``adminCount``
+    <= 1 refuses the whole sweep with CONFLICT (the account is a sole Unit
+    Admin and may not leave). Otherwise one transaction per chunk of 50
+    units deletes each ``GRANT#<accountId>`` row (conditioned on the row
+    existing) and decrements each METADATA ``adminCount``/bumps ``version``
+    (conditioned on ``adminCount > 1``), so a concurrent admin change
+    cancels the batch as CONFLICT instead of half-applying. Returns the
+    number of grants revoked; an account with no index rows returns 0
+    without touching the table.
+    """
+    table = _resolve_units_table(units_table)
+    db_account_id = _require_account_id(account_id)
+    grants = query_all_items(
+        table,
+        {
+            "IndexName": "accountId-unitId-index",
+            "KeyConditionExpression": "accountId = :accountId",
+            "ExpressionAttributeValues": {":accountId": db_account_id},
+        },
+    )
+    if not grants:
+        return 0
+    unit_ids = _granted_unit_ids(grants)
+    _assert_not_sole_admin(table, unit_ids)
+    _revoke_grants(table.table_name, unit_ids, db_account_id, client)
+    return len(unit_ids)
+
+
+def has_active_unit_campaign_membership(profile_id: str, *, units_table: Any = None) -> bool:
+    """True when any of the profile's unit campaigns is ACTIVE.
+
+    Normalizes the profile id with ``ensure_profile_id``, pages through the
+    ``profileId-unitCampaignId-index`` GSI, and reports True on the first
+    row whose ``status`` is ``ACTIVE`` -- an empty result, or rows with any
+    other status (or no status), is False.
+    """
+    table = _resolve_units_table(units_table)
+    db_profile_id = _require_profile_id(profile_id)
+    campaigns = query_all_items(
+        table,
+        {
+            "IndexName": "profileId-unitCampaignId-index",
+            "KeyConditionExpression": "profileId = :profileId",
+            "ExpressionAttributeValues": {":profileId": db_profile_id},
+        },
+    )
+    return any(item.get("status") == "ACTIVE" for item in campaigns)

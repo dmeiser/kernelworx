@@ -220,6 +220,29 @@ export type GqlCatalogType =
   /** A catalog created by a regular user for use in their own campaigns. */
   | 'USER_CREATED';
 
+/** Input for confirmUnitPaymentMethodQrUpload. Confirms a QR code upload after the S3 upload completes. */
+export type GqlConfirmUnitPaymentMethodQrUploadInput = {
+  /** The uploaded file's SHA-256 hex digest; the confirm step re-checks it against the request. */
+  expectedSha256Hex: Scalars['String']['input'];
+  /** The unit record's version the caller read; the write is refused when it is stale. */
+  expectedUnitVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the confirm idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The payment method's ID. */
+  paymentMethodId: Scalars['ID']['input'];
+  /** The ID of the unit (the caller must be its admin). */
+  unitId: Scalars['ID']['input'];
+  /** The S3 key returned by requestUnitPaymentMethodQrUpload. */
+  uploadS3Key: Scalars['String']['input'];
+};
+
+/** The basis a unit uses to determine its council need. */
+export type GqlCouncilNeedBasis =
+  /** From assignments made after the fact. */
+  | 'AFTER_ASSIGNMENTS'
+  /** From the physical stock on hand. */
+  | 'PHYSICAL_STOCK';
+
 /** Input for createCampaign. Creates a new active campaign on a profile. */
 export type GqlCreateCampaignInput = {
   /** The campaign's display name (for example "Fall" or "Spring"). */
@@ -292,6 +315,76 @@ export type GqlCreateSellerProfileInput = {
   sellerName: Scalars['String']['input'];
 };
 
+/** Input for createUnitCampaign. Creates a unit campaign selling from the given catalog. */
+export type GqlCreateUnitCampaignInput = {
+  /** The campaign's name (for example "Fall" or "Spring"). */
+  campaignName: Scalars['String']['input'];
+  /** The campaign's year (for example 2024). */
+  campaignYear: Scalars['Int']['input'];
+  /** The ID of the catalog the unit campaign sells from. */
+  catalogId: Scalars['ID']['input'];
+  /** A client-chosen key that makes the create idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The ID of the unit (the caller must be its admin). */
+  unitId: Scalars['ID']['input'];
+};
+
+/** Input for createUnit. Defines a new scout unit the caller administers. */
+export type GqlCreateUnitInput = {
+  /** The city the unit is based in. */
+  city: Scalars['String']['input'];
+  /** The basis the unit uses to determine its council need; the server default applies when omitted. */
+  councilNeedBasis?: InputMaybe<GqlCouncilNeedBasis>;
+  /** An optional friendly display name for the unit. */
+  displayName?: InputMaybe<Scalars['String']['input']>;
+  /** A client-chosen key that makes the create idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The split method new unit campaigns use by default; the server default applies when omitted. */
+  splitDefault?: InputMaybe<GqlSplitMethod>;
+  /** The state the unit is based in. */
+  state: Scalars['String']['input'];
+  /** The timezone the unit's schedules are interpreted in. */
+  timezone: Scalars['String']['input'];
+  /** The scout unit number (a positive integer). */
+  unitNumber: Scalars['Int']['input'];
+  /** The scout unit type (for example Pack, Troop, Crew, Ship, Post). */
+  unitType: Scalars['String']['input'];
+};
+
+/** Input for createUnitInvite. Creates a redeemable invite to join a unit (admin only). */
+export type GqlCreateUnitInviteInput = {
+  /** How many days until the invite expires; the server default applies when omitted. */
+  expiresInDays?: InputMaybe<Scalars['Int']['input']>;
+  /** A client-chosen key that makes the create idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The ID of the unit to invite to (the caller must be its admin). */
+  unitId: Scalars['ID']['input'];
+};
+
+/** Input for deleteUnitPaymentMethodQrCode. Deletes the stored QR code for one of the unit's payment methods. */
+export type GqlDeleteUnitPaymentMethodQrCodeInput = {
+  /** The unit record's version the caller read; the write is refused when it is stale. */
+  expectedUnitVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the delete idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The payment method's ID. */
+  paymentMethodId: Scalars['ID']['input'];
+  /** The ID of the unit (the caller must be its admin). */
+  unitId: Scalars['ID']['input'];
+};
+
+/** Input for joinUnitCampaign. Joins a unit campaign with its join code, linking one of the caller's profiles. */
+export type GqlJoinUnitCampaignInput = {
+  /** The ID of the seller's campaign to link. */
+  campaignId: Scalars['ID']['input'];
+  /** A client-chosen key that makes the join idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The unit campaign's join code. */
+  joinCode: Scalars['String']['input'];
+  /** The ID of the seller profile to link to the unit campaign. */
+  profileId: Scalars['ID']['input'];
+};
+
 /** A single product line within an order. */
 export type GqlLineItem = {
   __typename?: 'LineItem';
@@ -334,6 +427,8 @@ export type GqlMutation = {
   adminResetUserPassword: Scalars['Boolean']['output'];
   /** Confirm a QR code upload for a payment method after the S3 upload completes. Returns the updated payment method. */
   confirmPaymentMethodQRCodeUpload: GqlPaymentMethod;
+  /** Confirm a QR code upload for a unit payment method after the S3 upload completes. Returns the updated payment method. */
+  confirmUnitPaymentMethodQrUpload: GqlUnitPaymentMethod;
   /** Create a new active campaign on a profile the caller has write access to. Returns the created campaign. */
   createCampaign: GqlCampaign;
   /** Create a catalog owned by the caller. Returns the created catalog. */
@@ -348,6 +443,12 @@ export type GqlMutation = {
   createProfileInvite: GqlProfileInvite;
   /** Create a new seller profile owned by the caller. Returns the created profile. */
   createSellerProfile: GqlSellerProfile;
+  /** Create a scout unit the caller administers. Returns the created unit. */
+  createUnit: GqlUnit;
+  /** Create a unit campaign the caller administers, selling from the given catalog. Returns the created unit campaign. */
+  createUnitCampaign: GqlUnitCampaign;
+  /** Create a redeemable invite to join a unit the caller administers. Returns the created invite. */
+  createUnitInvite: GqlUnitInvite;
   /** Delete a campaign and all of its orders, on a profile the caller has write access to. Returns true on success. */
   deleteCampaign: Scalars['Boolean']['output'];
   /** Soft-delete a catalog the caller owns (it is hidden from list queries but kept for reference). Returns true on success. */
@@ -364,14 +465,28 @@ export type GqlMutation = {
   deleteProfileInvite: Scalars['Boolean']['output'];
   /** Delete a seller profile the caller owns, along with all of its campaigns, orders, shares, and invites. Returns true on success. */
   deleteSellerProfile: Scalars['Boolean']['output'];
+  /** Delete the stored QR code for one of the unit's payment methods. Returns the updated payment method. */
+  deleteUnitPaymentMethodQrCode: GqlUnitPaymentMethod;
+  /** Join a unit campaign with its join code, linking one of the caller's profiles. Returns the created membership. */
+  joinUnitCampaign: GqlUnitCampaignMembership;
   /** Place a public order on a campaign whose share token is in the request. Returns the buyer's receipt. A never-enabled campaign, a disabled campaign, and a bad token all return NOT_FOUND so probing cannot distinguish them; a campaign at its order cap returns PUBLIC_ORDER_LIMIT_EXCEEDED. */
   publicCreateOrder: GqlPublicOrderReceipt;
   /** Redeem an invite code to grant the caller access to a profile. Returns the created share. */
   redeemProfileInvite: GqlShare;
+  /** Redeem a unit invite code to gain UNIT_ADMIN access to the unit. Returns the created access grant. */
+  redeemUnitInvite: GqlUnitAccessGrant;
+  /** Remove a seller's membership from a unit campaign the caller administers. Returns the updated membership. */
+  removeUnitCampaignMembership: GqlUnitCampaignMembership;
   /** Get pre-signed S3 credentials to upload a QR code for one of the caller's payment methods. */
   requestPaymentMethodQRCodeUpload: GqlS3UploadInfo;
+  /** Get pre-signed S3 POST credentials to upload a QR code for one of the unit's payment methods. */
+  requestUnitPaymentMethodQrUpload: GqlUnitQrUploadResponse;
   /** Remove a share's access to a profile the caller owns. Returns true on success. */
   revokeShare: Scalars['Boolean']['output'];
+  /** Revoke an account's access grant to a unit the caller administers. Returns true on success. */
+  revokeUnitAccessGrant: Scalars['Boolean']['output'];
+  /** Revoke a pending invite on a unit the caller administers. Returns true on success. */
+  revokeUnitInvite: Scalars['Boolean']['output'];
   /** Share a profile the caller owns directly with another account by email. Returns the created share. */
   shareProfileDirect: GqlShare;
   /** Transfer a profile's ownership to an account that already has a share (the caller must be the owner or an admin). Returns the updated profile. */
@@ -392,6 +507,12 @@ export type GqlMutation = {
   updatePaymentMethod: GqlPaymentMethod;
   /** Update a seller profile the caller owns. Returns the updated profile. */
   updateSellerProfile: GqlSellerProfile;
+  /** Update a unit the caller administers. Only provided fields change; expectedVersion guards against concurrent writes. Returns the updated unit. */
+  updateUnit: GqlUnit;
+  /** Update a unit campaign the caller administers. Only provided fields change; expectedVersion guards against concurrent writes. Returns the updated unit campaign. */
+  updateUnitCampaign: GqlUnitCampaign;
+  /** Create or update one of the unit's payment methods; expectedUnitVersion guards against concurrent writes. Returns the created or updated payment method. */
+  upsertUnitPaymentMethod: GqlUnitPaymentMethod;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -438,6 +559,11 @@ export type GqlMutation_ConfirmPaymentMethodQrCodeUploadArgs = {
 };
 
 /** The root mutation object for the KernelWorx API. */
+export type GqlMutation_ConfirmUnitPaymentMethodQrUploadArgs = {
+  input: GqlConfirmUnitPaymentMethodQrUploadInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
 export type GqlMutation_CreateCampaignArgs = {
   input: GqlCreateCampaignInput;
 };
@@ -470,6 +596,21 @@ export type GqlMutation_CreateProfileInviteArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_CreateSellerProfileArgs = {
   input: GqlCreateSellerProfileInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_CreateUnitArgs = {
+  input: GqlCreateUnitInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_CreateUnitCampaignArgs = {
+  input: GqlCreateUnitCampaignInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_CreateUnitInviteArgs = {
+  input: GqlCreateUnitInviteInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -509,6 +650,16 @@ export type GqlMutation_DeleteSellerProfileArgs = {
 };
 
 /** The root mutation object for the KernelWorx API. */
+export type GqlMutation_DeleteUnitPaymentMethodQrCodeArgs = {
+  input: GqlDeleteUnitPaymentMethodQrCodeInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_JoinUnitCampaignArgs = {
+  input: GqlJoinUnitCampaignInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
 export type GqlMutation_PublicCreateOrderArgs = {
   input: GqlPublicCreateOrderInput;
 };
@@ -519,13 +670,38 @@ export type GqlMutation_RedeemProfileInviteArgs = {
 };
 
 /** The root mutation object for the KernelWorx API. */
+export type GqlMutation_RedeemUnitInviteArgs = {
+  input: GqlRedeemUnitInviteInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_RemoveUnitCampaignMembershipArgs = {
+  input: GqlRemoveUnitCampaignMembershipInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
 export type GqlMutation_RequestPaymentMethodQrCodeUploadArgs = {
   paymentMethodName: Scalars['String']['input'];
 };
 
 /** The root mutation object for the KernelWorx API. */
+export type GqlMutation_RequestUnitPaymentMethodQrUploadArgs = {
+  input: GqlRequestUnitPaymentMethodQrUploadInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
 export type GqlMutation_RevokeShareArgs = {
   input: GqlRevokeShareInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_RevokeUnitAccessGrantArgs = {
+  input: GqlRevokeUnitAccessGrantInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_RevokeUnitInviteArgs = {
+  input: GqlRevokeUnitInviteInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -578,6 +754,21 @@ export type GqlMutation_UpdatePaymentMethodArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_UpdateSellerProfileArgs = {
   input: GqlUpdateSellerProfileInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_UpdateUnitArgs = {
+  input: GqlUpdateUnitInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_UpdateUnitCampaignArgs = {
+  input: GqlUpdateUnitCampaignInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_UpsertUnitPaymentMethodArgs = {
+  input: GqlUpsertUnitPaymentMethodInput;
 };
 
 /** A customer order placed in a campaign. */
@@ -873,12 +1064,20 @@ export type GqlQuery = {
   listSharesByProfile: Array<GqlShare>;
   /** The payment methods available to the caller: the caller's stored custom methods plus the built-in "Cash" and "Check" methods, sorted by name. */
   myPaymentMethods: Array<GqlPaymentMethod>;
+  /** List the scout units the caller belongs to (holds an access grant to). */
+  myUnits: Array<GqlUnit>;
   /** The payment methods stored for a profile's owner. The caller must have access to the profile; READ-only callers see the method names but not their QR codes (qrCodeUrl is null). */
   paymentMethodsForProfile: Array<GqlPaymentMethod>;
   /** Fetch the public order page's offer: seller, campaign, catalog products, and allowed payment methods. A campaign that never enabled public orders, is disabled, or carries a token mismatch all return the same NOT_FOUND, so probing cannot distinguish them. */
   publicGetOrderOffer: GqlPublicOrderOffer;
   /** Fetch the buyer's receipt for a public order. Served to an API-key caller; the receipt token in the URL is the authorization. An unknown campaign/suffix, an absent or mismatched token, and a token that does not match the order all return the same NOT_FOUND. */
   publicGetOrderReceipt: GqlPublicOrderReceiptLookup;
+  /** Fetch a single unit by ID. Returns the unit when the caller holds an access grant to it, otherwise null. */
+  unit?: Maybe<GqlUnit>;
+  /** Resolve a unit campaign's join page data from its join code. */
+  unitCampaignJoinInfo?: Maybe<GqlUnitCampaignJoinInfo>;
+  /** A pre-signed S3 GET URL for one of the unit's payment method QR codes. The caller must hold an access grant to the unit. */
+  unitPaymentMethodQrDownloadUrl?: Maybe<Scalars['AWSURL']['output']>;
 };
 
 /** The root query object for the KernelWorx API. */
@@ -996,10 +1195,62 @@ export type GqlQuery_PublicGetOrderReceiptArgs = {
   receiptToken: Scalars['String']['input'];
 };
 
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitArgs = {
+  unitId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitCampaignJoinInfoArgs = {
+  joinCode: Scalars['String']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitPaymentMethodQrDownloadUrlArgs = {
+  paymentMethodId: Scalars['ID']['input'];
+  unitId: Scalars['ID']['input'];
+};
+
 /** Input for redeemProfileInvite. Redeems an invite code to gain access to a profile. */
 export type GqlRedeemProfileInviteInput = {
   /** The invite code to redeem. */
   inviteCode: Scalars['ID']['input'];
+};
+
+/** Input for redeemUnitInvite. Redeems an invite code to gain UNIT_ADMIN access to a unit. */
+export type GqlRedeemUnitInviteInput = {
+  /** A client-chosen key that makes the redeem idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The invite code to redeem. */
+  inviteCode: Scalars['String']['input'];
+};
+
+/** Input for removeUnitCampaignMembership. Removes a seller's membership from a unit campaign (admin only); expectedVersion guards against concurrent writes. */
+export type GqlRemoveUnitCampaignMembershipInput = {
+  /** The membership record's version the caller read; the write is refused when it is stale. */
+  expectedVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the remove idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The ID of the seller profile whose membership should be removed. */
+  profileId: Scalars['ID']['input'];
+  /** The ID of the unit campaign. */
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** Input for requestUnitPaymentMethodQrUpload. Requests pre-signed S3 POST credentials for a unit payment method's QR code. */
+export type GqlRequestUnitPaymentMethodQrUploadInput = {
+  /** The uploaded file's MIME type. */
+  contentType: Scalars['String']['input'];
+  /** The uploaded file's size in bytes. */
+  fileSizeBytes: Scalars['Int']['input'];
+  /** A client-chosen key that makes the request idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The payment method's ID. */
+  paymentMethodId: Scalars['ID']['input'];
+  /** The uploaded file's SHA-256 hex digest; the confirm step re-checks it. */
+  sha256Hex: Scalars['String']['input'];
+  /** The ID of the unit (the caller must be its admin). */
+  unitId: Scalars['ID']['input'];
 };
 
 /** Input for revokeShare. Removes a share's access to a profile (owner only). */
@@ -1008,6 +1259,26 @@ export type GqlRevokeShareInput = {
   profileId: Scalars['ID']['input'];
   /** The ID of the account whose access should be revoked. */
   targetAccountId: Scalars['ID']['input'];
+};
+
+/** Input for revokeUnitAccessGrant. Removes an account's access grant to a unit (admin only). */
+export type GqlRevokeUnitAccessGrantInput = {
+  /** A client-chosen key that makes the revoke idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The ID of the account whose access should be revoked. */
+  targetAccountId: Scalars['ID']['input'];
+  /** The ID of the unit the grant is on. */
+  unitId: Scalars['ID']['input'];
+};
+
+/** Input for revokeUnitInvite. Removes a pending invite from a unit (admin only). */
+export type GqlRevokeUnitInviteInput = {
+  /** A client-chosen key that makes the revoke idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The invite's code. */
+  inviteCode: Scalars['String']['input'];
+  /** The ID of the unit the invite is on. */
+  unitId: Scalars['ID']['input'];
 };
 
 /** Credentials for uploading a file directly to S3 via a pre-signed POST request. */
@@ -1118,12 +1389,190 @@ export type GqlSharedProfile = {
   updatedAt: Scalars['AWSDateTime']['output'];
 };
 
+/** How a unit campaign divides its sales among the members who joined it. */
+export type GqlSplitMethod =
+  /** Divided equally among the members. */
+  | 'EQUAL'
+  /** Divided by the work each member actually did. */
+  | 'TIME_WORKED';
+
 /** Input for transferProfileOwnership. Transfers a profile's ownership to an account that already has a share. */
 export type GqlTransferProfileOwnershipInput = {
   /** The ID of the account to become the new owner; it must already hold a share on the profile. */
   newOwnerAccountId: Scalars['ID']['input'];
   /** The ID of the profile to transfer (the caller must be the owner or an admin). */
   profileId: Scalars['ID']['input'];
+};
+
+/** A scout unit: the Show & Sell collaboration group whose members sell from the unit's campaigns. */
+export type GqlUnit = {
+  __typename?: 'Unit';
+  /** How many invites are pending redemption for this unit. */
+  activeInviteCount: Scalars['Int']['output'];
+  /** How many accounts hold the UNIT_ADMIN role in this unit. */
+  adminCount: Scalars['Int']['output'];
+  /** The unit's campaigns. */
+  campaigns: Array<GqlUnitCampaign>;
+  /** The city the unit is based in. */
+  city: Scalars['String']['output'];
+  /** The basis the unit uses to determine its council need. */
+  councilNeedBasis: GqlCouncilNeedBasis;
+  /** When the unit was created. */
+  createdAt: Scalars['AWSDateTime']['output'];
+  /** An optional friendly display name for the unit. */
+  displayName?: Maybe<Scalars['String']['output']>;
+  /** Whether the unit's stored metadata carries a duplicate warning. */
+  duplicateMetadataWarning: Scalars['Boolean']['output'];
+  /** The unit's access grants (the accounts that may act on it). */
+  grants: Array<GqlUnitAccessGrant>;
+  /** The unit's pending invites. */
+  invites: Array<GqlUnitInvite>;
+  /** The unit's payment methods. */
+  paymentMethods: Array<GqlUnitPaymentMethod>;
+  /** The split method new unit campaigns use by default. */
+  splitDefault: GqlSplitMethod;
+  /** The state the unit is based in. */
+  state: Scalars['String']['output'];
+  /** The timezone the unit's schedules are interpreted in. */
+  timezone: Scalars['String']['output'];
+  /** The unit's ID. */
+  unitId: Scalars['ID']['output'];
+  /** The scout unit number (a positive integer). */
+  unitNumber: Scalars['Int']['output'];
+  /** The scout unit type (for example Pack, Troop, Crew, Ship, Post). */
+  unitType: Scalars['String']['output'];
+  /** When the unit was last modified. */
+  updatedAt: Scalars['AWSDateTime']['output'];
+  /** The unit record's optimistic-locking version; writes carry expectedVersion. */
+  version: Scalars['Int']['output'];
+};
+
+/** One account's access grant to a unit. */
+export type GqlUnitAccessGrant = {
+  __typename?: 'UnitAccessGrant';
+  /** The account the grant belongs to. */
+  accountId: Scalars['ID']['output'];
+  /** When the grant was created. */
+  createdAt: Scalars['AWSDateTime']['output'];
+  /** The account that created the grant. */
+  createdByAccountId: Scalars['ID']['output'];
+  /** The account's display name, when known. */
+  displayName?: Maybe<Scalars['String']['output']>;
+  /** The account's email, when known. */
+  email?: Maybe<Scalars['String']['output']>;
+  /** The role the account holds in the unit. */
+  role: GqlUnitRole;
+  /** The unit the grant belongs to. */
+  unitId: Scalars['ID']['output'];
+};
+
+/** A campaign run by a scout unit: sellers join it with a join code and sell from the unit's catalog. */
+export type GqlUnitCampaign = {
+  __typename?: 'UnitCampaign';
+  /** The campaign's name (for example "Fall" or "Spring"). */
+  campaignName: Scalars['String']['output'];
+  /** The campaign's year (for example 2024). */
+  campaignYear: Scalars['Int']['output'];
+  /** The ID of the catalog the unit campaign sells from. */
+  catalogId: Scalars['ID']['output'];
+  /** The catalog's display name. */
+  catalogName?: Maybe<Scalars['String']['output']>;
+  /** When the unit campaign was created. */
+  createdAt: Scalars['AWSDateTime']['output'];
+  /** Whether the unit campaign is active. */
+  isActive: Scalars['Boolean']['output'];
+  /** The code sellers redeem to join the unit campaign. */
+  joinCode: Scalars['String']['output'];
+  /** The sellers who joined the unit campaign. */
+  memberships: Array<GqlUnitCampaignMembership>;
+  /** The unit campaign's ID. */
+  unitCampaignId: Scalars['ID']['output'];
+  /** The unit the campaign belongs to. */
+  unitId: Scalars['ID']['output'];
+  /** When the unit campaign was last modified. */
+  updatedAt: Scalars['AWSDateTime']['output'];
+  /** The unit campaign record's optimistic-locking version. */
+  version: Scalars['Int']['output'];
+};
+
+/** The join page's data for a unit campaign, resolved from its join code. */
+export type GqlUnitCampaignJoinInfo = {
+  __typename?: 'UnitCampaignJoinInfo';
+  /** The campaign's name. */
+  campaignName: Scalars['String']['output'];
+  /** The campaign's year. */
+  campaignYear: Scalars['Int']['output'];
+  /** The ID of the catalog the unit campaign sells from. */
+  catalogId: Scalars['ID']['output'];
+  /** The catalog's display name. */
+  catalogName?: Maybe<Scalars['String']['output']>;
+  /** The city the unit is based in. */
+  city: Scalars['String']['output'];
+  /** Whether the unit campaign is active. */
+  isActive: Scalars['Boolean']['output'];
+  /** The state the unit is based in. */
+  state: Scalars['String']['output'];
+  /** The unit campaign's ID. */
+  unitCampaignId: Scalars['ID']['output'];
+  /** The unit's display name. */
+  unitDisplayName: Scalars['String']['output'];
+  /** The unit's ID. */
+  unitId: Scalars['ID']['output'];
+  /** The scout unit number. */
+  unitNumber: Scalars['Int']['output'];
+  /** The scout unit type. */
+  unitType: Scalars['String']['output'];
+};
+
+/** One seller's membership in a unit campaign. */
+export type GqlUnitCampaignMembership = {
+  __typename?: 'UnitCampaignMembership';
+  /** The seller's campaign the membership links to. */
+  campaignId: Scalars['ID']['output'];
+  /** The seller campaign's name, when known. */
+  campaignName?: Maybe<Scalars['String']['output']>;
+  /** When the seller joined. */
+  joinedAt: Scalars['AWSDateTime']['output'];
+  /** The account that joined the seller to the unit campaign. */
+  joinedByAccountId: Scalars['ID']['output'];
+  /** The seller profile that joined. */
+  profileId: Scalars['ID']['output'];
+  /** When the membership was removed, when removed. */
+  removedAt?: Maybe<Scalars['AWSDateTime']['output']>;
+  /** The account that removed the membership, when removed. */
+  removedByAccountId?: Maybe<Scalars['ID']['output']>;
+  /** The seller's display name, when known. */
+  sellerName?: Maybe<Scalars['String']['output']>;
+  /** Whether the membership is active or was removed. */
+  status: GqlUnitCampaignMembershipStatus;
+  /** The unit campaign the membership belongs to. */
+  unitCampaignId: Scalars['ID']['output'];
+  /** The unit the membership belongs to. */
+  unitId: Scalars['ID']['output'];
+  /** The membership record's optimistic-locking version. */
+  version: Scalars['Int']['output'];
+};
+
+/** Whether a seller's membership in a unit campaign is current. */
+export type GqlUnitCampaignMembershipStatus =
+  /** The seller currently participates in the unit campaign. */
+  | 'ACTIVE'
+  /** The seller's membership was removed. */
+  | 'REMOVED';
+
+/** A pending invite to join a unit. */
+export type GqlUnitInvite = {
+  __typename?: 'UnitInvite';
+  /** When the invite was created. */
+  createdAt: Scalars['AWSDateTime']['output'];
+  /** The account that created the invite. */
+  createdByAccountId: Scalars['ID']['output'];
+  /** When the invite expires. */
+  expiresAt: Scalars['AWSDateTime']['output'];
+  /** The invite's code, redeemed to join the unit. */
+  inviteCode: Scalars['String']['output'];
+  /** The unit the invite belongs to. */
+  unitId: Scalars['ID']['output'];
 };
 
 /** An individual order within a unit report. */
@@ -1141,6 +1590,42 @@ export type GqlUnitOrderDetail = {
   orderId: Scalars['ID']['output'];
   /** The order's total amount. */
   totalAmount: Scalars['Float']['output'];
+};
+
+/** A payment method a unit sells with. */
+export type GqlUnitPaymentMethod = {
+  __typename?: 'UnitPaymentMethod';
+  /** When the payment method was created. */
+  createdAt?: Maybe<Scalars['AWSDateTime']['output']>;
+  /** The method's display name. */
+  displayName: Scalars['String']['output'];
+  /** Whether a QR code has been uploaded for the method. */
+  hasQrCode: Scalars['Boolean']['output'];
+  /** Whether the method is active for the unit. */
+  isActive: Scalars['Boolean']['output'];
+  /** Whether the method is built in (for example Cash or Check). */
+  isBuiltIn: Scalars['Boolean']['output'];
+  /** The payment method's ID. */
+  paymentMethodId: Scalars['ID']['output'];
+  /** A pre-signed S3 GET URL for the method's QR code, or null when the method has no QR code or the caller may not view it. */
+  qrCodeUrl?: Maybe<Scalars['AWSURL']['output']>;
+  /** When the payment method was last modified. */
+  updatedAt?: Maybe<Scalars['AWSDateTime']['output']>;
+  /** The payment method record's optimistic-locking version. */
+  version: Scalars['Int']['output'];
+};
+
+/** Pre-signed S3 POST credentials for uploading a unit payment method's QR code. */
+export type GqlUnitQrUploadResponse = {
+  __typename?: 'UnitQrUploadResponse';
+  /** The form fields to include in the POST body (for example key, policy, and signature). */
+  fields: Scalars['AWSJSON']['output'];
+  /** The payment method the upload belongs to. */
+  paymentMethodId: Scalars['ID']['output'];
+  /** The S3 object key where the file will be stored; pass this back to confirmUnitPaymentMethodQrUpload. */
+  s3Key: Scalars['String']['output'];
+  /** The pre-signed S3 URL to POST the file to. */
+  uploadUrl: Scalars['String']['output'];
 };
 
 /** A unit-level sales report aggregating sellers (profiles) and their orders for a unit and season. */
@@ -1161,6 +1646,11 @@ export type GqlUnitReport = {
   /** The scout unit type the report covers. */
   unitType: Scalars['String']['output'];
 };
+
+/** The role an account holds within a scout unit (Show & Sell). */
+export type GqlUnitRole =
+  /** The unit's administrator: manages membership, payment methods, and campaigns. */
+  'UNIT_ADMIN';
 
 /** A per-seller (profile) summary within a unit report. */
 export type GqlUnitSellerSummary = {
@@ -1261,6 +1751,64 @@ export type GqlUpdateSellerProfileInput = {
   profileId: Scalars['ID']['input'];
   /** The seller's new display name (required, up to 100 characters; trimmed before storage). */
   sellerName: Scalars['String']['input'];
+};
+
+/** Input for updateUnitCampaign. Only the provided fields are changed; expectedVersion guards against concurrent writes. */
+export type GqlUpdateUnitCampaignInput = {
+  /** New campaign name. */
+  campaignName?: InputMaybe<Scalars['String']['input']>;
+  /** New campaign year. */
+  campaignYear?: InputMaybe<Scalars['Int']['input']>;
+  /** The unit campaign record's version the caller read; the write is refused when it is stale. */
+  expectedVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the update idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** Set to true or false to activate or deactivate the unit campaign. */
+  isActive?: InputMaybe<Scalars['Boolean']['input']>;
+  /** The ID of the unit campaign to update. */
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** Input for updateUnit. Only the provided fields are changed; expectedVersion guards against concurrent writes. */
+export type GqlUpdateUnitInput = {
+  /** New city. */
+  city?: InputMaybe<Scalars['String']['input']>;
+  /** New council-need basis. */
+  councilNeedBasis?: InputMaybe<GqlCouncilNeedBasis>;
+  /** New display name. */
+  displayName?: InputMaybe<Scalars['String']['input']>;
+  /** The unit record's version the caller read; the write is refused when it is stale. */
+  expectedVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the update idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** New default split method for the unit's campaigns. */
+  splitDefault?: InputMaybe<GqlSplitMethod>;
+  /** New state. */
+  state?: InputMaybe<Scalars['String']['input']>;
+  /** New timezone. */
+  timezone?: InputMaybe<Scalars['String']['input']>;
+  /** The ID of the unit to update. */
+  unitId: Scalars['ID']['input'];
+  /** New scout unit number. */
+  unitNumber?: InputMaybe<Scalars['Int']['input']>;
+  /** New scout unit type. */
+  unitType?: InputMaybe<Scalars['String']['input']>;
+};
+
+/** Input for upsertUnitPaymentMethod. Creates or updates one of the unit's payment methods; expectedUnitVersion guards against concurrent writes. */
+export type GqlUpsertUnitPaymentMethodInput = {
+  /** The method's display name. */
+  displayName?: InputMaybe<Scalars['String']['input']>;
+  /** The unit record's version the caller read; the write is refused when it is stale. */
+  expectedUnitVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the upsert idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** Whether the method is active for the unit. */
+  isActive?: InputMaybe<Scalars['Boolean']['input']>;
+  /** The payment method's ID; omit to create a new method, pass the existing ID back to update it. */
+  paymentMethodId?: InputMaybe<Scalars['ID']['input']>;
+  /** The ID of the unit (the caller must be its admin). */
+  unitId: Scalars['ID']['input'];
 };
 
 export type GqlSellerProfileFieldsFragment = {
@@ -2551,5 +3099,780 @@ export type GqlPublicGetOrderReceiptQuery = {
       pricePerUnitCents: number;
       subtotalCents: number;
     }>;
+  };
+};
+
+export type GqlUnitPaymentMethodFieldsFragment = {
+  __typename?: 'UnitPaymentMethod';
+  paymentMethodId: string;
+  displayName: string;
+  isBuiltIn: boolean;
+  isActive: boolean;
+  hasQrCode: boolean;
+  qrCodeUrl?: string | null | undefined;
+  version: number;
+  createdAt?: string | null | undefined;
+  updatedAt?: string | null | undefined;
+};
+
+export type GqlUnitAccessGrantFieldsFragment = {
+  __typename?: 'UnitAccessGrant';
+  unitId: string;
+  accountId: string;
+  role: GqlUnitRole;
+  email?: string | null | undefined;
+  displayName?: string | null | undefined;
+  createdByAccountId: string;
+  createdAt: string;
+};
+
+export type GqlUnitInviteFieldsFragment = {
+  __typename?: 'UnitInvite';
+  inviteCode: string;
+  unitId: string;
+  createdByAccountId: string;
+  createdAt: string;
+  expiresAt: string;
+};
+
+export type GqlUnitCampaignMembershipFieldsFragment = {
+  __typename?: 'UnitCampaignMembership';
+  unitCampaignId: string;
+  unitId: string;
+  profileId: string;
+  campaignId: string;
+  sellerName?: string | null | undefined;
+  campaignName?: string | null | undefined;
+  status: GqlUnitCampaignMembershipStatus;
+  joinedByAccountId: string;
+  joinedAt: string;
+  removedByAccountId?: string | null | undefined;
+  removedAt?: string | null | undefined;
+  version: number;
+};
+
+export type GqlUnitCampaignFieldsFragment = {
+  __typename?: 'UnitCampaign';
+  unitCampaignId: string;
+  unitId: string;
+  campaignName: string;
+  campaignYear: number;
+  catalogId: string;
+  catalogName?: string | null | undefined;
+  joinCode: string;
+  isActive: boolean;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  memberships: Array<{
+    __typename?: 'UnitCampaignMembership';
+    unitCampaignId: string;
+    unitId: string;
+    profileId: string;
+    campaignId: string;
+    sellerName?: string | null | undefined;
+    campaignName?: string | null | undefined;
+    status: GqlUnitCampaignMembershipStatus;
+    joinedByAccountId: string;
+    joinedAt: string;
+    removedByAccountId?: string | null | undefined;
+    removedAt?: string | null | undefined;
+    version: number;
+  }>;
+};
+
+export type GqlUnitFieldsFragment = {
+  __typename?: 'Unit';
+  unitId: string;
+  unitType: string;
+  unitNumber: number;
+  city: string;
+  state: string;
+  displayName?: string | null | undefined;
+  timezone: string;
+  splitDefault: GqlSplitMethod;
+  councilNeedBasis: GqlCouncilNeedBasis;
+  adminCount: number;
+  activeInviteCount: number;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  duplicateMetadataWarning: boolean;
+  grants: Array<{
+    __typename?: 'UnitAccessGrant';
+    unitId: string;
+    accountId: string;
+    role: GqlUnitRole;
+    email?: string | null | undefined;
+    displayName?: string | null | undefined;
+    createdByAccountId: string;
+    createdAt: string;
+  }>;
+  invites: Array<{
+    __typename?: 'UnitInvite';
+    inviteCode: string;
+    unitId: string;
+    createdByAccountId: string;
+    createdAt: string;
+    expiresAt: string;
+  }>;
+  paymentMethods: Array<{
+    __typename?: 'UnitPaymentMethod';
+    paymentMethodId: string;
+    displayName: string;
+    isBuiltIn: boolean;
+    isActive: boolean;
+    hasQrCode: boolean;
+    qrCodeUrl?: string | null | undefined;
+    version: number;
+    createdAt?: string | null | undefined;
+    updatedAt?: string | null | undefined;
+  }>;
+  campaigns: Array<{
+    __typename?: 'UnitCampaign';
+    unitCampaignId: string;
+    unitId: string;
+    campaignName: string;
+    campaignYear: number;
+    catalogId: string;
+    catalogName?: string | null | undefined;
+    joinCode: string;
+    isActive: boolean;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    memberships: Array<{
+      __typename?: 'UnitCampaignMembership';
+      unitCampaignId: string;
+      unitId: string;
+      profileId: string;
+      campaignId: string;
+      sellerName?: string | null | undefined;
+      campaignName?: string | null | undefined;
+      status: GqlUnitCampaignMembershipStatus;
+      joinedByAccountId: string;
+      joinedAt: string;
+      removedByAccountId?: string | null | undefined;
+      removedAt?: string | null | undefined;
+      version: number;
+    }>;
+  }>;
+};
+
+export type GqlMyUnitsQueryVariables = Exact<{ [key: string]: never }>;
+
+export type GqlMyUnitsQuery = {
+  __typename?: 'Query';
+  myUnits: Array<{
+    __typename?: 'Unit';
+    unitId: string;
+    unitType: string;
+    unitNumber: number;
+    city: string;
+    state: string;
+    displayName?: string | null | undefined;
+    timezone: string;
+    splitDefault: GqlSplitMethod;
+    councilNeedBasis: GqlCouncilNeedBasis;
+    adminCount: number;
+    activeInviteCount: number;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    duplicateMetadataWarning: boolean;
+    grants: Array<{
+      __typename?: 'UnitAccessGrant';
+      unitId: string;
+      accountId: string;
+      role: GqlUnitRole;
+      email?: string | null | undefined;
+      displayName?: string | null | undefined;
+      createdByAccountId: string;
+      createdAt: string;
+    }>;
+    invites: Array<{
+      __typename?: 'UnitInvite';
+      inviteCode: string;
+      unitId: string;
+      createdByAccountId: string;
+      createdAt: string;
+      expiresAt: string;
+    }>;
+    paymentMethods: Array<{
+      __typename?: 'UnitPaymentMethod';
+      paymentMethodId: string;
+      displayName: string;
+      isBuiltIn: boolean;
+      isActive: boolean;
+      hasQrCode: boolean;
+      qrCodeUrl?: string | null | undefined;
+      version: number;
+      createdAt?: string | null | undefined;
+      updatedAt?: string | null | undefined;
+    }>;
+    campaigns: Array<{
+      __typename?: 'UnitCampaign';
+      unitCampaignId: string;
+      unitId: string;
+      campaignName: string;
+      campaignYear: number;
+      catalogId: string;
+      catalogName?: string | null | undefined;
+      joinCode: string;
+      isActive: boolean;
+      version: number;
+      createdAt: string;
+      updatedAt: string;
+      memberships: Array<{
+        __typename?: 'UnitCampaignMembership';
+        unitCampaignId: string;
+        unitId: string;
+        profileId: string;
+        campaignId: string;
+        sellerName?: string | null | undefined;
+        campaignName?: string | null | undefined;
+        status: GqlUnitCampaignMembershipStatus;
+        joinedByAccountId: string;
+        joinedAt: string;
+        removedByAccountId?: string | null | undefined;
+        removedAt?: string | null | undefined;
+        version: number;
+      }>;
+    }>;
+  }>;
+};
+
+export type GqlGetUnitQueryVariables = Exact<{
+  unitId: Scalars['ID']['input'];
+}>;
+
+export type GqlGetUnitQuery = {
+  __typename?: 'Query';
+  unit?:
+    | {
+        __typename?: 'Unit';
+        unitId: string;
+        unitType: string;
+        unitNumber: number;
+        city: string;
+        state: string;
+        displayName?: string | null | undefined;
+        timezone: string;
+        splitDefault: GqlSplitMethod;
+        councilNeedBasis: GqlCouncilNeedBasis;
+        adminCount: number;
+        activeInviteCount: number;
+        version: number;
+        createdAt: string;
+        updatedAt: string;
+        duplicateMetadataWarning: boolean;
+        grants: Array<{
+          __typename?: 'UnitAccessGrant';
+          unitId: string;
+          accountId: string;
+          role: GqlUnitRole;
+          email?: string | null | undefined;
+          displayName?: string | null | undefined;
+          createdByAccountId: string;
+          createdAt: string;
+        }>;
+        invites: Array<{
+          __typename?: 'UnitInvite';
+          inviteCode: string;
+          unitId: string;
+          createdByAccountId: string;
+          createdAt: string;
+          expiresAt: string;
+        }>;
+        paymentMethods: Array<{
+          __typename?: 'UnitPaymentMethod';
+          paymentMethodId: string;
+          displayName: string;
+          isBuiltIn: boolean;
+          isActive: boolean;
+          hasQrCode: boolean;
+          qrCodeUrl?: string | null | undefined;
+          version: number;
+          createdAt?: string | null | undefined;
+          updatedAt?: string | null | undefined;
+        }>;
+        campaigns: Array<{
+          __typename?: 'UnitCampaign';
+          unitCampaignId: string;
+          unitId: string;
+          campaignName: string;
+          campaignYear: number;
+          catalogId: string;
+          catalogName?: string | null | undefined;
+          joinCode: string;
+          isActive: boolean;
+          version: number;
+          createdAt: string;
+          updatedAt: string;
+          memberships: Array<{
+            __typename?: 'UnitCampaignMembership';
+            unitCampaignId: string;
+            unitId: string;
+            profileId: string;
+            campaignId: string;
+            sellerName?: string | null | undefined;
+            campaignName?: string | null | undefined;
+            status: GqlUnitCampaignMembershipStatus;
+            joinedByAccountId: string;
+            joinedAt: string;
+            removedByAccountId?: string | null | undefined;
+            removedAt?: string | null | undefined;
+            version: number;
+          }>;
+        }>;
+      }
+    | null
+    | undefined;
+};
+
+export type GqlUnitPaymentMethodQrDownloadUrlQueryVariables = Exact<{
+  unitId: Scalars['ID']['input'];
+  paymentMethodId: Scalars['ID']['input'];
+}>;
+
+export type GqlUnitPaymentMethodQrDownloadUrlQuery = {
+  __typename?: 'Query';
+  unitPaymentMethodQrDownloadUrl?: string | null | undefined;
+};
+
+export type GqlUnitCampaignJoinInfoQueryVariables = Exact<{
+  joinCode: Scalars['String']['input'];
+}>;
+
+export type GqlUnitCampaignJoinInfoQuery = {
+  __typename?: 'Query';
+  unitCampaignJoinInfo?:
+    | {
+        __typename?: 'UnitCampaignJoinInfo';
+        unitCampaignId: string;
+        unitId: string;
+        unitDisplayName: string;
+        unitType: string;
+        unitNumber: number;
+        city: string;
+        state: string;
+        campaignName: string;
+        campaignYear: number;
+        catalogId: string;
+        catalogName?: string | null | undefined;
+        isActive: boolean;
+      }
+    | null
+    | undefined;
+};
+
+export type GqlCreateUnitMutationVariables = Exact<{
+  input: GqlCreateUnitInput;
+}>;
+
+export type GqlCreateUnitMutation = {
+  __typename?: 'Mutation';
+  createUnit: {
+    __typename?: 'Unit';
+    unitId: string;
+    unitType: string;
+    unitNumber: number;
+    city: string;
+    state: string;
+    displayName?: string | null | undefined;
+    timezone: string;
+    splitDefault: GqlSplitMethod;
+    councilNeedBasis: GqlCouncilNeedBasis;
+    adminCount: number;
+    activeInviteCount: number;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    duplicateMetadataWarning: boolean;
+    grants: Array<{
+      __typename?: 'UnitAccessGrant';
+      unitId: string;
+      accountId: string;
+      role: GqlUnitRole;
+      email?: string | null | undefined;
+      displayName?: string | null | undefined;
+      createdByAccountId: string;
+      createdAt: string;
+    }>;
+    invites: Array<{
+      __typename?: 'UnitInvite';
+      inviteCode: string;
+      unitId: string;
+      createdByAccountId: string;
+      createdAt: string;
+      expiresAt: string;
+    }>;
+    paymentMethods: Array<{
+      __typename?: 'UnitPaymentMethod';
+      paymentMethodId: string;
+      displayName: string;
+      isBuiltIn: boolean;
+      isActive: boolean;
+      hasQrCode: boolean;
+      qrCodeUrl?: string | null | undefined;
+      version: number;
+      createdAt?: string | null | undefined;
+      updatedAt?: string | null | undefined;
+    }>;
+    campaigns: Array<{
+      __typename?: 'UnitCampaign';
+      unitCampaignId: string;
+      unitId: string;
+      campaignName: string;
+      campaignYear: number;
+      catalogId: string;
+      catalogName?: string | null | undefined;
+      joinCode: string;
+      isActive: boolean;
+      version: number;
+      createdAt: string;
+      updatedAt: string;
+      memberships: Array<{
+        __typename?: 'UnitCampaignMembership';
+        unitCampaignId: string;
+        unitId: string;
+        profileId: string;
+        campaignId: string;
+        sellerName?: string | null | undefined;
+        campaignName?: string | null | undefined;
+        status: GqlUnitCampaignMembershipStatus;
+        joinedByAccountId: string;
+        joinedAt: string;
+        removedByAccountId?: string | null | undefined;
+        removedAt?: string | null | undefined;
+        version: number;
+      }>;
+    }>;
+  };
+};
+
+export type GqlUpdateUnitMutationVariables = Exact<{
+  input: GqlUpdateUnitInput;
+}>;
+
+export type GqlUpdateUnitMutation = {
+  __typename?: 'Mutation';
+  updateUnit: {
+    __typename?: 'Unit';
+    unitId: string;
+    unitType: string;
+    unitNumber: number;
+    city: string;
+    state: string;
+    displayName?: string | null | undefined;
+    timezone: string;
+    splitDefault: GqlSplitMethod;
+    councilNeedBasis: GqlCouncilNeedBasis;
+    adminCount: number;
+    activeInviteCount: number;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    duplicateMetadataWarning: boolean;
+    grants: Array<{
+      __typename?: 'UnitAccessGrant';
+      unitId: string;
+      accountId: string;
+      role: GqlUnitRole;
+      email?: string | null | undefined;
+      displayName?: string | null | undefined;
+      createdByAccountId: string;
+      createdAt: string;
+    }>;
+    invites: Array<{
+      __typename?: 'UnitInvite';
+      inviteCode: string;
+      unitId: string;
+      createdByAccountId: string;
+      createdAt: string;
+      expiresAt: string;
+    }>;
+    paymentMethods: Array<{
+      __typename?: 'UnitPaymentMethod';
+      paymentMethodId: string;
+      displayName: string;
+      isBuiltIn: boolean;
+      isActive: boolean;
+      hasQrCode: boolean;
+      qrCodeUrl?: string | null | undefined;
+      version: number;
+      createdAt?: string | null | undefined;
+      updatedAt?: string | null | undefined;
+    }>;
+    campaigns: Array<{
+      __typename?: 'UnitCampaign';
+      unitCampaignId: string;
+      unitId: string;
+      campaignName: string;
+      campaignYear: number;
+      catalogId: string;
+      catalogName?: string | null | undefined;
+      joinCode: string;
+      isActive: boolean;
+      version: number;
+      createdAt: string;
+      updatedAt: string;
+      memberships: Array<{
+        __typename?: 'UnitCampaignMembership';
+        unitCampaignId: string;
+        unitId: string;
+        profileId: string;
+        campaignId: string;
+        sellerName?: string | null | undefined;
+        campaignName?: string | null | undefined;
+        status: GqlUnitCampaignMembershipStatus;
+        joinedByAccountId: string;
+        joinedAt: string;
+        removedByAccountId?: string | null | undefined;
+        removedAt?: string | null | undefined;
+        version: number;
+      }>;
+    }>;
+  };
+};
+
+export type GqlCreateUnitInviteMutationVariables = Exact<{
+  input: GqlCreateUnitInviteInput;
+}>;
+
+export type GqlCreateUnitInviteMutation = {
+  __typename?: 'Mutation';
+  createUnitInvite: {
+    __typename?: 'UnitInvite';
+    inviteCode: string;
+    unitId: string;
+    createdByAccountId: string;
+    createdAt: string;
+    expiresAt: string;
+  };
+};
+
+export type GqlRevokeUnitInviteMutationVariables = Exact<{
+  input: GqlRevokeUnitInviteInput;
+}>;
+
+export type GqlRevokeUnitInviteMutation = { __typename?: 'Mutation'; revokeUnitInvite: boolean };
+
+export type GqlRedeemUnitInviteMutationVariables = Exact<{
+  input: GqlRedeemUnitInviteInput;
+}>;
+
+export type GqlRedeemUnitInviteMutation = {
+  __typename?: 'Mutation';
+  redeemUnitInvite: {
+    __typename?: 'UnitAccessGrant';
+    unitId: string;
+    accountId: string;
+    role: GqlUnitRole;
+    email?: string | null | undefined;
+    displayName?: string | null | undefined;
+    createdByAccountId: string;
+    createdAt: string;
+  };
+};
+
+export type GqlRevokeUnitAccessGrantMutationVariables = Exact<{
+  input: GqlRevokeUnitAccessGrantInput;
+}>;
+
+export type GqlRevokeUnitAccessGrantMutation = { __typename?: 'Mutation'; revokeUnitAccessGrant: boolean };
+
+export type GqlUpsertUnitPaymentMethodMutationVariables = Exact<{
+  input: GqlUpsertUnitPaymentMethodInput;
+}>;
+
+export type GqlUpsertUnitPaymentMethodMutation = {
+  __typename?: 'Mutation';
+  upsertUnitPaymentMethod: {
+    __typename?: 'UnitPaymentMethod';
+    paymentMethodId: string;
+    displayName: string;
+    isBuiltIn: boolean;
+    isActive: boolean;
+    hasQrCode: boolean;
+    qrCodeUrl?: string | null | undefined;
+    version: number;
+    createdAt?: string | null | undefined;
+    updatedAt?: string | null | undefined;
+  };
+};
+
+export type GqlRequestUnitPaymentMethodQrUploadMutationVariables = Exact<{
+  input: GqlRequestUnitPaymentMethodQrUploadInput;
+}>;
+
+export type GqlRequestUnitPaymentMethodQrUploadMutation = {
+  __typename?: 'Mutation';
+  requestUnitPaymentMethodQrUpload: {
+    __typename?: 'UnitQrUploadResponse';
+    uploadUrl: string;
+    fields: Record<string, unknown>;
+    s3Key: string;
+    paymentMethodId: string;
+  };
+};
+
+export type GqlConfirmUnitPaymentMethodQrUploadMutationVariables = Exact<{
+  input: GqlConfirmUnitPaymentMethodQrUploadInput;
+}>;
+
+export type GqlConfirmUnitPaymentMethodQrUploadMutation = {
+  __typename?: 'Mutation';
+  confirmUnitPaymentMethodQrUpload: {
+    __typename?: 'UnitPaymentMethod';
+    paymentMethodId: string;
+    displayName: string;
+    isBuiltIn: boolean;
+    isActive: boolean;
+    hasQrCode: boolean;
+    qrCodeUrl?: string | null | undefined;
+    version: number;
+    createdAt?: string | null | undefined;
+    updatedAt?: string | null | undefined;
+  };
+};
+
+export type GqlDeleteUnitPaymentMethodQrCodeMutationVariables = Exact<{
+  input: GqlDeleteUnitPaymentMethodQrCodeInput;
+}>;
+
+export type GqlDeleteUnitPaymentMethodQrCodeMutation = {
+  __typename?: 'Mutation';
+  deleteUnitPaymentMethodQrCode: {
+    __typename?: 'UnitPaymentMethod';
+    paymentMethodId: string;
+    displayName: string;
+    isBuiltIn: boolean;
+    isActive: boolean;
+    hasQrCode: boolean;
+    qrCodeUrl?: string | null | undefined;
+    version: number;
+    createdAt?: string | null | undefined;
+    updatedAt?: string | null | undefined;
+  };
+};
+
+export type GqlCreateUnitCampaignMutationVariables = Exact<{
+  input: GqlCreateUnitCampaignInput;
+}>;
+
+export type GqlCreateUnitCampaignMutation = {
+  __typename?: 'Mutation';
+  createUnitCampaign: {
+    __typename?: 'UnitCampaign';
+    unitCampaignId: string;
+    unitId: string;
+    campaignName: string;
+    campaignYear: number;
+    catalogId: string;
+    catalogName?: string | null | undefined;
+    joinCode: string;
+    isActive: boolean;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    memberships: Array<{
+      __typename?: 'UnitCampaignMembership';
+      unitCampaignId: string;
+      unitId: string;
+      profileId: string;
+      campaignId: string;
+      sellerName?: string | null | undefined;
+      campaignName?: string | null | undefined;
+      status: GqlUnitCampaignMembershipStatus;
+      joinedByAccountId: string;
+      joinedAt: string;
+      removedByAccountId?: string | null | undefined;
+      removedAt?: string | null | undefined;
+      version: number;
+    }>;
+  };
+};
+
+export type GqlUpdateUnitCampaignMutationVariables = Exact<{
+  input: GqlUpdateUnitCampaignInput;
+}>;
+
+export type GqlUpdateUnitCampaignMutation = {
+  __typename?: 'Mutation';
+  updateUnitCampaign: {
+    __typename?: 'UnitCampaign';
+    unitCampaignId: string;
+    unitId: string;
+    campaignName: string;
+    campaignYear: number;
+    catalogId: string;
+    catalogName?: string | null | undefined;
+    joinCode: string;
+    isActive: boolean;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    memberships: Array<{
+      __typename?: 'UnitCampaignMembership';
+      unitCampaignId: string;
+      unitId: string;
+      profileId: string;
+      campaignId: string;
+      sellerName?: string | null | undefined;
+      campaignName?: string | null | undefined;
+      status: GqlUnitCampaignMembershipStatus;
+      joinedByAccountId: string;
+      joinedAt: string;
+      removedByAccountId?: string | null | undefined;
+      removedAt?: string | null | undefined;
+      version: number;
+    }>;
+  };
+};
+
+export type GqlJoinUnitCampaignMutationVariables = Exact<{
+  input: GqlJoinUnitCampaignInput;
+}>;
+
+export type GqlJoinUnitCampaignMutation = {
+  __typename?: 'Mutation';
+  joinUnitCampaign: {
+    __typename?: 'UnitCampaignMembership';
+    unitCampaignId: string;
+    unitId: string;
+    profileId: string;
+    campaignId: string;
+    sellerName?: string | null | undefined;
+    campaignName?: string | null | undefined;
+    status: GqlUnitCampaignMembershipStatus;
+    joinedByAccountId: string;
+    joinedAt: string;
+    removedByAccountId?: string | null | undefined;
+    removedAt?: string | null | undefined;
+    version: number;
+  };
+};
+
+export type GqlRemoveUnitCampaignMembershipMutationVariables = Exact<{
+  input: GqlRemoveUnitCampaignMembershipInput;
+}>;
+
+export type GqlRemoveUnitCampaignMembershipMutation = {
+  __typename?: 'Mutation';
+  removeUnitCampaignMembership: {
+    __typename?: 'UnitCampaignMembership';
+    unitCampaignId: string;
+    unitId: string;
+    profileId: string;
+    campaignId: string;
+    sellerName?: string | null | undefined;
+    campaignName?: string | null | undefined;
+    status: GqlUnitCampaignMembershipStatus;
+    joinedByAccountId: string;
+    joinedAt: string;
+    removedByAccountId?: string | null | undefined;
+    removedAt?: string | null | undefined;
+    version: number;
   };
 };

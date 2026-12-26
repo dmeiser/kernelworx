@@ -209,6 +209,15 @@ locals {
       # already wired as pipeline step 3). If the account quota is ever raised
       # via Service Quotas, restoring a cap here is a one-line change.
     }
+    # Show & Sell slice 2: the unit-operations Lambda serves all 18 unit root
+    # fields (units, invites/grants, payment methods + QR codes, and unit
+    # campaigns); the handler dispatches on info.fieldName. Cognito-only —
+    # none of these fields carries the API-key auth mode.
+    "unit-operations" = {
+      handler     = "handlers.unit_operations.lambda_handler"
+      timeout     = 15
+      memory_size = 256
+    }
   }
 
   # Cognito trigger functions are kept separate to avoid module-level dependency

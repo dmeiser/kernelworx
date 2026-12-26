@@ -1,0 +1,780 @@
+"""Units page object — scout unit list, detail tabs, invites, campaigns, payment methods (UI only)."""
+
+import pathlib
+import time
+import urllib.parse
+
+from playwright.sync_api import Locator, Page, expect
+
+from .base_page import BasePage
+
+# Bounded waits (milliseconds / seconds) shared by the settle helpers below.
+_ALERT_TIMEOUT_MS: int = 15_000
+_DIALOG_TIMEOUT_MS: int = 10_000
+_ROW_TIMEOUT_MS: int = 10_000
+_UPLOAD_TIMEOUT_MS: int = 20_000
+_CREATE_SETTLE_TIMEOUT_S: float = 15.0
+_SETTLE_TIMEOUT_S: float = 15.0
+_REFETCH_TIMEOUT_S: float = 20.0
+
+
+class UnitsPage(BasePage):
+    """Page object for the ``/units`` route and its ``/units/:unitId`` detail page.
+
+    The list page (``UnitsPage.tsx``) renders one ``div.MuiCard-root`` card per
+    unit: an ``h6`` display name (or the ``"Type Number"`` fallback), a
+    ``body2`` identity line ``"{unitType} {unitNumber} · {city}, {state}"``, an
+    admin-count chip, and a *View* button linking to the detail page.  The
+    detail page (``UnitDetailPage.tsx``) renders four MUI tabs — Settings,
+    Unit Admins & Invites, Payment Methods, Campaigns — each a section
+    component.
+
+    Selector notes:
+
+    * Rows are targeted by scoping to ``div.MuiCard-root`` filtered by exact
+      text (the same pattern as :mod:`tests.e2e.pages.payment_page`).
+    * MUI ``Typography`` renders a ``<span>`` when it carries no variant and no
+      component, a ``<p>`` for ``body1``/``body2``/``caption``, and the heading
+      tag for ``h1``-``h6``.  The invite-code and join-code rows are therefore
+      ``span``/``p`` text nodes; row-level actions are reached through
+      ``xpath=ancestor::div[1]`` from the row's action button.
+    * MUI ``Alert`` severity classes carry the severity (``error`` ->
+      ``MuiAlert-standardError``); every Alert has ``role="alert"``.
+    * The payment-methods section reuses the account page's
+      :class:`~tests.e2e.pages.payment_page.PaymentPage` dialogs and card, but
+      the delete confirmation is a *Deactivate* ``ConfirmDialog``.
+    """
+
+    PATH: str = "/units"
+
+    # Detail-page tab labels (UnitDetailPage.tsx).
+    TAB_SETTINGS: str = "Settings"
+    TAB_ACCESS: str = "Unit Admins & Invites"
+    TAB_PAYMENTS: str = "Payment Methods"
+    TAB_CAMPAIGNS: str = "Campaigns"
+
+    # List page (UnitsPage.tsx)
+    _CREATE_BTN: str = "Create Unit"
+    _REDEEM_INVITE_BTN: str = "Redeem Unit Invite"
+    _VIEW_BTN: str = "View"
+
+    # Create dialog (CreateUnitDialog.tsx)
+    _CREATE_DIALOG_TITLE: str = "Create Unit"
+    _CREATE_SUBMIT_BTN: str = "Create Unit"
+    _UNIT_TYPE_LABEL: str = "Unit Type"
+    _UNIT_NUMBER_LABEL: str = "Unit Number"
+    _CITY_LABEL: str = "City"
+    _STATE_LABEL: str = "State"
+    _DISPLAY_NAME_LABEL: str = "Display Name (optional)"
+    _DUPLICATE_WARNING_FRAGMENT: str = "another Unit already shares the same type, number, city, and state"
+
+    # Settings section (UnitSettingsSection.tsx)
+    _SETTINGS_DISPLAY_NAME_LABEL: str = "Display Name"
+    _SAVE_SETTINGS_BTN: str = "Save Settings"
+    _SETTINGS_SUCCESS_TEXT: str = "Unit settings saved"
+
+    # Access section (UnitAccessSection.tsx)
+    _INVITE_DAYS_LABEL: str = "Days Until Invite Expires"
+    _CREATE_INVITE_BTN: str = "Create Invite"
+    _COPY_CODE_BTN: str = "Copy Code"
+    _REVOKE_BTN: str = "Revoke"
+    _SOLE_ADMIN_NOTE_FRAGMENT: str = "You are the only unit admin"
+
+    # Campaigns section (UnitCampaignsSection.tsx)
+    _CREATE_CAMPAIGN_BTN: str = "Create Unit Campaign"
+    _CAMPAIGN_DIALOG_TITLE: str = "Create Unit Campaign"
+    _CAMPAIGN_NAME_LABEL: str = "Campaign Name"
+    _CAMPAIGN_YEAR_LABEL: str = "Campaign Year"
+    _CAMPAIGN_SUBMIT_BTN: str = "Create Campaign"
+    _CATALOG_LABEL: str = "Select Catalog"
+    _CATALOG_LOADING_TEXT: str = "Loading catalogs..."
+    _JOIN_CODE_PREFIX: str = "Join code:"
+    _REMOVE_BTN: str = "Remove"
+
+    # Payment methods (PaymentMethodsPanel.tsx / PaymentMethodCard.tsx)
+    _ADD_METHOD_BTN: str = "Add Payment Method"
+    _CREATE_METHOD_DIALOG_TITLE: str = "Create Payment Method"
+    _METHOD_NAME_LABEL: str = "Payment Method Name"
+    _METHOD_SUBMIT_BTN: str = "Create"
+    _DEACTIVATE_DIALOG_TITLE: str = "Deactivate Payment Method"
+    _DEACTIVATE_BTN: str = "Deactivate"
+    _UPLOAD_QR_BTN_TEMPLATE: str = "Upload QR code for {name}"
+    _UPLOAD_QR_DIALOG_TITLE_TEMPLATE: str = "Upload QR Code for {name}"
+    _QR_FILE_INPUT_LABEL: str = "Select QR code image"
+    _QR_UPLOAD_BTN: str = "Upload"
+    _QR_PREVIEW_ALT: str = "QR code preview"
+    _DELETE_QR_BTN_TEMPLATE: str = "Delete QR code for {name}"
+    _VIEW_QR_BTN_TEMPLATE: str = "View QR code for {name}"
+    _DELETE_METHOD_BTN_TEMPLATE: str = "Delete {name}"
+    _BUILT_IN_CHIP: str = "Built-in"
+
+    # Accept-invite page, unit mode (AcceptInvitePage.tsx)
+    _INVITE_CODE_LABEL: str = "Invite Code"
+    _ACCEPT_BTN: str = "Accept Invite"
+
+    # Join page (JoinUnitCampaignPage.tsx)
+    _PROFILE_LABEL: str = "Scout Profile"
+    _CAMPAIGN_OPTION_LABEL: str = "Campaign"
+    _JOIN_BTN: str = "Join Campaign"
+
+    # Detail-page not-found state (UnitDetailPage.tsx)
+    _NOT_FOUND_TITLE: str = "Unit Not Found"
+
+    def __init__(self, page: Page) -> None:
+        """Store the Playwright Page instance.
+
+        Args:
+            page: Active Playwright :class:`~playwright.sync_api.Page`.
+        """
+        super().__init__(page)
+
+    # ------------------------------------------------------------------
+    # Navigation
+    # ------------------------------------------------------------------
+
+    def goto(self) -> None:
+        """Navigate to ``/units`` and wait for content to load."""
+        self.navigate(self.PATH)
+        self.wait_for_loading()
+
+    def goto_unit(self, unit_id: str) -> None:
+        """Navigate directly to the detail page of *unit_id*.
+
+        The id is URL-encoded so identifiers containing ``#`` are transmitted
+        correctly (the same pattern as :mod:`tests.e2e.pages.campaign_page`).
+
+        Args:
+            unit_id: Raw unit identifier string.
+        """
+        encoded = urllib.parse.quote(unit_id, safe="")
+        self.navigate(f"/units/{encoded}")
+        self.wait_for_loading()
+
+    def goto_join(self, join_code: str) -> None:
+        """Navigate to ``/join`` with *join_code* pre-filled (auto-looks-up on mount).
+
+        Args:
+            join_code: The unit campaign join code.
+        """
+        self.navigate(f"/join?code={join_code}")
+        self.wait_for_loading()
+
+    def goto_accept_unit_invite(self, invite_code: str) -> None:
+        """Navigate to the accept-invite page pre-selected in unit-admin mode.
+
+        Args:
+            invite_code: The 16-character unit invite code.
+        """
+        self.navigate(f"/accept-invite?mode=unit&code={invite_code}")
+        self.wait_for_loading()
+
+    def open_unit(self, display_name: str) -> None:
+        """Click the *View* button on the card for *display_name*.
+
+        Args:
+            display_name: Exact display name shown on the unit card.
+        """
+        row = self.unit_row(display_name)
+        expect(row).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        row.get_by_role("button", name=self._VIEW_BTN, exact=True).click()
+        self.wait_for_url_contains("/units/")
+        self.wait_for_loading()
+
+    # ------------------------------------------------------------------
+    # List-page queries
+    # ------------------------------------------------------------------
+
+    def unit_row(self, display_name: str) -> Locator:
+        """Return a locator for the unit card whose display name is *display_name*.
+
+        Args:
+            display_name: Exact display name (case-sensitive).
+        """
+        return self.page.locator("div.MuiCard-root").filter(has=self.page.get_by_text(display_name, exact=True)).first
+
+    def has_unit(self, display_name: str) -> bool:
+        """Return ``True`` when a card with *display_name* is visible.
+
+        Args:
+            display_name: Exact display name to search for.
+        """
+        return self.unit_row(display_name).is_visible()
+
+    def count_unit_rows(self, identity: str) -> int:
+        """Count unit cards whose identity line contains *identity*.
+
+        The identity line is ``"{unitType} {unitNumber} · {city}, {state}"``,
+        so this counts cards sharing one geography regardless of display name.
+
+        Args:
+            identity: Substring of the identity line to match.
+        """
+        rows = self.page.locator("div.MuiCard-root").filter(has=self.page.locator("p", has_text=identity))
+        return rows.count()
+
+    def has_duplicate_warning(self) -> bool:
+        """Return ``True`` when the duplicate-metadata warning alert is visible.
+
+        The warning renders inside the still-open Create Unit dialog when the
+        server flags another unit sharing the same type/number/city/state.
+        """
+        warning = self.page.get_by_text(self._DUPLICATE_WARNING_FRAGMENT)
+        return warning.first.is_visible()
+
+    def has_unit_not_found(self) -> bool:
+        """Return ``True`` when the detail page renders its not-found state.
+
+        The state renders when ``GET_UNIT`` answers null — no such unit or no
+        access to it — without disclosing which.
+        """
+        heading = self.page.get_by_role("heading", name=self._NOT_FOUND_TITLE)
+        return heading.first.is_visible()
+
+    # ------------------------------------------------------------------
+    # Create Unit dialog
+    # ------------------------------------------------------------------
+
+    def create_unit(self, unit_type: str, unit_number: int, city: str, state: str, display_name: str = "") -> bool:
+        """Create a unit through the *Create Unit* dialog.
+
+        Waits for either outcome: a clean create (the dialog closes and the
+        list refetches) or the duplicate-metadata warning (the dialog stays
+        open — the unit was still created server-side with a fresh id).
+
+        Args:
+            unit_type: One of the dialog's unit types (e.g. ``"Pack"``).
+            unit_number: Positive whole unit number.
+            city: City for the unit's geography.
+            state: Two-letter uppercase state code.
+            display_name: Optional display name; omitted fields stay empty.
+
+        Returns:
+            ``True`` for a clean create, ``False`` when the server warned about
+            duplicate metadata (the dialog remains open).
+        """
+        self.get_by_role_button(self._CREATE_BTN).click()
+        dialog = self.wait_for_dialog(self._CREATE_DIALOG_TITLE)
+        self._pick_combobox_option(self._UNIT_TYPE_LABEL, unit_type)
+        self.page.get_by_label(self._UNIT_NUMBER_LABEL).fill(str(unit_number))
+        self.page.get_by_label(self._CITY_LABEL).fill(city)
+        self.page.get_by_label(self._STATE_LABEL).fill(state)
+        if display_name:
+            self.page.get_by_label(self._DISPLAY_NAME_LABEL).fill(display_name)
+        dialog.get_by_role("button", name=self._CREATE_SUBMIT_BTN, exact=True).click()
+        deadline = time.monotonic() + _CREATE_SETTLE_TIMEOUT_S
+        while time.monotonic() < deadline:
+            if self.has_duplicate_warning():
+                return False
+            if dialog.is_hidden():
+                self.wait_for_loading()
+                return True
+            self.page.wait_for_timeout(100)
+        raise AssertionError("Create Unit neither closed the dialog nor warned about duplicate metadata")
+
+    def save_settings(self, display_name: str = "") -> None:
+        """Save the Settings tab form after editing the display name.
+
+        Only the display name is edited here; identity and location fields keep
+        their pre-filled values so the save carries no other change.
+
+        Args:
+            display_name: New display name; ignored when empty.
+        """
+        if display_name:
+            self.page.get_by_label(self._SETTINGS_DISPLAY_NAME_LABEL).fill(display_name)
+        self.get_by_role_button(self._SAVE_SETTINGS_BTN).click()
+        expect(self.page.get_by_text(self._SETTINGS_SUCCESS_TEXT).first).to_be_visible(timeout=_ALERT_TIMEOUT_MS)
+
+    # ------------------------------------------------------------------
+    # Tabs
+    # ------------------------------------------------------------------
+
+    def switch_to_tab(self, label: str) -> None:
+        """Click the detail-page tab named *label* and wait for the section.
+
+        Args:
+            label: One of :attr:`TAB_SETTINGS`, :attr:`TAB_ACCESS`,
+                :attr:`TAB_PAYMENTS`, or :attr:`TAB_CAMPAIGNS`.
+        """
+        tab = self.page.get_by_role("tab", name=label, exact=True)
+        expect(tab).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        tab.click()
+        self.wait_for_loading()
+
+    # ------------------------------------------------------------------
+    # Access section: invites and grants
+    # ------------------------------------------------------------------
+
+    def create_invite(self, days: int) -> str:
+        """Create a unit admin invite and return its code.
+
+        Fills the expiry-days field, submits, and polls until a pending invite
+        row that was not present before the click renders — a consumed-but-
+        still-listed row from an earlier attempt cannot mask the new one.
+
+        Args:
+            days: Invite expiry in days (the form accepts 1-14).
+
+        Returns:
+            The new 16-character invite code.
+        """
+        before = self.get_invite_codes()
+        self.page.get_by_label(self._INVITE_DAYS_LABEL).fill(str(days))
+        self.get_by_role_button(self._CREATE_INVITE_BTN).click()
+        self.wait_for_loading()
+        deadline = time.monotonic() + _SETTLE_TIMEOUT_S
+        while time.monotonic() < deadline:
+            codes = self.get_invite_codes()
+            fresh = next((code for code in codes if code not in before), None)
+            if fresh is not None:
+                return fresh
+            self.page.wait_for_timeout(250)
+        raise AssertionError("No new pending invite row appeared after Create Invite")
+
+    def get_invite_codes(self) -> list[str]:
+        """Return the codes of every pending invite, in DOM order.
+
+        Each invite row carries a *Copy Code* button; the code itself is the
+        row's first ``Typography`` (a ``span`` — MUI renders variant-less
+        Typography as a span).
+
+        Returns:
+            List of invite code strings.
+        """
+        buttons = self.page.get_by_role("button", name=self._COPY_CODE_BTN, exact=True)
+        codes: list[str] = []
+        for index in range(buttons.count()):
+            row = buttons.nth(index).locator("xpath=ancestor::div[1]")
+            code = row.locator("span").first.inner_text().strip()
+            if code:
+                codes.append(code)
+        return codes
+
+    def invite_row(self, invite_code: str) -> Locator:
+        """Return the pending-invite row containing *invite_code*.
+
+        Args:
+            invite_code: Exact invite code rendered on a pending row.
+        """
+        code = self.page.locator("span", has_text=invite_code).first
+        return code.locator("xpath=ancestor::div[1]")
+
+    def revoke_invite(self, invite_code: str) -> None:
+        """Revoke the pending invite *invite_code* and wait for its row to clear.
+
+        Args:
+            invite_code: Code of the pending invite to revoke.
+        """
+        row = self.invite_row(invite_code)
+        row.get_by_role("button", name=self._REVOKE_BTN, exact=True).click()
+        self.wait_for_loading()
+        deadline = time.monotonic() + _SETTLE_TIMEOUT_S
+        while time.monotonic() < deadline:
+            if invite_code not in self.get_invite_codes():
+                return
+            self.page.wait_for_timeout(250)
+        raise AssertionError(f"Invite {invite_code} is still pending after revoke")
+
+    def has_sole_admin_note(self) -> bool:
+        """Return ``True`` when the sole-admin guidance caption is visible.
+
+        The access section renders it while the caller is the unit's only admin,
+        because a unit must keep at least one grant.
+        """
+        note = self.page.get_by_text(self._SOLE_ADMIN_NOTE_FRAGMENT)
+        return note.first.is_visible()
+
+    def revoke_buttons(self) -> Locator:
+        """Return every *Revoke* button on the access section (grants and invites)."""
+        return self.page.get_by_role("button", name=self._REVOKE_BTN, exact=True)
+
+    # ------------------------------------------------------------------
+    # Campaigns section
+    # ------------------------------------------------------------------
+
+    def create_unit_campaign(self, campaign_name: str, campaign_year: int) -> None:
+        """Create a unit campaign through the *Create Unit Campaign* dialog.
+
+        Fills the name and year, picks the first enabled catalog option, and
+        submits; waits for the dialog to close and the refetched campaign row
+        to render.
+
+        Args:
+            campaign_name: Human-readable campaign name.
+            campaign_year: Campaign year (the field bounds 2020-2050).
+        """
+        self.get_by_role_button(self._CREATE_CAMPAIGN_BTN).click()
+        dialog = self.wait_for_dialog(self._CAMPAIGN_DIALOG_TITLE)
+        self.page.get_by_label(self._CAMPAIGN_NAME_LABEL).fill(campaign_name)
+        self.page.get_by_label(self._CAMPAIGN_YEAR_LABEL).fill(str(campaign_year))
+        self._pick_catalog_option()
+        dialog.get_by_role("button", name=self._CAMPAIGN_SUBMIT_BTN, exact=True).click()
+        expect(dialog).to_be_hidden(timeout=_UPLOAD_TIMEOUT_MS)
+        self.wait_for_loading()
+        expect(self.campaign_row(campaign_name)).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+
+    def _pick_catalog_option(self) -> None:
+        """Click the first enabled option of the *Select Catalog* picker.
+
+        Mirrors :meth:`CampaignPage.create_campaign_first_catalog`: the picker
+        renders a loading placeholder first, so enabled options are only
+        matched once the placeholder is gone.
+        """
+        combobox = self.page.get_by_role("combobox", name=self._CATALOG_LABEL)
+        expect(combobox).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        combobox.click()
+        listbox = self.page.get_by_role("listbox")
+        expect(listbox).to_be_visible(timeout=_DIALOG_TIMEOUT_MS)
+        loading = listbox.locator('[role="option"]', has_text=self._CATALOG_LOADING_TEXT)
+        enabled = listbox.locator('[role="option"]:not([aria-disabled="true"])')
+        try:
+            if loading.count() > 0:
+                expect(loading).to_have_count(0, timeout=_DIALOG_TIMEOUT_MS)
+            expect(enabled.first).to_be_visible(timeout=_DIALOG_TIMEOUT_MS)
+        except AssertionError as exc:
+            raise AssertionError(
+                "No enabled catalog options found in the unit campaign dialog. "
+                "An admin must create at least one catalog before running e2e tests. "
+                "See tests/e2e/README.md for prerequisites."
+            ) from exc
+        enabled.first.click()
+
+    def _pick_combobox_option(self, combobox_name: str, option_text: str) -> None:
+        """Open the *combobox_name* select and click the option matching *option_text*.
+
+        Args:
+            combobox_name: Accessible name of the MUI Select combobox.
+            option_text: Substring of the option label to click.
+        """
+        combobox = self.page.get_by_role("combobox", name=combobox_name)
+        combobox.click()
+        listbox = self.page.get_by_role("listbox")
+        expect(listbox).to_be_visible(timeout=_DIALOG_TIMEOUT_MS)
+        option = listbox.locator('[role="option"]', has_text=option_text).first
+        expect(option).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        option.click()
+        expect(listbox).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+
+    def campaign_row(self, campaign_name: str) -> Locator:
+        """Return the campaign header row containing *campaign_name*.
+
+        The row carries the name, the Active/Inactive chip, the catalog/seller
+        caption, and the row actions.
+
+        Args:
+            campaign_name: Substring of the campaign name.
+        """
+        heading = self.page.locator("p", has_text=campaign_name).first
+        return heading.locator("xpath=ancestor::div[1]")
+
+    def has_campaign(self, campaign_name: str) -> bool:
+        """Return ``True`` when a campaign row for *campaign_name* is visible.
+
+        Args:
+            campaign_name: Substring of the campaign name.
+        """
+        heading = self.page.locator("p", has_text=campaign_name)
+        return heading.first.is_visible()
+
+    def get_join_codes(self) -> list[str]:
+        """Return the join code of every campaign row, in DOM order.
+
+        Each campaign row renders ``"Join code: {code}"``; the code is the text
+        after that prefix.
+
+        Returns:
+            List of join code strings.
+        """
+        rows = self.page.locator("p").filter(has_text=self._JOIN_CODE_PREFIX)
+        codes: list[str] = []
+        for index in range(rows.count()):
+            text = rows.nth(index).inner_text()
+            code = text.split(self._JOIN_CODE_PREFIX, 1)[1].strip()
+            if code:
+                codes.append(code)
+        return codes
+
+    def has_membership(self, seller_name: str) -> bool:
+        """Return ``True`` when a membership row for *seller_name* is rendered.
+
+        Membership rows pair the seller name with a *Remove* action; the row is
+        found through that button's ancestor stack.
+
+        Args:
+            seller_name: Seller profile name shown on the membership row.
+        """
+        buttons = self.page.get_by_role("button", name=self._REMOVE_BTN, exact=True)
+        for index in range(buttons.count()):
+            row = buttons.nth(index).locator("xpath=ancestor::div[1]")
+            if seller_name in row.inner_text():
+                return True
+        return False
+
+    def wait_for_membership(self, seller_name: str, timeout: int = 15_000) -> bool:
+        """Poll until a membership row for *seller_name* renders.
+
+        Args:
+            seller_name: Seller profile name on the membership row.
+            timeout: Maximum wait in milliseconds.
+
+        Returns:
+            ``True`` when the row appeared within *timeout*.
+        """
+        deadline = time.monotonic() + timeout / 1000
+        while time.monotonic() < deadline:
+            if self.has_membership(seller_name):
+                return True
+            self.page.wait_for_timeout(250)
+        return False
+
+    def remove_membership(self, seller_name: str) -> None:
+        """Click *Remove* on *seller_name*'s membership row and await the refetch.
+
+        The mutation ends with a fragment refetch that renders the route-level
+        loading spinner; this waits for that spinner to appear and then for the
+        refetched DOM to settle, so callers observe the post-removal state.
+
+        Args:
+            seller_name: Seller profile name on the membership row.
+        """
+        buttons = self.page.get_by_role("button", name=self._REMOVE_BTN, exact=True)
+        for index in range(buttons.count()):
+            row = buttons.nth(index).locator("xpath=ancestor::div[1]")
+            if seller_name in row.inner_text():
+                buttons.nth(index).click()
+                deadline = time.monotonic() + _REFETCH_TIMEOUT_S
+                while time.monotonic() < deadline and not self.has_visible_spinner():
+                    self.page.wait_for_timeout(100)
+                self.wait_for_loading()
+                return
+        raise AssertionError(f"No membership row for seller {seller_name!r}")
+
+    def membership_remove_is_disabled(self, seller_name: str) -> bool:
+        """Return ``True`` when *seller_name*'s membership is no longer removable.
+
+        A row whose *Remove* button is disabled (status ``REMOVED``) or a row
+        that is gone entirely both count as removed.
+
+        Args:
+            seller_name: Seller profile name on the membership row.
+        """
+        buttons = self.page.get_by_role("button", name=self._REMOVE_BTN, exact=True)
+        for index in range(buttons.count()):
+            row = buttons.nth(index).locator("xpath=ancestor::div[1]")
+            if seller_name in row.inner_text():
+                button = row.get_by_role("button", name=self._REMOVE_BTN, exact=True)
+                return button.count() == 0 or button.first.is_disabled()
+        return True
+
+    def wait_for_membership_removed(self, seller_name: str, timeout: int = 15_000) -> bool:
+        """Poll until *seller_name*'s membership is no longer removable.
+
+        Args:
+            seller_name: Seller profile name on the membership row.
+            timeout: Maximum wait in milliseconds.
+
+        Returns:
+            ``True`` when the membership reached the removed state in time.
+        """
+        deadline = time.monotonic() + timeout / 1000
+        while time.monotonic() < deadline:
+            if self.membership_remove_is_disabled(seller_name):
+                return True
+            self.page.wait_for_timeout(250)
+        return False
+
+    # ------------------------------------------------------------------
+    # Payment methods section (PaymentMethodsPanel)
+    # ------------------------------------------------------------------
+
+    def _card_for(self, method_name: str) -> Locator:
+        """Return the payment-method card whose name is exactly *method_name*.
+
+        Args:
+            method_name: Exact payment method name (case-sensitive).
+        """
+        return self.page.locator("div.MuiCard-root").filter(has=self.page.get_by_text(method_name, exact=True)).first
+
+    def add_payment_method(self, method_name: str) -> None:
+        """Click *Add Payment Method*, fill the dialog, and confirm.
+
+        Waits for the dialog to close and the refetched list to render the new
+        card before returning.
+
+        Args:
+            method_name: Name for the new payment method (e.g. ``"Venmo"``).
+        """
+        self.get_by_role_button(self._ADD_METHOD_BTN).click()
+        dialog = self.wait_for_dialog(self._CREATE_METHOD_DIALOG_TITLE)
+        self.page.get_by_label(self._METHOD_NAME_LABEL).fill(method_name)
+        dialog.get_by_role("button", name=self._METHOD_SUBMIT_BTN, exact=True).click()
+        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+        self.wait_for_loading()
+        expect(self._card_for(method_name)).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+
+    def has_payment_method(self, method_name: str) -> bool:
+        """Return ``True`` when a card with *method_name* is visible.
+
+        Args:
+            method_name: Payment method name to search for.
+        """
+        return self._card_for(method_name).is_visible()
+
+    def is_built_in(self, method_name: str) -> bool:
+        """Return ``True`` when *method_name*'s card carries the Built-in chip.
+
+        Built-in rows (Cash, Check, Other on a unit) render the chip and no
+        edit/delete actions.
+
+        Args:
+            method_name: Payment method name.
+        """
+        chip = self._card_for(method_name).get_by_text(self._BUILT_IN_CHIP, exact=True)
+        return chip.count() > 0
+
+    def upload_qr_code(self, method_name: str, file_path: str | pathlib.Path) -> None:
+        """Upload a QR code image for the method matching *method_name*.
+
+        Opens the upload dialog, selects *file_path*, waits for the preview to
+        render, and submits; the section then runs the pre-signed S3 upload and
+        the confirm step before refetching.
+
+        Args:
+            method_name: Exact name of the custom payment method.
+            file_path: Path to a PNG image file.
+        """
+        card = self._card_for(method_name)
+        card.get_by_role("button", name=self._UPLOAD_QR_BTN_TEMPLATE.format(name=method_name), exact=True).click()
+        dialog = self.wait_for_dialog(self._UPLOAD_QR_DIALOG_TITLE_TEMPLATE.format(name=method_name))
+        file_input = dialog.get_by_label(self._QR_FILE_INPUT_LABEL)
+        file_input.set_input_files(file_path)
+        preview = dialog.get_by_alt_text(self._QR_PREVIEW_ALT)
+        expect(preview).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        dialog.get_by_role("button", name=self._QR_UPLOAD_BTN, exact=True).click()
+        expect(dialog).to_be_hidden(timeout=_UPLOAD_TIMEOUT_MS)
+        self.wait_for_loading()
+
+    def has_qr_code(self, method_name: str) -> bool:
+        """Return ``True`` when *method_name*'s card shows a QR code.
+
+        A visible *View QR code* button indicates the method has an uploaded QR.
+
+        Args:
+            method_name: Exact payment method name.
+        """
+        button = self._card_for(method_name).get_by_role(
+            "button", name=self._VIEW_QR_BTN_TEMPLATE.format(name=method_name), exact=True
+        )
+        try:
+            expect(button.first).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+            return True
+        except AssertionError:
+            return False
+
+    def delete_qr_code(self, method_name: str) -> None:
+        """Delete the QR code associated with *method_name* (no confirmation).
+
+        Args:
+            method_name: Exact payment method name.
+        """
+        card = self._card_for(method_name)
+        card.get_by_role("button", name=self._DELETE_QR_BTN_TEMPLATE.format(name=method_name), exact=True).click()
+        self.wait_for_loading()
+
+    def deactivate_payment_method(self, method_name: str) -> None:
+        """Deactivate *method_name* through the *Deactivate Payment Method* dialog.
+
+        The unit panel deletes with a *Deactivate* confirmation label; the
+        method stays listed with an Inactive chip.
+
+        Args:
+            method_name: Exact payment method name.
+        """
+        card = self._card_for(method_name)
+        card.get_by_role("button", name=self._DELETE_METHOD_BTN_TEMPLATE.format(name=method_name), exact=True).click()
+        dialog = self.wait_for_dialog(self._DEACTIVATE_DIALOG_TITLE)
+        dialog.get_by_role("button", name=self._DEACTIVATE_BTN, exact=True).click()
+        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+        self.wait_for_loading()
+
+    # ------------------------------------------------------------------
+    # Join page (JoinUnitCampaignPage)
+    # ------------------------------------------------------------------
+
+    def select_profile(self, seller_name: str) -> None:
+        """Select *seller_name* in the join page's *Scout Profile* picker.
+
+        Args:
+            seller_name: Seller profile name (option labels append ``(Owner)``
+                or ``(Shared)``).
+        """
+        self._pick_combobox_option(self._PROFILE_LABEL, seller_name)
+
+    def select_campaign(self, campaign_name: str) -> None:
+        """Select *campaign_name* in the join page's *Campaign* picker.
+
+        Args:
+            campaign_name: Campaign name (option labels append the year in
+                parentheses).
+        """
+        self._pick_combobox_option(self._CAMPAIGN_OPTION_LABEL, campaign_name)
+
+    def join_campaign(self) -> None:
+        """Click *Join Campaign* and wait for the success alert.
+
+        The button stays disabled until an active campaign is looked up and one
+        profile and campaign are selected.
+        """
+        button = self.get_by_role_button(self._JOIN_BTN)
+        expect(button).to_be_enabled(timeout=_ROW_TIMEOUT_MS)
+        button.click()
+        expect(self.page.get_by_role("alert").first).to_be_visible(timeout=_ALERT_TIMEOUT_MS)
+
+    # ------------------------------------------------------------------
+    # Accept-invite page (unit mode)
+    # ------------------------------------------------------------------
+
+    def redeem_unit_invite(self, invite_code: str) -> None:
+        """Redeem *invite_code* on the accept-invite page and await an alert.
+
+        Navigates to ``/accept-invite?mode=unit`` with the code pre-filled,
+        submits, and waits for the resulting success or error alert.
+
+        Args:
+            invite_code: The 16-character unit invite code.
+        """
+        self.goto_accept_unit_invite(invite_code)
+        self.page.get_by_label(self._INVITE_CODE_LABEL).fill(invite_code)
+        self.get_by_role_button(self._ACCEPT_BTN).click()
+        expect(self.page.get_by_role("alert").first).to_be_visible(timeout=_ALERT_TIMEOUT_MS)
+
+    # ------------------------------------------------------------------
+    # Alert helpers
+    # ------------------------------------------------------------------
+
+    def has_success_alert(self, fragment: str) -> bool:
+        """Return ``True`` when the first alert's text contains *fragment* (case-insensitive).
+
+        Args:
+            fragment: Substring expected in the alert text.
+        """
+        alert = self.page.get_by_role("alert").first
+        return alert.is_visible() and fragment.lower() in alert.inner_text().lower()
+
+    def has_error_alert(self) -> bool:
+        """Return ``True`` when a MUI error-severity alert is visible.
+
+        MUI Alert severity classes carry the severity (``error`` renders
+        ``MuiAlert-standardError`` or ``MuiAlert-filledError``).
+        """
+        alert = self.page.locator("[class*='MuiAlert-standardError'], [class*='MuiAlert-filledError']").first
+        return alert.is_visible()
+
+    # ------------------------------------------------------------------
+    # Shared wait helpers
+    # ------------------------------------------------------------------
+
+    def has_visible_spinner(self) -> bool:
+        """Return ``True`` when any MUI progress spinner is currently visible."""
+        spinner = self.page.locator(self._SPINNER)
+        return any(element.is_visible() for element in spinner.all())

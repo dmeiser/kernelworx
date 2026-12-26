@@ -87,6 +87,7 @@ describe('AppLayout', () => {
     expect(screen.getByText('My Scouts')).toBeInTheDocument();
     expect(screen.getByText('Catalogs')).toBeInTheDocument();
     expect(screen.getByText('Payment Methods')).toBeInTheDocument();
+    expect(screen.getByText('Units')).toBeInTheDocument();
     expect(screen.getByText('Campaign Reports')).toBeInTheDocument();
     expect(screen.getByText('Settings')).toBeInTheDocument();
   });
@@ -323,6 +324,10 @@ describe('AppLayout', () => {
     await user.click(openBtn);
     await user.click(screen.getByText('Payment Methods'));
     expect(mockNavigate).toHaveBeenCalledWith('/payment-methods');
+
+    await user.click(openBtn);
+    await user.click(screen.getByText('Units'));
+    expect(mockNavigate).toHaveBeenCalledWith('/units');
 
     await user.click(openBtn);
     await user.click(screen.getByText('Accept Invite'));

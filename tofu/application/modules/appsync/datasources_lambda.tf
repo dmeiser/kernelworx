@@ -140,3 +140,17 @@ resource "aws_appsync_datasource" "public_orders" {
     function_arn = var.lambda_function_arns["public-orders"]
   }
 }
+
+# Show & Sell slice 2: one Lambda serves all 18 unit root fields (4 queries +
+# 14 mutations); the handler dispatches on info.fieldName. Cognito-only — no
+# field on this datasource carries the API-key auth mode.
+resource "aws_appsync_datasource" "unit_operations" {
+  api_id           = aws_appsync_graphql_api.main.id
+  name             = "UnitOperationsDS"
+  type             = "AWS_LAMBDA"
+  service_role_arn = var.appsync_service_role_arn
+
+  lambda_config {
+    function_arn = var.lambda_function_arns["unit-operations"]
+  }
+}

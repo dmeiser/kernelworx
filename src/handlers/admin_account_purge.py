@@ -35,6 +35,7 @@ try:  # pragma: no cover
     from utils.ids import ensure_account_id, ensure_profile_id
     from utils.logging import get_logger, mask_email
     from utils.payment_methods import delete_all_user_qr_codes
+    from utils.unit_auth import preflight_and_revoke_unit_grants
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.boto import get_cognito_client
@@ -45,6 +46,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.ids import ensure_account_id, ensure_profile_id
     from ..utils.logging import get_logger, mask_email
     from ..utils.payment_methods import delete_all_user_qr_codes
+    from ..utils.unit_auth import preflight_and_revoke_unit_grants
 
 # The decorator stays typed for mypy via the relative import below; at runtime
 # the absolute import resolves in the Lambda zip (package `utils`) and the
@@ -199,8 +201,10 @@ def admin_purge_user_account(event: Dict[str, Any], context: Any) -> bool:
     BEFORE deleting the profile rows, as the ``profileIds`` argument. The purge
     first verifies each of them is actually gone with a strongly consistent
     read — a surviving profile means the client cascade has not completed, so
-    it refuses with CONFLICT and deletes nothing — then sweeps the four
-    classes the browser cannot reach, reusing the shared deletion_cascade
+    it refuses with CONFLICT and deletes nothing — then sweeps the target's
+    Unit grants (Show & Sell: a sole Unit Admin is refused with CONFLICT before
+    any mutation; a co-admin's grants are revoked atomically), then sweeps the
+    four classes the browser cannot reach, reusing the shared deletion_cascade
     helpers: invites for the account's profiles, inbound shares on other
     owners' profiles, S3 report objects, and payment-QR S3 objects. Invites
     and reports are keyed by profileId, which survives the deleted profile
@@ -218,11 +222,12 @@ def admin_purge_user_account(event: Dict[str, Any], context: Any) -> bool:
 
     Raises:
         AppError: If not admin, self-purge is attempted, the user does not
-            exist, a supplied profile still exists (CONFLICT), or a deletion
-            error occurs. An absent Cognito user is treated as idempotent
-            success. When the sweep succeeded but the Cognito delete failed,
-            the error names the partial state so the operator knows the
-            account needs a retry to complete.
+            exist, a supplied profile still exists (CONFLICT), the target is
+            the sole Unit Admin of a Unit (CONFLICT, raised before any
+            mutation), or a deletion error occurs. An absent Cognito user is
+            treated as idempotent success. When the sweep succeeded but the
+            Cognito delete failed, the error names the partial state so the
+            operator knows the account needs a retry to complete.
     """
     from .admin_operations import _require_admin_and_get_target_account_id
 
@@ -250,6 +255,15 @@ def admin_purge_user_account(event: Dict[str, Any], context: Any) -> bool:
     # rather than trusts: while any supplied profile still exists the cascade
     # has not completed, so nothing is deleted and the account stays intact.
     _assert_profiles_deleted(account_id, profile_ids, logger, actor_sub)
+
+    # Show & Sell slice 2: sweep the target's Unit grants BEFORE any account
+    # data or Cognito user is deleted. A sole Unit Admin (adminCount <= 1 on
+    # any granted unit) is refused with CONFLICT before the first mutation --
+    # zero records are deleted. A co-admin's grants are revoked atomically
+    # (grant deletes plus adminCount decrements) and the purge proceeds. The
+    # sweep runs after the verification reads so a refused purge leaves the
+    # grants intact; a retry after any failure converges.
+    preflight_and_revoke_unit_grants(account_id)
 
     profiles_for_sweep = [{"profileId": profile_id} for profile_id in profile_ids]
     # The sweep runs before the Cognito delete and before the accounts row, so

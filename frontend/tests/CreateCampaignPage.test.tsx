@@ -403,6 +403,38 @@ describe('CreateCampaignPage', () => {
     document.body.removeChild(root);
   });
 
+  test('shows the Join a Unit Campaign link button', async () => {
+    render(
+      <MockedProvider mocks={baseMocks}>
+        <MemoryRouter initialEntries={['/create-campaign']}>
+          <Routes>
+            <Route path="/create-campaign" element={<CreateCampaignPage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    const joinButton = await screen.findByRole('button', { name: /Join a Unit Campaign/i });
+    expect(joinButton).toBeInTheDocument();
+  });
+
+  test('navigates to /join when the Join a Unit Campaign button is clicked', async () => {
+    render(
+      <MockedProvider mocks={baseMocks}>
+        <MemoryRouter initialEntries={['/create-campaign']}>
+          <Routes>
+            <Route path="/create-campaign" element={<CreateCampaignPage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    const joinButton = await screen.findByRole('button', { name: /Join a Unit Campaign/i });
+    await userEvent.click(joinButton);
+
+    expect(mockNavigate).toHaveBeenCalledWith('/join');
+  });
+
   // SKIPPED: MUI Select's onChange doesn't fire when clicking MenuItem in jsdom
   // Component works correctly in real browser - this is a test environment limitation
   test.skip('shows validation when unit incomplete', async () => {

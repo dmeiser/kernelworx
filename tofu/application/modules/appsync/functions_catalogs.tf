@@ -130,3 +130,23 @@ resource "aws_appsync_function" "validate_public_settings_catalog" {
 
   code = file("${local.js_resolvers_dir}/validate_public_settings_catalog_fn.js")
 }
+
+# === Show & Sell slice 2: unit campaign catalog usage ===
+
+# deleteCatalog pipeline gate: a catalog a unit campaign sells from cannot be
+# soft-deleted while any unit campaign still references it. Mirrors
+# check_catalog_usage_fn.js (the seller-campaign side): a catalogId-index
+# Query with limit 5 (a handful of rows confirms usage), failing closed on a
+# DynamoDB error rather than passing the delete through.
+resource "aws_appsync_function" "check_unit_campaign_catalog_usage" {
+  api_id      = aws_appsync_graphql_api.main.id
+  data_source = aws_appsync_datasource.units.name
+  name        = "CheckUnitCampaignCatalogUsageFn${local.env_suffix}"
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/check_unit_campaign_catalog_usage_fn.js")
+}

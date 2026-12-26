@@ -330,13 +330,12 @@ class TestCommit:
         unit.commit(client)
         client.transact_write_items.assert_called_once_with(TransactItems=unit._items)
 
-    def test_default_client_comes_from_the_shared_resource(self) -> None:
+    def test_default_client_uses_plain_low_level_dynamodb_client(self) -> None:
         unit = _unit_with_one_put()
         client = MagicMock()
-        resource = MagicMock()
-        resource.meta.client = client
-        with patch("src.storage.uow.get_dynamodb_resource", return_value=resource):
+        with patch("src.storage.uow.boto3.client", return_value=client) as mock_client:
             unit.commit()
+        mock_client.assert_called_once_with("dynamodb", endpoint_url=None)
         client.transact_write_items.assert_called_once_with(TransactItems=unit._items)
 
     def test_conditional_check_failure_is_conflict(self) -> None:

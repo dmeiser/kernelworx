@@ -425,6 +425,14 @@ data "aws_iam_policy_document" "lambda_profile_sharing_dynamodb" {
     actions   = ["dynamodb:BatchWriteItem"]
     resources = local.profile_sharing_batch_write_table_arns
   }
+
+  # Show & Sell slice 2: the cascade handlers read the units table (and its
+  # GSIs) alongside the profile-keyed rows. GetItem + Query only — no writes.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:GetItem", "dynamodb:Query"]
+    resources = [var.dynamodb_table_arns["units"], "${var.dynamodb_table_arns["units"]}/index/*"]
+  }
 }
 
 resource "aws_iam_role_policy" "lambda_profile_sharing_dynamodb" {
@@ -671,6 +679,15 @@ data "aws_iam_policy_document" "lambda_account_reporting_dynamodb" {
     ]
     resources = concat(local.account_reporting_table_arns, local.account_reporting_index_arns)
   }
+
+  # Show & Sell slice 2: unit campaigns reference catalogs, so the in-use
+  # listing reads the units table (catalogId-index) alongside the seller
+  # campaigns. GetItem + Query only — no writes.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:GetItem", "dynamodb:Query"]
+    resources = [var.dynamodb_table_arns["units"], "${var.dynamodb_table_arns["units"]}/index/*"]
+  }
 }
 
 resource "aws_iam_role_policy" "lambda_account_reporting_dynamodb" {
@@ -855,6 +872,135 @@ resource "aws_iam_role_policy" "lambda_public_orders_ses" {
 }
 
 # =============================================================================
+# Lambda Unit Operations Domain Execution Role (Show & Sell slice 2)
+# =============================================================================
+#
+# Scoped per-domain role for the unit-operations Lambda, reusing the wiring
+# pattern #351 established (the lambda module's lambda_domain_role_arns map).
+# Assigned to:
+#   - unit-operations  (handlers/unit_operations.py — the Show & Sell unit
+#                       surface: units, unit invites/grants, unit payment
+#                       methods + QR codes, and unit campaigns; the handler
+#                       dispatches on info.fieldName)
+#
+# The account-deletion handlers (delete-account, admin-operations) deliberately
+# do NOT land here: they run on the isolated admin role (#121), whose inline
+# policy already covers values(var.dynamodb_table_arns) — including the units
+# table the deletion cascade reads.
+#
+# DynamoDB scope:
+#   - units: full CRUD plus ConditionCheckItem (the optimistic-lock writes
+#     carry expectedVersion/expectedUnitVersion conditions) and BatchGetItem,
+#     with Query on the table and its GSIs (accountId-unitId-index,
+#     catalogId-index, profileId-unitCampaignId-index,
+#     metadataKey-createdAt-index). NO Scan anywhere in this domain.
+#   - public_order_throttles: GetItem + UpdateItem (the keyed idempotency/
+#     throttle window writes; the table has no GSIs).
+#   - accounts, catalogs, campaigns, profiles, shares: read-only
+#     (GetItem/Query/BatchGetItem) for the join/redeem authorization reads —
+#     the caller's account, the catalog a unit campaign sells from, and the
+#     profile/campaign/share rows a join links — plus their GSIs.
+#
+# S3 scope: unit payment-method QR codes live under
+# payment-qr-codes/units/<unitId>/ in the exports bucket. request-qr-upload
+# returns a pre-signed POST URL: S3 authorizes pre-signed requests against
+# the SIGNING principal's policy at request time (#353), so the role must
+# hold s3:PutObject on the prefix; the confirm step HEADs the uploaded object
+# (s3:GetObject covers HeadObject) and deletes the replaced object; the
+# delete step deletes the stored object. The prefix is unit-scoped.
+
+locals {
+  unit_ops_write_table_keys = ["units"]
+  unit_ops_read_table_keys  = ["accounts", "catalogs", "campaigns", "profiles", "shares"]
+  unit_ops_write_arns       = [for k in local.unit_ops_write_table_keys : var.dynamodb_table_arns[k]]
+  unit_ops_write_index_arns = [for arn in local.unit_ops_write_arns : "${arn}/index/*"]
+  unit_ops_read_arns        = [for k in local.unit_ops_read_table_keys : var.dynamodb_table_arns[k]]
+  unit_ops_read_index_arns  = [for arn in local.unit_ops_read_arns : "${arn}/index/*"]
+}
+
+resource "aws_iam_role" "lambda_unit_ops_execution" {
+  name = "${var.name_prefix}-lambda-unit-ops-exec${local.role_suffix}"
+
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_unit_ops_basic" {
+  role       = aws_iam_role.lambda_unit_ops_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_unit_ops_dynamodb" {
+  # The units table: full CRUD, the condition-check action for the
+  # optimistic-lock writes, BatchGetItem, and Query on the table and its
+  # GSIs. No Scan.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.unit_ops_write_arns, local.unit_ops_write_index_arns)
+  }
+
+  # The idempotency/throttle window table: keyed GetItem + UpdateItem. The
+  # table has no GSIs, so there are no index arns here.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+    resources = [var.dynamodb_table_arns["public_order_throttles"]]
+  }
+
+  # Read-only joins for the authorization reads, plus their GSIs.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.unit_ops_read_arns, local.unit_ops_read_index_arns)
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_unit_ops_dynamodb" {
+  name   = "dynamodb-access"
+  role   = aws_iam_role.lambda_unit_ops_execution.id
+  policy = data.aws_iam_policy_document.lambda_unit_ops_dynamodb.json
+}
+
+data "aws_iam_policy_document" "lambda_unit_ops_s3" {
+  # KICS flags scoped s3:GetObject as potential data exfiltration; the keys
+  # are unit-scoped and ownership-validated in code, so this is expected
+  # access, not exfiltration (same treatment as the #353 payment role).
+  # kics-scan disable-line
+  statement {
+    effect = "Allow"
+    # kics-scan ignore-line
+    actions = [
+      "s3:PutObject",
+      "s3:GetObject",
+      "s3:DeleteObject",
+    ]
+    resources = ["${var.exports_bucket_arn}/payment-qr-codes/units/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_unit_ops_s3" {
+  name   = "s3-unit-qr-codes"
+  role   = aws_iam_role.lambda_unit_ops_execution.id
+  policy = data.aws_iam_policy_document.lambda_unit_ops_s3.json
+}
+
+# =============================================================================
 # AppSync Service Role
 # =============================================================================
 
@@ -1019,6 +1165,16 @@ output "lambda_profile_sharing_execution_role_arn" {
 output "lambda_public_orders_execution_role_arn" {
   description = "ARN of the scoped Lambda execution role for the public-orders domain (public-orders). #679 public-orders offer slice; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_public_orders_execution.arn
+}
+
+output "lambda_unit_ops_execution_role_arn" {
+  description = "ARN of the scoped Lambda execution role for the unit-operations domain (Show & Sell unit CRUD). See lambda_domain_role_arns in the lambda module."
+  value       = aws_iam_role.lambda_unit_ops_execution.arn
+}
+
+output "lambda_unit_ops_execution_role_name" {
+  description = "Name of the unit-operations Lambda execution role"
+  value       = aws_iam_role.lambda_unit_ops_execution.name
 }
 
 output "appsync_service_role_arn" {

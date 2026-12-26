@@ -21,6 +21,7 @@ try:  # pragma: no cover
     from utils.cognito_filters import cognito_user_filter
     from utils.errors import AppError, ErrorCode
     from utils.logging import get_logger
+    from utils.unit_auth import preflight_and_revoke_unit_grants
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.boto import get_cognito_client
@@ -28,6 +29,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.cognito_filters import cognito_user_filter
     from ..utils.errors import AppError, ErrorCode
     from ..utils.logging import get_logger
+    from ..utils.unit_auth import preflight_and_revoke_unit_grants
 
 # The decorator stays typed for mypy via the relative import below; at runtime
 # the absolute import resolves in the Lambda zip (package `utils`) and the
@@ -113,8 +115,11 @@ def delete_my_account(event: Dict[str, Any], context: Any) -> bool:
 
     This is a self-service account deletion that:
     1. Verifies Cognito credentials and connectivity before deleting DynamoDB data
-    2. Deletes all user data from DynamoDB (profiles, campaigns, orders, shares, invites; catalogs are preserved)
-    3. Deletes the user from Cognito User Pool with retry on transient errors
+    2. Sweeps the caller's Unit grants (Show & Sell): a sole Unit Admin is
+       refused with CONFLICT before anything is deleted; a co-admin's grants
+       are revoked atomically so the account can leave
+    3. Deletes all user data from DynamoDB (profiles, campaigns, orders, shares, invites; catalogs are preserved)
+    4. Deletes the user from Cognito User Pool with retry on transient errors
 
     Args:
         event: AppSync event with identity
@@ -124,9 +129,11 @@ def delete_my_account(event: Dict[str, Any], context: Any) -> bool:
         True if account was deleted successfully
 
     Raises:
-        AppError: If deletion error occurs. When the data sweep succeeded but
-            the Cognito delete failed, the error names the partial state so
-            the caller knows the account needs a retry to complete.
+        AppError: If deletion error occurs, or if the caller is the sole Unit
+            Admin of a Unit (CONFLICT, raised before any mutation). When the
+            data sweep succeeded but the Cognito delete failed, the error names
+            the partial state so the caller knows the account needs a retry to
+            complete.
     """
     logger.info("delete_my_account handler invoked")
 
@@ -146,6 +153,15 @@ def delete_my_account(event: Dict[str, Any], context: Any) -> bool:
     # decorator only covers the generic unexpected-exception path, not typed
     # ClientError mapping.
     username = _lookup_cognito_user_for_deletion(cognito, user_pool_id, account_id, logger)
+
+    # Show & Sell slice 2: sweep the caller's Unit grants BEFORE any account
+    # data or Cognito user is deleted. A sole Unit Admin (adminCount <= 1 on
+    # any granted unit) is refused with CONFLICT before the first mutation --
+    # zero records are deleted. A co-admin's grants are revoked atomically
+    # (grant deletes plus adminCount decrements) and the deletion proceeds.
+    # The sweep runs after the read-only Cognito pre-check so a lookup failure
+    # leaves the grants intact; a retry after any failure converges.
+    preflight_and_revoke_unit_grants(account_id)
 
     # The data sweep runs before the Cognito delete and is safe to re-run, so a
     # retry after any failure below converges; a sweep failure leaves the

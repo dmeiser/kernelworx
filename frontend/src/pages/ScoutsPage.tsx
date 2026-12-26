@@ -7,7 +7,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useLazyQuery, useMutation, useApolloClient } from '@apollo/client/react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Typography, Box, Button, Grid, Alert, Stack, Divider, FormControlLabel, Switch } from '@mui/material';
-import { Add as AddIcon, CardGiftcard as GiftIcon } from '@mui/icons-material';
+import { Add as AddIcon, CardGiftcard as GiftIcon, GroupAdd as GroupAddIcon } from '@mui/icons-material';
 import { ProfileCard } from '../components/ProfileCard';
 import { CreateProfileDialog } from '../components/CreateProfileDialog';
 import { LoadingState } from '../components/LoadingState';
@@ -460,6 +460,15 @@ export const ScoutsPage: React.FC = () => {
                 }}
               >
                 Accept Invite
+              </Button>
+              <Button
+                variant="outlined"
+                startIcon={<GroupAddIcon />}
+                onClick={() => {
+                  void navigate('/join');
+                }}
+              >
+                Join a Unit Campaign
               </Button>
               <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreateDialogOpen(true)}>
                 Create Scout
