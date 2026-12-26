@@ -1,0 +1,315 @@
+"""The security-fidelity manifest: one fixed vocabulary for the security surface.
+
+Why this module exists: the live HTTPS security suite (``tests/live_api/``),
+the resolver-closure guards, and the schema-drift proof all have to agree on
+exactly which security contracts exist and which schema operations they cover.
+If every test re-derived that vocabulary from a different source, a drift in
+one source would silently narrow the proof instead of failing it. Keeping the
+vocabulary here — data only, no parsing, no I/O — makes ``test_security_fidelity_proof.py``
+able to compare the manifest against the real schema and the real live suite
+with a single source of truth, and lets a reviewer audit the whole security
+surface by reading one file.
+
+The contract IDs are stable identifiers: they are the strings attached to live
+tests through ``@security_contract(...)`` (``tests/live_api/client.py``), so
+once a test references an ID it must never be renamed — retire it through a
+new manifest revision instead.
+
+Legacy provenance: every contract descends from a suite that already exists on
+``main`` (the Vitest resolver suites under ``tests/integration/resolvers/``
+plus the two pytest smoke suites ``tests/e2e/test_smoke_auth_boundary.py``
+and ``tests/e2e/test_smoke_public_orders.py``). ``CONTRACT_DESCRIPTIONS``
+records that mapping so the live suite is recognizable as the security-fidelity
+replacement for those suites rather than a brand-new invention.
+"""
+
+from __future__ import annotations
+
+# The nine contracts the live suite must cover. Order is documentation only;
+# membership is what the completeness gates assert.
+REQUIRED_CONTRACT_IDS: tuple[str, ...] = (
+    "SEC-AUTH-ANON",
+    "SEC-AUTH-APIKEY",
+    "SEC-PROFILE-AUTHZ",
+    "SEC-SHARE-ESCALATION",
+    "SEC-REVOCATION",
+    "SEC-CATALOG-ADMIN-MFA",
+    "SEC-CAMPAIGN-ORDER-AUTHZ",
+    "SEC-PAYMENT-QR-S3-OCC",
+    "SEC-PUBLIC-ORDERS",
+)
+
+# The only root operations reachable in the API's API-key auth mode. Every
+# other operation is Cognito-only; a caller presenting only the API key must
+# be rejected on all of them (the schema carries @aws_api_key on exactly these
+# three fields, and the multi-auth rule puts @aws_api_key on exactly the six
+# Public* object types they can return).
+PUBLIC_API_KEY_OPERATIONS: frozenset[str] = frozenset(
+    {"publicGetOrderOffer", "publicGetOrderReceipt", "publicCreateOrder"}
+)
+
+# The 28 root Query fields with no @aws_api_key directive.
+COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
+    {
+        "getMyAccount",
+        "getProfile",
+        "listMyProfiles",
+        "listMyShares",
+        "getCampaignPublicOrderSettings",
+        "getCampaign",
+        "listCampaignsByProfile",
+        "getCatalog",
+        "listManagedCatalogs",
+        "listMyCatalogs",
+        "listCatalogsInUse",
+        "getOrder",
+        "listOrdersByCampaign",
+        "listSharesByProfile",
+        "listInvitesByProfile",
+        "getSharedCampaign",
+        "listMySharedCampaigns",
+        "findSharedCampaigns",
+        "getUnitReport",
+        "myPaymentMethods",
+        "paymentMethodsForProfile",
+        "adminListUsers",
+        "adminSearchUser",
+        "adminGetUserProfiles",
+        "adminGetUserCatalogs",
+        "adminGetUserCampaigns",
+        "adminGetUserSharedCampaigns",
+        "adminGetProfileShares",
+    }
+)
+
+# The 40 root Mutation fields with no @aws_api_key directive.
+COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
+    {
+        "updateMyAccount",
+        "updateMyPreferences",
+        "deleteMyAccount",
+        "createSellerProfile",
+        "updateSellerProfile",
+        "deleteSellerProfile",
+        "createCampaign",
+        "updateCampaign",
+        "deleteCampaign",
+        "updateCampaignPublicOrderSettings",
+        "createCatalog",
+        "updateCatalog",
+        "deleteCatalog",
+        "createOrder",
+        "updateOrder",
+        "deleteOrder",
+        "createSharedCampaign",
+        "updateSharedCampaign",
+        "deleteSharedCampaign",
+        "createProfileInvite",
+        "deleteProfileInvite",
+        "redeemProfileInvite",
+        "shareProfileDirect",
+        "revokeShare",
+        "transferProfileOwnership",
+        "createPaymentMethod",
+        "updatePaymentMethod",
+        "deletePaymentMethod",
+        "requestPaymentMethodQRCodeUpload",
+        "confirmPaymentMethodQRCodeUpload",
+        "deletePaymentMethodQRCode",
+        "adminResetUserPassword",
+        "adminPurgeUserAccount",
+        "adminDeleteUserOrders",
+        "adminDeleteUserCampaigns",
+        "adminDeleteUserShares",
+        "adminDeleteUserProfiles",
+        "adminDeleteShare",
+        "adminUpdateCampaignSharedCode",
+        "createManagedCatalog",
+    }
+)
+
+# Derived, never hand-listed: the three subsets above partition the root
+# surface, so a typo in any subset makes the schema-drift proof fail instead
+# of passing quietly against a stale hand-maintained total.
+ALL_SCHEMA_OPERATIONS: frozenset[str] = COGNITO_ONLY_QUERIES | COGNITO_ONLY_MUTATIONS | PUBLIC_API_KEY_OPERATIONS
+
+# What each contract pins, and the legacy suite(s) it replaces. Written for a
+# reviewer who has never seen the live suite: the contract name alone does not
+# say which operations or which failure modes it covers.
+CONTRACT_DESCRIPTIONS: dict[str, str] = {
+    "SEC-AUTH-ANON": (
+        "Anonymous boundary: a caller with no session and no API key is rejected "
+        "on every Cognito-only operation, and the caller's own-account surface "
+        "(getMyAccount/updateMyAccount/updateMyPreferences/deleteMyAccount) only "
+        "exists for an authenticated caller. Legacy coverage: "
+        "tests/e2e/test_smoke_auth_boundary.py (unauthenticated visitors are "
+        "redirected to /login on every protected route) plus "
+        "tests/integration/resolvers/getMyAccount.integration.test.ts."
+    ),
+    "SEC-AUTH-APIKEY": (
+        "API-key surface exclusivity: exactly publicGetOrderOffer, "
+        "publicGetOrderReceipt, and publicCreateOrder are reachable with the "
+        "AppSync API key; every Cognito-only operation rejects an API-key caller "
+        "and a Cognito session cannot substitute for the public surface's token "
+        "authorization. Legacy coverage: "
+        "tests/e2e/test_smoke_auth_boundary.py (the public API key cannot reach "
+        "the Cognito-only getProfile/listMyProfiles fields) plus "
+        "tests/integration/resolvers/publicOrders.integration.test.ts (the "
+        "apiKeyClient happy paths)."
+    ),
+    "SEC-PROFILE-AUTHZ": (
+        "Profile authorization: a seller profile is visible or modifiable only "
+        "to its owner or to a share holder whose permission matches the operation "
+        "(READ views, WRITE modifies); an unshared profile is invisible to every "
+        "other account, and ownership transfer re-validates both sides with a "
+        "strongly consistent read. Legacy coverage: "
+        "tests/integration/resolvers/profileQueries.integration.test.ts and "
+        "profileOperations.integration.test.ts, plus the contributor-cannot-access-"
+        "unshared-profile case in tests/e2e/test_smoke_auth_boundary.py."
+    ),
+    "SEC-SHARE-ESCALATION": (
+        "Share/invite escalation prevention: a READ share holder cannot write, a "
+        "redeemed invite grants exactly the invited permission and no more, "
+        "share/invite listing is owner-only (a WRITE-by-share collaborator cannot "
+        "list invites), and a share holder cannot reach resources outside the "
+        "shared profile. Legacy coverage: "
+        "tests/integration/resolvers/profileSharing.integration.test.ts and "
+        "shareQueries.integration.test.ts."
+    ),
+    "SEC-REVOCATION": (
+        "Revocation immediacy: after revokeShare, deleteProfileInvite, or "
+        "adminDeleteShare the revoked account loses access at once — including "
+        "the eventually-consistent profileId-index GSI trap (#545), where a "
+        "transfer or revocation must never keep projecting the previous holder "
+        "through the share check. Legacy coverage: the revoke/invite-delete paths "
+        "of tests/integration/resolvers/profileSharing.integration.test.ts plus "
+        "adminDeleteShare in adminOperations.integration.test.ts."
+    ),
+    "SEC-CATALOG-ADMIN-MFA": (
+        "Admin-gated catalog and account operations: every admin* resolver and "
+        "createManagedCatalog requires the ADMIN Cognito group (admin accounts "
+        "additionally satisfy the MFA precondition), user catalog CRUD honors the "
+        "visibility rules (public, ADMIN_MANAGED, or owned), and the admin "
+        "deletion cascade refuses a premature purge. Legacy coverage: "
+        "tests/integration/resolvers/adminOperations.integration.test.ts, "
+        "catalogCrud.integration.test.ts, catalogQueries.integration.test.ts, "
+        "and listCatalogsInUse.integration.test.ts."
+    ),
+    "SEC-CAMPAIGN-ORDER-AUTHZ": (
+        "Campaign/order authorization: campaign and order operations require "
+        "read access to the campaign's profile (write access for every mutation "
+        "and for order placement); a share holder cannot order on a campaign "
+        "their profile access does not allow, and shared campaigns stay scoped "
+        "to their creator except for the bearer-code find surface. Legacy "
+        "coverage: createCampaign.integration.test.ts (Authorization block), "
+        "campaignOperations/campaignQueries/orderOperations/orderQueries."
+        "integration.test.ts, run_payload_as_users.integration.test.ts, and "
+        "sharedCampaignCrud.integration.test.ts."
+    ),
+    "SEC-PAYMENT-QR-S3-OCC": (
+        "Payment-method QR code S3 object containment: QR objects live only "
+        "under the scoped payment-qr-codes/* prefix served by the payment "
+        "Lambda's role, a READ share holder sees method names but never "
+        "qrCodeUrl, and every payment-method preferences write carries the "
+        "optimistic-locking read snapshot (#433) so concurrent mutations fail "
+        "loudly instead of silently dropping methods. Legacy coverage: "
+        "tests/integration/resolvers/paymentMethods.integration.test.ts plus "
+        "the pre-signed-URL cases of performance.integration.test.ts."
+    ),
+    "SEC-PUBLIC-ORDERS": (
+        "Public order surface: the offer, the receipt, and anonymous order "
+        "placement are authorized solely by the per-campaign share token — a "
+        "never-enabled campaign, a disabled campaign, and a bad token all "
+        "return the same NOT_FOUND so probing cannot distinguish them — while "
+        "the public-order settings stay owner-only and the buyer page never "
+        "carries a session. Legacy coverage: "
+        "tests/integration/resolvers/publicOrders.integration.test.ts plus "
+        "tests/e2e/test_smoke_public_orders.py."
+    ),
+}
+
+# Every one of the 71 root operations mapped to the contract(s) whose security
+# property governs it. The two boundary contracts (SEC-AUTH-ANON,
+# SEC-AUTH-APIKEY) map to the surfaces they define — the own-account operations
+# and the API-key operations respectively — while every domain operation maps
+# to the domain contract that owns its authorization rule. The live suite's
+# boundary tests reference the operations directly; this map is the manifest's
+# statement of ownership, not an exhaustive list of every test that touches an
+# operation.
+OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
+    # -- Cognito-only Queries -------------------------------------------------
+    "getMyAccount": ("SEC-AUTH-ANON",),
+    "getProfile": ("SEC-PROFILE-AUTHZ",),
+    "listMyProfiles": ("SEC-PROFILE-AUTHZ",),
+    "listMyShares": ("SEC-SHARE-ESCALATION",),
+    "getCampaignPublicOrderSettings": ("SEC-PUBLIC-ORDERS", "SEC-CAMPAIGN-ORDER-AUTHZ"),
+    "getCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "listCampaignsByProfile": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "getCatalog": ("SEC-CATALOG-ADMIN-MFA",),
+    "listManagedCatalogs": ("SEC-CATALOG-ADMIN-MFA",),
+    "listMyCatalogs": ("SEC-CATALOG-ADMIN-MFA",),
+    "listCatalogsInUse": ("SEC-CATALOG-ADMIN-MFA",),
+    "getOrder": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "listOrdersByCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "listSharesByProfile": ("SEC-SHARE-ESCALATION",),
+    "listInvitesByProfile": ("SEC-SHARE-ESCALATION",),
+    "getSharedCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "listMySharedCampaigns": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "findSharedCampaigns": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "getUnitReport": ("SEC-CAMPAIGN-ORDER-AUTHZ", "SEC-PROFILE-AUTHZ"),
+    "myPaymentMethods": ("SEC-PAYMENT-QR-S3-OCC",),
+    "paymentMethodsForProfile": ("SEC-PAYMENT-QR-S3-OCC", "SEC-PROFILE-AUTHZ"),
+    "adminListUsers": ("SEC-CATALOG-ADMIN-MFA",),
+    "adminSearchUser": ("SEC-CATALOG-ADMIN-MFA",),
+    "adminGetUserProfiles": ("SEC-CATALOG-ADMIN-MFA",),
+    "adminGetUserCatalogs": ("SEC-CATALOG-ADMIN-MFA",),
+    "adminGetUserCampaigns": ("SEC-CATALOG-ADMIN-MFA",),
+    "adminGetUserSharedCampaigns": ("SEC-CATALOG-ADMIN-MFA",),
+    "adminGetProfileShares": ("SEC-CATALOG-ADMIN-MFA", "SEC-SHARE-ESCALATION"),
+    # -- API-key Queries -------------------------------------------------------
+    "publicGetOrderOffer": ("SEC-PUBLIC-ORDERS", "SEC-AUTH-APIKEY"),
+    "publicGetOrderReceipt": ("SEC-PUBLIC-ORDERS", "SEC-AUTH-APIKEY"),
+    # -- Cognito-only Mutations ------------------------------------------------
+    "updateMyAccount": ("SEC-AUTH-ANON",),
+    "updateMyPreferences": ("SEC-AUTH-ANON",),
+    "deleteMyAccount": ("SEC-AUTH-ANON",),
+    "createSellerProfile": ("SEC-PROFILE-AUTHZ",),
+    "updateSellerProfile": ("SEC-PROFILE-AUTHZ",),
+    "deleteSellerProfile": ("SEC-PROFILE-AUTHZ",),
+    "createCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "updateCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "deleteCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "updateCampaignPublicOrderSettings": ("SEC-PUBLIC-ORDERS", "SEC-CAMPAIGN-ORDER-AUTHZ"),
+    "createCatalog": ("SEC-CATALOG-ADMIN-MFA",),
+    "updateCatalog": ("SEC-CATALOG-ADMIN-MFA",),
+    "deleteCatalog": ("SEC-CATALOG-ADMIN-MFA",),
+    "createOrder": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "updateOrder": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "deleteOrder": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "createSharedCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "updateSharedCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "deleteSharedCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
+    "createProfileInvite": ("SEC-SHARE-ESCALATION",),
+    "deleteProfileInvite": ("SEC-REVOCATION",),
+    "redeemProfileInvite": ("SEC-SHARE-ESCALATION",),
+    "shareProfileDirect": ("SEC-SHARE-ESCALATION",),
+    "revokeShare": ("SEC-REVOCATION",),
+    "transferProfileOwnership": ("SEC-PROFILE-AUTHZ", "SEC-SHARE-ESCALATION"),
+    "createPaymentMethod": ("SEC-PAYMENT-QR-S3-OCC",),
+    "updatePaymentMethod": ("SEC-PAYMENT-QR-S3-OCC",),
+    "deletePaymentMethod": ("SEC-PAYMENT-QR-S3-OCC",),
+    "requestPaymentMethodQRCodeUpload": ("SEC-PAYMENT-QR-S3-OCC",),
+    "confirmPaymentMethodQRCodeUpload": ("SEC-PAYMENT-QR-S3-OCC",),
+    "deletePaymentMethodQRCode": ("SEC-PAYMENT-QR-S3-OCC",),
+    "adminResetUserPassword": ("SEC-CATALOG-ADMIN-MFA",),
+    "adminPurgeUserAccount": ("SEC-CATALOG-ADMIN-MFA",),
+    "adminDeleteUserOrders": ("SEC-CATALOG-ADMIN-MFA",),
+    "adminDeleteUserCampaigns": ("SEC-CATALOG-ADMIN-MFA",),
+    "adminDeleteUserShares": ("SEC-CATALOG-ADMIN-MFA",),
+    "adminDeleteUserProfiles": ("SEC-CATALOG-ADMIN-MFA",),
+    "adminDeleteShare": ("SEC-CATALOG-ADMIN-MFA", "SEC-REVOCATION"),
+    "adminUpdateCampaignSharedCode": ("SEC-CATALOG-ADMIN-MFA", "SEC-CAMPAIGN-ORDER-AUTHZ"),
+    "createManagedCatalog": ("SEC-CATALOG-ADMIN-MFA",),
+    # -- API-key Mutation ------------------------------------------------------
+    "publicCreateOrder": ("SEC-PUBLIC-ORDERS", "SEC-AUTH-APIKEY"),
+}
