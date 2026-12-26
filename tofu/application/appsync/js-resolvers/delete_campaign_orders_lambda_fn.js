@@ -1,9 +1,9 @@
 import { util, runtime } from '@aws-appsync/utils';
+import { buildErrorInfo } from './lib/error_details.js';
 
 export function request(ctx) {
     const campaign = ctx.stash.campaign;
 
-    // If campaign doesn't exist, skip the Lambda invocation
     if (!campaign) {
         return runtime.earlyReturn({ deletedCount: 0 });
     }
@@ -22,11 +22,8 @@ export function request(ctx) {
 }
 
 export function response(ctx) {
-    // #337: the decorated delete-campaign-orders handler returns a structured
-    // error payload instead of raising. Abort the pipeline so delete_campaign
-    // never runs after a failed order-deletion step.
     if (ctx.result && ctx.result.__isError) {
-        util.error(ctx.result.message, ctx.result.errorCode, null, { errorCode: ctx.result.errorCode });
+        util.error(ctx.result.message, ctx.result.errorCode, null, buildErrorInfo(ctx.result));
     }
     if (ctx.error) {
         util.error(ctx.error.message, ctx.error.type);
@@ -34,5 +31,6 @@ export function response(ctx) {
 
     const result = ctx.result || {};
     ctx.stash.deletedOrdersCount = result.deletedCount || 0;
+    ctx.stash.claimToken = result.claimToken;
     return result;
 }

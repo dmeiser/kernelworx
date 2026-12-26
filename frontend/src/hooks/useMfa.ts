@@ -1,6 +1,3 @@
-/**
- * Custom hook for MFA (TOTP) functionality
- */
 import { useState, useCallback } from 'react';
 import { setUpTOTP, verifyTOTPSetup, updateMFAPreference, updatePassword, fetchMFAPreference } from 'aws-amplify/auth';
 import QRCode from 'qrcode';
@@ -56,8 +53,6 @@ const runMfaSetup = async (
   setMfaLoading(true);
   try {
     const totpSetupDetails = await setUpTOTP();
-    // The issuer label is what the authenticator app shows; both enrollment
-    // entry points must use the product name (issue #722).
     const setupUri = totpSetupDetails.getSetupUri('KernelWorx');
     const qrDataUrl = await QRCode.toDataURL(setupUri.href);
 
@@ -83,20 +78,13 @@ export const useMfa = (): UseMfaReturn => {
 
   const checkMfaStatus = useCallback(async () => {
     try {
-      // The raw Cognito GetUser read is authoritative for this gate: the
-      // pinned aws-amplify fetchMFAPreference cannot surface a WEB_AUTHN_MFA
-      // preference, so a passkey-MFA user would otherwise read as "no MFA"
-      // and be shown the forced TOTP QR setup block.
       setMfaEnabled(await getMfaEnabledFromCognito());
     } catch {
       try {
-        // Fallback only when the direct read is unavailable; it agrees with
-        // the raw result for every user it can answer (TOTP-preferred ->
-        // true, no MFA -> false).
         const mfaPreference = await fetchMFAPreference();
         setMfaEnabled(mfaPreference.preferred === 'TOTP');
       } catch {
-        // Ignore load MFA preference error
+        // intentionally ignored
       }
     }
   }, []);
@@ -130,10 +118,6 @@ export const useMfa = (): UseMfaReturn => {
   };
 
   const handleDisableMFA = async () => {
-    // Federated sessions have no native password, so the updatePassword
-    // re-auth inside confirmDisableMFA could never succeed for them. Mirror
-    // the MfaSetupDialog enrollment gate: resolve the session type before
-    // offering the password prompt and point the user at a password sign-in.
     const federated = await checkIsFederatedSession();
     if (federated) {
       setFederatedNotice(true);
@@ -148,11 +132,6 @@ export const useMfa = (): UseMfaReturn => {
     setMfaLoading(true);
 
     try {
-      // Re-authenticate by re-checking the current password — the same
-      // sensitive-action pattern usePasswordChange relies on. Cognito
-      // ChangePassword with an unchanged password verifies the live session's
-      // password; a hijacked or borrowed session cannot supply it, so MFA
-      // cannot be turned off from a session alone. Refused unless it succeeds.
       await updatePassword({ oldPassword: password, newPassword: password });
       await updateMFAPreference({ totp: 'DISABLED' });
       setMfaEnabled(false);

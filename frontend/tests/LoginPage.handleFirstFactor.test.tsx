@@ -175,27 +175,23 @@ describe('LoginPage useLoginState', () => {
     const loginWithPassword = vi.fn();
     const { result } = renderHook(() => useLoginState(loginWithPassword as any, navigate as any, '/home'));
 
-    // no email
     await act(async () => {
       await result.current.handlePasskeyLogin();
     });
     expect(result.current.error).toBe('Please enter your email address');
 
-    // signed in
     act(() => result.current.setEmail('a@b.com'));
     vi.mocked(amplifyAuth.signIn).mockResolvedValueOnce({ isSignedIn: true } as any);
     await act(async () => {
       await result.current.handlePasskeyLogin();
     });
 
-    // with first factor selection
     vi.mocked(amplifyAuth.signIn).mockResolvedValueOnce({ isSignedIn: false, nextStep: { signInStep: 'CONTINUE_SIGN_IN_WITH_FIRST_FACTOR_SELECTION' } } as any);
     vi.mocked(amplifyAuth.confirmSignIn).mockResolvedValueOnce({ isSignedIn: true } as any);
     await act(async () => {
       await result.current.handlePasskeyLogin();
     });
 
-    // error
     vi.mocked(amplifyAuth.signIn).mockRejectedValueOnce(new Error('passkey fail'));
     await act(async () => {
       await result.current.handlePasskeyLogin();

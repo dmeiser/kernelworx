@@ -1,12 +1,3 @@
-/**
- * PublicReceiptPage error-state tests (FUNC-10b).
- *
- * A receipt link is a capability URL the buyer has no way to re-derive, and the
- * order behind it is already placed. Telling them "this link is unavailable" for
- * a network blip sends them to support over an order that exists and a link that
- * still works, so a transient failure gets its own retryable screen while only a
- * genuine NOT_FOUND reads as a dead link.
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
@@ -42,7 +33,6 @@ const receiptFixture = {
   ],
 } as unknown as ReceiptData;
 
-/** An Apollo-shaped error carrying a GraphQL error code. */
 const gqlError = (code: string): ApolloLikeError =>
   ({ graphQLErrors: [{ message: 'server said so', extensions: { code } }], networkError: undefined }) as unknown as ApolloLikeError;
 
@@ -151,7 +141,6 @@ describe('PublicReceiptPage error states', () => {
   });
 
   it('reports the link as unavailable when the URL is missing a segment', () => {
-    // A skipped query leaves no loading flag and no error at all.
     renderReceiptPage('/r/c1/abc');
     expect(screen.getByText(PUBLIC_UNAVAILABLE_TITLE)).toBeInTheDocument();
     expect(screen.queryByTestId('receipt-load-error')).toBeNull();

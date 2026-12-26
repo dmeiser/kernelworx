@@ -1,27 +1,7 @@
-"""
-DynamoDB table schema definitions for testing.
-
-Centralizes table creation logic used across all tests via conftest.py fixtures.
-This module consolidates repetitive table schema definitions into reusable functions,
-making it easier to:
-1. Understand the schema for each table at a glance
-2. Modify schemas in one place
-3. Reuse schemas across different test fixtures
-"""
-
 from typing import Any
 
 
 def create_accounts_table_schema() -> dict[str, Any]:
-    """
-    Schema for accounts table.
-
-    Key structure: PK=accountId
-    GSI:
-    - email-index (for account lookup by email)
-    - emailSearchIndex (emailSearchKey HASH + email RANGE) for email prefix
-      search; the RANGE key is what makes ``begins_with(email, :prefix)`` legal
-    """
     return {
         "TableName": "kernelworx-accounts-ue1-dev",
         "KeySchema": [
@@ -54,14 +34,6 @@ def create_accounts_table_schema() -> dict[str, Any]:
 
 
 def create_catalogs_table_schema() -> dict[str, Any]:
-    """
-    Schema for catalogs table.
-
-    Key structure: PK=catalogId
-    GSIs:
-    - ownerAccountId-index: list catalogs by owner
-    - isPublic-createdAt-index: list public catalogs sorted by creation date
-    """
     return {
         "TableName": "kernelworx-catalogs-ue1-dev",
         "KeySchema": [
@@ -95,19 +67,6 @@ def create_catalogs_table_schema() -> dict[str, Any]:
 
 
 def create_profiles_table_schema() -> dict[str, Any]:
-    """
-    Schema for profiles table (V2 multi-table design).
-
-    Key structure: PK=ownerAccountId, SK=profileId
-    GSIs:
-    - profileId-index: direct profile lookups
-    - unitType-unitNumber-index: list profiles in a unit without scanning
-
-    This enables:
-    - Direct query for listMyProfiles (no GSI needed, just query by PK)
-    - Lookup by profileId via GSI
-    - Efficient listUnitCatalogs queries by unit
-    """
     return {
         "TableName": "kernelworx-profiles-v2-ue1-dev",
         "KeySchema": [
@@ -117,8 +76,6 @@ def create_profiles_table_schema() -> dict[str, Any]:
         "AttributeDefinitions": [
             {"AttributeName": "ownerAccountId", "AttributeType": "S"},
             {"AttributeName": "profileId", "AttributeType": "S"},
-            {"AttributeName": "unitType", "AttributeType": "S"},
-            {"AttributeName": "unitNumber", "AttributeType": "N"},
         ],
         "GlobalSecondaryIndexes": [
             {
@@ -128,29 +85,12 @@ def create_profiles_table_schema() -> dict[str, Any]:
                 ],
                 "Projection": {"ProjectionType": "ALL"},
             },
-            {
-                "IndexName": "unitType-unitNumber-index",
-                "KeySchema": [
-                    {"AttributeName": "unitType", "KeyType": "HASH"},
-                    {"AttributeName": "unitNumber", "KeyType": "RANGE"},
-                ],
-                "Projection": {"ProjectionType": "ALL"},
-            },
         ],
         "BillingMode": "PAY_PER_REQUEST",
     }
 
 
 def create_campaigns_table_schema() -> dict[str, Any]:
-    """
-    Schema for campaigns table (V2 multi-table design).
-
-    Key structure: PK=profileId, SK=campaignId
-    GSIs:
-    - campaignId-index: direct campaign lookup
-    - catalogId-index: find campaigns using a specific catalog
-    - unitCampaignKey-index: find campaigns for a unit+campaign
-    """
     return {
         "TableName": "kernelworx-campaigns-v2-ue1-dev",
         "KeySchema": [
@@ -161,7 +101,6 @@ def create_campaigns_table_schema() -> dict[str, Any]:
             {"AttributeName": "profileId", "AttributeType": "S"},
             {"AttributeName": "campaignId", "AttributeType": "S"},
             {"AttributeName": "catalogId", "AttributeType": "S"},
-            {"AttributeName": "unitCampaignKey", "AttributeType": "S"},
         ],
         "GlobalSecondaryIndexes": [
             {
@@ -178,26 +117,12 @@ def create_campaigns_table_schema() -> dict[str, Any]:
                 ],
                 "Projection": {"ProjectionType": "ALL"},
             },
-            {
-                "IndexName": "unitCampaignKey-index",
-                "KeySchema": [
-                    {"AttributeName": "unitCampaignKey", "KeyType": "HASH"},
-                ],
-                "Projection": {"ProjectionType": "ALL"},
-            },
         ],
         "BillingMode": "PAY_PER_REQUEST",
     }
 
 
 def create_orders_table_schema() -> dict[str, Any]:
-    """
-    Schema for orders table (V2 multi-table design).
-
-    Key structure: PK=campaignId, SK=orderId
-    GSIs:
-    - orderId-index: direct order lookup
-    """
     return {
         "TableName": "kernelworx-orders-v2-ue1-dev",
         "KeySchema": [
@@ -207,6 +132,8 @@ def create_orders_table_schema() -> dict[str, Any]:
         "AttributeDefinitions": [
             {"AttributeName": "campaignId", "AttributeType": "S"},
             {"AttributeName": "orderId", "AttributeType": "S"},
+            {"AttributeName": "unitCampaignId", "AttributeType": "S"},
+            {"AttributeName": "orderSortKey", "AttributeType": "S"},
         ],
         "GlobalSecondaryIndexes": [
             {
@@ -216,18 +143,20 @@ def create_orders_table_schema() -> dict[str, Any]:
                 ],
                 "Projection": {"ProjectionType": "ALL"},
             },
+            {
+                "IndexName": "unitCampaignId-orderSortKey-index",
+                "KeySchema": [
+                    {"AttributeName": "unitCampaignId", "KeyType": "HASH"},
+                    {"AttributeName": "orderSortKey", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
         ],
         "BillingMode": "PAY_PER_REQUEST",
     }
 
 
 def create_shares_table_schema() -> dict[str, Any]:
-    """
-    Schema for shares table (dedicated table for profile shares).
-
-    Key structure: PK=profileId, SK=targetAccountId
-    GSI: targetAccountId-index (list shares for a specific account)
-    """
     return {
         "TableName": "kernelworx-shares-ue1-dev",
         "KeySchema": [
@@ -252,12 +181,6 @@ def create_shares_table_schema() -> dict[str, Any]:
 
 
 def create_invites_table_schema() -> dict[str, Any]:
-    """
-    Schema for invites table (dedicated table for profile invites).
-
-    Key structure: PK=inviteCode
-    GSI: profileId-index (list invites for a specific profile)
-    """
     return {
         "TableName": "kernelworx-invites-ue1-dev",
         "KeySchema": [
@@ -281,15 +204,6 @@ def create_invites_table_schema() -> dict[str, Any]:
 
 
 def create_shared_campaigns_table_schema() -> dict[str, Any]:
-    """
-    Schema for shared campaigns table (Phase 1).
-
-    Key structure: PK=sharedCampaignCode, SK=METADATA
-    GSIs:
-    - GSI1: createdBy + createdAt (list by creator)
-    - GSI2: unitCampaignKey + sharedCampaignCode (discover by unit+campaign)
-    - catalogId-index: catalogId (enforce catalog delete constraints)
-    """
     return {
         "TableName": "kernelworx-shared-campaigns-ue1-dev",
         "KeySchema": [
@@ -333,13 +247,238 @@ def create_shared_campaigns_table_schema() -> dict[str, Any]:
     }
 
 
-def get_all_table_schemas() -> list[dict[str, Any]]:
+def create_units_table_schema() -> dict[str, Any]:
+    return {
+        "TableName": "kernelworx-units-ue1-dev",
+        "KeySchema": [
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+        "AttributeDefinitions": [
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "sk", "AttributeType": "S"},
+            {"AttributeName": "accountId", "AttributeType": "S"},
+            {"AttributeName": "unitId", "AttributeType": "S"},
+            {"AttributeName": "createdAt", "AttributeType": "S"},
+            {"AttributeName": "metadataKey", "AttributeType": "S"},
+        ],
+        "GlobalSecondaryIndexes": [
+            {
+                "IndexName": "accountId-unitId-index",
+                "KeySchema": [
+                    {"AttributeName": "accountId", "KeyType": "HASH"},
+                    {"AttributeName": "unitId", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+            {
+                "IndexName": "unitId-createdAt-index",
+                "KeySchema": [
+                    {"AttributeName": "unitId", "KeyType": "HASH"},
+                    {"AttributeName": "createdAt", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+            {
+                "IndexName": "metadataKey-createdAt-index",
+                "KeySchema": [
+                    {"AttributeName": "metadataKey", "KeyType": "HASH"},
+                    {"AttributeName": "createdAt", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+        ],
+        "BillingMode": "PAY_PER_REQUEST",
+        "TimeToLiveSpecification": {"AttributeName": "expiresAtEpoch", "Enabled": True},
+    }
+
+
+def create_unit_campaigns_table_schema() -> dict[str, Any]:
+    return {
+        "TableName": "kernelworx-unit-campaigns-ue1-dev",
+        "KeySchema": [
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+        "AttributeDefinitions": [
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "sk", "AttributeType": "S"},
+            {"AttributeName": "unitId", "AttributeType": "S"},
+            {"AttributeName": "createdAt", "AttributeType": "S"},
+            {"AttributeName": "campaignId", "AttributeType": "S"},
+            {"AttributeName": "catalogId", "AttributeType": "S"},
+        ],
+        "GlobalSecondaryIndexes": [
+            {
+                "IndexName": "unitId-createdAt-index",
+                "KeySchema": [
+                    {"AttributeName": "unitId", "KeyType": "HASH"},
+                    {"AttributeName": "createdAt", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+            {
+                "IndexName": "campaignId-index",
+                "KeySchema": [
+                    {"AttributeName": "campaignId", "KeyType": "HASH"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+            {
+                "IndexName": "catalogId-index",
+                "KeySchema": [
+                    {"AttributeName": "catalogId", "KeyType": "HASH"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+        ],
+        "BillingMode": "PAY_PER_REQUEST",
+        "TimeToLiveSpecification": {"AttributeName": "expiresAtEpoch", "Enabled": True},
+    }
+
+
+MARKER_CAPABLE_TABLE_KEYS = ("units", "unit_campaigns", "inventory", "order_fulfillments")
+
+
+def create_public_order_throttles_table_schema() -> dict[str, Any]:
+    return {
+        "TableName": "kernelworx-public-order-throttles-ue1-dev",
+        "KeySchema": [{"AttributeName": "key", "KeyType": "HASH"}],
+        "AttributeDefinitions": [{"AttributeName": "key", "AttributeType": "S"}],
+        "BillingMode": "PAY_PER_REQUEST",
+        "TimeToLiveSpecification": {"AttributeName": "expiresAt", "Enabled": True},
+    }
+
+
+def create_inventory_table_schema() -> dict[str, Any]:
+    return {
+        "TableName": "kernelworx-inventory-ue1-dev",
+        "KeySchema": [
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+        "AttributeDefinitions": [
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "sk", "AttributeType": "S"},
+            {"AttributeName": "showAndSellId", "AttributeType": "S"},
+            {"AttributeName": "profileId", "AttributeType": "S"},
+            {"AttributeName": "unitCampaignId", "AttributeType": "S"},
+            {"AttributeName": "occurredAt", "AttributeType": "S"},
+            {"AttributeName": "campaignProductId", "AttributeType": "S"},
+        ],
+        "BillingMode": "PAY_PER_REQUEST",
+        "GlobalSecondaryIndexes": [
+            {
+                "IndexName": "showAndSellId-index",
+                "KeySchema": [{"AttributeName": "showAndSellId", "KeyType": "HASH"}],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+            {
+                "IndexName": "profileId-unitCampaignId-index",
+                "KeySchema": [
+                    {"AttributeName": "profileId", "KeyType": "HASH"},
+                    {"AttributeName": "unitCampaignId", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+            {
+                "IndexName": "unitCampaignId-occurredAt-index",
+                "KeySchema": [
+                    {"AttributeName": "unitCampaignId", "KeyType": "HASH"},
+                    {"AttributeName": "occurredAt", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+            {
+                "IndexName": "campaignProductId-occurredAt-index",
+                "KeySchema": [
+                    {"AttributeName": "campaignProductId", "KeyType": "HASH"},
+                    {"AttributeName": "occurredAt", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+        ],
+        "TimeToLiveSpecification": {"AttributeName": "expiresAtEpoch", "Enabled": True},
+    }
+
+
+def create_order_fulfillments_table_schema() -> dict[str, Any]:
+    return {
+        "TableName": "kernelworx-order-fulfillments-ue1-dev",
+        "KeySchema": [
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+        "AttributeDefinitions": [
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "sk", "AttributeType": "S"},
+        ],
+        "BillingMode": "PAY_PER_REQUEST",
+        "TimeToLiveSpecification": {"AttributeName": "expiresAtEpoch", "Enabled": True},
+    }
+
+
+def create_show_and_sells_table_schema() -> dict[str, Any]:
+    return {
+        "TableName": "kernelworx-show-and-sells-ue1-dev",
+        "KeySchema": [
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+        "AttributeDefinitions": [
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "sk", "AttributeType": "S"},
+            {"AttributeName": "unitCampaignId", "AttributeType": "S"},
+            {"AttributeName": "startAt", "AttributeType": "S"},
+            {"AttributeName": "weOweId", "AttributeType": "S"},
+            {"AttributeName": "campaignId", "AttributeType": "S"},
+            {"AttributeName": "status", "AttributeType": "S"},
+        ],
+        "BillingMode": "PAY_PER_REQUEST",
+        "GlobalSecondaryIndexes": [
+            {
+                "IndexName": "unitCampaignId-startAt-index",
+                "KeySchema": [
+                    {"AttributeName": "unitCampaignId", "KeyType": "HASH"},
+                    {"AttributeName": "startAt", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+            {
+                "IndexName": "weOweId-index",
+                "KeySchema": [{"AttributeName": "weOweId", "KeyType": "HASH"}],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+            {
+                "IndexName": "campaignId-status-index",
+                "KeySchema": [
+                    {"AttributeName": "campaignId", "KeyType": "HASH"},
+                    {"AttributeName": "status", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+            {
+                "IndexName": "unitCampaignId-status-index",
+                "KeySchema": [
+                    {"AttributeName": "unitCampaignId", "KeyType": "HASH"},
+                    {"AttributeName": "status", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+        ],
+        "TimeToLiveSpecification": {"AttributeName": "expiresAtEpoch", "Enabled": True},
+    }
     """
     Get all table schemas as a list.
 
     Returns:
-        List of table schema dictionaries suitable for dynamodb.create_table(**schema)
+        List of table schema dictionaries suitable for dynamodb.create_table(**schema),
+        in table order: accounts, catalogs, profiles, campaigns, orders,
+        shares, invites, shared_campaigns, units, unit_campaigns.
     """
+
+
+def get_all_table_schemas() -> list[dict[str, Any]]:
     return [
         create_accounts_table_schema(),
         create_catalogs_table_schema(),
@@ -349,27 +488,12 @@ def get_all_table_schemas() -> list[dict[str, Any]]:
         create_shares_table_schema(),
         create_invites_table_schema(),
         create_shared_campaigns_table_schema(),
+        create_units_table_schema(),
+        create_unit_campaigns_table_schema(),
     ]
 
 
 def create_all_tables(dynamodb_resource: Any) -> dict[str, Any]:
-    """
-    Create all DynamoDB tables for testing.
-
-    Args:
-        dynamodb_resource: Mocked boto3 DynamoDB resource
-
-    Returns:
-        Dictionary mapping table names to table objects:
-        - accounts: Account table
-        - catalogs: Catalogs table
-        - profiles: Profiles V2 table
-        - campaigns: Campaigns V2 table
-        - orders: Orders V2 table
-        - shares: Shares table
-        - invites: Invites table
-        - shared_campaigns: Shared campaigns table
-    """
     tables: dict[str, Any] = {}
 
     schema_creators = [
@@ -381,16 +505,21 @@ def create_all_tables(dynamodb_resource: Any) -> dict[str, Any]:
         ("shares", create_shares_table_schema),
         ("invites", create_invites_table_schema),
         ("shared_campaigns", create_shared_campaigns_table_schema),
+        ("units", create_units_table_schema),
+        ("unit_campaigns", create_unit_campaigns_table_schema),
     ]
 
     for name, schema_creator in schema_creators:
         schema = schema_creator()
-        tables[name] = dynamodb_resource.create_table(**schema)
+        ttl = schema.pop("TimeToLiveSpecification", None)
+        table = dynamodb_resource.create_table(**schema)
+        if ttl is not None:
+            dynamodb_resource.meta.client.update_time_to_live(TableName=table.table_name, TimeToLiveSpecification=ttl)
+        tables[name] = table
 
     return tables
 
 
-# Table names mapping for easy access
 TABLE_NAMES = {
     "accounts": "kernelworx-accounts-ue1-dev",
     "catalogs": "kernelworx-catalogs-ue1-dev",
@@ -400,4 +529,6 @@ TABLE_NAMES = {
     "shares": "kernelworx-shares-ue1-dev",
     "invites": "kernelworx-invites-ue1-dev",
     "shared_campaigns": "kernelworx-shared-campaigns-ue1-dev",
+    "units": "kernelworx-units-ue1-dev",
+    "unit_campaigns": "kernelworx-unit-campaigns-ue1-dev",
 }

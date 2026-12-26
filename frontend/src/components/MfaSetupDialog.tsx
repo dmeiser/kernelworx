@@ -1,6 +1,3 @@
-/**
- * Dialog for setting up TOTP Multi-Factor Authentication (MFA) or showing federated admin restriction
- */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Dialog,
@@ -16,17 +13,8 @@ import {
   Paper,
   Stack,
 } from '@mui/material';
-import {
-  setUpTOTP,
-  verifyTOTPSetup,
-  updateMFAPreference,
-} from 'aws-amplify/auth';
-import QRCode from 'qrcode';
-import {
-  checkIsFederatedSession,
-  attemptSignOut,
-  handleSignOutAndRedirect,
-} from '../lib/authUtils';
+import { setUpTOTP, verifyTOTPSetup, updateMFAPreference } from 'aws-amplify/auth';
+import { checkIsFederatedSession, attemptSignOut, handleSignOutAndRedirect } from '../lib/authUtils';
 
 export interface MfaSetupDialogProps {
   open: boolean;
@@ -55,6 +43,7 @@ const fetchTotpSetup = async (
   try {
     const totpDetails = await setUpTOTP();
     const uri = totpDetails.getSetupUri('KernelWorx');
+    const { default: QRCode } = await import('qrcode');
     const qr = await QRCode.toDataURL(uri.href);
     setSharedSecret(totpDetails.sharedSecret);
     setOtpauthUrl(uri.href);
@@ -92,7 +81,9 @@ const FederatedNoticeView: React.FC = () => (
       <strong>Administrator Security Policy:</strong> Admin operations require Multi-Factor Authentication (MFA).
     </Alert>
     <Typography variant="body1" color="text.secondary" paragraph>
-      This account signs in through a social provider which cannot present MFA. Administrator functions require signing in with an email and password with Multi-Factor Authentication (MFA) enabled. Please sign out and sign in with your password.
+      This account signs in through a social provider which cannot present MFA. Administrator functions require signing
+      in with an email and password with Multi-Factor Authentication (MFA) enabled. Please sign out and sign in with
+      your password.
     </Typography>
   </Box>
 );
@@ -254,11 +245,7 @@ const NativeDialogActions: React.FC<{
     <Button onClick={onClose} disabled={verifying}>
       Cancel
     </Button>
-    <Button
-      onClick={onVerify}
-      variant="contained"
-      disabled={verifying || loading || codeLength !== 6}
-    >
+    <Button onClick={onVerify} variant="contained" disabled={verifying || loading || codeLength !== 6}>
       {verifying ? <CircularProgress size={24} /> : 'Verify & Enable'}
     </Button>
   </DialogActions>

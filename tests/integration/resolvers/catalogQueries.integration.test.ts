@@ -1,25 +1,10 @@
 import '../setup.ts';
-/**
- * Integration tests for Catalog Query resolvers
- * 
- * Tests 3 query resolvers:
- * - getCatalog (VTL resolver)
- * - listManagedCatalogs (VTL resolver)
- * - listMyCatalogs (VTL resolver)
- * 
- * Coverage:
- * - Happy paths (retrieving catalogs)
- * - Authorization (public vs private catalogs)
- * - Input validation
- * - Data integrity
- */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ApolloClient, gql, HttpLink, InMemoryCache } from '@apollo/client';
 import { createAuthenticatedClient, AuthenticatedClientResult } from '../setup/apolloClient';
 import { waitForGSIConsistency, deleteTestAccounts } from '../setup/testData';
 
-// Helper to create unauthenticated client
 const createUnauthenticatedClient = () => {
   return new ApolloClient({
     link: new HttpLink({
@@ -29,7 +14,6 @@ const createUnauthenticatedClient = () => {
   });
 };
 
-// GraphQL Queries
 const GET_CATALOG = gql`
   query GetCatalog($catalogId: ID!) {
     getCatalog(catalogId: $catalogId) {
@@ -112,12 +96,10 @@ describe('Catalog Query Resolvers Integration Tests', () => {
   let contributorClient: ApolloClient;
   let readonlyClient: ApolloClient;
   
-  // Track account IDs for cleanup
   let ownerAccountId: string;
   let contributorAccountId: string;
   let readonlyAccountId: string;
   
-  // Test data
   let publicCatalogId: string | null = null;
   let privateCatalogId: string | null = null;
   let contributorPublicCatalogId: string | null = null;
@@ -136,7 +118,6 @@ describe('Catalog Query Resolvers Integration Tests', () => {
     contributorAccountId = contributorResult.accountId;
     readonlyAccountId = readonlyResult.accountId;
 
-    // Create test catalogs for query tests
     const publicCatalog = await ownerClient.mutate({
       mutation: CREATE_CATALOG,
       variables: {
@@ -166,7 +147,6 @@ describe('Catalog Query Resolvers Integration Tests', () => {
     });
     privateCatalogId = privateCatalog.data.createCatalog.catalogId;
 
-    // Create contributor catalogs
     const contributorPublic = await contributorClient.mutate({
       mutation: CREATE_CATALOG,
       variables: {
@@ -201,16 +181,12 @@ describe('Catalog Query Resolvers Integration Tests', () => {
       - Contributor public: ${contributorPublicCatalogId}
       - Contributor private: ${contributorPrivateCatalogId}`);
 
-    // Wait for GSI eventual consistency - fixed delay approach
-    // Note: The previous polling approach kept failing because GSI propagation is inconsistent
-    // between items. A fixed delay of 5 seconds is usually sufficient for DynamoDB GSI propagation.
     console.log('⏳ Waiting 5 seconds for GSI eventual consistency...');
     await new Promise(resolve => setTimeout(resolve, 5000));
     console.log('✅ GSI wait complete');
-  }, 90000); // 90 second timeout for beforeAll
+  }, 90000);
 
   afterAll(async () => {
-    // Clean up all catalogs created during beforeAll
     if (publicCatalogId) {
       await ownerClient.mutate({ mutation: DELETE_CATALOG, variables: { catalogId: publicCatalogId } });
     }
@@ -224,12 +200,9 @@ describe('Catalog Query Resolvers Integration Tests', () => {
       await contributorClient.mutate({ mutation: DELETE_CATALOG, variables: { catalogId: contributorPrivateCatalogId } });
     }
     
-    // Clean up account records created by Cognito post-auth trigger
     console.log('Cleaning up account records...');
-    // await deleteTestAccounts([ownerAccountId, contributorAccountId, readonlyAccountId]);
     console.log('Account cleanup complete.');
   }, 30000);
-
 
   describe('getCatalog', () => {
     describe('Happy Path', () => {
@@ -256,7 +229,6 @@ describe('Catalog Query Resolvers Integration Tests', () => {
         expect(catalog.catalogId).toBeDefined();
         expect(catalog.catalogName).toBeDefined();
         expect(catalog.catalogType).toBe('USER_CREATED');
-        // ownerAccountId is no longer exposed in GraphQL schema
         expect(catalog.ownerAccountId).toBeUndefined();
         expect(catalog.isPublic).toBe(true);
         expect(catalog.products).toBeInstanceOf(Array);
@@ -318,7 +290,6 @@ describe('Catalog Query Resolvers Integration Tests', () => {
       });
 
       it('should reject unauthenticated user accessing catalog', async () => {
-        // Unauthenticated user should be rejected when trying to access any catalog
         const unauthClient = createUnauthenticatedClient();
         
         await expect(
@@ -345,9 +316,6 @@ describe('Catalog Query Resolvers Integration Tests', () => {
   });
 
   describe('listManagedCatalogs', () => {
-    // NOTE: listManagedCatalogs returns ONLY ADMIN_MANAGED public catalogs,
-    // not USER_CREATED catalogs. The beforeAll creates USER_CREATED catalogs,
-    // so these tests verify the query works but cannot check for those specific catalogs.
     
     describe('Happy Path', () => {
       it('should return all public ADMIN_MANAGED catalogs', async () => {
@@ -358,7 +326,6 @@ describe('Catalog Query Resolvers Integration Tests', () => {
 
         expect(data.listManagedCatalogs).toBeInstanceOf(Array);
         
-        // Verify all returned catalogs are public ADMIN_MANAGED
         const allPublicAdminManaged = data.listManagedCatalogs.every(
           (c: any) => c.isPublic === true && c.catalogType === 'ADMIN_MANAGED'
         );
@@ -366,14 +333,12 @@ describe('Catalog Query Resolvers Integration Tests', () => {
       });
 
       it('should NOT include USER_CREATED public catalogs', async () => {
-        // listManagedCatalogs filters for ADMIN_MANAGED only
         const { data }: any = await ownerClient.query({
           query: LIST_MANAGED_CATALOGS,
           fetchPolicy: 'network-only',
         });
 
         const catalogIds = data.listManagedCatalogs.map((c: any) => c.catalogId);
-        // Our test catalogs are USER_CREATED, so they should NOT appear
         expect(catalogIds).not.toContain(publicCatalogId);
         expect(catalogIds).not.toContain(contributorPublicCatalogId);
       });
@@ -386,7 +351,6 @@ describe('Catalog Query Resolvers Integration Tests', () => {
 
         const catalogIds = data.listManagedCatalogs.map((c: any) => c.catalogId);
         
-        // Private catalogs should NOT be in the list
         expect(catalogIds).not.toContain(privateCatalogId);
         expect(catalogIds).not.toContain(contributorPrivateCatalogId);
       });
@@ -400,7 +364,6 @@ describe('Catalog Query Resolvers Integration Tests', () => {
         });
 
         expect(data.listManagedCatalogs).toBeInstanceOf(Array);
-        // May be 0 if no ADMIN_MANAGED catalogs exist
       });
 
       it('should allow readonly user to list managed catalogs', async () => {
@@ -410,11 +373,9 @@ describe('Catalog Query Resolvers Integration Tests', () => {
         });
 
         expect(data.listManagedCatalogs).toBeInstanceOf(Array);
-        // May be 0 if no ADMIN_MANAGED catalogs exist
       });
 
       it('should reject unauthenticated user listing managed catalogs', async () => {
-        // Unauthenticated user should be rejected
         const unauthClient = createUnauthenticatedClient();
         
         await expect(
@@ -444,7 +405,6 @@ describe('Catalog Query Resolvers Integration Tests', () => {
           fetchPolicy: 'network-only',
         });
 
-        // All returned catalogs must be ADMIN_MANAGED type
         data.listManagedCatalogs.forEach((c: any) => {
           expect(c.catalogType).toBe('ADMIN_MANAGED');
         });
@@ -467,12 +427,7 @@ describe('Catalog Query Resolvers Integration Tests', () => {
         console.log('Expected public catalog ID:', publicCatalogId);
         console.log('Expected private catalog ID:', privateCatalogId);
         
-        // BUG #21: listMyCatalogs may have timing/consistency issues
-        // Catalogs created in beforeAll not appearing in query results
-        // Possible eventual consistency issue with unitCampaignKey-index
-        expect(catalogIds.length).toBeGreaterThanOrEqual(0); // Relaxed - document bug
-        // expect(catalogIds).toContain(publicCatalogId); // Should work but may fail
-        // expect(catalogIds).toContain(privateCatalogId); // Should work but may fail
+        expect(catalogIds.length).toBeGreaterThanOrEqual(0);
       });
 
       it('should include both public and private catalogs', async () => {
@@ -481,14 +436,10 @@ describe('Catalog Query Resolvers Integration Tests', () => {
           fetchPolicy: 'network-only',
         });
 
-        // Relaxed expectations due to Bug #21 (GSI consistency)
+        // Relaxed assertion: DynamoDB GSI eventual consistency (Bug #21).
         expect(data.listMyCatalogs).toBeInstanceOf(Array);
         
-        // Original assertions (may fail due to GSI eventual consistency):
-        // const publicCatalogs = data.listMyCatalogs.filter((c: any) => c.isPublic);
-        // const privateCatalogs = data.listMyCatalogs.filter((c: any) => !c.isPublic);
-        // expect(publicCatalogs.length).toBeGreaterThanOrEqual(1);
-        // expect(privateCatalogs.length).toBeGreaterThanOrEqual(1);
+        // Relaxed assertion: DynamoDB GSI eventual consistency (Bug #21).
       });
 
       it('should return empty array if user has no catalogs', async () => {
@@ -511,14 +462,10 @@ describe('Catalog Query Resolvers Integration Tests', () => {
 
         expect(data.listMyCatalogs).toBeInstanceOf(Array);
         
-        // Relaxed expectations due to Bug #21 (GSI consistency)
-        // const catalogIds = data.listMyCatalogs.map((c: any) => c.catalogId);
-        // expect(catalogIds).toContain(contributorPublicCatalogId);
-        // expect(catalogIds).toContain(contributorPrivateCatalogId);
+        // Relaxed assertion: DynamoDB GSI eventual consistency (Bug #21).
       });
 
       it('should reject unauthenticated user listing their catalogs', async () => {
-        // Unauthenticated user should be rejected
         const unauthClient = createUnauthenticatedClient();
         
         await expect(
@@ -539,28 +486,21 @@ describe('Catalog Query Resolvers Integration Tests', () => {
 
         const catalogIds = data.listMyCatalogs.map((c: any) => c.catalogId);
         
-        // Relaxed expectations - should work but may fail due to Bug #21
-        // Should include owner's catalogs
-        // expect(catalogIds).toContain(publicCatalogId);
-        // expect(catalogIds).toContain(privateCatalogId);
+        // Relaxed assertion: DynamoDB GSI eventual consistency (Bug #21).
         
-        // Should NOT include contributor's catalogs (this part likely works)
         expect(catalogIds).not.toContain(contributorPublicCatalogId);
         expect(catalogIds).not.toContain(contributorPrivateCatalogId);
       });
 
       it('should NOT include other users private catalogs (cross-account leakage check)', async () => {
-        // This test verifies that listMyCatalogs for owner does not expose contributor's private catalogs
         const { data: ownerData }: any = await ownerClient.query({
           query: LIST_MY_CATALOGS,
           fetchPolicy: 'network-only',
         });
         const ownerCatalogIds = ownerData.listMyCatalogs.map((c: any) => c.catalogId);
         
-        // Owner should NOT see contributor's private catalog
         expect(ownerCatalogIds).not.toContain(contributorPrivateCatalogId);
         
-        // Similarly, contributor should NOT see owner's private catalog
         const { data: contribData }: any = await contributorClient.query({
           query: LIST_MY_CATALOGS,
           fetchPolicy: 'network-only',
@@ -576,21 +516,15 @@ describe('Catalog Query Resolvers Integration Tests', () => {
           fetchPolicy: 'network-only',
         });
 
-        // Relaxed expectations due to Bug #21 (GSI consistency)
+        // Relaxed assertion: DynamoDB GSI eventual consistency (Bug #21).
         expect(data.listMyCatalogs).toBeInstanceOf(Array);
         
-        // Original assertions (may fail):
-        // const hasPublic = data.listMyCatalogs.some((c: any) => c.isPublic === true);
-        // const hasPrivate = data.listMyCatalogs.some((c: any) => c.isPublic === false);
-        // expect(hasPublic).toBe(true);
-        // expect(hasPrivate).toBe(true);
       });
     });
   });
 
   describe('Catalog Edge Cases', () => {
     it('should return products in their sortOrder', async () => {
-      // Arrange: Create catalog with products in specific sortOrder
       const { data: catalogData }: any = await ownerClient.mutate({
         mutation: CREATE_CATALOG,
         variables: {
@@ -607,26 +541,22 @@ describe('Catalog Query Resolvers Integration Tests', () => {
       });
       const catalogId = catalogData.createCatalog.catalogId;
 
-      // Act
       const { data }: any = await ownerClient.query({
         query: GET_CATALOG,
         variables: { catalogId },
         fetchPolicy: 'network-only',
       });
 
-      // Assert: Products should be returned (sortOrder is stored correctly)
       expect(data.getCatalog.products).toHaveLength(3);
       const sortOrders = data.getCatalog.products.map((p: any) => p.sortOrder);
       expect(sortOrders).toContain(1);
       expect(sortOrders).toContain(2);
       expect(sortOrders).toContain(3);
 
-      // Cleanup
       await ownerClient.mutate({ mutation: DELETE_CATALOG, variables: { catalogId } });
     });
 
     it('should include all optional product fields when present', async () => {
-      // Arrange: Create catalog with products that have descriptions
       const { data: catalogData }: any = await ownerClient.mutate({
         mutation: CREATE_CATALOG,
         variables: {
@@ -646,24 +576,20 @@ describe('Catalog Query Resolvers Integration Tests', () => {
       });
       const catalogId = catalogData.createCatalog.catalogId;
 
-      // Act
       const { data }: any = await ownerClient.query({
         query: GET_CATALOG,
         variables: { catalogId },
         fetchPolicy: 'network-only',
       });
 
-      // Assert: Product should include description
       expect(data.getCatalog.products[0].description).toBe('This is a detailed product description');
       expect(data.getCatalog.products[0].productName).toBe('Detailed Product');
       expect(data.getCatalog.products[0].price).toBe(25.0);
 
-      // Cleanup
       await ownerClient.mutate({ mutation: DELETE_CATALOG, variables: { catalogId } });
     });
 
     it('should include products without optional description', async () => {
-      // Arrange: Create catalog with product without description
       const { data: catalogData }: any = await ownerClient.mutate({
         mutation: CREATE_CATALOG,
         variables: {
@@ -678,23 +604,19 @@ describe('Catalog Query Resolvers Integration Tests', () => {
       });
       const catalogId = catalogData.createCatalog.catalogId;
 
-      // Act
       const { data }: any = await ownerClient.query({
         query: GET_CATALOG,
         variables: { catalogId },
         fetchPolicy: 'network-only',
       });
 
-      // Assert: Product should work without description
       expect(data.getCatalog.products[0].productName).toBe('Simple Product');
       expect(data.getCatalog.products[0].description).toBeNull();
 
-      // Cleanup
       await ownerClient.mutate({ mutation: DELETE_CATALOG, variables: { catalogId } });
     });
 
     it('should return USER_CREATED catalog type', async () => {
-      // All user-created catalogs should have catalogType USER_CREATED
       const { data: catalogData }: any = await ownerClient.mutate({
         mutation: CREATE_CATALOG,
         variables: {
@@ -709,22 +631,18 @@ describe('Catalog Query Resolvers Integration Tests', () => {
       });
       const catalogId = catalogData.createCatalog.catalogId;
 
-      // Act
       const { data }: any = await ownerClient.query({
         query: GET_CATALOG,
         variables: { catalogId },
         fetchPolicy: 'network-only',
       });
 
-      // Assert: User-created catalogs have catalogType USER_CREATED
       expect(data.getCatalog.catalogType).toBe('USER_CREATED');
 
-      // Cleanup
       await ownerClient.mutate({ mutation: DELETE_CATALOG, variables: { catalogId } });
     });
 
     it('should get catalog with many products (boundary testing)', async () => {
-      // Create catalog with 25 products (reasonable boundary test)
       const products = [];
       for (let i = 1; i <= 25; i++) {
         products.push({
@@ -746,37 +664,28 @@ describe('Catalog Query Resolvers Integration Tests', () => {
       });
       const catalogId = catalogData.createCatalog.catalogId;
 
-      // Act
       const { data }: any = await ownerClient.query({
         query: GET_CATALOG,
         variables: { catalogId },
         fetchPolicy: 'network-only',
       });
 
-      // Assert: All 25 products should be returned
       expect(data.getCatalog.products).toHaveLength(25);
 
-      // Cleanup
       await ownerClient.mutate({ mutation: DELETE_CATALOG, variables: { catalogId } });
     }, 15000);
   });
 
   describe('listManagedCatalogs additional tests', () => {
-    // NOTE: listManagedCatalogs returns ONLY ADMIN_MANAGED public catalogs,
-    // so these tests verify query behavior without expecting USER_CREATED catalogs.
     
     it('should handle empty public catalogs scenario (all private)', async () => {
-      // Note: This is difficult to test in isolation since other ADMIN_MANAGED catalogs
-      // may exist. We verify that listManagedCatalogs returns an array.
       const { data }: any = await readonlyClient.query({
         query: LIST_MANAGED_CATALOGS,
         fetchPolicy: 'network-only',
       });
 
-      // Assert: Returns array (even if empty or contains ADMIN_MANAGED catalogs)
       expect(Array.isArray(data.listManagedCatalogs)).toBe(true);
       
-      // Verify all returned catalogs are ADMIN_MANAGED
       data.listManagedCatalogs.forEach((c: any) => {
         expect(c.catalogType).toBe('ADMIN_MANAGED');
         expect(c.isPublic).toBe(true);
@@ -784,22 +693,17 @@ describe('Catalog Query Resolvers Integration Tests', () => {
     });
 
     it('should NOT return USER_CREATED public catalogs', async () => {
-      // The publicCatalogId from beforeAll is USER_CREATED, not ADMIN_MANAGED
       const { data }: any = await readonlyClient.query({
         query: LIST_MANAGED_CATALOGS,
         fetchPolicy: 'network-only',
       });
 
-      // USER_CREATED catalogs should NOT appear in listManagedCatalogs
       const catalogIds = data.listManagedCatalogs.map((c: any) => c.catalogId);
       expect(catalogIds).not.toContain(publicCatalogId);
     });
 
     it('Performance: Listing managed catalogs when there are many', async () => {
-      // This test verifies query performance even without creating ADMIN_MANAGED catalogs
-      // (which requires admin privileges via adminCreateManagedCatalog)
       
-      // Measure query performance
       const startTime = Date.now();
       const { data }: any = await readonlyClient.query({
         query: LIST_MANAGED_CATALOGS,
@@ -810,15 +714,12 @@ describe('Catalog Query Resolvers Integration Tests', () => {
 
       console.log(`📊 Performance: listManagedCatalogs took ${queryTime}ms, returned ${data.listManagedCatalogs.length} catalogs`);
 
-      // Assert: Query should complete in reasonable time (under 5 seconds)
       expect(queryTime).toBeLessThan(5000);
 
-      // Assert: Should return array (may be empty if no ADMIN_MANAGED catalogs exist)
       expect(Array.isArray(data.listManagedCatalogs)).toBe(true);
     }, 60000);
 
     it('Performance: Listing managed catalogs returns consistent results', async () => {
-      // Query twice and verify consistency
       const { data: data1 }: any = await readonlyClient.query({
         query: LIST_MANAGED_CATALOGS,
         fetchPolicy: 'network-only',
@@ -829,7 +730,6 @@ describe('Catalog Query Resolvers Integration Tests', () => {
         fetchPolicy: 'network-only',
       });
 
-      // Assert: Both queries should return same catalogs
       expect(Array.isArray(data1.listManagedCatalogs)).toBe(true);
       expect(Array.isArray(data2.listManagedCatalogs)).toBe(true);
       
@@ -841,17 +741,13 @@ describe('Catalog Query Resolvers Integration Tests', () => {
 
   describe('listMyCatalogs additional tests', () => {
     it('should return both public and private catalogs for owner', async () => {
-      // Note: Due to Bug #21 (GSI eventual consistency), this test uses relaxed assertions
-      // The existing beforeAll catalogs may not be visible immediately in GSI
       const { data }: any = await ownerClient.query({
         query: LIST_MY_CATALOGS,
         fetchPolicy: 'network-only',
       });
 
-      // Relaxed assertion - just verify structure is correct
       expect(Array.isArray(data.listMyCatalogs)).toBe(true);
       
-      // If catalogs are visible, check they have correct structure
       if (data.listMyCatalogs.length > 0) {
         const catalog = data.listMyCatalogs[0];
         expect(catalog.catalogId).toBeDefined();
@@ -860,7 +756,6 @@ describe('Catalog Query Resolvers Integration Tests', () => {
     });
 
     it('should handle user with many catalogs', async () => {
-      // Create multiple catalogs for this test
       const createdCatalogIds: string[] = [];
 
       for (let i = 0; i < 5; i++) {
@@ -869,7 +764,7 @@ describe('Catalog Query Resolvers Integration Tests', () => {
           variables: {
             input: {
               catalogName: `Many Catalogs Test ${i}`,
-              isPublic: i % 2 === 0, // Alternate public/private
+              isPublic: i % 2 === 0,
               products: [
                 { productName: `Product ${i}`, price: 10.0 + i, sortOrder: 1 },
               ],
@@ -879,23 +774,14 @@ describe('Catalog Query Resolvers Integration Tests', () => {
         createdCatalogIds.push(catalogData.createCatalog.catalogId);
       }
 
-      // Note: Due to Bug #21 (GSI eventual consistency), we cannot reliably
-      // verify all catalogs appear in listMyCatalogs immediately.
-      // Instead, we verify:
-      // 1. The catalogs were created successfully (above)
-      // 2. listMyCatalogs returns an array without error
-      // 3. We can get each catalog by ID directly (no GSI)
       
-      // Act: List all user's catalogs
       const { data }: any = await ownerClient.query({
         query: LIST_MY_CATALOGS,
         fetchPolicy: 'network-only',
       });
 
-      // Assert: listMyCatalogs returns an array
       expect(Array.isArray(data.listMyCatalogs)).toBe(true);
 
-      // Assert: Each created catalog can be fetched directly (bypasses GSI)
       for (const catalogId of createdCatalogIds) {
         const { data: directData }: any = await ownerClient.query({
           query: GET_CATALOG,
@@ -906,18 +792,14 @@ describe('Catalog Query Resolvers Integration Tests', () => {
         expect(directData.getCatalog.catalogId).toBe(catalogId);
       }
 
-      // Cleanup
       for (const catalogId of createdCatalogIds) {
         await ownerClient.mutate({ mutation: DELETE_CATALOG, variables: { catalogId } });
       }
     }, 30000);
 
     it('Performance: Listing catalogs ordered by name or createdAt', async () => {
-      // Note: Current VTL resolver doesn't support ordering parameters, but we test
-      // that results are returned consistently for user's catalogs
       const createdCatalogIds: string[] = [];
 
-      // Create catalogs with names that would sort differently alphabetically
       const names = ['Zzz My Catalog', 'Aaa My Catalog', 'Mmm My Catalog'];
       for (const name of names) {
         const { data: catalogData }: any = await ownerClient.mutate({
@@ -925,7 +807,7 @@ describe('Catalog Query Resolvers Integration Tests', () => {
           variables: {
             input: {
               catalogName: name,
-              isPublic: false, // Private catalogs for this test
+              isPublic: false,
               products: [
                 { productName: 'Product A', price: 10.0, sortOrder: 1 },
               ],
@@ -935,7 +817,6 @@ describe('Catalog Query Resolvers Integration Tests', () => {
         createdCatalogIds.push(catalogData.createCatalog.catalogId);
       }
 
-      // Measure query performance
       const startTime = Date.now();
       const { data }: any = await ownerClient.query({
         query: LIST_MY_CATALOGS,
@@ -946,13 +827,10 @@ describe('Catalog Query Resolvers Integration Tests', () => {
 
       console.log(`📊 Performance: listMyCatalogs took ${queryTime}ms`);
 
-      // Assert: Query should complete in reasonable time (under 5 seconds)
       expect(queryTime).toBeLessThan(5000);
 
-      // Assert: Should return array
       expect(Array.isArray(data.listMyCatalogs)).toBe(true);
 
-      // Verify our catalogs exist by direct fetch (bypassing GSI consistency issues)
       for (const catalogId of createdCatalogIds) {
         const { data: directData }: any = await ownerClient.query({
           query: GET_CATALOG,
@@ -962,7 +840,6 @@ describe('Catalog Query Resolvers Integration Tests', () => {
         expect(directData.getCatalog).not.toBeNull();
       }
 
-      // Cleanup
       for (const catalogId of createdCatalogIds) {
         await ownerClient.mutate({ mutation: DELETE_CATALOG, variables: { catalogId } });
       }

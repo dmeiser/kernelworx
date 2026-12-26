@@ -1,5 +1,3 @@
-"""Page Object Model classes for Playwright e2e smoke tests."""
-
 from .admin_page import AdminPage
 from .base_page import BasePage
 from .campaign_page import CampaignPage
@@ -16,6 +14,7 @@ from .public_pages import PublicPages
 from .reports_page import ReportsPage
 from .share_page import SharePage
 from .shared_campaigns_page import SharedCampaignsPage
+from .show_sell_page import ShowSellPage
 from .user_data_page import UserDataPage
 from .user_settings_page import UserSettingsPage
 
@@ -36,6 +35,7 @@ __all__ = [
     "ReportsPage",
     "SharePage",
     "SharedCampaignsPage",
+    "ShowSellPage",
     "UserDataPage",
     "UserSettingsPage",
 ]

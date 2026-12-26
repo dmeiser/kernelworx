@@ -58,7 +58,7 @@ describe('lookup_invite_fn response', () => {
             result: {
                 inviteCode: 'INVITE-ABCD-1234',
                 used: false,
-                expiresAt: 1704067100, // Before mock nowEpochSeconds (1704067200)
+                expiresAt: 1704067100,
             },
         };
 
@@ -74,7 +74,7 @@ describe('lookup_invite_fn response', () => {
             profileId: 'PROFILE#p1',
             role: 'VIEWER',
             used: false,
-            expiresAt: 1704067300, // After mock nowEpochSeconds
+            expiresAt: 1704067300,
         };
         const ctx = {
             stash: {},

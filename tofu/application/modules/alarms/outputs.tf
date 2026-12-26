@@ -1,4 +1,3 @@
-# Alarms module outputs
 
 output "ops_alert_topic_arn" {
   description = "ARN of the ops alert SNS topic every alarm in this environment notifies"

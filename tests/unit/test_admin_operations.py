@@ -1,22 +1,9 @@
-"""Unit tests for admin operations Lambda handler.
-
-Tests for:
-- adminListUsers
-- adminResetUserPassword
-- adminPurgeUserAccount
-- adminDeleteUserOrders
-- adminDeleteUserCampaigns
-- adminDeleteUserShares
-- adminDeleteUserProfiles
-- createManagedCatalog
-"""
-
 import json
 import logging
 import os
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 from unittest.mock import MagicMock, call, patch
 
 import boto3
@@ -44,7 +31,6 @@ from tests.unit.fixtures import accept_batch_deletes
 
 
 def _assert_delete_requests(table: Any, expected_count: int) -> None:
-    """Assert the DeleteRequests sent to this table total ``expected_count`` items."""
     requests: List[Dict[str, Any]] = []
     for call_obj in table.meta.client.batch_write_item.call_args_list:
         sent = call_obj.kwargs["RequestItems"]
@@ -53,38 +39,44 @@ def _assert_delete_requests(table: Any, expected_count: int) -> None:
     assert len(requests) == expected_count
 
 
+def _answer_order_reads(versions: Dict[Tuple[str, str], int]) -> Any:
+
+    def _read(*, Key: Dict[str, str], ConsistentRead: bool) -> Dict[str, Any]:
+        assert ConsistentRead is True, "the delete's version read must be strongly consistent"
+        version = versions.get((Key["campaignId"], Key["orderId"]))
+        if version is None:
+            return {}
+        item: Dict[str, Any] = {"campaignId": Key["campaignId"], "orderId": Key["orderId"]}
+        if version:
+            item["fulfillmentVersion"] = version
+        return {"Item": item}
+
+    return _read
+
+
 def get_accounts_table() -> Any:
-    """Get the accounts table for testing."""
     dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
     return dynamodb.Table("kernelworx-accounts-ue1-dev")
 
 
 def get_catalogs_table() -> Any:
-    """Get the catalogs table for testing."""
     dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
     return dynamodb.Table("kernelworx-catalogs-ue1-dev")
 
 
 @pytest.fixture(autouse=True)
 def _stub_s3_client_slots(monkeypatch: Any) -> None:
-    """Stub the S3 client slots used by the purge's S3 sweeps for every test in this module.
-
-    The sweeps page through this stub, so they are no-ops unless a test
-    replaces the slot with a configured client (see TestAdminPurgeUserAccount).
-    """
     monkeypatch.setattr("src.handlers.delete_profile_cascade.s3_client", MagicMock())
     monkeypatch.setattr("src.utils.payment_methods.s3_client", MagicMock())
 
 
 @pytest.fixture
 def sample_account_id() -> str:
-    """Sample account ID (Cognito sub) as a valid UUID."""
     return "22222222-2222-2222-2222-222222222222"
 
 
 @pytest.fixture
 def admin_appsync_event(sample_account_id: str) -> Dict[str, Any]:
-    """Base AppSync event structure for admin user (MFA-verified, per #336)."""
     return {
         "arguments": {},
         "identity": {
@@ -107,7 +99,6 @@ def admin_appsync_event(sample_account_id: str) -> Dict[str, Any]:
 
 @pytest.fixture
 def non_admin_appsync_event(sample_account_id: str) -> Dict[str, Any]:
-    """Base AppSync event structure for non-admin user."""
     return {
         "arguments": {},
         "identity": {
@@ -126,8 +117,6 @@ def non_admin_appsync_event(sample_account_id: str) -> Dict[str, Any]:
 
 
 class TestLambdaHandler:
-    """Tests for the main lambda_handler dispatcher."""
-
     def test_dispatch_admin_reset_user_password(
         self,
         dynamodb_table: Any,
@@ -135,7 +124,6 @@ class TestLambdaHandler:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test dispatch to admin_reset_user_password."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -144,7 +132,6 @@ class TestLambdaHandler:
             "arguments": {"email": "test@example.com"},
         }
 
-        # Mock Cognito
         with patch("src.handlers.admin_credential_reset.get_cognito_client") as mock_get_client:
             mock_cognito = MagicMock()
             mock_cognito.list_users.return_value = {"Users": [{"Username": "test-user-123"}]}
@@ -162,7 +149,6 @@ class TestLambdaHandler:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test dispatch to admin_purge_user_account."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -199,7 +185,6 @@ class TestLambdaHandler:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test dispatch to create_managed_catalog."""
         monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
 
         event = {
@@ -227,7 +212,6 @@ class TestLambdaHandler:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test dispatch to admin_list_users."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -236,7 +220,6 @@ class TestLambdaHandler:
             "arguments": {"limit": 10},
         }
 
-        # Mock Cognito
         with patch("src.handlers.admin_user_operations.get_cognito_client") as mock_get_client:
             mock_cognito = MagicMock()
             mock_cognito.list_users.return_value = {"Users": []}
@@ -255,7 +238,6 @@ class TestLambdaHandler:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test dispatch to adminDeleteUserOrders."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
         monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-ue1-dev")
         monkeypatch.setenv("ORDERS_TABLE_NAME", "kernelworx-orders-ue1-dev")
@@ -280,7 +262,6 @@ class TestLambdaHandler:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test dispatch to adminDeleteUserCampaigns."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
         monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-ue1-dev")
 
@@ -304,7 +285,6 @@ class TestLambdaHandler:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test dispatch to adminDeleteUserShares."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
         monkeypatch.setenv("SHARES_TABLE_NAME", "kernelworx-shares-ue1-dev")
 
@@ -328,7 +308,6 @@ class TestLambdaHandler:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test dispatch to adminDeleteUserProfiles."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
 
         event = {
@@ -349,7 +328,6 @@ class TestLambdaHandler:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that unknown operation raises error."""
         event = {
             **admin_appsync_event,
             "info": {"fieldName": "unknownOperation"},
@@ -363,8 +341,6 @@ class TestLambdaHandler:
 
 
 class TestAdminListUsers:
-    """Tests for admin_list_users handler."""
-
     def test_success_returns_users(
         self,
         dynamodb_table: Any,
@@ -372,7 +348,6 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test successful listing of users with all fields."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         user_id = "user-123"
@@ -426,7 +401,6 @@ class TestAdminListUsers:
             assert user["createdAt"] == user_created.isoformat()
             assert user["lastModifiedAt"] == user_modified.isoformat()
 
-            # Verify handler plumbs extracted subs/usernames into the batch helpers.
             assert mock_batch_names.call_args.args[0] == [user_id]
             assert mock_batch_groups.call_args.args[0] is mock_cognito
             assert mock_batch_groups.call_args.args[1] == "test-pool-id"
@@ -439,7 +413,6 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test pagination with nextToken."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -488,7 +461,6 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test user listing when no DynamoDB account exists (new user)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -524,7 +496,7 @@ class TestAdminListUsers:
 
             assert len(result["users"]) == 1
             user = result["users"][0]
-            assert user["displayName"] is None  # No DynamoDB account
+            assert user["displayName"] is None
             assert user["status"] == "FORCE_CHANGE_PASSWORD"
             assert user["isAdmin"] is False
 
@@ -535,7 +507,6 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test user listing when DynamoDB account exists but has no given/family name."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         user_id = "user-no-name"
@@ -565,7 +536,6 @@ class TestAdminListUsers:
                     }
                 ],
             }
-            # Account exists but has no name, so displayName should be None
             mock_batch_names.return_value = {}
             mock_batch_groups.return_value = {}
             mock_get_client.return_value = mock_cognito
@@ -584,7 +554,6 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test empty user list."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -609,12 +578,11 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that limit is clamped to max 60."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
             **admin_appsync_event,
-            "arguments": {"limit": 100},  # Over max
+            "arguments": {"limit": 100},
         }
 
         with patch("src.handlers.admin_user_operations.get_cognito_client") as mock_get_client:
@@ -626,7 +594,7 @@ class TestAdminListUsers:
 
             mock_cognito.list_users.assert_called_once_with(
                 UserPoolId="test-pool-id",
-                Limit=60,  # Clamped to max
+                Limit=60,
             )
 
     def test_limit_clamped_to_min(
@@ -636,12 +604,11 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that limit is clamped to min 1."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
             **admin_appsync_event,
-            "arguments": {"limit": -5},  # Below min
+            "arguments": {"limit": -5},
         }
 
         with patch("src.handlers.admin_user_operations.get_cognito_client") as mock_get_client:
@@ -653,7 +620,7 @@ class TestAdminListUsers:
 
             mock_cognito.list_users.assert_called_once_with(
                 UserPoolId="test-pool-id",
-                Limit=1,  # Clamped to min
+                Limit=1,
             )
 
     def test_limit_explicit_none_defaults(
@@ -663,7 +630,6 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that explicit null limit defaults to 20 without raising TypeError."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -690,7 +656,6 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that non-admin user gets forbidden error."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -711,7 +676,6 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test error when USER_POOL_ID is missing."""
         monkeypatch.delenv("USER_POOL_ID", raising=False)
 
         event = {
@@ -723,10 +687,6 @@ class TestAdminListUsers:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
-        # #575: USER_POOL_ID is read through the canonical
-        # utils.dynamodb.get_required_env, which raises ValueError; the
-        # decorator maps that to the generic admin-operation message, and the
-        # variable name reaches the Lambda log rather than the client.
         assert "USER_POOL_ID" not in result["message"]
 
     def test_cognito_list_users_error(
@@ -736,7 +696,6 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test handling of Cognito list_users error."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -787,7 +746,6 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that group lookup errors are handled gracefully (user still returned)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -816,13 +774,11 @@ class TestAdminListUsers:
                 ],
             }
             mock_batch_names.return_value = {}
-            # Group lookup fails; batch helper swallows the error and returns empty map
             mock_batch_groups.return_value = {}
             mock_get_client.return_value = mock_cognito
 
             result = admin_list_users(event, lambda_context)
 
-            # User should still be returned, but isAdmin should be False
             assert len(result["users"]) == 1
             assert result["users"][0]["isAdmin"] is False
 
@@ -833,7 +789,6 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test listing multiple users with different admin statuses."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -895,11 +850,6 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that DynamoDB lookup errors are handled gracefully.
-
-        When the batched display-name lookup fails, the helper logs a warning
-        and returns an empty map so we continue with displayName=None.
-        """
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -927,14 +877,12 @@ class TestAdminListUsers:
                     }
                 ],
             }
-            # Simulate batched display-name lookup failing gracefully
             mock_batch_names.return_value = {}
             mock_batch_groups.return_value = {}
             mock_get_client.return_value = mock_cognito
 
             result = admin_list_users(event, lambda_context)
 
-            # User should still be returned, but displayName should be None
             assert len(result["users"]) == 1
             assert result["users"][0]["displayName"] is None
             assert result["users"][0]["email"] == "user@example.com"
@@ -946,7 +894,6 @@ class TestAdminListUsers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test handling of unexpected exceptions."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -956,7 +903,6 @@ class TestAdminListUsers:
 
         with patch("src.handlers.admin_user_operations.get_cognito_client") as mock_get_client:
             mock_cognito = MagicMock()
-            # Raise a generic exception
             mock_cognito.list_users.side_effect = RuntimeError("Unexpected error")
             mock_get_client.return_value = mock_cognito
 
@@ -968,8 +914,6 @@ class TestAdminListUsers:
 
 
 class TestAdminResetUserPassword:
-    """Tests for admin_reset_user_password handler."""
-
     def test_success(
         self,
         dynamodb_table: Any,
@@ -977,7 +921,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test successful password reset."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1006,7 +949,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that email is trimmed and lowercased."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1036,7 +978,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that non-admin gets forbidden error."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1057,7 +998,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that empty email raises error."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1078,7 +1018,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that user not found raises error."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1095,7 +1034,6 @@ class TestAdminResetUserPassword:
 
             assert result["__isError"] is True
             assert result["errorCode"] == ErrorCode.NOT_FOUND
-            # The raw target email must never appear in the error/log stream (#729).
             assert "notfound@example.com" not in result["message"]
             assert "n***@example.com" in result["message"]
 
@@ -1106,7 +1044,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that missing USER_POOL_ID raises error."""
         monkeypatch.delenv("USER_POOL_ID", raising=False)
 
         event = {
@@ -1126,7 +1063,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that Cognito list_users error is handled."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1178,7 +1114,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that UserNotFoundException from reset is handled."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1232,7 +1167,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that InvalidParameterException from reset is handled."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1261,7 +1195,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that other Cognito errors during reset are handled."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1290,7 +1223,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that unexpected exceptions are handled."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1315,7 +1247,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """An email containing a double quote must be rejected before reaching Cognito (#124)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1340,7 +1271,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """An email containing a backslash must be rejected before reaching Cognito (#124)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1365,7 +1295,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """An email without a valid local@domain shape is rejected (#124)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1390,7 +1319,6 @@ class TestAdminResetUserPassword:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """An email longer than 254 chars is rejected by the filter formatter (#124)."""
         from src.utils.cognito_filters import cognito_user_filter
 
         long_email = "a" * 250 + "@b.co"
@@ -1401,15 +1329,7 @@ class TestAdminResetUserPassword:
 
 
 class TestAdminMfaRequired:
-    """Tests that admin operations require MFA (#336).
-
-    The gate is ``require_admin_mfa``: a non-admin is denied with "Admin
-    access required" (unchanged), and an admin whose token lacks the
-    injected "mfa" claim is denied with exactly "MFA required" (#336).
-    """
-
     def _admin_event_without_mfa(self, sample_account_id: str) -> Dict[str, Any]:
-        """Admin event with the ADMIN group but no mfa claim."""
         return {
             "arguments": {},
             "identity": {
@@ -1430,7 +1350,6 @@ class TestAdminMfaRequired:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """An admin whose token has injected mfa:true is allowed to proceed."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1455,7 +1374,6 @@ class TestAdminMfaRequired:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """An admin whose token lacks mfa:true gets exactly 'MFA required'."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1476,7 +1394,6 @@ class TestAdminMfaRequired:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """An admin with bare amr=['pwd'] is rejected with 'MFA required'."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1506,7 +1423,6 @@ class TestAdminMfaRequired:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """An admin with mfa:False is rejected even with amr=['mfa'] (#336)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1537,7 +1453,6 @@ class TestAdminMfaRequired:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """An admin with federated amr and mfa:False is rejected with 'MFA required'."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1568,7 +1483,6 @@ class TestAdminMfaRequired:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """An admin with passkey/webauthn amr without mfa:true gets 'MFA required'."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1598,7 +1512,6 @@ class TestAdminMfaRequired:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A non-admin without MFA is denied by the admin gate, not the MFA gate."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -1624,18 +1537,8 @@ PURGE_SWEEP_FAILURE_MESSAGE = (
 
 
 class TestAdminPurgeUserAccount:
-    """Tests for admin_purge_user_account handler (#521).
-
-    Deletion is client-side by decision: the client issues the per-entity
-    adminDeleteUser* mutations and calls this operation for the four classes
-    it cannot reach (invites for owned profiles, inbound shares, S3 reports,
-    payment-QR codes) plus the two things no browser can do itself, the
-    accounts record and the Cognito user. Catalogs are never deleted.
-    """
-
     @staticmethod
     def _audit_record(caplog: Any, message: str) -> Dict[str, Any]:
-        """Return the single structured log record whose ``message`` matches."""
         records = []
         for record in caplog.records:
             emitted = record.getMessage()
@@ -1670,7 +1573,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Both client-unreachable entities are removed."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -1696,7 +1598,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """The purge writes only the accounts row; the client owns the per-entity deletes (#521)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -1732,7 +1633,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A custom catalog is still present after the account is purged (#521)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
@@ -1772,7 +1672,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A surviving profile means the client cascade never finished: refuse with CONFLICT (#521)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -1798,7 +1697,6 @@ class TestAdminPurgeUserAccount:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.CONFLICT
-        # Nothing was deleted: the Cognito user and the accounts row survive.
         mock_cognito.admin_delete_user.assert_not_called()
         assert "Item" in get_accounts_table().get_item(Key={"accountId": f"ACCOUNT#{target_account_id}"})
 
@@ -1810,7 +1708,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """An unprefixed profile ID is normalized, so the guard still detects the surviving row (#698)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -1846,7 +1743,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """After the client deleted every profile, the verification read finds none and the purge completes."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -1872,7 +1768,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Cognito reporting the user already deleted still completes the purge."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -1901,7 +1796,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A non-transient Cognito delete failure surfaces as INTERNAL_ERROR and keeps the account record."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -1922,12 +1816,9 @@ class TestAdminPurgeUserAccount:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
-        # Message and code agree: INTERNAL_ERROR does not promise a retry, but
-        # names what survives so an operator cannot conclude the record is gone.
         assert "retry" not in result["message"]
         assert "accounts record still exists" in result["message"]
         assert "complete the deletion manually" in result["message"]
-        # The accounts row is deleted after Cognito, so the failure leaves the account retryable.
         assert "Item" in get_accounts_table().get_item(Key={"accountId": f"ACCOUNT#{target_account_id}"})
 
     def test_purge_cognito_throttle_is_retryable_and_attributes_the_actor(
@@ -1939,7 +1830,6 @@ class TestAdminPurgeUserAccount:
         sample_account_id: str,
         caplog: Any,
     ) -> None:
-        """A throttled Cognito delete is RESOURCE_BUSY; the single error line names actor, account, and AWS code."""
         caplog.set_level(logging.ERROR)
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -1960,7 +1850,6 @@ class TestAdminPurgeUserAccount:
             result = admin_purge_user_account(event, lambda_context)
 
         assert result["__isError"] is True
-        # The retryable code and the retry-promising message arrive together.
         assert result["errorCode"] == ErrorCode.RESOURCE_BUSY
         assert "Retry the purge to complete the deletion" in result["message"]
         assert "accounts record still exists" in result["message"]
@@ -1970,7 +1859,6 @@ class TestAdminPurgeUserAccount:
         assert entry["actor_sub"] == sample_account_id
         assert entry["account_id"] == target_account_id
         assert entry["aws_error_code"] == "TooManyRequestsException"
-        # No constant placeholder: the field must carry the real AWS code.
         assert entry["aws_error_code"] != ErrorCode.INTERNAL_ERROR
 
     def test_purge_cognito_failure_logs_the_actor_exactly_once(
@@ -1982,7 +1870,6 @@ class TestAdminPurgeUserAccount:
         sample_account_id: str,
         caplog: Any,
     ) -> None:
-        """A non-transient Cognito failure logs one error line, attributed to the actor."""
         caplog.set_level(logging.ERROR)
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -2019,7 +1906,6 @@ class TestAdminPurgeUserAccount:
         sample_account_id: str,
         caplog: Any,
     ) -> None:
-        """A non-ClientError network fault gets the same attributed narration and typed error."""
         caplog.set_level(logging.ERROR)
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -2045,7 +1931,6 @@ class TestAdminPurgeUserAccount:
         entry = self._audit_record(caplog, PURGE_COGNITO_FAILURE_MESSAGE)
         assert entry["actor_sub"] == sample_account_id
         assert entry["account_id"] == target_account_id
-        # No AWS code exists for a network fault; the field must be empty, not a placeholder.
         assert entry["aws_error_code"] == ""
         assert "Item" in get_accounts_table().get_item(Key={"accountId": f"ACCOUNT#{target_account_id}"})
 
@@ -2058,7 +1943,6 @@ class TestAdminPurgeUserAccount:
         sample_account_id: str,
         caplog: Any,
     ) -> None:
-        """An AppError sweep failure is logged attributed and reaches the decorator unchanged."""
         caplog.set_level(logging.ERROR)
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -2079,7 +1963,6 @@ class TestAdminPurgeUserAccount:
 
             result = admin_purge_user_account(event, lambda_context)
 
-        # The caller's typed error is preserved, not converted.
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
         assert result["message"] == "Failed to purge payment QR codes from S3"
@@ -2088,8 +1971,6 @@ class TestAdminPurgeUserAccount:
         assert entry["actor_sub"] == sample_account_id
         assert entry["account_id"] == target_account_id
         assert entry["error_code"] == ErrorCode.INTERNAL_ERROR
-        # A sweep failure deletes nothing downstream: the Cognito user and the
-        # accounts row are untouched, so a retry can converge.
         mock_cognito.admin_delete_user.assert_not_called()
         assert "Item" in get_accounts_table().get_item(Key={"accountId": f"ACCOUNT#{target_account_id}"})
 
@@ -2102,7 +1983,6 @@ class TestAdminPurgeUserAccount:
         sample_account_id: str,
         caplog: Any,
     ) -> None:
-        """A throttled sweep call is RESOURCE_BUSY; the single error line names actor, account, and AWS code."""
         caplog.set_level(logging.ERROR)
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -2147,7 +2027,6 @@ class TestAdminPurgeUserAccount:
         sample_account_id: str,
         caplog: Any,
     ) -> None:
-        """A non-retryable sweep failure stays INTERNAL_ERROR and does not promise a retry."""
         caplog.set_level(logging.ERROR)
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -2172,8 +2051,6 @@ class TestAdminPurgeUserAccount:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
-        # Message and code agree: the non-retryable case names what survives
-        # without promising a retry.
         assert result["message"] == (
             "Data sweep failed before the Cognito delete; the Cognito user and the accounts record are untouched."
         )
@@ -2192,7 +2069,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Invites on the account's profiles are swept; invites on other profiles survive."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -2219,7 +2095,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Shares granting the deleted account access to other owners' profiles are swept."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -2258,14 +2133,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A Cognito delete failure after the sweep is a partial delete; a retry completes it.
-
-        First attempt: the sweep runs, the Cognito delete fails, and the caller
-        gets the honest partial-state error while the accounts row and the
-        Cognito user survive. Second attempt: the sweep no-ops over the
-        already-swept residue, the Cognito delete succeeds, and the accounts
-        record is removed.
-        """
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -2287,15 +2154,11 @@ class TestAdminPurgeUserAccount:
 
             assert first["__isError"] is True
             assert first["errorCode"] == ErrorCode.INTERNAL_ERROR
-            # InternalError is permanent, so the message must not promise a
-            # retry; it names the surviving resources honestly.
             assert first["message"] == (
                 "Account data was swept but the Cognito user could not be confirmed deleted; "
                 "the accounts record still exists and the Cognito user may also survive "
                 "— complete the deletion manually."
             )
-            # The sweep ran: the invite is gone, but the accounts row survives
-            # for the retry to remove.
             assert invites_table.get_item(Key={"inviteCode": "INV-OWNED"}).get("Item") is None
             assert "Item" in get_accounts_table().get_item(Key={"accountId": f"ACCOUNT#{target_account_id}"})
 
@@ -2312,11 +2175,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A sweep failure before the Cognito delete is not a partial delete.
-
-        The Cognito user is untouched, so the retry converges once the
-        transient failure clears.
-        """
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -2340,13 +2198,9 @@ class TestAdminPurgeUserAccount:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
-        # The handler now names what survived instead of the generic decorator
-        # message: the sweep never ran, so the Cognito user and accounts record
-        # are untouched (the transient retry makes this retryable).
         assert result["message"] == (
             "Data sweep failed before the Cognito delete; the Cognito user and the accounts record are untouched."
         )
-        # The Cognito user was never touched: the delete never ran.
         mock_cognito.admin_delete_user.assert_not_called()
         assert "Item" in get_accounts_table().get_item(Key={"accountId": f"ACCOUNT#{target_account_id}"})
 
@@ -2357,7 +2211,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """The report objects under each supplied profile's prefix are deleted."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("EXPORTS_BUCKET", "test-reports-bucket")
@@ -2389,7 +2242,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """The payment-QR S3 objects for the account are deleted."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("EXPORTS_BUCKET", "test-qr-bucket")
@@ -2436,7 +2288,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A non-list or empty-member profileIds argument fails validation before any lookup."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {**admin_appsync_event, "arguments": {"accountId": "target-user-123", "profileIds": bad_profile_ids}}
@@ -2458,7 +2309,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A throttled verification read is retryable and deletes nothing (#291)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -2489,7 +2339,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A partially-migrated account (Cognito only) is still purged."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -2514,7 +2363,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """An admin cannot purge their own account (#125)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -2560,7 +2408,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A partially-migrated account (DynamoDB only) is still purged."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
 
@@ -2618,7 +2465,6 @@ class TestAdminPurgeUserAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Metacharacter accountIds are rejected before the Cognito sub filter (#124)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {**admin_appsync_event, "arguments": {"accountId": bad_account_id, "profileIds": []}}
@@ -2635,8 +2481,6 @@ class TestAdminPurgeUserAccount:
 
 
 class TestCreateManagedCatalog:
-    """Tests for create_managed_catalog handler."""
-
     def test_success(
         self,
         dynamodb_table: Any,
@@ -2644,7 +2488,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test successful managed catalog creation."""
         monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
 
         event = {
@@ -2682,7 +2525,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that isPublic defaults to True for managed catalogs."""
         monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
 
         event = {
@@ -2708,7 +2550,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test creating non-public managed catalog."""
         monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
 
         event = {
@@ -2736,7 +2577,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that non-admin gets forbidden error."""
         event = {
             **non_admin_appsync_event,
             "arguments": {
@@ -2759,7 +2599,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that missing catalog name raises error."""
         event = {
             **admin_appsync_event,
             "arguments": {
@@ -2783,7 +2622,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that empty products raises error."""
         event = {
             **admin_appsync_event,
             "arguments": {
@@ -2807,7 +2645,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that product without name raises error."""
         event = {
             **admin_appsync_event,
             "arguments": {
@@ -2831,7 +2668,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that product with invalid price raises error."""
         event = {
             **admin_appsync_event,
             "arguments": {
@@ -2855,7 +2691,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that product without price raises error."""
         event = {
             **admin_appsync_event,
             "arguments": {
@@ -2879,7 +2714,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that a numeric string price is accepted and converted."""
         monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
 
         event = {
@@ -2903,7 +2737,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that a non-numeric string price returns INVALID_INPUT."""
         event = {
             **admin_appsync_event,
             "arguments": {
@@ -2943,7 +2776,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that a non-finite price (Infinity/inf/NaN) returns INVALID_INPUT."""
         event = {
             **admin_appsync_event,
             "arguments": {
@@ -2967,7 +2799,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that finite prices are unaffected by the non-finite check."""
         monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
 
         event = {
@@ -2984,6 +2815,60 @@ class TestCreateManagedCatalog:
 
         assert result["products"][0]["price"] == Decimal("0")
 
+    def test_product_name_and_price_bounds_match_sale_models(
+        self,
+        dynamodb_table: Any,
+        admin_appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
+
+        too_long = {
+            **admin_appsync_event,
+            "arguments": {
+                "input": {
+                    "catalogName": "Test Catalog",
+                    "products": [{"productName": "a" * 101, "price": "5.00"}],
+                }
+            },
+        }
+        result = create_managed_catalog(too_long, lambda_context)
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.INVALID_INPUT
+        assert "100 characters" in result["message"]
+
+        too_expensive = {
+            **admin_appsync_event,
+            "arguments": {
+                "input": {
+                    "catalogName": "Test Catalog",
+                    "products": [{"productName": "Expensive", "price": "1000000.005"}],
+                }
+            },
+        }
+        result = create_managed_catalog(too_expensive, lambda_context)
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.INVALID_INPUT
+        assert "100000000 cents" in result["message"]
+
+        boundary_ok = {
+            **admin_appsync_event,
+            "arguments": {
+                "input": {
+                    "catalogName": "Test Catalog",
+                    "products": [
+                        {"productName": "a" * 100, "price": "999999.995"},
+                        {"productName": "Boundary", "price": "1000000.004"},
+                    ],
+                }
+            },
+        }
+        result = create_managed_catalog(boundary_ok, lambda_context)
+        assert result["products"][0]["productName"] == "a" * 100
+        assert result["products"][0]["price"] == Decimal("999999.995")
+        assert result["products"][1]["price"] == Decimal("1000000.004")
+
     def test_missing_caller_id_raises_error(
         self,
         dynamodb_table: Any,
@@ -2991,7 +2876,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that missing caller ID raises error."""
         event = {
             **admin_appsync_event,
             "identity": {
@@ -3018,7 +2902,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that DynamoDB errors are handled."""
         monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
 
         event = {
@@ -3051,7 +2934,6 @@ class TestCreateManagedCatalog:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that unexpected exceptions are handled."""
         event = {
             **admin_appsync_event,
             "arguments": {
@@ -3072,7 +2954,16 @@ class TestCreateManagedCatalog:
 
 
 class TestAdminDeleteUserOrders:
-    """Tests for admin_delete_user_orders handler."""
+    @pytest.fixture(autouse=True)
+    def no_unit_dependencies(self) -> Any:
+        with (
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+            patch("src.handlers.deletion_cascade.claim_unjoined_campaign_rows", return_value=0),
+            patch("src.handlers.deletion_cascade.release_unjoined_campaign_rows"),
+        ):
+            yield
 
     def test_success_deletes_all_orders(
         self,
@@ -3081,7 +2972,6 @@ class TestAdminDeleteUserOrders:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test successful deletion of all orders for a user's campaigns."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
         monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-ue1-dev")
         monkeypatch.setenv("ORDERS_TABLE_NAME", "kernelworx-orders-ue1-dev")
@@ -3101,8 +2991,8 @@ class TestAdminDeleteUserOrders:
             patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
             patch("src.utils.dynamodb.get_dynamodb_resource") as mock_dynamo_resource,
         ):
+            mock_campaign_tables.order_fulfillments.query.return_value = {"Items": []}
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
-            # Mock profiles query
             mock_tables.profiles.query.return_value = {
                 "Items": [
                     {"profileId": "profile-1", "ownerAccountId": db_account_id},
@@ -3110,37 +3000,47 @@ class TestAdminDeleteUserOrders:
                 ]
             }
 
-            # Mock campaigns query - different results for each profile
             mock_tables.campaigns.query.side_effect = [
                 {"Items": [{"campaignId": "campaign-1", "profileId": "profile-1"}]},
                 {"Items": [{"campaignId": "campaign-2", "profileId": "profile-2"}]},
             ]
 
-            # Mock orders query in campaign_operations (where delete_orders_for_campaign lives)
             orders_side_effect = [
-                {"Items": [{"orderId": "order-1", "campaignId": "campaign-1"}]},
+                {"Items": [{"orderId": "order-1", "campaignId": "campaign-1", "fulfillmentVersion": 2}]},
                 {
                     "Items": [
-                        {"orderId": "order-2", "campaignId": "campaign-2"},
-                        {"orderId": "order-3", "campaignId": "campaign-2"},
+                        {"orderId": "order-2", "campaignId": "campaign-2", "fulfillmentVersion": 0},
+                        {"orderId": "order-3", "campaignId": "campaign-2", "fulfillmentVersion": 1},
                     ]
                 },
             ]
             mock_campaign_tables.orders.query.side_effect = orders_side_effect
             mock_tables.orders.query.side_effect = orders_side_effect
-
-            # BatchWriteItem on campaign_operations.tables.orders
             accept_batch_deletes(mock_campaign_tables.orders)
 
-            # Delete verification helpers use campaign_operations.tables
-            mock_campaign_tables.orders.get_item.return_value = {}
             mock_campaign_tables.campaigns.get_item.return_value = {}
 
             result = admin_delete_user_orders(event, lambda_context)
 
-            assert result == 3  # 3 orders deleted
-            assert mock_campaign_tables.orders.meta.client.batch_write_item.call_count == 2
-            _assert_delete_requests(mock_campaign_tables.orders, 3)
+            assert result == 3
+            mock_campaign_tables.orders.get_item.assert_not_called()
+            deletes = mock_campaign_tables.orders.delete_item.call_args_list
+            assert [call.kwargs["Key"] for call in deletes] == [
+                {"campaignId": "campaign-1", "orderId": "order-1"},
+                {"campaignId": "campaign-2", "orderId": "order-3"},
+            ]
+            assert [call.kwargs["ExpressionAttributeValues"] for call in deletes] == [
+                {":expectedFulfillmentVersion": 2},
+                {":expectedFulfillmentVersion": 1},
+            ]
+            assert all("ConditionExpression" in call.kwargs for call in deletes)
+            batch_calls = mock_campaign_tables.orders.meta.client.batch_write_item.call_args_list
+            assert len(batch_calls) == 1
+            batch_requests = next(iter(batch_calls[0].kwargs["RequestItems"].values()))
+            assert [req["DeleteRequest"]["Key"] for req in batch_requests] == [
+                {"campaignId": "campaign-2", "orderId": "order-2"}
+            ]
+            assert mock_campaign_tables.order_fulfillments.query.call_count == 2
 
     def test_success_with_campaign_having_no_orders(
         self,
@@ -3149,7 +3049,6 @@ class TestAdminDeleteUserOrders:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that a campaign without orders is handled and skipped correctly."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
         monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-ue1-dev")
         monkeypatch.setenv("ORDERS_TABLE_NAME", "kernelworx-orders-ue1-dev")
@@ -3169,15 +3068,14 @@ class TestAdminDeleteUserOrders:
             patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
             patch("src.utils.dynamodb.get_dynamodb_resource") as mock_dynamo_resource,
         ):
+            mock_campaign_tables.order_fulfillments.query.return_value = {"Items": []}
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
-            # Mock profiles query
             mock_tables.profiles.query.return_value = {
                 "Items": [
                     {"profileId": "profile-1", "ownerAccountId": db_account_id},
                 ]
             }
 
-            # Mock campaigns query - two campaigns for the same profile
             mock_tables.campaigns.query.return_value = {
                 "Items": [
                     {"campaignId": "campaign-1", "profileId": "profile-1"},
@@ -3185,25 +3083,23 @@ class TestAdminDeleteUserOrders:
                 ]
             }
 
-            # Mock orders query - first campaign has one order, second has none
             orders_side_effect = [
-                {"Items": [{"orderId": "order-1", "campaignId": "campaign-1"}]},
+                {"Items": [{"orderId": "order-1", "campaignId": "campaign-1", "fulfillmentVersion": 4}]},
                 {"Items": []},
             ]
             mock_campaign_tables.orders.query.side_effect = orders_side_effect
             mock_tables.orders.query.side_effect = orders_side_effect
 
-            accept_batch_deletes(mock_campaign_tables.orders)
-
-            # Delete verification helpers use campaign_operations.tables
-            mock_campaign_tables.orders.get_item.return_value = {}
             mock_campaign_tables.campaigns.get_item.return_value = {}
 
             result = admin_delete_user_orders(event, lambda_context)
 
-            assert result == 1  # Only 1 order deleted
-            assert mock_campaign_tables.orders.meta.client.batch_write_item.call_count == 1
-            _assert_delete_requests(mock_campaign_tables.orders, 1)
+            assert result == 1
+            mock_campaign_tables.orders.get_item.assert_not_called()
+            delete = mock_campaign_tables.orders.delete_item.call_args
+            assert delete.kwargs["Key"] == {"campaignId": "campaign-1", "orderId": "order-1"}
+            assert delete.kwargs["ExpressionAttributeValues"] == {":expectedFulfillmentVersion": 4}
+            assert mock_campaign_tables.order_fulfillments.query.call_count == 1
 
     def test_throttled_returns_resource_busy(
         self,
@@ -3212,7 +3108,6 @@ class TestAdminDeleteUserOrders:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that throttling during order deletion surfaces as RESOURCE_BUSY."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
         monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-ue1-dev")
         monkeypatch.setenv("ORDERS_TABLE_NAME", "kernelworx-orders-ue1-dev")
@@ -3233,6 +3128,7 @@ class TestAdminDeleteUserOrders:
             patch("src.handlers.deletion_cascade.tables") as mock_tables,
             patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
         ):
+            mock_campaign_tables.order_fulfillments.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": db_account_id}]
             }
@@ -3242,10 +3138,9 @@ class TestAdminDeleteUserOrders:
             mock_campaign_tables.orders.query.return_value = {
                 "Items": [{"orderId": "order-1", "campaignId": "campaign-1"}]
             }
+            mock_campaign_tables.orders.get_item.side_effect = _answer_order_reads({("campaign-1", "order-1"): 1})
             error_response = {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "Throttled"}}
-            mock_campaign_tables.orders.meta.client.batch_write_item.side_effect = ClientError(
-                error_response, "BatchWriteItem"
-            )
+            mock_campaign_tables.orders.delete_item.side_effect = ClientError(error_response, "DeleteItem")
 
             result = admin_delete_user_orders(event, lambda_context)
 
@@ -3258,7 +3153,6 @@ class TestAdminDeleteUserOrders:
         non_admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that non-admin users cannot delete user orders."""
         from src.handlers.admin_user_deletion import admin_delete_user_orders
 
         event = {
@@ -3277,7 +3171,6 @@ class TestAdminDeleteUserOrders:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that missing account ID raises error."""
         from src.handlers.admin_user_deletion import admin_delete_user_orders
 
         event = {
@@ -3297,7 +3190,6 @@ class TestAdminDeleteUserOrders:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that unexpected exceptions are handled."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
 
         from src.handlers.admin_user_deletion import admin_delete_user_orders
@@ -3317,7 +3209,14 @@ class TestAdminDeleteUserOrders:
 
 
 class TestAdminDeleteUserCampaigns:
-    """Tests for admin_delete_user_campaigns handler."""
+    @pytest.fixture(autouse=True)
+    def no_unit_dependencies(self) -> Any:
+        with (
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+        ):
+            yield
 
     def test_success_deletes_all_campaigns(
         self,
@@ -3326,7 +3225,6 @@ class TestAdminDeleteUserCampaigns:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test successful deletion of all campaigns for a user's profiles."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
         monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-ue1-dev")
 
@@ -3343,17 +3241,23 @@ class TestAdminDeleteUserCampaigns:
         with (
             patch("src.handlers.deletion_cascade.tables") as mock_tables,
             patch("src.utils.dynamodb.get_dynamodb_resource") as mock_dynamo_resource,
+            patch("src.utils.unit_deletion.tables") as mock_unit_tables,
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
         ):
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
-            # Mock profiles query
+            mock_unit_tables.units.scan.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
+            mock_unit_tables.inventory.query.return_value = {"Items": []}
+            mock_unit_tables.show_and_sells.query.return_value = {"Items": []}
+            mock_unit_tables.show_and_sells.scan.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [
                     {"profileId": "profile-1", "ownerAccountId": db_account_id},
                 ]
             }
 
-            # Campaigns query, then the strongly consistent verification
-            # re-query, which must come back empty for the delete to pass.
             mock_tables.campaigns.query.side_effect = [
                 {
                     "Items": [
@@ -3363,14 +3267,16 @@ class TestAdminDeleteUserCampaigns:
                 },
                 {"Items": []},
             ]
-
-            accept_batch_deletes(mock_tables.campaigns)
+            mock_tables.campaigns.delete_item.return_value = {}
 
             result = admin_delete_user_campaigns(event, lambda_context)
 
-            assert result == 2  # 2 campaigns deleted
-            assert mock_tables.campaigns.meta.client.batch_write_item.call_count == 1
-            _assert_delete_requests(mock_tables.campaigns, 2)
+            assert result == 2
+            assert mock_unit_tables.campaigns.delete_item.call_count == 2
+            assert [call.kwargs["Key"] for call in mock_unit_tables.campaigns.delete_item.call_args_list] == [
+                {"profileId": "profile-1", "campaignId": "campaign-1"},
+                {"profileId": "profile-1", "campaignId": "campaign-2"},
+            ]
 
     def test_throttled_returns_resource_busy(
         self,
@@ -3379,7 +3285,6 @@ class TestAdminDeleteUserCampaigns:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that throttling during campaign deletion surfaces as RESOURCE_BUSY."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
         monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-ue1-dev")
 
@@ -3395,7 +3300,18 @@ class TestAdminDeleteUserCampaigns:
             "arguments": {"accountId": target_account_id},
         }
 
-        with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+        with (
+            patch("src.handlers.deletion_cascade.tables") as mock_tables,
+            patch("src.utils.unit_deletion.tables") as mock_unit_tables,
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+        ):
+            mock_unit_tables.units.scan.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
+            mock_unit_tables.inventory.query.return_value = {"Items": []}
+            mock_unit_tables.show_and_sells.query.return_value = {"Items": []}
+            mock_unit_tables.show_and_sells.scan.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": db_account_id}]
             }
@@ -3403,9 +3319,7 @@ class TestAdminDeleteUserCampaigns:
                 "Items": [{"campaignId": "campaign-1", "profileId": "profile-1"}]
             }
             error_response = {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "Throttled"}}
-            mock_tables.campaigns.meta.client.batch_write_item.side_effect = ClientError(
-                error_response, "BatchWriteItem"
-            )
+            mock_unit_tables.campaigns.delete_item.side_effect = ClientError(error_response, "DeleteItem")
 
             result = admin_delete_user_campaigns(event, lambda_context)
 
@@ -3418,7 +3332,6 @@ class TestAdminDeleteUserCampaigns:
         non_admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that non-admin users cannot delete user campaigns."""
         from src.handlers.admin_user_deletion import admin_delete_user_campaigns
 
         event = {
@@ -3437,7 +3350,6 @@ class TestAdminDeleteUserCampaigns:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that missing account ID raises error."""
         from src.handlers.admin_user_deletion import admin_delete_user_campaigns
 
         event = {
@@ -3456,12 +3368,6 @@ class TestAdminDeleteUserCampaigns:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that a profile with no campaigns skips the delete and reports zero.
-
-        Covers the empty ``campaign_keys`` guard: the behavior tests always
-        return items, so without this the False branch is never exercised and a
-        profile that simply has no campaigns is untested.
-        """
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
 
         from src.handlers.admin_user_deletion import admin_delete_user_campaigns
@@ -3474,11 +3380,16 @@ class TestAdminDeleteUserCampaigns:
         with (
             patch("src.handlers.deletion_cascade.tables") as mock_tables,
             patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
+            patch("src.utils.unit_deletion.tables") as mock_unit_tables,
         ):
+            mock_campaign_tables.order_fulfillments.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": "ACCOUNT#target-user-123"}]
             }
             mock_tables.campaigns.query.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.query.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
+            mock_unit_tables.units.scan.return_value = {"Items": []}
             accept_batch_deletes(mock_tables.campaigns, mock_campaign_tables.campaigns)
 
             result = admin_delete_user_campaigns(event, lambda_context)
@@ -3493,7 +3404,6 @@ class TestAdminDeleteUserCampaigns:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that unexpected exceptions are handled."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
 
         from src.handlers.admin_user_deletion import admin_delete_user_campaigns
@@ -3513,7 +3423,14 @@ class TestAdminDeleteUserCampaigns:
 
 
 class TestAdminDeleteUserShares:
-    """Tests for admin_delete_user_shares handler."""
+    @pytest.fixture(autouse=True)
+    def no_unit_dependencies(self) -> Any:
+        with (
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+        ):
+            yield
 
     def test_success_deletes_all_shares(
         self,
@@ -3522,7 +3439,6 @@ class TestAdminDeleteUserShares:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test successful deletion of all shares for a user's profiles."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
         monkeypatch.setenv("SHARES_TABLE_NAME", "kernelworx-shares-ue1-dev")
 
@@ -3537,41 +3453,35 @@ class TestAdminDeleteUserShares:
         }
 
         with patch("src.handlers.deletion_cascade.tables") as mock_tables:
-            # Mock profiles query
             mock_tables.profiles.query.return_value = {
                 "Items": [
                     {"profileId": "profile-1", "ownerAccountId": db_account_id},
                 ]
             }
 
-            # Mock shares query
             mock_tables.shares.query.return_value = {
                 "Items": [
                     {"profileId": "profile-1", "targetAccountId": "shared-user-1"},
                     {"profileId": "profile-1", "targetAccountId": "shared-user-2"},
                 ]
             }
+            mock_tables.campaigns.query.return_value = {"Items": []}
 
             accept_batch_deletes(mock_tables.shares)
 
             result = admin_delete_user_shares(event, lambda_context)
 
-            assert result == 2  # 2 shares deleted
+            assert result == 2
             assert mock_tables.shares.meta.client.batch_write_item.call_count == 1
             _assert_delete_requests(mock_tables.shares, 2)
 
     def test_profile_with_no_shares_deletes_nothing(
         self,
+        dynamodb_table: Any,
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that a profile with no shares skips the delete and reports zero.
-
-        Covers the empty ``share_keys`` guard: the behavior tests always return
-        items, so without this the False branch is never exercised and a profile
-        that simply has no shares is untested.
-        """
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
 
         from src.handlers.admin_user_deletion import admin_delete_user_shares
@@ -3586,6 +3496,7 @@ class TestAdminDeleteUserShares:
                 "Items": [{"profileId": "profile-1", "ownerAccountId": "ACCOUNT#target-user-123"}]
             }
             mock_tables.shares.query.return_value = {"Items": []}
+            mock_tables.campaigns.query.return_value = {"Items": []}
             accept_batch_deletes(mock_tables.shares)
 
             result = admin_delete_user_shares(event, lambda_context)
@@ -3599,7 +3510,6 @@ class TestAdminDeleteUserShares:
         non_admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that non-admin users cannot delete user shares."""
         from src.handlers.admin_user_deletion import admin_delete_user_shares
 
         event = {
@@ -3618,7 +3528,6 @@ class TestAdminDeleteUserShares:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that missing account ID raises error."""
         from src.handlers.admin_user_deletion import admin_delete_user_shares
 
         event = {
@@ -3638,7 +3547,6 @@ class TestAdminDeleteUserShares:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that unexpected exceptions are handled."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
 
         from src.handlers.admin_user_deletion import admin_delete_user_shares
@@ -3658,7 +3566,14 @@ class TestAdminDeleteUserShares:
 
 
 class TestAdminDeleteUserProfiles:
-    """Tests for admin_delete_user_profiles handler."""
+    @pytest.fixture(autouse=True)
+    def no_unit_dependencies(self) -> Any:
+        with (
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+        ):
+            yield
 
     def test_success_deletes_all_profiles(
         self,
@@ -3667,7 +3582,6 @@ class TestAdminDeleteUserProfiles:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test successful deletion of all profiles for a user."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
 
         from src.handlers.admin_user_deletion import admin_delete_user_profiles
@@ -3680,8 +3594,12 @@ class TestAdminDeleteUserProfiles:
             "arguments": {"accountId": target_account_id},
         }
 
-        with patch("src.handlers.deletion_cascade.tables") as mock_tables:
-            # Mock profiles query (no pagination in this handler)
+        with (
+            patch("src.handlers.deletion_cascade.tables") as mock_tables,
+            patch("src.utils.unit_deletion.tables") as mock_unit_tables,
+        ):
+            mock_unit_tables.units.scan.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [
                     {"profileId": "profile-1", "ownerAccountId": db_account_id},
@@ -3689,12 +3607,13 @@ class TestAdminDeleteUserProfiles:
                     {"profileId": "profile-3", "ownerAccountId": db_account_id},
                 ]
             }
+            mock_tables.campaigns.query.return_value = {"Items": []}
 
             accept_batch_deletes(mock_tables.profiles)
 
             result = admin_delete_user_profiles(event, lambda_context)
 
-            assert result == 3  # 3 profiles deleted
+            assert result == 3
             assert mock_tables.profiles.meta.client.batch_write_item.call_count == 1
             _assert_delete_requests(mock_tables.profiles, 3)
 
@@ -3704,7 +3623,6 @@ class TestAdminDeleteUserProfiles:
         non_admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that non-admin users cannot delete user profiles."""
         from src.handlers.admin_user_deletion import admin_delete_user_profiles
 
         event = {
@@ -3723,7 +3641,6 @@ class TestAdminDeleteUserProfiles:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that missing account ID raises error."""
         from src.handlers.admin_user_deletion import admin_delete_user_profiles
 
         event = {
@@ -3743,7 +3660,6 @@ class TestAdminDeleteUserProfiles:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that unexpected exceptions are handled."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
 
         from src.handlers.admin_user_deletion import admin_delete_user_profiles
@@ -3763,8 +3679,6 @@ class TestAdminDeleteUserProfiles:
 
 
 class TestAccountDeletionHelpers:
-    """Tests for cascade-deletion helpers used during account deletion."""
-
     def test_delete_invites_for_owned_profiles(
         self,
         dynamodb_table: Any,
@@ -3772,7 +3686,6 @@ class TestAccountDeletionHelpers:
         invites_table: Any,
         monkeypatch: Any,
     ) -> None:
-        """Invites for profiles owned by the account are deleted."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-v2-ue1-dev")
         monkeypatch.setenv("INVITES_TABLE_NAME", "kernelworx-invites-ue1-dev")
 
@@ -3813,7 +3726,6 @@ class TestAccountDeletionHelpers:
         invites_table: Any,
         monkeypatch: Any,
     ) -> None:
-        """No invites are deleted when the profile has zero invites."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-v2-ue1-dev")
         monkeypatch.setenv("INVITES_TABLE_NAME", "kernelworx-invites-ue1-dev")
 
@@ -3839,7 +3751,6 @@ class TestAccountDeletionHelpers:
         dynamodb_table: Any,
         monkeypatch: Any,
     ) -> None:
-        """No invites are deleted when the account owns no profiles."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-v2-ue1-dev")
         monkeypatch.setenv("INVITES_TABLE_NAME", "kernelworx-invites-ue1-dev")
 
@@ -3854,7 +3765,6 @@ class TestAccountDeletionHelpers:
         shares_table: Any,
         monkeypatch: Any,
     ) -> None:
-        """Inbound shares where the account is the target are deleted."""
         monkeypatch.setenv("SHARES_TABLE_NAME", "kernelworx-shares-ue1-dev")
 
         from src.handlers.deletion_cascade import delete_inbound_shares
@@ -3886,7 +3796,6 @@ class TestAccountDeletionHelpers:
         dynamodb_table: Any,
         monkeypatch: Any,
     ) -> None:
-        """No shares are deleted when the account has no inbound shares."""
         monkeypatch.setenv("SHARES_TABLE_NAME", "kernelworx-shares-ue1-dev")
 
         from src.handlers.deletion_cascade import delete_inbound_shares
@@ -3895,7 +3804,6 @@ class TestAccountDeletionHelpers:
         assert count == 0
 
     def test_find_cognito_user_by_sub_unprefixed(self) -> None:
-        """_find_cognito_user_by_sub queries Cognito with raw sub."""
         from src.handlers.admin_account_purge import _find_cognito_user_by_sub
 
         mock_cognito = MagicMock()
@@ -3924,7 +3832,6 @@ class TestAccountDeletionHelpers:
         )
 
     def test_find_cognito_user_by_sub_prefixed(self) -> None:
-        """_find_cognito_user_by_sub strips ACCOUNT# prefix before querying Cognito."""
         from src.handlers.admin_account_purge import _find_cognito_user_by_sub
 
         mock_cognito = MagicMock()
@@ -3953,7 +3860,6 @@ class TestAccountDeletionHelpers:
         )
 
     def test_find_cognito_user_by_sub_not_found(self) -> None:
-        """_find_cognito_user_by_sub returns (None, None) when user not found."""
         from src.handlers.admin_account_purge import _find_cognito_user_by_sub
 
         mock_cognito = MagicMock()
@@ -3967,7 +3873,6 @@ class TestAccountDeletionHelpers:
         assert email is None
 
     def test_find_cognito_user_by_sub_client_error(self) -> None:
-        """A non-retryable lookup failure surfaces as INTERNAL_ERROR."""
         from src.handlers.admin_account_purge import _find_cognito_user_by_sub
 
         mock_cognito = MagicMock()
@@ -3985,7 +3890,6 @@ class TestAccountDeletionHelpers:
         assert "Retry" not in exc_info.value.message
 
     def test_find_cognito_user_by_sub_throttle_is_retryable(self) -> None:
-        """A throttled lookup is retryable RESOURCE_BUSY with a retry-promise message."""
         from src.handlers.admin_account_purge import _find_cognito_user_by_sub
 
         mock_cognito = MagicMock()
@@ -4003,11 +3907,6 @@ class TestAccountDeletionHelpers:
         assert "Retry the purge to complete the deletion" in exc_info.value.message
 
     def test_find_cognito_user_by_sub_transport_fault_is_retryable(self) -> None:
-        """A BotoCoreError during the lookup is retryable, not a generic INTERNAL_ERROR.
-
-        The lookup runs before the sweep and before the Cognito delete, so a
-        transport fault here has mutated nothing and a retry converges.
-        """
         from src.handlers.admin_account_purge import _find_cognito_user_by_sub
 
         mock_cognito = MagicMock()
@@ -4022,7 +3921,6 @@ class TestAccountDeletionHelpers:
         assert "Retry the purge to complete the deletion" in exc_info.value.message
 
     def test_account_exists_in_dynamodb_unprefixed(self, dynamodb_table: Any) -> None:
-        """_account_exists_in_dynamodb normalizes unprefixed account ID."""
         from src.handlers.admin_account_purge import _account_exists_in_dynamodb
 
         accounts_table = get_accounts_table()
@@ -4037,7 +3935,6 @@ class TestAccountDeletionHelpers:
         assert _account_exists_in_dynamodb(target_account_id, MagicMock()) is True
 
     def test_account_exists_in_dynamodb_prefixed(self, dynamodb_table: Any) -> None:
-        """_account_exists_in_dynamodb normalizes ACCOUNT#-prefixed account ID."""
         from src.handlers.admin_account_purge import _account_exists_in_dynamodb
 
         accounts_table = get_accounts_table()
@@ -4052,13 +3949,11 @@ class TestAccountDeletionHelpers:
         assert _account_exists_in_dynamodb(f"ACCOUNT#{target_account_id}", MagicMock()) is True
 
     def test_account_exists_in_dynamodb_not_found(self, dynamodb_table: Any) -> None:
-        """_account_exists_in_dynamodb returns False when account not in DynamoDB."""
         from src.handlers.admin_account_purge import _account_exists_in_dynamodb
 
         assert _account_exists_in_dynamodb("non-existent-user", MagicMock()) is False
 
     def test_account_exists_in_dynamodb_client_error(self) -> None:
-        """_account_exists_in_dynamodb propagates ClientError."""
         from src.handlers.admin_account_purge import _account_exists_in_dynamodb
 
         with patch("src.handlers.admin_account_purge.tables.accounts.get_item") as mock_get:
@@ -4071,21 +3966,18 @@ class TestAccountDeletionHelpers:
 
 
 class TestAdminSearchUser:
-    """Tests for admin_search_user function."""
-
     def test_search_user_by_email_partial_match(
         self,
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test successful search by partial email address (fuzzy, case-insensitive)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
             **admin_appsync_event,
             "info": {"fieldName": "adminSearchUser"},
-            "arguments": {"query": "user@example"},  # Partial email
+            "arguments": {"query": "user@example"},
         }
 
         mock_cognito_user = {
@@ -4109,7 +4001,6 @@ class TestAdminSearchUser:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB prefix-index query returns matching account
             mock_tables.accounts.query.return_value = {
                 "Items": [
                     {
@@ -4121,10 +4012,9 @@ class TestAdminSearchUser:
                 ]
             }
 
-            # Cognito lookup by sub + email prefix search
             mock_client.list_users.side_effect = [
-                {"Users": [mock_cognito_user]},  # DynamoDB sub lookup
-                {"Users": []},  # Cognito email prefix search (returns empty, already found)
+                {"Users": [mock_cognito_user]},
+                {"Users": []},
             ]
 
             mock_batch_names.return_value = {"user-sub-123": "Test User"}
@@ -4132,29 +4022,24 @@ class TestAdminSearchUser:
 
             result = admin_search_user(event, lambda_context)
 
-            # Now returns a list
             assert isinstance(result, list)
             assert len(result) == 1
             assert result[0]["accountId"] == "user-sub-123"
             assert result[0]["email"] == "user@example.com"
             assert result[0]["displayName"] == "Test User"
 
-            # Verify it searched by sub (from DynamoDB result) and email prefix (Cognito)
             assert mock_client.list_users.call_count == 2
-            # First call: DynamoDB sub lookup
             assert mock_client.list_users.call_args_list[0] == call(
                 UserPoolId="test-pool-id",
                 Filter='sub = "user-sub-123"',
                 Limit=1,
             )
-            # Second call: Cognito email prefix search
             assert mock_client.list_users.call_args_list[1] == call(
                 UserPoolId="test-pool-id",
                 Filter='email ^= "user@example"',
                 Limit=50,
             )
 
-            # Verify handler plumbs extracted sub and username into the batch helpers.
             assert mock_batch_names.call_args.args[0] == ["user-sub-123"]
             assert mock_batch_groups.call_args.args[0] is mock_client
             assert mock_batch_groups.call_args.args[1] == "test-pool-id"
@@ -4166,14 +4051,13 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test search returns multiple matches when multiple users match."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "test-table")
 
         event = {
             **admin_appsync_event,
             "info": {"fieldName": "adminSearchUser"},
-            "arguments": {"query": "jon"},  # Should match both "jon" accounts
+            "arguments": {"query": "jon"},
         }
 
         mock_cognito_users = [
@@ -4208,7 +4092,6 @@ class TestAdminSearchUser:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB scan returns multiple matching accounts
             mock_tables.accounts.scan.return_value = {
                 "Items": [
                     {
@@ -4226,11 +4109,10 @@ class TestAdminSearchUser:
                 ]
             }
 
-            # Cognito lookup returns the matching user each time
             mock_client.list_users.side_effect = [
-                {"Users": [mock_cognito_users[0]]},  # First DynamoDB account lookup
-                {"Users": [mock_cognito_users[1]]},  # Second DynamoDB account lookup
-                {"Users": []},  # Cognito email prefix search (returns empty, all users already found)
+                {"Users": [mock_cognito_users[0]]},
+                {"Users": [mock_cognito_users[1]]},
+                {"Users": []},
             ]
 
             mock_batch_names.return_value = {
@@ -4244,7 +4126,6 @@ class TestAdminSearchUser:
 
             result = admin_search_user(event, lambda_context)
 
-            # Should return both matches
             assert isinstance(result, list)
             assert len(result) == 2
             emails = [r["email"] for r in result]
@@ -4257,13 +4138,12 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test search by name is case-insensitive."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
             **admin_appsync_event,
             "info": {"fieldName": "adminSearchUser"},
-            "arguments": {"query": "JOHN"},  # Uppercase search
+            "arguments": {"query": "JOHN"},
         }
 
         mock_cognito_user = {
@@ -4286,13 +4166,12 @@ class TestAdminSearchUser:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB scan returns matching account (lowercase name matches uppercase query)
             mock_tables.accounts.scan.return_value = {
                 "Items": [
                     {
                         "accountId": "ACCOUNT#john-sub-456",
                         "email": "john@example.com",
-                        "givenName": "John",  # Mixed case
+                        "givenName": "John",
                         "familyName": "Smith",
                     }
                 ]
@@ -4315,7 +4194,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test successful search by raw UUID."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -4367,7 +4245,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test successful search by ACCOUNT#UUID format."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -4407,7 +4284,6 @@ class TestAdminSearchUser:
             assert len(result) == 1
             assert result[0]["accountId"] == "123e4567-e89b-12d3-a456-426614174000"
 
-            # Should search by sub with ACCOUNT# prefix stripped
             mock_client.list_users.assert_called_once_with(
                 UserPoolId="test-pool-id",
                 Filter='sub = "123e4567-e89b-12d3-a456-426614174000"',
@@ -4420,7 +4296,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test search returns empty list when user not found in DynamoDB."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -4434,7 +4309,6 @@ class TestAdminSearchUser:
                 mock_client = MagicMock()
                 mock_get_client.return_value = mock_client
 
-                # DynamoDB scan returns no matches
                 mock_tables.accounts.scan.return_value = {"Items": []}
 
                 result = admin_search_user(event, lambda_context)
@@ -4447,13 +4321,12 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test search with empty query raises INVALID_INPUT error."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
             **admin_appsync_event,
             "info": {"fieldName": "adminSearchUser"},
-            "arguments": {"query": "   "},  # whitespace only
+            "arguments": {"query": "   "},
         }
 
         result = admin_search_user(event, lambda_context)
@@ -4467,7 +4340,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test search with unsafe query raises INVALID_INPUT error."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -4488,7 +4360,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test search with ACCOUNT# prefix that is not a UUID is rejected."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -4508,7 +4379,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test non-admin user gets FORBIDDEN error."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -4528,13 +4398,12 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test search finds admin user correctly."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
             **admin_appsync_event,
             "info": {"fieldName": "adminSearchUser"},
-            "arguments": {"query": "admin"},  # Partial match
+            "arguments": {"query": "admin"},
         }
 
         mock_cognito_user = {
@@ -4557,7 +4426,6 @@ class TestAdminSearchUser:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB scan returns the account
             mock_tables.accounts.scan.return_value = {
                 "Items": [
                     {
@@ -4576,7 +4444,6 @@ class TestAdminSearchUser:
 
             result = admin_search_user(event, lambda_context)
 
-            # Should return list with admin user
             assert isinstance(result, list)
             assert len(result) == 1
             assert result[0]["isAdmin"] is True
@@ -4587,13 +4454,12 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test admin_search_user is routed correctly via lambda_handler."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
             **admin_appsync_event,
             "info": {"fieldName": "adminSearchUser"},
-            "arguments": {"query": "user"},  # Partial match
+            "arguments": {"query": "user"},
         }
 
         mock_cognito_user = {
@@ -4616,7 +4482,6 @@ class TestAdminSearchUser:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB scan returns the account
             mock_tables.accounts.scan.return_value = {
                 "Items": [
                     {
@@ -4635,7 +4500,6 @@ class TestAdminSearchUser:
 
             result = lambda_handler(event, lambda_context)
 
-            # Returns list now
             assert isinstance(result, list)
             assert len(result) == 1
             assert result[0]["accountId"] == "user-sub-123"
@@ -4646,7 +4510,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test search with ACCOUNT# prefix when user not found in Cognito."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -4660,12 +4523,10 @@ class TestAdminSearchUser:
                 mock_client = MagicMock()
                 mock_get_client.return_value = mock_client
 
-                # Cognito lookup returns no users
                 mock_client.list_users.return_value = {"Users": []}
 
                 result = admin_search_user(event, lambda_context)
 
-                # Returns empty list when no user found
                 assert result == []
 
     def test_search_user_by_uuid_not_found(
@@ -4674,13 +4535,12 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test search with UUID when user not found in Cognito."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
             **admin_appsync_event,
             "info": {"fieldName": "adminSearchUser"},
-            "arguments": {"query": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"},  # Valid UUID
+            "arguments": {"query": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"},
         }
 
         with patch("src.handlers.admin_user_operations.get_cognito_client") as mock_get_client:
@@ -4688,12 +4548,10 @@ class TestAdminSearchUser:
                 mock_client = MagicMock()
                 mock_get_client.return_value = mock_client
 
-                # Cognito lookup returns no users
                 mock_client.list_users.return_value = {"Users": []}
 
                 result = admin_search_user(event, lambda_context)
 
-                # Returns empty list when no user found
                 assert result == []
 
     def test_search_user_dynamodb_account_no_cognito_user(
@@ -4702,7 +4560,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test when DynamoDB has account but Cognito user doesn't exist."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -4716,7 +4573,6 @@ class TestAdminSearchUser:
                 mock_client = MagicMock()
                 mock_get_client.return_value = mock_client
 
-                # DynamoDB has orphaned account (Cognito user deleted)
                 mock_tables.accounts.scan.return_value = {
                     "Items": [
                         {
@@ -4726,12 +4582,10 @@ class TestAdminSearchUser:
                     ]
                 }
 
-                # Cognito lookup returns no user for sub, no email match either
                 mock_client.list_users.return_value = {"Users": []}
 
                 result = admin_search_user(event, lambda_context)
 
-                # Empty because Cognito user doesn't exist
                 assert result == []
 
     def test_search_user_duplicate_deduplicated(
@@ -4740,7 +4594,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test duplicate users from DynamoDB and Cognito are deduplicated."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -4769,7 +4622,6 @@ class TestAdminSearchUser:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB has the account
             mock_tables.accounts.scan.return_value = {
                 "Items": [
                     {
@@ -4779,7 +4631,6 @@ class TestAdminSearchUser:
                 ]
             }
 
-            # Both DynamoDB sub lookup and email prefix return same user
             mock_client.list_users.return_value = {"Users": [mock_cognito_user]}
 
             mock_batch_names.return_value = {}
@@ -4787,7 +4638,6 @@ class TestAdminSearchUser:
 
             result = admin_search_user(event, lambda_context)
 
-            # Should only return one result (deduplicated)
             assert len(result) == 1
             assert result[0]["accountId"] == "test-sub-123"
 
@@ -4797,7 +4647,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test user found only via Cognito email search is added (branch 307)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -4806,7 +4655,6 @@ class TestAdminSearchUser:
             "arguments": {"query": "cognitoonly"},
         }
 
-        # User only exists in Cognito (never logged in, no DynamoDB record)
         mock_cognito_only_user = {
             "Username": "cognitoonly@example.com",
             "Attributes": [
@@ -4827,10 +4675,8 @@ class TestAdminSearchUser:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB has NO matching accounts
             mock_tables.accounts.scan.return_value = {"Items": []}
 
-            # Cognito email prefix search returns user (not found in DynamoDB)
             mock_client.list_users.return_value = {"Users": [mock_cognito_only_user]}
 
             mock_batch_names.return_value = {}
@@ -4838,7 +4684,6 @@ class TestAdminSearchUser:
 
             result = admin_search_user(event, lambda_context)
 
-            # Should return one result from Cognito only search
             assert len(result) == 1
             assert result[0]["accountId"] == "cognito-only-sub"
             assert result[0]["email"] == "cognitoonly@example.com"
@@ -4849,7 +4694,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test DynamoDB account without ACCOUNT# prefix is skipped (branch 293->290)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -4863,22 +4707,19 @@ class TestAdminSearchUser:
                 mock_client = MagicMock()
                 mock_get_client.return_value = mock_client
 
-                # DynamoDB returns account without ACCOUNT# prefix (malformed data)
                 mock_tables.accounts.scan.return_value = {
                     "Items": [
                         {
-                            "accountId": "malformed-no-prefix",  # Missing ACCOUNT# prefix
+                            "accountId": "malformed-no-prefix",
                             "email": "malformed@example.com",
                         }
                     ]
                 }
 
-                # Cognito returns nothing
                 mock_client.list_users.return_value = {"Users": []}
 
                 result = admin_search_user(event, lambda_context)
 
-                # Should return empty since malformed account is skipped
                 assert result == []
 
     def test_search_user_dynamodb_pagination(
@@ -4887,7 +4728,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test DynamoDB scan pagination in search."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -4916,13 +4756,12 @@ class TestAdminSearchUser:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB scan returns with pagination (LastEvaluatedKey)
             mock_tables.accounts.scan.side_effect = [
                 {
                     "Items": [{"accountId": "ACCOUNT#multi-sub", "email": "multi@example.com"}],
                     "LastEvaluatedKey": {"accountId": "ACCOUNT#multi-sub"},
                 },
-                {"Items": []},  # Second page is empty
+                {"Items": []},
             ]
 
             mock_client.list_users.return_value = {"Users": [mock_cognito_user]}
@@ -4933,7 +4772,6 @@ class TestAdminSearchUser:
             result = admin_search_user(event, lambda_context)
 
             assert len(result) == 1
-            # Verify pagination was used
             assert mock_tables.accounts.scan.call_count == 2
 
     def test_search_user_unexpected_exception(
@@ -4942,7 +4780,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test exception handler for unexpected errors."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -4967,7 +4804,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """UUID search throttled by Cognito returns structured RESOURCE_BUSY error (#456)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         uuid_str = "12345678-1234-1234-1234-123456789abc"
@@ -4997,7 +4833,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """ACCOUNT#UUID search throttled by Cognito returns structured RESOURCE_BUSY error (#456)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -5026,7 +4861,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """DynamoDB-matched user sub lookup throttled by Cognito returns structured RESOURCE_BUSY error (#456)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -5063,7 +4897,6 @@ class TestAdminSearchUser:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Cognito email prefix search throttled returns structured RESOURCE_BUSY error (#456)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -5094,14 +4927,11 @@ class TestAdminSearchUser:
 
 
 class TestAdminSearchUserThrottling:
-    """Tests for throttling error handling in Cognito search helpers (#456)."""
-
     @pytest.mark.parametrize(
         "error_code",
         ["TooManyRequestsException", "ThrottlingException", "ProvisionedThroughputExceededException"],
     )
     def test_search_user_by_sub_throttling_raises_resource_busy(self, error_code: str) -> None:
-        """Throttling in _search_user_by_sub raises retryable RESOURCE_BUSY."""
         mock_cognito = MagicMock()
         mock_cognito.list_users.side_effect = ClientError(
             {"Error": {"Code": error_code, "Message": "Throttled"}},
@@ -5120,7 +4950,6 @@ class TestAdminSearchUserThrottling:
         assert log_kwargs["sub"] == "sub-123"
 
     def test_search_user_by_sub_non_throttling_client_error_returns_none(self) -> None:
-        """Non-throttling ClientError in _search_user_by_sub logs warning and returns None."""
         mock_cognito = MagicMock()
         mock_cognito.list_users.side_effect = ClientError(
             {"Error": {"Code": "InternalErrorException", "Message": "Service error"}},
@@ -5134,7 +4963,6 @@ class TestAdminSearchUserThrottling:
         assert "Cognito search by sub failed" in mock_logger.warning.call_args[0][0]
 
     def test_search_user_by_sub_genuine_not_found_returns_none(self) -> None:
-        """Empty Cognito Users list in _search_user_by_sub returns None."""
         mock_cognito = MagicMock()
         mock_cognito.list_users.return_value = {"Users": []}
         mock_logger = MagicMock()
@@ -5144,7 +4972,6 @@ class TestAdminSearchUserThrottling:
         mock_logger.warning.assert_not_called()
 
     def test_search_user_by_sub_success_returns_user(self) -> None:
-        """Successful search in _search_user_by_sub returns the first user dict."""
         mock_cognito = MagicMock()
         user = {"Username": "user-1", "Attributes": [{"Name": "sub", "Value": "sub-123"}]}
         mock_cognito.list_users.return_value = {"Users": [user]}
@@ -5159,7 +4986,6 @@ class TestAdminSearchUserThrottling:
         ["TooManyRequestsException", "ThrottlingException", "ProvisionedThroughputExceededException"],
     )
     def test_search_users_in_cognito_by_email_prefix_throttling_raises_resource_busy(self, error_code: str) -> None:
-        """Throttling in _search_users_in_cognito_by_email_prefix raises retryable RESOURCE_BUSY."""
         mock_cognito = MagicMock()
         mock_cognito.list_users.side_effect = ClientError(
             {"Error": {"Code": error_code, "Message": "Throttled"}},
@@ -5178,7 +5004,6 @@ class TestAdminSearchUserThrottling:
         assert log_kwargs["query"] == "a***@exa"
 
     def test_search_users_in_cognito_by_email_prefix_non_throttling_client_error_returns_empty(self) -> None:
-        """Non-throttling ClientError in _search_users_in_cognito_by_email_prefix logs warning and returns []."""
         mock_cognito = MagicMock()
         mock_cognito.list_users.side_effect = ClientError(
             {"Error": {"Code": "InternalErrorException", "Message": "Service error"}},
@@ -5194,7 +5019,6 @@ class TestAdminSearchUserThrottling:
         assert log_kwargs["query"] == "a***@exa"
 
     def test_search_users_in_cognito_by_email_prefix_genuine_not_found_returns_empty(self) -> None:
-        """Empty Cognito Users list in _search_users_in_cognito_by_email_prefix returns []."""
         mock_cognito = MagicMock()
         mock_cognito.list_users.return_value = {"Users": []}
         mock_logger = MagicMock()
@@ -5204,7 +5028,6 @@ class TestAdminSearchUserThrottling:
         mock_logger.warning.assert_not_called()
 
     def test_search_users_in_cognito_by_email_prefix_success_returns_users(self) -> None:
-        """Successful search in _search_users_in_cognito_by_email_prefix returns users list."""
         mock_cognito = MagicMock()
         users = [{"Username": "user-1"}, {"Username": "user-2"}]
         mock_cognito.list_users.return_value = {"Users": users}
@@ -5216,13 +5039,10 @@ class TestAdminSearchUserThrottling:
 
 
 class TestBatchHelpers:
-    """Tests for the batched DynamoDB display-name and Cognito group helpers."""
-
     def test_batch_get_display_names_empty(
         self,
         monkeypatch: Any,
     ) -> None:
-        """Empty account-id list returns an empty map."""
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "test-accounts")
 
         result = _batch_get_display_names([], MagicMock())
@@ -5232,7 +5052,6 @@ class TestBatchHelpers:
         self,
         monkeypatch: Any,
     ) -> None:
-        """A single account id is looked up and its display name returned."""
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "test-accounts")
 
         with patch("src.utils.dynamodb.get_dynamodb_resource") as mock_get_resource:
@@ -5255,7 +5074,6 @@ class TestBatchHelpers:
         self,
         monkeypatch: Any,
     ) -> None:
-        """ACCOUNT# prefixed ids are normalized and stripped when building the map."""
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "test-accounts")
 
         with patch("src.utils.dynamodb.get_dynamodb_resource") as mock_get_resource:
@@ -5275,7 +5093,6 @@ class TestBatchHelpers:
         self,
         monkeypatch: Any,
     ) -> None:
-        """BatchGetItem is chunked at DynamoDB's 100-key limit."""
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "test-accounts")
 
         ids = [f"user-{i}" for i in range(150)]
@@ -5300,7 +5117,6 @@ class TestBatchHelpers:
         self,
         monkeypatch: Any,
     ) -> None:
-        """Duplicate account ids are deduplicated before calling BatchGetItem."""
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "test-accounts")
 
         with patch("src.utils.dynamodb.get_dynamodb_resource") as mock_get_resource:
@@ -5322,7 +5138,6 @@ class TestBatchHelpers:
         self,
         monkeypatch: Any,
     ) -> None:
-        """Items with neither givenName nor familyName do not populate displayName."""
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "test-accounts")
 
         with patch("src.utils.dynamodb.get_dynamodb_resource") as mock_get_resource:
@@ -5340,7 +5155,6 @@ class TestBatchHelpers:
         self,
         monkeypatch: Any,
     ) -> None:
-        """A non-throttling ClientError during BatchGetItem raises INTERNAL_ERROR."""
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "test-accounts")
 
         with patch("src.utils.dynamodb.get_dynamodb_resource") as mock_get_resource:
@@ -5361,7 +5175,6 @@ class TestBatchHelpers:
         self,
         monkeypatch: Any,
     ) -> None:
-        """A throttling ClientError during BatchGetItem raises retryable RESOURCE_BUSY."""
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "test-accounts")
 
         with patch("src.utils.dynamodb.get_dynamodb_resource") as mock_get_resource:
@@ -5382,7 +5195,6 @@ class TestBatchHelpers:
         self,
         monkeypatch: Any,
     ) -> None:
-        """A non-ClientError exception during BatchGetItem raises INTERNAL_ERROR."""
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "test-accounts")
 
         with patch("src.utils.dynamodb.get_dynamodb_resource") as mock_get_resource:
@@ -5400,7 +5212,6 @@ class TestBatchHelpers:
         self,
         monkeypatch: Any,
     ) -> None:
-        """UnprocessedKeys from BatchGetItem are retried before returning results."""
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "test-accounts")
 
         with patch("src.utils.dynamodb.get_dynamodb_resource") as mock_get_resource:
@@ -5427,7 +5238,6 @@ class TestBatchHelpers:
         self,
         monkeypatch: Any,
     ) -> None:
-        """UnprocessedKeys are retried and the outer batch loop continues."""
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "test-accounts")
 
         ids = [f"user-{i}" for i in range(101)]
@@ -5465,7 +5275,6 @@ class TestBatchHelpers:
         self,
         monkeypatch: Any,
     ) -> None:
-        """UnprocessedKeys that survive every attempt now raise retryable RESOURCE_BUSY (#557)."""
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "test-accounts")
 
         ids = [f"user-{i}" for i in range(101)]
@@ -5498,14 +5307,11 @@ class TestBatchHelpers:
                 _batch_get_display_names(ids, MagicMock())
 
             assert exc_info.value.error_code == ErrorCode.RESOURCE_BUSY
-            # The stuck chunk is abandoned after its retries; the second chunk is never fetched,
-            # so no silently incomplete display-name map can reach the admin UI.
             assert mock_resource.batch_get_item.call_count == 3
 
     def test_batch_get_user_groups_empty(
         self,
     ) -> None:
-        """Empty username list returns an empty map without calling Cognito."""
         mock_cognito = MagicMock()
 
         result = _batch_get_user_groups(mock_cognito, "pool-id", [], MagicMock())
@@ -5516,7 +5322,6 @@ class TestBatchHelpers:
     def test_batch_get_user_groups_filters_falsy_usernames(
         self,
     ) -> None:
-        """Falsy usernames are filtered out before invoking Cognito."""
         mock_cognito = MagicMock()
         mock_cognito.admin_list_groups_for_user.return_value = {"Groups": []}
 
@@ -5528,7 +5333,6 @@ class TestBatchHelpers:
     def test_batch_get_user_groups_parallel(
         self,
     ) -> None:
-        """Groups are fetched in parallel and mapped by username."""
         mock_cognito = MagicMock()
 
         def side_effect(UserPoolId: str, Username: str) -> Dict[str, Any]:
@@ -5545,7 +5349,6 @@ class TestBatchHelpers:
     def test_batch_get_user_groups_per_user_error_handled(
         self,
     ) -> None:
-        """A per-user group lookup failure raises a typed AppError (#291)."""
         mock_cognito = MagicMock()
         mock_cognito.admin_list_groups_for_user.side_effect = ClientError(
             {"Error": {"Code": "InternalErrorException", "Message": "boom"}},
@@ -5561,7 +5364,6 @@ class TestBatchHelpers:
     def test_batch_get_user_groups_per_user_throttling_raises_retryable(
         self,
     ) -> None:
-        """A throttled per-user group lookup raises retryable RESOURCE_BUSY (#291)."""
         mock_cognito = MagicMock()
         mock_cognito.admin_list_groups_for_user.side_effect = ClientError(
             {"Error": {"Code": "ThrottlingException", "Message": "throttled"}},
@@ -5577,7 +5379,6 @@ class TestBatchHelpers:
     def test_batch_get_user_groups_per_user_too_many_requests_raises_retryable(
         self,
     ) -> None:
-        """A per-user group lookup throttled with TooManyRequestsException raises RESOURCE_BUSY (#456)."""
         mock_cognito = MagicMock()
         mock_cognito.admin_list_groups_for_user.side_effect = ClientError(
             {"Error": {"Code": "TooManyRequestsException", "Message": "throttled"}},
@@ -5593,7 +5394,6 @@ class TestBatchHelpers:
     def test_batch_get_user_groups_executor_error_handled(
         self,
     ) -> None:
-        """A failure inside the parallel executor raises INTERNAL_ERROR."""
         mock_cognito = MagicMock()
 
         with patch("src.handlers.admin_user_operations.ThreadPoolExecutor") as mock_executor_cls:
@@ -5611,8 +5411,6 @@ class TestBatchHelpers:
 
 
 class TestAdminGetUserProfiles:
-    """Tests for admin_get_user_profiles function."""
-
     def test_get_user_profiles_success(
         self,
         dynamodb_table: Any,
@@ -5621,8 +5419,6 @@ class TestAdminGetUserProfiles:
         profiles_table: Any,
         sample_account_id: str,
     ) -> None:
-        """Test successful profile retrieval for a user."""
-        # Create a profile for the target user
         target_account_id = "ACCOUNT#target-user-123"
         profiles_table.put_item(
             Item={
@@ -5650,7 +5446,6 @@ class TestAdminGetUserProfiles:
         lambda_context: Any,
         profiles_table: Any,
     ) -> None:
-        """Test profile retrieval with ACCOUNT# prefix."""
         target_account_id = "ACCOUNT#target-user-456"
         profiles_table.put_item(
             Item={
@@ -5674,7 +5469,6 @@ class TestAdminGetUserProfiles:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test empty profile list for user with no profiles."""
         admin_appsync_event["info"]["fieldName"] = "adminGetUserProfiles"
         admin_appsync_event["arguments"] = {"accountId": "nonexistent-user"}
 
@@ -5688,7 +5482,6 @@ class TestAdminGetUserProfiles:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test error when accountId is missing."""
         admin_appsync_event["info"]["fieldName"] = "adminGetUserProfiles"
         admin_appsync_event["arguments"] = {}
 
@@ -5703,7 +5496,6 @@ class TestAdminGetUserProfiles:
         non_admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test forbidden for non-admin user."""
         non_admin_appsync_event["info"]["fieldName"] = "adminGetUserProfiles"
         non_admin_appsync_event["arguments"] = {"accountId": "some-user"}
 
@@ -5717,7 +5509,6 @@ class TestAdminGetUserProfiles:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that profile retrieval follows DynamoDB pagination."""
         with patch("src.handlers.admin_user_reads.query_all_items") as mock_query_all:
             mock_query_all.return_value = [{"profileId": f"PROFILE#{i}", "sellerName": f"Scout {i}"} for i in range(3)]
 
@@ -5731,8 +5522,6 @@ class TestAdminGetUserProfiles:
 
 
 class TestAdminGetUserCatalogs:
-    """Tests for admin_get_user_catalogs function."""
-
     def test_get_user_catalogs_success(
         self,
         dynamodb_table: Any,
@@ -5740,7 +5529,6 @@ class TestAdminGetUserCatalogs:
         lambda_context: Any,
         catalogs_table: Any,
     ) -> None:
-        """Test successful catalog retrieval for a user."""
         target_account_id = "ACCOUNT#target-user-789"
         catalogs_table.put_item(
             Item={
@@ -5768,9 +5556,7 @@ class TestAdminGetUserCatalogs:
         lambda_context: Any,
         catalogs_table: Any,
     ) -> None:
-        """Test that deleted catalogs are excluded."""
         target_account_id = "ACCOUNT#target-user-del"
-        # Active catalog
         catalogs_table.put_item(
             Item={
                 "ownerAccountId": target_account_id,
@@ -5778,7 +5564,6 @@ class TestAdminGetUserCatalogs:
                 "catalogName": "Active",
             }
         )
-        # Deleted catalog
         catalogs_table.put_item(
             Item={
                 "ownerAccountId": target_account_id,
@@ -5802,7 +5587,6 @@ class TestAdminGetUserCatalogs:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test error when accountId is missing."""
         admin_appsync_event["info"]["fieldName"] = "adminGetUserCatalogs"
         admin_appsync_event["arguments"] = {"accountId": ""}
 
@@ -5817,7 +5601,6 @@ class TestAdminGetUserCatalogs:
         non_admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test forbidden for non-admin user."""
         non_admin_appsync_event["info"]["fieldName"] = "adminGetUserCatalogs"
         non_admin_appsync_event["arguments"] = {"accountId": "some-user"}
 
@@ -5831,7 +5614,6 @@ class TestAdminGetUserCatalogs:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that catalog retrieval follows DynamoDB pagination."""
         with patch("src.handlers.admin_user_reads.query_all_items") as mock_query_all:
             mock_query_all.return_value = [
                 {"catalogId": f"CATALOG#{i}", "catalogName": f"Catalog {i}"} for i in range(3)
@@ -5849,8 +5631,6 @@ class TestAdminGetUserCatalogs:
 
 
 class TestAdminGetUserCampaigns:
-    """Tests for admin_get_user_campaigns function."""
-
     def test_get_user_campaigns_success(
         self,
         dynamodb_table: Any,
@@ -5859,11 +5639,9 @@ class TestAdminGetUserCampaigns:
         profiles_table: Any,
         campaigns_table: Any,
     ) -> None:
-        """Test successful campaign retrieval across profiles."""
         target_account_id = "ACCOUNT#target-campaign-user"
         profile_id = "PROFILE#profile-camp"
 
-        # Create profile
         profiles_table.put_item(
             Item={
                 "ownerAccountId": target_account_id,
@@ -5871,7 +5649,6 @@ class TestAdminGetUserCampaigns:
                 "sellerName": "Scout",
             }
         )
-        # Create campaign
         campaigns_table.put_item(
             Item={
                 "profileId": profile_id,
@@ -5898,10 +5675,8 @@ class TestAdminGetUserCampaigns:
         profiles_table: Any,
         campaigns_table: Any,
     ) -> None:
-        """Test campaign retrieval from multiple profiles."""
         target_account_id = "ACCOUNT#multi-profile-user"
 
-        # Create two profiles
         profiles_table.put_item(
             Item={
                 "ownerAccountId": target_account_id,
@@ -5916,7 +5691,6 @@ class TestAdminGetUserCampaigns:
                 "sellerName": "Scout 2",
             }
         )
-        # Create campaigns for each profile
         campaigns_table.put_item(
             Item={
                 "profileId": "PROFILE#p1",
@@ -5947,7 +5721,6 @@ class TestAdminGetUserCampaigns:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test campaign retrieval skips profiles without profileId (coverage for line 1126->1124)."""
         admin_appsync_event["info"]["fieldName"] = "adminGetUserCampaigns"
         admin_appsync_event["arguments"] = {"accountId": "profile-no-id-user"}
 
@@ -5955,7 +5728,6 @@ class TestAdminGetUserCampaigns:
             patch("src.handlers.deletion_cascade.tables") as mock_cascade_tables,
             patch("src.handlers.admin_user_reads.tables") as mock_tables,
         ):
-            # Mock profiles query returning a malformed profile without profileId
             mock_cascade_tables.profiles.query.return_value = {
                 "Items": [
                     {
@@ -5965,13 +5737,11 @@ class TestAdminGetUserCampaigns:
                     },
                     {
                         "ownerAccountId": "ACCOUNT#profile-no-id-user",
-                        # No profileId field - should be skipped
                         "sellerName": "Malformed Scout",
                     },
                 ]
             }
 
-            # Mock campaigns query for valid profile
             mock_tables.campaigns.query.return_value = {
                 "Items": [
                     {
@@ -5984,10 +5754,8 @@ class TestAdminGetUserCampaigns:
 
             result = lambda_handler(admin_appsync_event, lambda_context)
 
-            # Should only have 1 campaign from the valid profile
             assert len(result) == 1
             assert result[0]["campaignId"] == "CAMPAIGN#valid-c"
-            # Should have only queried campaigns once (for valid profile)
             assert mock_tables.campaigns.query.call_count == 1
 
     def test_get_user_campaigns_empty(
@@ -5996,7 +5764,6 @@ class TestAdminGetUserCampaigns:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test empty campaign list for user with no profiles."""
         admin_appsync_event["info"]["fieldName"] = "adminGetUserCampaigns"
         admin_appsync_event["arguments"] = {"accountId": "user-no-campaigns"}
 
@@ -6010,7 +5777,6 @@ class TestAdminGetUserCampaigns:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test error when accountId is missing."""
         admin_appsync_event["info"]["fieldName"] = "adminGetUserCampaigns"
         admin_appsync_event["arguments"] = {}
 
@@ -6025,7 +5791,6 @@ class TestAdminGetUserCampaigns:
         non_admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test forbidden for non-admin user."""
         non_admin_appsync_event["info"]["fieldName"] = "adminGetUserCampaigns"
         non_admin_appsync_event["arguments"] = {"accountId": "some-user"}
 
@@ -6036,8 +5801,6 @@ class TestAdminGetUserCampaigns:
 
 
 class TestAdminGetUserSharedCampaigns:
-    """Tests for admin_get_user_shared_campaigns function."""
-
     def test_get_user_shared_campaigns_success(
         self,
         dynamodb_table: Any,
@@ -6045,7 +5808,6 @@ class TestAdminGetUserSharedCampaigns:
         lambda_context: Any,
         shared_campaigns_table: Any,
     ) -> None:
-        """Test successful shared campaign retrieval."""
         creator_id = "ACCOUNT#creator-123"
         shared_campaigns_table.put_item(
             Item={
@@ -6073,7 +5835,6 @@ class TestAdminGetUserSharedCampaigns:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test empty list when user has no shared campaigns."""
         admin_appsync_event["info"]["fieldName"] = "adminGetUserSharedCampaigns"
         admin_appsync_event["arguments"] = {"accountId": "no-shared-user"}
 
@@ -6087,7 +5848,6 @@ class TestAdminGetUserSharedCampaigns:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test error when accountId is missing."""
         admin_appsync_event["info"]["fieldName"] = "adminGetUserSharedCampaigns"
         admin_appsync_event["arguments"] = {}
 
@@ -6102,7 +5862,6 @@ class TestAdminGetUserSharedCampaigns:
         non_admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test forbidden for non-admin user."""
         non_admin_appsync_event["info"]["fieldName"] = "adminGetUserSharedCampaigns"
         non_admin_appsync_event["arguments"] = {"accountId": "some-user"}
 
@@ -6116,7 +5875,6 @@ class TestAdminGetUserSharedCampaigns:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that shared campaign retrieval follows DynamoDB pagination."""
         with patch("src.handlers.admin_user_reads.query_all_items") as mock_query_all:
             mock_query_all.return_value = [
                 {"sharedCampaignCode": f"CODE{i}", "campaignName": f"Campaign {i}"} for i in range(3)
@@ -6137,7 +5895,6 @@ class TestAdminGetUserSharedCampaigns:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Catalogs are pre-resolved via BatchGetItem, not per-item GetItem (#332)."""
         catalog = {"catalogId": "CATALOG#cat-1", "catalogName": "Fall Sale"}
         campaigns = [
             {"sharedCampaignCode": "ABC123", "catalogId": "CATALOG#cat-1"},
@@ -6162,7 +5919,6 @@ class TestAdminGetUserSharedCampaigns:
             assert result[0]["catalog"] == catalog
             assert result[1]["catalog"] is None
             mock_resource.return_value.batch_get_item.assert_called_once()
-            # The per-item field-resolver read must not run for the catalog.
             mock_tables.catalogs.get_item.assert_not_called()
 
     def test_get_user_shared_campaigns_chunks_batch_get_item(
@@ -6170,7 +5926,6 @@ class TestAdminGetUserSharedCampaigns:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """A page with >100 distinct catalogs is chunked into 100-key BatchGetItem requests."""
         campaigns = [{"sharedCampaignCode": f"CODE{i}", "catalogId": f"CATALOG#{i}"} for i in range(150)]
 
         with (
@@ -6200,8 +5955,6 @@ class TestAdminGetUserSharedCampaigns:
 
 
 class TestBatchGetCampaignCatalogs:
-    """Tests for the #332 admin-side catalog batching helpers."""
-
     def test_extract_unique_catalog_ids_preserves_first_seen_order(self) -> None:
         campaigns = [
             {"campaignId": "C1", "catalogId": "CATALOG#a"},
@@ -6236,7 +5989,6 @@ class TestBatchGetCampaignCatalogs:
         assert "catalog" not in campaigns[0]
 
     def test_soft_deleted_contract_matches_field_resolvers(self, dynamodb_table: Any, catalogs_table: Any) -> None:
-        """Campaign keeps the raw soft-deleted item; SharedCampaign maps it to None."""
         catalogs_table.put_item(Item={"catalogId": "CATALOG#deleted", "catalogName": "Old", "isDeleted": True})
         campaign = [{"campaignId": "C1", "catalogId": "CATALOG#deleted"}]
         shared = [{"sharedCampaignCode": "S1", "catalogId": "CATALOG#deleted"}]
@@ -6276,7 +6028,6 @@ class TestBatchGetCampaignCatalogs:
             assert campaigns[0]["catalog"]["catalogName"] == "Catalog A"
 
     def test_unprocessed_after_retries_raises(self, dynamodb_table: Any) -> None:
-        """A persistent throttle is retryable: the shared helper raises RESOURCE_BUSY (#557)."""
         campaigns = [{"campaignId": "C1", "catalogId": "CATALOG#stuck"}]
 
         with (
@@ -6310,8 +6061,6 @@ class TestBatchGetCampaignCatalogs:
 
 
 class TestAdminGetProfileShares:
-    """Tests for admin_get_profile_shares function."""
-
     def test_get_profile_shares_success(
         self,
         dynamodb_table: Any,
@@ -6319,7 +6068,6 @@ class TestAdminGetProfileShares:
         lambda_context: Any,
         shares_table: Any,
     ) -> None:
-        """Test successful share retrieval."""
         profile_id = "PROFILE#shared-profile"
         shares_table.put_item(
             Item={
@@ -6351,7 +6099,6 @@ class TestAdminGetProfileShares:
         lambda_context: Any,
         shares_table: Any,
     ) -> None:
-        """Test with PROFILE# prefix."""
         profile_id = "PROFILE#prefixed"
         shares_table.put_item(
             Item={
@@ -6374,7 +6121,6 @@ class TestAdminGetProfileShares:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test empty list for profile with no shares."""
         admin_appsync_event["info"]["fieldName"] = "adminGetProfileShares"
         admin_appsync_event["arguments"] = {"profileId": "no-shares-profile"}
 
@@ -6388,7 +6134,6 @@ class TestAdminGetProfileShares:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test error when profileId is missing."""
         admin_appsync_event["info"]["fieldName"] = "adminGetProfileShares"
         admin_appsync_event["arguments"] = {}
 
@@ -6402,18 +6147,16 @@ class TestAdminGetProfileShares:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that permissions set is converted to list for JSON serialization."""
         admin_appsync_event["info"]["fieldName"] = "adminGetProfileShares"
         admin_appsync_event["arguments"] = {"profileId": "test-profile"}
 
         with patch("src.handlers.admin_share_campaign_ops.tables") as mock_tables:
-            # Return shares where permissions is a Python set
             mock_tables.shares.query.return_value = {
                 "Items": [
                     {
                         "profileId": "PROFILE#test-profile",
                         "targetAccountId": "ACCOUNT#user-1",
-                        "permissions": {"READ", "WRITE"},  # Python set, not list
+                        "permissions": {"READ", "WRITE"},
                     }
                 ]
             }
@@ -6421,7 +6164,6 @@ class TestAdminGetProfileShares:
             result = lambda_handler(admin_appsync_event, lambda_context)
 
             assert len(result) == 1
-            # Permissions should be converted to a list
             assert isinstance(result[0]["permissions"], list)
             assert set(result[0]["permissions"]) == {"READ", "WRITE"}
 
@@ -6430,18 +6172,16 @@ class TestAdminGetProfileShares:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that permissions already as list is not modified (branch coverage)."""
         admin_appsync_event["info"]["fieldName"] = "adminGetProfileShares"
         admin_appsync_event["arguments"] = {"profileId": "test-profile"}
 
         with patch("src.handlers.admin_share_campaign_ops.tables") as mock_tables:
-            # Return shares where permissions is already a list (not a set)
             mock_tables.shares.query.return_value = {
                 "Items": [
                     {
                         "profileId": "PROFILE#test-profile",
                         "targetAccountId": "ACCOUNT#user-1",
-                        "permissions": ["READ", "WRITE"],  # Already a list
+                        "permissions": ["READ", "WRITE"],
                     }
                 ]
             }
@@ -6449,7 +6189,6 @@ class TestAdminGetProfileShares:
             result = lambda_handler(admin_appsync_event, lambda_context)
 
             assert len(result) == 1
-            # Permissions should still be a list
             assert isinstance(result[0]["permissions"], list)
             assert result[0]["permissions"] == ["READ", "WRITE"]
 
@@ -6459,7 +6198,6 @@ class TestAdminGetProfileShares:
         non_admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test forbidden for non-admin user."""
         non_admin_appsync_event["info"]["fieldName"] = "adminGetProfileShares"
         non_admin_appsync_event["arguments"] = {"profileId": "some-profile"}
 
@@ -6473,7 +6211,6 @@ class TestAdminGetProfileShares:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test that share retrieval follows DynamoDB pagination."""
         with patch("src.handlers.admin_share_campaign_ops.query_all_items") as mock_query_all:
             mock_query_all.return_value = [
                 {
@@ -6494,8 +6231,6 @@ class TestAdminGetProfileShares:
 
 
 class TestAdminDeleteShare:
-    """Tests for admin_delete_share function."""
-
     def test_delete_share_success(
         self,
         dynamodb_table: Any,
@@ -6503,7 +6238,6 @@ class TestAdminDeleteShare:
         lambda_context: Any,
         shares_table: Any,
     ) -> None:
-        """Test successful share deletion."""
         profile_id = "PROFILE#del-share"
         target_id = "ACCOUNT#target"
         shares_table.put_item(
@@ -6524,7 +6258,6 @@ class TestAdminDeleteShare:
 
         assert result is True
 
-        # Verify deletion
         response = shares_table.get_item(Key={"profileId": profile_id, "targetAccountId": target_id})
         assert "Item" not in response
 
@@ -6535,7 +6268,6 @@ class TestAdminDeleteShare:
         lambda_context: Any,
         shares_table: Any,
     ) -> None:
-        """Test deletion with prefixes already included."""
         profile_id = "PROFILE#del-share-2"
         target_id = "ACCOUNT#target-2"
         shares_table.put_item(
@@ -6562,7 +6294,6 @@ class TestAdminDeleteShare:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test error when required params are missing."""
         admin_appsync_event["info"]["fieldName"] = "adminDeleteShare"
         admin_appsync_event["arguments"] = {"profileId": "some-id"}
 
@@ -6577,7 +6308,6 @@ class TestAdminDeleteShare:
         non_admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test forbidden for non-admin user."""
         non_admin_appsync_event["info"]["fieldName"] = "adminDeleteShare"
         non_admin_appsync_event["arguments"] = {
             "profileId": "some",
@@ -6591,8 +6321,6 @@ class TestAdminDeleteShare:
 
 
 class TestAdminUpdateCampaignSharedCode:
-    """Tests for admin_update_campaign_shared_code function."""
-
     def test_update_campaign_shared_code_success(
         self,
         dynamodb_table: Any,
@@ -6600,7 +6328,6 @@ class TestAdminUpdateCampaignSharedCode:
         lambda_context: Any,
         campaigns_table: Any,
     ) -> None:
-        """Test successful shared code update."""
         campaigns_table.put_item(
             Item={
                 "profileId": "PROFILE#p1",
@@ -6619,7 +6346,6 @@ class TestAdminUpdateCampaignSharedCode:
 
         assert result["sharedCampaignCode"] == "NEWCODE"
         assert "updatedAt" in result
-        # The returned object must be the actual stored item, not fabricated.
         assert result["campaignName"] == "Test Campaign"
         assert result["campaignId"] == "CAMPAIGN#c1"
         assert result["profileId"] == "PROFILE#p1"
@@ -6632,7 +6358,6 @@ class TestAdminUpdateCampaignSharedCode:
         campaigns_table: Any,
         capsys: Any,
     ) -> None:
-        """The INFO log records that the code was set, never the code itself (#729)."""
         campaigns_table.put_item(
             Item={
                 "profileId": "PROFILE#p1",
@@ -6660,7 +6385,6 @@ class TestAdminUpdateCampaignSharedCode:
         lambda_context: Any,
         campaigns_table: Any,
     ) -> None:
-        """Test removing shared code (set to None)."""
         campaigns_table.put_item(
             Item={
                 "profileId": "PROFILE#p2",
@@ -6680,7 +6404,6 @@ class TestAdminUpdateCampaignSharedCode:
 
         assert result.get("sharedCampaignCode") is None
         assert "updatedAt" in result
-        # The returned object must be the actual stored item, not fabricated.
         assert result["campaignName"] == "Test Campaign 2"
         assert result["campaignId"] == "CAMPAIGN#c2"
 
@@ -6691,7 +6414,6 @@ class TestAdminUpdateCampaignSharedCode:
         lambda_context: Any,
         campaigns_table: Any,
     ) -> None:
-        """Test with CAMPAIGN# prefix."""
         campaigns_table.put_item(
             Item={
                 "profileId": "PROFILE#p3",
@@ -6716,7 +6438,6 @@ class TestAdminUpdateCampaignSharedCode:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test error when campaign not found."""
         admin_appsync_event["info"]["fieldName"] = "adminUpdateCampaignSharedCode"
         admin_appsync_event["arguments"] = {
             "campaignId": "nonexistent",
@@ -6734,7 +6455,6 @@ class TestAdminUpdateCampaignSharedCode:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test error when campaignId is missing."""
         admin_appsync_event["info"]["fieldName"] = "adminUpdateCampaignSharedCode"
         admin_appsync_event["arguments"] = {"sharedCampaignCode": "CODE"}
 
@@ -6749,7 +6469,6 @@ class TestAdminUpdateCampaignSharedCode:
         non_admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test forbidden for non-admin user."""
         non_admin_appsync_event["info"]["fieldName"] = "adminUpdateCampaignSharedCode"
         non_admin_appsync_event["arguments"] = {
             "campaignId": "c1",
@@ -6763,14 +6482,11 @@ class TestAdminUpdateCampaignSharedCode:
 
 
 class TestAdminOperationExceptionHandlers:
-    """Tests for exception handler paths in admin operations."""
-
     def test_get_user_profiles_unexpected_error(
         self,
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test exception handler in admin_get_user_profiles."""
         admin_appsync_event["info"]["fieldName"] = "adminGetUserProfiles"
         admin_appsync_event["arguments"] = {"accountId": "test-user"}
 
@@ -6788,7 +6504,6 @@ class TestAdminOperationExceptionHandlers:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test exception handler in admin_get_user_catalogs."""
         admin_appsync_event["info"]["fieldName"] = "adminGetUserCatalogs"
         admin_appsync_event["arguments"] = {"accountId": "test-user"}
 
@@ -6806,7 +6521,6 @@ class TestAdminOperationExceptionHandlers:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test exception handler in admin_get_user_campaigns."""
         admin_appsync_event["info"]["fieldName"] = "adminGetUserCampaigns"
         admin_appsync_event["arguments"] = {"accountId": "test-user"}
 
@@ -6824,7 +6538,6 @@ class TestAdminOperationExceptionHandlers:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test exception handler in admin_get_user_shared_campaigns."""
         admin_appsync_event["info"]["fieldName"] = "adminGetUserSharedCampaigns"
         admin_appsync_event["arguments"] = {"accountId": "test-user"}
 
@@ -6842,7 +6555,6 @@ class TestAdminOperationExceptionHandlers:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test exception handler in admin_get_profile_shares."""
         admin_appsync_event["info"]["fieldName"] = "adminGetProfileShares"
         admin_appsync_event["arguments"] = {"profileId": "test-profile"}
 
@@ -6860,7 +6572,6 @@ class TestAdminOperationExceptionHandlers:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test exception handler in admin_delete_share."""
         admin_appsync_event["info"]["fieldName"] = "adminDeleteShare"
         admin_appsync_event["arguments"] = {
             "profileId": "test-profile",
@@ -6881,7 +6592,6 @@ class TestAdminOperationExceptionHandlers:
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
     ) -> None:
-        """Test exception handler in admin_update_campaign_shared_code."""
         admin_appsync_event["info"]["fieldName"] = "adminUpdateCampaignSharedCode"
         admin_appsync_event["arguments"] = {
             "campaignId": "test-campaign",
@@ -6903,7 +6613,6 @@ class TestAdminOperationExceptionHandlers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test admin_search_user when DynamoDB account has no name fields (branch coverage)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -6932,22 +6641,18 @@ class TestAdminOperationExceptionHandlers:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB scan returns account
             mock_tables.accounts.scan.return_value = {
                 "Items": [{"accountId": "ACCOUNT#noname-sub", "email": "noname@example.com"}]
             }
 
-            # Cognito finds user
             mock_client.list_users.return_value = {"Users": [mock_cognito_user]}
 
-            # Account exists but has no name, so displayName should be None
             mock_batch_names.return_value = {}
             mock_batch_groups.return_value = {"noname@example.com": []}
 
             result = admin_search_user(event, lambda_context)
 
             assert len(result) == 1
-            # displayName should be None when no name fields exist
             assert result[0]["displayName"] is None
 
     def test_search_user_build_admin_user_get_item_fails(
@@ -6956,7 +6661,6 @@ class TestAdminOperationExceptionHandlers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test admin_search_user handles ClientError from DynamoDB get_item (branch coverage 450-451)."""
 
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
@@ -6986,21 +6690,17 @@ class TestAdminOperationExceptionHandlers:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB scan returns account
             mock_tables.accounts.scan.return_value = {
                 "Items": [{"accountId": "ACCOUNT#getfail-sub", "email": "getfail@example.com"}]
             }
 
-            # Cognito finds user
             mock_client.list_users.return_value = {"Users": [mock_cognito_user]}
 
-            # Batched display-name lookup fails gracefully and returns empty map
             mock_batch_names.return_value = {}
             mock_batch_groups.return_value = {"getfail@example.com": []}
 
             result = admin_search_user(event, lambda_context)
 
-            # Should still return user, but without displayName
             assert len(result) == 1
             assert result[0]["displayName"] is None
             assert result[0]["email"] == "getfail@example.com"
@@ -7011,7 +6711,6 @@ class TestAdminOperationExceptionHandlers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test _search_user_by_sub handles ClientError gracefully."""
         from botocore.exceptions import ClientError
 
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
@@ -7027,18 +6726,15 @@ class TestAdminOperationExceptionHandlers:
                 mock_client = MagicMock()
                 mock_get_client.return_value = mock_client
 
-                # DynamoDB returns account with sub
                 mock_tables.accounts.scan.return_value = {
                     "Items": [{"accountId": "ACCOUNT#test-sub-123", "email": "test@example.com"}]
                 }
 
-                # Cognito sub search fails with ClientError
                 mock_client.list_users.side_effect = ClientError(
                     {"Error": {"Code": "InternalErrorException", "Message": "Service error"}},
                     "ListUsers",
                 )
 
-                # Should return empty list since sub search fails
                 result = admin_search_user(event, lambda_context)
                 assert result == []
 
@@ -7048,7 +6744,6 @@ class TestAdminOperationExceptionHandlers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test _search_users_in_cognito_by_email_prefix handles ClientError gracefully."""
         from botocore.exceptions import ClientError
 
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
@@ -7064,16 +6759,13 @@ class TestAdminOperationExceptionHandlers:
                 mock_client = MagicMock()
                 mock_get_client.return_value = mock_client
 
-                # DynamoDB returns no accounts
                 mock_tables.accounts.scan.return_value = {"Items": []}
 
-                # Cognito email prefix search fails with ClientError
                 mock_client.list_users.side_effect = ClientError(
                     {"Error": {"Code": "InternalErrorException", "Message": "Service error"}},
                     "ListUsers",
                 )
 
-                # Should return empty list since cognito search fails
                 result = admin_search_user(event, lambda_context)
                 assert result == []
 
@@ -7083,7 +6775,6 @@ class TestAdminOperationExceptionHandlers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test DynamoDB scan filters out non-matching items (branch 351->343)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -7101,12 +6792,11 @@ class TestAdminOperationExceptionHandlers:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB returns items where only some match
             mock_tables.accounts.scan.return_value = {
                 "Items": [
-                    {"accountId": "ACCOUNT#no-match-1", "email": "other@example.com"},  # No match
-                    {"accountId": "ACCOUNT#match", "email": "findme@example.com"},  # Match
-                    {"accountId": "ACCOUNT#no-match-2", "email": "different@example.com"},  # No match
+                    {"accountId": "ACCOUNT#no-match-1", "email": "other@example.com"},
+                    {"accountId": "ACCOUNT#match", "email": "findme@example.com"},
+                    {"accountId": "ACCOUNT#no-match-2", "email": "different@example.com"},
                 ]
             }
 
@@ -7121,7 +6811,6 @@ class TestAdminOperationExceptionHandlers:
                 "UserCreateDate": datetime(2024, 1, 1, tzinfo=timezone.utc),
             }
 
-            # Cognito finds only the matching user
             mock_client.list_users.return_value = {"Users": [mock_cognito_user]}
 
             mock_batch_names.return_value = {}
@@ -7129,7 +6818,6 @@ class TestAdminOperationExceptionHandlers:
 
             result = admin_search_user(event, lambda_context)
 
-            # Should only have 1 result (the one that matches)
             assert len(result) == 1
             assert result[0]["email"] == "findme@example.com"
 
@@ -7139,7 +6827,6 @@ class TestAdminOperationExceptionHandlers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test _search_accounts_in_dynamodb handles ClientError gracefully."""
         from botocore.exceptions import ClientError
 
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
@@ -7155,16 +6842,13 @@ class TestAdminOperationExceptionHandlers:
                 mock_client = MagicMock()
                 mock_get_client.return_value = mock_client
 
-                # DynamoDB scan fails with ClientError
                 mock_tables.accounts.scan.side_effect = ClientError(
                     {"Error": {"Code": "InternalErrorException", "Message": "Service error"}},
                     "Scan",
                 )
 
-                # Cognito returns empty
                 mock_client.list_users.return_value = {"Users": []}
 
-                # Should return empty list since DynamoDB search fails but cognito still works
                 result = admin_search_user(event, lambda_context)
                 assert result == []
 
@@ -7174,7 +6858,6 @@ class TestAdminOperationExceptionHandlers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test DynamoDB scan stops at max_scan limit."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -7183,7 +6866,6 @@ class TestAdminOperationExceptionHandlers:
             "arguments": {"query": "test"},
         }
 
-        # Create 1001 items to exceed max_scan of 1000
         large_items_batch = [{"accountId": f"ACCOUNT#sub-{i}", "email": f"test{i}@example.com"} for i in range(1001)]
 
         with (
@@ -7195,13 +6877,11 @@ class TestAdminOperationExceptionHandlers:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB returns all items in one batch (simulating reaching limit)
             mock_tables.accounts.scan.return_value = {
                 "Items": large_items_batch,
-                "LastEvaluatedKey": {"accountId": "ACCOUNT#sub-1000"},  # More pages exist
+                "LastEvaluatedKey": {"accountId": "ACCOUNT#sub-1000"},
             }
 
-            # Return cognito user for each DynamoDB account
             mock_cognito_user = {
                 "Username": "test@example.com",
                 "Attributes": [
@@ -7219,7 +6899,6 @@ class TestAdminOperationExceptionHandlers:
 
             admin_search_user(event, lambda_context)
 
-            # Should stop after first batch since scanned_count (1001) >= max_scan (1000)
             assert mock_tables.accounts.scan.call_count == 1
 
     def test_search_user_max_results_reached_early(
@@ -7228,7 +6907,6 @@ class TestAdminOperationExceptionHandlers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test DynamoDB scan stops when max_results (50) is reached."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -7237,11 +6915,7 @@ class TestAdminOperationExceptionHandlers:
             "arguments": {"query": "match"},
         }
 
-        # Create items that all match the query
-        matching_items = [
-            {"accountId": f"ACCOUNT#sub-{i}", "email": f"match{i}@example.com"}
-            for i in range(60)  # More than max_results of 50
-        ]
+        matching_items = [{"accountId": f"ACCOUNT#sub-{i}", "email": f"match{i}@example.com"} for i in range(60)]
 
         with (
             patch("src.handlers.admin_user_operations.get_cognito_client") as mock_get_client,
@@ -7252,7 +6926,6 @@ class TestAdminOperationExceptionHandlers:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB returns all items
             mock_tables.accounts.scan.return_value = {
                 "Items": matching_items,
                 "LastEvaluatedKey": {"accountId": "ACCOUNT#sub-59"},
@@ -7261,7 +6934,6 @@ class TestAdminOperationExceptionHandlers:
             def mock_list_users(*args: Any, **kwargs: Any) -> Dict[str, Any]:
                 filter_str = kwargs.get("Filter", "")
                 if "sub" in filter_str:
-                    # Extract sub value from filter
                     import re
 
                     match = re.search(r'sub = "([^"]+)"', filter_str)
@@ -7290,7 +6962,6 @@ class TestAdminOperationExceptionHandlers:
 
             result = admin_search_user(event, lambda_context)
 
-            # Should have 50 results (max_results limit)
             assert len(result) == 50
 
     def test_search_user_scan_pages_are_capped_and_resumed(
@@ -7299,7 +6970,6 @@ class TestAdminOperationExceptionHandlers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Every Scan request carries a page cap; the next one resumes on the key (#775)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -7328,7 +6998,6 @@ class TestAdminOperationExceptionHandlers:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # Page one holds no match and hands back a resume key; page two matches.
             mock_tables.accounts.scan.side_effect = [
                 {
                     "Items": [{"accountId": "ACCOUNT#page-one", "email": "one@example.com"}],
@@ -7358,7 +7027,6 @@ class TestAdminOperationExceptionHandlers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A page with no items but a resume key must not spin the scan loop (#775)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -7376,7 +7044,6 @@ class TestAdminOperationExceptionHandlers:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # The item budget never advances, so only a page cap stops the walk.
             mock_tables.accounts.scan.return_value = {
                 "Items": [],
                 "LastEvaluatedKey": {"accountId": "ACCOUNT#empty-page"},
@@ -7396,7 +7063,6 @@ class TestAdminOperationExceptionHandlers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A page that evaluates items but returns none still consumes the budget (#757)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -7414,7 +7080,6 @@ class TestAdminOperationExceptionHandlers:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # DynamoDB evaluated 1000 removed/filtered items but returned none.
             mock_tables.accounts.scan.return_value = {
                 "Items": [],
                 "ScannedCount": 1000,
@@ -7435,7 +7100,6 @@ class TestAdminOperationExceptionHandlers:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A service that keeps handing back one item and a key is still bounded (#775)."""
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
         event = {
@@ -7453,7 +7117,6 @@ class TestAdminOperationExceptionHandlers:
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
 
-            # One item per page: the 1000-item budget would need 1000 requests.
             mock_tables.accounts.scan.return_value = {
                 "Items": [{"accountId": "ACCOUNT#tiny", "email": "tiny@example.com"}],
                 "LastEvaluatedKey": {"accountId": "ACCOUNT#tiny"},
@@ -7469,19 +7132,8 @@ class TestAdminOperationExceptionHandlers:
 
 
 class TestAdminAuditActorLogging:
-    """Admin audit lines must record WHO acted, not only what was targeted (#507).
-
-    AppSync logs at ERROR level only, so these handlers are the sole record
-    that an admin operation happened. Each test drives a real handler and
-    asserts the structured INFO record carries the acting administrator's
-    Cognito ``sub`` as ``actor_sub``, alongside the target the operation
-    names. Every assertion here fails against the pre-fix handlers, which
-    logged the target only.
-    """
-
     @staticmethod
     def _audit_record(caplog: Any, message: str) -> Dict[str, Any]:
-        """Return the single structured log record whose ``message`` matches."""
         records = []
         for record in caplog.records:
             emitted = record.getMessage()
@@ -7503,7 +7155,6 @@ class TestAdminAuditActorLogging:
         sample_account_id: str,
         caplog: Any,
     ) -> None:
-        """Revoking a share names the administrator who revoked it."""
         caplog.set_level(logging.INFO)
         shares_table.put_item(
             Item={
@@ -7534,7 +7185,6 @@ class TestAdminAuditActorLogging:
         sample_account_id: str,
         caplog: Any,
     ) -> None:
-        """A per-entity admin delete is attributable even with nothing to delete."""
         caplog.set_level(logging.INFO)
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
 
@@ -7559,7 +7209,6 @@ class TestAdminAuditActorLogging:
         sample_account_id: str,
         caplog: Any,
     ) -> None:
-        """The purge's account-record and Cognito deletions both name the actor."""
         caplog.set_level(logging.INFO)
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -7597,7 +7246,6 @@ class TestAdminAuditActorLogging:
         sample_account_id: str,
         caplog: Any,
     ) -> None:
-        """A password reset names the administrator who triggered it."""
         caplog.set_level(logging.INFO)
         monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
 
@@ -7624,7 +7272,6 @@ class TestAdminAuditActorLogging:
         sample_account_id: str,
         caplog: Any,
     ) -> None:
-        """Creating an ADMIN_MANAGED catalog names the administrator."""
         caplog.set_level(logging.INFO)
         monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
 
@@ -7652,7 +7299,6 @@ class TestAdminAuditActorLogging:
         profiles_table: Any,
         caplog: Any,
     ) -> None:
-        """Admin read paths are attributed too, so "who looked" is answerable."""
         caplog.set_level(logging.INFO)
 
         shares_table.put_item(
@@ -7684,13 +7330,6 @@ class TestAdminAuditActorLogging:
         shares_table: Any,
         caplog: Any,
     ) -> None:
-        """Auditing never turns an authorized operation into an error (#507).
-
-        ``require_admin_mfa`` reads the admin/MFA claims, not ``sub``, so a
-        caller can carry valid admin claims with no ``sub``. The operation must
-        still succeed and the audit line must still be emitted, with an empty
-        actor rather than a raised error or a missing field.
-        """
         caplog.set_level(logging.INFO)
 
         shares_table.put_item(

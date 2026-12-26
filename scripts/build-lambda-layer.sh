@@ -1,11 +1,4 @@
 #!/bin/bash
-# Build the dependencies Lambda layer shared by all deploy paths.
-#
-# Usage:
-#   scripts/build-lambda-layer.sh [layer_dir]
-#
-# LAYER_DIR may also be overridden via KERNELWORX_TEST_LAYER_DIR so unit tests
-# can redirect the build output without polluting the worktree.
 
 set -euo pipefail
 

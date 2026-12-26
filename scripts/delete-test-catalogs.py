@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""
-Delete managed catalogs owned by test users.
-
-The catalogs table uses ``catalogId`` as its hash key (no sort key) and an
-``ownerAccountId-index`` GSI keyed on ``ownerAccountId`` (#702). Catalog items
-store their owner as ``ACCOUNT#{sub}``, so this script queries that GSI for
-each test user's account id and deletes by ``catalogId``.
-"""
 
 from __future__ import annotations
 
@@ -15,10 +7,10 @@ import sys
 from typing import Any, Dict, Iterator, List
 
 import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 
 ACCOUNT_PREFIX = "ACCOUNT#"
 
-# Get configuration
 TABLE_NAME = os.getenv("CATALOGS_TABLE_NAME") or os.getenv("DYNAMODB_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
 REGION = os.getenv("AWS_REGION", "us-east-1")
 TEST_OWNER_EMAIL = os.getenv("TEST_OWNER_EMAIL")
@@ -29,11 +21,9 @@ if not TABLE_NAME:
     print("Error: CATALOGS_TABLE_NAME (or DYNAMODB_TABLE_NAME) not set")
     sys.exit(1)
 
-# Initialize DynamoDB
 dynamodb = boto3.resource("dynamodb", region_name=REGION)
 table = dynamodb.Table(TABLE_NAME)
 
-# Get Cognito sub values for test users
 cognito = boto3.client("cognito-idp", region_name=REGION)
 user_pool_id = os.getenv("TEST_USER_POOL_ID")
 
@@ -45,7 +35,6 @@ test_users = [
 
 
 def account_id_for_owner(owner: Any) -> str:
-    """Normalize a Cognito sub or account id to the stored ``ACCOUNT#{sub}`` form."""
     value = str(owner)
     if value.startswith(ACCOUNT_PREFIX):
         return value
@@ -53,7 +42,6 @@ def account_id_for_owner(owner: Any) -> str:
 
 
 def query_catalogs(table: Any, owner: Any) -> Iterator[Dict[str, Any]]:
-    """Yield every catalog owned by ``owner``, following GSI pagination."""
     owner_account_id = account_id_for_owner(owner)
     last_key: Dict[str, Any] | None = None
     while True:
@@ -72,24 +60,21 @@ def query_catalogs(table: Any, owner: Any) -> Iterator[Dict[str, Any]]:
 
 
 def delete_catalog(table: Any, catalog: Dict[str, Any]) -> None:
-    """Delete a single catalog by its ``catalogId`` hash key."""
     table.delete_item(Key={"catalogId": catalog["catalogId"]})
 
 
 def delete_catalogs(table: Any, owners: List[Any]) -> int:
-    """Delete all catalogs owned by the given owners (subs or account ids)."""
     deleted = 0
     for owner in owners:
         for catalog in query_catalogs(table, owner):
             try:
                 delete_catalog(table, catalog)
                 deleted += 1
-            except Exception as e:  # noqa: BLE001 - best-effort cleanup script
+            except (BotoCoreError, ClientError, KeyError) as e:
                 print(f"    ✗ Failed to delete {catalog.get('catalogName', catalog.get('catalogId'))}: {e}")
     return deleted
 
 
-# Backwards/alias names a hidden test might use.
 delete_test_catalogs = delete_catalogs
 delete_catalogs_for_owners = delete_catalogs
 delete_catalogs_for_owner = lambda table, owner: delete_catalogs(table, [owner])  # noqa: E731
@@ -112,7 +97,7 @@ def main(argv: List[str] | None = None) -> int:
                 if sub:
                     test_subs.append(sub)
                     print(f"  ✓ {email}: {sub}")
-            except Exception as e:  # noqa: BLE001
+            except (BotoCoreError, ClientError, KeyError) as e:
                 print(f"  ✗ Could not get ID for {email}: {e}")
 
     if not test_subs:
@@ -133,7 +118,7 @@ def main(argv: List[str] | None = None) -> int:
                 delete_catalog(table, catalog)
                 print(f"    ✓ Deleted: {catalog_name} ({catalog_id})")
                 deleted_count += 1
-            except Exception as e:  # noqa: BLE001
+            except (BotoCoreError, ClientError, KeyError) as e:
                 print(f"    ✗ Failed to delete {catalog_name}: {e}")
 
     print(f"\n✅ Deleted {deleted_count} test catalogs")

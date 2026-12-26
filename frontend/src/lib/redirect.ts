@@ -1,11 +1,3 @@
-/**
- * Redirect validation utilities
- */
-
-/**
- * Validates that a redirect target is a same-origin relative path.
- * Only accepts strings that start with a single '/' and do not include a host.
- */
 export function isSafeRedirect(path: string): boolean {
   if (typeof path !== 'string') return false;
   if (!path.startsWith('/')) return false;
@@ -14,9 +6,6 @@ export function isSafeRedirect(path: string): boolean {
   return true;
 }
 
-/**
- * Returns a safe redirect path, or the fallback if the input is not valid.
- */
 export function getSafeRedirect(path: string | null | undefined, fallback: string): string {
   if (path && isSafeRedirect(path)) {
     return path;
@@ -37,13 +26,9 @@ function resolvePathFromObject(fromValue: unknown): string | undefined {
   return `${pathname}${formatQuery(search)}`;
 }
 
-/**
- * Resolves a redirect path from router location state, preserving query parameters.
- */
 export function resolveRedirectFromState(state: unknown): string | undefined {
   if (!state || typeof state !== 'object') return undefined;
   const fromValue = (state as { from?: unknown }).from;
   if (typeof fromValue === 'string') return fromValue;
   return resolvePathFromObject(fromValue);
 }
-

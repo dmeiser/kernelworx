@@ -1,8 +1,34 @@
-import { util } from '@aws-appsync/utils';
-import { validatePhone, validateAddress } from './lib/validation.js';
+import { util, runtime } from '@aws-appsync/utils';
+import { validatePhone, validateAddress, validateOrderDate } from './lib/validation.js';
 import { normalizeId } from './lib/ids.js';
-import { enrichLineItems } from './lib/line_items.js';
+import { enrichLineItems, checkLineItemCount } from './lib/line_items.js';
 import { buildOrderKey } from './lib/order_keys.js';
+import { buildOrderSortKey } from './lib/order_sort_key.js';
+import { orderOrigin, membershipGuardCurrencyCheck, cancelledTransactIndexes, isRetryableTransactError } from './lib/order_origin.js';
+import {
+    MODE_CONSUME_SCOUT_CUSTODY,
+    MAX_SALE_TRANSACT_ACTIONS,
+    MARKER_TTL_SECONDS,
+    parseFulfillmentMode,
+    idempotencyKeyFor,
+    markerKeysFor,
+    requestFingerprint,
+    authorizeCustodySale,
+    denyCustodySaleOr,
+    replayDecision,
+    canonicalMoment,
+    planLineConsumption,
+    custodyDecrementAction,
+    saleFulfillmentAction,
+    saleMovementAction,
+    saleMarkerAction
+} from './lib/custody_sale.js';
+
+const ordersTableName = '${orders_table_name}';
+const campaignsTableName = '${campaigns_table_name}';
+const unitCampaignsTableName = '${unit_campaigns_table_name}';
+const inventoryTableName = '${inventory_table_name}';
+const orderFulfillmentsTableName = '${order_fulfillments_table_name}';
 
 function validateCustomer(input) {
     if (!input.customerName || (typeof input.customerName === 'string' && !input.customerName.trim())) {
@@ -10,7 +36,8 @@ function validateCustomer(input) {
         return {};
     }
 
-    const phoneValue = input.customerPhone != null ? `${input.customerPhone}`.trim() : '';
+    // `+ ''` instead of String(): APPSYNC_JS rejects String() (ADR-0007).
+    const phoneValue = input.customerPhone != null ? (input.customerPhone + '').trim() : '';
     const hasAddress = input.customerAddress != null;
     let customerPhone = undefined;
 
@@ -34,17 +61,115 @@ function validateCustomer(input) {
     return { customerPhone };
 }
 
-function validateOrderDate(orderDate) {
-    if (!orderDate || typeof orderDate !== 'string' || !orderDate.trim()) {
-        util.error('Order date is required', 'INVALID_INPUT');
-        return;
+function callerAccount(ctx) {
+    const claims = ctx && ctx.identity ? ctx.identity.claims : null;
+    return claims && typeof claims.sub === 'string' && claims.sub !== '' ? claims.sub : null;
+}
+
+function replayAnswer(ctx, fingerprint) {
+    const decision = replayDecision(ctx.stash.idempotencyMarker || null, fingerprint);
+    if (decision.kind === 'ABSENT') {
+        return null;
     }
+    if (decision.kind === 'REPLAY') {
+        return JSON.parse(decision.marker.resultPayload);
+    }
+    if (decision.kind === 'IN_FLIGHT') {
+        util.error('This sale is still being processed for that request key', 'RESOURCE_BUSY');
+        return null;
+    }
+    if (decision.kind === 'FINGERPRINT') {
+        util.error('That request key was already used for a different order', 'INVALID_INPUT');
+        return null;
+    }
+    util.error('The recorded result of this sale could not be read back', 'INTERNAL_ERROR');
+    return null;
+}
+
+function saleCustodyScope(ctx, unitCampaignId) {
+    const read = ctx.stash.custodySaleRead || null;
+    if (unitCampaignId === null) {
+        util.error('Active Unit Campaign membership required', 'CONFLICT');
+        return null;
+    }
+    if (read === null || read.unitCampaignId !== unitCampaignId) {
+        util.error('The campaign changed scope while this order was being placed; try again', 'CONFLICT');
+        return null;
+    }
+    return read;
+}
+
+function campaignTotalsAction(profileId, campaignId, revenue) {
+    return {
+        operation: 'UpdateItem',
+        table: campaignsTableName,
+        key: util.dynamodb.toMapValues({ profileId: profileId, campaignId: campaignId }),
+        update: {
+            expression: 'ADD #totalOrders :count, #totalRevenue :revenue',
+            expressionNames: { '#totalOrders': 'totalOrders', '#totalRevenue': 'totalRevenue' },
+            expressionValues: util.dynamodb.toMapValues({ ':count': 1, ':revenue': revenue })
+        },
+        condition: {
+            expression: 'attribute_exists(campaignId) AND attribute_not_exists(#deletionPending)',
+            expressionNames: { '#deletionPending': 'deletionPending' }
+        }
+    };
+}
+
+function custodySaleActions(scope, opts) {
+    const plan = planLineConsumption(opts.enrichedLineItems, opts.custodyRows);
+    if (plan.consumed.length === 0) {
+        return null;
+    }
+
+    const actions = [];
+    const custodyOffsets = [];
+    for (const entry of plan.custody) {
+        custodyOffsets.push(actions.length);
+        actions.push(custodyDecrementAction(inventoryTableName, opts.unitCampaignId, entry.productId, scope.profileId, entry, opts.occurredAt));
+    }
+    for (const line of plan.consumed) {
+        const movementId = util.autoId();
+        const fulfillmentId = util.autoId();
+        const fulfilled = {
+            orderId: opts.orderId,
+            fulfillmentId: fulfillmentId,
+            movementId: movementId,
+            campaignId: opts.campaignId,
+            profileId: opts.profileId,
+            unitId: opts.unitId,
+            unitCampaignId: opts.unitCampaignId,
+            lineItemId: line.lineItemId,
+            productId: line.productId,
+            quantity: line.quantity,
+            actorAccountId: opts.actorAccountId,
+            occurredAt: opts.occurredAt
+        };
+        actions.push(saleFulfillmentAction(orderFulfillmentsTableName, fulfilled));
+        actions.push(
+            saleMovementAction(inventoryTableName, {
+                unitCampaignId: opts.unitCampaignId,
+                productId: line.productId,
+                movementId: movementId,
+                occurredAt: opts.occurredAt,
+                actorAccountId: opts.actorAccountId,
+                idempotencyKey: opts.idempotencyKey,
+                quantity: line.quantity,
+                profileId: opts.profileId,
+                orderId: opts.orderId,
+                fulfillmentId: fulfillmentId
+            })
+        );
+    }
+    return { actions: actions, custodyOffsets: custodyOffsets, lineItems: plan.lineItems };
 }
 
 export function request(ctx) {
     const input = ctx.args.input;
     const campaign = ctx.stash.campaign;
     const catalog = ctx.stash.catalog;
+
+    const mode = parseFulfillmentMode(input);
 
     const { customerPhone } = validateCustomer(input);
     validateOrderDate(input.orderDate);
@@ -61,16 +186,44 @@ export function request(ctx) {
         util.error('Invalid campaignId', 'INVALID_INPUT');
     }
 
-    if (!campaign || !campaign.profileId) {
-        util.error('Campaign profile association missing', 'INVALID_INPUT');
-    }
-    const normalizedCampaignProfileId = normalizeId(campaign.profileId, 'PROFILE#');
-    if (normalizedCampaignProfileId !== profileId) {
-        util.error('Campaign does not belong to the specified profile', 'UNAUTHORIZED');
+    const idemKey = idempotencyKeyFor(mode, input);
+    const actorId = callerAccount(ctx);
+    if (idemKey !== null && actorId === null) {
+        util.error('A signed-in account is required to place a custody sale', 'UNAUTHORIZED');
     }
 
-    if (!input.lineItems || input.lineItems.length === 0) {
-        util.error('Order must have at least one line item', 'INVALID_INPUT');
+    if (!campaign || !campaign.profileId) {
+        denyCustodySaleOr(ctx.stash, 'Campaign profile association missing', 'INVALID_INPUT');
+    }
+    if (normalizeId(campaign.profileId, 'PROFILE#') !== profileId) {
+        denyCustodySaleOr(ctx.stash, 'Campaign does not belong to the specified profile', 'FORBIDDEN');
+    }
+
+    checkLineItemCount(input.lineItems);
+
+    const origin = orderOrigin(ctx.stash.membershipGuard);
+    if (mode === MODE_CONSUME_SCOUT_CUSTODY) {
+        authorizeCustodySale(ctx.stash, origin, actorId);
+    }
+
+    const fingerprint = requestFingerprint({
+        mode: mode,
+        profileId: profileId,
+        campaignId: campaignId,
+        customerName: input.customerName,
+        customerPhone: customerPhone,
+        customerAddress: input.customerAddress,
+        orderDate: input.orderDate,
+        paymentMethod: input.paymentMethod,
+        notes: input.notes,
+        lineItems: input.lineItems
+    });
+
+    if (idemKey !== null) {
+        const replayed = replayAnswer(ctx, fingerprint);
+        if (replayed !== null) {
+            return runtime.earlyReturn(replayed);
+        }
     }
 
     if (!catalog) {
@@ -81,9 +234,6 @@ export function request(ctx) {
 
     const totalAmount = totalAmountCents / 100;
 
-    // The ORDER#<campaign without prefix>#<suffix> grammar has one owner
-    // (#534): lib/order_keys.js buildOrderKey, the exact shape parseOrderKey
-    // and parseEmbeddedCampaignId read back.
     const orderId = buildOrderKey(campaignId, util.autoId());
     const now = util.time.nowISO8601();
 
@@ -97,8 +247,15 @@ export function request(ctx) {
         lineItems: enrichedLineItems,
         totalAmount: totalAmount,
         createdAt: now,
-        updatedAt: now
+        updatedAt: now,
+        fulfillmentVersion: 0
     };
+
+    if (origin.unitCampaignId !== null && origin.unitCampaignId !== '') {
+        orderItem.unitId = origin.unitId;
+        orderItem.unitCampaignId = origin.unitCampaignId;
+        orderItem.orderSortKey = buildOrderSortKey(orderItem.orderDate, now, orderId);
+    }
 
     if (customerPhone) {
         orderItem.customerPhone = customerPhone;
@@ -108,6 +265,9 @@ export function request(ctx) {
     }
     if (input.notes) {
         orderItem.notes = input.notes;
+    }
+    if (actorId !== null) {
+        orderItem.createdByAccountId = actorId;
     }
 
     if (!campaignId || typeof campaignId !== 'string') {
@@ -123,21 +283,111 @@ export function request(ctx) {
         }
     }
 
-    // #746: stash the denormalized-totals delta for sync_campaign_totals_fn
-    // (the step after this one). The order row's profileId/campaignId are the
-    // campaigns-table key, so no lookup is needed to address the counter.
-    ctx.stash.totalsDelta = { profileId: profileId, campaignId: campaignId, count: 1, revenue: totalAmount };
+    let sale = null;
+    if (mode === MODE_CONSUME_SCOUT_CUSTODY) {
+        const scope = saleCustodyScope(ctx, origin.unitCampaignId);
+        if (scope !== null) {
+            sale = custodySaleActions(scope, {
+                enrichedLineItems: enrichedLineItems,
+                custodyRows: ctx.stash.custodyRows || [],
+                orderId: orderId,
+                campaignId: campaignId,
+                profileId: profileId,
+                unitId: origin.unitId,
+                unitCampaignId: origin.unitCampaignId,
+                actorAccountId: actorId,
+                idempotencyKey: idemKey,
+                occurredAt: canonicalMoment(now)
+            });
+            if (sale !== null) {
+                orderItem.lineItems = sale.lineItems;
+            }
+        }
+    }
 
-    return {
+    let markerAction = null;
+    if (idemKey !== null) {
+        markerAction = saleMarkerAction(orderFulfillmentsTableName, markerKeysFor(actorId, campaignId, idemKey), {
+            fingerprint: fingerprint,
+            expiresAtEpoch: util.time.nowEpochSeconds() + MARKER_TTL_SECONDS,
+            orderId: orderId,
+            orderItem: orderItem
+        });
+    }
+
+    const campaignAction = campaignTotalsAction(profileId, campaignId, totalAmount);
+
+    const guardPin = membershipGuardCurrencyCheck(unitCampaignsTableName, campaignId, ctx.stash.membershipGuard);
+
+    const transactItems = [];
+    const markerIndex = markerAction === null ? -1 : transactItems.length;
+    if (markerAction !== null) {
+        transactItems.push(markerAction);
+    }
+    transactItems.push({
         operation: 'PutItem',
+        table: ordersTableName,
         key: util.dynamodb.toMapValues({ campaignId: campaignId, orderId: orderId }),
         attributeValues: util.dynamodb.toMapValues(orderItem)
+    });
+    if (guardPin !== null) {
+        transactItems.push(guardPin);
+    }
+    const totalsIndex = transactItems.length;
+    transactItems.push(campaignAction);
+    const custodyOffset = transactItems.length;
+    if (sale !== null) {
+        for (const action of sale.actions) {
+            transactItems.push(action);
+        }
+    }
+    if (transactItems.length > MAX_SALE_TRANSACT_ACTIONS) {
+        util.error(
+            'This order needs ' + transactItems.length + ' conditional writes; the limit is ' + MAX_SALE_TRANSACT_ACTIONS,
+            'CONFLICT'
+        );
+    }
+    const custodyIndexes = sale === null ? [] : sale.custodyOffsets.map(function (offset) { return custodyOffset + offset; });
+    ctx.stash.orderWriteIndexes = { marker: markerIndex, custody: custodyIndexes, totals: totalsIndex };
+
+    ctx.stash.orderItem = orderItem;
+    return {
+        operation: 'TransactWriteItems',
+        transactItems: transactItems
     };
 }
 
 export function response(ctx) {
     if (ctx.error) {
+        if (isRetryableTransactError(ctx.error)) {
+            util.error('Order temporarily unavailable; please retry', 'RESOURCE_BUSY');
+            return null;
+        }
+        if (ctx.error.type === 'DynamoDB:TransactionCanceledException') {
+            const indexes = cancelledTransactIndexes(ctx.error);
+            const written = (ctx.stash && ctx.stash.orderWriteIndexes) || { marker: -1, custody: [], totals: -1 };
+            if (written.marker >= 0 && indexes.indexOf(written.marker) !== -1) {
+                util.error('This sale is already being processed for that request key', 'RESOURCE_BUSY');
+                return null;
+            }
+            if (written.totals >= 0 && indexes.indexOf(written.totals) !== -1) {
+                util.error('The campaign was removed while this order was being placed; try again', 'CONFLICT');
+                return null;
+            }
+            for (const index of indexes) {
+                if (written.custody.indexOf(index) !== -1) {
+                    util.error('Scout custody changed while this order was being placed; try again', 'CONFLICT');
+                    return null;
+                }
+            }
+            util.error('The campaign changed while this order was being placed; try again', 'CONFLICT');
+            return null;
+        }
         util.error(ctx.error.message, ctx.error.type);
+        return null;
+    }
+    if (ctx.stash && ctx.stash.orderItem) {
+        return ctx.stash.orderItem;
     }
     const order = ctx.result;
     return order;

@@ -1,30 +1,3 @@
-"""Static contract for the public-orders operational alarms (spec §9, slice 10).
-
-The app tofu had zero ``aws_cloudwatch_metric_alarm`` resources before this
-slice, so every claim below is pinned against the metric names and dimensions
-that were verified against the live account's CloudWatch metric list
-(``aws cloudwatch list-metrics``), not against recollection:
-
-- ``AWS/AppSync`` ``4XXError`` is emitted with the ``GraphQLAPIId`` dimension
-  only — there is no auth-mode dimension, so the public-surface 4xx/throttle
-  alarm is API-wide by construction and the test pins that shape rather than
-  pretending it is key-scoped;
-- ``AWS/SES`` ``Reputation.BounceRate`` / ``Reputation.ComplaintRate`` are
-  published with **no** dimensions, so those alarms must carry no ``dimensions``
-  block at all (a bogus dimension would create an alarm that never sees data);
-- AWS publishes **no** ``ExpiredAPIKeys`` metric, so the spec's named
-  ExpiredAPIKeys alarm ships as a scheduled EventBridge reminder derived from
-  the key's own ``expires`` value — the test pins the derivation (no hardcoded
-  cron date anywhere) and the loud precondition that refuses a reminder with no
-  date.
-
-Also pinned: the SES reputation alarms and the expiry reminder are prod-only,
-dev still runs the 4xx alarm (the feature's dev-first posture), ephemeral
-instantiates the module not at all, every alarm notifies the module's own ops
-SNS topic, and the renewal runbook names the SES production-access request for
-``kernelworx.app`` as the pre-launch gate. CloudTrail and X-Ray stay absent.
-"""
-
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -73,21 +46,13 @@ def _flag(value: Any) -> bool:
     return str(value).strip().lower() == "true"
 
 
-# ---------------------------------------------------------------------------
-# The module is the single owning stack, and it is the repo's alarm precedent
-# ---------------------------------------------------------------------------
-
-
 def test_alarms_module_exists_and_owns_every_alarm() -> None:
     for filename in ("main.tf", "variables.tf", "outputs.tf", "terraform.tf"):
         assert (ALARMS_DIR / filename).is_file(), f"the alarms module is missing {filename}"
 
     alarms = _alarms_of_type("aws_cloudwatch_metric_alarm")
-    assert len(alarms) == 5, f"expected exactly five alarms, found {[a for a, _ in alarms]}"
+    assert len(alarms) == 6, f"expected exactly six alarms, found {[a for a, _ in alarms]}"
 
-    # No alarm defined anywhere else in the application stack: one owning stack
-    # is what the spec's "every alarm below is new precedent with an owning
-    # stack named" asks for.
     for tf in TOFU_ROOT.rglob("*.tf"):
         if ALARMS_DIR in tf.parents:
             continue
@@ -99,11 +64,6 @@ def test_no_cloudtrail_and_no_xray_anywhere_in_the_module() -> None:
         text = tf.read_text()
         assert 'resource "aws_cloudtrail' not in text, f"{tf} introduces CloudTrail, which is forbidden"
         assert "xray_enabled = true" not in text, f"{tf} enables X-Ray, which is forbidden"
-
-
-# ---------------------------------------------------------------------------
-# Metric shapes verified against the live account
-# ---------------------------------------------------------------------------
 
 
 def test_appsync_4xx_alarm_uses_the_only_real_dimension_set() -> None:
@@ -119,8 +79,6 @@ def test_appsync_4xx_alarm_uses_the_only_real_dimension_set() -> None:
     )
     assert "appsync_api_id" in str(dimensions["GraphQLAPIId"])
 
-    # A throttle flood and an expired key both show up as 4xx; missing data must
-    # not alarm (an idle environment is not an incident).
     assert body["treat_missing_data"] == "notBreaching"
     assert body["statistic"] == "Sum"
     assert body["comparison_operator"] == "GreaterThanOrEqualToThreshold"
@@ -135,26 +93,16 @@ def test_ses_reputation_alarms_carry_no_dimensions() -> None:
     assert bounce["metric_name"] == "Reputation.BounceRate"
     assert complaint["metric_name"] == "Reputation.ComplaintRate"
 
-    # Verified against the live metric list: both metrics are published with an
-    # empty dimension set. An alarm that names a dimension would watch a series
-    # that never exists and sit silently green.
     for label, body in (("ses_bounce_rate", bounce), ("ses_complaint_rate", complaint)):
         assert "dimensions" not in body, f"{label} must not name any dimension"
         assert body["treat_missing_data"] == "notBreaching", (
             "an account that has sent nothing publishes nothing; missing data must not alarm"
         )
 
-    # SES restricts sending above these account-level bands; the thresholds are
-    # variables so the alarms can be tuned without touching the resource block.
     defaults = _variable_defaults()
     assert float(defaults["ses_bounce_rate_threshold"]) <= 5.0
     assert float(defaults["ses_complaint_rate_threshold"]) <= 0.1
     assert float(defaults["appsync_4xx_threshold"]) <= 100
-
-
-# ---------------------------------------------------------------------------
-# Scope: which environment gets which alarm
-# ---------------------------------------------------------------------------
 
 
 def test_ephemeral_does_not_instantiate_the_alarms_module() -> None:
@@ -185,8 +133,6 @@ def test_both_environments_wire_the_api_id_and_the_key_expiry() -> None:
     for env_main in (DEV_MAIN, PROD_MAIN):
         alarms = _module_blocks(env_main)["alarms"]
         assert "module.appsync.api_id" in str(alarms["appsync_api_id"])
-        # Single source of truth: the reminder date is the key's own expiry, so
-        # renewing api.tf moves the reminder automatically.
         assert "module.appsync.api_key_expires" in str(alarms["api_key_expiry"]), (
             "the reminder must read the key's own expires value, never restate a date"
         )
@@ -198,8 +144,6 @@ def test_appsync_module_exports_the_key_expiry() -> None:
     names = {name for entry in outputs for name in entry}
     assert "api_key_expires" in names, "the appsync module must export the key expiry for the reminder"
 
-    # The expiry stays a literal in api.tf: a computed value would rotate the
-    # key (and break every open tab) on every plan.
     key_blocks = {label: body for label, body in resources(load_hcl(APP_SYNC_API), "aws_appsync_api_key")}
     expires = str(key_blocks["public_orders"]["expires"])
     assert "${" not in expires and "timestamp(" not in expires
@@ -222,11 +166,6 @@ def test_reminder_schedule_is_derived_from_the_key_expiry() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# Notification path
-# ---------------------------------------------------------------------------
-
-
 def test_every_alarm_notifies_the_modules_own_ops_topic() -> None:
     for label, body in _alarms_of_type("aws_cloudwatch_metric_alarm"):
         actions = body.get("alarm_actions")
@@ -235,13 +174,8 @@ def test_every_alarm_notifies_the_modules_own_ops_topic() -> None:
 
 
 def test_public_abuse_metric_filters_watch_the_exact_resolver_markers() -> None:
-    """SEC-8: token mismatches and cap/throttle rejections answer HTTP 200, so
-    they never touch 4XXError. The filters below count the exact console.error
-    marker strings the APPSYNC_JS resolvers emit
-    (validate_public_token_step2_fn.js / increment_public_order_count_fn.js /
-    throttle_public_order_create_fn.js) in the AppSync resolver log group."""
     filters = {label: body for label, body in _alarms_of_type("aws_cloudwatch_log_metric_filter")}
-    assert set(filters) == {"public_token_mismatch", "public_cap_rejected"}
+    assert set(filters) == {"public_token_mismatch", "public_cap_rejected", "invite_redemption_throttle"}
 
     token_filter = filters["public_token_mismatch"]
     assert "PUBLIC_ORDER_TOKEN_MISMATCH" in str(token_filter["pattern"])
@@ -251,10 +185,45 @@ def test_public_abuse_metric_filters_watch_the_exact_resolver_markers() -> None:
     cap_filter = filters["public_cap_rejected"]
     assert "PUBLIC_ORDER_CAP_REJECTED" in str(cap_filter["pattern"])
 
-    for label, body in filters.items():
-        transform = body["metric_transformation"][0]
+    for label in ("public_token_mismatch", "public_cap_rejected"):
+        transform = filters[label]["metric_transformation"][0]
         assert transform["namespace"] == "KernelWorx/PublicOrders"
         assert transform["value"] == "1"
+
+
+def test_invite_redemption_throttle_filter_and_alarm_watch_unit_operations_logs() -> None:
+    filters = {label: body for label, body in _alarms_of_type("aws_cloudwatch_log_metric_filter")}
+    throttle_filter = filters["invite_redemption_throttle"]
+    assert "INVITE_REDEMPTION_THROTTLE" in str(throttle_filter["pattern"])
+    assert "unit_operations_log_group_name" in str(throttle_filter["log_group_name"])
+    transform = throttle_filter["metric_transformation"][0]
+    assert transform["name"] == "InviteRedemptionThrottle"
+    assert transform["namespace"] == "KernelWorx/UnitInvites"
+    assert transform["value"] == "1"
+
+    alarms = {label: body for label, body in _alarms_of_type("aws_cloudwatch_metric_alarm")}
+    alarm = alarms["invite_redemption_throttle"]
+    assert alarm["namespace"] == "KernelWorx/UnitInvites"
+    assert alarm["metric_name"] == "InviteRedemptionThrottle"
+    assert alarm["statistic"] == "Sum"
+    assert alarm["treat_missing_data"] == "notBreaching"
+    assert alarm["comparison_operator"] == "GreaterThanOrEqualToThreshold"
+    assert "invite_redemption_throttle_period_seconds" in str(alarm["period"])
+    assert "aws_sns_topic.ops_alerts" in str(alarm["alarm_actions"])
+
+    defaults = _variable_defaults()
+    assert float(defaults["invite_redemption_throttle_threshold"]) <= 10
+
+    lambda_main = TF_APP / "modules" / "lambda" / "main.tf"
+    lambda_outputs = load_hcl(lambda_main).get("output", [])
+    output_names = {name for entry in lambda_outputs for name in entry}
+    assert "function_log_group_names" in output_names
+
+    for env_main in (DEV_MAIN, PROD_MAIN):
+        module_args = _module_blocks(env_main)["alarms"]
+        assert 'module.lambda.function_log_group_names["unit-operations"]' in str(
+            module_args["unit_operations_log_group_name"]
+        )
 
 
 def test_public_abuse_alarms_use_the_filter_metrics() -> None:
@@ -293,10 +262,6 @@ def test_ops_topic_notifies_the_environment_alert_email() -> None:
 
 
 def test_ops_topic_allows_cloudwatch_alarms_to_publish() -> None:
-    """SEC-2: the topic was inert - the policy granted SNS:Publish only to
-    events.amazonaws.com, and the AWS-managed KMS key (alias/aws/sns) cannot be
-    published to by CloudWatch alarms at all. Without this statement every
-    alarm delivery fails silently with AccessDenied."""
     doc = _alarms_doc()
     data_sources: Dict[str, Any] = {}
     for entry in doc.get("data", []):
@@ -323,10 +288,7 @@ def test_ops_topic_allows_cloudwatch_alarms_to_publish() -> None:
         actions = statement.get("actions") or []
         if isinstance(actions, str):
             actions = [actions]
-        # Exact element equality, never substring containment: an IAM service
-        # principal is a whole identifier, so a containment test is both the
-        # wrong predicate and indistinguishable from a URL check to CodeQL's
-        # py/incomplete-url-substring-sanitization query.
+        # Exact equality avoids CodeQL py/incomplete-url-substring-sanitization.
         return any(identifier == "cloudwatch.amazonaws.com" for identifier in identifiers) and any(
             action == "SNS:Publish" for action in actions
         )
@@ -348,10 +310,6 @@ def test_ops_topic_allows_cloudwatch_alarms_to_publish() -> None:
 
 
 def test_ops_topic_is_unencrypted_by_design() -> None:
-    """SEC-2: CloudWatch alarms cannot publish to SNS topics encrypted with the
-    AWS-managed SNS key (alias/aws/sns), so the old setting made every alarm
-    fail silently regardless of policy. Unencrypted mirrors the house
-    KMS-avoidance posture (DynamoDB AWS-owned key, CloudWatch log groups)."""
     topics = _alarms_of_type("aws_sns_topic")
     assert len(topics) == 1
     assert "kms_master_key_id" not in topics[0][1], (
@@ -369,11 +327,6 @@ def test_expiry_reminder_publishes_to_the_same_ops_topic() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# The runbook half of the slice
-# ---------------------------------------------------------------------------
-
-
 def test_runbook_exists_and_names_the_pre_launch_gate() -> None:
     assert RUNBOOK.is_file(), "docs/PUBLIC_API_KEY_RUNBOOK.md is the runbook the spec names"
     text = RUNBOOK.read_text()
@@ -382,15 +335,12 @@ def test_runbook_exists_and_names_the_pre_launch_gate() -> None:
     assert "kernelworx.app" in text
     assert "sandbox" in text
     assert "cutover" in text, "the renewal runbook must state the hard-cutover gap"
-    # SEC-3: the rotation sequence must be the add-new/deploy/remove-old
-    # procedure, not the old (broken) expires-edit premise.
     assert "add-new" in text and "remove-old" in text, (
         "the runbook must document the two-phase rotation (add-new -> deploy -> remove-old)"
     )
     assert "UNAUTHENTICATED" in text, (
         "the runbook's verification steps must assert the old key answers UNAUTHENTICATED after removal"
     )
-    # SEC-8: the abuse alarms the metric filters feed must be documented.
     assert "public-token-mismatch" in text and "public-cap-rejected" in text
     assert "PUBLIC_ORDER_TOKEN_MISMATCH" in text and "PUBLIC_ORDER_CAP_REJECTED" in text
     assert "expires" in text

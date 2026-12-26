@@ -1,8 +1,3 @@
-/**
- * Fetch payment methods for the profile owner.
- * 
- * Gets custom payment methods from the owner's account preferences.
- */
 import { util } from '@aws-appsync/utils';
 
 export function request(ctx) {
@@ -12,7 +7,6 @@ export function request(ctx) {
         util.error('Owner account ID not found', 'INTERNAL_ERROR');
     }
     
-    // ownerAccountId already has 'ACCOUNT#' prefix from the profile
     const key = { accountId: ownerAccountId };
     
     return {
@@ -27,7 +21,6 @@ export function response(ctx) {
         util.error(ctx.error.message, ctx.error.type);
     }
     
-    // Store custom methods in stash for Lambda URL generation
     const account = ctx.result || {};
     ctx.stash.customPaymentMethods = (account.preferences && account.preferences.paymentMethods) || [];
     

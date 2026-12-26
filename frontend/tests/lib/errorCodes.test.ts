@@ -15,6 +15,11 @@ describe('lib/errorCodes', () => {
       expect(extractErrorCode({ errorType: 'FORBIDDEN' })).toBe('FORBIDDEN');
     });
 
+    it('skips empty strings so a later valid key still wins', () => {
+      expect(extractErrorCode({ errorCode: '', code: 'CONFLICT' })).toBe('CONFLICT');
+      expect(extractErrorCode({ errorCode: '', code: '', errorType: 'FORBIDDEN' })).toBe('FORBIDDEN');
+    });
+
     it('returns undefined when no code field is set', () => {
       expect(extractErrorCode({})).toBeUndefined();
     });
@@ -30,6 +35,9 @@ describe('lib/errorCodes', () => {
       );
       expect(mapErrorCodeToMessage('RESOURCE_BUSY', 'default')).toBe(
         'This operation could not be completed right now. Please try again.',
+      );
+      expect(mapErrorCodeToMessage('RATE_LIMIT_EXCEEDED', 'default')).toBe(
+        'Too many attempts. Please try again later.',
       );
     });
 

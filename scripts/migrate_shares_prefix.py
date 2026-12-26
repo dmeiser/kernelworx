@@ -1,16 +1,3 @@
-"""One-off migration: add ACCOUNT# prefix to createdByAccountId in shares table.
-
-Usage (dev only):
-    uv run python scripts/migrate_shares_prefix.py
-
-Prereqs:
-- AWS credentials for the dev account
-- Environment variable SHARES_TABLE_NAME set (or provided via .env already used by Lambdas)
-
-This script scans the shares table and updates any item whose createdByAccountId
-is missing the ACCOUNT# prefix. Updates are conditional to avoid double-prefixing.
-"""
-
 from __future__ import annotations
 
 import os

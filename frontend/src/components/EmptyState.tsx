@@ -1,9 +1,3 @@
-/**
- * EmptyState - Consistent empty-state card for lists and sections
- *
- * Provides a centered message with optional title, description, and action button.
- */
-
 import React from 'react';
 import { Card, CardContent, Typography, Button, Box } from '@mui/material';
 import type { SvgIconComponent } from '@mui/icons-material';
@@ -23,6 +17,7 @@ const EmptyStateAction: React.FC<EmptyStateActionProps> = ({ label, icon: Action
 );
 
 interface EmptyStateProps {
+  testId?: string;
   title?: string;
   message: string;
   actionLabel?: string;
@@ -30,8 +25,15 @@ interface EmptyStateProps {
   onAction?: () => void;
 }
 
-export const EmptyState: React.FC<EmptyStateProps> = ({ title, message, actionLabel, actionIcon, onAction }) => (
-  <Card variant="outlined" sx={{ textAlign: 'center' }}>
+export const EmptyState: React.FC<EmptyStateProps> = ({
+  testId,
+  title,
+  message,
+  actionLabel,
+  actionIcon,
+  onAction,
+}) => (
+  <Card variant="outlined" data-testid={testId} sx={{ textAlign: 'center' }}>
     <CardContent sx={{ p: { xs: 3, sm: 4 }, '&:last-child': { pb: { xs: 3, sm: 4 } } }}>
       {title && (
         <Typography variant="h6" color="text.secondary" gutterBottom>

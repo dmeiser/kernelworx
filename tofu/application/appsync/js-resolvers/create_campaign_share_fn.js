@@ -7,7 +7,7 @@ export function request(ctx) {
     const shareWithCreator = input.shareWithCreator === true;
     const sharedCampaign = ctx.stash && ctx.stash.sharedCampaign;
 
-    if (!hasSharedCampaignCode || !shareWithCreator || !sharedCampaign) {
+    if (!hasSharedCampaignCode || !shareWithCreator || !sharedCampaign || (ctx.stash && ctx.stash.campaignReplayed)) {
         ctx.stash.skipShare = true;
         return {
             operation: 'GetItem',
@@ -90,7 +90,6 @@ export function response(ctx) {
             ctx.error.type === 'DynamoDB:ConditionalCheckFailedException' ||
             (ctx.error.message && ctx.error.message.includes('ConditionalCheckFailed'))
         ) {
-            // Share already exists, skip without failing campaign creation
             return null;
         }
         util.error(ctx.error.message, ctx.error.type);

@@ -1,29 +1,18 @@
-/**
- * ScoutsPage interaction tests — covers uncovered branches/functions:
- *  - ErrorAlert, InfoMessageAlert, EmptyState sub-components
- *  - handleToggleReadOnly
- *  - mutation onCompleted callbacks (create, update, delete)
- *  - handleCreateProfile, handleUpdateProfile
- *  - info message from location state
- */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
-// ── mock navigate ────────────────────────────────────────────────────────────
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
   return { ...actual, useNavigate: () => mockNavigate };
 });
 
-// ── mock AuthContext ─────────────────────────────────────────────────────────
 vi.mock('../src/contexts/AuthContext', () => ({
   useAuth: () => ({ isAuthenticated: true, loading: false, account: { accountId: 'acct-1' } }),
 }));
 
-// ── Apollo state controlled by each test ─────────────────────────────────────
 let mockMyProfiles: any[] = [];
 let mockSharedProfiles: any[] = [];
 let mockAccountData: any = {
@@ -42,7 +31,6 @@ const createProfileMock = vi.fn().mockResolvedValue({ data: { createSellerProfil
 const updateProfileMock = vi.fn().mockResolvedValue({ data: {} });
 const deleteProfileMock = vi.fn().mockResolvedValue({ data: {} });
 
-// Capture mutation option callbacks so tests can invoke them
 let capturedCreateOpts: any;
 
 const buildLazyQueryResult = (name: string | undefined) => {
@@ -88,9 +76,6 @@ vi.mock('@apollo/client/react', async () => {
     return [vi.fn().mockResolvedValue({ data: {} }), { loading: false }];
   };
 
-  // useApolloClient returns an instance whose query method serves both the
-  // paginated listMyProfiles connection and the shared-profiles list. The
-  // readQuery method backs the live preferences-blob read on toggle (#510).
   const useApolloClient = () => ({
     readQuery: (options: any) => {
       const name = getOpName(options?.query);
@@ -164,8 +149,6 @@ describe('ScoutsPage – interactions', () => {
     deleteProfileMock.mockResolvedValue({ data: {} });
   });
 
-  // ── sub-components ────────────────────────────────────────────────────────
-
   it('shows ErrorAlert when profiles query fails', async () => {
     mockMyProfilesError = new Error('DynamoDB unavailable');
     renderScoutsPage();
@@ -191,13 +174,10 @@ describe('ScoutsPage – interactions', () => {
     );
   }, 10000);
 
-  // ── handleToggleReadOnly ─────────────────────────────────────────────────
-
   it('calls updatePreferences when toggle-read-only switch fires onChange', async () => {
     renderScoutsPage();
     await waitFor(() => expect(screen.getByText('Show read-only')).toBeInTheDocument(), { timeout: 5000 });
 
-    // MUI Switch renders a hidden <input type="checkbox"/>
     const checkbox = document.querySelector('input[type="checkbox"]') as HTMLInputElement;
     expect(checkbox).not.toBeNull();
     fireEvent.click(checkbox!);
@@ -260,13 +240,9 @@ describe('ScoutsPage – interactions', () => {
 
     const checkbox = document.querySelector('input[type="checkbox"]') as HTMLInputElement;
     expect(checkbox).not.toBeNull();
-    // The gate is the disabled attribute: real browsers never deliver a click
-    // to a disabled input (jsdom dispatches one anyway, so the no-fire path is
-    // covered by the attribute assertion alone).
+    // jsdom dispatches events on disabled inputs unlike browsers.
     expect(checkbox!.disabled).toBe(true);
   }, 10000);
-
-  // ── create profile mutations ──────────────────────────────────────────────
 
   it('opens create dialog and submitting calls createProfile mutation', async () => {
     renderScoutsPage();
@@ -274,17 +250,14 @@ describe('ScoutsPage – interactions', () => {
 
     fireEvent.click(screen.getByText('Create Scout'));
 
-    // Dialog opens
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toBeInTheDocument();
 
-    // Fill in name and submit
     const input = dialog.querySelector('input[type="text"], input:not([type="hidden"])') as HTMLInputElement;
     if (input) {
       fireEvent.change(input, { target: { value: 'New Scout' } });
     }
 
-    // Find and click the create/save button
     const submitBtn = Array.from(dialog.querySelectorAll('button')).find(
       (b) => b.textContent && /create|save|submit/i.test(b.textContent),
     );
@@ -300,15 +273,12 @@ describe('ScoutsPage – interactions', () => {
       () => {},
     );
 
-    // Invoke the captured onCompleted directly
     await waitFor(() => expect(capturedCreateOpts).toBeDefined(), { timeout: 5000 });
     const callsBefore = profilesQueryMock.mock.calls.length;
     await capturedCreateOpts.onCompleted?.({});
 
     expect(profilesQueryMock.mock.calls.length).toBeGreaterThan(callsBefore);
   }, 10000);
-
-  // ── handleCreateProfile / handleUpdateProfile ─────────────────────────────
 
   it('handleCreateProfile passes sellerName to createProfile mutation', async () => {
     renderScoutsPage();
@@ -335,8 +305,6 @@ describe('ScoutsPage – interactions', () => {
       }
     }
   }, 10000);
-
-  // ── shared profiles error ─────────────────────────────────────────────────
 
   it('shows profile list when profiles are loaded successfully', async () => {
     renderScoutsPage();
@@ -378,16 +346,11 @@ describe('ScoutsPage – interactions', () => {
     await waitFor(() => expect(screen.getByText('Shared No Fields Scout')).toBeInTheDocument(), { timeout: 5000 });
   }, 10000);
 
-  // ── loading state ─────────────────────────────────────────────────────────
-
   it('shows loading spinner when profiles are loading', async () => {
     mockMyProfilesLoading = true;
     renderScoutsPage();
-    // The page shows a CircularProgress while loading
     expect(document.querySelector('[class*="MuiCircularProgress"]') || screen.queryByRole('progressbar')).toBeTruthy();
   }, 10000);
-
-  // ── closing create dialog ─────────────────────────────────────────────────
 
   it('closes create dialog when cancel is clicked', async () => {
     renderScoutsPage();

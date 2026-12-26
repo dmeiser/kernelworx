@@ -1,0 +1,705 @@
+import React, { useMemo, useRef, useState } from 'react';
+import { useMutation, useQuery } from '@apollo/client/react';
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Divider,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableRow,
+  TextField,
+  Tooltip,
+  Typography,
+  IconButton,
+} from '@mui/material';
+import HelpOutlineIcon from '@mui/icons-material/HelpOutline';
+import {
+  CREATE_SHOW_AND_SELL_SALE,
+  GET_UNIT_CAMPAIGN_CATALOG,
+  LIST_SHOW_AND_SELL_SALES,
+  LIST_UNIT_PAYMENT_METHODS,
+  LIST_WE_OWE_OBLIGATIONS,
+} from '../../lib/graphql';
+import {
+  acceptsSaleEntry,
+  defaultSaleAt,
+  formatCents,
+  isDraftOnly,
+  noticesOf,
+  otherDetailsError,
+  paymentMethodOptions,
+  saleAtWindowError,
+  salePlan,
+  saleStatusLabel,
+  weOweLineError,
+  type PaymentMethodOption,
+  type SalePlan,
+} from '../../lib/saleDesk';
+import {
+  SHOW_AND_SELL_PAGE_SIZE,
+  describeShowAndSellFailure,
+  formatInstant,
+  showAndSellStatusLabel,
+  utcToZonedWallClock,
+  zonedWallClockToUtc,
+} from '../../lib/showSell';
+import { createWriteIntent, isStaleVersionError, refreshQuery, type WriteIntent } from '../../lib/units';
+import { ConnectionRestNotice } from '../ConnectionRestNotice';
+import { ErrorNote } from '../ErrorAlert';
+import { LoadingState } from '../LoadingState';
+import { useCompleteConnection } from '../../hooks/useCompleteConnection';
+import { SaleBuyerFields } from './SaleBuyerFields';
+import { SaleLineTable } from './SaleLineEditor';
+import { SalePaymentFields } from './SalePaymentFields';
+import { emptyLineRow, type CatalogProduct, type LineRowDraft } from './saleLines';
+import { SaleCorrectionPanel, SaleVoidPanel } from './SaleCorrectionForms';
+import type {
+  GqlCreateShowAndSellSaleMutation,
+  GqlGetUnitCampaignCatalogQuery,
+  GqlListShowAndSellSalesQuery,
+  GqlListUnitPaymentMethodsQuery,
+  GqlListWeOweObligationsQuery,
+  GqlShowAndSellAdminFieldsFragment,
+  GqlShowAndSellSaleFieldsFragment,
+  GqlWeOweObligationFieldsFragment,
+} from '../../types/graphql-generated';
+
+type Event = GqlShowAndSellAdminFieldsFragment;
+type Sale = GqlShowAndSellSaleFieldsFragment;
+
+const SALES_VARIABLES = (showAndSellId: string) => ({
+  showAndSellId,
+  status: undefined,
+  page: { limit: SHOW_AND_SELL_PAGE_SIZE },
+});
+
+interface FormState {
+  rows: LineRowDraft[];
+  paymentMethod: string;
+  saleAt: string;
+  buyerName: string;
+  buyerPhone: string;
+  buyerEmail: string;
+  otherDetails: string;
+}
+
+function trimmedOrUndefined(value: string): string | undefined {
+  return value.trim() || undefined;
+}
+
+function methodError(option: PaymentMethodOption | undefined): string | null {
+  return option === undefined ? 'Choose a payment method the Unit still offers.' : null;
+}
+
+function entryError(
+  plan: SalePlan,
+  windowError: string | null,
+  option: PaymentMethodOption | undefined,
+  detailsError: string | null,
+  buyerError: string | null,
+): string | null {
+  return plan.error ?? windowError ?? methodError(option) ?? detailsError ?? buyerError;
+}
+
+function createBody(
+  plan: SalePlan,
+  event: Event,
+  form: FormState,
+  method: PaymentMethodOption,
+  saleAt: Date,
+  otherDetails: string,
+  intent: WriteIntent,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    showAndSellId: event.showAndSellId,
+    saleAt: saleAt.toISOString(),
+    lineItems: plan.lines.map((line) => ({
+      productId: line.productId,
+      immediateQty: line.immediateQty,
+      weOweQty: line.weOweQty,
+    })),
+    paymentMethodCode: method.value,
+    buyerName: trimmedOrUndefined(form.buyerName),
+    buyerPhone: trimmedOrUndefined(form.buyerPhone),
+    buyerEmail: trimmedOrUndefined(form.buyerEmail),
+    otherDetails: method.isOther ? otherDetails : undefined,
+    version: { expectedVersion: event.version },
+  };
+  return { ...payload, idempotency: { idempotencyKey: intent.keyFor(payload) } };
+}
+
+function emptyForm(event: Event, timezone: string): FormState {
+  return {
+    rows: [emptyLineRow()],
+    paymentMethod: '',
+    saleAt: utcToZonedWallClock(defaultSaleAt(event), timezone),
+    buyerName: '',
+    buyerPhone: '',
+    buyerEmail: '',
+    otherDetails: '',
+  };
+}
+
+function describeQueryError(error: unknown, fallback: string): string | null {
+  return error ? describeShowAndSellFailure(error, fallback) : null;
+}
+
+export const SalesDesk: React.FC<{
+  event: Event;
+  timezone: string;
+  onChanged: () => Promise<unknown>;
+}> = ({ event, timezone, onChanged }) => {
+  const catalog = useQuery<GqlGetUnitCampaignCatalogQuery>(GET_UNIT_CAMPAIGN_CATALOG, {
+    variables: { unitCampaignId: event.unitCampaignId },
+  });
+  const methods = useQuery<GqlListUnitPaymentMethodsQuery>(LIST_UNIT_PAYMENT_METHODS, {
+    variables: { unitId: event.unitId, includeInactive: true },
+  });
+  const sales = useQuery<GqlListShowAndSellSalesQuery>(LIST_SHOW_AND_SELL_SALES, {
+    variables: SALES_VARIABLES(event.showAndSellId),
+  });
+  const allSales = useCompleteConnection<Sale>(sales.data?.showAndSellSales, {
+    query: LIST_SHOW_AND_SELL_SALES,
+    field: 'showAndSellSales',
+    limit: SHOW_AND_SELL_PAGE_SIZE,
+    variables: SALES_VARIABLES(event.showAndSellId),
+  });
+  const obligations = useQuery<GqlListWeOweObligationsQuery>(LIST_WE_OWE_OBLIGATIONS, {
+    variables: {
+      unitCampaignId: event.unitCampaignId,
+      showAndSellId: event.showAndSellId,
+      page: { limit: SHOW_AND_SELL_PAGE_SIZE },
+    },
+  });
+  const allObligations = useCompleteConnection<GqlWeOweObligationFieldsFragment>(obligations.data?.weOweObligations, {
+    query: LIST_WE_OWE_OBLIGATIONS,
+    field: 'weOweObligations',
+    limit: SHOW_AND_SELL_PAGE_SIZE,
+    variables: {
+      unitCampaignId: event.unitCampaignId,
+      showAndSellId: event.showAndSellId,
+      page: { limit: SHOW_AND_SELL_PAGE_SIZE },
+    },
+  });
+
+  const products = useMemo(() => productsOf(catalog.data), [catalog.data]);
+  const options = useMemo(() => paymentMethodOptions(methods.data?.unitPaymentMethods ?? []), [methods.data]);
+  const [correctionSale, setCorrectionSale] = useState<Sale | null>(null);
+  const [voidSale, setVoidSale] = useState<Sale | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notices, setNotices] = useState<string[]>([]);
+  const [createSale, { loading: creating }] = useMutation<GqlCreateShowAndSellSaleMutation>(CREATE_SHOW_AND_SELL_SALE);
+
+  const editable = acceptsSaleEntry(event.status);
+  const draftOnly = isDraftOnly(event.status);
+
+  const reset = () => {
+    setCorrectionSale(null);
+    setVoidSale(null);
+    setError(null);
+    setNotices([]);
+  };
+
+  const retrySales = () => {
+    void sales.refetch().catch(() => undefined);
+    allSales.retry();
+  };
+
+  const retryObligations = () => {
+    void obligations.refetch().catch(() => undefined);
+    allObligations.retry();
+  };
+
+  const refetchDesk = async () => {
+    await allSales.refresh(() => sales.refetch());
+    await allObligations.refresh(() => obligations.refetch());
+  };
+
+  const submitSale = async (body: Record<string, unknown>, onSuccess: () => void) => {
+    try {
+      const result = await createSale({ variables: { input: body } });
+      const productNames = new Map(products.map((product) => [product.productId, product.productName]));
+      setNotices(noticesOf(result.data?.createShowAndSellSale?.warnings, productNames));
+      onSuccess();
+      setError(null);
+      await refreshQuery(onChanged);
+      await refetchDesk();
+    } catch (mutationError) {
+      setError(describeShowAndSellFailure(mutationError, 'Could not save the sale.'));
+      if (isStaleVersionError(mutationError)) await refreshQuery(onChanged);
+    }
+  };
+
+  const salesError = describeQueryError(sales.error, 'Could not load sales for this event.');
+  const obligationsError = describeQueryError(obligations.error, 'Could not load We Owe obligations for this event.');
+
+  return (
+    <Box sx={{ pt: 2 }}>
+      <Alert severity="info" sx={{ mb: 2 }} data-testid="sale-desk-note">
+        Enter a sale at the table: one instant, one payment method, and one line per product with what the buyer takes
+        now and what the Unit owes them later. Every sale of this event is listed here.
+      </Alert>
+      <SalesNotices event={event} editable={editable} draftOnly={draftOnly} />
+      <SaleList
+        sales={allSales.items}
+        timezone={timezone}
+        loading={sales.loading && !sales.data}
+        error={salesError}
+        editable={editable}
+        onRetry={retrySales}
+        onCorrect={(sale) => {
+          reset();
+          setCorrectionSale(sale);
+        }}
+        onVoid={(sale) => {
+          reset();
+          setVoidSale(sale);
+        }}
+      />
+      <ConnectionRestNotice loading={allSales.loadingRest} failed={allSales.failedRest} />
+      <QueryRetryAlert
+        message={obligationsError}
+        testId="sale-obligations-error"
+        retryTestId="sale-obligations-retry"
+        onRetry={retryObligations}
+      />
+      {error !== null ? <ErrorNote message={error} data-testid="sale-desk-error" /> : null}
+      <OverageNotices notices={notices} />
+      <Divider sx={{ my: 2 }} />
+      <DeskPanel
+        correctionSale={correctionSale}
+        voidSale={voidSale}
+        event={event}
+        timezone={timezone}
+        products={products}
+        options={options}
+        loading={creating}
+        editable={editable}
+        obligations={allObligations.items}
+        onChanged={onChanged}
+        onRefetch={refetchDesk}
+        onClose={reset}
+        onSubmit={submitSale}
+      />
+    </Box>
+  );
+};
+
+const DeskPanel: React.FC<{
+  correctionSale: Sale | null;
+  voidSale: Sale | null;
+  event: Event;
+  timezone: string;
+  products: readonly CatalogProduct[];
+  options: ReturnType<typeof paymentMethodOptions>;
+  loading: boolean;
+  editable: boolean;
+  obligations: readonly GqlWeOweObligationFieldsFragment[];
+  onChanged: () => Promise<unknown>;
+  onRefetch: () => Promise<void>;
+  onClose: () => void;
+  onSubmit: (body: Record<string, unknown>, onSuccess: () => void) => Promise<void>;
+}> = ({
+  correctionSale,
+  voidSale,
+  event,
+  timezone,
+  products,
+  options,
+  loading,
+  editable,
+  obligations,
+  onChanged,
+  onRefetch,
+  onClose,
+  onSubmit,
+}) => {
+  if (correctionSale !== null) {
+    return (
+      <SaleCorrectionPanel
+        sale={correctionSale}
+        event={event}
+        timezone={timezone}
+        products={products}
+        options={options}
+        obligations={obligations}
+        onChanged={onChanged}
+        onRefetch={onRefetch}
+        onClose={onClose}
+      />
+    );
+  }
+  if (voidSale !== null) {
+    return (
+      <SaleVoidPanel
+        sale={voidSale}
+        event={event}
+        timezone={timezone}
+        onChanged={onChanged}
+        onRefetch={onRefetch}
+        onClose={onClose}
+      />
+    );
+  }
+  return (
+    <SaleEntryForm
+      event={event}
+      timezone={timezone}
+      products={products}
+      options={options}
+      loading={loading}
+      editable={editable}
+      onSubmit={onSubmit}
+    />
+  );
+};
+
+function productsOf(data?: GqlGetUnitCampaignCatalogQuery): CatalogProduct[] {
+  return data?.unitCampaignCatalog?.products ?? [];
+}
+
+function rowToDraft(row: LineRowDraft) {
+  return { productId: row.productId, immediateQty: row.immediateQty, weOweQty: row.weOweQty };
+}
+
+const SalesNotices: React.FC<{ event: Event; editable: boolean; draftOnly: boolean }> = ({
+  event,
+  editable,
+  draftOnly,
+}) => (
+  <>
+    {draftOnly ? (
+      <Alert severity="warning" sx={{ mb: 2 }} data-testid="sale-draft-note">
+        This event is reopened: what you save here is a draft. The campaign’s stock answer belongs to re-finalization,
+        which is what decides the real balances.
+      </Alert>
+    ) : null}
+    {!editable ? (
+      <Alert severity="warning" sx={{ mb: 2 }} data-testid="sale-locked-note">
+        Pooled sales are entered while an event is running, ended, or reopened; this event is{' '}
+        {showAndSellStatusLabel(event.status).toLowerCase()}. Its sales stand as the history they were entered with.
+      </Alert>
+    ) : null}
+    {!event.weOweEnabled ? (
+      <Alert severity="info" sx={{ mb: 2 }} data-testid="sale-we-owe-off-note">
+        This event does not offer We Owe. Sell every line immediately, or reopen the event with We Owe enabled.
+      </Alert>
+    ) : null}
+  </>
+);
+
+const QueryRetryAlert: React.FC<{
+  message: string | null;
+  testId: string;
+  retryTestId: string;
+  onRetry: () => void;
+}> = ({ message, testId, retryTestId, onRetry }) => {
+  if (!message) return null;
+  return (
+    <Alert
+      severity="error"
+      data-testid={testId}
+      sx={{ mb: 2 }}
+      action={
+        <Button color="inherit" size="small" onClick={onRetry} data-testid={retryTestId}>
+          Retry
+        </Button>
+      }
+    >
+      {message}
+    </Alert>
+  );
+};
+
+const SaleList: React.FC<{
+  sales: readonly Sale[];
+  timezone: string;
+  loading: boolean;
+  error: string | null;
+  editable: boolean;
+  onRetry: () => void;
+  onCorrect: (sale: Sale) => void;
+  onVoid: (sale: Sale) => void;
+}> = ({ sales, timezone, loading, error, editable, onRetry, onCorrect, onVoid }) => {
+  if (loading && sales.length === 0) return <LoadingState minHeight="120px" />;
+  const errorBanner = (
+    <QueryRetryAlert message={error} testId="sale-list-error" retryTestId="sale-list-retry" onRetry={onRetry} />
+  );
+  if (sales.length === 0) {
+    if (error) return errorBanner;
+    return (
+      <Alert severity="info" data-testid="sale-list-empty" sx={{ mb: 2 }}>
+        No sales yet. Enter one below — every sale of this event is listed here.
+      </Alert>
+    );
+  }
+  return (
+    <>
+      {errorBanner}
+      <Box sx={{ overflowX: 'auto' }}>
+        <Table size="small" aria-label="Sales at this event">
+          <TableHead>
+            <TableRow>
+              <TableCell>When</TableCell>
+              <TableCell>Lines</TableCell>
+              <TableCell>Total</TableCell>
+              <TableCell>Method</TableCell>
+              <TableCell>Expected cash</TableCell>
+              <TableCell>Buyer</TableCell>
+              <TableCell>Status</TableCell>
+              <TableCell aria-label="Actions" />
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {sales.map((sale) => (
+              <TableRow key={sale.saleId} data-testid={`sale-row-${sale.saleId}`}>
+                <TableCell>{formatInstant(sale.saleAt, timezone)}</TableCell>
+                <TableCell>{sale.lineItems.length}</TableCell>
+                <TableCell>{formatCents(sale.totalCents)}</TableCell>
+                <TableCell>{sale.paymentMethodSnapshot.displayName}</TableCell>
+                <TableCell data-testid={`sale-expected-cash-${sale.saleId}`}>
+                  {formatCents(sale.expectedCashCents)}
+                </TableCell>
+                <TableCell>{sale.buyerName ?? '—'}</TableCell>
+                <TableCell>{saleStatusLabel(sale.status)}</TableCell>
+                <TableCell>
+                  <SaleActions sale={sale} editable={editable} onCorrect={onCorrect} onVoid={onVoid} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Box>
+    </>
+  );
+};
+
+const SaleActions: React.FC<{
+  sale: Sale;
+  editable: boolean;
+  onCorrect: (sale: Sale) => void;
+  onVoid: (sale: Sale) => void;
+}> = ({ sale, editable, onCorrect, onVoid }) => {
+  const active = editable && sale.status === 'ACTIVE';
+  return (
+    <Stack direction="row" spacing={1}>
+      <Button
+        size="small"
+        variant="outlined"
+        onClick={() => onCorrect(sale)}
+        disabled={!active}
+        data-testid={`correct-sale-${sale.saleId}`}
+      >
+        Correct
+      </Button>
+      <Button
+        size="small"
+        color="error"
+        variant="outlined"
+        onClick={() => onVoid(sale)}
+        disabled={!active}
+        data-testid={`void-sale-${sale.saleId}`}
+      >
+        Void
+      </Button>
+    </Stack>
+  );
+};
+
+const OverageNotices: React.FC<{ notices: string[] }> = ({ notices }) => {
+  if (notices.length === 0) return null;
+  return (
+    <Card variant="outlined" sx={{ mb: 2 }} data-testid="sale-warnings">
+      <CardContent>
+        <Typography variant="subtitle1" gutterBottom>
+          Saved, with a warning
+        </Typography>
+        <Typography color="text.secondary">
+          Stock assigned to this event may exceed what the campaign holds. Your sale was saved as entered.
+        </Typography>
+        <Stack spacing={1}>
+          {notices.map((notice) => (
+            <Typography key={notice} data-testid="sale-warning">
+              {notice}
+            </Typography>
+          ))}
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+};
+
+const SaleEntryForm: React.FC<{
+  event: Event;
+  timezone: string;
+  products: readonly CatalogProduct[];
+  options: ReturnType<typeof paymentMethodOptions>;
+  loading: boolean;
+  editable: boolean;
+  onSubmit: (body: Record<string, unknown>, onSuccess: () => void) => Promise<void>;
+}> = ({ event, timezone, products, options, loading, editable, onSubmit }) => {
+  const [form, setForm] = useState<FormState>(() => emptyForm(event, timezone));
+  const intent = useRef(createWriteIntent());
+  const saleInstant = zonedWallClockToUtc(form.saleAt, timezone);
+  const plan = salePlan(form.rows.map(rowToDraft), products);
+  const windowError = saleAtWindowError(saleInstant, event);
+  const option = options.find((entry) => entry.value === form.paymentMethod);
+  const otherDetails = form.otherDetails.trim();
+  const otherDetailsRequired = option?.isOther === true;
+  const otherDetailsErr = otherDetailsError(otherDetailsRequired, otherDetails);
+  const buyerError = weOweLineError(plan.lines, form.buyerName, event.weOweEnabled);
+  const error = entryError(plan, windowError, option, otherDetailsErr, buyerError);
+  const disabled = !editable || loading;
+  const canSubmit = editable && !loading && error === null;
+
+  const resetForm = () => {
+    setForm(emptyForm(event, timezone));
+    intent.current = createWriteIntent();
+  };
+
+  const handleSubmit = () => {
+    /* v8 ignore start -- the button is disabled by this same sentence; the write-side check is what
+       keeps a body the screen never approved from being sent if the click ever reaches here */
+    if (error !== null) return;
+    /* v8 ignore stop */
+    const body = createBody(
+      plan,
+      event,
+      form,
+      option as PaymentMethodOption,
+      saleInstant as Date,
+      otherDetails,
+      intent.current,
+    );
+    void onSubmit(body, resetForm);
+  };
+
+  return (
+    <SaleEntryFormView
+      event={event}
+      products={products}
+      options={options}
+      form={form}
+      setForm={setForm}
+      loading={loading}
+      disabled={disabled}
+      canSubmit={canSubmit}
+      error={error}
+      otherDetailsRequired={otherDetailsRequired}
+      totalCents={plan.totalCents}
+      onSubmit={handleSubmit}
+    />
+  );
+};
+
+const SaleEntryFormView: React.FC<{
+  event: Event;
+  products: readonly CatalogProduct[];
+  options: ReturnType<typeof paymentMethodOptions>;
+  form: FormState;
+  setForm: React.Dispatch<React.SetStateAction<FormState>>;
+  loading: boolean;
+  disabled: boolean;
+  canSubmit: boolean;
+  error: string | null;
+  otherDetailsRequired: boolean;
+  totalCents: number;
+  onSubmit: () => void;
+}> = ({
+  event,
+  products,
+  options,
+  form,
+  setForm,
+  loading,
+  disabled,
+  canSubmit,
+  error,
+  otherDetailsRequired,
+  totalCents,
+  onSubmit,
+}) => (
+  <Card variant="outlined" data-testid="sale-entry-form">
+    <CardContent>
+      <Typography variant="subtitle1" gutterBottom>
+        Enter a sale
+      </Typography>
+      <SaleLineTable
+        rows={form.rows}
+        products={products}
+        idPrefix="sale-line"
+        weOweAllowed={event.weOweEnabled}
+        disabled={disabled}
+        onRow={(index, patch) =>
+          setForm((current) => ({
+            ...current,
+            rows: current.rows.map((row, i) => (i === index ? { ...row, ...patch } : row)),
+          }))
+        }
+        onRemove={(index) =>
+          setForm((current) => ({ ...current, rows: current.rows.filter((_row, i) => i !== index) }))
+        }
+        onAdd={() => setForm((current) => ({ ...current, rows: [...current.rows, emptyLineRow()] }))}
+      />
+      <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
+        <TextField
+          label="Sale time"
+          type="datetime-local"
+          size="small"
+          value={form.saleAt}
+          onChange={(change) => setForm((current) => ({ ...current, saleAt: change.target.value }))}
+          disabled={disabled}
+          inputProps={{ 'aria-label': 'Sale time', 'data-testid': 'sale-at' }}
+        />
+        <SalePaymentFields
+          idPrefix="sale"
+          optionTestIdPrefix="payment-method"
+          options={options}
+          method={form.paymentMethod}
+          onMethodChange={(paymentMethod, otherDetails) =>
+            setForm((current) => ({ ...current, paymentMethod, otherDetails }))
+          }
+          otherSelected={otherDetailsRequired}
+          otherDetails={form.otherDetails}
+          onOtherDetailsChange={(otherDetails) => setForm((current) => ({ ...current, otherDetails }))}
+          otherDetailsLabel="Other details (required)"
+          disabled={disabled}
+        />
+      </Stack>
+      <SaleBuyerFields
+        idPrefix="sale"
+        buyerName={form.buyerName}
+        onBuyerNameChange={(buyerName) => setForm((current) => ({ ...current, buyerName }))}
+        buyerPhone={form.buyerPhone}
+        onBuyerPhoneChange={(buyerPhone) => setForm((current) => ({ ...current, buyerPhone }))}
+        buyerEmail={form.buyerEmail}
+        onBuyerEmailChange={(buyerEmail) => setForm((current) => ({ ...current, buyerEmail }))}
+        disabled={disabled}
+      />
+      <Typography variant="body2" color="text.secondary" data-testid="sale-draft-total" sx={{ mt: 2 }}>
+        Draft total: {formatCents(totalCents)} — the server prices the lines from the catalog; this is what the typed
+        quantities add up to
+      </Typography>
+      {error !== null ? <ErrorNote message={error} data-testid="sale-entry-error" /> : null}
+      <Stack direction="row" spacing={2} sx={{ mt: 2 }} alignItems="center">
+        <Button variant="contained" onClick={onSubmit} disabled={!canSubmit} data-testid="save-sale">
+          {loading ? 'Saving…' : 'Enter the sale'}
+        </Button>
+        <Tooltip
+          title="If a save is interrupted, keep this form open and submit the same details again to retry safely without recording the sale twice. If someone else changed this event while you were editing, we’ll reload the latest event details so you can review them before trying again."
+          describeChild
+        >
+          <IconButton size="small" aria-label="Why the sale is saved this way" data-testid="sale-entry-help">
+            <HelpOutlineIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      </Stack>
+    </CardContent>
+  </Card>
+);

@@ -11,6 +11,11 @@ on:
         description: "Path to the OpenTofu environment directory"
         required: true
         type: string
+      checkout-ref:
+        description: "Commit to check out and deploy. Empty means the run's own head, which is what a push deploy wants."
+        required: false
+        type: string
+        default: ""
       aws-role-session-name:
         description: "AWS role session name for this deployment"
         required: true
@@ -106,15 +111,21 @@ jobs:
       TF_VAR_github_token: ${{ github.token }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Empty for every push-triggered caller, which is the unchanged
+          # behaviour: the run's own head. A dispatched dev deploy names the
+          # commit it resolved, so the tree it serves is that commit and not
+          # whatever the dispatch ref happened to point at.
+          ref: ${{ inputs.checkout-ref }}
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.14"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           enable-cache: true
 
@@ -125,7 +136,7 @@ jobs:
         run: scripts/build-lambda-layer.sh
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: ".node-version"
           cache: npm
@@ -142,10 +153,10 @@ jobs:
         run: npm run build:resolvers
 
       - name: Set up OpenTofu
-        uses: opentofu/setup-opentofu@v1
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ secrets.AWS_REGION }}
@@ -265,6 +276,27 @@ jobs:
           # extend it.
           "$GITHUB_WORKSPACE/scripts/appsync-ensure-resolver-order.sh"
 
+      # WORK-733: hashicorp/aws (<=6.71.0) plans "No changes" when the LAST inline
+      # global_secondary_index block is removed (#47490, Optional+Computed set), which
+      # left order_fulfillments/campaignId-createdAt-index live after PR #1122. Drop the
+      # leftover GSI via DynamoDB when still present, wait until AWS reports it gone on
+      # an ACTIVE table, and let the saved plan/apply below refresh and persist the
+      # empty GSI set into OpenTofu state. Idempotent (read-only once absent), and runs
+      # for both dev and prod deploys so prod cannot silently keep the GSI either.
+      - name: Drop legacy order_fulfillments GSI before plan
+        id: drop_order_fulfillments_gsi
+        env:
+          TF_VAR_encryption_passphrase: ${{ secrets.TF_VAR_ENCRYPTION_PASSPHRASE }}
+          TF_VAR_google_client_id: ${{ secrets.TF_VAR_GOOGLE_CLIENT_ID }}
+          TF_VAR_google_client_secret: ${{ secrets.TF_VAR_GOOGLE_CLIENT_SECRET }}
+          TF_VAR_github_token: ${{ github.token }}
+          TF_IN_AUTOMATION: "true"
+        working-directory: ${{ inputs.tofu-directory }}
+        run: |
+          "$GITHUB_WORKSPACE/scripts/dynamodb-drop-gsi.sh" \
+            module.dynamodb.aws_dynamodb_table.order_fulfillments \
+            campaignId-createdAt-index
+
       - name: OpenTofu plan
         env:
           TF_VAR_encryption_passphrase: ${{ secrets.TF_VAR_ENCRYPTION_PASSPHRASE }}
@@ -288,6 +320,24 @@ jobs:
           TF_IN_AUTOMATION: "true"
         working-directory: ${{ inputs.tofu-directory }}
         run: tofu apply -auto-approve tfplan
+
+      # Fails fast before the ~50-minute smoke suite if refresh/apply did not persist
+      # the empty GSI set into state; also logs post-apply proof QA can read from CI.
+      - name: Verify order_fulfillments GSI removal persisted to OpenTofu state
+        env:
+          TF_VAR_encryption_passphrase: ${{ secrets.TF_VAR_ENCRYPTION_PASSPHRASE }}
+          TF_VAR_google_client_id: ${{ secrets.TF_VAR_GOOGLE_CLIENT_ID }}
+          TF_VAR_google_client_secret: ${{ secrets.TF_VAR_GOOGLE_CLIENT_SECRET }}
+          TF_VAR_github_token: ${{ github.token }}
+          TF_IN_AUTOMATION: "true"
+        working-directory: ${{ inputs.tofu-directory }}
+        run: |
+          state_view=$(tofu state show -no-color module.dynamodb.aws_dynamodb_table.order_fulfillments)
+          if grep -F 'campaignId-createdAt-index' <<<"$state_view" >/dev/null; then
+            echo "::error::campaignId-createdAt-index still present in order_fulfillments OpenTofu state after apply" >&2
+            exit 1
+          fi
+          echo "Verified: order_fulfillments OpenTofu state contains no campaignId-createdAt-index GSI."
 
       # One-time migration (#665), continued: the apply above is what
       # disassociates the cache behaviours from the retired custom response
@@ -379,6 +429,17 @@ jobs:
   smoke-tests:
     name: Post-deploy smoke tests (${{ inputs.environment }})
     runs-on: ubuntu-latest
+    # Browsers ship in the image, pinned to the version uv.lock resolves.
+    # Keep this tag in lockstep with `playwright` in uv.lock: a mismatch is
+    # "Executable doesn't exist", which is the failure this job is fixing.
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.63.0-noble
+      # The image's default user cannot write /opt/hostedtoolcache, which
+      # setup-python and setup-uv need.
+      options: --user root
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 90
     needs: deploy
     if: ${{ needs.deploy.result == 'success' && inputs.e2e-base-url != '' }}
@@ -386,26 +447,52 @@ jobs:
       name: ${{ inputs.environment }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          python-version: "3.14"
+          # Empty for every push-triggered caller, which is the unchanged
+          # behaviour: the run's own head. A dispatched dev deploy names the
+          # commit it resolved, so the tree it serves is that commit and not
+          # whatever the dispatch ref happened to point at.
+          ref: ${{ inputs.checkout-ref }}
 
+      # setup-python is incompatible with this container: it installs a CPython
+      # built for the ubuntu-26.04 runner whose _ssl requires OPENSSL_3.3.0,
+      # while the Playwright image (noble) ships libcrypto 3.0.13.
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           enable-cache: true
+          python-version: "3.14"
+
+      - name: Install managed Python
+        run: uv python install 3.14
 
       - name: Install Python dependencies (including dev/test)
         run: uv sync --locked --dev
 
-      - name: Install Playwright browser dependencies
-        run: uv run playwright install --with-deps chromium
+      - name: Install AWS CLI (pinned, offline-clean)
+        run: |
+          uv venv .awscli-venv
+          uv pip install --python .awscli-venv/bin/python 'awscli==1.42.0' 'urllib3==1.26.20'
+          echo "$PWD/.awscli-venv/bin" >> "$GITHUB_PATH"
+          export PATH="$PWD/.awscli-venv/bin:$PATH"
+          uv run python -V
+          uv run python -c "import ssl; print(ssl.OPENSSL_VERSION)"
+          aws --version
+
+      - name: Assert Playwright matches the browser image
+        run: |
+          uv run playwright --version
+          uv run python - <<'PY'
+          import importlib.metadata as m, sys
+          v = m.version("playwright")
+          want = "1.63.0"
+          print(f"playwright {v} (image carries {want})")
+          sys.exit(0 if v == want else 1)
+          PY
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: ".node-version"
           cache: npm
@@ -416,7 +503,7 @@ jobs:
         run: npm ci
 
       - name: Configure AWS credentials for cleanup
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ secrets.AWS_REGION }}
@@ -588,7 +675,7 @@ jobs:
           # Must be the tofu-managed KernelWorx-Web app client
           # (module.cognito.client_id). Never fall back to
           # `list-user-pool-clients --max-results 1`: it returns the first
-          # client in pool order and breaks provisioning (#567; see AGENTS.md).
+          # client in pool order and breaks provisioning (#567; see ADR-0005).
           # Stop here rather than guessing.
           CLIENT_ID="${CLIENT_ID}"
           if [ -z "$CLIENT_ID" ] || [ "$CLIENT_ID" = "None" ]; then

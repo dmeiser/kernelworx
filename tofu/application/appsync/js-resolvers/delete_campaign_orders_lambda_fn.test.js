@@ -43,8 +43,6 @@ describe('delete_campaign_orders_lambda_fn response', () => {
       error: null,
     };
 
-    // util.error throws, halting the deleteCampaign pipeline before the
-    // delete_campaign step runs.
     assert.throws(
       () => response(ctx),
       (err) => {
@@ -56,16 +54,69 @@ describe('delete_campaign_orders_lambda_fn response', () => {
     assert.strictEqual(ctx.stash.deletedOrdersCount, undefined);
   });
 
-  it('returns the Lambda result and stashes the deleted count', () => {
+  it('aborts the pipeline with CONFLICT when Unit Campaign dependencies block deletion', () => {
     const ctx = {
       stash: {},
-      result: { deletedCount: 42 },
+      result: {
+        __isError: true,
+        errorCode: 'CONFLICT',
+        message: 'Cannot delete this Campaign: Scout Campaign is joined to Unit Campaign uc-1.',
+      },
+      error: null,
+    };
+
+    assert.throws(
+      () => response(ctx),
+      (err) => {
+        assert.strictEqual(err.message, 'CONFLICT: Cannot delete this Campaign: Scout Campaign is joined to Unit Campaign uc-1.');
+        assert.deepStrictEqual(err.errorInfo, { errorCode: 'CONFLICT' });
+        return true;
+      }
+    );
+    assert.strictEqual(ctx.stash.deletedOrdersCount, undefined);
+  });
+
+  it('forwards only authorized OPERATION_TOO_LARGE details on the delete path', () => {
+    const ctx = {
+      stash: {},
+      result: {
+        __isError: true,
+        errorCode: 'CONFLICT',
+        message: 'order history too large to delete',
+        details: {
+          subcode: 'OPERATION_TOO_LARGE',
+          maxActions: 90,
+          reduction: 'Split the operation',
+          internalHint: 'secret-table',
+        },
+      },
+      error: null,
+    };
+
+    assert.throws(
+      () => response(ctx),
+      (err) => {
+        assert.strictEqual(err.message, 'CONFLICT: order history too large to delete');
+        assert.deepStrictEqual(err.errorInfo, {
+          errorCode: 'CONFLICT',
+          details: { subcode: 'OPERATION_TOO_LARGE', maxActions: 90, reduction: 'Split the operation' },
+        });
+        return true;
+      },
+    );
+  });
+
+  it('returns the Lambda result and stashes the deleted count and claim token', () => {
+    const ctx = {
+      stash: {},
+      result: { deletedCount: 42, claimToken: 'tok-xyz' },
       error: null,
     };
 
     const result = response(ctx);
 
-    assert.deepStrictEqual(result, { deletedCount: 42 });
+    assert.deepStrictEqual(result, { deletedCount: 42, claimToken: 'tok-xyz' });
     assert.strictEqual(ctx.stash.deletedOrdersCount, 42);
+    assert.strictEqual(ctx.stash.claimToken, 'tok-xyz');
   });
 });

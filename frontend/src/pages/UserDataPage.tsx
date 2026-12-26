@@ -1,16 +1,3 @@
-/**
- * UserDataPage - Admin page for viewing and managing all data owned by a specific user
- *
- * Displays:
- * - User information
- * - All profiles (with transfer ownership)
- * - All catalogs
- * - All campaigns (through profiles)
- * - All orders (through campaigns)
- *
- * Route: /admin/user-data/:accountId
- */
-
 import React, { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useLazyQuery } from '@apollo/client/react';
@@ -130,13 +117,6 @@ function TabPanel(props: TabPanelProps) {
   );
 }
 
-// --- Presentational tab subcomponents -------------------------------------------
-//
-// Each tab's render tree (loading / error / empty / populated status handling and
-// its table) is a small presentational component so the page component itself stays
-// a flat coordinator: hooks + early returns + <Tab>s + <TabPanel><*Tab/></TabPanel>
-// (issue #532).
-
 interface GuardedListProps {
   loading: boolean;
   error?: Error;
@@ -146,21 +126,21 @@ interface GuardedListProps {
   children: React.ReactNode;
 }
 
-// Shared loading/error/empty guard: early-returns a status node, otherwise renders
-// the populated branch passed as children — callers carry no `&&` guard chains of
-// their own.
 const GuardedList: React.FC<GuardedListProps> = ({ loading, error, errorPrefix, empty, emptyMessage, children }) => {
   if (loading) return <LoadingState py={4} />;
-  if (error) return <Alert severity="error">{errorPrefix}{error.message}</Alert>;
+  if (error)
+    return (
+      <Alert severity="error">
+        {errorPrefix}
+        {error.message}
+      </Alert>
+    );
   if (empty) return <Alert severity="info">{emptyMessage}</Alert>;
   return <>{children}</>;
 };
 
-// True when a query or the admin-MFA gate signals an MFA requirement (used by the
-// page to fold a five-way `||` chain into a lookup).
 const mfaErrorIn = (error: Error | undefined): boolean => (error ? isMfaRequiredError(error) : false);
 
-// Filter the user's campaigns to one profile (was an inline ternary in the page).
 const campaignsForProfile = (campaigns: Campaign[], profileId: string | null): Campaign[] =>
   profileId ? campaigns.filter((c) => c.profileId === profileId) : [];
 
@@ -367,7 +347,6 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({
   </>
 );
 
-// The profile selector button row shared by the Campaigns and Shares tabs.
 interface ProfilePickerProps {
   profiles: GqlSellerProfile[];
   selected: string | null;
@@ -492,10 +471,7 @@ const CampaignRow: React.FC<CampaignRowProps> = ({
   </TableRow>
 );
 
-// The Shared Code cell: inline editor while editing, the current code otherwise.
-const CampaignSharedCodeCell: React.FC<
-  Omit<CampaignRowProps, 'onSaveCode' | 'onCancelCode' | 'onClearCode'>
-> = ({
+const CampaignSharedCodeCell: React.FC<Omit<CampaignRowProps, 'onSaveCode' | 'onCancelCode' | 'onClearCode'>> = ({
   campaign,
   editing,
   editingSharedCode,
@@ -516,7 +492,6 @@ const CampaignSharedCodeCell: React.FC<
     </Typography>
   );
 
-// The Actions cell: save/cancel/clear while editing, the Edit trigger otherwise.
 const CampaignActionsCell: React.FC<CampaignRowProps> = ({
   campaign,
   editing,
@@ -656,11 +631,7 @@ const SharesTabContent: React.FC<SharesTabProps> = ({
     <ProfilePicker profiles={profiles} selected={selectedProfile} onSelect={onSelectProfile} />
 
     {selectedProfile && (
-      <GuardedList
-        loading={sharesLoading}
-        empty={shares.length === 0}
-        emptyMessage="No shares found for this profile."
-      >
+      <GuardedList loading={sharesLoading} empty={shares.length === 0} emptyMessage="No shares found for this profile.">
         <SharesTable shares={shares} onRevoke={onRevoke} />
       </GuardedList>
     )}
@@ -722,7 +693,6 @@ const ShareRow: React.FC<ShareRowProps> = ({ share, onRevoke }) => (
   </TableRow>
 );
 
-// The shared-user identity cell: email plus an optional display-name line.
 const ShareTargetCell: React.FC<{ account?: Share['targetAccount'] }> = ({ account }) => {
   if (!account) {
     return <Typography variant="body2">Unknown</Typography>;
@@ -739,9 +709,6 @@ const ShareTargetCell: React.FC<{ account?: Share['targetAccount'] }> = ({ accou
   );
 };
 
-// The search-results list inside the transfer dialog: filters out the current
-// account and highlights the selected row (the `?.`/`||` derivations and
-// conditionals live here rather than in the page component).
 interface NewOwnerListProps {
   results: GqlAdminUser[];
   accountId: string;
@@ -780,8 +747,6 @@ const NewOwnerList: React.FC<NewOwnerListProps> = ({ results, accountId, selecte
   );
 };
 
-// The transfer-ownership dialog: search state, result selection, and confirm
-// action (presentational; all handlers are props).
 interface TransferDialogProps {
   open: boolean;
   onClose: () => void;
@@ -897,15 +862,11 @@ const TransferDialogActions: React.FC<Omit<TransferDialogProps, 'open'>> = ({
   </DialogActions>
 );
 
-// All account-scoped admin queries share the same variables/skip config;
-// factoring it out keeps each useQuery call a plain two-argument read.
 const accountQueryOptions = (accountId: string | undefined) => ({
   variables: { accountId },
   skip: !accountId,
 });
 
-// Query-result field accessors: each one owns its `?.`/`||` fallback so the hook
-// body reads as plain derivations.
 const profilesOf = (data: { adminGetUserProfiles: GqlSellerProfile[] } | undefined): GqlSellerProfile[] =>
   data?.adminGetUserProfiles || [];
 const catalogsOf = (data: { adminGetUserCatalogs: GqlCatalog[] } | undefined): GqlCatalog[] =>
@@ -914,26 +875,19 @@ const campaignsOf = (data: { adminGetUserCampaigns: Campaign[] } | undefined): C
   data?.adminGetUserCampaigns || [];
 const sharedCampaignsOf = (data: { adminGetUserSharedCampaigns: SharedCampaign[] } | undefined): SharedCampaign[] =>
   data?.adminGetUserSharedCampaigns || [];
-const sharesOf = (data: { adminGetProfileShares: Share[] } | undefined): Share[] =>
-  data?.adminGetProfileShares || [];
+const sharesOf = (data: { adminGetProfileShares: Share[] } | undefined): Share[] => data?.adminGetProfileShares || [];
 const searchResultsOf = (data: { adminSearchUser: GqlAdminUser[] } | undefined): GqlAdminUser[] =>
   data?.adminSearchUser || [];
 
-// True when any of the page's queries signals an MFA requirement.
 const anyMfaError = (...errors: (Error | undefined)[]): boolean => errors.some(mfaErrorIn);
 
-// `console.error` only during local development (mutation error telemetry).
 const logDevError = (message: string, error: unknown): void => {
   if (import.meta.env.DEV) {
     console.error(message, error);
   }
 };
 
-// Data hook: owns the page's queries, derivations, and mutations so the page
-// component body carries no optional-chain/fallback or MFA-chain branches
-// (issue #532).
 function useUserDataData(accountId: string | undefined, isMfaRequired: boolean) {
-  // Fetch user's profiles
   const {
     data: profilesData,
     loading: profilesLoading,
@@ -941,14 +895,12 @@ function useUserDataData(accountId: string | undefined, isMfaRequired: boolean) 
     refetch: refetchProfiles,
   } = useQuery<{ adminGetUserProfiles: GqlSellerProfile[] }>(ADMIN_GET_USER_PROFILES, accountQueryOptions(accountId));
 
-  // Fetch user's catalogs
   const {
     data: catalogsData,
     loading: catalogsLoading,
     error: catalogsError,
   } = useQuery<{ adminGetUserCatalogs: GqlCatalog[] }>(ADMIN_GET_USER_CATALOGS, accountQueryOptions(accountId));
 
-  // Fetch user's campaigns
   const {
     data: campaignsData,
     loading: campaignsLoading,
@@ -956,25 +908,21 @@ function useUserDataData(accountId: string | undefined, isMfaRequired: boolean) 
     refetch: refetchCampaigns,
   } = useQuery<{ adminGetUserCampaigns: Campaign[] }>(ADMIN_GET_USER_CAMPAIGNS, accountQueryOptions(accountId));
 
-  // Fetch user's shared campaigns
   const {
     data: sharedCampaignsData,
     loading: sharedCampaignsLoading,
     error: sharedCampaignsError,
   } = useQuery<{ adminGetUserSharedCampaigns: SharedCampaign[] }>(
     ADMIN_GET_USER_SHARED_CAMPAIGNS,
-    accountQueryOptions(accountId)
+    accountQueryOptions(accountId),
   );
 
   const [selectedProfileForCampaigns, setSelectedProfileForCampaigns] = useState<string | null>(null);
   const [selectedProfileForShares, setSelectedProfileForShares] = useState<string | null>(null);
 
-  // Campaign shared-code editing state. Lives next to the mutation so a failed
-  // save keeps the field in edit mode for a retry (only onCompleted clears it).
   const [editingCampaignId, setEditingCampaignId] = useState<string | null>(null);
   const [editingSharedCode, setEditingSharedCode] = useState('');
 
-  // Fetch shares for the selected profile
   const {
     data: sharesData,
     loading: sharesLoading,
@@ -984,17 +932,10 @@ function useUserDataData(accountId: string | undefined, isMfaRequired: boolean) 
     skip: !selectedProfileForShares,
   });
 
-  // (Shares is profile-scoped, not account-scoped, so it keeps its own options.)
-
-  // Search for a new profile owner
   const [searchNewOwner, { data: searchData, loading: searchLoading }] = useLazyQuery<{
     adminSearchUser: GqlAdminUser[];
   }>(ADMIN_SEARCH_USER);
 
-  // Transfer ownership mutation. The transfer-dialog state lives next to it so
-  // a failed transfer keeps the dialog open with the search and selection
-  // intact for a retry (only onCompleted closes and clears, matching the
-  // shared-code editing state above).
   const [transferProfileId, setTransferProfileId] = useState<string | null>(null);
   const [newOwnerSearch, setNewOwnerSearch] = useState('');
   const [selectedNewOwner, setSelectedNewOwner] = useState<GqlAdminUser | null>(null);
@@ -1008,15 +949,12 @@ function useUserDataData(accountId: string | undefined, isMfaRequired: boolean) 
     onError: (error) => logDevError('Transfer failed:', error),
   });
 
-  // Revoke-share confirm-dialog state: success-only close (the dialog stays
-  // open with the 'Revoking...' feedback while the mutation is in flight).
   const [revokeShareTarget, setRevokeShareTarget] = useState<{
     profileId: string;
     targetAccountId: string;
     email: string;
   } | null>(null);
 
-  // Delete share mutation
   const [deleteShare, { loading: deletingShare }] = useMutation(ADMIN_DELETE_SHARE, {
     onCompleted: () => {
       setRevokeShareTarget(null);
@@ -1024,7 +962,6 @@ function useUserDataData(accountId: string | undefined, isMfaRequired: boolean) 
     onError: (error) => logDevError('Revoke share failed:', error),
   });
 
-  // Update campaign shared code mutation
   const [updateCampaignSharedCode] = useMutation(ADMIN_UPDATE_CAMPAIGN_SHARED_CODE, {
     onCompleted: () => {
       setEditingCampaignId(null);
@@ -1061,7 +998,6 @@ function useUserDataData(accountId: string | undefined, isMfaRequired: boolean) 
   const catalogs = catalogsOf(catalogsData);
   const allCampaigns = campaignsOf(campaignsData);
 
-  // Filter campaigns by selected profile
   const campaigns = campaignsForProfile(allCampaigns, selectedProfileForCampaigns);
 
   const sharedCampaigns = sharedCampaignsOf(sharedCampaignsData);
@@ -1184,9 +1120,6 @@ export const UserDataPage: React.FC = () => {
   const { accountId } = useParams<{ accountId: string }>();
   const navigate = useNavigate();
 
-  // Data + derivations (profiles, catalogs, campaigns, shared campaigns, shares,
-  // search, MFA gate, and the transfer/revoke/shared-code mutations) live in
-  // useUserDataData so the page component body stays a flat coordinator.
   const {
     profiles,
     profilesLoading,
@@ -1268,7 +1201,6 @@ export const UserDataPage: React.FC = () => {
         ]}
       />
 
-      {/* User Info Header */}
       <Paper sx={{ p: 3, mb: 3 }}>
         <Typography variant="h5" gutterBottom>
           User Data Management
@@ -1278,7 +1210,6 @@ export const UserDataPage: React.FC = () => {
         </Typography>
       </Paper>
 
-      {/* Tabs */}
       <Paper sx={{ mb: 3 }}>
         <Tabs
           value={currentTab}
@@ -1299,7 +1230,6 @@ export const UserDataPage: React.FC = () => {
         </Tabs>
       </Paper>
 
-      {/* Profiles Tab */}
       <TabPanel value={currentTab} index={0}>
         <Paper sx={{ p: 3 }}>
           <ProfilesTab
@@ -1311,14 +1241,12 @@ export const UserDataPage: React.FC = () => {
         </Paper>
       </TabPanel>
 
-      {/* Catalogs Tab */}
       <TabPanel value={currentTab} index={1}>
         <Paper sx={{ p: 3 }}>
           <CatalogsTab loading={catalogsLoading} error={catalogsError} catalogs={catalogs} />
         </Paper>
       </TabPanel>
 
-      {/* Campaigns Tab */}
       <TabPanel value={currentTab} index={2}>
         <Paper sx={{ p: 3 }}>
           <CampaignsTab
@@ -1339,7 +1267,6 @@ export const UserDataPage: React.FC = () => {
         </Paper>
       </TabPanel>
 
-      {/* Shared Campaigns Tab */}
       <TabPanel value={currentTab} index={3}>
         <Paper sx={{ p: 3 }}>
           <SharedCampaignsTab
@@ -1350,7 +1277,6 @@ export const UserDataPage: React.FC = () => {
         </Paper>
       </TabPanel>
 
-      {/* Shares Tab */}
       <TabPanel value={currentTab} index={4}>
         <Paper sx={{ p: 3 }}>
           <SharesTab
@@ -1364,7 +1290,6 @@ export const UserDataPage: React.FC = () => {
         </Paper>
       </TabPanel>
 
-      {/* Transfer Ownership Dialog */}
       <TransferDialog
         open={!!transferProfileId}
         onClose={handleCancelTransfer}

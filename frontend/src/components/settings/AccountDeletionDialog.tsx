@@ -1,11 +1,3 @@
-/**
- * Account Deletion Dialog Component
- *
- * Provides a stepped confirmation and progress dialog for client-driven
- * account deletion. Offers real-time per-profile feedback and allows resuming
- * if an error occurs.
- */
-
 import React, { useState, useEffect } from 'react';
 import {
   Alert,
@@ -343,17 +335,14 @@ function AccountListItem({
 
 function ProgressList({ deletion }: { deletion: UseAccountDeletionReturn }) {
   const isDiscovered = deletion.isDiscovered;
-  const isAccountFailed =
-    deletion.step === 'error' &&
-    deletion.profiles.length > 0 &&
-    deletion.profiles.every((p) => p.status === 'completed');
+  const isAccountFailed = deletion.step === 'error' && deletion.accountDeleteFailed;
 
   return (
     <List dense sx={{ my: 1 }}>
       <DiscoveryListItem
         isDiscovered={isDiscovered}
         count={deletion.profiles.length}
-        isError={deletion.step === 'error'}
+        isError={deletion.step === 'error' && !isDiscovered}
       />
       {deletion.profiles.map((profile, idx) => (
         <ProfileListItem key={profile.profileId} profile={profile} index={idx} />

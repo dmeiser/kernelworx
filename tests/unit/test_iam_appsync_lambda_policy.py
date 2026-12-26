@@ -1,23 +1,3 @@
-"""Focused tests for the AppSync Lambda invoke policy guard (#327).
-
-The `appsync_lambda` policy document previously fell back to
-`resources = ["*"]` when `var.lambda_function_arns` was empty, granting the
-AppSync service role `lambda:InvokeFunction` on every Lambda in the account.
-The data source and role policy are now count-guarded and omitted entirely
-when no Lambda ARNs are configured; the statement references only
-`local.lambda_invoke_arns`.
-
-These tests parse the OpenTofu module into a semantic model (via python-hcl2)
-and assert the guard contract:
-
-- Both `data.aws_iam_policy_document.appsync_lambda` and
-  `aws_iam_role_policy.appsync_lambda` carry
-  `count = length(local.lambda_invoke_arns) > 0 ? 1 : 0`, so an empty ARN
-  list yields no policy at all.
-- The invoke statement's resources are exactly `local.lambda_invoke_arns`;
-  there is no `["*"]` wildcard fallback anywhere in the document.
-"""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +12,6 @@ EXPECTED_COUNT_EXPR = "length(local.lambda_invoke_arns) > 0 ? 1 : 0"
 
 
 def _norm(value):
-    """Strip the quote wrapper python-hcl2 adds around keys and strings."""
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
@@ -81,8 +60,6 @@ def test_appsync_lambda_resources_have_no_wildcard_fallback():
     doc = _find(_load()["data"], "aws_iam_policy_document", "appsync_lambda")
     (statement,) = doc["statement"]
     assert statement["actions"] == ["lambda:InvokeFunction"]
-    # hcl2 wraps interpolated identifiers in ${} and parses a bare reference
-    # (no brackets) as a string; normalize to a list for comparison.
     raw = statement["resources"]
     raw = raw if isinstance(raw, list) else [raw]
     resources = [_unwrap_interpolation(r) for r in raw]

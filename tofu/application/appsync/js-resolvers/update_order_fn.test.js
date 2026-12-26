@@ -29,6 +29,28 @@ describe('update_order_fn request', () => {
     );
   });
 
+  it('rejects lineItems exceeding MAX_ORDER_LINE_ITEMS before touching the catalog', () => {
+    const ctx = {
+      stash: {
+        order: {
+          campaignId: 'CAMPAIGN#c1',
+          orderId: 'ORDER#o1',
+        },
+        catalog: null,
+      },
+      args: {
+        input: {
+          lineItems: Array.from({ length: 101 }, () => ({ productId: 'PROD1', quantity: 1 })),
+        },
+      },
+    };
+
+    assert.throws(
+      () => request(ctx),
+      /INVALID_INPUT: Order must have at most 100 line items/
+    );
+  });
+
   it('accepts a non-empty lineItems array and calculates totals with integer cents', () => {
     const ctx = {
       stash: {
@@ -67,7 +89,6 @@ describe('update_order_fn request', () => {
     assert.strictEqual(lineItems[0].subtotal, 5.97);
     assert.strictEqual(lineItems[1].subtotal, 0.1);
     assert.strictEqual(lineItems[2].subtotal, 0.2);
-    // 5.97 + 0.10 + 0.20 = 6.27 exactly
     assert.strictEqual(result.update.expressionValues[':totalAmount'], 6.27);
   });
 
@@ -219,7 +240,6 @@ describe('update_order_fn request', () => {
   });
 });
 
-// The order lifecycle slice: the seller's "payment confirmed" transition.
 describe('update_order_fn status transition', () => {
   const publicOrder = {
     campaignId: 'CAMPAIGN#c1',
@@ -242,9 +262,6 @@ describe('update_order_fn status transition', () => {
     assert.match(result.update.expression, /#status = :status/);
     assert.match(result.update.expression, /updatedAt = :updatedAt/);
     assert.strictEqual(result.update.expressionValues[':status'], 'CONFIRMED');
-    // `status` is a DynamoDB reserved word: the attribute must be addressed
-    // through the expression-attribute-name map, never bare in the expression
-    // (a bare SET status = ... fails at runtime with "reserved keyword").
     assert.deepStrictEqual(result.update.expressionNames, {
         '#status': 'status',
         '#confirmedBy': 'confirmedBy',
@@ -254,11 +271,8 @@ describe('update_order_fn status transition', () => {
         !/(^|[^#:])\bstatus\b/.test(result.update.expression),
         `no bare status attribute in: ${result.update.expression}`,
     );
-    // The write is a SET of status only: it must never touch the capability or
-    // the provenance attributes.
     assert.doesNotMatch(result.update.expression, /receiptToken/);
     assert.doesNotMatch(result.update.expression, /orderSource/);
-    // SEC-13: confirmedBy and confirmedAt must be set for CONFIRMED transitions
     assert.match(result.update.expression, /#confirmedBy = :confirmedBy/);
     assert.match(result.update.expression, /#confirmedAt = :confirmedAt/);
     assert.ok(typeof result.update.expressionValues[':confirmedBy'] === 'string' && result.update.expressionValues[':confirmedBy'].startsWith('ACCOUNT#'));
@@ -308,16 +322,11 @@ describe('update_order_fn status transition', () => {
         `an ordinary edit must never write ${attribute}`,
       );
     }
-    // SEC-13: confirmedBy and confirmedAt must NOT be set for non-status edits
     assert.doesNotMatch(result.update.expression, /confirmedBy/);
     assert.doesNotMatch(result.update.expression, /confirmedAt/);
   });
 
   it('performs no identity check of its own (authorization lives in the pipeline)', () => {
-    // The updateOrder pipeline runs verify_profile_write_access + _step2 and
-    // check_share_permissions before this function (pinned by
-    // tests/unit/test_appsync_pipeline_functions.py). This write step must not
-    // grow a second, divergent authorization path.
     const ctx = { stash: { order: publicOrder, catalog: null }, args: { input: { status: 'CONFIRMED' } }, identity: { sub: 'user-123' } };
 
     const result = request(ctx);
@@ -342,5 +351,125 @@ describe('update_order_fn response', () => {
       () => response({ error: { message: 'Update failed', type: 'DynamoDB' } }),
       /DynamoDB: Update failed/
     );
+  });
+
+  it('answers a failed version condition as a retryable CONFLICT, not as a caller error', () => {
+    assert.throws(
+      () => response({ error: { message: 'The conditional check failed.', type: 'DynamoDB:ConditionalCheckFailedException' } }),
+      /CONFLICT: This order changed while the edit was being saved; re-read it and try again/
+    );
+  });
+
+  it('passes any other datasource error through unchanged', () => {
+    assert.throws(
+      () => response({ error: { message: 'Throttling', type: 'DynamoDB:ProvisionedThroughputExceededException' } }),
+      /DynamoDB:ProvisionedThroughputExceededException: Throttling/
+    );
+  });
+});
+
+describe('update_order_fn version guard: the edit advances the version it pinned', () => {
+  function editAt(fulfillmentVersion) {
+    const order = {
+      campaignId: 'CAMPAIGN#c1',
+      orderId: 'ORDER#o1',
+      lineItems: [{ productId: 'PROD1', quantity: 2, lineItemId: 'LINE#1', fulfilledQuantity: 0 }]
+    };
+    if (fulfillmentVersion !== undefined) {
+      order.fulfillmentVersion = fulfillmentVersion;
+    }
+    return {
+      stash: {
+        order: order,
+        catalog: { products: [{ productId: 'PROD1', productName: 'Popcorn', price: 1 }] }
+      },
+      args: { input: { lineItems: [{ productId: 'PROD1', quantity: 3 }] } }
+    };
+  }
+
+  it('pins the version of a pre-Wave-3 row and stamps 1', () => {
+    const result = request(editAt(undefined));
+    assert.strictEqual(result.condition.expressionValues[':expectedFulfillmentVersion'], 0);
+    assert.match(result.condition.expression, /attribute_not_exists\(#fulfillmentVersion\) OR #fulfillmentVersion = :expectedFulfillmentVersion/);
+    assert.match(result.condition.expression, /AND attribute_exists\(#orderId\)/);
+    assert.strictEqual(result.update.expressionValues[':nextFulfillmentVersion'], 1);
+  });
+
+  it('stamps one more than the version it pins, for a row part-way through its history', () => {
+    const result = request(editAt(7));
+    assert.strictEqual(result.condition.expressionValues[':expectedFulfillmentVersion'], 7);
+    assert.strictEqual(result.condition.expressionValues[':expectedFulfillmentVersion'], 7);
+    assert.doesNotMatch(result.condition.expression, /attribute_not_exists/);
+    assert.strictEqual(result.update.expressionValues[':nextFulfillmentVersion'], 8);
+  });
+
+  it('walks successive edits 0 -> 1 -> 2 -> 3 without ever moving the version backwards', () => {
+    let version = undefined;
+    const stamped = [];
+    for (let edit = 0; edit < 3; edit = edit + 1) {
+      const result = request(editAt(version));
+      const pinned = result.condition.expressionValues[':expectedFulfillmentVersion'];
+      const next = result.update.expressionValues[':nextFulfillmentVersion'];
+      assert.strictEqual(next, pinned + 1, 'edit ' + edit + ' must advance the version it pinned');
+      stamped.push(next);
+      version = next;
+    }
+    assert.deepStrictEqual(stamped, [1, 2, 3]);
+  });
+
+  it('gives an edit and a fulfillment the same serialization point, in either race order', () => {
+    const result = request(editAt(2));
+    assert.strictEqual(result.update.expressionValues[':nextFulfillmentVersion'], 3);
+    assert.strictEqual(result.condition.expression, '#fulfillmentVersion = :expectedFulfillmentVersion AND attribute_exists(#orderId)');
+    assert.deepStrictEqual(result.condition.expressionNames, {
+      '#fulfillmentVersion': 'fulfillmentVersion',
+      '#orderId': 'orderId'
+    });
+  });
+
+  it('refuses an update in which two rows name the same stored line', () => {
+    const ctx = {
+      stash: {
+        order: {
+          campaignId: 'CAMPAIGN#c1',
+          orderId: 'ORDER#o1',
+          fulfillmentVersion: 1,
+          lineItems: [{ productId: 'PROD1', quantity: 2, lineItemId: 'LINE#1', fulfilledQuantity: 2 }]
+        },
+        catalog: { products: [{ productId: 'PROD1', productName: 'Popcorn', price: 1 }] }
+      },
+      args: {
+        input: {
+          lineItems: [
+            { productId: 'PROD1', quantity: 2, lineItemId: 'LINE#1' },
+            { productId: 'PROD1', quantity: 1, lineItemId: 'LINE#1' }
+          ]
+        }
+      }
+    };
+    assert.throws(() => request(ctx), /INVALID_INPUT: lineItemId LINE#1 appears more than once in this update/);
+  });
+});
+
+describe('update_order_fn reporting GSI maintenance', () => {
+  it('emits a separate REMOVE clause after SET when a legacy independent row stored NULL unitCampaignId', () => {
+    const ctx = {
+      stash: {
+        order: {
+          campaignId: 'CAMPAIGN#c1',
+          orderId: 'ORDER#c1#legacy-null',
+          unitCampaignId: null,
+          fulfillmentVersion: 0,
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      },
+      args: { input: { customerName: 'Updated Customer' } },
+    };
+    const result = request(ctx);
+    assert.strictEqual(
+      result.update.expression,
+      'SET customerName = :customerName, updatedAt = :updatedAt, fulfillmentVersion = :nextFulfillmentVersion REMOVE unitCampaignId'
+    );
+    assert.strictEqual(result.update.expression.includes(', REMOVE'), false);
   });
 });

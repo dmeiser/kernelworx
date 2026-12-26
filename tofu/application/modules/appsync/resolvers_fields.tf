@@ -1,11 +1,5 @@
-# AppSync Field Resolvers
 
-# === CAMPAIGN FIELD RESOLVERS ===
 
-# Campaign.catalog (JS pipeline, #332)
-# check_source_catalog surfaces a catalog already batch-resolved by a parent
-# list query (listCampaignsByProfile); get_campaign_catalog performs the
-# single GetItem for singular fetches, exactly as the removed VTL resolver.
 resource "aws_appsync_resolver" "campaign_catalog" {
   api_id = aws_appsync_graphql_api.main.id
   type   = "Campaign"
@@ -27,10 +21,7 @@ resource "aws_appsync_resolver" "campaign_catalog" {
   code = file("${local.js_resolvers_dir}/campaign_catalog_pipeline_resolver.js")
 }
 
-# Campaign.totalOrders (JS, #746)
-# Migrated campaigns serve the denormalized counter from the item (zero
-# datastore calls); unmigrated ones fall back to the COUNT Query the field
-# always ran. APPSYNC_JS rather than VTL because VTL has no rounding helper.
+# Uses APPSYNC_JS because VTL has no rounding helper (see ADR-0008).
 resource "aws_appsync_resolver" "campaign_total_orders" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Campaign"
@@ -45,9 +36,6 @@ resource "aws_appsync_resolver" "campaign_total_orders" {
   code = file("${local.js_resolvers_dir}/campaign_total_orders_resolver.js")
 }
 
-# Campaign.totalRevenue (JS, #746)
-# Same two paths as totalOrders; the fallback SUM is rounded to cents in JS
-# (the VTL float sum drifted: 19.99 * 3 = 59.970000000000006).
 resource "aws_appsync_resolver" "campaign_total_revenue" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Campaign"
@@ -62,9 +50,20 @@ resource "aws_appsync_resolver" "campaign_total_revenue" {
   code = file("${local.js_resolvers_dir}/campaign_total_revenue_resolver.js")
 }
 
-# === SELLER PROFILE FIELD RESOLVERS ===
+resource "aws_appsync_resolver" "campaign_active_unit_campaign_id" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Campaign"
+  field       = "activeUnitCampaignId"
+  data_source = aws_appsync_datasource.unit_campaigns.name
 
-# SellerProfile.ownerAccountId (JS)
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/campaign_active_unit_campaign_id_resolver.js")
+}
+
 resource "aws_appsync_resolver" "seller_profile_owner_account_id" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "SellerProfile"
@@ -79,7 +78,6 @@ resource "aws_appsync_resolver" "seller_profile_owner_account_id" {
   code = file("${local.js_resolvers_dir}/seller_profile_owner_account_id_resolver.js")
 }
 
-# SellerProfile.profileId (JS)
 resource "aws_appsync_resolver" "seller_profile_id" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "SellerProfile"
@@ -94,7 +92,6 @@ resource "aws_appsync_resolver" "seller_profile_id" {
   code = file("${local.js_resolvers_dir}/seller_profile_id_resolver.js")
 }
 
-# SellerProfile.isOwner (JS)
 resource "aws_appsync_resolver" "seller_profile_is_owner" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "SellerProfile"
@@ -109,7 +106,6 @@ resource "aws_appsync_resolver" "seller_profile_is_owner" {
   code = file("${local.js_resolvers_dir}/seller_profile_is_owner_resolver.js")
 }
 
-# SellerProfile.permissions (JS)
 resource "aws_appsync_resolver" "seller_profile_permissions" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "SellerProfile"
@@ -124,13 +120,6 @@ resource "aws_appsync_resolver" "seller_profile_permissions" {
   code = file("${local.js_resolvers_dir}/seller_profile_permissions_resolver.js")
 }
 
-# SellerProfile.latestCampaign (JS)
-# Three read paths (#331): (1) short-circuit via runtime.earlyReturn when the
-# listMyProfiles batch step already attached latestCampaign (AppSync always
-# runs an attached field resolver, which would otherwise overwrite the
-# batched value); (2) single GetItem via profile.latestCampaignId, set by the
-# campaign mutation pipelines; (3) per-item GSI Query fallback for profiles
-# whose rows predate the denormalization.
 resource "aws_appsync_resolver" "seller_profile_latest_campaign" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "SellerProfile"
@@ -145,7 +134,6 @@ resource "aws_appsync_resolver" "seller_profile_latest_campaign" {
   code = file("${local.js_resolvers_dir}/seller_profile_latest_campaign_resolver.js")
 }
 
-# SharedProfile.latestCampaign (JS)
 resource "aws_appsync_resolver" "shared_profile_latest_campaign" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "SharedProfile"
@@ -160,13 +148,6 @@ resource "aws_appsync_resolver" "shared_profile_latest_campaign" {
   code = file("${local.js_resolvers_dir}/seller_profile_latest_campaign_resolver.js")
 }
 
-# === SHARED CAMPAIGN FIELD RESOLVERS ===
-
-# SharedCampaign.catalog (JS pipeline, #332)
-# check_source_catalog surfaces a catalog already batch-resolved by a parent
-# list query (listMySharedCampaigns / findSharedCampaigns);
-# get_shared_campaign_catalog performs the single GetItem for singular
-# fetches, exactly as the removed VTL resolver.
 resource "aws_appsync_resolver" "shared_campaign_catalog" {
   api_id = aws_appsync_graphql_api.main.id
   type   = "SharedCampaign"
@@ -188,9 +169,47 @@ resource "aws_appsync_resolver" "shared_campaign_catalog" {
   code = file("${local.js_resolvers_dir}/shared_campaign_catalog_pipeline_resolver.js")
 }
 
-# === SHARE FIELD RESOLVERS ===
+resource "aws_appsync_resolver" "order_fulfillments" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Order"
+  field       = "fulfillments"
+  data_source = aws_appsync_datasource.order_fulfillments.name
 
-# Share.targetAccount (JS)
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/order_fulfillments_field_resolver.js")
+}
+
+# FUNC-6 read projection (ADR-0008 §3): Order.catalog resolves the Order's
+# immutable originating catalog — the Unit Campaign catalog for a joined Order,
+# the Scout Campaign catalog for an independent one. A joined Order priced
+# against the Scout Campaign's current catalog after a removal would stale; this
+# pipeline reads the originating catalog strongly consistently instead.
+resource "aws_appsync_resolver" "order_catalog" {
+  api_id = aws_appsync_graphql_api.main.id
+  type   = "Order"
+  field  = "catalog"
+  kind   = "PIPELINE"
+
+  pipeline_config {
+    functions = [
+      aws_appsync_function.resolve_order_unit_campaign_catalog.function_id,
+      aws_appsync_function.resolve_order_scout_campaign_catalog.function_id,
+      aws_appsync_function.fetch_order_catalog.function_id,
+    ]
+  }
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/order_catalog_pipeline_resolver.js")
+}
+
 resource "aws_appsync_resolver" "share_target_account" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Share"
@@ -205,9 +224,6 @@ resource "aws_appsync_resolver" "share_target_account" {
   code = file("${local.js_resolvers_dir}/share_target_account_resolver.js")
 }
 
-# === ACCOUNT FIELD RESOLVERS ===
-
-# Account.accountId (JS)
 resource "aws_appsync_resolver" "account_id" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Account"

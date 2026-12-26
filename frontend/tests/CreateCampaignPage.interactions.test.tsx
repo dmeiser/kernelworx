@@ -1,10 +1,3 @@
-/**
- * Deterministic interaction tests for CreateCampaignPage
- *
- * These tests mock useCreateCampaignPageSetup so we can exercise page-level
- * callbacks (profile changes, submit click, toast rendering) without relying
- * on MUI Select interactions in jsdom.
- */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
@@ -167,7 +160,6 @@ describe('CreateCampaignPage - Interactions', () => {
 
     const select = await screen.findByRole('combobox', { name: /Select Profile/i });
 
-    // Open the MUI Select dropdown and choose the second profile
     await userEvent.click(select);
     const option = await screen.findByRole('option', { name: /Scout Beta/i });
     await userEvent.click(option);

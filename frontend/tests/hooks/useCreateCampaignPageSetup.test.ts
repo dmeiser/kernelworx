@@ -103,10 +103,8 @@ describe('useCreateCampaignPageSetup', () => {
     const { result } = renderHook(() => useCreateCampaignPageSetup('CODE123'));
 
     expect(mockUseSharedCampaignAndProfiles).toHaveBeenCalledWith('CODE123');
-    // useCreateCampaignPageSetup itself must not call useQuery directly
     expect(mockUseQuery).not.toHaveBeenCalled();
 
-    // Reuses sharedCampaign, loading, error from useSharedCampaignAndProfiles
     expect(result.current.sharedCampaign).toBe(mockSharedCampaign);
     expect(result.current.sharedCampaignLoading).toBe(false);
     expect(result.current.sharedCampaignError).toBeUndefined();
@@ -117,7 +115,6 @@ describe('useCreateCampaignPageSetup', () => {
   it('does not expose discoveredSharedCampaigns or trigger discovery requests', () => {
     const { result } = renderHook(() => useCreateCampaignPageSetup('CODE123'));
 
-    // discoveredSharedCampaigns was removed from return value as it is unused by CreateCampaignPage
     expect('discoveredSharedCampaigns' in result.current).toBe(false);
   });
 

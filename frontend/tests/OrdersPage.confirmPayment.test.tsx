@@ -1,12 +1,3 @@
-/**
- * Tests for the seller's "mark payment confirmed" action on the Orders page.
- *
- * The transition is permanent, so it must never fire off a bare click: the
- * confirm dialog is the gate, the mutation carries only `status: CONFIRMED`,
- * and the row's chip flips from the refetched server state. Only the public
- * order path writes a status, so authenticated rows (no status) and already
- * CONFIRMED rows get no affordance at all.
- */
 
 import { describe, it, expect } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -16,6 +7,8 @@ import { MockedProvider } from '@apollo/client/testing/react';
 import { GraphQLError } from 'graphql';
 import { OrdersPage } from '../src/pages/OrdersPage';
 import { GET_PROFILE, LIST_ORDERS_BY_CAMPAIGN, UPDATE_ORDER } from '../src/lib/graphql';
+import { GET_CAMPAIGN_ACCESS } from '../src/lib/sharedCampaignAccessRecheck';
+import { REPORT_MAX_PAGE_SIZE } from '../src/lib/reportLoader';
 import type { MockedResponse } from '@apollo/client/testing';
 
 const DB_CAMPAIGN_ID = 'CAMPAIGN#c-1';
@@ -42,8 +35,6 @@ const order = (overrides: Record<string, unknown>) => ({
   ...overrides,
 });
 
-// Drives the list result so the chip flip is observed through a real refetch
-// rather than a hand-edited cache, and counts the lifecycle mutation.
 function makeHarness(
   options: { isOwner?: boolean; permissions?: string[] | null; mutationError?: string; initiallyConfirmed?: boolean } = {},
 ) {
@@ -87,7 +78,10 @@ function makeHarness(
       },
     },
     {
-      request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId: DB_CAMPAIGN_ID } },
+      request: {
+        query: LIST_ORDERS_BY_CAMPAIGN,
+        variables: { campaignId: DB_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE },
+      },
       maxUsageCount: 10,
       result: () => {
         state.listCalls += 1;
@@ -104,6 +98,11 @@ function makeHarness(
           },
         };
       },
+    },
+    {
+      request: { query: GET_CAMPAIGN_ACCESS, variables: { campaignId: DB_CAMPAIGN_ID } },
+      maxUsageCount: 10,
+      result: { data: { getCampaign: { __typename: 'Campaign', campaignId: DB_CAMPAIGN_ID } } },
     },
   ];
 
@@ -126,7 +125,6 @@ describe('OrdersPage payment confirmation', () => {
     const buttons = await screen.findAllByTestId('confirm-payment-button');
     expect(buttons).toHaveLength(1);
     expect(buttons[0].getAttribute('aria-label')).toBe('Confirm payment for Public Buyer');
-    // The authenticated row (no status) carries no lifecycle affordance.
     const authRow = screen.getByText('Signed In Buyer').closest('tr');
     expect(authRow?.querySelector('[data-testid="confirm-payment-button"]')).toBeNull();
     ui.unmount();
@@ -135,8 +133,6 @@ describe('OrdersPage payment confirmation', () => {
   it('hides the confirm action once the order is CONFIRMED (no path back)', async () => {
     const { ui, state } = makeHarness({ initiallyConfirmed: true });
     await screen.findByText('Public Buyer');
-    // The permission gate is a second, independent await: wait for the profile
-    // read to land before asserting an affordance is absent.
     await waitFor(() => expect(state.profileCalls).toBeGreaterThan(0));
     expect(screen.queryByTestId('confirm-payment-button')).toBeNull();
     expect(screen.getByTestId('order-status-chip')).toHaveTextContent('Payment confirmed');
@@ -147,7 +143,6 @@ describe('OrdersPage payment confirmation', () => {
     const { ui, state } = makeHarness();
     await userEvent.click(await screen.findByTestId('confirm-payment-button'));
 
-    // The permanent action is gated by the house confirm dialog, not window.confirm.
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('Confirm payment?');
     expect(state.confirmCalls).toBe(0);
@@ -155,9 +150,8 @@ describe('OrdersPage payment confirmation', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Confirm payment' }));
     await waitFor(() => expect(state.confirmCalls).toBe(1));
 
-    // The chip flips from the refetched row, and the dialog closes.
     await waitFor(() => expect(screen.getByTestId('order-status-chip')).toHaveTextContent('Payment confirmed'));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     ui.unmount();
   });
 
@@ -180,7 +174,6 @@ describe('OrdersPage payment confirmation', () => {
 
     expect(await screen.findByText(/no path back from CONFIRMED/)).toBeInTheDocument();
     expect(state.confirmCalls).toBe(1);
-    // The failed write must not pretend the order advanced.
     await waitFor(() => expect(screen.getByTestId('order-status-chip')).toHaveTextContent('New'));
     ui.unmount();
   });
@@ -195,5 +188,105 @@ describe('OrdersPage payment confirmation', () => {
     await waitFor(() => expect(reader.state.profileCalls).toBeGreaterThan(0));
     expect(reader.ui.queryByTestId('confirm-payment-button')).toBeNull();
     reader.ui.unmount();
+  });
+
+  it('re-drains all pages after confirming payment on a multi-page campaign', async () => {
+    const state = { page1Calls: 0, page2Calls: 0, confirmed: false };
+    const mocks: MockedResponse[] = [
+      {
+        request: {
+          query: UPDATE_ORDER,
+          variables: { input: { orderId: 'ORDER#c-1#pub', status: 'CONFIRMED' } },
+        },
+        result: () => {
+          state.confirmed = true;
+          return { data: { updateOrder: order({ status: 'CONFIRMED' }) } };
+        },
+      },
+      {
+        request: { query: GET_PROFILE, variables: { profileId: DB_PROFILE_ID } },
+        maxUsageCount: 5,
+        result: {
+          data: {
+            getProfile: {
+              __typename: 'SellerProfile',
+              profileId: DB_PROFILE_ID,
+              ownerAccountId: 'ACCOUNT#a-1',
+              sellerName: 'Troop 42',
+              createdAt: '2026-01-01T00:00:00Z',
+              updatedAt: '2026-01-01T00:00:00Z',
+              isOwner: true,
+              permissions: [],
+            },
+          },
+        },
+      },
+      {
+        request: {
+          query: LIST_ORDERS_BY_CAMPAIGN,
+          variables: { campaignId: DB_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE },
+        },
+        maxUsageCount: 5,
+        result: () => {
+          state.page1Calls += 1;
+          return {
+            data: {
+              listOrdersByCampaign: {
+                __typename: 'OrderConnection',
+                orders: [order({ status: state.confirmed ? 'CONFIRMED' : 'NEW' })],
+                nextToken: 'tok-page-2',
+              },
+            },
+          };
+        },
+      },
+      {
+        request: {
+          query: LIST_ORDERS_BY_CAMPAIGN,
+          variables: { campaignId: DB_CAMPAIGN_ID, limit: REPORT_MAX_PAGE_SIZE, nextToken: 'tok-page-2' },
+        },
+        maxUsageCount: 5,
+        result: () => {
+          state.page2Calls += 1;
+          return {
+            data: {
+              listOrdersByCampaign: {
+                __typename: 'OrderConnection',
+                orders: [order({ orderId: 'ORDER#c-1#p2', customerName: 'Page Two Buyer', status: null })],
+                nextToken: null,
+              },
+            },
+          };
+        },
+      },
+      {
+        request: { query: GET_CAMPAIGN_ACCESS, variables: { campaignId: DB_CAMPAIGN_ID } },
+        maxUsageCount: 5,
+        result: { data: { getCampaign: { __typename: 'Campaign', campaignId: DB_CAMPAIGN_ID } } },
+      },
+    ];
+
+    const ui = render(
+      <MemoryRouter initialEntries={['/scouts/p-1/campaigns/c-1/orders']}>
+        <MockedProvider mocks={mocks}>
+          <Routes>
+            <Route path="/scouts/:profileId/campaigns/:campaignId/orders" element={<OrdersPage />} />
+          </Routes>
+        </MockedProvider>
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('Page Two Buyer');
+    expect(state.page1Calls).toBe(1);
+    expect(state.page2Calls).toBe(1);
+
+    await userEvent.click(await screen.findByTestId('confirm-payment-button'));
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm payment' }));
+
+    await waitFor(() => expect(screen.getByTestId('order-status-chip')).toHaveTextContent('Payment confirmed'));
+    await waitFor(() => expect(state.page2Calls).toBeGreaterThanOrEqual(2));
+    expect(state.page1Calls).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('Page Two Buyer')).toBeInTheDocument();
+    ui.unmount();
   });
 });

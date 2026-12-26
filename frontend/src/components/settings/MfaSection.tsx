@@ -1,6 +1,3 @@
-/**
- * MFA (Multi-Factor Authentication) section for User Settings
- */
 import {
   Alert,
   Box,
@@ -185,8 +182,6 @@ interface MfaConfirmDialogProps {
 const MfaConfirmDialog: React.FC<MfaConfirmDialogProps> = ({ hook }) => {
   const [password, setPassword] = useState('');
 
-  // The component stays mounted across open/close, so clear any stale entry
-  // each time the dialog opens.
   useEffect(() => {
     if (hook.pendingConfirmation) setPassword('');
   }, [hook.pendingConfirmation]);

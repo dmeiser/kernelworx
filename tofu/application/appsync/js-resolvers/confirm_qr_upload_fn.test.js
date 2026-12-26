@@ -49,4 +49,27 @@ describe('confirm_qr_upload_fn response', () => {
             }
         );
     });
+
+    it('forwards only authorized OPERATION_TOO_LARGE details', () => {
+        const ctx = {
+            result: {
+                __isError: true,
+                errorCode: 'CONFLICT',
+                message: 'too large',
+                details: { subcode: 'OPERATION_TOO_LARGE', maxActions: 90, internalHint: 'secret-table' },
+            },
+            error: null,
+        };
+
+        assert.throws(
+            () => response(ctx),
+            (err) => {
+                assert.deepStrictEqual(err.errorInfo, {
+                    errorCode: 'CONFLICT',
+                    details: { subcode: 'OPERATION_TOO_LARGE', maxActions: 90 },
+                });
+                return true;
+            },
+        );
+    });
 });

@@ -1,7 +1,3 @@
-/**
- * CatalogEditorDialog - Create or edit a product catalog
- */
-
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Dialog,
@@ -21,8 +17,8 @@ import {
 import { Add as AddIcon, Delete as DeleteIcon } from '@mui/icons-material';
 import type { GqlProductInput, GqlCatalog, GqlProduct } from '../types';
 import { useFormState } from '../hooks/useFormState';
+import { MAX_MONEY_CENTS, MAX_PRODUCT_NAME_LENGTH, unitPriceCents } from '../lib/saleDesk';
 
-// Local Catalog type for editing (products may not have IDs yet)
 interface CatalogInput {
   catalogId?: string;
   catalogName: string;
@@ -43,9 +39,28 @@ interface CatalogFormValues {
   isPublic: boolean;
 }
 
+function validateProductName(product: GqlProductInput, index: number): string | null {
+  const trimmedName = product.productName.trim();
+  if (!trimmedName) return `Product ${index + 1} name is required`;
+  if (trimmedName.length > MAX_PRODUCT_NAME_LENGTH) {
+    return `Product ${index + 1} name must not exceed ${MAX_PRODUCT_NAME_LENGTH} characters`;
+  }
+  return null;
+}
+
+function validateProduct(product: GqlProductInput, index: number): string | null {
+  const nameError = validateProductName(product, index);
+  if (nameError) return nameError;
+  if (product.price <= 0) return `Product ${index + 1} price must be greater than 0`;
+  if (unitPriceCents(product.price) === null) {
+    return `Product ${index + 1} price must not exceed $${(MAX_MONEY_CENTS / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  return null;
+}
+
 export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, onClose, onSave, initialCatalog }) => {
   const form = useFormState<CatalogFormValues>({
-    initialValues: { catalogName: '', isPublic: true }, // Default to public for admin catalogs
+    initialValues: { catalogName: '', isPublic: true },
   });
   const [products, setProducts] = useState<GqlProductInput[]>([]);
   const [saving, setSaving] = useState(false);
@@ -55,7 +70,7 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
   const { resetTo } = form;
 
   const resetForm = useCallback(() => {
-    resetTo({ catalogName: '', isPublic: true }); // Default to public for admin catalogs
+    resetTo({ catalogName: '', isPublic: true });
     setProducts([{ productName: '', description: '', price: 0, sortOrder: 0 }]);
     setError(null);
   }, [resetTo]);
@@ -100,16 +115,10 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
   };
 
   const validateProducts = (): string | null => {
-    if (products.length === 0) {
-      return 'At least one product is required';
-    }
+    if (products.length === 0) return 'At least one product is required';
     for (let i = 0; i < products.length; i++) {
-      if (!products[i].productName.trim()) {
-        return `Product ${i + 1} name is required`;
-      }
-      if (products[i].price <= 0) {
-        return `Product ${i + 1} price must be greater than 0`;
-      }
+      const productError = validateProduct(products[i], i);
+      if (productError) return productError;
     }
     return null;
   };
@@ -123,6 +132,7 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
     catalogName: form.values.catalogName.trim(),
     isPublic: form.values.isPublic,
     products: products.map((p, index) => ({
+      ...(p.productId ? { productId: p.productId } : {}),
       productName: p.productName.trim(),
       description: p.description?.trim() || undefined,
       price: p.price,
@@ -160,7 +170,6 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
       <DialogTitle>{initialCatalog ? 'Edit Catalog' : 'Create Catalog'}</DialogTitle>
       <DialogContent>
         <Stack spacing={3} sx={{ mt: 1 }}>
-          {/* Catalog Name */}
           <TextField
             label="Catalog Name"
             value={form.values.catalogName}
@@ -172,7 +181,6 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
 
           <Divider />
 
-          {/* Products */}
           <Box>
             <Stack direction="row" justifyContent="space-between" alignItems="center" mb={2} flexWrap="wrap" gap={1}>
               <Typography variant="h6">Products</Typography>
@@ -216,6 +224,7 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
                       fullWidth
                       required
                       size="small"
+                      inputProps={{ maxLength: MAX_PRODUCT_NAME_LENGTH }}
                       placeholder="e.g., Caramel Popcorn"
                     />
 
@@ -238,7 +247,7 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
                       fullWidth
                       required
                       size="small"
-                      inputProps={{ min: 0, step: 0.01 }}
+                      inputProps={{ min: 0, max: MAX_MONEY_CENTS / 100, step: 0.01 }}
                     />
                   </Stack>
                 </Box>
@@ -246,7 +255,6 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
             </Stack>
           </Box>
 
-          {/* Privacy Notice */}
           <Alert severity="info">
             <AlertTitle>Privacy Notice</AlertTitle>
             Catalogs are not searchable, but anyone with the catalog ID can view products and prices. When you use this

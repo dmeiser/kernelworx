@@ -1,12 +1,3 @@
-/**
- * Tests for NoEmailConfirmDialog.
- *
- * The dialog is the last gate before an anonymous order is written, and v1 has
- * no idempotency key: a second "continue" tap is a second order burning a second
- * slot of the campaign's cap. So while the mutation is in flight both actions
- * are disabled and the dialog refuses to close, and the primary button says
- * what is happening rather than still inviting a tap.
- */
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { NoEmailConfirmDialog, NO_EMAIL_WARNING } from '../../../src/components/public/NoEmailConfirmDialog';

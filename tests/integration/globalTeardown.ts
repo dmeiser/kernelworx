@@ -1,14 +1,3 @@
-/**
- * Global teardown for integration tests.
- * 
- * This file runs AFTER all test suites complete (or if tests are interrupted).
- * It cleans up any orphaned test data that wasn't deleted by individual tests.
- * 
- * Why this exists:
- * - When tests fail, their afterAll cleanup code may not run
- * - When tests are interrupted (Ctrl+C), cleanup doesn't happen
- * - Rate limits (e.g., 50 shared campaigns max) can block future test runs
- */
 
 import { DynamoDBClient, ScanCommand, DeleteItemCommand, QueryCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
 import { AdminDeleteUserCommand, CognitoIdentityProviderClient, ListUsersCommand } from '@aws-sdk/client-cognito-identity-provider';
@@ -32,7 +21,6 @@ function parseEnvironmentFromUrl(baseUrl: string): string {
     const parts = url.hostname.split('.');
     if (parts.length >= 3) return parts[0];
   } catch {
-    // fall through
   }
   return 'dev';
 }
@@ -56,7 +44,6 @@ function resolveTableName(baseName: string): string {
   return `kernelworx-${slug}-${regionAbbrev}-${environment}`;
 }
 
-// Table names from environment or derived from E2E_BASE_URL + TEST_REGION
 const SHARED_CAMPAIGNS_TABLE = resolveTableName('SHARED_CAMPAIGNS');
 const PROFILES_TABLE = resolveTableName('PROFILES');
 const CAMPAIGNS_TABLE = resolveTableName('CAMPAIGNS');
@@ -115,7 +102,6 @@ async function cleanupUnconfirmedSmokeUsers(): Promise<number> {
   return deleted;
 }
 
-// Test user emails (from .env)
 const TEST_USER_EMAILS = [
   process.env.TEST_OWNER_EMAIL,
   process.env.TEST_CONTRIBUTOR_EMAIL,
@@ -123,13 +109,8 @@ const TEST_USER_EMAILS = [
   process.env.TEST_SMOKE_EMAIL,
 ].filter(Boolean) as string[];
 
-// Cache for test account IDs (populated on first use)
 let TEST_ACCOUNT_IDS: string[] = [];
 
-/**
- * Get account IDs for test users by looking up their emails.
- * Results are cached to avoid repeated queries.
- */
 async function getTestAccountIds(): Promise<string[]> {
   if (TEST_ACCOUNT_IDS.length > 0) {
     return TEST_ACCOUNT_IDS;
@@ -163,7 +144,6 @@ async function cleanupSharedCampaigns(): Promise<number> {
   console.log('  Scanning campaign shared campaigns table...');
 
   const testAccountIds = await getTestAccountIds();
-  // Accept createdBy values with or without the ACCOUNT# prefix.
   const normalizedTestIds = new Set(
     testAccountIds.flatMap((id) => [id, id.replace(/^ACCOUNT#/, '')]),
   );
@@ -181,8 +161,6 @@ async function cleanupSharedCampaigns(): Promise<number> {
     const createdBy = item.createdBy?.S;
     const normalizedCreatedBy = createdBy?.replace(/^ACCOUNT#/, '') || '';
 
-    // Only delete items created by test accounts. The table's primary key is
-    // just sharedCampaignCode; SK is a regular attribute, not part of the key.
     if (sharedCampaignCode && normalizedTestIds.has(normalizedCreatedBy)) {
       try {
         await dynamodb.send(new DeleteItemCommand({
@@ -207,7 +185,6 @@ async function cleanupTestProfiles(): Promise<number> {
   const testAccountIds = await getTestAccountIds();
   let deleted = 0;
   
-  // Query profiles for each test account (V2 schema: PK=ownerAccountId, SK=profileId)
   for (const accountId of testAccountIds) {
     try {
       const queryResult = await dynamodb.send(new QueryCommand({
@@ -256,7 +233,6 @@ async function cleanupTestCatalogs(): Promise<number> {
   const testAccountIds = await getTestAccountIds();
   let deleted = 0;
   
-  // Query catalogs for each test account using ownerAccountId-index GSI
   for (const accountId of testAccountIds) {
     try {
       console.log(`    Querying catalogs for account: ${accountId}`);
@@ -279,7 +255,6 @@ async function cleanupTestCatalogs(): Promise<number> {
         if (catalogId) {
           try {
             console.log(`      Deleting catalog: ${catalogName} (${catalogId})`);
-            // HARD DELETE - remove from DynamoDB entirely (not soft delete)
             await dynamodb.send(new DeleteItemCommand({
               TableName: CATALOGS_TABLE,
               Key: { catalogId: { S: catalogId } },
@@ -305,7 +280,6 @@ async function cleanupTestCampaigns(profileIds: string[]): Promise<number> {
   
   let deleted = 0;
   
-  // Query campaigns for each test user profile (PK=profileId)
   for (const profileId of profileIds) {
     try {
       const queryResult = await dynamodb.send(new QueryCommand({
@@ -352,7 +326,6 @@ async function cleanupTestOrders(campaignIds: string[]): Promise<number> {
   
   let deleted = 0;
   
-  // Query orders for each test user campaign (PK=campaignId)
   for (const campaignId of campaignIds) {
     try {
       const queryResult = await dynamodb.send(new QueryCommand({
@@ -401,7 +374,6 @@ async function cleanupTestShares(profileIds: string[], testAccountIds: string[])
   const testAccountSet = new Set(testAccountIds);
   
   try {
-    // Scan all shares and delete if ANY account ID is a test account
     const scanResult = await dynamodb.send(new ScanCommand({
       TableName: SHARES_TABLE,
       ProjectionExpression: 'profileId, targetAccountId, ownerAccountId, createdByAccountId',
@@ -418,7 +390,6 @@ async function cleanupTestShares(profileIds: string[], testAccountIds: string[])
       
       if (!profileId || !targetAccountId) continue;
       
-      // Delete if ANY of these accounts is a test account
       const isTestRelated = 
         testAccountSet.has(targetAccountId) ||
         (ownerAccountId && testAccountSet.has(ownerAccountId)) ||
@@ -454,7 +425,6 @@ async function cleanupTestInvites(profileIds: string[], testAccountIds: string[]
   const testProfileIdsWithPrefix = new Set(profileIds.map(id => `PROFILE#${id}`));
   
   try {
-    // Scan all invites and delete if profile belongs to test account
     const scanResult = await dynamodb.send(new ScanCommand({
       TableName: INVITES_TABLE,
       ProjectionExpression: 'inviteCode, profileId',
@@ -469,7 +439,6 @@ async function cleanupTestInvites(profileIds: string[], testAccountIds: string[]
       
       if (!inviteCode || !profileIdWithPrefix) continue;
       
-      // Delete if profile is owned by test account
       if (testProfileIdsWithPrefix.has(profileIdWithPrefix)) {
         try {
           await dynamodb.send(new DeleteItemCommand({
@@ -491,19 +460,13 @@ async function cleanupTestInvites(profileIds: string[], testAccountIds: string[]
   return deleted;
 }
 
-/**
- * Clean up orphaned shares (shares referencing non-existent TEST profiles)
- * Only deletes shares for profiles that were owned by test accounts
- */
 async function cleanupOrphanedShares(testProfileIds: string[]): Promise<number> {
   console.log('  Checking for orphaned shares from deleted test profiles...');
   let deleted = 0;
   
-  // Build set of test profile IDs with PROFILE# prefix
   const testProfileIdsWithPrefix = new Set(testProfileIds.map(id => `PROFILE#${id}`));
   
   try {
-    // Only query shares for test profiles that were collected
     for (const profileIdWithPrefix of testProfileIdsWithPrefix) {
       try {
         const queryResult = await dynamodb.send(new QueryCommand({
@@ -517,7 +480,6 @@ async function cleanupOrphanedShares(testProfileIds: string[]): Promise<number> 
         
         const shares = queryResult.Items || [];
         
-        // If we found shares, the profile was already deleted but shares remain
         for (const share of shares) {
           const targetAccountId = share.targetAccountId?.S;
           
@@ -545,24 +507,12 @@ async function cleanupOrphanedShares(testProfileIds: string[]): Promise<number> 
   return deleted;
 }
 
-/**
- * Clean up ALL orphaned shares (shares where profile or account doesn't exist).
- * 
- * A share is orphaned if:
- * 1. The profileId doesn't exist in the profiles table
- * 2. The targetAccountId doesn't exist in the accounts table
- * 3. The createdBy accountId doesn't exist in the accounts table (if present)
- * 
- * @param dryRun If true, only reports what would be deleted without actually deleting
- * @param maxDeletions Maximum number of shares to delete in one run (safety limit)
- */
 async function cleanupAllOrphanedShares(dryRun: boolean = true, maxDeletions: number = 100): Promise<number> {
   console.log(`  ${dryRun ? '[DRY RUN]' : ''} Scanning ALL shares for orphaned records...`);
   let deleted = 0;
   let checked = 0;
   
   try {
-    // Step 1: Load all valid profileIds
     console.log('    Loading all profiles...');
     const validProfileIds = new Set<string>();
     const profilesScanResult = await dynamodb.send(new ScanCommand({
@@ -570,14 +520,13 @@ async function cleanupAllOrphanedShares(dryRun: boolean = true, maxDeletions: nu
       ProjectionExpression: 'profileId',
     }));
     for (const profile of profilesScanResult.Items || []) {
-      const profileId = profile.profileId?.S;  // This includes PROFILE# prefix
+      const profileId = profile.profileId?.S;
       if (profileId) {
         validProfileIds.add(profileId);
       }
     }
     console.log(`    Found ${validProfileIds.size} valid profile(s)`);
     
-    // Step 2: Load all valid accountIds
     console.log('    Loading all accounts...');
     const validAccountIds = new Set<string>();
     const accountsScanResult = await dynamodb.send(new ScanCommand({
@@ -585,14 +534,13 @@ async function cleanupAllOrphanedShares(dryRun: boolean = true, maxDeletions: nu
       ProjectionExpression: 'accountId',
     }));
     for (const account of accountsScanResult.Items || []) {
-      const accountId = account.accountId?.S;  // This includes ACCOUNT# prefix
+      const accountId = account.accountId?.S;
       if (accountId) {
         validAccountIds.add(accountId);
       }
     }
     console.log(`    Found ${validAccountIds.size} valid account(s)`);
     
-    // Step 3: Scan all shares and check validity
     const sharesScanResult = await dynamodb.send(new ScanCommand({
       TableName: SHARES_TABLE,
       ProjectionExpression: 'profileId, targetAccountId, createdBy',
@@ -602,15 +550,14 @@ async function cleanupAllOrphanedShares(dryRun: boolean = true, maxDeletions: nu
     console.log(`    Found ${shares.length} total share(s) to validate`);
     
     for (const share of shares) {
-      const profileIdWithPrefix = share.profileId?.S;  // This includes PROFILE# prefix
-      const targetAccountId = share.targetAccountId?.S;  // This includes ACCOUNT# prefix
+      const profileIdWithPrefix = share.profileId?.S;
+      const targetAccountId = share.targetAccountId?.S;
       const createdBy = share.createdBy?.S;
       
       if (!profileIdWithPrefix || !targetAccountId) continue;
       
       checked++;
       
-      // Check if share is orphaned - NO LONGER strip prefixes!
       let isOrphaned = false;
       let reason = '';
       
@@ -642,7 +589,7 @@ async function cleanupAllOrphanedShares(dryRun: boolean = true, maxDeletions: nu
             console.error(`    Failed to delete share ${profileIdWithPrefix}/${targetAccountId}:`, error);
           }
         } else if (dryRun) {
-          deleted++; // Count what would be deleted
+          deleted++;
         }
         
         if (deleted >= maxDeletions) {
@@ -660,15 +607,11 @@ async function cleanupAllOrphanedShares(dryRun: boolean = true, maxDeletions: nu
   return deleted;
 }
 
-/**
- * Clean up orphaned orders (orders referencing non-existent campaigns)
- */
 async function cleanupOrphanedOrders(): Promise<number> {
   console.log('  Scanning for orphaned orders...');
   let deleted = 0;
   
   try {
-    // First, get all campaigns to build a set of valid campaignIds
     const validCampaignIds = new Set<string>();
     const campaignsResult = await dynamodb.send(new ScanCommand({
       TableName: CAMPAIGNS_TABLE,
@@ -684,7 +627,6 @@ async function cleanupOrphanedOrders(): Promise<number> {
     
     console.log(`    Found ${validCampaignIds.size} valid campaign(s)`);
     
-    // Scan all orders
     const scanResult = await dynamodb.send(new ScanCommand({
       TableName: ORDERS_TABLE,
       ProjectionExpression: 'campaignId, orderId',
@@ -693,7 +635,6 @@ async function cleanupOrphanedOrders(): Promise<number> {
     const orders = scanResult.Items || [];
     console.log(`    Found ${orders.length} total order(s)`);
     
-    // Check each order to see if campaign exists
     for (const order of orders) {
       const campaignId = order.campaignId?.S;
       const orderId = order.orderId?.S;
@@ -701,7 +642,6 @@ async function cleanupOrphanedOrders(): Promise<number> {
       if (!campaignId || !orderId) continue;
       
       if (!validCampaignIds.has(campaignId)) {
-        // Campaign doesn't exist - orphaned order!
         console.log(`    Deleting orphaned order: ${orderId} (campaign ${campaignId})`);
         try {
           await dynamodb.send(new DeleteItemCommand({
@@ -724,19 +664,13 @@ async function cleanupOrphanedOrders(): Promise<number> {
   return deleted;
 }
 
-/**
- * Clean up orphaned invites (invites referencing non-existent TEST profiles)
- * Only deletes invites for profiles that were owned by test accounts
- */
 async function cleanupOrphanedInvites(testProfileIds: string[]): Promise<number> {
   console.log('  Checking for orphaned invites from deleted test profiles...');
   let deleted = 0;
   
-  // Build set of test profile IDs with PROFILE# prefix
   const testProfileIdsWithPrefix = new Set(testProfileIds.map(id => `PROFILE#${id}`));
   
   try {
-    // Only query invites for test profiles using the profileId-index GSI
     for (const profileIdWithPrefix of testProfileIdsWithPrefix) {
       try {
         const queryResult = await dynamodb.send(new QueryCommand({
@@ -751,7 +685,6 @@ async function cleanupOrphanedInvites(testProfileIds: string[]): Promise<number>
         
         const invites = queryResult.Items || [];
         
-        // If we found invites, the profile was already deleted but invites remain
         for (const invite of invites) {
           const inviteCode = invite.inviteCode?.S;
           
@@ -782,23 +715,12 @@ async function cleanupOrphanedInvites(testProfileIds: string[]): Promise<number>
   return deleted;
 }
 
-/**
- * Clean up ALL orphaned invites (invites where profile or owner account doesn't exist).
- * 
- * An invite is orphaned if:
- * 1. The profileId doesn't exist in the profiles table
- * 2. The ownerAccountId (of the profile) doesn't exist in the accounts table
- * 
- * @param dryRun If true, only reports what would be deleted without actually deleting
- * @param maxDeletions Maximum number of invites to delete in one run (safety limit)
- */
 async function cleanupAllOrphanedInvites(dryRun: boolean = true, maxDeletions: number = 100): Promise<number> {
   console.log(`  ${dryRun ? '[DRY RUN]' : ''} Scanning ALL invites for orphaned records...`);
   let deleted = 0;
   let checked = 0;
   
   try {
-    // Step 1: Load all valid profileIds with their ownerAccountIds
     console.log('    Loading all profiles...');
     const profileToOwner = new Map<string, string>();
     const profilesScanResult = await dynamodb.send(new ScanCommand({
@@ -806,15 +728,14 @@ async function cleanupAllOrphanedInvites(dryRun: boolean = true, maxDeletions: n
       ProjectionExpression: 'profileId, ownerAccountId',
     }));
     for (const profile of profilesScanResult.Items || []) {
-      const profileId = profile.profileId?.S;  // This includes PROFILE# prefix
-      const ownerAccountId = profile.ownerAccountId?.S;  // This includes ACCOUNT# prefix
+      const profileId = profile.profileId?.S;
+      const ownerAccountId = profile.ownerAccountId?.S;
       if (profileId && ownerAccountId) {
         profileToOwner.set(profileId, ownerAccountId);
       }
     }
     console.log(`    Found ${profileToOwner.size} valid profile(s)`);
     
-    // Step 2: Load all valid accountIds
     console.log('    Loading all accounts...');
     const validAccountIds = new Set<string>();
     const accountsScanResult = await dynamodb.send(new ScanCommand({
@@ -822,14 +743,13 @@ async function cleanupAllOrphanedInvites(dryRun: boolean = true, maxDeletions: n
       ProjectionExpression: 'accountId',
     }));
     for (const account of accountsScanResult.Items || []) {
-      const accountId = account.accountId?.S;  // This includes ACCOUNT# prefix
+      const accountId = account.accountId?.S;
       if (accountId) {
         validAccountIds.add(accountId);
       }
     }
     console.log(`    Found ${validAccountIds.size} valid account(s)`);
     
-    // Step 3: Scan all invites and check validity
     const invitesScanResult = await dynamodb.send(new ScanCommand({
       TableName: INVITES_TABLE,
       ProjectionExpression: 'inviteCode, profileId',
@@ -840,24 +760,21 @@ async function cleanupAllOrphanedInvites(dryRun: boolean = true, maxDeletions: n
     
     for (const invite of invites) {
       const inviteCode = invite.inviteCode?.S;
-      const profileIdWithPrefix = invite.profileId?.S;  // This includes PROFILE# prefix
+      const profileIdWithPrefix = invite.profileId?.S;
       
       if (!inviteCode || !profileIdWithPrefix) continue;
       
       checked++;
       
-      // Check if invite is orphaned - NO LONGER strip prefix!
       let isOrphaned = false;
       let reason = '';
       
       const ownerAccountId = profileToOwner.get(profileIdWithPrefix);
       
       if (!ownerAccountId) {
-        // Profile doesn't exist
         isOrphaned = true;
         reason = `profile ${profileIdWithPrefix} not found`;
       } else if (!validAccountIds.has(ownerAccountId)) {
-        // Owner account doesn't exist
         isOrphaned = true;
         reason = `owner account ${ownerAccountId} not found`;
       }
@@ -878,7 +795,7 @@ async function cleanupAllOrphanedInvites(dryRun: boolean = true, maxDeletions: n
             console.error(`    Failed to delete invite ${inviteCode}:`, error);
           }
         } else if (dryRun) {
-          deleted++; // Count what would be deleted
+          deleted++;
         }
         
         if (deleted >= maxDeletions) {
@@ -896,15 +813,11 @@ async function cleanupAllOrphanedInvites(dryRun: boolean = true, maxDeletions: n
   return deleted;
 }
 
-/**
- * Clean up empty campaigns (campaigns with no orders)
- */
 async function cleanupEmptyCampaigns(): Promise<number> {
   console.log('  Scanning for empty campaigns...');
   let deleted = 0;
   
   try {
-    // Scan all campaigns
     const scanResult = await dynamodb.send(new ScanCommand({
       TableName: CAMPAIGNS_TABLE,
       ProjectionExpression: 'campaignId, profileId',
@@ -913,14 +826,12 @@ async function cleanupEmptyCampaigns(): Promise<number> {
     const campaigns = scanResult.Items || [];
     console.log(`    Found ${campaigns.length} total campaign(s)`);
     
-    // Check each campaign for orders
     for (const campaign of campaigns) {
       const campaignId = campaign.campaignId?.S;
       const profileId = campaign.profileId?.S;
       
       if (!campaignId || !profileId) continue;
       
-      // Query orders for this campaign
       try {
         const ordersResult = await dynamodb.send(new QueryCommand({
           TableName: ORDERS_TABLE,
@@ -929,11 +840,10 @@ async function cleanupEmptyCampaigns(): Promise<number> {
             ':campaignId': { S: campaignId },
           },
           ProjectionExpression: 'orderId',
-          Limit: 1, // Just check if any exist
+          Limit: 1,
         }));
         
         if (!ordersResult.Items || ordersResult.Items.length === 0) {
-          // No orders - empty campaign!
           console.log(`    Deleting empty campaign: ${campaignId}`);
           await dynamodb.send(new DeleteItemCommand({
             TableName: CAMPAIGNS_TABLE,
@@ -958,9 +868,6 @@ async function cleanupEmptyCampaigns(): Promise<number> {
 export default async function globalTeardown(): Promise<void> {
   console.log('\n🧹 Running global test cleanup...');
 
-  // Each cleanup stage runs independently: a failure in one stage is recorded
-  // and the remaining stages still run, so partial cleanups are visible. A
-  // composite error is thrown at the end if any stage failed.
   const failures: string[] = [];
   const counts: Array<[string, number | null]> = [];
   const formatCount = (count: number | null): string => (count === null ? 'FAILED' : String(count));
@@ -977,7 +884,6 @@ export default async function globalTeardown(): Promise<void> {
 
   const smokeUsersDeleted = await runStage('cleanupUnconfirmedSmokeUsers', cleanupUnconfirmedSmokeUsers);
 
-  // Step 1: Get test account IDs
   let testAccountIds: string[] = [];
   try {
     testAccountIds = await getTestAccountIds();
@@ -992,7 +898,6 @@ export default async function globalTeardown(): Promise<void> {
   if (testAccountIds.length === 0) {
     console.log('⚠️  No test accounts found, skipping DynamoDB cleanup');
   } else {
-    // Step 2: Collect all profile IDs owned by test accounts
     const profileIds: string[] = [];
     try {
       console.log('  Collecting test user profiles...');
@@ -1014,7 +919,6 @@ export default async function globalTeardown(): Promise<void> {
       failures.push(`collectTestProfiles: ${error instanceof Error ? error.message : String(error)}`);
     }
 
-    // Step 3: Collect all campaign IDs from test user profiles
     const campaignIds: string[] = [];
     try {
       console.log('  Collecting test user campaigns...');
@@ -1036,8 +940,6 @@ export default async function globalTeardown(): Promise<void> {
       failures.push(`collectTestCampaigns: ${error instanceof Error ? error.message : String(error)}`);
     }
 
-    // Step 4: Clean up in order of dependencies (child entities first)
-    // NOTE: We delete SellerProfiles (Scouts) but NOT Account records or Cognito users
     counts.push(['Orders', await runStage('cleanupTestOrders', () => cleanupTestOrders(campaignIds))]);
     counts.push(['Invites', await runStage('cleanupTestInvites', () => cleanupTestInvites(profileIds, testAccountIds))]);
     counts.push(['Shares', await runStage('cleanupTestShares', () => cleanupTestShares(profileIds, testAccountIds))]);
@@ -1046,15 +948,12 @@ export default async function globalTeardown(): Promise<void> {
     counts.push(['Shared Campaigns', await runStage('cleanupSharedCampaigns', cleanupSharedCampaigns)]);
     counts.push(['SellerProfiles', await runStage('cleanupTestProfiles', cleanupTestProfiles)]);
 
-    // Step 5: Clean up orphaned records (data integrity issues) - ONLY for test profiles
     console.log('\n  Cleaning up orphaned test data...');
     counts.push(['Orphaned Shares (test)', await runStage('cleanupOrphanedShares', () => cleanupOrphanedShares(profileIds))]);
     counts.push(['Orphaned Orders', await runStage('cleanupOrphanedOrders', cleanupOrphanedOrders)]);
     counts.push(['Orphaned Invites (test)', await runStage('cleanupOrphanedInvites', () => cleanupOrphanedInvites(profileIds))]);
     counts.push(['Empty Campaigns', await runStage('cleanupEmptyCampaigns', cleanupEmptyCampaigns)]);
 
-    // Step 6: Clean up ALL orphaned shares and invites (DRY RUN by default)
-    // Set DRY_RUN=false environment variable to actually delete
     const maxDeletions = parseInt(process.env.MAX_DELETIONS || '100', 10);
 
     console.log('\n  Cleaning up ALL orphaned data (not just test data)...');

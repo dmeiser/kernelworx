@@ -12,21 +12,17 @@ export function response(ctx) {
 
     let order = null;
     if (ctx.result && Array.isArray(ctx.result.items)) {
-        // Query result (legacy fallback)
         order = ctx.result.items[0] || null;
     } else {
-        // GetItem result
         order = ctx.result || null;
     }
     if (!order) {
-        // Order not found - return null (auth check will be skipped)
         ctx.stash.orderNotFound = true;
         return null;
     }
 
     ctx.stash.order = order;
 
-    // profileId is stored directly on the order
     ctx.stash.profileId = order.profileId;
 
     return order;

@@ -1,10 +1,3 @@
-"""
-Payment methods utilities.
-
-Handles CRUD operations for custom payment methods (user preferences)
-and S3 QR code management.
-"""
-
 import copy
 import os
 import re
@@ -16,8 +9,6 @@ from botocore.exceptions import ClientError
 if TYPE_CHECKING:  # pragma: no cover
     from mypy_boto3_s3.client import S3Client
 
-# Handle both Lambda (absolute) and unit test (relative) imports via the
-# centralized helper (#774).
 try:  # pragma: no cover
     from utils.import_fallback import import_from_utils
 except ModuleNotFoundError:  # pragma: no cover
@@ -28,30 +19,18 @@ get_required_env, tables = import_from_utils("dynamodb", "get_required_env", "ta
 AppError, ErrorCode = import_from_utils("errors", "AppError", "ErrorCode")
 ensure_account_id = import_from_utils("ids", "ensure_account_id")
 get_logger = import_from_utils("logging", "get_logger")
+MAX_QR_BYTES, QR_CONTENT_TYPES = import_from_utils("qr_objects", "MAX_QR_BYTES", "QR_CONTENT_TYPES")
 purge_s3_prefix = import_from_utils("s3", "purge_s3_prefix")
 
 
-# Module-level S3 client proxy for testing; when set, returned as-is.
-# Otherwise a lazily-initialized singleton is used to avoid creating a new
-# client on every call within a Lambda invocation.
 _s3_client_override: "S3Client | None" = None
 _s3_client_singleton: "S3Client | None" = None
 
 
-# Public alias used by tests to inject a mock client.
 s3_client = _s3_client_override
 
 
 def _get_s3_client() -> "S3Client":
-    """Return a memoized S3 client for the current Lambda invocation.
-
-    The first call constructs the client via ``get_s3_client`` (which honors
-    the ``S3_ENDPOINT`` override). Subsequent calls return the same instance.
-    Tests can inject a mock by assigning to ``payment_methods.s3_client``
-    before the first call; that alias is read HERE at call time, because
-    monkeypatch-based tests assign the module attribute directly and an
-    import-time alias alone would never see the injection.
-    """
     global _s3_client_singleton
     injected = s3_client
     if injected is not None and injected is not _s3_client_override:
@@ -63,76 +42,28 @@ def _get_s3_client() -> "S3Client":
     return _s3_client_singleton
 
 
-# Reserved payment method names (case-insensitive)
 RESERVED_NAMES = {"cash", "check"}
 
-# Maximum payment method name length
 MAX_NAME_LENGTH = 50
 
-# Maximum QR code file size (5MB)
-MAX_QR_FILE_SIZE = 5 * 1024 * 1024
-
-# Allowed QR code MIME types
-ALLOWED_QR_MIME_TYPES = {"image/png", "image/jpeg", "image/webp"}
-
-# QR code S3 path prefix
 QR_CODE_S3_PREFIX = "payment-qr-codes"
 
 
 def get_qr_code_s3_key(account_id: str, payment_method_name: str, extension: str = "png") -> str:
-    """Build the slug-shaped S3 key for a payment method QR code.
-
-    Reconstructs the key format used before the UUID-key migration; new
-    uploads store a UUID key instead (generate_qr_code_s3_key()), so nothing
-    writes through this builder. It is not kept only for tests: the read
-    path's name-based fallback (_find_existing_qr_s3_key, used by
-    generate_presigned_get_url when it receives no s3Key) calls it, so it
-    must keep producing the same slug-shaped keys pre-migration objects were
-    stored under. That fallback is reachable only via the handler's
-    s3Key-less payload shape, which no resolver wired to the
-    generate-qr-code-presigned-url Lambda emits today (batch_qr_urls_fn.js
-    always passes explicit s3Keys; the per-method field resolver removed in
-    #367 sent s3Key as well) — so production traffic does not exercise this
-    builder, and pre-migration objects are served from their stored
-    qrCodeUrl. Keep it with the s3Key-less read path it implements; drop it
-    only together with that path.
-
-    Args:
-        account_id: Account ID
-        payment_method_name: Payment method name
-        extension: File extension (png, jpg, webp)
-
-    Returns:
-        S3 key in format: payment-qr-codes/{account_id}/{slug}.{extension}
-    """
     slug = slugify(payment_method_name)
     return f"{QR_CODE_S3_PREFIX}/{account_id}/{slug}.{extension}"
 
 
 def generate_qr_code_s3_key(account_id: str, extension: str = "png") -> str:
-    """Generate a new UUID-based S3 key for QR code upload.
-
-    Uses UUID to avoid collisions when payment methods have similar names.
-    The generated key should be stored in the payment method record.
-
-    Args:
-        account_id: Account ID
-        extension: File extension (png, jpg, webp)
-
-    Returns:
-        S3 key in format: payment-qr-codes/{account_id}/{uuid}.{extension}
-    """
     file_id = uuid.uuid4().hex
     return f"{QR_CODE_S3_PREFIX}/{account_id}/{file_id}.{extension}"
 
 
 def _check_s3_key_prefix(s3_key: str) -> bool:
-    """Check if S3 key has correct prefix."""
     return s3_key.startswith(f"{QR_CODE_S3_PREFIX}/")
 
 
 def _check_s3_key_owner(s3_key: str, account_id: str) -> bool:
-    """Check if S3 key belongs to the account."""
     parts = s3_key.split("/")
     if len(parts) < 3:
         return False
@@ -140,24 +71,12 @@ def _check_s3_key_owner(s3_key: str, account_id: str) -> bool:
 
 
 def validate_qr_s3_key(s3_key: str, account_id: str) -> bool:
-    """Validate that an S3 key belongs to the given account.
-
-    Security check to prevent users from claiming QR codes they don't own.
-
-    Args:
-        s3_key: S3 key to validate
-        account_id: Account ID that should own the key
-
-    Returns:
-        True if key is valid and belongs to account, False otherwise
-    """
     if not _check_s3_key_prefix(s3_key):
         return False
 
     if not _check_s3_key_owner(s3_key, account_id):
         return False
 
-    # Filename must have allowed extension
     parts = s3_key.split("/")
     filename = parts[2]
     allowed_extensions = (".png", ".jpg", ".jpeg", ".webp")
@@ -168,48 +87,22 @@ def validate_qr_s3_key(s3_key: str, account_id: str) -> bool:
 
 
 def slugify(text: str) -> str:
-    """
-    Convert text to URL-safe slug for S3 keys.
-
-    Converts to lowercase, replaces spaces/underscores with hyphens,
-    and removes unsafe characters.
-
-    Args:
-        text: Text to slugify
-
-    Returns:
-        Slugified text (e.g., "Venmo - Tom" -> "venmo-tom")
-    """
-    # Convert to lowercase
     slug = text.lower()
 
-    # Replace spaces and underscores with hyphens
     slug = re.sub(r"[\s_]+", "-", slug)
 
-    # Remove all characters except alphanumeric and hyphens
     slug = re.sub(r"[^a-z0-9-]", "", slug)
 
-    # Remove leading/trailing hyphens and collapse multiple hyphens
     slug = re.sub(r"-+", "-", slug).strip("-")
 
     return slug
 
 
 def is_reserved_name(name: str) -> bool:
-    """
-    Check if a payment method name is reserved (Cash or Check).
-
-    Args:
-        name: Payment method name to check
-
-    Returns:
-        True if name is reserved (case-insensitive)
-    """
     return name.lower() in RESERVED_NAMES
 
 
 def _get_existing_payment_methods(account_id: str) -> list[Dict[str, Any]]:
-    """Get existing payment methods from account record."""
     account_id_key = ensure_account_id(account_id)
     response = tables.accounts.get_item(Key={"accountId": account_id_key})
 
@@ -225,24 +118,13 @@ def _save_preferences(
     response: Dict[str, Any],
     preferences: Dict[str, Any],
 ) -> None:
-    """Write preferences back, using a condition expression to detect concurrent writes.
-
-    The condition requires the account to still exist and the preferences attribute to
-    match the value read at call time (or not exist if it was absent). This prevents
-    silent overwrites when two mutations race.
-    """
     logger = get_logger(__name__)
     read_prefs = response.get("Item", {}).get("preferences")
     expression_values: Dict[str, Any] = {":prefs": preferences}
     if read_prefs is not None:
-        # Existing preferences: require the account to still exist and the stored
-        # preferences to match the value we read (optimistic locking).
         condition_expression = "attribute_exists(accountId) AND preferences = :read_prefs"
-        # Capture the original preferences value before callers mutate it in-place.
         expression_values[":read_prefs"] = copy.deepcopy(read_prefs)
     else:
-        # First-time preferences write: guard against a concurrent write that already
-        # created preferences, but allow the update to create the row if needed.
         condition_expression = "attribute_not_exists(preferences)"
 
     try:
@@ -269,17 +151,11 @@ def _save_preferences(
 def _mutate_payment_methods(
     account_id: str, fn: Callable[[List[Dict[str, Any]]], Optional[List[Dict[str, Any]]]]
 ) -> None:
-    """Snapshot-read preferences.paymentMethods, apply fn, and save under the optimistic lock.
-
-    fn receives the list and returns the replacement list, or None to leave it unchanged.
-    """
     account_id_key = ensure_account_id(account_id)
     response = tables.accounts.get_item(Key={"accountId": account_id_key}, ConsistentRead=True)
 
     preferences: Dict[str, Any] = {}
     if "Item" in response:
-        # Deep-copy so mutating preferences doesn't alter the response used by
-        # _save_preferences for its optimistic-lock condition.
         preferences = copy.deepcopy(response["Item"].get("preferences", {}))
 
     updated_methods = fn(list(preferences.get("paymentMethods", [])))
@@ -291,12 +167,10 @@ def _mutate_payment_methods(
 
 
 def _check_duplicate_name(existing_methods: list[Dict[str, Any]], name: str, exclude_current: Optional[str]) -> None:
-    """Check for duplicate payment method names (case-insensitive)."""
     name_lower = name.lower()
     for method in existing_methods:
         method_name = method.get("name", "")
 
-        # Skip the current method if we're updating
         if exclude_current and method_name.lower() == exclude_current.lower():
             continue
 
@@ -305,26 +179,11 @@ def _check_duplicate_name(existing_methods: list[Dict[str, Any]], name: str, exc
 
 
 def validate_name_unique(account_id: str, name: str, exclude_current: Optional[str] = None) -> None:
-    """
-    Validate that a payment method name is unique for the account.
-
-    Case-insensitive uniqueness check.
-
-    Args:
-        account_id: Account ID to check
-        name: Payment method name to validate
-        exclude_current: Current name to exclude from check (for updates)
-
-    Raises:
-        AppError: If name already exists (case-insensitive)
-    """
     logger = get_logger(__name__)
 
     try:
-        # Get existing payment methods from account record
         existing_methods = _get_existing_payment_methods(account_id)
 
-        # Check for duplicates (case-insensitive)
         _check_duplicate_name(existing_methods, name, exclude_current)
 
     except ClientError as e:
@@ -333,18 +192,6 @@ def validate_name_unique(account_id: str, name: str, exclude_current: Optional[s
 
 
 def get_payment_methods(account_id: str) -> List[Dict[str, Any]]:
-    """
-    Get all custom payment methods for an account.
-
-    Does NOT include global methods (Cash, Check).
-    Those are injected at the GraphQL layer.
-
-    Args:
-        account_id: Account ID
-
-    Returns:
-        List of payment methods (may be empty)
-    """
     logger = get_logger(__name__)
 
     try:
@@ -354,7 +201,6 @@ def get_payment_methods(account_id: str) -> List[Dict[str, Any]]:
         if "Item" not in response:
             return []
 
-        # Payment methods are stored in preferences.paymentMethods
         preferences = response["Item"].get("preferences", {})
         methods: List[Dict[str, Any]] = preferences.get("paymentMethods", [])
         return methods
@@ -365,7 +211,6 @@ def get_payment_methods(account_id: str) -> List[Dict[str, Any]]:
 
 
 def _validate_payment_method_name(name: str) -> str:
-    """Validate and normalize payment method name."""
     if not name or not name.strip():
         raise AppError(ErrorCode.INVALID_INPUT, "Payment method name is required")
 
@@ -381,28 +226,12 @@ def _validate_payment_method_name(name: str) -> str:
 
 
 def create_payment_method(account_id: str, name: str) -> Dict[str, Any]:
-    """
-    Create a new custom payment method.
-
-    Args:
-        account_id: Account ID
-        name: Payment method name
-
-    Returns:
-        Created payment method
-
-    Raises:
-        AppError: If name is invalid, reserved, or already exists
-    """
     logger = get_logger(__name__)
 
-    # Validate name
     name = _validate_payment_method_name(name)
 
-    # Check uniqueness
     validate_name_unique(account_id, name)
 
-    # Create new method
     new_method: Dict[str, Any] = {"name": name, "qrCodeUrl": None}
 
     try:
@@ -420,7 +249,6 @@ def create_payment_method(account_id: str, name: str) -> Dict[str, Any]:
 
 
 def _find_and_update_method(existing_methods: list[Dict[str, Any]], old_name: str, new_name: str) -> Dict[str, Any]:
-    """Find and update a payment method in the list."""
     for method in existing_methods:  # pragma: no branch
         if method.get("name") == old_name:
             method["name"] = new_name
@@ -430,26 +258,10 @@ def _find_and_update_method(existing_methods: list[Dict[str, Any]], old_name: st
 
 
 def update_payment_method(account_id: str, old_name: str, new_name: str) -> Dict[str, Any]:
-    """
-    Update (rename) a payment method.
-
-    Args:
-        account_id: Account ID
-        old_name: Current payment method name
-        new_name: New payment method name
-
-    Returns:
-        Updated payment method
-
-    Raises:
-        AppError: If method not found, new name is invalid, reserved, or already exists
-    """
     logger = get_logger(__name__)
 
-    # Validate new name
     new_name = _validate_payment_method_name(new_name)
 
-    # Check uniqueness (exclude current method)
     validate_name_unique(account_id, new_name, exclude_current=old_name)
 
     updated_method: Dict[str, Any] = {}
@@ -477,7 +289,6 @@ def update_payment_method(account_id: str, old_name: str, new_name: str) -> Dict
 def _find_and_remove_method(
     existing_methods: list[Dict[str, Any]], name: str
 ) -> tuple[list[Dict[str, Any]], Dict[str, Any]]:
-    """Find and remove a payment method from the list. Returns (remaining_methods, deleted_method)."""
     method_to_delete = None
     new_methods = []
 
@@ -500,23 +311,14 @@ def _delete_qr_if_exists(
     method_to_delete: Dict[str, Any],
     raise_on_error: bool = False,
 ) -> None:
-    """Delete QR code from S3 if it exists.
-
-    With raise_on_error the caller treats a failed delete as fatal, so the stored
-    qrCodeUrl must keep pointing at the object that is still in S3 and the caller can
-    retry; the default swallows the failure for callers that are deleting the whole
-    method anyway.
-    """
     stored_qr_key = method_to_delete.get("qrCodeUrl")
     if not stored_qr_key:
         return
 
     try:
         if stored_qr_key.startswith(f"{QR_CODE_S3_PREFIX}/"):
-            # Stored value is the actual S3 key (UUID-based uploads store the key directly)
             delete_qr_by_key(stored_qr_key)
         else:
-            # Legacy slug-based key or URL value
             delete_qr_from_s3(account_id, name)
     except Exception as e:
         if raise_on_error:
@@ -525,19 +327,8 @@ def _delete_qr_if_exists(
 
 
 def delete_payment_method(account_id: str, name: str) -> None:
-    """
-    Delete a custom payment method and its QR code.
-
-    Args:
-        account_id: Account ID
-        name: Payment method name to delete
-
-    Raises:
-        AppError: If method not found or deletion fails
-    """
     logger = get_logger(__name__)
 
-    # Cannot delete reserved names (they're not stored anyway)
     if is_reserved_name(name):
         raise AppError(ErrorCode.INVALID_INPUT, f"Cannot delete reserved payment method '{name}'")
 
@@ -550,13 +341,8 @@ def delete_payment_method(account_id: str, name: str) -> None:
             remaining_methods, deleted_method = _find_and_remove_method(methods, name)
             return remaining_methods
 
-        # Save the remaining methods (or empty list) BEFORE touching S3: a failed
-        # optimistic-lock write (concurrent write collision) must leave the QR code
-        # image intact, since the payment method would remain active.
         _mutate_payment_methods(account_id, _apply)
 
-        # Only after the DynamoDB update succeeds, delete the QR code from S3
-        # (best-effort: a failure here is logged and does not block the deletion).
         _delete_qr_if_exists(logger, account_id, name, deleted_method)
 
         logger.info("Deleted payment method", account_id=account_id, name=name)
@@ -569,35 +355,14 @@ def delete_payment_method(account_id: str, name: str) -> None:
 
 
 def validate_qr_file(file_bytes: bytes, content_type: str) -> None:
-    """
-    Validate QR code file constraints.
+    if len(file_bytes) > MAX_QR_BYTES:
+        raise AppError(ErrorCode.INVALID_INPUT, f"QR code file must be {MAX_QR_BYTES // (1024 * 1024)}MB or less")
 
-    Args:
-        file_bytes: File content bytes
-        content_type: MIME type
-
-    Raises:
-        AppError: If file exceeds size limit or has unsupported type
-    """
-    # Check file size
-    if len(file_bytes) > MAX_QR_FILE_SIZE:
-        raise AppError(ErrorCode.INVALID_INPUT, f"QR code file must be {MAX_QR_FILE_SIZE // (1024 * 1024)}MB or less")
-
-    # Check content type
-    if content_type not in ALLOWED_QR_MIME_TYPES:
+    if content_type not in QR_CONTENT_TYPES:
         raise AppError(ErrorCode.INVALID_INPUT, "QR code must be PNG, JPG, or WEBP format")
 
 
 def delete_qr_by_key(s3_key: str) -> None:
-    """
-    Delete a specific QR code from S3 by its key.
-
-    Args:
-        s3_key: The S3 key to delete
-
-    Raises:
-        AppError: If deletion fails
-    """
     logger = get_logger(__name__)
     bucket_name = get_required_env("EXPORTS_BUCKET")
 
@@ -606,7 +371,6 @@ def delete_qr_by_key(s3_key: str) -> None:
         s3.delete_object(Bucket=bucket_name, Key=s3_key)
         logger.info("Deleted QR code from S3", s3_key=s3_key)
     except ClientError as e:
-        # Ignore 404 errors (file doesn't exist) - idempotent delete
         if e.response.get("Error", {}).get("Code") != "NoSuchKey":
             logger.error("Failed to delete QR code from S3", s3_key=s3_key, error=str(e))
             raise AppError(ErrorCode.INTERNAL_ERROR, "Failed to delete QR code")
@@ -616,28 +380,11 @@ def delete_qr_by_key(s3_key: str) -> None:
 
 
 def delete_qr_from_s3(account_id: str, payment_method_name: str) -> None:
-    """
-    Delete QR code from S3.
-
-    DEPRECATED: Use delete_qr_by_key() when you have the stored s3_key.
-    This function remains for backwards compatibility with slug-based keys.
-
-    Deletes all possible file extensions (png, jpg, webp) to ensure cleanup.
-    Falls back to UUID-based lookup if slug-based deletion finds no files.
-
-    Args:
-        account_id: Account ID
-        payment_method_name: Payment method name
-
-    Raises:
-        AppError: If deletion fails
-    """
     logger = get_logger(__name__)
 
     slug = slugify(payment_method_name)
     bucket_name = get_required_env("EXPORTS_BUCKET")
 
-    # Try all possible extensions
     extensions = ["png", "jpg", "webp"]
 
     try:
@@ -654,12 +401,10 @@ def delete_qr_from_s3(account_id: str, payment_method_name: str) -> None:
                 )
                 deleted_any = True
             except ClientError as e:
-                # Ignore 404 errors (file doesn't exist)
                 if e.response.get("Error", {}).get("Code") != "NoSuchKey":
                     logger.error("Failed to delete QR code variant", s3_key=s3_key, error=str(e))
                     raise AppError(ErrorCode.INTERNAL_ERROR, "Failed to delete QR code")
 
-        # Fallback: try UUID-based key if slug-based deletion found nothing
         if not deleted_any:
             uuid_key = f"payment-qr-codes/{account_id}/{payment_method_name}"
             for ext in extensions:
@@ -686,7 +431,6 @@ def delete_qr_from_s3(account_id: str, payment_method_name: str) -> None:
 def _find_existing_qr_s3_key(
     s3_client: Any, bucket_name: str, account_id: str, payment_method_name: str
 ) -> Optional[str]:
-    """Find existing QR code S3 key by checking all supported extensions."""
     extensions = ["png", "jpg", "webp"]
 
     for ext in extensions:
@@ -703,23 +447,6 @@ def _find_existing_qr_s3_key(
 def generate_presigned_get_url(
     account_id: str, payment_method_name: str, s3_key: Optional[str] = None, expiry_seconds: int = 900
 ) -> Optional[str]:
-    """
-    Generate pre-signed GET URL for QR code.
-
-    Args:
-        account_id: Account ID
-        payment_method_name: Payment method name
-        s3_key: S3 key (if None, will attempt to find existing file;
-            if supplied, it must belong to the account)
-        expiry_seconds: URL expiry time in seconds (default: 900 = 15 minutes)
-
-    Returns:
-        Pre-signed URL or None if QR code doesn't exist
-
-    Raises:
-        AppError: If URL generation fails, or if a supplied s3_key does not
-            belong to the account
-    """
     logger = get_logger(__name__)
 
     bucket_name = get_required_env("EXPORTS_BUCKET")
@@ -728,18 +455,13 @@ def generate_presigned_get_url(
         s3: "S3Client" = _get_s3_client()
 
         if s3_key:
-            # Never sign a caller-supplied key without proving ownership;
-            # otherwise any authenticated user could read another account's objects.
             if not validate_qr_s3_key(s3_key, account_id):
                 raise AppError(ErrorCode.FORBIDDEN, "Access denied")
         else:
-            # If no s3_key provided, try to find existing file
             s3_key = _find_existing_qr_s3_key(s3, bucket_name, account_id, payment_method_name)
             if not s3_key:
-                return None  # No QR code found
+                return None
 
-        # Always use signed S3 URLs for QR codes (no public CloudFront exposure)
-        # This ensures ownership verification and prevents unauthorized access
         url = s3.generate_presigned_url(
             "get_object", Params={"Bucket": bucket_name, "Key": s3_key}, ExpiresIn=expiry_seconds
         )
@@ -759,12 +481,6 @@ def generate_presigned_get_url(
 
 
 def delete_all_user_qr_codes(account_id: str, logger: Any = None) -> int:
-    """Delete all S3 payment QR codes and versions for this account.
-
-    Purges all object versions and delete markers under the account's QR code
-    prefixes to completely clean up storage upon account deletion. Transient
-    S3 errors are retried with exponential backoff via the shared helper.
-    """
     bucket_name = os.environ.get("EXPORTS_BUCKET")
     if not bucket_name:
         return 0

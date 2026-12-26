@@ -1,7 +1,3 @@
-/**
- * CampaignSummaryPage - High-level statistics and summary for a campaign
- */
-
 import React from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
@@ -9,24 +5,18 @@ import { Box, Grid, Paper, Typography, Stack } from '@mui/material';
 import { ShoppingCart, AttachMoney, People } from '@mui/icons-material';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
-import { LIST_ORDERS_BY_CAMPAIGN, GET_PAYMENT_METHODS_FOR_PROFILE } from '../lib/graphql';
+import { GET_PAYMENT_METHODS_FOR_PROFILE } from '../lib/graphql';
+import { useCampaignOrders } from '../hooks/useCampaignOrders';
 import { ensureCampaignId, ensureProfileId } from '../lib/ids';
 import { formatCurrency } from '../lib/api-utils';
 import type { GqlOrder } from '../types';
 import type { GqlPaymentMethod } from '../types/graphql-generated';
 
-// Helper to safely decode URL component
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
 
-// Helper to get orders from query data
-const getOrders = (data: { listOrdersByCampaign: { orders: GqlOrder[] } } | undefined): GqlOrder[] =>
-  data?.listOrdersByCampaign.orders || [];
-
-// Helper to get active payment method names (lowercase for comparison)
 const getActiveMethodNames = (methods: GqlPaymentMethod[]): Set<string> =>
   new Set(methods.map((m) => m.name.toLowerCase()));
 
-// Helper to calculate payment totals (dollar amounts) from orders
 interface PaymentTotal {
   amount: number;
   orderCount: number;
@@ -51,11 +41,9 @@ const calculatePaymentTotals = (orders: GqlOrder[], activeMethodNames: Set<strin
     {} as Record<string, PaymentTotal>,
   );
 
-// Helper to sort payment totals alphabetically
 const getSortedPaymentTotals = (totals: Record<string, PaymentTotal>): [string, PaymentTotal][] =>
   Object.entries(totals).sort((a, b) => a[0].toLowerCase().localeCompare(b[0].toLowerCase()));
 
-// Helper to calculate product breakdown from orders
 const calculateProductBreakdown = (orders: GqlOrder[]): Record<string, { quantity: number; revenue: number }> =>
   orders.reduce(
     (acc, order) => {
@@ -71,7 +59,6 @@ const calculateProductBreakdown = (orders: GqlOrder[]): Record<string, { quantit
     {} as Record<string, { quantity: number; revenue: number }>,
   );
 
-// Helper to get top products sorted by revenue
 const getTopProducts = (
   productBreakdown: Record<string, { quantity: number; revenue: number }>,
   limit: number,
@@ -79,8 +66,6 @@ const getTopProducts = (
   Object.entries(productBreakdown)
     .sort((a, b) => b[1].revenue - a[1].revenue)
     .slice(0, limit);
-
-// --- Sub-Components ---
 
 interface MetricCardProps {
   icon: React.ReactNode;
@@ -149,17 +134,8 @@ const TopProductItem: React.FC<TopProductItemProps> = ({ productName, stats }) =
   </Box>
 );
 
-// --- Custom Hook ---
-
 function useCampaignSummaryData(dbCampaignId: string | null, dbProfileId: string | null) {
-  const {
-    data: ordersData,
-    loading: ordersLoading,
-    error: ordersError,
-  } = useQuery<{ listOrdersByCampaign: { orders: GqlOrder[] } }>(LIST_ORDERS_BY_CAMPAIGN, {
-    variables: { campaignId: dbCampaignId },
-    skip: !dbCampaignId,
-  });
+  const { orders, loading: ordersLoading, error: ordersError } = useCampaignOrders(dbCampaignId, dbProfileId);
 
   const { data: paymentMethodsData, loading: paymentMethodsLoading } = useQuery<{
     paymentMethodsForProfile: GqlPaymentMethod[];
@@ -168,7 +144,6 @@ function useCampaignSummaryData(dbCampaignId: string | null, dbProfileId: string
     skip: !dbProfileId,
   });
 
-  const orders = getOrders(ordersData);
   const paymentMethods = paymentMethodsData?.paymentMethodsForProfile ?? [];
   const activeMethodNames = getActiveMethodNames(paymentMethods);
 
@@ -179,8 +154,6 @@ function useCampaignSummaryData(dbCampaignId: string | null, dbProfileId: string
     error: ordersError,
   };
 }
-
-// --- Main Component ---
 
 export const CampaignSummaryPage: React.FC = () => {
   const { profileId: encodedProfileId, campaignId: encodedCampaignId } = useParams<{
@@ -194,12 +167,10 @@ export const CampaignSummaryPage: React.FC = () => {
 
   const { orders, activeMethodNames, loading, error } = useCampaignSummaryData(dbCampaignId, dbProfileId);
 
-  // Calculate statistics
   const totalOrders = orders.length;
   const totalRevenue = orders.reduce((sum, order) => sum + order.totalAmount, 0);
   const uniqueCustomers = new Set(orders.map((order) => order.customerName)).size;
 
-  // Compute breakdowns using helpers
   const paymentTotals = calculatePaymentTotals(orders, activeMethodNames);
   const sortedPaymentTotals = getSortedPaymentTotals(paymentTotals);
   const productBreakdown = calculateProductBreakdown(orders);
@@ -219,7 +190,6 @@ export const CampaignSummaryPage: React.FC = () => {
         Campaign Summary
       </Typography>
 
-      {/* Key Metrics */}
       <Grid container spacing={3} mb={4}>
         <Grid size={{ xs: 12, sm: 6, md: 3 }}>
           <MetricCard
@@ -246,7 +216,6 @@ export const CampaignSummaryPage: React.FC = () => {
         </Grid>
       </Grid>
 
-      {/* Payment Methods */}
       <Paper sx={{ p: 3, mb: 3 }}>
         <Typography variant="h6" gutterBottom>
           Payment Methods
@@ -267,7 +236,6 @@ export const CampaignSummaryPage: React.FC = () => {
         </Grid>
       </Paper>
 
-      {/* Top Products */}
       <Paper sx={{ p: 3 }}>
         <Typography variant="h6" gutterBottom>
           Top Products

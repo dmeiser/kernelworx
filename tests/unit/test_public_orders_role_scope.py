@@ -1,34 +1,3 @@
-"""Scope contract for the #679 public-orders Lambda execution role.
-
-The public-orders domain role is the one anonymous-facing execution role in the
-stack: it backs ``publicGetOrderOffer`` and ``publicGetOrderReceipt``, which
-AppSync admits with the public API key alone. The role grants DynamoDB GetItem
-on exactly the five tables the two reads touch, Query on the profiles and
-campaigns tables plus their locator GSIs (``profileId-index``,
-``campaignId-index``), and s3:GetObject scoped to the ``payment-qr-codes/*``
-prefix of the exports bucket. It grants NO DynamoDB write anywhere — the
-public order write runs through the AppSync OrdersDS datasource under the
-AppSync service role — and no S3 API call (the QR pre-signing is pure
-client-side signing; the grant exists because S3 authorizes a pre-signed GET
-against the SIGNING principal's policy at request time, #353).
-
-Two halves, mirroring tests/unit/test_payment_role_scope.py:
-
-- Static: the inline policy documents in
-  ``tofu/application/modules/iam/main.tf`` are the role's actual grants, and
-  the behavioral recorder can never observe the S3 statement (no handler S3
-  call reaches it), so the statement's actions and resource are asserted from
-  the parsed policy directly.
-- Behavioral: the real offer + receipt handlers run against moto while every
-  DynamoDB and S3 call is recorded at the botocore layer; the recorded calls
-  must stay within the role's scope — in particular no
-  PutItem/UpdateItem/DeleteItem/TransactionWrite on the orders table is ever
-  issued.
-
-If a future change makes these handlers touch another table, issue a write,
-or call S3 directly, this test fails — the signal needed to re-scope the role.
-"""
-
 from __future__ import annotations
 
 from typing import Any, List
@@ -48,17 +17,11 @@ CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
 CATALOGS_TABLE = "kernelworx-catalogs-ue1-dev"
 ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
 
-# Tables the role grants GetItem on, and the subset that also gets Query
-# (the two locator tables).
 GET_TABLES = {ACCOUNTS_TABLE, PROFILES_TABLE, CAMPAIGNS_TABLE, CATALOGS_TABLE, ORDERS_TABLE}
 QUERY_TABLES = {PROFILES_TABLE, CAMPAIGNS_TABLE}
 
-# DynamoDB operations the role grants, as the botocore recorder names them.
-# Write operations are absent by design; the assertions below check the whole
-# vocabulary, so a newly granted write fails before it fails the behavioral check.
 ALLOWED_DYNAMODB_ACTIONS = {"GetItem", "Query"}
 
-# The same grant as the policy documents phrase it (service-qualified).
 ALLOWED_POLICY_ACTIONS = {"dynamodb:GetItem", "dynamodb:Query"}
 
 CAMPAIGN_ID = "CAMPAIGN#c1"
@@ -74,13 +37,11 @@ QR_S3_KEY = "payment-qr-codes/sub1/venmo.png"
 
 @pytest.fixture
 def api_calls(monkeypatch: pytest.MonkeyPatch) -> ApiCallRecorder:
-    """Provide an API call recorder; call ``attach()`` after seeding data."""
     return ApiCallRecorder(monkeypatch)
 
 
 @pytest.fixture
 def accounts_table(dynamodb_table: Any) -> Any:
-    """Accounts table handle within the moto context (no dedicated conftest fixture)."""
     return boto3.resource("dynamodb", region_name="us-east-1").Table(ACCOUNTS_TABLE)
 
 
@@ -89,7 +50,6 @@ def _event(arguments: Any, field: str) -> Any:
 
 
 def assert_within_public_orders_role_scope(recorder: ApiCallRecorder) -> None:
-    """Assert recorded calls stay within the public-orders role policy."""
     assert recorder.dynamodb_calls, "expected the handler to issue DynamoDB calls"
     operations = {op for op, _ in recorder.dynamodb_calls}
     tables = {table for _, table in recorder.dynamodb_calls}
@@ -101,17 +61,10 @@ def assert_within_public_orders_role_scope(recorder: ApiCallRecorder) -> None:
     assert queried <= QUERY_TABLES, f"Query outside the locator tables: {queried - QUERY_TABLES}"
     order_writes = {(op, table) for op, table in recorder.dynamodb_calls if table == ORDERS_TABLE and op != "GetItem"}
     assert not order_writes, f"the public-orders role must never write the orders table: {order_writes}"
-    # QR pre-signing is pure client-side signing; no S3 API call may be recorded.
     assert recorder.s3_calls == [], f"unexpected S3 API calls: {recorder.s3_calls}"
 
 
-# ---------------------------------------------------------------------------
-# Static half: the role's actual inline policy documents
-# ---------------------------------------------------------------------------
-
-
 def _as_list(value: Any) -> List[Any]:
-    """python-hcl2 collapses a single-item list to a scalar; unwrap uniformly."""
     return value if isinstance(value, list) else [value]
 
 
@@ -136,8 +89,6 @@ def test_dynamodb_policy_grants_only_reads_on_the_five_tables() -> None:
     assert actions == ALLOWED_POLICY_ACTIONS, f"unexpected actions in the policy: {actions}"
 
     by_action = {statement["actions"][0]: _as_list(statement["resources"]) for statement in statements}
-    # GetItem covers all five tables; Query only the two locator tables plus
-    # their GSIs.
     assert by_action["dynamodb:GetItem"] == ["${local.public_orders_table_arns}"]
     assert by_action["dynamodb:Query"] == ["${concat(local.public_orders_query_arns, local.public_orders_index_arns)}"]
 
@@ -158,13 +109,6 @@ def test_s3_policy_is_getobject_only_on_the_payment_qr_prefix() -> None:
 
 
 def test_ses_policy_is_template_send_only_on_the_order_identity_and_templates() -> None:
-    """The SES slice grant (KW-PUBLIC-ORDERS-SES-1): ses:SendTemplatedEmail scoped to
-    the environment's sending identity, the account's own SES identities
-    (SES authorizes the sandbox-verified RECIPIENT identity too, so buyer
-    addresses need the account identity namespace), and its two namespaced
-    templates. Present only where the SES module is instantiated (count is
-    conditional on the identity ARN). The mailer is best-effort and cannot
-    touch identities, templates, or suppression lists beyond sending."""
     statements = _policy_documents()["lambda_public_orders_ses"]
     assert len(statements) == 1
     assert statements[0].get("effect") == "Allow"
@@ -196,11 +140,6 @@ def test_both_policies_attach_to_the_public_orders_role() -> None:
     expected = "${aws_iam_role.lambda_public_orders_execution.id}"
     assert attachments.get("lambda_public_orders_dynamodb") == expected
     assert attachments.get("lambda_public_orders_s3") == expected
-
-
-# ---------------------------------------------------------------------------
-# Behavioral half: the real handlers, recorded at the botocore layer
-# ---------------------------------------------------------------------------
 
 
 def _seed_offer_read(

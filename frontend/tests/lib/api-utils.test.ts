@@ -225,6 +225,16 @@ describe('lib/api-utils', () => {
       expect(formatDate(date, 'iso')).toBe('2024-03-15');
     });
 
+    it('formats dates with the browser default locale in local form', () => {
+      const spy = vi.spyOn(Date.prototype, 'toLocaleDateString').mockReturnValue('15/03/2024');
+      try {
+        expect(formatDate(date, 'local')).toBe('15/03/2024');
+        expect(spy).toHaveBeenCalledWith();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it('formats dates in long form', () => {
       expect(formatDate(date, 'long')).toBe('Friday, March 15, 2024');
     });
@@ -308,10 +318,6 @@ describe('lib/api-utils', () => {
     });
   });
 
-  // The public checkout pages are anonymous: whoever reads this text may be an
-  // attacker probing the link, and the two failure modes have to be closed at
-  // once — an unmapped code echoing a raw DynamoDB fault, and a specific
-  // INVALID_INPUT sentence flattened to a generic one.
   describe('mapPublicSubmissionErrorMessage', () => {
     const gql = (message: string, code?: string): ApolloLikeError =>
       ({
@@ -430,11 +436,9 @@ describe('lib/api-utils', () => {
     });
 
     it('returns the same formatter result for repeated calls in one currency', () => {
-      // The formatter is built once per currency and reused across list rows.
       expect(formatCurrency(10, 'EUR')).toBe(formatCurrency(10, 'EUR'));
     });
   });
-
 
 describe('coverage gaps', () => {
   it('returns undefined when an apollo-like error has no graphql errors', () => {

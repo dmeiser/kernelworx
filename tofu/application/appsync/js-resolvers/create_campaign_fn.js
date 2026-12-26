@@ -1,5 +1,10 @@
 import { util } from '@aws-appsync/utils';
-import { normalizeIdOrPrefix } from './lib/ids.js';
+import { isSafeKey, normalizeIdOrPrefix, stripIdPrefix } from './lib/ids.js';
+import { buildUnitCampaignKey, validateCampaignUnitFields } from './lib/validate_unit_fields.js';
+
+function normalizeDateTime(value) {
+    return value.includes('T') ? value : value + 'T00:00:00.000Z';
+}
 
 function parseIsoToMs(dateStr) {
     if (typeof dateStr !== 'string') {
@@ -63,7 +68,6 @@ export function request(ctx) {
         sharedCampaignCode = null;
     }
 
-    // Required fields validation
     if (!campaignName || (typeof campaignName === 'string' && campaignName.trim() === '')) {
         util.error('campaign_name is required', 'INVALID_INPUT');
     }
@@ -81,11 +85,20 @@ export function request(ctx) {
     }
     const catalogId = normalizeIdOrPrefix(rawCatalogId, 'CATALOG#');
 
-    // Date range validation
-    if (startDate && endDate) {
-        if (typeof startDate !== 'string' || typeof endDate !== 'string') {
+    if (startDate !== undefined && startDate !== null && startDate !== '') {
+        if (typeof startDate !== 'string') {
             util.error('Invalid date format for startDate or endDate', 'INVALID_INPUT');
         }
+        startDate = normalizeDateTime(startDate);
+    }
+    if (endDate !== undefined && endDate !== null && endDate !== '') {
+        if (typeof endDate !== 'string') {
+            util.error('Invalid date format for startDate or endDate', 'INVALID_INPUT');
+        }
+        endDate = normalizeDateTime(endDate);
+    }
+
+    if (startDate && endDate) {
         const startMs = parseIsoToMs(startDate);
         const endMs = parseIsoToMs(endDate);
         if (startMs === null || endMs === null) {
@@ -94,46 +107,27 @@ export function request(ctx) {
         if (endMs <= startMs) {
             util.error('endDate must be after startDate', 'INVALID_INPUT');
         }
-    } else {
-        if (startDate && typeof startDate !== 'string') {
-            util.error('Invalid date format for startDate or endDate', 'INVALID_INPUT');
-        }
-        if (endDate && typeof endDate !== 'string') {
-            util.error('Invalid date format for startDate or endDate', 'INVALID_INPUT');
-        }
     }
 
-    // Unit fields validation
-    let unitCampaignKey = null;
-    let validatedUnitNumber = null;
-    if (unitType) {
-        if (unitNumber === undefined || unitNumber === null || unitNumber === '') {
-            util.error('unitNumber is required when unitType is provided', 'INVALID_INPUT');
-        }
-        const num = typeof unitNumber === 'number' ? unitNumber : +unitNumber;
-        if (isNaN(num) || Math.floor(num) !== num) {
-            util.error('unitNumber must be a valid integer', 'INVALID_INPUT');
-        }
-        if (num < 1) {
-            util.error('unitNumber must be a positive integer', 'INVALID_INPUT');
-        }
-        validatedUnitNumber = num;
-        if (!city || (typeof city === 'string' && city.trim() === '')) {
-            util.error('city is required when unitType is provided', 'INVALID_INPUT');
-        }
-        if (!state || (typeof state === 'string' && state.trim() === '')) {
-            util.error('state is required when unitType is provided', 'INVALID_INPUT');
-        }
-        unitCampaignKey = unitType + '#' + ('' + validatedUnitNumber) + '#' + city + '#' + state + '#' + campaignName + '#' + ('' + yearNum);
-    } else if (
-        (unitNumber !== undefined && unitNumber !== null && unitNumber !== '') ||
-        (city !== undefined && city !== null && city !== '') ||
-        (state !== undefined && state !== null && state !== '')
-    ) {
-        util.error('unitType is required when unit fields are present', 'INVALID_INPUT');
-    }
+    validateCampaignUnitFields({ unitType, unitNumber, city, state });
+    const unitCampaignKey = unitType
+        ? buildUnitCampaignKey(unitType, unitNumber, city, state, campaignName, yearNum)
+        : null;
 
-    const campaignId = 'CAMPAIGN#' + util.autoId();
+    const idempotencyKey = typeof input.idempotencyKey === 'string' && input.idempotencyKey.trim() !== ''
+        ? input.idempotencyKey.trim()
+        : null;
+    // APPSYNC_JS has no hash function: a keyed create derives a stable campaignId
+    // from the profile and a validated 1-128-char safe key so a retry after a lost
+    // response or a concurrent double-submit targets the same item rather than
+    // minting a second campaign.
+    if (idempotencyKey !== null && !isSafeKey(idempotencyKey)) {
+        util.error('idempotencyKey must be 1-128 safe characters (letters, digits, _ or -)', 'INVALID_INPUT');
+    }
+    const rawCampaignId = idempotencyKey !== null
+        ? 'IDEM-' + stripIdPrefix(dbProfileId, 'PROFILE#').split('#').join('-') + '-' + idempotencyKey
+        : util.autoId();
+    const campaignId = normalizeIdOrPrefix(rawCampaignId, 'CAMPAIGN#');
     const now = util.time.nowISO8601();
 
     const campaignItem = {
@@ -155,7 +149,7 @@ export function request(ctx) {
     }
     if (unitType) {
         campaignItem.unitType = unitType;
-        campaignItem.unitNumber = validatedUnitNumber;
+        campaignItem.unitNumber = unitNumber;
         campaignItem.city = city;
         campaignItem.state = state;
         campaignItem.unitCampaignKey = unitCampaignKey;
@@ -165,6 +159,7 @@ export function request(ctx) {
     }
 
     ctx.stash.createdCampaign = campaignItem;
+    ctx.stash.keyedCreate = idempotencyKey !== null;
 
     return {
         operation: 'PutItem',
@@ -181,6 +176,16 @@ export function request(ctx) {
 
 export function response(ctx) {
     if (ctx.error) {
+        const isDuplicate = ctx.error.type === 'DynamoDB:ConditionalCheckFailedException'
+            || ctx.error.type === 'ConditionalCheckFailedException'
+            || (ctx.error.message && ctx.error.message.indexOf('ConditionalCheckFailed') !== -1);
+        if (ctx.stash.keyedCreate && isDuplicate) {
+            // The keyed campaign already committed under this deterministic id;
+            // load_replayed_campaign_fn reads the persisted item so the response
+            // reflects what was actually stored rather than the retry payload.
+            ctx.stash.campaignReplayed = true;
+            return null;
+        }
         util.error(ctx.error.message, ctx.error.type);
     }
     return ctx.stash.createdCampaign;

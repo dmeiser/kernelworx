@@ -1,10 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
-// Fields of the DynamoDB account item that are safe to expose to any
-// collaborator who can list shares on a profile (#455). The full item —
-// in particular the opaque `preferences` blob (Account.preferences: AWSJSON)
-// managed via updateMyPreferences — must never leak through Share.targetAccount.
 const PUBLIC_ACCOUNT_FIELDS = [
     'accountId',
     'email',
@@ -21,7 +17,6 @@ const PUBLIC_ACCOUNT_FIELDS = [
 export function request(ctx) {
     const targetAccountId = ctx.source.targetAccountId;
 
-    // Normalize accountId to ensure ACCOUNT# prefix
     const dbAccountId = normalizeIdOrPrefix(targetAccountId, 'ACCOUNT#');
 
     return {
@@ -34,15 +29,13 @@ export function request(ctx) {
 
 export function response(ctx) {
     if (ctx.error) {
-        return null;  // Return null if account not found
+        return null;
     }
     if (!ctx.result) {
         return null;
     }
 
-    // Explicit per-field copy (no spread): APPSYNC_JS 1.0.0 rejects some
-    // modern JS constructs at CreateResolver time, and a whitelist makes the
-    // collaborator-visible surface reviewable.
+    // Explicit field copy avoids APPSYNC_JS spread limitations (ADR-0007).
     const account = {};
     for (const field of PUBLIC_ACCOUNT_FIELDS) {
         if (ctx.result[field] !== undefined) {

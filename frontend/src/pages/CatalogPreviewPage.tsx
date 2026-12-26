@@ -1,10 +1,3 @@
-/**
- * CatalogPreviewPage - Preview catalog contents and create campaigns
- *
- * Displays all products in a catalog with the ability to create
- * a campaign or shared campaign using this catalog.
- */
-
 import React, { useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
@@ -35,14 +28,12 @@ interface CatalogPreviewPageProps {
   onCreateSharedCampaign?: (catalogId: string) => void;
 }
 
-// Not found state component
 const NotFoundState: React.FC = () => (
   <Box sx={{ p: 3 }}>
     <Alert severity="warning">Catalog not found</Alert>
   </Box>
 );
 
-// No catalog ID state component
 const NoCatalogIdState: React.FC = () => (
   <Box sx={{ p: 3 }}>
     <Alert severity="error">No catalog ID provided</Alert>
@@ -57,20 +48,17 @@ export const CatalogPreviewPage: React.FC<CatalogPreviewPageProps> = ({
   const { catalogId: catalogUuid } = useParams<{ catalogId: string }>();
   const navigate = useNavigate();
 
-  // Normalize/ensure the CATALOG# prefix; null when no id is provided
   const catalogId = ensureCatalogId(catalogUuid);
 
-  // Always call hooks unconditionally - this is required by React rules
   const { data, loading, error } = useQuery<{ getCatalog: GqlCatalog }>(GET_CATALOG, {
     variables: { catalogId },
-    skip: !catalogId, // Skip the query if no catalogId
+    skip: !catalogId,
     fetchPolicy: 'network-only',
   });
 
   const catalog: GqlCatalog | undefined = data?.getCatalog;
   const products: GqlProduct[] = useMemo(() => catalog?.products || [], [catalog?.products]);
 
-  // Handler functions
   const handleCreateCampaign = () => {
     if (onCreateCampaign) {
       onCreateCampaign(catalogId!);
@@ -87,7 +75,6 @@ export const CatalogPreviewPage: React.FC<CatalogPreviewPageProps> = ({
     }
   };
 
-  // Render guards - after all hooks
   if (!catalogId) return <NoCatalogIdState />;
   if (loading) return <LoadingState minHeight="400px" />;
   if (error) return <ErrorAlert message={`Error loading catalog: ${error.message}`} />;
@@ -95,7 +82,6 @@ export const CatalogPreviewPage: React.FC<CatalogPreviewPageProps> = ({
 
   return (
     <Box sx={{ p: 3 }}>
-      {/* Back button and header */}
       <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 3 }} flexWrap="wrap">
         <Button
           startIcon={<BackIcon />}
@@ -116,7 +102,6 @@ export const CatalogPreviewPage: React.FC<CatalogPreviewPageProps> = ({
         </Box>
       </Stack>
 
-      {/* Catalog info and action buttons */}
       <Paper sx={{ p: 2, mb: 3 }}>
         <Stack direction="row" spacing={2} alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1}>
           <Stack direction="row" spacing={2} flexWrap="wrap">
@@ -138,7 +123,6 @@ export const CatalogPreviewPage: React.FC<CatalogPreviewPageProps> = ({
         </Stack>
       </Paper>
 
-      {/* Products table */}
       {products.length === 0 ? (
         <Paper sx={{ p: 4, textAlign: 'center' }}>
           <Typography color="text.secondary">No products in this catalog</Typography>
@@ -170,7 +154,6 @@ export const CatalogPreviewPage: React.FC<CatalogPreviewPageProps> = ({
         </TableContainer>
       )}
 
-      {/* Action buttons at bottom */}
       <Stack direction="row" spacing={2} sx={{ mt: 3, justifyContent: 'center' }} flexWrap="wrap">
         <Button variant="contained" size="large" startIcon={<AddIcon />} onClick={handleCreateCampaign}>
           Create Campaign

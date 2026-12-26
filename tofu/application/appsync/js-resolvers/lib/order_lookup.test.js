@@ -36,8 +36,6 @@ describe('buildOrderLookupRequest', () => {
         assert.strictEqual(result.operation, 'GetItem');
         assert.strictEqual(result.key.campaignId, 'CAMPAIGN#campaign-123');
         assert.strictEqual(result.key.orderId, orderId);
-        // The read-after-write guarantee: without this flag AppSync defaults to an
-        // eventually-consistent read and a just-written order can come back missing.
         assert.strictEqual(result.consistentRead, true);
     });
 

@@ -1,14 +1,3 @@
-/**
- * QRUploadDialog - Dialog for uploading QR code images for payment methods
- *
- * Features:
- * - File input for PNG/JPG/WEBP images
- * - File size validation (max 5MB)
- * - Image preview before upload
- * - Direct S3 upload using pre-signed POST
- * - Loading state during upload
- */
-
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Dialog,
@@ -24,8 +13,7 @@ import {
 } from '@mui/material';
 import { CloudUpload as UploadIcon } from '@mui/icons-material';
 
-// Constants for file validation
-const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
+const MAX_FILE_SIZE = 5 * 1024 * 1024;
 const ACCEPTED_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 const ACCEPTED_EXTENSIONS = '.png,.jpg,.jpeg,.webp';
 
@@ -35,7 +23,6 @@ interface QRUploadDialogProps {
   onUpload: (file: File) => Promise<void>;
   methodName: string;
   isLoading?: boolean;
-  /** External upload error to display inline in the dialog */
   uploadError?: string | null;
 }
 
@@ -54,7 +41,6 @@ export const QRUploadDialog: React.FC<QRUploadDialogProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewUrlRef = useRef<string | null>(null);
 
-  // Reset state when dialog opens/closes
   useEffect(() => {
     if (open) {
       setSelectedFile(null);
@@ -64,7 +50,6 @@ export const QRUploadDialog: React.FC<QRUploadDialogProps> = ({
     }
   }, [open]);
 
-  // Cleanup preview URL when component unmounts
   useEffect(() => {
     return () => {
       if (previewUrlRef.current) {
@@ -73,7 +58,6 @@ export const QRUploadDialog: React.FC<QRUploadDialogProps> = ({
     };
   }, []);
 
-  // Generate preview URL when file is selected
   useEffect(() => {
     if (selectedFile) {
       const url = URL.createObjectURL(selectedFile);
@@ -111,7 +95,6 @@ export const QRUploadDialog: React.FC<QRUploadDialogProps> = ({
       setError(validationError);
       setSelectedFile(null);
       /* v8 ignore start -- fileInputRef is always attached in the rendered dialog; the defensive null check is not reachable in jsdom */
-      // Reset file input
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }
@@ -132,7 +115,7 @@ export const QRUploadDialog: React.FC<QRUploadDialogProps> = ({
       await onUpload(selectedFile);
       onClose();
     } catch {
-      // Error handling is done in parent component
+      // intentionally ignored
     }
   };
 
@@ -144,13 +127,11 @@ export const QRUploadDialog: React.FC<QRUploadDialogProps> = ({
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
       <DialogTitle>Upload QR Code for {methodName}</DialogTitle>
       <DialogContent>
-        {/* Show local validation errors */}
         {error && (
           <Alert severity="error" sx={{ mb: 2 }}>
             {error}
           </Alert>
         )}
-        {/* Show external upload/confirm errors */}
         {uploadError && !error && (
           <Alert severity="error" sx={{ mb: 2 }}>
             {uploadError}
@@ -166,7 +147,6 @@ export const QRUploadDialog: React.FC<QRUploadDialogProps> = ({
             py: 2,
           }}
         >
-          {/* Hidden file input */}
           <input
             ref={fileInputRef}
             type="file"
@@ -176,7 +156,6 @@ export const QRUploadDialog: React.FC<QRUploadDialogProps> = ({
             aria-label="Select QR code image"
           />
 
-          {/* Preview area */}
           {previewUrl ? (
             <Box
               sx={{
@@ -222,7 +201,6 @@ export const QRUploadDialog: React.FC<QRUploadDialogProps> = ({
             </Box>
           )}
 
-          {/* Selected file info */}
           {selectedFile && (
             <Box sx={{ textAlign: 'center' }}>
               <Typography variant="body2">{selectedFile.name}</Typography>
@@ -232,7 +210,6 @@ export const QRUploadDialog: React.FC<QRUploadDialogProps> = ({
             </Box>
           )}
 
-          {/* Change file button */}
           {selectedFile && (
             <Button variant="outlined" size="small" onClick={handleSelectFile} disabled={isLoading}>
               Choose Different Image
@@ -240,7 +217,6 @@ export const QRUploadDialog: React.FC<QRUploadDialogProps> = ({
           )}
         </Box>
 
-        {/* Upload progress */}
         {isLoading && (
           <Box sx={{ mt: 2 }}>
             <LinearProgress />

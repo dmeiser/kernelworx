@@ -1,6 +1,4 @@
 #!/bin/bash
-# Common helpers for ephemeral environment recovery workflows.
-# Sourced by ephemeral-env.sh, recover-deploy.sh, and recover-destroy.sh.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -12,11 +10,6 @@ log() {
   echo "$@" >&2
 }
 
-# Reject run-ids that are not plain [A-Za-z0-9._-] before they reach an S3
-# state key or a -var value. This function is the single owner of the rule (the
-# same rule scripts/generate_integration_env.py applies); the contract it
-# enforces and the entry points that call it are documented in the
-# "Run identifiers" section of docs/scripts/README.md.
 validate_run_id() {
   local run_id="$1"
   if ! [[ "$run_id" =~ ^[A-Za-z0-9._-]+$ ]]; then
@@ -44,7 +37,6 @@ init_backend() {
   local run_id="$1"
   local state_key="application/ephemeral/${run_id}/terraform.tfstate"
 
-  # The Lambda layer data source needs a non-empty directory during init/plan.
   mkdir -p "$ROOT_DIR/.build/lambda-layer/python"
   echo "# placeholder" > "$ROOT_DIR/.build/lambda-layer/python/.placeholder"
 
@@ -71,8 +63,7 @@ import_resource() {
   return 0
 }
 
-# Empty S3 buckets (including all versions and delete markers) before teardown/destroy
-# so that `tofu destroy` or bucket deletion does not fail with BucketNotEmpty.
+# Empty all versions/delete markers first or tofu destroy fails with BucketNotEmpty.
 empty_ephemeral_s3_buckets() {
   local run_id="$1"
   local region="${AWS_REGION:-us-east-1}"
@@ -144,7 +135,6 @@ while True:
     if not key_marker:
         break
 
-# Fallback cleanup for unversioned objects
 subprocess.run(
     ["aws", "s3", "rm", f"s3://{bucket}", "--recursive", "--region", region],
     capture_output=True, text=True, check=False
@@ -154,10 +144,6 @@ PY
   done
 }
 
-# If the state object has been deleted (e.g. by a previous failed teardown run
-# that removed state before destroy succeeded), restore the latest S3 version
-# so the next `tofu` operation (import, plan/apply, or destroy) can run against
-# the real resource state.
 recover_state_if_missing() {
   local run_id="$1"
   local state_key="application/ephemeral/${run_id}/terraform.tfstate"
@@ -191,8 +177,6 @@ recover_state_if_missing() {
     --region "$STATE_REGION"
 }
 
-# Discover and import all known ephemeral resources for a run-id. Each import
-# is allowed to fail so partial orphan sets are still handled.
 import_ephemeral_resources() {
   local run_id="$1"
   local region="${AWS_REGION:-us-east-1}"
@@ -200,9 +184,8 @@ import_ephemeral_resources() {
 
   log "🔄 Importing existing AWS resources for run: $run_id"
 
-  # DynamoDB tables
   log "   Importing DynamoDB tables..."
-  for table in accounts catalogs profiles campaigns orders shares invites shared-campaigns public-order-throttles; do
+  for table in accounts catalogs profiles campaigns orders shares invites shared-campaigns public-order-throttles units unit-campaigns inventory order-fulfillments show-and-sells; do
     table_name="kernelworx-${table}${suffix}"
     resource_name=$(echo "$table" | tr '-' '_')
     if aws dynamodb describe-table --table-name "$table_name" --region "$region" >/dev/null 2>&1; then
@@ -210,7 +193,6 @@ import_ephemeral_resources() {
     fi
   done
 
-  # S3 buckets
   log "   Importing S3 buckets..."
   if aws s3api head-bucket --bucket "kernelworx-static${suffix}" --region "$region" 2>/dev/null; then
     import_resource "$run_id" "module.s3.aws_s3_bucket.static" "kernelworx-static${suffix}"
@@ -219,7 +201,6 @@ import_ephemeral_resources() {
     import_resource "$run_id" "module.s3.aws_s3_bucket.exports" "kernelworx-exports${suffix}"
   fi
 
-  # S3 bucket sub-resources (versioning, encryption, public access, lifecycle, CORS).
   log "   Importing S3 bucket sub-resources..."
   import_resource "$run_id" "module.s3.aws_s3_bucket_versioning.static" "kernelworx-static${suffix}"
   import_resource "$run_id" "module.s3.aws_s3_bucket_server_side_encryption_configuration.static" "kernelworx-static${suffix}"
@@ -229,11 +210,9 @@ import_ephemeral_resources() {
   import_resource "$run_id" "module.s3.aws_s3_bucket_public_access_block.exports" "kernelworx-exports${suffix}"
   import_resource "$run_id" "module.s3.aws_s3_bucket_lifecycle_configuration.exports" "kernelworx-exports${suffix}"
   import_resource "$run_id" "module.s3.aws_s3_bucket_cors_configuration.exports" "kernelworx-exports${suffix}"
-  # #525: deny-insecure-transport bucket policies (import id = bucket name).
   import_resource "$run_id" "module.s3.aws_s3_bucket_policy.exports" "kernelworx-exports${suffix}"
   import_resource "$run_id" "module.cloudfront.aws_s3_bucket_policy.static" "kernelworx-static${suffix}"
 
-  # IAM roles
   log "   Importing IAM roles..."
   local lambda_post_auth_exec_role="kernelworx-lambda-post-auth-exec${suffix}"
   local lambda_admin_exec_role="kernelworx-lambda-admin-exec${suffix}"
@@ -242,12 +221,15 @@ import_ephemeral_resources() {
   local lambda_payment_exec_role="kernelworx-lambda-payment-exec${suffix}"
   local lambda_account_reporting_exec_role="kernelworx-lambda-account-reporting-exec${suffix}"
   local lambda_public_orders_exec_role="kernelworx-lambda-public-orders-exec${suffix}"
+  local lambda_unit_tenant_exec_role="kernelworx-lambda-unit-tenant-exec${suffix}"
+  local lambda_unit_campaign_exec_role="kernelworx-lambda-unit-campaign-exec${suffix}"
+  local lambda_inventory_exec_role="kernelworx-lambda-inventory-exec${suffix}"
+  local lambda_show_and_sell_exec_role="kernelworx-lambda-show-and-sell-exec${suffix}"
+  local lambda_participant_data_exec_role="kernelworx-lambda-participant-data-exec${suffix}"
   local appsync_role="kernelworx-appsync${suffix}"
   local cognito_sms_role="kernelworx${suffix}-UserPoolsmsRole"
   local appsync_logging_role="kernelworx-api${suffix}-logs"
 
-  # #355 retired the monolithic shared execution role (kernelworx-lambda-exec-*);
-  # it has no import here because it no longer exists in the configuration.
   import_resource "$run_id" "module.iam.aws_iam_role.lambda_post_auth_execution" "$lambda_post_auth_exec_role"
   import_resource "$run_id" "module.iam.aws_iam_role.lambda_admin_execution" "$lambda_admin_exec_role"
   import_resource "$run_id" "module.iam.aws_iam_role.lambda_campaign_execution" "$lambda_campaign_exec_role"
@@ -255,12 +237,15 @@ import_ephemeral_resources() {
   import_resource "$run_id" "module.iam.aws_iam_role.lambda_payment_execution" "$lambda_payment_exec_role"
   import_resource "$run_id" "module.iam.aws_iam_role.lambda_account_reporting_execution" "$lambda_account_reporting_exec_role"
   import_resource "$run_id" "module.iam.aws_iam_role.lambda_public_orders_execution" "$lambda_public_orders_exec_role"
+  import_resource "$run_id" "module.iam.aws_iam_role.lambda_unit_tenant_execution" "$lambda_unit_tenant_exec_role"
+  import_resource "$run_id" "module.iam.aws_iam_role.lambda_unit_campaign_execution" "$lambda_unit_campaign_exec_role"
+  import_resource "$run_id" "module.iam.aws_iam_role.lambda_inventory_execution" "$lambda_inventory_exec_role"
+  import_resource "$run_id" "module.iam.aws_iam_role.lambda_show_and_sell_execution" "$lambda_show_and_sell_exec_role"
+  import_resource "$run_id" "module.iam.aws_iam_role.lambda_participant_data_execution" "$lambda_participant_data_exec_role"
   import_resource "$run_id" "module.iam.aws_iam_role.appsync_service" "$appsync_role"
   import_resource "$run_id" "module.appsync.aws_iam_role.appsync_logging" "$appsync_logging_role"
   import_resource "$run_id" "module.iam.aws_iam_role.cognito_sms" "$cognito_sms_role"
 
-  # IAM policy attachments and inline policies. These must be in state so that
-  # `tofu destroy` can detach/delete them before removing the parent roles.
   log "   Importing IAM policies..."
   import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_post_auth_basic" "${lambda_post_auth_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_post_auth_dynamodb" "${lambda_post_auth_exec_role}:dynamodb-access"
@@ -281,13 +266,20 @@ import_ephemeral_resources() {
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_payment_s3" "${lambda_payment_exec_role}:s3-qr-codes"
   import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_account_reporting_basic" "${lambda_account_reporting_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_account_reporting_dynamodb" "${lambda_account_reporting_exec_role}:dynamodb-access"
-  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_account_reporting_s3" "${lambda_account_reporting_exec_role}:s3-reports"
   import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_public_orders_basic" "${lambda_public_orders_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_public_orders_dynamodb" "${lambda_public_orders_exec_role}:dynamodb-access"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_public_orders_s3" "${lambda_public_orders_exec_role}:s3-qr-codes"
-  # KW-PUBLIC-ORDERS-SES-1: exists only where the SES module is instantiated
-  # (dev); count is zero on ephemeral, so this import is expected to fail there
-  # and import_resource tolerates that.
+  import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_unit_tenant_basic" "${lambda_unit_tenant_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_unit_tenant_dynamodb" "${lambda_unit_tenant_exec_role}:dynamodb-access"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_unit_tenant_s3" "${lambda_unit_tenant_exec_role}:s3-qr-codes"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_unit_campaign_basic" "${lambda_unit_campaign_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_unit_campaign_dynamodb" "${lambda_unit_campaign_exec_role}:dynamodb-access"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_inventory_basic" "${lambda_inventory_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_inventory_dynamodb" "${lambda_inventory_exec_role}:dynamodb-access"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_show_and_sell_basic" "${lambda_show_and_sell_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_show_and_sell_dynamodb" "${lambda_show_and_sell_exec_role}:dynamodb-access"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_participant_data_basic" "${lambda_participant_data_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_participant_data_dynamodb" "${lambda_participant_data_exec_role}:dynamodb-access"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_public_orders_ses[0]" "${lambda_public_orders_exec_role}:ses-order-emails"
 
   import_resource "$run_id" "module.iam.aws_iam_role_policy.cognito_sms" "${cognito_sms_role}:sns-publish"
@@ -295,7 +287,6 @@ import_ephemeral_resources() {
   import_resource "$run_id" "module.iam.aws_iam_role_policy.appsync_dynamodb" "${appsync_role}:dynamodb-access"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.appsync_lambda[0]" "${appsync_role}:lambda-invoke"
 
-  # Cognito user pool, client, and prefix domain
   log "   Importing Cognito resources..."
   local user_pool_id=""
   local cognito_next_token=""
@@ -331,8 +322,6 @@ import_ephemeral_resources() {
 
     import_resource "$run_id" "module.cognito.aws_cognito_user_pool_domain.prefix[0]" "kernelworx${suffix}"
 
-    # Cognito Lambda trigger permissions. These are state-tracked and must be
-    # imported so the following apply does not try to recreate them.
     local pre_signup_name="kernelworx-pre-signup${suffix}"
     local post_auth_name="kernelworx-post-auth${suffix}"
     local pre_token_generation_name="kernelworx-pre-token-generation${suffix}"
@@ -347,11 +336,9 @@ import_ephemeral_resources() {
       import_resource "$run_id" "module.cognito.aws_lambda_permission.cognito_pre_token_generation[0]" "AllowCognitoInvokePreTokenGeneration/${pre_token_generation_name}"
     fi
 
-    # Cognito inline policy attached to the Lambda admin execution role.
     import_resource "$run_id" "module.cognito.aws_iam_role_policy.lambda_cognito_admin" "${lambda_admin_exec_role}:cognito-admin"
   fi
 
-  # AppSync API
   log "   Importing AppSync API..."
   local appsync_id=""
   local api_next_token=""
@@ -380,13 +367,6 @@ import_ephemeral_resources() {
     import_resource "$run_id" "module.appsync.aws_appsync_graphql_api.main" "$appsync_id"
     import_resource "$run_id" "module.appsync.aws_cloudwatch_log_group.appsync" "/aws/appsync/apis/${appsync_id}"
 
-    # The public-orders API keys (#679 rev 7, SEC-3 two-slot rotation model).
-    # The dynamic AppSync importer below discovers datasources, functions and
-    # resolvers only, so the keys need their own static import lines here
-    # (guarded by tests/unit/test_ephemeral_reliability.py). Matched by the
-    # "slot A"/"slot B" tags in the descriptions because AppSync has no name
-    # for a key; the id is "<api_id>:<key_id>". Slot B only exists during a
-    # rotation window (var.public_orders_key_slots = "ab" or "b").
     local api_key_ids
     api_key_ids=$(aws appsync list-api-keys --api-id "$appsync_id" --region "$region" --output json 2>/dev/null | python3 -c "
 import sys, json
@@ -408,11 +388,9 @@ for k in d.get('apiKeys', []):
       import_resource "$run_id" "module.appsync.aws_appsync_api_key.public_orders_rotation[0]" "${appsync_id}:${api_key_id_b}"
     fi
 
-    # AppSync data layer (datasources, functions, resolvers).
     import_ephemeral_appsync_resources "$run_id" "$appsync_id"
   fi
 
-  # Lambda layer version
   log "   Importing Lambda layer version..."
   local layer_versions
   layer_versions=$(aws lambda list-layer-versions --layer-name "kernelworx-deps${suffix}" --region "$region" --query 'LayerVersions[].Version' --output text 2>/dev/null || true)
@@ -425,7 +403,6 @@ for k in d.get('apiKeys', []):
     fi
   done
 
-  # Lambda functions
   log "   Importing Lambda functions..."
   local func_names=""
   local next_marker=""
@@ -472,9 +449,6 @@ $names"
   done
 }
 
-# Import AppSync datasources, functions, and resolvers for an already-discovered API.
-# The Terraform resource names are parsed from the appsync module so imports stay in
-# sync with configuration changes without maintaining a hand-written lookup table.
 import_ephemeral_appsync_resources() {
   local run_id="$1"
   local appsync_id="$2"
@@ -501,10 +475,32 @@ env_suffix = sys.argv[3]
 region = sys.argv[4]
 run_id = sys.argv[5]
 
-
 def _run(cmd):
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
+def _list_items(cmd, list_key):
+    """Yield every item across all pages of an AWS CLI AppSync list-* call.
+
+    AppSync caps the service maxResults (CLI --page-size) at 25 for both
+    list-functions and list-resolvers. The AWS CLI retrieves all pages by
+    default; when its output is bounded (e.g. --max-items), it emits NextToken
+    and resumes with --starting-token. Never pass the service nextToken to
+    --next-token (not a valid CLI flag). A failed later page stops pagination
+    while keeping the items already retrieved.
+    """
+    next_token = None
+    while True:
+        page_cmd = list(cmd)
+        if next_token:
+            page_cmd += ["--starting-token", next_token]
+        result = _run(page_cmd)
+        if result.returncode != 0 or not result.stdout:
+            break
+        data = json.loads(result.stdout)
+        yield from data.get(list_key, [])
+        next_token = data.get("NextToken")
+        if not next_token or next_token == "None":
+            break
 
 def _import(address, resource_id):
     print(f"   📥 Importing {address} ({resource_id})", file=sys.stderr)
@@ -512,7 +508,6 @@ def _import(address, resource_id):
         ["tofu", "import", "-input=false", f"-var=environment={run_id}", address, resource_id],
         check=False,
     )
-
 
 def _parse_blocks(content, resource_type):
     pattern = re.compile(r'resource\s+"' + resource_type + r'"\s+"([^"]+)"\s*\{', re.DOTALL)
@@ -533,15 +528,12 @@ def _parse_blocks(content, resource_type):
             i += 1
     return blocks
 
-
 def _attr(block, key):
     match = re.search(r"\b" + key + r'\s*=\s*"([^"]+)"', block)
     return match.group(1) if match else None
 
-
 content = "".join(f.read_text() + "\n" for f in sorted(module_dir.glob("*.tf")))
 
-# Datasources: AWS name -> Terraform resource name.
 ds_blocks = _parse_blocks(content, "aws_appsync_datasource")
 ds_map = {name: _attr(block, "name") for name, block in ds_blocks.items()}
 result = _run(
@@ -555,26 +547,23 @@ if result.returncode == 0 and result.stdout:
                 _import(f"module.appsync.aws_appsync_datasource.{rname}", f"{appsync_id}-{aws_name}")
                 break
 
-# Functions: AWS function name includes the environment suffix.
 fn_blocks = _parse_blocks(content, "aws_appsync_function")
 fn_map = {}
 for name, block in fn_blocks.items():
     raw = _attr(block, "name")
     if raw:
         fn_map[name] = raw.replace("${local.env_suffix}", env_suffix)
-result = _run(
-    ["aws", "appsync", "list-functions", "--api-id", appsync_id, "--region", region, "--output", "json"]
-)
-if result.returncode == 0 and result.stdout:
-    for fn in json.loads(result.stdout).get("functions", []):
-        aws_name = fn.get("name")
-        fn_id = fn.get("functionId")
-        for rname, cfg_name in fn_map.items():
-            if cfg_name == aws_name:
-                _import(f"module.appsync.aws_appsync_function.{rname}", f"{appsync_id}-{fn_id}")
-                break
+for fn in _list_items(
+    ["aws", "appsync", "list-functions", "--api-id", appsync_id, "--region", region, "--output", "json"],
+    "functions",
+):
+    aws_name = fn.get("name")
+    fn_id = fn.get("functionId")
+    for rname, cfg_name in fn_map.items():
+        if cfg_name == aws_name:
+            _import(f"module.appsync.aws_appsync_function.{rname}", f"{appsync_id}-{fn_id}")
+            break
 
-# Resolvers: keyed by type + field.
 res_blocks = _parse_blocks(content, "aws_appsync_resolver")
 res_map = {}
 for name, block in res_blocks.items():
@@ -583,13 +572,11 @@ for name, block in res_blocks.items():
     if rtype and field:
         res_map[name] = (rtype, field)
 for rtype in {t for t, _ in res_map.values()}:
-    result = _run(
+    for r in _list_items(
         ["aws", "appsync", "list-resolvers", "--api-id", appsync_id, "--type-name", rtype,
-         "--region", region, "--output", "json"]
-    )
-    if result.returncode != 0 or not result.stdout:
-        continue
-    for r in json.loads(result.stdout).get("resolvers", []):
+         "--region", region, "--output", "json"],
+        "resolvers",
+    ):
         rt = r.get("typeName")
         field = r.get("fieldName")
         for rname, (ctype, cfield) in res_map.items():
@@ -664,13 +651,6 @@ delete_state_objects() {
   aws s3 rm "s3://${STATE_BUCKET}/${state_key}.tflock" --region "$STATE_REGION" || true
 }
 
-# Remove a stale S3 lockfile left behind by a crashed or cancelled run.
-# OpenTofu's S3 backend uses a .tflock object when use_lockfile=true.
-# A lock is considered stale only when it is older than
-# EPHEMERAL_LOCK_STALE_SECONDS (default 10 minutes). Hostname is logged for
-# diagnostics but is NOT used as a deletion signal: a different hostname may
-# still belong to an active CI runner holding a fresh lock, so we avoid
-# deleting locks held by currently running jobs.
 cleanup_stale_lock() {
   local run_id="$1"
   local state_key="application/ephemeral/${run_id}/terraform.tfstate"

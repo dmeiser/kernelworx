@@ -1,12 +1,8 @@
-/**
- * ProfileCard component tests
- */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { LIST_CAMPAIGNS_BY_PROFILE } from '../src/lib/graphql';
 
-// Provide explicit mocks per profileId to ensure request variable matching
 const campaignsEmptyMocks = [
   {
     request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#profile-123' } },
@@ -35,7 +31,6 @@ import { BrowserRouter } from 'react-router-dom';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { ProfileCard } from '../src/components/ProfileCard';
 
-// Mock navigate
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
@@ -107,8 +102,6 @@ describe('ProfileCard', () => {
       </MockedProvider>,
     );
 
-    // Either loading spinner or "No campaigns yet" should appear eventually
-    // For now, just verify the card renders without crashing
     expect(await screen.findByText('Scout Epsilon')).toBeInTheDocument();
   });
 
@@ -125,7 +118,6 @@ describe('ProfileCard', () => {
   });
 
   test.skip('shows latest campaign stats when campaigns exist (moved to isolated test file)', async () => {
-    // Covered in ProfileCard.latestCampaign.test.tsx using a direct useQuery mock
   });
 
   test('navigates to all campaigns page when View All Campaigns clicked', async () => {
@@ -183,7 +175,6 @@ describe('ProfileCard', () => {
       </MockedProvider>,
     );
 
-    // View Latest Campaign button should not exist when there are no campaigns
     await waitFor(() => expect(screen.queryByText('View Latest Campaign')).not.toBeInTheDocument());
   });
 });

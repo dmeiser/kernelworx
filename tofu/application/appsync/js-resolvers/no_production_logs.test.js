@@ -11,17 +11,7 @@ import {
     response as getCatalogForDeleteResponse,
 } from './get_catalog_for_delete_fn.js';
 
-/**
- * Verifies that the resolvers touched by the console.log removal continue to
- * behave correctly and do not write anything to console.log. This is a
- * behavioral guard: it executes the public request/response interfaces rather
- * than grepping source text.
- */
 describe('production AppSync resolvers do not log to console', () => {
-    /**
-     * Captures any console.log calls made while `fn` runs and returns them.
-     * The original method is restored afterwards.
-     */
     function captureLogs(fn) {
         const calls = [];
         const original = console.log;
@@ -37,7 +27,7 @@ describe('production AppSync resolvers do not log to console', () => {
         }
     }
 
-    it('create_order_fn request builds PutItem without logging', () => {
+    it('create_order_fn request builds the Order transaction without logging', () => {
         const { result, calls } = captureLogs(() =>
             createOrderRequest({
                 args: {
@@ -62,9 +52,10 @@ describe('production AppSync resolvers do not log to console', () => {
             })
         );
 
-        assert.strictEqual(result.operation, 'PutItem');
-        assert.strictEqual(result.key.campaignId, 'CAMPAIGN#c1');
-        assert.strictEqual(result.attributeValues.customerName, 'Alice Example');
+        assert.strictEqual(result.operation, 'TransactWriteItems');
+        assert.strictEqual(result.transactItems[0].operation, 'PutItem');
+        assert.strictEqual(result.transactItems[0].key.campaignId, 'CAMPAIGN#c1');
+        assert.strictEqual(result.transactItems[0].attributeValues.customerName, 'Alice Example');
         assert.deepStrictEqual(calls, []);
     });
 

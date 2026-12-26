@@ -1,20 +1,3 @@
-"""Regression tests for #567: the deploy smoke test must never guess the app client.
-
-The "Ensure owner test user has TOTP MFA" step used to resolve the Cognito app
-client in three tiers, the last one being `list-user-pool-clients
---max-results 1`. That returns the first client in pool order, which is a
-separately created, non-tofu-managed client that lacks
-`ALLOW_USER_PASSWORD_AUTH`, so provisioning fails with
-`InvalidParameterException: USER_PASSWORD_AUTH flow not enabled for this client`
-(deploy run 34775015216) - an error that points at Cognito configuration rather
-than at the bad fallback in the workflow.
-
-The step must instead use the deploy output
-(`module.cognito.client_id` = the `KernelWorx-Web` client), fall back only to a
-name lookup of that same client, and then fail loudly with a `::error::`
-annotation naming the pool.
-"""
-
 from __future__ import annotations
 
 import os
@@ -30,15 +13,10 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "deploy-shared.yml"
 STEP_NAME = "Ensure owner test user has TOTP MFA"
 
 POOL_ID = "us-east-1_ExamplePool"
-# Opaque, Cognito-shaped placeholder ids (single-letter runs so the spell
-# check stays clean) for the two clients the mock can return.
 WEB_CLIENT_ID = "1a2b3c4d5e6f7a8b9c0d1e2f3a4"
-# The pool's first client in list order: separately created, not tofu-managed,
-# and the id the removed --max-results 1 fallback would have picked.
 FIRST_CLIENT_ID = "9f8e7d6c5b4a3f2e1d0c9b8a7f6e5"
 TOTP_SECRET = "JBSWY3DPEHPK3PXP"
 
-# The step's only GitHub expression; the test substitutes it per scenario.
 CLIENT_ID_EXPRESSION = "${{ needs.deploy.outputs.client_id }}"
 
 
@@ -50,8 +28,6 @@ def _step_run_script() -> str:
     return str(matches[0]["run"])
 
 
-# The mock records the exact query each call sent so a test can assert which
-# client id resolution path the step took.
 MOCK_AWS = """\
 #!/bin/bash
 printf '%s\\0' "$@" >> "$MOCK_AWS_LOG"
@@ -67,8 +43,6 @@ case "$*" in
 esac
 """.replace("__WEB_CLIENT_ID__", WEB_CLIENT_ID).replace("__FIRST_CLIENT_ID__", FIRST_CLIENT_ID)
 
-# The step calls the real provisioning script; stub it so the test observes
-# only the client-resolution decision.
 STUB_PROVISION = """\
 #!/bin/bash
 printf '%s\\0' "$@" >> "$MOCK_PROVISION_LOG"
@@ -79,8 +53,6 @@ echo "$STUB_TOTP_SECRET"
 
 @dataclass(frozen=True)
 class Step:
-    """The workflow step, materialized as a runnable script in a temp dir."""
-
     script: str
     bin_dir: Path
     logs: dict[str, Path]
@@ -88,7 +60,6 @@ class Step:
 
 @pytest.fixture
 def step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Step:
-    """Materialize the workflow step as a runnable script in a temp dir."""
     scripts_dir = tmp_path / "scripts"
     scripts_dir.mkdir()
     provision = scripts_dir / "provision-user-totp.sh"
@@ -140,7 +111,6 @@ def invocations(step: Step, which: str = "aws") -> list[list[str]]:
 
 
 def provisioned_client_id(step: Step) -> str:
-    """The client id the step handed to provision-user-totp.sh ($2)."""
     calls = invocations(step, "provision")
     assert len(calls) == 1, f"expected one provisioning call, got {calls}"
     return calls[0][1]
@@ -168,12 +138,6 @@ class TestClientResolution:
 
 
 def test_unresolvable_client_fails_loudly_without_guessing(step: Step, tmp_path: Path) -> None:
-    """#567: no web client in the pool stops the step instead of picking one.
-
-    The mock answers the removed `list-user-pool-clients --max-results 1`
-    query with a usable-looking first-client id, so the step can only fail
-    here by declining to ask for it.
-    """
     result = run_step(step, tmp_path, "", WEB_CLIENT_PRESENT="0")
 
     assert result.returncode != 0, result.stderr

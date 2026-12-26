@@ -1,6 +1,3 @@
-/**
- * Custom hook for managing shared campaign discovery
- */
 import { useCallback, useRef, useEffect } from 'react';
 import { useLazyQuery } from '@apollo/client/react';
 import { FIND_SHARED_CAMPAIGNS } from '../lib/graphql';

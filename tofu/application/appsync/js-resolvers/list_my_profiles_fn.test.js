@@ -11,8 +11,6 @@ describe('list_my_profiles_fn request', () => {
         assert.strictEqual(result.operation, 'Query');
         assert.strictEqual(result.query.expression, 'ownerAccountId = :accountId');
         assert.strictEqual(result.query.expressionValues[':accountId'].S, 'ACCOUNT#user-1');
-        // Default page: 50 profiles -> worst case 1 + 5*50 = 251 resolver
-        // invocations, safely under the 1000 resolver_count_limit (#328).
         assert.strictEqual(result.limit, 50);
         assert.strictEqual(result.nextToken, undefined);
     });
@@ -41,8 +39,6 @@ describe('list_my_profiles_fn request', () => {
 
         const result = request(ctx);
 
-        // Cap: 100 profiles -> worst case 1 + 5*100 = 501 resolver
-        // invocations, under the 1000 resolver_count_limit (#328).
         assert.strictEqual(result.limit, 100);
     });
 });

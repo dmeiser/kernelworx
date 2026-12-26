@@ -2,11 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './sync_campaign_totals_fn.js';
 
-// #746: the denormalized Campaign.totalOrders / Campaign.totalRevenue counter
-// sync. The producers (create/update/delete order steps) stash the delta on
-// ctx.stash.totalsDelta; this function turns it into one atomic ADD on the
-// campaign item.
-
 describe('sync_campaign_totals_fn request', () => {
     it('turns a create delta into an atomic ADD on the campaign key', () => {
         const result = request({

@@ -1,10 +1,3 @@
-/**
- * Tests for PaymentMethodChoice.
- *
- * Covers the QR image security plumbing (crossOrigin/referrerPolicy), the
- * decoded-link render path (scheme allowlist + rel="noopener noreferrer"),
- * and the expired-QR re-fetch hook.
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { PaymentMethodChoice, QR_NO_LINK_HINT } from '../../../src/components/public/PaymentMethodChoice';

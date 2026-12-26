@@ -1,6 +1,3 @@
-/**
- * Hook for managing Admin MFA required degraded state
- */
 import { useState, useEffect, useCallback } from 'react';
 import { MFA_REQUIRED_ERROR_CODE } from '../lib/mfaErrors';
 

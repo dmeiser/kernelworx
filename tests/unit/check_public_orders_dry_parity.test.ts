@@ -34,7 +34,6 @@ describe('public-orders constant parity (DRY-5)', () => {
     expect(feM).not.toBeNull();
     const fe = Number(feM![1]);
 
-    // FE stays stricter than BE so a browser cap never exceeds the server cap.
     expect(fe).toBe(99);
     expect(be).toBe(999);
     expect(fe).toBeLessThanOrEqual(be);

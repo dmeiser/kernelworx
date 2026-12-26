@@ -1,5 +1,3 @@
-"""Unit tests for shared S3 helpers."""
-
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -37,10 +35,7 @@ def _mock_s3_with_pages(pages: Any) -> MagicMock:
 
 
 class TestPurgeS3Prefix:
-    """Test the shared retry-aware S3 prefix purge."""
-
     def test_deletes_versions_and_markers(self) -> None:
-        """Versions and delete markers are deleted; malformed entries are skipped."""
         mock_s3 = _mock_s3_with_pages(
             [
                 {
@@ -70,7 +65,6 @@ class TestPurgeS3Prefix:
         mock_logger.info.assert_called_once()
 
     def test_empty_prefix_deletes_nothing(self) -> None:
-        """No versions or markers means no delete_objects call."""
         mock_s3 = _mock_s3_with_pages([{"Versions": [], "DeleteMarkers": []}])
         mock_logger = MagicMock()
 
@@ -81,7 +75,6 @@ class TestPurgeS3Prefix:
         mock_logger.info.assert_not_called()
 
     def test_transient_error_retried_then_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A transient throttle is retried with backoff and then succeeds."""
         sleep_mock = MagicMock()
         monkeypatch.setattr("src.utils.s3.time.sleep", sleep_mock)
         mock_s3 = MagicMock()
@@ -103,7 +96,6 @@ class TestPurgeS3Prefix:
         mock_s3.delete_objects.assert_called_once()
 
     def test_transient_error_exhausts_retries(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A persistent 5xx error raises after bounded retries."""
         sleep_mock = MagicMock()
         monkeypatch.setattr("src.utils.s3.time.sleep", sleep_mock)
         mock_s3 = MagicMock()
@@ -118,7 +110,6 @@ class TestPurgeS3Prefix:
         mock_logger.error.assert_called_once()
 
     def test_non_transient_error_fails_fast(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A non-transient client error raises immediately without retry."""
         sleep_mock = MagicMock()
         monkeypatch.setattr("src.utils.s3.time.sleep", sleep_mock)
         mock_s3 = MagicMock()
@@ -132,7 +123,6 @@ class TestPurgeS3Prefix:
         sleep_mock.assert_not_called()
 
     def test_default_logger_used_when_none_passed(self) -> None:
-        """Omitting the logger falls back to the module logger."""
         mock_s3 = _mock_s3_with_pages([{"Versions": [{"Key": "prefix/obj1", "VersionId": "v1"}]}])
 
         deleted = purge_s3_prefix(mock_s3, "bucket", "prefix/")
@@ -142,8 +132,6 @@ class TestPurgeS3Prefix:
 
 
 class TestIsTransientS3Error:
-    """Test transient S3 error classification."""
-
     @pytest.mark.parametrize("code", ["Throttling", "ThrottlingException", "RequestTimeout", "SlowDown"])
     def test_transient_error_codes(self, code: str) -> None:
         exc = ClientError({"Error": {"Code": code, "Message": "x"}}, "ListObjectVersions")

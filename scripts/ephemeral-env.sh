@@ -1,13 +1,4 @@
 #!/bin/bash
-# Manage ephemeral per-run test environments.
-#
-# Usage:
-#   scripts/ephemeral-env.sh up <run-id>
-#   eval $(scripts/ephemeral-env.sh env <run-id>)
-#   scripts/ephemeral-env.sh down <run-id>
-#
-# The script sources the repository root .env for AWS credentials/profile and
-# the OpenTofu state encryption passphrase, same as deploy.sh.
 
 set -e
 
@@ -15,9 +6,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ENV_DIR="$ROOT_DIR/tofu/application/environments/ephemeral"
 
-# TEST-ONLY: allow unit tests to redirect the Lambda layer build directory
-# so they do not pollute the developer's worktree. Production runs always use
-# the standard location under the repository root.
 LAYER_DIR="${KERNELWORX_TEST_LAYER_DIR:-$ROOT_DIR/.build/lambda-layer}"
 
 # shellcheck source=/dev/null
@@ -27,7 +15,6 @@ log() {
   echo "$@" >&2
 }
 
-# Load environment variables from root .env
 if [ -f "$ROOT_DIR/.env" ]; then
   set -a
   # shellcheck source=/dev/null
@@ -40,7 +27,6 @@ if [ -z "$TF_VAR_encryption_passphrase" ]; then
   exit 1
 fi
 
-# Validate arguments
 if [ $# -lt 2 ]; then
   log "Usage: $0 <up|env|down> <run-id>"
   exit 1
@@ -62,8 +48,6 @@ STATE_KEY="application/ephemeral/${RUN_ID}/terraform.tfstate"
 
 cd "$ENV_DIR"
 
-# Every tofu plan/apply/destroy evaluates file() against the bundled resolver
-# output, so the bundle must exist before any tofu invocation.
 ensure_resolvers_built() {
   (cd "$ROOT_DIR" && npm run build:resolvers)
 }
@@ -87,7 +71,6 @@ case "$ACTION" in
     build_lambda_layer
 
     log "📦 Initializing OpenTofu backend..."
-    # -reconfigure: a prior init in this workspace may have saved another run-id's state key.
     tofu init -input=false -reconfigure \
       -backend-config="key=$STATE_KEY" \
       -backend-config="bucket=$STATE_BUCKET" \
@@ -102,13 +85,6 @@ case "$ACTION" in
     log "📦 Building AppSync JS resolvers..."
     ensure_resolvers_built
 
-    # AppSync rejects deleting a pipeline function or data source that a resolver or function
-    # still references, and removing such a resource from the config removes the edge that
-    # ordered its destroy after the referencing objects' updates. The guard plans, derives
-    # every planned aws_appsync_function / aws_appsync_datasource deletion address from the
-    # plan JSON, and applies everything else with `-exclude=<addr>` so those references are
-    # released before the full apply below performs the deletes. The target set is derived,
-    # not hand-maintained — see scripts/appsync-ensure-resolver-order.sh.
     "$ROOT_DIR/scripts/appsync-ensure-resolver-order.sh" \
       -d "$ENV_DIR" \
       -- -var="environment=$RUN_ID"
@@ -153,13 +129,14 @@ case "$ACTION" in
     echo "export CATALOGS_TABLE_NAME=kernelworx-catalogs-ue1-${RUN_ID}"
     echo "export INVITES_TABLE_NAME=kernelworx-invites-ue1-${RUN_ID}"
     echo "export SHARED_CAMPAIGNS_TABLE_NAME=kernelworx-shared-campaigns-ue1-${RUN_ID}"
+    echo "export UNITS_TABLE_NAME=kernelworx-units-ue1-${RUN_ID}"
+    echo "export UNIT_CAMPAIGNS_TABLE_NAME=kernelworx-unit-campaigns-ue1-${RUN_ID}"
+    echo "export INVENTORY_TABLE_NAME=kernelworx-inventory-ue1-${RUN_ID}"
+    echo "export ORDER_FULFILLMENTS_TABLE_NAME=kernelworx-order-fulfillments-ue1-${RUN_ID}"
+    echo "export SHOW_AND_SELLS_TABLE_NAME=kernelworx-show-and-sells-ue1-${RUN_ID}"
     ;;
 
   env)
-    # Re-init before reading output: the workspace's saved backend-config may point
-    # at another run-id's state (or at nothing), so `tofu output` would fail or read
-    # the wrong stack. -reconfigure points the backend at this run's own state
-    # object; no state migration. Same init the `up` and `down` branches run.
     tofu init -input=false -reconfigure \
       -backend-config="key=$STATE_KEY" \
       -backend-config="bucket=$STATE_BUCKET" \
@@ -197,6 +174,11 @@ case "$ACTION" in
     echo "export CATALOGS_TABLE_NAME=kernelworx-catalogs-ue1-${RUN_ID}"
     echo "export INVITES_TABLE_NAME=kernelworx-invites-ue1-${RUN_ID}"
     echo "export SHARED_CAMPAIGNS_TABLE_NAME=kernelworx-shared-campaigns-ue1-${RUN_ID}"
+    echo "export UNITS_TABLE_NAME=kernelworx-units-ue1-${RUN_ID}"
+    echo "export UNIT_CAMPAIGNS_TABLE_NAME=kernelworx-unit-campaigns-ue1-${RUN_ID}"
+    echo "export INVENTORY_TABLE_NAME=kernelworx-inventory-ue1-${RUN_ID}"
+    echo "export ORDER_FULFILLMENTS_TABLE_NAME=kernelworx-order-fulfillments-ue1-${RUN_ID}"
+    echo "export SHOW_AND_SELLS_TABLE_NAME=kernelworx-show-and-sells-ue1-${RUN_ID}"
     ;;
 
   down)
@@ -207,17 +189,9 @@ case "$ACTION" in
     recover_state_if_missing "$RUN_ID"
     cleanup_stale_lock "$RUN_ID"
 
-    # The Lambda layer only needs to exist during `up`. For `down` we just need
-    # a non-empty directory so the archive_file data source does not fail while
-    # OpenTofu is destroying resources from state.
     mkdir -p "$LAYER_DIR/python"
     echo "# placeholder" > "$LAYER_DIR/python/.placeholder"
 
-    # Re-init is required in case the workspace was cleaned since the up run.
-    # -reconfigure is required because the sweep tears down many run-ids from one
-    # workspace: each passes a different state key, and OpenTofu treats that saved
-    # backend-config difference as a backend change. Re-configuring from the flags
-    # below points the backend at this run's own state object; no state migration.
     tofu init -input=false -reconfigure \
       -backend-config="key=$STATE_KEY" \
       -backend-config="bucket=$STATE_BUCKET" \
@@ -229,10 +203,6 @@ case "$ACTION" in
     log "📦 Building AppSync JS resolvers..."
     ensure_resolvers_built
 
-    # AppSync rejects deleting pipeline functions or data sources that are still
-    # referenced by a resolver. Run the same ordering guard as `up` (in destroy
-    # mode) so resolver references are removed before the full destroy deletes
-    # the functions/data sources they reference.
     "$ROOT_DIR/scripts/appsync-ensure-resolver-order.sh" \
       -d "$ENV_DIR" \
       -- -destroy -var="environment=$RUN_ID"

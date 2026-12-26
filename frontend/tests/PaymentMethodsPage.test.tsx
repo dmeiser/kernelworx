@@ -1,6 +1,3 @@
-/**
- * Tests for PaymentMethodsPage component
- */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, act } from '@testing-library/react';
@@ -19,7 +16,6 @@ import {
   DELETE_PAYMENT_METHOD_QR_CODE,
 } from '../src/lib/graphql';
 
-// Mock navigate
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
@@ -29,7 +25,6 @@ vi.mock('react-router-dom', async () => {
   };
 });
 
-// Mock child components with interactive callbacks
 vi.mock('../src/components/PaymentMethodCard', () => ({
   PaymentMethodCard: ({
     method,
@@ -437,7 +432,6 @@ describe('PaymentMethodsPage', () => {
 
   test('uploads QR code via dialog', async () => {
     const user = userEvent.setup();
-    // Mock fetch for S3 upload
     const mockFetch = vi.fn().mockResolvedValue({ ok: true });
     vi.stubGlobal('fetch', mockFetch);
 

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { PageHeader } from '../src/components/PageHeader';
 import { Settings as SettingsIcon } from '@mui/icons-material';
 
@@ -22,6 +23,36 @@ describe('PageHeader', () => {
     expect(onClick).toHaveBeenCalled();
   });
 
+  it('renders a back destination as a real link', () => {
+    render(
+      <MemoryRouter>
+        <PageHeader title="Report" backButton={{ to: '/show-sell/units/U-1/campaigns/UC-1', label: 'Campaign', 'aria-label': 'Campaign' }} />
+      </MemoryRouter>,
+    );
+
+    const link = screen.getByRole('link', { name: 'Campaign' });
+    expect(link).toHaveAttribute('href', '/show-sell/units/U-1/campaigns/UC-1');
+  });
+
+  it('leaves no destination behind when the back link is disabled', () => {
+    render(<PageHeader title="Page" backButton={{ to: '/show-sell/campaigns/UC-1', label: 'Campaign', disabled: true }} />);
+
+    const button = screen.getByRole('button', { name: 'Campaign' });
+    expect(button).toBeDisabled();
+    expect(button.tagName).not.toBe('A');
+    expect(screen.queryByRole('link', { name: 'Campaign' })).toBeNull();
+  });
+
+  it('names an unlabelled back link Back', () => {
+    render(
+      <MemoryRouter>
+        <PageHeader title="Report" backButton={{ to: '/show-sell' }} />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole('link', { name: 'Back' })).toHaveAttribute('href', '/show-sell');
+  });
+
   it('renders icon back button when no label is provided', () => {
     const onClick = vi.fn();
     render(<PageHeader title="Page" backButton={{ onClick, 'aria-label': 'Go back' }} />);
@@ -29,7 +60,6 @@ describe('PageHeader', () => {
     const button = screen.getByRole('button', { name: /go back/i });
     expect(button).toBeInTheDocument();
 
-    // Without an explicit aria-label the icon button falls back to 'Back'
     const { unmount } = render(<PageHeader title="Page" backButton={{ onClick }} />);
     expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
     unmount();

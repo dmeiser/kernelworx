@@ -1,6 +1,3 @@
-/**
- * Tests for useOrderForm hook
- */
 
 import { describe, test, expect } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
@@ -97,7 +94,6 @@ describe('useOrderForm', () => {
 
     test('removeLineItem removes item at index', () => {
       const { result } = renderHook(() => useOrderForm());
-      // Add two items, then remove first
       act(() => result.current.addLineItem());
       act(() => result.current.updateLineItem(0, 'productId', 'PROD~1'));
       act(() => result.current.updateLineItem(1, 'productId', 'PROD~2'));
@@ -124,10 +120,12 @@ describe('useOrderForm', () => {
       expect(result.current.lineItems[0].quantity).toBe(1);
     });
 
-    test('updateLineItem clamps quantity to maximum 99999', () => {
+    test('updateLineItem preserves typed input without clamping (floor/ceiling enforced at validation)', () => {
       const { result } = renderHook(() => useOrderForm());
       act(() => result.current.updateLineItem(0, 'quantity', '100000'));
-      expect(result.current.lineItems[0].quantity).toBe(99999);
+      expect(result.current.lineItems[0].quantity).toBe(100000);
+      act(() => result.current.updateLineItem(0, 'quantity', '1000001'));
+      expect(result.current.lineItems[0].quantity).toBe(1000001);
     });
 
     test('updateLineItem defaults quantity to 1 on non-numeric input', () => {
@@ -183,6 +181,27 @@ describe('useOrderForm', () => {
       ]);
     });
 
+    test('preserves lineItemId and fulfilledQuantity from a fulfilled order', () => {
+      const { result } = renderHook(() => useOrderForm());
+      const order = {
+        orderId: 'ORDER~fulfilled',
+        customerName: 'Jane Smith',
+        lineItems: [
+          { productId: 'PROD~1', quantity: 5, lineItemId: 'LINE#1', fulfilledQuantity: 2 },
+          { productId: 'PROD~2', quantity: 3, lineItemId: 'LINE#2', fulfilledQuantity: 0 },
+          { productId: 'PROD~3', quantity: 1, lineItemId: null, fulfilledQuantity: null },
+        ],
+      };
+
+      act(() => result.current.loadFromOrder(order));
+
+      expect(result.current.lineItems).toEqual([
+        { productId: 'PROD~1', quantity: 5, lineItemId: 'LINE#1', fulfilledQuantity: 2 },
+        { productId: 'PROD~2', quantity: 3, lineItemId: 'LINE#2', fulfilledQuantity: 0 },
+        { productId: 'PROD~3', quantity: 1 },
+      ]);
+    });
+
     test('loads order with missing optional fields', () => {
       const { result } = renderHook(() => useOrderForm());
       const order = {
@@ -216,6 +235,26 @@ describe('useOrderForm', () => {
       expect(result.current.city).toBe('Portland');
       expect(result.current.state).toBe('');
       expect(result.current.zipCode).toBe('');
+    });
+  });
+
+  describe('preserveRawQuantity mode', () => {
+    test('retains raw text and marks invalid quantities as 0 instead of coercing', () => {
+      const { result } = renderHook(() => useOrderForm({ preserveRawQuantity: true }));
+
+      for (const bad of ['2.5', '0', '-3', '', '1000001', 'abc']) {
+        act(() => result.current.updateLineItem(0, 'quantity', bad));
+        expect(result.current.lineItems[0].rawQuantity).toBe(bad);
+        expect(result.current.lineItems[0].quantity).toBe(0);
+      }
+
+      act(() => result.current.updateLineItem(0, 'quantity', '100000'));
+      expect(result.current.lineItems[0].rawQuantity).toBe('100000');
+      expect(result.current.lineItems[0].quantity).toBe(100000);
+
+      act(() => result.current.updateLineItem(0, 'quantity', '1000000'));
+      expect(result.current.lineItems[0].rawQuantity).toBe('1000000');
+      expect(result.current.lineItems[0].quantity).toBe(1000000);
     });
   });
 });

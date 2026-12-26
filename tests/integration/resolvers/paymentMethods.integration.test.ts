@@ -1,25 +1,3 @@
-/**
- * Integration tests for Payment Methods
- *
- * Tests GraphQL resolvers for custom payment methods with QR codes:
- * - myPaymentMethods (query)
- * - paymentMethodsForProfile (query)
- * - createPaymentMethod (mutation)
- * - updatePaymentMethod (mutation)
- * - deletePaymentMethod (mutation)
- * - requestPaymentMethodQRCodeUpload (mutation)
- * - confirmPaymentMethodQRCodeUpload (mutation)
- * - deletePaymentMethodQRCode (mutation)
- *
- * Coverage:
- * - Default cash/check injection
- * - Custom payment method CRUD
- * - QR code upload/delete
- * - Reserved name validation
- * - Uniqueness validation
- * - Authorization (owner vs shared profiles)
- * - QR visibility rules (owner/WRITE see QR, READ doesn't)
- */
 
 import "../setup.ts";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -29,7 +7,6 @@ import {
   AuthenticatedClientResult,
 } from "../setup/apolloClient";
 
-// GraphQL Queries
 const MY_PAYMENT_METHODS = gql`
   query MyPaymentMethods {
     myPaymentMethods {
@@ -48,7 +25,6 @@ const PAYMENT_METHODS_FOR_PROFILE = gql`
   }
 `;
 
-// GraphQL Mutations
 const CREATE_PAYMENT_METHOD = gql`
   mutation CreatePaymentMethod($name: String!) {
     createPaymentMethod(name: $name) {
@@ -104,7 +80,6 @@ const DELETE_QR_CODE = gql`
   }
 `;
 
-// Helper mutation for creating profiles (for shared profile tests)
 const CREATE_PROFILE = gql`
   mutation CreateSellerProfile($input: CreateSellerProfileInput!) {
     createSellerProfile(input: $input) {
@@ -151,8 +126,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
     writeUserAccountId = writeResult.accountId;
     readUserAccountId = readResult.accountId;
 
-    // Clean up any leftover payment methods from previous test runs
-    // Clean up for owner
     try {
       console.log("beforeAll: Fetching existing payment methods (owner)...");
       const { data } = await ownerClient.query({
@@ -166,7 +139,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
       );
 
       for (const method of data.myPaymentMethods) {
-        // Skip Cash and Check (reserved methods)
         if (method.name !== "Cash" && method.name !== "Check") {
           console.log("beforeAll: Deleting (owner)", method.name);
           try {
@@ -185,7 +157,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
       console.log("beforeAll: Owner cleanup failed", e);
     }
 
-    // Clean up for writeUser
     try {
       console.log(
         "beforeAll: Fetching existing payment methods (writeUser)...",
@@ -201,7 +172,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
       );
 
       for (const method of data.myPaymentMethods) {
-        // Skip Cash and Check (reserved methods)
         if (method.name !== "Cash" && method.name !== "Check") {
           console.log("beforeAll: Deleting (writeUser)", method.name);
           try {
@@ -226,7 +196,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
   });
 
   afterAll(async () => {
-    // Final cleanup of all test payment methods
     const testMethods = [
       "Zelle",
       "Venmo",
@@ -244,7 +213,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           variables: { name },
         });
       } catch (e) {
-        // Ignore errors - method might not exist
       }
     }
 
@@ -268,7 +236,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
       });
 
       it("should return methods sorted alphabetically", async () => {
-        // Create custom methods first
         await ownerClient.mutate({
           mutation: CREATE_PAYMENT_METHOD,
           variables: { name: "Zelle" },
@@ -287,7 +254,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         const sortedNames = [...methodNames].sort((a, b) => a.localeCompare(b));
         expect(methodNames).toEqual(sortedNames);
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Zelle" },
@@ -314,7 +280,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         expect(methodNames).toContain("Check");
         expect(methodNames).toContain("PayPal");
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "PayPal" },
@@ -335,7 +300,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         expect(data.createPaymentMethod.name).toBe("Venmo");
         expect(data.createPaymentMethod.qrCodeUrl).toBeNull();
 
-        // Verify it appears in myPaymentMethods
         const { data: queryData } = await ownerClient.query({
           query: MY_PAYMENT_METHODS,
           fetchPolicy: "network-only",
@@ -343,7 +307,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         const methodNames = queryData.myPaymentMethods.map((m: any) => m.name);
         expect(methodNames).toContain("Venmo");
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo" },
@@ -369,7 +332,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         expect(methodNames).toContain("Venmo - Tom");
         expect(methodNames).toContain("Venmo - Harry");
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo - Tom" },
@@ -431,7 +393,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           }),
         ).rejects.toThrow();
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo" },
@@ -451,7 +412,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           }),
         ).rejects.toThrow();
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo" },
@@ -477,7 +437,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
 
         expect(data.createPaymentMethod.name).toBe(name50);
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: name50 },
@@ -521,7 +480,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         expect(methodNames).toContain("Venmo - Tom");
         expect(methodNames).not.toContain("Venmo");
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo - Tom" },
@@ -546,7 +504,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           }),
         ).rejects.toThrow();
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo" },
@@ -573,7 +530,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           }),
         ).rejects.toThrow();
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo" },
@@ -656,7 +612,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
     let ownerProfileId: string;
 
     beforeAll(async () => {
-      // Create a profile for the owner
       const { data } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: {
@@ -688,7 +643,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         expect(methodNames).toContain("Check");
         expect(methodNames).toContain("Venmo");
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo" },
@@ -717,7 +671,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         const sortedNames = [...methodNames].sort((a, b) => a.localeCompare(b));
         expect(methodNames).toEqual(sortedNames);
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Zelle" },
@@ -731,7 +684,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
 
     describe("Shared access - WRITE permissions", () => {
       beforeAll(async () => {
-        // Create share with WRITE permissions
         await ownerClient.mutate({
           mutation: SHARE_DIRECT,
           variables: {
@@ -745,19 +697,16 @@ describe.sequential("Payment Methods Integration Tests", () => {
       });
 
       it("should return owner payment methods (not shared user own methods)", async () => {
-        // Owner creates a payment method
         await ownerClient.mutate({
           mutation: CREATE_PAYMENT_METHOD,
           variables: { name: "Owner-Venmo" },
         });
 
-        // Shared user creates their own payment method
         await writeUserClient.mutate({
           mutation: CREATE_PAYMENT_METHOD,
           variables: { name: "WriteUser-PayPal" },
         });
 
-        // Query as shared user
         const { data } = await writeUserClient.query({
           query: PAYMENT_METHODS_FOR_PROFILE,
           variables: { profileId: ownerProfileId },
@@ -770,7 +719,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         expect(methodNames).toContain("Owner-Venmo");
         expect(methodNames).not.toContain("WriteUser-PayPal");
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Owner-Venmo" },
@@ -784,7 +732,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
 
     describe("Shared access - READ permissions", () => {
       beforeAll(async () => {
-        // Create share with READ permissions
         await ownerClient.mutate({
           mutation: SHARE_DIRECT,
           variables: {
@@ -816,12 +763,10 @@ describe.sequential("Payment Methods Integration Tests", () => {
         expect(methodNames).toContain("Check");
         expect(methodNames).toContain("Venmo");
 
-        // All QR URLs should be null for READ users
         data.paymentMethodsForProfile.forEach((method: any) => {
           expect(method.qrCodeUrl).toBeNull();
         });
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo" },
@@ -831,7 +776,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
 
     describe("Unauthorized access", () => {
       it("should reject query for profile without access", async () => {
-        // Create another user's profile
         const { data: profileData } = await writeUserClient.mutate({
           mutation: CREATE_PROFILE,
           variables: {
@@ -842,7 +786,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         });
         const otherProfileId = profileData.createSellerProfile.profileId;
 
-        // Try to query as owner (no access to writeUser's profile)
         await expect(
           ownerClient.query({
             query: PAYMENT_METHODS_FOR_PROFILE,
@@ -858,7 +801,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
     let ownerProfileIdForQR: string;
 
     beforeAll(async () => {
-      // Create a profile for QR tests
       const { data } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: {
@@ -869,7 +811,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
       });
       ownerProfileIdForQR = data.createSellerProfile.profileId;
 
-      // Create shares for WRITE and READ users
       await ownerClient.mutate({
         mutation: SHARE_DIRECT,
         variables: {
@@ -911,9 +852,7 @@ describe.sequential("Payment Methods Integration Tests", () => {
           "payment-qr-codes",
         );
         expect(data.requestPaymentMethodQRCodeUpload.s3Key).toMatch(/\.png$/);
-        // S3 key uses UUIDs for uniqueness, not the payment method name
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo" },
@@ -939,14 +878,11 @@ describe.sequential("Payment Methods Integration Tests", () => {
       });
 
       it("WRITE shared user cannot upload QR for owner payment method", async () => {
-        // Owner creates payment method
         await ownerClient.mutate({
           mutation: CREATE_PAYMENT_METHOD,
           variables: { name: "Venmo-WriteTest" },
         });
 
-        // WRITE shared user attempts to request upload - should fail
-        // Note: requestPaymentMethodQRCodeUpload is owner-only for the caller's own methods
         await expect(
           writeUserClient.mutate({
             mutation: REQUEST_QR_UPLOAD,
@@ -954,7 +890,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           }),
         ).rejects.toThrow();
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo-WriteTest" },
@@ -962,13 +897,11 @@ describe.sequential("Payment Methods Integration Tests", () => {
       });
 
       it("READ shared user cannot upload QR for owner payment method", async () => {
-        // Owner creates payment method
         await ownerClient.mutate({
           mutation: CREATE_PAYMENT_METHOD,
           variables: { name: "Venmo-ReadTest" },
         });
 
-        // READ shared user attempts to request upload - should fail
         await expect(
           readUserClient.mutate({
             mutation: REQUEST_QR_UPLOAD,
@@ -976,7 +909,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           }),
         ).rejects.toThrow();
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo-ReadTest" },
@@ -991,8 +923,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           variables: { name: "Venmo-DeleteQR" },
         });
 
-        // Note: In a real test, we would upload a QR code first
-        // For now, we just test the mutation doesn't fail
         const { data } = await ownerClient.mutate({
           mutation: DELETE_QR_CODE,
           variables: { paymentMethodName: "Venmo-DeleteQR" },
@@ -1000,7 +930,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
 
         expect(data.deletePaymentMethodQRCode).toBe(true);
 
-        // Verify payment method still exists
         const { data: queryData } = await ownerClient.query({
           query: MY_PAYMENT_METHODS,
           fetchPolicy: "network-only",
@@ -1008,7 +937,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         const methodNames = queryData.myPaymentMethods.map((m: any) => m.name);
         expect(methodNames).toContain("Venmo-DeleteQR");
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo-DeleteQR" },
@@ -1016,13 +944,11 @@ describe.sequential("Payment Methods Integration Tests", () => {
       });
 
       it("WRITE shared user cannot delete QR for owner payment method", async () => {
-        // Owner creates payment method
         await ownerClient.mutate({
           mutation: CREATE_PAYMENT_METHOD,
           variables: { name: "Venmo-DeleteQRTest" },
         });
 
-        // WRITE shared user attempts to delete QR - should fail
         await expect(
           writeUserClient.mutate({
             mutation: DELETE_QR_CODE,
@@ -1030,7 +956,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           }),
         ).rejects.toThrow();
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo-DeleteQRTest" },
@@ -1038,13 +963,11 @@ describe.sequential("Payment Methods Integration Tests", () => {
       });
 
       it("READ shared user cannot delete QR for owner payment method", async () => {
-        // Owner creates payment method
         await ownerClient.mutate({
           mutation: CREATE_PAYMENT_METHOD,
           variables: { name: "Venmo-ReadDeleteQRTest" },
         });
 
-        // READ shared user attempts to delete QR - should fail
         await expect(
           readUserClient.mutate({
             mutation: DELETE_QR_CODE,
@@ -1052,7 +975,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           }),
         ).rejects.toThrow();
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo-ReadDeleteQRTest" },
@@ -1062,14 +984,11 @@ describe.sequential("Payment Methods Integration Tests", () => {
 
     describe("Shared user cannot delete payment method", () => {
       it("WRITE shared user cannot delete owner payment method", async () => {
-        // Owner creates payment method
         await ownerClient.mutate({
           mutation: CREATE_PAYMENT_METHOD,
           variables: { name: "Venmo-WriteDeleteTest" },
         });
 
-        // WRITE shared user attempts to delete - should fail
-        // (deletePaymentMethod operates on the caller's own payment methods)
         await expect(
           writeUserClient.mutate({
             mutation: DELETE_PAYMENT_METHOD,
@@ -1077,7 +996,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           }),
         ).rejects.toThrow();
 
-        // Verify method still exists for owner
         const { data: queryData } = await ownerClient.query({
           query: MY_PAYMENT_METHODS,
           fetchPolicy: "network-only",
@@ -1085,7 +1003,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         const methodNames = queryData.myPaymentMethods.map((m: any) => m.name);
         expect(methodNames).toContain("Venmo-WriteDeleteTest");
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo-WriteDeleteTest" },
@@ -1093,13 +1010,11 @@ describe.sequential("Payment Methods Integration Tests", () => {
       });
 
       it("READ shared user cannot delete owner payment method", async () => {
-        // Owner creates payment method
         await ownerClient.mutate({
           mutation: CREATE_PAYMENT_METHOD,
           variables: { name: "Venmo-ReadDeleteTest" },
         });
 
-        // READ shared user attempts to delete - should fail
         await expect(
           readUserClient.mutate({
             mutation: DELETE_PAYMENT_METHOD,
@@ -1107,7 +1022,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           }),
         ).rejects.toThrow();
 
-        // Verify method still exists for owner
         const { data: queryData } = await ownerClient.query({
           query: MY_PAYMENT_METHODS,
           fetchPolicy: "network-only",
@@ -1115,7 +1029,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         const methodNames = queryData.myPaymentMethods.map((m: any) => m.name);
         expect(methodNames).toContain("Venmo-ReadDeleteTest");
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo-ReadDeleteTest" },
@@ -1127,13 +1040,11 @@ describe.sequential("Payment Methods Integration Tests", () => {
       it("should confirm QR upload and return payment method with pre-signed GET URL", async () => {
         const pmName = `Venmo-ConfirmTest-${Date.now()}`;
 
-        // Create payment method
         await ownerClient.mutate({
           mutation: CREATE_PAYMENT_METHOD,
           variables: { name: pmName },
         });
 
-        // Request upload URL
         const { data: uploadData } = await ownerClient.mutate({
           mutation: REQUEST_QR_UPLOAD,
           variables: { paymentMethodName: pmName },
@@ -1143,8 +1054,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         const uploadUrl = uploadData.requestPaymentMethodQRCodeUpload.uploadUrl;
         const fields = uploadData.requestPaymentMethodQRCodeUpload.fields;
 
-        // Actually upload a small PNG to S3 using the pre-signed POST
-        // Create a minimal valid PNG (1x1 transparent pixel)
         const pngData = Buffer.from([
           0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00,
           0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
@@ -1155,7 +1064,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           0x82,
         ]);
 
-        // Build form data for S3 upload
         const formData = new FormData();
         const parsedFields = JSON.parse(fields);
         for (const [key, value] of Object.entries(parsedFields)) {
@@ -1167,14 +1075,12 @@ describe.sequential("Payment Methods Integration Tests", () => {
           "qr.png",
         );
 
-        // Upload to S3
         const uploadResponse = await fetch(uploadUrl, {
           method: "POST",
           body: formData,
         });
         expect(uploadResponse.ok || uploadResponse.status === 204).toBe(true);
 
-        // Confirm the upload
         const { data: confirmData } = await ownerClient.mutate({
           mutation: CONFIRM_QR_UPLOAD,
           variables: {
@@ -1191,13 +1097,10 @@ describe.sequential("Payment Methods Integration Tests", () => {
           confirmData.confirmPaymentMethodQRCodeUpload.qrCodeUrl,
         ).toContain("https://");
 
-        // Verify the pre-signed GET URL works
-        // S3 may have brief eventual consistency delay after upload
         const qrUrl = confirmData.confirmPaymentMethodQRCodeUpload.qrCodeUrl;
         const getResponse = await fetch(qrUrl);
         expect(getResponse.ok).toBe(true);
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: pmName },
@@ -1205,13 +1108,11 @@ describe.sequential("Payment Methods Integration Tests", () => {
       });
 
       it("should reject confirm with non-existent S3 object", async () => {
-        // Create payment method
         await ownerClient.mutate({
           mutation: CREATE_PAYMENT_METHOD,
           variables: { name: "Venmo-NoS3" },
         });
 
-        // Try to confirm with a fake s3Key that doesn't exist
         await expect(
           ownerClient.mutate({
             mutation: CONFIRM_QR_UPLOAD,
@@ -1222,7 +1123,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           }),
         ).rejects.toThrow();
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo-NoS3" },
@@ -1230,13 +1130,11 @@ describe.sequential("Payment Methods Integration Tests", () => {
       });
 
       it("should reject confirm with invalid s3Key format", async () => {
-        // Create payment method
         await ownerClient.mutate({
           mutation: CREATE_PAYMENT_METHOD,
           variables: { name: "Venmo-BadKey" },
         });
 
-        // Try to confirm with malformed s3Key
         await expect(
           ownerClient.mutate({
             mutation: CONFIRM_QR_UPLOAD,
@@ -1247,7 +1145,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
           }),
         ).rejects.toThrow();
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: "Venmo-BadKey" },
@@ -1255,7 +1152,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
       });
 
       it("should reject confirm for non-existent payment method", async () => {
-        // Try to confirm for a method that doesn't exist
         await expect(
           ownerClient.mutate({
             mutation: CONFIRM_QR_UPLOAD,
@@ -1272,13 +1168,11 @@ describe.sequential("Payment Methods Integration Tests", () => {
       it("should handle deleting QR code when no QR exists (idempotent)", async () => {
         const pmName = `Venmo-NoQR-${Date.now()}`;
 
-        // Create payment method WITHOUT uploading a QR
         await ownerClient.mutate({
           mutation: CREATE_PAYMENT_METHOD,
           variables: { name: pmName },
         });
 
-        // Deleting non-existent QR should succeed (idempotent operation)
         const { data } = await ownerClient.mutate({
           mutation: DELETE_QR_CODE,
           variables: { paymentMethodName: pmName },
@@ -1286,7 +1180,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
 
         expect(data.deletePaymentMethodQRCode).toBe(true);
 
-        // Payment method should still exist
         const { data: queryData } = await ownerClient.query({
           query: MY_PAYMENT_METHODS,
           fetchPolicy: "network-only",
@@ -1294,7 +1187,6 @@ describe.sequential("Payment Methods Integration Tests", () => {
         const methodNames = queryData.myPaymentMethods.map((m: any) => m.name);
         expect(methodNames).toContain(pmName);
 
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_PAYMENT_METHOD,
           variables: { name: pmName },

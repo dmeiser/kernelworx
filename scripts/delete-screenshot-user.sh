@@ -1,21 +1,7 @@
 #!/bin/bash
 
-# Delete the Alex Kernel screenshot/marketing Cognito user.
-#
-# IMPORTANT: This removes the Cognito user only. The DynamoDB Account record,
-# seller profiles, campaigns, orders, payment methods, and shares created for
-# screenshots are intentionally preserved by default so screenshots can be
-# re-captured later.
-#
-# To remove ALL Alex Kernel data as well, log in to the app as Alex and use
-# Account Settings -> Delete Account, or use the admin delete-user mutation
-# (requires an admin account).
-
 set -e
 
-# Load environment variables from .env (same set -a/source pattern as
-# scripts/ephemeral-env.sh; the old `export $(grep ... | xargs)` split values on
-# whitespace and mangled quoted values).
 if [ -f .env ]; then
   set -a
   # shellcheck source=/dev/null

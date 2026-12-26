@@ -1,6 +1,3 @@
-/**
- * Tests for QrCodeImage component
- */
 
 import { describe, test, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
@@ -12,11 +9,12 @@ describe('QrCodeImage', () => {
     expect(screen.getByText(/No QR code available/i)).toBeInTheDocument();
   });
 
-  test('renders QR code image when url is provided', () => {
+  test('renders QR code image with no-referrer policy when url is provided', () => {
     render(<QrCodeImage qrCodeUrl="https://example.com/qr.png" methodName="Venmo" />);
     const img = screen.getByRole('img', { name: /QR code for Venmo/i });
     expect(img).toBeInTheDocument();
     expect(img).toHaveAttribute('src', 'https://example.com/qr.png');
+    expect(img).toHaveAttribute('referrerpolicy', 'no-referrer');
   });
 
   test('uses custom maxHeight', () => {

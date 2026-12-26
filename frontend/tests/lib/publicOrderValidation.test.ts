@@ -1,13 +1,3 @@
-/**
- * Tests for publicOrderValidation.
- *
- * The point of these rules is that the client must not admit anything the write
- * pipeline rejects: every case below is a form state that used to pass client
- * validation and then come back from the server as a bare `INVALID_INPUT` with
- * no field to blame. The expected wording is the server's own, copied from
- * `tofu/application/appsync/js-resolvers/lib/validation.js` and
- * `lib/public_order.js`, so a drift on either side shows up here.
- */
 import { describe, it, expect } from 'vitest';
 import {
   validatePublicOrderForm,
@@ -22,7 +12,6 @@ import {
 
 const emptyAddress = { street: '', city: '', state: '', zipCode: '' };
 
-/** A form that satisfies every rule; individual tests break one field at a time. */
 const validForm = (overrides: Partial<PublicOrderFormState> = {}): PublicOrderFormState => ({
   firstName: 'Ada',
   lastName: 'Lovelace',
@@ -52,8 +41,6 @@ describe('normalizeUsPhone', () => {
   });
 
   it('keeps an eleven-digit number that does not start with the country code', () => {
-    // The server only strips an 11-digit number beginning with '1'; anything
-    // else of that length is not a US number.
     expect(normalizeUsPhone('25512345678')).toBeNull();
   });
 });
@@ -192,8 +179,6 @@ describe('validatePublicOrderForm remaining required fields', () => {
 
 describe('validatePublicOrderForm isValid', () => {
   it('is false when only a nested address field error is present', () => {
-    // The nested `addressFields` record must not read as "no error" just because
-    // the aggregate scalar is undefined.
     const form = validForm({ phone: '', address: { ...completeAddress, zipCode: '12' } });
     const result = validatePublicOrderForm(form);
     expect(result.isValid).toBe(false);

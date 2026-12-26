@@ -3,7 +3,6 @@ import { SHARED_DISCOVERY_DEBOUNCE_MS, setDiscoveryDebounceMs } from '../../src/
 
 describe('sharedCampaignDiscovery', () => {
   it('has default debounce value of 500ms', () => {
-    // Reset to default first
     setDiscoveryDebounceMs(500);
     expect(SHARED_DISCOVERY_DEBOUNCE_MS).toBe(500);
   });
@@ -12,7 +11,6 @@ describe('sharedCampaignDiscovery', () => {
     setDiscoveryDebounceMs(100);
     expect(SHARED_DISCOVERY_DEBOUNCE_MS).toBe(100);
 
-    // Reset to default
     setDiscoveryDebounceMs(500);
   });
 });

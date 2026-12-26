@@ -1,4 +1,3 @@
-# Alarms module variables
 
 variable "name_prefix" {
   description = "Prefix for resource names"
@@ -19,6 +18,23 @@ variable "create" {
 variable "appsync_api_id" {
   description = "AppSync GraphQL API ID whose 4XXError metric the public-surface alarm watches"
   type        = string
+}
+
+variable "unit_operations_log_group_name" {
+  description = "CloudWatch log group name for the unit-operations Lambda function (source of INVITE_REDEMPTION_THROTTLE warnings)"
+  type        = string
+}
+
+variable "invite_redemption_throttle_period_seconds" {
+  description = "Aggregation window for the INVITE_REDEMPTION_THROTTLE metric-filter alarm"
+  type        = number
+  default     = 300
+}
+
+variable "invite_redemption_throttle_threshold" {
+  description = "Alarm when redeemUnitInvite brute-force throttle rejections reach this count in invite_redemption_throttle_period_seconds"
+  type        = number
+  default     = 5
 }
 
 variable "alert_email" {

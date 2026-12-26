@@ -111,7 +111,6 @@ describe('ScoutsPage helpers', () => {
 
     const failing = vi.fn().mockRejectedValue(new Error('boom'));
     await updatePreferencesWithRollback(failing as any, { showReadOnlyProfiles: true }, false, setShow);
-    // On failure it should revert the value
     expect(setShow).toHaveBeenCalled();
   });
 
@@ -126,7 +125,6 @@ describe('ScoutsPage helpers', () => {
     expect(setProfiles).toHaveBeenCalledWith([{ profileId: 'p' }]);
     expect(setLoaded).toHaveBeenCalledWith(true);
 
-    // error path
     const failingClient = { query: vi.fn().mockRejectedValue(new Error('fail')) };
     await loadSharedProfilesWithErrorHandling(failingClient as any, {} as any, setProfiles, setLoaded, setError, setLoading);
     expect(setError).toHaveBeenCalled();

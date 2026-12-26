@@ -23,20 +23,14 @@ export default defineConfig([
       },
     },
     rules: {
-      // Cyclomatic complexity limit - Grade A equivalent (radon: 1-5)
       'complexity': ['error', { max: 5 }],
-      // Maximum depth of nested blocks
       'max-depth': ['error', { max: 3 }],
-      // Allow setState in useEffect for fetch-on-mount patterns
       'react-hooks/set-state-in-effect': 'off',
-      // Allow any in test files (mocking requires flexibility)
       '@typescript-eslint/no-explicit-any': ['error', { ignoreRestArgs: true }],
-      // Type-aware rules for promise handling
       '@typescript-eslint/no-floating-promises': 'error',
       '@typescript-eslint/no-misused-promises': 'error',
     },
   },
-  // Relaxed rules for test files
   {
     files: ['**/*.test.{ts,tsx}', '**/tests/**/*.{ts,tsx}'],
     rules: {
@@ -52,7 +46,6 @@ export default defineConfig([
       ],
     },
   },
-  // Node-specific config files
   {
     files: ['vite.config.ts', '**/*.config.{ts,js}'],
     languageOptions: {

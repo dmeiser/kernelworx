@@ -1,6 +1,3 @@
-/**
- * CampaignSettingsPage tests
- */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
@@ -92,7 +89,6 @@ const mockCatalogs = [
 ];
 
 function createMocks(campaign: CampaignFixture = mockCampaign, updateMocks: MockedResponse[] = []): MockedResponse[] {
-  // Provide two GetCampaign mocks: one for the initial load and one for the refetch after update
   return [
     {
       request: {
@@ -382,7 +378,6 @@ describe('CampaignSettingsPage', () => {
       expect(screen.getByDisplayValue('Spring Sale')).toBeInTheDocument();
     });
 
-    // Open the catalog select to reveal all options
     const selectTrigger = screen.getByText((content) => content.includes('Official Catalog'));
     fireEvent.mouseDown(selectTrigger);
 
@@ -390,7 +385,6 @@ describe('CampaignSettingsPage', () => {
       expect(screen.getByRole('option', { name: 'My Catalog' })).toBeInTheDocument();
     });
 
-    // My Catalog should not have the official suffix
     expect(screen.queryByRole('option', { name: 'My Catalog (Official)' })).not.toBeInTheDocument();
   });
 
@@ -408,7 +402,6 @@ describe('CampaignSettingsPage', () => {
     const user = userEvent.setup();
     const updateMock = vi.fn().mockResolvedValue({ data: {} });
 
-    // Use a module mock to observe that updateCampaign is not invoked for invalid input
     const mocks = createMocks(mockCampaign, [
       {
         request: {
@@ -445,7 +438,6 @@ describe('CampaignSettingsPage', () => {
 
     await user.click(screen.getByRole('button', { name: /save changes/i }));
 
-    // Wait a tick to ensure any mutation would have been attempted
     await waitFor(() => {
       expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     });
@@ -728,12 +720,10 @@ describe('CampaignSettingsPage', () => {
       expect(screen.getByDisplayValue('Spring Sale')).toBeInTheDocument();
     });
 
-    // Expand the unit section (no unit type, so collapsed by default)
     const unitHeaders = await screen.findAllByText(/Unit Information/i);
     const accordionHeader = unitHeaders.find((el) => el.closest('.MuiAccordionSummary-root')) || unitHeaders[0];
     await user.click(accordionHeader);
 
-    // Select unit type via the form control combobox
     const unitTypeLabel =
       (await screen.findAllByText(/Unit Type/i)).find((el) => el.tagName === 'LABEL') ||
       (await screen.findAllByText(/Unit Type/i))[0];

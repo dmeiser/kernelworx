@@ -1,5 +1,3 @@
-# Route53 DNS Records Module
-# Manages application-specific DNS records (API, login, etc.)
 
 variable "zone_domain" {
   description = "DNS zone domain to look up (e.g., kernelworx.app for prod, dev.kernelworx.app for dev)"
@@ -43,22 +41,18 @@ variable "site_validation_records" {
   }))
 }
 
-# Locals for domain construction
 locals {
   zone_name = "${var.zone_domain}."
 
-  # Record names relative to the hosted zone
-  site_record_name  = "" # zone apex for both prod and dev
+  site_record_name  = ""
   login_record_name = "login"
 }
 
-# Data source to lookup the hosted zone
 data "aws_route53_zone" "main" {
   name         = local.zone_name
   private_zone = false
 }
 
-# Zone apex / site (A alias to CloudFront)
 resource "aws_route53_record" "site" {
   zone_id = data.aws_route53_zone.main.zone_id
   name    = local.site_record_name
@@ -68,15 +62,12 @@ resource "aws_route53_record" "site" {
 
   alias {
     name                   = var.cloudfront_domain_name
-    zone_id                = "Z2FDTNDATAQYW2" # CloudFront hosted zone ID
+    zone_id                = "Z2FDTNDATAQYW2"
     evaluate_target_health = false
   }
 }
 
-# Login subdomain (Cognito custom domain)
-# Load-bearing plumbing: CloudFront's auth ordered behaviors proxy to this
-# hostname as their origin, so the record must stay even though the frontend
-# no longer advertises it.
+# Required for CloudFront Cognito origin SNI/Host; do not remove (ADR-0004).
 resource "aws_route53_record" "login" {
   zone_id         = data.aws_route53_zone.main.zone_id
   name            = local.login_record_name
@@ -85,12 +76,11 @@ resource "aws_route53_record" "login" {
 
   alias {
     name                   = var.cognito_cloudfront_domain
-    zone_id                = "Z2FDTNDATAQYW2" # CloudFront hosted zone ID (global)
+    zone_id                = "Z2FDTNDATAQYW2"
     evaluate_target_health = false
   }
 }
 
-# ACM Certificate validation records
 locals {
   validation_records = merge(
     { for rec in var.api_validation_records : "${rec.name}_${rec.type}" => rec },
@@ -111,7 +101,6 @@ resource "aws_route53_record" "cert_validation" {
   records = [each.value.record]
 }
 
-# Outputs
 output "zone_id" {
   description = "Route53 hosted zone ID"
   value       = data.aws_route53_zone.main.zone_id

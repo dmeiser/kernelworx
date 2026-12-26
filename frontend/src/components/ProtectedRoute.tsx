@@ -1,10 +1,3 @@
-/**
- * Protected route wrapper component
- *
- * Redirects to login if user is not authenticated.
- * Optionally requires admin privileges or TOTP MFA setup.
- */
-
 import React from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
@@ -15,7 +8,6 @@ import { MfaSetupRequiredState } from './MfaSetupRequiredState';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
-  /** Whether route requires admin privileges */
   requireAdmin?: boolean;
 }
 
@@ -96,13 +88,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, requir
   }, [routeState, fullPath]);
 
   if (routeState === 'login') {
-    return (
-      <Navigate
-        to="/login"
-        state={{ from: { pathname: location.pathname, search: location.search } }}
-        replace
-      />
-    );
+    return <Navigate to="/login" state={{ from: { pathname: location.pathname, search: location.search } }} replace />;
   }
 
   const blockedView = renderBlockedState(routeState);

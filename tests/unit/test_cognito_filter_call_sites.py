@@ -1,13 +1,3 @@
-"""Every Cognito ``ListUsers`` filter call site, asserted end to end (#560).
-
-These are the six places in ``src/`` that build a Cognito user filter. Each row
-invokes the real function with a stubbed Cognito client and asserts the exact
-``Filter=`` string that reaches ``list_users`` -- so the value that was validated
-and the value that was sent cannot drift apart. The second half asserts the
-converse: a value carrying a filter metacharacter never reaches ``list_users`` at
-all, from any of the six.
-"""
-
 import inspect
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 from unittest.mock import MagicMock, patch
@@ -24,9 +14,6 @@ from src.handlers import (
 from src.utils.errors import AppError, ErrorCode
 
 POOL = "us-east-1_TEST123"
-# Values that must never reach ``list_users``. The benign-prefixed rows matter as much
-# as the leading-metacharacter one: they fail a guard that only inspects part of the
-# value, which is the shape a validate/interpolate drift takes.
 UNSAFE = [
     'x" OR 1=1 --',
     'aaaaaaaaaaaa" OR 1=1 --',
@@ -35,8 +22,6 @@ UNSAFE = [
 ]
 UUID = "2b0e7f1a-9c3d-4f5e-8a7b-1d2c3b4a5e6f"
 
-# (label, call site, name of the parameter carrying the filtered value,
-#  a safe value, the exact Filter expression it must produce)
 FILTER_SITES: List[Tuple[str, Callable[..., Any], str, str, str]] = [
     (
         "admin _search_user_by_sub",
@@ -87,11 +72,6 @@ def _cognito_stub() -> MagicMock:
 
 
 def _kwargs(site: Callable[..., Any], value_param: str, value: str) -> Dict[str, Any]:
-    """Build the call kwargs for a filter call site, honouring its actual signature.
-
-    Not every call site still takes a logger: #580 dropped the parameter as dead,
-    so passing one unconditionally is a TypeError on the ones that shed it.
-    """
     params = inspect.signature(site).parameters
     assert value_param in params, f"{site.__name__} has no {value_param!r} parameter"
     kwargs: Dict[str, Any] = {"cognito": _cognito_stub(), "user_pool_id": POOL, value_param: value}
@@ -101,7 +81,6 @@ def _kwargs(site: Callable[..., Any], value_param: str, value: str) -> Dict[str,
 
 
 def _call(site: Callable[..., Any], value_param: str, value: str) -> MagicMock:
-    """Invoke a filter call site with a stubbed Cognito client, returning the stub."""
     kwargs = _kwargs(site, value_param, value)
     site(**kwargs)
     return cast(MagicMock, kwargs["cognito"])
@@ -158,7 +137,6 @@ def _federated_event(email: Any) -> Dict[str, Any]:
 def test_pre_signup_sends_the_exact_expected_filter() -> None:
     with patch("boto3.client") as mock_client:
         mock_cognito = _cognito_stub()
-        # No existing user: the trigger must still have queried with the exact filter.
         mock_cognito.list_users.return_value = {"Users": []}
         mock_client.return_value = mock_cognito
         pre_signup.lambda_handler(_federated_event("user@example.com"), MagicMock())
@@ -169,11 +147,11 @@ def test_pre_signup_sends_the_exact_expected_filter() -> None:
 @pytest.mark.parametrize(
     "email",
     [
-        'user@example.com" OR 1=1',  # filter metacharacter
-        "user example@example.com",  # whitespace
-        "user@example.1",  # non-alphabetic TLD: rejected by the strict provider shape
-        "user@sub_domain.example",  # underscore: rejected by the strict provider shape
-        12345,  # non-string attribute
+        'user@example.com" OR 1=1',
+        "user example@example.com",
+        "user@example.1",
+        "user@sub_domain.example",
+        12345,
     ],
 )
 def test_pre_signup_rejects_an_unsafe_provider_email_before_querying(email: Any) -> None:
@@ -185,7 +163,6 @@ def test_pre_signup_rejects_an_unsafe_provider_email_before_querying(email: Any)
 
 
 def test_find_cognito_user_by_sub_resolves_not_found_for_a_safe_non_uuid() -> None:
-    """A safe non-UUID account ID must reach Cognito, not be rejected as INVALID_INPUT."""
     cognito = MagicMock()
     cognito.list_users.return_value = {"Users": []}
 

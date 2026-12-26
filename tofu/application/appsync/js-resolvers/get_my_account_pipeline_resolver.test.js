@@ -31,8 +31,6 @@ describe('get_my_account_pipeline_resolver response', () => {
     });
 
     it('forwards a falsy-looking but present account object', () => {
-        // An empty item is still an account row: only undefined/null mean "no
-        // account", so the guard must not treat an empty object as a miss.
         const account = {};
         const ctx = { prev: { result: account } };
 

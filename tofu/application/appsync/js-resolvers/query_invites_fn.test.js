@@ -2,9 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './query_invites_fn.js';
 
-// The schema documents listInvitesByProfile as owner-only. These tests pin
-// that contract: a caller whose write access comes from a share is authorized
-// upstream by check_write_permission_fn, but must still receive nothing here.
 const WRITE_COLLABORATOR_STASH = {
     isOwner: false,
     hasWritePermission: true,
@@ -97,7 +94,7 @@ describe('query_invites_fn response', () => {
             inviteCode: 'CODE-1',
             profileId: 'PROFILE#prof-1',
             permissions: ['WRITE'],
-            expiresAt: new Date(1804067200 * 1000).toISOString(),
+            expiresAt: new Date(1804067200 * 1000).toISOString().replace('.000Z', 'Z'),
             createdAt: '2024-01-01T00:00:00Z',
             createdByAccountId: 'ACCOUNT#owner-1'
         }]);

@@ -1,7 +1,3 @@
-/**
- * OrdersPage - List and manage orders for a campaign
- */
-
 import React from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@apollo/client/react';
@@ -17,6 +13,7 @@ import {
   TableCell,
   TableContainer,
   TableHead,
+  TablePagination,
   TableRow,
   IconButton,
   Chip,
@@ -36,17 +33,15 @@ import { CampaignSummaryTiles } from '../components/CampaignSummaryTiles';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { LIST_ORDERS_BY_CAMPAIGN, DELETE_ORDER, GET_PROFILE, UPDATE_ORDER } from '../lib/graphql';
+import { DELETE_ORDER, GET_PROFILE, UPDATE_ORDER } from '../lib/graphql';
+import { useCampaignOrders } from '../hooks/useCampaignOrders';
 import { ensureProfileId, ensureCampaignId, ensureOrderId, toUrlId } from '../lib/ids';
 import { formatCurrency, formatPhoneNumber } from '../lib/api-utils';
 import { formatDisplayDate } from '../lib/date-utils';
-import { getOrderStatusPresentation } from '../lib/orderStatus';
+import { getOrderFulfillmentStatus, getOrderStatusPresentation } from '../lib/orderStatus';
 import type { GqlSellerProfile, GqlOrder, GqlLineItem } from '../types';
 
-// Use SellerProfile with only the fields we need for permission checking
 type ProfilePermissions = Pick<GqlSellerProfile, 'profileId' | 'isOwner' | 'permissions'>;
-
-// --- Helper Functions (extracted outside component) ---
 
 const getPaymentMethodColor = (method: string): 'default' | 'primary' | 'secondary' | 'success' | 'warning' => {
   const colors: Record<string, 'default' | 'primary' | 'secondary' | 'success' | 'warning'> = {
@@ -64,10 +59,6 @@ const getTotalItems = (lineItems: GqlLineItem[]): number => {
   return lineItems.reduce((sum, item) => sum + item.quantity, 0);
 };
 
-// Only the public order path writes a lifecycle status, so a row carrying NEW
-// is exactly the order awaiting the seller's confirmation. Authenticated and
-// pre-feature rows carry no status at all, and a CONFIRMED row has no path
-// back, so neither gets the action.
 const canConfirmPayment = (order: GqlOrder): boolean => order.status === 'NEW';
 
 const checkWritePermission = (profile: ProfilePermissions | undefined): boolean => {
@@ -75,15 +66,13 @@ const checkWritePermission = (profile: ProfilePermissions | undefined): boolean 
   return profile.isOwner || (profile.permissions?.includes('WRITE') ?? false);
 };
 
-// --- Sub-Components ---
-
 interface SummarySectionProps {
   summaryExpanded: boolean;
   onToggle: () => void;
-  campaignId: string;
+  orders: GqlOrder[];
 }
 
-const SummarySection: React.FC<SummarySectionProps> = ({ summaryExpanded, onToggle, campaignId }) => (
+const SummarySection: React.FC<SummarySectionProps> = ({ summaryExpanded, onToggle, orders }) => (
   <Box mb={3}>
     <Button
       onClick={onToggle}
@@ -95,7 +84,7 @@ const SummarySection: React.FC<SummarySectionProps> = ({ summaryExpanded, onTogg
     </Button>
     <Collapse in={summaryExpanded}>
       <Box mb={2}>
-        <CampaignSummaryTiles campaignId={campaignId} />
+        <CampaignSummaryTiles orders={orders} />
       </Box>
     </Collapse>
   </Box>
@@ -131,8 +120,6 @@ interface OrderRowProps {
   onConfirmPayment: (order: GqlOrder) => void;
 }
 
-// Its own component so the row does not grow a second conditional layer (and a
-// second eslint complexity branch) for the lifecycle action.
 const ConfirmPaymentAction: React.FC<{ order: GqlOrder; onConfirmPayment: (order: GqlOrder) => void }> = ({
   order,
   onConfirmPayment,
@@ -166,6 +153,46 @@ const StatusCell: React.FC<{ order: GqlOrder }> = ({ order }) => (
   </TableCell>
 );
 
+const ItemsCell: React.FC<{ lineItems: GqlLineItem[] }> = ({ lineItems }) => {
+  const fulfillment = getOrderFulfillmentStatus(lineItems);
+  return (
+    <TableCell>
+      <Stack spacing={0.5} alignItems="flex-start">
+        <Typography variant="body2">{getTotalItems(lineItems)}</Typography>
+        {fulfillment && (
+          <Chip
+            label={fulfillment.label}
+            size="small"
+            color={fulfillment.color}
+            sx={{ display: { xs: 'inline-flex', md: 'none' } }}
+            data-testid="order-fulfillment-chip-mobile"
+          />
+        )}
+      </Stack>
+    </TableCell>
+  );
+};
+
+const FulfillmentCell: React.FC<{ lineItems: GqlLineItem[] }> = ({ lineItems }) => {
+  const fulfillment = getOrderFulfillmentStatus(lineItems);
+  return (
+    <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
+      {fulfillment ? (
+        <Chip
+          label={fulfillment.label}
+          size="small"
+          color={fulfillment.color}
+          data-testid="order-fulfillment-chip"
+        />
+      ) : (
+        <Typography variant="body2" color="text.secondary">
+          —
+        </Typography>
+      )}
+    </TableCell>
+  );
+};
+
 const OrderRow: React.FC<OrderRowProps> = ({ order, hasWritePermission, onEdit, onDelete, onConfirmPayment }) => (
   <TableRow key={order.orderId} hover>
     <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>
@@ -181,9 +208,7 @@ const OrderRow: React.FC<OrderRowProps> = ({ order, hasWritePermission, onEdit, 
         {order.customerPhone ? formatPhoneNumber(order.customerPhone) : '—'}
       </Typography>
     </TableCell>
-    <TableCell>
-      <Typography variant="body2">{getTotalItems(order.lineItems)}</Typography>
-    </TableCell>
+    <ItemsCell lineItems={order.lineItems} />
     <TableCell>
       <Chip
         label={order.paymentMethod.replace('_', ' ')}
@@ -192,6 +217,7 @@ const OrderRow: React.FC<OrderRowProps> = ({ order, hasWritePermission, onEdit, 
       />
     </TableCell>
     <StatusCell order={order} />
+    <FulfillmentCell lineItems={order.lineItems} />
     <TableCell align="right">
       <Typography variant="body2" fontWeight="medium">
         {formatCurrency(order.totalAmount)}
@@ -231,58 +257,83 @@ interface OrdersTableProps {
   onConfirmPayment: (order: GqlOrder) => void;
 }
 
+const DEFAULT_ORDERS_PER_PAGE = 50;
+const ORDERS_PAGE_SIZE_OPTIONS = [25, 50, 100];
+
 const OrdersTable: React.FC<OrdersTableProps> = ({
   orders,
   hasWritePermission,
   onEdit,
   onDelete,
   onConfirmPayment,
-}) => (
-  <TableContainer component={Paper}>
-    <Table
-      size="small"
-      sx={{
-        '& .MuiTableCell-root': {
-          px: { xs: 1, sm: 2 },
-          py: { xs: 0.75, sm: 1.5 },
-        },
-      }}
-    >
-      <TableHead>
-        <TableRow>
-          <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Date</TableCell>
-          <TableCell>Customer</TableCell>
-          <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Phone</TableCell>
-          <TableCell>Items</TableCell>
-          <TableCell>Payment</TableCell>
-          <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Status</TableCell>
-          <TableCell align="right">Total</TableCell>
-          {hasWritePermission && <TableCell align="right">Actions</TableCell>}
-        </TableRow>
-      </TableHead>
-      <TableBody>
-        {orders.map((order) => (
-          <OrderRow
-            key={order.orderId}
-            order={order}
-            hasWritePermission={hasWritePermission}
-            onEdit={onEdit}
-            onDelete={onDelete}
-            onConfirmPayment={onConfirmPayment}
-          />
-        ))}
-      </TableBody>
-    </Table>
-  </TableContainer>
-);
+}) => {
+  const [page, setPage] = React.useState(0);
+  const [rowsPerPage, setRowsPerPage] = React.useState(DEFAULT_ORDERS_PER_PAGE);
 
-// --- URL Parameter Helpers ---
+  const maxPage = Math.max(0, Math.ceil(orders.length / rowsPerPage) - 1);
+  const currentPage = Math.min(page, maxPage);
+  const visibleOrders = orders.slice(currentPage * rowsPerPage, (currentPage + 1) * rowsPerPage);
+
+  return (
+    <Paper>
+      <TableContainer>
+        <Table
+          size="small"
+          sx={{
+            '& .MuiTableCell-root': {
+              px: { xs: 1, sm: 2 },
+              py: { xs: 0.75, sm: 1.5 },
+            },
+          }}
+        >
+          <TableHead>
+            <TableRow>
+              <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Date</TableCell>
+              <TableCell>Customer</TableCell>
+              <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Phone</TableCell>
+              <TableCell>Items</TableCell>
+              <TableCell>Payment</TableCell>
+              <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Status</TableCell>
+              <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Fulfillment</TableCell>
+              <TableCell align="right">Total</TableCell>
+              {hasWritePermission && <TableCell align="right">Actions</TableCell>}
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {visibleOrders.map((order) => (
+              <OrderRow
+                key={order.orderId}
+                order={order}
+                hasWritePermission={hasWritePermission}
+                onEdit={onEdit}
+                onDelete={onDelete}
+                onConfirmPayment={onConfirmPayment}
+              />
+            ))}
+          </TableBody>
+        </Table>
+      </TableContainer>
+      {orders.length > ORDERS_PAGE_SIZE_OPTIONS[0] && (
+        <TablePagination
+          component="div"
+          count={orders.length}
+          page={currentPage}
+          rowsPerPage={rowsPerPage}
+          rowsPerPageOptions={ORDERS_PAGE_SIZE_OPTIONS}
+          onPageChange={(_event, nextPage) => setPage(nextPage)}
+          onRowsPerPageChange={(event) => {
+            setRowsPerPage(Number(event.target.value));
+            setPage(0);
+          }}
+        />
+      )}
+    </Paper>
+  );
+};
 
 const decodeParam = (param: string | undefined): string => {
   return param ? decodeURIComponent(param) : '';
 };
-
-// --- Custom Hook for Orders Data ---
 
 interface UseOrdersDataParams {
   profileId: string;
@@ -299,32 +350,26 @@ const useOrdersData = ({ profileId, campaignId }: UseOrdersDataParams) => {
   });
 
   const {
-    data: ordersData,
+    orders,
     loading: ordersLoading,
     error: ordersError,
     refetch: refetchOrders,
-  } = useQuery<{ listOrdersByCampaign: { orders: GqlOrder[] } }>(LIST_ORDERS_BY_CAMPAIGN, {
-    variables: { campaignId: dbCampaignId },
-    skip: !dbCampaignId,
-  });
+  } = useCampaignOrders(dbCampaignId, dbProfileId);
 
   const [deleteOrder] = useMutation(DELETE_ORDER, {
     onCompleted: () => {
-      void refetchOrders();
+      refetchOrders();
     },
   });
 
-  // The lifecycle write: status CONFIRMED on a public order. The list is
-  // refetched rather than patched locally, so the chip flips from the server's
-  // authoritative row.
   const [updateOrder] = useMutation(UPDATE_ORDER, {
     onCompleted: () => {
-      void refetchOrders();
+      refetchOrders();
     },
   });
 
   return {
-    orders: ordersData?.listOrdersByCampaign.orders ?? [],
+    orders,
     profile: profileData?.getProfile,
     loading: ordersLoading,
     error: ordersError,
@@ -333,14 +378,11 @@ const useOrdersData = ({ profileId, campaignId }: UseOrdersDataParams) => {
   };
 };
 
-// --- Main Component ---
-
 interface OrdersContentProps {
   orders: GqlOrder[];
   hasWritePermission: boolean;
   summaryExpanded: boolean;
   onToggleSummary: () => void;
-  campaignId: string;
   onCreateOrder: () => void;
   onEditOrder: (orderId: string) => void;
   onDeleteOrder: (orderId: string) => void;
@@ -352,14 +394,13 @@ const OrdersContent: React.FC<OrdersContentProps> = ({
   hasWritePermission,
   summaryExpanded,
   onToggleSummary,
-  campaignId,
   onCreateOrder,
   onEditOrder,
   onDeleteOrder,
   onConfirmPayment,
 }) => (
   <Box>
-    <SummarySection summaryExpanded={summaryExpanded} onToggle={onToggleSummary} campaignId={campaignId} />
+    <SummarySection summaryExpanded={summaryExpanded} onToggle={onToggleSummary} orders={orders} />
     <OrdersHeader hasWritePermission={hasWritePermission} onCreateOrder={onCreateOrder} />
     {orders.length > 0 ? (
       <OrdersTable
@@ -397,8 +438,6 @@ export const OrdersPage: React.FC = () => {
     campaignId,
   });
 
-  // The order awaiting the seller's confirmation, or null when the dialog is
-  // closed. The action is permanent, so it always goes through the dialog.
   const [confirmTarget, setConfirmTarget] = React.useState<GqlOrder | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<string | null>(null);
 
@@ -409,9 +448,6 @@ export const OrdersPage: React.FC = () => {
   };
 
   const handleEditOrder = (orderId: string) => {
-    // Order IDs now embed the campaign ID (ORDER#<campaign-uuid>#<order-uuid>),
-    // so stripPrefix/toUrlId would leave a literal # in the path. Encode the
-    // full prefixed ID so React Router decodes it back to the original value.
     void navigate(
       `/scouts/${toUrlId(profileId)}/campaigns/${toUrlId(campaignId)}/orders/${encodeURIComponent(orderId)}/edit`,
     );
@@ -429,8 +465,6 @@ export const OrdersPage: React.FC = () => {
     setConfirmTarget(order);
   };
 
-  // ConfirmDialog awaits this, shows the rejection inside the dialog, and only
-  // closes it on success.
   const submitPaymentConfirmation = async () => {
     if (!confirmTarget) return;
     await updateOrder({
@@ -453,7 +487,6 @@ export const OrdersPage: React.FC = () => {
         hasWritePermission={hasWritePermission}
         summaryExpanded={summaryExpanded}
         onToggleSummary={handleToggleSummary}
-        campaignId={campaignId}
         onCreateOrder={handleCreateOrder}
         onEditOrder={handleEditOrder}
         onDeleteOrder={(orderId) => {

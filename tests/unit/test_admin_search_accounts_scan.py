@@ -1,21 +1,3 @@
-"""Account-search coverage for `adminSearchUser` against a real DynamoDB emulator.
-
-The mocked tests in `test_admin_operations.py` patch `tables.accounts.query`
-with a Python lambda, so a key condition DynamoDB would reject is evaluated
-successfully in Python and the bug is invisible. These tests drive the real
-handler against a moto-backed accounts table created from the production
-schema (`table_schemas.create_accounts_table_schema`), so DynamoDB validates
-every key condition the handler emits, and assert the operations actually
-issued (#576).
-
-Current, honest behavior: the accounts table carries two GSIs. `email-index` is
-keyed on `email` alone and answers a complete email; `emailSearchIndex` is a
-prefix-segment index (constant `emailSearchKey` HASH + `email` RANGE) and
-answers an email prefix with one Query. Both are sparse, so an account is only
-reachable through an index once it carries the key attribute; a name fragment is
-still a substring search served by a full accounts-table scan.
-"""
-
 from datetime import datetime, timezone
 from json import loads
 from types import SimpleNamespace
@@ -55,12 +37,10 @@ ACCOUNT_ITEMS = [
 
 
 class _FakeCognito:
-    """Minimal Cognito stand-in covering the two filters the search issues."""
-
     def __init__(self, users: List[Dict[str, Any]]) -> None:
         self._users = users
 
-    def list_users(self, UserPoolId: str, Filter: str, Limit: int) -> Dict[str, Any]:  # noqa: N803
+    def list_users(self, UserPoolId: str, Filter: str, Limit: int) -> Dict[str, Any]:
         field, _, value = Filter.partition("=")
         field = field.strip()
         value = value.strip().strip('"')
@@ -91,13 +71,11 @@ def _cognito_user(sub: str, email: str) -> Dict[str, Any]:
 
 @pytest.fixture
 def dynamodb_ops() -> List[Tuple[str, Dict[str, Any]]]:
-    """DynamoDB operations recorded by the botocore event hooks in each test."""
     return []
 
 
 @pytest.fixture
 def accounts_table(dynamodb_ops: List[Tuple[str, Dict[str, Any]]]) -> Any:
-    """Moto accounts table with the production schema, plus real seeded items."""
     with mock_aws():
         dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
         table = dynamodb.create_table(**create_accounts_table_schema())
@@ -117,7 +95,6 @@ def accounts_table(dynamodb_ops: List[Tuple[str, Dict[str, Any]]]) -> Any:
 
 @pytest.fixture
 def search(accounts_table: Any, monkeypatch: Any) -> Any:
-    """Call the real `admin_search_user` with only Cognito mocked."""
     monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
     cognito_users = [_cognito_user(item["accountId"].removeprefix("ACCOUNT#"), item["email"]) for item in ACCOUNT_ITEMS]
     cognito = _FakeCognito(cognito_users)
@@ -149,7 +126,6 @@ class TestAdminSearchAccountsScan:
     def test_partial_query_is_served_by_accounts_table_scan(
         self, search: Any, dynamodb_ops: List[Tuple[str, Dict[str, Any]]]
     ) -> None:
-        """A partial query still resolves, via a scan and with no GSI query."""
         result = search("ali")
 
         assert sorted(user["email"] for user in result) == ["a.okonkwo@example.com", "alice@example.com"]
@@ -158,13 +134,6 @@ class TestAdminSearchAccountsScan:
     def test_exact_email_query_uses_email_index_gsi(
         self, search: Any, dynamodb_ops: List[Tuple[str, Dict[str, Any]]]
     ) -> None:
-        """A full email is answered by the prefix index, falling back to the scan when unindexed.
-
-        These fixture accounts carry no `emailSearchKey`, which is what an
-        account looks like before the #586 backfill has covered it. The
-        `emailSearchIndex` GSI is sparse, so it cannot project them, and the
-        documented scan fallback is what keeps them findable (#586).
-        """
         result = search("alice@example.com")
 
         assert [user["email"] for user in result] == ["alice@example.com"]
@@ -176,11 +145,8 @@ class TestAdminSearchAccountsScan:
     def test_query_under_minimum_length_is_rejected_before_any_read(
         self, search: Any, dynamodb_ops: List[Tuple[str, Dict[str, Any]]]
     ) -> None:
-        """A too-short query is refused with a real error, not a partial result."""
         payload = search("al")
 
-        # The decorator turns AppError into the structured payload the JS
-        # resolver maps onto GraphQL `extensions` (#329).
         assert payload["__isError"] is True
         assert payload["errorCode"] == ErrorCode.INVALID_INPUT
         assert payload["message"] == "Search query must be at least 3 characters"
@@ -188,18 +154,8 @@ class TestAdminSearchAccountsScan:
 
 
 class TestAdminSearchScanPagination:
-    """The name-fragment scan is bounded per request, not only between requests (#775).
-
-    A name fragment is a substring match, and the accounts table carries only
-    email-keyed GSIs, so the scan itself is unavoidable; what is bounded is how
-    much one request may read. These tests drive the real scan loop against moto
-    so the page chain, the per-request `Limit`, and the projection are validated
-    by a DynamoDB implementation rather than by a mocked `scan`.
-    """
-
     @staticmethod
     def _seed_bulk_accounts(accounts_table: Any, count: int) -> None:
-        """Seed ``count`` accounts carrying a `preferences` blob like real rows do."""
         for index in range(count):
             accounts_table.put_item(
                 Item={
@@ -217,14 +173,12 @@ class TestAdminSearchScanPagination:
 
     @pytest.fixture
     def scan_tables(self, accounts_table: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
-        """Point the handler's table accessor at the moto table so its client records."""
         monkeypatch.setattr("src.handlers.admin_user_operations.tables", SimpleNamespace(accounts=accounts_table))
         return accounts_table
 
     def test_match_on_a_later_page_is_still_found(
         self, scan_tables: Any, dynamodb_ops: List[Tuple[str, Dict[str, Any]]]
     ) -> None:
-        """The walk follows `LastEvaluatedKey` until the match turns up."""
         self._seed_bulk_accounts(scan_tables, 600)
         scan_tables.put_item(
             Item={"accountId": "ACCOUNT#zzz-needle", "email": "zzz@example.com", "givenName": "Needle"}
@@ -246,12 +200,6 @@ class TestAdminSearchScanPagination:
         dynamodb_ops: List[Tuple[str, Dict[str, Any]]],
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """1004 rows: the scan reads exactly the 1000-item budget and says it truncated.
-
-        Without a per-request `Limit` DynamoDB serves a page until it hits its
-        own 1 MB byte cap, which for these rows is several hundred items, so the
-        old loop could overshoot the budget on its very first request.
-        """
         self._seed_bulk_accounts(scan_tables, 1001)
         dynamodb_ops.clear()
 
@@ -266,7 +214,6 @@ class TestAdminSearchScanPagination:
     def test_scan_reads_only_the_searched_attributes(
         self, scan_tables: Any, dynamodb_ops: List[Tuple[str, Dict[str, Any]]]
     ) -> None:
-        """The page payload never carries the `preferences` blob into the Lambda."""
         self._seed_bulk_accounts(scan_tables, 1)
         dynamodb_ops.clear()
 

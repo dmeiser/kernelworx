@@ -1,9 +1,6 @@
 import { util } from '@aws-appsync/utils';
 
-// Shared unitType/unitNumber validation for the profile create and update paths.
-// Absent or explicit-null fields are skipped (they stay out of the returned
-// object), so callers write the same "provided" rule in request() and response().
-const VALID_UNIT_TYPES = ['Pack', 'Troop', 'Crew', 'Ship', 'Post'];
+const VALID_UNIT_TYPES = ['Pack', 'Troop', 'Crew', 'Ship', 'Post', 'Club'];
 
 export function validateUnitFields(input) {
     const source = input || {};
@@ -11,7 +8,7 @@ export function validateUnitFields(input) {
 
     if (source.unitType !== undefined && source.unitType !== null) {
         if (!VALID_UNIT_TYPES.includes(source.unitType)) {
-            util.error('unitType must be one of: Crew, Pack, Post, Ship, Troop', 'INVALID_INPUT');
+            util.error('unitType must be one of: Club, Crew, Pack, Post, Ship, Troop', 'INVALID_INPUT');
         }
         validated.unitType = source.unitType;
     }
@@ -29,4 +26,56 @@ export function validateUnitFields(input) {
     }
 
     return validated;
+}
+
+function isNonEmptyUnitField(value) {
+    return isUnitFieldProvided(value) && (typeof value !== 'string' || value.trim() !== '');
+}
+
+function isUnitFieldProvided(value) {
+    return value !== undefined && value !== null && value !== '';
+}
+
+export function validateCampaignUnitFields(input) {
+    const source = input || {};
+    const unitType = source.unitType;
+    const unitNumber = source.unitNumber;
+    const city = source.city;
+    const state = source.state;
+
+    if (unitType !== undefined && unitType !== null) {
+        validateUnitFields({ unitType });
+        if (!isNonEmptyUnitField(unitNumber)) {
+            util.error('unitNumber is required when unitType is provided', 'INVALID_INPUT');
+        }
+        validateUnitFields({ unitNumber });
+        if (!isNonEmptyUnitField(city)) {
+            util.error('city is required when unitType is provided', 'INVALID_INPUT');
+        }
+        if (!isNonEmptyUnitField(state)) {
+            util.error('state is required when unitType is provided', 'INVALID_INPUT');
+        }
+    } else if (
+        isUnitFieldProvided(unitNumber) ||
+        isUnitFieldProvided(city) ||
+        isUnitFieldProvided(state)
+    ) {
+        util.error('unitType is required when unit fields are present', 'INVALID_INPUT');
+    }
+}
+
+export function buildUnitCampaignKey(unitType, unitNumber, city, state, campaignName, campaignYear) {
+    return (
+        unitType +
+        '#' +
+        ('' + unitNumber) +
+        '#' +
+        (city || '') +
+        '#' +
+        (state || '') +
+        '#' +
+        campaignName +
+        '#' +
+        ('' + campaignYear)
+    );
 }

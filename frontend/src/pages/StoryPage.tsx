@@ -1,10 +1,3 @@
-/**
- * StoryPage - The origin story of KernelWorx
- *
- * Explains why KernelWorx was built, the real-world popcorn-sale pain points
- * it solves, and how users can support continued development.
- */
-
 import React from 'react';
 import { Box, Button, Container, Typography, Card, CardContent, Stack } from '@mui/material';
 import { Favorite as FavoriteIcon } from '@mui/icons-material';
@@ -16,7 +9,6 @@ export const StoryPage: React.FC = () => {
     <Box sx={{ minHeight: '100vh', bgcolor: 'background.default' }}>
       <LandingHeader />
 
-      {/* Story content */}
       <Container maxWidth="md" sx={{ py: { xs: 4, sm: 6, md: 8 } }}>
         <Stack spacing={{ xs: 4, sm: 5 }}>
           <Box textAlign="center">

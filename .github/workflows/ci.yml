@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - main
+      - dev
 
 permissions:
   contents: read
@@ -16,7 +17,12 @@ jobs:
   backend:
     name: backend
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The unit suite is 4,301 tests with coverage instrumentation over all of src, and
+    # it has outgrown this ceiling: observed job durations on this repository run
+    # 10-15 minutes, so a run at 15 minutes was cancelled mid-pytest with no failing
+    # test behind it. The ceiling guards a hung job, not a quality bar; the pytest step
+    # below still fails the job under 100% coverage.
+    timeout-minutes: 30
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
       AWS_DEFAULT_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
@@ -40,8 +46,10 @@ jobs:
       - name: Sync Python dependencies
         run: uv sync --locked --dev
 
-      - name: Ruff (lint)
-        run: uv run ruff check src/ tests/
+      - name: Ruff (lint and format)
+        run: |
+          uv run ruff check src/ tests/ scripts/
+          uv run ruff format --check src/ tests/ scripts/
 
       - name: Mypy (type check)
         run: uv run mypy src/
@@ -49,13 +57,16 @@ jobs:
       - name: Xenon (complexity)
         # radon-based gate: average cyclomatic complexity must stay Grade A (<=5)
         # and no single block may exceed Grade B (<=10). A non-zero exit fails
-        # the job. The excluded files hold legacy Grade C blocks (CC 11-17) that
+        # the job. The excluded files hold legacy Grade C+ blocks that
         # predate this gate; drop exclusions as those functions are refactored,
         # then tighten --max-absolute to A once every function grades A.
         run: |
           uv run xenon --max-average A --max-absolute B \
-            --exclude '*payment_methods.py,*logging.py' \
+            --exclude '*logging.py' \
             src/
+          uv run xenon --max-average A --max-absolute B \
+            --exclude '*generate_integration_env.py,*dev_deploy_gate.py,*delete-test-catalogs.py' \
+            scripts/
 
       - name: Pytest (unit coverage)
         run: uv run pytest tests/unit --cov=src --cov-fail-under=100 -v --cov-report=term-missing
@@ -65,7 +76,7 @@ jobs:
         run: |
           echo "## ✅ Backend Quality Checks Passed" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- Ruff (linting)" >> $GITHUB_STEP_SUMMARY
+          echo "- Ruff (linting + format --check)" >> $GITHUB_STEP_SUMMARY
           echo "- Mypy (type checking - strict mode)" >> $GITHUB_STEP_SUMMARY
           echo "- Xenon (complexity gate)" >> $GITHUB_STEP_SUMMARY
           echo "- Pytest (100% coverage required)" >> $GITHUB_STEP_SUMMARY
@@ -73,7 +84,14 @@ jobs:
   frontend:
     name: frontend
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Observed frontend job durations with Vitest coverage run 8-15 minutes
+    # (7.9 to 14.7 minutes across recent green runs), so under concurrent load a
+    # healthy run hits a 15-minute ceiling and is cancelled mid-Vitest with no
+    # failing test behind it (e.g. run 51241658777 cancelled twice after 15 min
+    # 15 sec and 15 min 16 sec). The ceiling guards a hung job, not a quality bar;
+    # the Vitest step below still enforces the coverage thresholds in
+    # frontend/vite.config.ts.
+    timeout-minutes: 30
     permissions:
       contents: read
       checks: write
@@ -175,6 +193,7 @@ jobs:
             scripts/create-screenshot-user.sh \
             scripts/create-test-users.sh \
             scripts/delete-screenshot-user.sh \
+            scripts/dynamodb-drop-gsi.sh \
             scripts/ephemeral-env.sh \
             scripts/ephemeral-recover-common.sh \
             scripts/provision-user-totp.sh \

@@ -1,6 +1,3 @@
-/**
- * Tests for QRUploadDialog component
- */
 
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -15,7 +12,6 @@ const defaultProps = {
   isLoading: false,
 };
 
-// Helper to create mock files
 const createMockFile = (name: string, size: number, type: string): File => {
   const buffer = new ArrayBuffer(size);
   return new File([buffer], name, { type });
@@ -24,7 +20,6 @@ const createMockFile = (name: string, size: number, type: string): File => {
 describe('QRUploadDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    // Mock URL.createObjectURL and revokeObjectURL
     global.URL.createObjectURL = vi.fn(() => 'blob:mock-url');
     global.URL.revokeObjectURL = vi.fn();
   });
@@ -96,12 +91,10 @@ describe('QRUploadDialog', () => {
 
   describe('file validation', () => {
     // Note: jsdom's file input doesn't filter by accept attribute, so we test the validateFile function behavior
-    // by checking the file size validation which uses the same error display mechanism
     test('shows error for file exceeding 5MB', async () => {
       const user = userEvent.setup();
       render(<QRUploadDialog {...defaultProps} />);
 
-      // 6MB file
       const file = createMockFile('large-image.png', 6 * 1024 * 1024, 'image/png');
       const input = screen.getByLabelText('Select QR code image');
 
@@ -119,7 +112,6 @@ describe('QRUploadDialog', () => {
       const file = createMockFile('document.pdf', 1024 * 100, 'application/pdf');
       const input = screen.getByLabelText('Select QR code image') as HTMLInputElement;
 
-      // Use fireEvent + Object.defineProperty to bypass userEvent accept-filter
       Object.defineProperty(input, 'files', { value: [file], configurable: true });
       fireEvent.change(input);
 
@@ -225,7 +217,6 @@ describe('QRUploadDialog', () => {
 
       expect(URL.revokeObjectURL).not.toHaveBeenCalled();
 
-      // Closing the dialog re-registers the cleanup with the current previewUrl
       rerender(<QRUploadDialog {...defaultProps} open={false} />);
       unmount();
 
@@ -286,7 +277,6 @@ describe('QRUploadDialog', () => {
     test('shows progress indicator and uploading text when loading', () => {
       render(<QRUploadDialog {...defaultProps} isLoading={true} />);
 
-      // Check for the "Uploading..." text that appears with the progress indicator
       const uploadingTexts = screen.getAllByText(/Uploading/i);
       expect(uploadingTexts.length).toBeGreaterThan(0);
     });

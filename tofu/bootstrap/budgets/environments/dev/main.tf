@@ -1,4 +1,3 @@
-# KernelWorx Development - AWS Budgets & Cost Monitoring
 
 terraform {
   required_version = ">= 1.8.0"
@@ -53,7 +52,6 @@ provider "aws" {
   }
 }
 
-# Get current AWS account ID
 data "aws_caller_identity" "current" {}
 
 variable "encryption_passphrase" {
@@ -65,9 +63,6 @@ variable "encryption_passphrase" {
 module "budget" {
   source = "../../modules/budget"
 
-  # name_prefix uses lowercase `kernelworx` for AWS resource naming (programmatic
-  # identifiers, e.g. SNS topic names, IAM policies). Display names (budget_name
-  # below) use PascalCase `KernelWorx`. This casing split is intentional.
   name_prefix         = "kernelworx-dev"
   budget_name         = "KernelWorxDev-Monthly"
   limit_amount        = "10.0"
@@ -75,6 +70,5 @@ module "budget" {
   alert_emails        = ["dave@repeatersolutions.com"]
   primary_alert_email = "dave@repeatersolutions.com"
 
-  # Create new anomaly monitor in dev
   create_anomaly_monitor = true
 }

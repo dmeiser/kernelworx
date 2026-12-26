@@ -1,9 +1,3 @@
-"""Smoke tests for campaign detail tabs.
-
-These tests verify that the Orders, Summary, Reports, and Settings tabs are
-reachable for a campaign owned by the test user.
-"""
-
 import re
 import time
 import urllib.parse
@@ -15,13 +9,8 @@ from tests.e2e.pages.campaign_page import CampaignPage
 from tests.e2e.pages.campaign_settings_page import CampaignSettingsPage
 from tests.e2e.pages.dashboard_page import DashboardPage
 
-# ---------------------------------------------------------------------------
-# Private helpers
-# ---------------------------------------------------------------------------
-
 
 def _navigate_to_owned_profile_campaigns(owner_page: Page, profile_name: str) -> tuple[str, CampaignPage]:
-    """Navigate from the dashboard to the owned profile's campaigns page."""
     dashboard = DashboardPage(owner_page)
     dashboard.goto()
     dashboard.wait_for_profiles_loaded()
@@ -33,7 +22,6 @@ def _navigate_to_owned_profile_campaigns(owner_page: Page, profile_name: str) ->
 
 
 def _create_or_pick_campaign(owner_page: Page, profile_id: str, campaign_page: CampaignPage) -> tuple[str, str]:
-    """Return a campaign id and name, creating one if the profile has none."""
     names = campaign_page.get_campaign_names()
     if not names:
         campaign_name = f"Tabs Seed Campaign {int(time.time())}"
@@ -48,14 +36,8 @@ def _create_or_pick_campaign(owner_page: Page, profile_id: str, campaign_page: C
     return campaign_id, names[0]
 
 
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.smoke
 def test_orders_tab_visible(owner_page: Page, ensure_owner_profile: str, ensure_owner_catalog: None) -> None:
-    """The Orders tab is visible on the campaign detail page."""
     profile_id, campaign_page = _navigate_to_owned_profile_campaigns(owner_page, ensure_owner_profile)
     _create_or_pick_campaign(owner_page, profile_id, campaign_page)
 
@@ -65,7 +47,6 @@ def test_orders_tab_visible(owner_page: Page, ensure_owner_profile: str, ensure_
 
 @pytest.mark.smoke
 def test_summary_tab_visible(owner_page: Page, ensure_owner_profile: str, ensure_owner_catalog: None) -> None:
-    """The Summary tab renders campaign summary content."""
     profile_id, campaign_page = _navigate_to_owned_profile_campaigns(owner_page, ensure_owner_profile)
     _create_or_pick_campaign(owner_page, profile_id, campaign_page)
 
@@ -77,7 +58,6 @@ def test_summary_tab_visible(owner_page: Page, ensure_owner_profile: str, ensure
 
 @pytest.mark.smoke
 def test_reports_tab_visible(owner_page: Page, ensure_owner_profile: str, ensure_owner_catalog: None) -> None:
-    """The Reports tab renders campaign reports content."""
     profile_id, campaign_page = _navigate_to_owned_profile_campaigns(owner_page, ensure_owner_profile)
     _create_or_pick_campaign(owner_page, profile_id, campaign_page)
 
@@ -89,7 +69,6 @@ def test_reports_tab_visible(owner_page: Page, ensure_owner_profile: str, ensure
 
 @pytest.mark.smoke
 def test_settings_tab_visible(owner_page: Page, ensure_owner_profile: str, ensure_owner_catalog: None) -> None:
-    """The Settings tab shows the campaign name input."""
     profile_id, campaign_page = _navigate_to_owned_profile_campaigns(owner_page, ensure_owner_profile)
     campaign_id, _ = _create_or_pick_campaign(owner_page, profile_id, campaign_page)
 

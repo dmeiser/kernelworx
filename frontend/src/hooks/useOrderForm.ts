@@ -1,18 +1,24 @@
-/**
- * Custom hook for managing order form state
- */
-
 import { useState, useCallback, type Dispatch, type SetStateAction } from 'react';
 import type { GqlAddress } from '../types';
+import { MAX_QUANTITY } from '../lib/inventory';
 
 export interface LineItemInput {
   productId: string;
   quantity: number;
+  rawQuantity?: string;
+  lineItemId?: string;
+  fulfilledQuantity?: number;
+}
+
+export interface UseOrderFormOptions {
+  preserveRawQuantity?: boolean;
 }
 
 interface OrderLineItem {
   productId: string;
   quantity: number;
+  lineItemId?: string | null;
+  fulfilledQuantity?: number | null;
 }
 
 interface OrderData {
@@ -25,26 +31,46 @@ interface OrderData {
   lineItems: OrderLineItem[];
 }
 
-// ============================================================================
-// Helper Functions
-// ============================================================================
+function parseStrictQuantity(value: string): number {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return 0;
+  const parsed = Number(trimmed);
+  return parsed >= 1 && parsed <= MAX_QUANTITY ? parsed : 0;
+}
 
 function updateLineItemInArray(
   items: LineItemInput[],
   index: number,
   field: 'productId' | 'quantity',
   value: string,
+  preserveRawQuantity = false,
 ): LineItemInput[] {
   const newItems = [...items];
   const updatedItem = { ...newItems[index] };
-  if (field === 'quantity') {
-    const parsed = parseInt(value, 10) || 1;
-    updatedItem[field] = Math.min(Math.max(1, parsed), 99999);
-  } else {
+  // Extracted into a helper to keep this function's eslint complexity <= 5.
+  const quantityUpdate = field === 'quantity' ? updateQuantity : () => {};
+  quantityUpdate(updatedItem, value, preserveRawQuantity);
+  if (field !== 'quantity') {
     updatedItem[field] = value;
   }
   newItems[index] = updatedItem;
   return newItems;
+}
+
+function updateQuantity(
+  updatedItem: LineItemInput,
+  value: string,
+  preserveRawQuantity: boolean,
+): void {
+  if (preserveRawQuantity) {
+    updatedItem.rawQuantity = value;
+    updatedItem.quantity = parseStrictQuantity(value);
+    return;
+  }
+  // Preserve the in-progress typed input; the fulfilled floor and the mutation
+  // ceiling (MAX_QUANTITY) are enforced at validation, not rewritten per keystroke.
+  const parsed = parseInt(value, 10) || 1;
+  updatedItem.quantity = parsed;
 }
 
 function loadCustomerInfo(
@@ -78,21 +104,17 @@ function mapLineItems(items: OrderLineItem[]): LineItemInput[] {
   return items.map((item) => ({
     productId: item.productId,
     quantity: item.quantity,
+    ...(item.lineItemId ? { lineItemId: item.lineItemId } : {}),
+    ...(item.fulfilledQuantity != null ? { fulfilledQuantity: item.fulfilledQuantity } : {}),
   }));
 }
 
-// ============================================================================
-// OrderFormState Interface
-// ============================================================================
-
 export interface OrderFormState {
-  // Customer info
   customerName: string;
   setCustomerName: (value: string) => void;
   customerPhone: string;
   setCustomerPhone: (value: string) => void;
 
-  // Address
   street: string;
   setStreet: (value: string) => void;
   city: string;
@@ -102,47 +124,39 @@ export interface OrderFormState {
   zipCode: string;
   setZipCode: (value: string) => void;
 
-  // Payment
   paymentMethod: string;
   setPaymentMethod: Dispatch<SetStateAction<string>>;
   notes: string;
   setNotes: (value: string) => void;
 
-  // Line items
   lineItems: LineItemInput[];
   addLineItem: () => void;
   removeLineItem: (index: number) => void;
   updateLineItem: (index: number, field: 'productId' | 'quantity', value: string) => void;
 
-  // Status
   loading: boolean;
   setLoading: (value: boolean) => void;
   error: string | null;
   setError: (value: string | null) => void;
 
-  // Actions
   loadFromOrder: (order: OrderData) => void;
 }
 
-export function useOrderForm(): OrderFormState {
-  // Customer info
+export function useOrderForm(options: UseOrderFormOptions = {}): OrderFormState {
+  const { preserveRawQuantity = false } = options;
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
 
-  // Address
   const [street, setStreet] = useState('');
   const [city, setCity] = useState('');
   const [state, setState] = useState('');
   const [zipCode, setZipCode] = useState('');
 
-  // Payment - default empty, set to the default payment method by OrderEditorPage when payment methods load
   const [paymentMethod, setPaymentMethod] = useState('');
   const [notes, setNotes] = useState('');
 
-  // Line items
   const [lineItems, setLineItems] = useState<LineItemInput[]>([{ productId: '', quantity: 1 }]);
 
-  // Status
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -154,9 +168,12 @@ export function useOrderForm(): OrderFormState {
     setLineItems((prev) => prev.filter((_, i) => i !== index));
   }, []);
 
-  const updateLineItem = useCallback((index: number, field: 'productId' | 'quantity', value: string) => {
-    setLineItems((prev) => updateLineItemInArray(prev, index, field, value));
-  }, []);
+  const updateLineItem = useCallback(
+    (index: number, field: 'productId' | 'quantity', value: string) => {
+      setLineItems((prev) => updateLineItemInArray(prev, index, field, value, preserveRawQuantity));
+    },
+    [preserveRawQuantity],
+  );
 
   const loadFromOrder = useCallback((order: OrderData) => {
     loadCustomerInfo(order, setCustomerName, setCustomerPhone);

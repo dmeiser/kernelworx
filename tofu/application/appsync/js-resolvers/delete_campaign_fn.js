@@ -3,10 +3,7 @@ import { util } from '@aws-appsync/utils';
 export function request(ctx) {
     const campaign = ctx.stash.campaign;
     
-    // If campaign doesn't exist (lookup failed), skip the delete operation
-    // This makes deleteCampaign idempotent - deleting a non-existent campaign returns true
     if (!campaign) {
-        // Return a no-op - the response will return true anyway
         ctx.stash.skipDelete = true;
         return {
         operation: 'GetItem',
@@ -14,15 +11,31 @@ export function request(ctx) {
         };
     }
     
-    // V2: Use composite key (profileId, campaignId) - campaignId is the SK
+    const claimToken = ctx.stash.claimToken;
+    if (!claimToken) {
+        util.error('Campaign deletion claim is missing; retry deleteCampaign', 'CONFLICT');
+        return null;
+    }
+
     return {
         operation: 'DeleteItem',
-        key: util.dynamodb.toMapValues({ profileId: campaign.profileId, campaignId: campaign.campaignId })
+        key: util.dynamodb.toMapValues({ profileId: campaign.profileId, campaignId: campaign.campaignId }),
+        condition: {
+            expression: '#deletionPending = :deletionPending',
+            expressionNames: {
+                '#deletionPending': 'deletionPending'
+            },
+            expressionValues: util.dynamodb.toMapValues({ ':deletionPending': claimToken })
+        }
     };
 }
 
 export function response(ctx) {
     if (ctx.error) {
+        if (ctx.error.type === 'DynamoDB:ConditionalCheckFailedException') {
+            util.error('Campaign deletion claim is missing; retry deleteCampaign', 'CONFLICT');
+            return null;
+        }
         util.error(ctx.error.message, ctx.error.type);
     }
     return true;

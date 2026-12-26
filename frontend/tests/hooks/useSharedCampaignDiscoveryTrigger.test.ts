@@ -15,7 +15,7 @@ describe('useSharedCampaignDiscoveryTrigger', () => {
     const mockDebouncedFind = vi.fn();
     renderHook(() =>
       useSharedCampaignDiscoveryTrigger(
-        true, // isSharedCampaignMode
+        true,
         'Pack',
         '123',
         'Austin',
@@ -33,9 +33,9 @@ describe('useSharedCampaignDiscoveryTrigger', () => {
     const mockDebouncedFind = vi.fn();
     renderHook(() =>
       useSharedCampaignDiscoveryTrigger(
-        false, // isSharedCampaignMode
+        false,
         'Pack',
-        '', // missing unitNumber
+        '',
         'Austin',
         'TX',
         'Fall Sale',
@@ -51,7 +51,7 @@ describe('useSharedCampaignDiscoveryTrigger', () => {
     const mockDebouncedFind = vi.fn();
     renderHook(() =>
       useSharedCampaignDiscoveryTrigger(
-        false, // isSharedCampaignMode
+        false,
         'Pack',
         '123',
         'Austin',
@@ -91,11 +91,9 @@ describe('useSharedCampaignDiscoveryTrigger', () => {
 
     expect(mockDebouncedFind).toHaveBeenCalledTimes(1);
 
-    // Change campaign name
     rerender({ campaignName: 'Spring Sale', campaignYear: 2025 });
     expect(mockDebouncedFind).toHaveBeenCalledTimes(2);
 
-    // Change campaign year
     rerender({ campaignName: 'Spring Sale', campaignYear: 2026 });
     expect(mockDebouncedFind).toHaveBeenCalledTimes(3);
   });

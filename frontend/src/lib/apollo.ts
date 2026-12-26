@@ -1,9 +1,3 @@
-/**
- * Apollo Client configuration for AppSync GraphQL API
- *
- * Integrates with Cognito authentication to add JWT tokens to requests.
- */
-
 import {
   ApolloClient,
   InMemoryCache,
@@ -15,30 +9,19 @@ import {
 } from '@apollo/client';
 import { setContext } from '@apollo/client/link/context';
 import { ErrorLink } from '@apollo/client/link/error';
-import { CombinedGraphQLErrors } from '@apollo/client/errors';
+import { CombinedGraphQLErrors, CombinedProtocolErrors, ServerError } from '@apollo/client/errors';
 import type { GraphQLFormattedError } from 'graphql';
 import { fetchAuthSession } from 'aws-amplify/auth';
 import { isMfaRequiredError, MFA_REQUIRED_ERROR_CODE } from './mfaErrors';
-import { extractErrorCode, mapErrorCodeToMessage as mapSharedErrorCodeToMessage } from './errorCodes';
+import { mapErrorCodeToMessage as mapSharedErrorCodeToMessage } from './errorCodes';
+import { getErrorCode } from './api-utils';
+import { isSchemaValidationError } from './graphql-error-handler';
 import type { GraphQLErrorExtensions } from './errorCodes';
 
-/**
- * HTTP link to AppSync endpoint
- */
 const httpLink = createHttpLink({
-  // Same-origin: dev/prod serve /graphql through the site's CloudFront
-  // distribution, so no absolute endpoint is configured. Ephemeral and local
-  // `vite dev` builds set VITE_APPSYNC_ENDPOINT to the direct AppSync URL.
   uri: import.meta.env.VITE_APPSYNC_ENDPOINT ?? '/graphql',
 });
 
-/**
- * Authentication link - adds Cognito JWT to Authorization header
- *
- * IMPORTANT: This link ensures a valid token exists before sending requests.
- * If no token is available, it throws an error to prevent unauthenticated
- * requests from reaching AppSync with empty ctx.identity.sub values.
- */
 type AuthHeadersContext = DefaultContext & { headers?: Record<string, string> };
 
 export const getAuthContext = async (_operation: Operation, prevContext: AuthHeadersContext) => {
@@ -46,8 +29,6 @@ export const getAuthContext = async (_operation: Operation, prevContext: AuthHea
   const token = session.tokens?.idToken?.toString();
 
   if (!token) {
-    // Don't send the request without a valid token
-    // This prevents race conditions where queries fire before auth is ready
     throw new Error('No valid auth token available');
   }
 
@@ -66,16 +47,10 @@ const authLink = setContext(
   ) => Promise<{ headers: Record<string, string> }>,
 );
 
-/**
- * GraphQL error with extensions
- */
 interface GraphQLErrorWithExtensions extends GraphQLFormattedError {
   extensions?: GraphQLErrorExtensions;
 }
 
-/**
- * Dispatch MFA required event for UI degraded state
- */
 const dispatchMfaRequiredEvent = (operationName: string | undefined): void => {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
@@ -90,31 +65,38 @@ const dispatchMfaRequiredEvent = (operationName: string | undefined): void => {
   }
 };
 
-/**
- * Dispatch GraphQL error event for toast display
- */
 const dispatchGraphQLErrorEvent = (
   errorCode: string | undefined,
   message: string,
   operationName: string | undefined,
+  reloadRequired?: boolean,
 ): void => {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(
-      new CustomEvent('graphql-error', {
-        detail: {
-          errorCode,
-          message,
-          operation: operationName,
-        },
-      }),
-    );
+    const detail = reloadRequired
+      ? { errorCode, message, operation: operationName, reloadRequired: true }
+      : { errorCode, message, operation: operationName };
+    window.dispatchEvent(new CustomEvent('graphql-error', { detail }));
   }
 };
 
-const processGraphQLError = (err: GraphQLFormattedError, operationName: string | undefined): void => {
+const shouldSuppressErrorToast = (operation: Operation, errorCode: string | undefined): boolean =>
+  operation.getContext?.()?.suppressErrorToast === true && errorCode === 'FORBIDDEN';
+
+const resolveGraphQLErrorToast = (
+  errorCode: string | undefined,
+  message: string,
+): { message: string; reloadRequired: boolean } =>
+  isSchemaValidationError(message, errorCode)
+    ? { message, reloadRequired: true }
+    : { message: mapErrorCodeToMessage(errorCode, message), reloadRequired: false };
+
+const processGraphQLError = (err: GraphQLFormattedError, operation: Operation): void => {
   const typedErr = err as GraphQLErrorWithExtensions;
-  const { message, locations, path, extensions } = typedErr;
-  const errorCode = extractErrorCode(extensions);
+  const { message, locations, path } = typedErr;
+  // Use the same getErrorCode reader as SaleDialog's isForbiddenError so toast
+  // suppression and the free-text fallback agree across AppSync error shapes.
+  const errorCode = getErrorCode({ errors: [typedErr] });
+  const operationName = operation.operationName;
 
   if (import.meta.env.DEV) {
     console.error(`[GraphQL error]: Message: ${message}, Code: ${errorCode}, Location: ${locations}, Path: ${path}`);
@@ -124,8 +106,12 @@ const processGraphQLError = (err: GraphQLFormattedError, operationName: string |
     dispatchMfaRequiredEvent(operationName);
   }
 
-  const userMessage = mapErrorCodeToMessage(errorCode, message);
-  dispatchGraphQLErrorEvent(errorCode, userMessage, operationName);
+  // Only an expected FORBIDDEN refusal on an opt-out read skips the toast; logging,
+  // MFA handling, and network/5xx errors still run.
+  if (shouldSuppressErrorToast(operation, errorCode)) return;
+
+  const toast = resolveGraphQLErrorToast(errorCode, message);
+  dispatchGraphQLErrorEvent(errorCode, toast.message, operationName, toast.reloadRequired);
 };
 
 const processNetworkError = (networkError: ErrorLike, operationName: string | undefined): void => {
@@ -144,45 +130,72 @@ const processNetworkError = (networkError: ErrorLike, operationName: string | un
   );
 };
 
-/**
- * Error handler used by the ErrorLink (extracted for testability)
- */
-export const handleApolloError = ({ operation, error }: ErrorLink.ErrorHandlerOptions) => {
-  if (CombinedGraphQLErrors.is(error)) {
-    error.errors.forEach((err) => processGraphQLError(err, operation.operationName));
-  } else {
-    processNetworkError(error as ErrorLike, operation.operationName);
+const operationAbortSignal = (operation: Operation): AbortSignal | undefined => {
+  if (typeof operation.getContext !== 'function') return undefined;
+  const fetchOptions = operation.getContext()?.fetchOptions as { signal?: AbortSignal } | undefined;
+  return fetchOptions ? fetchOptions.signal : undefined;
+};
+
+const isAbortError = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
+
+const isAbortedOperation = (operation: Operation, error: unknown): boolean => {
+  const signal = operationAbortSignal(operation);
+  return (signal !== undefined && signal.aborted) || isAbortError(error);
+};
+
+const isErrorPayload = (value: unknown): value is { errors: ReadonlyArray<GraphQLFormattedError> } =>
+  typeof value === 'object' && value !== null && Array.isArray((value as { errors?: unknown }).errors);
+
+const parseServerErrorBodyErrors = (bodyText: string): ReadonlyArray<GraphQLFormattedError> => {
+  try {
+    const parsed: unknown = JSON.parse(bodyText);
+    return isErrorPayload(parsed) ? parsed.errors : [];
+  } catch {
+    return [];
   }
 };
 
-/**
- * Error link - global error handling for GraphQL errors
- */
+const extractNonGraphQLErrorItems = (error: unknown): ReadonlyArray<GraphQLFormattedError> => {
+  if (CombinedProtocolErrors.is(error)) return error.errors;
+  if (ServerError.is(error)) return parseServerErrorBodyErrors(error.bodyText);
+  return [];
+};
+
+const isEmbeddedSchemaValidationError = (err: unknown): err is GraphQLErrorWithExtensions => {
+  if (typeof err !== 'object' || err === null) return false;
+  const typedErr = err as GraphQLErrorWithExtensions;
+  return isSchemaValidationError(typedErr.message, getErrorCode({ errors: [typedErr] }));
+};
+
+export const handleApolloError = ({ operation, error }: ErrorLink.ErrorHandlerOptions) => {
+  if (isAbortedOperation(operation, error)) return;
+  if (CombinedGraphQLErrors.is(error)) {
+    error.errors.forEach((err) => processGraphQLError(err, operation));
+    return;
+  }
+  const schemaErrors = extractNonGraphQLErrorItems(error).filter(isEmbeddedSchemaValidationError);
+  if (schemaErrors.length > 0) {
+    schemaErrors.forEach((err) => processGraphQLError(err, operation));
+    return;
+  }
+  processNetworkError(error as ErrorLike, operation.operationName);
+};
+
 const errorLink = new ErrorLink(handleApolloError);
 
-/**
- * Map GraphQL error codes to user-friendly messages.
- *
- * Wraps the shared mapping with the MFA-required special case: this is an
- * authenticated-client concern (degraded UI state), so it stays here rather
- * than in the client-neutral `errorCodes` module.
- */
 export function mapErrorCodeToMessage(errorCode: string | undefined, defaultMessage: string): string {
   if (defaultMessage === 'MFA required') return 'MFA required';
   if (errorCode === MFA_REQUIRED_ERROR_CODE) return 'MFA required';
   return mapSharedErrorCodeToMessage(errorCode, defaultMessage);
 }
 
-/**
- * Apollo Client instance
- */
 export const apolloClient = new ApolloClient({
   link: ApolloLink.from([errorLink, authLink, httpLink]),
   cache: new InMemoryCache({
     typePolicies: {
       Query: {
         fields: {
-          // Merge strategies for list queries - these are invoked by Apollo internally
           listMyProfiles: {
             /* v8 ignore next 3 -- Apollo internal merge callback */
             merge(_existing, incoming) {
@@ -221,13 +234,7 @@ export const apolloClient = new ApolloClient({
       errorPolicy: 'all',
     },
     mutate: {
-      // Surface GraphQL errors as thrown failures rather than returning them
-      // alongside data. This prevents mutation callers from treating a failed
-      // mutation as a success just because partial data was returned.
       errorPolicy: 'none',
     },
   } as unknown as NonNullable<ConstructorParameters<typeof ApolloClient>[0]['defaultOptions']>,
-  // The double cast is required because ApolloClient's constructor type expects
-  // defaultOptions to be a specific shape, but our partial options object satisfies
-  // the runtime contract without matching the exact generic instantiation.
 });

@@ -1,8 +1,3 @@
-/**
- * Tests for ProtectedRoute component
- *
- * Tests authentication and authorization checks
- */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, act } from '@testing-library/react';
@@ -11,7 +6,6 @@ import { AuthProvider } from '../src/contexts/AuthContext';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import * as amplifyAuth from 'aws-amplify/auth';
 
-// Mock Apollo Client
 vi.mock('../src/lib/apollo', () => ({
   apolloClient: {
     query: vi.fn().mockResolvedValue({
@@ -31,7 +25,6 @@ vi.mock('../src/lib/apollo', () => ({
   },
 }));
 
-// Mock AWS Amplify
 vi.mock('aws-amplify/auth', () => ({
   fetchAuthSession: vi.fn(),
   getCurrentUser: vi.fn(),
@@ -53,10 +46,9 @@ vi.mock('aws-amplify/utils', () => ({
   },
 }));
 
-// Mock setup helpers to reduce complexity
 const mockLoadingState = () => {
   vi.mocked(amplifyAuth.fetchAuthSession).mockImplementation(
-    () => new Promise(() => {}), // Never resolves - simulates loading
+    () => new Promise(() => {}),
   );
 };
 
@@ -95,7 +87,6 @@ const mockUnauthenticatedState = () => {
   } as any);
 };
 
-// Helper: Determine which mock to apply based on auth state
 type AuthParams = { isAuthenticated?: boolean; isAdmin?: boolean; loading?: boolean; isFederated?: boolean };
 
 const mockAuthForParams = (params: AuthParams) => {
@@ -110,10 +101,8 @@ const getAuthMockFn = (params: AuthParams): (() => void) => {
   return mockUnauthenticatedState;
 };
 
-// Helper: Set up auth mock based on params
 const setupAuthMock = (params: AuthParams) => getAuthMockFn(params)();
 
-// Helper to render with routing context
 const renderWithRouter = (
   ui: React.ReactElement,
   params: AuthParams = {},
@@ -159,7 +148,6 @@ describe('ProtectedRoute', () => {
       { isAuthenticated: false },
     );
 
-    // Wait for auth check to complete
     await screen.findByText('Login Page');
 
     expect(screen.getByText('Login Page')).toBeInTheDocument();
@@ -221,8 +209,6 @@ describe('ProtectedRoute', () => {
   });
 
   it('uses replace navigation when redirecting to login', async () => {
-    // This test verifies that the Navigate component uses replace prop
-    // which prevents the protected route from appearing in browser history
     renderWithRouter(
       <ProtectedRoute>
         <div>Protected Content</div>
@@ -232,7 +218,6 @@ describe('ProtectedRoute', () => {
 
     await screen.findByText('Login Page');
 
-    // If replace is working, going back wouldn't show the protected route
     expect(screen.getByText('Login Page')).toBeInTheDocument();
   });
 
@@ -246,7 +231,6 @@ describe('ProtectedRoute', () => {
 
     await screen.findByText('Content');
 
-    // Should allow access since requireAdmin defaults to false
     expect(screen.getByText('Content')).toBeInTheDocument();
   });
 
@@ -376,13 +360,10 @@ describe('ProtectedRoute', () => {
       </MemoryRouter>,
     );
 
-    // During the render phase of the tree (when RenderInspector rendered after ProtectedRoute),
-    // the effect has not run yet, so oauth_redirect must not have been written yet.
     expect(storedValueDuringRender).toBeNull();
 
     await screen.findByText('Login Page');
 
-    // After commit and effect execution, oauth_redirect is populated.
     expect(sessionStorage.getItem('oauth_redirect')).toBe('/protected?ref=banner');
   });
 });

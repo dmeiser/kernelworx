@@ -1,4 +1,5 @@
 import { util } from '@aws-appsync/utils';
+import { buildErrorInfo } from './lib/error_details.js';
 
 export function request(ctx) {
     return {
@@ -12,10 +13,8 @@ export function request(ctx) {
 }
 
 export function response(ctx) {
-    // #337: the decorated delete-profile-cascade handler returns a
-    // structured error payload instead of raising.
     if (ctx.result && ctx.result.__isError) {
-        util.error(ctx.result.message, ctx.result.errorCode, null, { errorCode: ctx.result.errorCode });
+        util.error(ctx.result.message, ctx.result.errorCode, null, buildErrorInfo(ctx.result));
     }
     if (ctx.error) {
         util.error(ctx.error.message, ctx.error.type);

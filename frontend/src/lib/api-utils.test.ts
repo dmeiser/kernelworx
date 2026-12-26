@@ -1,6 +1,3 @@
-/**
- * Tests for API client utilities.
- */
 import { describe, it, expect } from 'vitest';
 import type { GraphQLFormattedError } from 'graphql';
 import { CombinedGraphQLErrors } from '@apollo/client/errors';
@@ -16,19 +13,14 @@ import {
   isNotFoundError,
   isValidationError,
   formatDate,
+  formatMoment,
   formatCurrency,
+  formatCents,
   formatPhoneNumber,
   parseNumber,
   parseInt,
 } from './api-utils';
 
-/**
- * The error Apollo Client v4 actually throws at runtime: `CombinedGraphQLErrors`
- * carries the GraphQL error list as `.errors`, not the v3 `.graphQLErrors`.
- * The code-under-test must recognize this shape or every error-code decision
- * degrades to "unknown" in the real app (the public receipt page then shows a
- * transient load failure for a dead link instead of the unavailable screen).
- */
 function createV4GraphQLError(extensions: Record<string, unknown>): CombinedGraphQLErrors {
   return new CombinedGraphQLErrors({
     data: null,
@@ -36,13 +28,6 @@ function createV4GraphQLError(extensions: Record<string, unknown>): CombinedGrap
   });
 }
 
-/**
- * The shape AppSync ACTUALLY returns for resolver-emitted errors (asserted
- * against the live stack by tests/integration/resolvers/publicOrders):
- * `util.error(message, type)` puts `errorType` on the error's top level, and
- * the Lambda passthrough/unit resolvers' 4th util.error argument comes back as
- * a top-level `errorInfo` object — neither lands in `extensions`.
- */
 function createV4AppSyncError(fields: {
   message: string;
   errorType?: string;
@@ -55,7 +40,6 @@ function createV4AppSyncError(fields: {
   });
 }
 
-// Helper to create mock Apollo errors
 function createApolloError(
   message: string,
   graphQLErrors: ReadonlyArray<GraphQLFormattedError> = [],
@@ -195,6 +179,14 @@ describe('getErrorMessage', () => {
   it('should return default for empty GraphQL errors array', () => {
     const error = createApolloError('Fallback message', []);
     expect(getErrorMessage(error)).toBe('Fallback message');
+  });
+
+  it('should extract message from a bare structured GraphQL error carrier', () => {
+    expect(getErrorMessage({ message: 'Carrier failure', extensions: { code: 'CONFLICT' } }, 'fallback')).toBe(
+      'Carrier failure',
+    );
+    expect(getErrorMessage({ message: '', extensions: { code: 'CONFLICT' } }, 'fallback')).toBe('fallback');
+    expect(getErrorMessage({ message: 'Unstructured' }, 'fallback')).toBe('fallback');
   });
 });
 
@@ -433,8 +425,6 @@ describe('isNotFoundError', () => {
   });
 
   it('should read the AppSync-native top-level errorType a JS resolver util.error emits', () => {
-    // Real AppSync shape: util.error(message, type) -> top-level errorType,
-    // no extensions at all. This is what a tampered public receipt token gets.
     const error = createV4AppSyncError({ message: 'Receipt not available', errorType: 'NOT_FOUND' });
     expect(getErrorCode(error)).toBe('NOT_FOUND');
     expect(isNotFoundError(error)).toBe(true);
@@ -442,7 +432,6 @@ describe('isNotFoundError', () => {
   });
 
   it('should read errorInfo.errorCode the Lambda passthrough/unit resolvers emit', () => {
-    // util.error(message, code, null, { errorCode }) -> top-level errorInfo.
     const error = createV4AppSyncError({
       message: 'Receipt not available',
       errorType: 'NOT_FOUND',
@@ -459,6 +448,20 @@ describe('isNotFoundError', () => {
       errorInfo: { errorCode: 'PUBLIC_METHOD_UNAVAILABLE' },
     });
     expect(getErrorCode(error)).toBe('PUBLIC_METHOD_UNAVAILABLE');
+  });
+
+  it('should prefer extensions.errorCode over the bare top-level errorType', () => {
+    const error = createV4AppSyncError({
+      message: 'conflict',
+      errorType: 'CONFLICT',
+      extensions: { errorCode: 'PUBLIC_METHOD_UNAVAILABLE' },
+    });
+    expect(getErrorCode(error)).toBe('PUBLIC_METHOD_UNAVAILABLE');
+  });
+
+  it('should fall back to carrier extensions when the GraphQL error list is empty', () => {
+    const error = { graphQLErrors: [], extensions: { code: 'CONFLICT' } };
+    expect(getErrorCode(error)).toBe('CONFLICT');
   });
 
   it('should read the server message from a CombinedGraphQLErrors', () => {
@@ -554,21 +557,23 @@ describe('isValidationError', () => {
 
 describe('formatDate', () => {
   it('should format date in short format by default', () => {
-    // Use a date with time to avoid timezone issues
     const result = formatDate('2025-01-15T12:00:00Z');
-    // Just check it contains a valid formatted date pattern
     expect(result).toMatch(/\w+ \d+, 2025/);
   });
 
   it('should format date in long format', () => {
     const result = formatDate('2025-01-15T12:00:00Z', 'long');
-    // Check for long format pattern
     expect(result).toMatch(/\w+, \w+ \d+, 2025/);
   });
 
   it('should format date in ISO format', () => {
     const result = formatDate('2025-01-15T10:30:00Z', 'iso');
     expect(result).toBe('2025-01-15');
+  });
+
+  it('should format date using the browser default locale in local format', () => {
+    const iso = '2025-01-15T12:00:00Z';
+    expect(formatDate(iso, 'local')).toBe(new Date(iso).toLocaleDateString());
   });
 
   it('should return empty string for null', () => {
@@ -585,6 +590,19 @@ describe('formatDate', () => {
 
   it('should return empty string for invalid date', () => {
     expect(formatDate('not-a-date')).toBe('');
+  });
+});
+
+describe('formatMoment', () => {
+  it('formats a valid timestamp with date and time', () => {
+    const iso = '2025-01-15T15:30:00Z';
+    const parsed = new Date(iso);
+    const expected = `${parsed.toLocaleDateString()} ${parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    expect(formatMoment(iso)).toBe(expected);
+  });
+
+  it('returns the raw input when the timestamp cannot be parsed', () => {
+    expect(formatMoment('when the snowplow came')).toBe('when the snowplow came');
   });
 });
 
@@ -615,6 +633,23 @@ describe('formatCurrency', () => {
 
   it('should format negative numbers', () => {
     expect(formatCurrency(-50.5)).toBe('-$50.50');
+  });
+});
+
+describe('formatCents', () => {
+  it('formats integer cents with USD symbol and thousands separators', () => {
+    expect(formatCents(0)).toBe('$0.00');
+    expect(formatCents(-0)).toBe('$0.00');
+    expect(formatCents(5)).toBe('$0.05');
+    expect(formatCents(-1)).toBe('-$0.01');
+    expect(formatCents(123_456)).toBe('$1,234.56');
+    expect(formatCents(-123_456)).toBe('-$1,234.56');
+    expect(formatCents(123_456_789)).toBe('$1,234,567.89');
+  });
+
+  it('truncates fractional cents before formatting', () => {
+    expect(formatCents(123_456.9)).toBe('$1,234.56');
+    expect(formatCents(-0.5)).toBe('$0.00');
   });
 });
 

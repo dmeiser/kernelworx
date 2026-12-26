@@ -41,44 +41,40 @@ describe('create_public_order request', () => {
         assert.throws(() => request({ stash }), /INVALID_INPUT: Product missing not found in catalog/);
     });
 
-    it('uses TransactWriteItems with ConditionCheck on campaign and PutItem on orders', () => {
+    it('uses TransactWriteItems with the folded cap+totals UpdateItem and the order PutItem', () => {
         const stash = makeStash();
         const req = request({ stash });
         assert.strictEqual(req.operation, 'TransactWriteItems');
-        assert.strictEqual(req.transactItems.length, 2);
+        assert.strictEqual(req.transactItems.length, 3);
 
-        // ARCH-1: each transact item MUST carry its own operation field -
-        // AppSync rejects a TransactWriteItems item without one.
-        // First item: UpdateItem on the campaigns table (#746) - maintains
-        // the denormalized totalOrders/totalRevenue counters and, through its
-        // condition, guards campaign existence (ARCH-1). DynamoDB forbids two
-        // operations on one item in a transaction, so the guard is a
-        // condition on this UpdateItem, not a separate ConditionCheck.
-        // The source is templatefile()'d at deploy time; in tests the
-        // placeholder stays literal, which also pins the real-name injection:
-        // a hardcoded logical name here is what broke the deployed pipeline.
+        // Verifies totals update stays folded inside the transaction for the 10-function cap (ADR-0008).
         const totalsUpdate = req.transactItems[0];
         assert.strictEqual(totalsUpdate.operation, 'UpdateItem');
         assert.strictEqual(totalsUpdate.table, '${campaigns_table_name}');
         assert.deepStrictEqual(totalsUpdate.key, { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1' });
-        assert.strictEqual(totalsUpdate.update.expression, 'ADD #totalOrders :one, #totalRevenue :amount');
+        assert.strictEqual(totalsUpdate.update.expression, 'ADD #publicOrderCount :one, #totalOrders :one, #totalRevenue :amount');
         assert.deepStrictEqual(totalsUpdate.update.expressionNames, {
+            '#publicOrderCount': 'publicOrderCount',
             '#totalOrders': 'totalOrders',
             '#totalRevenue': 'totalRevenue',
         });
         assert.deepStrictEqual(totalsUpdate.update.expressionValues, { ':one': 1, ':amount': 10 });
-        assert.strictEqual(totalsUpdate.condition.expression, 'attribute_exists(campaignId)');
+        assert.deepStrictEqual(totalsUpdate.condition.expressionValues, { ':cap': 500 });
+        assert.strictEqual(
+            totalsUpdate.condition.expression,
+            'attribute_exists(campaignId) AND attribute_not_exists(#deletionPending) AND (attribute_not_exists(#publicOrderCount) OR #publicOrderCount < :cap)'
+        );
+        assert.deepStrictEqual(totalsUpdate.condition.expressionNames, {
+            '#publicOrderCount': 'publicOrderCount',
+            '#deletionPending': 'deletionPending',
+        });
 
-        // Second item: PutItem on the orders table (placeholder stays literal
-        // in tests; see the ConditionCheck item above).
         const putItem = req.transactItems[1];
         assert.strictEqual(putItem.operation, 'PutItem');
         assert.strictEqual(putItem.table, '${orders_table_name}');
         assert.strictEqual(putItem.key.orderId, 'ORDER#c1#auto-generated-id');
         assert.strictEqual(putItem.key.campaignId, 'CAMPAIGN#c1');
 
-        // The exact row written is stashed for response()/the email step,
-        // because a TransactWriteItems result carries only item keys.
         assert.strictEqual(stash.orderItem.orderId, 'ORDER#c1#auto-generated-id');
         assert.strictEqual(stash.orderItem.receiptToken, 'auto-generated-id');
         const item = putItem.attributeValues;
@@ -89,7 +85,17 @@ describe('create_public_order request', () => {
         assert.strictEqual(item.sellerName, 'My Shop');
         assert.strictEqual(item.totalAmount, 10);
         assert.strictEqual(item.receiptToken, 'auto-generated-id');
-        assert.deepStrictEqual(item.lineItems, [{ productId: 'p1', productName: 'P1', quantity: 1, pricePerUnit: 10, subtotal: 10 }]);
+        assert.deepStrictEqual(item.lineItems, [
+            {
+                productId: 'p1',
+                productName: 'P1',
+                quantity: 1,
+                pricePerUnit: 10,
+                subtotal: 10,
+                lineItemId: 'auto-generated-id',
+                fulfilledQuantity: 0,
+            },
+        ]);
 
     });
 
@@ -103,14 +109,36 @@ describe('create_public_order request', () => {
 });
 
 describe('create_public_order response', () => {
-    it('maps TransactionCanceledException to NOT_FOUND (campaign deleted between increment and write)', () => {
-        // ARCH-1: a cancellation at this step means the ConditionCheck found no
-        // campaign row - the deleteCampaign raced in after step 6. No order row
-        // was written, and the cap is enforced only by step 6, so this is
-        // NOT_FOUND, not a limit error.
+    it('maps the campaigns-item cancellation to the limit error, cap and vanished row alike (ARCH-1 union)', () => {
+        assert.throws(
+            () =>
+                response({
+                    error: {
+                        type: 'DynamoDB:TransactionCanceledException',
+                        message: 'Transaction cancelled, reasons [ConditionalCheckFailed, None]',
+                    },
+                }),
+            /PUBLIC_ORDER_LIMIT_EXCEEDED: This campaign has reached its public order limit/
+        );
+    });
+
+    it('maps a guard-pin cancellation to CONFLICT (FUNC-3: the join moved mid-flight)', () => {
+        assert.throws(
+            () =>
+                response({
+                    error: {
+                        type: 'DynamoDB:TransactionCanceledException',
+                        message: 'Transaction cancelled, reasons [None, None, ConditionalCheckFailed]',
+                    },
+                }),
+            /CONFLICT: The campaign changed while this order was being placed/
+        );
+    });
+
+    it('falls back to the limit error when the message carries no reason list', () => {
         assert.throws(
             () => response({ error: { type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled' } }),
-            /NOT_FOUND: Campaign is no longer available/
+            /PUBLIC_ORDER_LIMIT_EXCEEDED: This campaign has reached its public order limit/
         );
     });
 
@@ -118,10 +146,30 @@ describe('create_public_order response', () => {
         assert.throws(() => response({ error: { message: 'boom', type: 'DynamoDB:InternalServerError' } }), /DynamoDB:InternalServerError: boom/);
     });
 
+    it('maps a retryable campaign-row contention to RESOURCE_BUSY without firing the cap alarm (FUNC-6)', () => {
+        const original = console.error;
+        let logged = false;
+        console.error = () => {
+            logged = true;
+        };
+        try {
+            assert.throws(
+                () =>
+                    response({
+                        error: {
+                            type: 'DynamoDB:TransactionCanceledException',
+                            message: 'Transaction cancelled, reasons [TransactionConflict, None]',
+                        },
+                    }),
+                /RESOURCE_BUSY: Temporarily unable to place order/
+            );
+            assert.ok(!logged, 'the retryable path must not fire the public-order cap alarm');
+        } finally {
+            console.error = original;
+        }
+    });
+
     it('composes the receipt from the stashed written row (TransactWriteItems result carries only keys)', () => {
-        // A successful TransactWriteItems returns {keys: [...], cancellationReasons: null} -
-        // written attributes are NOT returned, so response() reuses the row
-        // request() stashed (atomicity makes the local copy exactly what stored).
         const ctx = {
             result: { keys: [{ profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1' }, { campaignId: 'CAMPAIGN#c1', orderId: 'ORDER#c1#auto-generated-id' }], cancellationReasons: null },
             stash: {
@@ -144,5 +192,80 @@ describe('create_public_order response', () => {
 
     it('returns INTERNAL_ERROR when the stash carries no written order row', () => {
         assert.throws(() => response({ result: { keys: [] }, stash: {} }), /INTERNAL_ERROR: Order could not be written/);
+    });
+
+    const written = (req) => req.transactItems.find((item) => item.operation === 'PutItem').attributeValues;
+
+    it('captures the joined scope at creation, and null for an independent campaign (§1.4.3)', () => {
+        const joined = request({
+            stash: makeStash({
+                membershipGuard: { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-crew-529-spring-2027', unitId: 'UNIT#crew-529' },
+            }),
+        });
+        const order = request({ stash: makeStash() });
+        assert.strictEqual(written(joined).unitId, 'UNIT#crew-529');
+        assert.strictEqual(written(joined).unitCampaignId, 'uc-crew-529-spring-2027');
+        assert.strictEqual(written(order).unitId, undefined);
+        assert.strictEqual(written(order).unitCampaignId, undefined);
+    });
+
+    it('does not credit an old Unit after the Scout left the campaign', () => {
+        const stale = request({
+            stash: makeStash({
+                campaign: { campaignId: 'CAMPAIGN#c1', unitId: 'UNIT#crew-529', unitCampaignId: 'uc-crew-529-spring-2027' },
+            }),
+        });
+        assert.strictEqual(written(stale).unitId, undefined);
+        assert.strictEqual(written(stale).unitCampaignId, undefined);
+    });
+
+    it('follows a move to the Unit named by the guard, not the campaign row it left', () => {
+        const moved = request({
+            stash: makeStash({
+                campaign: { campaignId: 'CAMPAIGN#c1', unitId: 'UNIT#pack-3149', unitCampaignId: 'uc-pack-3149-fall-2026' },
+                membershipGuard: { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-crew-529-spring-2027', unitId: 'UNIT#crew-529' },
+            }),
+        });
+        assert.strictEqual(written(moved).unitId, 'UNIT#crew-529');
+        assert.strictEqual(written(moved).unitCampaignId, 'uc-crew-529-spring-2027');
+    });
+
+    it('pins the guard as the LAST transact item when a join scope was read (FUNC-3)', () => {
+        const req = request({
+            stash: makeStash({
+                membershipGuard: { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-crew-529-spring-2027', unitId: 'UNIT#crew-529' },
+            }),
+        });
+        assert.strictEqual(req.transactItems.length, 3);
+        const pin = req.transactItems[2];
+        assert.strictEqual(pin.operation, 'ConditionCheck');
+        assert.strictEqual(pin.table, '${unit_campaigns_table_name}');
+        assert.deepStrictEqual(pin.key, { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' });
+        assert.strictEqual(pin.condition.expression, 'activeUnitCampaignId = :joinedTo');
+        assert.deepStrictEqual(pin.condition.expressionValues, { ':joinedTo': 'uc-crew-529-spring-2027' });
+    });
+
+    it('pins an absent guard row as the LAST transact item for an independent campaign (ARCH-5)', () => {
+        const req = request({ stash: makeStash() });
+        assert.strictEqual(req.transactItems.length, 3);
+        const pin = req.transactItems[2];
+        assert.strictEqual(pin.operation, 'ConditionCheck');
+        assert.strictEqual(pin.table, '${unit_campaigns_table_name}');
+        assert.deepStrictEqual(pin.key, { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' });
+        assert.strictEqual(pin.condition.expression, 'attribute_not_exists(#pk)');
+        assert.deepStrictEqual(pin.condition.expressionNames, { '#pk': 'pk' });
+    });
+
+    it('refuses an order whose absent-guard pin lost to a concurrent first join (ARCH-5)', () => {
+        assert.throws(
+            () =>
+                response({
+                    error: {
+                        type: 'DynamoDB:TransactionCanceledException',
+                        message: 'Transaction cancelled, reasons [None, None, ConditionalCheckFailedException]',
+                    },
+                }),
+            /CONFLICT: The campaign changed while this order was being placed/
+        );
     });
 });

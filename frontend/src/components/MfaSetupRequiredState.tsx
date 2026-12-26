@@ -1,6 +1,3 @@
-/**
- * Full-screen / container degraded state component shown when MFA is required for admin actions
- */
 import React, { useState, useEffect } from 'react';
 import { Box, Paper, Typography, Button, Alert, Stack } from '@mui/material';
 import { Security as SecurityIcon, QrCode2 as QrCodeIcon } from '@mui/icons-material';
@@ -35,12 +32,7 @@ const computeDisplayMessage = (message?: string, isFederated?: boolean): string 
 
 const FederatedButtons: React.FC<{ onBack: () => void }> = ({ onBack }) => (
   <Stack direction="row" spacing={2} justifyContent="center" sx={{ mt: 3 }}>
-    <Button
-      variant="contained"
-      color="primary"
-      size="large"
-      onClick={() => void handleSignOutAndRedirect()}
-    >
+    <Button variant="contained" color="primary" size="large" onClick={() => void handleSignOutAndRedirect()}>
       Sign Out
     </Button>
     <Button variant="outlined" color="inherit" size="large" onClick={onBack}>
@@ -51,13 +43,7 @@ const FederatedButtons: React.FC<{ onBack: () => void }> = ({ onBack }) => (
 
 const NativeButtons: React.FC<{ onOpenDialog: () => void }> = ({ onOpenDialog }) => (
   <Stack direction="row" spacing={2} justifyContent="center" sx={{ mt: 3 }}>
-    <Button
-      variant="contained"
-      color="primary"
-      size="large"
-      startIcon={<QrCodeIcon />}
-      onClick={onOpenDialog}
-    >
+    <Button variant="contained" color="primary" size="large" startIcon={<QrCodeIcon />} onClick={onOpenDialog}>
       Set Up MFA
     </Button>
   </Stack>
@@ -131,18 +117,9 @@ export const MfaSetupRequiredState: React.FC<MfaSetupRequiredStateProps> = ({
         {displayMessage}
       </Typography>
 
-      {isFed ? (
-        <FederatedButtons onBack={handleBack} />
-      ) : (
-        <NativeButtons onOpenDialog={handleOpen} />
-      )}
+      {isFed ? <FederatedButtons onBack={handleBack} /> : <NativeButtons onOpenDialog={handleOpen} />}
 
-      <MfaSetupDialog
-        open={dialogOpen}
-        onClose={handleClose}
-        onSuccess={onSuccess}
-        isFederated={isFed}
-      />
+      <MfaSetupDialog open={dialogOpen} onClose={handleClose} onSuccess={onSuccess} isFederated={isFed} />
     </Paper>
   );
 };

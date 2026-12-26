@@ -3,7 +3,6 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
-// Mock navigate
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
@@ -13,11 +12,6 @@ vi.mock('react-router-dom', async () => {
   };
 });
 
-// Mock auth. isAdmin from useAuth is the ONLY thing that gates the Admin Console
-// button. There is deliberately no Apollo/useQuery mock: the component must not
-// issue a GraphQL query for admin status (GET_MY_ACCOUNT has no isAdmin field).
-// If the component regressed to useQuery(GET_MY_ACCOUNT), rendering without an
-// ApolloProvider would throw and these tests would fail.
 const mockLogout = vi.fn().mockResolvedValue(undefined);
 let mockIsAdmin = true;
 vi.mock('../src/contexts/AuthContext', () => ({

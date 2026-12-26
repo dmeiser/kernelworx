@@ -1,0 +1,388 @@
+import React, { useState } from 'react';
+import { useQuery } from '@apollo/client/react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import {
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Chip,
+  Stack,
+  Tab,
+  Tabs,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableRow,
+  Typography,
+} from '@mui/material';
+import AddIcon from '@mui/icons-material/Add';
+import { GET_UNIT, LIST_SHOW_AND_SELLS } from '../lib/graphql';
+import {
+  SHOW_AND_SELL_PAGE_SIZE,
+  durationLabel,
+  intervalLabel,
+  isCancellable,
+  minutesUntil,
+  showAndSellStatusLabel,
+  splitMethodLabel,
+  statusChipColor,
+} from '../lib/showSell';
+import { SHOW_SELL_BASE, unitDisplayName } from '../lib/units';
+import { ConnectionRestNotice } from '../components/ConnectionRestNotice';
+import { EmptyState } from '../components/EmptyState';
+import { ErrorAlert } from '../components/ErrorAlert';
+import { LoadingState } from '../components/LoadingState';
+import { PageHeader } from '../components/PageHeader';
+import { QueryGate } from '../components/QueryGate';
+import { UnitCampaignAccessGate } from '../components/UnitCampaignAccessGate';
+import { useCompleteConnection } from '../hooks/useCompleteConnection';
+import {
+  EventActionDialogs,
+  type CancelSummary,
+  type EventUnitContext,
+  type PendingEventAction,
+} from '../components/showSell/EventDialogs';
+import type {
+  GqlGetUnitQuery,
+  GqlListShowAndSellsQuery,
+  GqlShowAndSellStatus,
+  GqlUnitCampaignAdmin,
+} from '../types/graphql-generated';
+
+type Event = GqlListShowAndSellsQuery['showAndSells']['items'][number];
+type Unit = NonNullable<GqlGetUnitQuery['unit']>;
+type UnitCampaign = GqlUnitCampaignAdmin;
+
+const LIST_VARIABLES = (unitCampaignId: string, status: GqlShowAndSellStatus | '') => ({
+  unitCampaignId,
+  status: status || undefined,
+  dateRange: undefined,
+  page: { limit: SHOW_AND_SELL_PAGE_SIZE },
+});
+
+function unitOf(data?: GqlGetUnitQuery): Unit | null {
+  return data?.unit ?? null;
+}
+
+function useRouteIds(): { unitId: string; unitCampaignId: string } {
+  const params = useParams();
+  return { unitId: params.unitId ?? '', unitCampaignId: params.unitCampaignId ?? '' };
+}
+
+export const ShowSellEventListPage: React.FC = () => {
+  const { unitId, unitCampaignId } = useRouteIds();
+  return (
+    <UnitCampaignAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
+      {(campaign) => <EventListUnitGate campaign={campaign} />}
+    </UnitCampaignAccessGate>
+  );
+};
+
+const EventListUnitGate: React.FC<{ campaign: UnitCampaign }> = ({ campaign }) => {
+  const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, { variables: { unitId: campaign.unitId } });
+  const unit = unitOf(unitQuery.data);
+  if (unitQuery.loading && !unitQuery.data) return <LoadingState />;
+  if (unit === null) return <ErrorAlert message="This Unit is not yours, or it no longer exists." />;
+  return <EventListBody unit={unit} campaign={campaign} />;
+};
+
+const EventListBody: React.FC<{ unit: Unit; campaign: UnitCampaign }> = ({ unit, campaign }) => {
+  const navigate = useNavigate();
+  const [status, setStatus] = useState<GqlShowAndSellStatus | ''>('');
+  const [pending, setPending] = useState<PendingEventAction>(null);
+  const [cancelled, setCancelled] = useState<CancelSummary | null>(null);
+  const { unitId, unitCampaignId, campaignName } = campaign;
+
+  const eventsQuery = useQuery<GqlListShowAndSellsQuery>(LIST_SHOW_AND_SELLS, {
+    variables: LIST_VARIABLES(unitCampaignId, status),
+  });
+
+  const events = useCompleteConnection<Event>(eventsQuery.data?.showAndSells, {
+    query: LIST_SHOW_AND_SELLS,
+    field: 'showAndSells',
+    limit: SHOW_AND_SELL_PAGE_SIZE,
+    variables: LIST_VARIABLES(unitCampaignId, status),
+  });
+
+  const context: EventUnitContext = {
+    unitCampaignId,
+    timezone: unit.timezone,
+    splitDefault: unit.splitDefault,
+  };
+  const eventsPath = `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}/show-sell`;
+
+  return (
+    <>
+      <PageHeader
+        title={`Show & Sell — ${campaignName}`}
+        subtitle={`${unitDisplayName(unit)} · times shown in ${unit.timezone}`}
+        backButton={{
+          onClick: () => void navigate(`${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}`),
+          label: 'Back to campaign',
+          'aria-label': 'Back to campaign',
+        }}
+        action={
+          <Button
+            variant="contained"
+            startIcon={<AddIcon />}
+            onClick={() => setPending({ kind: 'create' })}
+            data-testid="new-show-and-sell"
+          >
+            New Show & Sell
+          </Button>
+        }
+      />
+      <LandingCard unitCampaignId={unitCampaignId} />
+      <EventCancelledNotice summary={cancelled} onDismiss={() => setCancelled(null)} />
+      <EventFilterTabs status={status} onChange={setStatus} />
+      <QueryGate
+        query={eventsQuery}
+        loading={<LoadingState minHeight="200px" />}
+        failure={<ErrorAlert message="Could not load this campaign’s events." />}
+      >
+        <EventTable
+          events={events.items}
+          timezone={unit.timezone}
+          eventsPath={eventsPath}
+          onEdit={(event) => setPending({ kind: 'edit', event })}
+          onCancel={(event) => setPending({ kind: 'cancel', event })}
+          onRecreate={(event) => setPending({ kind: 'recreate', from: event })}
+        />
+        <ConnectionRestNotice loading={events.loadingRest} failed={events.failedRest} />
+      </QueryGate>
+      <EventActionDialogs
+        pending={pending}
+        context={context}
+        onClose={() => setPending(null)}
+        onRefresh={() => events.refresh(() => eventsQuery.refetch())}
+        onCancelled={setCancelled}
+        liveEvent={(target) => events.items.find((item) => item.showAndSellId === target) ?? null}
+      />
+    </>
+  );
+};
+
+const LandingCard: React.FC<{ unitCampaignId: string }> = ({ unitCampaignId }) => (
+  <Card variant="outlined" sx={{ mb: 3 }}>
+    <CardContent data-testid="show-sell-landing" component={Stack} spacing={1}>
+      <Typography variant="subtitle1" gutterBottom>
+        Managing this campaign’s events
+      </Typography>
+      <Typography color="text.secondary">
+        Each event has its own stock allocation, its own working slots, and its own Scout signups. Stock is assigned on
+        the event, not here, and a cancelled event keeps its reason, its allocations, and its signup history as audit
+        records.
+      </Typography>
+      <Link to={`${SHOW_SELL_BASE}/campaigns/${unitCampaignId}/opportunities`} data-testid="open-scout-view">
+        See what this campaign’s Scouts are offered
+      </Link>
+    </CardContent>
+  </Card>
+);
+
+const EventFilterTabs: React.FC<{
+  status: GqlShowAndSellStatus | '';
+  onChange: (value: GqlShowAndSellStatus | '') => void;
+}> = ({ status, onChange }) => (
+  <Box sx={{ mb: 2 }}>
+    <Tabs
+      value={status}
+      onChange={(_event, value: GqlShowAndSellStatus | '') => onChange(value)}
+      aria-label="Event state filter"
+      variant="scrollable"
+      scrollButtons="auto"
+    >
+      <Tab label="All" value="" data-testid="filter-all" />
+      <Tab label="Scheduled" value="SCHEDULED" data-testid="filter-scheduled" />
+      <Tab label="Running" value="ACTIVE" data-testid="filter-active" />
+      <Tab label="Ended" value="ENDED" data-testid="filter-ended" />
+      <Tab label="Finalized" value="FINALIZED" data-testid="filter-finalized" />
+      <Tab label="Reopened" value="REOPENED" data-testid="filter-reopened" />
+      <Tab label="Cancelled" value="CANCELLED" data-testid="filter-cancelled" />
+    </Tabs>
+  </Box>
+);
+
+const EventStanding: React.FC<{ event: Event }> = ({ event }) => {
+  const until = minutesUntil(event.startAt);
+  return (
+    <Stack spacing={0.5}>
+      <Chip
+        size="small"
+        color={statusChipColor(event.status)}
+        label={showAndSellStatusLabel(event.status)}
+        data-testid={`event-status-${event.showAndSellId}`}
+      />
+      {until !== null && isCancellable(event.status) ? (
+        <Typography variant="body2" color="text.secondary" data-testid={`event-countdown-${event.showAndSellId}`}>
+          Starts in {durationLabel(until)}
+        </Typography>
+      ) : null}
+    </Stack>
+  );
+};
+
+const EventTable: React.FC<{
+  events: Event[];
+  timezone: string;
+  eventsPath: string;
+  onEdit: (event: Event) => void;
+  onCancel: (event: Event) => void;
+  onRecreate: (event: Event) => void;
+}> = ({ events, timezone, eventsPath, onEdit, onCancel, onRecreate }) => {
+  if (events.length === 0) {
+    return (
+      <EmptyState
+        title="No Show & Sell events yet"
+        message="Create one to assign stock to a store or event, open working slots, and let this campaign’s Scouts take places."
+      />
+    );
+  }
+  return (
+    <Table size="small" aria-label="Show and Sell events">
+      <TableHead>
+        <TableRow>
+          <TableCell>Where and when</TableCell>
+          <TableCell>Standing</TableCell>
+          <TableCell>Slots</TableCell>
+          <TableCell>Stock</TableCell>
+          <TableCell aria-label="Actions" />
+        </TableRow>
+      </TableHead>
+      <TableBody>
+        {events.map((event) => (
+          <EventRow
+            key={event.showAndSellId}
+            event={event}
+            timezone={timezone}
+            eventsPath={eventsPath}
+            onEdit={onEdit}
+            onCancel={onCancel}
+            onRecreate={onRecreate}
+          />
+        ))}
+      </TableBody>
+    </Table>
+  );
+};
+
+const EventRow: React.FC<{
+  event: Event;
+  timezone: string;
+  eventsPath: string;
+  onEdit: (event: Event) => void;
+  onCancel: (event: Event) => void;
+  onRecreate: (event: Event) => void;
+}> = ({ event, timezone, eventsPath, onEdit, onCancel, onRecreate }) => (
+  <TableRow data-testid={`event-row-${event.showAndSellId}`}>
+    <EventWhere event={event} timezone={timezone} eventsPath={eventsPath} />
+    <TableCell>
+      <EventStanding event={event} />
+    </TableCell>
+    <TableCell data-testid={`event-slots-${event.showAndSellId}`}>{event.slotCount}</TableCell>
+    <TableCell data-testid={`event-stock-${event.showAndSellId}`}>{event.openAllocationCount} products</TableCell>
+    <TableCell>
+      <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+        <Button size="small" onClick={() => onEdit(event)} data-testid={`edit-event-${event.showAndSellId}`}>
+          Edit
+        </Button>
+        <EventCancelAction event={event} onCancel={onCancel} />
+        {event.status === 'CANCELLED' ? (
+          <Button size="small" onClick={() => onRecreate(event)} data-testid={`recreate-event-${event.showAndSellId}`}>
+            Create another
+          </Button>
+        ) : null}
+      </Stack>
+    </TableCell>
+  </TableRow>
+);
+
+const EventWhere: React.FC<{ event: Event; timezone: string; eventsPath: string }> = ({
+  event,
+  timezone,
+  eventsPath,
+}) => (
+  <TableCell>
+    <Stack spacing={0.5}>
+      <Link to={`${eventsPath}/${event.showAndSellId}`} data-testid={`open-event-${event.showAndSellId}`}>
+        <strong>{event.locationName}</strong>
+      </Link>
+      <Typography variant="body2" color="text.secondary" data-testid={`event-interval-${event.showAndSellId}`}>
+        {intervalLabel(event.startAt, event.endAt, timezone)}
+      </Typography>
+      <EventAddress event={event} />
+      <Typography variant="caption" color="text.secondary" data-testid={`event-split-${event.showAndSellId}`}>
+        {splitMethodLabel(event.splitMethod)} · We Owe {event.weOweEnabled ? 'on' : 'off'}
+      </Typography>
+    </Stack>
+  </TableCell>
+);
+
+const EventAddress: React.FC<{ event: Event }> = ({ event }) => {
+  if (!event.address) return null;
+  return (
+    <Typography variant="body2" color="text.secondary" data-testid={`event-address-${event.showAndSellId}`}>
+      {event.address}
+    </Typography>
+  );
+};
+
+const EventCancelAction: React.FC<{ event: Event; onCancel: (event: Event) => void }> = ({ event, onCancel }) => {
+  if (!isCancellable(event.status)) return <StartedEventNotice event={event} />;
+  return (
+    <Button
+      size="small"
+      color="error"
+      onClick={() => onCancel(event)}
+      data-testid={`cancel-event-${event.showAndSellId}`}
+    >
+      Cancel
+    </Button>
+  );
+};
+
+const StartedEventNotice: React.FC<{ event: Event }> = ({ event }) => (
+  <Typography
+    variant="caption"
+    color="text.secondary"
+    data-testid={`no-cancel-${event.showAndSellId}`}
+    title="Only a not-yet-started event can be cancelled"
+  >
+    {event.status === 'CANCELLED'
+      ? 'Already cancelled'
+      : 'Started — an event is finished by finalizing it, not by cancelling'}
+  </Typography>
+);
+
+const EventCancelledNotice: React.FC<{ summary: CancelSummary | null; onDismiss: () => void }> = ({
+  summary,
+  onDismiss,
+}) => {
+  if (summary === null) return null;
+  return (
+    <Box
+      sx={{ mb: 3 }}
+      role="status"
+      data-testid="cancelled-summary"
+      p={2}
+      border="1px solid"
+      borderColor="divider"
+      borderRadius={1}
+    >
+      <Stack direction="row" spacing={2} alignItems="center" justifyContent="space-between" flexWrap="wrap" useFlexGap>
+        <Typography data-testid="cancelled-summary-text">{cancelledSentence(summary)}</Typography>
+        <Button size="small" onClick={onDismiss} data-testid="dismiss-cancelled-summary">
+          Dismiss
+        </Button>
+      </Stack>
+    </Box>
+  );
+};
+
+function cancelledSentence(summary: CancelSummary): string {
+  const allocations = summary.released === 1 ? 'allocation' : 'allocations';
+  const signups = summary.signups === 1 ? 'signup' : 'signups';
+  return `“${summary.locationName}” is cancelled. ${summary.released} product ${allocations} went back to the campaign and ${summary.signups} Scout ${signups} were released.`;
+}

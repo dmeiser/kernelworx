@@ -175,7 +175,6 @@ describe('update_campaign_fn request', () => {
       try {
         request(ctx);
       } catch (_err) {
-        // expected
       } finally {
         util.error = originalError;
       }
@@ -212,10 +211,7 @@ describe('update_campaign_fn request', () => {
     assert.strictEqual(result.update.expressionNames['#state'], 'state');
   });
 
-  // The APPSYNC_JS runtime can surface an omitted nullable input field with a
-  // null value, so omission (key absent) must not be treated as an explicit
-  // null — this is the partial-update shape the ephemeral integration suite
-  // exercises (issue #505).
+  // APPSYNC_JS may deliver omitted nullable input fields as null.
   for (const field of ['campaignName', 'campaignYear', 'isActive', 'catalogId', 'city', 'state']) {
     it(`leaves ${field} untouched when it is omitted from the input`, () => {
       const ctx = {
@@ -312,7 +308,6 @@ describe('update_campaign_fn request', () => {
     try {
       request(ctx);
     } catch (_err) {
-      // expected
     } finally {
       util.error = originalError;
     }
@@ -351,7 +346,6 @@ describe('update_campaign_fn request', () => {
     try {
       request(ctx);
     } catch (_err) {
-      // expected
     } finally {
       util.error = originalError;
     }
@@ -593,7 +587,6 @@ describe('update_campaign_fn request', () => {
     try {
       request(ctx);
     } catch (_err) {
-      // expected
     } finally {
       util.error = originalError;
     }
@@ -628,7 +621,6 @@ describe('update_campaign_fn request', () => {
     try {
       request(ctx);
     } catch (_err) {
-      // expected
     } finally {
       util.error = originalError;
     }
@@ -666,7 +658,6 @@ describe('update_campaign_fn request', () => {
     try {
       request(ctx);
     } catch (_err) {
-      // expected
     } finally {
       util.error = originalError;
     }
@@ -704,13 +695,250 @@ describe('update_campaign_fn request', () => {
     try {
       request(ctx);
     } catch (_err) {
-      // expected
     } finally {
       util.error = originalError;
     }
 
     assert.ok(capturedError);
     assert.match(capturedError.message, /unitNumber must be a positive integer/i);
+  });
+
+  it('rejects invalid unitType outside VALID_UNIT_TYPES', () => {
+    for (const unitType of ['Den', 'troop', ' Troop ', '']) {
+      const ctx = {
+        stash: {
+          campaign: {
+            profileId: 'PROFILE#scout',
+            campaignId: 'CAMPAIGN#c1',
+            campaignName: 'Fall',
+            campaignYear: 2024,
+          },
+        },
+        args: {
+          input: {
+            unitType,
+            unitNumber: 158,
+            city: 'Springfield',
+            state: 'IL',
+          },
+        },
+      };
+
+      assert.throws(
+        () => request(ctx),
+        /INVALID_INPUT: unitType must be one of: Club, Crew, Pack, Post, Ship, Troop/
+      );
+    }
+  });
+
+  it('accepts Club unitType when updating unit fields on a Club campaign', () => {
+    const ctx = {
+      stash: {
+        campaign: {
+          profileId: 'PROFILE#scout',
+          campaignId: 'CAMPAIGN#c1',
+          campaignName: 'Fall',
+          campaignYear: 2024,
+          unitType: 'Club',
+          unitNumber: 3,
+          city: 'Springfield',
+          state: 'IL',
+        },
+      },
+      args: {
+        input: {
+          unitType: 'Club',
+          city: 'Shelbyville',
+        },
+      },
+    };
+
+    const result = request(ctx);
+    const updates = Array.isArray(result) ? result : [result];
+    const serialized = JSON.stringify(updates);
+    assert.ok(serialized.includes('Club#3#Shelbyville#IL#Fall#2024'));
+  });
+
+  it('rejects whitespace-only unit fields when campaign has no unitType', () => {
+    for (const extra of [{ city: '   ' }, { state: '   ' }]) {
+      const ctx = {
+        stash: {
+          campaign: {
+            profileId: 'PROFILE#scout',
+            campaignId: 'CAMPAIGN#c1',
+            campaignName: 'Fall',
+            campaignYear: 2024,
+          },
+        },
+        args: {
+          input: {
+            ...extra,
+          },
+        },
+      };
+
+      assert.throws(
+        () => request(ctx),
+        /INVALID_INPUT: unitType is required when unit fields are present/
+      );
+    }
+  });
+
+  it('rejects non-number and non-finite unitNumber values', () => {
+    for (const unitNumber of ['42', NaN, Infinity]) {
+      const ctx = {
+        stash: {
+          campaign: {
+            profileId: 'PROFILE#scout',
+            campaignId: 'CAMPAIGN#c1',
+            campaignName: 'Fall',
+            campaignYear: 2024,
+          },
+        },
+        args: {
+          input: {
+            unitType: 'Pack',
+            unitNumber,
+            city: 'Springfield',
+            state: 'IL',
+          },
+        },
+      };
+
+      assert.throws(
+        () => request(ctx),
+        /INVALID_INPUT: unitNumber must be a positive integer/
+      );
+    }
+  });
+});
+
+describe('update_campaign_fn catalog write atomicity (ARCH-3)', () => {
+  const joinedSnapshot = {
+    profileId: 'PROFILE#scout',
+    campaignId: 'CAMPAIGN#c1',
+    campaignName: 'Fall',
+    campaignYear: 2024,
+    catalogId: 'CATALOG#cat-1'
+  };
+
+  it('writes a catalog change in a transaction pinning the snapshot catalog and no active join', () => {
+    const ctx = {
+      stash: { campaign: joinedSnapshot },
+      args: { input: { catalogId: 'cat-2' } }
+    };
+
+    const result = request(ctx);
+
+    assert.strictEqual(result.operation, 'TransactWriteItems');
+    assert.strictEqual(result.transactItems.length, 2);
+
+    const write = result.transactItems[0];
+    assert.strictEqual(write.operation, 'UpdateItem');
+    assert.strictEqual(write.table, '${campaigns_table_name}');
+    assert.deepStrictEqual(write.key, { profileId: 'PROFILE#scout', campaignId: 'CAMPAIGN#c1' });
+    assert.strictEqual(write.update.expressionValues[':catalogId'], 'CATALOG#cat-2');
+    assert.strictEqual(write.condition.expression, 'attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId');
+    assert.deepStrictEqual(write.condition.expressionValues, { ':expectedCatalogId': 'CATALOG#cat-1' });
+
+    const guardPin = result.transactItems[1];
+    assert.strictEqual(guardPin.operation, 'ConditionCheck');
+    assert.strictEqual(guardPin.table, '${unit_campaigns_table_name}');
+    assert.deepStrictEqual(guardPin.key, { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' });
+    assert.deepStrictEqual(guardPin.condition, { expression: 'attribute_not_exists(activeUnitCampaignId)' });
+  });
+
+  it('keeps a non-catalog edit on a single-table UpdateItem that never touches catalogId', () => {
+    const ctx = {
+      stash: { campaign: joinedSnapshot },
+      args: { input: { campaignName: 'Spring' } }
+    };
+
+    const result = request(ctx);
+
+    assert.strictEqual(result.operation, 'UpdateItem');
+    assert.doesNotMatch(result.update.expression, /catalogId/);
+  });
+
+  it('allows a joined campaign settings save that resends the current catalogId', () => {
+    const ctx = {
+      stash: { campaign: { ...joinedSnapshot, isActive: true } },
+      args: {
+        input: {
+          campaignId: 'CAMPAIGN#c1',
+          campaignName: 'Spring',
+          catalogId: 'CATALOG#cat-1',
+          isActive: true,
+          startDate: '2026-09-01T00:00:00Z',
+          endDate: '2026-11-01T00:00:00Z'
+        }
+      },
+      error: null
+    };
+
+    const result = request(ctx);
+
+    assert.strictEqual(result.operation, 'UpdateItem');
+    assert.doesNotMatch(result.update.expression, /catalogId/);
+    assert.strictEqual(result.condition.expression, 'attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId');
+    assert.deepStrictEqual(result.condition.expressionValues, { ':expectedCatalogId': 'CATALOG#cat-1' });
+
+    const saved = response(ctx);
+    assert.strictEqual(saved.catalogId, 'CATALOG#cat-1');
+    assert.strictEqual(saved.campaignName, 'Spring');
+    assert.strictEqual(saved.startDate, '2026-09-01T00:00:00Z');
+    assert.strictEqual(saved.endDate, '2026-11-01T00:00:00Z');
+    assert.strictEqual(saved.isActive, true);
+  });
+
+  it('treats an unprefixed resend of the current catalogId as a same-catalog settings save', () => {
+    const ctx = {
+      stash: { campaign: joinedSnapshot },
+      args: { input: { campaignName: 'Spring', catalogId: 'cat-1' } }
+    };
+
+    const result = request(ctx);
+    assert.strictEqual(result.operation, 'UpdateItem');
+    assert.doesNotMatch(result.update.expression, /catalogId/);
+  });
+
+  it('refuses a same-catalog settings save whose snapshot is stale with CONFLICT', () => {
+    const ctx = {
+      stash: { campaign: joinedSnapshot },
+      args: { input: { campaignName: 'Spring', catalogId: 'CATALOG#cat-1' } },
+      error: { type: 'DynamoDB:ConditionalCheckFailedException', message: 'The conditional request failed' }
+    };
+
+    assert.throws(() => response(ctx), (err) => {
+      assert.strictEqual(err.message, 'CONFLICT: The campaign changed while this update was in flight; re-read and try again');
+      return true;
+    });
+  });
+
+  it('pins attribute_not_exists when the stored campaign has no catalogId yet', () => {
+    const ctx = {
+      stash: { campaign: { profileId: 'PROFILE#scout', campaignId: 'c1' } },
+      args: { input: { catalogId: 'cat-2' } }
+    };
+
+    const result = request(ctx);
+    assert.strictEqual(
+      result.transactItems[0].condition.expression,
+      'attribute_exists(#campaignId) AND attribute_not_exists(#catalogId)'
+    );
+  });
+
+  it('maps a cancelled catalog transaction to CONFLICT without applying partial updates', () => {
+    const ctx = {
+      stash: { campaign: joinedSnapshot },
+      args: { input: { catalogId: 'cat-2' } },
+      error: { type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled' }
+    };
+
+    assert.throws(() => response(ctx), (err) => {
+      assert.strictEqual(err.message, 'CONFLICT: The campaign changed while this update was in flight; re-read and try again');
+      return true;
+    });
   });
 });
 

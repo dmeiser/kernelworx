@@ -1,19 +1,3 @@
-"""Regression tests for #710: the test-user provisioning scripts must not put a
-password on a command line or print one to stdout.
-
-`scripts/create-test-users.sh`, `scripts/create-screenshot-user.sh`, and
-`scripts/create-ephemeral-test-users.sh` passed `--temporary-password` /
-`--password` inline on the `aws cognito-idp` command line, and the first two also
-echoed the plaintext passwords at the end of the run. A running process's argv is
-world-readable on Linux (`/proc/<pid>/cmdline`) and visible in `ps` for the
-duration of the call, so any co-tenant on the runner could read the credential,
-and the echoed passwords landed in terminal scrollback and CI logs.
-
-The scripts now follow the shape `scripts/provision-user-totp.sh` already used
-(#569/#597): the credential rides in a `chmod 600` `mktemp` file passed with
-`--cli-input-json file://...` and removed by an `EXIT` trap on every exit path.
-"""
-
 from __future__ import annotations
 
 import json
@@ -26,8 +10,6 @@ from pathlib import Path
 
 import pytest
 
-# Deliberately carries a comma and a double quote: the comma is what broke the
-# old flat inline parameter lists, and the quote has to survive JSON encoding.
 PASSWORD = 'Sup3r,Secret"Pa55'
 EMAILS = {
     "TEST_OWNER_EMAIL": "owner@kernelworx.test",
@@ -73,8 +55,6 @@ esac
 exit 0
 """
 
-# The dev script provisions the owner's TOTP device through the real helper;
-# these tests are about the create/password calls, so the helper is stubbed.
 TOTP_STUB = """\
 #!/bin/bash
 echo "provisioning TOTP for $3" >&2
@@ -89,7 +69,6 @@ def repo_root() -> Path:
 
 @pytest.fixture
 def harness(tmp_path: Path, repo_root: Path) -> dict[str, object]:
-    """A copy of scripts/ with a mocked aws CLI, a stubbed TOTP helper, and a .env."""
     scripts_dir = tmp_path / "scripts"
     shutil.copytree(repo_root / "scripts", scripts_dir, ignore=shutil.ignore_patterns("__pycache__"))
     totp_stub = scripts_dir / "provision-user-totp.sh"
@@ -109,7 +88,6 @@ def harness(tmp_path: Path, repo_root: Path) -> dict[str, object]:
     for path in logs.values():
         path.touch()
 
-    # Single-quoted so the comma and double quote survive sourcing.
     (tmp_path / ".env").write_text(
         "\n".join(
             [
@@ -137,7 +115,6 @@ def harness(tmp_path: Path, repo_root: Path) -> dict[str, object]:
 def run_script(
     harness: dict[str, object], script: str, args: list[str] | None = None, **env: str
 ) -> subprocess.CompletedProcess[str]:
-    """Run one of the provisioning scripts the way its real caller does."""
     return subprocess.run(
         ["bash", str(Path(harness["scripts_dir"]) / script), *(args or [])],  # type: ignore[arg-type]
         capture_output=True,
@@ -203,8 +180,6 @@ class TestPasswordNeverOnArgv:
             assert PASSWORD not in arg, f"credential leaked on argv: {arg!r}"
 
     def test_generated_ephemeral_passwords_absent_from_every_aws_argv(self, harness: dict[str, object]) -> None:
-        """The ephemeral passwords are generated, so read them back from the
-        export block and confirm none of them reached a command line."""
         result = run_ephemeral(harness)
 
         assert result.returncode == 0, result.stderr
@@ -249,14 +224,11 @@ class TestCredentialRidesInAPrivateFile:
             )
         }
         chunks = credential_chunks(harness)
-        # One TemporaryPassword plus one Password per user, each carrying the
-        # password generated for that user.
         assert len(chunks) == 8, chunks
         for chunk in chunks:
             assert chunk.get("Password", chunk.get("TemporaryPassword")) in generated, chunk
 
     def test_parameter_file_is_owner_only_readable(self, harness: dict[str, object]) -> None:
-        """mktemp already creates 0600; the scripts must not widen it."""
         result = run_ephemeral(harness)
         assert result.returncode == 0, result.stderr
 
@@ -274,7 +246,6 @@ class TestCredentialRidesInAPrivateFile:
             assert not path.exists(), f"parameter file outlived the script: {path}"
 
     def test_parameter_file_removed_after_failure(self, harness: dict[str, object]) -> None:
-        """The EXIT trap must fire on the abort paths, not only on success."""
         result = run_ephemeral(harness, MOCK_AWS_CREATE_ERROR_CODE="LimitExceededException")
 
         assert result.returncode != 0
@@ -307,8 +278,6 @@ class TestPlaintextNoLongerPrinted:
             assert EMAILS[key] in result.stdout, f"{script} stopped identifying the {key} user"
 
     def test_ephemeral_still_exports_credentials_to_its_caller(self, harness: dict[str, object]) -> None:
-        """scripts/ephemeral-env.sh pipes this stdout into the CI environment;
-        removing it would break every ephemeral test run."""
         result = run_ephemeral(harness)
 
         assert result.returncode == 0, result.stderr
@@ -329,8 +298,6 @@ class TestPlaintextNoLongerPrinted:
 
 
 class TestScriptsCarryNoInlineCredentialFlags:
-    """Static backstop: an unexercised branch must not reintroduce the flag."""
-
     @pytest.mark.parametrize(
         "script",
         ["create-test-users.sh", "create-screenshot-user.sh", "create-ephemeral-test-users.sh"],

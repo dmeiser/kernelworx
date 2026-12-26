@@ -1,7 +1,3 @@
-// Contract for the shared owner-verification key construction (#534).
-// The three verify_profile_owner_for_* resolvers all route through
-// ownerGetItemRequest; this pins the behavior the family spec asserts per
-// family, directly against the helper.
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 

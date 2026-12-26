@@ -1,56 +1,89 @@
-/**
- * PageHeader - Consistent page header for authenticated app pages
- *
- * Provides a branded header card with a primary left accent,
- * page title, optional subtitle, optional back button, optional icon,
- * and optional action slot.
- */
-
 import React from 'react';
+import { Link } from 'react-router-dom';
 import { Box, Card, CardContent, Typography, Stack, IconButton, Button } from '@mui/material';
 import { ArrowBack as BackIcon, type SvgIconComponent } from '@mui/icons-material';
 import { brand } from '../lib/theme';
 
-interface BackButtonProps {
-  onClick: () => void;
+type BackButtonProps = {
   label?: string;
   'aria-label'?: string;
   disabled?: boolean;
-}
+} & (
+  | {
+      to: string;
+      onClick?: never;
+    }
+  | {
+      to?: never;
+      onClick: () => void;
+    }
+);
 
 interface HeaderBackButtonProps {
   backButton: BackButtonProps;
 }
 
 const HeaderBackButton: React.FC<HeaderBackButtonProps> = ({ backButton }) => {
-  if (backButton.label) {
+  const { label, 'aria-label': ariaLabel, disabled } = backButton;
+  if (backButton.to !== undefined)
+    return <BackLinkButton to={backButton.to} label={label} ariaLabel={ariaLabel} disabled={disabled} />;
+  if (label)
+    return <BackLabelButton label={label} onClick={backButton.onClick} ariaLabel={ariaLabel} disabled={disabled} />;
+  return <BackIconButton onClick={backButton.onClick} ariaLabel={ariaLabel} disabled={disabled} />;
+};
+
+interface BackVariantProps {
+  label?: string;
+  ariaLabel?: string;
+  disabled?: boolean;
+}
+
+const BackLinkButton: React.FC<{ to: string } & BackVariantProps> = ({ to, label, ariaLabel, disabled }) => {
+  const text = label ?? 'Back';
+  if (disabled === true) {
     return (
-      <Button
-        startIcon={<BackIcon />}
-        onClick={backButton.onClick}
-        {...(backButton['aria-label'] ? { 'aria-label': backButton['aria-label'] } : {})}
-        disabled={backButton.disabled}
-        size="small"
-        sx={{ mr: 1 }}
-      >
-        {backButton.label}
+      <Button startIcon={<BackIcon />} disabled size="small" sx={{ mr: 1 }} aria-label={ariaLabel}>
+        {text}
       </Button>
     );
   }
-
   return (
-    <IconButton
-      onClick={backButton.onClick}
-      edge="start"
-      aria-label={backButton['aria-label'] ?? 'Back'}
-      disabled={backButton.disabled}
-      size="small"
-      sx={{ mr: 1 }}
-    >
-      <BackIcon />
-    </IconButton>
+    <Button component={Link} to={to} startIcon={<BackIcon />} aria-label={ariaLabel} size="small" sx={{ mr: 1 }}>
+      {text}
+    </Button>
   );
 };
+
+const BackLabelButton: React.FC<{ label: string; onClick: () => void } & BackVariantProps> = ({
+  label,
+  onClick,
+  ariaLabel,
+  disabled,
+}) => (
+  <Button
+    startIcon={<BackIcon />}
+    onClick={onClick}
+    aria-label={ariaLabel}
+    disabled={disabled}
+    size="small"
+    sx={{ mr: 1 }}
+  >
+    {label}
+  </Button>
+);
+
+const BackIconButton: React.FC<{ onClick: () => void } & BackVariantProps> = ({ onClick, ariaLabel, disabled }) => (
+  <IconButton
+    onClick={onClick}
+    edge="start"
+    aria-label={ariaLabel ?? 'Back'}
+    disabled={disabled}
+    size="small"
+    sx={{ mr: 1 }}
+  >
+    <BackIcon />
+  </IconButton>
+);
 
 interface HeaderTitleProps {
   title: string;

@@ -1,7 +1,3 @@
-/**
- * Custom hook for managing form state in CreateCampaignPage
- * Uses the same pattern as CreateSharedCampaignDialog with useFormState + memoized setters
- */
 import { useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useFormState } from './useFormState';

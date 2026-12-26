@@ -1,0 +1,524 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useMutation, useQuery } from '@apollo/client/react';
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
+import { useNavigate } from 'react-router-dom';
+import { GraphQLError } from 'graphql';
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  Chip,
+  IconButton,
+  MenuItem,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableRow,
+  TextField,
+  Typography,
+} from '@mui/material';
+import AddIcon from '@mui/icons-material/Add';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import VisibilityIcon from '@mui/icons-material/Visibility';
+import { CampaignYearField } from './CampaignYearField';
+import { CatalogSelect } from './CatalogSelect';
+import { UnitCampaignToggleDialog } from './UnitCampaignToggleDialog';
+import { FormDialog } from './FormDialog';
+import { ErrorNote } from './ErrorAlert';
+import { LoadingState } from './LoadingState';
+import { QueryGate } from './QueryGate';
+import { ConnectionRestNotice } from './ConnectionRestNotice';
+import { useCompleteConnection } from '../hooks/useCompleteConnection';
+import { useCatalogsData } from '../hooks/useCatalogsData';
+import { CREATE_UNIT_CAMPAIGN, LIST_UNIT_CAMPAIGNS, UPDATE_UNIT_CAMPAIGN } from '../lib/graphql';
+import {
+  SHOW_SELL_BASE,
+  UNIT_PAGE_SIZE,
+  createWriteIntent,
+  newIdempotencyKey,
+  refreshQuery,
+  unitCampaignStatusLabel,
+} from '../lib/units';
+import type { GqlListUnitCampaignsQuery, GqlUnit, GqlUnitCampaignAdmin } from '../types/graphql-generated';
+
+type ActiveFilter = 'all' | 'active' | 'closed';
+
+interface PendingToggle {
+  campaign: GqlUnitCampaignAdmin;
+  idempotencyKey: string;
+}
+
+function toIsActiveFilter(filter: ActiveFilter): boolean | undefined {
+  if (filter === 'all') return undefined;
+  return filter === 'active';
+}
+
+function readCreatedCampaign(result: unknown): GqlUnitCampaignAdmin | null {
+  const created = (result as { data?: { createUnitCampaign?: GqlUnitCampaignAdmin } } | undefined)?.data
+    ?.createUnitCampaign;
+  return created ?? null;
+}
+
+interface UnitCampaignsPanelProps {
+  unit: GqlUnit;
+}
+
+export const UnitCampaignsPanel: React.FC<UnitCampaignsPanelProps> = ({ unit }) => {
+  const [filter, setFilter] = useState<ActiveFilter>('all');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [createdCampaign, setCreatedCampaign] = useState<GqlUnitCampaignAdmin | null>(null);
+  const [pendingToggle, setPendingToggle] = useState<PendingToggle | null>(null);
+
+  const campaignFilter = { unitId: unit.unitId, isActive: toIsActiveFilter(filter) };
+  const campaigns = useQuery<GqlListUnitCampaignsQuery>(LIST_UNIT_CAMPAIGNS, {
+    variables: { ...campaignFilter, page: { limit: UNIT_PAGE_SIZE } },
+  });
+  const completeCampaigns = useCompleteConnection<GqlUnitCampaignAdmin>(campaigns.data?.unitCampaigns, {
+    query: LIST_UNIT_CAMPAIGNS,
+    field: 'unitCampaigns',
+    limit: UNIT_PAGE_SIZE,
+    variables: campaignFilter,
+  });
+  const applyToggle = useCampaignToggle();
+  const rows = completeCampaigns.items;
+  const refreshCampaignsConn = completeCampaigns.refresh;
+  const refetchCampaignsQuery = campaigns.refetch;
+  const refreshCampaigns = useCallback(
+    () => refreshCampaignsConn(() => refetchCampaignsQuery()),
+    [refreshCampaignsConn, refetchCampaignsQuery],
+  );
+
+  const handleCreated = useCallback(
+    (campaign: GqlUnitCampaignAdmin) => {
+      setCreatedCampaign(campaign);
+      void refreshQuery(refreshCampaigns);
+    },
+    [refreshCampaigns],
+  );
+
+  return (
+    <QueryGate
+      query={campaigns}
+      loading={<LoadingState minHeight="200px" />}
+      failure={<ErrorNote message="Could not load this Unit's campaigns." sx={{ mt: 2 }} />}
+    >
+      <Box sx={{ pt: 2 }}>
+        <ErrorNote message={actionError} />
+        <CreatedCampaignNote campaign={createdCampaign} onDismiss={() => setCreatedCampaign(null)} />
+
+        <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 2 }}>
+          <Button
+            variant="contained"
+            startIcon={<AddIcon />}
+            onClick={() => setCreateOpen(true)}
+            data-testid="create-campaign"
+          >
+            Create campaign
+          </Button>
+          <TextField
+            select
+            label="Show"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value as ActiveFilter)}
+            size="small"
+            data-testid="campaign-filter"
+          >
+            <MenuItem value="all">All</MenuItem>
+            <MenuItem value="active">Active only</MenuItem>
+            <MenuItem value="closed">Closed only</MenuItem>
+          </TextField>
+        </Stack>
+
+        <CampaignTable rows={rows} onAskToggle={setPendingToggle} />
+        <ConnectionRestNotice loading={completeCampaigns.loadingRest} failed={completeCampaigns.failedRest} />
+        <CreateCampaignDialog
+          unit={unit}
+          open={createOpen}
+          onClose={() => setCreateOpen(false)}
+          onCreated={handleCreated}
+        />
+        <UnitCampaignToggleDialog
+          nextIsActive={pendingToggle ? !pendingToggle.campaign.isActive : null}
+          onCancel={() => setPendingToggle(null)}
+          onConfirm={async () => {
+            if (!pendingToggle) return;
+            const current = pendingToggle;
+            setPendingToggle(null);
+            setActionError(await applyToggle(current));
+            await refreshQuery(refreshCampaigns);
+          }}
+        />
+      </Box>
+    </QueryGate>
+  );
+};
+
+function useCampaignToggle() {
+  const [updateCampaign] = useMutation(UPDATE_UNIT_CAMPAIGN);
+  return useCallback(
+    async (pending: PendingToggle): Promise<string | null> => {
+      const { campaign, idempotencyKey } = pending;
+      try {
+        await updateCampaign({
+          variables: {
+            input: {
+              unitCampaignId: campaign.unitCampaignId,
+              isActive: !campaign.isActive,
+              version: { expectedVersion: campaign.version },
+              idempotency: { idempotencyKey },
+            },
+          },
+        });
+        return null;
+      } catch (mutationError) {
+        return (mutationError as Error).message || 'Could not change this campaign.';
+      }
+    },
+    [updateCampaign],
+  );
+}
+
+const CampaignTable: React.FC<{
+  rows: GqlUnitCampaignAdmin[];
+  onAskToggle: (pending: PendingToggle) => void;
+}> = ({ rows, onAskToggle }) => (
+  <Card variant="outlined">
+    <Table size="small">
+      <TableHead>
+        <TableRow>
+          <TableCell>Campaign</TableCell>
+          <TableCell>Status</TableCell>
+          <TableCell>Join code</TableCell>
+          <TableCell>Catalog</TableCell>
+          <TableCell align="right">Actions</TableCell>
+        </TableRow>
+      </TableHead>
+      <TableBody>
+        {rows.map((campaign) => (
+          <CampaignRow key={campaign.unitCampaignId} campaign={campaign} onAskToggle={onAskToggle} />
+        ))}
+        {rows.length === 0 && (
+          <TableRow>
+            <TableCell colSpan={5}>
+              <Box sx={{ p: 2 }}>
+                <Typography color="text.secondary">
+                  No campaigns here yet. A campaign is a season: it owns a catalog, a join code, and a roster.
+                </Typography>
+              </Box>
+            </TableCell>
+          </TableRow>
+        )}
+      </TableBody>
+    </Table>
+  </Card>
+);
+
+const CampaignRow: React.FC<{ campaign: GqlUnitCampaignAdmin; onAskToggle: (pending: PendingToggle) => void }> = ({
+  campaign,
+  onAskToggle,
+}) => {
+  const navigate = useNavigate();
+  const [revealed, setRevealed] = useState(false);
+
+  return (
+    <TableRow data-testid={`campaign-row-${campaign.unitCampaignId}`}>
+      <TableCell>
+        {campaign.campaignName} · {campaign.campaignYear}
+      </TableCell>
+      <TableCell data-testid={`campaign-status-${campaign.unitCampaignId}`}>
+        <Chip
+          size="small"
+          label={unitCampaignStatusLabel(campaign.isActive)}
+          color={campaign.isActive ? 'success' : 'default'}
+        />
+      </TableCell>
+      <TableCell>
+        <JoinCodeCell campaign={campaign} revealed={revealed} onToggle={() => setRevealed((value) => !value)} />
+      </TableCell>
+      <TableCell data-testid={`catalog-${campaign.unitCampaignId}`}>
+        {campaign.catalogName || 'Catalog unavailable'}
+      </TableCell>
+      <TableCell align="right">
+        <Stack direction="row" spacing={1} justifyContent="flex-end">
+          <Button
+            size="small"
+            onClick={() =>
+              void navigate(`${SHOW_SELL_BASE}/units/${campaign.unitId}/campaigns/${campaign.unitCampaignId}`)
+            }
+            data-testid={`roster-${campaign.unitCampaignId}`}
+          >
+            Roster
+          </Button>
+          <Button
+            size="small"
+            onClick={() =>
+              void navigate(`${SHOW_SELL_BASE}/units/${campaign.unitId}/campaigns/${campaign.unitCampaignId}/show-sell`)
+            }
+            data-testid={`show-sell-${campaign.unitCampaignId}`}
+          >
+            Show &amp; Sells
+          </Button>
+          <Button
+            size="small"
+            color={campaign.isActive ? 'error' : 'primary'}
+            onClick={() => onAskToggle({ campaign, idempotencyKey: newIdempotencyKey() })}
+            data-testid={`toggle-${campaign.unitCampaignId}`}
+          >
+            {campaign.isActive ? 'Close' : 'Open'}
+          </Button>
+        </Stack>
+      </TableCell>
+    </TableRow>
+  );
+};
+
+const JoinCodeCell: React.FC<{ campaign: GqlUnitCampaignAdmin; revealed: boolean; onToggle: () => void }> = ({
+  campaign,
+  revealed,
+  onToggle,
+}) => (
+  <Stack direction="row" spacing={1} alignItems="center">
+    <span data-testid={`join-code-${campaign.unitCampaignId}`}>
+      {revealed ? campaign.joinCode : '••••••••••••••••'}
+    </span>
+    <IconButton
+      size="small"
+      aria-label={revealed ? 'Hide join code' : 'Show join code'}
+      data-testid={`reveal-${campaign.unitCampaignId}`}
+      onClick={onToggle}
+    >
+      <VisibilityIcon fontSize="small" />
+    </IconButton>
+  </Stack>
+);
+
+const CreatedCampaignNote: React.FC<{ campaign: GqlUnitCampaignAdmin | null; onDismiss: () => void }> = ({
+  campaign,
+  onDismiss,
+}) => {
+  if (!campaign) return null;
+  return (
+    <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 2 }} data-testid="created-campaign-note">
+      <Typography>
+        {campaign.campaignName} is open. Join code: <strong data-testid="created-join-code">{campaign.joinCode}</strong>
+      </Typography>
+      <IconButton
+        size="small"
+        aria-label="Copy join code"
+        data-testid="copy-join-code"
+        onClick={() => void navigator.clipboard?.writeText(campaign.joinCode)}
+      >
+        <ContentCopyIcon fontSize="small" />
+      </IconButton>
+      <Button size="small" onClick={onDismiss}>
+        Dismiss
+      </Button>
+    </Stack>
+  );
+};
+
+interface CreateCampaignInput {
+  unitId: string;
+  campaignName: string;
+  campaignYear: number;
+  catalogId: string;
+}
+
+interface CreateCampaignAttempt {
+  input: CreateCampaignInput;
+  idempotencyKey: string;
+}
+
+function sameCreateInput(a: CreateCampaignInput, b: CreateCampaignInput): boolean {
+  return (
+    a.unitId === b.unitId &&
+    a.campaignName === b.campaignName &&
+    a.campaignYear === b.campaignYear &&
+    a.catalogId === b.catalogId
+  );
+}
+
+function firstUnresolvedAttempt(
+  previous: CreateCampaignAttempt | null,
+  current: CreateCampaignAttempt,
+): CreateCampaignAttempt {
+  return previous ?? current;
+}
+
+function isDefiniteRefusal(error: unknown): boolean {
+  return CombinedGraphQLErrors.is(error) || error instanceof GraphQLError;
+}
+
+function failureMessage(error: unknown): string {
+  return (error as Error).message || 'Could not create the campaign.';
+}
+
+const EditedAttemptAlert: React.FC<{
+  attempt: CreateCampaignAttempt | null;
+  submitting: boolean;
+  newAttemptDisabled: boolean;
+  onRestore: () => void;
+  onNewAttempt: () => void;
+}> = ({ attempt, submitting, newAttemptDisabled, onRestore, onNewAttempt }) => {
+  if (!attempt) return null;
+  return (
+    <Alert
+      severity="warning"
+      data-testid="campaign-attempt-edited"
+      action={
+        <Stack direction="row" spacing={1}>
+          <Button size="small" disabled={submitting} onClick={onRestore} type="button" data-testid="campaign-restore-attempt">
+            Restore
+          </Button>
+          <Button size="small" disabled={newAttemptDisabled} onClick={onNewAttempt} type="button" data-testid="campaign-new-attempt">
+            Create as new
+          </Button>
+        </Stack>
+      }
+    >
+      The earlier attempt may have already created “{attempt.input.campaignName}”. Revert your edits and retry to
+      recover that campaign, or choose “Create as new” to save the edited details as a separate campaign.
+    </Alert>
+  );
+};
+
+const CreateCampaignDialog: React.FC<{
+  unit: GqlUnit;
+  open: boolean;
+  onClose: () => void;
+  onCreated: (campaign: GqlUnitCampaignAdmin) => void;
+}> = ({ unit, open, onClose, onCreated }) => {
+  const [name, setName] = useState('');
+  const [year, setYear] = useState(new Date().getFullYear());
+  const [catalogId, setCatalogId] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState<CreateCampaignAttempt | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const busy = useRef(false);
+  const intent = useRef(createWriteIntent());
+  useEffect(() => {
+    setAttempt(null);
+    intent.current = createWriteIntent();
+  }, [open]);
+  const { filteredMyCatalogs, filteredPublicCatalogs, catalogsLoading } = useCatalogsData(false);
+  const [createCampaign] = useMutation(CREATE_UNIT_CAMPAIGN);
+
+  const currentInput: CreateCampaignInput = {
+    unitId: unit.unitId,
+    campaignName: name.trim(),
+    campaignYear: year,
+    catalogId,
+  };
+  const editedAfterAttempt = attempt !== null && !sameCreateInput(attempt.input, currentInput);
+  const currentInvalid = missingCreateField(name, catalogId);
+  const newAttemptDisabled = submitting || currentInvalid !== null;
+
+  const runCreate = async (current: CreateCampaignAttempt) => {
+    if (busy.current) return;
+    busy.current = true;
+    setSubmitting(true);
+    try {
+      const result = await createCampaign({
+        variables: {
+          input: {
+            ...current.input,
+            idempotency: { idempotencyKey: current.idempotencyKey },
+          },
+        },
+      });
+      const created = readCreatedCampaign(result);
+      if (created) onCreated(created);
+      onClose();
+    } catch (mutationError) {
+      if (!isDefiniteRefusal(mutationError)) {
+        setAttempt((previous) => firstUnresolvedAttempt(previous, current));
+      }
+      setFormError(failureMessage(mutationError));
+    } finally {
+      busy.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const submit = async () => {
+    const invalid = missingCreateField(name, catalogId);
+    if (invalid) {
+      setFormError(invalid);
+      return;
+    }
+    if (editedAfterAttempt) return;
+    await runCreate({
+      input: currentInput,
+      idempotencyKey: attempt?.idempotencyKey ?? intent.current.keyFor(currentInput),
+    });
+  };
+
+  const restoreAttempt = () => {
+    if (!attempt) return;
+    setName(attempt.input.campaignName);
+    setYear(attempt.input.campaignYear);
+    setCatalogId(attempt.input.catalogId);
+  };
+
+  const startEditedAttempt = () => {
+    const invalid = missingCreateField(name, catalogId);
+    if (invalid) {
+      setFormError(invalid);
+      return;
+    }
+    void runCreate({ input: currentInput, idempotencyKey: intent.current.keyFor(currentInput) });
+  };
+
+  if (!open) return null;
+  return (
+    <FormDialog
+      title="Create a campaign"
+      confirmLabel="Create campaign"
+      onCancel={onClose}
+      onConfirm={submit}
+      error={formError}
+      onDismissError={() => setFormError(null)}
+    >
+      <Stack spacing={2}>
+        <EditedAttemptAlert
+          attempt={editedAfterAttempt ? attempt : null}
+          submitting={submitting}
+          newAttemptDisabled={newAttemptDisabled}
+          onRestore={restoreAttempt}
+          onNewAttempt={startEditedAttempt}
+        />
+        <TextField
+          label="Campaign name"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          required
+          data-testid="campaign-name"
+        />
+        <CampaignYearField label="Campaign year" value={year} onChange={setYear} />
+        <CatalogSelect
+          value={catalogId}
+          onChange={setCatalogId}
+          myCatalogs={filteredMyCatalogs}
+          publicCatalogs={filteredPublicCatalogs}
+          loading={catalogsLoading}
+          required
+          label="Catalog"
+        />
+        <Typography variant="body2" color="text.secondary" data-testid="catalog-immutability-note">
+          The catalog is fixed once the campaign exists. Selling from a different catalog means creating a new campaign
+          — inventory, orders, and event products all point at the one chosen here.
+        </Typography>
+      </Stack>
+    </FormDialog>
+  );
+};
+
+function missingCreateField(name: string, catalogId: string): string | null {
+  if (!name.trim()) return 'Give the campaign a name.';
+  if (!catalogId) return 'Choose the catalog this campaign sells from.';
+  return null;
+}

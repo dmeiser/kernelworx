@@ -112,7 +112,6 @@ describe('MfaSetupRequiredState', () => {
         expect(screen.getAllByRole('heading', { name: /Admin access requires a password sign-in/i }).length).toBeGreaterThan(0);
       });
 
-      // Does not show TOTP setup
       expect(amplifyAuth.setUpTOTP).not.toHaveBeenCalled();
       expect(screen.queryByLabelText(/Verification Code/i)).not.toBeInTheDocument();
     });
@@ -134,7 +133,6 @@ describe('MfaSetupRequiredState', () => {
         expect(screen.getAllByRole('heading', { name: /Admin access requires a password sign-in/i }).length).toBeGreaterThan(0);
       });
 
-      // Resolves as federated without a premature AssociateSoftwareToken call
       expect(amplifyAuth.setUpTOTP).not.toHaveBeenCalled();
       expect(screen.queryByLabelText(/Verification Code/i)).not.toBeInTheDocument();
     });

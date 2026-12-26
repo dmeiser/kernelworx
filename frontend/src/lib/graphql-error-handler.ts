@@ -1,22 +1,21 @@
-/**
- * GraphQL error handler for toast notifications
- *
- * Listens for graphql-error events and displays user-friendly toast messages.
- * This module is used by the AppLayout component to show error toasts.
- */
-
 export interface GraphQLErrorEvent {
   errorCode: string;
   message: string;
   operation: string;
+  reloadRequired?: boolean;
 }
 
-/**
- * Setup GraphQL error listener
- *
- * @param onError Callback to display error toast
- * @returns Cleanup function to remove listener
- */
+export const STALE_CLIENT_MESSAGE = 'The app has been updated. Please reload the page to continue.';
+export const FIELD_UNDEFINED_ERROR_CODE = 'FieldUndefined';
+
+const FIELD_UNDEFINED_PATTERN =
+  /Validation error of type FieldUndefined:\s*Field\s+'[^']+'\s+in\s+type\s+'[^']+'\s+is\s+undefined/i;
+
+export function isSchemaValidationError(message: string | undefined, errorCode?: string | undefined): boolean {
+  if (errorCode === FIELD_UNDEFINED_ERROR_CODE) return true;
+  return typeof message === 'string' && FIELD_UNDEFINED_PATTERN.test(message);
+}
+
 export function setupGraphQLErrorListener(onError: (error: GraphQLErrorEvent) => void): () => void {
   const handler = (event: Event) => {
     const customEvent = event as CustomEvent<GraphQLErrorEvent>;

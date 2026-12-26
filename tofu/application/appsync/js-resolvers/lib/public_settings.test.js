@@ -13,11 +13,6 @@ import {
     storedPublicOrders
 } from './public_settings.js';
 
-// KW-PUBLIC-ORDERS-CAMPAIGN-CORE-1: the shared campaign-level settings helpers.
-// Both settings pipelines resolve the campaign key, the stored blob, and the
-// omitted-vs-explicit-null argument semantics through this module so the
-// validation step and the write step cannot disagree.
-
 describe('requestCampaignId', () => {
     it('reads the mutation input object first', () => {
         assert.strictEqual(

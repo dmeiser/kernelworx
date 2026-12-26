@@ -2,11 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './lookup_campaign_public_settings_fn.js';
 
-// KW-PUBLIC-ORDERS-CAMPAIGN-CORE-1: the authoritative settings read of the
-// getCampaignPublicOrderSettings pipeline. Rev 7 keeps the publicOrders map on
-// the campaign item, so one strongly consistent GetItem returns the settings,
-// the counter, and the campaign's own name and active state.
-
 function ctxFor(args, locatorCampaign) {
     return {
         stash: {

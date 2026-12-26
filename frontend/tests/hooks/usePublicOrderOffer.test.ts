@@ -1,15 +1,3 @@
-/**
- * Tests for usePublicOrderOffer.
- *
- * The public client runs `fetchPolicy: 'no-cache'` with `errorPolicy: 'all'`, so
- * a failed refetch hands the hook no data at all. Before the retention below the
- * page read that as a dead link: a network blip during the 15-minute QR-expiry
- * refetch swapped the form for the unavailable screen and threw away everything
- * the buyer had typed. These cases pin that the last good offer survives a
- * failed refetch of the *same* link, and that a different link never inherits
- * it — a stale offer from another campaign would show the wrong seller, prices,
- * and payment methods.
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import { usePublicOrderOffer } from '../../src/hooks/usePublicOrderOffer';
@@ -31,7 +19,6 @@ const offerFor = (sellerName: string): GqlPublicGetOrderOfferQuery['publicGetOrd
   paymentMethods: [{ __typename: 'PublicPaymentMethod', name: 'Venmo', qrCodeUrl: null }],
 });
 
-/** Drives the hook the way Apollo would across a mount and a refetch. */
 const setQuery = (state: {
   data?: GqlPublicGetOrderOfferQuery;
   loading?: boolean;
@@ -89,7 +76,6 @@ describe('usePublicOrderOffer retention across a failed refetch', () => {
     const hook = renderOffer();
     expect(hook.result.current.offer?.sellerName).toBe('Acme Troop');
 
-    // The way Apollo reports a failed no-cache refetch: no data, error set.
     setQuery({ data: undefined, error: new Error('Network request failed') });
     hook.rerender({ cid: CAMPAIGN, tok: TOKEN });
 

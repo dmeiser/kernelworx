@@ -3,7 +3,6 @@ import { normalizeIdOrPrefix } from './lib/ids.js';
 
 export function request(ctx) {
     if (ctx.stash.skipCatalog) {
-        // Return no-op request
         return {
         operation: 'GetItem',
         key: util.dynamodb.toMapValues({ catalogId: 'NOOP' })
@@ -16,7 +15,6 @@ export function request(ctx) {
     }
     const catalogId = normalizeIdOrPrefix(rawCatalogId, 'CATALOG#');
     ctx.stash.catalogId = catalogId;
-    // Direct GetItem on catalogs table using catalogId
     return {
         operation: 'GetItem',
         key: util.dynamodb.toMapValues({ catalogId: catalogId }),
@@ -34,11 +32,9 @@ export function response(ctx) {
     }
     
     if (!ctx.result) {
-        // Include the looked-up catalogId in the error to aid debugging
         util.error('Catalog not found for id: ' + ctx.stash.catalogId, 'NOT_FOUND');
     }
     
-    // Store catalog in stash for UpdateOrderFn
     ctx.stash.catalog = ctx.result;
     return ctx.result;
 }

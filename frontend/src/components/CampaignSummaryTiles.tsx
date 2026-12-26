@@ -1,42 +1,14 @@
-/**
- * CampaignSummaryTiles - Summary statistics tiles for a campaign
- *
- * Displays key metrics:
- * - Total Orders
- * - Total Sales
- * - Unique Customers
- */
-
 import React from 'react';
-import { useQuery } from '@apollo/client/react';
 import { Box, Grid, Paper, Typography, Stack } from '@mui/material';
 import { ShoppingCart, AttachMoney, People, Inventory2 } from '@mui/icons-material';
-import { LoadingState } from './LoadingState';
-import { ErrorAlert } from './ErrorAlert';
-import { LIST_ORDERS_BY_CAMPAIGN } from '../lib/graphql';
-import { ensureCampaignId } from '../lib/ids';
 import { formatCurrency } from '../lib/api-utils';
 import type { GqlOrder } from '../types';
 
 interface CampaignSummaryTilesProps {
-  campaignId: string;
+  orders: GqlOrder[];
 }
 
-export const CampaignSummaryTiles: React.FC<CampaignSummaryTilesProps> = ({ campaignId }) => {
-  const dbCampaignId = ensureCampaignId(campaignId);
-
-  const {
-    data: ordersData,
-    loading,
-    error,
-  } = useQuery<{ listOrdersByCampaign: { orders: GqlOrder[] } }>(LIST_ORDERS_BY_CAMPAIGN, {
-    variables: { campaignId: dbCampaignId },
-    skip: !dbCampaignId,
-  });
-
-  const orders = ordersData?.listOrdersByCampaign.orders || [];
-
-  // Calculate statistics
+export const CampaignSummaryTiles: React.FC<CampaignSummaryTilesProps> = ({ orders }) => {
   const totalOrders = orders.length;
   const totalRevenue = orders.reduce((sum, order) => sum + order.totalAmount, 0);
   const uniqueCustomers = new Set(orders.map((order) => order.customerName)).size;
@@ -44,14 +16,6 @@ export const CampaignSummaryTiles: React.FC<CampaignSummaryTilesProps> = ({ camp
     (sum, order) => sum + order.lineItems.reduce((itemSum, item) => itemSum + item.quantity, 0),
     0,
   );
-
-  if (loading) {
-    return <LoadingState minHeight="100px" />;
-  }
-
-  if (error) {
-    return <ErrorAlert message={`Failed to load summary statistics: ${error.message}`} />;
-  }
 
   return (
     <Grid container spacing={{ xs: 2, sm: 3 }} mb={{ xs: 2, sm: 4 }}>

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 
-// Mock validation hook
 const mockValidateProfileSelection = vi.fn();
 const mockValidateUnitFields = vi.fn();
 const mockValidateCampaignYear = vi.fn();
@@ -15,7 +14,6 @@ vi.mock('../../src/hooks/useCreateCampaignValidation', () => ({
   }),
 }));
 
-// Mock submit hook
 const mockSubmitCampaign = vi.fn();
 
 vi.mock('../../src/hooks/useCreateCampaignSubmit', () => ({
@@ -216,7 +214,7 @@ describe('useCreateCampaignSubmitHandler', () => {
           sharedCampaignCreatedByName: undefined,
         });
       } catch {
-        // Expected to throw
+        // intentionally ignored
       }
     });
 
@@ -227,7 +225,6 @@ describe('useCreateCampaignSubmitHandler', () => {
     const formState = createMockFormState();
     const { result } = renderHook(() => useCreateCampaignSubmitHandler(formState));
 
-    // Capture the onSuccess callback
     await act(async () => {
       await result.current.handleSubmit({
         isSharedCampaignMode: false,
@@ -236,7 +233,6 @@ describe('useCreateCampaignSubmitHandler', () => {
       });
     });
 
-    // Get the onSuccess callback that was passed
     const submitCall = mockSubmitCampaign.mock.calls[0][0];
     submitCall.onSuccess('Campaign created!');
 
@@ -258,7 +254,6 @@ describe('useCreateCampaignSubmitHandler', () => {
       });
     });
 
-    // Get the onError callback that was passed
     const submitCall = mockSubmitCampaign.mock.calls[0][0];
     submitCall.onError('Failed to create campaign');
 

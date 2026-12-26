@@ -1,31 +1,14 @@
-/**
- * Batch-generate presigned QR code URLs for every payment method in a single
- * Lambda invocation.
- *
- * Replaces the per-method PaymentMethod.qrCodeUrl field resolver (N+1 Lambda
- * invocations — one per payment method per query; see #330). Runs as the last
- * step of the pipelines returning PaymentMethod(s):
- * - myPaymentMethods (array; owner is the caller; stash.ownerAccountId set
- *   without prefix by set_owner_account_id_in_stash)
- * - paymentMethodsForProfile (array; owner is the profile owner;
- *   stash.ownerAccountId carries the ACCOUNT# prefix, stash.profileId is set)
- * - updatePaymentMethod and confirmPaymentMethodQRCodeUpload (single
- *   PaymentMethod; caller is the owner, so the identity.sub fallback applies)
- *
- * Authorization is enforced once in the Lambda against the shared
- * owner/profile context, exactly as the old field resolver did.
- */
 import { util, runtime } from '@aws-appsync/utils';
 import { stripIdPrefix } from './lib/ids.js';
+import { buildErrorInfo } from './lib/error_details.js';
 
 function extractS3Key(qrCodeUrl) {
     if (!qrCodeUrl.startsWith('http')) {
         return qrCodeUrl;
     }
-    // Parse manually without the URL constructor (unavailable in AppSync runtime)
-    const pathStart = qrCodeUrl.indexOf('/', 8);  // Skip https://
+    const pathStart = qrCodeUrl.indexOf('/', 8);
     if (pathStart > 0) {
-        return qrCodeUrl.substring(pathStart + 1);  // Remove leading /
+        return qrCodeUrl.substring(pathStart + 1);
     }
     return qrCodeUrl;
 }
@@ -49,14 +32,10 @@ export function request(ctx) {
         }
     }
 
-    // Nothing to sign (e.g. only the global Cash/Check methods): skip the
-    // Lambda invocation entirely and let the response pass methods through.
     if (s3Keys.length === 0) {
         return runtime.earlyReturn(single ? methods[0] : methods);
     }
 
-    // For myPaymentMethods the owner is the caller; for
-    // paymentMethodsForProfile it comes from the profile in the stash.
     let ownerAccountId = ctx.stash.ownerAccountId || ctx.identity.sub;
     ownerAccountId = stripIdPrefix(ownerAccountId, 'ACCOUNT#');
 
@@ -72,11 +51,8 @@ export function request(ctx) {
 }
 
 export function response(ctx) {
-    // #337: the decorated generate-qr-code-presigned-url handler returns a
-    // structured error payload instead of raising; surface it rather than
-    // mapping every qrCodeUrl to null.
     if (ctx.result && ctx.result.__isError) {
-        util.error(ctx.result.message, ctx.result.errorCode, null, { errorCode: ctx.result.errorCode });
+        util.error(ctx.result.message, ctx.result.errorCode, null, buildErrorInfo(ctx.result));
     }
     if (ctx.error) {
         util.error(ctx.error.message, ctx.error.type);
@@ -88,8 +64,6 @@ export function response(ctx) {
     const urlMap = ctx.result || {};
 
     const mapped = methods.map(method => {
-        // Global methods and QR-hidden methods have no stored value; keep
-        // them (and any other fields) untouched.
         if (!method || !method.qrCodeUrl) {
             return method;
         }

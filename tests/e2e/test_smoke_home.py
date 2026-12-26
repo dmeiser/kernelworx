@@ -1,5 +1,3 @@
-"""Smoke tests for the logged-in home page."""
-
 import pytest
 from playwright.sync_api import Page, expect
 
@@ -8,7 +6,6 @@ from tests.e2e.pages.home_page import HomePage
 
 @pytest.mark.smoke
 def test_home_page_loads(owner_page: Page) -> None:
-    """The authenticated home page renders the welcome heading."""
     home = HomePage(owner_page)
     home.goto()
     assert home.is_visible(), "Welcome back heading must be visible on /home"
@@ -16,7 +13,6 @@ def test_home_page_loads(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_home_page_quick_actions(owner_page: Page) -> None:
-    """The home page shows all four quick-action tiles."""
     home = HomePage(owner_page)
     home.goto()
     for title in ["My Scouts", "Payment Methods", "Catalogs", "Shared Campaigns"]:
@@ -26,7 +22,6 @@ def test_home_page_quick_actions(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_home_page_navigates_to_scouts(owner_page: Page) -> None:
-    """Clicking the My Scouts tile navigates to /scouts."""
     home = HomePage(owner_page)
     home.goto()
     home.click_my_scouts()
@@ -35,7 +30,6 @@ def test_home_page_navigates_to_scouts(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_home_page_navigates_to_catalogs(owner_page: Page) -> None:
-    """Clicking the Catalogs tile navigates to /catalogs."""
     home = HomePage(owner_page)
     home.goto()
     home.click_catalogs()

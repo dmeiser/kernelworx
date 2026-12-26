@@ -1,0 +1,216 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert';
+
+import { cancelledTransactIndexes, currentUnitCampaignId, isRetryableTransactError, membershipGuardCurrencyCheck, membershipGuardKey, orderOrigin } from './order_origin.js';
+
+const JOINED = { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026', unitId: 'UNIT#pack-3149' };
+const LEGACY_JOINED = { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026' };
+const MOVED_GUARD = { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-crew-529-spring-2027', unitId: 'UNIT#crew-529' };
+
+describe('currentUnitCampaignId', () => {
+    it('names the join the guard holds', () => {
+        assert.strictEqual(currentUnitCampaignId(JOINED), 'uc-pack-3149-fall-2026');
+    });
+
+    it('names no join for an absent guard or one without an active pointer', () => {
+        assert.strictEqual(currentUnitCampaignId(null), null);
+        assert.strictEqual(currentUnitCampaignId({ pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' }), null);
+    });
+});
+
+describe('orderOrigin', () => {
+    it('copies the joined scope the guard names', () => {
+        assert.deepStrictEqual(orderOrigin(JOINED), {
+            unitId: 'UNIT#pack-3149',
+            unitCampaignId: 'uc-pack-3149-fall-2026'
+        });
+    });
+
+    it('records an independent campaign as null on both fields', () => {
+        assert.deepStrictEqual(orderOrigin(null), { unitId: null, unitCampaignId: null });
+        assert.deepStrictEqual(orderOrigin(null), { unitId: null, unitCampaignId: null });
+    });
+
+    it('names the Unit Campaign a guard points at even when it predates the denormalized Unit', () => {
+        assert.deepStrictEqual(orderOrigin(LEGACY_JOINED), {
+            unitId: null,
+            unitCampaignId: 'uc-pack-3149-fall-2026'
+        });
+    });
+
+    it('follows a move rather than the campaign row it left behind', () => {
+        assert.deepStrictEqual(orderOrigin(MOVED_GUARD), {
+            unitId: 'UNIT#crew-529',
+            unitCampaignId: 'uc-crew-529-spring-2027'
+        });
+    });
+
+    it('takes no Unit Campaign row: the guard alone is the origin', () => {
+        const staleMetadata = { pk: 'UNIT_CAMPAIGN#other', sk: 'METADATA', unitId: 'UNIT#other' };
+        assert.deepStrictEqual(orderOrigin(JOINED, staleMetadata), {
+            unitId: 'UNIT#pack-3149',
+            unitCampaignId: 'uc-pack-3149-fall-2026'
+        });
+    });
+});
+
+describe('membershipGuardKey', () => {
+    it('builds the SCOUT_CAMPAIGN/MEMBERSHIP_GUARD primary key from an already-normalized campaignId', () => {
+        assert.deepStrictEqual(membershipGuardKey('CAMPAIGN#c1'), {
+            pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1',
+            sk: 'MEMBERSHIP_GUARD'
+        });
+    });
+
+    it('preserves caller-normalized input verbatim without double-prefixing or null-coercing', () => {
+        assert.deepStrictEqual(membershipGuardKey('CAMPAIGN#'), {
+            pk: 'SCOUT_CAMPAIGN#CAMPAIGN#',
+            sk: 'MEMBERSHIP_GUARD'
+        });
+    });
+});
+
+describe('membershipGuardCurrencyCheck', () => {
+    it('pins an absent guard row so a concurrent first join cannot slip an Order into the wrong origin (ARCH-5)', () => {
+        for (const absent of [null, undefined]) {
+            const pin = membershipGuardCurrencyCheck('unit-campaigns-tbl', 'CAMPAIGN#c1', absent);
+            assert.strictEqual(pin.operation, 'ConditionCheck');
+            assert.strictEqual(pin.table, 'unit-campaigns-tbl');
+            assert.deepStrictEqual(pin.key, { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' });
+            assert.strictEqual(pin.condition.expression, 'attribute_not_exists(#pk)');
+            assert.deepStrictEqual(pin.condition.expressionNames, { '#pk': 'pk' });
+        }
+    });
+
+    it('serializes a first join against an Order stamped from an absent guard (ARCH-5)', () => {
+        const guardKey = 'SCOUT_CAMPAIGN#CAMPAIGN#c1/MEMBERSHIP_GUARD';
+        const stored = new Map();
+        const holds = (item, condition) => {
+            return condition.expression.split(' AND ').every((clause) => {
+                const open = clause.indexOf('(');
+                const close = clause.indexOf(')');
+                if (!clause.startsWith('attribute_not_exists(') || open === -1 || close === -1) return true;
+                const attr = condition.expressionNames[clause.substring(open + 1, close)];
+                return !item || item[attr] === undefined;
+            });
+        };
+        const joinClaim = (activeUnitCampaignId) => ({
+            operation: 'PutItem',
+            key: { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' },
+            condition: {
+                expression: 'attribute_not_exists(#pk) AND attribute_not_exists(#sk)',
+                expressionNames: { '#pk': 'pk', '#sk': 'sk' }
+            },
+            row: { activeUnitCampaignId, unitId: 'UNIT#pack-3149' }
+        });
+        const orderWrite = (origin) => ({
+            operation: 'PutItem',
+            key: { orderId: 'ORDER#c1#1' },
+            pinKey: guardKey,
+            condition: membershipGuardCurrencyCheck('unit-campaigns-tbl', 'CAMPAIGN#c1', origin).condition,
+            row: orderOrigin(origin)
+        });
+        const commit = (item) => {
+            if (!holds(stored.get(item.pinKey || guardKey), item.condition)) {
+                return { committed: false, cancellationReasons: ['ConditionalCheckFailedException'] };
+            }
+            const key = item.operation === 'ConditionCheck' ? item.pinKey : item.key.orderId || guardKey;
+            stored.set(key, { ...item.key, ...item.row });
+            return { committed: true, row: item.row };
+        };
+
+        const joinFirst = joinClaim('uc-pack-3149-fall-2026');
+        assert.strictEqual(commit(joinFirst).committed, true);
+        const staleOrder = commit(orderWrite(null));
+        assert.strictEqual(staleOrder.committed, false);
+        assert.deepStrictEqual(staleOrder.cancellationReasons, ['ConditionalCheckFailedException']);
+        assert.strictEqual(stored.has('ORDER#c1#1'), false);
+
+        stored.clear();
+        const independentOrder = commit(orderWrite(null));
+        assert.strictEqual(independentOrder.committed, true);
+        assert.deepStrictEqual(independentOrder.row, { unitId: null, unitCampaignId: null });
+        assert.strictEqual(commit(joinFirst).committed, true);
+
+        stored.clear();
+        assert.strictEqual(commit(joinFirst).committed, true);
+        assert.strictEqual(commit(joinClaim('uc-crew-529-spring-2027')).committed, false);
+    });
+
+    it('pins the live join the read saw', () => {
+        const pin = membershipGuardCurrencyCheck('unit-campaigns-tbl', 'CAMPAIGN#c1', JOINED);
+        assert.strictEqual(pin.operation, 'ConditionCheck');
+        assert.strictEqual(pin.table, 'unit-campaigns-tbl');
+        assert.deepStrictEqual(pin.key, { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' });
+        assert.strictEqual(pin.condition.expression, 'activeUnitCampaignId = :joinedTo');
+        assert.deepStrictEqual(pin.condition.expressionValues, { ':joinedTo': 'uc-pack-3149-fall-2026' });
+    });
+
+    it('pins "still no live join" for a removed guard row', () => {
+        const removed = { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' };
+        const pin = membershipGuardCurrencyCheck('unit-campaigns-tbl', 'CAMPAIGN#c1', removed);
+        assert.strictEqual(pin.condition.expression, 'attribute_not_exists(activeUnitCampaignId)');
+    });
+});
+
+describe('cancelledTransactIndexes', () => {
+    it('reads the positional reason list out of the cancellation message', () => {
+        const failed = cancelledTransactIndexes({
+            message: 'Transaction cancelled, reasons [None, ConditionalCheckFailed, None]'
+        });
+        assert.deepStrictEqual(failed, [1]);
+    });
+
+    it('reports every failed index', () => {
+        const failed = cancelledTransactIndexes({
+            message: 'reasons [ConditionalCheckFailed, None, ConditionalCheckFailed]'
+        });
+        assert.deepStrictEqual(failed, [0, 2]);
+    });
+
+    it('reports nothing when the message carries no list', () => {
+        assert.deepStrictEqual(cancelledTransactIndexes({ message: 'Transaction cancelled' }), []);
+        assert.deepStrictEqual(cancelledTransactIndexes({}), []);
+    });
+
+    it('reports nothing when the list is not closed', () => {
+        assert.deepStrictEqual(cancelledTransactIndexes({ message: 'reasons [None, ConditionalCheckFailed' }), []);
+    });
+
+    it('counts positions across an empty entry', () => {
+        assert.deepStrictEqual(cancelledTransactIndexes({ message: 'reasons [, None, ConditionalCheckFailed]' }), [2]);
+    });
+});
+
+describe('isRetryableTransactError', () => {
+    it('classifies a retryable transaction-conflict type ahead of any business refusal', () => {
+        assert.ok(isRetryableTransactError({ type: 'DynamoDB:TransactionConflictException', message: 'Transaction is still in progress' }));
+    });
+
+    it('classifies a retryable throttling type as retryable', () => {
+        assert.ok(isRetryableTransactError({ type: 'DynamoDB:ThrottlingException', message: 'ThrottlingError' }));
+    });
+
+    it('classifies retryable cancellation reasons embedded in the cancellation message', () => {
+        assert.ok(isRetryableTransactError({ type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled, reasons [None, TransactionConflict]' }));
+    });
+
+    it('leaves a genuine ConditionalCheckFailed cancellation as non-retryable', () => {
+        assert.ok(!isRetryableTransactError({ type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled, reasons [None, ConditionalCheckFailed]' }));
+    });
+
+    it('reports an absent error object as non-retryable', () => {
+        assert.ok(!isRetryableTransactError(null));
+        assert.ok(!isRetryableTransactError({}));
+    });
+});
+
+describe('orderOrigin coercion', () => {
+    it('serves the joined scope as text, whatever type the guard row carried', () => {
+        // `+ ''` instead of String(): APPSYNC_JS rejects String() (ADR-0007).
+        assert.deepStrictEqual(orderOrigin({ activeUnitCampaignId: 3149, unitId: 42 }), {
+            unitId: '42',
+            unitCampaignId: '3149'
+        });
+    });
+});

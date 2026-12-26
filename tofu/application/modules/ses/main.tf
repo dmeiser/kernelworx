@@ -1,28 +1,3 @@
-# SES module — application transactional mail for public-order confirmations
-# (KW-PUBLIC-ORDERS-SES-1, spec §6).
-#
-# The settled design: the SES sending identity IS the environment's own
-# Route53 zone, and the from-address is orders@{zone} (dev: identity
-# dev.kernelworx.app, sender orders@dev.kernelworx.app). The apex
-# kernelworx.app zone lives in the prod account, carries live MX/SPF mail
-# routing, and is NEVER touched: prod does not instantiate this module, and
-# every DNS reference goes through var.zone_domain, which dev sets to its own
-# zone. The earlier orders.-subdomain shape (orders.dev.kernelworx.app) and
-# the spec §6/Q1 shared-apex identity design are both superseded.
-#
-# Ephemeral environments do not instantiate this module at all (the #665 WAF
-# pattern): zero SES objects, zero cost, and the mailer's "no SES env vars ->
-# no client" branch is the ephemeral shape.
-#
-# The account stays in the SES sandbox until production access is requested
-# (a named pre-launch gate, deliberately NOT part of this task): dev may only
-# send to sandbox-verified recipients.
-#
-# Verification is DKIM-based (SES Easy DKIM, RSA_2048_BIT): the identity
-# flips to verified once the three CNAME records exist in the zone, so no
-# _amazonses TXT record is needed. The records are additive only: this module
-# only ever creates its three token CNAMEs in the environment zone — it never
-# reads, modifies, or deletes any existing record there.
 
 variable "name_prefix" {
   description = "Prefix for resource names"
@@ -60,8 +35,6 @@ variable "subject_prefix" {
 locals {
   from_address = "orders@${var.zone_domain}"
 
-  # Namespaced per environment (spec §6) so identities/templates never collide
-  # across environments that share an account.
   order_template_name        = "order-confirm-${var.environment}"
   order_seller_template_name = "order-confirm-seller-${var.environment}"
 }
@@ -80,9 +53,6 @@ resource "aws_sesv2_email_identity" "orders" {
   }
 }
 
-# The dev-owned zone receiving the DKIM records. The data lookup is scoped to
-# var.zone_domain (an environment-owned zone); the apex kernelworx.app zone is
-# never referenced here.
 data "aws_route53_zone" "mail" {
   count = var.create && var.manage_dns ? 1 : 0
 
@@ -90,16 +60,6 @@ data "aws_route53_zone" "mail" {
   private_zone = false
 }
 
-# Easy DKIM CNAMEs: <token>._domainkey.<zone> -> <token>.dkim.amazonses.com.
-# New names directly in the environment zone only — additive by construction,
-# and the identity verification is driven by these records (no _amazonses TXT).
-#
-# Easy DKIM always yields exactly three CNAME tokens, and the token list is
-# known only after the identity is applied — keying a for_each over it
-# hard-fails every plan ("Invalid for_each argument ... known only after
-# apply"). So the record count is the static DKIM contract (3) and each
-# record reads its token positionally; the token itself is still SES-managed
-# data, never hardcoded here.
 resource "aws_route53_record" "dkim" {
   count = var.create && var.manage_dns ? 3 : 0
 
@@ -110,15 +70,6 @@ resource "aws_route53_record" "dkim" {
   records = ["${aws_sesv2_email_identity.orders[0].dkim_signing_attributes[0].tokens[count.index]}.dkim.amazonses.com"]
 }
 
-# Order-confirmation templates (spec §6: buyer + seller variants, namespaced per
-# environment). Template safety is one canonical rule: buyer-supplied strings
-# interpolate through SES Handlebars auto-escaping ONLY — no pre-escaping in the
-# handler (double-escaping) and no triple-brace unescaped interpolations
-# (disables escaping). Pinned by tests/unit/test_ses_module_contract.py.
-#
-# SESv2 has no template resource in this provider line (~> 6.56), so the v1
-# aws_ses_template resource is used; the Lambda calls ses:SendTemplatedEmail
-# accordingly (the IAM action matches the API actually called).
 resource "aws_ses_template" "order_confirm" {
   count = var.create ? 1 : 0
 
@@ -137,7 +88,6 @@ resource "aws_ses_template" "order_confirm_seller" {
   html    = file("${path.module}/templates/order_confirm_seller.html.tpl")
 }
 
-# Outputs
 output "identity_arn" {
   description = "ARN of the SES domain identity (for the IAM send grant)"
   value       = var.create ? aws_sesv2_email_identity.orders[0].arn : ""

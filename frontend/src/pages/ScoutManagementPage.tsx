@@ -1,16 +1,3 @@
-/**
- * ScoutProfileManagementPage - Scout profile-level settings and sharing
- *
- * Manages scout profile-specific functionality:
- * - Scout profile name and metadata
- * - Invite codes for sharing
- * - Share management (view who has access)
- * - Delete scout profile (with campaign cleanup)
- *
- * Separated from CampaignSettingsPage to clarify that invites are scout profile-level,
- * not campaign-level.
- */
-
 import React, { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@apollo/client/react';
@@ -51,7 +38,6 @@ import {
   DELETE_PROFILE_INVITE,
   LIST_INVITES_BY_PROFILE,
   LIST_SHARES_BY_PROFILE,
-  LIST_MY_PROFILES,
   REVOKE_SHARE,
   TRANSFER_PROFILE_OWNERSHIP,
 } from '../lib/graphql';
@@ -60,11 +46,9 @@ import { formatDisplayDate } from '../lib/date-utils';
 import { brand } from '../lib/theme';
 import type { GqlSellerProfile, GqlShare, GqlProfileInvite } from '../types';
 
-// Helper to get display email for a share
 const getShareDisplayEmail = (share: GqlShare): string =>
   share.targetAccount?.email || `User ${share.targetAccountId.substring(0, 8)}...`;
 
-// Helper to get full name from target account if available
 const getShareFullName = (share: GqlShare): string | null => {
   const account = share.targetAccount;
   if (account?.givenName && account?.familyName) {
@@ -73,77 +57,56 @@ const getShareFullName = (share: GqlShare): string | null => {
   return null;
 };
 
-// Helper to safely decode URL component
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
 
-// Helper to determine if query should be skipped
 const shouldSkipQuery = (id: string): boolean => !id;
 
-// Helper to get profile from query data
 const getProfile = (data: { getProfile: GqlSellerProfile } | undefined): GqlSellerProfile | undefined =>
   data?.getProfile;
 
-// Helper to get invites from query data
 const getInvites = (data: { listInvitesByProfile: GqlProfileInvite[] } | undefined): GqlProfileInvite[] =>
   data?.listInvitesByProfile || [];
 
-// Helper to get shares from query data
 const getShares = (data: { listSharesByProfile: GqlShare[] } | undefined): GqlShare[] =>
   data?.listSharesByProfile || [];
 
-// Helper to get user display name for confirmation
 const getUserDisplayName = (email: string | undefined, accountId: string): string =>
   email || `User ${accountId.substring(0, 8)}...`;
 
-// Helper to validate save operation
 const canSaveProfile = (profileId: string, profileName: string): boolean => Boolean(profileId && profileName.trim());
 
-// Helper to check if a date has expired
 const isExpired = (expiresAt: string): boolean => new Date(expiresAt) < new Date();
 
-// Helper to copy code to clipboard
 const copyToClipboard = (code: string): void => {
   void navigator.clipboard.writeText(code);
 };
 
-// Helper to get button text for updating state
 const getSaveButtonText = (isUpdating: boolean): string => (isUpdating ? 'Saving...' : 'Save Changes');
 
-// Helper to get copy button text
 const getCopyButtonText = (copiedCode: string | null, currentCode: string): string =>
   copiedCode === currentCode ? 'Copied!' : 'Copy';
 
-// Helper to check if save button should be disabled
 const isSaveDisabled = (updating: boolean, newName: string, originalName: string): boolean =>
   updating || newName === originalName;
 
-// Helper to check if create invite button should be disabled
 const isCreateInviteDisabled = (creating: boolean, permissions: string[]): boolean =>
   creating || permissions.length === 0;
 
-// Helper to get create invite button text
 const getCreateInviteText = (isCreating: boolean): string => (isCreating ? 'Creating...' : 'Generate New Invite');
 
-// Helper to check if invites list is empty
 const hasInvites = (invites: GqlProfileInvite[]): boolean => invites.length > 0;
 
-// Helper to check if shares list is empty
 const hasShares = (shares: GqlShare[]): boolean => shares.length > 0;
 
-// Helper to get delete profile button text
 const getDeleteProfileButtonText = (isDeleting: boolean): string => (isDeleting ? 'Deleting...' : 'Delete Permanently');
 
-// Helper to check if create invite is allowed
 const canCreateInvite = (profileId: string): boolean => Boolean(profileId);
 
-// Helper to check if delete invite is allowed
 const canDeleteInvite = (deletingInviteCode: string | null, profileId: string): boolean =>
   Boolean(deletingInviteCode && profileId);
 
-// Helper to check if delete profile is allowed
 const canDeleteProfile = (profileId: string): boolean => Boolean(profileId);
 
-// Helper to conditionally save profile
 const maybeSaveProfile = async (
   canSave: boolean,
   setUpdating: (v: boolean) => void,
@@ -166,7 +129,6 @@ const maybeSaveProfile = async (
   }
 };
 
-// Helper to conditionally create invite
 // eslint-disable-next-line react-refresh/only-export-components -- exported for unit tests
 export const maybeCreateInvite = async (
   canCreate: boolean,
@@ -188,7 +150,6 @@ export const maybeCreateInvite = async (
   }
 };
 
-// Helper to conditionally delete invite
 // eslint-disable-next-line react-refresh/only-export-components -- exported for unit tests
 export const maybeDeleteInvite = async (
   canDelete: boolean,
@@ -203,7 +164,6 @@ export const maybeDeleteInvite = async (
   }
 };
 
-// Helper to conditionally delete profile
 // eslint-disable-next-line react-refresh/only-export-components -- exported for unit tests
 export const maybeDeleteProfile = async (
   canDelete: boolean,
@@ -223,7 +183,6 @@ export const maybeDeleteProfile = async (
   }
 };
 
-// Helper component for invite status chip
 const InviteStatusChip: React.FC<{ expiresAt: string }> = ({ expiresAt }) =>
   isExpired(expiresAt) ? (
     <Chip label="Expired" size="small" color="error" variant="outlined" />
@@ -231,13 +190,10 @@ const InviteStatusChip: React.FC<{ expiresAt: string }> = ({ expiresAt }) =>
     <Chip label="Active" size="small" color="success" variant="outlined" />
   );
 
-// Helper to check if new invite code should be shown
 const hasNewInviteCode = (code: string | null): boolean => Boolean(code);
 
-// Helper component for profile not found error
 const ProfileNotFoundError: React.FC = () => <Alert severity="error">Profile not found</Alert>;
 
-// Helper component for new invite code alert
 const NewInviteCodeAlert: React.FC<{
   inviteCode: string | null;
   copiedCode: string | null;
@@ -256,7 +212,6 @@ const NewInviteCodeAlert: React.FC<{
     </Alert>
   ) : null;
 
-// Helper to toggle permission in array
 // eslint-disable-next-line react-refresh/only-export-components -- exported for unit tests
 export const togglePermission = (
   permission: string,
@@ -270,14 +225,12 @@ export const togglePermission = (
   }
 };
 
-// Helper to initialize profile name from profile data
 const initializeProfileName = (profile: GqlSellerProfile | undefined, setProfileName: (v: string) => void): void => {
   if (profile) {
     setProfileName(profile.sellerName);
   }
 };
 
-// Helper to render optional full name
 const FullNameDisplay: React.FC<{ fullName: string | null }> = ({ fullName }) =>
   fullName ? (
     <Typography variant="caption" color="text.secondary" display="block">
@@ -285,7 +238,6 @@ const FullNameDisplay: React.FC<{ fullName: string | null }> = ({ fullName }) =>
     </Typography>
   ) : null;
 
-// Helper component for a single share row
 const ShareRow: React.FC<{
   share: GqlShare;
   onTransferOwnership: (targetAccountId: string, email: string | undefined) => void;
@@ -330,7 +282,6 @@ const ShareRow: React.FC<{
   );
 };
 
-// Helper component for shares section (only renders if shares exist)
 const SharesSection: React.FC<{
   shares: GqlShare[];
   onTransferOwnership: (targetAccountId: string, email: string | undefined) => void;
@@ -404,7 +355,6 @@ export const ScoutManagementPage: React.FC = () => {
     };
   }, []);
 
-  // Navigate to scouts list after showing a brief success message
   React.useEffect(() => {
     if (!deleteSuccess) return undefined;
     const timer = setTimeout(() => {
@@ -421,7 +371,6 @@ export const ScoutManagementPage: React.FC = () => {
   const handleDeleteDialogDismiss = () => setDeleteConfirmOpen(false);
   /* v8 ignore stop */
 
-  // Fetch profile
   const {
     data: profileData,
     loading,
@@ -433,7 +382,6 @@ export const ScoutManagementPage: React.FC = () => {
     skip: shouldSkipQuery(dbProfileId!),
   });
 
-  // Fetch invites
   const { data: invitesData, refetch: refetchInvites } = useQuery<{
     listInvitesByProfile: GqlProfileInvite[];
   }>(LIST_INVITES_BY_PROFILE, {
@@ -441,7 +389,6 @@ export const ScoutManagementPage: React.FC = () => {
     skip: shouldSkipQuery(dbProfileId!),
   });
 
-  // Fetch shares (accounts with access to this profile)
   const { data: sharesData } = useQuery<{
     listSharesByProfile: GqlShare[];
   }>(LIST_SHARES_BY_PROFILE, {
@@ -449,22 +396,19 @@ export const ScoutManagementPage: React.FC = () => {
     skip: shouldSkipQuery(dbProfileId!),
   });
 
-  // Initialize form when profile loads
   React.useEffect(() => {
     const p = getProfile(profileData);
     initializeProfileName(p, setProfileName);
   }, [profileData]);
 
-  // Update profile mutation
   const [updateProfile] = useMutation(UPDATE_SELLER_PROFILE, {
     onCompleted: () => {
       refetch().catch(() => {});
     },
   });
 
-  // Delete profile mutation
   const [deleteProfile] = useMutation(DELETE_SELLER_PROFILE, {
-    refetchQueries: [{ query: LIST_MY_PROFILES }],
+    refetchQueries: ['ListMyProfiles'],
     awaitRefetchQueries: true,
     onCompleted: () => {
       setDeleteSuccess(true);
@@ -472,7 +416,6 @@ export const ScoutManagementPage: React.FC = () => {
     },
   });
 
-  // Create profile invite
   const [createInvite, { loading: creatingInvite }] = useMutation<{
     createProfileInvite: { inviteCode: string };
   }>(CREATE_PROFILE_INVITE, {
@@ -482,7 +425,6 @@ export const ScoutManagementPage: React.FC = () => {
     },
   });
 
-  // Delete profile invite
   const [deleteInvite, { loading: deletingInvite }] = useMutation(DELETE_PROFILE_INVITE, {
     onCompleted: () => {
       setDeleteInviteConfirmOpen(false);
@@ -491,14 +433,12 @@ export const ScoutManagementPage: React.FC = () => {
     },
   });
 
-  // Revoke share
   const [revokeShare] = useMutation(REVOKE_SHARE, {
     refetchQueries: [{ query: LIST_SHARES_BY_PROFILE, variables: { profileId: dbProfileId } }],
   });
 
-  // Transfer ownership
   const [transferOwnership] = useMutation(TRANSFER_PROFILE_OWNERSHIP, {
-    refetchQueries: [{ query: GET_PROFILE, variables: { profileId: dbProfileId } }],
+    refetchQueries: [{ query: GET_PROFILE, variables: { profileId: dbProfileId } }, 'ListMyProfiles'],
     onCompleted: () => {
       void navigate('/scouts');
     },
@@ -612,7 +552,6 @@ export const ScoutManagementPage: React.FC = () => {
       <PageHeader title={`Scout Management: ${profile.sellerName}`} />
 
       <Stack spacing={4}>
-        {/* Profile Settings Section */}
         <Paper sx={{ p: 3 }}>
           <Typography variant="h6" gutterBottom>
             Scout Information
@@ -639,7 +578,6 @@ export const ScoutManagementPage: React.FC = () => {
           </Stack>
         </Paper>
 
-        {/* Invite Codes Section */}
         <Paper sx={{ p: 3 }}>
           <Typography variant="h6" gutterBottom>
             Invite Codes
@@ -754,7 +692,6 @@ export const ScoutManagementPage: React.FC = () => {
           )}
         </Paper>
 
-        {/* Shares Section */}
         <SharesSection
           shares={shares}
           onTransferOwnership={(targetAccountId, email) => {
@@ -765,7 +702,6 @@ export const ScoutManagementPage: React.FC = () => {
           }}
         />
 
-        {/* Delete Profile Section */}
         <Paper sx={{ p: 3, backgroundColor: brand.warning.bg }}>
           <Typography variant="h6" gutterBottom color="error">
             Danger Zone
@@ -795,7 +731,6 @@ export const ScoutManagementPage: React.FC = () => {
         </Typography>
       </ConfirmDialog>
 
-      {/* Delete Profile Confirmation Dialog */}
       <Dialog open={deleteConfirmOpen} onClose={handleDeleteDialogDismiss}>
         <DialogTitle>Delete Seller Profile?</DialogTitle>
         <DialogContent>

@@ -1,6 +1,3 @@
-/**
- * Password change section for User Settings
- */
 import { Paper, Stack, Typography, TextField, Button, Alert, CircularProgress } from '@mui/material';
 import { VpnKey as PasswordIcon } from '@mui/icons-material';
 import type { UsePasswordChangeReturn } from '../../hooks/usePasswordChange';

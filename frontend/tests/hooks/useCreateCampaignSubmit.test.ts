@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 
-// Mock dependencies before importing the hook
 const mockNavigate = vi.fn();
 const mockCreateCampaign = vi.fn();
 

@@ -1,20 +1,3 @@
-"""Campaign-delete verification measures the table, not the filtered key list (#765).
-
-``delete_user_campaigns`` builds its delete keys from a query result it filters
-with ``if campaign.get("campaignId")``. The verification used to iterate that
-same unfiltered result inside the ``if campaign_keys:`` guard, so it audited
-the view the filter had already narrowed: when the filter emptied the key set
-the verification never ran at all and the function reported success with every
-campaign row still in the table, and when the filter dropped only some rows the
-loop dereferenced ``campaign["campaignId"]`` on rows that were never deleted.
-
-The verification now re-queries the campaigns table with a strongly consistent
-read per profile and fails while any row remains. These tests drive the real
-cascade function against a patched ``tables`` module, because the malformed row
-the filter skips cannot be seeded in a real (or moto) table: ``campaignId`` is
-the campaigns table sort key, so DynamoDB never returns a row without it.
-"""
-
 from typing import Any, Dict, List
 from unittest.mock import MagicMock, patch
 
@@ -31,29 +14,37 @@ def _campaign(campaign_id: str) -> Dict[str, Any]:
 
 
 def _malformed_campaign() -> Dict[str, Any]:
-    """A campaign row the key filter skips: no usable ``campaignId``."""
     return {"profileId": PROFILE_ID, "campaignName": "Season 1"}
 
 
 def _run(query_pages: List[Dict[str, Any]], log: MagicMock) -> Any:
-    """Run ``delete_user_campaigns`` for one profile over the given Query pages."""
-    with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+    with (
+        patch("src.handlers.deletion_cascade.tables") as mock_tables,
+        patch("src.utils.unit_deletion.tables") as mock_unit_tables,
+        patch("src.utils.unit_campaign_models.tables") as mock_uc_tables,
+        patch("src.utils.show_and_sell_models.tables") as mock_ss_tables,
+        patch("src.utils.show_and_sell_finalization_models.tables") as mock_finalization_tables,
+        patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
+    ):
         mock_tables.campaigns.query.side_effect = query_pages
         mock_tables.campaigns.meta.client.batch_write_item.return_value = {"UnprocessedItems": {}}
+        mock_unit_tables.unit_campaigns.query.return_value = {"Items": []}
+        mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
+        mock_unit_tables.inventory.query.return_value = {"Items": []}
+        mock_unit_tables.show_and_sells.scan.return_value = {"Items": []}
+        mock_finalization_tables.show_and_sells.query.return_value = {"Items": []}
+        mock_finalization_tables.show_and_sells.scan.return_value = {"Items": []}
+        mock_uc_tables.unit_campaigns.get_item.return_value = {}
+        mock_uc_tables.unit_campaigns.query.return_value = {"Items": []}
+        mock_uc_tables.unit_campaigns.scan.return_value = {"Items": []}
+        mock_ss_tables.unit_campaigns.query.return_value = {"Items": []}
+        mock_campaign_tables.order_fulfillments.query.return_value = {"Items": []}
         result = delete_user_campaigns([{"profileId": PROFILE_ID}], log)
-        return result, mock_tables
+        return result, mock_tables, mock_unit_tables
 
 
 class TestCampaignDeleteVerification:
-    """The verification must fail on the settled table state, never on the pre-filtered view."""
-
     def test_filter_empties_keys_but_rows_remain_fails_verification(self) -> None:
-        """Every row skipped by the filter still fails the cascade.
-
-        On the old code the empty ``campaign_keys`` skipped the whole
-        verification block, so this returned 0 and logged success while the row
-        stayed in the table.
-        """
         log = MagicMock()
 
         with pytest.raises(AppError) as excinfo:
@@ -68,7 +59,6 @@ class TestCampaignDeleteVerification:
         )
 
     def test_skipped_row_fails_verification_even_when_other_campaigns_deleted(self) -> None:
-        """A row the filter skipped cannot hide behind a successful batch delete."""
         log = MagicMock()
 
         with pytest.raises(AppError) as excinfo:
@@ -83,7 +73,6 @@ class TestCampaignDeleteVerification:
         assert excinfo.value.error_code == ErrorCode.INTERNAL_ERROR
 
     def test_persisted_campaign_fails_verification(self) -> None:
-        """A delete that did not land surfaces as the module's existing typed error and log line."""
         log = MagicMock()
 
         with pytest.raises(AppError) as excinfo:
@@ -98,10 +87,9 @@ class TestCampaignDeleteVerification:
         )
 
     def test_positive_case_deletes_every_campaign_and_reports_count(self) -> None:
-        """The normal path: both campaigns deleted, the settled table empty, count returned."""
         log = MagicMock()
 
-        result, mock_tables = _run(
+        result, mock_tables, mock_unit_tables = _run(
             [
                 {"Items": [_campaign("CAMPAIGN#owner-1"), _campaign("CAMPAIGN#owner-2")]},
                 {"Items": []},
@@ -110,20 +98,17 @@ class TestCampaignDeleteVerification:
         )
 
         assert result == 2
-        assert mock_tables.campaigns.meta.client.batch_write_item.call_count == 1
-        sent = mock_tables.campaigns.meta.client.batch_write_item.call_args.kwargs["RequestItems"]
-        requests = [request for batch in sent.values() for request in batch]
-        assert [request["DeleteRequest"]["Key"]["campaignId"] for request in requests] == [
+        assert mock_unit_tables.campaigns.delete_item.call_count == 2
+        assert [call.kwargs["Key"]["campaignId"] for call in mock_unit_tables.campaigns.delete_item.call_args_list] == [
             "CAMPAIGN#owner-1",
             "CAMPAIGN#owner-2",
         ]
         log.info.assert_any_call("Deleted user campaigns", count=2)
 
     def test_verification_queries_the_base_table_again_strongly_consistently(self) -> None:
-        """The verification is a second, strongly consistent Query on the base table."""
         log = MagicMock()
 
-        _, mock_tables = _run([{"Items": [_campaign("CAMPAIGN#owner-1")]}, {"Items": []}], log)
+        _, mock_tables, _ = _run([{"Items": [_campaign("CAMPAIGN#owner-1")]}, {"Items": []}], log)
 
         assert mock_tables.campaigns.query.call_count == 2
         verification_kwargs = mock_tables.campaigns.query.call_args.kwargs
@@ -133,17 +118,48 @@ class TestCampaignDeleteVerification:
         assert "IndexName" not in verification_kwargs
 
     def test_profile_without_campaigns_still_verifies(self) -> None:
-        """An empty first query does not skip the check: the settled read confirms it.
-
-        The old code issued one Query and returned 0 without verifying, so a
-        campaign the eventually consistent first read had not yet surfaced would
-        survive the cascade unnoticed.
-        """
         log = MagicMock()
 
-        result, mock_tables = _run([{"Items": []}, {"Items": []}], log)
+        result, mock_tables, _ = _run([{"Items": []}, {"Items": []}], log)
 
         assert result == 0
         assert mock_tables.campaigns.meta.client.batch_write_item.call_count == 0
         assert mock_tables.campaigns.query.call_count == 2
         assert mock_tables.campaigns.query.call_args.kwargs["ConsistentRead"] is True
+
+
+def test_profiles_without_profile_id_skip_preflight() -> None:
+    """Malformed profile rows without a profileId are skipped by the preflight loop."""
+    from src.handlers import deletion_cascade
+
+    log = MagicMock()
+    with (
+        patch.object(deletion_cascade, "assert_profile_deletable") as mock_guard,
+        patch.object(deletion_cascade, "batch_delete_keys", return_value=0),
+    ):
+        assert deletion_cascade.delete_user_profiles("user-1", [{"sellerName": "no-id"}], log) == 0
+        assert deletion_cascade.delete_user_orders([{"sellerName": "no-id"}], log) == 0
+        assert deletion_cascade.delete_user_shares([{"sellerName": "no-id"}], log) == 0
+        mock_guard.assert_not_called()
+
+    with (
+        patch.object(
+            deletion_cascade,
+            "get_user_profiles",
+            side_effect=[[{"sellerName": "no-id"}], []],
+        ),
+        patch.object(deletion_cascade, "assert_account_not_final_unit_admin"),
+        patch.object(deletion_cascade, "assert_profile_deletable") as mock_guard,
+        patch.object(deletion_cascade, "reconcile_account_unit_grants"),
+        patch.object(deletion_cascade, "delete_user_orders"),
+        patch.object(deletion_cascade, "delete_user_campaigns"),
+        patch.object(deletion_cascade, "delete_user_shares"),
+        patch.object(deletion_cascade, "delete_invites_for_owned_profiles"),
+        patch.object(deletion_cascade, "delete_inbound_shares"),
+        patch.object(deletion_cascade, "delete_user_s3_reports"),
+        patch.object(deletion_cascade, "delete_user_profiles"),
+        patch.object(deletion_cascade, "delete_all_user_qr_codes"),
+        patch.object(deletion_cascade.tables.accounts, "delete_item"),
+    ):
+        deletion_cascade.delete_all_user_data("user-1", log)
+        mock_guard.assert_not_called()

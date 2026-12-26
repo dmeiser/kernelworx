@@ -1,6 +1,3 @@
-/**
- * Capacity notice for public order settings.
- */
 import { Box, Typography } from '@mui/material';
 
 interface PublicSettingsCapNoticeProps {

@@ -1,6 +1,3 @@
-/**
- * Change Email Dialog component for User Settings
- */
 import {
   Dialog,
   DialogTitle,

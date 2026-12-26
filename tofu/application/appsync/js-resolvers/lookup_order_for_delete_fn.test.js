@@ -3,9 +3,6 @@ import assert from 'node:assert';
 import { request, response } from './lookup_order_for_delete_fn.js';
 
 describe('lookup_order_for_delete_fn request', () => {
-    // #717: this step read the eventually-consistent orderId-index GSI directly,
-    // so deleteOrder issued right after createOrder could look up nothing and
-    // silently no-op. It now shares buildOrderLookupRequest with getOrder.
     it('uses a strongly consistent base-table GetItem for a new-format order ID', () => {
         const ctx = {
             args: {

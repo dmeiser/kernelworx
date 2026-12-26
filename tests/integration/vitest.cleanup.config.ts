@@ -5,7 +5,6 @@ import dotenv from 'dotenv';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Load .env from project root
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
 export default defineConfig({
@@ -14,7 +13,6 @@ export default defineConfig({
     environment: 'node',
     testTimeout: 240000,
     hookTimeout: 240000,
-    // Run a single dedicated test that invokes globalTeardown directly
     include: [path.resolve(__dirname, 'cleanup.trigger.cleanup.test.ts')],
     fileParallelism: false,
     poolOptions: {

@@ -1,12 +1,3 @@
-/**
- * Account Deletion Component and Hook Tests
- *
- * Verifies:
- * - Stepped deletion of profiles followed by account
- * - Preservation of catalogs (never deleted)
- * - Error reporting and resumption support
- * - Idempotent handling of already-deleted profiles
- */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -18,7 +9,8 @@ import { MockLink } from '@apollo/client/testing';
 import { GraphQLError } from 'graphql';
 import { DeleteAccountSection } from '../src/components/settings/DeleteAccountSection';
 import { apolloClient } from '../src/lib/apollo';
-import { LIST_MY_PROFILES, DELETE_SELLER_PROFILE, DELETE_MY_ACCOUNT } from '../src/lib/graphql';
+import { LIST_MY_PROFILES, DELETE_SELLER_PROFILE, DELETE_MY_ACCOUNT, MY_UNITS } from '../src/lib/graphql';
+import { UNIT_PAGE_SIZE } from '../src/lib/units';
 
 describe('DeleteAccountSection & AccountDeletionDialog', () => {
   beforeEach(() => {
@@ -100,6 +92,21 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
     },
   });
 
+  const createMyUnitsMock = () => ({
+    request: {
+      query: MY_UNITS,
+      variables: { page: { limit: UNIT_PAGE_SIZE } },
+    },
+    result: {
+      data: {
+        myUnits: {
+          items: [],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    },
+  });
+
   test('renders warning and notes that catalogs are preserved', () => {
     render(
       <MockedProvider>
@@ -123,6 +130,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -130,13 +138,11 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       </MockedProvider>
     );
 
-    // Open dialog
     await user.click(screen.getByRole('button', { name: /Delete My Account/i }));
 
     expect(screen.getByText('Confirm Account Deletion')).toBeInTheDocument();
     expect(screen.getByText(/Custom catalogs you created are preserved/i)).toBeInTheDocument();
 
-    // Profiles are previewed in confirmation view before deletion begins
     await waitFor(() => {
       expect(screen.getByText('Seller profiles to be deleted (2):')).toBeInTheDocument();
       expect(screen.getByText('Scout Alex')).toBeInTheDocument();
@@ -146,15 +152,12 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
     const deleteButton = screen.getByRole('button', { name: 'Delete Account' });
     expect(deleteButton).toBeDisabled();
 
-    // Type confirmation
     const confirmInput = screen.getByPlaceholderText('Type DELETE to confirm');
     await user.type(confirmInput, 'DELETE');
     expect(deleteButton).toBeEnabled();
 
-    // Start deletion
     await user.click(deleteButton);
 
-    // Should transition to progress view and show profile statuses
     await waitFor(() => {
       expect(screen.getByText('Discover account profiles')).toBeInTheDocument();
       expect(screen.getByText('Found 2 seller profile(s)')).toBeInTheDocument();
@@ -163,12 +166,11 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       expect(screen.getByText('Account, payment methods & credentials')).toBeInTheDocument();
     });
 
-    // Verify all steps complete with "Deleted" status and final success banner
     await waitFor(
       () => {
         expect(screen.getByText('Account Deleted')).toBeInTheDocument();
         expect(screen.getByText(/Account successfully deleted. You will be signed out momentarily./i)).toBeInTheDocument();
-        expect(screen.getAllByText('Deleted')).toHaveLength(3); // Profile 1, Profile 2, Account
+        expect(screen.getAllByText('Deleted')).toHaveLength(3);
         expect(onAccountDeleted).toHaveBeenCalledTimes(1);
       },
       { timeout: 3000 }
@@ -187,8 +189,10 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
         mocks={[
           createListProfilesMock(),
           failingMock,
+          createMyUnitsMock(),
           retryMock,
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -196,25 +200,20 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       </MockedProvider>
     );
 
-    // Open and confirm
     await user.click(screen.getByRole('button', { name: /Delete My Account/i }));
     await user.type(screen.getByPlaceholderText('Type DELETE to confirm'), 'DELETE');
     await user.click(screen.getByRole('button', { name: 'Delete Account' }));
 
-    // Wait for failure
     await waitFor(() => {
       expect(screen.getByText('Deletion Interrupted')).toBeInTheDocument();
       expect(screen.getAllByText(/Temporary DynamoDB error/i).length).toBeGreaterThan(0);
     });
 
-    // Verify Resume Deletion button is visible
     const resumeButton = screen.getByRole('button', { name: /Resume Deletion/i });
     expect(resumeButton).toBeInTheDocument();
 
-    // Click resume
     await user.click(resumeButton);
 
-    // Deletion should resume and succeed
     await waitFor(
       () => {
         expect(onAccountDeleted).toHaveBeenCalledTimes(1);
@@ -226,7 +225,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
   test('keeps the dialog open when the user tries to close it while processing', async () => {
     const user = userEvent.setup();
 
-    // Never-complete deleteProfile mocks keep the hook in its processing state
     const hangingDelete = (profileId: string) =>
       ({
         request: { query: DELETE_SELLER_PROFILE, variables: { profileId } },
@@ -249,7 +247,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       expect(screen.getByText('Discover account profiles')).toBeInTheDocument();
     });
 
-    // Escape must not dismiss the dialog while deletion is in flight
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.getByText('Discover account profiles')).toBeInTheDocument();
@@ -268,6 +265,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           notFoundMock,
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -279,7 +277,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
     await user.type(screen.getByPlaceholderText('Type DELETE to confirm'), 'DELETE');
     await user.click(screen.getByRole('button', { name: 'Delete Account' }));
 
-    // Should not stop on "not found" error, instead proceeding through scout 2 and account delete
     await waitFor(
       () => {
         expect(onAccountDeleted).toHaveBeenCalledTimes(1);
@@ -307,7 +304,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
     };
 
     render(
-      <MockedProvider mocks={[emptyProfilesMock, createDeleteAccountMock()]}>
+      <MockedProvider mocks={[emptyProfilesMock, createMyUnitsMock(), createDeleteAccountMock()]}>
         <DeleteAccountSection userEmail="noprofiles@example.com" />
       </MockedProvider>
     );
@@ -412,6 +409,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -431,7 +429,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       expect(screen.getByText('Deletion Interrupted')).toBeInTheDocument();
     });
 
-    // Click resume to re-attempt discovery and complete
     await user.click(screen.getByRole('button', { name: /Resume Deletion/i }));
 
     await waitFor(
@@ -460,6 +457,8 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
           failingAccountMock,
+          createMyUnitsMock(),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -487,7 +486,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       expect(screen.getAllByText(/Account deletion timeout/i).length).toBeGreaterThan(0);
     });
 
-    // Resume when all profiles are completed (firstUnfinished === -1)
     await user.click(screen.getByRole('button', { name: /Resume Deletion/i }));
 
     await waitFor(
@@ -565,6 +563,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           page2Mock,
           createDeleteProfileMock('PROFILE#page-1'),
           createDeleteProfileMock('PROFILE#page-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -574,7 +573,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
 
     await user.click(screen.getByRole('button', { name: /Delete My Account/i }));
 
-    // Verify both profiles loaded across pages
     await waitFor(() => {
       expect(screen.getByText('Seller profiles to be deleted (2):')).toBeInTheDocument();
       expect(screen.getByText('Page 1 Scout')).toBeInTheDocument();
@@ -613,6 +611,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -674,7 +673,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       expect(screen.getByText('Deletion Interrupted')).toBeInTheDocument();
     });
 
-    // Click resume to re-attempt discovery which also fails
     await user.click(screen.getByRole('button', { name: /Resume Deletion/i }));
 
     await waitFor(() => {
@@ -731,6 +729,8 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
           failingAccountMock,
+          createMyUnitsMock(),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -759,8 +759,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
   test('skips already-completed profiles when resuming deletion', async () => {
     const user = userEvent.setup();
 
-    // The SECOND profile fails first, so profile 1 has already completed by
-    // the time the user resumes; the loop must skip it without re-deleting.
     const failingSecond = createDeleteProfileMock('PROFILE#scout-2', 'Second profile error');
     const retrySecond = createDeleteProfileMock('PROFILE#scout-2');
 
@@ -770,7 +768,9 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           createDeleteProfileMock('PROFILE#scout-1'),
           failingSecond,
+          createMyUnitsMock(),
           retrySecond,
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -794,5 +794,119 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       },
       { timeout: 3000 }
     );
+  });
+
+  test('does not mark account row failed on zero-profile sole-admin preflight refusal', async () => {
+    const user = userEvent.setup();
+    const emptyProfilesMock = {
+      request: {
+        query: LIST_MY_PROFILES,
+        variables: {},
+      },
+      result: {
+        data: {
+          listMyProfiles: {
+            __typename: 'SellerProfileConnection',
+            profiles: [],
+            nextToken: null,
+          },
+        },
+      },
+    };
+    const soleAdminMock = {
+      request: {
+        query: MY_UNITS,
+        variables: { page: { limit: UNIT_PAGE_SIZE } },
+      },
+      result: {
+        data: {
+          myUnits: {
+            __typename: 'UnitConnection',
+            items: [
+              {
+                __typename: 'Unit',
+                unitId: 'UNIT#sole-1',
+                unitType: 'Pack',
+                unitNumber: '559',
+                city: 'Austin',
+                state: 'TX',
+                displayName: 'Pack 559',
+                timezone: 'America/Chicago',
+                splitDefault: 'EVEN',
+                councilNeedBasis: 'SALES',
+                adminCount: 1,
+                createdAt: '2026-01-01T00:00:00Z',
+                updatedAt: '2026-01-01T00:00:00Z',
+                createdByAccountId: 'ACCOUNT#user-1',
+                version: 1,
+              },
+            ],
+            pageInfo: { __typename: 'PageInfo', hasNextPage: false, endCursor: null },
+          },
+        },
+      },
+    };
+
+    render(
+      <MockedProvider mocks={[emptyProfilesMock, soleAdminMock]}>
+        <DeleteAccountSection userEmail="zeroprofile-refuse@example.com" />
+      </MockedProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /Delete My Account/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/No seller profiles found\./i)).toBeInTheDocument();
+    });
+    await user.type(screen.getByPlaceholderText('Type DELETE to confirm'), 'DELETE');
+    await user.click(screen.getByRole('button', { name: 'Delete Account' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Deletion Interrupted')).toBeInTheDocument();
+      expect(screen.getByText(/last Unit admin of Pack 559/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/^Failed:/i)).not.toBeInTheDocument();
+  });
+
+  test('marks account row failed on zero-profile DELETE_MY_ACCOUNT failure', async () => {
+    const user = userEvent.setup();
+    const emptyProfilesMock = {
+      request: {
+        query: LIST_MY_PROFILES,
+        variables: {},
+      },
+      result: {
+        data: {
+          listMyProfiles: {
+            __typename: 'SellerProfileConnection',
+            profiles: [],
+            nextToken: null,
+          },
+        },
+      },
+    };
+    const failingAccountMock = {
+      request: {
+        query: DELETE_MY_ACCOUNT,
+      },
+      error: new Error('account purge failed'),
+    };
+
+    render(
+      <MockedProvider mocks={[emptyProfilesMock, createMyUnitsMock(), failingAccountMock]}>
+        <DeleteAccountSection userEmail="zeroprofile-fail@example.com" />
+      </MockedProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /Delete My Account/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/No seller profiles found\./i)).toBeInTheDocument();
+    });
+    await user.type(screen.getByPlaceholderText('Type DELETE to confirm'), 'DELETE');
+    await user.click(screen.getByRole('button', { name: 'Delete Account' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Deletion Interrupted')).toBeInTheDocument();
+      expect(screen.getByText(/Failed: account purge failed/i)).toBeInTheDocument();
+    });
   });
 });

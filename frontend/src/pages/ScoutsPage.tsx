@@ -1,7 +1,3 @@
-/**
- * Scouts page - List of owned and shared scout profiles
- */
-
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useLazyQuery, useMutation, useApolloClient } from '@apollo/client/react';
@@ -15,7 +11,6 @@ import { ErrorAlert } from '../components/ErrorAlert';
 import { EmptyState } from '../components/EmptyState';
 import { PageHeader } from '../components/PageHeader';
 import {
-  LIST_MY_PROFILES,
   LIST_MY_SHARES,
   CREATE_SELLER_PROFILE,
   GET_MY_ACCOUNT,
@@ -23,13 +18,10 @@ import {
 } from '../lib/graphql';
 import { fetchAllMyProfiles, type MyProfile } from '../lib/myProfiles';
 
-// Use the listMyProfiles page item as the Profile type for this page
 type Profile = MyProfile;
 
-// Default preferences value
 const DEFAULT_PREFERENCES = { showReadOnlyProfiles: true };
 
-// Helper to safely parse preferences JSON
 const parsePreferences = (prefs: string | undefined): { showReadOnlyProfiles: boolean } => {
   if (!prefs || prefs === '') {
     return DEFAULT_PREFERENCES;
@@ -41,51 +33,42 @@ const parsePreferences = (prefs: string | undefined): { showReadOnlyProfiles: bo
   }
 };
 
-// Helper to get preferences from account data
 const getPreferencesFromAccount = (
   accountData: { getMyAccount: { accountId: string; preferences?: string } } | undefined,
 ): { showReadOnlyProfiles: boolean } =>
   accountData?.getMyAccount ? parsePreferences(accountData.getMyAccount.preferences) : DEFAULT_PREFERENCES;
 
-// Type for location state
 interface LocationState {
   returnTo?: string;
   sharedCampaignCode?: string;
   message?: string;
 }
 
-// Helper to get location state with defaults
 const getLocationState = (state: LocationState | null): LocationState => state || {};
 
-// Helper to filter shared profiles based on read-only preference
 const filterSharedProfiles = (profiles: Profile[], showReadOnlyProfiles: boolean): Profile[] =>
   profiles.filter((profile) => {
     const hasWrite = (profile.permissions ?? []).includes('WRITE');
     return showReadOnlyProfiles || hasWrite;
   });
 
-// Helper to check if both profile sets are loaded
 const areBothProfilesLoaded = (
   myProfilesData: { listMyProfiles: { profiles: Profile[] } } | undefined,
   sharedProfilesLoaded: boolean,
 ): boolean => myProfilesData !== undefined && sharedProfilesLoaded;
 
-// Helper to get my profiles from data
 const getMyProfiles = (data: { listMyProfiles: { profiles: Profile[] } } | undefined): Profile[] =>
   data?.listMyProfiles.profiles || [];
 
-// Helper to check if page is still loading
 const isPageLoading = (profilesLoading: boolean, accountLoading: boolean, bothProfilesLoaded: boolean): boolean =>
   profilesLoading || accountLoading || !bothProfilesLoaded;
 
-// Info message alert component
 const InfoMessageAlert: React.FC<{ message: string }> = ({ message }) => (
   <Alert severity="info" sx={{ mb: 3 }}>
     {message}
   </Alert>
 );
 
-// Owned profiles section component
 const OwnedProfilesSection: React.FC<{ profiles: Profile[] }> = ({ profiles }) =>
   profiles.length > 0 ? (
     <Box mb={4}>
@@ -108,7 +91,6 @@ const OwnedProfilesSection: React.FC<{ profiles: Profile[] }> = ({ profiles }) =
     </Box>
   ) : null;
 
-// Shared profiles section component
 const SharedProfilesSection: React.FC<{
   profiles: Profile[];
   showDivider: boolean;
@@ -135,11 +117,9 @@ const SharedProfilesSection: React.FC<{
     </Box>
   ) : null;
 
-// Helper to check if should show empty state
 const shouldShowEmptyState = (myProfiles: Profile[], filteredSharedProfiles: Profile[], loading: boolean): boolean =>
   myProfiles.length === 0 && filteredSharedProfiles.length === 0 && !loading;
 
-// Helper to build preferences update variables from the live blob
 const buildPreferencesVariables = (preferences: { showReadOnlyProfiles: boolean }, newChecked: boolean) => ({
   preferences: JSON.stringify({
     ...preferences,
@@ -147,9 +127,6 @@ const buildPreferencesVariables = (preferences: { showReadOnlyProfiles: boolean 
   }),
 });
 
-// Helper to read the live preferences blob from the Apollo cache rather than
-// the possibly-default memo, so a toggle can never overwrite keys it never
-// saw (e.g. paymentMethods added before getMyAccount resolved) (#510).
 const readLivePreferences = (
   apolloClient: ReturnType<typeof useApolloClient>,
   fallback: { showReadOnlyProfiles: boolean },
@@ -162,31 +139,26 @@ const readLivePreferences = (
       return parsePreferences(data.getMyAccount.preferences);
     }
   } catch {
-    // Cache read failed (e.g. partial cache) — fall back to the memo.
+    // intentionally ignored
   }
   return fallback;
 };
 
-// Helper to check if should open dialog on return path
 const shouldAutoOpenDialog = (returnPath: string | undefined, createDialogOpen: boolean): boolean =>
   Boolean(returnPath && !createDialogOpen);
 
-// Helper to conditionally open dialog
 const maybeOpenDialog = (shouldOpen: boolean, setCreateDialogOpen: (v: boolean) => void): void => {
   if (shouldOpen) {
     setCreateDialogOpen(true);
   }
 };
 
-// Helper to get initial preference value
 const getInitialPreferenceValue = (preferences: { showReadOnlyProfiles: boolean }): boolean =>
   preferences.showReadOnlyProfiles ?? true;
 
-// Helper to check if auth is ready and should trigger queries
 const shouldTriggerQueries = (authLoading: boolean, isAuthenticated: boolean, queriesTriggered: boolean): boolean =>
   !authLoading && isAuthenticated && !queriesTriggered;
 
-// Helper to conditionally trigger queries
 const maybeTriggerQueries = (
   shouldTrigger: boolean,
   queriesTriggeredRef: React.MutableRefObject<boolean>,
@@ -202,14 +174,12 @@ const maybeTriggerQueries = (
   }
 };
 
-// Helper to handle return navigation after profile creation
 const handleReturnNavigation = (
   returnPath: string | undefined,
   navigate: (path: string, options?: object) => void,
 ): void => {
   if (returnPath) {
-    // Longer delay to ensure DynamoDB GSI consistency
-    // The backend queries profileId-index GSI which has eventual consistency
+    // profileId-index GSI is eventually consistent.
     setTimeout(() => {
       void navigate(returnPath, {
         replace: true,
@@ -219,7 +189,6 @@ const handleReturnNavigation = (
   }
 };
 
-// Helper to update preferences with error handling
 const updatePreferencesWithRollback = async (
   updatePreferences: (options: { variables: { preferences: string } }) => Promise<unknown>,
   preferences: { showReadOnlyProfiles: boolean },
@@ -239,7 +208,6 @@ const updatePreferencesWithRollback = async (
   }
 };
 
-// Helper to load shared profiles with error handling
 const loadSharedProfilesWithErrorHandling = async (
   apolloClient: ReturnType<typeof useApolloClient>,
   query: Parameters<typeof apolloClient.query>[0]['query'],
@@ -255,6 +223,7 @@ const loadSharedProfilesWithErrorHandling = async (
       query,
       fetchPolicy: 'network-only',
     });
+    if (result.error) throw result.error;
     const profiles = getSharedProfilesFromResult(result);
     setSharedProfiles(profiles);
     setSharedProfilesLoaded(true);
@@ -268,30 +237,23 @@ const loadSharedProfilesWithErrorHandling = async (
   }
 };
 
-// Helper to handle shared profiles load error
 const handleSharedProfilesError = (err: unknown): Error =>
   err instanceof Error ? err : new Error('Failed to load shared profiles');
 
-// Helper to get profiles from shared profiles result
 const getSharedProfilesFromResult = (result: { data?: { listMyShares: Profile[] } }): Profile[] =>
   result.data?.listMyShares || [];
 
-// Helper to combine loading states
 const combineLoadingStates = (loading1: boolean, loading2: boolean): boolean => loading1 || loading2;
 
-// Helper to combine errors
 const combineErrors = (error1: Error | null | undefined, error2: Error | null): Error | null =>
   (error1 || error2) ?? null;
 
-// Helper component for conditional error display
 const ConditionalErrorAlert: React.FC<{ error: Error | null }> = ({ error }) =>
   error ? <ErrorAlert message={`Failed to load profiles: ${error.message}`} /> : null;
 
-// Helper component for conditional info message
 const ConditionalInfoAlert: React.FC<{ message: string | undefined }> = ({ message }) =>
   message ? <InfoMessageAlert message={message} /> : null;
 
-// Helper component for conditional empty state
 const ConditionalEmptyState: React.FC<{
   myProfiles: Profile[];
   filteredSharedProfiles: Profile[];
@@ -307,49 +269,38 @@ export const ScoutsPage: React.FC = () => {
   const { isAuthenticated, loading: authLoading } = useAuth();
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
 
-  // Check for return navigation from campaign shared campaign flow
   const locationState = getLocationState(location.state as LocationState | null);
   const returnPath = locationState.returnTo;
   const infoMessage = locationState.message;
 
-  // Auto-open create dialog when arriving from shared campaign flow
   React.useEffect(() => {
     const shouldOpen = shouldAutoOpenDialog(returnPath, createDialogOpen);
     maybeOpenDialog(shouldOpen, setCreateDialogOpen);
   }, [returnPath, createDialogOpen]);
 
-  // Fetch account preferences
   const [loadAccount, { data: accountData, loading: accountLoading }] = useLazyQuery<{
     getMyAccount: { accountId: string; preferences?: string };
   }>(GET_MY_ACCOUNT, {
     fetchPolicy: 'cache-first',
   });
 
-  // Parse preferences from account data
   const preferences = React.useMemo(() => getPreferencesFromAccount(accountData), [accountData]);
 
-  // Show read-only profiles preference
   const [showReadOnlyProfiles, setShowReadOnlyProfiles] = useState(true);
 
-  // Update local state when preferences load
   useEffect(() => {
     setShowReadOnlyProfiles(getInitialPreferenceValue(preferences));
   }, [preferences]);
 
-  // Update preferences mutation
   const [updatePreferences] = useMutation(UPDATE_MY_PREFERENCES);
 
-  // Apollo client for cache reads (declared before handlers that use it)
   const apolloClient = useApolloClient();
 
-  // Save preference to DynamoDB when it changes
   const handleToggleReadOnly = async (checked: boolean) => {
     const livePreferences = readLivePreferences(apolloClient, preferences);
     await updatePreferencesWithRollback(updatePreferences, livePreferences, checked, setShowReadOnlyProfiles);
   };
 
-  // Fetch owned profiles. listMyProfiles is server-side paginated (capped
-  // pages, #328), so walk every nextToken page to get the full set.
   const [myProfiles, setMyProfiles] = useState<Profile[]>([]);
   const [myProfilesLoaded, setMyProfilesLoaded] = useState(false);
   const [myProfilesLoading, setMyProfilesLoading] = useState(false);
@@ -362,8 +313,6 @@ export const ScoutsPage: React.FC = () => {
       setMyProfilesLoaded(true);
       setMyProfilesError(null);
     } catch (err) {
-      // Mark loaded so the page renders and surfaces the error alert instead
-      // of spinning forever on the loading state.
       setMyProfilesLoaded(true);
       setMyProfilesError(err as Error);
     } finally {
@@ -371,13 +320,11 @@ export const ScoutsPage: React.FC = () => {
     }
   }, [apolloClient]);
 
-  // Shared profiles state - we fetch shares then individual profiles
   const [sharedProfiles, setSharedProfiles] = useState<Profile[]>([]);
   const [sharedProfilesLoading, setSharedProfilesLoading] = useState(false);
   const [sharedProfilesError, setSharedProfilesError] = useState<Error | null>(null);
   const [sharedProfilesLoaded, setSharedProfilesLoaded] = useState(false);
 
-  // Function to load shared profiles - now returns full profile data in a single query
   const loadSharedProfiles = React.useCallback(async () => {
     await loadSharedProfilesWithErrorHandling(
       apolloClient,
@@ -389,8 +336,6 @@ export const ScoutsPage: React.FC = () => {
     );
   }, [apolloClient]);
 
-  // When auth becomes ready, trigger queries explicitly to avoid race conditions
-  // Note: We use a ref to track if we've already triggered the queries to prevent double-firing
   const queriesTriggeredRef = React.useRef(false);
 
   useEffect(() => {
@@ -398,9 +343,8 @@ export const ScoutsPage: React.FC = () => {
     maybeTriggerQueries(shouldTrigger, queriesTriggeredRef, loadAccount, loadMyProfiles, loadSharedProfiles);
   }, [authLoading, isAuthenticated, loadAccount, loadMyProfiles, loadSharedProfiles]);
 
-  // Create profile mutation
   const [createProfile] = useMutation(CREATE_SELLER_PROFILE, {
-    refetchQueries: [{ query: LIST_MY_PROFILES }],
+    refetchQueries: ['ListMyProfiles'],
     awaitRefetchQueries: true,
     onCompleted: () => {
       void loadMyProfiles()
@@ -473,26 +417,21 @@ export const ScoutsPage: React.FC = () => {
       <ConditionalErrorAlert error={error} />
       <ConditionalInfoAlert message={infoMessage} />
 
-      {/* Owned Profiles */}
       <OwnedProfilesSection profiles={myProfiles} />
 
-      {/* Shared Profiles */}
       <SharedProfilesSection profiles={filteredSharedProfiles} showDivider={myProfiles.length > 0} />
 
-      {/* Empty State */}
       <ConditionalEmptyState
         myProfiles={myProfiles}
         filteredSharedProfiles={filteredSharedProfiles}
         loading={pageLoading}
       />
 
-      {/* Dialogs */}
       <CreateProfileDialog
         open={createDialogOpen}
         onClose={() => setCreateDialogOpen(false)}
         onSubmit={handleCreateProfile}
       />
-
     </Box>
   );
   /* v8 ignore stop */

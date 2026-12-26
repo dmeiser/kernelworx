@@ -2,10 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './throttle_public_order_create_fn.js';
 
-// The test harness mocks util.time.nowEpochSeconds() to 1704067200
-// (2024-01-01T00:00:00Z), which is already window-aligned, so the window key
-// and TTL below are exact.
-
 describe('throttle_public_order_create request', () => {
     it('refuses a missing stash token as NOT_FOUND (wiring fault)', () => {
         assert.throws(() => request({ stash: {} }), /NOT_FOUND: Order could not be placed/);

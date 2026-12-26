@@ -1,4 +1,15 @@
-import { describe, test, expect } from 'vitest';
+import { describe, test, expect, vi } from 'vitest';
+
+vi.mock('@aws-appsync/utils', () => ({
+  util: {
+    autoId: () => 'generated-id',
+    time: { nowISO8601: () => '2026-12-19T00:00:00.000Z' },
+    dynamodb: { toMapValues: (value: unknown) => value },
+    error: (message: string, errorType?: string) => {
+      throw Object.assign(new Error(message), { errorType });
+    },
+  },
+}));
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
@@ -20,10 +31,8 @@ const CREATE_TEMPLATE = readFileSync(
   join(TEMPLATES_DIR, 'create_catalog_request.vtl'),
   'utf8'
 );
-const UPDATE_TEMPLATE = readFileSync(
-  join(TEMPLATES_DIR, 'update_catalog_request.vtl'),
-  'utf8'
-);
+import * as getCatalogForUpdate from '../../tofu/application/appsync/js-resolvers/get_catalog_for_update_fn.js';
+import * as updateCatalog from '../../tofu/application/appsync/js-resolvers/update_catalog_fn.js';
 
 interface ProductInput {
   productId?: string;
@@ -46,6 +55,7 @@ function makeCtx(input: {
     identity: {
       sub: 'user-sub-123',
     },
+    stash: {},
   };
 }
 
@@ -61,8 +71,22 @@ function renderCreate(input: ReturnType<typeof validInput>): any {
   return JSON.parse(renderVtlTemplate(CREATE_TEMPLATE, makeCtx(input)));
 }
 
-function renderUpdate(input: ReturnType<typeof validInput>): any {
-  return JSON.parse(renderVtlTemplate(UPDATE_TEMPLATE, makeCtx(input)));
+const EXISTING_PRODUCT = { productId: 'PRODUCT#keep-me', productName: 'Existing', price: 10.0, sortOrder: 1 };
+
+function renderUpdate(
+  input: ReturnType<typeof validInput>,
+  storedProducts: ProductInput[] = [EXISTING_PRODUCT]
+): any {
+  const ctx: any = makeCtx(input);
+  ctx.result = {
+    catalogId: 'CATALOG#existing-123',
+    ownerAccountId: 'ACCOUNT#user-sub-123',
+    isDeleted: false,
+    products: storedProducts,
+    updatedAt: '2026-12-19T00:00:00.000Z',
+  };
+  getCatalogForUpdate.response(ctx);
+  return updateCatalog.request(ctx);
 }
 
 function expectInvalidInput(render: () => unknown, message: string): void {
@@ -70,9 +94,9 @@ function expectInvalidInput(render: () => unknown, message: string): void {
   try {
     rendered = render();
   } catch (error) {
-    expect(error).toBeInstanceOf(VtlError);
-    expect((error as VtlError).message).toBe(message);
-    expect((error as VtlError).errorType).toBe('INVALID_INPUT');
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(message);
+    expect((error as Error & { errorType?: string }).errorType).toBe('INVALID_INPUT');
     return;
   }
   throw new Error(
@@ -82,7 +106,7 @@ function expectInvalidInput(render: () => unknown, message: string): void {
 
 const operations = [
   { name: 'create_catalog_request.vtl', render: renderCreate, operation: 'PutItem' },
-  { name: 'update_catalog_request.vtl', render: renderUpdate, operation: 'UpdateItem' },
+  { name: 'updateCatalog pipeline write', render: renderUpdate, operation: 'UpdateItem' },
 ] as const;
 
 describe('catalog request VTL templates — emitted DynamoDB request', () => {
@@ -91,32 +115,46 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
       test('emits a well-formed DynamoDB request for valid input', () => {
         const request = render(validInput());
 
-        expect(request.version).toBe('2017-02-28');
+        if (operation === 'PutItem') {
+          expect(request.version).toBe('2018-05-29');
+        }
         expect(request.operation).toBe(operation);
 
-        const product = request.attributeValues?.products?.L?.[0]?.M ?? request.update?.expressionValues?.[':products']?.L?.[0]?.M;
-        expect(product.productName.S).toBe('Popcorn');
-        expect(product.price.N).toBe('10');
-        expect(product.sortOrder.N).toBe('1');
-        expect(product.productId.S).toMatch(/^PRODUCT#/);
+        const product = request.attributeValues?.products?.L?.[0]?.M ?? request.update?.expressionValues?.[':products']?.[0];
+        expect(product.productName.S ?? product.productName).toBe('Popcorn');
+        expect(product.price.N ?? `${product.price}`).toBe('10');
+        expect(product.sortOrder.N ?? `${product.sortOrder}`).toBe('1');
+        expect(product.productId.S ?? product.productId).toMatch(/^PRODUCT#/);
 
-        const catalogName = request.attributeValues?.catalogName ?? request.update?.expressionValues?.[':catalogName'];
-        expect(catalogName.S).toBe('Campfire Catalog');
+        const catalogName = request.attributeValues?.catalogName?.S ?? request.update?.expressionValues?.[':catalogName'];
+        expect(catalogName).toBe('Campfire Catalog');
       });
 
       test('scopes the request to the caller identity and stamps timestamps', () => {
         const request = render(validInput());
 
-        const owner = request.attributeValues?.ownerAccountId ?? { S: 'ACCOUNT#user-sub-123' };
-        expect(owner.S).toBe('ACCOUNT#user-sub-123');
+        const owner = request.attributeValues?.ownerAccountId?.S ?? request.condition.expressionValues[':ownerId'];
+        expect(owner).toBe('ACCOUNT#user-sub-123');
         expect(request.attributeValues?.catalogType?.S ?? 'USER_CREATED').toBe('USER_CREATED');
-        expect(request.attributeValues?.isPublic?.BOOL ?? request.update?.expressionValues?.[':isPublic']?.BOOL).toBe(true);
+        expect(request.attributeValues?.isPublic?.BOOL ?? request.update?.expressionValues?.[':isPublic']).toBe(true);
       });
 
       test('accepts a zero price (free item)', () => {
         const input = validInput();
         input.products = [{ productName: 'Free Sample', price: 0.0, sortOrder: 1 }];
         expect(() => render(input)).not.toThrow();
+      });
+
+      test('accepts 100-char trimmed productName and boundary prices rounding to MAX_MONEY_CENTS', () => {
+        for (const [productName, price] of [
+          ['a'.repeat(100), 999999.995],
+          [`  ${'b'.repeat(100)}  `, 1000000],
+          ['Boundary', 1000000.004],
+        ] as const) {
+          const input = validInput();
+          input.products = [{ productName, price, sortOrder: 1 }];
+          expect(() => render(input)).not.toThrow();
+        }
       });
 
       if (operation === 'UpdateItem') {
@@ -127,17 +165,109 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
             { productName: 'New', price: 4, sortOrder: 1 },
           ];
           const request = render(input);
-          const products = request.update.expressionValues[':products'].L.map(
-            (entry: any) => entry.M
-          );
-          expect(products[0].productId.S).toBe('PRODUCT#keep-me');
-          expect(products[1].productId.S).toMatch(/^PRODUCT#/);
+          const products = request.update.expressionValues[':products'];
+          expect(products[0].productId).toBe('PRODUCT#keep-me');
+          expect(products[1].productId).toMatch(/^PRODUCT#/);
           expect(request.condition.expression).toBe(
-            'attribute_exists(catalogId) AND ownerAccountId = :ownerId'
+            'attribute_exists(catalogId) AND ownerAccountId = :ownerId AND (attribute_not_exists(isDeleted) OR isDeleted = :notDeleted) AND products = :expectedProducts AND updatedAt = :expectedUpdatedAt'
           );
-          expect(request.update.expressionValues[':ownerId']?.S ?? request.condition.expressionValues[':ownerId'].S).toBe(
+          expect(request.condition.expressionValues[':ownerId']).toBe(
             'ACCOUNT#user-sub-123'
           );
+          expect(request.condition.expressionValues[':notDeleted']).toBe(false);
+          expect(request.condition.expressionValues[':expectedProducts']).toEqual([EXISTING_PRODUCT]);
+          expect(request.condition.expressionValues[':expectedUpdatedAt']).toBe('2026-12-19T00:00:00.000Z');
+        });
+
+        test('rejects blank or whitespace productIds instead of regenerating identity', () => {
+          for (const blankId of ['', '   ']) {
+            const input = validInput();
+            input.products = [{ productId: blankId, productName: 'Existing', price: 3, sortOrder: 0 }];
+            expectInvalidInput(
+              () => render(input),
+              'Valid productId is required'
+            );
+          }
+        });
+
+        test('response maps conditional-check failures to CONFLICT and masks other DynamoDB errors as INTERNAL_ERROR', () => {
+          let conditionalError: any;
+          try {
+            updateCatalog.response({
+              error: { type: 'DynamoDB:ConditionalCheckFailedException', message: 'The conditional request failed' },
+            } as any);
+          } catch (error) {
+            conditionalError = error;
+          }
+          expect(conditionalError?.errorType).toBe('CONFLICT');
+
+          let throttledError: any;
+          try {
+            updateCatalog.response({
+              error: { type: 'DynamoDB:ThrottlingException', message: 'Request rate exceeded' },
+            } as any);
+          } catch (error) {
+            throttledError = error;
+          }
+          expect(throttledError?.errorType).toBe('INTERNAL_ERROR');
+          expect(throttledError?.message).toBe('Catalog update failed; please try again');
+        });
+
+        test('write condition handles a legacy catalog row with no products attribute', () => {
+          const input = validInput();
+          input.products = [{ productName: 'New', price: 4, sortOrder: 0 }];
+          const ctx: any = makeCtx(input);
+          ctx.result = {
+            catalogId: 'CATALOG#existing-123',
+            ownerAccountId: 'ACCOUNT#user-sub-123',
+            isDeleted: false,
+          };
+          getCatalogForUpdate.response(ctx);
+          const request = updateCatalog.request(ctx);
+          expect(request.condition.expression).toContain('(attribute_not_exists(products) OR attribute_type(products, :nullType))');
+          expect(request.condition.expression).not.toContain('products = :expectedProducts');
+          expect(request.condition.expressionValues[':expectedProducts']).toBeUndefined();
+          expect(request.condition.expressionValues[':nullType']).toBe('NULL');
+        });
+
+        test('rejects an unknown productId before writing', () => {
+          const input = validInput();
+          input.products = [{ productId: 'PRODUCT#other-catalog', productName: 'Foreign', price: 3, sortOrder: 0 }];
+          expectInvalidInput(
+            () => render(input),
+            'Unknown productId for this catalog'
+          );
+        });
+
+        test('rejects duplicate productIds before writing', () => {
+          const input = validInput();
+          input.products = [
+            { productId: 'PRODUCT#keep-me', productName: 'First', price: 3, sortOrder: 0 },
+            { productId: 'PRODUCT#keep-me', productName: 'Second', price: 4, sortOrder: 1 },
+          ];
+          expectInvalidInput(
+            () => render(input),
+            'Duplicate productId in catalog update'
+          );
+        });
+
+        test('read step rejects missing, soft-deleted, and foreign catalogs without writing', () => {
+          for (const stored of [
+            null,
+            { catalogId: 'CATALOG#existing-123', ownerAccountId: 'ACCOUNT#user-sub-123', isDeleted: true },
+            { catalogId: 'CATALOG#existing-123', ownerAccountId: 'ACCOUNT#someone-else', isDeleted: false },
+          ]) {
+            let thrown: any;
+            try {
+              getCatalogForUpdate.response({
+                ...(makeCtx(validInput()) as object),
+                result: stored,
+              } as any);
+            } catch (error) {
+              thrown = error;
+            }
+            expect(thrown?.errorType ?? thrown?.message).toContain('FORBIDDEN');
+          }
         });
       } else {
         test('generates a catalogId and renders false isPublic when absent', () => {
@@ -151,6 +281,75 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
       }
     });
   }
+});
+
+describe('catalog and shared campaign unit resolver VTL request templates — 2018-05-29', () => {
+  const GET_CATALOG_TEMPLATE = readFileSync(
+    join(TEMPLATES_DIR, 'get_catalog_request.vtl'),
+    'utf8'
+  );
+  const GET_SHARED_CAMPAIGN_TEMPLATE = readFileSync(
+    join(TEMPLATES_DIR, 'get_shared_campaign_request.vtl'),
+    'utf8'
+  );
+
+  test('createCatalog renders version 2018-05-29 with PutItem and full field mapping', () => {
+    const request = renderCreate(validInput());
+    expect(request.version).toBe('2018-05-29');
+    expect(request.operation).toBe('PutItem');
+    expect(request.key.catalogId.S).toMatch(/^CATALOG#/);
+    expect(request.attributeValues.catalogName.S).toBe('Campfire Catalog');
+    expect(request.attributeValues.catalogType.S).toBe('USER_CREATED');
+    expect(request.attributeValues.ownerAccountId.S).toBe('ACCOUNT#user-sub-123');
+    expect(request.attributeValues.isPublic.BOOL).toBe(true);
+    expect(request.attributeValues.isPublicStr.S).toBe('true');
+    expect(request.attributeValues.createdAt.S).toBeDefined();
+    expect(request.attributeValues.updatedAt.S).toBe(request.attributeValues.createdAt.S);
+    expect(request.attributeValues.products.L).toHaveLength(1);
+    expect(request.attributeValues.products.L[0].M.productName.S).toBe('Popcorn');
+  });
+
+  test('getCatalog renders version 2018-05-29 with GetItem and catalogId key', () => {
+    const request = JSON.parse(
+      renderVtlTemplate(GET_CATALOG_TEMPLATE, {
+        args: { catalogId: 'CATALOG#lookup-1' },
+        identity: { sub: 'user-sub-123' },
+        stash: {},
+      })
+    );
+    expect(request.version).toBe('2018-05-29');
+    expect(request.operation).toBe('GetItem');
+    expect(request.key).toEqual({ catalogId: { S: 'CATALOG#lookup-1' } });
+  });
+
+  test('getSharedCampaign renders version 2018-05-29 with GetItem and sharedCampaignCode key for an authenticated caller', () => {
+    const request = JSON.parse(
+      renderVtlTemplate(GET_SHARED_CAMPAIGN_TEMPLATE, {
+        args: { sharedCampaignCode: 'SHARE-ABC' },
+        identity: { sub: 'user-sub-123' },
+        stash: {},
+      })
+    );
+    expect(request.version).toBe('2018-05-29');
+    expect(request.operation).toBe('GetItem');
+    expect(request.key).toEqual({ sharedCampaignCode: { S: 'SHARE-ABC' } });
+  });
+
+  test('getSharedCampaign denies callers without an identity via $util.unauthorized()', () => {
+    expect(() =>
+      renderVtlTemplate(GET_SHARED_CAMPAIGN_TEMPLATE, {
+        args: { sharedCampaignCode: 'SHARE-ABC' },
+        identity: null,
+        stash: {},
+      })
+    ).toThrowError(
+      expect.objectContaining({
+        name: 'VtlError',
+        message: 'Unauthorized',
+        errorType: 'Unauthorized',
+      }) as Error
+    );
+  });
 });
 
 describe('catalog request VTL templates — input validation behavior', () => {
@@ -265,6 +464,27 @@ describe('catalog request VTL templates — input validation behavior', () => {
         input.products = [{ productName: 'Bad Item', price: 'not-a-number', sortOrder: 1 }];
       },
       message: 'Valid product price is required',
+    },
+    {
+      name: 'productName over 100 characters',
+      mutate: (input) => {
+        input.products = [{ productName: 'a'.repeat(101), price: 10.0, sortOrder: 1 }];
+      },
+      message: 'Product name must not exceed 100 characters',
+    },
+    {
+      name: 'price rounding above MAX_MONEY_CENTS (1000000.005)',
+      mutate: (input) => {
+        input.products = [{ productName: 'Too Expensive', price: 1000000.005, sortOrder: 1 }];
+      },
+      message: 'Product price must be a non-negative finite number within 100000000 cents',
+    },
+    {
+      name: 'price above $1M (1000001)',
+      mutate: (input) => {
+        input.products = [{ productName: 'Too Expensive', price: 1000001, sortOrder: 1 }];
+      },
+      message: 'Product price must be a non-negative finite number within 100000000 cents',
     },
     {
       name: 'null price',

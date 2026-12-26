@@ -81,6 +81,69 @@ describe('lambda_passthrough_resolver response (#329)', () => {
         );
     });
 
+    it('forwards only authorized error details and strips unlisted fields', () => {
+        const ctx = {
+            result: {
+                __isError: true,
+                errorCode: 'CONFLICT',
+                message: 'Too large',
+                details: {
+                    subcode: 'OPERATION_TOO_LARGE',
+                    plannedActions: 95,
+                    maxActions: 90,
+                    reduction: 'Split the operation',
+                    internalHint: 'secret-table',
+                },
+            },
+        };
+
+        assert.throws(
+            () => response(ctx),
+            (error) => {
+                assert.strictEqual(error.message, 'CONFLICT: Too large');
+                assert.deepStrictEqual(error.errorInfo, {
+                    errorCode: 'CONFLICT',
+                    details: {
+                        subcode: 'OPERATION_TOO_LARGE',
+                        plannedActions: 95,
+                        maxActions: 90,
+                        reduction: 'Split the operation',
+                    },
+                });
+                return true;
+            },
+        );
+    });
+
+    it('drops unauthorized subcodes and non-object details', () => {
+        for (const details of [
+            { subcode: 'INTERNAL_REASON', table: 'orders' },
+            { subcode: 'constructor' },
+            { subcode: '__proto__' },
+            { subcode: 'toString' },
+            { userId: 'u1' },
+            'raw-string',
+            { subcode: 123 },
+        ]) {
+            const ctx = {
+                result: {
+                    __isError: true,
+                    errorCode: 'CONFLICT',
+                    message: 'Conflict',
+                    details,
+                },
+            };
+
+            assert.throws(
+                () => response(ctx),
+                (error) => {
+                    assert.deepStrictEqual(error.errorInfo, { errorCode: 'CONFLICT' });
+                    return true;
+                },
+            );
+        }
+    });
+
     it('keeps the legacy ctx.error path as fallback', () => {
         const ctx = {
             error: { message: 'Lambda failed', type: 'Lambda:Unhandled' },

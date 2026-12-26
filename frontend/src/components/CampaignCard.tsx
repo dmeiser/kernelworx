@@ -1,7 +1,3 @@
-/**
- * CampaignCard component - Display a single sales campaign
- */
-
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toUrlId } from '../lib/ids';
@@ -63,7 +59,6 @@ export const CampaignCard: React.FC<CampaignCardProps> = ({
     <Card elevation={2}>
       <CardContent>
         <Stack spacing={2}>
-          {/* Campaign Name & Status */}
           <Box>
             <Stack
               direction="row"
@@ -80,7 +75,6 @@ export const CampaignCard: React.FC<CampaignCardProps> = ({
             </Stack>
           </Box>
 
-          {/* Stats */}
           <CampaignStats totalOrders={totalOrders} totalRevenue={totalRevenue} />
         </Stack>
       </CardContent>

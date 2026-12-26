@@ -1,29 +1,50 @@
-"""Lambda resolver for campaign order operations and deletion verification helpers."""
-
+import math
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, NoReturn, Optional
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, Dict, List, NoReturn, Optional, Set, Tuple
 
-# Handle both Lambda (absolute) and unit test (relative) imports
+import botocore.exceptions
+from boto3.dynamodb.types import TypeDeserializer
+
 try:  # pragma: no cover
+    from utils import (
+        inventory_models,
+        order_fulfillment_models,
+        show_and_sell_finalization_models,
+        show_and_sell_models,
+        unit_campaign_models,
+    )
     from utils.appsync_types import get_caller_id
     from utils.auth import require_profile_access
-    from utils.dynamodb import batch_get_chunked, get_required_env, tables
+    from utils.dynamodb import batch_get_chunked, get_dynamodb_client, get_required_env, tables
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_campaign_id
     from utils.logging import get_logger
+    from utils.mutations import MAX_TRANSACTION_ACTIONS, classify_transaction_error, wire_key, wire_value
     from utils.pagination import query_all_items
+    from utils.unit_deletion import DELETION_CLAIM_TTL_SECONDS, new_deletion_claim_token, release_unjoined_campaign_rows
 except ModuleNotFoundError:  # pragma: no cover
+    from ..utils import (
+        inventory_models,
+        order_fulfillment_models,
+        show_and_sell_finalization_models,
+        show_and_sell_models,
+        unit_campaign_models,
+    )
     from ..utils.appsync_types import get_caller_id
     from ..utils.auth import require_profile_access
-    from ..utils.dynamodb import batch_get_chunked, get_required_env, tables
+    from ..utils.dynamodb import batch_get_chunked, get_dynamodb_client, get_required_env, tables
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_campaign_id
     from ..utils.logging import get_logger
+    from ..utils.mutations import MAX_TRANSACTION_ACTIONS, classify_transaction_error, wire_key, wire_value
     from ..utils.pagination import query_all_items
+    from ..utils.unit_deletion import (
+        DELETION_CLAIM_TTL_SECONDS,
+        new_deletion_claim_token,
+        release_unjoined_campaign_rows,
+    )
 
-# The decorator stays typed for mypy via the relative import below; at runtime
-# the absolute import resolves in the Lambda zip (package `utils`) and the
-# relative fallback resolves in unit tests (package `src.handlers`).
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.handlers import lambda_handler as with_error_handling
 else:  # pragma: no cover
@@ -38,55 +59,35 @@ _default_logger = logger
 
 BATCH_SIZE = 25
 
-# DynamoDB signals BatchWriteItem throttling primarily as UnprocessedItems in an
-# HTTP 200 response, not as an exception, so the retry has to be bounded here.
-# boto3's BatchWriter.__exit__ is `while self._items_buffer: self._flush()` and
-# _flush re-appends UnprocessedItems with no cap and no sleep, which turns a
-# throttled delete into a Lambda timeout instead of a retryable error.
 MAX_BATCH_WRITE_ATTEMPTS = 5
 BATCH_WRITE_BACKOFF_SECONDS = 0.05
 
+_TYPE_DESERIALIZER = TypeDeserializer()
 
-def _get_campaign_by_id(campaign_id: str) -> Optional[Dict[str, Any]]:
-    """Retrieve a campaign by its campaignId via the campaignId-index GSI.
 
-    Args:
-        campaign_id: The campaign ID (with CAMPAIGN# prefix).
-
-    Returns:
-        The campaign item or None if not found.
-    """
-    response = tables.campaigns.query(
-        IndexName="campaignId-index",
-        KeyConditionExpression="campaignId = :campaignId",
-        ExpressionAttributeValues={":campaignId": campaign_id},
-        Limit=1,
+def _get_campaign_consistent(profile_id: str, campaign_id: str) -> Optional[Dict[str, Any]]:
+    response = tables.campaigns.get_item(
+        Key={"profileId": profile_id, "campaignId": campaign_id},
+        ConsistentRead=True,
     )
-    items = response.get("Items", [])
-    return items[0] if items else None
+    item = response.get("Item")
+    return item if isinstance(item, dict) else None
 
 
 def _query_order_keys_for_campaign(campaign_id: str) -> List[Dict[str, Any]]:
-    """Return the order keys (campaignId, orderId) for a campaign."""
     orders: List[Dict[str, Any]] = query_all_items(
         tables.orders,
         {
             "KeyConditionExpression": "campaignId = :cid",
             "ExpressionAttributeValues": {":cid": campaign_id},
-            "ProjectionExpression": "campaignId, orderId",
+            "ProjectionExpression": "campaignId, orderId, fulfillmentVersion, unitCampaignId, unitId",
+            "ConsistentRead": True,
         },
     )
     return orders
 
 
 def _raise_delete_error(table_name: str, exc: Exception, log: Any = None) -> NoReturn:
-    """Translate a failed batch deletion into a typed AppError via the shared classifier.
-
-    Reuses `admin_operations._raise_batch_lookup_error` (the single
-    classify-and-raise helper) instead of re-implementing the transient/permanent
-    split. The import is function-level: a top-level import would be circular
-    (`admin_operations` -> `deletion_cascade` -> `campaign_operations`).
-    """
     from .admin_operations import _raise_batch_lookup_error
 
     target_log = log if log is not None else _default_logger
@@ -99,13 +100,6 @@ def _raise_delete_error(table_name: str, exc: Exception, log: Any = None) -> NoR
 
 
 def _drop_duplicate_delete_keys(keys: List[Dict[str, Any]], primary_keys: Optional[List[str]]) -> List[Dict[str, Any]]:
-    """Drop duplicate deletes by primary key, keeping the last occurrence.
-
-    Replaces boto3's ``overwrite_by_pkeys`` buffer dedup, which only ever saw
-    the current flush chunk and so could not collapse a duplicate that straddled
-    two chunks. For identical DeleteRequests the retained copy is equivalent;
-    doing it up front also keeps the delete count honest.
-    """
     if not primary_keys:
         return list(keys)
 
@@ -123,13 +117,6 @@ def _drop_duplicate_delete_keys(keys: List[Dict[str, Any]], primary_keys: Option
 
 
 def _flush_delete_requests(client: Any, table_name: str, requests: List[Dict[str, Any]], log: Any) -> None:
-    """Send DeleteRequests, retrying unprocessed items with bounded backoff.
-
-    Raises:
-        AppError: RESOURCE_BUSY when items are still unprocessed after
-            MAX_BATCH_WRITE_ATTEMPTS attempts, so a throttled delete surfaces as
-            a retryable error rather than spinning until the Lambda times out.
-    """
     pending = requests
     for attempt in range(1, MAX_BATCH_WRITE_ATTEMPTS + 1):
         response = client.batch_write_item(RequestItems={table_name: pending})
@@ -154,22 +141,6 @@ def batch_delete_keys(
     *,
     logger: Any = None,
 ) -> int:
-    """Delete a list of keys in batches of 25, returning the count deleted.
-
-    Args:
-        table: DynamoDB Table resource.
-        keys: List of key dicts to delete.
-        primary_keys: Optional list of primary key attribute names for deduplication.
-        logger: Optional logger instance.
-
-    Returns:
-        Number of items deleted.
-
-    Raises:
-        AppError: RESOURCE_BUSY on throttling (as an exception or as
-            UnprocessedItems that survive the retry cap), INTERNAL_ERROR on
-            other failures.
-    """
     if not keys:
         return 0
 
@@ -193,23 +164,276 @@ def batch_delete_keys(
     return deleted_count
 
 
-def delete_order_keys(orders: List[Dict[str, Any]], *, logger: Any = None) -> int:
-    """Delete the given order items by primary key, returning the count deleted.
+ORDER_FULFILLMENT_VERSION_ATTRIBUTE = "fulfillmentVersion"
+# DynamoDB TransactWriteItems caps at 100 actions; 1 slot is reserved for the Order Delete.
+MAX_ORDER_DELETE_TRANSACTION_ACTIONS = 100
+MAX_ORDER_DELETE_FULFILLMENTS = MAX_ORDER_DELETE_TRANSACTION_ACTIONS - 1
 
-    The single shared path for deleting orders by key: every caller builds keys
-    through this so the key shape (and its string coercion) lives in one place.
-    """
-    order_keys = [{"campaignId": str(order["campaignId"]), "orderId": str(order["orderId"])} for order in orders]
-    return batch_delete_keys(
-        tables.orders,
-        order_keys,
-        primary_keys=["campaignId", "orderId"],
-        logger=logger,
+
+def _order_delete_too_large_error(order_id: str) -> AppError:
+    return AppError(
+        ErrorCode.CONFLICT,
+        (
+            f"Order {order_id} has more than {MAX_ORDER_DELETE_FULFILLMENTS} fulfillment records "
+            "and cannot be deleted in one atomic write; nothing was deleted."
+        ),
+        details={
+            "subcode": ErrorCode.OPERATION_TOO_LARGE,
+            "maxChildren": MAX_ORDER_DELETE_FULFILLMENTS,
+            "maxActions": MAX_ORDER_DELETE_TRANSACTION_ACTIONS,
+            "reduction": "Orders with more than 99 fulfillment records cannot be hard-deleted atomically.",
+        },
     )
 
 
+def _query_order_fulfillment_keys_bounded(order_id: str) -> List[Dict[str, str]]:
+    items = query_all_items(
+        tables.order_fulfillments,
+        {
+            "KeyConditionExpression": "pk = :pk",
+            "ExpressionAttributeValues": {":pk": str(order_id)},
+            "ConsistentRead": True,
+            "Limit": MAX_ORDER_DELETE_FULFILLMENTS + 1,
+        },
+        max_items=MAX_ORDER_DELETE_FULFILLMENTS + 1,
+    )
+    keys = [
+        {"pk": str(item["pk"]), "sk": str(item["sk"])}
+        for item in items
+        if isinstance(item, dict) and item.get("pk") is not None and item.get("sk") is not None
+    ]
+    if len(keys) != len(items):
+        raise AppError(ErrorCode.INTERNAL_ERROR, "Fulfillment history could not be verified; nothing was deleted")
+    if len(keys) > MAX_ORDER_DELETE_FULFILLMENTS:
+        raise _order_delete_too_large_error(order_id)
+    return keys
+
+
+def _is_non_empty_field(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    return bool(value)
+
+
+_DECIMAL_DIGITS = frozenset("0123456789")
+
+
+def _parse_exponent(exp_part: str) -> bool:
+    if not exp_part:
+        return False
+    digits = exp_part[1:] if exp_part[0] in ("+", "-") else exp_part
+    return bool(digits) and all(ch in _DECIMAL_DIGITS for ch in digits)
+
+
+def _parse_mantissa(mantissa: str) -> Optional[bool]:
+    if not mantissa or mantissa.count(".") > 1:
+        return None
+    digits = mantissa.replace(".", "", 1)
+    if not digits or not all(ch in _DECIMAL_DIGITS for ch in digits):
+        return None
+    return any(ch != "0" for ch in digits)
+
+
+def _string_quantity_blocks_delete(raw: str) -> bool:
+    """Match delete_order_fn.js stringQuantityBlocksDelete; fail closed on invalid strings."""
+    trimmed = raw.strip()
+    if not trimmed:
+        return False
+    negative = trimmed.startswith("-")
+    body = trimmed[1:] if negative or trimmed.startswith("+") else trimmed
+    lower = body.lower()
+    if not lower or lower.count("e") > 1:
+        return True
+    mantissa, sep, exp_part = lower.partition("e")
+    if sep and not _parse_exponent(exp_part):
+        return True
+    has_non_zero = _parse_mantissa(mantissa)
+    if has_non_zero is None:
+        return True
+    return not negative and has_non_zero
+
+
+def _quantity_blocks_delete(raw: Any) -> bool:
+    if raw is None or isinstance(raw, bool):
+        return False
+    if isinstance(raw, str):
+        return _string_quantity_blocks_delete(raw)
+    if isinstance(raw, float):
+        return not math.isfinite(raw) or raw > 0
+    if isinstance(raw, Decimal):
+        return not raw.is_finite() or raw > 0
+    return isinstance(raw, int) and raw > 0
+
+
+def _has_fulfilled_line_items(order: Dict[str, Any]) -> bool:
+    line_items = order.get("lineItems")
+    if not isinstance(line_items, list):
+        return False
+    return any(isinstance(line, dict) and _quantity_blocks_delete(line.get("fulfilledQuantity")) for line in line_items)
+
+
+def _assert_order_deletable(order: Dict[str, Any], order_id: str) -> None:
+    if _is_non_empty_field(order.get("unitId")) or _is_non_empty_field(order.get("unitCampaignId")):
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"Order {order_id} is linked to a Unit or Unit Campaign and cannot be hard-deleted; nothing was deleted",
+        )
+    if _has_fulfilled_line_items(order):
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"Order {order_id} has fulfilled line items and cannot be hard-deleted; nothing was deleted",
+        )
+
+
+def _order_fulfillment_version(order: Dict[str, Any]) -> int:
+    raw = order.get(ORDER_FULFILLMENT_VERSION_ATTRIBUTE)
+    return 0 if raw is None else int(raw)
+
+
+def _is_unfulfilled_non_unit_order(order: Dict[str, Any]) -> bool:
+    """True when no Unit link or fulfillment version exists on the Order row.
+
+    Production writes to ``order_fulfillments`` either originate from a custody
+    sale (which atomically sets ``unitId`` and ``unitCampaignId``) or run via
+    ``fulfillIndividualOrderLine`` / ``reverseIndividualOrderFulfillment``
+    (which require ``unitId`` and atomically increment ``fulfillmentVersion``).
+    """
+    return not order.get("unitCampaignId") and not order.get("unitId") and _order_fulfillment_version(order) == 0
+
+
+def _read_order_for_delete(campaign_id: str, order_id: str) -> Optional[Dict[str, Any]]:
+    response = tables.orders.get_item(
+        Key={"campaignId": campaign_id, "orderId": order_id},
+        ConsistentRead=True,
+    )
+    item = response.get("Item")
+    return item if isinstance(item, dict) else None
+
+
+def _delete_order_pinned(campaign_id: str, order_id: str, observed_version: int, log: Any) -> None:
+    condition = order_fulfillment_models.fulfillment_version_condition(observed_version)
+    try:
+        tables.orders.delete_item(
+            Key={"campaignId": campaign_id, "orderId": order_id},
+            ConditionExpression=condition["ConditionExpression"],
+            ExpressionAttributeNames=condition["ExpressionAttributeNames"],
+            ExpressionAttributeValues={
+                name: _TYPE_DESERIALIZER.deserialize(value)
+                for name, value in condition["ExpressionAttributeValues"].items()
+            },
+        )
+    except botocore.exceptions.ClientError as error:
+        if error.response.get("Error", {}).get("Code", "") == "ConditionalCheckFailedException":
+            log.warning(
+                "Order changed while its delete was in flight; the order and its history stay for the retry",
+                campaign_id=campaign_id,
+                order_id=order_id,
+                observed_version=observed_version,
+            )
+            raise AppError(
+                ErrorCode.CONFLICT,
+                f"Order {order_id} was fulfilled while its delete was in flight; "
+                "nothing was deleted for it, re-read and retry",
+                details={"subcode": "VERSION_MISMATCH"},
+            ) from error
+        _raise_delete_error(_table_name(tables.orders, "ORDERS_TABLE_NAME"), error, log)
+
+
+def delete_order_and_fulfillments(
+    campaign_id: str,
+    order_id: str,
+    *,
+    order: Optional[Dict[str, Any]] = None,
+    logger: Any = None,
+) -> Tuple[bool, int]:
+    log = logger if logger is not None else _default_logger
+    resolved_order = order if order is not None else _read_order_for_delete(campaign_id, order_id)
+    if resolved_order is None:
+        return False, 0
+
+    _assert_order_deletable(resolved_order, order_id)
+    fulfillment_keys = _query_order_fulfillment_keys_bounded(order_id)
+    if fulfillment_keys:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"Order {order_id} has fulfillment history and cannot be hard-deleted; nothing was deleted",
+        )
+
+    observed_version = _order_fulfillment_version(resolved_order)
+    try:
+        _delete_order_pinned(campaign_id, order_id, observed_version, log)
+    except AppError as exc:
+        if (
+            order is not None
+            and exc.error_code == ErrorCode.CONFLICT
+            and _read_order_for_delete(campaign_id, order_id) is None
+        ):
+            return False, 0
+        raise
+    return True, 0
+
+
+def delete_order_rows(orders: List[Dict[str, Any]], *, logger: Any = None) -> Tuple[int, int]:
+    """Delete pinned/Unit orders first, then batch-delete unfulfilled non-Unit orders.
+
+    Callers should pass strongly consistent order rows projecting ``campaignId``,
+    ``orderId``, ``fulfillmentVersion``, ``unitCampaignId``, and ``unitId`` so
+    pinned deletes skip redundant ``GetItem`` reads and unfulfilled non-Unit
+    orders delete in 25-item ``BatchWriteItem`` chunks.
+    """
+    if not orders:
+        return 0, 0
+
+    log = logger if logger is not None else _default_logger
+    batch_keys: List[Dict[str, Any]] = []
+    pinned_orders: List[Dict[str, Any]] = []
+    for order in orders:
+        if _is_unfulfilled_non_unit_order(order):
+            batch_keys.append({"campaignId": str(order["campaignId"]), "orderId": str(order["orderId"])})
+        else:
+            pinned_orders.append(order)
+
+    deleted_count = 0
+    fulfillments_deleted = 0
+    for order in pinned_orders:
+        order_deleted, fulfillment_records = delete_order_and_fulfillments(
+            str(order["campaignId"]),
+            str(order["orderId"]),
+            order=order,
+            logger=log,
+        )
+        fulfillments_deleted += fulfillment_records
+        if order_deleted:
+            deleted_count += 1
+
+    if batch_keys:
+        deleted_count += batch_delete_keys(tables.orders, batch_keys, ["campaignId", "orderId"], logger=log)
+
+    return deleted_count, fulfillments_deleted
+
+
+def fulfillment_keys_for_orders(order_ids: List[str]) -> List[Dict[str, str]]:
+    keys: List[Dict[str, str]] = []
+    for order_id in order_ids:
+        items = query_all_items(
+            tables.order_fulfillments,
+            {
+                "KeyConditionExpression": "pk = :pk",
+                "ExpressionAttributeValues": {":pk": str(order_id)},
+                "ConsistentRead": True,
+            },
+        )
+        keys.extend(
+            {"pk": str(item["pk"]), "sk": str(item["sk"])}
+            for item in items
+            if isinstance(item, dict) and item.get("pk") is not None and item.get("sk") is not None
+        )
+    return keys
+
+
 def _table_name(table: Any, env_var: str) -> str:
-    """Return the table name from the table resource or environment variable."""
     name = getattr(table, "name", None)
     if isinstance(name, str) and name:
         return name
@@ -217,13 +441,6 @@ def _table_name(table: Any, env_var: str) -> str:
 
 
 def _verify_order_keys_deleted(order_keys: List[Dict[str, Any]]) -> None:
-    """Verify deleted orders are absent from the base table.
-
-    Uses strongly consistent batch reads on the exact keys that were deleted,
-    which deterministically reflects the completed deletes. The orderId-index
-    GSI cannot be used here: it is eventually consistent and can keep showing
-    deleted rows for an unbounded time. Raises AppError if any key persists.
-    """
     if not order_keys:
         return
 
@@ -251,13 +468,6 @@ def _verify_order_keys_deleted(order_keys: List[Dict[str, Any]]) -> None:
 
 
 def _verify_campaign_deleted(profile_id: str, campaign_id: str) -> None:
-    """Verify a deleted campaign is absent from the base table.
-
-    Uses a strongly consistent batch read on the exact key that was deleted,
-    which deterministically reflects the completed delete. The campaignId-index
-    GSI cannot be used here: it is eventually consistent and can keep showing a
-    deleted row for an unbounded time. Raises AppError if the key persists.
-    """
     keys = [{"profileId": profile_id, "campaignId": campaign_id}]
 
     def _on_persisting_campaign(item: Dict[str, Any]) -> None:
@@ -281,44 +491,326 @@ def _verify_campaign_deleted(profile_id: str, campaign_id: str) -> None:
 
 
 def delete_orders_for_campaign(campaign_id: str, *, logger: Any = None) -> int:
-    """Delete all orders for a campaign and verify they are gone.
-
-    Args:
-        campaign_id: The campaign ID (with CAMPAIGN# prefix).
-        logger: Optional logger instance.
-
-    Returns:
-        Number of orders deleted.
-
-    Raises:
-        AppError: If a deleted order is still present afterwards or deletion fails.
-    """
     orders = _query_order_keys_for_campaign(campaign_id)
     if not orders:
         return 0
 
     log = logger if logger is not None else _default_logger
-    deleted_count = delete_order_keys(orders, logger=log)
+    deleted_count, _ = delete_order_rows(orders, logger=log)
     _verify_order_keys_deleted(orders)
-
     log.info("Deleted orders for campaign", campaign_id=campaign_id, count=deleted_count)
     return deleted_count
 
 
+def _refuse_campaign_delete(reason: str) -> NoReturn:
+    raise AppError(ErrorCode.CONFLICT, f"Cannot delete this Campaign: {reason}")
+
+
+def _total_candidate_scope_ids(candidates: List[Dict[str, Any]], campaign_id: str) -> Set[str]:
+    scope_ids: Set[str] = set()
+    for candidate in candidates:
+        if str(candidate.get("sk") or "") != show_and_sell_finalization_models.SHOW_AND_SELL_TOTAL_SK:
+            continue
+        if str(candidate.get("campaignId")) == campaign_id and candidate.get("unitCampaignId"):
+            scope_ids.add(str(candidate["unitCampaignId"]))
+    return scope_ids
+
+
+def _verified_memberships_for_campaign(
+    campaign: Dict[str, Any], campaign_id: str, profile_id: str
+) -> Tuple[List[Dict[str, Any]], Set[str]]:
+    # GSI rows can carry stale status/campaignId, so membership state comes from consistent base-table reads;
+    # non-membership SHOW_AND_SELL_TOTAL rows still keep their unit in guard scope after its membership is gone.
+    candidates = unit_campaign_models.list_memberships_for_campaign(campaign_id)
+    legacy_unit_campaign_id = campaign.get("unitCampaignId")
+    if legacy_unit_campaign_id and all(
+        str(row.get("unitCampaignId")) != str(legacy_unit_campaign_id) for row in candidates
+    ):
+        legacy_row = unit_campaign_models.read_membership(str(legacy_unit_campaign_id), profile_id)
+        if legacy_row is not None:
+            candidates.append(legacy_row)
+
+    verified: List[Dict[str, Any]] = []
+    scope_ids = _total_candidate_scope_ids(candidates, campaign_id)
+    seen: Set[Tuple[str, str]] = set()
+    for candidate in candidates:
+        if not _is_membership_candidate(candidate):
+            continue
+        verified_row = _verified_membership(candidate, campaign_id, profile_id, seen)
+        if verified_row is not None:
+            verified.append(verified_row)
+            scope_ids.add(str(verified_row["unitCampaignId"]))
+    return verified, scope_ids
+
+
+def _is_membership_candidate(candidate: Dict[str, Any]) -> bool:
+    candidate_sk = str(candidate.get("sk") or "")
+    if candidate_sk == show_and_sell_finalization_models.SHOW_AND_SELL_TOTAL_SK:
+        return False
+    return candidate.get("sk") is None or candidate_sk.startswith(unit_campaign_models.MEMBERSHIP_SK_PREFIX)
+
+
+def _verified_membership(
+    candidate: Dict[str, Any], campaign_id: str, profile_id: str, seen: Set[Tuple[str, str]]
+) -> Optional[Dict[str, Any]]:
+    unit_campaign_id = str(candidate["unitCampaignId"])
+    member_profile_id = str(candidate.get("profileId") or profile_id)
+    identity = (unit_campaign_id, member_profile_id)
+    if identity in seen:
+        return None
+    seen.add(identity)
+    current = unit_campaign_models.read_membership(unit_campaign_id, member_profile_id)
+    if current is None or str(current.get("campaignId")) != campaign_id:
+        return None
+    return dict(current)
+
+
+def _assert_no_commitments_or_credit(campaign_id: str, profile_id: str, unit_campaign_ids: Set[str]) -> None:
+    for commitment in show_and_sell_models.commitment_rows(profile_id):
+        is_active = commitment.get(show_and_sell_models.STATUS_ATTRIBUTE) == show_and_sell_models.SIGNUP_ACTIVE
+        if is_active and str(commitment.get(show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE)) in unit_campaign_ids:
+            _refuse_campaign_delete("a Show & Sell signup or commitment record still references it.")
+    if show_and_sell_finalization_models.campaign_credit_rows(campaign_id):
+        _refuse_campaign_delete("finalized Show & Sell credit still references it.")
+
+
+def _unit_campaign_label(unit_campaign_id: str) -> str:
+    campaign = unit_campaign_models.read_unit_campaign(unit_campaign_id)
+    if campaign is None:
+        return "this Unit Campaign"
+    return str(campaign.get("campaignName") or "").strip() or "this Unit Campaign"
+
+
+def _event_label(event: Dict[str, Any]) -> str:
+    return str(event.get(show_and_sell_models.LOCATION_NAME_ATTRIBUTE) or "").strip() or "this event"
+
+
+def _assert_no_event_work(campaign_id: str, profile_id: str, unit_campaign_id: str) -> None:
+    for event in show_and_sell_models.list_campaign_events(unit_campaign_id):
+        event_id = str(event[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+        event_label = _event_label(event)
+        for signup in show_and_sell_models.event_signup_rows(event_id):
+            is_active = signup.get(show_and_sell_models.STATUS_ATTRIBUTE) == show_and_sell_models.SIGNUP_ACTIVE
+            same_scout = signup.get(show_and_sell_models.PROFILE_ID_ATTRIBUTE) == profile_id
+            same_campaign = signup.get(show_and_sell_models.CAMPAIGN_ID_ATTRIBUTE, campaign_id) == campaign_id
+            if is_active and same_scout and same_campaign:
+                _refuse_campaign_delete(f"Show & Sell signup on {event_label} still references it.")
+        for finalization in show_and_sell_finalization_models.finalization_rows(event_id):
+            work_rows = show_and_sell_finalization_models.finalization_work_snapshot_rows(
+                event_id, str(finalization[show_and_sell_finalization_models.FINALIZATION_ID_ATTRIBUTE])
+            )
+            if any(
+                row.get(show_and_sell_finalization_models.CAMPAIGN_ID_ATTRIBUTE) == campaign_id for row in work_rows
+            ):
+                _refuse_campaign_delete(f"finalized Show & Sell work on {event_label} still references it.")
+
+
+def _assert_no_custody_or_totals(campaign_id: str, profile_id: str, unit_campaign_ids: Set[str]) -> None:
+    for unit_campaign_id in sorted(unit_campaign_ids):
+        for custody in inventory_models.campaign_custody_rows(unit_campaign_id, profile_id=profile_id):
+            same_campaign = str(custody.get(inventory_models.CAMPAIGN_ID_ATTRIBUTE)) == campaign_id
+            if same_campaign and int(custody.get(inventory_models.WITH_SCOUT_QTY) or 0) > 0:
+                _refuse_campaign_delete(f"Scout still holds stock on {_unit_campaign_label(unit_campaign_id)}.")
+        if show_and_sell_finalization_models.load_campaign_total(unit_campaign_id, campaign_id) is not None:
+            _refuse_campaign_delete(
+                f"a Show & Sell credit total still exists on {_unit_campaign_label(unit_campaign_id)}."
+            )
+        _assert_no_event_work(campaign_id, profile_id, unit_campaign_id)
+
+
+def _assert_no_unit_orders_or_fulfillments(campaign_id: str) -> None:
+    orders = query_all_items(
+        tables.orders,
+        {
+            "KeyConditionExpression": "campaignId = :cid",
+            "ExpressionAttributeValues": {":cid": campaign_id},
+            "ProjectionExpression": "orderId, unitCampaignId, unitId, fulfillmentVersion",
+            "ConsistentRead": True,
+        },
+    )
+    for order in orders:
+        if order.get("unitCampaignId"):
+            _refuse_campaign_delete("a Unit-linked Order still references it.")
+        if _is_unfulfilled_non_unit_order(order):
+            continue
+        order_id = str(order["orderId"])
+        fulfillments = query_all_items(
+            tables.order_fulfillments,
+            {
+                "KeyConditionExpression": "pk = :pk",
+                "ExpressionAttributeValues": {":pk": order_id},
+                "ProjectionExpression": "unitCampaignId",
+                "ConsistentRead": True,
+            },
+        )
+        if any(row.get("unitCampaignId") for row in fulfillments):
+            _refuse_campaign_delete("a Unit-linked OrderFulfillment still references it.")
+
+
+def _inert_membership_condition(campaign_id: str, membership: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "TableName": tables.unit_campaigns.table_name,
+        "Key": wire_key({"pk": membership["pk"], "sk": membership["sk"]}),
+        "ConditionExpression": "#status = :removed AND #version = :version AND #campaignId = :campaign_id",
+        "ExpressionAttributeNames": {
+            "#status": "status",
+            "#version": "version",
+            "#campaignId": "campaignId",
+        },
+        "ExpressionAttributeValues": {
+            ":removed": wire_value(unit_campaign_models.MEMBERSHIP_STATUS_REMOVED),
+            ":version": wire_value(int(membership["version"])),
+            ":campaign_id": wire_value(campaign_id),
+        },
+    }
+
+
+def _guard_condition(campaign_id: str, guard: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if guard is not None:
+        return {
+            "TableName": tables.unit_campaigns.table_name,
+            "Key": wire_key(unit_campaign_models.guard_key(campaign_id)),
+            "ConditionExpression": "attribute_not_exists(#active) AND #version = :guard_version",
+            "ExpressionAttributeNames": {"#active": "activeUnitCampaignId", "#version": "membershipVersion"},
+            "ExpressionAttributeValues": {
+                ":guard_version": wire_value(int(guard.get("membershipVersion", 1))),
+            },
+        }
+    return {
+        "TableName": tables.unit_campaigns.table_name,
+        "Key": wire_key(unit_campaign_models.guard_key(campaign_id)),
+        "ConditionExpression": "attribute_not_exists(#pk)",
+        "ExpressionAttributeNames": {"#pk": "pk"},
+    }
+
+
+def _campaign_claim_actions(
+    campaign_id: str,
+    profile_id: str,
+    inert_memberships: List[Dict[str, Any]],
+    guard: Optional[Dict[str, Any]],
+    claim_token: str,
+) -> List[Dict[str, Any]]:
+    now_epoch = int(time.time())
+    actions: List[Dict[str, Any]] = [
+        {
+            "Update": {
+                "TableName": tables.campaigns.table_name,
+                "Key": wire_key({"profileId": profile_id, "campaignId": campaign_id}),
+                "UpdateExpression": "SET #deletionPending = :pending, #deletionPendingExpiresAt = :expiresAt",
+                "ConditionExpression": (
+                    "attribute_exists(#campaignId) "
+                    "AND (attribute_not_exists(#deletionPending) "
+                    "OR attribute_not_exists(#deletionPendingExpiresAt) "
+                    "OR #deletionPendingExpiresAt < :nowEpoch)"
+                ),
+                "ExpressionAttributeNames": {
+                    "#campaignId": "campaignId",
+                    "#deletionPending": "deletionPending",
+                    "#deletionPendingExpiresAt": "deletionPendingExpiresAt",
+                },
+                "ExpressionAttributeValues": {
+                    ":pending": wire_value(claim_token),
+                    ":expiresAt": wire_value(now_epoch + DELETION_CLAIM_TTL_SECONDS),
+                    ":nowEpoch": wire_value(now_epoch),
+                },
+            }
+        }
+    ]
+    for membership in inert_memberships:
+        actions.append({"ConditionCheck": _inert_membership_condition(campaign_id, membership)})
+    actions.append({"ConditionCheck": _guard_condition(campaign_id, guard)})
+    return actions
+
+
+def _inert_delete_actions(
+    campaign_id: str,
+    inert_memberships: List[Dict[str, Any]],
+    guard: Optional[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    actions: List[Dict[str, Any]] = [
+        {"Delete": _inert_membership_condition(campaign_id, membership)} for membership in inert_memberships
+    ]
+    if guard is not None:
+        actions.append({"Delete": _guard_condition(campaign_id, guard)})
+    return actions
+
+
+def _execute_unit_transaction(actions: List[Dict[str, Any]], *, oversized_message: str) -> None:
+    if len(actions) > MAX_TRANSACTION_ACTIONS:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            oversized_message,
+            details={"subcode": ErrorCode.OPERATION_TOO_LARGE},
+        )
+    try:
+        get_dynamodb_client().transact_write_items(TransactItems=actions)
+    except botocore.exceptions.ClientError as exc:
+        raise classify_transaction_error(exc, operation="deleteCampaign") from exc
+
+
+def preflight_campaign_unit_dependencies(
+    campaign: Dict[str, Any], campaign_id: str, profile_id: str
+) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], Set[str], str]:
+    # Preserve inert rows until Orders are deleted so a retry after claim release can rediscover them;
+    # deletionPending is claimed in this transaction before Order deletion to block concurrent joins.
+    guard = unit_campaign_models.read_membership_guard(campaign_id)
+    active_unit_campaign_id = unit_campaign_models.guard_active_unit_campaign_id(guard)
+    if active_unit_campaign_id is not None:
+        _refuse_campaign_delete(f"Scout Campaign is joined to {_unit_campaign_label(active_unit_campaign_id)}.")
+
+    memberships, discovered_scope_ids = _verified_memberships_for_campaign(campaign, campaign_id, profile_id)
+    inert_memberships: List[Dict[str, Any]] = []
+    unit_campaign_ids: Set[str] = set(discovered_scope_ids)
+    for membership in memberships:
+        unit_campaign_id = str(membership["unitCampaignId"])
+        unit_campaign_ids.add(unit_campaign_id)
+        if membership.get("status") != unit_campaign_models.MEMBERSHIP_STATUS_REMOVED:
+            _refuse_campaign_delete(f"Scout Campaign is still active on {_unit_campaign_label(unit_campaign_id)}.")
+        inert_memberships.append(membership)
+    legacy_unit_campaign_id = campaign.get("unitCampaignId")
+    if legacy_unit_campaign_id:
+        unit_campaign_ids.add(str(legacy_unit_campaign_id))
+
+    _assert_no_commitments_or_credit(campaign_id, profile_id, unit_campaign_ids)
+    _assert_no_custody_or_totals(campaign_id, profile_id, unit_campaign_ids)
+    _assert_no_unit_orders_or_fulfillments(campaign_id)
+
+    claim_token = new_deletion_claim_token()
+    claim_actions = _campaign_claim_actions(campaign_id, profile_id, inert_memberships, guard, claim_token)
+    _execute_unit_transaction(
+        claim_actions,
+        oversized_message="This Campaign has too many inert Unit Campaign memberships to claim in one atomic write.",
+    )
+    return inert_memberships, guard, unit_campaign_ids, claim_token
+
+
+def _cleanup_inert_unit_records(
+    campaign_id: str,
+    inert_memberships: List[Dict[str, Any]],
+    guard: Optional[Dict[str, Any]],
+) -> None:
+    """Phase 3: re-check Unit orders after sweep, then delete inert membership + guard rows.
+
+    Commitment, credit, custody, total, and event-work scans are skipped after
+    Phase 1 claims ``deletionPending`` (which blocks ``joinUnitCampaign``)
+    because those writes require an ACTIVE membership.
+    ``_assert_no_unit_orders_or_fulfillments`` remains until ``createOrder`` /
+    ``publicCreateOrder`` enforce ``deletionPending`` (WORK-663); after
+    ``delete_orders_for_campaign`` completes this is a single empty query in the
+    normal case.
+    """
+    _assert_no_unit_orders_or_fulfillments(campaign_id)
+    cleanup_actions = _inert_delete_actions(campaign_id, inert_memberships, guard)
+    if cleanup_actions:
+        _execute_unit_transaction(
+            cleanup_actions,
+            oversized_message="This Campaign has too many inert Unit Campaign memberships to delete in one atomic write.",
+        )
+
+
 @with_error_handling(error_message="Failed to delete campaign orders")
 def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
-    """Delete all orders for a campaign (AppSync Lambda resolver).
-
-    Expects event.arguments.campaignId. Returns { deletedCount: int }.
-
-    Verifies with strongly consistent reads that each deleted order is gone
-    from the orders table before returning success. Raises AppError if a
-    deleted order is still present.
-
-    Authorization: the caller must have WRITE access to the profile that owns the
-    campaign. This is enforced here in the handler so a resolver rewire or a
-    second datasource cannot bypass it.
-    """
     campaign_id_arg = event.get("arguments", {}).get("campaignId", "")
     if not campaign_id_arg:
         raise AppError(ErrorCode.INVALID_INPUT, "campaignId is required")
@@ -330,7 +822,7 @@ def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any
     db_campaign_id = ensure_campaign_id(campaign_id_arg)
     assert db_campaign_id is not None
 
-    campaign = _get_campaign_by_id(db_campaign_id)
+    campaign = unit_campaign_models.read_scout_campaign(db_campaign_id)
     if not campaign:
         raise AppError(ErrorCode.NOT_FOUND, f"Campaign {campaign_id_arg} not found")
 
@@ -340,5 +832,22 @@ def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any
 
     require_profile_access(caller_account_id, profile_id, "WRITE")
 
-    deleted_count = delete_orders_for_campaign(db_campaign_id)
-    return {"deletedCount": deleted_count}
+    consistent_campaign = _get_campaign_consistent(str(profile_id), db_campaign_id)
+    if not consistent_campaign:
+        raise AppError(ErrorCode.NOT_FOUND, f"Campaign {campaign_id_arg} not found")
+
+    inert_memberships, guard, _unit_campaign_ids, claim_token = preflight_campaign_unit_dependencies(
+        consistent_campaign, db_campaign_id, str(profile_id)
+    )
+    try:
+        deleted_count = delete_orders_for_campaign(db_campaign_id)
+        _cleanup_inert_unit_records(db_campaign_id, inert_memberships, guard)
+    except Exception:
+        release_unjoined_campaign_rows(
+            str(profile_id),
+            [{"campaignId": db_campaign_id}],
+            claim_token=claim_token,
+            allow_linked=True,
+        )
+        raise
+    return {"deletedCount": deleted_count, "claimToken": claim_token}

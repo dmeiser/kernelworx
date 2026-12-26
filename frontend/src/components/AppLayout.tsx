@@ -29,7 +29,11 @@ import CardGiftcardIcon from '@mui/icons-material/CardGiftcard';
 import AssessmentIcon from '@mui/icons-material/Assessment';
 import CampaignIcon from '@mui/icons-material/Campaign';
 import PaymentIcon from '@mui/icons-material/Payment';
+import GroupWorkIcon from '@mui/icons-material/GroupWork';
+import EventAvailableIcon from '@mui/icons-material/EventAvailable';
 import { useAuth } from '../contexts/AuthContext';
+import { SHOW_SELL_BASE } from '../lib/units';
+import { useScoutNavigation, type ScoutSignupsNavItem } from '../hooks/useScoutNavigation';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
 import { LIST_MY_SHARED_CAMPAIGNS } from '../lib/graphql';
@@ -103,10 +107,12 @@ const DrawerContent: React.FC<{
   onNavigate: (path: string) => void;
   isActive: (path: string) => boolean;
   hasSharedCampaigns: boolean;
+  scoutSignupsItems: readonly ScoutSignupsNavItem[];
+  scoutReportPath: string | null;
   isAdmin: boolean;
   displayName: string;
   onLogout: () => void;
-}> = ({ onNavigate, isActive, hasSharedCampaigns, isAdmin, displayName, onLogout }) => (
+}> = ({ onNavigate, isActive, hasSharedCampaigns, scoutSignupsItems, scoutReportPath, isAdmin, displayName, onLogout }) => (
   <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
     <Toolbar />
     <Divider sx={{ borderColor: brand.border.secondary }} />
@@ -172,6 +178,57 @@ const DrawerContent: React.FC<{
       </ListItemButton>
 
       <Divider sx={sectionDividerSx} />
+      <ListItemButton
+        onClick={() => onNavigate(`${SHOW_SELL_BASE}/units`)}
+        selected={isActive(`${SHOW_SELL_BASE}/units`)}
+        sx={navItemSx}
+        data-testid="nav-units"
+      >
+        <ListItemIcon>
+          <GroupWorkIcon />
+        </ListItemIcon>
+        <ListItemText primary="Units" />
+      </ListItemButton>
+      <ListItemButton
+        onClick={() => onNavigate(`${SHOW_SELL_BASE}/join`)}
+        selected={isActive(`${SHOW_SELL_BASE}/join`)}
+        sx={navItemSx}
+        data-testid="nav-join-campaign"
+      >
+        <ListItemIcon>
+          <CardGiftcardIcon />
+        </ListItemIcon>
+        <ListItemText primary="Join a Campaign" />
+      </ListItemButton>
+      {scoutSignupsItems.map((item) => (
+        <ListItemButton
+          key={item.key}
+          onClick={() => onNavigate(item.path)}
+          selected={isActive(item.path)}
+          sx={navItemSx}
+          data-testid={item.testId}
+        >
+          <ListItemIcon>
+            <EventAvailableIcon />
+          </ListItemIcon>
+          <ListItemText primary={item.label} />
+        </ListItemButton>
+      ))}
+      {scoutReportPath && (
+        <ListItemButton
+          onClick={() => onNavigate(scoutReportPath)}
+          selected={isActive(scoutReportPath)}
+          sx={navItemSx}
+          data-testid="nav-scout-report"
+        >
+          <ListItemIcon>
+            <AssessmentIcon />
+          </ListItemIcon>
+          <ListItemText primary="Scout report" />
+        </ListItemButton>
+      )}
+
+      <Divider sx={sectionDividerSx} />
 
       <ListItemButton onClick={() => onNavigate('/settings')} selected={isActive('/settings')} sx={navItemSx}>
         <ListItemIcon>
@@ -229,7 +286,6 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
   const theme = useTheme();
   const isDesktop = useMediaQuery(theme.breakpoints.up('md'));
 
-  // Check if user has any shared campaigns
   const { data: campaignsData } = useQuery<{
     listMySharedCampaigns: { sharedCampaignCode: string; isActive: boolean }[];
   }>(LIST_MY_SHARED_CAMPAIGNS, {
@@ -240,6 +296,7 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
     () => (campaignsData?.listMySharedCampaigns?.filter((c: { isActive: boolean }) => c.isActive)?.length ?? 0) > 0,
     [campaignsData],
   );
+  const scoutNav = useScoutNavigation();
 
   const toggleMobileDrawer = React.useCallback(() => setMobileDrawerOpen((open) => !open), []);
 
@@ -254,7 +311,10 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
   );
 
   const isActive = React.useCallback(
-    (path: string) => location.pathname === path || location.pathname.startsWith(path + '/'),
+    (path: string) => {
+      const target = path.split('?')[0];
+      return location.pathname === target || location.pathname.startsWith(target + '/');
+    },
     [location.pathname],
   );
 
@@ -277,6 +337,8 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
       toggleMobileDrawer={toggleMobileDrawer}
       mobileDrawerOpen={mobileDrawerOpen}
       hasSharedCampaigns={hasSharedCampaigns}
+      scoutSignupsItems={scoutNav.scoutSignupsItems}
+      scoutReportPath={scoutNav.scoutReportPath}
       isAdmin={Boolean(isAdmin)}
       children={children}
     />
@@ -292,6 +354,8 @@ const AppLayoutView: React.FC<{
   toggleMobileDrawer: () => void;
   mobileDrawerOpen: boolean;
   hasSharedCampaigns: boolean;
+  scoutSignupsItems: readonly ScoutSignupsNavItem[];
+  scoutReportPath: string | null;
   isAdmin: boolean;
   children?: React.ReactNode;
 }> = ({
@@ -303,6 +367,8 @@ const AppLayoutView: React.FC<{
   toggleMobileDrawer,
   mobileDrawerOpen,
   hasSharedCampaigns,
+  scoutSignupsItems,
+  scoutReportPath,
   isAdmin,
   children,
 }) => (
@@ -416,6 +482,8 @@ const AppLayoutView: React.FC<{
           onNavigate={onNavigate}
           isActive={isActive}
           hasSharedCampaigns={hasSharedCampaigns}
+          scoutSignupsItems={scoutSignupsItems}
+          scoutReportPath={scoutReportPath}
           isAdmin={isAdmin}
           displayName={displayName}
           onLogout={onLogout}
@@ -436,6 +504,8 @@ const AppLayoutView: React.FC<{
           onNavigate={onNavigate}
           isActive={isActive}
           hasSharedCampaigns={hasSharedCampaigns}
+          scoutSignupsItems={scoutSignupsItems}
+          scoutReportPath={scoutReportPath}
           isAdmin={isAdmin}
           displayName={displayName}
           onLogout={onLogout}
@@ -462,8 +532,7 @@ const AppLayoutView: React.FC<{
           minWidth: 0,
         }}
       >
-        {children}
-        <Outlet />
+        {children ?? <Outlet />}
       </Container>
     </Box>
 

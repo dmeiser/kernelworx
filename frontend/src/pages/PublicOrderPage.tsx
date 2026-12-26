@@ -1,15 +1,3 @@
-/**
- * The buyer's public order page: /o/:campaignId/:token
- *
- * Reached by scanning the seller's QR at an event. The token in the path is the
- * whole authorization, so this route is wrapped in the API-key-only Apollo
- * client (see App.tsx) and never attaches a session.
- *
- * Field order follows the spec: first/last name, phone OR address (US-only rules
- * stated inline), optional email, the catalog product picker, the payment method
- * radio list, notes, then submit.
- */
-
 import { useCallback, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import { Alert, Box, Button, Divider, Paper, Stack, TextField, Typography } from '@mui/material';
@@ -29,15 +17,8 @@ import { offerHasReachedCap, type PublicOfferView } from '../components/public/p
 
 export const NO_METHODS_MESSAGE = 'This seller has no payment methods available right now. Please check back later.';
 
-/** Shown when the campaign's public-order cap is exhausted: the link is live, but full. */
 export const SOLD_OUT_MESSAGE = 'This order link has reached its limit. The seller is not taking more orders here.';
 
-/**
- * An offer with an empty product or method list is a valid response (the server
- * returns NOT_FOUND for a dead link instead), so the form renders disabled with
- * this message rather than pretending the link is broken. A capped campaign
- * disables the form the same way: the link is real, it simply cannot take more.
- */
 function offerIsOrderable(offer: PublicOfferView): boolean {
   return offer.paymentMethods.length > 0 && offer.products.length > 0 && !offerHasReachedCap(offer);
 }
@@ -49,12 +30,6 @@ const NoMethodsAlert: React.FC<{ offer: PublicOfferView }> = ({ offer }) =>
     </Alert>
   ) : null;
 
-/**
- * The cap notice. `remainingOrders` and `isSoldOut` are additive, nullable
- * schema fields, so an offer read that predates them carries neither and this
- * renders nothing: the buyer then learns about the cap on submit, exactly as
- * before those fields existed.
- */
 const SoldOutAlert: React.FC<{ offer: PublicOfferView }> = ({ offer }) =>
   offerHasReachedCap(offer) ? (
     <Alert severity="warning" sx={{ mb: 2 }} data-testid="sold-out-alert">
@@ -110,7 +85,6 @@ interface SubmitButtonProps {
   onSubmit: () => void;
 }
 
-/** Disabled in flight: v1 has no idempotency key, so a double-tap is two orders. */
 const SubmitButton: React.FC<SubmitButtonProps> = ({ submitting, disabled, onSubmit }) => (
   <Button
     variant="contained"
@@ -246,8 +220,6 @@ export const PublicOrderPage: React.FC = () => {
   const token = params.token ?? '';
   const { offer, loading, error, refetch } = usePublicOrderOffer(campaignId, token);
 
-  // A pre-signed QR URL expires after 15 idle minutes; a failed image reloads
-  // the offer once rather than looping if the bucket keeps refusing.
   const qrRefetches = useRef(0);
   const handleQrExpired = useCallback(() => {
     if (qrRefetches.current >= 1) return;

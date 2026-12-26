@@ -1,6 +1,3 @@
-/**
- * Tests for NavBreadcrumbs component.
- */
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { NavBreadcrumbs, type BreadcrumbItem } from '../src/components/NavBreadcrumbs';
@@ -26,7 +23,6 @@ describe('NavBreadcrumbs', () => {
 
       render(<NavBreadcrumbs items={items} />);
 
-      // Last item should be Typography, not a button
       const lastItem = screen.getByText('Current Page');
       expect(lastItem.tagName).not.toBe('BUTTON');
     });
@@ -40,7 +36,6 @@ describe('NavBreadcrumbs', () => {
 
       render(<NavBreadcrumbs items={items} />);
 
-      // First two items should be buttons
       const homeButton = screen.getByText('Home');
       expect(homeButton.closest('button')).toBeInTheDocument();
 
@@ -51,13 +46,12 @@ describe('NavBreadcrumbs', () => {
     it('should render non-clickable items as text even if not last', () => {
       const items: BreadcrumbItem[] = [
         { label: 'Home', onClick: vi.fn() },
-        { label: 'Disabled Section' }, // No onClick
+        { label: 'Disabled Section' },
         { label: 'Current' },
       ];
 
       render(<NavBreadcrumbs items={items} />);
 
-      // Middle item without onClick should not be a button
       const disabledSection = screen.getByText('Disabled Section');
       expect(disabledSection.closest('button')).not.toBeInTheDocument();
     });
@@ -92,7 +86,6 @@ describe('NavBreadcrumbs', () => {
     it('should handle empty items array', () => {
       render(<NavBreadcrumbs items={[]} />);
 
-      // Should render without errors
       const breadcrumbs = screen.getByRole('navigation');
       expect(breadcrumbs).toBeInTheDocument();
     });
@@ -141,12 +134,11 @@ describe('NavBreadcrumbs', () => {
       const onClick = vi.fn();
       const items: BreadcrumbItem[] = [
         { label: 'Home', onClick: vi.fn() },
-        { label: 'Current', onClick }, // Last item with onClick
+        { label: 'Current', onClick },
       ];
 
       render(<NavBreadcrumbs items={items} />);
 
-      // Last item is rendered as text, not clickable
       const current = screen.getByText('Current');
       fireEvent.click(current);
 

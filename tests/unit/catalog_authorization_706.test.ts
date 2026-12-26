@@ -1,11 +1,5 @@
 import { vi, describe, test, expect, beforeEach } from 'vitest';
 
-// Regression tests for kernelworx issue #706: private catalog authorization
-// bypass (IDOR) and deletion DoS via createSharedCampaign, createCampaign,
-// and updateCampaign. The fix enforces the same visibility rule as
-// getCatalog (#509): a catalog may only be referenced when it is public,
-// ADMIN_MANAGED, or owned by the caller.
-
 const errors: Array<{ msg: string; type?: string }> = vi.hoisted(() => []);
 
 vi.mock('@aws-appsync/utils', () => {
@@ -52,8 +46,6 @@ function adminCatalog(overrides: Record<string, unknown> = {}) {
 function ownCatalog(overrides: Record<string, unknown> = {}) {
   return privateCatalog({ ownerAccountId: CALLER_ACCOUNT, ...overrides });
 }
-
-// ─── get_catalog_for_shared_campaign_fn (createSharedCampaign) ───────────────
 
 describe('get_catalog_for_shared_campaign_fn: #706 catalog visibility', () => {
   test('rejects a private catalog owned by another user (IDOR)', () => {
@@ -109,8 +101,6 @@ describe('get_catalog_for_shared_campaign_fn: #706 catalog visibility', () => {
     expect(() => getCatalogForSharedCampaign.response(ctx)).toThrow('NOT_FOUND');
   });
 });
-
-// ─── verify_shared_campaign_catalog_fn (createCampaign) ──────────────────────
 
 describe('verify_shared_campaign_catalog_fn: #706 shared campaign path', () => {
   test('rejects when the catalog is no longer accessible to the shared campaign creator', () => {
@@ -239,8 +229,6 @@ describe('verify_shared_campaign_catalog_fn: #706 direct path (no shared campaig
   });
 });
 
-// ─── verify_update_catalog_access_fn (updateCampaign) ────────────────────────
-
 describe('verify_update_catalog_access_fn: #706 updateCampaign catalog validation', () => {
   test('request fetches the catalog when input.catalogId is present', () => {
     const ctx = {
@@ -325,5 +313,60 @@ describe('verify_update_catalog_access_fn: #706 updateCampaign catalog validatio
       result: null
     } as any;
     expect(() => verifyUpdateCatalogAccess.response(ctx)).toThrow('NOT_FOUND');
+  });
+});
+
+describe('verify_shared_campaign_catalog_fn: unit campaign join-code delegation (SEC-11)', () => {
+  const input = {
+    catalogId: 'CATALOG#abc',
+    unitCampaignJoinCode: 'JOIN1234CODE5678',
+    unitCampaignJoinId: 'uc-1'
+  };
+  const target = {
+    unitCampaignId: 'uc-1',
+    catalogId: 'CATALOG#abc',
+    joinCode: 'JOIN1234CODE5678',
+    isActive: true,
+    createdByAccountId: OTHER_ACCOUNT
+  };
+
+  test('allows a creator-owned private catalog for a non-owner joiner with a verified join target', () => {
+    const ctx = {
+      args: { input },
+      identity: { sub: CALLER_SUB },
+      stash: { unitCampaignJoinTarget: target },
+      result: privateCatalog()
+    } as any;
+    expect(verifySharedCampaignCatalog.response(ctx).catalogId).toBe('CATALOG#abc');
+  });
+
+  test('still rejects another users private catalog when the join target points at a different catalog', () => {
+    const ctx = {
+      args: { input },
+      identity: { sub: CALLER_SUB },
+      stash: { unitCampaignJoinTarget: { ...target, catalogId: 'CATALOG#other' } },
+      result: privateCatalog()
+    } as any;
+    expect(() => verifySharedCampaignCatalog.response(ctx)).toThrow('NOT_FOUND');
+  });
+
+  test('still rejects when the creator no longer owns the private catalog', () => {
+    const ctx = {
+      args: { input },
+      identity: { sub: CALLER_SUB },
+      stash: { unitCampaignJoinTarget: target },
+      result: privateCatalog({ ownerAccountId: 'ACCOUNT#third-party' })
+    } as any;
+    expect(() => verifySharedCampaignCatalog.response(ctx)).toThrow('NOT_FOUND');
+  });
+
+  test('rejects a soft-deleted private catalog even with a matching join target', () => {
+    const ctx = {
+      args: { input },
+      identity: { sub: CALLER_SUB },
+      stash: { unitCampaignJoinTarget: target },
+      result: privateCatalog({ isDeleted: true })
+    } as any;
+    expect(() => verifySharedCampaignCatalog.response(ctx)).toThrow('NOT_FOUND');
   });
 });

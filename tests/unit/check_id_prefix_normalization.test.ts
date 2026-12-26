@@ -16,30 +16,16 @@ const JS_RESOLVERS_DIR = join(
 );
 const LIB_DIR = join(JS_RESOLVERS_DIR, "lib");
 
-// #534: every non-test resolver in this directory. The write-permission pair
-// (#650) was the pilot; this guard now owns the tree-wide sweep so a
-// re-inlined ternary anywhere is caught.
 const ALL_RESOLVERS = readdirSync(JS_RESOLVERS_DIR).filter(
   (f) => f.endsWith(".js") && !f.includes(".test."),
 );
 
-// #732: also guard non-ids.js files under lib/.
 const ALL_LIB_GUARDED = readdirSync(LIB_DIR).filter(
   (f) => f.endsWith(".js") && f !== "ids.js" && !f.includes(".test."),
 );
 
-// The ID prefixes resolvers normalize. Derived from the prefixes the DynamoDB
-// tables actually use, plus ORDER: the ORDER#<campaign>#<suffix> order-id
-// grammar has a single owner in lib/order_keys.js (buildOrderKey), and both
-// minters now route through it (#534), so a re-inlined order key in a resolver
-// is caught. SHARE# is deliberately NOT swept: share ids are minted from the
-// target account id with no shared helper owning that grammar yet, so sweeping
-// it would flag mint sites rather than protect a canonical owner.
 const PREFIXES = ["ACCOUNT", "PROFILE", "CATALOG", "CAMPAIGN", "ORDER"];
 
-// Helpers that legitimately own a prefix literal as an argument. Derived from
-// the actual exports of lib/ so a new helper is covered without editing this
-// list.
 const SHARED_HELPERS = new Set(
   readdirSync(LIB_DIR)
     .filter((f) => f.endsWith(".js"))
@@ -49,17 +35,9 @@ const SHARED_HELPERS = new Set(
     }),
 );
 
-/**
- * Replaces every comment in `source` with equivalent-length whitespace, keeping
- * all other characters and their offsets intact. A prefix mentioned in a
- * comment is documentation, not a second implementation, and must not trip this
- * guard - but a prefix in real code must.
- */
 function blankComments(source: string): string {
   const out = source.split("");
   let i = 0;
-  // Tracks the last significant character, so a `/` can be told apart as a
-  // regex literal start from a division operator without a full JS parser.
   let lastSignificant = "";
   while (i < source.length) {
     const ch = source[i];
@@ -102,8 +80,6 @@ function blankComments(source: string): string {
     }
 
     if (ch === "/" && canStartRegex(lastSignificant)) {
-      // Skip a regex literal wholesale so a `/` inside it is not mistaken for
-      // a comment start.
       i += 1;
       let inClass = false;
       while (i < source.length) {
@@ -130,30 +106,17 @@ function blankComments(source: string): string {
   return out.join("");
 }
 
-// True when a `/` following `last` must be a regex literal rather than a
-// division operator, using the standard lexical heuristic.
 function canStartRegex(last: string): boolean {
   if (last === "") return true;
   if (/[)\]}\w$'"`]/.test(last)) return false;
   return true;
 }
 
-/**
- * True when a template literal interpolates something other than an autoId()
- * call, i.e. it embeds an id that already exists rather than minting a fresh
- * one. Such a literal builds a grammar (e.g. an ORDER#<campaign>#<suffix>
- * order key) out of a normalized id, so it is a normalization site and the
- * minting exemption must not cover it (#534).
- */
 function interpolatesExistingId(raw: string): boolean {
   if (!raw.startsWith("`")) return false;
   return [...raw.matchAll(/\$\{([^}]*)\}/g)].some((m) => !m[1].includes("autoId("));
 }
 
-/**
- * Yields every prefix literal in `source` (comments removed) together with the
- * statement text around it, so the guard can report a usable location.
- */
 function findPrefixLiterals(source: string): {
   line: number;
   prefix: string;
@@ -164,7 +127,6 @@ function findPrefixLiterals(source: string): {
   const code = blankComments(source);
   const found: ReturnType<typeof findPrefixLiterals> = [];
 
-  // Every string or template literal, with its offsets.
   const literals: { start: number; end: number; raw: string; value: string }[] = [];
   let i = 0;
   while (i < code.length) {
@@ -197,16 +159,12 @@ function findPrefixLiterals(source: string): {
     const match = new RegExp(`^(${PREFIXES.join("|")})#`).exec(lit.value);
     if (!match) continue;
 
-    // Walk left to the nearest statement boundary to get a readable excerpt.
     const lineStart = source.lastIndexOf("\n", lit.start) + 1;
     const lineEnd = source.indexOf("\n", lit.end);
     const text = source
       .slice(lineStart, lineEnd === -1 ? source.length : lineEnd)
       .trim();
 
-    // Is this literal an argument to one of the shared helpers? Walk left to
-    // the enclosing call's `(` - the literal may be any argument, not just the
-    // first - then read the callee's name.
     let p = lit.start - 1;
     let depth = 0;
     while (p >= 0) {
@@ -215,12 +173,9 @@ function findPrefixLiterals(source: string): {
         if (depth === 0) break;
         depth -= 1;
       } else if (code[p] === ";" || code[p] === "{" || code[p] === "}") {
-        // Statement boundary: no enclosing call from here.
         p = -1;
         break;
       } else if (code[p] === "?" || code[p] === ":") {
-        // Operator boundary (ternary / ??): the literal is a sibling operand,
-        // not an argument of the call to the left.
         p = -1;
         break;
       }
@@ -236,13 +191,6 @@ function findPrefixLiterals(source: string): {
       if (SHARED_HELPERS.has(code.slice(q + 1, nameEnd + 1))) inHelperCall = true;
     }
 
-    // Is this literal minting a brand-new id (e.g. 'CAMPAIGN#' + util.autoId())
-    // rather than normalizing an existing one? Minting legitimately owns the
-    // prefix literal; only normalization must route through the helper. A
-    // template literal that interpolates an id that already exists is not pure
-    // minting even when autoId() sits on the same line: the pre-#534 order-id
-    // mint interpolated the campaign id, duplicating the grammar that
-    // lib/order_keys.js buildOrderKey owns.
     const isMinting = text.includes("autoId(") && !interpolatesExistingId(lit.raw);
 
     found.push({
@@ -296,9 +244,6 @@ describe("ID-prefix normalization has a single owner in lib/ (#732)", () => {
 });
 
 describe("the guard catches the duplication it exists to prevent", () => {
-  // The review that prompted this guard re-introduced the exact duplication
-  // and every behavioral test stayed green. These cases assert the guard
-  // itself fires, so it cannot silently degrade into a no-op.
   const reintroduced = [
     {
       name: "the inline startsWith ternary #534 removed",
@@ -319,16 +264,10 @@ describe("the guard catches the duplication it exists to prevent", () => {
       code: "const accountId = `ACCOUNT#${ctx.identity.sub}`;",
     },
     {
-      // The order-id grammar buildOrderKey owns. No autoId() on the line, so
-      // the minting exemption does not cover it; a resolver that re-inlines
-      // the grammar fails here.
       name: "an inlined ORDER#<campaign>#<suffix> order key",
       code: "const orderId = `ORDER#${campaignIdWithoutPrefix}#${suffix}`;",
     },
     {
-      // The shape the #534 sweep replaced: autoId() sits on the line, but the
-      // literal also interpolates an existing campaign id, so the minting
-      // exemption must not excuse it.
       name: "an ORDER# mint that interpolates an existing campaign id alongside autoId()",
       code:
         "const orderId = `ORDER#${campaignIdWithoutPrefix}#${util.autoId()}`;",

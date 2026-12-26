@@ -9,8 +9,6 @@ describe('get_shared_campaign_for_delete_fn request', () => {
         const result = request(ctx);
 
         assert.strictEqual(result.operation, 'GetItem');
-        // sharedCampaignCode is the table's own partition key and carries no
-        // ACCOUNT#/CAMPAIGN# prefix, so it must pass through untouched.
         assert.deepStrictEqual(result.key, { sharedCampaignCode: 'SHARED-ABC123' });
     });
 });
@@ -42,8 +40,6 @@ describe('get_shared_campaign_for_delete_fn response', () => {
     });
 
     it('denies a caller whose sub is a bare prefix that matches no account', () => {
-        // normalizeIdOrPrefix turns a missing sub into the bare 'ACCOUNT#'
-        // placeholder; that must never match a real createdBy value.
         const ctx = { result: owned, identity: {}, stash: {} };
 
         assert.throws(() => response(ctx), /FORBIDDEN: Only the creator can delete/);

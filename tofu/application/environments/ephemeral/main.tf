@@ -1,11 +1,7 @@
-# OpenTofu Ephemeral Environment Configuration
-# Disposable per-PR / per-run stack for integration and E2E tests.
-# Skips custom domains, ACM certificates, CloudFront, and Route53.
 
 terraform {
   required_version = ">= 1.8.0"
 
-  # State encryption configuration
   encryption {
     key_provider "pbkdf2" "main" {
       passphrase = var.encryption_passphrase
@@ -31,7 +27,6 @@ terraform {
     region       = "us-east-1"
     encrypt      = true
     use_lockfile = true
-    # key is supplied via tofu init -backend-config="key=application/ephemeral/<run-id>/terraform.tfstate"
   }
 
   required_providers {
@@ -63,7 +58,6 @@ provider "aws" {
   }
 }
 
-# Variables
 variable "encryption_passphrase" {
   type        = string
   sensitive   = true
@@ -87,7 +81,6 @@ variable "region_abbrev" {
   description = "Abbreviated region for resource naming"
 }
 
-# Local computed values
 locals {
   name_prefix = "kernelworx"
 
@@ -108,7 +101,6 @@ locals {
   ]
 }
 
-# Module instantiations
 module "dynamodb" {
   source = "../../modules/dynamodb"
 
@@ -148,52 +140,14 @@ module "iam" {
 module "lambda" {
   source = "../../modules/lambda"
 
-  environment   = var.environment
-  region_abbrev = var.region_abbrev
-  name_prefix   = local.name_prefix
-  # #121: admin-operations, delete-account, and pre-signup use the isolated
-  # admin role that carries the Cognito admin policy.
-  lambda_admin_role_arn = module.iam.lambda_admin_execution_role_arn
-  # #326 per-domain role split (completed by #355): every non-admin function
-  # maps to a scoped domain role below. The monolithic shared role is retired,
-  # so a function missing from this map fails the plan.
-  lambda_domain_role_arns = {
-    "delete-campaign-orders" = module.iam.lambda_campaign_execution_role_arn
-    "unit-reporting"         = module.iam.lambda_campaign_execution_role_arn
-    # #352 (chunk 2 of #326): profile/sharing-domain handlers use the scoped
-    # profile-sharing execution role.
-    "transfer-ownership"     = module.iam.lambda_profile_sharing_execution_role_arn
-    "delete-profile-cascade" = module.iam.lambda_profile_sharing_execution_role_arn
-    # #353 (chunk 3 of #326): payment-domain handlers use the scoped payment
-    # execution role.
-    "request-qr-upload"              = module.iam.lambda_payment_execution_role_arn
-    "confirm-qr-upload"              = module.iam.lambda_payment_execution_role_arn
-    "generate-qr-code-presigned-url" = module.iam.lambda_payment_execution_role_arn
-    "delete-qr-code"                 = module.iam.lambda_payment_execution_role_arn
-    # #354 (chunk 4 of #326): account/reporting-domain handlers use the scoped
-    # account-reporting execution role. delete-account stays on the admin role
-    # (#121, which takes precedence in the lambda module's role resolution).
-    "list-catalogs-in-use"        = module.iam.lambda_account_reporting_execution_role_arn
-    # #355 (chunk 5 of #326, final): the Cognito post-auth account-bootstrap
-    # trigger uses its own scoped role (accounts table only). The monolithic
-    # shared role is retired.
-    "post-auth" = module.iam.lambda_post_auth_execution_role_arn
-    # #679 (public-orders offer slice): the public buyer order offer + receipt
-    # Lambda uses its own scoped role (the anonymous-facing read path).
-    "public-orders" = module.iam.lambda_public_orders_execution_role_arn
-  }
-  exports_bucket_name = module.s3.exports_bucket_name
+  environment             = var.environment
+  region_abbrev           = var.region_abbrev
+  name_prefix             = local.name_prefix
+  lambda_admin_role_arn   = module.iam.lambda_admin_execution_role_arn
+  lambda_domain_role_arns = module.iam.lambda_domain_role_arns
+  exports_bucket_name     = module.s3.exports_bucket_name
 
-  table_names = {
-    accounts         = module.dynamodb.accounts_table_name
-    catalogs         = module.dynamodb.catalogs_table_name
-    profiles         = module.dynamodb.profiles_table_name
-    campaigns        = module.dynamodb.campaigns_table_name
-    orders           = module.dynamodb.orders_table_name
-    shares           = module.dynamodb.shares_table_name
-    invites          = module.dynamodb.invites_table_name
-    shared_campaigns = module.dynamodb.shared_campaigns_table_name
-  }
+  table_names = module.dynamodb.table_names
 
   user_pool_id = module.cognito.user_pool_id
 }
@@ -213,19 +167,14 @@ module "cognito" {
   logout_urls           = local.cognito_logout_urls
   prevent_destroy       = false
 
-  # #121: attach the Cognito admin policy to the isolated admin role. The
-  # monolithic shared execution role was retired in #355, so there is no
-  # fallback role to attach it to.
   lambda_admin_execution_role_arn = module.iam.lambda_admin_execution_role_arn
 
-  # Cognito trigger Lambdas
   enable_lambda_triggers          = true
   pre_signup_lambda_arn           = module.lambda.trigger_function_arns["pre-signup"]
   post_auth_lambda_arn            = module.lambda.trigger_function_arns["post-auth"]
   post_confirmation_lambda_arn    = module.lambda.trigger_function_arns["post-auth"]
   pre_token_generation_lambda_arn = module.lambda.trigger_function_arns["pre-token-generation"]
 
-  # WebAuthn / passkey sign-in against localhost
   enable_webauthn            = true
   web_authn_relying_party_id = "localhost"
 }
@@ -247,8 +196,6 @@ module "appsync" {
   lambda_function_arns = module.lambda.function_arns
 }
 
-# Ephemeral has no CloudFront distribution, so the edge WAF feature is nulled:
-# zero WAF objects, zero cost, zero behavior change.
 module "waf" {
   source = "../../modules/waf"
 
@@ -257,19 +204,11 @@ module "waf" {
   create      = false
 }
 
-# Outputs consumed by test scripts
 output "appsync_api_url" {
   description = "GraphQL API URL for the AppSync API"
   value       = module.appsync.api_url
 }
 
-# The public-orders API key (#679 rev 7). Read by
-# scripts/generate_integration_env.py to write the TEST_APPSYNC_API_KEY and
-# VITE_APPSYNC_API_KEY managed keys, and by the deploy build to bake
-# VITE_APPSYNC_API_KEY into the frontend bundle. Not a secret: it is shipped in
-# the public bundle and only reaches the @aws_api_key fields, each of which
-# also requires the per-campaign share token, a GraphQL argument checked
-# inside the resolver (NOT_FOUND when absent).
 output "appsync_api_key" {
   description = "AppSync API key for the public-orders (@aws_api_key) fields"
   value       = module.appsync.api_key

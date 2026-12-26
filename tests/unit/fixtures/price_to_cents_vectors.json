@@ -1,0 +1,142 @@
+[
+  {
+    "price": 1.005,
+    "expectedCents": 101,
+    "note": "DRY-1 divergence: IEEE-754 1.005 * 100 is 100.49999999999999"
+  },
+  {
+    "price": 0.575,
+    "expectedCents": 58,
+    "note": "IEEE-754 0.575 * 100 is 57.49999999999999"
+  },
+  {
+    "price": 2.675,
+    "expectedCents": 268,
+    "note": "IEEE-754 2.675 * 100 is 267.49999999999994"
+  },
+  {
+    "price": 5.005,
+    "expectedCents": 501,
+    "note": "IEEE-754 5.005 * 100 is 500.49999999999994"
+  },
+  {
+    "price": 35.855,
+    "expectedCents": 3586,
+    "note": "IEEE-754 35.855 * 100 is 3585.4999999999995"
+  },
+  {
+    "price": 1.004,
+    "expectedCents": 100,
+    "note": "just below half-cent boundary"
+  },
+  {
+    "price": 1.0049,
+    "expectedCents": 100,
+    "note": "multi-digit just below half-cent boundary"
+  },
+  {
+    "price": 1.0051,
+    "expectedCents": 101,
+    "note": "multi-digit just above half-cent boundary"
+  },
+  {
+    "price": 0.005,
+    "expectedCents": 1,
+    "note": "sub-cent half rounds up to 1 cent"
+  },
+  {
+    "price": 0.004,
+    "expectedCents": 0,
+    "note": "sub-cent below half rounds down to 0 cents"
+  },
+  {
+    "price": 0.0005,
+    "expectedCents": 0,
+    "note": "deep sub-cent rounds to 0 cents"
+  },
+  {
+    "price": 1e-7,
+    "expectedCents": 0,
+    "note": "scientific notation very small positive price"
+  },
+  {
+    "price": 0.125,
+    "expectedCents": 13,
+    "note": "half-cent with even neighbor rounds half up"
+  },
+  {
+    "price": 1.995,
+    "expectedCents": 200,
+    "note": "half-cent carry across dollar boundary"
+  },
+  {
+    "price": 0.1,
+    "expectedCents": 10,
+    "note": "single fractional digit"
+  },
+  {
+    "price": 0.2,
+    "expectedCents": 20,
+    "note": "single fractional digit"
+  },
+  {
+    "price": 0.07,
+    "expectedCents": 7,
+    "note": "float multiplication trap (0.07 * 3)"
+  },
+  {
+    "price": 1.13,
+    "expectedCents": 113,
+    "note": "IEEE-754 1.13 * 100 is 112.99999999999999"
+  },
+  {
+    "price": 1.99,
+    "expectedCents": 199,
+    "note": "typical catalog price"
+  },
+  {
+    "price": 19.99,
+    "expectedCents": 1999,
+    "note": "typical catalog price"
+  },
+  {
+    "price": 0,
+    "expectedCents": 0,
+    "note": "zero price"
+  },
+  {
+    "price": 10,
+    "expectedCents": 1000,
+    "note": "whole dollar integer"
+  },
+  {
+    "price": 1234.564,
+    "expectedCents": 123456,
+    "note": "larger price rounding down"
+  },
+  {
+    "price": 1234.565,
+    "expectedCents": 123457,
+    "note": "larger price rounding half up"
+  },
+  {
+    "price": 1234.567,
+    "expectedCents": 123457,
+    "note": "larger price rounding up"
+  },
+  {
+    "price": 999999.995,
+    "expectedCents": 100000000,
+    "note": "half-cent rounds up to exact MAX_MONEY_CENTS boundary"
+  },
+  {
+    "price": 1000000.004,
+    "expectedCents": 100000000,
+    "note": "sub-cent rounds down to exact MAX_MONEY_CENTS boundary"
+  },
+  {
+    "price": 1000000,
+    "expectedCents": 100000000,
+    "note": "MAX_MONEY_CENTS boundary"
+  }
+]

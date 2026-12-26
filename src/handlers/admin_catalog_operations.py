@@ -1,15 +1,3 @@
-"""
-Admin managed-catalog handler (extracted from admin_operations, #773).
-
-Provides:
-- createManagedCatalog: Create an ADMIN_MANAGED global catalog
-
-The handler stays registered on the shared admin-operations Lambda:
-``admin_operations`` imports it for its operation dispatcher map, so the
-Lambda entry point (``handlers.admin_operations.lambda_handler``) and the
-AppSync handler mapping are unchanged.
-"""
-
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -17,7 +5,6 @@ from typing import TYPE_CHECKING, Any, Dict
 
 from botocore.exceptions import ClientError
 
-# Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
     from utils.appsync_types import get_caller_id
     from utils.auth import require_admin_mfa
@@ -25,6 +12,8 @@ try:  # pragma: no cover
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_account_id
     from utils.logging import get_logger
+    from utils.show_and_sell_sale_models import unit_price_cents
+    from utils.unit_models import MAX_NAME_LENGTH
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.auth import require_admin_mfa
@@ -32,10 +21,9 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_account_id
     from ..utils.logging import get_logger
+    from ..utils.show_and_sell_sale_models import unit_price_cents
+    from ..utils.unit_models import MAX_NAME_LENGTH
 
-# The decorator stays typed for mypy via the relative import below; at runtime
-# the absolute import resolves in the Lambda zip (package `utils`) and the
-# relative fallback resolves in unit tests (package `src.handlers`).
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.handlers import lambda_handler as with_error_handling
 else:  # pragma: no cover
@@ -46,11 +34,6 @@ else:  # pragma: no cover
 
 
 def _parse_product_price(price: Any) -> Decimal:
-    """Convert a product price (number or numeric string) to a validated Decimal.
-
-    A missing price, a non-numeric/unparsable value, a non-finite value (Infinity/inf/NaN), or a negative price
-    raises INVALID_INPUT.
-    """
     if price is None:
         raise AppError(ErrorCode.INVALID_INPUT, "Valid product price is required")
 
@@ -64,20 +47,17 @@ def _parse_product_price(price: Any) -> Decimal:
 
     if price_decimal < 0:
         raise AppError(ErrorCode.INVALID_INPUT, "Valid product price is required")
+    unit_price_cents(price_decimal)
     return price_decimal
 
 
 def _validate_and_process_product(product: Dict[str, Any]) -> Dict[str, Any]:
-    """Validate and process a catalog product, returning processed product dict.
-
-    Price may arrive as a number or a numeric string (e.g. from AppSync JSON
-    deserialization); it is converted to Decimal before validation and storage.
-    Non-numeric or unparsable values raise INVALID_INPUT.
-    """
     product_name = product.get("productName", "").strip()
 
     if not product_name:
         raise AppError(ErrorCode.INVALID_INPUT, "Product name is required")
+    if len(product_name) > MAX_NAME_LENGTH:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Product name must not exceed {MAX_NAME_LENGTH} characters")
 
     processed_product: Dict[str, Any] = {
         "productId": f"PRODUCT#{uuid.uuid4()}",
@@ -94,7 +74,6 @@ def _validate_and_process_product(product: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _validate_catalog_input(catalog_input: Dict[str, Any]) -> tuple[str, bool, list[Dict[str, Any]]]:
-    """Validate catalog input and extract name, isPublic, products."""
     catalog_name = catalog_input.get("catalogName", "").strip()
     is_public = catalog_input.get("isPublic", True)
     products = catalog_input.get("products", [])
@@ -115,14 +94,13 @@ def _build_catalog_item(
     processed_products: list[Dict[str, Any]],
     now: str,
 ) -> Dict[str, Any]:
-    """Build the catalog item dictionary for DynamoDB."""
     return {
         "catalogId": catalog_id,
         "catalogName": catalog_name,
-        "catalogType": "ADMIN_MANAGED",  # Key difference from regular createCatalog
-        "ownerAccountId": ensure_account_id(caller_id),  # Track who created it
+        "catalogType": "ADMIN_MANAGED",
+        "ownerAccountId": ensure_account_id(caller_id),
         "isPublic": is_public,
-        "isPublicStr": "true" if is_public else "false",  # For GSI queries
+        "isPublicStr": "true" if is_public else "false",
         "products": processed_products,
         "createdAt": now,
         "updatedAt": now,
@@ -130,7 +108,6 @@ def _build_catalog_item(
 
 
 def _persist_catalog(catalog_item: Dict[str, Any], logger: Any) -> None:
-    """Persist catalog to DynamoDB."""
     try:
         tables.catalogs.put_item(Item=catalog_item)
     except ClientError as e:
@@ -139,11 +116,6 @@ def _persist_catalog(catalog_item: Dict[str, Any], logger: Any) -> None:
 
 
 def _require_admin_and_get_actor_sub(event: Dict[str, Any]) -> str:
-    """Require admin + MFA and return the acting administrator's own ``sub`` (#507).
-
-    The actor counterpart to `_require_admin_and_get_target_account_id`: this
-    one returns the caller, whose sub is what the audit line must record.
-    """
     require_admin_mfa(event)
 
     caller_id = get_caller_id(event)
@@ -155,22 +127,6 @@ def _require_admin_and_get_actor_sub(event: Dict[str, Any]) -> str:
 
 @with_error_handling(error_message="Failed to create catalog")
 def create_managed_catalog(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
-    """
-    Create an ADMIN_MANAGED catalog (admin only).
-
-    AppSync Lambda resolver for createManagedCatalog mutation.
-    Creates a global catalog that is available to all users.
-
-    Args:
-        event: AppSync event with identity and arguments
-        context: Lambda context
-
-    Returns:
-        Created Catalog object
-
-    Raises:
-        AppError: If not admin, validation fails, or creation error
-    """
     logger = get_logger(__name__)
 
     caller_id = _require_admin_and_get_actor_sub(event)

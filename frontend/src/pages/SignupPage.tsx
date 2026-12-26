@@ -1,12 +1,3 @@
-/**
- * Custom Signup Page
- *
- * Provides branded signup interface with:
- * - Email/password registration
- * - Optional user metadata (first name, last name, city, state, unit number)
- * - Email verification flow
- */
-
 import { useState, useRef, useEffect } from 'react';
 import {
   Box,
@@ -31,7 +22,6 @@ import { PASSWORD_REGEX } from '../lib/authUtils';
 import { useAuth } from '../contexts/AuthContext';
 import { UNIT_TYPES } from '../constants/unitTypes';
 
-// Types for optional fields
 interface OptionalFields {
   givenName: string;
   familyName: string;
@@ -41,7 +31,6 @@ interface OptionalFields {
   unitNumber: string;
 }
 
-// Dispatch table for signup error messages
 const SIGNUP_ERROR_MESSAGES: Record<string, string> = {
   UsernameExistsException: 'An account with this email already exists',
   InvalidPasswordException:
@@ -49,7 +38,6 @@ const SIGNUP_ERROR_MESSAGES: Record<string, string> = {
   InvalidParameterException: 'Invalid input. Please check your information',
 };
 
-// Dispatch table for verification error messages
 const VERIFICATION_ERROR_MESSAGES: Record<string, string> = {
   CodeMismatchException: 'Invalid verification code. Please check and try again',
   ExpiredCodeException: 'Verification code expired. Please request a new one',
@@ -57,7 +45,6 @@ const VERIFICATION_ERROR_MESSAGES: Record<string, string> = {
   UserNotFoundException: 'No account found with this email address',
 };
 
-// Helper: Get error message from dispatch table with fallback
 function getErrorFromTable(
   table: Record<string, string>,
   errorName: string | undefined,
@@ -69,19 +56,16 @@ function getErrorFromTable(
   return fallbackMessage;
 }
 
-// Helper: Get signup error message from dispatch table
 function getSignupErrorMessage(error: { name?: string; message?: string }): string {
   const fallback = error.message || 'Signup failed. Please try again';
   return getErrorFromTable(SIGNUP_ERROR_MESSAGES, error.name, fallback);
 }
 
-// Helper: Get verification error message from dispatch table
 function getVerificationErrorMessage(error: { name?: string; message?: string }): string {
   const fallback = error.message || 'Verification failed. Please try again';
   return getErrorFromTable(VERIFICATION_ERROR_MESSAGES, error.name, fallback);
 }
 
-// Helper: Validate form fields and return error message or null
 function validateFormFields(
   email: string,
   password: string,
@@ -109,20 +93,17 @@ function validateFormFields(
   return null;
 }
 
-// Helper: Check if any optional fields are provided
 function hasOptionalFields(fields: OptionalFields): boolean {
   const { unitNumber, ...stringFields } = fields;
   const hasStringField = Object.values(stringFields).some(Boolean);
   return hasStringField || Boolean(unitNumber.trim());
 }
 
-// Helper: Parse unit number string to number or undefined
 function parseUnitNumber(unitNumber: string): number | undefined {
   const trimmed = unitNumber.trim();
   return trimmed ? parseInt(trimmed, 10) : undefined;
 }
 
-// Helper: Build optional fields input for mutation
 function buildOptionalFieldsInput(fields: OptionalFields): Record<string, string | number> {
   const result: Record<string, string | number> = {};
   const stringFieldKeys: (keyof Omit<OptionalFields, 'unitNumber'>)[] = [
@@ -140,7 +121,6 @@ function buildOptionalFieldsInput(fields: OptionalFields): Record<string, string
   return result;
 }
 
-// Helper: Save optional fields via mutation
 async function saveOptionalFields(
   updateMyAccount: (options: { variables: { input: Record<string, unknown> } }) => Promise<unknown>,
   fields: OptionalFields,
@@ -150,11 +130,10 @@ async function saveOptionalFields(
     const input = buildOptionalFieldsInput(fields);
     await updateMyAccount({ variables: { input } });
   } catch {
-    // Don't block navigation if this fails
+    // intentionally ignored
   }
 }
 
-// Helper: Handle post-verification navigation
 async function handlePostVerificationAuth(
   refreshSession: () => Promise<void>,
   navigate: NavigateFunction,
@@ -171,7 +150,6 @@ async function handlePostVerificationAuth(
   }
 }
 
-// Helper: Process auto sign-in and save optional fields
 async function processAutoSignIn(
   updateMyAccount: (options: { variables: { input: Record<string, unknown> } }) => Promise<unknown>,
   optionalFields: OptionalFields,
@@ -385,7 +363,6 @@ export const SignupPage: React.FC = () => {
   );
 };
 
-// Sub-component: Page layout wrapper
 interface PageLayoutProps {
   maxWidth?: number;
   children: React.ReactNode;
@@ -430,7 +407,6 @@ const PageLayout: React.FC<PageLayoutProps> = ({ maxWidth = 500, children }) => 
   </Box>
 );
 
-// Sub-component: Alert messages display
 interface AlertMessagesProps {
   error: string | null;
   success: string | null;
@@ -451,7 +427,6 @@ const AlertMessages: React.FC<AlertMessagesProps> = ({ error, success }) => (
   </>
 );
 
-// Sub-component: Verification view
 interface VerificationViewProps {
   email: string;
   verificationCode: string;
@@ -528,7 +503,6 @@ const VerificationView: React.FC<VerificationViewProps> = ({
   </PageLayout>
 );
 
-// Sub-component: Signup form view
 interface SignupFormViewProps {
   email: string;
   setEmail: (v: string) => void;

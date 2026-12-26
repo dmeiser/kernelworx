@@ -1,7 +1,3 @@
-/**
- * AWS Amplify configuration for Cognito authentication
- */
-
 import { Amplify } from 'aws-amplify';
 import { getCognitoDomain } from './cognitoDomain';
 
@@ -21,11 +17,6 @@ function getBrowserOrigin(): string {
 }
 /* v8 ignore stop */
 
-/**
- * Resolves redirect URLs for Amplify OAuth configuration.
- * Trims trailing slashes to align with standard Cognito callback URL format,
- * and falls back to window.location.origin if unset.
- */
 export function getOAuthRedirectUrls(envUrl?: string): string[] {
   const origin = getBrowserOrigin();
   const primary = cleanUrl(envUrl) || origin || 'http://localhost:5173';
@@ -36,7 +27,6 @@ export function getOAuthRedirectUrls(envUrl?: string): string[] {
   return urls;
 }
 
-// Configure Amplify with Cognito settings
 Amplify.configure({
   Auth: {
     Cognito: {

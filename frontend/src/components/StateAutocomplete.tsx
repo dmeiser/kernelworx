@@ -1,8 +1,3 @@
-/**
- * StateAutocomplete - Reusable autocomplete component for US state selection
- * Provides type-ahead functionality with all 50 US states plus DC
- */
-
 import React from 'react';
 import { Autocomplete, TextField } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material';
@@ -16,6 +11,7 @@ interface StateAutocompleteProps {
   fullWidth?: boolean;
   required?: boolean;
   sx?: SxProps<Theme>;
+  'data-testid'?: string;
 }
 
 export const StateAutocomplete: React.FC<StateAutocompleteProps> = ({
@@ -26,6 +22,7 @@ export const StateAutocomplete: React.FC<StateAutocompleteProps> = ({
   fullWidth = false,
   required = false,
   sx,
+  'data-testid': dataTestId,
 }) => (
   <Autocomplete
     value={value}
@@ -36,7 +33,7 @@ export const StateAutocomplete: React.FC<StateAutocompleteProps> = ({
     disabled={disabled}
     fullWidth={fullWidth}
     sx={sx}
-    renderInput={(params) => <TextField {...params} label={label} required={required} />}
+    renderInput={(params) => <TextField {...params} label={label} required={required} data-testid={dataTestId} />}
     noOptionsText="No states found"
     clearOnBlur={false}
     freeSolo

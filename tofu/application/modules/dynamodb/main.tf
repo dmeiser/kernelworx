@@ -1,11 +1,3 @@
-# DynamoDB Tables Module
-# Schema matches actual existing AWS tables
-#
-# NOTE: server_side_encryption.enabled must be false to use the AWS-owned key.
-# enabled = true (or omitting kms_key_arn inside the block) defaults to the
-# AWS-managed key (alias/aws/dynamodb), which incurs per-request KMS charges.
-# DynamoDB encryption at rest is always on; enabled = false just selects the
-# no-additional-cost AWS-owned key.
 
 variable "environment" {
   description = "Deployment environment (e.g., dev, prod)"
@@ -49,26 +41,6 @@ locals {
   }
 }
 
-# ============================================================================
-# Accounts Table
-# PK: accountId
-# GSI: email-index (email)                      -- exact email lookup
-# GSI: emailSearchIndex (emailSearchKey, email)  -- email prefix search
-#
-# emailSearchIndex is a prefix-segment index: a constant HASH key plus `email`
-# as the RANGE key, which is what makes `begins_with(email, :prefix)` a legal
-# key condition (email-index is HASH-only, so a Query key condition there must
-# be an equality and cannot answer a partial email).
-#
-# The index is SPARSE: an account item is only searchable once it carries
-# `emailSearchKey`. Deployment order for this index is therefore:
-#   1. deploy the account write path (post_authentication sets `emailSearchKey`),
-#   2. run the backfill for pre-existing rows
-#      (scripts/backfill_email_search_key.py, then --verify to confirm zero
-#      remaining rows), and only then
-#   3. apply this table change.
-# Skipping step 2 makes existing accounts invisible to prefix search.
-# ============================================================================
 resource "aws_dynamodb_table" "accounts" {
   name                        = "${var.name_prefix}-accounts${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -130,12 +102,6 @@ resource "aws_dynamodb_table" "accounts" {
   }
 }
 
-# ============================================================================
-# Catalogs Table
-# PK: catalogId
-# GSI: isPublic-createdAt-index (isPublicStr, createdAt)
-# GSI: ownerAccountId-index (ownerAccountId)
-# ============================================================================
 resource "aws_dynamodb_table" "catalogs" {
   name                        = "${var.name_prefix}-catalogs${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -202,11 +168,6 @@ resource "aws_dynamodb_table" "catalogs" {
   }
 }
 
-# ============================================================================
-# Profiles Table
-# PK: ownerAccountId, SK: profileId
-# GSI: profileId-index (profileId)
-# ============================================================================
 resource "aws_dynamodb_table" "profiles" {
   name                        = "${var.name_prefix}-profiles${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -224,16 +185,6 @@ resource "aws_dynamodb_table" "profiles" {
     type = "S"
   }
 
-  attribute {
-    name = "unitType"
-    type = "S"
-  }
-
-  attribute {
-    name = "unitNumber"
-    type = "N"
-  }
-
   global_secondary_index {
     name            = "profileId-index"
     projection_type = "ALL"
@@ -241,21 +192,6 @@ resource "aws_dynamodb_table" "profiles" {
     key_schema {
       attribute_name = "profileId"
       key_type       = "HASH"
-    }
-  }
-
-  global_secondary_index {
-    name            = "unitType-unitNumber-index"
-    projection_type = "ALL"
-
-    key_schema {
-      attribute_name = "unitType"
-      key_type       = "HASH"
-    }
-
-    key_schema {
-      attribute_name = "unitNumber"
-      key_type       = "RANGE"
     }
   }
 
@@ -274,11 +210,6 @@ resource "aws_dynamodb_table" "profiles" {
   }
 }
 
-# ============================================================================
-# Campaigns Table
-# PK: profileId, SK: campaignId
-# GSI: campaignId-index, catalogId-index, unitCampaignKey-index, profileId-createdAt-index
-# ============================================================================
 resource "aws_dynamodb_table" "campaigns" {
   name                        = "${var.name_prefix}-campaigns${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -298,11 +229,6 @@ resource "aws_dynamodb_table" "campaigns" {
 
   attribute {
     name = "catalogId"
-    type = "S"
-  }
-
-  attribute {
-    name = "unitCampaignKey"
     type = "S"
   }
 
@@ -327,16 +253,6 @@ resource "aws_dynamodb_table" "campaigns" {
 
     key_schema {
       attribute_name = "catalogId"
-      key_type       = "HASH"
-    }
-  }
-
-  global_secondary_index {
-    name            = "unitCampaignKey-index"
-    projection_type = "ALL"
-
-    key_schema {
-      attribute_name = "unitCampaignKey"
       key_type       = "HASH"
     }
   }
@@ -371,11 +287,6 @@ resource "aws_dynamodb_table" "campaigns" {
   }
 }
 
-# ============================================================================
-# Orders Table
-# PK: campaignId, SK: orderId
-# GSI: orderId-index
-# ============================================================================
 resource "aws_dynamodb_table" "orders" {
   name                        = "${var.name_prefix}-orders${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -393,6 +304,16 @@ resource "aws_dynamodb_table" "orders" {
     type = "S"
   }
 
+  attribute {
+    name = "unitCampaignId"
+    type = "S"
+  }
+
+  attribute {
+    name = "orderSortKey"
+    type = "S"
+  }
+
   global_secondary_index {
     name            = "orderId-index"
     projection_type = "ALL"
@@ -400,6 +321,21 @@ resource "aws_dynamodb_table" "orders" {
     key_schema {
       attribute_name = "orderId"
       key_type       = "HASH"
+    }
+  }
+
+  global_secondary_index {
+    name            = "unitCampaignId-orderSortKey-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "unitCampaignId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "orderSortKey"
+      key_type       = "RANGE"
     }
   }
 
@@ -418,11 +354,6 @@ resource "aws_dynamodb_table" "orders" {
   }
 }
 
-# ============================================================================
-# Shares Table
-# PK: profileId, SK: targetAccountId
-# GSI: targetAccountId-index (targetAccountId)
-# ============================================================================
 resource "aws_dynamodb_table" "shares" {
   name                        = "${var.name_prefix}-shares${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -465,12 +396,6 @@ resource "aws_dynamodb_table" "shares" {
   }
 }
 
-# ============================================================================
-# Invites Table
-# PK: inviteCode
-# GSI: profileId-index (profileId)
-# TTL: expiresAt
-# ============================================================================
 resource "aws_dynamodb_table" "invites" {
   name                        = "${var.name_prefix}-invites${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -517,13 +442,6 @@ resource "aws_dynamodb_table" "invites" {
   }
 }
 
-# ============================================================================
-# Shared Campaigns Table
-# PK: sharedCampaignCode
-# GSI: GSI1 (createdBy, createdAt)
-# GSI: GSI2 (unitCampaignKey)
-# GSI: catalogId-index (catalogId) - used to enforce catalog delete constraints
-# ============================================================================
 resource "aws_dynamodb_table" "shared_campaigns" {
   name                        = "${var.name_prefix}-shared-campaigns${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -605,17 +523,6 @@ resource "aws_dynamodb_table" "shared_campaigns" {
   }
 }
 
-# ============================================================================
-# Public Order Throttles Table
-# PK: key ("<shareToken>#<windowStartEpoch>")
-# TTL: expiresAt (epoch seconds)
-#
-# Abuse guard for the anonymous publicCreateOrder write path (SEC-6): one small
-# item per (share token, 60s window), atomically ADDed by the pipeline's
-# throttle step. TTL is load-bearing only for storage reclamation - the window
-# in the key means an expired item is never read. No GSIs: reads are GetItem-
-# free (the throttle is a blind UpdateItem keyed by construction).
-# ============================================================================
 resource "aws_dynamodb_table" "public_order_throttles" {
   name                        = "${var.name_prefix}-public-order-throttles${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -647,9 +554,498 @@ resource "aws_dynamodb_table" "public_order_throttles" {
   }
 }
 
-# ============================================================================
-# Outputs
-# ============================================================================
+# PK: pk   ("UNIT#<unitId>" | "INVITE#<inviteCode>")
+# SK: sk   ("METADATA" | "GRANT#<accountId>" | "PAYMENT#<normalizedName>" | "UNIT#<unitId>")
+#   UNIT#<unitId>       / METADATA                  Unit
+#   UNIT#<unitId>       / GRANT#<accountId>         UnitAccessGrant
+#   UNIT#<unitId>       / PAYMENT#<normalizedName>  UnitPaymentMethod
+#   INVITE#<inviteCode> / UNIT#<unitId>             UnitInvite (TTL: expiresAtEpoch)
+resource "aws_dynamodb_table" "units" {
+  name                        = "${var.name_prefix}-units${local.table_suffix}"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "pk"
+  range_key                   = "sk"
+  deletion_protection_enabled = var.enable_deletion_protection
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+
+  attribute {
+    name = "accountId"
+    type = "S"
+  }
+
+  attribute {
+    name = "unitId"
+    type = "S"
+  }
+
+  attribute {
+    name = "createdAt"
+    type = "S"
+  }
+
+  attribute {
+    name = "metadataKey"
+    type = "S"
+  }
+
+  global_secondary_index {
+    name            = "accountId-unitId-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "accountId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "unitId"
+      key_type       = "RANGE"
+    }
+  }
+
+  global_secondary_index {
+    name            = "unitId-createdAt-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "unitId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "createdAt"
+      key_type       = "RANGE"
+    }
+  }
+
+  global_secondary_index {
+    name            = "metadataKey-createdAt-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "metadataKey"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "createdAt"
+      key_type       = "RANGE"
+    }
+  }
+
+  # TTL: UnitInvite = 14 days; idempotency marker = 7 days.
+  ttl {
+    attribute_name = "expiresAtEpoch"
+    enabled        = true
+  }
+
+  point_in_time_recovery {
+    enabled = var.enable_point_in_time_recovery
+  }
+
+  server_side_encryption {
+    enabled = false
+  }
+
+  tags = local.tags
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+# PK: UNIT#<unitId> | PROFILE#<profileId> | JOIN_CODE#<joinCode> | SCOUT_CAMPAIGN#<campaignId>
+# SK: sk ("METADATA" | "MEMBERSHIP#<profileId>" | "COMMITMENT_GUARD"
+#         | "MEMBERSHIP_GUARD" | "SHOW_AND_SELL_TOTAL")
+resource "aws_dynamodb_table" "unit_campaigns" {
+  name                        = "${var.name_prefix}-unit-campaigns${local.table_suffix}"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "pk"
+  range_key                   = "sk"
+  deletion_protection_enabled = var.enable_deletion_protection
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+
+  attribute {
+    name = "unitId"
+    type = "S"
+  }
+
+  attribute {
+    name = "createdAt"
+    type = "S"
+  }
+
+  attribute {
+    name = "campaignId"
+    type = "S"
+  }
+
+  attribute {
+    name = "catalogId"
+    type = "S"
+  }
+
+  global_secondary_index {
+    name            = "unitId-createdAt-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "unitId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "createdAt"
+      key_type       = "RANGE"
+    }
+  }
+
+  global_secondary_index {
+    name            = "campaignId-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "campaignId"
+      key_type       = "HASH"
+    }
+  }
+
+  global_secondary_index {
+    name            = "catalogId-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "catalogId"
+      key_type       = "HASH"
+    }
+  }
+
+  ttl {
+    attribute_name = "expiresAtEpoch"
+    enabled        = true
+  }
+
+  point_in_time_recovery {
+    enabled = var.enable_point_in_time_recovery
+  }
+
+  server_side_encryption {
+    enabled = false
+  }
+
+  tags = local.tags
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+# SK: sk ("PRODUCT#<productId>#BALANCE"                          InventoryBalance
+#         | "PRODUCT#<productId>#EVENT#<showAndSellId>"          EventInventoryAllocation
+#         | "PRODUCT#<productId>#CUSTODY#<profileId>"            ScoutCustodyBalance
+#         | "MOVEMENT#<occurredAt>#<movementId>"                        InventoryMovement (append-only))
+resource "aws_dynamodb_table" "inventory" {
+  name                        = "${var.name_prefix}-inventory${local.table_suffix}"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "pk"
+  range_key                   = "sk"
+  deletion_protection_enabled = var.enable_deletion_protection
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+
+  attribute {
+    name = "showAndSellId"
+    type = "S"
+  }
+
+  attribute {
+    name = "profileId"
+    type = "S"
+  }
+
+  attribute {
+    name = "unitCampaignId"
+    type = "S"
+  }
+
+  attribute {
+    name = "occurredAt"
+    type = "S"
+  }
+
+  attribute {
+    name = "campaignProductId"
+    type = "S"
+  }
+
+  global_secondary_index {
+    name            = "showAndSellId-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "showAndSellId"
+      key_type       = "HASH"
+    }
+  }
+
+  global_secondary_index {
+    name            = "profileId-unitCampaignId-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "profileId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "unitCampaignId"
+      key_type       = "RANGE"
+    }
+  }
+
+  global_secondary_index {
+    name            = "unitCampaignId-occurredAt-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "unitCampaignId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "occurredAt"
+      key_type       = "RANGE"
+    }
+  }
+
+  global_secondary_index {
+    name            = "campaignProductId-occurredAt-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "campaignProductId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "occurredAt"
+      key_type       = "RANGE"
+    }
+  }
+
+  ttl {
+    attribute_name = "expiresAtEpoch"
+    enabled        = true
+  }
+
+  point_in_time_recovery {
+    enabled = var.enable_point_in_time_recovery
+  }
+
+  server_side_encryption {
+    enabled = false
+  }
+
+  tags = local.tags
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+# SK: REVERSAL#<reversalOfFulfillmentId> (at-most-once)
+resource "aws_dynamodb_table" "order_fulfillments" {
+  name                        = "${var.name_prefix}-order-fulfillments${local.table_suffix}"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "pk"
+  range_key                   = "sk"
+  deletion_protection_enabled = var.enable_deletion_protection
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+
+  ttl {
+    attribute_name = "expiresAtEpoch"
+    enabled        = true
+  }
+
+  point_in_time_recovery {
+    enabled = var.enable_point_in_time_recovery
+  }
+
+  server_side_encryption {
+    enabled = false
+  }
+
+  tags = local.tags
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+# SK: sk ("METADATA"                                                      ShowAndSell
+#         | "SLOT#<slotId>"                                               ShowAndSellSlot
+#         | "SIGNUP#<slotId>#<profileId>"                                 ShowAndSellSignup
+#         | "SALE#<saleId>"                                               current ShowAndSellSale revision
+#         | "SALE#<saleId>#REVISION#<revision>"                           immutable prior-revision audit
+#         | "FINALIZATION#<finalizationId>"                               ShowAndSellFinalization
+#         | "FINALIZATION#<finalizationId>#RETURN#<productId>"            ReturnReconciliationLine
+#         | "FINALIZATION#<finalizationId>#SALE#<saleId>"                 FinalizationSaleSnapshot
+#         | "FINALIZATION#<finalizationId>#WORK#<slotId>#<profileId>"     FinalizationWorkSnapshot
+#         | "CREDIT#<finalizationId>#<profileId>"                         ScoutSalesAllocation
+#         | "WE_OWE#<weOweId>"                                            WeOweObligation
+#         | "WE_OWE#<weOweId>#FULFILLMENT#<fulfillmentId>")               WeOweFulfillment
+resource "aws_dynamodb_table" "show_and_sells" {
+  name                        = "${var.name_prefix}-show-and-sells${local.table_suffix}"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "pk"
+  range_key                   = "sk"
+  deletion_protection_enabled = var.enable_deletion_protection
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+
+  attribute {
+    name = "unitCampaignId"
+    type = "S"
+  }
+
+  attribute {
+    name = "startAt"
+    type = "S"
+  }
+
+  attribute {
+    name = "weOweId"
+    type = "S"
+  }
+
+  attribute {
+    name = "campaignId"
+    type = "S"
+  }
+
+  attribute {
+    name = "status"
+    type = "S"
+  }
+
+  global_secondary_index {
+    name            = "unitCampaignId-startAt-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "unitCampaignId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "startAt"
+      key_type       = "RANGE"
+    }
+  }
+
+  global_secondary_index {
+    name            = "weOweId-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "weOweId"
+      key_type       = "HASH"
+    }
+  }
+
+  global_secondary_index {
+    name            = "campaignId-status-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "campaignId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "status"
+      key_type       = "RANGE"
+    }
+  }
+
+  global_secondary_index {
+    name            = "unitCampaignId-status-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "unitCampaignId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "status"
+      key_type       = "RANGE"
+    }
+  }
+
+  ttl {
+    attribute_name = "expiresAtEpoch"
+    enabled        = true
+  }
+
+  point_in_time_recovery {
+    enabled = var.enable_point_in_time_recovery
+  }
+
+  server_side_encryption {
+    enabled = false
+  }
+
+  tags = local.tags
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
 output "table_arns" {
   description = "Map of all DynamoDB table ARNs"
   value = {
@@ -662,6 +1058,11 @@ output "table_arns" {
     invites                = aws_dynamodb_table.invites.arn
     shared_campaigns       = aws_dynamodb_table.shared_campaigns.arn
     public_order_throttles = aws_dynamodb_table.public_order_throttles.arn
+    units                  = aws_dynamodb_table.units.arn
+    unit_campaigns         = aws_dynamodb_table.unit_campaigns.arn
+    inventory              = aws_dynamodb_table.inventory.arn
+    order_fulfillments     = aws_dynamodb_table.order_fulfillments.arn
+    show_and_sells         = aws_dynamodb_table.show_and_sells.arn
   }
 }
 
@@ -677,10 +1078,14 @@ output "table_names" {
     invites                = aws_dynamodb_table.invites.name
     shared_campaigns       = aws_dynamodb_table.shared_campaigns.name
     public_order_throttles = aws_dynamodb_table.public_order_throttles.name
+    units                  = aws_dynamodb_table.units.name
+    unit_campaigns         = aws_dynamodb_table.unit_campaigns.name
+    inventory              = aws_dynamodb_table.inventory.name
+    order_fulfillments     = aws_dynamodb_table.order_fulfillments.name
+    show_and_sells         = aws_dynamodb_table.show_and_sells.name
   }
 }
 
-# Individual table name outputs for module references
 output "accounts_table_name" {
   description = "Name of the accounts DynamoDB table"
   value       = aws_dynamodb_table.accounts.name
@@ -719,4 +1124,34 @@ output "invites_table_name" {
 output "shared_campaigns_table_name" {
   description = "Name of the shared campaigns DynamoDB table"
   value       = aws_dynamodb_table.shared_campaigns.name
+}
+
+output "public_order_throttles_table_name" {
+  description = "Name of the public order throttles DynamoDB table"
+  value       = aws_dynamodb_table.public_order_throttles.name
+}
+
+output "units_table_name" {
+  description = "Name of the units DynamoDB table"
+  value       = aws_dynamodb_table.units.name
+}
+
+output "unit_campaigns_table_name" {
+  description = "Name of the unit campaigns DynamoDB table"
+  value       = aws_dynamodb_table.unit_campaigns.name
+}
+
+output "inventory_table_name" {
+  description = "Name of the inventory DynamoDB table"
+  value       = aws_dynamodb_table.inventory.name
+}
+
+output "show_and_sells_table_name" {
+  description = "Name of the show and sells DynamoDB table"
+  value       = aws_dynamodb_table.show_and_sells.name
+}
+
+output "order_fulfillments_table_name" {
+  description = "Name of the order fulfillments DynamoDB table"
+  value       = aws_dynamodb_table.order_fulfillments.name
 }

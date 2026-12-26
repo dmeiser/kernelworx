@@ -1,24 +1,3 @@
-"""Version-surface guard for issue #768: one Python version everywhere.
-
-The project declares its Python version on several independent surfaces: the
-tracked `.python-version` pin (what `uv` provisions locally), `requires-python`
-in `pyproject.toml`, the `ruff` `target-version` and `mypy` `python_version`
-settings, every `actions/setup-python` step in `.github/workflows/`, and the
-Lambda `runtime` / layer `compatible_runtimes` in
-`tofu/application/modules/lambda/main.tf`.
-
-The Lambda runtime is the anchor: it is the interpreter the shipped code runs
-on, so every other surface must name the same minor. Before `.python-version`
-was tracked, `uv` resolved the newest locally installed interpreter (3.15) while
-CI and Lambda stayed on 3.14, which let a newer-minor-only construct pass
-locally and fail in production.
-
-These tests are semantic (they parse the real files and the running
-interpreter), not textual, and they deliberately do NOT assert anything about an
-upper bound on `requires-python` — whether to cap it is a maintainer decision,
-and the guard must survive either answer.
-"""
-
 import re
 import sys
 import tomllib
@@ -34,7 +13,6 @@ MINOR = re.compile(r"^\d+\.\d+$")
 
 
 def _pin() -> str:
-    """The tracked `.python-version` pin, as a `major.minor` string."""
     assert PYTHON_VERSION_FILE.is_file(), (
         f"{PYTHON_VERSION_FILE.relative_to(REPO_ROOT)} must exist and be tracked: it is what makes "
         "local `uv` resolve the same interpreter as CI and the Lambda runtime (issue #768)."
@@ -45,19 +23,12 @@ def _pin() -> str:
 
 
 def _requires_python_floor(specifier: str) -> str:
-    """The `major.minor` floor of a PEP 440 specifier, ignoring any upper bound."""
     match = re.search(r"(\d+\.\d+)", specifier)
     assert match, f"cannot read a major.minor floor out of requires-python specifier {specifier!r}"
     return match.group(1)
 
 
 def test_running_interpreter_matches_the_pin() -> None:
-    """The interpreter executing this test is the pinned one.
-
-    This is the check that closes the original gap: `uv run pytest` under a
-    newer minor than the shipped runtime would otherwise let a newer-minor-only
-    construct pass locally and break on `python3.14` in Lambda.
-    """
     running = f"{sys.version_info.major}.{sys.version_info.minor}"
     assert running == _pin(), (
         f"tests are running on Python {running} but the project pins {_pin()}; "
@@ -66,7 +37,6 @@ def test_running_interpreter_matches_the_pin() -> None:
 
 
 def test_ci_setup_python_steps_match_the_pin() -> None:
-    """Every `actions/setup-python` step installs the pinned minor."""
     found: list[tuple[str, str]] = []
     for workflow in sorted(WORKFLOWS_DIR.glob("*.yml")) + sorted(WORKFLOWS_DIR.glob("*.yaml")):
         for version in re.findall(r"python-version:\s*[\"']?(\d+\.\d+)[\"']?", workflow.read_text()):
@@ -81,7 +51,6 @@ def test_ci_setup_python_steps_match_the_pin() -> None:
 
 
 def test_lambda_runtime_matches_the_pin() -> None:
-    """Lambda function runtimes and the shared layer's compatible runtime name the pin."""
     source = LAMBDA_TF.read_text()
     found = re.findall(r'\b(?:runtime|compatible_runtimes)\s*=\s*(?:\[\s*)?"python(\d+\.\d+)"', source)
 
@@ -94,7 +63,6 @@ def test_lambda_runtime_matches_the_pin() -> None:
 
 
 def test_pyproject_settings_match_the_pin() -> None:
-    """`requires-python` floor, `ruff target-version` and `mypy python_version` agree with the pin."""
     config = tomllib.loads(PYPROJECT.read_text())
 
     pin = _pin()

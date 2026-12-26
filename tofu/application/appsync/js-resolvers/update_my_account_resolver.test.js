@@ -106,7 +106,6 @@ describe('update_my_account_resolver request', () => {
     assert.deepStrictEqual(result.key, { accountId: 'ACCOUNT#user-123' });
     assert.deepStrictEqual(result.condition, { expression: 'attribute_exists(accountId)' });
 
-    // Verify expression components
     assert.match(result.update.expression, /#updatedAt = :updatedAt/);
     assert.match(result.update.expression, /#givenName = :givenName/);
     assert.match(result.update.expression, /#familyName = :familyName/);
@@ -115,7 +114,6 @@ describe('update_my_account_resolver request', () => {
     assert.match(result.update.expression, /#unitType = :unitType/);
     assert.match(result.update.expression, /#unitNumber = :unitNumber/);
 
-    // Verify expressionNames
     assert.strictEqual(result.update.expressionNames['#updatedAt'], 'updatedAt');
     assert.strictEqual(result.update.expressionNames['#givenName'], 'givenName');
     assert.strictEqual(result.update.expressionNames['#familyName'], 'familyName');
@@ -124,7 +122,6 @@ describe('update_my_account_resolver request', () => {
     assert.strictEqual(result.update.expressionNames['#unitType'], 'unitType');
     assert.strictEqual(result.update.expressionNames['#unitNumber'], 'unitNumber');
 
-    // Verify expressionValues
     assert.strictEqual(result.update.expressionValues[':updatedAt'], '2024-01-01T00:00:00Z');
     assert.strictEqual(result.update.expressionValues[':givenName'], 'Jane');
     assert.strictEqual(result.update.expressionValues[':familyName'], 'Doe');

@@ -23,7 +23,6 @@ describe('usePublicOrderForm', () => {
   });
 
   it('double-submit guarded by submitting flag (documented: button disabled in flight)', () => {
-    // sanity: submitting starts false
     const { result } = renderHook(() => usePublicOrderForm({ offer, token: 't' }));
     expect(result.current.submitting).toBe(false);
   });

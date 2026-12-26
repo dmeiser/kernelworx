@@ -2,11 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './validate_campaign_settings_write_fn.js';
 
-// KW-PUBLIC-ORDERS-CAMPAIGN-CORE-1: the write pipeline's CampaignsDS step. The
-// GetItem is keyed by the partition key the locator step learned, so a campaign
-// owned by another profile is a GetItem miss - the same shape as "campaign not
-// found", never a cross-account read.
-
 function ctxFor(input, locatorCampaign) {
     return {
         stash: {
@@ -161,10 +156,6 @@ describe('validate_campaign_settings_write_fn response', () => {
     });
 });
 
-// Consistent-read precedence (KW-PUBLIC-ORDERS-CAMPAIGN-CORE-1): the publish-
-// gating decision must come from the step's own strongly consistent GetItem,
-// not from the locator's eventually-consistent GSI copy, which can still
-// project the state the owner just changed during a quick disable/re-enable.
 describe('validate_campaign_settings_write_fn consistent-read precedence', () => {
     it('rejects a re-enable over an inactive campaign even when the stale GSI copy looks enforcing', () => {
         const locator = {

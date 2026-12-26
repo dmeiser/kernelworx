@@ -26,16 +26,6 @@ export interface AuthResult {
   email: string;
 }
 
-/**
- * Retry budget for ``ResourceNotFoundException`` during sign-in only.
- *
- * Freshly created or updated ephemeral stacks race Cognito's control/data
- * plane propagation: ``InitiateAuth`` can fail with
- * ``User pool client ... does not exist`` seconds after the stack reported
- * creation complete. That is propagation lag, not a missing client, so it is
- * retried with exponential backoff. Every other error still raises on the
- * first attempt.
- */
 const CLIENT_PROPAGATION_MAX_ATTEMPTS = 6;
 const CLIENT_PROPAGATION_BACKOFF_BASE_MS = 1000;
 const CLIENT_PROPAGATION_BACKOFF_CAP_MS = 10000;
@@ -56,12 +46,6 @@ function isResourceNotFound(error: unknown): boolean {
   );
 }
 
-/**
- * Answer a Cognito SOFTWARE_TOKEN_MFA challenge.
- *
- * The admin owner test user has a provisioned TOTP device (#336), so its
- * password auth returns an MFA challenge instead of tokens.
- */
 async function respondToSoftwareTokenMfa(
   client: CognitoIdentityProviderClient,
   clientId: string,
@@ -91,21 +75,11 @@ async function respondToSoftwareTokenMfa(
   );
 }
 
-/**
- * Sign in a user and return Cognito tokens with account ID.
- *
- * @param email - User email address
- * @param password - User password
- * @param totpSecret - Base32 TOTP secret for users with a provisioned MFA
- *   device (the admin owner). Required when Cognito answers the password
- *   auth with a SOFTWARE_TOKEN_MFA challenge.
- */
 export async function signInUser(
   email: string,
   password: string,
   totpSecret?: string,
 ): Promise<AuthResult> {
-  // Get config dynamically from AWS
   const config = await getAwsConfig();
   const { userPoolId, userPoolClientId, region } = config;
 
@@ -166,7 +140,6 @@ export async function signInUser(
       refreshToken: response.AuthenticationResult.RefreshToken!,
     };
 
-    // Decode token to extract account ID
     const decoded = decodeToken(tokens.idToken);
 
     return {
@@ -180,9 +153,6 @@ export async function signInUser(
   }
 }
 
-/**
- * Helper to get account ID from token (for test assertions).
- */
 export function decodeToken(token: string): { sub: string; email: string } {
   const payload = token.split('.')[1];
   const decoded = JSON.parse(Buffer.from(payload, 'base64').toString());

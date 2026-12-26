@@ -1,7 +1,3 @@
-/**
- * ProfileCard component - Display a single scout profile with latest campaign
- */
-
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Card, CardContent, CardActions, Typography, Button, Chip, Stack, Box } from '@mui/material';

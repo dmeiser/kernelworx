@@ -1,6 +1,4 @@
 #!/bin/bash
-# Sync Route53 DNS records to CloudFlare
-# Usage: ./sync-to-cloudflare.sh ZONE_ID ENVIRONMENT
 
 set -e
 
@@ -16,7 +14,6 @@ if [ -z "$ROUTE53_ZONE_ID" ]; then
     exit 1
 fi
 
-# Require CloudFlare credentials
 if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
     echo "❌ CLOUDFLARE_API_TOKEN not set"
     exit 1
@@ -33,7 +30,6 @@ echo "   CloudFlare Zone: $CLOUDFLARE_ZONE_ID"
 echo "   Environment: $ENVIRONMENT"
 echo ""
 
-# Fetch all Route53 records
 echo "📋 Fetching Route53 records..."
 # shellcheck disable=SC2016  # JMESPath literal: the backticks are aws CLI syntax, not shell command substitution
 RECORDS=$(aws route53 list-resource-record-sets \
@@ -45,16 +41,13 @@ echo "✅ Retrieved $(echo "$RECORDS" | jq 'length') records"
 echo ""
 echo "📤 Syncing to CloudFlare..."
 
-# Process each record
 sync_failed=0
 while IFS= read -r record; do
     name=$(echo "$record" | jq -r '.Name' | sed 's/\.$//')
     type=$(echo "$record" | jq -r '.Type')
     ttl=$(echo "$record" | jq -r '.TTL // 3600')
 
-    # Get the record value
     if echo "$record" | jq -e '.AliasTarget' > /dev/null; then
-        # This is an alias - skip for now (CloudFlare uses different CNAME approach)
         echo "  ⏭️  Skipping alias record: $name ($type)"
         continue
     fi
@@ -68,7 +61,6 @@ while IFS= read -r record; do
 
     echo "  📝 Syncing: $name ($type) -> $content"
 
-    # Build the JSON payload safely (properly escaped) with jq.
     payload=$(jq -n \
         --arg type "$type" \
         --arg name "$name" \
@@ -76,7 +68,6 @@ while IFS= read -r record; do
         --argjson ttl "$ttl" \
         '{type: $type, name: $name, content: $content, ttl: $ttl, proxied: false}')
 
-    # Create or update record in CloudFlare
     response=$(curl -sS -X POST "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/dns_records" \
         -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
         -H "Content-Type: application/json" \

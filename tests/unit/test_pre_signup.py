@@ -1,9 +1,3 @@
-"""
-Tests for Pre-Signup Lambda trigger
-
-Tests automatic linking of federated identities to existing users.
-"""
-
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -15,7 +9,6 @@ from src.utils.logging import mask_email
 
 @pytest.fixture
 def federated_signup_event() -> dict[str, Any]:
-    """Sample Cognito Pre-Sign-Up event for federated (Google) user"""
     return {
         "version": "1",
         "triggerSource": "PreSignUp_ExternalProvider",
@@ -44,7 +37,6 @@ def federated_signup_event() -> dict[str, Any]:
 
 @pytest.fixture
 def native_signup_event() -> dict[str, Any]:
-    """Sample Cognito Pre-Sign-Up event for native (email/password) user"""
     return {
         "version": "1",
         "triggerSource": "PreSignUp_SignUp",
@@ -70,7 +62,6 @@ def native_signup_event() -> dict[str, Any]:
 
 @pytest.fixture
 def lambda_context() -> MagicMock:
-    """Mock Lambda context"""
     context = MagicMock()
     context.function_name = "test-pre-signup"
     context.aws_request_id = "test-request-id"
@@ -78,30 +69,23 @@ def lambda_context() -> MagicMock:
 
 
 class TestNativeSignup:
-    """Tests for native (email/password) sign-ups"""
-
     def test_native_signup_passes_through(
         self,
         native_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """Native sign-ups should pass through without modification"""
         result = lambda_handler(native_signup_event, lambda_context)
 
-        # Should return event unmodified
         assert result == native_signup_event
         assert result["response"]["autoConfirmUser"] is False
 
 
 class TestFederatedSignupNoExistingUser:
-    """Tests for federated sign-ups when no existing user with same email"""
-
     def test_new_federated_user_auto_confirmed(
         self,
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """New federated users should be auto-confirmed"""
         with patch("boto3.client") as mock_client:
             mock_cognito = MagicMock()
             mock_cognito.list_users.return_value = {"Users": []}
@@ -109,7 +93,6 @@ class TestFederatedSignupNoExistingUser:
 
             result = lambda_handler(federated_signup_event, lambda_context)
 
-            # Should auto-confirm and auto-verify
             assert result["response"]["autoConfirmUser"] is True
             assert result["response"]["autoVerifyEmail"] is True
 
@@ -118,25 +101,20 @@ class TestFederatedSignupNoExistingUser:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """Federated sign-up without email should still be auto-confirmed."""
         del federated_signup_event["request"]["userAttributes"]["email"]
 
         result = lambda_handler(federated_signup_event, lambda_context)
 
-        # Can't check for duplicates without email, but don't block the sign-up.
         assert result["response"]["autoConfirmUser"] is True
         assert result["response"]["autoVerifyEmail"] is False
 
 
 class TestFederatedSignupExistingUser:
-    """Tests for federated sign-ups when existing user with same email exists"""
-
     def test_links_identity_and_raises_exception(
         self,
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """Should link identity and raise exception to prevent duplicate"""
         with patch("boto3.client") as mock_client:
             mock_cognito = MagicMock()
             mock_cognito.list_users.return_value = {
@@ -152,7 +130,6 @@ class TestFederatedSignupExistingUser:
                     }
                 ]
             }
-            # Set up the exceptions attribute with proper exception class
             mock_cognito.exceptions = MagicMock()
             mock_cognito.exceptions.InvalidParameterException = type("InvalidParameterException", (Exception,), {})
             mock_client.return_value = mock_cognito
@@ -160,7 +137,6 @@ class TestFederatedSignupExistingUser:
             with pytest.raises(Exception) as exc_info:
                 lambda_handler(federated_signup_event, lambda_context)
 
-            # Should link the identity
             mock_cognito.admin_link_provider_for_user.assert_called_once_with(
                 UserPoolId="us-east-1_TEST123",
                 DestinationUser={
@@ -174,7 +150,6 @@ class TestFederatedSignupExistingUser:
                 },
             )
 
-            # Should raise exception with helpful message
             assert "already exists" in str(exc_info.value)
             assert "Google" in str(exc_info.value)
             assert "linked" in str(exc_info.value)
@@ -185,7 +160,6 @@ class TestFederatedSignupExistingUser:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """Should work for Facebook provider"""
         federated_signup_event["userName"] = "Facebook_987654321"
 
         with patch("boto3.client") as mock_client:
@@ -199,7 +173,6 @@ class TestFederatedSignupExistingUser:
                     }
                 ]
             }
-            # Set up the exceptions attribute with proper exception class
             mock_cognito.exceptions = MagicMock()
             mock_cognito.exceptions.InvalidParameterException = type("InvalidParameterException", (Exception,), {})
             mock_client.return_value = mock_cognito
@@ -207,7 +180,6 @@ class TestFederatedSignupExistingUser:
             with pytest.raises(Exception) as exc_info:
                 lambda_handler(federated_signup_event, lambda_context)
 
-            # Should link with Facebook provider
             call_args = mock_cognito.admin_link_provider_for_user.call_args
             assert call_args[1]["SourceUser"]["ProviderName"] == "Facebook"
             assert call_args[1]["SourceUser"]["ProviderAttributeValue"] == "987654321"
@@ -218,7 +190,6 @@ class TestFederatedSignupExistingUser:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """Should work for Apple provider"""
         federated_signup_event["userName"] = "SignInWithApple_apple123456"
 
         with patch("boto3.client") as mock_client:
@@ -232,7 +203,6 @@ class TestFederatedSignupExistingUser:
                     }
                 ]
             }
-            # Set up the exceptions attribute with proper exception class
             mock_cognito.exceptions = MagicMock()
             mock_cognito.exceptions.InvalidParameterException = type("InvalidParameterException", (Exception,), {})
             mock_client.return_value = mock_cognito
@@ -240,7 +210,6 @@ class TestFederatedSignupExistingUser:
             with pytest.raises(Exception) as exc_info:
                 lambda_handler(federated_signup_event, lambda_context)
 
-            # Should link with SignInWithApple provider
             call_args = mock_cognito.admin_link_provider_for_user.call_args
             assert call_args[1]["SourceUser"]["ProviderName"] == "SignInWithApple"
             assert call_args[1]["SourceUser"]["ProviderAttributeValue"] == "apple123456"
@@ -248,16 +217,10 @@ class TestFederatedSignupExistingUser:
 
 
 class TestExistingUserStateCheck:
-    """Tests that linking is refused when the existing account is not confirmed/verified."""
-
     @staticmethod
     def _run_with_existing_user(
         user: dict[str, Any], event: dict[str, Any], context: MagicMock
     ) -> tuple[MagicMock, str]:
-        """Patch boto3 with a ListUsers result of ``user`` and run the handler.
-
-        Returns (mock_cognito, raised_message); always raises FederatedIdentityLinkedException.
-        """
         with patch("boto3.client") as mock_client:
             mock_cognito = MagicMock()
             mock_cognito.list_users.return_value = {"Users": [user]}
@@ -271,7 +234,6 @@ class TestExistingUserStateCheck:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """An unconfirmed existing native signup must not receive the federated identity."""
         mock_cognito, message = self._run_with_existing_user(
             {
                 "Username": "existing-user-uuid",
@@ -290,7 +252,6 @@ class TestExistingUserStateCheck:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """A PENDING existing account must not receive the federated identity."""
         mock_cognito, message = self._run_with_existing_user(
             {"Username": "existing-user-uuid", "UserStatus": "PENDING"},
             federated_signup_event,
@@ -305,7 +266,6 @@ class TestExistingUserStateCheck:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """A ListUsers result without UserStatus must fail closed."""
         mock_cognito, message = self._run_with_existing_user(
             {
                 "Username": "existing-user-uuid",
@@ -323,7 +283,6 @@ class TestExistingUserStateCheck:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """A confirmed account whose email is not verified must not be linked."""
         mock_cognito, message = self._run_with_existing_user(
             {
                 "Username": "existing-user-uuid",
@@ -345,7 +304,6 @@ class TestExistingUserStateCheck:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """A confirmed account without an email_verified attribute must not be linked."""
         mock_cognito, message = self._run_with_existing_user(
             {
                 "Username": "existing-user-uuid",
@@ -361,18 +319,10 @@ class TestExistingUserStateCheck:
 
 
 class TestRefusalCounter:
-    """Tests that each fail-closed refusal is logged as a sliceable counter.
-
-    The counter is what makes the email-squatting class this guard exists for
-    (#503) observable: one refusal = one ``warning`` log with a stable marker,
-    sliceable by the ``reason`` field.
-    """
-
     REFUSAL_MARKER = "pre-signup: refusing to link federated identity (fail closed)"
 
     @staticmethod
     def _logged_refusal(user: dict[str, Any], event: dict[str, Any], context: MagicMock):
-        """Run the handler against ``user``; return (args, kwargs) of the single refusal log."""
         with patch("boto3.client") as mock_client, patch("src.handlers.pre_signup.logger") as mock_logger:
             mock_cognito = MagicMock()
             mock_cognito.list_users.return_value = {"Users": [user]}
@@ -385,7 +335,6 @@ class TestRefusalCounter:
     def test_refusal_reason_not_confirmed(
         self, federated_signup_event: dict[str, Any], lambda_context: MagicMock
     ) -> None:
-        """A refusal on an unconfirmed account logs reason=existing_user_not_confirmed."""
         call = self._logged_refusal(
             {
                 "Username": "user@example.com",
@@ -401,7 +350,6 @@ class TestRefusalCounter:
     def test_refusal_reason_unverified_email(
         self, federated_signup_event: dict[str, Any], lambda_context: MagicMock
     ) -> None:
-        """A refusal on a confirmed-but-unverified account logs reason=existing_user_email_unverified."""
         call = self._logged_refusal(
             {
                 "Username": "user@example.com",
@@ -416,14 +364,11 @@ class TestRefusalCounter:
 
 
 class TestErrorHandling:
-    """Tests for error handling scenarios"""
-
     def test_link_already_exists_error(
         self,
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """Should handle case where link already exists"""
         from botocore.exceptions import ClientError
 
         with patch("boto3.client") as mock_client:
@@ -451,7 +396,6 @@ class TestErrorHandling:
             with pytest.raises(Exception) as exc_info:
                 lambda_handler(federated_signup_event, lambda_context)
 
-            # Should still raise exception to prevent duplicate
             assert "already exists" in str(exc_info.value)
             assert isinstance(exc_info.value, FederatedIdentityLinkedException)
 
@@ -460,7 +404,6 @@ class TestErrorHandling:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """Should handle Cognito InvalidParameterException that is not a duplicate link."""
         from botocore.exceptions import ClientError
 
         with patch("boto3.client") as mock_client:
@@ -497,7 +440,6 @@ class TestErrorHandling:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """Unexpected errors should fail the signup to avoid duplicate accounts."""
         with patch("boto3.client") as mock_client:
             mock_cognito = MagicMock()
             mock_cognito.list_users.side_effect = Exception("Network error")
@@ -513,7 +455,6 @@ class TestErrorHandling:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """Should reject malformed federated usernames to prevent duplicate accounts."""
         federated_signup_event["userName"] = "malformed-username-no-underscore"
 
         with patch("boto3.client") as mock_client:
@@ -537,14 +478,11 @@ class TestErrorHandling:
 
 
 class TestFederatedSignupEmailVerification:
-    """Tests for the email_verified claim requirement and email sanitization."""
-
     def test_unverified_email_does_not_link(
         self,
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """An unverified provider email must not be linked to an existing account."""
         federated_signup_event["request"]["userAttributes"]["email_verified"] = "false"
 
         with patch("boto3.client") as mock_client:
@@ -559,7 +497,6 @@ class TestFederatedSignupEmailVerification:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """If the provider supplies no email_verified claim, do not link."""
         del federated_signup_event["request"]["userAttributes"]["email_verified"]
 
         with patch("boto3.client") as mock_client:
@@ -574,7 +511,6 @@ class TestFederatedSignupEmailVerification:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """An unsafe/invalid provider email must not be interpolated into ListUsers."""
         federated_signup_event["request"]["userAttributes"]["email"] = 'user@example.com" OR 1=1'
 
         with patch("boto3.client") as mock_client:
@@ -589,7 +525,6 @@ class TestFederatedSignupEmailVerification:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """The ListUsers filter must use the validated, sanitized email address."""
         federated_signup_event["request"]["userAttributes"]["email"] = "  user@example.com  "
 
         with patch("boto3.client") as mock_client:
@@ -610,7 +545,6 @@ class TestFederatedSignupEmailVerification:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """A non-string email attribute must not be interpolated into ListUsers."""
         federated_signup_event["request"]["userAttributes"]["email"] = 12345
 
         with patch("boto3.client") as mock_client:
@@ -625,7 +559,6 @@ class TestFederatedSignupEmailVerification:
         federated_signup_event: dict[str, Any],
         lambda_context: MagicMock,
     ) -> None:
-        """An email exceeding 254 characters must not be interpolated into ListUsers."""
         local = "a" * 250
         federated_signup_event["request"]["userAttributes"]["email"] = f"{local}@x.co"
 

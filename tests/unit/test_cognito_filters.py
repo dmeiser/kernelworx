@@ -1,5 +1,3 @@
-"""Unit tests for the shared Cognito filter formatter (#560)."""
-
 import pytest
 
 from src.utils.cognito_filters import cognito_user_filter
@@ -7,8 +5,6 @@ from src.utils.errors import AppError, ErrorCode
 
 SUBS = [
     "2b0e7f1a-9c3d-4f5e-8a7b-1d2c3b4a5e6f",
-    # A sub that is not a UUID must still be filterable: a deletion for a
-    # non-existent user must resolve to NOT_FOUND, not INVALID_INPUT.
     "not-a-uuid-but-perfectly-safe",
     "user.name+tag",
 ]
@@ -67,7 +63,6 @@ class TestEmailFilter:
         assert exc_info.value.message == "Invalid email"
 
     def test_strict_shape_is_tighter_than_loose(self) -> None:
-        """The pre-signup shape must reject at least everything the loose one does."""
         for email in ('user@example.com" OR 1=1', "user example@example.com", "not-an-email"):
             with pytest.raises(AppError):
                 cognito_user_filter("email", email, email_shape="strict")
