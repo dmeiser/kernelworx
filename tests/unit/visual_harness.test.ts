@@ -489,12 +489,74 @@ describe('shouldFaultLiveRequest', () => {
     expect(shouldFaultLiveRequest({ pathname: '/graphql', graphqlOpName: 'ListProfiles', routeSlug: 'scouts' })).toBe(
       true,
     );
-    expect(shouldFaultLiveRequest({ pathname: '/graphql', graphqlOpName: 'GetMyAccount', routeSlug: 'scouts' })).toBe(
-      false,
-    );
     expect(
-      shouldFaultLiveRequest({ pathname: '/graphql', graphqlOpName: 'GetMyAccount', routeSlug: 'account-settings' }),
+      shouldFaultLiveRequest({ pathname: '/graphql', graphqlOpName: 'GetMyAccount', routeSlug: 'scouts' }),
+    ).toBe(false);
+    expect(
+      shouldFaultLiveRequest({
+        pathname: '/graphql',
+        graphqlOpName: 'ListMySharedCampaigns',
+        routeSlug: 'scouts',
+      }),
+    ).toBe(false);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/graphql', graphqlOpName: 'GetCampaign', routeSlug: 'scouts-orders' }),
+    ).toBe(false);
+    expect(
+      shouldFaultLiveRequest({
+        pathname: '/graphql',
+        graphqlOpName: 'GetProfile',
+        routeSlug: 'scouts-campaigns',
+        state: 'error',
+      }),
+    ).toBe(false);
+    expect(
+      shouldFaultLiveRequest({
+        pathname: '/graphql',
+        graphqlOpName: 'GetProfile',
+        routeSlug: 'scouts-campaigns',
+        state: 'loading',
+      }),
     ).toBe(true);
+    expect(
+      shouldFaultLiveRequest({
+        pathname: '/graphql',
+        graphqlOpName: 'GetMyAccount',
+        routeSlug: 'account-settings',
+        accountCallCount: 1,
+      }),
+    ).toBe(false);
+    expect(
+      shouldFaultLiveRequest({
+        pathname: '/graphql',
+        graphqlOpName: 'GetMyAccount',
+        routeSlug: 'account-settings',
+        accountCallCount: 2,
+      }),
+    ).toBe(true);
+    const seenPredicateArgs: Array<{ isUrl: boolean; origin: string; search: string; ctx: Record<string, unknown> }> =
+      [];
+    expect(
+      shouldFaultLiveRequest({
+        url: new URL('https://api.example.com/custom?tab=1'),
+        routeSlug: 'scouts',
+        state: 'error',
+        graphqlOpName: 'ListProfiles',
+        accountCallCount: 1,
+        liveFaultPattern: (url: URL, ctx: Record<string, unknown>) => {
+          seenPredicateArgs.push({ isUrl: url instanceof URL, origin: url.origin, search: url.search, ctx });
+          return url.pathname === '/custom';
+        },
+      }),
+    ).toBe(true);
+    expect(seenPredicateArgs).toEqual([
+      {
+        isUrl: true,
+        origin: 'https://api.example.com',
+        search: '?tab=1',
+        ctx: { routeSlug: 'scouts', state: 'error', graphqlOpName: 'ListProfiles', accountCallCount: 1 },
+      },
+    ]);
     expect(
       shouldFaultLiveRequest({ pathname: '/api/v1/custom', liveFaultPattern: /^\/api\/v1\/custom$/ }),
     ).toBe(true);

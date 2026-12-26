@@ -16,13 +16,28 @@ export const BUILD_CONFIG = {
 const LOOPBACK_FLOCI_ORIGINS = new Set(['http://localhost:4566', 'http://127.0.0.1:4566']);
 const LIVE_BOOTSTRAP_API_RE = /^\/api\/(?:v1|ui)\/(?:health(?:\/|$)|me(?:\/|$)|account\/shell(?:\/|$)|shell(?:\/|$)|nav(?:\/|$))/;
 
-export function shouldFaultLiveRequest({ pathname, routeSlug = '', liveFaultPattern = null, graphqlOpName = '' }) {
+export function shouldFaultLiveRequest({
+  url = null,
+  pathname = url ? url.pathname : '',
+  routeSlug = '',
+  state = 'error',
+  liveFaultPattern = null,
+  graphqlOpName = '',
+  accountCallCount = 1,
+}) {
   if (liveFaultPattern instanceof RegExp) return liveFaultPattern.test(pathname);
   if (typeof liveFaultPattern === 'function') {
-    return Boolean(liveFaultPattern({ pathname, routeSlug, graphqlOpName }));
+    const targetUrl = url instanceof URL ? url : new URL(pathname || '/', 'http://127.0.0.1');
+    return Boolean(liveFaultPattern(targetUrl, { routeSlug, state, graphqlOpName, accountCallCount }));
   }
   if (pathname.endsWith('/graphql')) {
-    return graphqlOpName !== 'GetMyAccount' || routeSlug === 'account-settings';
+    if (graphqlOpName === 'GetMyAccount' && routeSlug === 'account-settings') {
+      return accountCallCount > 1;
+    }
+    if (BOOTSTRAP_OPS.has(graphqlOpName)) return false;
+    if (PAGE_BOOTSTRAP_OPS[routeSlug]?.has(graphqlOpName)) return false;
+    if (state === 'error' && PAGE_ERROR_BOOTSTRAP_OPS[routeSlug]?.has(graphqlOpName)) return false;
+    return true;
   }
   if (pathname.startsWith('/api/public/')) return true;
   if (pathname.startsWith('/api/v1/') || pathname.startsWith('/api/ui/')) {
@@ -31,13 +46,21 @@ export function shouldFaultLiveRequest({ pathname, routeSlug = '', liveFaultPatt
   return false;
 }
 
-function shouldFaultGraphqlBody(body, pathname, routeSlug, liveFaultPattern) {
+function shouldFaultGraphqlBody(body, { url, pathname, routeSlug, state, liveFaultPattern, nextAccountCallCount }) {
   if (Array.isArray(body)) {
-    return body.some((item) =>
-      shouldFaultLiveRequest({ pathname, routeSlug, liveFaultPattern, graphqlOpName: item?.operationName || '' }),
-    );
+    let fault = false;
+    for (const item of body) {
+      const graphqlOpName = item?.operationName || '';
+      const accountCallCount = graphqlOpName === 'GetMyAccount' ? nextAccountCallCount() : 1;
+      if (shouldFaultLiveRequest({ url, pathname, routeSlug, state, liveFaultPattern, graphqlOpName, accountCallCount })) {
+        fault = true;
+      }
+    }
+    return fault;
   }
-  return shouldFaultLiveRequest({ pathname, routeSlug, liveFaultPattern, graphqlOpName: body?.operationName || '' });
+  const graphqlOpName = body?.operationName || '';
+  const accountCallCount = graphqlOpName === 'GetMyAccount' ? nextAccountCallCount() : 1;
+  return shouldFaultLiveRequest({ url, pathname, routeSlug, state, liveFaultPattern, graphqlOpName, accountCallCount });
 }
 
 export const VIEWPORTS = [
@@ -899,24 +922,50 @@ export async function installNetworkMocks(
 
   if (liveMode) {
     if (state === 'loading' || state === 'error') {
+      let accountCallCount = 0;
+      const nextAccountCallCount = () => {
+        accountCallCount += 1;
+        return accountCallCount;
+      };
       await addRoute(
-        (url) => url.pathname.startsWith('/api/') || url.pathname.endsWith('/graphql'),
+        (url) =>
+          !ALLOWED_PROTOCOLS.has(url.protocol) &&
+          (Boolean(liveFaultPattern) || url.pathname.startsWith('/api/') || url.pathname.endsWith('/graphql')),
         async (route, request) => {
-          const pathname = new URL(request.url()).pathname;
+          if (request.method() === 'OPTIONS') {
+            await route.fallback();
+            return;
+          }
+          const parsedUrl = new URL(request.url());
+          const pathname = parsedUrl.pathname;
+          const isGraphql = pathname.endsWith('/graphql');
+          let body = null;
           let shouldFault;
-          if (pathname.endsWith('/graphql')) {
-            let body = null;
+          if (isGraphql) {
             try {
               body = request.postDataJSON();
             } catch {
               body = null;
             }
-            shouldFault = shouldFaultGraphqlBody(body, pathname, routeSlug, liveFaultPattern);
+            shouldFault = shouldFaultGraphqlBody(body, {
+              url: parsedUrl,
+              pathname,
+              routeSlug,
+              state,
+              liveFaultPattern,
+              nextAccountCallCount,
+            });
           } else {
-            shouldFault = shouldFaultLiveRequest({ pathname, routeSlug, liveFaultPattern });
+            shouldFault = shouldFaultLiveRequest({
+              url: parsedUrl,
+              pathname,
+              routeSlug,
+              state,
+              liveFaultPattern,
+            });
           }
           if (!shouldFault) {
-            await route.continue();
+            await route.fallback();
             return;
           }
           if (state === 'loading') {
@@ -924,6 +973,15 @@ export async function installNetworkMocks(
               stalledResolvers.push(resolve);
             });
             await route.abort('aborted').catch(() => {});
+            return;
+          }
+          if (isGraphql) {
+            const payload = Array.isArray(body) ? body.map(() => FIXTURE_ERROR) : FIXTURE_ERROR;
+            await route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify(payload),
+            });
             return;
           }
           await route.fulfill({

@@ -14,7 +14,7 @@ const DYNAMIC_TESTID_RE =
 const MUI_SELECTOR_RE = /(?:\.Mui[A-Za-z0-9_-]*|Mui[A-Z][A-Za-z0-9_-]*)/g;
 const PY_DEF_LINE_RE = /^\s*def\s+/;
 const GRAPHQL_REF_RE =
-  /\/graphql(?=["'/])|\b(?:_graphql_with_api_key|_await_mutation|_graphql_response_for)\s*\(|os\.environ(?:\.get)?\s*[\[(]\s*["']TEST_APPSYNC_(?:ENDPOINT|API_KEY)["']|os\.getenv\s*\(\s*["']TEST_APPSYNC_(?:ENDPOINT|API_KEY)["']/;
+  /\/graphql(?=["'/?#])|\b(?:_graphql_with_api_key|_await_mutation|_graphql_response_for)\s*\(|os\.environ(?:\.get)?\s*[\[(]\s*["']TEST_APPSYNC_(?:ENDPOINT|API_KEY)["']|os\.getenv\s*\(\s*["']TEST_APPSYNC_(?:ENDPOINT|API_KEY)["']/;
 const ACCESSIBLE_LOCATOR_RE =
   /\b(get_by_role|get_by_label|get_by_text|get_by_alt_text|get_by_placeholder|get_by_test_id)\s*\(/g;
 const HELPER_WRAPPER_RE = /\b(get_by_role_button)\s*\(/g;
