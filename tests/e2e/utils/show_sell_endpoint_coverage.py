@@ -296,13 +296,13 @@ def coverage_gaps(matrix: tuple[ResolverCoverage, ...]) -> tuple[str, ...]:
 def format_matrix(matrix: tuple[ResolverCoverage, ...]) -> str:
     """A readable rendering of the matrix, for the record and for review."""
     lines = [
-        f"{'resolver':40} {'priv':5} {'pos':3} {'den':3} {'scen':4} suites",
+        f"{'resolver':40} {'priv':5} {'pos':3} {'den':3} {'scenarios':9} suites",
         "-" * 90,
     ]
     for row in matrix:
         lines.append(
             f"{row.resolver:40} {'yes' if row.privileged else 'pub':5} "
-            f"{len(row.positives):3} {len(row.denials):3} {len(row.scenarios):4} "
+            f"{len(row.positives):3} {len(row.denials):3} {len(row.scenarios):9} "
             f"{','.join(sorted(row.suites)) or '-'}"
         )
     gaps = coverage_gaps(matrix)
