@@ -1,0 +1,364 @@
+import base64
+import json
+from decimal import Decimal
+from typing import Any
+
+import pytest
+
+from src.utils.errors import AppError, ErrorCode
+from src.utils.http_router import (
+    HttpRequest,
+    HttpResponse,
+    Router,
+    html_response,
+    json_response,
+    no_content_response,
+)
+
+
+def _event(
+    method: str = "GET",
+    path: str = "/api/v1/items",
+    *,
+    stage: str | None = "v1",
+    headers: dict[str, str] | None = None,
+    query: dict[str, str] | None = None,
+    body: Any = None,
+    is_base64: bool = False,
+    claims: dict[str, Any] | None = None,
+    include_authorizer: bool = True,
+    request_id: str = "req-1",
+) -> dict[str, Any]:
+    request_context: dict[str, Any] = {"requestId": request_id}
+    if stage is not None:
+        request_context["stage"] = stage
+    if include_authorizer and claims is not None:
+        request_context["authorizer"] = {"claims": claims}
+    raw_body = json.dumps(body) if isinstance(body, (dict, list)) else body
+    return {
+        "httpMethod": method,
+        "path": path,
+        "headers": headers,
+        "queryStringParameters": query,
+        "body": raw_body,
+        "isBase64Encoded": is_base64,
+        "requestContext": request_context,
+    }
+
+
+def _claims(
+    sub: str | None = "user-1",
+    *,
+    token_use: str | None = "id",
+    groups: Any = None,
+    mfa: Any = None,
+) -> dict[str, Any]:
+    data: dict[str, Any] = {}
+    if sub is not None:
+        data["sub"] = sub
+    if token_use is not None:
+        data["token_use"] = token_use
+    if groups is not None:
+        data["cognito:groups"] = groups
+    if mfa is not None:
+        data["mfa"] = mfa
+    return data
+
+
+class TestResponsesAndSerialization:
+    def test_json_response_serializes_decimal_and_rejects_unknown(self) -> None:
+        res = json_response(
+            {"whole": Decimal("10.00"), "frac": Decimal("1.25")},
+            cache_control="private, max-age=60",
+            vary="Accept-Encoding",
+        )
+        assert res.status_code == 200
+        assert json.loads(res.body) == {"whole": 10, "frac": 1.25}
+        assert res.headers["Cache-Control"] == "private, max-age=60"
+        assert res.headers["Vary"] == "Accept-Encoding"
+        with pytest.raises(TypeError):
+            json_response({"bad": object()})
+
+    def test_html_and_no_content_responses(self) -> None:
+        html = html_response("<p>ok</p>", headers={"X-Test": "1"})
+        assert html.status_code == 200
+        assert html.headers["Content-Type"] == "text/html; charset=utf-8"
+        assert html.headers["X-Test"] == "1"
+        empty = no_content_response(headers={"X-Empty": "yes"})
+        assert empty.status_code == 204
+        assert empty.body == ""
+        assert empty.headers == {"X-Empty": "yes"}
+        assert AppError(ErrorCode.CONFLICT, "nope", {"subcode": "X"}).to_dict() == {
+            "errorCode": "CONFLICT",
+            "message": "nope",
+            "subcode": "X",
+        }
+
+
+class TestRoutingAndParams:
+    def test_stage_strip_root_and_path_params(self) -> None:
+        router = Router()
+
+        @router.route("GET", "/", auth="public")
+        def root(req: HttpRequest) -> HttpResponse:
+            return json_response({"path": req.path, "raw": req.raw_path})
+
+        @router.route("GET", "/api/v1/items/{itemId}", auth="public", cache_control="private, max-age=30", vary="X-A")
+        def get_item(req: HttpRequest) -> HttpResponse:
+            return json_response(
+                {"itemId": req.path_params["itemId"], "q": req.query_params},
+                headers={"Vary": "x-a, X-B, ,"},
+            )
+
+        assert len(router.list_routes()) == 2
+        handler = router.as_lambda_handler()
+
+        root_res = handler(_event(path="/v1", stage="v1"))
+        assert root_res["statusCode"] == 200
+        assert json.loads(root_res["body"]) == {"path": "/", "raw": "/v1"}
+
+        no_stage = handler(_event(path="/api/v1/items/abc%20123", stage=None, query={"k": "v", "skip": None}))  # type: ignore[dict-item]
+        assert no_stage["statusCode"] == 200
+        assert json.loads(no_stage["body"]) == {"itemId": "abc 123", "q": {"k": "v"}}
+        assert no_stage["headers"]["Cache-Control"] == "private, max-age=30"
+        assert no_stage["headers"]["Vary"] == "HX-Request, HX-Target, X-A, X-B"
+
+        non_matching_stage = handler(_event(path="/api/v1/items/1", stage="prod"))
+        assert non_matching_stage["statusCode"] == 200
+
+        stripped_stage = handler(_event(path="/v1/api/v1/items/1", stage="v1"))
+        assert stripped_stage["statusCode"] == 200
+
+    def test_invalid_path_params_and_double_slash(self) -> None:
+        router = Router()
+
+        @router.route("GET", "/api/ui/items/{itemId}", auth="public", ui_validation_status=400)
+        def get_item(req: HttpRequest) -> HttpResponse:
+            return json_response({"id": req.path_params["itemId"]})
+
+        @router.route("GET", "/api/ui/items/{itemId}/sub", auth="public", ui_validation_status=400)
+        def get_item_sub(req: HttpRequest) -> HttpResponse:
+            return json_response({"id": req.path_params["itemId"]})
+
+        slash = router.dispatch(_event(path="/api/ui/items/a%2Fb", headers={"HX-Request": "true"}))
+        assert slash["statusCode"] == 400
+        null_byte = router.dispatch(_event(path="/api/ui/items/a%00b"))
+        assert null_byte["statusCode"] == 400
+        empty_seg = router.dispatch(_event(path="/api/ui/items//sub"))
+        assert empty_seg["statusCode"] == 404
+
+    def test_404_and_405_allow(self) -> None:
+        router = Router()
+
+        @router.route("POST", "/api/v1/items", auth="public")
+        def post_one(req: HttpRequest) -> HttpResponse:
+            return no_content_response()
+
+        @router.route("POST", "/api/v1/items", auth="public")
+        def post_dup(req: HttpRequest) -> HttpResponse:
+            return no_content_response()
+
+        @router.route("GET", "/api/v1/items", auth="public")
+        def get_one(req: HttpRequest) -> HttpResponse:
+            return no_content_response()
+
+        not_found = router.dispatch(_event(method="GET", path="/api/v1/missing"))
+        assert not_found["statusCode"] == 404
+        assert not_found["headers"]["Cache-Control"] == "no-store"
+
+        method_not_allowed = router.dispatch(_event(method="DELETE", path="/api/v1/items"))
+        assert method_not_allowed["statusCode"] == 405
+        assert method_not_allowed["headers"]["Allow"] == "GET, POST"
+
+
+class TestSecurityGatesAndBodies:
+    def test_origin_verify(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        router = Router()
+
+        @router.route("GET", "/api/v1/ping", auth="public")
+        def ping(req: HttpRequest) -> HttpResponse:
+            return json_response({"ok": True})
+
+        monkeypatch.setenv("ORIGIN_VERIFY_SECRET", "s3cr3t")
+        denied = router.dispatch(_event(path="/api/v1/ping", headers={"X-Origin-Verify": "wrong"}))
+        assert denied["statusCode"] == 403
+        allowed = router.dispatch(_event(path="/api/v1/ping", headers={"x-origin-verify": "s3cr3t"}))
+        assert allowed["statusCode"] == 200
+
+    def test_cognito_claims_and_admin_mfa_gates(self) -> None:
+        router = Router()
+
+        @router.route("GET", "/api/v1/me")
+        def me(req: HttpRequest) -> HttpResponse:
+            return json_response(
+                {
+                    "sub": req.caller_sub,
+                    "accountId": req.caller_account_id,
+                    "isAdmin": req.is_admin,
+                    "hasMfa": req.has_mfa,
+                }
+            )
+
+        @router.route("GET", "/api/v1/mfa", require_mfa=True)
+        def mfa_only(req: HttpRequest) -> HttpResponse:
+            return json_response({"ok": True})
+
+        @router.route("GET", "/api/v1/admin", require_admin=True)
+        def admin_only(req: HttpRequest) -> HttpResponse:
+            return json_response({"ok": True})
+
+        assert router.dispatch(_event(path="/api/v1/me", include_authorizer=False))["statusCode"] == 401
+        assert router.dispatch({"httpMethod": "GET", "path": "/api/v1/me"})["statusCode"] == 401
+        assert router.dispatch(_event(path="/api/v1/me", claims={"sub": ""}))["statusCode"] == 401
+        assert router.dispatch(_event(path="/api/v1/me", claims=_claims(token_use="access")))["statusCode"] == 401
+
+        no_groups = router.dispatch(_event(path="/api/v1/me", claims=_claims(token_use=None, groups=123, mfa="true")))
+        assert no_groups["statusCode"] == 200
+        assert json.loads(no_groups["body"]) == {
+            "sub": "user-1",
+            "accountId": "ACCOUNT#user-1",
+            "isAdmin": False,
+            "hasMfa": True,
+        }
+        assert no_groups["headers"]["Vary"] == "Authorization, HX-Request, HX-Target"
+
+        str_admin = router.dispatch(_event(path="/api/v1/admin", claims=_claims(groups="ADMIN", mfa=True)))
+        assert str_admin["statusCode"] == 200
+
+        list_admin_no_mfa = router.dispatch(_event(path="/api/v1/admin", claims=_claims(groups=["ADMIN"], mfa=False)))
+        assert list_admin_no_mfa["statusCode"] == 403
+        assert list_admin_no_mfa["headers"]["HX-Trigger"] == '{"kw:mfa-required": true}'
+        assert json.loads(list_admin_no_mfa["body"])["errorCode"] == ErrorCode.MFA_REQUIRED
+
+        non_admin = router.dispatch(_event(path="/api/v1/admin", claims=_claims(groups=["USER"], mfa=True)))
+        assert non_admin["statusCode"] == 403
+        assert json.loads(non_admin["body"])["errorCode"] == ErrorCode.FORBIDDEN
+
+        mfa_ok = router.dispatch(_event(path="/api/v1/mfa", claims=_claims(mfa=True)))
+        assert mfa_ok["statusCode"] == 200
+
+    def test_csrf_and_body_parsing(self) -> None:
+        router = Router()
+
+        @router.route("POST", "/api/v1/echo")
+        def echo(req: HttpRequest) -> HttpResponse:
+            return json_response({"json": req.json_body, "raw": req.body_raw})
+
+        @router.route("POST", "/api/ui/echo")
+        def ui_echo(req: HttpRequest) -> HttpResponse:
+            return json_response({"json": req.json_body})
+
+        missing_csrf = router.dispatch(_event(method="POST", path="/api/v1/echo", claims=_claims(), body={"a": 1}))
+        assert missing_csrf["statusCode"] == 403
+
+        encoded = base64.b64encode(b'{"a":1}').decode("ascii")
+        via_fetch = router.dispatch(
+            _event(
+                method="POST",
+                path="/api/v1/echo",
+                claims=_claims(),
+                headers={"X-Requested-With": "fetch", "Content-Type": "application/json"},
+                body=encoded,
+                is_base64=True,
+            )
+        )
+        assert via_fetch["statusCode"] == 200
+        assert json.loads(via_fetch["body"]) == {"json": {"a": 1}, "raw": '{"a":1}'}
+
+        non_json = router.dispatch(
+            _event(
+                method="POST",
+                path="/api/v1/echo",
+                claims=_claims(),
+                headers={"HX-Request": "true", "Content-Type": "text/plain"},
+                body="hello",
+            )
+        )
+        assert non_json["statusCode"] == 200
+        assert json.loads(non_json["body"]) == {"json": None, "raw": "hello"}
+
+        empty_body = router.dispatch(
+            _event(method="POST", path="/api/v1/echo", claims=_claims(), headers={"HX-Request": "true"}, body="")
+        )
+        assert empty_body["statusCode"] == 200
+        assert json.loads(empty_body["body"]) == {"json": None, "raw": ""}
+
+        bad_b64 = router.dispatch(
+            _event(
+                method="POST",
+                path="/api/v1/echo",
+                claims=_claims(),
+                headers={"HX-Request": "true"},
+                body="!!!",
+                is_base64=True,
+            )
+        )
+        assert bad_b64["statusCode"] == 400
+
+        bad_json_api = router.dispatch(
+            _event(method="POST", path="/api/v1/echo", claims=_claims(), headers={"HX-Request": "true"}, body="{bad")
+        )
+        assert bad_json_api["statusCode"] == 400
+
+        bad_json_ui = router.dispatch(
+            _event(method="POST", path="/api/ui/echo", claims=_claims(), headers={"HX-Request": "true"}, body="{bad")
+        )
+        assert bad_json_ui["statusCode"] == 422
+
+    def test_error_mapping_and_unhandled_exception(self) -> None:
+        router = Router()
+
+        @router.route("GET", "/api/v1/err/{code}", auth="public")
+        def fail_v1(req: HttpRequest) -> HttpResponse:
+            raise AppError(req.path_params["code"], "msg", {"k": "v"})
+
+        @router.route("GET", "/api/ui/err/{code}", auth="public")
+        def fail_ui(req: HttpRequest) -> HttpResponse:
+            raise AppError(req.path_params["code"], "msg")
+
+        @router.route("GET", "/api/v1/boom", auth="public")
+        def boom(req: HttpRequest) -> HttpResponse:
+            raise RuntimeError("secret-db-password")
+
+        @router.route("GET", "/api/v1/custom-cc", auth="public")
+        def custom_cc(req: HttpRequest) -> HttpResponse:
+            return json_response({"ok": True}, headers={"cache-control": "public, max-age=10"})
+
+        expected = [
+            (ErrorCode.UNAUTHORIZED, 401),
+            (ErrorCode.MFA_REQUIRED, 403),
+            (ErrorCode.FORBIDDEN, 403),
+            (ErrorCode.INSUFFICIENT_PERMISSIONS, 403),
+            (ErrorCode.NOT_FOUND, 404),
+            (ErrorCode.INVALID_INPUT, 400),
+            (ErrorCode.INVALID_PHONE, 400),
+            (ErrorCode.INVALID_ADDRESS, 400),
+            (ErrorCode.INVITE_EXPIRED, 400),
+            (ErrorCode.INVITE_ALREADY_USED, 400),
+            (ErrorCode.CAMPAIGN_READ_ONLY, 400),
+            (ErrorCode.CONFLICT, 409),
+            (ErrorCode.ALREADY_EXISTS, 409),
+            (ErrorCode.RATE_LIMIT_EXCEEDED, 429),
+            (ErrorCode.PUBLIC_ORDER_LIMIT_EXCEEDED, 429),
+            (ErrorCode.RESOURCE_BUSY, 503),
+            (ErrorCode.INTERNAL_ERROR, 500),
+            (ErrorCode.DATABASE_ERROR, 500),
+            ("UNKNOWN_CODE", 500),
+        ]
+        for code, status in expected:
+            res = router.dispatch(_event(path=f"/api/v1/err/{code}"))
+            assert res["statusCode"] == status
+            payload = json.loads(res["body"])
+            assert payload["error"] == {"code": code, "message": "msg", "details": {"k": "v"}}
+            assert payload["errorCode"] == code
+
+        ui_res = router.dispatch(_event(path=f"/api/ui/err/{ErrorCode.INVALID_INPUT}", headers={"HX-Request": "true"}))
+        assert ui_res["statusCode"] == 422
+
+        boom_res = router.dispatch(_event(path="/api/v1/boom"))
+        assert boom_res["statusCode"] == 500
+        assert "secret-db-password" not in boom_res["body"]
+
+        cc_res = router.dispatch(_event(path="/api/v1/custom-cc"))
+        assert cc_res["headers"]["cache-control"] == "public, max-age=10"
+        assert "Cache-Control" not in cc_res["headers"]

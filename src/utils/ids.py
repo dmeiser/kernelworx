@@ -78,6 +78,30 @@ def ensure_account_id(id_value: Optional[str]) -> Optional[str]:
     return ensure_prefix("ACCOUNT", id_value)
 
 
+def ensure_order_id(id_value: Optional[str]) -> Optional[str]:
+    return ensure_prefix("ORDER", id_value)
+
+
+def ensure_unit_id(id_value: Optional[str]) -> Optional[str]:
+    return ensure_prefix("UNIT", id_value)
+
+
+def ensure_unit_campaign_id(id_value: Optional[str]) -> Optional[str]:
+    return ensure_prefix("UC", id_value)
+
+
+def ensure_show_and_sell_id(id_value: Optional[str]) -> Optional[str]:
+    return ensure_prefix("EVENT", id_value)
+
+
+def ensure_we_owe_id(id_value: Optional[str]) -> Optional[str]:
+    return ensure_prefix("WE_OWE", id_value)
+
+
+def ensure_product_id(id_value: Optional[str]) -> Optional[str]:
+    return ensure_prefix("PRODUCT", id_value)
+
+
 def build_unit_campaign_key(
     unit_type: str, unit_number: int, city: str, state: str, campaign_name: str, campaign_year: Union[int, str]
 ) -> str:

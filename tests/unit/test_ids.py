@@ -5,8 +5,14 @@ from src.utils.ids import (
     ensure_account_id,
     ensure_campaign_id,
     ensure_catalog_id,
+    ensure_order_id,
     ensure_prefix,
+    ensure_product_id,
     ensure_profile_id,
+    ensure_show_and_sell_id,
+    ensure_unit_campaign_id,
+    ensure_unit_id,
+    ensure_we_owe_id,
     strip_prefix,
 )
 
@@ -196,3 +202,20 @@ class TestBuildUnitCampaignKey:
         """Test unit number and campaign year are interpolated positionally."""
         result = build_unit_campaign_key("Crew", 7, "Town", "CA", "Winter", 1999)
         assert result.split("#") == ["Crew", "7", "Town", "CA", "Winter", "1999"]
+
+
+class TestAdditionalEntityPrefixHelpers:
+    def test_entity_prefix_helpers(self) -> None:
+        cases = [
+            (ensure_order_id, "ORDER"),
+            (ensure_unit_id, "UNIT"),
+            (ensure_unit_campaign_id, "UC"),
+            (ensure_show_and_sell_id, "EVENT"),
+            (ensure_we_owe_id, "WE_OWE"),
+            (ensure_product_id, "PRODUCT"),
+        ]
+        for helper, prefix in cases:
+            assert helper("abc-123") == f"{prefix}#abc-123"
+            assert helper(f"{prefix}#abc-123") == f"{prefix}#abc-123"
+            assert helper(None) is None
+            assert helper("") is None

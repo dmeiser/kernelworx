@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
+
+if TYPE_CHECKING:  # pragma: no cover
+    from src.domain.money import format_cents, format_cents_decimal
+    from src.utils.mui_icons import icon
+else:  # pragma: no cover
+    try:
+        from domain.money import format_cents, format_cents_decimal
+        from utils.mui_icons import icon
+    except ModuleNotFoundError:
+        from ..domain.money import format_cents, format_cents_decimal
+        from .mui_icons import icon
+
+DEFAULT_TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "templates"
+
+
+def build_environment(template_dir: Path | None = None) -> Environment:
+    loader_dir = template_dir if template_dir is not None else DEFAULT_TEMPLATES_DIR
+    env = Environment(
+        loader=FileSystemLoader(str(loader_dir)),
+        autoescape=select_autoescape(["html", "htm", "xml"], default=True, default_for_string=True),
+        undefined=StrictUndefined,
+    )
+    env.globals["icon"] = icon
+    env.filters["format_cents"] = format_cents
+    env.filters["format_cents_decimal"] = format_cents_decimal
+    return env
+
+
+_default_env = build_environment()
+
+
+def render_template(name: str, **context: Any) -> str:
+    return _default_env.get_template(name).render(**context)

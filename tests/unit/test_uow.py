@@ -1,0 +1,270 @@
+from datetime import datetime, timezone
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from botocore.exceptions import ClientError
+
+from src.storage.uow import (
+    MAX_TRANSACT_ITEMS,
+    IdempotencyGuard,
+    TransactUnitOfWork,
+    expected_version_condition,
+    request_fingerprint,
+)
+from src.utils.errors import AppError, ErrorCode
+
+
+def _client_error(code: str, reasons: list[dict[str, Any]] | None = None) -> ClientError:
+    payload: dict[str, Any] = {"Error": {"Code": code, "Message": "boom"}}
+    if reasons is not None:
+        payload["CancellationReasons"] = reasons
+    return ClientError(payload, "TransactWriteItems")
+
+
+class TestTransactUnitOfWork:
+    def test_operations_and_commit(self) -> None:
+        client = MagicMock()
+        uow = TransactUnitOfWork(client=client)
+        assert uow.item_count == 0
+        uow.put(
+            "t",
+            {"pk": "A", "qty": 2},
+            condition_expression="attribute_not_exists(#pk)",
+            expression_attribute_names={"#pk": "pk"},
+            expression_attribute_values={":zero": 0},
+        )
+        uow.update(
+            "t",
+            {"pk": "A"},
+            "SET qty = :q",
+            condition_expression="qty = :old",
+            expression_attribute_names={"#q": "qty"},
+            expression_attribute_values={":q": 3, ":old": 2},
+        )
+        uow.delete(
+            "t",
+            {"pk": "A"},
+            condition_expression="attribute_exists(pk)",
+        )
+        uow.condition_check(
+            "t",
+            {"pk": "B"},
+            "version = :v",
+            expression_attribute_names={"#v": "version"},
+            expression_attribute_values={":v": 1},
+        )
+        assert uow.item_count == 4
+        uow.commit()
+        client.transact_write_items.assert_called_once()
+        transact_items = client.transact_write_items.call_args.kwargs["TransactItems"]
+        assert len(transact_items) == 4
+        assert transact_items[0]["Put"]["Item"] == {"pk": {"S": "A"}, "qty": {"N": "2"}}
+        assert transact_items[1]["Update"]["Key"] == {"pk": {"S": "A"}}
+        assert transact_items[2]["Delete"]["ConditionExpression"] == "attribute_exists(pk)"
+        assert transact_items[3]["ConditionCheck"]["ExpressionAttributeValues"] == {":v": {"N": "1"}}
+
+    def test_empty_commit_is_noop(self) -> None:
+        client = MagicMock()
+        uow = TransactUnitOfWork(client=client)
+        uow.commit()
+        client.transact_write_items.assert_not_called()
+
+    def test_lazy_default_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake_client = MagicMock()
+        mock_boto = MagicMock(return_value=fake_client)
+        monkeypatch.setattr("src.storage.uow.boto3.client", mock_boto)
+        monkeypatch.setenv("DYNAMODB_ENDPOINT", "http://127.0.0.1:4566")
+        uow = TransactUnitOfWork()
+        uow.put("t", {"pk": "A"})
+        uow.commit()
+        mock_boto.assert_called_once_with("dynamodb", endpoint_url="http://127.0.0.1:4566")
+        fake_client.transact_write_items.assert_called_once()
+
+    def test_enforces_max_transact_items(self) -> None:
+        client = MagicMock()
+        uow = TransactUnitOfWork(client=client)
+        for index in range(MAX_TRANSACT_ITEMS):
+            uow.put("t", {"pk": str(index)})
+        with pytest.raises(AppError) as exc:
+            uow.put("t", {"pk": "overflow"})
+        assert exc.value.error_code == ErrorCode.CONFLICT
+        assert exc.value.details == {"subcode": "OPERATION_TOO_LARGE"}
+        client.transact_write_items.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("exc", "subcode", "expected_code", "expected_details"),
+        [
+            (
+                _client_error("TransactionCanceledException", [{"Code": "TransactionConflict"}]),
+                "VERSION_MISMATCH",
+                ErrorCode.RESOURCE_BUSY,
+                {},
+            ),
+            (
+                _client_error("TransactionCanceledException", [{"Code": "ThrottlingError"}]),
+                None,
+                ErrorCode.RESOURCE_BUSY,
+                {},
+            ),
+            (
+                _client_error("TransactionCanceledException", [{"Code": "ProvisionedThroughputExceeded"}]),
+                None,
+                ErrorCode.RESOURCE_BUSY,
+                {},
+            ),
+            (
+                _client_error("TransactionCanceledException", [{"Code": "None"}, {"Code": "ConditionalCheckFailed"}]),
+                "VERSION_MISMATCH",
+                ErrorCode.CONFLICT,
+                {"subcode": "VERSION_MISMATCH"},
+            ),
+            (
+                _client_error("TransactionCanceledException", [{"Code": "ConditionalCheckFailed"}]),
+                None,
+                ErrorCode.CONFLICT,
+                {},
+            ),
+            (
+                _client_error("TransactionCanceledException", [{"Code": "ValidationError"}]),
+                None,
+                ErrorCode.DATABASE_ERROR,
+                {},
+            ),
+            (_client_error("ProvisionedThroughputExceededException"), None, ErrorCode.RESOURCE_BUSY, {}),
+            (_client_error("ThrottlingException"), None, ErrorCode.RESOURCE_BUSY, {}),
+            (_client_error("TooManyRequestsException"), None, ErrorCode.RESOURCE_BUSY, {}),
+            (_client_error("RequestLimitExceeded"), None, ErrorCode.RESOURCE_BUSY, {}),
+            (_client_error("TransactionConflictException"), None, ErrorCode.RESOURCE_BUSY, {}),
+            (_client_error("InternalServerError"), None, ErrorCode.DATABASE_ERROR, {}),
+        ],
+    )
+    def test_error_mapping(
+        self,
+        exc: ClientError,
+        subcode: str | None,
+        expected_code: str,
+        expected_details: dict[str, Any],
+    ) -> None:
+        client = MagicMock()
+        client.transact_write_items.side_effect = exc
+        uow = TransactUnitOfWork(client=client)
+        uow.put("t", {"pk": "A"})
+        with pytest.raises(AppError) as raised:
+            uow.commit(conflict_subcode=subcode)
+        assert raised.value.error_code == expected_code
+        assert raised.value.details == expected_details
+
+
+class TestExpectedVersionAndFingerprint:
+    def test_expected_version_condition(self) -> None:
+        assert expected_version_condition(0) == ("version = :expected_version", {":expected_version": 0})
+        assert expected_version_condition(7) == ("version = :expected_version", {":expected_version": 7})
+        for bad in (-1, True, False, "1"):
+            with pytest.raises(AppError) as exc:
+                expected_version_condition(bad)  # type: ignore[arg-type]
+            assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    def test_request_fingerprint_is_canonical(self) -> None:
+        ts = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        first = request_fingerprint({"b": 2, "a": ts})
+        second = request_fingerprint({"a": ts, "b": 2})
+        assert first == second
+        assert len(first) == 64
+
+
+class TestIdempotencyGuard:
+    def test_miss_prepares_conditional_put(self) -> None:
+        client = MagicMock()
+        client.get_item.return_value = {}
+        uow = TransactUnitOfWork(client=client)
+        guard = IdempotencyGuard("units", ttl_seconds=3600, client=client, clock=lambda: 1000.0)
+        replay = guard.check_or_prepare(
+            uow,
+            actor_id="ACCOUNT#1",
+            op="createUnit",
+            scope="BOOTSTRAP",
+            payload={"name": "Pack 1"},
+            result_payload={"unitId": "UNIT#1"},
+        )
+        assert replay is None
+        assert uow.item_count == 1
+        client.get_item.assert_called_once_with(
+            TableName="units",
+            Key={"pk": {"S": "IDEM#ACCOUNT#1#createUnit#BOOTSTRAP"}, "sk": {"S": "IDEM"}},
+            ConsistentRead=True,
+        )
+        uow.commit()
+        put = client.transact_write_items.call_args.kwargs["TransactItems"][0]["Put"]
+        assert put["ConditionExpression"] == "attribute_not_exists(pk)"
+        assert put["Item"]["expiresAtEpoch"] == {"N": "4600"}
+        assert put["Item"]["resultPayload"] == {"M": {"unitId": {"S": "UNIT#1"}}}
+
+    def test_replay_returns_stored_result(self) -> None:
+        payload = {"name": "Pack 1"}
+        fp = request_fingerprint(payload)
+        client = MagicMock()
+        client.get_item.return_value = {
+            "Item": {
+                "pk": {"S": "IDEM#ACCOUNT#1#createUnit#BOOTSTRAP"},
+                "sk": {"S": "IDEM"},
+                "expiresAtEpoch": {"N": "2000"},
+                "requestFingerprint": {"S": fp},
+                "resultPayload": {"M": {"unitId": {"S": "UNIT#1"}}},
+            }
+        }
+        uow = TransactUnitOfWork(client=client)
+        guard = IdempotencyGuard("units", client=client, clock=lambda: 1000.0)
+        replay = guard.check_or_prepare(
+            uow,
+            actor_id="ACCOUNT#1",
+            op="createUnit",
+            scope="BOOTSTRAP",
+            payload=payload,
+            result_payload={"unitId": "UNIT#2"},
+        )
+        assert replay == {"unitId": "UNIT#1"}
+        assert uow.item_count == 0
+
+    def test_expired_entry_is_treated_as_miss(self) -> None:
+        client = MagicMock()
+        client.get_item.return_value = {
+            "Item": {
+                "pk": {"S": "IDEM#a#op#s"},
+                "sk": {"S": "IDEM"},
+                "expiresAtEpoch": {"N": "1000"},
+                "requestFingerprint": {"S": "different"},
+                "resultPayload": {"M": {}},
+            }
+        }
+        guard = IdempotencyGuard("units", client=client, clock=lambda: 1000.0)
+        fp, replay = guard.check(actor_id="a", op="op", scope="s", payload={"x": 1})
+        assert replay is None
+        assert fp == request_fingerprint({"x": 1})
+
+    def test_fingerprint_mismatch_raises_invalid_input(self) -> None:
+        client = MagicMock()
+        client.get_item.return_value = {
+            "Item": {
+                "pk": {"S": "IDEM#a#op#s"},
+                "sk": {"S": "IDEM"},
+                "expiresAtEpoch": {"N": "2000"},
+                "requestFingerprint": {"S": request_fingerprint({"x": 1})},
+                "resultPayload": {"M": {}},
+            }
+        }
+        guard = IdempotencyGuard("units", client=client, clock=lambda: 1000.0)
+        with pytest.raises(AppError) as exc:
+            guard.check(actor_id="a", op="op", scope="s", payload={"x": 2})
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    def test_lazy_default_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake_client = MagicMock()
+        fake_client.get_item.return_value = {}
+        mock_boto = MagicMock(return_value=fake_client)
+        monkeypatch.setattr("src.storage.uow.boto3.client", mock_boto)
+        monkeypatch.delenv("DYNAMODB_ENDPOINT", raising=False)
+        guard = IdempotencyGuard("units")
+        _, replay = guard.check(actor_id="a", op="op", scope="s", payload={"x": 1})
+        assert replay is None
+        mock_boto.assert_called_once_with("dynamodb", endpoint_url=None)
