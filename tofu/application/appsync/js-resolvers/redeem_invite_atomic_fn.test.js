@@ -144,6 +144,17 @@ describe('redeem_invite_atomic response', () => {
             type: 'SomethingElse',
             message: 'TransactionCanceledException: transaction was cancelled',
         });
+        assert.throws(
+            () =>
+                response({
+                    error: { type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled' },
+                    result: {
+                        keys: null,
+                        cancellationReasons: [{ type: 'None' }, { type: 'ConditionCheckFailed' }],
+                    },
+                }),
+            /ALREADY_SHARED: This profile is already shared with this user/
+        );
     });
 
     it('propagates any other datastore error', () => {

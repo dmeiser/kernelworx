@@ -10,6 +10,7 @@ on a missing environment instead of silently passing an untested suite.
 from __future__ import annotations
 
 import os
+import time
 import warnings
 from collections.abc import Iterator
 from typing import Any
@@ -226,10 +227,34 @@ class ResourceTracker:
         for client, name in reversed(self._payment_methods):
             self._delete(client, _DELETE_PAYMENT_METHOD, {"name": name}, f"payment method {name}", failures)
         for client, catalog_id in reversed(self._catalogs):
-            self._delete(client, _DELETE_CATALOG, {"catalogId": catalog_id}, f"catalog {catalog_id}", failures)
+            self._delete_catalog(client, catalog_id, failures)
         for client, profile_id in reversed(self._profiles):
             self._delete(client, _DELETE_PROFILE, {"profileId": profile_id}, f"profile {profile_id}", failures)
         return failures
+
+    def _delete_catalog(self, client: LiveGraphQLClient, catalog_id: str, failures: list[str]) -> None:
+        """Delete a catalog, retrying transient CatalogInUse errors from GSI lag.
+
+        deleteCampaign confirms removal only on the base campaigns table, while
+        deleteCatalog's check_catalog_usage_fn queries the eventually-consistent
+        catalogId-index GSI, so an immediate delete can transiently report the
+        just-deleted campaign as still referencing the catalog.
+        """
+        label = f"catalog {catalog_id}"
+        max_attempts = 15
+        try:
+            for attempt in range(max_attempts):
+                result = client.execute(_DELETE_CATALOG, {"catalogId": catalog_id})
+                if result.is_ok:
+                    return
+                in_use = "CatalogInUse" in result.error_codes or any(
+                    "using it" in msg.lower() for msg in result.error_messages
+                )
+                if not in_use or attempt == max_attempts - 1:
+                    raise RuntimeError(f"HTTP {result.status_code}, errors: {result.errors}")
+                time.sleep(0.5)
+        except Exception as error:
+            failures.append(f"{label}: {error}")
 
     def _delete(
         self,

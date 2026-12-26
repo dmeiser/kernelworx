@@ -65,7 +65,9 @@ def _pipeline_functions():
 def test_redeem_profile_invite_runs_the_atomic_redemption_step():
     """The share write and invite consume happen in redeem_invite_atomic, after
     the lookup/ownership/existing-share checks that reject before it runs."""
-    assert _pipeline_functions() == EXPECTED_PIPELINE, f"unexpected redeemProfileInvite pipeline: {_pipeline_functions()}"
+    assert _pipeline_functions() == EXPECTED_PIPELINE, (
+        f"unexpected redeemProfileInvite pipeline: {_pipeline_functions()}"
+    )
 
 
 def test_redeem_profile_invite_pipeline_drops_the_non_atomic_pair():

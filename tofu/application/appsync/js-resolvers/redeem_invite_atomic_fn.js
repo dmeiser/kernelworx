@@ -118,8 +118,16 @@ export function response(ctx) {
             ctx.error.type === 'TransactionCanceledException' ||
             (typeof ctx.error.message === 'string' && ctx.error.message.includes('TransactionCanceled'))
         ) {
-            const reasons = Array.isArray(ctx.error.cancellationReasons) ? ctx.error.cancellationReasons : [];
-            if (reasons[1] && (reasons[1].type === 'ConditionalCheckFailed' || reasons[1].code === 'ConditionalCheckFailed')) {
+            // AppSync surfaces transaction cancellation reasons on ctx.result
+            // with type 'ConditionCheckFailed', while direct DynamoDB shapes
+            // use ctx.error and 'ConditionalCheckFailed'; accept both so the
+            // duplicate-share branch is never misclassified as a spent invite.
+            const resultReasons = ctx.result && Array.isArray(ctx.result.cancellationReasons)
+                ? ctx.result.cancellationReasons
+                : null;
+            const reasons = resultReasons || (Array.isArray(ctx.error.cancellationReasons) ? ctx.error.cancellationReasons : []);
+            const shareReason = reasons[1] ? (reasons[1].type || reasons[1].code || '') : '';
+            if (shareReason === 'ConditionalCheckFailed' || shareReason === 'ConditionCheckFailed') {
                 util.error('This profile is already shared with this user.', 'ALREADY_SHARED');
             }
             util.error('Invite has already been used', 'ConflictException');
