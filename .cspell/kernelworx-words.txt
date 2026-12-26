@@ -262,6 +262,7 @@ mailto
 Maïs
 manageScout
 marketing
+markupsafe
 materialise
 materialised
 materialises
@@ -481,6 +482,7 @@ TQOJQGEZDGNBVGY
 transferOwnership
 transpiled
 treeshake
+trimprefix
 typeof
 ue
 unaccented
@@ -538,6 +540,7 @@ Vitest
 wafregional
 wcag
 webauthn
+webfonts
 wordmark
 worktree
 worx

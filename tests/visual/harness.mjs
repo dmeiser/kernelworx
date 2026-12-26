@@ -254,9 +254,9 @@ async function countVisibleBusyIndicators(page) {
       const rect = el.getBoundingClientRect();
       return rect.width > 0 && rect.height > 0;
     };
-    const progressbars = Array.from(document.querySelectorAll('[role="progressbar"]')).filter(isVisible).length;
+    const progressBars = Array.from(document.querySelectorAll('[role="progressbar"]')).filter(isVisible).length;
     const htmxRequests = document.querySelectorAll('.htmx-request').length;
-    return { progressbars, htmxRequests };
+    return { progressBars, htmxRequests };
   });
 }
 
@@ -309,8 +309,8 @@ export async function waitForSettled(
   const deadline = Date.now() + 10000;
   if (state === 'loading' && expectLoadingIndicator) {
     while (true) {
-      const { progressbars, htmxRequests } = await countVisibleBusyIndicators(page);
-      if (progressbars > 0 || htmxRequests > 0) break;
+      const { progressBars, htmxRequests } = await countVisibleBusyIndicators(page);
+      if (progressBars > 0 || htmxRequests > 0) break;
       if (Date.now() >= deadline) {
         throw new Error(`Timed out waiting for loading indicator on ${routeSlug || page.url()}`);
       }
@@ -318,12 +318,12 @@ export async function waitForSettled(
     }
   } else if (state !== 'loading') {
     while (true) {
-      const { progressbars, htmxRequests } = await countVisibleBusyIndicators(page);
-      if (progressbars === 0 && htmxRequests === 0) break;
+      const { progressBars, htmxRequests } = await countVisibleBusyIndicators(page);
+      if (progressBars === 0 && htmxRequests === 0) break;
       if (Date.now() >= deadline) {
         throw new Error(
           `Timed out waiting for loading indicators to clear on ${routeSlug || page.url()} ` +
-            `(progressbars=${progressbars}, htmxRequests=${htmxRequests})`,
+            `(progressBars=${progressBars}, htmxRequests=${htmxRequests})`,
         );
       }
       await page.waitForTimeout(50);
