@@ -8,7 +8,7 @@
     back_aria_label='Back to settings'
   ) }}
 
-  <div class="kw-paper kw-card-content--padded">
+  <div class="kw-paper kw-paper--padded kw-paper--padded-fixed">
     <div class="kw-row kw-row--between kw-mb-2">
       <h6 class="kw-h6">Account Information</h6>
       <button
@@ -113,7 +113,7 @@
         </div>
       </li>
       {% if account_id %}
-      <li class="kw-account-info-item">
+      <li class="kw-account-info-item kw-account-info-item--account-id">
         <span class="kw-account-info-icon">{{ icon('Person', class_name='kw-icon') }}</span>
         <div class="kw-account-info-text">
           <span class="kw-account-info-primary">Account ID</span>
@@ -126,24 +126,24 @@
 
   <kw-security-settings></kw-security-settings>
 
-  <div class="kw-paper kw-paper--danger kw-card-content--padded kw-stack">
-    <div class="kw-row kw-row--sm">
+  <div class="kw-paper kw-paper--danger kw-paper--danger-2 kw-paper--padded kw-paper--padded-fixed">
+    <div class="kw-row kw-row--sm kw-mb-2">
       {{ icon('Delete', class_name='kw-icon kw-text-error') }}
       <h6 class="kw-h6 kw-danger-heading">Delete Account</h6>
     </div>
-    {{ callout('Warning: This action is permanent and cannot be undone!', severity='error') }}
-    <p class="kw-body2">Deleting your account will permanently remove all of your data, including:</p>
-    <ul class="kw-list kw-body2">
-      <li>Your account and login credentials</li>
-      <li>All seller profiles you created</li>
-      <li>All campaigns and campaign data</li>
-      <li>All orders and customer information</li>
-      <li>All shares and invitations</li>
-      <li>Custom payment methods &amp; QR codes</li>
-      <li>Custom catalogs (catalogs you created will be preserved and never deleted)</li>
+    <div class="kw-mb-2">{{ callout('Warning: This action is permanent and cannot be undone!', severity='error') }}</div>
+    <p class="kw-body2 kw-mb-2">Deleting your account will permanently remove all of your data, including:</p>
+    <ul class="kw-dense-list">
+      <li><span class="kw-dense-list__icon">{{ icon('PersonOff', class_name='kw-icon kw-icon--sm') }}</span><span class="kw-dense-list__text"><span>Your account and login credentials</span></span></li>
+      <li><span class="kw-dense-list__icon">{{ icon('PersonOff', class_name='kw-icon kw-icon--sm') }}</span><span class="kw-dense-list__text"><span>All seller profiles you created</span></span></li>
+      <li><span class="kw-dense-list__icon">{{ icon('Campaign', class_name='kw-icon kw-icon--sm') }}</span><span class="kw-dense-list__text"><span>All campaigns and campaign data</span></span></li>
+      <li><span class="kw-dense-list__icon">{{ icon('Receipt', class_name='kw-icon kw-icon--sm') }}</span><span class="kw-dense-list__text"><span>All orders and customer information</span></span></li>
+      <li><span class="kw-dense-list__icon">{{ icon('Share', class_name='kw-icon kw-icon--sm') }}</span><span class="kw-dense-list__text"><span>All shares and invitations</span></span></li>
+      <li><span class="kw-dense-list__icon">{{ icon('Payment', class_name='kw-icon kw-icon--sm') }}</span><span class="kw-dense-list__text"><span>Custom payment methods &amp; QR codes</span><span class="kw-dense-list__sub">All payment preferences and uploaded QR code images</span></span></li>
+      <li><span class="kw-dense-list__icon">{{ icon('MenuBook', class_name='kw-icon kw-icon--sm') }}</span><span class="kw-dense-list__text"><span>Custom catalogs</span><span class="kw-dense-list__sub">Catalogs you created will be preserved and never deleted</span></span></li>
     </ul>
-    <p class="kw-body2">Please export any reports you need before proceeding.</p>
-    <div>
+    <p class="kw-body2 kw-mb-2">Please export any reports you need before proceeding.</p>
+    <div class="kw-stack">
       <kw-account-purge-stepper
         data-mode="self"
         data-account-id="{{ account_id }}"
@@ -165,9 +165,8 @@
       hx-target="#kw-main-content"
       hx-swap="innerHTML"
     >
-      <div class="kw-dialog-content kw-stack">
-        <div class="kw-field">
-          <label class="kw-label" for="kw-profile-given-name">First Name</label>
+      <div class="kw-dialog-content kw-stack kw-dialog-content--field-stack">
+        <div class="kw-field kw-field--floating{% if given_name %} kw-field--filled{% endif %}">
           <div class="kw-input-box">
             <input
               id="kw-profile-given-name"
@@ -177,11 +176,11 @@
               value="{{ given_name }}"
             >
           </div>
+          <label class="kw-label kw-label--floating" for="kw-profile-given-name">First Name</label>
           <span class="kw-helper">Optional</span>
         </div>
 
-        <div class="kw-field">
-          <label class="kw-label" for="kw-profile-family-name">Last Name</label>
+        <div class="kw-field kw-field--floating{% if family_name %} kw-field--filled{% endif %}">
           <div class="kw-input-box">
             <input
               id="kw-profile-family-name"
@@ -191,11 +190,11 @@
               value="{{ family_name }}"
             >
           </div>
+          <label class="kw-label kw-label--floating" for="kw-profile-family-name">Last Name</label>
           <span class="kw-helper">Optional</span>
         </div>
 
-        <div class="kw-field">
-          <label class="kw-label" for="kw-profile-city">City</label>
+        <div class="kw-field kw-field--floating{% if city %} kw-field--filled{% endif %}">
           <div class="kw-input-box">
             <input
               id="kw-profile-city"
@@ -205,11 +204,11 @@
               value="{{ city }}"
             >
           </div>
+          <label class="kw-label kw-label--floating" for="kw-profile-city">City</label>
           <span class="kw-helper">Optional</span>
         </div>
 
-        <div class="kw-field">
-          <label class="kw-label" for="kw-profile-state">State</label>
+        <div class="kw-field kw-field--floating{% if state %} kw-field--filled{% endif %}">
           <div class="kw-input-box">
             <input
               id="kw-profile-state"
@@ -220,11 +219,11 @@
               value="{{ state }}"
             >
           </div>
+          <label class="kw-label kw-label--floating" for="kw-profile-state">State</label>
           <span class="kw-helper">Optional (e.g., CA, TX, NY)</span>
         </div>
 
-        <div class="kw-field">
-          <label class="kw-label" for="kw-profile-unit-type">Unit Type</label>
+        <div class="kw-field kw-field--floating kw-field--filled">
           <div class="kw-input-box">
             <select id="kw-profile-unit-type" class="kw-select" name="unitType">
               {% for value, label in unit_types %}
@@ -232,11 +231,11 @@
               {% endfor %}
             </select>
           </div>
+          <label class="kw-label kw-label--floating" for="kw-profile-unit-type">Unit Type</label>
           <span class="kw-helper">Optional</span>
         </div>
 
-        <div class="kw-field">
-          <label class="kw-label" for="kw-profile-unit-number">Unit Number</label>
+        <div class="kw-field kw-field--floating{% if unit_number is not none %} kw-field--filled{% endif %}">
           <div class="kw-input-box">
             <input
               id="kw-profile-unit-number"
@@ -248,6 +247,7 @@
               value="{{ unit_number if unit_number is not none else '' }}"
             >
           </div>
+          <label class="kw-label kw-label--floating" for="kw-profile-unit-number">Unit Number</label>
           <span class="kw-helper">Optional</span>
         </div>
       </div>

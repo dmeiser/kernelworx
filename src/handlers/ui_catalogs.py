@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import replace
 from decimal import Decimal, InvalidOperation
@@ -30,6 +31,7 @@ from . import rest_catalogs
 
 NO_STORE = "no-store"
 _MAX_CENTS = 99_999_999
+_EDITOR_DIALOG_CLASS_RE = re.compile(r'(<dialog id="kw-catalog-dialog-(?:new|edit-\d+)" )class="kw-dialog"')
 
 
 def _parse_json_response(resp: HttpResponse) -> Any:
@@ -178,16 +180,24 @@ def _parse_catalog_payload(req: HttpRequest) -> dict[str, Any]:
     }
 
 
+def _with_md_editor_dialogs(resp: HttpResponse) -> HttpResponse:
+    body = _EDITOR_DIALOG_CLASS_RE.sub(r'\1class="kw-dialog kw-dialog--md"', resp.body)
+    return replace(resp, body=body)
+
+
 def _render_catalogs_with_toast(req: HttpRequest, message: str, *, status_code: int = 200) -> HttpResponse:
     tab = _active_tab(req)
     context = _load_catalogs_context(req, tab)
-    resp = render_ui("catalogs/list.html", status_code=status_code, cache_control=NO_STORE, **context)
-    return HttpResponse(status_code=resp.status_code, body=resp.body + toast_oob_html(message), headers=resp.headers)
+    resp = _with_md_editor_dialogs(
+        render_ui("catalogs/list.html", status_code=status_code, cache_control=NO_STORE, **context)
+    )
+    return replace(resp, body=resp.body + toast_oob_html(message))
 
 
 def list_catalogs_ui(req: HttpRequest) -> HttpResponse:
     tab = _active_tab(req)
-    return render_ui("catalogs/list.html", cache_control=NO_STORE, **_load_catalogs_context(req, tab))
+    resp = render_ui("catalogs/list.html", cache_control=NO_STORE, **_load_catalogs_context(req, tab))
+    return _with_md_editor_dialogs(resp)
 
 
 def preview_catalog_ui(req: HttpRequest) -> HttpResponse:

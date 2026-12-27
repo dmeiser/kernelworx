@@ -19,13 +19,13 @@
           <td><p class="kw-body1 kw-cell-medium">{{ cat.catalogName }}</p></td>
           <td class="kw-col-hide-sm">
             {% if cat.catalogId in in_use_ids %}
-              {{ chip('In Use', variant='success') }}
+              {{ chip('In Use', variant='outlined-success') }}
             {% endif %}
           </td>
           <td>{{ cat.products | length }} items</td>
           <td class="kw-col-hide-sm">{{ cat.createdDisplay or '—' }}</td>
           <td>
-            <div class="kw-row kw-row--sm kw-row--right">
+            <div class="kw-row kw-row--sm kw-row--right kw-catalog-actions">
               <button type="button" class="kw-btn kw-btn--text kw-btn--sm" data-nav="/catalogs/{{ cat_preview_id }}/preview">
                 {{ icon('Visibility', class_name='kw-icon kw-icon--sm') }}
                 View
@@ -57,7 +57,7 @@
   </div>
 </div>
 {% else %}
-<div class="kw-paper kw-card-content--lg kw-text-center">
+<div class="kw-paper kw-empty-card-content kw-text-center">
   <p class="kw-body1 kw-text-muted">
     {% if active_tab == 'mine' %}No catalogs yet. Create your first catalog!{% else %}No managed catalogs available.{% endif %}
   </p>

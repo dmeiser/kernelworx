@@ -82,7 +82,8 @@ def _build_method_views(caller_sub: str) -> list[dict[str, Any]]:
 
 
 def _render_payments(caller_sub: str, *, toast_message: str | None = None) -> HttpResponse:
-    methods = _build_method_views(caller_sub)
+    built_methods = _build_method_views(caller_sub)
+    methods = built_methods if any(not item["is_reserved"] for item in built_methods) else []
     if toast_message is None:
         return render_ui("payments/index.html", cache_control="no-store", methods=methods)
     body = render_template("payments/index.html", methods=methods)
