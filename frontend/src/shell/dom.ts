@@ -58,11 +58,9 @@ export function createIcon(name: MuiIconName, sizeClass?: string): SVGSVGElement
   return svg;
 }
 
-export function createWordmark(href = '/'): HTMLAnchorElement {
-  const logo = el('img', {
-    className: 'kw-brand-logo',
-    attrs: { src: '/kernelworx-logo.svg', alt: 'KernelWorx mark' },
-  });
+export type WordmarkMode = 'button' | 'anchor' | 'heading';
+
+export function createWordmark(href = '/', mode: WordmarkMode = 'button'): HTMLElement {
   const text = el('span', {
     className: 'kw-wordmark',
     children: [
@@ -70,17 +68,38 @@ export function createWordmark(href = '/'): HTMLAnchorElement {
       el('span', { className: 'kw-wordmark-worx', text: 'Worx' }),
     ],
   });
-  return el('a', {
+  if (mode === 'heading') {
+    return el('h5', {
+      className: 'kw-wordmark',
+      children: [
+        el('span', { className: 'kw-wordmark-kernel', text: 'Kernel' }),
+        el('span', { className: 'kw-wordmark-worx', text: 'Worx' }),
+      ],
+    });
+  }
+  const logo = el('img', {
+    className: 'kw-brand-logo',
+    attrs: { src: '/kernelworx-logo.svg', alt: 'KernelWorx mark' },
+  });
+  if (mode === 'anchor') {
+    return el('a', {
+      className: 'kw-brand-btn',
+      attrs: { href, 'data-nav': href },
+      children: [logo, text],
+    });
+  }
+  return el('button', {
     className: 'kw-brand-btn',
-    attrs: { href, 'data-nav': true },
+    attrs: { type: 'button', 'data-nav': href },
     children: [logo, text],
   });
 }
 
 export function createSpinner(label = 'Loading', small = false): HTMLDivElement {
+  void label;
   const spinner = el('span', {
     className: small ? 'kw-spinner kw-spinner--sm' : 'kw-spinner',
-    attrs: { role: 'progressbar', 'aria-label': label },
+    attrs: { role: 'progressbar' },
   });
   if (small) {
     return el('div', { children: [spinner] });

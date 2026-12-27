@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as buildInfo from '../lib/buildInfo';
-import { mountDevFooter } from './devFooter';
+import { mountDevFooter, unmountDevFooter } from './devFooter';
 
 describe('shell/devFooter', () => {
   beforeEach(() => {
@@ -25,5 +25,14 @@ describe('shell/devFooter', () => {
     expect(first).toBe(second);
     expect(first?.textContent).toContain('DEV |');
     expect(first?.querySelector('span')?.getAttribute('title')).toContain('Version:');
+  });
+
+  it('unmounts the dev footer when present and ignores missing footer', () => {
+    vi.spyOn(buildInfo, 'isDevelopment').mockReturnValue(true);
+    mountDevFooter();
+    expect(document.getElementById('kw-dev-footer')).not.toBeNull();
+    unmountDevFooter();
+    expect(document.getElementById('kw-dev-footer')).toBeNull();
+    expect(() => unmountDevFooter()).not.toThrow();
   });
 });

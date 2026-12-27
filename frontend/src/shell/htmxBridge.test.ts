@@ -5,6 +5,7 @@ import {
   authenticatedFetch,
   buildErrorPrefix,
   bumpShellCacheVersion,
+  clearCachedToken,
   extractErrorMessage,
   GENERIC_ERROR_TOAST,
   getShellCacheVersion,
@@ -13,6 +14,8 @@ import {
   isMfaRequiredResponse,
   MAIN_CONTENT_ID,
   openMfaDialog,
+  PUBLIC_UNAVAILABLE_BODY,
+  PUBLIC_UNAVAILABLE_TITLE,
   refreshIdToken,
   refreshShellFrame,
   renderInlineError,
@@ -112,11 +115,34 @@ describe('shell/htmxBridge', () => {
     expect(document.querySelector('kw-mfa-dialog')).not.toBeNull();
   });
 
+  it('clears cached id token so configRequest omits Authorization', async () => {
+    installHtmxBridge();
+    await refreshIdToken();
+    clearCachedToken();
+    const detail = { path: '/api/ui/account/home', headers: {} as Record<string, string> };
+    document.body.dispatchEvent(new CustomEvent('htmx:configRequest', { detail }));
+    expect(detail.headers.Authorization).toBeUndefined();
+  });
+
   it('renders inline error callout and shows generic error toast', () => {
     const target = document.createElement('div');
     renderInlineError(target, 500, JSON.stringify({ message: 'DB down' }), '/scouts');
     expect(target.querySelector('[role="alert"]')?.textContent).toBe('Failed to load profiles: DB down');
     expect(document.body.textContent).toContain(GENERIC_ERROR_TOAST);
+  });
+
+  it('renders public buyer unavailable alert without toast on /o/ and /r/ routes', () => {
+    for (const path of ['/o/camp-1/tok-1', '/r/camp-1/ord-1/rcpt-1']) {
+      document.body.innerHTML = '';
+      const target = document.createElement('div');
+      document.body.appendChild(target);
+      renderInlineError(target, 404, 'Not Found', path);
+      const alert = target.querySelector('[role="alert"]');
+      expect(alert).not.toBeNull();
+      expect(alert?.querySelector('h6')?.textContent).toBe(PUBLIC_UNAVAILABLE_TITLE);
+      expect(alert?.textContent).toContain(PUBLIC_UNAVAILABLE_BODY);
+      expect(document.body.textContent).not.toContain(GENERIC_ERROR_TOAST);
+    }
   });
 
   it('handles htmx configRequest, beforeSwap 422, responseError, and custom events', async () => {

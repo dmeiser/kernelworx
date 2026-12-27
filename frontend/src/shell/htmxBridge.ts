@@ -7,6 +7,9 @@ import { showToast } from './toast';
 export const SHELL_FRAME_ID = 'kw-shell-frame';
 export const MAIN_CONTENT_ID = 'kw-main-content';
 export const GENERIC_ERROR_TOAST = 'An internal error occurred. Please try again.';
+export const PUBLIC_UNAVAILABLE_TITLE = 'This order link is not available.';
+export const PUBLIC_UNAVAILABLE_BODY =
+  'The link may have expired, the seller may have stopped accepting public orders, or the address may be mistyped. Please ask the seller for a new link.';
 
 const RETRY_HEADER = 'X-KW-Retry';
 const AUTH_PATH_PREFIXES = ['/api/ui/', '/api/v1/'];
@@ -38,6 +41,10 @@ function toPathname(rawPath: string): string {
 
 function readIdToken(session: Awaited<ReturnType<typeof fetchAuthSession>>): string | null {
   return session.tokens?.idToken?.toString() ?? null;
+}
+
+export function clearCachedToken(): void {
+  cachedIdToken = null;
 }
 
 export async function refreshIdToken(forceRefresh = false): Promise<string | null> {
@@ -105,9 +112,8 @@ export function renderMfaRequiredState(target: Element): void {
   setupBtn.addEventListener('click', () => {
     openMfaDialog();
   });
-  const card = el('div', {
-    className: 'kw-card kw-card--elevated kw-mfa-gate kw-stack',
-    attrs: { 'data-testid': 'mfa-setup-required-state' },
+  const content = el('div', {
+    className: 'kw-card-content kw-mfa-gate-content kw-stack',
     children: [
       el('div', {
         className: 'kw-row kw-row--center',
@@ -125,6 +131,11 @@ export function renderMfaRequiredState(target: Element): void {
       el('div', { className: 'kw-row kw-row--center', children: [setupBtn] }),
     ],
   });
+  const card = el('div', {
+    className: 'kw-card kw-card--elevated kw-mfa-gate',
+    attrs: { 'data-testid': 'mfa-setup-required-state' },
+    children: [content],
+  });
   target.appendChild(card);
 }
 
@@ -137,10 +148,30 @@ export function openMfaDialog(): void {
   dialog.open?.();
 }
 
+function isPublicBuyerPath(pathname: string): boolean {
+  return pathname.startsWith('/o/') || pathname.startsWith('/r/');
+}
+
+function renderPublicUnavailable(target: Element): void {
+  const alert = createCallout('warning', [
+    el('h6', { className: 'kw-callout-title', text: PUBLIC_UNAVAILABLE_TITLE }),
+    el('p', { className: 'kw-body2', text: PUBLIC_UNAVAILABLE_BODY }),
+  ]);
+  const wrap = el('div', {
+    className: 'kw-public-unavailable-wrap',
+    children: [el('div', { className: 'kw-public-unavailable', children: [alert] })],
+  });
+  target.appendChild(wrap);
+}
+
 export function renderInlineError(target: Element, status: number, bodyText: string, pathname: string): void {
+  clearEl(target);
+  if (isPublicBuyerPath(pathname)) {
+    renderPublicUnavailable(target);
+    return;
+  }
   const prefix = buildErrorPrefix(pathname);
   const message = extractErrorMessage(bodyText, status);
-  clearEl(target);
   target.appendChild(createCallout('error', `${prefix}: ${message}`));
   showToast(GENERIC_ERROR_TOAST, 'error');
 }

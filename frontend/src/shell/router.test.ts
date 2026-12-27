@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as amplifyAuth from 'aws-amplify/auth';
 import htmx from 'htmx.org';
+import * as devFooter from './devFooter';
 import * as bridge from './htmxBridge';
-import { installRouterListeners, navigate, renderCurrentRoute, resolveRoute } from './router';
+import { installRouterListeners, navigate, renderCurrentRoute, resolveRoute, syncActiveNav } from './router';
+
+vi.mock('aws-amplify/auth', () => ({
+  signOut: vi.fn().mockResolvedValue(undefined),
+  fetchAuthSession: vi.fn().mockResolvedValue({}),
+}));
 
 vi.mock('htmx.org', () => ({
   default: {
@@ -63,7 +70,7 @@ describe('shell/router', () => {
     expect(resolveRoute('/scouts/p1/campaigns/c1/orders/o1/edit')).toEqual({
       kind: 'authed',
       shellPath: '/api/ui/campaigns/c1/shell',
-      apiPath: '/api/ui/campaigns/orders/o1/edit',
+      apiPath: '/api/ui/campaigns/orders/o1/edit?campaignId=c1',
     });
     expect(resolveRoute('/catalogs/CATALOG%231/preview')).toEqual({
       kind: 'authed',
@@ -95,9 +102,12 @@ describe('shell/router', () => {
     expect(document.body.textContent).toContain('Use it on your own.');
   });
 
-  it('injects noindex and HX-Request header for public buyer routes', async () => {
+  it('injects noindex, unmounts dev footer for public routes, and restores on other routes', async () => {
+    const unmountSpy = vi.spyOn(devFooter, 'unmountDevFooter').mockImplementation(() => {});
+    const mountSpy = vi.spyOn(devFooter, 'mountDevFooter').mockImplementation(() => null);
     await renderCurrentRoute('/o/camp-1/tok-1');
     expect(document.head.querySelector('meta[name="robots"]')?.getAttribute('content')).toBe('noindex, nofollow');
+    expect(unmountSpy).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[role="progressbar"]')).not.toBeNull();
     expect(htmx.ajax).toHaveBeenCalledWith(
       'get',
@@ -107,6 +117,7 @@ describe('shell/router', () => {
 
     await renderCurrentRoute('/story');
     expect(document.head.querySelector('meta[name="robots"]')).toBeNull();
+    expect(mountSpy).toHaveBeenCalledTimes(1);
   });
 
   it('redirects unauthenticated users to login for protected routes', async () => {
@@ -219,5 +230,71 @@ describe('shell/router', () => {
     expect(resolveRoute('/scouts/p1/campaigns/c1/unknown')).toEqual({ kind: 'unknown' });
     expect(resolveRoute('/units')).toEqual({ kind: 'authed', apiPath: '/api/ui/account/units-placeholder' });
     expect(resolveRoute('/catalogs/c1/orders')).toEqual({ kind: 'unknown' });
+  });
+
+  it('intercepts [data-nav] button clicks and preserves hx-get buttons while syncing active nav', () => {
+    const cleanup = installRouterListeners();
+
+    const homeNav = document.createElement('button');
+    homeNav.className = 'kw-nav-item';
+    homeNav.setAttribute('data-nav', '/home');
+    const scoutsNav = document.createElement('button');
+    scoutsNav.className = 'kw-nav-item';
+    scoutsNav.setAttribute('data-nav', '/scouts');
+    scoutsNav.setAttribute('hx-get', '/api/ui/profiles');
+    const child = document.createElement('span');
+    child.textContent = 'My Scouts';
+    scoutsNav.appendChild(child);
+    document.body.append(homeNav, scoutsNav);
+
+    syncActiveNav('/scouts/p1/campaigns');
+    expect(scoutsNav.classList.contains('kw-nav-item--active')).toBe(true);
+    expect(homeNav.classList.contains('kw-nav-item--active')).toBe(false);
+
+    const loginBtn = document.createElement('button');
+    loginBtn.type = 'button';
+    loginBtn.setAttribute('data-nav', '/login');
+    document.body.appendChild(loginBtn);
+    const loginClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    loginBtn.dispatchEvent(loginClick);
+    expect(loginClick.defaultPrevented).toBe(true);
+    expect(window.location.pathname).toBe('/login');
+
+    const hxClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    child.dispatchEvent(hxClick);
+    expect(hxClick.defaultPrevented).toBe(false);
+    expect(scoutsNav.classList.contains('kw-nav-item--active')).toBe(true);
+
+    const emptyNavBtn = document.createElement('button');
+    emptyNavBtn.setAttribute('data-nav', '');
+    document.body.appendChild(emptyNavBtn);
+    const emptyClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    emptyNavBtn.dispatchEvent(emptyClick);
+    expect(emptyClick.defaultPrevented).toBe(false);
+
+    cleanup();
+  });
+
+  it('handles [data-action="signout"] by signing out, clearing token, removing shell frame, and navigating to /login', async () => {
+    const clearSpy = vi.spyOn(bridge, 'clearCachedToken');
+    const frame = document.createElement('div');
+    frame.id = bridge.SHELL_FRAME_ID;
+    const signOutBtn = document.createElement('button');
+    signOutBtn.setAttribute('data-action', 'signout');
+    frame.appendChild(signOutBtn);
+    document.getElementById('app')?.appendChild(frame);
+
+    const cleanup = installRouterListeners();
+    vi.mocked(amplifyAuth.signOut).mockRejectedValueOnce(new Error('network error'));
+    signOutBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+
+    await vi.waitFor(() => {
+      expect(amplifyAuth.signOut).toHaveBeenCalledTimes(1);
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+      expect(document.getElementById(bridge.SHELL_FRAME_ID)).toBeNull();
+      expect(window.location.pathname).toBe('/login');
+    });
+
+    cleanup();
   });
 });
