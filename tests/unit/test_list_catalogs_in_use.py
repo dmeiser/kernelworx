@@ -932,10 +932,10 @@ class TestAsyncGetSharedCampaignCatalogIds:
         and every profile must still be processed and aggregated.
         """
         from src.handlers import list_catalogs_in_use as module
-        from src.handlers.campaign_reporting import _ORDER_QUERY_CONCURRENCY, _PROFILE_BATCH_LIMIT
+        from src.utils.batch_limits import ORDER_QUERY_CONCURRENCY, PROFILE_BATCH_LIMIT
 
-        profile_count = _PROFILE_BATCH_LIMIT + 25
-        cap = _ORDER_QUERY_CONCURRENCY
+        profile_count = PROFILE_BATCH_LIMIT + 25
+        cap = ORDER_QUERY_CONCURRENCY
 
         in_flight = 0
         peak = 0

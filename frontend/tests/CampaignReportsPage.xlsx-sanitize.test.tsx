@@ -1,17 +1,21 @@
 /**
- * End-to-end behavior test for CampaignReportsPage XLSX sanitization and
- * reports page views.
+ * CampaignReportsPage behavior tests (Slice 6A reporting suite).
  *
- * Verifies that user-controlled seller and customer names are neutralized
- * in the generated Seller Report and Order Details Excel workbooks before
- * XLSX.writeFile is called, preventing formula injection (#141), and that
- * the reports pages render money from the integer-cents money fields
- * (totalAmountCents / pricePerUnitCents / subtotalCents) via formatCents.
+ * Covers both report modes behind the top tabs:
  *
- * The page selects campaigns from the caller's own profiles (listMyProfiles
- * + listCampaignsByProfile); getUnitReport still serves legacy dollar Float
- * totals until Slice 6 retires it. The ReportsPage suite here is its only
- * coverage, so it also pins the download buttons and the mobile collapse.
+ * - Unit Reports: selector loading / error / empty states, the multi-page
+ *   UNIT_CAMPAIGN_ORDER_LINES walk (proving a failed page fails loudly with a
+ *   Retry instead of silently truncating), ?unitId / ?unitCampaignId
+ *   pre-selection, Refresh refetching the snapshot and re-walking the order
+ *   lines, and CSV/XLSX formula-injection sanitization ('=SUM(A1)', '+123',
+ *   the fullwidth '＝1+1').
+ * - My Scout Report (?mode=scout): tab switching, selector states, the
+ *   participant-safe happy path (approved credits, zero finalization IDs),
+ *   error + Retry, and Refresh.
+ *
+ * The legacy GET_UNIT_REPORT / UnitReport / dollar-Float code is gone; every
+ * money surface here is integer cents rendered through formatCents by the
+ * report panels.
  */
 import '@testing-library/jest-dom';
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -29,322 +33,325 @@ vi.mock('xlsx', async (importOriginal) => {
   };
 });
 
+/** Flipped by the non-Error walk-failure test only; every other test uses the real loader. */
+const walkControl = vi.hoisted(() => ({ rejectWithNonError: false }));
+
+// The page normalizes ANY thrown value from the order-line walk into an Error;
+// only a non-Error rejection exercises that arm, so the loader is mockable here.
+vi.mock('../src/lib/reports', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../src/lib/reports')>();
+  return {
+    ...mod,
+    loadAllUnitOrderLines: (...args: Parameters<typeof mod.loadAllUnitOrderLines>) =>
+      walkControl.rejectWithNonError ? Promise.reject('plain string failure') : mod.loadAllUnitOrderLines(...args),
+  };
+});
+
 import * as XLSX from 'xlsx';
 import { CampaignReportsPage } from '../src/pages/CampaignReportsPage';
-import { ReportsPage } from '../src/pages/ReportsPage';
-import {
-  GET_UNIT_REPORT,
-  LIST_MY_PROFILES,
-  LIST_CAMPAIGNS_BY_PROFILE,
-  LIST_ORDERS_BY_CAMPAIGN,
-} from '../src/lib/graphql';
+import { MY_UNITS, GET_UNIT } from '../src/lib/unitGraphql';
+import { LIST_MY_PROFILES, LIST_CAMPAIGNS_BY_PROFILE, LIST_ORDERS_BY_CAMPAIGN } from '../src/lib/graphql';
+import { UNIT_CAMPAIGN_DATASET, UNIT_CAMPAIGN_ORDER_LINES, SCOUT_CAMPAIGN_DATASET } from '../src/lib/reportingGraphql';
 
-// The xlsx mock above replaces writeFile; every export path ends here.
+// The xlsx mock above replaces writeFile; every XLSX export ends here.
 const writeFileMock = vi.mocked(XLSX.writeFile);
 
-beforeEach(() => {
-  writeFileMock.mockImplementation(() => undefined);
-  writeFileMock.mockClear();
+const UNIT_ID = 'unit-1';
+const OTHER_UNIT_ID = 'unit-2';
+const UNIT_CAMPAIGN_ID = 'uc-1';
+const OTHER_UNIT_CAMPAIGN_ID = 'uc-2';
+const PROFILE_ID = 'profile-1';
+const SCOUT_CAMPAIGN_ID = 'camp-1';
+
+/** Loose fixture overrides: mock results are data, never type-checked shapes. */
+type Overrides = Record<string, unknown>;
+
+/** A scout unit; overrides replace individual fields. */
+const makeUnit = (overrides: Overrides = {}): Overrides => ({
+  __typename: 'Unit',
+  unitId: UNIT_ID,
+  unitType: 'Troop',
+  unitNumber: 123,
+  city: 'Springfield',
+  state: 'IL',
+  displayName: 'Springfield Troop 123',
+  timezone: 'America/Chicago',
+  campaigns: [makeUnitCampaign()],
+  grants: [],
+  invites: [],
+  paymentMethods: [],
+  ...overrides,
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
+/** A unit campaign; overrides replace individual fields. */
+const makeUnitCampaign = (overrides: Overrides = {}): Overrides => ({
+  __typename: 'UnitCampaign',
+  unitCampaignId: UNIT_CAMPAIGN_ID,
+  unitId: UNIT_ID,
+  campaignName: 'Fall Fundraiser',
+  campaignYear: 2025,
+  catalogId: 'cat-1',
+  catalogName: 'Fall Catalog',
+  isActive: true,
+  memberships: [],
+  ...overrides,
 });
 
-const TEST_PROFILE = {
-  __typename: 'SellerProfile' as const,
+/** The unit campaign reporting dataset; overrides replace individual fields. */
+const makeUnitDataset = (overrides: Overrides = {}): Overrides => ({
+  __typename: 'UnitCampaignDataset',
+  unitId: UNIT_ID,
+  unitDisplayName: 'Springfield Troop 123',
+  unitType: 'Troop',
+  unitNumber: 123,
+  city: 'Springfield',
+  state: 'IL',
+  unitTimezone: 'America/Chicago',
+  councilNeedBasis: 'PHYSICAL_STOCK',
+  unitCampaignId: UNIT_CAMPAIGN_ID,
+  campaignName: 'Fall Fundraiser',
+  campaignYear: 2025,
+  catalogProducts: [],
+  roster: [],
+  inventoryPositions: [],
+  custodyBalances: [],
+  events: [],
+  allocations: [],
+  signups: [],
+  sales: [],
+  finalizations: [],
+  weOweObligations: [],
+  creditSummaries: [],
+  snapshotAt: '2025-11-01T12:00:00Z',
+  ...overrides,
+});
+
+/** One unit campaign order line; overrides replace individual fields. */
+const makeOrderLine = (overrides: Overrides = {}): Overrides => ({
+  __typename: 'UnitCampaignOrderLine',
+  orderId: 'order-1',
+  lineItemId: 'line-1',
   profileId: 'profile-1',
+  campaignId: 'campaign-1',
+  sellerName: 'Scout Alpha',
+  orderDate: '2025-10-01T00:00:00Z',
+  productId: 'prod-1',
+  productName: 'Caramel Corn',
+  quantity: 2,
+  fulfilledQuantity: 2,
+  pricePerUnitCents: 500,
+  subtotalCents: 1000,
+  ...overrides,
+});
+
+/** One seller profile; overrides replace individual fields. */
+const makeProfile = (overrides: Overrides = {}): Overrides => ({
+  __typename: 'SellerProfile',
+  profileId: PROFILE_ID,
   ownerAccountId: 'account-1',
   sellerName: 'Scout Alpha',
   createdAt: '2025-01-01T00:00:00Z',
   updatedAt: '2025-01-01T00:00:00Z',
   isOwner: true,
-  permissions: ['READ', 'WRITE'] as const,
-};
+  permissions: ['READ', 'WRITE'],
+  ...overrides,
+});
 
-const OTHER_PROFILE = {
-  __typename: 'SellerProfile' as const,
-  profileId: 'profile-2',
-  ownerAccountId: 'account-1',
-  sellerName: 'Scout Beta',
-  createdAt: '2025-01-01T00:00:00Z',
-  updatedAt: '2025-01-01T00:00:00Z',
-  isOwner: true,
-  permissions: ['READ', 'WRITE'] as const,
-};
-
-// A campaign with a scout unit identity: getUnitReport can run for it.
-const TEST_CAMPAIGN = {
-  __typename: 'Campaign' as const,
-  campaignId: 'campaign-1',
-  profileId: 'profile-1',
-  campaignName: 'Fall Fundraiser',
-  campaignYear: 2025,
-  catalogId: 'catalog-1',
-  unitType: 'Troop',
-  unitNumber: 101,
-  city: 'Springfield',
-  state: 'IL',
-  isActive: true,
-  createdAt: '2025-01-01T00:00:00Z',
-  updatedAt: '2025-01-01T00:00:00Z',
-  totalOrders: 3,
-  totalRevenueCents: 14000,
-};
-
-// A campaign without a unit identity: cannot generate a unit report.
-const CAMPAIGN_WITHOUT_UNIT = {
-  __typename: 'Campaign' as const,
-  campaignId: 'campaign-2',
-  profileId: 'profile-1',
+/** One campaign on a profile; overrides replace individual fields. */
+const makeProfileCampaign = (overrides: Overrides = {}): Overrides => ({
+  __typename: 'Campaign',
+  campaignId: SCOUT_CAMPAIGN_ID,
+  profileId: PROFILE_ID,
   campaignName: 'Spring Fundraiser',
-  campaignYear: 2025,
-  catalogId: 'catalog-2',
-  city: 'Springfield',
-  state: 'IL',
+  campaignYear: 2026,
+  catalogId: 'cat-2',
   isActive: true,
-  createdAt: '2025-03-01T00:00:00Z',
-  updatedAt: '2025-03-01T00:00:00Z',
-};
-
-const INACTIVE_CAMPAIGN = {
-  __typename: 'Campaign' as const,
-  campaignId: 'campaign-3',
-  profileId: 'profile-1',
-  campaignName: 'Winter Fundraiser',
-  campaignYear: 2025,
-  catalogId: 'catalog-3',
-  unitType: 'Troop',
-  unitNumber: 101,
-  isActive: false,
   createdAt: '2025-01-01T00:00:00Z',
   updatedAt: '2025-01-01T00:00:00Z',
-};
+  ...overrides,
+});
 
-// Formula-triggering names simulate a malicious seller/customer trying to
-// inject a spreadsheet formula.
-const MALICIOUS_SELLER_NAME = '=HYPERLINK("http://evil.example","Scout Alpha")';
-const MALICIOUS_CUSTOMER_NAME = '@SUM(A:A)';
-const SAFE_SELLER_NAME = 'Scout Gamma';
-
-// Line items are integer cents (pricePerUnitCents, subtotalCents); the
-// report-level money fields are legacy dollar Floats from getUnitReport.
-// Seller A holds two orders so Caramel Corn accumulates twice (both arms of
-// the product-total guards); seller B holds no Butter Corn, so its per-
-// seller Butter total is legitimately zero.
-const UNIT_REPORT = {
-  __typename: 'UnitReport' as const,
-  unitType: 'Troop',
-  unitNumber: 101,
-  campaignName: 'Fall Fundraiser',
-  campaignYear: 2025,
-  totalSales: 140,
-  totalOrders: 3,
-  sellers: [
+/** The participant-safe scout campaign dataset; overrides replace individual fields. */
+const makeScoutDataset = (overrides: Overrides = {}): Overrides => ({
+  __typename: 'ScoutCampaignDataset',
+  profileId: PROFILE_ID,
+  sellerName: 'Scout Alpha',
+  campaignId: SCOUT_CAMPAIGN_ID,
+  campaignName: 'Spring Fundraiser',
+  campaignYear: 2026,
+  isJoinedToUnitCampaign: true,
+  unitId: UNIT_ID,
+  unitDisplayName: 'Springfield Troop 123',
+  unitTimezone: 'America/Chicago',
+  unitCampaignId: UNIT_CAMPAIGN_ID,
+  unitCampaignName: 'Fall Fundraiser',
+  custodyScopes: [
     {
-      __typename: 'UnitSellerSummary' as const,
-      profileId: 'profile-a',
-      sellerName: MALICIOUS_SELLER_NAME,
-      totalSales: 100,
-      orderCount: 2,
-      orders: [
-        {
-          __typename: 'UnitOrderDetail' as const,
-          orderId: 'order-1',
-          customerName: MALICIOUS_CUSTOMER_NAME,
-          orderDate: '2025-02-01T00:00:00Z',
-          totalAmount: 80,
-          lineItems: [
-            {
-              __typename: 'LineItem' as const,
-              productId: 'prod-1',
-              productName: 'Caramel Corn',
-              quantity: 4,
-              pricePerUnitCents: 1000,
-              subtotalCents: 4000,
-            },
-            {
-              __typename: 'LineItem' as const,
-              productId: 'prod-2',
-              productName: 'Butter Corn',
-              quantity: 4,
-              pricePerUnitCents: 1000,
-              subtotalCents: 4000,
-            },
-          ],
-        },
-        {
-          __typename: 'UnitOrderDetail' as const,
-          orderId: 'order-3',
-          customerName: 'Repeat Customer',
-          orderDate: '2025-02-03T00:00:00Z',
-          totalAmount: 20,
-          lineItems: [
-            {
-              __typename: 'LineItem' as const,
-              productId: 'prod-1',
-              productName: 'Caramel Corn',
-              quantity: 2,
-              pricePerUnitCents: 1000,
-              subtotalCents: 2000,
-            },
-          ],
-        },
-      ],
-    },
-    {
-      __typename: 'UnitSellerSummary' as const,
-      profileId: 'profile-b',
-      sellerName: SAFE_SELLER_NAME,
-      totalSales: 40,
-      orderCount: 1,
-      orders: [
-        {
-          __typename: 'UnitOrderDetail' as const,
-          orderId: 'order-2',
-          customerName: 'Plain Customer',
-          orderDate: '2025-02-02T00:00:00Z',
-          totalAmount: 40,
-          lineItems: [
-            {
-              __typename: 'LineItem' as const,
-              productId: 'prod-1',
-              productName: 'Caramel Corn',
-              quantity: 2,
-              pricePerUnitCents: 1000,
-              subtotalCents: 2000,
-            },
-          ],
-        },
-      ],
+      __typename: 'ParticipantCustodyBalance',
+      productId: 'prod-1',
+      productName: 'Caramel Corn',
+      withScoutQty: 3,
+      version: 1,
+      updatedAt: '2026-01-01T00:00:00Z',
     },
   ],
-};
-
-const EMPTY_UNIT_REPORT = {
-  __typename: 'UnitReport' as const,
-  unitType: 'Troop',
-  unitNumber: 101,
-  campaignName: 'Fall Fundraiser',
-  campaignYear: 2025,
-  totalSales: 0,
-  totalOrders: 0,
-  sellers: [],
-};
-
-// Sellers exist but hold no orders: the report renders, but there is no
-// order/product data to export.
-const NO_ORDER_DATA_REPORT = {
-  __typename: 'UnitReport' as const,
-  unitType: 'Troop',
-  unitNumber: 101,
-  campaignName: 'Fall Fundraiser',
-  campaignYear: 2025,
-  totalSales: 0,
-  totalOrders: 1,
-  sellers: [
+  opportunities: [],
+  commitments: [
     {
-      __typename: 'UnitSellerSummary' as const,
-      profileId: 'profile-a',
-      sellerName: 'Scout Zero',
-      totalSales: 0,
-      orderCount: 1,
-      orders: [],
+      __typename: 'ParticipantCommitment',
+      showAndSellId: 'ss-1',
+      slotId: 'slot-1',
+      slotLabel: 'Saturday Morning',
+      locationName: 'Springfield Community Center',
+      address: '123 Main St',
+      unitDisplayName: 'Springfield Troop 123',
+      unitTimezone: 'America/Chicago',
+      startAt: '2026-03-07T09:00:00Z',
+      endAt: '2026-03-07T12:00:00Z',
+      actualMinutes: 120,
+      status: 'ACTIVE',
     },
   ],
-};
-
-const UNIT_REPORT_VARIABLES = {
-  unitType: TEST_CAMPAIGN.unitType,
-  unitNumber: TEST_CAMPAIGN.unitNumber,
-  city: TEST_CAMPAIGN.city,
-  state: TEST_CAMPAIGN.state,
-  campaignName: TEST_CAMPAIGN.campaignName,
-  campaignYear: TEST_CAMPAIGN.campaignYear,
-  catalogId: TEST_CAMPAIGN.catalogId,
-};
-
-// Campaign fixtures only need the fields the page reads; the mocks are data.
-type CampaignFixture = {
-  __typename: 'Campaign';
-  campaignId: string;
-  profileId: string;
-  campaignName: string;
-  campaignYear: number;
-  catalogId: string;
-  isActive: boolean;
-  createdAt: string;
-  updatedAt: string;
-  unitType?: string;
-  unitNumber?: number;
-  city?: string;
-  state?: string;
-  totalOrders?: number;
-  totalRevenueCents?: number;
-};
-
-function createMocks(
-  report = UNIT_REPORT,
-  campaigns: CampaignFixture[] = [TEST_CAMPAIGN],
-  profiles = [TEST_PROFILE],
-): MockedResponse[] {
-  return [
+  approvedCredits: [
     {
-      request: {
-        query: LIST_MY_PROFILES,
-      },
-      // The report auto-loads once a campaign is selected and refetches on
-      // the Generate Report click, so every mock stays reusable.
-      maxUsageCount: 5,
-      result: () => ({
-        data: {
-          __typename: 'Query',
-          listMyProfiles: {
-            __typename: 'SellerProfileConnection',
-            profiles,
-            nextToken: null,
-          },
-        },
-      }),
+      __typename: 'ParticipantApprovedCredit',
+      showAndSellId: 'ss-1',
+      locationName: 'Springfield Community Center',
+      startAt: '2026-03-07T09:00:00Z',
+      endAt: '2026-03-07T12:00:00Z',
+      amountCents: 1200,
+      actualMinutes: 120,
     },
-    ...profiles.map((profile) => ({
-      request: {
-        query: LIST_CAMPAIGNS_BY_PROFILE,
-        variables: { profileId: profile.profileId },
-      },
-      maxUsageCount: 5,
-      result: () => ({
-        data: {
-          __typename: 'Query',
-          listCampaignsByProfile: {
-            __typename: 'CampaignConnection',
-            campaigns,
-            nextToken: null,
-          },
-        },
-      }),
-    })),
-    {
-      request: {
-        query: GET_UNIT_REPORT,
-        variables: UNIT_REPORT_VARIABLES,
-      },
-      maxUsageCount: 5,
-      result: () => ({
-        data: {
-          __typename: 'Query',
-          getUnitReport: report,
-        },
-      }),
-    },
-  ];
-}
+  ],
+  approvedCreditTotalCents: 1200,
+  pendingAllocations: [],
+  snapshotAt: '2026-03-01T09:00:00Z',
+  ...overrides,
+});
 
-function renderPage(mocks: MockedResponse[]) {
+/** One of the scout's own orders; overrides replace individual fields. */
+const makeScoutOrder = (overrides: Overrides = {}): Overrides => ({
+  __typename: 'Order',
+  orderId: 'order-1',
+  profileId: PROFILE_ID,
+  campaignId: SCOUT_CAMPAIGN_ID,
+  customerName: 'John Doe',
+  customerPhone: '5550100123',
+  orderDate: '2026-02-01T00:00:00Z',
+  paymentMethod: 'Cash',
+  status: 'NEW',
+  totalAmountCents: 1800,
+  lineItems: [
+    {
+      __typename: 'LineItem',
+      productId: 'prod-1',
+      productName: 'Caramel Corn',
+      quantity: 3,
+      pricePerUnitCents: 600,
+      subtotalCents: 1800,
+      fulfilledQuantity: 3,
+    },
+  ],
+  ...overrides,
+});
+
+/** Every mock stays reusable: loading states, retries, and Refresh all refetch. */
+const REUSABLE = 8;
+
+/** MY_UNITS returns the caller's units. */
+const myUnitsMock = (units: Overrides[]): MockedResponse => ({
+  request: { query: MY_UNITS },
+  maxUsageCount: REUSABLE,
+  result: () => ({ data: { __typename: 'Query', myUnits: units } }),
+});
+
+/** GET_UNIT returns one unit (or null) for the selected unit id. */
+const getUnitMock = (unitId: string, unit: Overrides | null): MockedResponse => ({
+  request: { query: GET_UNIT, variables: { unitId } },
+  maxUsageCount: REUSABLE,
+  result: () => ({ data: { __typename: 'Query', unit } }),
+});
+
+/** UNIT_CAMPAIGN_DATASET returns the campaign snapshot for the selected campaign. */
+const unitDatasetMock = (unitCampaignId: string, dataset: Overrides): MockedResponse => ({
+  request: { query: UNIT_CAMPAIGN_DATASET, variables: { unitCampaignId } },
+  maxUsageCount: REUSABLE,
+  result: () => ({ data: { __typename: 'Query', unitCampaignDataset: dataset } }),
+});
+
+/** One page of UNIT_CAMPAIGN_ORDER_LINES for the selected campaign and token. */
+const orderLinesMock = (
+  unitCampaignId: string,
+  nextToken: string | null,
+  items: Overrides[],
+  responseNextToken?: string | null,
+): MockedResponse => ({
+  request: { query: UNIT_CAMPAIGN_ORDER_LINES, variables: { unitCampaignId, nextToken } },
+  maxUsageCount: REUSABLE,
+  result: () => ({
+    data: { __typename: 'Query', unitCampaignOrderLines: { items, nextToken: responseNextToken } },
+  }),
+});
+
+/** A page whose response carries no connection at all: the walk must fail loudly. */
+const orderLinesNoDataMock = (unitCampaignId: string, nextToken: string | null): MockedResponse => ({
+  request: { query: UNIT_CAMPAIGN_ORDER_LINES, variables: { unitCampaignId, nextToken } },
+  maxUsageCount: REUSABLE,
+  result: { data: {} },
+});
+
+/** LIST_MY_PROFILES returns the caller's profiles. */
+const profilesMock = (profiles: Overrides[]): MockedResponse => ({
+  request: { query: LIST_MY_PROFILES },
+  maxUsageCount: REUSABLE,
+  result: () => ({ data: { __typename: 'Query', listMyProfiles: { profiles, nextToken: null } } }),
+});
+
+/** LIST_CAMPAIGNS_BY_PROFILE returns one profile's campaigns. */
+const profileCampaignsMock = (profileId: string, campaigns: Overrides[]): MockedResponse => ({
+  request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId } },
+  maxUsageCount: REUSABLE,
+  result: () => ({ data: { __typename: 'Query', listCampaignsByProfile: { campaigns, nextToken: null } } }),
+});
+
+/** SCOUT_CAMPAIGN_DATASET returns the participant-safe dataset for one campaign. */
+const scoutDatasetMock = (campaignId: string, dataset: Overrides): MockedResponse => ({
+  request: { query: SCOUT_CAMPAIGN_DATASET, variables: { campaignId } },
+  maxUsageCount: REUSABLE,
+  result: () => ({ data: { __typename: 'Query', scoutCampaignDataset: dataset } }),
+});
+
+/** LIST_ORDERS_BY_CAMPAIGN returns the scout's own orders for one campaign. */
+const scoutOrdersMock = (campaignId: string, orders: Overrides[]): MockedResponse => ({
+  request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId } },
+  maxUsageCount: REUSABLE,
+  result: () => ({ data: { __typename: 'Query', listOrdersByCampaign: { orders, nextToken: null } } }),
+});
+
+/** A mock that never resolves: the query stays in its loading state (MockLink's delay: Infinity). */
+const pendingMock = (request: MockedResponse['request']): MockedResponse => ({ request, delay: Infinity });
+
+/** The full unit-mode mock set: one unit, one campaign, snapshot, and one order-line page. */
+const unitModeMocks = (datasetOverrides: Overrides = {}, orderItems: Overrides[] = [makeOrderLine()]): MockedResponse[] => [
+  myUnitsMock([makeUnit({ campaigns: [makeUnitCampaign()] })]),
+  getUnitMock(UNIT_ID, makeUnit({ campaigns: [makeUnitCampaign()] })),
+  unitDatasetMock(UNIT_CAMPAIGN_ID, makeUnitDataset(datasetOverrides)),
+  orderLinesMock(UNIT_CAMPAIGN_ID, null, orderItems),
+];
+
+/** The full scout-mode mock set: one profile, one campaign, dataset, and orders. */
+const scoutModeMocks = (datasetOverrides: Overrides = {}, orders: Overrides[] = [makeScoutOrder()]): MockedResponse[] => [
+  profilesMock([makeProfile()]),
+  profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
+  scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset(datasetOverrides)),
+  scoutOrdersMock(SCOUT_CAMPAIGN_ID, orders),
+];
+
+/** Renders the page at the given location over the given mocks. */
+function renderPage(mocks: MockedResponse[], initialEntry = '/campaign-reports') {
   return render(
     <MockedProvider mocks={mocks}>
-      <MemoryRouter initialEntries={['/campaign-reports']}>
+      <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
           <Route path="/campaign-reports" element={<CampaignReportsPage />} />
         </Routes>
@@ -353,540 +360,706 @@ function renderPage(mocks: MockedResponse[]) {
   );
 }
 
-function rowsFromWorkbook(wb: XLSX.WorkBook, sheetName: string) {
-  const ws = wb.Sheets[sheetName];
-  if (!ws) {
+/** Stubs the browser download flow and collects every Blob the exports create. */
+function captureDownloads() {
+  const blobs: Blob[] = [];
+  const createObjectURL = vi.fn((blob: Blob) => {
+    blobs.push(blob);
+    return 'blob:mock-url';
+  });
+  vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  return blobs;
+}
+
+/** The rows of one workbook sheet as a plain array-of-arrays. */
+function rowsFromWorkbook(workbook: XLSX.WorkBook, sheetName: string): unknown[][] {
+  const sheet = workbook.Sheets[sheetName];
+  if (!sheet) {
     throw new Error(`Sheet "${sheetName}" not found in workbook`);
   }
-  return XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }) as unknown[][];
+  return XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' }) as unknown[][];
 }
 
-/** Clicks Generate once the button is enabled; does not assume any view. */
-async function clickGenerateButton(user: ReturnType<typeof userEvent.setup>) {
-  const generateButton = await screen.findByRole('button', { name: /Generate Report/i });
-  await waitFor(() => expect(generateButton).not.toBeDisabled());
-  await user.click(generateButton);
+/** Opens a MUI select and clicks the option whose accessible name matches. */
+async function pickOption(user: ReturnType<typeof userEvent.setup>, selectIndex: number, optionName: string | RegExp) {
+  fireEvent.mouseDown(screen.getAllByRole('combobox')[selectIndex]);
+  const option = await screen.findByRole('option', { name: optionName });
+  await user.click(option);
 }
 
-/** Generates the report and waits for the default Unit Summary view. */
-async function generateReport(user: ReturnType<typeof userEvent.setup>) {
-  await clickGenerateButton(user);
-  await screen.findByText('Unit Overview');
+/** Every test starts with a clean slate: the xlsx write spy is reset per test. */
+beforeEach(() => {
+  writeFileMock.mockReset();
+  writeFileMock.mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+/** Reads a Blob's text the way jsdom allows (jsdom's Blob has no .text()). */
+async function blobText(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
 }
 
-describe('CampaignReportsPage XLSX formula injection sanitization and report views', () => {
-  test('seller report neutralizes formula-triggering seller names before writing', async () => {
+/** Splits CSV text into unquoted cell rows (every cell is quoted by escapeCsvCell). */
+function parseCsvRows(csv: string): string[][] {
+  return csv.split('\n').map((line) => line.split('","').map((cell) => cell.replace(/^"|"$/g, '')));
+}
+
+/** A formula-triggering credit summary: fullwidth '＝1+1' seller on another profile. */
+const makeCreditSummary = (overrides: Overrides = {}): Overrides => ({
+  __typename: 'ScoutCampaignCreditSummary',
+  approvedAmountCents: 500,
+  campaignId: 'campaign-2',
+  entries: [],
+  profileId: 'profile-2',
+  sellerName: '＝1+1',
+  unitCampaignId: UNIT_CAMPAIGN_ID,
+  updatedAt: '2025-10-01T00:00:00Z',
+  ...overrides,
+});
+
+/** The sanitization fixture set: formula-triggering seller, product, and credit names. */
+const sanitizationMocks = (): MockedResponse[] => [
+  myUnitsMock([makeUnit()]),
+  getUnitMock(UNIT_ID, makeUnit()),
+  unitDatasetMock(UNIT_CAMPAIGN_ID, makeUnitDataset({ creditSummaries: [makeCreditSummary()] })),
+  orderLinesMock(UNIT_CAMPAIGN_ID, null, [makeOrderLine({ sellerName: '=SUM(A1)', productName: '+123' })]),
+];
+
+describe('CampaignReportsPage — Unit Reports mode', () => {
+  test('renders the page header and shows the selector while the units list loads', async () => {
+    renderPage([pendingMock({ query: MY_UNITS })]);
+
+    expect(screen.getByRole('heading', { name: 'Campaign Reports' })).toBeInTheDocument();
+    expect(screen.getByText('Generate and export unit and scout reports in your browser.')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Unit Reports' })).toBeInTheDocument();
+    expect(await screen.findByRole('progressbar')).toBeInTheDocument();
+    expect(screen.queryByTestId('report-unit-select')).not.toBeInTheDocument();
+  });
+
+  test('shows the unit selector while the selected unit still loads', async () => {
+    renderPage([myUnitsMock([makeUnit()]), pendingMock({ query: GET_UNIT, variables: { unitId: UNIT_ID } })]);
+
+    expect(await screen.findByTestId('report-unit-select')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toBeInTheDocument();
+    expect(screen.queryByTestId('report-unit-campaign-select')).not.toBeInTheDocument();
+  });
+
+  test('fails loudly when the units query fails', async () => {
+    renderPage([
+      { request: { query: MY_UNITS }, error: new Error('Units service unavailable'), maxUsageCount: 1 } as MockedResponse,
+    ]);
+
+    expect(await screen.findByText(/Failed to load units: Units service unavailable/)).toBeInTheDocument();
+  });
+
+  test('shows the empty state when the caller has no units', async () => {
+    renderPage([myUnitsMock([])]);
+
+    expect(await screen.findByText('No units available')).toBeInTheDocument();
+    expect(screen.getByText('Create or join a unit to view unit campaign reports.')).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+  });
+
+  test('shows the empty state when the selected unit has no campaigns', async () => {
+    renderPage([
+      myUnitsMock([makeUnit({ campaigns: [] })]),
+      getUnitMock(UNIT_ID, makeUnit({ campaigns: [] })),
+    ]);
+
+    expect(await screen.findByText('No unit campaigns yet')).toBeInTheDocument();
+    expect(screen.getByText('Create a unit campaign to view unit reports.')).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+  });
+
+  test('fails loudly when the selected unit fails to load', async () => {
+    renderPage([
+      myUnitsMock([makeUnit()]),
+      {
+        request: { query: GET_UNIT, variables: { unitId: UNIT_ID } },
+        error: new Error('Unit not found'),
+        maxUsageCount: 1,
+      } as MockedResponse,
+    ]);
+
+    expect(await screen.findByText(/Failed to load unit campaigns: Unit not found/)).toBeInTheDocument();
+  });
+
+  test('pre-selects the unit and campaign from the URL search params', async () => {
+    const winterUnit = makeUnit({
+      unitId: OTHER_UNIT_ID,
+      unitType: 'Troop',
+      unitNumber: 456,
+      campaigns: [makeUnitCampaign({ unitId: OTHER_UNIT_ID, unitCampaignId: OTHER_UNIT_CAMPAIGN_ID, campaignName: 'Winter Fundraiser', campaignYear: 2025 })],
+    });
     const user = userEvent.setup();
-    renderPage(createMocks());
-    await generateReport(user);
+    renderPage(
+      [
+        myUnitsMock([winterUnit]),
+        getUnitMock(OTHER_UNIT_ID, winterUnit),
+        unitDatasetMock(OTHER_UNIT_CAMPAIGN_ID, makeUnitDataset({ unitCampaignId: OTHER_UNIT_CAMPAIGN_ID, campaignName: 'Winter Fundraiser', campaignYear: 2025 })),
+        orderLinesMock(OTHER_UNIT_CAMPAIGN_ID, null, [makeOrderLine()]),
+      ],
+      `/campaign-reports?unitId=${OTHER_UNIT_ID}&unitCampaignId=${OTHER_UNIT_CAMPAIGN_ID}`,
+    );
 
-    await user.click(screen.getByRole('button', { name: /Seller Report/i }));
-    await user.click(screen.getByRole('button', { name: /Export to Excel/i }));
+    expect(await screen.findByTestId('report-generated-at')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /^unit$/i })).toHaveTextContent('Troop 456');
+    expect(screen.getByRole('combobox', { name: /unit campaign/i })).toHaveTextContent('Winter Fundraiser 2025');
+
+    // Re-picking the preselected unit through its selector still works.
+    await pickOption(user, 0, 'Troop 456');
+    expect(screen.getByTestId('report-generated-at')).toBeInTheDocument();
+  });
+
+  test('switches units through the unit selector', async () => {
+    const user = userEvent.setup();
+    const secondUnit = makeUnit({
+      unitId: OTHER_UNIT_ID,
+      unitType: 'Troop',
+      unitNumber: 456,
+      campaigns: [
+        makeUnitCampaign({
+          unitId: OTHER_UNIT_ID,
+          unitCampaignId: OTHER_UNIT_CAMPAIGN_ID,
+          campaignName: 'Winter Fundraiser',
+          campaignYear: 2025,
+        }),
+      ],
+    });
+    renderPage(
+      [
+        myUnitsMock([makeUnit(), secondUnit]),
+        getUnitMock(UNIT_ID, makeUnit()),
+        getUnitMock(OTHER_UNIT_ID, secondUnit),
+        unitDatasetMock(UNIT_CAMPAIGN_ID, makeUnitDataset()),
+        unitDatasetMock(
+          OTHER_UNIT_CAMPAIGN_ID,
+          makeUnitDataset({
+            unitCampaignId: OTHER_UNIT_CAMPAIGN_ID,
+            campaignName: 'Winter Fundraiser',
+            campaignYear: 2025,
+            snapshotAt: '2025-12-25T09:00:00Z',
+          }),
+        ),
+        orderLinesMock(UNIT_CAMPAIGN_ID, null, [makeOrderLine()]),
+        orderLinesMock(OTHER_UNIT_CAMPAIGN_ID, null, [makeOrderLine({ orderId: 'order-2', lineItemId: 'line-2' })]),
+      ],
+      // A ?unitId that matches nothing falls back to the first unit.
+      '/campaign-reports?unitId=no-such-unit',
+    );
+
+    const firstGeneratedAt = await screen.findByTestId('report-generated-at');
+    const firstText = firstGeneratedAt.textContent ?? '';
+    expect(screen.getByRole('combobox', { name: /^unit$/i })).toHaveTextContent('Troop 123');
+
+    await pickOption(user, 0, 'Troop 456');
+    await waitFor(() => expect(screen.getByTestId('report-generated-at').textContent).not.toBe(firstText));
+  });
+
+  test('switches campaigns through the campaign selector', async () => {
+    const user = userEvent.setup();
+    const winterCampaign = makeUnitCampaign({
+      unitCampaignId: OTHER_UNIT_CAMPAIGN_ID,
+      campaignName: 'Winter Fundraiser',
+      campaignYear: 2025,
+    });
+    renderPage([
+      myUnitsMock([makeUnit({ campaigns: [makeUnitCampaign(), winterCampaign] })]),
+      getUnitMock(UNIT_ID, makeUnit({ campaigns: [makeUnitCampaign(), winterCampaign] })),
+      unitDatasetMock(UNIT_CAMPAIGN_ID, makeUnitDataset()),
+      unitDatasetMock(
+        OTHER_UNIT_CAMPAIGN_ID,
+        makeUnitDataset({ unitCampaignId: OTHER_UNIT_CAMPAIGN_ID, campaignName: 'Winter Fundraiser', campaignYear: 2025, snapshotAt: '2025-12-25T09:00:00Z' }),
+      ),
+      orderLinesMock(UNIT_CAMPAIGN_ID, null, [makeOrderLine()]),
+      orderLinesMock(OTHER_UNIT_CAMPAIGN_ID, null, [makeOrderLine({ orderId: 'order-2', lineItemId: 'line-2' })]),
+    ]);
+
+    const firstGeneratedAt = await screen.findByTestId('report-generated-at');
+    const firstText = firstGeneratedAt.textContent ?? '';
+
+    await pickOption(user, 1, 'Winter Fundraiser 2025');
+    await waitFor(() => expect(screen.getByTestId('report-generated-at').textContent).not.toBe(firstText));
+  });
+
+  test('walks every order-line page and renders products from all pages', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      myUnitsMock([makeUnit()]),
+      getUnitMock(UNIT_ID, makeUnit()),
+      unitDatasetMock(UNIT_CAMPAIGN_ID, makeUnitDataset()),
+      orderLinesMock(UNIT_CAMPAIGN_ID, null, [makeOrderLine({ sellerName: null })], 'page-2'),
+      orderLinesMock(UNIT_CAMPAIGN_ID, 'page-2', [makeOrderLine({ lineItemId: 'line-2', productName: 'Popcorn', sellerName: 'Scout Alpha' })], null),
+    ]);
+
+    // The report area only renders once the whole walk finished.
+    await screen.findByTestId('report-generated-at');
+    await user.click(screen.getByRole('tab', { name: 'Seller Report' }));
+
+    expect(await screen.findByText(/Caramel Corn/i)).toBeInTheDocument();
+    expect(screen.getByText(/Popcorn/i)).toBeInTheDocument();
+  });
+
+  test('fails loudly with an alert and retry when a later order-line page fails', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      myUnitsMock([makeUnit()]),
+      getUnitMock(UNIT_ID, makeUnit()),
+      unitDatasetMock(UNIT_CAMPAIGN_ID, makeUnitDataset()),
+      orderLinesMock(UNIT_CAMPAIGN_ID, null, [makeOrderLine()], 'page-2'),
+      {
+        request: { query: UNIT_CAMPAIGN_ORDER_LINES, variables: { unitCampaignId: UNIT_CAMPAIGN_ID, nextToken: 'page-2' } },
+        error: new Error('Order line fetch failed'),
+        maxUsageCount: 1,
+      } as MockedResponse,
+      orderLinesMock(UNIT_CAMPAIGN_ID, 'page-2', [makeOrderLine({ lineItemId: 'line-2', productName: 'Popcorn' })], null),
+    ]);
+
+    // The failed page surfaces as an error alert instead of a truncated report.
+    expect(await screen.findByText('Order line fetch failed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByTestId('report-generated-at')).not.toBeInTheDocument();
+
+    // Retry refetches the dataset and re-walks from the first page.
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByTestId('report-generated-at')).toBeInTheDocument();
+  });
+
+  test('fails loudly when an order-line page returns no data', async () => {
+    renderPage([
+      myUnitsMock([makeUnit()]),
+      getUnitMock(UNIT_ID, makeUnit()),
+      unitDatasetMock(UNIT_CAMPAIGN_ID, makeUnitDataset()),
+      orderLinesNoDataMock(UNIT_CAMPAIGN_ID, null),
+    ]);
+
+    expect(await screen.findByText(/returned no data/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+
+  test('normalizes a non-Error walk failure into the error alert', async () => {
+    walkControl.rejectWithNonError = true;
+    try {
+      renderPage([
+        myUnitsMock([makeUnit()]),
+        getUnitMock(UNIT_ID, makeUnit()),
+        unitDatasetMock(UNIT_CAMPAIGN_ID, makeUnitDataset()),
+      ]);
+
+      // The plain-string rejection becomes an Error carrying its string form.
+      expect(await screen.findByText('plain string failure')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    } finally {
+      walkControl.rejectWithNonError = false;
+    }
+  });
+
+  test('shows an alert with retry when the campaign dataset fails, and retry recovers', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      myUnitsMock([makeUnit()]),
+      getUnitMock(UNIT_ID, makeUnit()),
+      {
+        request: { query: UNIT_CAMPAIGN_DATASET, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
+        error: new Error('Dataset unavailable'),
+        maxUsageCount: 1,
+      } as MockedResponse,
+      unitDatasetMock(UNIT_CAMPAIGN_ID, makeUnitDataset()),
+      orderLinesMock(UNIT_CAMPAIGN_ID, null, [makeOrderLine()]),
+    ]);
+
+    expect(await screen.findByText('Dataset unavailable')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByTestId('report-generated-at')).toBeInTheDocument();
+  });
+
+  test('refresh refetches the snapshot and re-walks the order lines', async () => {
+    const user = userEvent.setup();
+    let snapshotCount = 0;
+    let walkCount = 0;
+    const datasetMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_DATASET, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
+      maxUsageCount: REUSABLE,
+      result: () => {
+        snapshotCount += 1;
+        return {
+          data: {
+            __typename: 'Query',
+            unitCampaignDataset: makeUnitDataset({
+              snapshotAt: snapshotCount === 1 ? '2025-11-01T12:00:00Z' : '2025-11-02T08:00:00Z',
+            }),
+          },
+        };
+      },
+    };
+    const walkMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_ORDER_LINES, variables: { unitCampaignId: UNIT_CAMPAIGN_ID, nextToken: null } },
+      maxUsageCount: REUSABLE,
+      result: () => {
+        walkCount += 1;
+        return {
+          data: {
+            __typename: 'Query',
+            unitCampaignOrderLines: {
+              items: [makeOrderLine({ productName: walkCount === 1 ? 'Caramel Corn' : 'Popcorn Refreshed' })],
+              nextToken: null,
+            },
+          },
+        };
+      },
+    };
+    renderPage([myUnitsMock([makeUnit()]), getUnitMock(UNIT_ID, makeUnit()), datasetMock, walkMock]);
+
+    const firstGeneratedAt = await screen.findByTestId('report-generated-at');
+    const firstText = firstGeneratedAt.textContent ?? '';
+
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.getByTestId('report-generated-at').textContent).not.toBe(firstText));
+
+    await user.click(screen.getByRole('tab', { name: 'Seller Report' }));
+    expect(await screen.findByText(/Popcorn Refreshed/i)).toBeInTheDocument();
+  });
+
+  test('CSV exports neutralize formula-triggering seller, product, and credit names', async () => {
+    const user = userEvent.setup();
+    const blobs = captureDownloads();
+    renderPage(sanitizationMocks());
+
+    await screen.findByTestId('report-generated-at');
+    await user.click(screen.getByRole('tab', { name: 'Seller Report' }));
+    await user.click(screen.getByTestId('download-seller-csv'));
+    await user.click(screen.getByTestId('download-order-details-csv'));
+
+    expect(blobs).toHaveLength(2);
+    const sellerRows = parseCsvRows(await blobText(blobs[0]));
+    const detailRows = parseCsvRows(await blobText(blobs[1]));
+
+    // The seller summary carries both formula-triggering seller names, apostrophe-prefixed.
+    expect(sellerRows[1][0]).toBe(`'=SUM(A1)`);
+    expect(sellerRows[2][0]).toBe("'＝1+1");
+    // The order details carry the triggering seller and product names.
+    expect(detailRows[1][1]).toBe(`'=SUM(A1)`);
+    expect(detailRows[1][3]).toBe("'+123");
+  });
+
+  test('the XLSX export neutralizes formula-triggering cells', async () => {
+    const user = userEvent.setup();
+    renderPage(sanitizationMocks());
+
+    await screen.findByTestId('report-generated-at');
+    await user.click(screen.getByRole('tab', { name: 'Seller Report' }));
+    await user.click(screen.getByTestId('download-seller-xlsx'));
 
     await waitFor(() => expect(writeFileMock).toHaveBeenCalledTimes(1));
     const workbook = writeFileMock.mock.calls[0][0] as XLSX.WorkBook;
-    expect(workbook).toBeDefined();
+    const summaryRows = rowsFromWorkbook(workbook, 'Seller Summary');
+    const detailRows = rowsFromWorkbook(workbook, 'Order Details');
 
-    const rows = rowsFromWorkbook(workbook, 'Seller Report');
-    const sellerCell = rows[1][0];
-    expect(sellerCell).toBe(`'${MALICIOUS_SELLER_NAME}`);
-    expect(rows[0][0]).toBe('Scout Name');
-    expect(rows[3][0]).toBe('Total');
+    expect(summaryRows[1][0]).toBe(`'=SUM(A1)`);
+    expect(summaryRows[2][0]).toBe("'＝1+1");
+    expect(detailRows[1][1]).toBe(`'=SUM(A1)`);
+    expect(detailRows[1][3]).toBe("'+123");
   });
 
-  test('order details report neutralizes formula-triggering seller and customer names', async () => {
+  test('aborts an in-flight order-line walk when the campaign changes, without surfacing an error', async () => {
     const user = userEvent.setup();
-    renderPage(createMocks());
-    await generateReport(user);
-
-    await user.click(screen.getByRole('button', { name: /Order Details/i }));
-    await user.click(screen.getByRole('button', { name: /Export to Excel/i }));
-
-    await waitFor(() => expect(writeFileMock).toHaveBeenCalledTimes(1));
-    const workbook = writeFileMock.mock.calls[0][0] as XLSX.WorkBook;
-    expect(workbook).toBeDefined();
-
-    const rows = rowsFromWorkbook(workbook, 'Order Details');
-    const sellerCell = rows[1][0];
-    const customerCell = rows[1][1];
-    expect(sellerCell).toBe(`'${MALICIOUS_SELLER_NAME}`);
-    expect(customerCell).toBe(`'${MALICIOUS_CUSTOMER_NAME}`);
-
-    const safeRow = rows.find((row) => row[0] === SAFE_SELLER_NAME);
-    expect(safeRow).toBeDefined();
-    expect(safeRow![1]).toBe('Plain Customer');
-  });
-
-  test('renders zero-total campaign without NaN or %NaN in unit summary', async () => {
-    const user = userEvent.setup();
-    renderPage(createMocks(NO_ORDER_DATA_REPORT));
-    await generateReport(user);
-
-    expect(screen.queryByText(/NaN/i)).not.toBeInTheDocument();
-    expect(screen.getByText('0.0%')).toBeInTheDocument();
-  });
-
-  test('renders empty state when the caller has no seller profiles', async () => {
-    const mocks: MockedResponse[] = [
-      {
-        request: {
-          query: LIST_MY_PROFILES,
-        },
-        maxUsageCount: 5,
-        result: () => ({
-          data: {
-            __typename: 'Query',
-            listMyProfiles: {
-              __typename: 'SellerProfileConnection',
-              profiles: [],
-              nextToken: null,
-            },
-          },
-        }),
-      },
-    ];
-
-    renderPage(mocks);
-
-    expect(
-      await screen.findByText(/You don't have any seller profiles yet/i),
-    ).toBeInTheDocument();
-  });
-
-  test('renders info alert when the selected profile has no active campaigns', async () => {
-    renderPage(createMocks(UNIT_REPORT, [INACTIVE_CAMPAIGN]));
-
-    expect(await screen.findByText(/This profile has no active campaigns yet/i)).toBeInTheDocument();
-  });
-
-  test('allows selecting a profile, picking a campaign, and switching views', async () => {
-    const user = userEvent.setup();
-    const mocks = createMocks(UNIT_REPORT, [TEST_CAMPAIGN, CAMPAIGN_WITHOUT_UNIT], [TEST_PROFILE, OTHER_PROFILE]);
-    renderPage(mocks);
-
-    // Two profiles: none is auto-selected; the campaign field stays hidden
-    // until a profile is chosen.
-    await screen.findByRole('combobox');
-    expect(screen.queryByText(/This profile has no active campaigns yet/i)).not.toBeInTheDocument();
-
-    fireEvent.mouseDown(screen.getByRole('combobox'));
-    const profileOption = await screen.findByText('Scout Alpha');
-    fireEvent.click(profileOption);
-
-    // The campaign field appears once its query for the chosen profile resolves.
-    await waitFor(() => expect(screen.getAllByRole('combobox')).toHaveLength(2));
-
-    fireEvent.mouseDown(screen.getAllByRole('combobox')[1]);
-    const plainOption = await screen.findByText('Spring Fundraiser 2025');
-
-    // A campaign without a unit identity cannot generate a unit report.
-    fireEvent.click(plainOption);
-    const generateButton = screen.getByRole('button', { name: /Generate Report/i });
-    expect(generateButton).toBeDisabled();
-
-    // Clicking the disabled button must not kick off a report query.
-    // (fireEvent bypasses jsdom's disabled-button pointer gating, which is
-    // exactly the defensive-guard path createGenerateHandler must survive.)
-    fireEvent.click(generateButton);
-    expect(screen.queryByText('Unit Overview')).not.toBeInTheDocument();
-
-    // Re-open the selector (the first menu closed) and pick the unit-identified
-    // campaign.
-    fireEvent.mouseDown(screen.getAllByRole('combobox')[1]);
-    const unitOption = await screen.findByText('Troop 101 - Fall Fundraiser 2025');
-    fireEvent.click(unitOption);
-
-    await waitFor(() => expect(generateButton).not.toBeDisabled());
-    await user.click(generateButton);
-    await screen.findByText('Unit Overview');
-
-    // Switch to Seller Report
-    await user.click(screen.getByRole('button', { name: /Seller Report/i }));
-    expect(screen.getByRole('heading', { name: /Seller Report/i })).toBeInTheDocument();
-
-    // Switch to Order Details
-    await user.click(screen.getByRole('button', { name: /Order Details/i }));
-    expect(screen.getByRole('heading', { name: /All Orders/i })).toBeInTheDocument();
-
-    // Switch back to Unit Summary
-    await user.click(screen.getByRole('button', { name: /Unit Summary/i }));
-    expect(screen.getByText('Unit Overview')).toBeInTheDocument();
-  });
-
-  test('displays info alert when report has no sellers', async () => {
-    const user = userEvent.setup();
-    renderPage(createMocks(EMPTY_UNIT_REPORT));
-    await clickGenerateButton(user);
-
-    expect(await screen.findByText(/No sales data found for this unit in 2025/i)).toBeInTheDocument();
-  });
-
-  test('skips export when the report has no order data', async () => {
-    const user = userEvent.setup();
-    renderPage(createMocks(NO_ORDER_DATA_REPORT));
-    await generateReport(user);
-
-    await user.click(screen.getByRole('button', { name: /Seller Report/i }));
-    await user.click(screen.getByRole('button', { name: /Export to Excel/i }));
-    await user.click(screen.getByRole('button', { name: /Order Details/i }));
-    await user.click(screen.getByRole('button', { name: /Export to Excel/i }));
-
-    expect(writeFileMock).not.toHaveBeenCalled();
-    expect(screen.queryByText(/Failed to download/i)).not.toBeInTheDocument();
-  });
-
-  test('shows a snackbar when the seller report export fails', async () => {
-    const user = userEvent.setup();
-    const bookNewSpy = vi.spyOn(XLSX.utils, 'book_new').mockImplementation(() => {
-      throw new Error('workbook build failed');
+    const winterCampaign = makeUnitCampaign({
+      unitCampaignId: OTHER_UNIT_CAMPAIGN_ID,
+      campaignName: 'Winter Fundraiser',
+      campaignYear: 2025,
     });
-    renderPage(createMocks());
-    await generateReport(user);
+    // Page one resolves slowly, so the campaign switch aborts it in flight.
+    // The delay is long enough that the switch always lands mid-walk, even
+    // under full-suite load; the test then waits for the aborted continuation
+    // to run so the swallowed-error branch is exercised deterministically.
+    const slowPage1: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_ORDER_LINES, variables: { unitCampaignId: UNIT_CAMPAIGN_ID, nextToken: null } },
+      maxUsageCount: REUSABLE,
+      delay: 2000,
+      result: () => ({
+        data: { __typename: 'Query', unitCampaignOrderLines: { items: [makeOrderLine()], nextToken: 'page-2' } },
+      }),
+    };
+    renderPage([
+      myUnitsMock([makeUnit({ campaigns: [makeUnitCampaign(), winterCampaign] })]),
+      getUnitMock(UNIT_ID, makeUnit({ campaigns: [makeUnitCampaign(), winterCampaign] })),
+      unitDatasetMock(UNIT_CAMPAIGN_ID, makeUnitDataset()),
+      unitDatasetMock(
+        OTHER_UNIT_CAMPAIGN_ID,
+        makeUnitDataset({ unitCampaignId: OTHER_UNIT_CAMPAIGN_ID, campaignName: 'Winter Fundraiser', campaignYear: 2025 }),
+      ),
+      slowPage1,
+      orderLinesMock(OTHER_UNIT_CAMPAIGN_ID, null, [makeOrderLine({ orderId: 'order-2', lineItemId: 'line-2' })]),
+    ]);
 
-    await user.click(screen.getByRole('button', { name: /Seller Report/i }));
-    await user.click(screen.getByRole('button', { name: /Export to Excel/i }));
+    // Wait until the campaign selector renders and the slow walk is in flight.
+    await screen.findByTestId('report-unit-campaign-select');
+    await new Promise((resolve) => setTimeout(resolve, 50));
 
-    expect(await screen.findByText(/Failed to download Excel file/i)).toBeInTheDocument();
-    bookNewSpy.mockRestore();
-  });
+    await pickOption(user, 1, 'Winter Fundraiser 2025');
 
-  test('shows a snackbar when the order details export fails', async () => {
-    const user = userEvent.setup();
-    const bookNewSpy = vi.spyOn(XLSX.utils, 'book_new').mockImplementation(() => {
-      throw new Error('workbook build failed');
-    });
-    renderPage(createMocks());
-    await generateReport(user);
+    // The aborted walk's error is swallowed; the new campaign's report renders.
+    expect(await screen.findByTestId('report-generated-at')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Order Details/i }));
-    await user.click(screen.getByRole('button', { name: /Export to Excel/i }));
-
-    expect(await screen.findByText(/Failed to download Excel file/i)).toBeInTheDocument();
-    bookNewSpy.mockRestore();
-  });
-
-  test('displays error alert when report query fails', async () => {
-    const mocks: MockedResponse[] = [
-      {
-        request: {
-          query: LIST_MY_PROFILES,
-        },
-        maxUsageCount: 5,
-        result: () => ({
-          data: {
-            __typename: 'Query',
-            listMyProfiles: {
-              __typename: 'SellerProfileConnection',
-              profiles: [TEST_PROFILE],
-              nextToken: null,
-            },
-          },
-        }),
-      },
-      {
-        request: {
-          query: LIST_CAMPAIGNS_BY_PROFILE,
-          variables: { profileId: TEST_PROFILE.profileId },
-        },
-        maxUsageCount: 5,
-        result: () => ({
-          data: {
-            __typename: 'Query',
-            listCampaignsByProfile: {
-              __typename: 'CampaignConnection',
-              campaigns: [TEST_CAMPAIGN],
-              nextToken: null,
-            },
-          },
-        }),
-      },
-      {
-        request: {
-          query: GET_UNIT_REPORT,
-          variables: UNIT_REPORT_VARIABLES,
-        },
-        maxUsageCount: 5,
-        error: new Error('Backend failed to generate report'),
-      },
-    ];
-
-    renderPage(mocks);
-
-    expect(await screen.findByText(/Error loading report: Backend failed to generate report/i)).toBeInTheDocument();
+    // Let the slow page-one resolve after the abort so the loader's
+    // AbortError reaches the walk's catch and gets swallowed there.
+    await new Promise((resolve) => setTimeout(resolve, 2100));
+    expect(screen.getByTestId('report-generated-at')).toBeInTheDocument();
   });
 });
 
-describe('ReportsPage integer-cents money rendering', () => {
-  const DB_CAMPAIGN_ID = 'CAMPAIGN#camp-1';
-
-  const REPORT_ORDER = {
-    __typename: 'Order' as const,
-    orderId: 'order-1',
-    profileId: 'profile-1',
-    campaignId: DB_CAMPAIGN_ID,
-    customerName: 'John Doe',
-    customerPhone: '5550100123',
-    customerAddress: {
-      __typename: 'Address' as const,
-      street: '123 Main St',
-      city: 'Springfield',
-      state: 'IL',
-      zipCode: '62701',
-    },
-    orderDate: '2025-02-01T00:00:00Z',
-    paymentMethod: 'Cash',
-    lineItems: [
-      {
-        __typename: 'LineItem' as const,
-        productId: 'prod-1',
-        productName: 'Caramel Corn',
-        quantity: 5,
-        pricePerUnitCents: 600,
-        subtotalCents: 3000,
-      },
-      {
-        __typename: 'LineItem' as const,
-        productId: 'prod-2',
-        productName: 'Butter Corn',
-        quantity: 3,
-        pricePerUnitCents: 600,
-        subtotalCents: 1800,
-      },
-    ],
-    totalAmountCents: 4800,
-    notes: null,
-    createdAt: '2025-02-01T00:00:00Z',
-    updatedAt: '2025-02-01T00:00:00Z',
-    status: 'NEW' as const,
-  };
-
-  // No phone, no address, and only one of the two products: drives the
-  // em-dash phone fallback, the '-' address cell, and the '-' quantity cell.
-  const SPARSE_ORDER = {
-    __typename: 'Order' as const,
-    orderId: 'order-2',
-    profileId: 'profile-1',
-    campaignId: DB_CAMPAIGN_ID,
-    customerName: 'Jane Roe',
-    customerPhone: undefined,
-    customerAddress: undefined,
-    orderDate: '2025-02-02T00:00:00Z',
-    paymentMethod: 'Cash',
-    lineItems: [
-      {
-        __typename: 'LineItem' as const,
-        productId: 'prod-1',
-        productName: 'Butter Corn',
-        quantity: 1,
-        pricePerUnitCents: 600,
-        subtotalCents: 600,
-      },
-    ],
-    totalAmountCents: 600,
-    notes: null,
-    createdAt: '2025-02-02T00:00:00Z',
-    updatedAt: '2025-02-02T00:00:00Z',
-    status: 'NEW' as const,
-  };
-
-  // Address without a street: the cell renders only the city/state/zip line.
-  const NO_STREET_ORDER = {
-    __typename: 'Order' as const,
-    orderId: 'order-3',
-    profileId: 'profile-1',
-    campaignId: DB_CAMPAIGN_ID,
-    customerName: 'No Street',
-    customerPhone: '5550100124',
-    customerAddress: {
-      __typename: 'Address' as const,
-      city: 'Nowhere',
-      state: 'OH',
-      zipCode: '44001',
-    },
-    orderDate: '2025-02-03T00:00:00Z',
-    paymentMethod: 'Cash',
-    lineItems: [
-      {
-        __typename: 'LineItem' as const,
-        productId: 'prod-1',
-        productName: 'Caramel Corn',
-        quantity: 1,
-        pricePerUnitCents: 700,
-        subtotalCents: 700,
-      },
-    ],
-    totalAmountCents: 700,
-    notes: null,
-    createdAt: '2025-02-03T00:00:00Z',
-    updatedAt: '2025-02-03T00:00:00Z',
-    status: 'NEW' as const,
-  };
-
-  // Empty address object: nothing displayable at all, so the cell is '-'.
-  const EMPTY_ADDRESS_ORDER = {
-    __typename: 'Order' as const,
-    orderId: 'order-4',
-    profileId: 'profile-1',
-    campaignId: DB_CAMPAIGN_ID,
-    customerName: 'Empty Address',
-    customerPhone: '5550100125',
-    customerAddress: {},
-    orderDate: '2025-02-04T00:00:00Z',
-    paymentMethod: 'Cash',
-    lineItems: [
-      {
-        __typename: 'LineItem' as const,
-        productId: 'prod-1',
-        productName: 'Caramel Corn',
-        quantity: 2,
-        pricePerUnitCents: 900,
-        subtotalCents: 1800,
-      },
-    ],
-    totalAmountCents: 900,
-    notes: null,
-    createdAt: '2025-02-04T00:00:00Z',
-    updatedAt: '2025-02-04T00:00:00Z',
-    status: 'NEW' as const,
-  };
-
-  function reportsPageMocks(orders: object[]): MockedResponse[] {
-    return [
-      {
-        request: {
-          query: LIST_ORDERS_BY_CAMPAIGN,
-          variables: { campaignId: DB_CAMPAIGN_ID },
+describe('CampaignReportsPage — My Scout Report mode', () => {
+  const scoutHappyOrders = (): Overrides[] => [
+    makeScoutOrder(),
+    makeScoutOrder({
+      orderId: 'order-2',
+      totalAmountCents: 600,
+      // Exercises the status ?? undefined and fulfilledQuantity ?? 0 arms.
+      status: undefined,
+      lineItems: [
+        {
+          __typename: 'LineItem',
+          productId: 'prod-2',
+          productName: 'Butter Corn',
+          quantity: 2,
+          pricePerUnitCents: 300,
+          subtotalCents: 600,
         },
-        maxUsageCount: 5,
-        result: () => ({
+      ],
+    }),
+  ];
+
+  test('opens the scout tab from ?mode=scout and renders the participant-safe report', async () => {
+    renderPage(scoutModeMocks(), '/campaign-reports?mode=scout');
+
+    expect(screen.getByTestId('report-mode-tab-scout')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('report-mode-tab-unit')).toHaveAttribute('aria-selected', 'false');
+
+    expect(await screen.findByTestId('report-profile-select')).toBeInTheDocument();
+    expect(await screen.findByTestId('scout-report-generated-at')).toBeInTheDocument();
+  });
+
+  test('switches between the two report modes through the tabs', async () => {
+    const user = userEvent.setup();
+    renderPage([...unitModeMocks(), ...scoutModeMocks()]);
+
+    await screen.findByTestId('report-generated-at');
+    await user.click(screen.getByRole('tab', { name: 'My Scout Report' }));
+
+    expect(await screen.findByTestId('scout-report-generated-at')).toBeInTheDocument();
+    expect(screen.getByTestId('report-profile-select')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Unit Reports' }));
+    expect(await screen.findByTestId('report-generated-at')).toBeInTheDocument();
+    expect(screen.getByTestId('report-unit-select')).toBeInTheDocument();
+  });
+
+  test('switches profiles and campaigns through the scout selectors', async () => {
+    const user = userEvent.setup();
+    const secondProfile = makeProfile({ profileId: 'profile-2', sellerName: 'Scout Beta' });
+    const summerCampaign = makeProfileCampaign({
+      campaignId: 'camp-2',
+      profileId: 'profile-2',
+      campaignName: 'Summer Fundraiser',
+      campaignYear: 2026,
+    });
+    const fallCampaign = makeProfileCampaign({
+      campaignId: 'camp-3',
+      profileId: 'profile-2',
+      campaignName: 'Fall Fundraiser',
+      campaignYear: 2026,
+    });
+    renderPage(
+      [
+        profilesMock([makeProfile(), secondProfile]),
+        profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
+        profileCampaignsMock('profile-2', [summerCampaign, fallCampaign]),
+        scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset()),
+        scoutDatasetMock(
+          'camp-2',
+          makeScoutDataset({
+            profileId: 'profile-2',
+            sellerName: 'Scout Beta',
+            campaignId: 'camp-2',
+            campaignName: 'Summer Fundraiser',
+            campaignYear: 2026,
+            snapshotAt: '2026-04-01T09:00:00Z',
+          }),
+        ),
+        scoutDatasetMock(
+          'camp-3',
+          makeScoutDataset({
+            profileId: 'profile-2',
+            sellerName: 'Scout Beta',
+            campaignId: 'camp-3',
+            campaignName: 'Fall Fundraiser',
+            campaignYear: 2026,
+            snapshotAt: '2026-05-01T09:00:00Z',
+          }),
+        ),
+        scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()]),
+        scoutOrdersMock('camp-2', [makeScoutOrder({ orderId: 'order-2', profileId: 'profile-2', campaignId: 'camp-2' })]),
+        scoutOrdersMock('camp-3', [makeScoutOrder({ orderId: 'order-3', profileId: 'profile-2', campaignId: 'camp-3' })]),
+      ],
+      '/campaign-reports?mode=scout',
+    );
+
+    const firstGeneratedAt = await screen.findByTestId('scout-report-generated-at');
+    const firstText = firstGeneratedAt.textContent ?? '';
+
+    // Switching the profile loads its campaigns and auto-selects the first.
+    await pickOption(user, 0, 'Scout Beta');
+    await waitFor(() => expect(screen.getByTestId('scout-report-generated-at').textContent).not.toBe(firstText));
+    const secondText = screen.getByTestId('scout-report-generated-at').textContent ?? '';
+
+    // Switching the campaign within the profile re-renders its report.
+    await pickOption(user, 1, 'Fall Fundraiser 2026');
+    await waitFor(() => expect(screen.getByTestId('scout-report-generated-at').textContent).not.toBe(secondText));
+  });
+
+  test('shows the loading state while the seller profiles load', async () => {
+    renderPage([pendingMock({ query: LIST_MY_PROFILES })], '/campaign-reports?mode=scout');
+
+    expect(await screen.findByRole('progressbar')).toBeInTheDocument();
+    expect(screen.queryByTestId('report-profile-select')).not.toBeInTheDocument();
+  });
+
+  test('fails loudly when the seller profiles query fails', async () => {
+    renderPage([
+      {
+        request: { query: LIST_MY_PROFILES },
+        error: new Error('Profiles service unavailable'),
+        maxUsageCount: 1,
+      } as MockedResponse,
+    ], '/campaign-reports?mode=scout');
+
+    expect(await screen.findByText(/Failed to load seller profiles: Profiles service unavailable/)).toBeInTheDocument();
+  });
+
+  test('shows the empty state when the caller has no seller profiles', async () => {
+    renderPage([profilesMock([])], '/campaign-reports?mode=scout');
+
+    expect(await screen.findByText('No seller profiles yet')).toBeInTheDocument();
+    expect(screen.getByText('Create a seller profile to view the scout campaign report.')).toBeInTheDocument();
+  });
+
+  test('shows the empty state when the selected profile has no campaigns', async () => {
+    renderPage([profilesMock([makeProfile()]), profileCampaignsMock(PROFILE_ID, [])], '/campaign-reports?mode=scout');
+
+    expect(await screen.findByText('No campaigns yet')).toBeInTheDocument();
+    expect(screen.getByText('Create a campaign on this profile to view the scout report.')).toBeInTheDocument();
+  });
+
+  test('fails loudly when the profile campaigns query fails', async () => {
+    renderPage([
+      profilesMock([makeProfile()]),
+      {
+        request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: PROFILE_ID } },
+        error: new Error('Campaigns service unavailable'),
+        maxUsageCount: 1,
+      } as MockedResponse,
+    ], '/campaign-reports?mode=scout');
+
+    expect(await screen.findByText(/Failed to load campaigns: Campaigns service unavailable/)).toBeInTheDocument();
+  });
+
+  test('shows an alert with retry when the scout dataset fails, and retry recovers without a unit timezone', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      profilesMock([makeProfile()]),
+      profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
+      {
+        request: { query: SCOUT_CAMPAIGN_DATASET, variables: { campaignId: SCOUT_CAMPAIGN_ID } },
+        error: new Error('Scout dataset unavailable'),
+        maxUsageCount: 1,
+      } as MockedResponse,
+      // The retry snapshot carries no unitTimezone: the stamp falls back to UTC.
+      scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset({ unitTimezone: undefined })),
+      scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()]),
+    ], '/campaign-reports?mode=scout');
+
+    expect(await screen.findByText('Scout dataset unavailable')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByTestId('scout-report-generated-at')).toBeInTheDocument();
+  });
+
+  test('shows an alert with retry when the orders query fails, and retry recovers', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      profilesMock([makeProfile()]),
+      profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
+      scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset()),
+      {
+        request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId: SCOUT_CAMPAIGN_ID } },
+        error: new Error('Orders service unavailable'),
+        maxUsageCount: 1,
+      } as MockedResponse,
+      scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()]),
+    ], '/campaign-reports?mode=scout');
+
+    expect(await screen.findByText('Orders service unavailable')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByTestId('scout-report-generated-at')).toBeInTheDocument();
+  });
+
+  test('renders the participant-safe happy path with approved credits and no finalization data', async () => {
+    renderPage(scoutModeMocks({}, scoutHappyOrders()), '/campaign-reports?mode=scout');
+
+    expect(await screen.findByTestId('scout-report-generated-at')).toBeInTheDocument();
+    // 1800 + 600 cents of individual sales, 1200 cents of approved credits.
+    expect(screen.getByText(/Individual Sales: \$24\.00/)).toBeInTheDocument();
+    expect(screen.getByText(/Approved Show & Sell Credits: \$12\.00/)).toBeInTheDocument();
+    expect(screen.getByText(/Combined Total: \$36\.00/)).toBeInTheDocument();
+    // The approved credit's event shows, and no finalization ID leaks anywhere.
+    expect((await screen.findAllByText(/Springfield Community Center/i)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/finalization/i)).not.toBeInTheDocument();
+  });
+
+  test('refresh refetches the scout dataset with a new snapshot timestamp', async () => {
+    const user = userEvent.setup();
+    let snapshotCount = 0;
+    const datasetMock: MockedResponse = {
+      request: { query: SCOUT_CAMPAIGN_DATASET, variables: { campaignId: SCOUT_CAMPAIGN_ID } },
+      maxUsageCount: REUSABLE,
+      result: () => {
+        snapshotCount += 1;
+        return {
           data: {
             __typename: 'Query',
-            listOrdersByCampaign: {
-              __typename: 'OrderConnection',
-              orders,
-              nextToken: null,
-            },
+            scoutCampaignDataset: makeScoutDataset({
+              snapshotAt: snapshotCount === 1 ? '2026-03-01T09:00:00Z' : '2026-03-05T14:00:00Z',
+            }),
           },
-        }),
+        };
       },
-    ];
-  }
+    };
+    renderPage([
+      profilesMock([makeProfile()]),
+      profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
+      datasetMock,
+      scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()]),
+    ], '/campaign-reports?mode=scout');
 
-  function renderReportsPage(mocks: MockedResponse[], initialEntries: string[] = ['/campaigns/camp-1/reports']) {
-    return render(
-      <MockedProvider mocks={mocks}>
-        <MemoryRouter initialEntries={initialEntries}>
-          <Routes>
-            <Route path="/campaigns/:campaignId/reports" element={<ReportsPage />} />
-            <Route path="/reports" element={<ReportsPage />} />
-          </Routes>
-        </MemoryRouter>
-      </MockedProvider>,
-    );
-  }
+    const firstGeneratedAt = await screen.findByTestId('scout-report-generated-at');
+    const firstText = firstGeneratedAt.textContent ?? '';
 
-  test('renders the order total from totalAmountCents via formatCents', async () => {
-    renderReportsPage(reportsPageMocks([REPORT_ORDER]));
-
-    expect(await screen.findByText('$48.00')).toBeInTheDocument();
-    expect(screen.getByText('Caramel Corn')).toBeInTheDocument();
-    expect(screen.getByText('(555) 010-0123')).toBeInTheDocument();
-  });
-
-  test('renders sparse orders with missing phone, address, and products', async () => {
-    renderReportsPage(reportsPageMocks([REPORT_ORDER, SPARSE_ORDER, NO_STREET_ORDER, EMPTY_ADDRESS_ORDER]));
-
-    expect(await screen.findByText('$48.00')).toBeInTheDocument();
-    expect(screen.getByText('$6.00')).toBeInTheDocument();
-    expect(screen.getByText('$7.00')).toBeInTheDocument();
-    expect(screen.getByText('$9.00')).toBeInTheDocument();
-    // formatPhoneNumber(undefined) -> em dash; an address with no street
-    // still renders its city/state/zip line.
-    expect(screen.getByText('—')).toBeInTheDocument();
-    expect(screen.getByText('Nowhere OH 44001')).toBeInTheDocument();
-    // '-' cells: sparse address + missing Caramel, no-street missing Butter,
-    // empty address + missing Butter.
-    expect(screen.getAllByText('-')).toHaveLength(5);
-  });
-
-  test('renders the empty-orders message and hides download buttons', async () => {
-    renderReportsPage([]);
-
-    expect(await screen.findByText(/No orders found for this campaign/i)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^CSV$/i })).not.toBeInTheDocument();
-  });
-
-  test('skips the orders query when the route carries no campaign id', async () => {
-    renderReportsPage([], ['/reports']);
-
-    expect(await screen.findByText(/No orders found for this campaign/i)).toBeInTheDocument();
-  });
-
-  test('CSV button downloads the orders report', async () => {
-    const createObjectURL = vi.fn(() => 'blob:mock-url');
-    const revokeObjectURL = vi.fn();
-    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-
-    renderReportsPage(reportsPageMocks([REPORT_ORDER]));
-    const csvButton = await screen.findByRole('button', { name: /^CSV$/i });
-    await userEvent.click(csvButton);
-
-    expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
-    expect(clickSpy).toHaveBeenCalled();
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-url');
-  });
-
-  test('XLSX button writes the orders workbook', async () => {
-    renderReportsPage(reportsPageMocks([REPORT_ORDER]));
-    const xlsxButton = await screen.findByRole('button', { name: /^XLSX$/i });
-    await userEvent.click(xlsxButton);
-
-    await waitFor(() => expect(writeFileMock).toHaveBeenCalledTimes(1));
-    expect(writeFileMock).toHaveBeenCalledWith(expect.anything(), 'campaign-camp-1.xlsx');
-  });
-
-  test('shows a snackbar when the XLSX download fails', async () => {
-    vi.spyOn(XLSX.utils, 'aoa_to_sheet').mockImplementation(() => {
-      throw new Error('sheet build failed');
-    });
-
-    renderReportsPage(reportsPageMocks([REPORT_ORDER]));
-    const xlsxButton = await screen.findByRole('button', { name: /^XLSX$/i });
-    await userEvent.click(xlsxButton);
-
-    expect(await screen.findByText(/Failed to download Excel file/i)).toBeInTheDocument();
-  });
-
-  test('mobile viewport shows the desktop warning and toggles the order table', async () => {
-    // The shared setup polyfills matchMedia with matches:false (desktop);
-    // flip it for this render so useMediaQuery(down('md')) reports mobile.
-    const originalMatchMedia = window.matchMedia;
-    window.matchMedia = (query: string) => ({
-      matches: true,
-      media: query,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => true,
-    });
-
-    try {
-      renderReportsPage(reportsPageMocks([REPORT_ORDER]));
-
-      expect(await screen.findByText(/designed for desktop viewing/i)).toBeInTheDocument();
-      // Mobile starts collapsed; the order table is hidden until expanded.
-      expect(screen.queryByText('$48.00')).not.toBeInTheDocument();
-
-      await userEvent.click(screen.getByRole('button', { name: /^Show Order Table$/i }));
-      expect(await screen.findByText('$48.00')).toBeInTheDocument();
-
-      await userEvent.click(screen.getByRole('button', { name: /^Hide Order Table$/i }));
-      expect(screen.queryByText('$48.00')).not.toBeInTheDocument();
-    } finally {
-      window.matchMedia = originalMatchMedia;
-    }
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.getByTestId('scout-report-generated-at').textContent).not.toBe(firstText));
   });
 });

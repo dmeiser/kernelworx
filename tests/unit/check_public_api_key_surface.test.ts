@@ -78,10 +78,9 @@ const PRIVATE_BEARING_TYPES = [
   "SellerProfile",
   "SharedProfile",
   "Order",
-  "UnitOrderDetail",
-  "UnitSellerSummary",
-  "UnitReport",
-  "CampaignReport",
+  "UnitCampaignDataset",
+  "UnitCampaignOrderLine",
+  "ScoutCampaignDataset",
 ];
 const NEVER_EXPOSED_FIELDS = ["publicOrders", "shareToken", "publicOrderCount", "receiptToken"];
 

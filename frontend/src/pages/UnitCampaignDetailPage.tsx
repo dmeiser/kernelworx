@@ -9,14 +9,15 @@
  * and renders the campaign through MUI tabs: Inventory & Custody, Movement
  * History, Order Fulfillment, Show & Sells, We Owe, and Scout Credits.
  * Breadcrumbs lead back to /units and the unit; the header carries the
- * campaign name and year, the unit's display name, and the unit's
- * council-need basis as a chip.
+ * campaign name and year, the unit's display name, the unit's council-need
+ * basis as a chip, and an Open Reports button that leads to the campaign
+ * reports page for this unit and campaign.
  */
 
 import React, { useState, type SyntheticEvent } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
-import { Box, Tabs, Tab, Chip, Stack } from '@mui/material';
+import { Box, Tabs, Tab, Chip, Stack, Button } from '@mui/material';
 import {
   Inventory as InventoryIcon,
   History as MovementIcon,
@@ -252,6 +253,7 @@ interface CampaignDetailViewProps {
   unitCampaignId: string;
   onBackToUnits: () => void;
   onBackToUnit: () => void;
+  onOpenReports: () => void;
   refetchInventory: () => void;
 }
 
@@ -263,6 +265,7 @@ const CampaignDetailView: React.FC<CampaignDetailViewProps> = ({
   unitCampaignId,
   onBackToUnits,
   onBackToUnit,
+  onOpenReports,
   refetchInventory,
 }) => {
   const [tab, setTab] = useState<CampaignTabValue>('inventory');
@@ -300,7 +303,14 @@ const CampaignDetailView: React.FC<CampaignDetailViewProps> = ({
           label: 'Back',
           'aria-label': 'Back to unit',
         }}
-        action={<Chip label={getCouncilNeedBasisLabel(inventory.councilNeedBasis)} size="small" variant="outlined" />}
+        action={
+          <Stack direction="row" spacing={1} alignItems="center">
+            <Chip label={getCouncilNeedBasisLabel(inventory.councilNeedBasis)} size="small" variant="outlined" />
+            <Button size="small" variant="outlined" onClick={onOpenReports} data-testid="open-unit-campaign-reports-button">
+              Open Reports
+            </Button>
+          </Stack>
+        }
       />
       <CampaignTabs tabValue={tab} onTabChange={handleTabChange} />
       <TabSections
@@ -371,6 +381,11 @@ export const UnitCampaignDetailPage: React.FC = () => {
       }}
       onBackToUnit={() => {
         void navigate(`/units/${unitId}`);
+      }}
+      onOpenReports={() => {
+        void navigate(
+          `/campaign-reports?unitId=${encodeURIComponent(unitId)}&unitCampaignId=${encodeURIComponent(unitCampaignId)}`,
+        );
       }}
       refetchInventory={() => {
         void inventoryQuery.refetch();

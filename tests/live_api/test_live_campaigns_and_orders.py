@@ -185,44 +185,6 @@ _SHARE_PROFILE_DIRECT = """mutation ShareProfileDirect($input: ShareProfileDirec
   }
 }"""
 
-_GET_UNIT_REPORT = """query GetUnitReport(
-  $unitType: String!
-  $unitNumber: Int!
-  $city: String
-  $state: String
-  $campaignName: String!
-  $campaignYear: Int!
-  $catalogId: ID!
-) {
-  getUnitReport(
-    unitType: $unitType
-    unitNumber: $unitNumber
-    city: $city
-    state: $state
-    campaignName: $campaignName
-    campaignYear: $campaignYear
-    catalogId: $catalogId
-  ) {
-    unitType
-    unitNumber
-    campaignName
-    campaignYear
-    sellers {
-      profileId
-      sellerName
-      totalSales
-      orderCount
-      orders {
-        orderId
-        customerName
-        totalAmount
-      }
-    }
-    totalSales
-    totalOrders
-  }
-}"""
-
 _DELETE_PROFILE = """mutation DeleteSellerProfile($profileId: ID!) {
   deleteSellerProfile(profileId: $profileId)
 }"""
@@ -407,8 +369,7 @@ def campaign_order_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator
     )
 
     # A second, UNSHARED profile+catalog+campaign with unit fields: the
-    # stranger-caller isolation cases and the unit-report scoping cases both
-    # need a target nobody else can read.
+    # stranger-caller isolation cases need a target nobody else can read.
     unit_profile = expect_data(
         owner.execute(_CREATE_PROFILE, {"input": {"sellerName": f"Live Unit Seller {suffix}"}}),
         "createSellerProfile",
@@ -449,27 +410,6 @@ def campaign_order_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator
         lambda data: data.get("getCampaign") is not None,
     )
 
-    # getUnitReport lists only sellers that have orders (campaign_reporting.py
-    # skips a seller with no orders and no sales), so the unshared unit campaign
-    # needs one seeded order or the unit-report scoping cases see no sellers.
-    unit_order = expect_data(
-        owner.execute(
-            _CREATE_ORDER,
-            {
-                "input": {
-                    "profileId": unit_profile_id,
-                    "campaignId": unit_campaign_id,
-                    "customerName": "Unit Buyer",
-                    "orderDate": _order_date(),
-                    "paymentMethod": "Cash",
-                    "lineItems": [{"productId": unit_product_id, "quantity": 1}],
-                }
-            },
-        ),
-        "createOrder",
-    )
-    unit_order_id = str(unit_order["orderId"])
-
     yield _CampaignOrderStack(
         owner=owner,
         contributor=live_clients["contributor"],
@@ -487,13 +427,9 @@ def campaign_order_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator
         unit_campaign_id=unit_campaign_id,
     )
 
-    # Teardown is best-effort and reverse-ordered: the seeded unit order goes
-    # first, then profiles (their delete cascades campaigns, orders, shares,
-    # and invites), then the catalogs, which refuse deletion while a campaign
-    # still references them.
-    result = owner.execute(_DELETE_ORDER, {"orderId": unit_order_id})
-    if not result.is_ok:
-        warnings.warn(f"cleanup: deleteOrder {unit_order_id} failed: {result.errors!r}")
+    # Teardown is best-effort and reverse-ordered: profiles first (their delete
+    # cascades campaigns, orders, shares, and invites), then the catalogs, which
+    # refuse deletion while a campaign still references them.
     for stale_profile_id in (profile_id, unit_profile_id):
         result = owner.execute(_DELETE_PROFILE, {"profileId": stale_profile_id})
         if not result.is_ok:
@@ -1098,60 +1034,3 @@ class TestOrderAuthorization:
         # oracle.
         result = owner.execute(_GET_ORDER, {"orderId": "ORDER#no-such-campaign#no-such-order"})
         expect_denied(result, allow_null_field="getOrder")
-
-
-@pytest.mark.live_api
-@security_contract("SEC-CAMPAIGN-ORDER-AUTHZ")
-class TestUnitReportScoping:
-    """getUnitReport covers only the sellers the caller can read: the owner
-    sees the scoped unit's data, an unshared caller sees an empty report —
-    never an error and never another seller's numbers."""
-
-    _UNIT_ARGS = {
-        "unitType": "Pack",
-        "unitNumber": 158,
-        "city": "Springfield",
-        "state": "IL",
-    }
-
-    @pytest.mark.live_api
-    @security_contract("SEC-CAMPAIGN-ORDER-AUTHZ")
-    def test_owner_sees_the_scoped_unit_report(self, campaign_order_stack: _CampaignOrderStack) -> None:
-        stack = campaign_order_stack
-        variables = {
-            **self._UNIT_ARGS,
-            "campaignName": stack.unit_campaign_name,
-            "campaignYear": 2026,
-            "catalogId": stack.unit_catalog_id,
-        }
-        data = _poll_until(
-            stack.owner,
-            _GET_UNIT_REPORT,
-            variables,
-            lambda d: any(
-                seller["profileId"] == stack.unit_profile_id
-                for seller in (d.get("getUnitReport") or {}).get("sellers") or []
-            ),
-        )
-        report = data["getUnitReport"]
-        seller_ids = [seller["profileId"] for seller in report["sellers"]]
-        assert stack.unit_profile_id in seller_ids
-        assert report["totalOrders"] >= 1
-        assert report["totalSales"] > 0
-
-    @pytest.mark.live_api
-    @security_contract("SEC-CAMPAIGN-ORDER-AUTHZ")
-    def test_unshared_caller_gets_an_empty_unit_report(self, campaign_order_stack: _CampaignOrderStack) -> None:
-        stack = campaign_order_stack
-        variables = {
-            **self._UNIT_ARGS,
-            "campaignName": stack.unit_campaign_name,
-            "campaignYear": 2026,
-            "catalogId": stack.unit_catalog_id,
-        }
-        # The report answers successfully but covers no sellers: isolation is
-        # an empty report, not an error and not another seller's data.
-        report = expect_data(stack.readonly.execute(_GET_UNIT_REPORT, variables), "getUnitReport")
-        assert report["sellers"] == []
-        assert report["totalOrders"] == 0
-        assert report["totalSales"] == 0

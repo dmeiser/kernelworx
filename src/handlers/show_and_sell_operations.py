@@ -11,6 +11,7 @@ try:  # pragma: no cover
     from domain import show_and_sell as ss_rules
     from domain.units import validate_idempotency_key
     from handlers import inventory_ledger_ops as ledger
+    from handlers import reporting_dataset_ops as reporting
     from handlers import show_and_sell_dataset_ops as dataset
     from handlers import show_and_sell_finalize_ops as finalize
     from handlers import show_and_sell_sales_ops as sales
@@ -20,12 +21,13 @@ try:  # pragma: no cover
     from handlers import unit_campaign_ops as campaign
     from handlers import unit_payment_ops as payment
     from storage.uow import TransactUnitOfWork
-    from utils import appsync_types, dynamodb, errors, ids
+    from utils import appsync_types, errors, ids
     from utils.handlers import lambda_handler as with_error_handling
 except ModuleNotFoundError:  # pragma: no cover
     from ..domain import show_and_sell as ss_rules
     from ..domain.units import validate_idempotency_key
     from ..handlers import inventory_ledger_ops as ledger
+    from ..handlers import reporting_dataset_ops as reporting
     from ..handlers import show_and_sell_dataset_ops as dataset
     from ..handlers import show_and_sell_finalize_ops as finalize
     from ..handlers import show_and_sell_sales_ops as sales
@@ -35,22 +37,23 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..handlers import unit_campaign_ops as campaign
     from ..handlers import unit_payment_ops as payment
     from ..storage.uow import TransactUnitOfWork
-    from ..utils import appsync_types, dynamodb, errors, ids
+    from ..utils import appsync_types, errors, ids
     from ..utils.handlers import lambda_handler as with_error_handling
 
-get_caller_id, tables = appsync_types.get_caller_id, dynamodb.tables
-AppError, ErrorCode = errors.AppError, errors.ErrorCode
+get_caller_id, AppError, ErrorCode = appsync_types.get_caller_id, errors.AppError, errors.ErrorCode
 ensure_campaign_id, require_profile_access = ids.ensure_campaign_id, store.require_profile_access
 Row = Dict[str, Any]
 Rows = List[Dict[str, Any]]
 _CANCELLED_STATUS, _JOIN_PK, _ACTIVE_UC_ATTR = "CANCELLED", "CAMPAIGN_JOIN#", "activeUnitCampaignId"
-_CAMPAIGN_ID_GSI, _LIVE_STATUSES = "campaignId-index", frozenset({ss_rules.STATUS_SCHEDULED, ss_rules.STATUS_ACTIVE})
+_LIVE_STATUSES = frozenset({ss_rules.STATUS_SCHEDULED, ss_rules.STATUS_ACTIVE})
 _RELEASE, _ZERO_DELTAS = ss_rules.MOVEMENT_EVENT_RELEASE, (0, 0, 0, 0)
 _QUERY_FIELDS = frozenset(
     {"unitCampaignShowAndSells", "showAndSellSchedule", "scoutCampaignOpportunities", "showAndSellDataset"}
-    | {"unitCampaignWeOweObligations", "unitCampaignCreditSummaries"}
+    | {"unitCampaignWeOweObligations", "unitCampaignCreditSummaries", "unitCampaignDataset"}
+    | {"unitCampaignOrderLines", "scoutCampaignDataset"}
 )
 _event_allocations, _unit_display_name = dataset._event_allocations, dataset._unit_display_name
+_seller_campaign_row, _unit_metadata = reporting._seller_campaign_row, reporting._unit_metadata
 
 
 def _resolve_arguments(field: str, event: Dict[str, Any]) -> Dict[str, Any]:
@@ -84,23 +87,9 @@ def show_and_sell_schedule(arguments: Dict[str, Any], caller_id: str) -> Dict[st
     return view
 
 
-def _seller_campaign_row(db_campaign_id: str) -> Row:
-    row = ledger._gsi_first(tables.campaigns, _CAMPAIGN_ID_GSI, "campaignId", db_campaign_id)
-    if row is None:
-        raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
-    return cast(Row, row)
-
-
 def _active_uc_id(db_campaign_id: str) -> str:
     guard = store._get_item(store._units(), {"pk": f"{_JOIN_PK}{db_campaign_id}", "sk": store._GUARD_SK})
     return str((guard or {}).get(_ACTIVE_UC_ATTR, ""))
-
-
-def _unit_metadata(unit_id: str) -> Row:
-    row = store._get_item(store._units(), {"pk": f"{store._UNIT_PK_PREFIX}{unit_id}", "sk": store._METADATA_SK})
-    if row is None:
-        raise AppError(ErrorCode.NOT_FOUND, "Unit not found")
-    return cast(Row, row)
 
 
 def _live_or_past(row: Row, now: str, include_past: bool) -> bool:
@@ -363,6 +352,9 @@ _FIELD_HANDLERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     "showAndSellDataset": dataset.show_and_sell_dataset,
     "unitCampaignWeOweObligations": we_owe.unit_campaign_we_owe_obligations,
     "unitCampaignCreditSummaries": dataset.unit_campaign_credit_summaries,
+    "unitCampaignDataset": reporting.unit_campaign_dataset,
+    "unitCampaignOrderLines": reporting.unit_campaign_order_lines,
+    "scoutCampaignDataset": reporting.scout_campaign_dataset,
     "createShowAndSell": create_show_and_sell,
     "updateShowAndSell": update_show_and_sell,
     "cancelShowAndSell": cancel_show_and_sell,

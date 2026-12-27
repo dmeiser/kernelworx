@@ -15,7 +15,7 @@ This Lambda is necessary because:
 Uses aioboto3 for async parallel queries:
 - owned_profile_ids, shared_profile_ids, and granted_unit_ids run concurrently
 - owned_catalog_ids, shared_catalog_ids, and unit_catalog_ids wait for their respective id lists, then run N queries in
-  parallel, bounded to the concurrency and chunk caps campaign_reporting uses (#541)
+  parallel, bounded to the concurrency and chunk caps batch_limits owns (#541)
 
 GraphQL query: listCatalogsInUse
 Returns: [ID!]! (list of catalog IDs)
@@ -35,10 +35,16 @@ import aioboto3
 # admin_operations does not import this module.
 from .admin_operations import _raise_gather_failures
 
-# The query-bounding caps are owned by the sibling report module so the two
-# modules cannot drift (#541): one concurrency cap and one chunk cap in the
+# The query-bounding caps are owned by utils.batch_limits so the catalog
+# fan-out cannot drift (#541): one concurrency cap and one chunk cap in the
 # codebase, not two.
-from .campaign_reporting import _ORDER_QUERY_CONCURRENCY, _PROFILE_BATCH_LIMIT
+try:  # pragma: no cover
+    from utils.batch_limits import ORDER_QUERY_CONCURRENCY, PROFILE_BATCH_LIMIT
+except ModuleNotFoundError:  # pragma: no cover
+    from ..utils.batch_limits import ORDER_QUERY_CONCURRENCY, PROFILE_BATCH_LIMIT
+
+_PROFILE_BATCH_LIMIT = PROFILE_BATCH_LIMIT
+_ORDER_QUERY_CONCURRENCY = ORDER_QUERY_CONCURRENCY
 
 # Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
@@ -223,11 +229,10 @@ async def _async_bounded_catalog_query(
     """Fan out one catalog query per id with bounded concurrency; any failure fails the request.
 
     Ids are processed in chunks no larger than
-    ``campaign_reporting._PROFILE_BATCH_LIMIT`` and each per-id query (its
+    ``utils.batch_limits.PROFILE_BATCH_LIMIT`` and each per-id query (its
     pagination loop included) holds one of
-    ``campaign_reporting._ORDER_QUERY_CONCURRENCY`` semaphore slots, so at most
-    that many DynamoDB queries are ever in flight at once - the same bounding
-    strategy the sibling report module uses (#541).
+    ``utils.batch_limits.ORDER_QUERY_CONCURRENCY`` semaphore slots, so at
+    most that many DynamoDB queries are ever in flight at once (#541).
 
     A per-id query failure is raised (see
     `admin_operations._raise_gather_failures`) instead of being logged and

@@ -5,10 +5,11 @@
  * error / not-found), the three not-found branches (a missing unit, a missing
  * inventory snapshot, and a campaign that is not in the unit's roster), the
  * header (campaign title, unit subtitle with the "Type Number" fallback, the
- * council-need basis chip, and back navigation), the breadcrumbs, the six
- * tabs and tab switching (including the We Owe and Scout Credits sections and
- * the We Owe section's inventory refetch), the ACTIVE-only roster handed to
- * the custody section, the Show & Sells tab's unit/campaign context props,
+ * council-need basis chip, the Open Reports button, and back navigation), the
+ * breadcrumbs, the six tabs and tab switching (including the We Owe and Scout
+ * Credits sections and the We Owe section's inventory refetch), the ACTIVE-only
+ * roster handed to the custody section, the Show & Sells tab's unit/campaign
+ * context props,
  * and the inventory refetch triggered by a section's onChanged. The sections
  * are stubbed here; each has its own test file.
  */
@@ -459,6 +460,21 @@ describe('UnitCampaignDetailPage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Units' }));
     expect(mockNavigate).toHaveBeenCalledWith('/units');
+  });
+
+  test('the Open Reports button renders and navigates to the campaign reports page', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('open-unit-campaign-reports-button')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('open-unit-campaign-reports-button')).toHaveTextContent('Open Reports');
+
+    await user.click(screen.getByTestId('open-unit-campaign-reports-button'));
+    expect(mockNavigate).toHaveBeenCalledWith(
+      `/campaign-reports?unitId=${encodeURIComponent(UNIT_ID)}&unitCampaignId=${encodeURIComponent(UNIT_CAMPAIGN_ID)}`,
+    );
   });
 
   test('switching tabs renders the matching section', async () => {

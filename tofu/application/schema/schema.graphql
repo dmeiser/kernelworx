@@ -588,72 +588,6 @@ type ProfileInvite {
   createdByAccountId: ID!
 }
 
-"""A unit-level sales report aggregating sellers (profiles) and their orders for a unit and season."""
-type UnitReport {
-  """The scout unit type the report covers."""
-  unitType: String!
-  """The scout unit number the report covers."""
-  unitNumber: Int!
-  """The campaign name the report covers (for example "Fall" or "Spring")."""
-  campaignName: String!
-  """The campaign year the report covers."""
-  campaignYear: Int!
-  """One summary per seller (profile) in the unit, limited to profiles the caller can read."""
-  sellers: [UnitSellerSummary!]!
-  """Total sales across all sellers in the report."""
-  totalSales: Float!
-  """Total orders across all sellers in the report."""
-  totalOrders: Int!
-}
-
-"""A per-seller (profile) summary within a unit report."""
-type UnitSellerSummary {
-  """The seller's profile ID."""
-  profileId: ID!
-  """The seller's display name."""
-  sellerName: String!
-  """The seller's total sales in the report."""
-  totalSales: Float!
-  """The number of orders the seller has in the report."""
-  orderCount: Int!
-  """The seller's individual orders in the report."""
-  orders: [UnitOrderDetail!]!
-}
-
-"""An individual order within a unit report."""
-type UnitOrderDetail {
-  """The order's unique ID."""
-  orderId: ID!
-  """The order's customer name."""
-  customerName: String!
-  """The buyer's email address, present only on orders that carry one (public order-page orders); null on authenticated and pre-feature orders. Unit reports carry it so the enable-time disclosure about buyer contact details appearing in reports and exports is true of the report itself."""
-  customerEmail: String
-  """When the order was placed."""
-  orderDate: AWSDateTime!
-  """The order's total amount."""
-  totalAmount: Float!
-  """The order's product lines."""
-  lineItems: [LineItem!]!
-}
-
-"""A generated report for a campaign (Excel or CSV), stored in S3 with a time-limited pre-signed download URL."""
-type CampaignReport {
-  """The report's unique ID (with the REPORT# prefix)."""
-  reportId: ID!
-  """The ID of the campaign the report covers."""
-  campaignId: ID!
-  """The ID of the profile that owns the campaign."""
-  profileId: ID!
-  """A pre-signed S3 URL to download the report (valid for a few hours)."""
-  reportUrl: AWSURL
-  """The report's generation status (COMPLETED once it has been generated and uploaded)."""
-  status: String!
-  """When the report was requested and generated."""
-  createdAt: AWSDateTime!
-  """When the pre-signed download URL expires."""
-  expiresAt: AWSDateTime
-}
-
 # ============================================================================
 # Public Order Placement Types
 # ============================================================================
@@ -1797,6 +1731,238 @@ type ShowAndSellDataset {
 }
 
 # ============================================================================
+# Unit Campaign & Scout Campaign Dataset Types (slice 6A; Cognito-only)
+# ============================================================================
+
+"""One seller's membership row on a unit campaign's roster, as the unit admin's reporting dataset sees it."""
+type UnitCampaignRosterMember {
+  """The seller's profile ID."""
+  profileId: ID!
+  """The seller's campaign the membership links to."""
+  campaignId: ID!
+  """The seller's display name, when known."""
+  sellerName: String
+  """The seller campaign's name, when known."""
+  campaignName: String
+  """The ID of the catalog the seller's campaign sells from, when the membership carries one."""
+  scoutCampaignCatalogId: ID
+  """Whether the membership is active or was removed."""
+  status: UnitCampaignMembershipStatus!
+  """When the seller joined."""
+  joinedAt: AWSDateTime!
+  """When the membership was removed, when removed."""
+  removedAt: AWSDateTime
+  """The membership record's optimistic-locking version."""
+  version: Int!
+}
+
+"""The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, we-owe obligations, and credit summaries, all as of one snapshot instant."""
+type UnitCampaignDataset {
+  """The unit's ID."""
+  unitId: ID!
+  """The unit's display name."""
+  unitDisplayName: String!
+  """The scout unit type (for example Pack, Troop, Crew, Ship, Post)."""
+  unitType: String!
+  """The scout unit number (a positive integer)."""
+  unitNumber: Int!
+  """The city the unit is based in."""
+  city: String!
+  """The state the unit is based in."""
+  state: String!
+  """The timezone the unit's schedules are interpreted in."""
+  unitTimezone: String!
+  """The split method new unit campaigns use by default."""
+  splitDefault: SplitMethod!
+  """The basis the unit uses to determine its council need."""
+  councilNeedBasis: CouncilNeedBasis!
+  """The unit campaign's ID."""
+  unitCampaignId: ID!
+  """The campaign's name (for example "Fall" or "Spring")."""
+  campaignName: String!
+  """The campaign's year (for example 2024)."""
+  campaignYear: Int!
+  """Whether the unit campaign is active."""
+  isActive: Boolean!
+  """The ID of the catalog the unit campaign sells from."""
+  catalogId: ID!
+  """The catalog's display name."""
+  catalogName: String
+  """The catalog's products available to the campaign."""
+  catalogProducts: [Product!]!
+  """The campaign's roster: every seller membership row, active and removed."""
+  roster: [UnitCampaignRosterMember!]!
+  """Every product's inventory position on the campaign's ledger."""
+  inventoryPositions: [InventoryPosition!]!
+  """Every scout custody balance recorded on the campaign."""
+  custodyBalances: [ScoutCustodyBalance!]!
+  """Every Show & Sell event scheduled on the campaign."""
+  events: [ShowAndSell!]!
+  """Every event's inventory allocations."""
+  allocations: [EventInventoryAllocation!]!
+  """Every signup for the campaign's events, including cancelled ones."""
+  signups: [ShowAndSellSignup!]!
+  """Every sale recorded at the campaign's events."""
+  sales: [ShowAndSellSale!]!
+  """Every finalization recorded for the campaign's events."""
+  finalizations: [ShowAndSellFinalization!]!
+  """Every we-owe obligation the campaign's sales created."""
+  weOweObligations: [WeOweObligation!]!
+  """Every scout's credit summary credited through the campaign's events."""
+  creditSummaries: [ScoutCampaignCreditSummary!]!
+  """The instant the dataset was assembled; every list is a snapshot as of this time."""
+  snapshotAt: AWSDateTime!
+}
+
+"""One PII-redacted order line from a seller campaign within a unit campaign: the product, quantities, and prices only. Buyer names, contact details, payment methods, and notes never appear."""
+type UnitCampaignOrderLine {
+  """The order's unique ID."""
+  orderId: ID!
+  """The line item's ID."""
+  lineItemId: ID!
+  """The selling seller's profile ID."""
+  profileId: ID!
+  """The seller campaign the order belongs to."""
+  campaignId: ID!
+  """The seller's display name, when known."""
+  sellerName: String
+  """When the order was placed."""
+  orderDate: AWSDateTime!
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """The quantity ordered."""
+  quantity: Int!
+  """How much of the line's quantity has been fulfilled."""
+  fulfilledQuantity: Int!
+  """The product's price per unit, in cents."""
+  pricePerUnitCents: Int!
+  """The line's subtotal, in cents."""
+  subtotalCents: Int!
+}
+
+"""A page of PII-redacted order lines from a unit campaign's seller campaigns, with a token for fetching the next page."""
+type UnitCampaignOrderLineConnection {
+  """The order lines on this page."""
+  items: [UnitCampaignOrderLine!]!
+  """Token to pass to unitCampaignOrderLines to fetch the next page, or null if there are no more results."""
+  nextToken: String
+}
+
+"""One product's custody balance a participant holds, as the participant-safe view sees it: the product, the quantity held with the scout, and the record's version."""
+type ParticipantCustodyBalance {
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """Stock the participant holds in custody (issued, not yet sold or returned)."""
+  withScoutQty: Int!
+  """The custody record's optimistic-locking version."""
+  version: Int!
+  """When the custody record was last modified."""
+  updatedAt: AWSDateTime!
+}
+
+"""One Show & Sell event a participant committed to, as the participant-safe view sees it: the slot, location, and timing, plus the participant's own minutes worked and signup status."""
+type ParticipantCommitment {
+  """The event's ID."""
+  showAndSellId: ID!
+  """The slot's ID."""
+  slotId: ID!
+  """A human-friendly label for the slot (for example "Morning shift"), or null."""
+  slotLabel: String
+  """Where the event takes place (for example "Community center")."""
+  locationName: String!
+  """A street address for the location, or null."""
+  address: String
+  """The hosting unit's display name."""
+  unitDisplayName: String!
+  """The hosting unit's timezone, used to render times locally."""
+  unitTimezone: String!
+  """The instant the event window opens."""
+  startAt: AWSDateTime!
+  """The instant the event window closes."""
+  endAt: AWSDateTime!
+  """The minutes the participant actually worked at the event."""
+  actualMinutes: Int!
+  """The participant's signup status for the event."""
+  status: ShowAndSellSignupStatus!
+}
+
+"""One approved credit a participant earned at a Show & Sell event, as the participant-safe view sees it: the event, location, and timing, the credit amount in cents, and the minutes worked. Finalization IDs and actor IDs never appear."""
+type ParticipantApprovedCredit {
+  """The event's ID."""
+  showAndSellId: ID!
+  """Where the event took place (for example "Community center")."""
+  locationName: String!
+  """The instant the event window opens."""
+  startAt: AWSDateTime!
+  """The instant the event window closes."""
+  endAt: AWSDateTime!
+  """The approved credit's amount, in cents."""
+  amountCents: Int!
+  """The minutes the participant actually worked at the event."""
+  actualMinutes: Int!
+}
+
+"""One Show & Sell event a participant has a pending allocation for, as the participant-safe view sees it: the event, location, and timing, the event's effective status, and the minutes worked. Pool shares, cash, sales totals, and other scouts' data never appear."""
+type ParticipantPendingAllocation {
+  """The event's ID."""
+  showAndSellId: ID!
+  """Where the event takes place (for example "Community center")."""
+  locationName: String!
+  """The instant the event window opens."""
+  startAt: AWSDateTime!
+  """The instant the event window closes."""
+  endAt: AWSDateTime!
+  """The event's stored status resolved against its time window."""
+  effectiveStatus: ShowAndSellStatus!
+  """The minutes the participant actually worked at the event."""
+  actualMinutes: Int!
+}
+
+"""The scout's full reporting dataset for one seller campaign: the campaign, its unit-campaign linkage, custody scopes, Show & Sell opportunities, commitments, approved credits, and pending allocations, all as of one snapshot instant."""
+type ScoutCampaignDataset {
+  """The scout's profile ID."""
+  profileId: ID!
+  """The scout's display name, or null."""
+  sellerName: String
+  """The seller campaign's ID."""
+  campaignId: ID!
+  """The campaign's name (for example "Fall" or "Spring")."""
+  campaignName: String!
+  """The campaign's year (for example 2024)."""
+  campaignYear: Int!
+  """Whether the campaign is joined to a unit campaign."""
+  isJoinedToUnitCampaign: Boolean!
+  """The joined unit's ID, or null when the campaign is not joined."""
+  unitId: ID
+  """The joined unit's display name, or null when the campaign is not joined."""
+  unitDisplayName: String
+  """The joined unit's timezone, or null when the campaign is not joined."""
+  unitTimezone: String
+  """The joined unit campaign's ID, or null when the campaign is not joined."""
+  unitCampaignId: ID
+  """The joined unit campaign's name, or null when the campaign is not joined."""
+  unitCampaignName: String
+  """Every product custody balance the scout holds, scoped to the participant-safe view."""
+  custodyScopes: [ParticipantCustodyBalance!]!
+  """Every Show & Sell event the campaign can sign up for, as participant-safe opportunities."""
+  opportunities: [ShowAndSellOpportunity!]!
+  """Every Show & Sell event the participant committed to."""
+  commitments: [ParticipantCommitment!]!
+  """Every approved credit the participant earned."""
+  approvedCredits: [ParticipantApprovedCredit!]!
+  """The total of the participant's approved credits, in cents."""
+  approvedCreditTotalCents: Int!
+  """Every Show & Sell event the participant has a pending allocation for."""
+  pendingAllocations: [ParticipantPendingAllocation!]!
+  """The instant the dataset was assembled; every list is a snapshot as of this time."""
+  snapshotAt: AWSDateTime!
+}
+
+# ============================================================================
 # Input Types
 # ============================================================================
 
@@ -2835,24 +3001,6 @@ type Query {
     profileId: ID!
   ): [ProfileInvite!]!
 
-  """Generate a unit-level sales report for a unit and season, covering only the sellers (profiles) the caller can read. catalogId is required so the report reflects a single catalog."""
-  getUnitReport(
-    """The scout unit type."""
-    unitType: String!,
-    """The scout unit number."""
-    unitNumber: Int!,
-    """The city, to identify the unit."""
-    city: String,
-    """The state, to identify the unit."""
-    state: String,
-    """The campaign name (for example "Fall" or "Spring")."""
-    campaignName: String!,
-    """The campaign year (for example 2024)."""
-    campaignYear: Int!,
-    """The catalog ID to build the report from."""
-    catalogId: ID!
-  ): UnitReport
-
   # Payment method queries
   """The payment methods available to the caller: the caller's stored custom methods plus the built-in "Cash" and "Check" methods, sorted by name."""
   myPaymentMethods: [PaymentMethod!]!
@@ -2959,6 +3107,27 @@ type Query {
     """The unit campaign's ID."""
     unitCampaignId: ID!
   ): [ScoutCampaignCreditSummary!]!
+
+  # Unit campaign & scout campaign reporting datasets (slice 6A; Cognito-only)
+  """The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, we-owe obligations, and credit summaries."""
+  unitCampaignDataset(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!
+  ): UnitCampaignDataset!
+  """The unit admin's PII-redacted order lines from a unit campaign's seller campaigns, paginated. Buyer contact details, payment methods, and notes never appear."""
+  unitCampaignOrderLines(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!,
+    """Maximum number of order lines to return in the page."""
+    limit: Int,
+    """Opaque cursor from a previous page; omit to start from the first page."""
+    nextToken: String
+  ): UnitCampaignOrderLineConnection!
+  """The scout's full reporting dataset for one seller campaign: the campaign, its unit-campaign linkage, custody scopes, Show & Sell opportunities, commitments, approved credits, and pending allocations."""
+  scoutCampaignDataset(
+    """The seller campaign's ID."""
+    campaignId: ID!
+  ): ScoutCampaignDataset!
 
   # Admin queries (requires the ADMIN Cognito group)
   """List all Cognito users, merged with their stored Account data, with pagination (admin only)."""

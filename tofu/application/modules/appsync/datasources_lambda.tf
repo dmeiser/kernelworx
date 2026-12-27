@@ -14,18 +14,6 @@ resource "aws_appsync_datasource" "list_catalogs_in_use" {
 }
 
 
-resource "aws_appsync_datasource" "unit_reporting" {
-  api_id           = aws_appsync_graphql_api.main.id
-  name             = "UnitReportingDS"
-  type             = "AWS_LAMBDA"
-  service_role_arn = var.appsync_service_role_arn
-
-  lambda_config {
-    function_arn = var.lambda_function_arns["unit-reporting"]
-  }
-}
-
-
 resource "aws_appsync_datasource" "delete_campaign_orders" {
   api_id           = aws_appsync_graphql_api.main.id
   name             = "DeleteCampaignOrdersDS"

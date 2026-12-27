@@ -257,10 +257,9 @@ resource "aws_iam_role_policy" "lambda_admin_cloudfront" {
 # =============================================================================
 #
 # First scoped per-domain execution role, establishing the pattern the remaining
-# #326 chunks reuse. Assigned to the campaign-domain handlers via the lambda
+# #326 chunks reuse. Assigned to the campaign-domain handler via the lambda
 # module's domain-role map (lambda_domain_role_arns):
 #   - delete-campaign-orders (handlers/campaign_operations.py)
-#   - unit-reporting (handlers/campaign_reporting.py)
 #
 # DynamoDB scope was verified against the handler source (including the shared
 # auth helpers in src/utils/auth.py):
@@ -269,11 +268,11 @@ resource "aws_iam_role_policy" "lambda_admin_cloudfront" {
 #   - profiles:  Query / BatchGetItem via auth helpers (owner/share checks)
 #   - shares:    GetItem / BatchGetItem via auth helpers
 #
-# Read-only actions where the handlers only read; the single write action is
+# Read-only actions where the handler only reads; the single write action is
 # BatchWriteItem scoped to the orders table (the boto3 resource-style
 # batch_writer issues BatchWriteItem, which cannot be restricted to
 # delete-only at the IAM action level). No S3, CloudFront, or Cognito
-# permissions: neither handler touches those services. The monolithic shared
+# permissions: the handler touches none of those services. The monolithic shared
 # role was retired in #355 (chunk 5), the final chunk of the #326 split.
 
 locals {
@@ -628,7 +627,6 @@ resource "aws_iam_role_policy" "lambda_payment_s3" {
 # Fourth scoped per-domain execution role, reusing the wiring pattern #351
 # established (the lambda module's lambda_domain_role_arns map). Assigned to
 # the account/reporting-domain handlers:
-#   - request-report            (handlers/report_generation.py)
 #   - list-catalogs-in-use      (handlers/list_catalogs_in_use.py)
 #   - list-unit-catalogs        (handlers/list_unit_catalogs.py)
 #   - list-unit-campaign-catalogs (handlers/list_unit_catalogs.py)
@@ -640,11 +638,6 @@ resource "aws_iam_role_policy" "lambda_payment_s3" {
 #
 # DynamoDB scope was verified against the handler source (including the shared
 # helpers they invoke):
-#   - request-report: Query on campaigns campaignId-index GSI, Query on the
-#     orders base table (all orders for the campaign), and the single-profile
-#     auth path utils.auth.check_profile_access (strongly consistent GetItem
-#     on profiles base table, GetItem on shares, Query on profiles
-#     profileId-index GSI). Read-only.
 #   - list-catalogs-in-use: Query on the profiles base table (ownerAccountId),
 #     Query on shares targetAccountId-index GSI, per-share owner re-validation
 #     (#530, the #432 stale-share check) as a strongly consistent GetItem on
@@ -661,16 +654,9 @@ resource "aws_iam_role_policy" "lambda_payment_s3" {
 # Every handler in this domain is read-only on DynamoDB: no PutItem,
 # UpdateItem, DeleteItem, BatchWriteItem, or TransactWriteItems anywhere in
 # the traced call chains, so the role grants only GetItem/Query/BatchGetItem.
-#
-# S3 scope: request-report writes the generated report under
-# reports/<profileId>/<campaignId>/ in the exports bucket and returns a
-# pre-signed GET URL valid for 3 hours. s3:PutObject covers the upload; the
-# pre-signed download is authorized at request time against the signing
-# role's policy, so the role must also hold s3:GetObject on the reports
-# prefix (same reasoning as the #353 payment role's QR prefix). Scoped to
-# the reports/* prefix only. No CloudFront or Cognito permissions. The
-# monolithic shared role was retired in #355 (chunk 5), the final chunk of
-# the #326 split.
+# No S3, CloudFront, or Cognito permissions: the domain's remaining handlers
+# read only from DynamoDB. The monolithic shared role was retired in #355
+# (chunk 5), the final chunk of the #326 split.
 
 locals {
   account_reporting_table_keys = ["profiles", "shares", "campaigns", "orders", "catalogs"]
@@ -720,32 +706,6 @@ resource "aws_iam_role_policy" "lambda_account_reporting_dynamodb" {
   name   = "dynamodb-access"
   role   = aws_iam_role.lambda_account_reporting_execution.id
   policy = data.aws_iam_policy_document.lambda_account_reporting_dynamodb.json
-}
-
-data "aws_iam_policy_document" "lambda_account_reporting_s3" {
-  # request-report uploads the generated report and returns a pre-signed GET
-  # URL; S3 authorizes the pre-signed request against the signing role's
-  # policy at request time, so the role must hold GetObject on the reports
-  # prefix. KICS flags scoped s3:GetObject as potential data exfiltration;
-  # the keys are written by this same handler under reports/<profileId>/ and
-  # access is ownership-validated in code, so this is expected access, not
-  # exfiltration.
-  # kics-scan disable-line
-  statement {
-    effect = "Allow"
-    # kics-scan ignore-line
-    actions = [
-      "s3:PutObject",
-      "s3:GetObject",
-    ]
-    resources = ["${var.exports_bucket_arn}/reports/*"]
-  }
-}
-
-resource "aws_iam_role_policy" "lambda_account_reporting_s3" {
-  name   = "s3-reports"
-  role   = aws_iam_role.lambda_account_reporting_execution.id
-  policy = data.aws_iam_policy_document.lambda_account_reporting_s3.json
 }
 
 # =============================================================================
@@ -1371,12 +1331,12 @@ output "lambda_admin_execution_role_name" {
 }
 
 output "lambda_account_reporting_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the account/reporting domain (request-report, list-catalogs-in-use, list-unit-catalogs, list-unit-campaign-catalogs). Chunk 4 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the account/reporting domain (list-catalogs-in-use, list-unit-catalogs, list-unit-campaign-catalogs). Chunk 4 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_account_reporting_execution.arn
 }
 
 output "lambda_campaign_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the campaign domain (delete-campaign-orders, unit-reporting). First entry of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the campaign domain (delete-campaign-orders). First entry of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_campaign_execution.arn
 }
 

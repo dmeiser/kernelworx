@@ -53,7 +53,7 @@ PUBLIC_API_KEY_OPERATIONS: frozenset[str] = frozenset(
     {"publicGetOrderOffer", "publicGetOrderReceipt", "publicCreateOrder"}
 )
 
-# The 37 root Query fields with no @aws_api_key directive.
+# The 39 root Query fields with no @aws_api_key directive.
 COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
     {
         "getMyAccount",
@@ -71,7 +71,6 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
         "listOrdersByCampaign",
         "listSharesByProfile",
         "listInvitesByProfile",
-        "getUnitReport",
         "myPaymentMethods",
         "paymentMethodsForProfile",
         "adminListUsers",
@@ -97,6 +96,10 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
         "showAndSellDataset",
         "unitCampaignWeOweObligations",
         "unitCampaignCreditSummaries",
+        # Unit & scout campaign reporting datasets (rebuild slice 6A).
+        "unitCampaignDataset",
+        "unitCampaignOrderLines",
+        "scoutCampaignDataset",
     }
 )
 
@@ -363,7 +366,7 @@ CONTRACT_DESCRIPTIONS: dict[str, str] = {
     ),
 }
 
-# Every one of the 114 root operations mapped to the contract(s) whose security
+# Every one of the 116 root operations mapped to the contract(s) whose security
 # property governs it. The two boundary contracts (SEC-AUTH-ANON,
 # SEC-AUTH-APIKEY) map to the surfaces they define — the own-account operations
 # and the API-key operations respectively — while every domain operation maps
@@ -388,7 +391,6 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "listOrdersByCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
     "listSharesByProfile": ("SEC-SHARE-ESCALATION",),
     "listInvitesByProfile": ("SEC-SHARE-ESCALATION",),
-    "getUnitReport": ("SEC-CAMPAIGN-ORDER-AUTHZ", "SEC-PROFILE-AUTHZ"),
     "myPaymentMethods": ("SEC-PAYMENT-QR-S3-OCC",),
     "paymentMethodsForProfile": ("SEC-PAYMENT-QR-S3-OCC", "SEC-PROFILE-AUTHZ"),
     "adminListUsers": ("SEC-CATALOG-ADMIN-MFA",),
@@ -500,6 +502,14 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "updateShowAndSellRoundingDraft": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "finalizeShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "reopenShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    # -- Unit & scout campaign reporting datasets (rebuild slice 6A) ------------
+    # Unit-admin dataset reads are grant-bound (tenant isolation) and read the
+    # campaign's ledger stock (inventory custody OCC); the scout-facing dataset
+    # read is the participant-safe projection of a seller campaign, gated by
+    # profile authorization.
+    "unitCampaignDataset": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "unitCampaignOrderLines": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "scoutCampaignDataset": ("SEC-PARTICIPANT-PROJECTION", "SEC-PROFILE-AUTHZ"),
     # -- API-key Mutation ------------------------------------------------------
     "publicCreateOrder": ("SEC-PUBLIC-ORDERS", "SEC-AUTH-APIKEY"),
 }

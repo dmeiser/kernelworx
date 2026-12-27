@@ -15,8 +15,8 @@ the policy.
 The behavioral tests invoke the real ``lambda_handler`` router against moto
 DynamoDB while recording every API call at the botocore layer, then assert the
 recorded (operation, table) pairs stay within what the scoped role permits.
-Every field the router dispatches rides a behavioral test -- the six query
-fields and the seventeen mutation fields, all 23 -- and a completeness guard
+Every field the router dispatches rides a behavioral test -- the nine query
+fields and the seventeen mutation fields, all 26 -- and a completeness guard
 pins the router's handler map against that vocabulary.
 TransactWriteItems is expanded into the per-item actions IAM actually
 authorizes (PutItem/UpdateItem/DeleteItem/ConditionCheckItem with the item's
@@ -82,6 +82,9 @@ WE_OWE_ID = "we-owe-1"
 FINALIZATION_ID = "final-1"
 SECOND_PROFILE_ID = "PROFILE#p2"
 SALE_TS = "2026-01-10T00:00:00.000000Z"  # a fixed saleAt: the sale view's sort key only
+ORDER_ID = "ORDER#camp-1#ss-1"
+ORDER_TS = "2026-01-05T00:00:00.000000Z"  # the order's GSI sort-key stamp
+ORDER_DATE = "2026-01-05T00:00:00+00:00"  # the order's stored orderDate
 
 # The exact 13-key ShowAndSellOpportunity projection and the 8-key
 # participant-safe signup projection: the contract the query surfaces must
@@ -106,6 +109,84 @@ _OPPORTUNITY_KEYS = frozenset(
 _SIGNUP_KEYS = frozenset(
     {"showAndSellId", "slotId", "unitCampaignId", "profileId", "campaignId", "status", "actualMinutes", "version"}
 )
+
+# The Slice-6 contract shapes: the 27-key admin dataset bundle, the 18-key
+# participant-safe scout dataset, and the 12-key PII-redacted order line.
+# None of these projections may ever widen.
+_DATASET_KEYS = frozenset(
+    {
+        "unitId",
+        "unitDisplayName",
+        "unitType",
+        "city",
+        "state",
+        "splitDefault",
+        "councilNeedBasis",
+        "unitNumber",
+        "unitTimezone",
+        "unitCampaignId",
+        "campaignName",
+        "campaignYear",
+        "isActive",
+        "catalogId",
+        "catalogName",
+        "catalogProducts",
+        "roster",
+        "inventoryPositions",
+        "custodyBalances",
+        "events",
+        "allocations",
+        "signups",
+        "sales",
+        "finalizations",
+        "weOweObligations",
+        "creditSummaries",
+        "snapshotAt",
+    }
+)
+_SCOUT_DATASET_KEYS = frozenset(
+    {
+        "profileId",
+        "sellerName",
+        "campaignId",
+        "campaignName",
+        "campaignYear",
+        "isJoinedToUnitCampaign",
+        "unitId",
+        "unitDisplayName",
+        "unitTimezone",
+        "unitCampaignId",
+        "unitCampaignName",
+        "custodyScopes",
+        "opportunities",
+        "commitments",
+        "approvedCredits",
+        "approvedCreditTotalCents",
+        "pendingAllocations",
+        "snapshotAt",
+    }
+)
+_ORDER_LINE_KEYS = frozenset(
+    {
+        "orderId",
+        "lineItemId",
+        "profileId",
+        "campaignId",
+        "sellerName",
+        "orderDate",
+        "productId",
+        "productName",
+        "quantity",
+        "fulfilledQuantity",
+        "pricePerUnitCents",
+        "subtotalCents",
+    }
+)
+# The buyer/payer footprint the order-line view must never leak.
+_ORDER_PII_FIELDS = ("customerName", "customerPhone", "customerEmail", "paymentMethod", "buyerName", "notes")
+# Key fragments that must never ride the participant-safe scout dataset:
+# unit-admin, actor/audit, buyer, cash, and finalization identifiers.
+_FORBIDDEN_KEY_FRAGMENTS = ("admin", "actor", "buyer", "cash", "finalizationId")
 
 
 class ApiCallRecorder:
@@ -198,6 +279,40 @@ def assert_read_only_path(recorder: ApiCallRecorder) -> None:
     """A query path must not mutate anything: only GetItem/Query/BatchGetItem ride along."""
     writes = {op for op, _ in recorder.dynamodb_calls if op not in READ_ONLY_ACTIONS}
     assert not writes, f"query path issued writes: {writes}"
+
+
+def _assert_no_forbidden_keys(payload: Any) -> None:
+    """Recursively assert no key of one payload carries a forbidden fragment.
+
+    The participant-safe scout dataset must never expose unit-admin,
+    actor/audit, buyer, cash, or finalization identifiers: every key at
+    every depth of the bundle is checked against the fragment set.
+    """
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            for fragment in _FORBIDDEN_KEY_FRAGMENTS:
+                assert fragment not in str(key).lower(), f"forbidden key fragment {fragment!r} leaked via {key!r}"
+            _assert_no_forbidden_keys(value)
+    elif isinstance(payload, (list, tuple)):
+        for item in payload:
+            _assert_no_forbidden_keys(item)
+
+
+def _assert_no_other_scout_data(payload: Any, other_profile_id: str) -> None:
+    """Recursively assert another scout's profile id never rides any string value.
+
+    The scout dataset is caller-scoped: the other scout's signup rows and
+    their derived views stay server-side, so that profile id must not appear
+    anywhere in the response.
+    """
+    if isinstance(payload, dict):
+        for value in payload.values():
+            _assert_no_other_scout_data(value, other_profile_id)
+    elif isinstance(payload, (list, tuple)):
+        for item in payload:
+            _assert_no_other_scout_data(item, other_profile_id)
+    elif isinstance(payload, str):
+        assert other_profile_id not in payload, f"another scout's profile id leaked: {payload!r}"
 
 
 def _ts(offset: timedelta = timedelta(0)) -> str:
@@ -638,6 +753,66 @@ def _seed_credit_summary(
     )
 
 
+def _seed_custody(qty: int = 2) -> None:
+    """Seed the caller's custody row for the unit campaign's product."""
+    tables.unit_campaign_ledger.put_item(
+        Item={
+            "pk": LEDGER_PK,
+            "sk": f"CUSTODY#{PROFILE_ID}#{PRODUCT}",
+            "productId": PRODUCT,
+            "profileId": PROFILE_ID,
+            "campaignId": CAMPAIGN_ID,
+            "withScoutQty": qty,
+            "version": 1,
+            "updatedAt": _ts(timedelta(days=-1)),
+        }
+    )
+
+
+def _seed_unit_order() -> None:
+    """Seed one order linked to the unit campaign, carrying the full PII footprint.
+
+    The ``unitCampaignId-orderSortKey-index`` GSI needs both key attributes
+    on the row; the buyer/payer fields are the redaction contract's poison.
+    """
+    tables.orders.put_item(
+        Item={
+            "orderId": ORDER_ID,
+            "campaignId": CAMPAIGN_ID,
+            "profileId": PROFILE_ID,
+            "unitCampaignId": UC_ID,
+            "orderSortKey": f"{ORDER_TS}#{ORDER_ID}",
+            "orderDate": ORDER_DATE,
+            "customerName": "Jane Buyer",
+            "customerPhone": "+15551234567",
+            "customerEmail": "jane@example.com",
+            "paymentMethod": "Visa",
+            "notes": "Gift wrap",
+            "totalAmountCents": 3 * PRICE_CENTS,
+            "lineItems": [
+                {
+                    "lineItemId": "li-1",
+                    "productId": PRODUCT,
+                    "productName": "Widget",
+                    "quantity": 2,
+                    "fulfilledQuantity": 1,
+                    "pricePerUnitCents": PRICE_CENTS,
+                    "subtotalCents": 2 * PRICE_CENTS,
+                },
+                {
+                    "lineItemId": "li-2",
+                    "productId": PRODUCT,
+                    "productName": "Widget",
+                    "quantity": 1,
+                    "fulfilledQuantity": 0,
+                    "pricePerUnitCents": PRICE_CENTS,
+                    "subtotalCents": PRICE_CENTS,
+                },
+            ],
+        }
+    )
+
+
 def _seed_admin_stack() -> None:
     """The unit admin grant, the unit-campaign row, the catalog, and the profile."""
     _seed_unit()
@@ -668,6 +843,9 @@ _SS_QUERY_FIELDS = frozenset(
         "showAndSellDataset",
         "unitCampaignWeOweObligations",
         "unitCampaignCreditSummaries",
+        "unitCampaignDataset",
+        "unitCampaignOrderLines",
+        "scoutCampaignDataset",
     }
 )
 
@@ -1050,6 +1228,135 @@ class TestShowSellDatasetQueries:
         assert ("Query", LEDGER_TABLE) in api_calls.dynamodb_calls
 
 
+class TestSlice6ReportingQueries:
+    """The three Slice-6 read fields: the admin dataset, the order lines, the scout dataset."""
+
+    def test_unit_campaign_dataset(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_admin_stack()
+        _seed_campaign()
+        _seed_membership()
+        _seed_event(*_pair(timedelta(days=1), timedelta(days=3)))
+        slot_start, slot_end = _pair(timedelta(days=1, hours=1), timedelta(days=1, hours=2))
+        _seed_allocation(slot_start, slot_end)
+        _seed_signup(actual_minutes=30)
+        _seed_sale_row()
+        _seed_obligation()
+        _seed_finalization()
+        _seed_credit_summary()
+        _seed_balance(qty=10, version=1)
+        _seed_custody()
+        _seed_unit_order()
+        api_calls.attach()
+        bundle = _ss_dispatch("unitCampaignDataset", {"unitCampaignId": UC_ID})
+        assert set(bundle) == _DATASET_KEYS, "the dataset bundle widened or shrank"
+        assert len(bundle) == 27, "the dataset bundle is a 27-field contract"
+        assert bundle["unitNumber"] == 158, "the unit number must ride the bundle"
+        assert bundle["unitDisplayName"] == "Pack 158"
+        assert bundle["campaignName"] == "Spring"
+        assert bundle["catalogId"] == CATALOG_ID
+        assert bundle["events"][0]["showAndSellId"] == EVENT_ID
+        assert bundle["allocations"][0]["remainingQty"] == 3
+        assert bundle["signups"][0]["actualMinutes"] == 30
+        assert bundle["sales"][0]["totalCents"] == 2 * PRICE_CENTS
+        assert bundle["finalizations"][0]["status"] == "APPROVED"
+        assert bundle["weOweObligations"][0]["weOweId"] == WE_OWE_ID
+        assert bundle["creditSummaries"][0]["sellerName"] == "Sam Seller"
+        assert bundle["roster"][0]["profileId"] == PROFILE_ID
+        assert bundle["roster"][0]["sellerName"] == "Sam Seller"
+        assert bundle["roster"][0]["campaignName"] == "Fall"
+        assert bundle["inventoryPositions"][0]["productId"] == PRODUCT
+        assert bundle["inventoryPositions"][0]["kernelPhysicalQty"] == 10
+        assert bundle["inventoryPositions"][0]["assignedOpenQty"] == 3
+        assert bundle["inventoryPositions"][0]["withScoutQty"] == 2
+        assert bundle["inventoryPositions"][0]["unfulfilledIndividualQty"] == 2
+        assert bundle["custodyBalances"][0]["productId"] == PRODUCT
+        assert bundle["custodyBalances"][0]["withScoutQty"] == 2
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert_read_only_path(api_calls)
+        assert ("Query", LEDGER_TABLE) in api_calls.dynamodb_calls
+        assert ("Query", ORDERS_TABLE) in api_calls.dynamodb_calls, "the demand fold reads the orders GSI"
+        assert ("Query", CAMPAIGNS_TABLE) in api_calls.dynamodb_calls, "the roster joins the campaigns GSI"
+        assert ("Query", PROFILES_TABLE) in api_calls.dynamodb_calls, "the roster joins the profiles GSI"
+        assert ("GetItem", CATALOGS_TABLE) in api_calls.dynamodb_calls
+
+    def test_unit_campaign_order_lines(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_admin_stack()
+        _seed_unit_order()
+        api_calls.attach()
+        page = _ss_dispatch("unitCampaignOrderLines", {"unitCampaignId": UC_ID, "limit": 5})
+        assert len(page["items"]) == 2, "both stored lines ride the page"
+        assert page["nextToken"] is None, "a single page carries no cursor"
+        for line in page["items"]:
+            assert set(line) == _ORDER_LINE_KEYS, "the order-line projection widened"
+            for field in _ORDER_PII_FIELDS:
+                assert field not in line, f"PII field {field} leaked into the order line"
+        assert page["items"][0]["orderId"] == ORDER_ID
+        assert page["items"][0]["sellerName"] == "Sam Seller"
+        assert page["items"][0]["productName"] == "Widget"
+        assert page["items"][0]["quantity"] == 2
+        assert page["items"][0]["pricePerUnitCents"] == PRICE_CENTS
+        assert page["items"][1]["lineItemId"] == "li-2"
+        assert page["items"][1]["fulfilledQuantity"] == 0
+        assert page["items"][1]["subtotalCents"] == PRICE_CENTS
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert_read_only_path(api_calls)
+        assert ("Query", ORDERS_TABLE) in api_calls.dynamodb_calls, "the order page rides the orders GSI"
+        assert ("GetItem", UNITS_TABLE) in api_calls.dynamodb_calls, "the admin-grant proof read must be recorded"
+        assert ("Query", PROFILES_TABLE) in api_calls.dynamodb_calls, "the seller-name join reads the profiles GSI"
+
+    def test_scout_campaign_dataset(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_scout_stack()
+        _seed_catalog()  # the dataset resolves product names through the UC row's catalog
+        start_at, end_at = _pair(timedelta(days=1), timedelta(days=3))
+        slot_start, slot_end = _pair(timedelta(days=1, hours=1), timedelta(days=1, hours=2))
+        _seed_event(start_at, end_at, _slot_list(slot_start, slot_end, active_count=1))
+        _seed_signup(actual_minutes=30)
+        _seed_signup(profile_id=SECOND_PROFILE_ID, actual_minutes=15)
+        _seed_credit_summary()
+        _seed_custody()
+        # Poison rows: the admin-only sale, obligation, and finalization history
+        # the participant-safe dataset must never read.
+        _seed_sale_row()
+        _seed_obligation()
+        _seed_finalization()
+        api_calls.attach()
+        view = _ss_dispatch("scoutCampaignDataset", {"campaignId": "camp-1"})
+        assert set(view) == _SCOUT_DATASET_KEYS, "the scout dataset widened or shrank"
+        assert view["isJoinedToUnitCampaign"] is True
+        assert view["profileId"] == PROFILE_ID
+        assert view["sellerName"] == "Sam Seller"
+        assert view["campaignId"] == CAMPAIGN_ID
+        assert view["campaignName"] == "Fall"
+        assert view["unitId"] == UNIT
+        assert view["unitDisplayName"] == "Pack 158"
+        assert view["unitTimezone"] == "UTC"
+        assert view["unitCampaignId"] == UC_ID
+        assert view["unitCampaignName"] == "Spring"
+        assert view["custodyScopes"][0]["productId"] == PRODUCT
+        assert view["custodyScopes"][0]["withScoutQty"] == 2
+        assert len(view["opportunities"]) == 1
+        assert view["opportunities"][0]["showAndSellId"] == EVENT_ID
+        assert set(view["opportunities"][0]) == _OPPORTUNITY_KEYS, "the opportunity projection widened"
+        assert [signup["profileId"] for signup in view["opportunities"][0]["mySignups"]] == [PROFILE_ID]
+        assert set(view["opportunities"][0]["mySignups"][0]) == _SIGNUP_KEYS, "the signup projection widened"
+        assert len(view["commitments"]) == 1, "the other scout's signup must not ride a commitment"
+        assert view["commitments"][0]["slotId"] == SLOT_ID
+        assert view["commitments"][0]["actualMinutes"] == 30
+        assert view["approvedCredits"][0]["amountCents"] == 2 * PRICE_CENTS
+        assert view["approvedCredits"][0]["actualMinutes"] == 30
+        assert view["approvedCreditTotalCents"] == 2 * PRICE_CENTS
+        assert view["pendingAllocations"][0]["actualMinutes"] == 30
+        assert view["pendingAllocations"][0]["effectiveStatus"] == "SCHEDULED"
+        _assert_no_forbidden_keys(view)
+        _assert_no_other_scout_data(view, SECOND_PROFILE_ID)
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert_read_only_path(api_calls)
+        assert ("Query", CAMPAIGNS_TABLE) in api_calls.dynamodb_calls, "the seller campaign row joins the GSI"
+        assert ("GetItem", PROFILES_TABLE) in api_calls.dynamodb_calls, "the owner proof read must be recorded"
+        assert ("Query", LEDGER_TABLE) in api_calls.dynamodb_calls
+        assert ("GetItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the credit-summary row is a point read"
+
+
 class TestSalesMutationScope:
     """The three sale-write fields: ledger-only writes, read-only joins, no S3 or Cognito."""
 
@@ -1313,8 +1620,8 @@ class TestRouterCompleteness:
             f"router fields without a behavioral test: {sorted(handlers - dispatched)}; "
             f"tests dispatching unknown fields: {sorted(dispatched - handlers)}"
         )
-        assert len(handlers) == 23, "the router's handler map grew or shrank"
-        assert len(ss_router._QUERY_FIELDS) == 6, "the router's query vocabulary grew or shrank"
+        assert len(handlers) == 26, "the router's handler map grew or shrank"
+        assert len(ss_router._QUERY_FIELDS) == 9, "the router's query vocabulary grew or shrank"
         assert _SS_QUERY_FIELDS == ss_router._QUERY_FIELDS, "the query-wrapping mirror drifted from the router"
 
 

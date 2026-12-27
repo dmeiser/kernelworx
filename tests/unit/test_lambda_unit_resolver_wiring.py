@@ -43,7 +43,6 @@ EXPECTED_UNIT_FIELDS = {
     # listMyShares migrated to a JS pipeline resolver (#334) and no longer
     # invokes a Lambda; it is intentionally absent from this map.
     "aws_appsync_datasource.list_catalogs_in_use.name": {"listCatalogsInUse"},
-    "aws_appsync_datasource.unit_reporting.name": {"getUnitReport"},
     "aws_appsync_datasource.delete_account.name": {"deleteMyAccount"},
     "aws_appsync_datasource.transfer_ownership.name": {"transferProfileOwnership"},
     "aws_appsync_datasource.request_qr_upload.name": {"requestPaymentMethodQRCodeUpload"},
@@ -85,7 +84,7 @@ EXPECTED_UNIT_FIELDS = {
     },
     # Show & Sell slice 3A: the three authenticated order-write mutations.
     "aws_appsync_datasource.order_operations.name": {"createOrder", "updateOrder", "deleteOrder"},
-    # Show & Sell slices 3B + 4: the show-and-sell surface (6 queries + 17 mutations).
+    # Show & Sell slices 3B + 4 + 6A: the show-and-sell surface (9 queries + 17 mutations).
     "aws_appsync_datasource.show_and_sell_operations.name": {
         "unitCampaignShowAndSells",
         "showAndSellSchedule",
@@ -111,6 +110,10 @@ EXPECTED_UNIT_FIELDS = {
         "updateShowAndSellRoundingDraft",
         "finalizeShowAndSell",
         "reopenShowAndSell",
+        # Slice 6A: unit campaign & scout campaign reporting datasets (3 queries).
+        "unitCampaignDataset",
+        "unitCampaignOrderLines",
+        "scoutCampaignDataset",
     },
 }
 

@@ -133,11 +133,6 @@ locals {
       timeout     = 30
       memory_size = 256
     }
-    "unit-reporting" = {
-      handler     = "handlers.campaign_reporting.get_unit_report"
-      timeout     = 60
-      memory_size = 512
-    }
     "delete-campaign-orders" = {
       handler     = "handlers.campaign_operations.delete_campaign_orders"
       timeout     = 60

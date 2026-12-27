@@ -2,8 +2,8 @@
 
 from .admin_page import AdminPage
 from .base_page import BasePage
+from .browser_reports_page import BrowserReportsPage
 from .campaign_page import CampaignPage
-from .campaign_reports_page import CampaignReportsPage
 from .campaign_settings_page import CampaignSettingsPage
 from .catalogs_page import CatalogsPage
 from .dashboard_page import DashboardPage
@@ -21,8 +21,8 @@ from .user_settings_page import UserSettingsPage
 __all__ = [
     "AdminPage",
     "BasePage",
+    "BrowserReportsPage",
     "CampaignPage",
-    "CampaignReportsPage",
     "CampaignSettingsPage",
     "CatalogsPage",
     "DashboardPage",

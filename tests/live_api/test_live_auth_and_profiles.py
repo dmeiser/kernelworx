@@ -12,7 +12,7 @@ deviation is documented at the assertion (ADR-0001: comments explain why).
 
 Coverage:
 
-* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (37 Queries +
+* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (39 Queries +
   74 Mutations; the three ``@aws_api_key`` public-order operations excluded)
   must be denied to an anonymous caller and to an API-key caller, and must
   never carry data. The schema admits any authenticated Cognito user to every
@@ -83,7 +83,7 @@ _SWEEP_WE_OWE_ID = "we-owe#live-auth-sweep-dummy"
 _GSI_TIMEOUT_SECONDS = 10.0
 _GSI_POLL_SECONDS = 0.5
 
-# The full Cognito-only surface: 37 Queries + 74 Mutations. The three
+# The full Cognito-only surface: 39 Queries + 74 Mutations. The three
 # @aws_api_key public-order operations (publicGetOrderOffer,
 # publicGetOrderReceipt, publicCreateOrder) are excluded by design — they are
 # SUPPOSED to answer API-key callers and are pinned by the public-orders suite.
@@ -111,7 +111,7 @@ _GSI_POLL_SECONDS = 0.5
 # ``roundingAssignments`` and ``returns`` so schema validation passes before
 # the auth check rejects the call).
 _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
-    # --- Queries (37) ---
+    # --- Queries (39) ---
     (
         "getMyAccount",
         """query GetMyAccount {
@@ -216,37 +216,6 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
   listInvitesByProfile(profileId: $profileId) { __typename }
 }""",
         {"profileId": _SWEEP_PROFILE_ID},
-    ),
-    (
-        "getUnitReport",
-        """query GetUnitReport(
-  $unitType: String!
-  $unitNumber: Int!
-  $city: String
-  $state: String
-  $campaignName: String!
-  $campaignYear: Int!
-  $catalogId: ID!
-) {
-  getUnitReport(
-    unitType: $unitType
-    unitNumber: $unitNumber
-    city: $city
-    state: $state
-    campaignName: $campaignName
-    campaignYear: $campaignYear
-    catalogId: $catalogId
-  ) { __typename }
-}""",
-        {
-            "unitType": "SweepTroop",
-            "unitNumber": 1,
-            "city": "Sweepville",
-            "state": "CA",
-            "campaignName": "SweepFall",
-            "campaignYear": 2024,
-            "catalogId": _SWEEP_CATALOG_ID,
-        },
     ),
     (
         "myPaymentMethods",
@@ -407,6 +376,32 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
   unitCampaignCreditSummaries(unitCampaignId: $unitCampaignId) { campaignId }
 }""",
         {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
+    ),
+    # --- Unit & scout campaign reporting datasets (slice 6A) --------------------
+    # The three reporting-dataset queries take their required identifiers as
+    # top-level arguments; each selection set names one scalar leaf of its
+    # return type so the document is schema-valid before the auth check
+    # rejects the call.
+    (
+        "unitCampaignDataset",
+        """query UnitCampaignDataset($unitCampaignId: ID!) {
+  unitCampaignDataset(unitCampaignId: $unitCampaignId) { unitId }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
+    ),
+    (
+        "unitCampaignOrderLines",
+        """query UnitCampaignOrderLines($unitCampaignId: ID!) {
+  unitCampaignOrderLines(unitCampaignId: $unitCampaignId) { nextToken }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
+    ),
+    (
+        "scoutCampaignDataset",
+        """query ScoutCampaignDataset($campaignId: ID!) {
+  scoutCampaignDataset(campaignId: $campaignId) { profileId }
+}""",
+        {"campaignId": _SWEEP_CAMPAIGN_ID},
     ),
     # --- Mutations (74) ---
     (
@@ -1470,7 +1465,7 @@ def _normalize_preferences(value: Any) -> Any:
 
 
 # ============================================================================
-# SEC-AUTH-ANON / SEC-AUTH-APIKEY: the 100-operation auth-mode sweep
+# SEC-AUTH-ANON / SEC-AUTH-APIKEY: the 113-operation auth-mode sweep
 # ============================================================================
 
 

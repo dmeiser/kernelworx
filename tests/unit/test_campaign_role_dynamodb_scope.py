@@ -1,31 +1,30 @@
 """Behavioral scope check for the #351 scoped campaign execution role.
 
-The campaign-domain Lambda functions (``delete-campaign-orders`` and
-``unit-reporting``) run under the scoped per-domain role added in #351 (chunk 1
-of the #326 IAM role split). That role grants DynamoDB read actions
-(GetItem/Query/BatchGetItem) on exactly the tables the handlers touch
-(campaigns, orders, profiles, shares, and -- since Show & Sell slice 3C --
-units and unit_campaign_ledger, which delete_campaign_orders reads for its
-active-membership and Scout-custody guards) plus BatchWriteItem on the orders
-table only. See ``tofu/application/modules/iam/main.tf``.
+The campaign-domain Lambda function (``delete-campaign-orders``) runs under
+the scoped per-domain role added in #351 (chunk 1 of the #326 IAM role split).
+That role grants DynamoDB read actions (GetItem/Query/BatchGetItem) on exactly
+the tables the handler touches (campaigns, orders, profiles, shares, and --
+since Show & Sell slice 3C -- units and unit_campaign_ledger, which
+delete_campaign_orders reads for its active-membership and Scout-custody
+guards) plus BatchWriteItem on the orders table only. See
+``tofu/application/modules/iam/main.tf``.
 
-These tests invoke the real handlers against moto DynamoDB while recording
-every DynamoDB API call at the botocore layer, then assert the recorded
+These tests invoke the real handler against moto DynamoDB while recording every
+DynamoDB API call at the botocore layer, then assert the recorded
 (operation, table) pairs stay within what the scoped role permits. If a future
-change makes these handlers touch another table (for example ``accounts`` via a
+change makes this handler touch another table (for example ``accounts`` via a
 shared helper) or issue a write anywhere else, this test fails — the exact
 signal needed to re-scope the domain role. Follow-up chunks (#352–#354) should
 copy this test for their own domains.
 """
 
 from decimal import Decimal
-from typing import Any, Dict, List, Tuple
+from typing import Any, List, Tuple
 
 import botocore.client
 import pytest
 
 from src.handlers.campaign_operations import delete_campaign_orders
-from src.handlers.campaign_reporting import get_unit_report
 from src.utils.ids import build_unit_campaign_key as _build_unit_campaign_key
 
 PROFILE_TABLE = "kernelworx-profiles-v2-ue1-dev"
@@ -197,60 +196,4 @@ class TestDeleteCampaignOrdersScope:
 
         assert result == {"deletedCount": 3}
         assert ("GetItem", SHARES_TABLE) in dynamodb_calls.calls
-        assert_within_campaign_role_scope(dynamodb_calls.calls)
-
-
-class TestGetUnitReportScope:
-    """get_unit_report (owner and shared-READ paths) stays within the role scope."""
-
-    @staticmethod
-    def _event(caller_sub: str) -> Dict[str, Any]:
-        return {
-            "arguments": {
-                "unitType": "Pack",
-                "unitNumber": 158,
-                "city": "Springfield",
-                "state": "IL",
-                "campaignName": "Fall",
-                "campaignYear": 2024,
-                "catalogId": "CATALOG#catalog-123",
-            },
-            "identity": {"sub": caller_sub},
-        }
-
-    def test_owner_report(
-        self,
-        profiles_table: Any,
-        campaigns_table: Any,
-        orders_table: Any,
-        lambda_context: Any,
-        dynamodb_calls: DynamoDbCallRecorder,
-    ) -> None:
-        seed_campaign_with_orders(profiles_table, campaigns_table, orders_table)
-        dynamodb_calls.attach()
-
-        result = get_unit_report(self._event(OWNER_SUB), lambda_context)
-
-        assert result["totalOrders"] == 3
-        assert len(result["sellers"]) == 1
-        # No writes at all on the reporting path.
-        assert all(op != "BatchWriteItem" for op, _ in dynamodb_calls.calls)
-        assert_within_campaign_role_scope(dynamodb_calls.calls)
-
-    def test_shared_reader_report(
-        self,
-        profiles_table: Any,
-        campaigns_table: Any,
-        orders_table: Any,
-        shares_table: Any,
-        lambda_context: Any,
-        dynamodb_calls: DynamoDbCallRecorder,
-    ) -> None:
-        seed_campaign_with_orders(profiles_table, campaigns_table, orders_table)
-        grant_share(shares_table, FRIEND_SUB, ["READ"])
-        dynamodb_calls.attach()
-
-        result = get_unit_report(self._event(FRIEND_SUB), lambda_context)
-
-        assert result["totalOrders"] == 3
         assert_within_campaign_role_scope(dynamodb_calls.calls)

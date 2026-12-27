@@ -356,24 +356,6 @@ resource "aws_appsync_resolver" "list_my_catalogs" {
   code = file("${local.js_resolvers_dir}/list_my_catalogs_resolver.js")
 }
 
-# === REPORTING QUERIES ===
-
-# getUnitReport (Lambda)
-resource "aws_appsync_resolver" "get_unit_report" {
-  api_id      = aws_appsync_graphql_api.main.id
-  type        = "Query"
-  field       = "getUnitReport"
-  data_source = aws_appsync_datasource.unit_reporting.name
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
-}
-
-
 # === PAYMENT METHODS QUERIES ===
 
 # myPaymentMethods Pipeline
@@ -767,6 +749,57 @@ resource "aws_appsync_resolver" "unit_campaign_credit_summaries" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "unitCampaignCreditSummaries"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+# === UNIT CAMPAIGN & SCOUT CAMPAIGN REPORTING DATASET QUERIES (slice 6A) ===
+
+# All 3 slice-6A queries are Cognito-only UNIT resolvers on the
+# show-and-sell-operations Lambda datasource: the handler dispatches on
+# info.fieldName and enforces the unit access-grant checks itself (schema-level
+# directives do not authorize). lambda_unit_resolver.js forwards the whole
+# context and surfaces the decorator's structured __isError payloads
+# (#329/#337).
+
+resource "aws_appsync_resolver" "unit_campaign_dataset" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Query"
+  field       = "unitCampaignDataset"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "unit_campaign_order_lines" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Query"
+  field       = "unitCampaignOrderLines"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "scout_campaign_dataset" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Query"
+  field       = "scoutCampaignDataset"
   data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {

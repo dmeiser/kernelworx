@@ -3,7 +3,7 @@
 from decimal import Decimal
 from typing import Any, Dict
 
-from src.utils.appsync_types import as_cents, dollars_to_cents, get_caller_id, require_int
+from src.utils.appsync_types import as_cents, dollars_to_cents, get_caller_id, require_int, require_unit_number
 from src.utils.errors import AppError, ErrorCode
 
 
@@ -55,6 +55,22 @@ class TestRequireInt:
 
     def test_valid_returns_int(self) -> None:
         assert require_int({"x": "42"}, "x") == 42
+
+
+class TestRequireUnitNumber:
+    """Tests for require_unit_number function."""
+
+    def test_valid_returns_int(self) -> None:
+        assert require_unit_number({"unitNumber": "42"}, "unitNumber") == 42
+
+    def test_missing_or_invalid_raises(self) -> None:
+        for args in ({}, {"unitNumber": 0}, {"unitNumber": "abc"}):
+            try:
+                require_unit_number(args, "unitNumber")
+            except AppError as exc:
+                assert exc.error_code == ErrorCode.INVALID_INPUT
+            else:
+                raise AssertionError(f"expected AppError for {args!r}")
 
 
 class TestAsCents:

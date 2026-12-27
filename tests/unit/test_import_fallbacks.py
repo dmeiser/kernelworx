@@ -25,8 +25,3 @@ def test_reload_campaign_operations_import_fallback():
     module = _reload_module_with_no_utils("src.handlers.campaign_operations")
     # basic sanity: functions exist (tables accessor imported)
     assert hasattr(module, "tables")
-
-
-def test_reload_campaign_reporting_import_fallback():
-    module = _reload_module_with_no_utils("src.handlers.campaign_reporting")
-    assert hasattr(module, "build_unit_campaign_key")

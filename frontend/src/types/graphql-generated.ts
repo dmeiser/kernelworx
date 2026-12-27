@@ -246,25 +246,6 @@ export type GqlCampaignConnection = {
   nextToken?: Maybe<Scalars['String']['output']>;
 };
 
-/** A generated report for a campaign (Excel or CSV), stored in S3 with a time-limited pre-signed download URL. */
-export type GqlCampaignReport = {
-  __typename?: 'CampaignReport';
-  /** The ID of the campaign the report covers. */
-  campaignId: Scalars['ID']['output'];
-  /** When the report was requested and generated. */
-  createdAt: Scalars['AWSDateTime']['output'];
-  /** When the pre-signed download URL expires. */
-  expiresAt?: Maybe<Scalars['AWSDateTime']['output']>;
-  /** The ID of the profile that owns the campaign. */
-  profileId: Scalars['ID']['output'];
-  /** The report's unique ID (with the REPORT# prefix). */
-  reportId: Scalars['ID']['output'];
-  /** A pre-signed S3 URL to download the report (valid for a few hours). */
-  reportUrl?: Maybe<Scalars['AWSURL']['output']>;
-  /** The report's generation status (COMPLETED once it has been generated and uploaded). */
-  status: Scalars['String']['output'];
-};
-
 /** The state of a campaign's public order surface. */
 export type GqlCampaignState =
   /** Public orders are disabled or the campaign is inactive. */
@@ -1616,6 +1597,82 @@ export type GqlOrderStatus =
   /** Created, awaiting the seller's off-platform payment verification. */
   | 'NEW';
 
+/** One approved credit a participant earned at a Show & Sell event, as the participant-safe view sees it: the event, location, and timing, the credit amount in cents, and the minutes worked. Finalization IDs and actor IDs never appear. */
+export type GqlParticipantApprovedCredit = {
+  __typename?: 'ParticipantApprovedCredit';
+  /** The minutes the participant actually worked at the event. */
+  actualMinutes: Scalars['Int']['output'];
+  /** The approved credit's amount, in cents. */
+  amountCents: Scalars['Int']['output'];
+  /** The instant the event window closes. */
+  endAt: Scalars['AWSDateTime']['output'];
+  /** Where the event took place (for example "Community center"). */
+  locationName: Scalars['String']['output'];
+  /** The event's ID. */
+  showAndSellId: Scalars['ID']['output'];
+  /** The instant the event window opens. */
+  startAt: Scalars['AWSDateTime']['output'];
+};
+
+/** One Show & Sell event a participant committed to, as the participant-safe view sees it: the slot, location, and timing, plus the participant's own minutes worked and signup status. */
+export type GqlParticipantCommitment = {
+  __typename?: 'ParticipantCommitment';
+  /** The minutes the participant actually worked at the event. */
+  actualMinutes: Scalars['Int']['output'];
+  /** A street address for the location, or null. */
+  address?: Maybe<Scalars['String']['output']>;
+  /** The instant the event window closes. */
+  endAt: Scalars['AWSDateTime']['output'];
+  /** Where the event takes place (for example "Community center"). */
+  locationName: Scalars['String']['output'];
+  /** The event's ID. */
+  showAndSellId: Scalars['ID']['output'];
+  /** The slot's ID. */
+  slotId: Scalars['ID']['output'];
+  /** A human-friendly label for the slot (for example "Morning shift"), or null. */
+  slotLabel?: Maybe<Scalars['String']['output']>;
+  /** The instant the event window opens. */
+  startAt: Scalars['AWSDateTime']['output'];
+  /** The participant's signup status for the event. */
+  status: GqlShowAndSellSignupStatus;
+  /** The hosting unit's display name. */
+  unitDisplayName: Scalars['String']['output'];
+  /** The hosting unit's timezone, used to render times locally. */
+  unitTimezone: Scalars['String']['output'];
+};
+
+/** One product's custody balance a participant holds, as the participant-safe view sees it: the product, the quantity held with the scout, and the record's version. */
+export type GqlParticipantCustodyBalance = {
+  __typename?: 'ParticipantCustodyBalance';
+  /** The product's ID. */
+  productId: Scalars['ID']['output'];
+  /** The product's display name. */
+  productName: Scalars['String']['output'];
+  /** When the custody record was last modified. */
+  updatedAt: Scalars['AWSDateTime']['output'];
+  /** The custody record's optimistic-locking version. */
+  version: Scalars['Int']['output'];
+  /** Stock the participant holds in custody (issued, not yet sold or returned). */
+  withScoutQty: Scalars['Int']['output'];
+};
+
+/** One Show & Sell event a participant has a pending allocation for, as the participant-safe view sees it: the event, location, and timing, the event's effective status, and the minutes worked. Pool shares, cash, sales totals, and other scouts' data never appear. */
+export type GqlParticipantPendingAllocation = {
+  __typename?: 'ParticipantPendingAllocation';
+  /** The minutes the participant actually worked at the event. */
+  actualMinutes: Scalars['Int']['output'];
+  /** The event's stored status resolved against its time window. */
+  effectiveStatus: GqlShowAndSellStatus;
+  /** The instant the event window closes. */
+  endAt: Scalars['AWSDateTime']['output'];
+  /** Where the event takes place (for example "Community center"). */
+  locationName: Scalars['String']['output'];
+  /** The event's ID. */
+  showAndSellId: Scalars['ID']['output'];
+  /** The instant the event window opens. */
+  startAt: Scalars['AWSDateTime']['output'];
+};
+
 /** A scout signup as seen by participants: participant-safe, with no confirmation actor and no stock, sales, or cash fields. */
 export type GqlParticipantSignup = {
   __typename?: 'ParticipantSignup';
@@ -1866,8 +1923,6 @@ export type GqlQuery = {
   getOrder?: Maybe<GqlOrder>;
   /** Fetch a single seller profile by ID. Returns the profile if the caller owns it or has read access via a share, otherwise null. */
   getProfile?: Maybe<GqlSellerProfile>;
-  /** Generate a unit-level sales report for a unit and season, covering only the sellers (profiles) the caller can read. catalogId is required so the report reflects a single catalog. */
-  getUnitReport?: Maybe<GqlUnitReport>;
   /** The inventory movements recorded on a unit campaign's ledger, newest first, with optional filters and pagination. */
   inventoryMovements: GqlInventoryMovementConnection;
   /** List the campaigns on a profile, with pagination. The caller must have read access to the profile. */
@@ -1898,6 +1953,8 @@ export type GqlQuery = {
   publicGetOrderOffer: GqlPublicOrderOffer;
   /** Fetch the buyer's receipt for a public order. Served to an API-key caller; the receipt token in the URL is the authorization. An unknown campaign/suffix, an absent or mismatched token, and a token that does not match the order all return the same NOT_FOUND. */
   publicGetOrderReceipt: GqlPublicOrderReceiptLookup;
+  /** The scout's full reporting dataset for one seller campaign: the campaign, its unit-campaign linkage, custody scopes, Show & Sell opportunities, commitments, approved credits, and pending allocations. */
+  scoutCampaignDataset: GqlScoutCampaignDataset;
   /** The Show & Sell events the caller's campaign can sign up for, as participant-safe opportunities. By default only events with a live signup window; includePast also returns events whose window has closed. */
   scoutCampaignOpportunities: Array<GqlShowAndSellOpportunity>;
   /** The unit admin's full dataset for one Show & Sell event: the event, its allocations, signups, sales, we-owe obligations, finalization preview, and finalization history. Pass finalizationVersion to select one finalization. */
@@ -1908,10 +1965,14 @@ export type GqlQuery = {
   unit?: Maybe<GqlUnit>;
   /** Every scout's credit summary on a seller campaign credited through the unit campaign's Show & Sell events. */
   unitCampaignCreditSummaries: Array<GqlScoutCampaignCreditSummary>;
+  /** The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, we-owe obligations, and credit summaries. */
+  unitCampaignDataset: GqlUnitCampaignDataset;
   /** A unit campaign's full inventory snapshot: every product position plus every scout custody balance. */
   unitCampaignInventory: GqlUnitCampaignInventorySnapshot;
   /** Resolve a unit campaign's join page data from its join code. */
   unitCampaignJoinInfo?: Maybe<GqlUnitCampaignJoinInfo>;
+  /** The unit admin's PII-redacted order lines from a unit campaign's seller campaigns, paginated. Buyer contact details, payment methods, and notes never appear. */
+  unitCampaignOrderLines: GqlUnitCampaignOrderLineConnection;
   /** The Show & Sell events scheduled on a unit campaign, ordered by start time. */
   unitCampaignShowAndSells: Array<GqlShowAndSell>;
   /** Every we-owe obligation on a unit campaign, optionally filtered by status. */
@@ -1979,17 +2040,6 @@ export type GqlQuery_GetProfileArgs = {
 };
 
 /** The root query object for the KernelWorx API. */
-export type GqlQuery_GetUnitReportArgs = {
-  campaignName: Scalars['String']['input'];
-  campaignYear: Scalars['Int']['input'];
-  catalogId: Scalars['ID']['input'];
-  city?: InputMaybe<Scalars['String']['input']>;
-  state?: InputMaybe<Scalars['String']['input']>;
-  unitNumber: Scalars['Int']['input'];
-  unitType: Scalars['String']['input'];
-};
-
-/** The root query object for the KernelWorx API. */
 export type GqlQuery_InventoryMovementsArgs = {
   endAt?: InputMaybe<Scalars['AWSDateTime']['input']>;
   limit?: InputMaybe<Scalars['Int']['input']>;
@@ -2050,6 +2100,11 @@ export type GqlQuery_PublicGetOrderReceiptArgs = {
 };
 
 /** The root query object for the KernelWorx API. */
+export type GqlQuery_ScoutCampaignDatasetArgs = {
+  campaignId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
 export type GqlQuery_ScoutCampaignOpportunitiesArgs = {
   campaignId: Scalars['ID']['input'];
   includePast?: InputMaybe<Scalars['Boolean']['input']>;
@@ -2077,6 +2132,11 @@ export type GqlQuery_UnitCampaignCreditSummariesArgs = {
 };
 
 /** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitCampaignDatasetArgs = {
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
 export type GqlQuery_UnitCampaignInventoryArgs = {
   unitCampaignId: Scalars['ID']['input'];
 };
@@ -2084,6 +2144,13 @@ export type GqlQuery_UnitCampaignInventoryArgs = {
 /** The root query object for the KernelWorx API. */
 export type GqlQuery_UnitCampaignJoinInfoArgs = {
   joinCode: Scalars['String']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitCampaignOrderLinesArgs = {
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  nextToken?: InputMaybe<Scalars['String']['input']>;
+  unitCampaignId: Scalars['ID']['input'];
 };
 
 /** The root query object for the KernelWorx API. */
@@ -2314,6 +2381,47 @@ export type GqlScoutCampaignCreditSummary = {
   updatedAt?: Maybe<Scalars['AWSDateTime']['output']>;
   /** The summary's version; concurrent writers cannot lose an update. */
   version: Scalars['Int']['output'];
+};
+
+/** The scout's full reporting dataset for one seller campaign: the campaign, its unit-campaign linkage, custody scopes, Show & Sell opportunities, commitments, approved credits, and pending allocations, all as of one snapshot instant. */
+export type GqlScoutCampaignDataset = {
+  __typename?: 'ScoutCampaignDataset';
+  /** The total of the participant's approved credits, in cents. */
+  approvedCreditTotalCents: Scalars['Int']['output'];
+  /** Every approved credit the participant earned. */
+  approvedCredits: Array<GqlParticipantApprovedCredit>;
+  /** The seller campaign's ID. */
+  campaignId: Scalars['ID']['output'];
+  /** The campaign's name (for example "Fall" or "Spring"). */
+  campaignName: Scalars['String']['output'];
+  /** The campaign's year (for example 2024). */
+  campaignYear: Scalars['Int']['output'];
+  /** Every Show & Sell event the participant committed to. */
+  commitments: Array<GqlParticipantCommitment>;
+  /** Every product custody balance the scout holds, scoped to the participant-safe view. */
+  custodyScopes: Array<GqlParticipantCustodyBalance>;
+  /** Whether the campaign is joined to a unit campaign. */
+  isJoinedToUnitCampaign: Scalars['Boolean']['output'];
+  /** Every Show & Sell event the campaign can sign up for, as participant-safe opportunities. */
+  opportunities: Array<GqlShowAndSellOpportunity>;
+  /** Every Show & Sell event the participant has a pending allocation for. */
+  pendingAllocations: Array<GqlParticipantPendingAllocation>;
+  /** The scout's profile ID. */
+  profileId: Scalars['ID']['output'];
+  /** The scout's display name, or null. */
+  sellerName?: Maybe<Scalars['String']['output']>;
+  /** The instant the dataset was assembled; every list is a snapshot as of this time. */
+  snapshotAt: Scalars['AWSDateTime']['output'];
+  /** The joined unit campaign's ID, or null when the campaign is not joined. */
+  unitCampaignId?: Maybe<Scalars['ID']['output']>;
+  /** The joined unit campaign's name, or null when the campaign is not joined. */
+  unitCampaignName?: Maybe<Scalars['String']['output']>;
+  /** The joined unit's display name, or null when the campaign is not joined. */
+  unitDisplayName?: Maybe<Scalars['String']['output']>;
+  /** The joined unit's ID, or null when the campaign is not joined. */
+  unitId?: Maybe<Scalars['ID']['output']>;
+  /** The joined unit's timezone, or null when the campaign is not joined. */
+  unitTimezone?: Maybe<Scalars['String']['output']>;
 };
 
 /** One scout-credit event entry: a single finalization's credit to one scout profile, kept so campaign-level summaries can list every contribution. */
@@ -2959,6 +3067,65 @@ export type GqlUnitCampaign = {
   version: Scalars['Int']['output'];
 };
 
+/** The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, we-owe obligations, and credit summaries, all as of one snapshot instant. */
+export type GqlUnitCampaignDataset = {
+  __typename?: 'UnitCampaignDataset';
+  /** Every event's inventory allocations. */
+  allocations: Array<GqlEventInventoryAllocation>;
+  /** The campaign's name (for example "Fall" or "Spring"). */
+  campaignName: Scalars['String']['output'];
+  /** The campaign's year (for example 2024). */
+  campaignYear: Scalars['Int']['output'];
+  /** The ID of the catalog the unit campaign sells from. */
+  catalogId: Scalars['ID']['output'];
+  /** The catalog's display name. */
+  catalogName?: Maybe<Scalars['String']['output']>;
+  /** The catalog's products available to the campaign. */
+  catalogProducts: Array<GqlProduct>;
+  /** The city the unit is based in. */
+  city: Scalars['String']['output'];
+  /** The basis the unit uses to determine its council need. */
+  councilNeedBasis: GqlCouncilNeedBasis;
+  /** Every scout's credit summary credited through the campaign's events. */
+  creditSummaries: Array<GqlScoutCampaignCreditSummary>;
+  /** Every scout custody balance recorded on the campaign. */
+  custodyBalances: Array<GqlScoutCustodyBalance>;
+  /** Every Show & Sell event scheduled on the campaign. */
+  events: Array<GqlShowAndSell>;
+  /** Every finalization recorded for the campaign's events. */
+  finalizations: Array<GqlShowAndSellFinalization>;
+  /** Every product's inventory position on the campaign's ledger. */
+  inventoryPositions: Array<GqlInventoryPosition>;
+  /** Whether the unit campaign is active. */
+  isActive: Scalars['Boolean']['output'];
+  /** The campaign's roster: every seller membership row, active and removed. */
+  roster: Array<GqlUnitCampaignRosterMember>;
+  /** Every sale recorded at the campaign's events. */
+  sales: Array<GqlShowAndSellSale>;
+  /** Every signup for the campaign's events, including cancelled ones. */
+  signups: Array<GqlShowAndSellSignup>;
+  /** The instant the dataset was assembled; every list is a snapshot as of this time. */
+  snapshotAt: Scalars['AWSDateTime']['output'];
+  /** The split method new unit campaigns use by default. */
+  splitDefault: GqlSplitMethod;
+  /** The state the unit is based in. */
+  state: Scalars['String']['output'];
+  /** The unit campaign's ID. */
+  unitCampaignId: Scalars['ID']['output'];
+  /** The unit's display name. */
+  unitDisplayName: Scalars['String']['output'];
+  /** The unit's ID. */
+  unitId: Scalars['ID']['output'];
+  /** The scout unit number (a positive integer). */
+  unitNumber: Scalars['Int']['output'];
+  /** The timezone the unit's schedules are interpreted in. */
+  unitTimezone: Scalars['String']['output'];
+  /** The scout unit type (for example Pack, Troop, Crew, Ship, Post). */
+  unitType: Scalars['String']['output'];
+  /** Every we-owe obligation the campaign's sales created. */
+  weOweObligations: Array<GqlWeOweObligation>;
+};
+
 /** A unit campaign's full inventory snapshot: every position plus every scout custody balance. */
 export type GqlUnitCampaignInventorySnapshot = {
   __typename?: 'UnitCampaignInventorySnapshot';
@@ -3039,6 +3206,67 @@ export type GqlUnitCampaignMembershipStatus =
   /** The seller's membership was removed. */
   | 'REMOVED';
 
+/** One PII-redacted order line from a seller campaign within a unit campaign: the product, quantities, and prices only. Buyer names, contact details, payment methods, and notes never appear. */
+export type GqlUnitCampaignOrderLine = {
+  __typename?: 'UnitCampaignOrderLine';
+  /** The seller campaign the order belongs to. */
+  campaignId: Scalars['ID']['output'];
+  /** How much of the line's quantity has been fulfilled. */
+  fulfilledQuantity: Scalars['Int']['output'];
+  /** The line item's ID. */
+  lineItemId: Scalars['ID']['output'];
+  /** When the order was placed. */
+  orderDate: Scalars['AWSDateTime']['output'];
+  /** The order's unique ID. */
+  orderId: Scalars['ID']['output'];
+  /** The product's price per unit, in cents. */
+  pricePerUnitCents: Scalars['Int']['output'];
+  /** The product's ID. */
+  productId: Scalars['ID']['output'];
+  /** The product's display name. */
+  productName: Scalars['String']['output'];
+  /** The selling seller's profile ID. */
+  profileId: Scalars['ID']['output'];
+  /** The quantity ordered. */
+  quantity: Scalars['Int']['output'];
+  /** The seller's display name, when known. */
+  sellerName?: Maybe<Scalars['String']['output']>;
+  /** The line's subtotal, in cents. */
+  subtotalCents: Scalars['Int']['output'];
+};
+
+/** A page of PII-redacted order lines from a unit campaign's seller campaigns, with a token for fetching the next page. */
+export type GqlUnitCampaignOrderLineConnection = {
+  __typename?: 'UnitCampaignOrderLineConnection';
+  /** The order lines on this page. */
+  items: Array<GqlUnitCampaignOrderLine>;
+  /** Token to pass to unitCampaignOrderLines to fetch the next page, or null if there are no more results. */
+  nextToken?: Maybe<Scalars['String']['output']>;
+};
+
+/** One seller's membership row on a unit campaign's roster, as the unit admin's reporting dataset sees it. */
+export type GqlUnitCampaignRosterMember = {
+  __typename?: 'UnitCampaignRosterMember';
+  /** The seller's campaign the membership links to. */
+  campaignId: Scalars['ID']['output'];
+  /** The seller campaign's name, when known. */
+  campaignName?: Maybe<Scalars['String']['output']>;
+  /** When the seller joined. */
+  joinedAt: Scalars['AWSDateTime']['output'];
+  /** The seller's profile ID. */
+  profileId: Scalars['ID']['output'];
+  /** When the membership was removed, when removed. */
+  removedAt?: Maybe<Scalars['AWSDateTime']['output']>;
+  /** The ID of the catalog the seller's campaign sells from, when the membership carries one. */
+  scoutCampaignCatalogId?: Maybe<Scalars['ID']['output']>;
+  /** The seller's display name, when known. */
+  sellerName?: Maybe<Scalars['String']['output']>;
+  /** Whether the membership is active or was removed. */
+  status: GqlUnitCampaignMembershipStatus;
+  /** The membership record's optimistic-locking version. */
+  version: Scalars['Int']['output'];
+};
+
 /** A pending invite to join a unit. */
 export type GqlUnitInvite = {
   __typename?: 'UnitInvite';
@@ -3086,23 +3314,6 @@ export type GqlUnitOrderConnection = {
   items: Array<GqlUnitOrder>;
   /** Token to pass to unitScoutCampaignOrders to fetch the next page, or null if there are no more results. */
   nextToken?: Maybe<Scalars['String']['output']>;
-};
-
-/** An individual order within a unit report. */
-export type GqlUnitOrderDetail = {
-  __typename?: 'UnitOrderDetail';
-  /** The buyer's email address, present only on orders that carry one (public order-page orders); null on authenticated and pre-feature orders. Unit reports carry it so the enable-time disclosure about buyer contact details appearing in reports and exports is true of the report itself. */
-  customerEmail?: Maybe<Scalars['String']['output']>;
-  /** The order's customer name. */
-  customerName: Scalars['String']['output'];
-  /** The order's product lines. */
-  lineItems: Array<GqlLineItem>;
-  /** When the order was placed. */
-  orderDate: Scalars['AWSDateTime']['output'];
-  /** The order's unique ID. */
-  orderId: Scalars['ID']['output'];
-  /** The order's total amount. */
-  totalAmount: Scalars['Float']['output'];
 };
 
 /** One order line as shown on the unit's order list (PII-redacted). */
@@ -3171,44 +3382,10 @@ export type GqlUnitQrUploadResponse = {
   uploadUrl: Scalars['String']['output'];
 };
 
-/** A unit-level sales report aggregating sellers (profiles) and their orders for a unit and season. */
-export type GqlUnitReport = {
-  __typename?: 'UnitReport';
-  /** The campaign name the report covers (for example "Fall" or "Spring"). */
-  campaignName: Scalars['String']['output'];
-  /** The campaign year the report covers. */
-  campaignYear: Scalars['Int']['output'];
-  /** One summary per seller (profile) in the unit, limited to profiles the caller can read. */
-  sellers: Array<GqlUnitSellerSummary>;
-  /** Total orders across all sellers in the report. */
-  totalOrders: Scalars['Int']['output'];
-  /** Total sales across all sellers in the report. */
-  totalSales: Scalars['Float']['output'];
-  /** The scout unit number the report covers. */
-  unitNumber: Scalars['Int']['output'];
-  /** The scout unit type the report covers. */
-  unitType: Scalars['String']['output'];
-};
-
 /** The role an account holds within a scout unit (Show & Sell). */
 export type GqlUnitRole =
   /** The unit's administrator: manages membership, payment methods, and campaigns. */
   'UNIT_ADMIN';
-
-/** A per-seller (profile) summary within a unit report. */
-export type GqlUnitSellerSummary = {
-  __typename?: 'UnitSellerSummary';
-  /** The number of orders the seller has in the report. */
-  orderCount: Scalars['Int']['output'];
-  /** The seller's individual orders in the report. */
-  orders: Array<GqlUnitOrderDetail>;
-  /** The seller's profile ID. */
-  profileId: Scalars['ID']['output'];
-  /** The seller's display name. */
-  sellerName: Scalars['String']['output'];
-  /** The seller's total sales in the report. */
-  totalSales: Scalars['Float']['output'];
-};
 
 /** Input for updateCampaign. Only the provided fields are changed. An explicit null is rejected with INVALID_INPUT for campaignName, campaignYear, isActive, and catalogId, which the Campaign type declares non-null. */
 export type GqlUpdateCampaignInput = {
@@ -4463,54 +4640,6 @@ export type GqlDeleteProfileInviteMutationVariables = Exact<{
 
 export type GqlDeleteProfileInviteMutation = { __typename?: 'Mutation'; deleteProfileInvite: boolean };
 
-export type GqlGetUnitReportQueryVariables = Exact<{
-  unitType: Scalars['String']['input'];
-  unitNumber: Scalars['Int']['input'];
-  city?: InputMaybe<Scalars['String']['input']>;
-  state?: InputMaybe<Scalars['String']['input']>;
-  campaignName: Scalars['String']['input'];
-  campaignYear: Scalars['Int']['input'];
-  catalogId: Scalars['ID']['input'];
-}>;
-
-export type GqlGetUnitReportQuery = {
-  __typename?: 'Query';
-  getUnitReport?:
-    | {
-        __typename?: 'UnitReport';
-        unitType: string;
-        unitNumber: number;
-        campaignName: string;
-        campaignYear: number;
-        totalSales: number;
-        totalOrders: number;
-        sellers: Array<{
-          __typename?: 'UnitSellerSummary';
-          profileId: string;
-          sellerName: string;
-          totalSales: number;
-          orderCount: number;
-          orders: Array<{
-            __typename?: 'UnitOrderDetail';
-            orderId: string;
-            customerName: string;
-            orderDate: string;
-            totalAmount: number;
-            lineItems: Array<{
-              __typename?: 'LineItem';
-              productId: string;
-              productName: string;
-              quantity: number;
-              pricePerUnitCents: number;
-              subtotalCents: number;
-            }>;
-          }>;
-        }>;
-      }
-    | null
-    | undefined;
-};
-
 export type GqlPaymentMethodFieldsFragment = {
   __typename?: 'PaymentMethod';
   name: string;
@@ -5385,6 +5514,455 @@ export type GqlPublicGetOrderReceiptQuery = {
       quantity: number;
       pricePerUnitCents: number;
       subtotalCents: number;
+    }>;
+  };
+};
+
+export type GqlUnitCampaignDatasetQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+}>;
+
+export type GqlUnitCampaignDatasetQuery = {
+  __typename?: 'Query';
+  unitCampaignDataset: {
+    __typename?: 'UnitCampaignDataset';
+    unitId: string;
+    unitDisplayName: string;
+    unitType: string;
+    unitNumber: number;
+    city: string;
+    state: string;
+    unitTimezone: string;
+    splitDefault: GqlSplitMethod;
+    councilNeedBasis: GqlCouncilNeedBasis;
+    unitCampaignId: string;
+    campaignName: string;
+    campaignYear: number;
+    isActive: boolean;
+    catalogId: string;
+    catalogName?: string | null | undefined;
+    snapshotAt: string;
+    catalogProducts: Array<{
+      __typename?: 'Product';
+      productId: string;
+      productName: string;
+      description?: string | null | undefined;
+      priceCents: number;
+      sortOrder: number;
+    }>;
+    roster: Array<{
+      __typename?: 'UnitCampaignRosterMember';
+      profileId: string;
+      campaignId: string;
+      sellerName?: string | null | undefined;
+      campaignName?: string | null | undefined;
+      scoutCampaignCatalogId?: string | null | undefined;
+      status: GqlUnitCampaignMembershipStatus;
+      joinedAt: string;
+      removedAt?: string | null | undefined;
+      version: number;
+    }>;
+    inventoryPositions: Array<{
+      __typename?: 'InventoryPosition';
+      productId: string;
+      productName: string;
+      kernelPhysicalQty: number;
+      soldInPossessionQty: number;
+      sellableKernelQty: number;
+      assignedOpenQty: number;
+      unassignedKernelQty: number;
+      assignmentOverageQty: number;
+      withScoutQty: number;
+      totalUnitOwnedUndeliveredQty: number;
+      councilOnOrderQty: number;
+      unfulfilledIndividualQty: number;
+      uncoveredWeOweQty: number;
+      actualCouncilDemandQty: number;
+      physicalStockCouncilNeed: number;
+      afterAssignmentsCouncilNeed: number;
+      version: number;
+      updatedAt?: string | null | undefined;
+    }>;
+    custodyBalances: Array<{
+      __typename?: 'ScoutCustodyBalance';
+      unitCampaignId: string;
+      profileId: string;
+      sellerName?: string | null | undefined;
+      campaignId: string;
+      productId: string;
+      productName: string;
+      withScoutQty: number;
+      version: number;
+      updatedAt: string;
+    }>;
+    events: Array<{
+      __typename?: 'ShowAndSell';
+      showAndSellId: string;
+      unitId: string;
+      unitCampaignId: string;
+      locationName: string;
+      address?: string | null | undefined;
+      startAt: string;
+      endAt: string;
+      status: GqlShowAndSellStatus;
+      effectiveStatus: GqlShowAndSellStatus;
+      splitMethod: GqlSplitMethod;
+      weOweEnabled: boolean;
+      productIds: Array<string>;
+      approvedFinalizationId?: string | null | undefined;
+      latestFinalizationId?: string | null | undefined;
+      cancellationReason?: string | null | undefined;
+      version: number;
+      createdAt: string;
+      updatedAt: string;
+      roundingDraft: Array<{ __typename?: 'RoundingAssignment'; profileId: string; cents: number }>;
+      slots: Array<{
+        __typename?: 'ShowAndSellSlot';
+        slotId: string;
+        label?: string | null | undefined;
+        startAt: string;
+        endAt: string;
+        capacity: number;
+        activeCount: number;
+        version: number;
+      }>;
+    }>;
+    allocations: Array<{
+      __typename?: 'EventInventoryAllocation';
+      unitCampaignId: string;
+      showAndSellId: string;
+      productId: string;
+      productName: string;
+      startAt: string;
+      endAt: string;
+      status: GqlEventAllocationStatus;
+      allocatedQty: number;
+      soldQty: number;
+      releasedQty: number;
+      remainingQty: number;
+      version: number;
+      updatedAt?: string | null | undefined;
+    }>;
+    signups: Array<{
+      __typename?: 'ShowAndSellSignup';
+      showAndSellId: string;
+      slotId: string;
+      unitCampaignId: string;
+      profileId: string;
+      sellerName?: string | null | undefined;
+      campaignId: string;
+      status: GqlShowAndSellSignupStatus;
+      actualMinutes: number;
+      confirmedByAccountId?: string | null | undefined;
+      confirmedAt?: string | null | undefined;
+      version: number;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    sales: Array<{
+      __typename?: 'ShowAndSellSale';
+      saleId: string;
+      showAndSellId: string;
+      unitCampaignId: string;
+      saleAt: string;
+      status: GqlShowAndSellSaleStatus;
+      revision: number;
+      buyerName?: string | null | undefined;
+      buyerPhone?: string | null | undefined;
+      buyerEmail?: string | null | undefined;
+      totalCents: number;
+      enteredByAccountId: string;
+      voidedByAccountId?: string | null | undefined;
+      voidedAt?: string | null | undefined;
+      voidReason?: string | null | undefined;
+      version: number;
+      createdAt: string;
+      updatedAt: string;
+      paymentMethodSnapshot: {
+        __typename?: 'PaymentMethodSnapshot';
+        methodCode: string;
+        displayName: string;
+        otherDetails?: string | null | undefined;
+      };
+      lineItems: Array<{
+        __typename?: 'ShowAndSellSaleLine';
+        lineItemId: string;
+        productId: string;
+        productNameSnapshot: string;
+        unitPriceCentsSnapshot: number;
+        immediateQty: number;
+        weOweQty: number;
+        subtotalCents: number;
+      }>;
+      priorRevisions: Array<{
+        __typename?: 'ShowAndSellSaleRevision';
+        revision: number;
+        saleAt: string;
+        buyerName?: string | null | undefined;
+        buyerPhone?: string | null | undefined;
+        buyerEmail?: string | null | undefined;
+        totalCents: number;
+        editedByAccountId: string;
+        editedAt: string;
+        reason: string;
+        paymentMethodSnapshot: {
+          __typename?: 'PaymentMethodSnapshot';
+          methodCode: string;
+          displayName: string;
+          otherDetails?: string | null | undefined;
+        };
+        lineItems: Array<{
+          __typename?: 'ShowAndSellSaleLine';
+          lineItemId: string;
+          productId: string;
+          productNameSnapshot: string;
+          unitPriceCentsSnapshot: number;
+          immediateQty: number;
+          weOweQty: number;
+          subtotalCents: number;
+        }>;
+      }>;
+    }>;
+    finalizations: Array<{
+      __typename?: 'ShowAndSellFinalization';
+      finalizationId: string;
+      showAndSellId: string;
+      unitCampaignId: string;
+      versionNumber: number;
+      status: GqlFinalizationStatus;
+      previousFinalizationId?: string | null | undefined;
+      sourceEventVersion: number;
+      wholePoolCents: number;
+      splitMethod: GqlSplitMethod;
+      saleCount: number;
+      totalConfirmedMinutes: number;
+      approvedByAccountId: string;
+      approvedAt: string;
+      suspendedByAccountId?: string | null | undefined;
+      suspendedAt?: string | null | undefined;
+      suspensionReason?: string | null | undefined;
+      cash: {
+        __typename?: 'FinalizationCashSummary';
+        calculatedExpectedCashCents: number;
+        manualAdjustmentCents: number;
+        manualAdjustmentReason?: string | null | undefined;
+        adjustedExpectedCashCents: number;
+        actualCashCents: number;
+        discrepancyCents: number;
+        discrepancyExplanation?: string | null | undefined;
+      };
+      returnLines: Array<{
+        __typename?: 'FinalizationReturnLine';
+        productId: string;
+        productName: string;
+        expectedReturnQty: number;
+        actualReturnQty: number;
+        varianceQty: number;
+        reason?: string | null | undefined;
+      }>;
+      credits: Array<{
+        __typename?: 'FinalizationScoutCredit';
+        profileId: string;
+        sellerName?: string | null | undefined;
+        campaignId: string;
+        actualMinutes: number;
+        baseShareCents: number;
+        roundingCents: number;
+        totalCreditCents: number;
+      }>;
+      warnings: Array<{
+        __typename?: 'AllocationWarning';
+        code: string;
+        productId: string;
+        productName: string;
+        sellableKernelQty: number;
+        totalAssignedQty: number;
+        overageQty: number;
+        message: string;
+      }>;
+    }>;
+    weOweObligations: Array<{
+      __typename?: 'WeOweObligation';
+      weOweId: string;
+      unitId: string;
+      unitCampaignId: string;
+      showAndSellId: string;
+      locationName: string;
+      saleId: string;
+      lineItemId: string;
+      productId: string;
+      productNameSnapshot: string;
+      unitPriceCentsSnapshot: number;
+      buyerName: string;
+      buyerPhone?: string | null | undefined;
+      buyerEmail?: string | null | undefined;
+      originalQty: number;
+      fulfilledQty: number;
+      cancelledQty: number;
+      remainingQty: number;
+      reservedQty: number;
+      uncoveredQty: number;
+      totalValueCents: number;
+      status: GqlWeOweStatus;
+      closeReason?: GqlWeOweCloseReason | null | undefined;
+      version: number;
+      createdAt: string;
+      updatedAt: string;
+      fulfillments: Array<{
+        __typename?: 'WeOweFulfillment';
+        fulfillmentId: string;
+        quantity: number;
+        source: GqlWeOweFulfillmentSource;
+        movementId?: string | null | undefined;
+        occurredAt: string;
+        actorAccountId: string;
+        note?: string | null | undefined;
+      }>;
+    }>;
+    creditSummaries: Array<{
+      __typename?: 'ScoutCampaignCreditSummary';
+      unitCampaignId: string;
+      campaignId: string;
+      profileId: string;
+      sellerName?: string | null | undefined;
+      approvedAmountCents: number;
+      version: number;
+      updatedAt?: string | null | undefined;
+      entries: Array<{
+        __typename?: 'ScoutCreditEventEntry';
+        showAndSellId: string;
+        finalizationId: string;
+        amountCents: number;
+        actualMinutes: number;
+      }>;
+    }>;
+  };
+};
+
+export type GqlUnitCampaignOrderLinesQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  nextToken?: InputMaybe<Scalars['String']['input']>;
+}>;
+
+export type GqlUnitCampaignOrderLinesQuery = {
+  __typename?: 'Query';
+  unitCampaignOrderLines: {
+    __typename?: 'UnitCampaignOrderLineConnection';
+    nextToken?: string | null | undefined;
+    items: Array<{
+      __typename?: 'UnitCampaignOrderLine';
+      orderId: string;
+      lineItemId: string;
+      profileId: string;
+      campaignId: string;
+      sellerName?: string | null | undefined;
+      orderDate: string;
+      productId: string;
+      productName: string;
+      quantity: number;
+      fulfilledQuantity: number;
+      pricePerUnitCents: number;
+      subtotalCents: number;
+    }>;
+  };
+};
+
+export type GqlScoutCampaignDatasetQueryVariables = Exact<{
+  campaignId: Scalars['ID']['input'];
+}>;
+
+export type GqlScoutCampaignDatasetQuery = {
+  __typename?: 'Query';
+  scoutCampaignDataset: {
+    __typename?: 'ScoutCampaignDataset';
+    profileId: string;
+    sellerName?: string | null | undefined;
+    campaignId: string;
+    campaignName: string;
+    campaignYear: number;
+    isJoinedToUnitCampaign: boolean;
+    unitId?: string | null | undefined;
+    unitDisplayName?: string | null | undefined;
+    unitTimezone?: string | null | undefined;
+    unitCampaignId?: string | null | undefined;
+    unitCampaignName?: string | null | undefined;
+    approvedCreditTotalCents: number;
+    snapshotAt: string;
+    custodyScopes: Array<{
+      __typename?: 'ParticipantCustodyBalance';
+      productId: string;
+      productName: string;
+      withScoutQty: number;
+      version: number;
+      updatedAt: string;
+    }>;
+    opportunities: Array<{
+      __typename?: 'ShowAndSellOpportunity';
+      showAndSellId: string;
+      unitId: string;
+      unitDisplayName: string;
+      unitTimezone: string;
+      unitCampaignId: string;
+      campaignName: string;
+      locationName: string;
+      address?: string | null | undefined;
+      startAt: string;
+      endAt: string;
+      effectiveStatus: GqlShowAndSellStatus;
+      slots: Array<{
+        __typename?: 'ShowAndSellSlot';
+        slotId: string;
+        label?: string | null | undefined;
+        startAt: string;
+        endAt: string;
+        capacity: number;
+        activeCount: number;
+        version: number;
+      }>;
+      mySignups: Array<{
+        __typename?: 'ParticipantSignup';
+        showAndSellId: string;
+        slotId: string;
+        unitCampaignId: string;
+        profileId: string;
+        campaignId: string;
+        status: GqlShowAndSellSignupStatus;
+        actualMinutes: number;
+        version: number;
+      }>;
+    }>;
+    commitments: Array<{
+      __typename?: 'ParticipantCommitment';
+      showAndSellId: string;
+      slotId: string;
+      slotLabel?: string | null | undefined;
+      locationName: string;
+      address?: string | null | undefined;
+      unitDisplayName: string;
+      unitTimezone: string;
+      startAt: string;
+      endAt: string;
+      actualMinutes: number;
+      status: GqlShowAndSellSignupStatus;
+    }>;
+    approvedCredits: Array<{
+      __typename?: 'ParticipantApprovedCredit';
+      showAndSellId: string;
+      locationName: string;
+      startAt: string;
+      endAt: string;
+      amountCents: number;
+      actualMinutes: number;
+    }>;
+    pendingAllocations: Array<{
+      __typename?: 'ParticipantPendingAllocation';
+      showAndSellId: string;
+      locationName: string;
+      startAt: string;
+      endAt: string;
+      effectiveStatus: GqlShowAndSellStatus;
+      actualMinutes: number;
     }>;
   };
 };
