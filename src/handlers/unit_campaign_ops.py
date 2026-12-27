@@ -1,10 +1,4 @@
-"""Unit-campaign Lambda handlers (Show & Sell slice 2).
-
-Unit-campaign rows live in the units table under the unit's partition
-(``pk=UNIT#<unitId>``); a campaign id encodes its sort key, ``JOIN#<code>``
-points a join code at its campaign, and one ``CAMPAIGN_JOIN#<campaignId>``
-guard row per seller campaign keeps a single active membership.
-"""
+"""Unit-campaign Lambda handlers (Show & Sell slice 2); rows and guards ride the units table."""
 
 import uuid
 from datetime import datetime, timezone
@@ -12,7 +6,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from botocore.exceptions import ClientError
 
-# Handle both Lambda (absolute) and unit test (relative) imports.
 try:  # pragma: no cover
     from domain.units import generate_join_code, validate_idempotency_key
     from handlers.unit_payment_ops import _clean_text, _db_caller
@@ -25,26 +18,19 @@ try:  # pragma: no cover
 except ModuleNotFoundError:  # pragma: no cover
     from ..domain.units import generate_join_code, validate_idempotency_key
     from ..handlers.unit_payment_ops import _clean_text, _db_caller
-    from ..storage.uow import (
-        TransactUnitOfWork,
-        check_idempotency_replay,
-        compute_request_fingerprint,
-        version_condition,
-    )
+    from ..storage.uow import TransactUnitOfWork, check_idempotency_replay  # isort: split
+    from ..storage.uow import compute_request_fingerprint, version_condition
     from ..utils.auth import require_profile_access
     from ..utils.dynamodb import tables
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_campaign_id, ensure_catalog_id, ensure_profile_id
     from ..utils.unit_auth import require_unit_admin
 
-# Row-key vocabulary inside the units table.
 _UC_ID_PREFIX, _JOIN_PK_PREFIX, _GUARD_PK_PREFIX = "UC#", "JOIN#", "CAMPAIGN_JOIN#"
 _GUARD_SK, _POINTER_SK, _MEMBER_SK_SEPARATOR, _EMPTY_ACTIVE = "GUARD", "POINTER", "#MEMBER#", ""
 _ACTIVE_STATUS, _REMOVED_STATUS, _CONDITION_FAILED = "ACTIVE", "REMOVED", "ConditionalCheckFailed"
-# Campaign field bounds.
 _MAX_CAMPAIGN_NAME_LENGTH, _MIN_CAMPAIGN_YEAR, _MAX_CAMPAIGN_YEAR = 120, 2000, 2100
 
-# A write step returns the stored row and cancellation hook; the router projects rows into public views.
 QueuedResult = Tuple[Optional[Dict[str, Any]], Optional[Callable[[List[Dict[str, Any]], ClientError], None]]]
 WriteQueue = Callable[[TransactUnitOfWork], QueuedResult]
 
@@ -109,6 +95,18 @@ def _load_join_target(join_code: str) -> Tuple[str, Dict[str, Any]]:
     return unit_id, _load_unit_campaign(unit_id, uc_sk)
 
 
+def _assert_catalog_match(row: Dict[str, Any], camp: Dict[str, Any]) -> None:
+    camp_cat = ensure_catalog_id(str(camp.get("catalogId") or "").strip())
+    uc_cat = ensure_catalog_id(str(row.get("catalogId") or "").strip())
+    if not camp_cat or camp_cat != uc_cat:
+        raise AppError(ErrorCode.CONFLICT, "Seller campaign catalog must match the unit campaign catalog")
+
+
+def _assert_membership_binding(existing: Optional[Dict[str, Any]], db_campaign_id: str) -> None:
+    if existing is not None and existing.get("campaignId") != db_campaign_id:
+        raise AppError(ErrorCode.CONFLICT, "Scout membership is already bound to a different seller campaign")
+
+
 def _catalog_row(catalog_id: str) -> Optional[Dict[str, Any]]:
     """The catalog row for one id, or None when missing."""
     item: Optional[Dict[str, Any]] = tables.catalogs.get_item(Key={"catalogId": catalog_id}).get("Item")
@@ -165,13 +163,11 @@ def _redeem_cancellation(reasons: List[Dict[str, Any]], error: ClientError) -> N
         raise AppError(ErrorCode.ALREADY_EXISTS, "This account already has access to this unit") from error
 
 
-def _commit_unit_write(
-    arguments: Dict[str, Any], caller_id: str, operation: str, result_id: str, queue: WriteQueue
-) -> Any:
+def _commit_unit_write(args: Dict[str, Any], caller_id: str, operation: str, result_id: str, queue: WriteQueue) -> Any:
     """Replay-guarded write skeleton: queue, mark, and commit the writes."""
     db_caller = _db_caller(caller_id)
-    idem_key = validate_idempotency_key(arguments.get("idempotencyKey"))
-    fingerprint = compute_request_fingerprint(arguments)
+    idem_key = validate_idempotency_key(args.get("idempotencyKey"))
+    fingerprint = compute_request_fingerprint(args)
     replay: Optional[Dict[str, Any]] = check_idempotency_replay(
         tables.units, actor_id=db_caller, operation=operation, scope=idem_key, request_fingerprint=fingerprint
     )
@@ -270,9 +266,11 @@ def _queue_update(unit: TransactUnitOfWork, arguments: Dict[str, Any]) -> Queued
 
 
 def unit_campaign_join_info(arguments: Dict[str, Any]) -> Dict[str, Any]:
-    """The join page's data for one join code, active or not."""
+    """The join page's data for one join code; a deactivated campaign discloses nothing."""
     join_code = _clean_text(arguments, "joinCode").upper()
     unit_id, row = _load_join_target(join_code)
+    if not bool(row.get("isActive", True)):
+        raise AppError(ErrorCode.NOT_FOUND, "Unit campaign not found")
     unit_metadata = _get_item(tables.units, f"UNIT#{unit_id}", "METADATA")
     if unit_metadata is None:
         raise AppError(ErrorCode.NOT_FOUND, "Unit not found")
@@ -312,11 +310,13 @@ def _queue_join(unit: TransactUnitOfWork, arguments: Dict[str, Any], db_caller: 
     if not row.get("isActive"):
         raise AppError(ErrorCode.NOT_FOUND, "This unit campaign is not accepting new sellers")
     camp_key = {"profileId": db_profile_id, "campaignId": db_campaign_id}
-    if tables.campaigns.get_item(Key=camp_key, ConsistentRead=True).get("Item") is None:
+    camp = tables.campaigns.get_item(Key=camp_key, ConsistentRead=True).get("Item")
+    if camp is None:
         raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
-    now_iso = _now_iso()
+    _assert_catalog_match(row, camp)
     unit_pk = f"UNIT#{unit_id}"
-    existing = _get_item(tables.units, f"UNIT#{unit_id}", f"{row['sk']}{_MEMBER_SK_SEPARATOR}{db_profile_id}")
+    existing = _get_item(tables.units, unit_pk, f"{row['sk']}{_MEMBER_SK_SEPARATOR}{db_profile_id}")
+    _assert_membership_binding(existing, db_campaign_id)
     member: Dict[str, Any] = {
         "pk": unit_pk,
         "sk": f"{row['sk']}{_MEMBER_SK_SEPARATOR}{db_profile_id}",
@@ -326,7 +326,7 @@ def _queue_join(unit: TransactUnitOfWork, arguments: Dict[str, Any], db_caller: 
         "campaignId": db_campaign_id,
         "status": _ACTIVE_STATUS,
         "joinedByAccountId": db_caller,
-        "joinedAt": now_iso,
+        "joinedAt": _now_iso(),
         "version": int(existing.get("version", 0)) + 1 if existing else 1,
     }
     unit.put(

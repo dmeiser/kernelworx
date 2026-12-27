@@ -1075,8 +1075,8 @@ describe('ScoutReportPanel', () => {
     const user = userEvent.setup();
     expect(screen.getAllByRole('button', { name: /^Download \.ics for / })).toHaveLength(2);
     const buttons = [
-      screen.getByRole('button', { name: 'Download .ics for Community center' }),
-      screen.getByRole('button', { name: 'Download .ics for School gym' }),
+      screen.getByRole('button', { name: 'Download .ics for Community center (Morning shift)' }),
+      screen.getByRole('button', { name: 'Download .ics for School gym (Feb 1, 2026, 3:00 AM CST)' }),
     ];
 
     await user.click(buttons[0]);
@@ -1154,5 +1154,32 @@ describe('ScoutReportPanel', () => {
     const user = userEvent.setup();
     await user.click(screen.getByTestId('download-scout-xlsx'));
     expect(await screen.findByTestId('scout-xlsx-export-error')).toHaveTextContent('Scout XLSX failed');
+  });
+
+  it('gives multiple commitments at the same location unique .ics button aria-labels', () => {
+    render(
+      <ScoutReportPanel
+        dataset={scoutDataset({
+          commitments: [
+            commitment({ slotId: 'slot-a', slotLabel: 'Morning shift', locationName: 'Community center' }),
+            commitment({
+              slotId: 'slot-b',
+              slotLabel: null,
+              locationName: 'Community center',
+              startAt: '2026-01-01T14:00:00.000Z',
+              endAt: '2026-01-01T16:00:00.000Z',
+            }),
+          ],
+        })}
+        orders={[]}
+        generatedAt={GENERATED_AT}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Download .ics for Community center (Morning shift)' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Download .ics for Community center (Jan 1, 2026, 8:00 AM CST)' }),
+    ).toBeInTheDocument();
   });
 });

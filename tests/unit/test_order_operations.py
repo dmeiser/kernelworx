@@ -205,7 +205,7 @@ class TestRequireCampaign:
 
     def test_wrong_profile(self, dynamodb_table: Any) -> None:
         _seed_campaign(profile_id="PROFILE#other")
-        error = _expect_app_error(ErrorCode.UNAUTHORIZED, lambda: ops._require_campaign(CAMPAIGN_ID, PROFILE_ID))
+        error = _expect_app_error(ErrorCode.FORBIDDEN, lambda: ops._require_campaign(CAMPAIGN_ID, PROFILE_ID))
         assert "does not belong" in error.message
 
 
@@ -552,7 +552,7 @@ class TestCreateOrder:
         _seed_profile()
         _seed_account(["Visa"])
         _seed_campaign(profile_id="PROFILE#other")
-        error = _expect_app_error(ErrorCode.UNAUTHORIZED, lambda: ops._create_order(_base_payload(), SUB))
+        error = _expect_app_error(ErrorCode.FORBIDDEN, lambda: ops._create_order(_base_payload(), SUB))
         assert "does not belong" in error.message
 
     def test_catalog_products_not_a_list(self, dynamodb_table: Any) -> None:

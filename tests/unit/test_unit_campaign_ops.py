@@ -132,12 +132,15 @@ def _seed_profile_owner(owner: str = DB_CALLER, seller_name: Any = "Sam Seller")
     tables.profiles.put_item(Item=item)
 
 
-def _seed_campaign_row(name: str = "Fall Campaign") -> None:
-    """Seed the campaigns-table row a seller membership points at."""
-    tables.campaigns.put_item(Item={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID, "campaignName": name})
+def _seed_campaign_row(name: str = "Fall Campaign", catalog_id: Any = CATALOG_ID) -> None:
+    """Seed the campaigns-table row a seller membership points at; catalog_id None omits it."""
+    item: Dict[str, Any] = {"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID, "campaignName": name}
+    if catalog_id is not None:
+        item["catalogId"] = catalog_id
+    tables.campaigns.put_item(Item=item)
 
 
-def _seed_member_row(*, status: str = "ACTIVE", version: int = 1) -> None:
+def _seed_member_row(*, status: str = "ACTIVE", version: int = 1, campaign_id: str = CAMPAIGN_ID) -> None:
     """Seed one MEMBER row under the unit's partition."""
     tables.units.put_item(
         Item={
@@ -146,7 +149,7 @@ def _seed_member_row(*, status: str = "ACTIVE", version: int = 1) -> None:
             "profileId": PROFILE_ID,
             "unitCampaignId": UC_ID,
             "unitId": UNIT,
-            "campaignId": CAMPAIGN_ID,
+            "campaignId": campaign_id,
             "status": status,
             "joinedByAccountId": DB_CALLER,
             "joinedAt": CREATED_AT,
@@ -685,8 +688,8 @@ class TestUnitCampaignJoinInfo:
         _seed_unit()
         _seed_uc_row(active=False)
         _seed_join_pointer()
-        info = ops.unit_campaign_join_info({"joinCode": JOIN_CODE})
-        assert info["isActive"] is False
+        error = _expect_app_error(ErrorCode.NOT_FOUND, lambda: ops.unit_campaign_join_info({"joinCode": JOIN_CODE}))
+        assert error.message == "Unit campaign not found"
 
     def test_blank_code(self, dynamodb_table: Any) -> None:
         error = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: ops.unit_campaign_join_info({"joinCode": " "}))
@@ -766,6 +769,32 @@ class TestJoinUnitCampaign:
         )
         assert error.message == "This unit campaign is not accepting new sellers"
 
+    def test_seller_campaign_catalog_missing(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_campaign_row(catalog_id=None)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.join_unit_campaign(
+                {"profileId": "p1", "joinCode": JOIN_CODE, "campaignId": "camp-1", "idempotencyKey": "j1"}, SUB
+            ),
+        )
+        assert error.message == "Seller campaign catalog must match the unit campaign catalog"
+
+    def test_seller_campaign_catalog_mismatch(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_campaign_row(catalog_id="CATALOG#other-catalog")
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.join_unit_campaign(
+                {"profileId": "p1", "joinCode": JOIN_CODE, "campaignId": "camp-1", "idempotencyKey": "j1"}, SUB
+            ),
+        )
+        assert error.message == "Seller campaign catalog must match the unit campaign catalog"
+
     def test_guard_conflict(self, dynamodb_table: Any) -> None:
         _seed_uc_row()
         _seed_join_pointer()
@@ -804,6 +833,20 @@ class TestJoinUnitCampaign:
             {"profileId": "p1", "joinCode": JOIN_CODE, "campaignId": "camp-1", "idempotencyKey": "j1"}, SUB
         )
         assert view["status"] == "ACTIVE"
+
+    def test_membership_bound_to_different_campaign(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_campaign_row()
+        _seed_member_row(status="REMOVED", campaign_id="CAMPAIGN#other-camp")
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.join_unit_campaign(
+                {"profileId": "p1", "joinCode": JOIN_CODE, "campaignId": "camp-1", "idempotencyKey": "j1"}, SUB
+            ),
+        )
+        assert error.message == "Scout membership is already bound to a different seller campaign"
 
     def test_replay(self, dynamodb_table: Any) -> None:
         _seed_uc_row()

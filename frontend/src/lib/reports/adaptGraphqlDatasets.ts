@@ -27,6 +27,7 @@ import type {
   ShowAndSellEventInput,
   SignupInput,
   UnitCampaignDatasetInput,
+  UnitCampaignRosterMemberInput,
   WeOweObligationInput,
 } from './types';
 
@@ -40,6 +41,7 @@ type RawCustodyBalance = RawUnitDataset['custodyBalances'][number];
 type RawInventoryPosition = RawUnitDataset['inventoryPositions'][number];
 type RawCreditSummary = RawUnitDataset['creditSummaries'][number];
 type RawWeOweObligation = RawUnitDataset['weOweObligations'][number];
+type RawRosterMember = RawUnitDataset['roster'][number];
 
 /** One sale, with its payment snapshot's nullable details normalized. */
 function toSaleInput(sale: RawSale): SaleInput {
@@ -197,6 +199,16 @@ function toObligationInput(obligation: RawWeOweObligation): WeOweObligationInput
   };
 }
 
+/** One roster membership row, with its nullable seller name normalized. */
+function toRosterMemberInput(member: RawRosterMember): UnitCampaignRosterMemberInput {
+  return {
+    profileId: member.profileId,
+    campaignId: member.campaignId,
+    sellerName: member.sellerName ?? null,
+    status: member.status,
+  };
+}
+
 /**
  * Adapts the flat unit campaign dataset query result into the structural
  * reporting input: sales, signups, and finalizations are grouped onto their
@@ -214,5 +226,6 @@ export function adaptUnitCampaignDataset(raw: RawUnitDataset): UnitCampaignDatas
     scoutCustody: raw.custodyBalances.map(toCustodyInput),
     creditSummaries: raw.creditSummaries.map(toCreditSummaryInput),
     weOweObligations: raw.weOweObligations.map(toObligationInput),
+    roster: raw.roster.map(toRosterMemberInput),
   };
 }

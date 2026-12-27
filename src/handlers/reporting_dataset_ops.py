@@ -313,11 +313,12 @@ def _commitment_views(events: Rows, by_event: Dict[str, Rows], display: str, tz:
     return views
 
 
-def _profile_ledger_rows(profile_id: str) -> Rows:
-    """Every ledger row projecting the profile id, across all partitions (the GSI walk)."""
+def _profile_ledger_rows(profile_id: str, exclude_pk: Optional[str] = None) -> Rows:
+    """Every ledger row projecting the profile id, minus ``exclude_pk``'s partition (the GSI walk)."""
     spec: Row = {"IndexName": _PROFILE_GSI, "KeyConditionExpression": "profileId = :pid"}
     spec["ExpressionAttributeValues"] = {":pid": profile_id}
-    return cast(Rows, pagination.query_all_items(store._ledger(), spec))
+    rows = cast(Rows, pagination.query_all_items(store._ledger(), spec))
+    return [row for row in rows if row.get("pk") != exclude_pk]
 
 
 def _credit_recovery(rows: Rows, db_campaign_id: str) -> Rows:
@@ -345,13 +346,15 @@ def _orphan_custody_scopes(rows: Rows, db_campaign_id: str) -> Rows:
     return scopes
 
 
-def _orphan_recovery(view: Row, profile_id: str, db_campaign_id: str) -> None:
-    """Recover the unjoined view's credits and custody scopes from the profile's ledger rows."""
-    rows = _profile_ledger_rows(profile_id)
-    credits = _credit_recovery(rows, db_campaign_id)
+def _recovery_merge(view: Row, rows: Rows, db_campaign_id: str, active_credits: Rows, active_scopes: Rows) -> None:
+    """The campaign's credits and custody scopes: the profile-ledger recovery merged with the active reads."""
+    credits = _credit_recovery(rows, db_campaign_id) + active_credits
+    credits.sort(key=lambda credit: (str(credit["startAt"]), str(credit["showAndSellId"])))
     view["approvedCredits"] = credits
     view["approvedCreditTotalCents"] = sum(int(credit["amountCents"]) for credit in credits)
-    view["custodyScopes"] = _orphan_custody_scopes(rows, db_campaign_id)
+    scopes = _orphan_custody_scopes(rows, db_campaign_id) + active_scopes
+    scopes.sort(key=lambda scope: (str(scope["productName"]), str(scope["productId"])))
+    view["custodyScopes"] = scopes
 
 
 def scout_campaign_dataset(arguments: Dict[str, Any], caller_id: str) -> Row:
@@ -371,7 +374,7 @@ def scout_campaign_dataset(arguments: Dict[str, Any], caller_id: str) -> Row:
     guard = store._get_item(store._units(), {"pk": f"{_JOIN_PK_PREFIX}{db_campaign_id}", "sk": store._GUARD_SK})
     uc_id = str((guard or {}).get(_ACTIVE_UC_ATTR, ""))
     if not uc_id:
-        _orphan_recovery(view, profile_id, db_campaign_id)
+        _recovery_merge(view, _profile_ledger_rows(profile_id), db_campaign_id, [], [])
         return view
     unit_id, uc_sk = campaign._split_unit_campaign_id(uc_id)
     uc_row = campaign._load_unit_campaign(unit_id, uc_sk)
@@ -387,10 +390,10 @@ def scout_campaign_dataset(arguments: Dict[str, Any], caller_id: str) -> Row:
     view["unitTimezone"] = tz
     view["unitCampaignId"] = uc_id
     view["unitCampaignName"] = str(uc_row.get("campaignName", ""))
-    view["custodyScopes"] = _custody_scope_views(_own_custody_rows(pk, profile_id, db_campaign_id), names)
+    active_credits = _approved_credit_views(events, credit_row)
+    active_scopes = _custody_scope_views(_own_custody_rows(pk, profile_id, db_campaign_id), names)
     view["opportunities"] = _opportunity_views(events, by_event, display, tz, str(uc_row.get("campaignName", "")), now)
     view["commitments"] = _commitment_views(events, by_event, display, tz)
-    view["approvedCredits"] = _approved_credit_views(events, credit_row)
     view["pendingAllocations"] = _pending_allocation_views(events, by_event, now)
-    view["approvedCreditTotalCents"] = sum(int(c["amountCents"]) for c in view["approvedCredits"])
+    _recovery_merge(view, _profile_ledger_rows(profile_id, pk), db_campaign_id, active_credits, active_scopes)
     return view

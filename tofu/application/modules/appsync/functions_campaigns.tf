@@ -39,6 +39,25 @@ resource "aws_appsync_function" "verify_update_catalog_access" {
   code = file("${local.js_resolvers_dir}/verify_update_catalog_access_fn.js")
 }
 
+# updateCampaign catalog-change guard: joinUnitCampaign binds a membership to
+# the unit campaign's catalog, so a joined campaign cannot be re-pointed at
+# another catalog. Returns a NOOP read when the input leaves catalogId absent
+# or unchanged; otherwise it strongly-consistently reads the join guard row
+# (CAMPAIGN_JOIN#<campaignId>, sk GUARD) on the units table, failing closed
+# on a read error.
+resource "aws_appsync_function" "check_campaign_unit_join" {
+  api_id      = aws_appsync_graphql_api.main.id
+  data_source = aws_appsync_datasource.units.name
+  name        = "CheckCampaignUnitJoinFn${local.env_suffix}"
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/check_campaign_unit_join_fn.js")
+}
+
 resource "aws_appsync_function" "lookup_campaign_for_delete" {
   api_id      = aws_appsync_graphql_api.main.id
   data_source = aws_appsync_datasource.campaigns.name

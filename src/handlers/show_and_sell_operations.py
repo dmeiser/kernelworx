@@ -44,7 +44,8 @@ get_caller_id, AppError, ErrorCode = appsync_types.get_caller_id, errors.AppErro
 ensure_campaign_id, require_profile_access = ids.ensure_campaign_id, store.require_profile_access
 Row = Dict[str, Any]
 Rows = List[Dict[str, Any]]
-_CANCELLED_STATUS, _JOIN_PK, _ACTIVE_UC_ATTR = "CANCELLED", "CAMPAIGN_JOIN#", "activeUnitCampaignId"
+_CANCELLED_STATUS, _VOIDED_STATUS = "CANCELLED", "VOIDED"
+_JOIN_PK, _ACTIVE_UC_ATTR = "CAMPAIGN_JOIN#", "activeUnitCampaignId"
 _LIVE_STATUSES = frozenset({ss_rules.STATUS_SCHEDULED, ss_rules.STATUS_ACTIVE})
 _RELEASE, _ZERO_DELTAS = ss_rules.MOVEMENT_EVENT_RELEASE, (0, 0, 0, 0)
 _QUERY_FIELDS = frozenset(
@@ -171,6 +172,13 @@ def create_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
     return store._commit_write(arguments, caller_id, "createShowAndSell", event_id, queue)
 
 
+def _we_owe_activity(pk: str, event_id: str) -> bool:
+    """True when the event still carries We Owe sales or obligations, so disabling the flag is refused."""
+    sales = we_owe._event_sales(pk, event_id)
+    owed = any(line["weOweQty"] > 0 for sale in sales if sale["status"] != _VOIDED_STATUS for line in sale["lineItems"])
+    return owed or bool(we_owe._event_we_owes(pk, event_id))
+
+
 def update_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
     """Edit the event's location, split method, or we-owe flag under the version guard."""
     bundle = store._event_admin_context(payment._clean_text(arguments, "showAndSellId"), caller_id)
@@ -180,6 +188,8 @@ def update_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
     ss_rules.require_not_locked(store._effective_status(event, now), "update")
     expected_version = store._require_non_neg_int(arguments.get("expectedVersion"), "expectedVersion")
     updates, event_id = _event_field_updates(event, arguments), str(event.get("showAndSellId", ""))
+    if updates.get("weOweEnabled") is False and _we_owe_activity(bundle["pk"], event_id):
+        raise AppError(ErrorCode.CONFLICT, "Cannot disable We Owe while the event has We Owe sales or obligations")
 
     def queue(unit: TransactUnitOfWork) -> Tuple[Optional[Dict[str, Any]], None]:
         store._queue_event_fields_update(unit, bundle["pk"], event_id, updates, expected_version, now)
@@ -221,10 +231,8 @@ def _queue_cancel_allocs(unit: TransactUnitOfWork, bundle: Row, event_id: str, n
     for row in _event_allocations(bundle["pk"], event_id):
         if row.get("status") == ss_rules.STATUS_OPEN:
             released = store._int_of(row.get("releasedQty")) + store._int_of(row.get("remainingQty"))
-            cancelled, pid = (
-                _cancelled_row(row, now, remainingQty=0, releasedQty=released),
-                str(row.get("productId", "")),
-            )
+            cancelled = _cancelled_row(row, now, remainingQty=0, releasedQty=released)
+            pid = str(row.get("productId", ""))
             unit.put(table, cancelled)
             unit.put(table, _event_movement(bundle, str(uuid.uuid4()), _RELEASE, pid, event_id, now, actor, idem))
             views.append(store._allocation_view(cancelled, names))

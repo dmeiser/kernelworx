@@ -626,10 +626,13 @@ resource "aws_iam_role_policy" "lambda_payment_s3" {
 #
 # Fourth scoped per-domain execution role, reusing the wiring pattern #351
 # established (the lambda module's lambda_domain_role_arns map). Assigned to
-# the account/reporting-domain handlers:
+# the account/reporting-domain handler:
 #   - list-catalogs-in-use      (handlers/list_catalogs_in_use.py)
-#   - list-unit-catalogs        (handlers/list_unit_catalogs.py)
-#   - list-unit-campaign-catalogs (handlers/list_unit_catalogs.py)
+#
+# The role originally also served list-unit-catalogs and
+# list-unit-campaign-catalogs (both in handlers/list_unit_catalogs.py);
+# those dead GraphQL operations were removed and are no longer part of
+# this domain.
 #
 # The account-lifecycle handler delete-account (handlers/account_operations.py)
 # is NOT attached here: it performs Cognito admin actions (AdminDeleteUser,
@@ -644,12 +647,6 @@ resource "aws_iam_role_policy" "lambda_payment_s3" {
 #     the profiles base table plus a profileId-index GSI Query for legacy
 #     shares missing ownerAccountId, Query on the campaigns base table
 #     (profileId). Read-only.
-#   - list-unit-catalogs / list-unit-campaign-catalogs: Query on profiles
-#     unitType-unitNumber-index GSI or campaigns unitCampaignKey-index GSI,
-#     the batched auth path utils.auth.batch_check_profile_access
-#     (BatchGetItem on profiles and shares, plus a profiles profileId-index
-#     Query only for legacy shares without ownerAccountId), Query on the
-#     campaigns base table, and GetItem on catalogs. Read-only.
 #
 # Every handler in this domain is read-only on DynamoDB: no PutItem,
 # UpdateItem, DeleteItem, BatchWriteItem, or TransactWriteItems anywhere in
@@ -1351,7 +1348,7 @@ output "lambda_admin_execution_role_name" {
 }
 
 output "lambda_account_reporting_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the account/reporting domain (list-catalogs-in-use, list-unit-catalogs, list-unit-campaign-catalogs). Chunk 4 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the account/reporting domain (list-catalogs-in-use). Chunk 4 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_account_reporting_execution.arn
 }
 

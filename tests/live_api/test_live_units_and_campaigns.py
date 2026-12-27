@@ -761,18 +761,24 @@ def _create_seller_profile(client: LiveGraphQLClient, suffix: str) -> str:
     return str(profile["profileId"])
 
 
-def _create_seller_campaign(client: LiveGraphQLClient, profile_id: str) -> str:
-    """Create a seller campaign on *profile_id* and return its id.
+def _create_seller_campaign(client: LiveGraphQLClient, profile_id: str, catalog_id: str) -> str:
+    """Create a seller campaign on *profile_id* selling from *catalog_id*.
 
-    The catalog is deliberately omitted: joining a unit campaign links the
-    profile and campaign, not a catalog, so the campaign's catalog is not part
-    of the contract under test (and a private catalog the caller cannot read
-    would fail creation for an unrelated reason).
+    createCampaign requires a catalogId, and joining a unit campaign now
+    requires the seller campaign's catalog to match the unit campaign's, so
+    callers pass the stack's catalog for joins that should succeed.
     """
     campaign = expect_data(
         client.execute(
             _CREATE_CAMPAIGN,
-            {"input": {"profileId": profile_id, "campaignName": "Live Campaign", "campaignYear": 2026}},
+            {
+                "input": {
+                    "profileId": profile_id,
+                    "campaignName": "Live Campaign",
+                    "campaignYear": 2026,
+                    "catalogId": catalog_id,
+                }
+            },
         ),
         "createCampaign",
     )
@@ -916,7 +922,7 @@ class TestUnitTenantIsolation:
         suffix = _unique_suffix()
         profile_id = _create_seller_profile(stack.owner, suffix)
         resource_tracker.track_profile(stack.owner, profile_id)
-        campaign_id = _create_seller_campaign(stack.owner, profile_id)
+        campaign_id = _create_seller_campaign(stack.owner, profile_id, stack.catalog_id)
         resource_tracker.track_campaign(stack.owner, campaign_id)
         expect_data(
             stack.owner.execute(
@@ -942,7 +948,7 @@ class TestUnitTenantIsolation:
         suffix = _unique_suffix()
         profile_id = _create_seller_profile(stack.contributor, suffix)
         resource_tracker.track_profile(stack.contributor, profile_id)
-        campaign_id = _create_seller_campaign(stack.contributor, profile_id)
+        campaign_id = _create_seller_campaign(stack.contributor, profile_id, stack.catalog_id)
         resource_tracker.track_campaign(stack.contributor, campaign_id)
         stack.cleaner.track_scout_campaign(campaign_id)
         # The scout campaign joins the first unit campaign.
@@ -962,7 +968,7 @@ class TestUnitTenantIsolation:
         suffix = _unique_suffix()
         profile_id = _create_seller_profile(stack.contributor, suffix)
         resource_tracker.track_profile(stack.contributor, profile_id)
-        campaign_id = _create_seller_campaign(stack.contributor, profile_id)
+        campaign_id = _create_seller_campaign(stack.contributor, profile_id, stack.catalog_id)
         resource_tracker.track_campaign(stack.contributor, campaign_id)
         stack.cleaner.track_scout_campaign(campaign_id)
         join1 = expect_data(
@@ -984,6 +990,22 @@ class TestUnitTenantIsolation:
             "removeUnitCampaignMembership",
         )
         assert removed["status"] == "REMOVED"
+
+    @pytest.mark.live_api
+    @security_contract("SEC-UNIT-TENANT-ISOLATION")
+    def test_join_with_mismatched_catalog_conflicts(self, unit_stack: _UnitStack, resource_tracker: Any) -> None:
+        stack = unit_stack
+        suffix = _unique_suffix()
+        profile_id = _create_seller_profile(stack.contributor, suffix)
+        resource_tracker.track_profile(stack.contributor, profile_id)
+        # A seller campaign selling from a different catalog cannot join: the
+        # membership binds the campaign to the unit campaign's catalog. (The
+        # missing-catalog branch is unreachable through the API -- createCampaign
+        # requires a catalogId -- and stays covered by the unit tests.)
+        campaign_id = _create_seller_campaign(stack.contributor, profile_id, f"CATALOG#foreign-{suffix}")
+        resource_tracker.track_campaign(stack.contributor, campaign_id)
+        result = _join_unit_campaign(stack.contributor, stack.uc1_join_code, profile_id, campaign_id)
+        expect_denied(result, ["CONFLICT"])
 
     @pytest.mark.live_api
     @security_contract("SEC-UNIT-TENANT-ISOLATION")
@@ -1058,9 +1080,10 @@ class TestUnitTenantIsolation:
         )
         assert updated["campaignName"] == f"Live Renamed {suffix}"
         assert updated["isActive"] is False
-        # The join page now reflects the deactivation.
-        info_after = expect_data(stack.owner.execute(_JOIN_INFO, {"joinCode": join_code}), "unitCampaignJoinInfo")
-        assert info_after["isActive"] is False
+        # A deactivated unit campaign discloses nothing (SEC-2(2)): the join
+        # code no longer resolves to it.
+        info_after = stack.owner.execute(_JOIN_INFO, {"joinCode": join_code})
+        expect_denied(info_after, ["NOT_FOUND"])
 
     @pytest.mark.live_api
     @security_contract("SEC-UNIT-TENANT-ISOLATION")

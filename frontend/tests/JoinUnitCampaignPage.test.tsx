@@ -56,6 +56,11 @@ import {
   getJoinIcon,
   extractCampaigns,
   buildJoinSuccessMessage,
+  normalizeCatalogId,
+  isCampaignCatalogMatch,
+  hasNoMatchingCampaigns,
+  noMatchingCatalogMessage,
+  selectedCampaignMatchesCatalog,
   type JoinInfo,
 } from '../src/pages/JoinUnitCampaignPage';
 import { LIST_MY_PROFILES, LIST_MY_SHARES, LIST_CAMPAIGNS_BY_PROFILE } from '../src/lib/graphql';
@@ -401,6 +406,33 @@ describe('JoinUnitCampaignPage helpers', () => {
     expect(buildJoinSuccessMessage(null)).toBe('Successfully joined the unit campaign!');
     expect(buildJoinSuccessMessage(undefined)).toBe('Successfully joined the unit campaign!');
   });
+
+  test('catalog matching helpers normalize IDs and detect mismatches', () => {
+    const otherCatalogCampaign = { ...profileCampaign, catalogId: 'CATALOG#cat-other' };
+    const unprefixedMatchCampaign = { ...profileCampaign, catalogId: 'cat1' };
+
+    expect(normalizeCatalogId('cat1')).toBe('CATALOG#cat1');
+    expect(normalizeCatalogId('  CATALOG#cat1  ')).toBe('CATALOG#cat1');
+    expect(normalizeCatalogId(null)).toBe('');
+
+    expect(isCampaignCatalogMatch(profileCampaign, baseJoinInfo)).toBe(true);
+    expect(isCampaignCatalogMatch(unprefixedMatchCampaign, baseJoinInfo)).toBe(true);
+    expect(isCampaignCatalogMatch(otherCatalogCampaign, baseJoinInfo)).toBe(false);
+    expect(isCampaignCatalogMatch(otherCatalogCampaign, null)).toBe(true);
+    expect(isCampaignCatalogMatch(otherCatalogCampaign, { ...baseJoinInfo, catalogId: '' })).toBe(true);
+
+    expect(describeCampaignOption(otherCatalogCampaign, false)).toBe('Fall Fundraiser (2026) (different catalog)');
+    expect(hasNoMatchingCampaigns([], baseJoinInfo)).toBe(false);
+    expect(hasNoMatchingCampaigns([profileCampaign, otherCatalogCampaign], baseJoinInfo)).toBe(false);
+    expect(hasNoMatchingCampaigns([otherCatalogCampaign], baseJoinInfo)).toBe(true);
+
+    expect(noMatchingCatalogMessage(baseJoinInfo)).toContain("2026 Trail's End");
+    expect(noMatchingCatalogMessage({ ...baseJoinInfo, catalogName: null })).toContain('CATALOG#cat1');
+
+    expect(selectedCampaignMatchesCatalog([profileCampaign], profileCampaign.campaignId, baseJoinInfo)).toBe(true);
+    expect(selectedCampaignMatchesCatalog([otherCatalogCampaign], otherCatalogCampaign.campaignId, baseJoinInfo)).toBe(false);
+    expect(selectedCampaignMatchesCatalog([profileCampaign], 'missing', baseJoinInfo)).toBe(false);
+  });
 });
 
 describe('JoinUnitCampaignPage', () => {
@@ -597,8 +629,12 @@ describe('JoinUnitCampaignPage', () => {
     expect(capturedKeys[0]).toBe('JOIN123:join-key-1');
     expect(capturedKeys[1]).toBe('JOIN123:join-key-1');
 
+    // Wait for the retry mutation to settle so the join code input is enabled again.
+    const codeInput = screen.getByLabelText(/Join Code/i);
+    await waitFor(() => expect(codeInput).toBeEnabled());
+
     // Editing the join code clears verified info and disables Join until re-verified.
-    await user.type(screen.getByLabelText(/Join Code/i), 'X');
+    await user.type(codeInput, 'X');
     expect(screen.queryByText('Springfield Pack')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeDisabled();
     mockCreateIdempotencyKey.mockImplementation(() => 'test-idempotency-key');
@@ -721,5 +757,94 @@ describe('JoinUnitCampaignPage', () => {
     expect(await screen.findByText('Shelbyville Troop')).toBeInTheDocument();
     expect((screen.getByLabelText(/Join Code/i) as HTMLInputElement).value).toBe('SECOND9');
     expect(joinSuccessMock).toBeDefined();
+  });
+
+  test('disables mismatched-catalog campaign options and allows normalized matching IDs', async () => {
+    const mixedCampaignsMock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+      result: {
+        data: {
+          listCampaignsByProfile: {
+            __typename: 'CampaignConnection',
+            campaigns: [
+              { ...profileCampaign, campaignId: 'CAMPAIGN#match', campaignName: 'Matching Campaign', catalogId: 'cat1' },
+              { ...profileCampaign, campaignId: 'CAMPAIGN#mismatch', campaignName: 'Other Catalog Campaign', catalogId: 'CATALOG#cat2' },
+            ],
+            nextToken: null,
+          },
+        },
+      },
+    };
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, mixedCampaignsMock]);
+
+    await screen.findByText('Springfield Pack');
+    await selectProfile(/Scout Alpha/i);
+    const campaignCombobox = await screen.findByRole('combobox', { name: /^Campaign$/i });
+    await userEvent.click(campaignCombobox);
+
+    const matchingOption = await screen.findByRole('option', { name: /Matching Campaign \(2026\)$/i });
+    const mismatchedOption = screen.getByRole('option', { name: /Other Catalog Campaign \(2026\) \(different catalog\)/i });
+    expect(matchingOption).not.toHaveAttribute('aria-disabled', 'true');
+    expect(mismatchedOption).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByText(/No campaigns on this profile use the required catalog/i)).not.toBeInTheDocument();
+
+    await userEvent.click(matchingOption);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeEnabled());
+  });
+
+  test('shows an info alert when no campaigns on the profile match the unit campaign catalog', async () => {
+    const mismatchedOnlyMock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+      result: {
+        data: {
+          listCampaignsByProfile: {
+            __typename: 'CampaignConnection',
+            campaigns: [{ ...profileCampaign, catalogId: 'CATALOG#cat-other' }],
+            nextToken: null,
+          },
+        },
+      },
+    };
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, mismatchedOnlyMock]);
+
+    await screen.findByText('Springfield Pack');
+    await selectProfile(/Scout Alpha/i);
+
+    expect(await screen.findByText(/No campaigns on this profile use the required catalog \(2026 Trail's End\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeDisabled();
+  });
+
+  test('blocks submit when switching join code to a campaign with a different catalog', async () => {
+    const user = userEvent.setup();
+    const otherCatalogJoinMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'OTHER2' } },
+      result: {
+        data: {
+          unitCampaignJoinInfo: {
+            ...baseJoinInfo,
+            catalogId: 'CATALOG#cat-other',
+            catalogName: null,
+          },
+        },
+      },
+    };
+    render(
+      <MockedProvider mocks={[profilesMock, emptySharesMock, joinInfoMock, campaignsMock, otherCatalogJoinMock]}>
+        <MemoryRouter initialEntries={['/join?code=JOIN123']}>
+          <Link to="/join?code=OTHER2">Switch Catalog</Link>
+          <Routes>
+            <Route path="/join" element={<JoinUnitCampaignPage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    await screen.findByText('Springfield Pack');
+    await selectProfileAndCampaign();
+    await waitFor(() => expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeEnabled());
+
+    await user.click(screen.getByRole('link', { name: 'Switch Catalog' }));
+    expect(await screen.findByText(/No campaigns on this profile use the required catalog \(CATALOG#cat-other\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeDisabled();
   });
 });

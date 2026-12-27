@@ -44,7 +44,7 @@ SALE_ID = "sale-1"
 WE_OWE_ID = "we-owe-1"
 LINE_ITEM_ID = "li-1"
 SEED_TS = "2026-01-15T10:00:00.000000Z"
-SALE_TS = "2026-01-10T00:00:00.000000Z"
+SALE_TS = "2000-01-10T10:00:00.000000Z"  # inside the default far-past event window
 PAST_START = "2000-01-10T09:00:00.000000Z"  # a far-past window derives ENDED
 PAST_END = "2000-01-10T12:00:00.000000Z"
 FAR_FUTURE = "2099-03-01T09:00:00.000000Z"
@@ -653,11 +653,38 @@ class TestCreateShowAndSellSale:
         _seed_event()
         _seed_balance()
         _seed_allocation()
-        view = ops.create_show_and_sell_sale(_create_args(saleAt="2026-01-10T05:00:00+02:00"), ADMIN_SUB)
-        assert view["saleAt"] == "2026-01-10T03:00:00.000000Z"
+        view = ops.create_show_and_sell_sale(_create_args(saleAt="2000-01-10T11:30:00+02:00"), ADMIN_SUB)
+        assert view["saleAt"] == "2000-01-10T09:30:00.000000Z"
         row = _sale_row(view["saleId"])
         assert row is not None
-        assert row["saleAt"] == "2026-01-10T03:00:00.000000Z"
+        assert row["saleAt"] == "2000-01-10T09:30:00.000000Z"
+
+    def test_out_of_window_sale_at_is_refused(self, dynamodb_table: Any) -> None:
+        _seed_unit_stack()
+        _seed_catalog()
+        _seed_event()
+        _seed_balance()
+        _seed_allocation()
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: ops.create_show_and_sell_sale(_create_args(saleAt="2026-06-01T00:00:00Z"), ADMIN_SUB),
+        )
+        assert error.message == "saleAt must fall within the event window"
+        event = _event_row()
+        assert event is not None
+        assert event["version"] == 1  # the refusal landed before any write
+
+    def test_omitted_sale_at_clamps_into_the_event_window(self, dynamodb_table: Any) -> None:
+        _seed_unit_stack()
+        _seed_catalog()
+        _seed_event()  # the far-past window derives ENDED
+        _seed_balance()
+        _seed_allocation()
+        view = ops.create_show_and_sell_sale(_create_args(), ADMIN_SUB)
+        assert view["saleAt"] == PAST_END  # the clock-minted now clamps to the window's end
+        row = _sale_row(view["saleId"])
+        assert row is not None
+        assert row["saleAt"] == PAST_END
 
     def test_reopened_event_releases_allocation_and_refuses_thin_stock(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
@@ -880,9 +907,9 @@ class TestCorrectShowAndSellSale:
         _seed_allocation(status="OPEN", allocated=5, sold=3, remaining=2, version=1)
         _seed_sale_row(line_items=[_stored_line(PRODUCT, 3, 0)], total_cents=4500, revision=1)
         view = ops.correct_show_and_sell_sale(
-            _correct_args(lineItems=[_arg_line(PRODUCT, 1, 0)], saleAt="2026-02-01T00:00:00Z"), ADMIN_SUB
+            _correct_args(lineItems=[_arg_line(PRODUCT, 1, 0)], saleAt="2000-01-10T11:00:00Z"), ADMIN_SUB
         )
-        assert view["saleAt"] == "2026-02-01T00:00:00.000000Z"
+        assert view["saleAt"] == "2000-01-10T11:00:00.000000Z"
         assert view["totalCents"] == 1500
         assert view["revision"] == 2
         assert view["version"] == 2

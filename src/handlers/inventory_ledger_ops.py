@@ -137,7 +137,8 @@ def _get_order(order_id: str, unit_campaign_id: str) -> Dict[str, Any]:
     if parsed is not None:
         item = _get_item(tables.orders, {"campaignId": ensure_campaign_id(parsed[0]), "orderId": order_id})
     else:
-        item = _gsi_first(tables.orders, _ORDER_ID_GSI, "orderId", order_id)
+        hit = _gsi_first(tables.orders, _ORDER_ID_GSI, "orderId", order_id)
+        item = _get_item(tables.orders, {"campaignId": hit["campaignId"], "orderId": hit["orderId"]}) if hit else None
     if item is None or item.get("unitCampaignId") != unit_campaign_id:
         raise AppError(ErrorCode.NOT_FOUND, "Order not found in this unit campaign")
     return item
@@ -284,11 +285,11 @@ def _custody_view(ctx: Dict[str, Any], row: Dict[str, Any], names: Dict[str, str
     }
 
 
-def _unassigned_kernel(ctx: Dict[str, Any], product_id: str) -> int:
+def _unassigned_kernel(ctx: Dict[str, Any], product_id: str) -> Tuple[int, Dict[str, Any]]:
     balance = _read_balance(ctx["pk"], product_id)
     sellable = _int_of(balance.get("kernelPhysicalQty")) - _int_of(balance.get("soldInPossessionQty"))
     alloc = _fold_qty(_prefix_rows(ctx["pk"], _ALLOC_PREFIX), "remainingQty", _ALLOC_PREFIX)
-    return max(0, sellable - alloc.get(product_id, 0))
+    return max(0, sellable - alloc.get(product_id, 0)), balance
 
 
 def _movement_row(

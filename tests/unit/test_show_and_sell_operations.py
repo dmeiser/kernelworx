@@ -352,6 +352,39 @@ def _seed_commitment(profile_id: str, event_id: str, slot_id: str, *, start_at: 
     )
 
 
+def _seed_sale(event_id: str, sale_id: str, *, status: str = "ACTIVE", we_owe_qty: int = 0) -> None:
+    """Seed one SALE#<eventId>#<saleId> row carrying a single We Owe line item."""
+    item: Dict[str, Any] = {
+        "pk": LEDGER_PK,
+        "sk": f"SALE#{event_id}#{sale_id}",
+        "saleId": sale_id,
+        "showAndSellId": event_id,
+        "saleAt": SEED_TS,
+        "status": status,
+        "revision": 1,
+        "totalCents": 1500,
+        "version": 1,
+        "buyerName": "Sam Buyer",
+        "lineItems": [{"productId": PRODUCT, "weOweQty": we_owe_qty, "immediateQty": 1, "subtotalCents": 1500}],
+    }
+    tables.unit_campaign_ledger.put_item(Item=item)
+
+
+def _seed_obligation(event_id: str, we_owe_id: str) -> None:
+    """Seed one WE_OWE# obligation row tied to the event."""
+    item: Dict[str, Any] = {
+        "pk": LEDGER_PK,
+        "sk": f"WE_OWE#{we_owe_id}",
+        "weOweId": we_owe_id,
+        "showAndSellId": event_id,
+        "productId": PRODUCT,
+        "status": "OPEN",
+        "createdAt": SEED_TS,
+        "updatedAt": SEED_TS,
+    }
+    tables.unit_campaign_ledger.put_item(Item=item)
+
+
 def _ledger_row(sk: str) -> Optional[Dict[str, Any]]:
     """Read one base-table ledger row under the campaign partition; None when missing."""
     item: Optional[Dict[str, Any]] = tables.unit_campaign_ledger.get_item(Key={"pk": LEDGER_PK, "sk": sk}).get("Item")
@@ -1008,6 +1041,37 @@ class TestUpdateShowAndSell:
         assert second == first
         row = _ledger_row("EVENT#evt-replay")
         assert row["version"] == 2  # the replay did not bump it again
+
+    def test_update_cannot_disable_we_owe_with_active_sale(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-owe-sale", we_owe=True)
+        _seed_sale("evt-owe-sale", "sale-1", we_owe_qty=2)
+        payload = _update_input("evt-owe-sale", key="upd-10", expected=1, weOweEnabled=False)
+        error = _expect_app_error(ErrorCode.CONFLICT, lambda: ops.update_show_and_sell(payload, SUB))
+        assert error.message == "Cannot disable We Owe while the event has We Owe sales or obligations"
+        row = _ledger_row("EVENT#evt-owe-sale")
+        assert row["weOweEnabled"] is True  # the guard fired before any write
+        assert row["version"] == 1
+
+    def test_update_cannot_disable_we_owe_with_obligation(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-owe-debt", we_owe=True)
+        _seed_sale("evt-owe-debt", "sale-2", we_owe_qty=0)  # an ACTIVE sale with nothing owed
+        _seed_obligation("evt-owe-debt", "owe-1")
+        payload = _update_input("evt-owe-debt", key="upd-11", expected=1, weOweEnabled=False)
+        error = _expect_app_error(ErrorCode.CONFLICT, lambda: ops.update_show_and_sell(payload, SUB))
+        assert error.message == "Cannot disable We Owe while the event has We Owe sales or obligations"
+        row = _ledger_row("EVENT#evt-owe-debt")
+        assert row["weOweEnabled"] is True
+
+    def test_update_disables_we_owe_when_only_voided_activity(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-owe-void", we_owe=True)
+        _seed_sale("evt-owe-void", "sale-3", status="VOIDED", we_owe_qty=2)  # voided: never counted
+        _seed_sale("evt-owe-void", "sale-4", we_owe_qty=0)  # active, but nothing owed
+        payload = _update_input("evt-owe-void", key="upd-12", expected=1, weOweEnabled=False)
+        view = ops.update_show_and_sell(payload, SUB)
+        assert view["weOweEnabled"] is False
 
 
 class TestCancelShowAndSell:

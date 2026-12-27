@@ -28,6 +28,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import type { ApolloClient } from '@apollo/client';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import { Alert, Box, Button, MenuItem, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
 import { PageHeader } from '../components/PageHeader';
@@ -37,7 +38,8 @@ import { EmptyState } from '../components/EmptyState';
 import { UnitReportsPanel, type UnitReportTabValue } from '../components/reports/UnitReportsPanel';
 import { ScoutReportPanel } from '../components/reports/ScoutReportPanel';
 import { MY_UNITS, GET_UNIT } from '../lib/unitGraphql';
-import { LIST_MY_PROFILES, LIST_CAMPAIGNS_BY_PROFILE } from '../lib/graphql';
+import { LIST_MY_SHARES, LIST_CAMPAIGNS_BY_PROFILE } from '../lib/graphql';
+import { fetchAllMyProfiles, type MyProfile } from '../lib/myProfiles';
 import {
   UNIT_CAMPAIGN_DATASET,
   UNIT_CAMPAIGN_ORDER_LINES,
@@ -59,7 +61,7 @@ import type {
   GqlUnitCampaignDatasetQuery,
   GqlUnitCampaignOrderLinesQuery,
   GqlScoutCampaignDatasetQuery,
-  GqlListMyProfilesQuery,
+  GqlListMySharesQuery,
   GqlListCampaignsByProfileQuery,
 } from '../types/graphql-generated';
 
@@ -359,11 +361,83 @@ const useUnitCampaignReport = (unitCampaignId: string | null) => {
   };
 };
 
-/** The caller's seller profiles, the selected profile id (auto-selected to the first), and its query state. */
+/** One seller profile selectable in My Scout Report (owned or READ/WRITE shared). */
+interface ScoutProfileOption {
+  profileId: string;
+  sellerName: string;
+  isOwner?: boolean | null;
+  permissions?: ReadonlyArray<string> | null;
+}
+
+const isReadableShare = (share: GqlListMySharesQuery['listMyShares'][number]): boolean => {
+  const perms = share.permissions ?? [];
+  return perms.includes('READ') || perms.includes('WRITE');
+};
+
+/** Merges owned profiles and READ/WRITE shared profiles (owned wins on overlap). */
+const mergeAccessibleProfiles = (
+  owned: MyProfile[],
+  shared: GqlListMySharesQuery['listMyShares'],
+): ScoutProfileOption[] => {
+  const byId = new Map<string, ScoutProfileOption>();
+  for (const profile of owned) {
+    byId.set(profile.profileId, profile);
+  }
+  for (const share of shared) {
+    if (!byId.has(share.profileId) && isReadableShare(share)) {
+      byId.set(share.profileId, { ...share, isOwner: false });
+    }
+  }
+  return Array.from(byId.values());
+};
+
+/** Fetches all owned profiles (paginated) and shared profiles (READ/WRITE). */
+async function fetchAllScoutProfiles(client: ApolloClient): Promise<ScoutProfileOption[]> {
+  const [owned, sharesResult] = await Promise.all([
+    fetchAllMyProfiles(client),
+    client.query<GqlListMySharesQuery>({
+      query: LIST_MY_SHARES,
+      fetchPolicy: 'network-only',
+      errorPolicy: 'all',
+    }),
+  ]);
+  if (sharesResult.error) {
+    throw sharesResult.error;
+  }
+  return mergeAccessibleProfiles(owned, sharesResult.data?.listMyShares ?? []);
+}
+
+/** The caller's accessible seller profiles (owned + READ/WRITE shared) and selected profile id. */
 const useScoutProfileSelection = () => {
-  const { data, loading, error } = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, { fetchPolicy: 'network-only' });
-  const profiles = useMemo(() => data?.listMyProfiles.profiles ?? [], [data]);
+  const client = useApolloClient();
+  const [profiles, setProfiles] = useState<ScoutProfileOption[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<ReportFailure | undefined>(undefined);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(undefined);
+    void fetchAllScoutProfiles(client)
+      .then((loaded) => {
+        if (!active) {
+          return;
+        }
+        setProfiles(loaded);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (!active) {
+          return;
+        }
+        setError(toWalkError(err));
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client]);
 
   useEffect(() => {
     if (profiles.length === 0) {
@@ -382,15 +456,106 @@ const useScoutProfileSelection = () => {
   return { profiles, loading, error, selectedProfileId, selectProfile };
 };
 
-/** The selected profile's campaigns, the selected campaign id (auto-selected to the first), and its query state. */
-const useScoutCampaignSelection = (selectedProfileId: string | null) => {
-  const { data, loading, error } = useQuery<GqlListCampaignsByProfileQuery>(LIST_CAMPAIGNS_BY_PROFILE, {
-    variables: { profileId: selectedProfileId ?? '' },
-    skip: selectedProfileId === null,
+type ProfileCampaignConnection = GqlListCampaignsByProfileQuery['listCampaignsByProfile'];
+
+interface CampaignsWalkAccumulator {
+  campaigns: ProfileCampaignRecord[];
+  seenTokens: Set<string>;
+  nextToken: string | null;
+}
+
+/** Merges one page of profile campaigns, rejecting cyclic continuation tokens. */
+function absorbCampaignsPage(acc: CampaignsWalkAccumulator, connection: ProfileCampaignConnection): void {
+  acc.campaigns.push(...connection.campaigns);
+  if (!isNonEmptyToken(connection.nextToken)) {
+    acc.nextToken = null;
+    return;
+  }
+  if (acc.seenTokens.has(connection.nextToken)) {
+    throw new Error(`Cyclic campaign pagination: "${connection.nextToken}"`);
+  }
+  acc.seenTokens.add(connection.nextToken);
+  acc.nextToken = connection.nextToken;
+}
+
+/** Fetches one page of LIST_CAMPAIGNS_BY_PROFILE for a profile. */
+async function fetchCampaignsPage(
+  client: ApolloClient,
+  profileId: string,
+  nextToken: string | null,
+): Promise<ProfileCampaignConnection> {
+  const variables = nextToken === null ? { profileId } : { profileId, nextToken };
+  const result = await client.query<GqlListCampaignsByProfileQuery>({
+    query: LIST_CAMPAIGNS_BY_PROFILE,
+    variables,
     fetchPolicy: 'network-only',
+    errorPolicy: 'all',
   });
-  const campaigns = useMemo(() => data?.listCampaignsByProfile.campaigns ?? [], [data]);
+  if (result.error) {
+    throw result.error;
+  }
+  const connection = result.data?.listCampaignsByProfile;
+  if (connection === undefined) {
+    throw new Error('Profile campaigns returned no data');
+  }
+  return connection;
+}
+
+/** Walks every nextToken page of LIST_CAMPAIGNS_BY_PROFILE for one profile. */
+async function loadAllProfileCampaigns(
+  client: ApolloClient,
+  profileId: string,
+  signal: AbortSignal,
+): Promise<ProfileCampaignRecord[]> {
+  const acc: CampaignsWalkAccumulator = { campaigns: [], seenTokens: new Set(), nextToken: null };
+  do {
+    const page = await fetchCampaignsPage(client, profileId, acc.nextToken);
+    if (signal.aborted) {
+      return acc.campaigns;
+    }
+    absorbCampaignsPage(acc, page);
+  } while (acc.nextToken !== null && !signal.aborted);
+  return acc.campaigns;
+}
+
+/** The selected profile's campaigns (all nextToken pages) and selected campaign id. */
+const useScoutCampaignSelection = (selectedProfileId: string | null) => {
+  const client = useApolloClient();
+  const [campaigns, setCampaigns] = useState<ProfileCampaignRecord[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<ReportFailure | undefined>(undefined);
   const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (selectedProfileId === null) {
+      setCampaigns([]);
+      setLoading(false);
+      setError(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    setCampaigns([]);
+    setLoading(true);
+    setError(undefined);
+    void loadAllProfileCampaigns(client, selectedProfileId, controller.signal)
+      .then((loaded) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setCampaigns(loaded);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setError(toWalkError(err));
+        setLoading(false);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [client, selectedProfileId]);
 
   useEffect(() => {
     if (campaigns.length === 0) {

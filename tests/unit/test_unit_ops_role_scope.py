@@ -392,7 +392,9 @@ class TestJoinAndRemove:
         tables.profiles.put_item(
             Item={"ownerAccountId": DB_CALLER, "profileId": PROFILE_ID, "sellerName": "Sam Seller"}
         )
-        tables.campaigns.put_item(Item={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID, "campaignName": "Fall"})
+        tables.campaigns.put_item(
+            Item={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID, "campaignName": "Fall", "catalogId": CATALOG_ID}
+        )
         api_calls.attach()
         view = _dispatch(
             "joinUnitCampaign",

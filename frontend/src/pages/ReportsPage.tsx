@@ -4,8 +4,10 @@
 
 import React from 'react';
 import { useParams } from 'react-router-dom';
-import { useQuery } from '@apollo/client/react';
+import type { ApolloClient } from '@apollo/client';
+import { useApolloClient } from '@apollo/client/react';
 import {
+  Alert,
   Box,
   Typography,
   Paper,
@@ -64,12 +66,114 @@ const CustomerAddressCell: React.FC<{
 // Helper to safely decode URL component
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
 
-// Helper to get orders from query data
-const getOrdersFromData = (data: { listOrdersByCampaign: { orders: GqlOrder[] } } | undefined): GqlOrder[] =>
-  data?.listOrdersByCampaign.orders || [];
+interface OrdersConnection {
+  orders: GqlOrder[];
+  nextToken?: string | null;
+}
 
-// Helper to determine if query should be skipped
-const shouldSkipQuery = (id: string): boolean => !id;
+interface OrdersWalkAccumulator {
+  orders: GqlOrder[];
+  seenTokens: Set<string>;
+  nextToken: string | null;
+}
+
+const isNonEmptyToken = (token: string | null | undefined): token is string =>
+  typeof token === 'string' && token !== '';
+
+/** Merges one fetched orders page into the accumulator, rejecting cyclic tokens. */
+function absorbOrdersPage(acc: OrdersWalkAccumulator, connection: OrdersConnection): void {
+  acc.orders.push(...connection.orders);
+  if (!isNonEmptyToken(connection.nextToken)) {
+    acc.nextToken = null;
+    return;
+  }
+  if (acc.seenTokens.has(connection.nextToken)) {
+    throw new Error(`Cyclic orders pagination: "${connection.nextToken}"`);
+  }
+  acc.seenTokens.add(connection.nextToken);
+  acc.nextToken = connection.nextToken;
+}
+
+/** Fetches one page of orders for a campaign. */
+async function fetchOrdersPage(
+  client: ApolloClient,
+  campaignId: string,
+  nextToken: string | null,
+): Promise<OrdersConnection> {
+  const variables = nextToken === null ? { campaignId } : { campaignId, nextToken };
+  const result = await client.query<{ listOrdersByCampaign: OrdersConnection }>({
+    query: LIST_ORDERS_BY_CAMPAIGN,
+    variables,
+    fetchPolicy: 'network-only',
+    errorPolicy: 'all',
+  });
+  if (result.error) {
+    throw result.error;
+  }
+  const connection = result.data?.listOrdersByCampaign;
+  if (connection === undefined) {
+    throw new Error('Orders query returned no data');
+  }
+  return connection;
+}
+
+/** Walks every nextToken page of LIST_ORDERS_BY_CAMPAIGN without silently truncating. */
+async function loadAllCampaignOrders(
+  client: ApolloClient,
+  campaignId: string,
+  signal: AbortSignal,
+): Promise<GqlOrder[]> {
+  const acc: OrdersWalkAccumulator = { orders: [], seenTokens: new Set(), nextToken: null };
+  do {
+    const page = await fetchOrdersPage(client, campaignId, acc.nextToken);
+    if (signal.aborted) {
+      return acc.orders;
+    }
+    absorbOrdersPage(acc, page);
+  } while (acc.nextToken !== null && !signal.aborted);
+  return acc.orders;
+}
+
+/** Loads all paginated orders for a campaign, aborting stale walks and surfacing errors. */
+const useCampaignOrders = (campaignId: string | null) => {
+  const client = useApolloClient();
+  const [orders, setOrders] = React.useState<GqlOrder[]>([]);
+  const [loading, setLoading] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!campaignId) {
+      setOrders([]);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+    const controller = new AbortController();
+    setOrders([]);
+    setLoading(true);
+    setError(null);
+    void loadAllCampaignOrders(client, campaignId, controller.signal)
+      .then((loaded) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setOrders(loaded);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setError(err instanceof Error ? err.message : String(err));
+        setLoading(false);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [client, campaignId]);
+
+  return { orders, loading, error };
+};
 
 // Helper to get all unique products from orders
 const getAllProducts = (orders: GqlOrder[]): string[] =>
@@ -79,13 +183,18 @@ const getAllProducts = (orders: GqlOrder[]): string[] =>
 const OrderTableContent: React.FC<{
   orders: GqlOrder[];
   ordersLoading: boolean;
-}> = ({ orders, ordersLoading }) => {
+  hasError: boolean;
+}> = ({ orders, ordersLoading, hasError }) => {
   if (ordersLoading) {
     return (
       <Box display="flex" justifyContent="center" py={4}>
         <CircularProgress />
       </Box>
     );
+  }
+
+  if (hasError) {
+    return null;
   }
 
   if (orders.length === 0) {
@@ -246,14 +355,7 @@ export const ReportsPage: React.FC = () => {
     setAboutExpanded(!isMobile);
   }, [isMobile]);
 
-  const { data: ordersData, loading: ordersLoading } = useQuery<{
-    listOrdersByCampaign: { orders: GqlOrder[] };
-  }>(LIST_ORDERS_BY_CAMPAIGN, {
-    variables: { campaignId: dbCampaignId },
-    skip: shouldSkipQuery(dbCampaignId ?? ''),
-  });
-
-  const orders = getOrdersFromData(ordersData);
+  const { orders, loading: ordersLoading, error: ordersError } = useCampaignOrders(dbCampaignId);
 
   return (
     <Box sx={{ width: '100%' }}>
@@ -295,6 +397,12 @@ export const ReportsPage: React.FC = () => {
       {/* Mobile Warning */}
       <MobileWarning show={isMobile} />
 
+      {ordersError && (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          {ordersError}
+        </Alert>
+      )}
+
       {/* Complete Order Table - Collapsible */}
       <Box mb={3}>
         <Button
@@ -314,7 +422,7 @@ export const ReportsPage: React.FC = () => {
                 <DownloadButtons orders={orders} campaignId={campaignId} />
               </Stack>
 
-              <OrderTableContent orders={orders} ordersLoading={ordersLoading} />
+              <OrderTableContent orders={orders} ordersLoading={ordersLoading} hasError={ordersError !== null} />
             </Paper>
           </Box>
         )}

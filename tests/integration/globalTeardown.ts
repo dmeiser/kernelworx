@@ -11,6 +11,7 @@
  */
 
 import { DynamoDBClient, ScanCommand, DeleteItemCommand, QueryCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
+import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import { AdminDeleteUserCommand, CognitoIdentityProviderClient, ListUsersCommand } from '@aws-sdk/client-cognito-identity-provider';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -56,6 +57,16 @@ function resolveTableName(baseName: string): string {
   return `kernelworx-${slug}-${regionAbbrev}-${environment}`;
 }
 
+/** A DynamoDB fault whose target table does not exist on this stack. */
+function isResourceNotFound(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name?: string }).name === 'ResourceNotFoundException'
+  );
+}
+
 // Table names from environment or derived from E2E_BASE_URL + TEST_REGION
 const PROFILES_TABLE = resolveTableName('PROFILES');
 const CAMPAIGNS_TABLE = resolveTableName('CAMPAIGNS');
@@ -64,10 +75,11 @@ const CATALOGS_TABLE = resolveTableName('CATALOGS');
 const SHARES_TABLE = resolveTableName('SHARES');
 const INVITES_TABLE = resolveTableName('INVITES');
 const ACCOUNTS_TABLE = resolveTableName('ACCOUNTS');
-// The units tables are opt-in: the stage skips cleanly when either name is
-// unset (the units surfaces postdate the derived-name convention).
-const UNITS_TABLE = process.env.UNITS_TABLE_NAME;
-const UNIT_CAMPAIGN_LEDGER_TABLE = process.env.UNIT_CAMPAIGN_LEDGER_TABLE_NAME;
+// The units tables resolve through the same convention as every other table;
+// stacks that predate them skip the units stage cleanly (the
+// ResourceNotFoundException guards in cleanupTestUnits / purgePartition).
+const UNITS_TABLE = resolveTableName('UNITS');
+const UNIT_CAMPAIGN_LEDGER_TABLE = resolveTableName('UNIT_CAMPAIGN_LEDGER');
 const TEST_USER_POOL_ID = process.env.TEST_USER_POOL_ID;
 
 async function cleanupUnconfirmedSmokeUsers(): Promise<number> {
@@ -918,48 +930,66 @@ async function cleanupEmptyCampaigns(): Promise<number> {
 
 /**
  * Query every row of one partition (paginating) and delete each item by its
- * full pk/sk key.  Used for unit and ledger partition sweeps.
+ * full pk/sk key.  Used for unit and ledger partition sweeps.  The optional
+ * ``onItem`` hook runs for every row before its delete, letting the caller
+ * harvest the pointer/guard partitions the swept rows reference.  A table
+ * that does not exist on this stack (ResourceNotFoundException) is a clean
+ * skip: stacks that predate the units tables never fail teardown.
  */
-async function purgePartition(tableName: string, pk: string): Promise<number> {
+async function purgePartition(
+  tableName: string,
+  pk: string,
+  onItem?: (item: Record<string, AttributeValue>) => void,
+): Promise<number> {
   let deleted = 0;
-  let response = await dynamodb.send(new QueryCommand({
-    TableName: tableName,
-    KeyConditionExpression: 'pk = :pk',
-    ExpressionAttributeValues: {
-      ':pk': { S: pk },
-    },
-  }));
 
-  while (true) {
-    const items = response.Items || [];
-    for (const item of items) {
-      const itemPk = item.pk?.S;
-      const itemSk = item.sk?.S;
-      if (itemPk && itemSk) {
-        try {
-          await dynamodb.send(new DeleteItemCommand({
-            TableName: tableName,
-            Key: {
-              pk: { S: itemPk },
-              sk: { S: itemSk },
-            },
-          }));
-          deleted++;
-        } catch (error) {
-          console.error(`    Failed to delete ${tableName} row (${itemPk} / ${itemSk}):`, error);
-        }
-      }
-    }
-    const nextKey = response.LastEvaluatedKey;
-    if (!nextKey) break;
-    response = await dynamodb.send(new QueryCommand({
+  try {
+    let response = await dynamodb.send(new QueryCommand({
       TableName: tableName,
       KeyConditionExpression: 'pk = :pk',
       ExpressionAttributeValues: {
         ':pk': { S: pk },
       },
-      ExclusiveStartKey: nextKey,
     }));
+
+    while (true) {
+      const items = response.Items || [];
+      for (const item of items) {
+        if (onItem) onItem(item);
+        const itemPk = item.pk?.S;
+        const itemSk = item.sk?.S;
+        if (itemPk && itemSk) {
+          try {
+            await dynamodb.send(new DeleteItemCommand({
+              TableName: tableName,
+              Key: {
+                pk: { S: itemPk },
+                sk: { S: itemSk },
+              },
+            }));
+            deleted++;
+          } catch (error) {
+            console.error(`    Failed to delete ${tableName} row (${itemPk} / ${itemSk}):`, error);
+          }
+        }
+      }
+      const nextKey = response.LastEvaluatedKey;
+      if (!nextKey) break;
+      response = await dynamodb.send(new QueryCommand({
+        TableName: tableName,
+        KeyConditionExpression: 'pk = :pk',
+        ExpressionAttributeValues: {
+          ':pk': { S: pk },
+        },
+        ExclusiveStartKey: nextKey,
+      }));
+    }
+  } catch (error) {
+    if (isResourceNotFound(error)) {
+      console.log(`  Table ${tableName} does not exist on this stack, skipping its ${pk} partition`);
+      return 0;
+    }
+    throw error;
   }
 
   return deleted;
@@ -969,18 +999,30 @@ async function purgePartition(tableName: string, pk: string): Promise<number> {
  * Sweep the units and unit-campaign-ledger rows owned by the test accounts.
  *
  * Only GRANT rows carry both accountId and unitId, so the GSI query discovers
- * each test account's units.  Per unit, the UNIT# partition's campaign rows
- * (sk beginning UC# and carrying no #MEMBER#) name the ledger partitions to
- * purge — ledgerPk = UC#<unitId>#<sk minus 'UC#'> — before every row of the
- * unit's partition is deleted.  Invite pointer partitions (INVITE#<code>) and
- * WE_OWE_LOOKUP harvests are deliberately out of scope.
+ * each test account's units.  Per unit, every row of the UNIT# partition is
+ * read and deleted while it harvests the pointer/guard partitions that row
+ * names:
+ *
+ * - ``UC#`` campaign rows (no ``#MEMBER#``) name the ledger partition to
+ *   purge (ledgerPk = UC#<unitId>#<sk minus 'UC#'>) and, through their
+ *   ``joinCode``, the ``JOIN#<code>`` pointer partition on the units table.
+ * - ``UC#...#MEMBER#`` rows name the ``CAMPAIGN_JOIN#<campaignId>`` guard
+ *   partition on the units table and the ``SCOUT_COMMIT#<profileId>``
+ *   partition on the ledger.
+ * - ``INVITE#`` rows are pointer partitions themselves: their sort key
+ *   (``INVITE#<code>``) is the pointer partition's exact pk on the units
+ *   table.
+ *
+ * Purging each ``UC#<unitId>#<uuid>`` ledger partition harvests the pointer
+ * partitions its rows name before those rows are deleted: ``EVENT#`` rows
+ * name ``EVENT_LOOKUP#<showAndSellId>``, ``WE_OWE#`` rows name
+ * ``WE_OWE_LOOKUP#<weOweId>``, and ``SIGNUP#`` rows name
+ * ``SCOUT_COMMIT#<profileId>`` — all on the ledger table.  Every harvested
+ * secondary partition is purged after the sweep that found it.  A stack
+ * without the units tables (ResourceNotFoundException) skips this stage
+ * cleanly instead of failing teardown.
  */
 async function cleanupTestUnits(): Promise<number> {
-  if (!UNITS_TABLE || !UNIT_CAMPAIGN_LEDGER_TABLE) {
-    console.log('  UNITS_TABLE_NAME / UNIT_CAMPAIGN_LEDGER_TABLE_NAME not configured, skipping units cleanup');
-    return 0;
-  }
-
   const testAccountIds = await getTestAccountIds();
   if (testAccountIds.length === 0) {
     console.log('  No test accounts found, skipping units cleanup');
@@ -990,79 +1032,132 @@ async function cleanupTestUnits(): Promise<number> {
   console.log('  Cleaning up test units and their ledger rows...');
   let deleted = 0;
 
-  for (const accountId of testAccountIds) {
-    let discovery = await dynamodb.send(new QueryCommand({
-      TableName: UNITS_TABLE,
-      IndexName: 'accountId-unitId-index',
-      KeyConditionExpression: 'accountId = :accountId',
-      FilterExpression: 'begins_with(#sk, :grantPrefix)',
-      ExpressionAttributeNames: {
-        '#sk': 'sk',
-      },
-      ExpressionAttributeValues: {
-        ':accountId': { S: accountId },
-        ':grantPrefix': { S: 'GRANT#' },
-      },
-      ProjectionExpression: 'unitId',
-    }));
-
-    const unitIds = new Set<string>();
-    for (const item of discovery.Items || []) {
-      const unitId = item.unitId?.S;
-      if (unitId) unitIds.add(unitId);
-    }
-
-    for (const unitId of unitIds) {
-      // Harvest the ledger partitions this unit's campaigns wrote to, then
-      // delete every row of the unit's partition.
-      const ledgerPks = new Set<string>();
-      let partition = await dynamodb.send(new QueryCommand({
+  try {
+    for (const accountId of testAccountIds) {
+      let discovery = await dynamodb.send(new QueryCommand({
         TableName: UNITS_TABLE,
-        KeyConditionExpression: 'pk = :pk',
-        ExpressionAttributeValues: {
-          ':pk': { S: `UNIT#${unitId}` },
+        IndexName: 'accountId-unitId-index',
+        KeyConditionExpression: 'accountId = :accountId',
+        FilterExpression: 'begins_with(#sk, :grantPrefix)',
+        ExpressionAttributeNames: {
+          '#sk': 'sk',
         },
+        ExpressionAttributeValues: {
+          ':accountId': { S: accountId },
+          ':grantPrefix': { S: 'GRANT#' },
+        },
+        ProjectionExpression: 'unitId',
       }));
 
-      while (true) {
-        const items = partition.Items || [];
-        for (const item of items) {
-          const itemPk = item.pk?.S;
-          const itemSk = item.sk?.S;
-          if (itemSk && itemSk.startsWith('UC#') && !itemSk.includes('#MEMBER#')) {
-            ledgerPks.add(`UC#${unitId}#${itemSk.slice(3)}`);
-          }
-          if (itemPk && itemSk) {
-            try {
-              await dynamodb.send(new DeleteItemCommand({
-                TableName: UNITS_TABLE,
-                Key: {
-                  pk: { S: itemPk },
-                  sk: { S: itemSk },
-                },
-              }));
-              deleted++;
-            } catch (error) {
-              console.error(`    Failed to delete unit row (${itemPk} / ${itemSk}):`, error);
-            }
-          }
-        }
-        const nextKey = partition.LastEvaluatedKey;
-        if (!nextKey) break;
-        partition = await dynamodb.send(new QueryCommand({
+      const unitIds = new Set<string>();
+      for (const item of discovery.Items || []) {
+        const unitId = item.unitId?.S;
+        if (unitId) unitIds.add(unitId);
+      }
+
+      for (const unitId of unitIds) {
+        // Harvest every pointer/guard partition this unit's rows name as the
+        // UNIT# partition is read and deleted.
+        const ledgerPks = new Set<string>();
+        const unitsSecondaryPks = new Set<string>();
+        const ledgerSecondaryPks = new Set<string>();
+
+        let partition = await dynamodb.send(new QueryCommand({
           TableName: UNITS_TABLE,
           KeyConditionExpression: 'pk = :pk',
           ExpressionAttributeValues: {
             ':pk': { S: `UNIT#${unitId}` },
           },
-          ExclusiveStartKey: nextKey,
         }));
-      }
 
-      for (const ledgerPk of ledgerPks) {
-        deleted += await purgePartition(UNIT_CAMPAIGN_LEDGER_TABLE, ledgerPk);
+        while (true) {
+          const items = partition.Items || [];
+          for (const item of items) {
+            const itemPk = item.pk?.S;
+            const itemSk = item.sk?.S;
+            if (itemSk && itemSk.startsWith('UC#')) {
+              if (!itemSk.includes('#MEMBER#')) {
+                // Campaign row: the ledger partition it owns, plus the
+                // join-code pointer partition it mints.
+                ledgerPks.add(`UC#${unitId}#${itemSk.slice(3)}`);
+                const joinCode = item.joinCode?.S;
+                if (joinCode) unitsSecondaryPks.add(`JOIN#${joinCode}`);
+              } else {
+                // Membership row: the campaign-join guard partition and the
+                // scout's commit partition.
+                const campaignId = item.campaignId?.S;
+                if (campaignId) unitsSecondaryPks.add(`CAMPAIGN_JOIN#${campaignId}`);
+                const profileId = item.profileId?.S;
+                if (profileId) ledgerSecondaryPks.add(`SCOUT_COMMIT#${profileId}`);
+              }
+            } else if (itemSk && itemSk.startsWith('INVITE#')) {
+              // The invite row's sort key is its pointer partition's exact pk.
+              unitsSecondaryPks.add(itemSk);
+            }
+            if (itemPk && itemSk) {
+              try {
+                await dynamodb.send(new DeleteItemCommand({
+                  TableName: UNITS_TABLE,
+                  Key: {
+                    pk: { S: itemPk },
+                    sk: { S: itemSk },
+                  },
+                }));
+                deleted++;
+              } catch (error) {
+                console.error(`    Failed to delete unit row (${itemPk} / ${itemSk}):`, error);
+              }
+            }
+          }
+          const nextKey = partition.LastEvaluatedKey;
+          if (!nextKey) break;
+          partition = await dynamodb.send(new QueryCommand({
+            TableName: UNITS_TABLE,
+            KeyConditionExpression: 'pk = :pk',
+            ExpressionAttributeValues: {
+              ':pk': { S: `UNIT#${unitId}` },
+            },
+            ExclusiveStartKey: nextKey,
+          }));
+        }
+
+        // Purge the ledger partitions this unit's campaigns wrote to,
+        // harvesting the pointer partitions their rows name before those
+        // rows are deleted.
+        for (const ledgerPk of ledgerPks) {
+          deleted += await purgePartition(UNIT_CAMPAIGN_LEDGER_TABLE, ledgerPk, (item) => {
+            const itemSk = item.sk?.S;
+            if (itemSk && itemSk.startsWith('EVENT#')) {
+              const eventId = item.showAndSellId?.S;
+              if (eventId) ledgerSecondaryPks.add(`EVENT_LOOKUP#${eventId}`);
+            } else if (itemSk && itemSk.startsWith('WE_OWE#')) {
+              const weOweId = item.weOweId?.S;
+              if (weOweId) ledgerSecondaryPks.add(`WE_OWE_LOOKUP#${weOweId}`);
+            } else if (itemSk && itemSk.startsWith('SIGNUP#')) {
+              const profileId = item.profileId?.S;
+              if (profileId) ledgerSecondaryPks.add(`SCOUT_COMMIT#${profileId}`);
+            }
+          });
+        }
+
+        // Sweep every secondary pointer/guard partition harvested for this
+        // unit, on both tables.
+        for (const pk of unitsSecondaryPks) {
+          deleted += await purgePartition(UNITS_TABLE, pk);
+        }
+        for (const pk of ledgerSecondaryPks) {
+          deleted += await purgePartition(UNIT_CAMPAIGN_LEDGER_TABLE, pk);
+        }
       }
     }
+  } catch (error) {
+    if (isResourceNotFound(error)) {
+      console.log(
+        `  Units tables (${UNITS_TABLE} / ${UNIT_CAMPAIGN_LEDGER_TABLE}) do not exist on this stack, skipping units cleanup`,
+      );
+      return 0;
+    }
+    throw error;
   }
 
   return deleted;

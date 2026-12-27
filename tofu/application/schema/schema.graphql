@@ -1382,7 +1382,7 @@ type ShowAndSellSale {
   saleAt: AWSDateTime!
   """Whether the sale stands or was voided."""
   status: ShowAndSellSaleStatus!
-  """The sale's current revision number (0 for the original recording)."""
+  """The sale's current revision number (1 for the original recording)."""
   revision: Int!
   """The buyer's name, or null."""
   buyerName: String

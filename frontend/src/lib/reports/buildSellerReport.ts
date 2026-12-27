@@ -22,6 +22,7 @@ import type {
   ScoutCreditSummaryInput,
   UnitCampaignOrderLineInput,
   UnitCampaignDatasetInput,
+  UnitCampaignRosterMemberInput,
   WorkbookSheet,
 } from './types';
 
@@ -63,12 +64,17 @@ const TOTALS_HEADERS = ['Metric', 'Value'];
  * scout supplies its campaign and initial display name (a later line with a
  * non-null name upgrades a null name).
  */
+/** Upgrades a null sellerName on an existing accumulator when a non-null name arrives. */
+function upgradeSellerName(existing: ScoutAccumulator, sellerName: string | null): void {
+  if (existing.sellerName === null && sellerName !== null) {
+    existing.sellerName = sellerName;
+  }
+}
+
 /** Appends a line to an existing scout, upgrading a null sellerName from a later line. */
 function mergeScoutLine(existing: ScoutAccumulator, line: UnitCampaignOrderLineInput): void {
   existing.lines.push(line);
-  if (existing.sellerName === null && line.sellerName !== null) {
-    existing.sellerName = line.sellerName;
-  }
+  upgradeSellerName(existing, line.sellerName);
 }
 
 /** Groups order lines by profileId (first-seen order), keeping each scout's lines. */
@@ -90,17 +96,35 @@ function collectScoutsFromLines(orderLines: UnitCampaignOrderLineInput[]): Map<s
   return scouts;
 }
 
-function collectScouts(orderLines: UnitCampaignOrderLineInput[], creditSummaries: ScoutCreditSummaryInput[]): ScoutAccumulator[] {
+/** Adds a scout entry when absent, or upgrades a null sellerName on the existing entry. */
+function upsertScoutIdentity(
+  scouts: Map<string, ScoutAccumulator>,
+  entry: { profileId: string; sellerName: string | null; campaignId: string },
+): void {
+  const existing = scouts.get(entry.profileId);
+  if (existing === undefined) {
+    scouts.set(entry.profileId, {
+      profileId: entry.profileId,
+      sellerName: entry.sellerName,
+      campaignId: entry.campaignId,
+      lines: [],
+    });
+  } else {
+    upgradeSellerName(existing, entry.sellerName);
+  }
+}
+
+function collectScouts(
+  orderLines: UnitCampaignOrderLineInput[],
+  creditSummaries: ScoutCreditSummaryInput[],
+  roster: UnitCampaignRosterMemberInput[],
+): ScoutAccumulator[] {
   const scouts = collectScoutsFromLines(orderLines);
   for (const summary of creditSummaries) {
-    if (!scouts.has(summary.profileId)) {
-      scouts.set(summary.profileId, {
-        profileId: summary.profileId,
-        sellerName: summary.sellerName,
-        campaignId: summary.campaignId,
-        lines: [],
-      });
-    }
+    upsertScoutIdentity(scouts, summary);
+  }
+  for (const member of roster) {
+    upsertScoutIdentity(scouts, member);
   }
   return Array.from(scouts.values());
 }
@@ -213,7 +237,7 @@ function totalsRows(totals: SellerReportTotals): (string | number)[][] {
  * two CSV tables, and the workbook sheets.
  */
 export function buildSellerReport(dataset: UnitCampaignDatasetInput, orderLines: UnitCampaignOrderLineInput[]): SellerReport {
-  const scouts = collectScouts(orderLines, dataset.creditSummaries).map((accumulator) =>
+  const scouts = collectScouts(orderLines, dataset.creditSummaries, dataset.roster ?? []).map((accumulator) =>
     buildScoutRow(accumulator, dataset.creditSummaries),
   );
   const orderDetails = orderLines.map(buildOrderDetailRow);

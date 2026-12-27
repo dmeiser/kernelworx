@@ -577,6 +577,31 @@ class TestLedgerReadsAndGuards:
         error = _expect_app_error(ErrorCode.NOT_FOUND, lambda: ledger._get_order("ORDER#ghost-2", UC_ID))
         assert error.message == "Order not found in this unit campaign"
 
+    def test_get_order_stale_gsi_hit_fails_closed(self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The orderId GSI only locates the row: a stale hit whose base row is gone or
+        rewritten must fail closed instead of trusting the eventually-consistent projection."""
+        stale: Dict[str, Any] = {"campaignId": CAMPAIGN_ID, "orderId": "ORDER#legacy1", "unitCampaignId": UC_ID}
+        seen: List[Dict[str, Any]] = []
+        real_get = ledger._get_item
+
+        def tracked_get(table: Any, key: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+            seen.append(dict(key))
+            return real_get(table, key)
+
+        monkeypatch.setattr(ledger, "_gsi_first", lambda table, index, field, value: dict(stale))
+        monkeypatch.setattr(ledger, "_get_item", tracked_get)
+        # (a) The base row the GSI still projects has been deleted: the strong re-read finds nothing.
+        error = _expect_app_error(ErrorCode.NOT_FOUND, lambda: ledger._get_order("ORDER#legacy1", UC_ID))
+        assert error.message == "Order not found in this unit campaign"
+        assert seen == [{"campaignId": CAMPAIGN_ID, "orderId": "ORDER#legacy1"}]  # the re-read keyed off the hit
+        # (b) The base row exists but has been rewritten to another unit campaign.
+        tables.orders.put_item(
+            Item={"campaignId": CAMPAIGN_ID, "orderId": "ORDER#legacy1", "unitCampaignId": "UC#other#row"}
+        )
+        error = _expect_app_error(ErrorCode.NOT_FOUND, lambda: ledger._get_order("ORDER#legacy1", UC_ID))
+        assert error.message == "Order not found in this unit campaign"
+        assert seen[-1] == {"campaignId": CAMPAIGN_ID, "orderId": "ORDER#legacy1"}
+
     def test_seller_name_found_missing_and_non_text(self, dynamodb_table: Any) -> None:
         _seed_profile()
         assert ledger._seller_name(PROFILE_ID) == "Sam Seller"
@@ -1291,13 +1316,49 @@ class TestIssueStockToScout:
         _seed_full_stack()
         _seed_member()
         _seed_balance(kernel=10, sold=8, version=1)
-        monkeypatch.setattr(ledger, "_unassigned_kernel", lambda ctx, product_id: 100)  # the domain check sees room
+        # The domain check sees room (an inflated unassigned count), but the balance
+        # snapshot's sold floor still binds at commit time.
+        stale = {"kernelPhysicalQty": 10, "soldInPossessionQty": 8, "version": 1}
+        monkeypatch.setattr(ledger, "_unassigned_kernel", lambda ctx, product_id: (100, stale))
         error = _expect_app_error(
             ErrorCode.CONFLICT, lambda: ops.issue_stock_to_scout(_issue_input(quantity=5, key="issue-11"), SUB)
         )
         assert error.message == "Concurrent modification conflict"
         assert _ledger_row(f"CUSTODY#{PROFILE_ID}#{PRODUCT}") is None  # nothing landed
         assert _movement_rows() == []
+
+    def test_concurrent_version_bump_between_read_and_commit_conflicts(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A writer that bumps BAL#<pid>.version after the validation read must reject the
+        issue with CONFLICT, leaving the balance and custody rows untouched."""
+        _seed_full_stack()
+        _seed_member()
+        _seed_balance(kernel=10, sold=0, version=1)
+        real_read = ledger._read_balance
+
+        def read_then_bump(pk: str, product_id: str) -> Dict[str, Any]:
+            balance = real_read(pk, product_id)
+            tables.unit_campaign_ledger.update_item(  # a concurrent writer lands mid-flight
+                Key={"pk": pk, "sk": f"BAL#{product_id}"},
+                UpdateExpression="SET #v = #v + :one",
+                ExpressionAttributeNames={"#v": "version"},
+                ExpressionAttributeValues={":one": 1},
+            )
+            return balance
+
+        monkeypatch.setattr(ledger, "_read_balance", read_then_bump)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT, lambda: ops.issue_stock_to_scout(_issue_input(quantity=3, key="issue-race"), SUB)
+        )
+        assert error.message == "Concurrent modification conflict"
+        row = _ledger_row(f"BAL#{PRODUCT}")
+        assert row is not None
+        assert row["kernelPhysicalQty"] == 10  # the rejected issue never landed
+        assert row["version"] == 2  # only the concurrent bump landed
+        assert _ledger_row(f"CUSTODY#{PROFILE_ID}#{PRODUCT}") is None  # custody untouched
+        assert _movement_rows() == []
+        assert _idem_marker("issueStockToScout", "issue-race") is None
 
 
 class TestLambdaHandlerRouter:

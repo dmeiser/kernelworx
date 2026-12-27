@@ -857,6 +857,40 @@ describe('buildSellerReport', () => {
     expect(report.orderDetailsTable.rows).toEqual([]);
     expect(report.sheets[2].rows[0]).toEqual(['Individual Sales', '$0.00']);
   });
+
+  it('includes joined roster members with zero orders and credits and upgrades null seller names', () => {
+    const dataset = unitDataset({
+      creditSummaries: [
+        creditSummary({ profileId: 'profile-1', sellerName: 'Name From Credit', approvedAmountCents: 400 }),
+      ],
+      roster: [
+        { profileId: 'profile-1', campaignId: 'campaign-1', sellerName: 'Name From Roster', status: 'ACTIVE' },
+        { profileId: 'profile-2', campaignId: 'campaign-2', sellerName: 'Roster Name', status: 'ACTIVE' },
+        { profileId: 'profile-3', campaignId: 'campaign-3', sellerName: 'Quiet Scout', status: 'ACTIVE' },
+      ],
+    });
+    const lines = [
+      orderLine({ profileId: 'profile-1', sellerName: null, campaignId: 'campaign-1', orderId: 'o1' }),
+      orderLine({ profileId: 'profile-2', sellerName: null, campaignId: 'campaign-2', orderId: 'o2' }),
+    ];
+
+    const report = buildSellerReport(dataset, lines);
+
+    expect(report.scouts).toHaveLength(3);
+    expect(report.scouts[0]).toMatchObject({ profileId: 'profile-1', sellerName: 'Name From Credit', showAndSellApprovedCents: 400 });
+    expect(report.scouts[1]).toMatchObject({ profileId: 'profile-2', sellerName: 'Roster Name', showAndSellApprovedCents: 0 });
+    expect(report.scouts[2]).toMatchObject({
+      profileId: 'profile-3',
+      sellerName: 'Quiet Scout',
+      campaignId: 'campaign-3',
+      individualOrderCount: 0,
+      individualQuantity: 0,
+      individualSalesCents: 0,
+      showAndSellApprovedCents: 0,
+      combinedTotalCents: 0,
+      productQuantities: {},
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1699,6 +1733,37 @@ describe('adaptUnitCampaignDataset', () => {
     expect(adapted.weOweObligations[1].status).toBe('CLOSED');
   });
 
+  it('preserves raw.roster and normalizes nullable sellerName to null', () => {
+    const adapted = adaptUnitCampaignDataset(
+      rawDataset({
+        roster: [
+          {
+            profileId: 'profile-1',
+            campaignId: 'campaign-1',
+            sellerName: 'Alice',
+            status: 'ACTIVE',
+            joinedAt: '2026-01-01T00:00:00.000Z',
+            version: 1,
+          },
+          {
+            profileId: 'profile-2',
+            campaignId: 'campaign-2',
+            sellerName: null,
+            status: 'REMOVED',
+            joinedAt: '2026-01-01T00:00:00.000Z',
+            removedAt: '2026-01-02T00:00:00.000Z',
+            version: 2,
+          },
+        ],
+      }),
+    );
+
+    expect(adapted.roster).toEqual([
+      { profileId: 'profile-1', campaignId: 'campaign-1', sellerName: 'Alice', status: 'ACTIVE' },
+      { profileId: 'profile-2', campaignId: 'campaign-2', sellerName: null, status: 'REMOVED' },
+    ]);
+  });
+
   it('adapts an empty flat dataset to the empty structural input', () => {
     const adapted = adaptUnitCampaignDataset(rawDataset());
 
@@ -1711,6 +1776,7 @@ describe('adaptUnitCampaignDataset', () => {
     expect(adapted.scoutCustody).toEqual([]);
     expect(adapted.creditSummaries).toEqual([]);
     expect(adapted.weOweObligations).toEqual([]);
+    expect(adapted.roster).toEqual([]);
   });
 });
 

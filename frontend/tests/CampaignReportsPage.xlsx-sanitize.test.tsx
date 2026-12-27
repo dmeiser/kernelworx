@@ -51,7 +51,7 @@ vi.mock('../src/lib/reports', async (importOriginal) => {
 import * as XLSX from 'xlsx';
 import { CampaignReportsPage } from '../src/pages/CampaignReportsPage';
 import { MY_UNITS, GET_UNIT } from '../src/lib/unitGraphql';
-import { LIST_MY_PROFILES, LIST_CAMPAIGNS_BY_PROFILE } from '../src/lib/graphql';
+import { LIST_MY_PROFILES, LIST_MY_SHARES, LIST_CAMPAIGNS_BY_PROFILE } from '../src/lib/graphql';
 import {
   UNIT_CAMPAIGN_DATASET,
   UNIT_CAMPAIGN_ORDER_LINES,
@@ -306,18 +306,37 @@ const orderLinesNoDataMock = (unitCampaignId: string, nextToken: string | null):
   result: { data: {} },
 });
 
-/** LIST_MY_PROFILES returns the caller's profiles. */
-const profilesMock = (profiles: Overrides[]): MockedResponse => ({
-  request: { query: LIST_MY_PROFILES },
+/** LIST_MY_PROFILES returns one page of the caller's profiles. */
+const profilesMock = (
+  profiles: Overrides[],
+  nextToken: string | undefined = undefined,
+  responseNextToken: string | null = null,
+): MockedResponse => ({
+  request: nextToken === undefined ? { query: LIST_MY_PROFILES } : { query: LIST_MY_PROFILES, variables: { nextToken } },
   maxUsageCount: REUSABLE,
-  result: () => ({ data: { __typename: 'Query', listMyProfiles: { profiles, nextToken: null } } }),
+  result: () => ({ data: { __typename: 'Query', listMyProfiles: { profiles, nextToken: responseNextToken } } }),
 });
 
-/** LIST_CAMPAIGNS_BY_PROFILE returns one profile's campaigns. */
-const profileCampaignsMock = (profileId: string, campaigns: Overrides[]): MockedResponse => ({
-  request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId } },
+/** LIST_MY_SHARES returns profiles shared with the caller. */
+const sharesMock = (shares: Overrides[] = []): MockedResponse => ({
+  request: { query: LIST_MY_SHARES },
   maxUsageCount: REUSABLE,
-  result: () => ({ data: { __typename: 'Query', listCampaignsByProfile: { campaigns, nextToken: null } } }),
+  result: () => ({ data: { __typename: 'Query', listMyShares: shares } }),
+});
+
+/** LIST_CAMPAIGNS_BY_PROFILE returns one page of one profile's campaigns. */
+const profileCampaignsMock = (
+  profileId: string,
+  campaigns: Overrides[],
+  nextToken: string | undefined = undefined,
+  responseNextToken: string | null = null,
+): MockedResponse => ({
+  request: {
+    query: LIST_CAMPAIGNS_BY_PROFILE,
+    variables: nextToken === undefined ? { profileId } : { profileId, nextToken },
+  },
+  maxUsageCount: REUSABLE,
+  result: () => ({ data: { __typename: 'Query', listCampaignsByProfile: { campaigns, nextToken: responseNextToken } } }),
 });
 
 /** SCOUT_CAMPAIGN_DATASET returns the participant-safe dataset for one campaign. */
@@ -353,6 +372,7 @@ const unitModeMocks = (datasetOverrides: Overrides = {}, orderItems: Overrides[]
 /** The full scout-mode mock set: one profile, one campaign, dataset, and orders. */
 const scoutModeMocks = (datasetOverrides: Overrides = {}, orders: Overrides[] = [makeScoutOrder()]): MockedResponse[] => [
   profilesMock([makeProfile()]),
+  sharesMock([]),
   profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
   scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset(datasetOverrides)),
   scoutOrdersMock(SCOUT_CAMPAIGN_ID, orders),
@@ -957,6 +977,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
     renderPage(
       [
         profilesMock([makeProfile(), secondProfile]),
+        sharesMock([]),
         profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
         profileCampaignsMock('profile-2', [summerCampaign, fallCampaign]),
         scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset()),
@@ -1003,7 +1024,10 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
   });
 
   test('shows the loading state while the seller profiles load', async () => {
-    renderPage([pendingMock({ query: LIST_MY_PROFILES })], '/campaign-reports?mode=scout');
+    renderPage(
+      [pendingMock({ query: LIST_MY_PROFILES }), pendingMock({ query: LIST_MY_SHARES })],
+      '/campaign-reports?mode=scout',
+    );
 
     expect(await screen.findByRole('progressbar')).toBeInTheDocument();
     expect(screen.queryByTestId('report-profile-select')).not.toBeInTheDocument();
@@ -1016,20 +1040,21 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
         error: new Error('Profiles service unavailable'),
         maxUsageCount: 1,
       } as MockedResponse,
+      sharesMock([]),
     ], '/campaign-reports?mode=scout');
 
     expect(await screen.findByText(/Failed to load seller profiles: Profiles service unavailable/)).toBeInTheDocument();
   });
 
   test('shows the empty state when the caller has no seller profiles', async () => {
-    renderPage([profilesMock([])], '/campaign-reports?mode=scout');
+    renderPage([profilesMock([]), sharesMock([])], '/campaign-reports?mode=scout');
 
     expect(await screen.findByText('No seller profiles yet')).toBeInTheDocument();
     expect(screen.getByText('Create a seller profile to view the scout campaign report.')).toBeInTheDocument();
   });
 
   test('shows the empty state when the selected profile has no campaigns', async () => {
-    renderPage([profilesMock([makeProfile()]), profileCampaignsMock(PROFILE_ID, [])], '/campaign-reports?mode=scout');
+    renderPage([profilesMock([makeProfile()]), sharesMock([]), profileCampaignsMock(PROFILE_ID, [])], '/campaign-reports?mode=scout');
 
     expect(await screen.findByText('No campaigns yet')).toBeInTheDocument();
     expect(screen.getByText('Create a campaign on this profile to view the scout report.')).toBeInTheDocument();
@@ -1038,6 +1063,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
   test('fails loudly when the profile campaigns query fails', async () => {
     renderPage([
       profilesMock([makeProfile()]),
+      sharesMock([]),
       {
         request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: PROFILE_ID } },
         error: new Error('Campaigns service unavailable'),
@@ -1052,6 +1078,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
     const user = userEvent.setup();
     renderPage([
       profilesMock([makeProfile()]),
+      sharesMock([]),
       profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
       {
         request: { query: SCOUT_CAMPAIGN_DATASET, variables: { campaignId: SCOUT_CAMPAIGN_ID } },
@@ -1074,6 +1101,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
     const user = userEvent.setup();
     renderPage([
       profilesMock([makeProfile()]),
+      sharesMock([]),
       profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
       scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset()),
       {
@@ -1124,6 +1152,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
     };
     renderPage([
       profilesMock([makeProfile()]),
+      sharesMock([]),
       profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
       datasetMock,
       scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()]),
@@ -1140,6 +1169,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
     renderPage(
       [
         profilesMock([makeProfile()]),
+        sharesMock([]),
         profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
         scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset()),
         scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()], null, 'scout-page-2'),
@@ -1160,6 +1190,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
     renderPage(
       [
         profilesMock([makeProfile()]),
+        sharesMock([]),
         profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
         scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset()),
         {
@@ -1176,6 +1207,98 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
 
     expect(await screen.findByText(/Scout orders GraphQL failure/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+
+  test('merges paginated owned profiles and READ/WRITE shared profiles (owned wins on overlap)', async () => {
+    const ownedOverlap = makeProfile({ profileId: PROFILE_ID, sellerName: 'Owned Alpha' });
+    const ownedPage2 = makeProfile({ profileId: 'profile-2', sellerName: 'Owned Page 2' });
+    const sharedRead = {
+      __typename: 'SharedProfile',
+      profileId: 'shared-read',
+      ownerAccountId: 'acct-9',
+      sellerName: 'Shared Read Scout',
+      unitType: 'Pack',
+      unitNumber: 1,
+      createdAt: '2025-01-01T00:00:00Z',
+      updatedAt: '2025-01-01T00:00:00Z',
+      isOwner: false,
+      permissions: ['READ'],
+      latestCampaign: null,
+    };
+    const sharedWrite = { ...sharedRead, profileId: 'shared-write', sellerName: 'Shared Write Scout', permissions: ['WRITE'] };
+    const sharedOverlap = { ...sharedRead, profileId: PROFILE_ID, sellerName: 'Duplicate Shared Alpha' };
+    const sharedNoPerms = { ...sharedRead, profileId: 'shared-none', sellerName: 'No Perms Scout', permissions: [] };
+
+    renderPage(
+      [
+        profilesMock([ownedOverlap], undefined, 'prof-page-2'),
+        profilesMock([ownedPage2], 'prof-page-2', null),
+        sharesMock([sharedOverlap, sharedRead, sharedWrite, sharedNoPerms]),
+        profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
+        scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset()),
+        scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()]),
+      ],
+      '/campaign-reports?mode=scout',
+    );
+
+    await screen.findByTestId('scout-report-generated-at');
+    fireEvent.mouseDown(screen.getAllByRole('combobox')[0]);
+    expect(await screen.findByRole('option', { name: 'Owned Alpha' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Owned Page 2' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Shared Read Scout' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Shared Write Scout' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Duplicate Shared Alpha' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'No Perms Scout' })).not.toBeInTheDocument();
+  });
+
+  test('fails loudly when LIST_MY_SHARES errors on the scout tab', async () => {
+    renderPage(
+      [
+        profilesMock([makeProfile()]),
+        {
+          request: { query: LIST_MY_SHARES },
+          error: new Error('Shares unavailable'),
+          maxUsageCount: 1,
+        } as MockedResponse,
+      ],
+      '/campaign-reports?mode=scout',
+    );
+
+    expect(await screen.findByText(/Failed to load seller profiles: Shares unavailable/)).toBeInTheDocument();
+  });
+
+  test('paginates LIST_CAMPAIGNS_BY_PROFILE across nextToken pages', async () => {
+    const campaign2 = makeProfileCampaign({ campaignId: 'camp-2', campaignName: 'Winter Fundraiser', campaignYear: 2026 });
+    renderPage(
+      [
+        profilesMock([makeProfile()]),
+        sharesMock([]),
+        profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()], undefined, 'camp-page-2'),
+        profileCampaignsMock(PROFILE_ID, [campaign2], 'camp-page-2', null),
+        scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset()),
+        scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()]),
+      ],
+      '/campaign-reports?mode=scout',
+    );
+
+    await screen.findByTestId('scout-report-generated-at');
+    fireEvent.mouseDown(screen.getAllByRole('combobox')[1]);
+    expect(await screen.findByRole('option', { name: 'Spring Fundraiser 2026' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Winter Fundraiser 2026' })).toBeInTheDocument();
+  });
+
+  test('fails loudly on cyclic LIST_CAMPAIGNS_BY_PROFILE nextToken', async () => {
+    renderPage(
+      [
+        profilesMock([makeProfile()]),
+        sharesMock([]),
+        profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()], undefined, 'loop-tok'),
+        profileCampaignsMock(PROFILE_ID, [], 'loop-tok', 'loop-tok'),
+      ],
+      '/campaign-reports?mode=scout',
+    );
+
+    expect(await screen.findByText(/Cyclic campaign pagination: "loop-tok"/)).toBeInTheDocument();
   });
 
   test('LIST_SCOUT_REPORT_ORDERS selects ONLY report fields — zero buyer PII and zero fulfillments', () => {

@@ -27,8 +27,15 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  GlobalStyles,
   Stack,
   Tab,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
   Tabs,
   Typography,
 } from '@mui/material';
@@ -48,6 +55,46 @@ type DatasetRow = GqlShowAndSellDatasetQuery['showAndSellDataset'];
 type SaleRow = DatasetRow['sales'][number];
 /** One of the unit's payment methods as the dataset summarizes it. */
 type PaymentMethodRow = DatasetRow['unitPaymentMethods'][number];
+/** One product in the unit campaign's catalog as the dataset summarizes it. */
+type CatalogProductRow = DatasetRow['catalogProducts'][number];
+
+/** Print stylesheet: isolates the dialog sheet, hides app chrome/tabs/actions, avoids clipping. */
+const PRINT_STYLES = {
+  '@media print': {
+    'body > *:not(.MuiDialog-root)': {
+      display: 'none !important',
+    },
+    '.MuiBackdrop-root': {
+      display: 'none !important',
+    },
+    '.no-print': {
+      display: 'none !important',
+    },
+    '.MuiDialog-root': {
+      position: 'static !important',
+    },
+    '.MuiDialog-container': {
+      display: 'block !important',
+      height: 'auto !important',
+    },
+    '.MuiDialog-paper': {
+      boxShadow: 'none !important',
+      margin: '0 !important',
+      maxWidth: 'none !important',
+      width: '100% !important',
+      maxHeight: 'none !important',
+      overflow: 'visible !important',
+    },
+    '.MuiDialogContent-root': {
+      overflow: 'visible !important',
+      maxHeight: 'none !important',
+      padding: '0 !important',
+    },
+    '.printable-sheet-root': {
+      display: 'block !important',
+    },
+  },
+};
 
 /** The sheets the dialog prints: the sale records and the payment help. */
 type SheetTab = 'sales' | 'payment';
@@ -102,27 +149,57 @@ const SaleSheetRow: React.FC<SaleSheetRowProps> = ({ sale }) => {
   );
 };
 
+/** Printable catalog & offline tally table shown above recorded sales (PRINT-01). */
+const CatalogTallyTable: React.FC<{ products: CatalogProductRow[] }> = ({ products }) => {
+  const sorted = [...products].sort((a, b) => a.sortOrder - b.sortOrder);
+  return (
+    <TableContainer>
+      <Table size="small" aria-label="Catalog and offline tally">
+        <TableHead>
+          <TableRow>
+            <TableCell>Product</TableCell>
+            <TableCell align="right">Unit Price</TableCell>
+            <TableCell>Sold Qty / Tally</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {sorted.map((product) => (
+            <TableRow key={product.productId}>
+              <TableCell>{product.productName}</TableCell>
+              <TableCell align="right">{formatCents(product.priceCents)}</TableCell>
+              <TableCell sx={{ minWidth: 160 }} />
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </TableContainer>
+  );
+};
+
 interface SalesSheetPanelProps {
+  catalogProducts: CatalogProductRow[];
   sales: SaleRow[];
 }
 
-/** The Sales Sheet: the event's countable sales and their running total. */
-const SalesSheetPanel: React.FC<SalesSheetPanelProps> = ({ sales }) => {
+/** The Sales Sheet: offline catalog tally table plus countable sales and their running total. */
+const SalesSheetPanel: React.FC<SalesSheetPanelProps> = ({ catalogProducts, sales }) => {
   const countable = countableSales(sales);
-  if (countable.length === 0) {
-    return (
-      <Typography variant="body2" color="text.secondary">
-        No sales recorded yet.
-      </Typography>
-    );
-  }
   const totalCents = countable.reduce((total, sale) => total + sale.totalCents, 0);
   return (
-    <Stack spacing={1}>
-      {countable.map((sale) => (
-        <SaleSheetRow key={sale.saleId} sale={sale} />
-      ))}
-      <Typography variant="subtitle2">{`Total: ${formatCents(totalCents)}`}</Typography>
+    <Stack spacing={2}>
+      <CatalogTallyTable products={catalogProducts} />
+      {countable.length === 0 ? (
+        <Typography variant="body2" color="text.secondary">
+          No sales recorded yet.
+        </Typography>
+      ) : (
+        <Stack spacing={1}>
+          {countable.map((sale) => (
+            <SaleSheetRow key={sale.saleId} sale={sale} />
+          ))}
+          <Typography variant="subtitle2">{`Total: ${formatCents(totalCents)}`}</Typography>
+        </Stack>
+      )}
     </Stack>
   );
 };
@@ -209,30 +286,33 @@ export const PrintableSheetsDialog: React.FC<PrintableSheetsDialogProps> = ({ op
   };
 
   return (
-    <Dialog open={open} onClose={onClose} fullWidth>
-      <DialogTitle>Printable Sheets</DialogTitle>
-      <DialogContent>
-        <Stack spacing={2} sx={{ pt: 1 }}>
-          <Typography variant="caption" color="text.secondary">
-            {`Generated ${formatPrintTimestamp(new Date().toISOString(), dataset.unitTimezone)}`}
-          </Typography>
-          <Tabs value={tab} onChange={(_, newValue: SheetTab) => setTab(newValue)}>
-            <Tab label="Sales Sheet" value="sales" data-testid="printable-sales-sheet" />
-            <Tab label="Payment Help Sheet" value="payment" data-testid="printable-payment-help-sheet" />
-          </Tabs>
-          {tab === 'sales' ? (
-            <SalesSheetPanel sales={dataset.sales} />
-          ) : (
-            <PaymentHelpPanel methods={dataset.unitPaymentMethods} qrDataUrls={qrDataUrls} />
-          )}
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={onClose}>Close</Button>
-        <Button onClick={handlePrint} variant="contained" disabled={qrLoading}>
-          Print Sheet
-        </Button>
-      </DialogActions>
-    </Dialog>
+    <>
+      {open && <GlobalStyles styles={PRINT_STYLES} />}
+      <Dialog open={open} onClose={onClose} fullWidth>
+        <DialogTitle className="no-print">Printable Sheets</DialogTitle>
+        <DialogContent>
+          <Stack className="printable-sheet-root" spacing={2} sx={{ pt: 1 }}>
+            <Typography variant="caption" color="text.secondary">
+              {`Generated ${formatPrintTimestamp(new Date().toISOString(), dataset.unitTimezone)}`}
+            </Typography>
+            <Tabs className="no-print" value={tab} onChange={(_, newValue: SheetTab) => setTab(newValue)}>
+              <Tab label="Sales Sheet" value="sales" data-testid="printable-sales-sheet" />
+              <Tab label="Payment Help Sheet" value="payment" data-testid="printable-payment-help-sheet" />
+            </Tabs>
+            {tab === 'sales' ? (
+              <SalesSheetPanel catalogProducts={dataset.catalogProducts} sales={dataset.sales} />
+            ) : (
+              <PaymentHelpPanel methods={dataset.unitPaymentMethods} qrDataUrls={qrDataUrls} />
+            )}
+          </Stack>
+        </DialogContent>
+        <DialogActions className="no-print">
+          <Button onClick={onClose}>Close</Button>
+          <Button onClick={handlePrint} variant="contained" disabled={qrLoading}>
+            Print Sheet
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </>
   );
 };

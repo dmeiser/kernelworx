@@ -33,12 +33,14 @@ own account, the same pattern as the scheduling suite).
 
 Interpretation notes
 --------------------
-* The whole-event pool counts the sales that delivered stock immediately
-  (their full totals); a pure we-owe sale contributes nothing — the same
-  rule the live morning oracle pins (its CHECK we-owe sale leaves the pool
-  at zero while its CASH immediate sale sets it to the sale total).  Story
-  2's two confirmed scouts therefore split $120 into $60.00 credit entries;
-  Scout 1's card accumulates the story 1 entry ($30.00) alongside it.
+* The whole-event pool sums every active sale's full totalCents — the
+  dataset's ``_pool_cents`` rule — so a pure we-owe sale contributes its
+  full totalCents to wholePoolCents while deducting zero physical stock
+  until We Owe fulfillment moves it.  Story 2's three sales (Nora Cash's
+  $25, Quinn WeOwe's $75 sale carrying an owed share, Sam Split's $20)
+  therefore total the $120.00 pool its two confirmed scouts split into
+  $60.00 credit entries; Scout 1's card accumulates the story 1 entry
+  ($30.00) alongside it.
 * A suspended finalization's scouts vanish from the approved-credit summaries
   (or render at $0.00); story 4's suspension assertion accepts either shape.
 * Scout credits are asserted by scout NAME, never by summary row order —

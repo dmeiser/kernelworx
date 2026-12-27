@@ -151,4 +151,55 @@ describe('CampaignLayout', () => {
       expect(screen.getByText(/Campaign not found or you don't have access/)).toBeInTheDocument();
     });
   });
+
+  it('navigates via breadcrumbs and tab clicks', async () => {
+    renderLayout();
+
+    await screen.findByRole('button', { name: 'Show & Sell' });
+    fireEvent.click(screen.getByText('Scouts'));
+    expect(mockNavigate).toHaveBeenCalledWith('/scouts');
+
+    fireEvent.click(screen.getByText('Scout One'));
+    expect(mockNavigate).toHaveBeenCalledWith('/scouts/prof-1/campaigns');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Summary' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/scouts/prof-1/campaigns/camp-1/summary');
+  });
+
+  it('formats missing, start-only, and end-only date ranges and falls back to Orders on unknown sub-paths', async () => {
+    const noDates = { getCampaign: { ...campaignData.getCampaign, startDate: null, endDate: null } };
+    const { unmount } = render(
+      <MockedProvider mocks={defaultLayoutMocks({ data: noDates })}>
+        <MemoryRouter initialEntries={['/scouts/prof-1/campaigns/camp-1/unknown']}>
+          <Routes>
+            <Route path="/scouts/:profileId/campaigns/:campaignId/*" element={<CampaignLayout />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+    await screen.findByRole('button', { name: 'Show & Sell' });
+    expect(screen.getByRole('tab', { name: 'Orders' })).toHaveAttribute('aria-selected', 'true');
+    unmount();
+
+    const startOnly = { getCampaign: { ...campaignData.getCampaign, startDate: '2026-09-01', endDate: null } };
+    const { unmount: unmountStart } = renderLayout(defaultLayoutMocks({ data: startOnly }));
+    expect(await screen.findByText(/September 1, 2026/)).toBeInTheDocument();
+    unmountStart();
+
+    const endOnly = { getCampaign: { ...campaignData.getCampaign, startDate: null, endDate: '2026-11-30' } };
+    renderLayout(defaultLayoutMocks({ data: endOnly }));
+    expect(await screen.findByText(/- November 30, 2026/)).toBeInTheDocument();
+  });
+
+  it('shows Loading... breadcrumb when profile is missing and shows Settings for WRITE-share non-owners', async () => {
+    const { unmount } = renderLayout(defaultLayoutMocks(undefined, { data: { getProfile: null } }));
+    await screen.findByRole('button', { name: 'Show & Sell' });
+    expect(screen.getByText('Loading...')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Settings' })).not.toBeInTheDocument();
+    unmount();
+
+    renderLayout(defaultLayoutMocks(undefined, { data: profileData({ isOwner: false, permissions: ['WRITE'] }) }));
+    await screen.findByRole('button', { name: 'Show & Sell' });
+    expect(screen.getByRole('tab', { name: 'Settings' })).toBeInTheDocument();
+  });
 });

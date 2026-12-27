@@ -294,9 +294,9 @@ def _seed_profile(*, seller_name: Any = "Sam Seller", owner: str = DB_CALLER) ->
     tables.profiles.put_item(Item=item)
 
 
-def _seed_campaign_row(*, name: Any = "Fall Campaign") -> None:
+def _seed_campaign_row(*, name: Any = "Fall Campaign", catalog_id: str = CATALOG_ID) -> None:
     """Seed the campaigns-table row a membership points at."""
-    item: Dict[str, Any] = {"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID}
+    item: Dict[str, Any] = {"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID, "catalogId": catalog_id}
     if name is not None:
         item["campaignName"] = name
     tables.campaigns.put_item(Item=item)

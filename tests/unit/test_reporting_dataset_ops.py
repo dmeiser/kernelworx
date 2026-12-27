@@ -1387,6 +1387,132 @@ class TestScoutCampaignDataset:
         assert "Gadget" not in values
         _assert_no_leakage(result)
 
+    def test_removed_from_one_unit_and_joined_to_another_merges_both(self, dynamodb_table: Any) -> None:
+        """A campaign removed from UC#1 and joined to UC#2 answers with both partitions' credits
+        and custody: UC#1's is recovered through the profileId GSI, UC#2's rides the active
+        partition's strongly consistent read, and UC#2's own rows appear exactly once (the GSI
+        walk excludes the active pk)."""
+        UC2_ID = "UC#unit-2#row-1"
+        UC2_EVENT = "ss-event-uc2"
+        UC2_START = "2000-01-10T11:00:00.000000Z"  # sorts between the EVENT_A and EVENT_C windows
+        UC2_END = "2000-01-10T12:30:00.000000Z"
+        _seed_campaign_row(PROFILE_P1, CAMPAIGN_ID)
+        _seed_profile(PROFILE_P1)
+        _seed_uc_row()  # UC#1's row: the removed partition still resolves its catalog for recovery
+        _seed_catalog()
+        # The old UC#1 partition: this campaign's credit summary and custody rows stay behind.
+        _seed_event(EVENT_A, status="SCHEDULED", start_at=PAST_START, end_at=PAST_END)
+        _seed_event(EVENT_C, status="FINALIZED", start_at=LATER_PAST_START, end_at=LATER_PAST_END)
+        _seed_credit_summary(
+            [
+                {"showAndSellId": EVENT_A, "amountCents": 300, "actualMinutes": 45},
+                {"showAndSellId": EVENT_C, "amountCents": 400, "actualMinutes": 60},
+            ]
+        )
+        _seed_custody(PROFILE_P1, PRODUCT, qty=2)
+        _seed_custody(PROFILE_P1, ALPHA_PRODUCT, qty=1)
+        # The new UC#2 partition: the hosting unit's rows, its event, credit summary, and custody.
+        tables.units.put_item(
+            Item={
+                "pk": "UNIT#unit-2",
+                "sk": "METADATA",
+                "unitType": "Pack",
+                "unitNumber": 159,
+                "displayName": "Pack 159",
+                "version": 1,
+            }
+        )
+        tables.units.put_item(
+            Item={
+                "pk": "UNIT#unit-2",
+                "sk": "UC#row-1",
+                "unitCampaignId": UC2_ID,
+                "catalogId": CATALOG_ID,
+                "campaignName": "Spring Fling",
+                "isActive": True,
+                "version": 1,
+            }
+        )
+        tables.unit_campaign_ledger.put_item(
+            Item={
+                "pk": UC2_ID,
+                "sk": f"EVENT#{UC2_EVENT}",
+                "showAndSellId": UC2_EVENT,
+                "unitId": "unit-2",
+                "unitCampaignId": UC2_ID,
+                "locationName": "Community Hall",
+                "address": "123 Main St",
+                "startAt": UC2_START,
+                "endAt": UC2_END,
+                "status": "SCHEDULED",
+                "splitMethod": "EQUAL",
+                "weOweEnabled": True,
+                "productIds": [PRODUCT],
+                "version": 1,
+                "createdAt": SEED_TS,
+                "updatedAt": SEED_TS,
+            }
+        )
+        tables.unit_campaign_ledger.put_item(
+            Item={
+                "pk": UC2_ID,
+                "sk": f"CREDIT_SUMMARY#{CAMPAIGN_ID}",
+                "profileId": PROFILE_P1,
+                "sellerName": "Sam Seller",
+                "approvedAmountCents": 500,
+                "version": 1,
+                "entries": [{"showAndSellId": UC2_EVENT, "amountCents": 500, "actualMinutes": 50}],
+            }
+        )
+        tables.unit_campaign_ledger.put_item(
+            Item={
+                "pk": UC2_ID,
+                "sk": f"CUSTODY#{PROFILE_P1}#{PRODUCT}",
+                "profileId": PROFILE_P1,
+                "campaignId": CAMPAIGN_ID,
+                "productId": PRODUCT,
+                "withScoutQty": 1,
+                "version": 1,
+                "updatedAt": SEED_TS,
+            }
+        )
+        tables.unit_campaign_ledger.put_item(
+            Item={
+                "pk": UC2_ID,
+                "sk": f"CUSTODY#{PROFILE_P1}#{OTHER_PRODUCT}",
+                "profileId": PROFILE_P1,
+                "campaignId": CAMPAIGN_ID,
+                "productId": OTHER_PRODUCT,
+                "withScoutQty": 3,
+                "version": 1,
+                "updatedAt": SEED_TS,
+            }
+        )
+        # The join guard now points at UC#2: the UC#1 membership was removed.
+        _seed_join_guard(uc_id=UC2_ID)
+        result = ops.scout_campaign_dataset({"campaignId": CAMPAIGN_ID}, SELLER_SUB)
+        assert result["isJoinedToUnitCampaign"] is True
+        assert result["unitId"] == "unit-2"
+        assert result["unitCampaignId"] == UC2_ID
+        # Credits: both partitions merged in (startAt, showAndSellId) order; UC#2's entry rides once.
+        credits = result["approvedCredits"]
+        assert [(c["showAndSellId"], c["startAt"], c["amountCents"]) for c in credits] == [
+            (EVENT_A, PAST_START, 300),
+            (UC2_EVENT, UC2_START, 500),
+            (EVENT_C, LATER_PAST_START, 400),
+        ]
+        assert sum(1 for c in credits if c["showAndSellId"] == UC2_EVENT) == 1  # no UC#2 duplication
+        assert result["approvedCreditTotalCents"] == 1200
+        # Custody scopes: both partitions merged in (productName, productId) order; UC#2's ride once.
+        scopes = result["custodyScopes"]
+        assert [(s["productName"], s["productId"], s["withScoutQty"]) for s in scopes] == [
+            ("Alpha", ALPHA_PRODUCT, 1),
+            ("Gadget", OTHER_PRODUCT, 3),
+            ("Widget", PRODUCT, 2),  # the removed UC#1 custody
+            ("Widget", PRODUCT, 1),  # the joined UC#2 custody
+        ]
+        _assert_no_leakage(result)
+
     def test_missing_unit_metadata(self, dynamodb_table: Any) -> None:
         """A joined campaign whose unit has no METADATA row is NOT_FOUND."""
         self._seed_scout_stack(metadata=False)

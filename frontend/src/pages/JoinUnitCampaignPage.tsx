@@ -39,6 +39,7 @@ import type { ApolloClient } from '@apollo/client';
 import { isNotFoundError } from '../lib/api-utils';
 import { LIST_CAMPAIGNS_BY_PROFILE, LIST_MY_SHARES } from '../lib/graphql';
 import { createIdempotencyKey } from '../lib/idempotency';
+import { ensureCatalogId } from '../lib/ids';
 import { fetchAllMyProfiles, type MyProfile } from '../lib/myProfiles';
 import { JOIN_UNIT_CAMPAIGN, UNIT_CAMPAIGN_JOIN_INFO } from '../lib/unitGraphql';
 import type {
@@ -205,9 +206,42 @@ const extractCampaigns = (data: GqlListCampaignsByProfileQuery | null | undefine
 const describeProfileOption = (profile: JoinableProfile): string =>
   `${profile.sellerName}${profile.isOwner === true ? ' (Owner)' : ' (Shared)'}`;
 
-/** Campaign option label: name and year. */
-const describeCampaignOption = (campaign: CampaignOption): string =>
-  `${campaign.campaignName} (${campaign.campaignYear})`;
+/** Normalizes a catalog ID to canonical `CATALOG#...` form for comparison. */
+const normalizeCatalogId = (catalogId: string | null | undefined): string =>
+  ensureCatalogId(catalogId?.trim()) ?? '';
+
+/** True when a seller campaign matches the unit campaign's catalog (or none is set). */
+const isCampaignCatalogMatch = (campaign: CampaignOption, joinInfo: JoinInfo | null): boolean => {
+  const targetCatalog = normalizeCatalogId(joinInfo?.catalogId);
+  if (targetCatalog === '') {
+    return true;
+  }
+  return normalizeCatalogId(campaign.catalogId) === targetCatalog;
+};
+
+/** True when the profile has campaigns, but none match the unit campaign's catalog. */
+const hasNoMatchingCampaigns = (campaigns: CampaignOption[], joinInfo: JoinInfo | null): boolean =>
+  campaigns.length > 0 && campaigns.every((campaign) => !isCampaignCatalogMatch(campaign, joinInfo));
+
+/** Informational alert copy when no campaign on the profile uses the required catalog. */
+const noMatchingCatalogMessage = (joinInfo: JoinInfo | null): string =>
+  `No campaigns on this profile use the required catalog (${joinInfo?.catalogName ?? joinInfo?.catalogId ?? ''}).`;
+
+/** True when the selected campaign exists and matches the unit campaign's catalog. */
+const selectedCampaignMatchesCatalog = (
+  campaigns: CampaignOption[],
+  selectedCampaignId: string,
+  joinInfo: JoinInfo | null,
+): boolean => {
+  const selected = campaigns.find((campaign) => campaign.campaignId === selectedCampaignId);
+  return selected !== undefined && isCampaignCatalogMatch(selected, joinInfo);
+};
+
+/** Campaign option label: name, year, and mismatch suffix when catalogs differ. */
+const describeCampaignOption = (campaign: CampaignOption, matchesCatalog = true): string => {
+  const label = `${campaign.campaignName} (${campaign.campaignYear})`;
+  return matchesCatalog ? label : `${label} (different catalog)`;
+};
 
 /** Success copy names the joined campaign when the server echoed it back. */
 const buildJoinSuccessMessage = (campaignName?: string | null): string =>
@@ -312,14 +346,23 @@ const ProfileSection: React.FC<{
   );
 };
 
+const NoMatchingCatalogAlert: React.FC<{ campaigns: CampaignOption[]; joinInfo: JoinInfo | null }> = ({
+  campaigns,
+  joinInfo,
+}) =>
+  hasNoMatchingCampaigns(campaigns, joinInfo) ? (
+    <Alert severity="info">{noMatchingCatalogMessage(joinInfo)}</Alert>
+  ) : null;
+
 const CampaignSection: React.FC<{
   campaigns: CampaignOption[];
+  joinInfo: JoinInfo | null;
   loading: boolean;
   hasError: boolean;
   value: string;
   onChange: (campaignId: string) => void;
   disabled: boolean;
-}> = ({ campaigns, loading, hasError, value, onChange, disabled }) => {
+}> = ({ campaigns, joinInfo, loading, hasError, value, onChange, disabled }) => {
   if (loading) {
     return (
       <Stack spacing={1}>
@@ -345,18 +388,35 @@ const CampaignSection: React.FC<{
     );
   }
   return (
-    <FormControl fullWidth disabled={disabled}>
-      <InputLabel id="join-campaign-label">Campaign</InputLabel>
-      <Select labelId="join-campaign-label" value={value} label="Campaign" onChange={(e) => onChange(e.target.value)}>
-        {campaigns.map((campaign) => (
-          <MenuItem key={campaign.campaignId} value={campaign.campaignId}>
-            {describeCampaignOption(campaign)}
-          </MenuItem>
-        ))}
-      </Select>
-    </FormControl>
+    <Stack spacing={1}>
+      <NoMatchingCatalogAlert campaigns={campaigns} joinInfo={joinInfo} />
+      <FormControl fullWidth disabled={disabled}>
+        <InputLabel id="join-campaign-label">Campaign</InputLabel>
+        <Select labelId="join-campaign-label" value={value} label="Campaign" onChange={(e) => onChange(e.target.value)}>
+          {campaigns.map((campaign) => {
+            const matches = isCampaignCatalogMatch(campaign, joinInfo);
+            return (
+              <MenuItem key={campaign.campaignId} value={campaign.campaignId} disabled={!matches}>
+                {describeCampaignOption(campaign, matches)}
+              </MenuItem>
+            );
+          })}
+        </Select>
+      </FormControl>
+    </Stack>
   );
 };
+
+const isJoinSelectionReady = (
+  joinInfo: JoinInfo | null,
+  selectedProfileId: string,
+  selectedCampaignId: string,
+  verifiedCode: string,
+  campaigns: CampaignOption[],
+): boolean =>
+  isSelectionReady(joinInfo, selectedProfileId, selectedCampaignId) &&
+  verifiedCode !== '' &&
+  selectedCampaignMatchesCatalog(campaigns, selectedCampaignId, joinInfo);
 
 const JoinSubmitButton: React.FC<{
   disabled: boolean;
@@ -545,6 +605,10 @@ export const JoinUnitCampaignPage: React.FC = () => {
   };
 
   const handleSubmit = async () => {
+    if (!selectedCampaignMatchesCatalog(campaigns, selectedCampaignId, joinInfo)) {
+      setJoinError('The selected campaign does not use the same catalog as this unit campaign.');
+      return;
+    }
     setJoinError('');
     try {
       await joinUnitCampaign({
@@ -563,7 +627,7 @@ export const JoinUnitCampaignPage: React.FC = () => {
     }
   };
 
-  const selectionReady = isSelectionReady(joinInfo, selectedProfileId, selectedCampaignId) && verifiedCode !== '';
+  const selectionReady = isJoinSelectionReady(joinInfo, selectedProfileId, selectedCampaignId, verifiedCode, campaigns);
 
   return (
     <Container maxWidth="sm" sx={{ py: 3 }}>
@@ -596,6 +660,7 @@ export const JoinUnitCampaignPage: React.FC = () => {
 
         <CampaignSection
           campaigns={campaigns}
+          joinInfo={joinInfo}
           loading={campaignsLoading}
           hasError={campaignsMessage !== ''}
           value={selectedCampaignId}
@@ -648,5 +713,10 @@ export {
   getJoinIcon,
   extractCampaigns,
   buildJoinSuccessMessage,
+  normalizeCatalogId,
+  isCampaignCatalogMatch,
+  hasNoMatchingCampaigns,
+  noMatchingCatalogMessage,
+  selectedCampaignMatchesCatalog,
 };
 /* eslint-enable react-refresh/only-export-components */

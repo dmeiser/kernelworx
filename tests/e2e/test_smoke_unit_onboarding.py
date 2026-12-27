@@ -293,9 +293,9 @@ def test_duplicate_unit_metadata_warns(owner_page: Page, _module_state: dict[str
     )
     assert units.has_duplicate_warning(), "The duplicate-metadata warning must be visible"
     dialog = units.page.get_by_role("dialog")
-    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    dialog.get_by_role("button", name="Close", exact=True).click()
     expect(dialog).to_be_hidden(timeout=5_000)
-    # The cancelled dialog does not refetch the list; reload to observe both rows.
+    # The closed dialog does not refetch the list; reload to observe both rows.
     units.goto()
     identity = f"{unit_type} {unit_number} · {city}, {state}"
     assert units.count_unit_rows(identity) == 2, "No automatic merge: the duplicate and the original must both remain"

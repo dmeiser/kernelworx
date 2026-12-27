@@ -242,6 +242,14 @@ export interface ParticipantSignupInput {
   actualMinutes: number;
 }
 
+/** A unit campaign roster membership row (active or removed). */
+export interface UnitCampaignRosterMemberInput {
+  profileId: string;
+  campaignId: string;
+  sellerName: string | null;
+  status: string;
+}
+
 /**
  * The unit admin's dataset for one unit campaign: every Slice 6A report
  * (Show & Sell, seller, inventory & council, we-owe) is built from this one
@@ -257,6 +265,7 @@ export interface UnitCampaignDatasetInput {
   scoutCustody: ScoutCustodyInput[];
   creditSummaries: ScoutCreditSummaryInput[];
   weOweObligations: WeOweObligationInput[];
+  roster?: UnitCampaignRosterMemberInput[];
 }
 
 /**

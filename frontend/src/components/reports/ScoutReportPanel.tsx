@@ -267,7 +267,7 @@ export const ScoutReportPanel: React.FC<ScoutReportPanelProps> = ({ dataset, ord
           <Button
             key={commitment.slotId}
             variant="outlined"
-            aria-label={`Download .ics for ${commitment.locationName}`}
+            aria-label={`Download .ics for ${commitment.locationName} (${commitment.slotLabel ?? formatPrintTimestamp(commitment.startAt, timeZone)})`}
             onClick={() => downloadSignupIcs(buildCommitmentIcsInput(commitment, dataset))}
           >
             Download .ics

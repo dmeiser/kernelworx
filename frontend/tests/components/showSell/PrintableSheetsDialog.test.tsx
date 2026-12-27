@@ -16,7 +16,7 @@
 // cspell:ignore oldpay
 
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
@@ -460,5 +460,44 @@ describe('PrintableSheetsDialog', () => {
     );
 
     expect(await screen.findByText('Split: $5 cash, $5 check #104')).toBeInTheDocument();
+  });
+
+  test('renders catalog & offline tally table above sales even when no sales exist', async () => {
+    renderDialog(
+      makeDataset({
+        sales: [],
+        catalogProducts: [
+          { __typename: 'Product', productId: 'p2', productName: 'Caramel Corn', priceCents: 1500, sortOrder: 2 },
+          { __typename: 'Product', productId: 'p1', productName: 'Butter Corn', priceCents: 1000, sortOrder: 1 },
+        ],
+      }),
+      [qrMock('pm-venmo', QR_URL)],
+    );
+
+    const table = await screen.findByRole('table', { name: 'Catalog and offline tally' });
+    const rows = within(table).getAllByRole('row');
+    expect(within(rows[0]).getByText('Product')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('Unit Price')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('Sold Qty / Tally')).toBeInTheDocument();
+    // Sorted by sortOrder ascending.
+    expect(rows[1]).toHaveTextContent('Butter Corn');
+    expect(rows[1]).toHaveTextContent('$10.00');
+    expect(rows[2]).toHaveTextContent('Caramel Corn');
+    expect(rows[2]).toHaveTextContent('$15.00');
+    expect(screen.getByText('No sales recorded yet.')).toBeInTheDocument();
+  });
+
+  test('marks print-only wrapper and no-print chrome and injects @media print styles while open', async () => {
+    const { container } = renderDialog();
+
+    await screen.findByText('Printable Sheets');
+    expect(screen.getByText('Printable Sheets').closest('.no-print')).not.toBeNull();
+    expect(screen.getByRole('tablist').closest('.no-print')).not.toBeNull();
+    expect(screen.getByRole('button', { name: /^Print Sheet$/ }).closest('.no-print')).not.toBeNull();
+    expect(document.querySelector('.printable-sheet-root')).not.toBeNull();
+
+    const styleTags = Array.from(document.querySelectorAll('style')).map((tag) => tag.textContent ?? '');
+    expect(styleTags.some((css) => css.includes('@media print') && css.includes('.no-print'))).toBe(true);
+    expect(container).toBeTruthy();
   });
 });

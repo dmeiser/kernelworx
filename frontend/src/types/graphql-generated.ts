@@ -472,13 +472,13 @@ export type GqlCreateShowAndSellInput = {
   idempotencyKey: Scalars['String']['input'];
   /** Where the event takes place (required). */
   locationName: Scalars['String']['input'];
-  /** How the event's sales are divided; omitted means the unit campaign's splitDefault. */
+  /** How the event's sales are divided; omitted means the hosting unit's splitDefault. */
   splitMethod?: InputMaybe<GqlSplitMethod>;
   /** The instant the event window opens. */
   startAt: Scalars['AWSDateTime']['input'];
   /** The unit campaign hosting the event. */
   unitCampaignId: Scalars['ID']['input'];
-  /** Whether the event reserves stock for we-owe obligations; omitted means the unit campaign's default. */
+  /** Whether the event reserves stock for we-owe obligations; omitted means false. */
   weOweEnabled?: InputMaybe<Scalars['Boolean']['input']>;
 };
 
@@ -652,7 +652,7 @@ export type GqlFinalizationReturnInput = {
   actualReturnQty: Scalars['Int']['input'];
   /** The returned product. */
   productId: Scalars['ID']['input'];
-  /** Free-text reason for the return variance, or null. */
+  /** Free-text reason for the return variance; required non-blank text when the variance is non-zero, optional otherwise. */
   reason?: InputMaybe<Scalars['String']['input']>;
 };
 
@@ -705,7 +705,7 @@ export type GqlFinalizationStatus =
 export type GqlFinalizeShowAndSellInput = {
   /** The cash actually counted at finalization, in cents. */
   actualCashCents: Scalars['Int']['input'];
-  /** Free-text explanation of the cash discrepancy, or null. */
+  /** Free-text explanation of the cash discrepancy; required non-blank text when the discrepancy is non-zero, optional otherwise. */
   cashDiscrepancyExplanation?: InputMaybe<Scalars['String']['input']>;
   /** The event version the caller read; the write is refused when it is stale. */
   expectedVersion: Scalars['Int']['input'];
@@ -713,11 +713,11 @@ export type GqlFinalizeShowAndSellInput = {
   idempotencyKey: Scalars['String']['input'];
   /** A manual adjustment to the expected cash, in cents. */
   manualCashAdjustmentCents: Scalars['Int']['input'];
-  /** Free-text reason for the manual adjustment, or null. */
+  /** Free-text reason for the manual adjustment; required non-blank text when the adjustment is non-zero, optional otherwise. */
   manualCashAdjustmentReason?: InputMaybe<Scalars['String']['input']>;
-  /** The products' actual returned quantities. */
+  /** The products' actual returned quantities; must be a 1-to-1 match with expectedReturns, no missing, duplicate, or extra lines. */
   returns: Array<GqlFinalizationReturnInput>;
-  /** The final rounding assignments applied to the split. */
+  /** The final rounding assignments applied to the split; every eligible scout named exactly once, summing to the event's unassignedCents. */
   roundingAssignments: Array<GqlRoundingAssignmentInput>;
   /** The event to finalize. */
   showAndSellId: Scalars['ID']['input'];
@@ -748,7 +748,7 @@ export type GqlFulfillIndividualOrderLineInput = {
   orderId: Scalars['ID']['input'];
   /** How many units to fulfill (at least 1, at most the line's remaining quantity). */
   quantity: Scalars['Int']['input'];
-  /** Where the fulfilled stock comes from. */
+  /** Where the fulfilled stock comes from: KERNEL_STOCK or COUNCIL_DIRECT; SCOUT_CUSTODY is rejected with INVALID_INPUT. */
   source: GqlOrderFulfillmentSource;
   /** The unit campaign the order belongs to. */
   unitCampaignId: Scalars['ID']['input'];
@@ -878,13 +878,13 @@ export type GqlInventoryPosition = {
   productId: Scalars['ID']['output'];
   /** The product's display name. */
   productName: Scalars['String']['output'];
-  /** Kernel physical stock that is sellable (not reserved by assignments). */
+  /** Kernel physical stock sellable for assignments: kernelPhysicalQty - soldInPossessionQty. */
   sellableKernelQty: Scalars['Int']['output'];
-  /** Stock issued to scouts and not yet sold or returned (sold in possession). */
+  /** Kernel stock reserved for the unit's outstanding we-owe obligations (sold in possession). */
   soldInPossessionQty: Scalars['Int']['output'];
   /** Total unit-owned stock not yet delivered to buyers. */
   totalUnitOwnedUndeliveredQty: Scalars['Int']['output'];
-  /** Kernel physical stock not covered by any assignment. */
+  /** Sellable kernel stock not covered by assignments, clamped at zero: max(0, sellableKernelQty - assignedOpenQty). */
   unassignedKernelQty: Scalars['Int']['output'];
   /** We-owe obligations not yet covered by reserved stock. */
   uncoveredWeOweQty: Scalars['Int']['output'];
@@ -1056,7 +1056,7 @@ export type GqlMutation = {
   redeemUnitInvite: GqlUnitAccessGrant;
   /** Remove a seller's membership from a unit campaign the caller administers. Returns the updated membership. */
   removeUnitCampaignMembership: GqlUnitCampaignMembership;
-  /** Reopen a finalized event for corrections; the approved finalization is superseded. Returns the reopened event and the superseded finalization. */
+  /** Reopen a finalized event for corrections; the approved finalization is suspended. Returns the reopened event and the suspended finalization. */
   reopenShowAndSell: GqlReopenShowAndSellResult;
   /** Get pre-signed S3 credentials to upload a QR code for one of the caller's payment methods. */
   requestPaymentMethodQRCodeUpload: GqlS3UploadInfo;
@@ -1955,7 +1955,7 @@ export type GqlQuery = {
   publicGetOrderReceipt: GqlPublicOrderReceiptLookup;
   /** The scout's full reporting dataset for one seller campaign: the campaign, its unit-campaign linkage, custody scopes, Show & Sell opportunities, commitments, approved credits, and pending allocations. */
   scoutCampaignDataset: GqlScoutCampaignDataset;
-  /** The Show & Sell events the caller's campaign can sign up for, as participant-safe opportunities. By default only events with a live signup window; includePast also returns events whose window has closed. */
+  /** The Show & Sell events the caller's campaign can participate in, as participant-safe opportunities. Signups are open only while an event is scheduled; once its window opens the event accepts sales only. By default only events that are scheduled or active; includePast also returns events whose window has closed. */
   scoutCampaignOpportunities: Array<GqlShowAndSellOpportunity>;
   /** The unit admin's full dataset for one Show & Sell event: the event, its allocations, signups, sales, we-owe obligations, finalization preview, and finalization history. Pass finalizationVersion to select one finalization. */
   showAndSellDataset: GqlShowAndSellDataset;
@@ -2218,7 +2218,7 @@ export type GqlRemoveUnitCampaignMembershipInput = {
   unitCampaignId: Scalars['ID']['input'];
 };
 
-/** Input for reopenShowAndSell. Reopens a finalized event for corrections; the approved finalization is superseded. */
+/** Input for reopenShowAndSell. Reopens a finalized event for corrections; the approved finalization is suspended. */
 export type GqlReopenShowAndSellInput = {
   /** The event version the caller read; the write is refused when it is stale. */
   expectedVersion: Scalars['Int']['input'];
@@ -2230,12 +2230,12 @@ export type GqlReopenShowAndSellInput = {
   showAndSellId: Scalars['ID']['input'];
 };
 
-/** The result of reopening a finalized Show & Sell event: the reopened event and the finalization the reopening supersedes. */
+/** The result of reopening a finalized Show & Sell event: the reopened event and the finalization the reopening suspends. */
 export type GqlReopenShowAndSellResult = {
   __typename?: 'ReopenShowAndSellResult';
   /** The event after reopening. */
   event: GqlShowAndSell;
-  /** The finalization the reopening supersedes. */
+  /** The approved finalization the reopening suspends; its status is SUSPENDED. */
   finalization: GqlShowAndSellFinalization;
 };
 
@@ -2773,7 +2773,7 @@ export type GqlShowAndSellSale = {
   paymentMethodSnapshot: GqlPaymentMethodSnapshot;
   /** Every recorded correction to the sale, oldest first. */
   priorRevisions: Array<GqlShowAndSellSaleRevision>;
-  /** The sale's current revision number (0 for the original recording). */
+  /** The sale's current revision number (1 for the original recording). */
   revision: Scalars['Int']['output'];
   /** The instant the sale was recorded. */
   saleAt: Scalars['AWSDateTime']['output'];
@@ -2934,7 +2934,7 @@ export type GqlShowAndSellSlot = {
 
 /** The lifecycle state of a Show & Sell event. */
 export type GqlShowAndSellStatus =
-  /** The event's time window is open and accepting sales and signups. */
+  /** The event's time window is open for sales; signups close once the window starts. */
   | 'ACTIVE'
   /** The event was cancelled and will not occur. */
   | 'CANCELLED'
@@ -3001,7 +3001,7 @@ export type GqlUnit = {
   invites: Array<GqlUnitInvite>;
   /** The unit's payment methods. */
   paymentMethods: Array<GqlUnitPaymentMethod>;
-  /** The split method new unit campaigns use by default. */
+  /** The split method new Show & Sell events use by default. */
   splitDefault: GqlSplitMethod;
   /** The state the unit is based in. */
   state: Scalars['String']['output'];
@@ -5864,6 +5864,36 @@ export type GqlUnitCampaignOrderLinesQuery = {
       fulfilledQuantity: number;
       pricePerUnitCents: number;
       subtotalCents: number;
+    }>;
+  };
+};
+
+export type GqlListScoutReportOrdersQueryVariables = Exact<{
+  campaignId: Scalars['ID']['input'];
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  nextToken?: InputMaybe<Scalars['String']['input']>;
+}>;
+
+export type GqlListScoutReportOrdersQuery = {
+  __typename?: 'Query';
+  listOrdersByCampaign: {
+    __typename?: 'OrderConnection';
+    nextToken?: string | null | undefined;
+    orders: Array<{
+      __typename?: 'Order';
+      orderId: string;
+      orderDate: string;
+      status?: GqlOrderStatus | null | undefined;
+      totalAmountCents: number;
+      lineItems: Array<{
+        __typename?: 'LineItem';
+        productId: string;
+        productName: string;
+        quantity: number;
+        fulfilledQuantity?: number | null | undefined;
+        pricePerUnitCents: number;
+        subtotalCents: number;
+      }>;
     }>;
   };
 };

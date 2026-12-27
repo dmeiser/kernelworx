@@ -239,8 +239,9 @@ def issue_stock_to_scout(arguments: Dict[str, Any], caller_id: str) -> Dict[str,
     ledger._require_membership(ctx["unitId"], ctx["ucSk"], profile_id, campaign_id)
     product_id = payment._clean_text(arguments, "productId")
     ledger._require_product_name(ctx["catalogId"], product_id)
+    unassigned, balance = ledger._unassigned_kernel(ctx, product_id)
     qty: int = inventory_rules.validate_issue_to_scout(
-        quantity=arguments.get("quantity"), unassigned_kernel_qty=ledger._unassigned_kernel(ctx, product_id)
+        quantity=arguments.get("quantity"), unassigned_kernel_qty=unassigned
     )
     reason = inventory_rules.validate_optional_reason(arguments.get("reason"))
     actor = payment._db_caller(caller_id)
@@ -248,14 +249,15 @@ def issue_stock_to_scout(arguments: Dict[str, Any], caller_id: str) -> Dict[str,
     now = ledger._now_canonical()
     mid = str(uuid.uuid4())
     pk = ctx["pk"]
+    sold = ledger._int_of(balance.get("soldInPossessionQty"))
+    bal_version = ledger._int_of(balance.get("version"))
     pair = (profile_id, campaign_id)
     names = ledger._catalog_products(ctx["catalogId"])
 
     def queue(unit: TransactUnitOfWork) -> Tuple[Dict[str, Any], None]:
         row = ledger._read_custody(pk, profile_id, product_id)
-        sold = ledger._int_of(ledger._read_balance(pk, product_id).get("soldInPossessionQty"))
         ledger._queue_custody(unit, pk, pair, product_id, qty, None, now)
-        ledger._queue_balance(unit, pk, product_id, "kernelPhysicalQty", -qty, None, now, min_after=sold)
+        ledger._queue_balance(unit, pk, product_id, "kernelPhysicalQty", -qty, bal_version, now, min_after=sold)
         unit.put(
             ledger._ledger().table_name,
             ledger._movement_row(

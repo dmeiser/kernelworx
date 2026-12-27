@@ -1,6 +1,5 @@
-"""Show & Sell sale writes: record, correct, and void sales, each moving immediate
-stock through the inventory ledger inside the sale's own version-guarded transaction,
-one dual-balance call per product."""
+"""Show & Sell sale writes: record, correct, and void sales, each moving immediate stock
+through the inventory ledger in the sale's version-guarded transaction, one dual balance per product."""
 
 import uuid
 from typing import Any, Dict, List, Optional, Set, Tuple, cast
@@ -30,10 +29,8 @@ Row = Dict[str, Any]
 Rows = List[Dict[str, Any]]
 OptRow = Optional[Row]
 
-_MOVEMENT_SALE = "EVENT_SALE"
-_MOVEMENT_SALE_CORRECTION = "EVENT_SALE_CORRECTION"
-_MOVEMENT_SALE_VOID = "EVENT_SALE_VOID"
-_MOVEMENT_RELEASE = "WE_OWE_RELEASE"
+_MOVEMENT_SALE, _MOVEMENT_SALE_CORRECTION = "EVENT_SALE", "EVENT_SALE_CORRECTION"
+_MOVEMENT_SALE_VOID, _MOVEMENT_RELEASE = "EVENT_SALE_VOID", "WE_OWE_RELEASE"
 _MSG_SELLABLE = "Insufficient sellable kernel stock for immediate handoff"
 _MSG_ALLOCATION = "Insufficient event allocation for immediate handoff"
 _MSG_OWE_FLOOR = "Cannot reduce We Owe quantity below already-fulfilled quantity"
@@ -50,16 +47,23 @@ def _sale_write_parts(bundle: Row, arguments: Dict[str, Any], caller_id: str) ->
     event = cast(Row, bundle["event"])
     now, actor = store._now_canonical(), payment._db_caller(caller_id)
     sales_rules.require_sale_allowed(store._effective_status(event, now))
-    idem = validate_idempotency_key(arguments.get("idempotencyKey"))
-    ctx: Row = {"bundle": bundle, "event": event, "event_id": str(event["showAndSellId"])}
-    ctx.update({"now": now, "actor": actor, "idem": idem})
+    ctx: Row = {"bundle": bundle, "event": event, "event_id": str(event["showAndSellId"]), "now": now, "actor": actor}
+    ctx["idem"] = validate_idempotency_key(arguments.get("idempotencyKey"))
     return event, now, ctx
 
 
-def _sale_at(arguments: Dict[str, Any], fallback: str) -> str:
-    """The sale's saleAt: the argument when present and canonical, else the fallback."""
-    raw = arguments.get("saleAt")
-    return store.canonical_utc_iso(raw) if raw is not None else fallback
+def _sale_at(arguments: Dict[str, Any], event: Row, fallback: str) -> str:
+    """The sale's saleAt: the canonical argument when given, else the fallback, both kept inside the event window."""
+    raw, start, end = arguments.get("saleAt"), str(event.get("startAt", "")), str(event.get("endAt", ""))
+    sale_at = store.canonical_utc_iso(raw) if raw is not None else _clamp_into(fallback, start, end)
+    if sale_at != _clamp_into(sale_at, start, end):
+        raise AppError(ErrorCode.INVALID_INPUT, "saleAt must fall within the event window")
+    return sale_at
+
+
+def _clamp_into(value: str, low: str, high: str) -> str:
+    """Squeeze a canonical timestamp into [low, high]; a missing bound leaves the value as-is."""
+    return min(max(value, low), high) if low and high else value
 
 
 def _sale_inputs(bundle: Row, arguments: Dict[str, Any], ids: Optional[Dict[str, str]], code: Optional[str]) -> Any:
@@ -70,9 +74,8 @@ def _sale_inputs(bundle: Row, arguments: Dict[str, Any], ids: Optional[Dict[str,
         we_owe_enabled=bool(bundle["event"].get("weOweEnabled", False)),
         existing_line_ids_by_product=ids,
     )
-    buyer = sales_rules.validate_sale_buyer(
-        arguments.get("buyerName"), arguments.get("buyerPhone"), arguments.get("buyerEmail"), require_name=owes
-    )
+    name, phone, email = arguments.get("buyerName"), arguments.get("buyerPhone"), arguments.get("buyerEmail")
+    buyer = sales_rules.validate_sale_buyer(name, phone, email, require_name=owes)
     method, details = arguments.get("paymentMethodCode"), arguments.get("otherDetails")
     methods = bundle["metadata"].get("paymentMethods") or []
     snapshot = sales_rules.resolve_payment_method_snapshot(method, details, methods, allow_inactive_code=code)
@@ -276,13 +279,12 @@ def create_show_and_sell_sale(arguments: Dict[str, Any], caller_id: str) -> Any:
         return dict(replay)
     event, now, ctx = _sale_write_parts(bundle, arguments, caller_id)
     sale_id = str(uuid.uuid4())
-    sale_at = _sale_at(arguments, now)
+    sale_at = _sale_at(arguments, event, now)
     lines, total, buyer, snapshot = _sale_inputs(bundle, arguments, None, None)
     sale_row: Row = {**we_owe._sale_key(ctx["bundle"]["pk"], ctx["event_id"], sale_id), "saleId": sale_id}
     sale_row.update({"showAndSellId": ctx["event_id"], "unitCampaignId": str(ctx["bundle"]["ucId"]), "saleAt": sale_at})
     sale_row.update({"status": sales_rules.SALE_STATUS_ACTIVE, "revision": 1, "priorRevisions": []})
-    sale_row.update(buyer)
-    sale_row.update({"paymentMethodSnapshot": snapshot, "lineItems": lines, "totalCents": total})
+    sale_row.update({**buyer, "paymentMethodSnapshot": snapshot, "lineItems": lines, "totalCents": total})
     sale_row.update({"enteredByAccountId": ctx["actor"], "voidedByAccountId": None, "voidedAt": None})
     sale_row.update({"voidReason": None, "version": 1, "createdAt": ctx["now"], "updatedAt": ctx["now"]})
     effects = [
@@ -315,12 +317,11 @@ def correct_show_and_sell_sale(arguments: Dict[str, Any], caller_id: str) -> Any
     expected_sale_version = store._require_non_neg_int(arguments.get("expectedSaleVersion"), "expectedSaleVersion")
     sale = _load_active_sale(bundle, sale_id, expected_sale_version)
     stored_sale_at, line_ids, method_code = _stored_sale_context(sale, now)
-    sale_at = _sale_at(arguments, stored_sale_at)
+    sale_at = _sale_at(arguments, event, stored_sale_at)
     reason = sales_rules.validate_reason(arguments.get("reason"))
     lines, total, buyer, snapshot = _sale_inputs(bundle, arguments, line_ids, method_code)
     owe_writes, released = _correction_owe_writes(ctx, sale_id, _sale_owed_rows(bundle["pk"], sale_id), lines, buyer)
-    old_q = _qty_totals(sale.get("lineItems"), "immediateQty")
-    new_q = _qty_totals(lines, "immediateQty")
+    old_q, new_q = _qty_totals(sale.get("lineItems"), "immediateQty"), _qty_totals(lines, "immediateQty")
     effects = [
         _product_effect(
             ctx, pid, old_q.get(pid, 0), new_q.get(pid, 0), released.get(pid, 0), _MOVEMENT_SALE_CORRECTION, reason
@@ -370,8 +371,7 @@ def void_show_and_sell_sale(arguments: Dict[str, Any], caller_id: str) -> Any:
     for row in owed_rows:
         if store._int_of(row.get("fulfilledQty")) > 0:
             raise AppError(ErrorCode.CONFLICT, _MSG_VOID_FULFILLED)
-    old_q = _qty_totals(sale.get("lineItems"), "immediateQty")
-    old_res = _qty_totals(owed_rows, "reservedQty")
+    old_q, old_res = _qty_totals(sale.get("lineItems"), "immediateQty"), _qty_totals(owed_rows, "reservedQty")
     voided_sale: Row = {**sale}
     voided_sale.update({"status": sales_rules.SALE_STATUS_VOIDED, "voidedByAccountId": ctx["actor"], "voidedAt": now})
     voided_sale.update({"voidReason": reason, "version": expected_sale_version + 1, "updatedAt": now})

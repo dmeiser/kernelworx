@@ -60,7 +60,7 @@ def _require_campaign(db_campaign_id: str, db_profile_id: str) -> Dict[str, Any]
     if campaign is None:
         raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
     if ids.ensure_profile_id(str(campaign.get("profileId", ""))) != db_profile_id:
-        raise AppError(ErrorCode.UNAUTHORIZED, "Campaign does not belong to the specified profile")
+        raise AppError(ErrorCode.FORBIDDEN, "Campaign does not belong to the specified profile")
     return campaign
 
 
