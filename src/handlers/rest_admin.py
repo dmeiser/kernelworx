@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -15,6 +16,7 @@ from .admin_user_deletion import (
 )
 from .admin_user_operations import admin_list_users, admin_search_user
 from .admin_user_reads import admin_get_user_campaigns, admin_get_user_catalogs, admin_get_user_profiles
+from .ui_admin import register_ui_routes
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import parse_request_cents
@@ -41,7 +43,7 @@ else:  # pragma: no cover
 
 logger = get_logger(__name__)
 router = Router()
-lambda_handler = router.as_lambda_handler()
+ui_router = Router()
 
 
 LegacyHandler = Callable[[dict[str, Any], Any], Any]
@@ -328,3 +330,21 @@ def _purge_user(request: HttpRequest) -> HttpResponse:
     args = {**_delete_step_arguments(request), "profileIds": body.get("profileIds")}
     result = _invoke_legacy(admin_purge_user_account, request, args, "adminPurgeUserAccount")
     return json_response(result)
+
+
+register_ui_routes(ui_router)
+_v1_dispatch = router.as_lambda_handler()
+_ui_dispatch = ui_router.as_lambda_handler()
+
+
+def _is_ui_event(event: Mapping[str, Any]) -> bool:
+    raw_path = str(event.get("path", ""))
+    request_context = event.get("requestContext")
+    stage = str(request_context.get("stage", "")) if isinstance(request_context, dict) else ""
+    path = raw_path.removeprefix(f"/{stage}") if stage else raw_path
+    return path.startswith("/api/ui/")
+
+
+def lambda_handler(event: Mapping[str, Any], context: Any = None) -> dict[str, Any]:
+    dispatch = _ui_dispatch if _is_ui_event(event) else _v1_dispatch
+    return dispatch(event, context)

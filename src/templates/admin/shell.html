@@ -1,0 +1,10 @@
+{% from "partials/macros.html" import page_header, callout %}
+{{ page_header('Admin Console') }}
+{{ callout('Administrator Access: You have elevated privileges. Use this console responsibly.', severity='warning') }}
+<div class="kw-tabs" role="tablist" aria-label="Admin sections">
+  <button type="button" role="tab" class="kw-tab kw-tab--active" id="admin-tab-0" aria-selected="true" aria-controls="kw-admin-tab-panel" hx-get="/api/ui/admin/users/search" hx-target="#kw-admin-tab-panel">{{ icon('Person', class_name='kw-icon kw-icon--sm') }}<span>Users</span></button>
+  <button type="button" role="tab" class="kw-tab" id="admin-tab-1" aria-selected="false" aria-controls="kw-admin-tab-panel" hx-get="/api/ui/admin/catalogs" hx-target="#kw-admin-tab-panel">{{ icon('Inventory', class_name='kw-icon kw-icon--sm') }}<span>Catalogs</span></button>
+  <button type="button" role="tab" class="kw-tab" id="admin-tab-2" aria-selected="false" aria-controls="kw-admin-tab-panel" hx-get="/api/ui/admin/system-info" hx-target="#kw-admin-tab-panel">{{ icon('Info', class_name='kw-icon kw-icon--sm') }}<span>System Info</span></button>
+</div>
+<div id="kw-admin-tab-panel" role="tabpanel" class="kw-card kw-card-body--lg" aria-labelledby="admin-tab-0">{% include "admin/_users_tab.html" %}</div>
+<div id="kw-toast-region" class="kw-toast-region" aria-live="polite"></div>

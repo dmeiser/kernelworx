@@ -1,0 +1,14 @@
+<section class="kw-section">
+  <h2 class="kw-h6">User Management</h2>
+  <p class="kw-body2 kw-text-muted">Search for users by email address or account ID.</p>
+  <form class="kw-row" hx-get="/api/ui/admin/users/search" hx-target="#kw-admin-search-results" hx-swap="innerHTML">
+    <div class="kw-field">
+      <label class="kw-label" for="kw-admin-user-search">Search User</label>
+      <div class="kw-input-box">
+        <input class="kw-input" id="kw-admin-user-search" name="q" type="text" value="{{ query }}" placeholder="Search by email, name, or account ID (3+ characters)" autocomplete="off">
+      </div>
+    </div>
+    <button type="submit" class="kw-btn kw-btn--primary" hx-get="/api/ui/admin/users/search" hx-target="#kw-admin-search-results">Search</button>
+  </form>
+  <div id="kw-admin-search-results" class="kw-section">{% include "admin/_user_search_results.html" %}</div>
+</section>
