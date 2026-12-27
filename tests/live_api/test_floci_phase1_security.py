@@ -1423,6 +1423,7 @@ def test_public_offer_order_receipt_and_confirmation_flow(ctx: LiveContext) -> N
         "acknowledgementsAccepted": True,
         "firstName": "Jamie",
         "lastName": "Buyer",
+        "phone": "3035550199",
         "paymentMethod": "Cash",
         "lineItems": [{"productId": prod_id, "quantity": 2}],
     }
@@ -1500,6 +1501,7 @@ def test_public_order_throttle_sixth_request_returns_429(ctx: LiveContext) -> No
         "acknowledgementsAccepted": True,
         "firstName": "Throttle",
         "lastName": "Buyer",
+        "phone": "3035550199",
         "paymentMethod": "Cash",
         "lineItems": [{"productId": prod_id, "quantity": 1}],
     }
@@ -1918,6 +1920,7 @@ def test_public_order_stamps_active_unit_origin(ctx: LiveContext) -> None:
             "acknowledgementsAccepted": True,
             "firstName": "Unit",
             "lastName": "Buyer",
+            "phone": "3035550199",
             "paymentMethod": "Cash",
             "lineItems": [{"productId": prod_id, "quantity": 1}],
         },

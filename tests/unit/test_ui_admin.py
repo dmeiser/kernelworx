@@ -278,6 +278,12 @@ class TestAdminShellAndSearchUi:
         assert "1/5/2026" in body
         assert "—" in body
         assert "Found 4 users matching" in _plain_text(body)
+        assert (
+            body.index("alex@example.com")
+            < body.index("casey@example.com")
+            < body.index("jo@example.com")
+            < body.index("sam@example.com")
+        )
 
     def test_search_single_and_empty_results(self) -> None:
         single = [

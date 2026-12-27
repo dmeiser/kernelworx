@@ -48,10 +48,9 @@ QR_PNG_BYTES = base64.b64decode(
 )
 
 USER_EMAIL = "alex.scout@example.com"
-SECOND_ALEX_EMAIL = "alex.admin@example.com"
 ADMIN_EMAIL = "admin.kernel@example.com"
 COLLAB_EMAIL = "casey.helper@example.com"
-SEEDED_EMAILS = (USER_EMAIL, SECOND_ALEX_EMAIL, ADMIN_EMAIL, COLLAB_EMAIL)
+SEEDED_EMAILS = (USER_EMAIL, ADMIN_EMAIL, COLLAB_EMAIL)
 
 SEEDED_PROFILE_IDS = ("PROFILE#prof-1", "PROFILE#prof-2", "PROFILE#prof-3")
 SEEDED_ACCOUNT_IDS = ("ACCOUNT#acc-1",)
@@ -95,6 +94,7 @@ PRODUCTS: list[dict[str, Any]] = [
 VALID_MODES = (
     "populated",
     "populated-admin-user-data",
+    "populated-admin-purge",
     "populated-public-receipt",
     "empty-leaf",
     "empty-campaigns",
@@ -436,11 +436,11 @@ def _seed_accounts(
     s3: Any,
     bucket: str,
     user: dict[str, Any],
-    second_alex: dict[str, Any],
     admin: dict[str, Any],
     collab: dict[str, Any],
     *,
     with_payment_methods: bool,
+    collab_matches_alex: bool = False,
 ) -> None:
     accounts = ddb.Table(TABLES["accounts"])
     user_prefs: dict[str, Any] = {"showReadOnlyProfiles": True}
@@ -452,16 +452,20 @@ def _seed_accounts(
             {"name": "Zelle", "qrCodeUrl": None},
         ]
 
-    for record, prefs in (
-        (user, user_prefs),
-        (second_alex, {"showReadOnlyProfiles": True}),
-        (admin, {"showReadOnlyProfiles": True}),
-        (collab, {"showReadOnlyProfiles": True}),
+    for record, prefs, email, created_at in (
+        (user, user_prefs, user["email"], "2026-08-01T10:00:00Z"),
+        (admin, {"showReadOnlyProfiles": True}, admin["email"], "2026-08-01T10:00:00Z"),
+        (
+            collab,
+            {"showReadOnlyProfiles": True},
+            "casey.helper+alex@example.com" if collab_matches_alex else collab["email"],
+            "2026-08-12T10:00:00Z",
+        ),
     ):
         accounts.put_item(
             Item={
                 "accountId": record["account_id"],
-                "email": record["email"],
+                "email": email,
                 "emailSearchKey": "EMAIL",
                 "givenName": record["given_name"],
                 "familyName": record["family_name"],
@@ -470,7 +474,7 @@ def _seed_accounts(
                 "unitType": "Pack",
                 "unitNumber": 3149,
                 "preferences": prefs,
-                "createdAt": "2026-08-01T10:00:00Z",
+                "createdAt": created_at,
                 "updatedAt": "2026-10-10T12:00:00Z",
             }
         )
@@ -495,7 +499,7 @@ def _seed_catalogs(ddb: Any, mode: str, user_acct: str, admin_acct: str) -> None
             "updatedAt": "2026-09-15T12:00:00Z",
         }
     )
-    if mode in ("populated", "populated-public-receipt"):
+    if mode in ("populated", "populated-public-receipt", "populated-admin-purge"):
         catalogs.put_item(
             Item={
                 "catalogId": "CATALOG#cat-2",
@@ -540,7 +544,7 @@ def _seed_profiles_campaigns_orders(
     if mode == "empty-campaigns":
         return
 
-    is_populated = mode in ("populated", "populated-public-receipt")
+    is_populated = mode in ("populated", "populated-public-receipt", "populated-admin-purge")
     campaigns.put_item(
         Item={
             "profileId": "PROFILE#prof-1",
@@ -876,14 +880,6 @@ def _seed_mode(cfg: dict[str, str], clients: dict[str, Any], mode: str, state_di
         family_name="Rivera",
         totp=True,
     )
-    second_alex = _create_user_with_tokens(
-        clients["cognito"],
-        cfg,
-        email=SECOND_ALEX_EMAIL,
-        given_name="Alex",
-        family_name="Admin",
-        totp=False,
-    )
     admin = _create_user_with_tokens(
         clients["cognito"],
         cfg,
@@ -907,10 +903,10 @@ def _seed_mode(cfg: dict[str, str], clients: dict[str, Any], mode: str, state_di
         clients["s3"],
         cfg["exports_bucket"],
         user,
-        second_alex,
         admin,
         collab,
-        with_payment_methods=(mode in ("populated", "populated-public-receipt")),
+        with_payment_methods=(mode in ("populated", "populated-public-receipt", "populated-admin-purge")),
+        collab_matches_alex=(mode == "populated-admin-purge"),
     )
     if mode == "populated-admin-user-data":
         _seed_admin_user_data(clients["ddb"])

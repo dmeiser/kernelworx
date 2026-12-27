@@ -516,7 +516,10 @@ def _search_users_ui(request: HttpRequest) -> HttpResponse:
             "admin/_user_search_results.html", users=[], query=query, searched=False, cache_control="no-store"
         )
     result = _invoke(_rest_admin().admin_search_user, request, {"query": query}, "adminSearchUser")
-    rows = cast(list[dict[str, Any]], result)
+    rows = sorted(
+        cast(list[dict[str, Any]], result),
+        key=lambda row: (_str(row.get("email")).lower(), _str(row.get("accountId"))),
+    )
     created_map = _batch_account_created_at([_str(row.get("accountId")) for row in rows])
     users = [
         _user_row_view(row, account_created_at=created_map.get(_str(ensure_account_id(_str(row.get("accountId")))), ""))

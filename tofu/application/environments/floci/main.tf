@@ -47,8 +47,9 @@ locals {
     DYNAMODB_ENDPOINT = local.floci_runtime_endpoint
     S3_ENDPOINT       = local.floci_runtime_endpoint
     COGNITO_ENDPOINT  = local.floci_runtime_endpoint
-    SES_ENDPOINT      = local.floci_runtime_endpoint
-    AWS_ENDPOINT_URL  = local.floci_runtime_endpoint
+    SES_ENDPOINT             = local.floci_runtime_endpoint
+    AWS_ENDPOINT_URL         = local.floci_runtime_endpoint
+    KW_VISUAL_REFERENCE_TIME = "2026-10-15T14:00:00Z"
   }
 
   cognito_callback_urls = [

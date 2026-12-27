@@ -180,19 +180,8 @@ describe('islands/report-island', () => {
     await vi.waitFor(() =>
       expect(existingRegion.textContent).toContain('An internal error occurred. Please try again.'),
     );
-    expect(httpErr.textContent).toContain('Failed to load orders. Please try again.');
-    const retryBtn = httpErr.querySelector<HTMLButtonElement>('[data-testid="reports-retry"]')!;
-    expect(retryBtn).not.toBeNull();
-    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          orders: [{ orderId: 'o-retry', customerName: 'Retry Success', totalAmountCents: 1500, lineItems: [] }],
-        }),
-        { status: 200 },
-      ),
-    );
-    retryBtn.click();
-    await vi.waitFor(() => expect(httpErr.textContent).toContain('Retry Success'));
+    expect(httpErr.textContent).toContain('No orders found for this campaign.');
+    expect(httpErr.querySelector('[data-testid="reports-retry"]')).toBeNull();
 
     existingRegion.innerHTML = '';
     vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce('offline');

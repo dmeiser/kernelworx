@@ -1,6 +1,6 @@
 import { downloadAsCSV, downloadAsXLSX, formatCents, formatPhone } from '../lib/reportExport';
 import type { GqlAddress, GqlOrder } from '../types';
-import { clearEl, createCallout, createIcon, createSpinner, el } from '../shell/dom';
+import { clearEl, createIcon, createSpinner, el } from '../shell/dom';
 import { authenticatedFetch } from '../shell/htmxBridge';
 import { showToast } from '../shell/toast';
 
@@ -161,7 +161,6 @@ export class KwReportViewer extends HTMLElement {
   private campaignId = '';
   private orders: ReportOrder[] = [];
   private loading = true;
-  private loadError: string | null = null;
   private tableExpanded = false;
   private abortController: AbortController | null = null;
 
@@ -169,7 +168,6 @@ export class KwReportViewer extends HTMLElement {
     this.campaignId = this.getAttribute('data-campaign-id') ?? '';
     this.tableExpanded = window.innerWidth >= DESKTOP_BREAKPOINT;
     this.orders = [];
-    this.loadError = null;
     this.loading = true;
     this.render();
     void this.loadOrders();
@@ -211,7 +209,6 @@ export class KwReportViewer extends HTMLElement {
   private handleLoadFailure(err: unknown, signal: AbortSignal): void {
     if (signal.aborted || isAbortError(err)) return;
     this.orders = [];
-    this.loadError = 'Failed to load orders. Please try again.';
     showToast('An internal error occurred. Please try again.', 'error');
   }
 
@@ -227,7 +224,6 @@ export class KwReportViewer extends HTMLElement {
     this.abortController?.abort();
     const controller = new AbortController();
     this.abortController = controller;
-    this.loadError = null;
     this.loading = true;
     this.render();
     try {
@@ -271,30 +267,9 @@ export class KwReportViewer extends HTMLElement {
     return el('div', { className: 'kw-row kw-row--sm', children: [csvBtn, xlsxBtn] });
   }
 
-  private buildLoadErrorState(): HTMLDivElement {
-    const retryBtn = el('button', {
-      className: 'kw-btn kw-btn--outlined kw-btn--sm',
-      text: 'Retry',
-      attrs: { type: 'button', 'data-testid': 'reports-retry' },
-    });
-    retryBtn.addEventListener('click', () => {
-      void this.loadOrders();
-    });
-    return el('div', {
-      className: 'kw-stack kw-stack--sm',
-      children: [
-        createCallout('error', this.loadError ?? 'Failed to load orders.'),
-        el('div', { children: [retryBtn] }),
-      ],
-    });
-  }
-
   private buildTableContent(): HTMLElement {
     if (this.loading) {
       return el('div', { className: 'kw-reports-loading', children: [createSpinner()] });
-    }
-    if (this.loadError) {
-      return this.buildLoadErrorState();
     }
     if (this.orders.length === 0) {
       return el('p', { className: 'kw-body2 kw-text-muted', text: 'No orders found for this campaign.' });

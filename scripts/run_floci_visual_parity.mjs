@@ -139,6 +139,7 @@ export function planBuckets(args) {
     const popRoutes = routes.filter((r) => r.states.some((s) => requestedPopStates.includes(s)));
     const isolatedPopBuckets = [
       { slugs: ['admin-user-data'], mode: 'populated-admin-user-data' },
+      { slugs: ['dialog-admin-purge'], mode: 'populated-admin-purge' },
       { slugs: ['public-order', 'public-receipt'], mode: 'populated-public-receipt' },
     ];
     const isolatedSlugs = new Set(isolatedPopBuckets.flatMap((b) => b.slugs));

@@ -96,7 +96,7 @@
       "pixelOnly": true,
       "selectors": [],
       "domMaskSelectors": [
-        "[data-testid=\"account-id-value\"]"
+        "[data-visual-mask=\"account-id-value\"]"
       ]
     }
   ]

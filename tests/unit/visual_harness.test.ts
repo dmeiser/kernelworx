@@ -524,15 +524,15 @@ describe('tests/visual/diff_manifest.json', () => {
 
     const accountSettingsRoute = '/account/settings';
     expect(getIgnoreSelectorsForRoute(manifest, accountSettingsRoute)).not.toContain(
-      '[data-testid="account-id-value"]',
+      '[data-visual-mask="account-id-value"]',
     );
     expect(getDomMaskSelectorsForRoute(manifest, accountSettingsRoute)).toEqual([
-      '[data-testid="account-id-value"]',
+      '[data-visual-mask="account-id-value"]',
     ]);
     const accountCandidateOracle = {
       ...readDomBaseline('account-settings'),
       domMaskRects: {
-        '[data-testid="account-id-value"]': [{ x: 340, y: 740, width: 280, height: 20 }],
+        '[data-visual-mask="account-id-value"]': [{ x: 340, y: 740, width: 280, height: 20 }],
       },
     };
     const accountRegions = getIgnoreRegions(
