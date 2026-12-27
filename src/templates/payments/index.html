@@ -38,7 +38,7 @@
             {% if method.qr_code_url %}
             <button
               type="button"
-              class="kw-icon-btn kw-icon-btn--sm kw-icon-btn--primary"
+              class="kw-icon-btn kw-icon-btn--sm"
               aria-label="View QR code for {{ method.name }}"
               data-dialog-open="kw-qr-view-dialog-{{ loop.index }}"
             >
@@ -52,7 +52,7 @@
             {% if method.qr_code_url %}
             <button
               type="button"
-              class="kw-icon-btn kw-icon-btn--sm kw-icon-btn--warning"
+              class="kw-icon-btn kw-icon-btn--sm"
               aria-label="Delete QR code for {{ method.name }}"
               hx-delete="/api/ui/payments/methods/{{ method.encoded_name }}/qr"
               hx-target="#kw-main-content"
@@ -80,7 +80,7 @@
             </button>
             <button
               type="button"
-              class="kw-icon-btn kw-icon-btn--sm kw-icon-btn--error"
+              class="kw-icon-btn kw-icon-btn--sm"
               aria-label="Delete {{ method.name }}"
               data-dialog-open="kw-delete-method-dialog-{{ loop.index }}"
             >
