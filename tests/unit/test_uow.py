@@ -72,13 +72,12 @@ class TestTransactUnitOfWork:
 
     def test_lazy_default_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake_client = MagicMock()
-        mock_boto = MagicMock(return_value=fake_client)
-        monkeypatch.setattr("src.storage.uow.boto3.client", mock_boto)
-        monkeypatch.setenv("DYNAMODB_ENDPOINT", "http://127.0.0.1:4566")
+        mock_get_client = MagicMock(return_value=fake_client)
+        monkeypatch.setattr("src.storage.uow.get_dynamodb_client", mock_get_client)
         uow = TransactUnitOfWork()
         uow.put("t", {"pk": "A"})
         uow.commit()
-        mock_boto.assert_called_once_with("dynamodb", endpoint_url="http://127.0.0.1:4566")
+        mock_get_client.assert_called_once_with()
         fake_client.transact_write_items.assert_called_once()
 
     def test_enforces_max_transact_items(self) -> None:
@@ -290,10 +289,130 @@ class TestIdempotencyGuard:
     def test_lazy_default_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake_client = MagicMock()
         fake_client.get_item.return_value = {}
-        mock_boto = MagicMock(return_value=fake_client)
-        monkeypatch.setattr("src.storage.uow.boto3.client", mock_boto)
-        monkeypatch.delenv("DYNAMODB_ENDPOINT", raising=False)
+        mock_get_client = MagicMock(return_value=fake_client)
+        monkeypatch.setattr("src.storage.uow.get_dynamodb_client", mock_get_client)
         guard = IdempotencyGuard("units")
         _, replay = guard.check(actor_id="a", op="op", scope="s", payload={"x": 1})
         assert replay is None
-        mock_boto.assert_called_once_with("dynamodb", endpoint_url=None)
+        mock_get_client.assert_called_once_with()
+
+    def test_commit_idempotent_success_and_existing_replay(self) -> None:
+        client = MagicMock()
+        client.get_item.return_value = {}
+        uow = TransactUnitOfWork(client=client)
+        guard = IdempotencyGuard("units", client=client, clock=lambda: 1000.0)
+        result = guard.commit_idempotent(
+            uow,
+            actor_id="ACCOUNT#1",
+            op="createUnit",
+            scope="S1",
+            payload={"name": "Pack 1"},
+            result_payload={"unitId": "UNIT#1"},
+        )
+        assert result == {"unitId": "UNIT#1"}
+        client.transact_write_items.assert_called_once()
+
+        payload = {"name": "Pack 1"}
+        fp = request_fingerprint(payload)
+        client.reset_mock()
+        client.get_item.return_value = {
+            "Item": {
+                "pk": {"S": "IDEM#ACCOUNT#1#createUnit#S1"},
+                "sk": {"S": "IDEM"},
+                "expiresAtEpoch": {"N": "2000"},
+                "requestFingerprint": {"S": fp},
+                "resultPayload": {"M": {"unitId": {"S": "UNIT#ORIG"}}},
+            }
+        }
+        replay_uow = TransactUnitOfWork(client=client)
+        replayed = guard.commit_idempotent(
+            replay_uow,
+            actor_id="ACCOUNT#1",
+            op="createUnit",
+            scope="S1",
+            payload=payload,
+            result_payload={"unitId": "UNIT#NEW"},
+        )
+        assert replayed == {"unitId": "UNIT#ORIG"}
+        client.transact_write_items.assert_not_called()
+
+    def test_commit_idempotent_concurrent_conflict_cases(self) -> None:
+        payload = {"name": "Pack 1"}
+        fp = request_fingerprint(payload)
+        client = MagicMock()
+        client.transact_write_items.side_effect = _client_error(
+            "TransactionCanceledException", [{"Code": "ConditionalCheckFailed"}]
+        )
+        guard = IdempotencyGuard("units", client=client, clock=lambda: 1000.0)
+
+        client.get_item.side_effect = [
+            {},
+            {
+                "Item": {
+                    "pk": {"S": "IDEM#a#op#s"},
+                    "sk": {"S": "IDEM"},
+                    "expiresAtEpoch": {"N": "2000"},
+                    "requestFingerprint": {"S": fp},
+                    "resultPayload": {"M": {"unitId": {"S": "UNIT#WIN"}}},
+                }
+            },
+        ]
+        won = guard.commit_idempotent(
+            TransactUnitOfWork(client=client),
+            actor_id="a",
+            op="op",
+            scope="s",
+            payload=payload,
+            result_payload={"unitId": "UNIT#LOSE"},
+        )
+        assert won == {"unitId": "UNIT#WIN"}
+
+        client.get_item.side_effect = [
+            {},
+            {
+                "Item": {
+                    "pk": {"S": "IDEM#a#op#s"},
+                    "sk": {"S": "IDEM"},
+                    "expiresAtEpoch": {"N": "2000"},
+                    "requestFingerprint": {"S": request_fingerprint({"name": "Other"})},
+                    "resultPayload": {"M": {}},
+                }
+            },
+        ]
+        with pytest.raises(AppError) as mismatch:
+            guard.commit_idempotent(
+                TransactUnitOfWork(client=client),
+                actor_id="a",
+                op="op",
+                scope="s",
+                payload=payload,
+                result_payload={"unitId": "UNIT#LOSE"},
+            )
+        assert mismatch.value.error_code == ErrorCode.INVALID_INPUT
+
+        client.get_item.side_effect = [{}, {}]
+        with pytest.raises(AppError) as conflict:
+            guard.commit_idempotent(
+                TransactUnitOfWork(client=client),
+                actor_id="a",
+                op="op",
+                scope="s",
+                payload=payload,
+                result_payload={"unitId": "UNIT#LOSE"},
+                conflict_subcode="REAL_CONFLICT",
+            )
+        assert conflict.value.error_code == ErrorCode.CONFLICT
+        assert conflict.value.details == {"subcode": "REAL_CONFLICT"}
+
+        client.get_item.side_effect = [{}]
+        client.transact_write_items.side_effect = _client_error("ThrottlingException")
+        with pytest.raises(AppError) as busy:
+            guard.commit_idempotent(
+                TransactUnitOfWork(client=client),
+                actor_id="a",
+                op="op",
+                scope="s",
+                payload=payload,
+                result_payload={"unitId": "UNIT#LOSE"},
+            )
+        assert busy.value.error_code == ErrorCode.RESOURCE_BUSY

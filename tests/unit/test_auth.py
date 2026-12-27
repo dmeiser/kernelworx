@@ -9,7 +9,9 @@ from src.utils.auth import (
     batch_check_profile_access,
     check_profile_access,
     has_mfa,
+    has_mfa_claims,
     is_admin,
+    is_admin_claims,
     require_admin_mfa,
     require_profile_access,
 )
@@ -1737,6 +1739,26 @@ class TestIsAdmin:
 
         assert result is False
 
+    @pytest.mark.parametrize(
+        ("groups", "expected"),
+        [
+            ("ADMIN,Other", True),
+            ("[ADMIN, Other]", True),
+            ("[ 'ADMIN', 'USER' ]", True),
+            ('["USER", "ADMIN"]', True),
+            ("ADMIN_EXTRA", False),
+            ("[, ,]", False),
+            (["USER", 123], False),
+        ],
+    )
+    def test_admin_group_stringified_formats(self, groups: Any, expected: bool) -> None:
+        event = {"identity": {"claims": {"cognito:groups": groups, "sub": "test-user-123"}}}
+        assert is_admin(event) is expected
+
+    def test_is_admin_claims_non_mapping_returns_false(self) -> None:
+        assert is_admin_claims(None) is False
+        assert is_admin_claims("ADMIN") is False
+
     def test_unexpected_error_propagates(self) -> None:
         """Test that genuinely unexpected errors are not swallowed."""
 
@@ -1959,8 +1981,7 @@ class TestHasMfa:
 
         assert result is False
 
-    def test_mfa_claim_string_true_returns_false(self) -> None:
-        """Test that a non-boolean truthy mfa claim returns False."""
+    def test_mfa_claim_string_true_returns_true_and_rejects_other_truthy_values(self) -> None:
         event = {
             "identity": {
                 "claims": {
@@ -1970,10 +1991,23 @@ class TestHasMfa:
                 }
             }
         }
+        assert has_mfa(event) is True
 
-        result = has_mfa(event)
+        for rejected in (1, "True", "yes", "1", False, "false", None):
+            bad_event = {
+                "identity": {
+                    "claims": {
+                        "mfa": rejected,
+                        "amr": ["mfa"],
+                        "sub": "test-user-123",
+                    }
+                }
+            }
+            assert has_mfa(bad_event) is False
 
-        assert result is False
+    def test_has_mfa_claims_non_mapping_returns_false(self) -> None:
+        assert has_mfa_claims(None) is False
+        assert has_mfa_claims("true") is False
 
     def test_missing_mfa_claim_returns_false(self) -> None:
         """Test that a token without mfa claim returns False."""

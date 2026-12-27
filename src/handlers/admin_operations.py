@@ -237,27 +237,7 @@ _OPERATION_HANDLERS = {
 
 
 @with_error_handling(error_message="Failed to execute admin operation")
-def lambda_handler(event: Dict[str, Any], context: Any) -> Any:
-    """
-    Main Lambda handler that dispatches to specific admin operations.
-
-    Determines which operation to call based on the GraphQL field name.
-    Wrapped in ``with_error_handling`` (#329) so dispatch-level errors also
-    return the structured ``__isError`` payload instead of raising.
-
-    Args:
-        event: AppSync event
-        context: Lambda context
-
-    Returns:
-        Result from the specific operation handler, or a structured error
-        payload when the operation fails.
-    """
-    if isinstance(event, dict) and "httpMethod" in event:
-        from .rest_admin import lambda_handler as rest_lambda_handler
-
-        return rest_lambda_handler(event, context)
-
+def _appsync_lambda_handler(event: Dict[str, Any], context: Any) -> Any:
     field_name = event.get("info", {}).get("fieldName", "")
     handler = _OPERATION_HANDLERS.get(field_name)
 
@@ -265,3 +245,18 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Any:
         raise AppError(ErrorCode.INVALID_INPUT, f"Unknown admin operation: {field_name}")
 
     return handler(event, context)
+
+
+def lambda_handler(event: Dict[str, Any], context: Any) -> Any:
+    """
+    Main Lambda handler that dispatches to specific admin operations.
+
+    HTTP events delegate directly to ``rest_admin.lambda_handler`` outside the
+    AppSync error-wrapping decorator; AppSync events dispatch by field name.
+    """
+    if isinstance(event, dict) and "httpMethod" in event:
+        from .rest_admin import lambda_handler as rest_lambda_handler
+
+        return rest_lambda_handler(event, context)
+
+    return _appsync_lambda_handler(event, context)

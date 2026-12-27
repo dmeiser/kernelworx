@@ -21,6 +21,8 @@ from .deletion_cascade import (
     delete_inbound_shares,
     delete_invites_for_owned_profiles,
     delete_user_s3_reports,
+    preflight_account_deletion,
+    revoke_unit_admin_grants,
     run_deletion_steps,
 )
 
@@ -249,10 +251,9 @@ def admin_purge_user_account(event: Dict[str, Any], context: Any) -> bool:
     # The purge runs after the client's per-entity deletes (#521). It verifies
     # rather than trusts: while any supplied profile still exists the cascade
     # has not completed, so nothing is deleted and the account stays intact.
-    from .account_operations import _preflight_and_revoke_unit_grants
-
     _assert_profiles_deleted(account_id, profile_ids, logger, actor_sub)
-    _preflight_and_revoke_unit_grants(account_id)
+    revocations = preflight_account_deletion(account_id, profiles=[])
+    revoke_unit_admin_grants(revocations)
 
     profiles_for_sweep = [{"profileId": profile_id} for profile_id in profile_ids]
     # The sweep runs before the Cognito delete and before the accounts row, so

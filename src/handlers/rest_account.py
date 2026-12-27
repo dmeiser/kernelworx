@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -32,7 +32,7 @@ _ALLOWED_PROFILE_FIELDS = ("givenName", "familyName", "city", "state", "unitType
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _require_dict_body(body: Any) -> dict[str, Any]:
@@ -213,13 +213,15 @@ def update_profile(req: HttpRequest) -> HttpResponse:
 def update_preferences(req: HttpRequest) -> HttpResponse:
     assert req.caller_account_id is not None
     body = _require_dict_body(req.json_body)
+    if "paymentMethods" in body:
+        raise AppError(ErrorCode.INVALID_INPUT, "paymentMethods must be managed via /api/v1/payments/methods")
     existing = _get_account_consistent(req.caller_account_id)
     if existing is None:
         raise AppError(ErrorCode.NOT_FOUND, "Account not found")
 
     read_prefs = existing.get("preferences")
     new_prefs = _normalize_preference_value(body)
-    if "paymentMethods" not in new_prefs and isinstance(read_prefs, dict) and "paymentMethods" in read_prefs:
+    if isinstance(read_prefs, dict) and "paymentMethods" in read_prefs:
         new_prefs["paymentMethods"] = read_prefs["paymentMethods"]
 
     values: dict[str, Any] = {":preferences": new_prefs, ":updatedAt": _utc_now_iso()}

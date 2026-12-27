@@ -23,6 +23,7 @@ from .deletion_cascade import (
     delete_user_profiles,
     delete_user_shares,
     get_user_profiles,
+    preflight_account_deletion,
 )
 
 # Handle both Lambda (absolute) and unit test (relative) imports
@@ -65,7 +66,9 @@ def admin_delete_user_orders(event: Dict[str, Any], context: Any) -> int:
     logger = get_logger(__name__)
 
     account_id, actor_sub = _require_admin_and_get_target_account_id(event)
-    deleted_count = delete_user_orders(_user_profiles_for(account_id), logger)
+    profiles = _user_profiles_for(account_id)
+    preflight_account_deletion(account_id, profiles)
+    deleted_count = delete_user_orders(profiles, logger)
     logger.info("Admin deleted user orders", account_id=account_id, count=deleted_count, actor_sub=actor_sub)
     return deleted_count
 
@@ -85,7 +88,9 @@ def admin_delete_user_campaigns(event: Dict[str, Any], context: Any) -> int:
     logger = get_logger(__name__)
 
     account_id, actor_sub = _require_admin_and_get_target_account_id(event)
-    deleted_count = delete_user_campaigns(_user_profiles_for(account_id), logger)
+    profiles = _user_profiles_for(account_id)
+    preflight_account_deletion(account_id, profiles)
+    deleted_count = delete_user_campaigns(profiles, logger)
     logger.info("Admin deleted user campaigns", account_id=account_id, count=deleted_count, actor_sub=actor_sub)
     return deleted_count
 
@@ -102,7 +107,9 @@ def admin_delete_user_shares(event: Dict[str, Any], context: Any) -> int:
     logger = get_logger(__name__)
 
     account_id, actor_sub = _require_admin_and_get_target_account_id(event)
-    deleted_count = delete_user_shares(_user_profiles_for(account_id), logger)
+    profiles = _user_profiles_for(account_id)
+    preflight_account_deletion(account_id, profiles)
+    deleted_count = delete_user_shares(profiles, logger)
     logger.info("Admin deleted user shares", account_id=account_id, count=deleted_count, actor_sub=actor_sub)
     return deleted_count
 
@@ -119,6 +126,8 @@ def admin_delete_user_profiles(event: Dict[str, Any], context: Any) -> int:
     logger = get_logger(__name__)
 
     account_id, actor_sub = _require_admin_and_get_target_account_id(event)
-    deleted_count = delete_user_profiles(account_id, _user_profiles_for(account_id), logger)
+    profiles = _user_profiles_for(account_id)
+    preflight_account_deletion(account_id, profiles)
+    deleted_count = delete_user_profiles(account_id, profiles, logger)
     logger.info("Admin deleted user profiles", account_id=account_id, count=deleted_count, actor_sub=actor_sub)
     return deleted_count

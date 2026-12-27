@@ -7,7 +7,7 @@ import secrets
 import time
 import uuid
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from boto3.dynamodb.conditions import Key
@@ -23,6 +23,7 @@ from .delete_profile_cascade import (
     _delete_s3_reports,
     _delete_shares,
 )
+from .deletion_cascade import check_profile_deletion_guards
 from .transfer_profile_ownership import (
     _get_and_verify_profile,
     _remove_new_owner_share_after_commit,
@@ -40,7 +41,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
     from src.utils.ids import ensure_account_id, ensure_profile_id, strip_prefix
-    from src.utils.logging import get_logger
     from src.utils.pagination import query_all_items
     from src.utils.validation import validate_unit_number
 else:  # pragma: no cover
@@ -51,7 +51,6 @@ else:  # pragma: no cover
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from utils.ids import ensure_account_id, ensure_profile_id, strip_prefix
-        from utils.logging import get_logger
         from utils.pagination import query_all_items
         from utils.validation import validate_unit_number
     except ModuleNotFoundError:
@@ -61,12 +60,10 @@ else:  # pragma: no cover
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from ..utils.ids import ensure_account_id, ensure_profile_id, strip_prefix
-        from ..utils.logging import get_logger
         from ..utils.pagination import query_all_items
         from ..utils.validation import validate_unit_number
 
 router = Router()
-logger = get_logger(__name__)
 
 _DEFAULT_PAGE_LIMIT = 50
 _MAX_PAGE_LIMIT = 100
@@ -92,11 +89,11 @@ _PUBLIC_ACCOUNT_FIELDS = (
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _epoch_to_iso(epoch_seconds: int) -> str:
-    return datetime.fromtimestamp(epoch_seconds, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp(epoch_seconds, tz=UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _require_dict_body(body: Any) -> dict[str, Any]:
@@ -240,7 +237,8 @@ def _load_latest_campaigns(profiles: list[dict[str, Any]]) -> dict[tuple[str, st
     def _on_item(item: dict[str, Any]) -> None:
         if item.get("isActive") is False:
             return
-        loaded[(str(item["profileId"]), str(item["campaignId"]))] = dict(item)
+        projected = {k: v for k, v in item.items() if k not in ("publicOrders", "publicOrderCount")}
+        loaded[(str(item["profileId"]), str(item["campaignId"]))] = projected
 
     batch_get_chunked(tables.campaigns.table_name, keys, _on_item)
     return loaded
@@ -262,51 +260,6 @@ def _format_profile(
         "permissions": permissions,
         "latestCampaign": latest,
     }
-
-
-def _check_profile_unit_membership(db_profile_id: str) -> None:
-    memberships = query_all_items(
-        tables.units,
-        {
-            "IndexName": "profileId-unitCampaignId-index",
-            "KeyConditionExpression": Key("profileId").eq(db_profile_id),
-        },
-    )
-    if any(item.get("status") == "ACTIVE" for item in memberships):
-        raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with active Unit Campaign membership")
-
-
-def _check_profile_custody(db_profile_id: str) -> None:
-    ledger_items = query_all_items(
-        tables.unit_campaign_ledger,
-        {
-            "IndexName": "profileId-sk-index",
-            "KeyConditionExpression": Key("profileId").eq(db_profile_id),
-        },
-    )
-    for item in ledger_items:
-        if str(item.get("sk", "")).startswith("CUSTODY#") and int(item.get("withScoutQty", 0)) > 0:
-            raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with Scout custody inventory balance")
-
-
-def _order_blocks_deletion(order: Mapping[str, Any]) -> bool:
-    if order.get("unitCampaignId"):
-        return True
-    line_items = order.get("lineItems") or []
-    return any(int(li.get("fulfilledQuantity", 0)) > 0 for li in line_items if isinstance(li, Mapping))
-
-
-def _check_profile_orders(campaigns: list[dict[str, Any]]) -> None:
-    for campaign in campaigns:
-        campaign_id = campaign.get("campaignId")
-        if not campaign_id:
-            continue
-        orders = query_all_items(
-            tables.orders,
-            {"KeyConditionExpression": Key("campaignId").eq(campaign_id)},
-        )
-        if any(_order_blocks_deletion(order) for order in orders):
-            raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with Unit or fulfilled orders")
 
 
 def _cascade_delete_profile(owner_account_id: str, db_profile_id: str, campaigns: list[dict[str, Any]]) -> None:
@@ -611,13 +564,11 @@ def delete_profile(req: HttpRequest) -> HttpResponse:
     db_profile_id = ensure_profile_id(req.path_params["profileId"]) or ""
     _require_owner_or_split(req.caller_account_id, db_profile_id)
 
-    _check_profile_unit_membership(db_profile_id)
-    _check_profile_custody(db_profile_id)
     campaigns = query_all_items(
         tables.campaigns,
         {"KeyConditionExpression": Key("profileId").eq(db_profile_id)},
     )
-    _check_profile_orders(campaigns)
+    check_profile_deletion_guards(db_profile_id, campaigns)
     _cascade_delete_profile(req.caller_account_id, db_profile_id, campaigns)
     return json_response({"deleted": True})
 
@@ -832,11 +783,19 @@ def transfer_ownership(req: HttpRequest) -> HttpResponse:
         raise AppError(ErrorCode.INVALID_INPUT, "newOwnerAccountId is required")
     db_new_owner_id = ensure_account_id(raw_new_owner.strip()) or ""
 
-    auth_event = {"identity": {"sub": req.caller_sub, "claims": {**req.claims, "mfa": req.has_mfa}}}
+    auth_event = {"identity": {"sub": req.caller_sub, "claims": req.claims}}
     profile = _get_and_verify_profile(db_profile_id, req.caller_account_id, auth_event)
     _verify_new_owner_has_share(db_profile_id, db_new_owner_id, req.is_admin and req.has_mfa)
     _execute_ownership_transfer(profile, db_profile_id, db_new_owner_id)
-    return json_response(profile)
+    updated_profile = {**profile, "ownerAccountId": db_new_owner_id}
+    return json_response(
+        _format_profile(
+            updated_profile,
+            is_owner=(db_new_owner_id == req.caller_account_id),
+            permissions=["READ", "WRITE"],
+            campaigns=_load_latest_campaigns([updated_profile]),
+        )
+    )
 
 
 lambda_handler = router.as_lambda_handler()

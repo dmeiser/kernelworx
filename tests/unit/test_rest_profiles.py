@@ -632,8 +632,9 @@ def test_delete_profile_without_orders_or_campaign_id(dynamodb_table: Any, s3_bu
     with (
         patch(
             "src.handlers.rest_profiles.query_all_items",
-            side_effect=[[], [], [{"profileId": "PROFILE#p2"}], [], []],
+            side_effect=[[{"profileId": "PROFILE#p2"}], [], []],
         ),
+        patch("src.handlers.deletion_cascade.query_all_items", side_effect=[[], []]),
         patch("src.handlers.rest_profiles._delete_campaigns"),
         patch("src.handlers.rest_profiles._delete_profile"),
     ):
@@ -771,7 +772,11 @@ def test_transfer_ownership_paths(dynamodb_table: Any) -> None:
         None,
     )
     assert ok["statusCode"] == 200
-    assert json.loads(ok["body"])["ownerAccountId"] == "ACCOUNT#new-owner"
+    transferred = json.loads(ok["body"])
+    assert transferred["ownerAccountId"] == "ACCOUNT#new-owner"
+    assert transferred["isOwner"] is False
+    assert transferred["permissions"] == ["READ", "WRITE"]
+    assert "latestCampaign" in transferred
     assert (
         _shares().get_item(Key={"profileId": "PROFILE#p1", "targetAccountId": "ACCOUNT#new-owner"}).get("Item") is None
     )
@@ -779,6 +784,33 @@ def test_transfer_ownership_paths(dynamodb_table: Any) -> None:
         _profiles().get_item(Key={"ownerAccountId": "ACCOUNT#new-owner", "profileId": "PROFILE#p1"}).get("Item")
         is not None
     )
+
+
+def test_latest_campaign_strips_public_order_fields(dynamodb_table: Any) -> None:
+    _profiles().put_item(
+        Item={
+            "ownerAccountId": "ACCOUNT#owner-1",
+            "profileId": "PROFILE#p-pub",
+            "sellerName": "Sam",
+            "latestCampaignId": "CAMPAIGN#c-pub",
+        }
+    )
+    _campaigns().put_item(
+        Item={
+            "profileId": "PROFILE#p-pub",
+            "campaignId": "CAMPAIGN#c-pub",
+            "campaignName": "Fall",
+            "isActive": True,
+            "publicOrders": [{"orderId": "secret"}],
+            "publicOrderCount": 1,
+        }
+    )
+    resp = lambda_handler(_apigw_event("GET", "/api/v1/profiles/PROFILE#p-pub"), None)
+    assert resp["statusCode"] == 200
+    latest = json.loads(resp["body"])["latestCampaign"]
+    assert latest["campaignName"] == "Fall"
+    assert "publicOrders" not in latest
+    assert "publicOrderCount" not in latest
 
 
 def test_list_my_profiles_cursor_with_no_missing_shares(dynamodb_table: Any) -> None:

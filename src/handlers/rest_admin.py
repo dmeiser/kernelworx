@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable
 
 from .admin_account_purge import admin_purge_user_account
@@ -22,6 +22,8 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
     from src.utils.ids import ensure_account_id
+    from src.utils.logging import get_logger
+    from src.utils.memory_cache import catalog_cache
 else:  # pragma: no cover
     try:
         from domain.money import parse_request_cents
@@ -29,13 +31,18 @@ else:  # pragma: no cover
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from utils.ids import ensure_account_id
+        from utils.logging import get_logger
+        from utils.memory_cache import catalog_cache
     except ModuleNotFoundError:
         from ..domain.money import parse_request_cents
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from ..utils.ids import ensure_account_id
+        from ..utils.logging import get_logger
+        from ..utils.memory_cache import catalog_cache
 
+logger = get_logger(__name__)
 router = Router()
 lambda_handler = router.as_lambda_handler()
 
@@ -47,17 +54,35 @@ def _unwrap_legacy_result(result: Any) -> Any:
     if isinstance(result, dict) and result.get("__isError") is True:
         code = result.get("errorCode")
         message = result.get("message")
+        details = result.get("details")
         raise AppError(
             code if isinstance(code, str) else ErrorCode.INTERNAL_ERROR,
             message if isinstance(message, str) else "Admin operation failed",
+            details=details if isinstance(details, dict) else None,
         )
     return result
 
 
+def _strip_catalog_internal_fields(item: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in item.items() if k != "isPublicStr"}
+
+
+def _strip_campaign_catalog_fields(campaign: dict[str, Any]) -> dict[str, Any]:
+    catalog = campaign.get("catalog")
+    if isinstance(catalog, dict) and "isPublicStr" in catalog:
+        return {**campaign, "catalog": _strip_catalog_internal_fields(catalog)}
+    return campaign
+
+
 def _legacy_event(request: HttpRequest, arguments: dict[str, Any], field_name: str) -> dict[str, Any]:
+    normalized_claims = {
+        **request.claims,
+        "mfa": request.has_mfa,
+        "cognito:groups": ["ADMIN"] if request.is_admin else [],
+    }
     return {
         "arguments": arguments,
-        "identity": {"sub": request.caller_sub, "claims": request.claims},
+        "identity": {"sub": request.caller_sub, "claims": normalized_claims},
         "info": {"fieldName": field_name},
         "requestId": request.request_id,
     }
@@ -114,7 +139,8 @@ def _user_profiles(request: HttpRequest) -> HttpResponse:
 def _user_catalogs(request: HttpRequest) -> HttpResponse:
     args = {"accountId": request.path_params["accountId"]}
     result = _invoke_legacy(admin_get_user_catalogs, request, args, "adminGetUserCatalogs")
-    return json_response(result)
+    projected = [_strip_catalog_internal_fields(item) if isinstance(item, dict) else item for item in result]
+    return json_response(projected)
 
 
 @router.route(
@@ -123,7 +149,8 @@ def _user_catalogs(request: HttpRequest) -> HttpResponse:
 def _user_campaigns(request: HttpRequest) -> HttpResponse:
     args = {"accountId": request.path_params["accountId"]}
     result = _invoke_legacy(admin_get_user_campaigns, request, args, "adminGetUserCampaigns")
-    return json_response(result)
+    projected = [_strip_campaign_catalog_fields(item) if isinstance(item, dict) else item for item in result]
+    return json_response(projected)
 
 
 @router.route(
@@ -221,7 +248,7 @@ def _catalog_is_public(value: Any) -> bool:
 @router.route("POST", "/api/v1/admin/catalogs", require_admin=True, require_mfa=True, cache_control="no-store")
 def _create_catalog(request: HttpRequest) -> HttpResponse:
     body = _body_object(request.json_body)
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     is_public = _catalog_is_public(body.get("isPublic", True))
     item = {
         "catalogId": f"CATALOG#{uuid.uuid4()}",
@@ -230,12 +257,15 @@ def _create_catalog(request: HttpRequest) -> HttpResponse:
         "ownerAccountId": ensure_account_id(request.caller_sub),
         "isPublic": is_public,
         "isPublicStr": "true" if is_public else "false",
+        "isDeleted": False,
         "products": _catalog_products(body.get("products")),
         "createdAt": now,
         "updatedAt": now,
     }
     tables.catalogs.put_item(Item=item)
-    return json_response(item, status_code=201)
+    catalog_cache.invalidate("managed:all")
+    logger.info("Created managed catalog", catalog_id=item["catalogId"], actor_sub=request.caller_sub)
+    return json_response(_strip_catalog_internal_fields(item), status_code=201)
 
 
 def _delete_step_arguments(request: HttpRequest) -> dict[str, Any]:

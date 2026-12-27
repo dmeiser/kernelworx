@@ -6,19 +6,18 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-import boto3
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:  # pragma: no cover
-    from src.utils.boto import validated_endpoint_override
+    from src.utils.dynamodb import get_dynamodb_client
     from src.utils.errors import AppError, ErrorCode
 else:  # pragma: no cover
     try:
-        from utils.boto import validated_endpoint_override
+        from utils.dynamodb import get_dynamodb_client
         from utils.errors import AppError, ErrorCode
     except ModuleNotFoundError:
-        from ..utils.boto import validated_endpoint_override
+        from ..utils.dynamodb import get_dynamodb_client
         from ..utils.errors import AppError, ErrorCode
 
 MAX_TRANSACT_ITEMS = 90
@@ -68,7 +67,7 @@ def _attach_expressions(
 
 
 def _default_dynamodb_client() -> Any:
-    return boto3.client("dynamodb", endpoint_url=validated_endpoint_override("DYNAMODB_ENDPOINT"))
+    return get_dynamodb_client()
 
 
 def _map_cancellation(reasons: Sequence[Mapping[str, Any]], conflict_subcode: str | None) -> AppError:
@@ -304,3 +303,35 @@ class IdempotencyGuard:
             result_payload=result_payload,
         )
         return None
+
+    def commit_idempotent(
+        self,
+        uow: TransactUnitOfWork,
+        *,
+        actor_id: str,
+        op: str,
+        scope: str,
+        payload: Any,
+        result_payload: dict[str, Any],
+        conflict_subcode: str | None = None,
+    ) -> dict[str, Any]:
+        replay = self.check_or_prepare(
+            uow,
+            actor_id=actor_id,
+            op=op,
+            scope=scope,
+            payload=payload,
+            result_payload=result_payload,
+        )
+        if replay is not None:
+            return replay
+        try:
+            uow.commit(conflict_subcode=conflict_subcode)
+        except AppError as exc:
+            if exc.error_code != ErrorCode.CONFLICT:
+                raise
+            _, saved = self.check(actor_id=actor_id, op=op, scope=scope, payload=payload)
+            if saved is not None:
+                return saved
+            raise
+        return result_payload

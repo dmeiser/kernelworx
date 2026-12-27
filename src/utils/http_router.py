@@ -11,18 +11,31 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import unquote
 
+from botocore.exceptions import ClientError
+
 if TYPE_CHECKING:  # pragma: no cover
+    from src.utils.auth import has_mfa_claims, is_admin_claims
+    from src.utils.dynamodb import TRANSIENT_ERROR_CODES
     from src.utils.errors import AppError, ErrorCode
     from src.utils.logging import get_logger
 else:  # pragma: no cover
     try:
+        from utils.auth import has_mfa_claims, is_admin_claims
+        from utils.dynamodb import TRANSIENT_ERROR_CODES
         from utils.errors import AppError, ErrorCode
         from utils.logging import get_logger
     except ModuleNotFoundError:
+        from .auth import has_mfa_claims, is_admin_claims
+        from .dynamodb import TRANSIENT_ERROR_CODES
         from .errors import AppError, ErrorCode
         from .logging import get_logger
 
 _logger = get_logger(__name__)
+
+_TRANSIENT_CLIENT_ERROR_CODES = TRANSIENT_ERROR_CODES | {
+    "TooManyRequestsException",
+    "TransactionConflictException",
+}
 
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _MFA_TRIGGER_HEADER = '{"kw:mfa-required": true}'
@@ -198,7 +211,7 @@ def _decode_path_params(raw_params: Mapping[str, str]) -> dict[str, str]:
     decoded: dict[str, str] = {}
     for key, raw_value in raw_params.items():
         value = unquote(raw_value)
-        if not value or "/" in value or "\x00" in value:
+        if not value or "/" in value or "\x00" in value or value in (".", ".."):
             raise AppError(ErrorCode.INVALID_INPUT, f"Invalid path parameter '{key}'")
         decoded[key] = value
     return decoded
@@ -225,24 +238,11 @@ def _extract_claims(event: Mapping[str, Any]) -> dict[str, Any]:
     return dict(claims) if isinstance(claims, Mapping) else {}
 
 
-def _is_admin_claims(claims: Mapping[str, Any]) -> bool:
-    groups = claims.get("cognito:groups", [])
-    if isinstance(groups, str):
-        return groups == "ADMIN"
-    if isinstance(groups, list):
-        return "ADMIN" in groups
-    return False
-
-
-def _has_mfa_claim(claims: Mapping[str, Any]) -> bool:
-    return claims.get("mfa") in (True, "true")
-
-
 def _validate_cognito_claims(claims: Mapping[str, Any]) -> str:
     sub = claims.get("sub")
     if not isinstance(sub, str) or not sub:
         raise AppError(ErrorCode.UNAUTHORIZED, "Unauthorized")
-    if "token_use" in claims and claims.get("token_use") != "id":
+    if claims.get("token_use") != "id":
         raise AppError(ErrorCode.UNAUTHORIZED, "Unauthorized")
     return sub
 
@@ -437,8 +437,8 @@ class Router:
         if spec.auth == "cognito":
             caller_sub = _validate_cognito_claims(claims)
             caller_account_id = f"ACCOUNT#{caller_sub}"
-            is_admin = _is_admin_claims(claims)
-            has_mfa = _has_mfa_claim(claims)
+            is_admin = is_admin_claims(claims)
+            has_mfa = has_mfa_claims(claims)
             _check_csrf(method, headers)
             _enforce_access(spec, is_admin=is_admin, has_mfa=has_mfa)
         path_params = _decode_path_params(raw_params)
@@ -478,6 +478,16 @@ class Router:
             return spec.handler(request)
         except AppError as exc:
             return _error_response(exc, is_htmx=is_htmx, path=path, ui_validation_status=spec.ui_validation_status)
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            if code in _TRANSIENT_CLIENT_ERROR_CODES:
+                return _error_response(
+                    AppError(ErrorCode.RESOURCE_BUSY, "Service is temporarily busy"),
+                    is_htmx=is_htmx,
+                    path=path,
+                    ui_validation_status=spec.ui_validation_status,
+                )
+            raise
 
     def _handle_matched(
         self,

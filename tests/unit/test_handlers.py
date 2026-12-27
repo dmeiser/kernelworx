@@ -29,6 +29,20 @@ class TestLambdaHandlerDecorator:
             "__isError": True,
             "errorCode": ErrorCode.NOT_FOUND,
             "message": "User not found",
+            "details": {"userId": "u1"},
+        }
+
+    def test_app_error_without_details_omits_details_key(self) -> None:
+        @lambda_handler
+        def handler(event: Dict[str, Any], context: Any) -> Any:
+            raise AppError(ErrorCode.CONFLICT, "Already exists")
+
+        result = handler({}, None)
+
+        assert result == {
+            "__isError": True,
+            "errorCode": ErrorCode.CONFLICT,
+            "message": "Already exists",
         }
 
     def test_generic_exception_returns_internal_error_payload(self) -> None:

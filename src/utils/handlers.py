@@ -20,7 +20,7 @@ from .logging import get_logger
 HandlerFunc = Callable[[Dict[str, Any], Any], Any]
 
 
-def _structured_error(error_code: str, message: str) -> Dict[str, Any]:
+def _structured_error(error_code: str, message: str, details: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Build the #329 structured error payload returned instead of raising.
 
     ``__isError`` marks the payload for AppSync JS resolvers (e.g.
@@ -29,7 +29,10 @@ def _structured_error(error_code: str, message: str) -> Dict[str, Any]:
     lands in GraphQL ``extensions.errorCode``.
     """
     code = getattr(error_code, "value", error_code)
-    return {"__isError": True, "errorCode": code, "message": message}
+    payload: Dict[str, Any] = {"__isError": True, "errorCode": code, "message": message}
+    if details:
+        payload["details"] = details
+    return payload
 
 
 @overload
@@ -76,7 +79,7 @@ def lambda_handler(
             try:
                 return target(event, context)
             except AppError as e:
-                return _structured_error(e.error_code, e.message)
+                return _structured_error(e.error_code, e.message, details=e.details)
             except Exception as e:
                 logger = get_logger(target.__module__)
                 logger.error(f"Unexpected error in {target.__name__}", error=str(e))

@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 
 from src.utils.errors import AppError, ErrorCode
 from src.utils.http_router import (
@@ -144,6 +145,10 @@ class TestRoutingAndParams:
         assert slash["statusCode"] == 400
         null_byte = router.dispatch(_event(path="/api/ui/items/a%00b"))
         assert null_byte["statusCode"] == 400
+        dot = router.dispatch(_event(path="/api/ui/items/%2E"))
+        assert dot["statusCode"] == 400
+        dotdot = router.dispatch(_event(path="/api/ui/items/%2E%2E"))
+        assert dotdot["statusCode"] == 400
         empty_seg = router.dispatch(_event(path="/api/ui/items//sub"))
         assert empty_seg["statusCode"] == 404
 
@@ -213,8 +218,9 @@ class TestSecurityGatesAndBodies:
         assert router.dispatch({"httpMethod": "GET", "path": "/api/v1/me"})["statusCode"] == 401
         assert router.dispatch(_event(path="/api/v1/me", claims={"sub": ""}))["statusCode"] == 401
         assert router.dispatch(_event(path="/api/v1/me", claims=_claims(token_use="access")))["statusCode"] == 401
+        assert router.dispatch(_event(path="/api/v1/me", claims=_claims(token_use=None)))["statusCode"] == 401
 
-        no_groups = router.dispatch(_event(path="/api/v1/me", claims=_claims(token_use=None, groups=123, mfa="true")))
+        no_groups = router.dispatch(_event(path="/api/v1/me", claims=_claims(token_use="id", groups=123, mfa="true")))
         assert no_groups["statusCode"] == 200
         assert json.loads(no_groups["body"]) == {
             "sub": "user-1",
@@ -224,8 +230,11 @@ class TestSecurityGatesAndBodies:
         }
         assert no_groups["headers"]["Vary"] == "Authorization, HX-Request, HX-Target"
 
-        str_admin = router.dispatch(_event(path="/api/v1/admin", claims=_claims(groups="ADMIN", mfa=True)))
+        str_admin = router.dispatch(_event(path="/api/v1/admin", claims=_claims(groups="[ADMIN, Other]", mfa="true")))
         assert str_admin["statusCode"] == 200
+
+        numeric_mfa = router.dispatch(_event(path="/api/v1/mfa", claims=_claims(mfa=1)))
+        assert numeric_mfa["statusCode"] == 403
 
         list_admin_no_mfa = router.dispatch(_event(path="/api/v1/admin", claims=_claims(groups=["ADMIN"], mfa=False)))
         assert list_admin_no_mfa["statusCode"] == 403
@@ -380,3 +389,24 @@ class TestSecurityGatesAndBodies:
         boom_cached = router.dispatch(_event(path="/api/v1/cached-boom"))
         assert boom_cached["statusCode"] == 500
         assert boom_cached["headers"]["Cache-Control"] == "no-store"
+
+    def test_transient_client_error_returns_503_and_other_client_error_returns_500(self) -> None:
+        router = Router()
+
+        @router.route("GET", "/api/v1/ddb/{code}", auth="public")
+        def ddb_fail(req: HttpRequest) -> HttpResponse:
+            raise ClientError({"Error": {"Code": req.path_params["code"], "Message": "ddb"}}, "Query")
+
+        for transient_code in (
+            "ProvisionedThroughputExceededException",
+            "ThrottlingException",
+            "TooManyRequestsException",
+            "TransactionConflictException",
+        ):
+            res = router.dispatch(_event(path=f"/api/v1/ddb/{transient_code}"))
+            assert res["statusCode"] == 503
+            assert json.loads(res["body"])["errorCode"] == ErrorCode.RESOURCE_BUSY
+
+        non_transient = router.dispatch(_event(path="/api/v1/ddb/ValidationException"))
+        assert non_transient["statusCode"] == 500
+        assert json.loads(non_transient["body"])["errorCode"] == ErrorCode.INTERNAL_ERROR

@@ -71,7 +71,7 @@ def test_list_create_rename_delete_payment_methods(dynamodb_table: Any, s3_bucke
     assert bad_body["statusCode"] == 400
     empty_name = lambda_handler(_apigw_event("POST", "/api/v1/payments/methods", body={"name": "  "}), None)
     assert empty_name["statusCode"] == 400
-    for unsafe_name in ("Venmo/Personal", "Venmo\x00Pay"):
+    for unsafe_name in ("Venmo/Personal", "Venmo\x00Pay", ".", ".."):
         bad_create = lambda_handler(_apigw_event("POST", "/api/v1/payments/methods", body={"name": unsafe_name}), None)
         assert bad_create["statusCode"] == 400
 
@@ -88,7 +88,7 @@ def test_list_create_rename_delete_payment_methods(dynamodb_table: Any, s3_bucke
         None,
     )
     assert reserved_rename["statusCode"] == 400
-    for unsafe_name in ("Zelle/Biz", "Zelle\x00Biz"):
+    for unsafe_name in ("Zelle/Biz", "Zelle\x00Biz", ".", ".."):
         bad_rename = lambda_handler(
             _apigw_event("PATCH", "/api/v1/payments/methods/Venmo", body={"newName": unsafe_name}),
             None,
@@ -157,6 +157,14 @@ def test_qr_upload_confirm_list_and_delete(dynamodb_table: Any, s3_bucket: Any) 
     deleted_qr = lambda_handler(_apigw_event("DELETE", "/api/v1/payments/methods/Venmo/qr"), None)
     assert deleted_qr["statusCode"] == 200
     assert json.loads(deleted_qr["body"]) == {"deleted": True}
+
+    with patch("src.handlers.rest_payments._validate_s3_object_exists") as mock_s3_check:
+        missing_method = lambda_handler(
+            _apigw_event("POST", "/api/v1/payments/methods/Ghost/qr-confirm", body={"s3Key": s3_key}),
+            None,
+        )
+    assert missing_method["statusCode"] == 404
+    mock_s3_check.assert_not_called()
 
 
 def test_profile_payment_methods_access_and_qr_redaction(dynamodb_table: Any, s3_bucket: Any) -> None:

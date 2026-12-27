@@ -10,14 +10,19 @@ from src.utils import jinja as jinja_utils
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
 TEMPLATES_DIR = SRC_DIR / "templates"
+JINJA_UTILS_PATH = SRC_DIR / "utils" / "jinja.py"
 MARKUP_ALLOWLIST = frozenset({SRC_DIR / "utils" / "mui_icons.py"})
-UNSAFE_TEMPLATE_RE = re.compile(r"\|\s*safe\b|\{%\s*autoescape\s+false\s*%\}", re.IGNORECASE)
+UNSAFE_TEMPLATE_RE = re.compile(r"\|\s*safe\b|\{%[-+]?\s*autoescape\b", re.IGNORECASE)
+_JINJA_CONSTRUCTORS = frozenset({"Environment", "Template"})
+_MARKUP_MODULES = frozenset({"markupsafe", "jinja2"})
 
 
-def _is_markup_call(node: ast.Call) -> bool:
+def _call_name(node: ast.Call) -> str | None:
     if isinstance(node.func, ast.Name):
-        return node.func.id == "Markup"
-    return isinstance(node.func, ast.Attribute) and node.func.attr == "Markup"
+        return node.func.id
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr
+    return None
 
 
 def _is_autoescape_false(node: ast.Call) -> bool:
@@ -27,17 +32,59 @@ def _is_autoescape_false(node: ast.Call) -> bool:
     )
 
 
+def _find_node_violations(node: ast.AST, path: Path) -> list[str]:
+    violations: list[str] = []
+    if isinstance(node, ast.Call):
+        name = _call_name(node)
+        if _is_autoescape_false(node):
+            violations.append(f"{path} disables Jinja2 autoescape")
+        if name == "Markup" and path not in MARKUP_ALLOWLIST:
+            violations.append(f"{path} calls Markup() outside allowlist")
+        if name in _JINJA_CONSTRUCTORS and path != JINJA_UTILS_PATH:
+            violations.append(f"{path} constructs {name}() outside src/utils/jinja.py")
+    elif isinstance(node, ast.ImportFrom) and node.module in _MARKUP_MODULES and path not in MARKUP_ALLOWLIST:
+        if any(alias.name == "Markup" for alias in node.names):
+            violations.append(f"{path} imports Markup outside allowlist")
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "__html__":
+        if path not in MARKUP_ALLOWLIST:
+            violations.append(f"{path} defines __html__ outside allowlist")
+    return violations
+
+
+def find_jinja_violations(source: str, path: Path) -> list[str]:
+    tree = ast.parse(source, filename=str(path))
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        violations.extend(_find_node_violations(node, path))
+    return violations
+
+
 def test_no_autoescape_false_or_unlisted_markup_in_src() -> None:
     py_files = sorted(SRC_DIR.rglob("*.py"))
     assert py_files
     for path in py_files:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            assert not _is_autoescape_false(node), f"{path} disables Jinja2 autoescape"
-            if _is_markup_call(node):
-                assert path in MARKUP_ALLOWLIST, f"{path} calls Markup() outside allowlist"
+        violations = find_jinja_violations(path.read_text(encoding="utf-8"), path)
+        assert not violations, "\n".join(violations)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_fragment"),
+    [
+        ("from jinja2 import Environment\nEnvironment(autoescape=False)\n", "disables Jinja2 autoescape"),
+        ("import jinja2\njinja2.Environment()\n", "constructs Environment()"),
+        ("Template('{{ x }}')\n", "constructs Template()"),
+        ("Markup('<b>hi</b>')\n", "calls Markup()"),
+        ("markupsafe.Markup('<b>hi</b>')\n", "calls Markup()"),
+        ("from markupsafe import Markup as M\n", "imports Markup"),
+        ("from jinja2 import Markup\n", "imports Markup"),
+        ("class SafeBox:\n    def __html__(self) -> str:\n        return '<x>'\n", "defines __html__"),
+        ("class SafeBox:\n    async def __html__(self) -> str:\n        return '<x>'\n", "defines __html__"),
+    ],
+)
+def test_ast_guard_catches_synthetic_violations(source: str, expected_fragment: str) -> None:
+    fake_path = SRC_DIR / "handlers" / "synthetic.py"
+    violations = find_jinja_violations(source, fake_path)
+    assert any(expected_fragment in msg for msg in violations), violations
 
 
 def test_templates_forbid_safe_filter_and_autoescape_false() -> None:
@@ -46,6 +93,19 @@ def test_templates_forbid_safe_filter_and_autoescape_false() -> None:
         if path.is_file() and path.name != ".gitkeep":
             content = path.read_text(encoding="utf-8")
             assert not UNSAFE_TEMPLATE_RE.search(content), f"{path} contains unsafe template directive"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{{ value | safe }}",
+        "{{ value|safe }}",
+        "{% autoescape false %}{{ x }}{% endautoescape %}",
+        "{%- autoescape true -%}{{ x }}{%- endautoescape -%}",
+    ],
+)
+def test_template_regex_catches_unsafe_directives(content: str) -> None:
+    assert UNSAFE_TEMPLATE_RE.search(content)
 
 
 def test_environment_escapes_xss_and_registers_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

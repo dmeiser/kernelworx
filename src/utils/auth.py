@@ -4,6 +4,7 @@ Authorization utilities for checking profile and resource access.
 Implements owner-based and share-based authorization model.
 """
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Dict, Optional, cast
 
 if TYPE_CHECKING:
@@ -352,6 +353,35 @@ def _get_claims(event: Any) -> Optional[Dict[str, Any]]:
     return claims
 
 
+def _parse_cognito_groups(raw_groups: Any) -> list[str]:
+    if isinstance(raw_groups, list):
+        return [item for item in raw_groups if isinstance(item, str)]
+    if not isinstance(raw_groups, str):
+        return []
+    stripped = raw_groups.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        stripped = stripped[1:-1]
+    groups: list[str] = []
+    for part in stripped.split(","):
+        cleaned = part.strip().strip("'\"")
+        if cleaned:
+            groups.append(cleaned)
+    return groups
+
+
+def is_admin_claims(claims: Any) -> bool:
+    if not isinstance(claims, Mapping):
+        return False
+    return "ADMIN" in _parse_cognito_groups(claims.get("cognito:groups", []))
+
+
+def has_mfa_claims(claims: Any) -> bool:
+    if not isinstance(claims, Mapping):
+        return False
+    val = claims.get("mfa")
+    return val is True or val == "true"
+
+
 def is_admin(event: Dict[str, Any]) -> bool:
     """
     Check if caller has admin privileges from JWT cognito:groups claim.
@@ -366,16 +396,7 @@ def is_admin(event: Dict[str, Any]) -> bool:
     Returns:
         True if caller is in ADMIN Cognito group, False otherwise
     """
-    claims = _get_claims(event)
-    if claims is None:
-        return False
-    groups = claims.get("cognito:groups", [])
-    # cognito:groups can be a string or list in JWT
-    if isinstance(groups, str):
-        groups = [groups]
-    elif not isinstance(groups, list):
-        return False
-    return "ADMIN" in groups
+    return is_admin_claims(_get_claims(event))
 
 
 def has_mfa(event: Dict[str, Any]) -> bool:
@@ -384,22 +405,21 @@ def has_mfa(event: Dict[str, Any]) -> bool:
 
     AppSync passes through the raw Cognito JWT claims. The custom boolean
     ``mfa`` claim (injected by the pre-token-generation trigger) is the ONLY
-    positive evidence that grants admin (#336). First-factor authenticator
-    evidence in the native ``amr`` claim (such as "pwd", federated markers,
-    or webauthn) is NOT MFA evidence and is not honored. Like ``is_admin``
-    this checks the JWT claim, NOT DynamoDB.
+    positive evidence that grants admin (#336). AWS API Gateway REST v1
+    stringifies boolean claims as ``"true"``/``"false"``, so exact boolean
+    ``True`` and exact lowercase ``"true"`` are accepted. First-factor
+    authenticator evidence in the native ``amr`` claim (such as "pwd",
+    federated markers, or webauthn) is NOT MFA evidence and is not honored.
+    Like ``is_admin`` this checks the JWT claim, NOT DynamoDB.
 
     Args:
         event: Lambda event with identity.claims from AppSync
 
     Returns:
-        True if the mfa claim is True, False otherwise (including missing
-        or false mfa claim, regardless of any amr claim present).
+        True if the mfa claim is True or "true", False otherwise (including
+        missing or false mfa claim, regardless of any amr claim present).
     """
-    claims = _get_claims(event)
-    if claims is None:
-        return False
-    return claims.get("mfa") is True
+    return has_mfa_claims(_get_claims(event))
 
 
 def require_admin_mfa(event: Dict[str, Any]) -> None:

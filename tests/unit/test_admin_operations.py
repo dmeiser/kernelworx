@@ -267,6 +267,7 @@ class TestLambdaHandler:
         }
 
         with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {"Items": []}
 
             result = lambda_handler(event, lambda_context)
@@ -291,6 +292,7 @@ class TestLambdaHandler:
         }
 
         with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {"Items": []}
 
             result = lambda_handler(event, lambda_context)
@@ -315,6 +317,7 @@ class TestLambdaHandler:
         }
 
         with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {"Items": []}
 
             result = lambda_handler(event, lambda_context)
@@ -338,6 +341,7 @@ class TestLambdaHandler:
         }
 
         with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {"Items": []}
 
             result = lambda_handler(event, lambda_context)
@@ -2665,9 +2669,61 @@ class TestAdminPurgeUserAccount:
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.CONFLICT
         assert "sole Unit Admin" in result["message"]
+        assert result["details"]["subcode"] == "SOLE_UNIT_ADMIN"
         assert units_table.get_item(Key={"pk": "UNIT#u-many", "sk": f"GRANT#{account_key}"}).get("Item") is not None
         assert int(units_table.get_item(Key={"pk": "UNIT#u-many", "sk": "METADATA"})["Item"]["adminCount"]) == 2
         mock_cognito.admin_delete_user.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "field_name",
+        [
+            "adminDeleteUserOrders",
+            "adminDeleteUserCampaigns",
+            "adminDeleteUserShares",
+            "adminDeleteUserProfiles",
+        ],
+    )
+    def test_delete_steps_blocked_for_sole_unit_admin_before_any_writes(
+        self,
+        dynamodb_table: Any,
+        admin_appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        field_name: str,
+    ) -> None:
+        target_account_id = "target-sole-admin"
+        account_key = f"ACCOUNT#{target_account_id}"
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        profiles_table = dynamodb.Table("kernelworx-profiles-v2-ue1-dev")
+        campaigns_table = dynamodb.Table("kernelworx-campaigns-v2-ue1-dev")
+        orders_table = dynamodb.Table("kernelworx-orders-v2-ue1-dev")
+        shares_table = dynamodb.Table("kernelworx-shares-ue1-dev")
+        units_table = dynamodb.Table("kernelworx-units-ue1-dev")
+
+        profiles_table.put_item(Item={"ownerAccountId": account_key, "profileId": "PROFILE#p1", "sellerName": "Scout"})
+        campaigns_table.put_item(Item={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1"})
+        orders_table.put_item(Item={"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#o1"})
+        shares_table.put_item(
+            Item={"profileId": "PROFILE#p1", "targetAccountId": "ACCOUNT#other", "ownerAccountId": account_key}
+        )
+        units_table.put_item(Item={"pk": "UNIT#u-sole", "sk": "METADATA", "adminCount": 1, "version": 1})
+        units_table.put_item(
+            Item={"pk": "UNIT#u-sole", "sk": f"GRANT#{account_key}", "accountId": account_key, "unitId": "u-sole"}
+        )
+
+        event = {
+            **admin_appsync_event,
+            "info": {"fieldName": field_name},
+            "arguments": {"accountId": target_account_id},
+        }
+        result = lambda_handler(event, lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["details"]["subcode"] == "SOLE_UNIT_ADMIN"
+        assert orders_table.scan()["Count"] == 1
+        assert campaigns_table.scan()["Count"] == 1
+        assert shares_table.scan()["Count"] == 1
+        assert profiles_table.scan()["Count"] == 1
 
     def test_purge_revokes_multi_admin_grants_across_batches_and_skips_stale(
         self,
@@ -3178,6 +3234,9 @@ class TestAdminDeleteUserOrders:
             patch("src.utils.dynamodb.get_dynamodb_resource") as mock_dynamo_resource,
         ):
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
+            mock_tables.orders.query.return_value = {"Items": []}
             # Mock profiles query
             mock_tables.profiles.query.return_value = {
                 "Items": [
@@ -3186,8 +3245,10 @@ class TestAdminDeleteUserOrders:
                 ]
             }
 
-            # Mock campaigns query - different results for each profile
+            # Mock campaigns query (preflight + delete for each profile)
             mock_tables.campaigns.query.side_effect = [
+                {"Items": [{"campaignId": "campaign-1", "profileId": "profile-1"}]},
+                {"Items": [{"campaignId": "campaign-2", "profileId": "profile-2"}]},
                 {"Items": [{"campaignId": "campaign-1", "profileId": "profile-1"}]},
                 {"Items": [{"campaignId": "campaign-2", "profileId": "profile-2"}]},
             ]
@@ -3203,7 +3264,6 @@ class TestAdminDeleteUserOrders:
                 },
             ]
             mock_campaign_tables.orders.query.side_effect = orders_side_effect
-            mock_tables.orders.query.side_effect = orders_side_effect
 
             # BatchWriteItem on campaign_operations.tables.orders
             accept_batch_deletes(mock_campaign_tables.orders)
@@ -3246,6 +3306,9 @@ class TestAdminDeleteUserOrders:
             patch("src.utils.dynamodb.get_dynamodb_resource") as mock_dynamo_resource,
         ):
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
+            mock_tables.orders.query.return_value = {"Items": []}
             # Mock profiles query
             mock_tables.profiles.query.return_value = {
                 "Items": [
@@ -3267,7 +3330,6 @@ class TestAdminDeleteUserOrders:
                 {"Items": []},
             ]
             mock_campaign_tables.orders.query.side_effect = orders_side_effect
-            mock_tables.orders.query.side_effect = orders_side_effect
 
             accept_batch_deletes(mock_campaign_tables.orders)
 
@@ -3309,6 +3371,9 @@ class TestAdminDeleteUserOrders:
             patch("src.handlers.deletion_cascade.tables") as mock_tables,
             patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
         ):
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
+            mock_tables.orders.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": db_account_id}]
             }
@@ -3421,6 +3486,9 @@ class TestAdminDeleteUserCampaigns:
             patch("src.utils.dynamodb.get_dynamodb_resource") as mock_dynamo_resource,
         ):
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
+            mock_tables.orders.query.return_value = {"Items": []}
             # Mock profiles query
             mock_tables.profiles.query.return_value = {
                 "Items": [
@@ -3428,9 +3496,15 @@ class TestAdminDeleteUserCampaigns:
                 ]
             }
 
-            # Campaigns query, then the strongly consistent verification
-            # re-query, which must come back empty for the delete to pass.
+            # Preflight campaigns query, delete campaigns query, then the strongly
+            # consistent verification re-query, which must come back empty.
             mock_tables.campaigns.query.side_effect = [
+                {
+                    "Items": [
+                        {"campaignId": "campaign-1", "profileId": "profile-1"},
+                        {"campaignId": "campaign-2", "profileId": "profile-1"},
+                    ]
+                },
                 {
                     "Items": [
                         {"campaignId": "campaign-1", "profileId": "profile-1"},
@@ -3472,6 +3546,9 @@ class TestAdminDeleteUserCampaigns:
         }
 
         with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
+            mock_tables.orders.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": db_account_id}]
             }
@@ -3551,6 +3628,9 @@ class TestAdminDeleteUserCampaigns:
             patch("src.handlers.deletion_cascade.tables") as mock_tables,
             patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
         ):
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
+            mock_tables.orders.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": "ACCOUNT#target-user-123"}]
             }
@@ -3613,6 +3693,10 @@ class TestAdminDeleteUserShares:
         }
 
         with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
+            mock_tables.campaigns.query.return_value = {"Items": []}
+            mock_tables.orders.query.return_value = {"Items": []}
             # Mock profiles query
             mock_tables.profiles.query.return_value = {
                 "Items": [
@@ -3658,6 +3742,10 @@ class TestAdminDeleteUserShares:
         }
 
         with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
+            mock_tables.campaigns.query.return_value = {"Items": []}
+            mock_tables.orders.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": "ACCOUNT#target-user-123"}]
             }
@@ -3757,6 +3845,10 @@ class TestAdminDeleteUserProfiles:
         }
 
         with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
+            mock_tables.campaigns.query.return_value = {"Items": []}
+            mock_tables.orders.query.return_value = {"Items": []}
             # Mock profiles query (no pagination in this handler)
             mock_tables.profiles.query.return_value = {
                 "Items": [
@@ -7242,6 +7334,7 @@ class TestAdminAuditActorLogging:
         admin_appsync_event["arguments"] = {"accountId": "target-user-123"}
 
         with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {"Items": []}
 
             assert lambda_handler(admin_appsync_event, lambda_context) == 0

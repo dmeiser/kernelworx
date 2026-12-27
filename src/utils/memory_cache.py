@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import copy
+import math
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -13,6 +15,15 @@ class MemoryTTLCache[T]:
         ttl_seconds: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1:
+            raise ValueError("max_entries must be a positive integer")
+        if (
+            isinstance(ttl_seconds, bool)
+            or not isinstance(ttl_seconds, (int, float))
+            or not math.isfinite(ttl_seconds)
+            or ttl_seconds <= 0
+        ):
+            raise ValueError("ttl_seconds must be a positive finite number")
         self._max_entries = max_entries
         self._ttl_seconds = ttl_seconds
         self._clock = clock
@@ -26,10 +37,10 @@ class MemoryTTLCache[T]:
         if expires_at <= self._clock():
             self._entries.pop(key, None)
             return None
-        return value
+        return copy.deepcopy(value)
 
     def set(self, key: str, value: T) -> None:
-        self._entries[key] = (self._clock() + self._ttl_seconds, value)
+        self._entries[key] = (self._clock() + self._ttl_seconds, copy.deepcopy(value))
         self._entries.move_to_end(key)
         while len(self._entries) > self._max_entries:
             self._entries.popitem(last=False)

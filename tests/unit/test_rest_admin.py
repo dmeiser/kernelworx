@@ -82,12 +82,20 @@ class TestAdminRouteSecurity:
         assert resp["statusCode"] == 401
 
     def test_non_admin_is_403(self) -> None:
-        resp = _call("GET", "/api/v1/admin/users", claims={"sub": ADMIN_SUB, "cognito:groups": ["USER"], "mfa": True})
+        resp = _call(
+            "GET",
+            "/api/v1/admin/users",
+            claims={"sub": ADMIN_SUB, "token_use": "id", "cognito:groups": ["USER"], "mfa": True},
+        )
         assert resp["statusCode"] == 403
         assert json.loads(resp["body"])["errorCode"] == ErrorCode.FORBIDDEN
 
     def test_admin_without_mfa_is_mfa_required(self) -> None:
-        resp = _call("GET", "/api/v1/admin/users", claims={"sub": ADMIN_SUB, "cognito:groups": ["ADMIN"]})
+        resp = _call(
+            "GET",
+            "/api/v1/admin/users",
+            claims={"sub": ADMIN_SUB, "token_use": "id", "cognito:groups": ["ADMIN"]},
+        )
         assert resp["statusCode"] == 403
         assert json.loads(resp["body"])["errorCode"] == ErrorCode.MFA_REQUIRED
 
@@ -104,6 +112,11 @@ class TestAdminRouteSecurity:
             result = admin_ops.lambda_handler(_event("GET", "/api/v1/admin/users"), None)
             assert result == {"statusCode": 200, "body": "{}"}
             m.assert_called_once()
+
+    def test_admin_operations_http_dispatch_is_outside_appsync_wrapper(self) -> None:
+        with patch.object(rest, "lambda_handler", side_effect=RuntimeError("http boom")):
+            with pytest.raises(RuntimeError, match="http boom"):
+                admin_ops.lambda_handler(_event("GET", "/api/v1/admin/users"), None)
 
 
 class TestLegacyResultUnwrapAndErrors:
@@ -164,6 +177,60 @@ class TestAdminReadAndStepRoutes:
         assert event_arg["arguments"] == {"limit": 15, "nextToken": "tok"}
         assert event_arg["identity"] == {"sub": ADMIN_SUB, "claims": ADMIN_CLAIMS}
         assert event_arg["info"] == {"fieldName": "adminListUsers"}
+
+    def test_stringified_apigw_claims_work_end_to_end_on_legacy_routes(self) -> None:
+        stringified_claims = {
+            "sub": ADMIN_SUB,
+            "token_use": "id",
+            "cognito:groups": "[ADMIN, Other]",
+            "mfa": "true",
+        }
+        _table("kernelworx-profiles-v2-ue1-dev").put_item(
+            Item={"ownerAccountId": "ACCOUNT#target", "profileId": "PROFILE#p1", "sellerName": "P1"}
+        )
+        _table("kernelworx-catalogs-ue1-dev").put_item(
+            Item={
+                "catalogId": "CATALOG#c1",
+                "ownerAccountId": "ACCOUNT#target",
+                "catalogName": "Cat",
+                "isPublic": True,
+                "isPublicStr": "true",
+            }
+        )
+        _table("kernelworx-campaigns-v2-ue1-dev").put_item(
+            Item={
+                "profileId": "PROFILE#p1",
+                "campaignId": "CAMPAIGN#cmp1",
+                "catalogId": "CATALOG#c1",
+                "campaignName": "Fall",
+                "publicOrders": [{"orderId": "o1"}],
+                "publicOrderCount": 1,
+            }
+        )
+        profiles_resp = _call("GET", "/api/v1/admin/users/target/profiles", claims=stringified_claims)
+        assert profiles_resp["statusCode"] == 200
+        assert len(json.loads(profiles_resp["body"])) == 1
+
+        catalogs_resp = _call("GET", "/api/v1/admin/users/target/catalogs", claims=stringified_claims)
+        assert catalogs_resp["statusCode"] == 200
+        catalogs = json.loads(catalogs_resp["body"])
+        assert len(catalogs) == 1
+        assert "isPublicStr" not in catalogs[0]
+
+        campaigns_resp = _call("GET", "/api/v1/admin/users/target/campaigns", claims=stringified_claims)
+        assert campaigns_resp["statusCode"] == 200
+        campaigns = json.loads(campaigns_resp["body"])
+        assert len(campaigns) == 1
+        assert "publicOrders" not in campaigns[0]
+        assert "publicOrderCount" not in campaigns[0]
+        assert "isPublicStr" not in campaigns[0]["catalog"]
+
+        non_admin_resp = _call(
+            "GET",
+            "/api/v1/admin/users/target/profiles",
+            claims={"sub": ADMIN_SUB, "token_use": "id", "cognito:groups": "ADMIN_EXTRA", "mfa": "true"},
+        )
+        assert non_admin_resp["statusCode"] == 403
 
     def test_list_users_without_query_params(self) -> None:
         with patch.object(rest, "admin_list_users", return_value={"users": [], "nextToken": None}) as m:
@@ -276,11 +343,9 @@ def _legacy_real(kind: str) -> Any:
 
 
 class TestManagedCatalogCreate:
-    def test_create_catalog_does_not_clear_local_process_cache(self) -> None:
-        assert not hasattr(rest, "catalog_cache")
-
     def test_create_catalog_with_cents_and_zero_price(self) -> None:
-        catalog_cache.set("stale", {"x": 1})
+        catalog_cache.set("managed:all", [{"stale": True}])
+        catalog_cache.set("other", {"x": 1})
         body = {
             "catalogName": "  Spring Cookies  ",
             "products": [
@@ -294,7 +359,11 @@ class TestManagedCatalogCreate:
         item = json.loads(resp["body"])
         assert item["catalogName"] == "Spring Cookies"
         assert item["catalogType"] == "ADMIN_MANAGED"
-        assert item["isPublic"] is True and item["isPublicStr"] == "true"
+        assert item["isPublic"] is True
+        assert "isPublicStr" not in item
+        assert item["isDeleted"] is False
+        assert item["createdAt"].endswith("Z")
+        assert item["updatedAt"].endswith("Z")
         assert item["ownerAccountId"] == f"ACCOUNT#{ADMIN_SUB}"
         products = item["products"]
         assert products[0]["priceCents"] == 0
@@ -302,10 +371,13 @@ class TestManagedCatalogCreate:
         assert products[1]["sortOrder"] == 4 and "description" not in products[1]
         assert "price" not in products[1]
         assert all(p["productId"].startswith("PRODUCT#") for p in products)
-        assert catalog_cache.get("stale") == {"x": 1}
+        assert catalog_cache.get("managed:all") is None
+        assert catalog_cache.get("other") == {"x": 1}
         catalog_cache.clear()
         stored = tables.catalogs.get_item(Key={"catalogId": item["catalogId"]})["Item"]
         assert int(stored["products"][1]["priceCents"]) == 300
+        assert stored["isPublicStr"] == "true"
+        assert stored["isDeleted"] is False
 
     def test_create_catalog_explicit_is_public_false(self) -> None:
         resp = _call(
@@ -314,7 +386,25 @@ class TestManagedCatalogCreate:
             body={"catalogName": "Priv", "isPublic": False, "products": [{"productName": "P", "priceCents": 100}]},
         )
         assert resp["statusCode"] == 201
-        assert json.loads(resp["body"])["isPublicStr"] == "false"
+        item = json.loads(resp["body"])
+        assert item["isPublic"] is False
+        assert "isPublicStr" not in item
+        stored = tables.catalogs.get_item(Key={"catalogId": item["catalogId"]})["Item"]
+        assert stored["isPublicStr"] == "false"
+
+    def test_user_campaigns_strips_internal_fields_from_nested_catalog(self) -> None:
+        mock_campaigns = [
+            {"campaignId": "CAMPAIGN#1", "catalog": {"catalogId": "CATALOG#1", "isPublicStr": "true"}},
+            {"campaignId": "CAMPAIGN#2", "catalog": {"catalogId": "CATALOG#2"}},
+            {"campaignId": "CAMPAIGN#3", "catalog": None},
+        ]
+        with patch.object(rest, "admin_get_user_campaigns", return_value=mock_campaigns):
+            resp = _call("GET", "/api/v1/admin/users/target/campaigns")
+        assert resp["statusCode"] == 200
+        data = json.loads(resp["body"])
+        assert data[0]["catalog"] == {"catalogId": "CATALOG#1"}
+        assert data[1]["catalog"] == {"catalogId": "CATALOG#2"}
+        assert data[2]["catalog"] is None
 
     @pytest.mark.parametrize(
         "body",
@@ -417,7 +507,9 @@ class TestSoleUnitAdminPurgeGuard:
         with patch.object(purge_mod, "get_cognito_client", return_value=mock_cognito):
             resp = _purge_http()
         assert resp["statusCode"] == 409
-        assert json.loads(resp["body"])["errorCode"] == ErrorCode.CONFLICT
+        body = json.loads(resp["body"])
+        assert body["errorCode"] == ErrorCode.CONFLICT
+        assert body["error"]["details"]["subcode"] == "SOLE_UNIT_ADMIN"
         mock_cognito.admin_delete_user.assert_not_called()
 
     def test_multi_admin_grant_revoked_and_count_decremented(self) -> None:

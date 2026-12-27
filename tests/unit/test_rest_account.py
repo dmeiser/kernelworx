@@ -8,6 +8,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from src.handlers.rest_account import lambda_handler, router
+from src.utils.errors import ErrorCode
 
 
 def _apigw_event(
@@ -68,6 +69,8 @@ def test_get_me_creates_account_and_returns_existing(dynamodb_table: Any) -> Non
     assert data["email"] == "new@example.com"
     assert data["emailSearchKey"] == "EMAIL"
     assert data["preferences"] == {}
+    assert data["createdAt"].endswith("Z")
+    assert data["updatedAt"].endswith("Z")
 
     ui_resp = lambda_handler(_apigw_event("GET", "/api/ui/account/me", email="other@example.com"), None)
     assert ui_resp["statusCode"] == 200
@@ -227,6 +230,14 @@ def test_update_preferences_preserves_payment_methods_and_locks(dynamodb_table: 
     prefs = json.loads(resp["body"])["preferences"]
     assert prefs["theme"] == "dark"
     assert prefs["paymentMethods"][0]["name"] == "Venmo"
+
+    rejected_pm = lambda_handler(
+        _apigw_event("PATCH", "/api/v1/account/preferences", body={"theme": "dark", "paymentMethods": []}),
+        None,
+    )
+    assert rejected_pm["statusCode"] == 400
+    assert json.loads(rejected_pm["body"])["errorCode"] == ErrorCode.INVALID_INPUT
+    assert "paymentMethods" in json.loads(rejected_pm["body"])["error"]["message"]
 
     _accounts_table().put_item(Item={"accountId": "ACCOUNT#no-prefs", "email": "b@example.com"})
     no_prefs_resp = lambda_handler(

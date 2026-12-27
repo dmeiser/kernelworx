@@ -82,9 +82,8 @@ _MAX_QR_UPLOAD_BYTES = 5 * 1024 * 1024
 
 
 def _validate_route_safe_name(name: str) -> str:
-    # Single-segment {name} routes cannot address names containing '/' or NUL.
-    if "/" in name or "\x00" in name:
-        raise AppError(ErrorCode.INVALID_INPUT, "Payment method name must not contain '/'")
+    if "/" in name or "\x00" in name or name in (".", ".."):
+        raise AppError(ErrorCode.INVALID_INPUT, "Payment method name must be route-safe")
     return name
 
 
@@ -268,6 +267,7 @@ def confirm_qr_upload_route(req: HttpRequest) -> HttpResponse:
     method_name = req.path_params["name"].strip()
     s3_key = _require_str_field(req.json_body, "s3Key")
     _validate_qr_upload_inputs(method_name, s3_key, req.caller_sub)
+    _verify_payment_method_exists(req.caller_sub, method_name)
     _validate_s3_object_exists(get_required_env("EXPORTS_BUCKET"), s3_key)
 
     previous_qr_key = _get_payment_method_qr_key(req.caller_sub, method_name)

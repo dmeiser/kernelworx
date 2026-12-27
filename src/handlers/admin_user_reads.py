@@ -140,9 +140,11 @@ def _batch_get_catalog_items(
 
 
 def _campaign_catalog_value(catalog: Dict[str, Any] | None, treat_deleted_as_null: bool) -> Dict[str, Any] | None:
-    if catalog is not None and treat_deleted_as_null and catalog.get("isDeleted") is True:
+    if catalog is None:
         return None
-    return catalog
+    if treat_deleted_as_null and catalog.get("isDeleted") is True:
+        return None
+    return {k: v for k, v in catalog.items() if k != "isPublicStr"}
 
 
 def _attach_campaign_catalogs(
@@ -177,7 +179,7 @@ def _batch_get_campaign_catalogs(campaigns: list[Dict[str, Any]], treat_deleted_
 
 def _get_campaigns_for_profiles(profiles: list[Dict[str, Any]], logger: Any, actor_sub: str) -> list[Dict[str, Any]]:
     """Query campaigns for each profile."""
-    all_campaigns = []
+    all_campaigns: list[Dict[str, Any]] = []
     for profile in profiles:
         profile_id = profile.get("profileId")
         if profile_id:
@@ -188,7 +190,10 @@ def _get_campaigns_for_profiles(profiles: list[Dict[str, Any]], logger: Any, act
                     "ExpressionAttributeValues": {":pid": profile_id},
                 },
             )
-            all_campaigns.extend(campaigns)
+            all_campaigns.extend(
+                {k: v for k, v in campaign.items() if k not in ("publicOrders", "publicOrderCount")}
+                for campaign in campaigns
+            )
             logger.info(
                 "Retrieved campaigns for profile",
                 profile_id=profile_id,

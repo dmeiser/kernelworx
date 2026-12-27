@@ -247,3 +247,52 @@ class TestCascadeModuleGraph:
 def _s3_keys() -> List[str]:
     s3 = boto3.client("s3", region_name="us-east-1")
     return [obj["Key"] for obj in s3.list_objects_v2(Bucket=os.environ["EXPORTS_BUCKET"]).get("Contents", [])]
+
+
+class TestDeletionPreflightGuards:
+    def test_preflight_empty_account_id_and_campaign_without_id(self, dynamodb_table: Any) -> None:
+        from unittest.mock import MagicMock
+
+        from src.handlers.deletion_cascade import (
+            _verify_no_campaigns_remain,
+            check_profile_deletion_guards,
+            collect_unit_admin_revocations,
+            preflight_account_deletion,
+        )
+        from src.utils.errors import AppError, ErrorCode
+
+        assert collect_unit_admin_revocations("") == []
+        assert preflight_account_deletion(OWNER_SUB, profiles=[{"sellerName": "NoId"}]) == []
+        check_profile_deletion_guards("PROFILE#no-cid", campaigns=[{"profileId": "PROFILE#no-cid"}])
+
+        _table(CAMPAIGNS_TABLE).put_item(Item={"profileId": "PROFILE#leftover", "campaignId": "CAMPAIGN#still-here"})
+        with pytest.raises(AppError) as exc:
+            _verify_no_campaigns_remain("PROFILE#leftover", MagicMock())
+        assert exc.value.error_code == ErrorCode.INTERNAL_ERROR
+
+    def test_preflight_blocks_active_unit_membership_and_custody(self, dynamodb_table: Any) -> None:
+        from src.handlers.deletion_cascade import preflight_account_deletion
+        from src.utils.errors import AppError, ErrorCode
+
+        profiles = _table(PROFILES_TABLE)
+        units = _table("kernelworx-units-ue1-dev")
+        ledger = _table("kernelworx-unit-campaign-ledger-ue1-dev")
+        profiles.put_item(Item={"ownerAccountId": OWNER_ACCOUNT_KEY, "profileId": "PROFILE#p1", "sellerName": "S"})
+        units.put_item(
+            Item={
+                "pk": "UNIT#u1",
+                "sk": "SCOUT#PROFILE#p1",
+                "profileId": "PROFILE#p1",
+                "unitCampaignId": "UC#1",
+                "status": "ACTIVE",
+            }
+        )
+        with pytest.raises(AppError) as exc:
+            preflight_account_deletion(OWNER_SUB)
+        assert exc.value.error_code == ErrorCode.CONFLICT
+
+        units.delete_item(Key={"pk": "UNIT#u1", "sk": "SCOUT#PROFILE#p1"})
+        ledger.put_item(Item={"pk": "UC#1", "sk": "CUSTODY#p1#1", "profileId": "PROFILE#p1", "withScoutQty": 1})
+        with pytest.raises(AppError) as exc2:
+            preflight_account_deletion(OWNER_SUB)
+        assert exc2.value.error_code == ErrorCode.CONFLICT

@@ -17,8 +17,10 @@ client-side (#521) and reuses these per-entity sub-cascades directly, then
 calls ``adminPurgeUserAccount`` — see the #521 entry in AGENTS.md.
 """
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Callable, Dict
 
+from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 # Sibling handler modules use a same-package relative import, which resolves both
@@ -31,17 +33,19 @@ from .delete_profile_cascade import _delete_s3_reports
 
 # Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
+    from storage.uow import MAX_TRANSACT_ITEMS, TransactUnitOfWork
     from utils.cognito import is_transient_cognito_error
     from utils.dynamodb import is_transient_client_error, tables
     from utils.errors import AppError, ErrorCode
-    from utils.ids import ensure_account_id
+    from utils.ids import ensure_account_id, ensure_unit_id, unit_grant_sk
     from utils.logging import get_logger
     from utils.payment_methods import delete_all_user_qr_codes
 except ModuleNotFoundError:  # pragma: no cover
+    from ..storage.uow import MAX_TRANSACT_ITEMS, TransactUnitOfWork
     from ..utils.cognito import is_transient_cognito_error
     from ..utils.dynamodb import is_transient_client_error, tables
     from ..utils.errors import AppError, ErrorCode
-    from ..utils.ids import ensure_account_id
+    from ..utils.ids import ensure_account_id, ensure_unit_id, unit_grant_sk
     from ..utils.logging import get_logger
     from ..utils.payment_methods import delete_all_user_qr_codes
 
@@ -65,6 +69,137 @@ def get_user_profiles(db_account_id: str) -> list[Dict[str, Any]]:
             "ExpressionAttributeValues": {":owner": db_account_id},
         },
     )
+
+
+def _order_blocks_deletion(order: Mapping[str, Any]) -> bool:
+    if order.get("unitCampaignId"):
+        return True
+    line_items = order.get("lineItems") or []
+    return any(int(li.get("fulfilledQuantity", 0)) > 0 for li in line_items if isinstance(li, Mapping))
+
+
+def _check_profile_unit_membership(db_profile_id: str) -> None:
+    memberships = query_all_items(
+        tables.units,
+        {
+            "IndexName": "profileId-unitCampaignId-index",
+            "KeyConditionExpression": Key("profileId").eq(db_profile_id),
+        },
+    )
+    if any(item.get("status") == "ACTIVE" for item in memberships):
+        raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with active Unit Campaign membership")
+
+
+def _check_profile_custody(db_profile_id: str) -> None:
+    ledger_items = query_all_items(
+        tables.unit_campaign_ledger,
+        {
+            "IndexName": "profileId-sk-index",
+            "KeyConditionExpression": Key("profileId").eq(db_profile_id) & Key("sk").begins_with("CUSTODY#"),
+        },
+    )
+    if any(int(item.get("withScoutQty", 0)) > 0 for item in ledger_items):
+        raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with Scout custody inventory balance")
+
+
+def _check_profile_orders(db_profile_id: str, campaigns: list[Dict[str, Any]] | None) -> None:
+    target_campaigns = (
+        query_all_items(tables.campaigns, {"KeyConditionExpression": Key("profileId").eq(db_profile_id)})
+        if campaigns is None
+        else campaigns
+    )
+    for campaign in target_campaigns:
+        campaign_id = campaign.get("campaignId")
+        if not campaign_id:
+            continue
+        orders = query_all_items(tables.orders, {"KeyConditionExpression": Key("campaignId").eq(campaign_id)})
+        if any(_order_blocks_deletion(order) for order in orders):
+            raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with Unit or fulfilled orders")
+
+
+def check_profile_deletion_guards(db_profile_id: str, campaigns: list[Dict[str, Any]] | None = None) -> None:
+    _check_profile_unit_membership(db_profile_id)
+    _check_profile_custody(db_profile_id)
+    _check_profile_orders(db_profile_id, campaigns)
+
+
+def _unique_unit_ids(grants: list[Dict[str, Any]]) -> list[tuple[str, str]]:
+    seen_units: set[str] = set()
+    unique: list[tuple[str, str]] = []
+    for grant in grants:
+        unit_id = grant.get("unitId")
+        if not unit_id:
+            continue
+        unit_pk = ensure_unit_id(str(unit_id)) or ""
+        if unit_pk not in seen_units:
+            seen_units.add(unit_pk)
+            unique.append((unit_pk, str(unit_id)))
+    return unique
+
+
+def _check_unit_revocation(unit_pk: str, unit_id: str, grant_sk: str) -> bool:
+    canonical_grant = tables.units.get_item(Key={"pk": unit_pk, "sk": grant_sk}, ConsistentRead=True).get("Item")
+    if canonical_grant is None:
+        return False
+    metadata = tables.units.get_item(Key={"pk": unit_pk, "sk": "METADATA"}, ConsistentRead=True).get("Item")
+    if metadata is None:
+        return False
+    if int(str(metadata.get("adminCount", 1))) <= 1:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Cannot delete account while sole Unit Admin of a Unit",
+            details={"subcode": "SOLE_UNIT_ADMIN", "unitId": unit_id},
+        )
+    return True
+
+
+def collect_unit_admin_revocations(db_account_id: str) -> list[tuple[str, str]]:
+    grant_sk = unit_grant_sk(db_account_id)
+    if not grant_sk:
+        return []
+    grants = query_all_items(
+        tables.units,
+        {
+            "IndexName": "accountId-unitId-index",
+            "KeyConditionExpression": Key("accountId").eq(db_account_id),
+        },
+    )
+    return [
+        (unit_pk, grant_sk)
+        for unit_pk, unit_id in _unique_unit_ids(grants)
+        if _check_unit_revocation(unit_pk, unit_id, grant_sk)
+    ]
+
+
+def preflight_account_deletion(account_id: str, profiles: list[Dict[str, Any]] | None = None) -> list[tuple[str, str]]:
+    db_account_id = ensure_account_id(account_id) or ""
+    revocations = collect_unit_admin_revocations(db_account_id)
+    target_profiles = get_user_profiles(db_account_id) if profiles is None else profiles
+    for profile in target_profiles:
+        profile_id = profile.get("profileId")
+        if profile_id:
+            check_profile_deletion_guards(str(profile_id))
+    return revocations
+
+
+def revoke_unit_admin_grants(revocations: list[tuple[str, str]]) -> None:
+    if not revocations:
+        return
+    table_name = tables.units.table_name
+    batch_size = MAX_TRANSACT_ITEMS // 2
+    for start in range(0, len(revocations), batch_size):
+        uow = TransactUnitOfWork()
+        for unit_pk, grant_sk in revocations[start : start + batch_size]:
+            uow.delete(table_name, {"pk": unit_pk, "sk": grant_sk}, condition_expression="attribute_exists(pk)")
+            uow.update(
+                table_name,
+                {"pk": unit_pk, "sk": "METADATA"},
+                "SET adminCount = adminCount - :one, #ver = if_not_exists(#ver, :zero) + :one",
+                condition_expression="adminCount > :one",
+                expression_attribute_names={"#ver": "version"},
+                expression_attribute_values={":one": 1, ":zero": 0},
+            )
+        uow.commit(conflict_subcode="SOLE_UNIT_ADMIN")
 
 
 def delete_user_orders(profiles: list[Dict[str, Any]], logger: Any) -> int:

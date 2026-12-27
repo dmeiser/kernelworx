@@ -78,6 +78,11 @@ def ensure_account_id(id_value: Optional[str]) -> Optional[str]:
     return ensure_prefix("ACCOUNT", id_value)
 
 
+def unit_grant_sk(account_id: Optional[str]) -> Optional[str]:
+    normalized = ensure_account_id(account_id)
+    return f"GRANT#{normalized}" if normalized else None
+
+
 def ensure_order_id(id_value: Optional[str]) -> Optional[str]:
     return ensure_prefix("ORDER", id_value)
 

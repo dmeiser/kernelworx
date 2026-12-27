@@ -14,6 +14,7 @@ from src.utils.ids import (
     ensure_unit_id,
     ensure_we_owe_id,
     strip_prefix,
+    unit_grant_sk,
 )
 
 
@@ -219,3 +220,9 @@ class TestAdditionalEntityPrefixHelpers:
             assert helper(f"{prefix}#abc-123") == f"{prefix}#abc-123"
             assert helper(None) is None
             assert helper("") is None
+
+    def test_unit_grant_sk(self) -> None:
+        assert unit_grant_sk("user-1") == "GRANT#ACCOUNT#user-1"
+        assert unit_grant_sk("ACCOUNT#user-1") == "GRANT#ACCOUNT#user-1"
+        assert unit_grant_sk(None) is None
+        assert unit_grant_sk("") is None
